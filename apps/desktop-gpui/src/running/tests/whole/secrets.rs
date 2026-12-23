@@ -142,3 +142,18 @@ fn opening_settings_asks_about_a_webhook(cx: &mut TestAppContext) {
 fn opening_the_switcher_asks_about_a_webhook(cx: &mut TestAppContext) {
     closing_asks(cx, RunPage::Webhooks, "cmd-k");
 }
+
+/// The keys go back to the name once a webhook is made.
+#[gpui::test]
+fn escape_in_a_field_beside_it_asks_too(cx: &mut TestAppContext) {
+    let mut o = shell(cx, Role::Owner);
+    o.shell(|s, window, cx| {
+        let run = s.open_run(0, RunPage::Webhooks, window, cx).expect("yours");
+        run.update(cx, |run, cx| show_new(run, RunPage::Webhooks, cx));
+    });
+    o.tab_to("Name");
+    o.cx.simulate_keystrokes("escape");
+    let tree = a11y_tree::tree(o.cx);
+    let buttons = tree.buttons_in("You haven't copied this");
+    assert_eq!(buttons, ["Stay", "Leave"]);
+}

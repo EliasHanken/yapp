@@ -444,6 +444,33 @@ fn the_page_can_be_walked(cx: &mut TestAppContext) {
     }
 }
 
+#[gpui::test]
+fn escape_drops_a_name_being_typed_and_then_closes(cx: &mut TestAppContext) {
+    let mut page = shown(cx, ChannelMedium::Text);
+    page.update(|p, cx| p.change(|d| d.set_everyone(false), cx));
+    let closed = std::rc::Rc::new(std::cell::Cell::new(0));
+    let (count, view) = (closed.clone(), page.page.clone());
+    page.cx.update(|window, cx| {
+        cx.subscribe(&view, move |_, event: &AccessEvent, _| {
+            if matches!(event, AccessEvent::Close) {
+                count.set(count.get() + 1);
+            }
+        })
+        .detach();
+        let field = view.read(cx).add.focus_handle(cx);
+        window.focus(&field, cx);
+    });
+    page.cx.simulate_input("ki");
+    page.cx.simulate_keystrokes("escape");
+    let typed = |page: &mut Shown<'_>| {
+        page.page
+            .read_with(page.cx, |p, cx| p.add.read(cx).text().to_owned())
+    };
+    assert_eq!((typed(&mut page), closed.get()), (String::new(), 0));
+    page.cx.simulate_keystrokes("escape");
+    assert_eq!(closed.get(), 1);
+}
+
 /// In the app, whose dialogs scroll whole when the window is low.
 #[gpui::test]
 fn save_is_reached_in_the_smallest_window(cx: &mut TestAppContext) {

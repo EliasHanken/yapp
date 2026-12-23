@@ -15,7 +15,7 @@ mod tests;
 use std::collections::HashSet;
 use std::future::Future;
 
-use gpui::{App, AppContext as _, Context, Entity, EventEmitter, Focusable as _, Subscription};
+use gpui::{App, AppContext as _, Context, Entity, Focusable as _, Subscription};
 use gpui::{ScrollHandle, Task, Window};
 use jiff::tz::TimeZone;
 use tokio::sync::broadcast::error::RecvError;
@@ -31,16 +31,8 @@ use crate::form;
 use crate::in_browser::InBrowser;
 use crate::remote::Remote;
 use crate::shell::input_colors;
-use crate::text_input::{Cancel, Changed, Submit, TextInput};
+use crate::text_input::{Changed, Submit, TextInput};
 use crate::theme::Theme;
-
-/// What the panel hears from the section.
-pub(super) enum PasskeysEvent {
-    /// Esc in a field: Settings closes, as from its other fields.
-    Dismiss,
-}
-
-impl EventEmitter<PasskeysEvent> for PasskeysSection {}
 
 /// What's under the list.
 enum Step {
@@ -132,9 +124,6 @@ impl PasskeysSection {
                     this.submit(window, cx)
                 }),
             );
-            subs.push(cx.subscribe(input, |_, _, _: &Cancel, cx| {
-                cx.emit(PasskeysEvent::Dismiss)
-            }));
         }
         subs.push(cx.subscribe(&code, |_, code, _: &Changed, cx| {
             code.update(cx, |code, cx| {

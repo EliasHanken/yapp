@@ -13,7 +13,7 @@ use crate::icons::{Icon, icon};
 use crate::search::{SelectNext, SelectPrev};
 use crate::settings::helper_text;
 use crate::shell::input_colors;
-use crate::text_input::{Cancel, Changed, Submit, TextInput};
+use crate::text_input::{Changed, Submit, TextInput};
 use crate::theme::Theme;
 
 pub(crate) const KEY_CONTEXT: &str = "Finder";
@@ -22,7 +22,7 @@ pub(crate) const KEY_CONTEXT: &str = "Finder";
 pub(crate) struct Finder {
     pub input: Entity<TextInput>,
     selected: usize,
-    _subs: [Subscription; 3],
+    _subs: [Subscription; 2],
 }
 
 impl Finder {
@@ -46,14 +46,6 @@ impl Finder {
                 let selected = this.frame().finder.selected;
                 if let Some(&chosen) = matches(this, cx).get(selected) {
                     open(this, chosen, window, cx);
-                }
-            }),
-            // Escape drops what's typed first, then closes the window.
-            cx.subscribe(&input, |_: &mut V, input, _: &Cancel, cx| {
-                if input.read(cx).text().is_empty() {
-                    V::dismiss(cx);
-                } else {
-                    input.update(cx, |i, cx| i.set_text("", cx));
                 }
             }),
         ];

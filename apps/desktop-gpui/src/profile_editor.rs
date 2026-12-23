@@ -18,10 +18,10 @@ use std::path::PathBuf;
 
 use changes::{Changed, ImageChange, Shown, StatusChange};
 use gpui::{
-    AnyElement, App, AppContext as _, Context, Div, Entity, EventEmitter, Focusable as _,
-    FontWeight, Global, InteractiveElement as _, IntoElement, ObjectFit, ParentElement,
-    PathPromptOptions, Render, Role, StatefulInteractiveElement as _, Styled, StyledImage as _,
-    Subscription, Task, Window, div, img, prelude::FluentBuilder as _, px,
+    AnyElement, App, AppContext as _, Context, Div, Entity, Focusable as _, FontWeight, Global,
+    InteractiveElement as _, IntoElement, ObjectFit, ParentElement, PathPromptOptions, Render,
+    Role, StatefulInteractiveElement as _, Styled, StyledImage as _, Subscription, Task, Window,
+    div, img, prelude::FluentBuilder as _, px,
 };
 use yapp_client_core::{ClientError, ClientHandle, ProfileImage};
 use yapp_domain::{ProfileColour, ProfileImageId, UserId};
@@ -37,18 +37,13 @@ use crate::settings::SettingsTab;
 use crate::settings::find::{Findable as _, available};
 use crate::shell::input_colors;
 use crate::status_sentence::{self, EndTimer, Ending, Plan, Sentence, StatusEnd};
-use crate::text_input::{Cancel, Changed as TextChanged, Submit, TextInput};
+use crate::text_input::{Changed as TextChanged, Submit, TextInput};
 use crate::theme::Theme;
 use crate::ui::button;
 use crate::ui::focus::reachable;
 use crate::ui::load_failed::{load_failed, retry_button};
 use crate::ui::problem::outcome;
 use crate::ui::save_bar::{SaveBarIds, save_bar};
-
-/// Escape was pressed in a field: the settings window closes.
-pub struct Dismiss;
-
-impl EventEmitter<Dismiss> for ProfileEditor {}
 
 /// What would be saved: the name and bio that differ from the saved ones, trimmed.
 #[derive(Debug, Default, PartialEq)]
@@ -301,7 +296,6 @@ impl ProfileEditor {
             }),
         );
         for input in [&name, &bio, &status] {
-            subs.push(cx.subscribe(input, |_, _, _: &Cancel, cx| cx.emit(Dismiss)));
             subs.push(cx.subscribe(input, |this, _, _: &TextChanged, cx| this.edited(cx)));
         }
         let mut editor = ProfileEditor {

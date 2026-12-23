@@ -37,6 +37,7 @@ use crate::person_roles::{PersonRoles, lowered_line};
 use crate::remote::Remote;
 use crate::role_look::{self, RoleLook, held};
 use crate::status;
+use crate::text_input::TextInput;
 use crate::theme::Theme;
 use crate::ui::button;
 use crate::ui::icon_button::{IconButton, danger_icon_button};
@@ -173,7 +174,7 @@ pub struct RunPanel {
     /// The workspace's custom emoji, for the owner and admins.
     emoji: Option<Remote<Vec<emoji::Listed>>>,
     /// The name for the next emoji added.
-    emoji_name: gpui::Entity<crate::text_input::TextInput>,
+    emoji_name: gpui::Entity<TextInput>,
     /// The welcome page's editor, for those who manage the workspace.
     welcome_editor: Option<gpui::Entity<welcome_editor::WelcomeEditor>>,
     /// Who may make temporary voice rooms, for owners and admins.
@@ -229,8 +230,7 @@ impl RunPanel {
         cx: &mut Context<Self>,
     ) -> Self {
         let colors = crate::shell::input_colors(&theme);
-        let emoji_name =
-            cx.new(|cx| crate::text_input::TextInput::new("Name, like party_parrot", colors, cx));
+        let emoji_name = cx.new(|cx| TextInput::new("Name, like party_parrot", colors, cx));
         let landing_picker = cx.new(|cx| Dropdown::new("invite-landing", "Opens in", theme, cx));
         cx.subscribe(
             &landing_picker,
@@ -1343,6 +1343,10 @@ impl Paged for RunPanel {
 
     fn dismiss(cx: &mut Context<Self>) {
         cx.emit(RunEvent::Dismiss);
+    }
+
+    fn search(&self) -> Option<&gpui::Entity<TextInput>> {
+        Some(&self.finding.typed)
     }
 
     fn inner_page(&self, cx: &App) -> Option<SharedString> {

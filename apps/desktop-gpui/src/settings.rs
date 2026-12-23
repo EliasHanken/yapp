@@ -19,10 +19,10 @@ use crate::errors;
 use crate::form;
 use crate::icons::{Icon, icon};
 use crate::paged::{self, Frame, Paged, SaveChanges, Shown, TabGroup};
-use crate::profile_editor::{Dismiss, ProfileEditor};
+use crate::profile_editor::ProfileEditor;
 use crate::remote::Remote;
 use crate::shell::{CloseTopmost, input_colors};
-use crate::text_input::{Cancel, Changed, Submit, TextInput};
+use crate::text_input::{Changed, Submit, TextInput};
 use crate::theme::Theme;
 use crate::ui::button;
 use crate::ui::load_failed::{load_failed, retry_button};
@@ -362,9 +362,6 @@ impl SettingsPanel {
         let updates = crate::updates::updates(cx);
         let frame = Frame::new::<Self>(SettingsTab::Profile, &theme, window, cx);
         let mut subs = vec![
-            cx.subscribe(&profile, |_, _, _: &Dismiss, cx| {
-                cx.emit(SettingsEvent::Dismiss)
-            }),
             // Its save bar is drawn here, under the page: redraw as it changes.
             cx.observe(&profile, |_, _, cx| cx.notify()),
         ];
@@ -374,9 +371,6 @@ impl SettingsPanel {
                     this.change_password(window, cx)
                 }),
             );
-            subs.push(cx.subscribe(input, |_, _, _: &Cancel, cx| {
-                cx.emit(SettingsEvent::Dismiss)
-            }));
         }
         if let Some(updates) = &updates {
             subs.push(cx.observe(updates, |_, _, cx| cx.notify()));
@@ -450,12 +444,6 @@ impl SettingsPanel {
             let page = frame.scroll.clone();
             passkeys::PasskeysSection::new(rt.clone(), client.clone(), page, theme, window, cx)
         });
-        subs.push(cx.subscribe(
-            &passkeys,
-            |_, _, event: &passkeys::PasskeysEvent, cx| match event {
-                passkeys::PasskeysEvent::Dismiss => cx.emit(SettingsEvent::Dismiss),
-            },
-        ));
         // The password change lists them too.
         subs.push(cx.observe(&passkeys, |_, _, cx| cx.notify()));
         let delete_account = delete_account::DeleteSection::new(&theme, cx);
@@ -467,17 +455,6 @@ impl SettingsPanel {
             );
             // The button wakes as the username is typed.
             subs.push(cx.observe(input, |_, _, cx| cx.notify()));
-        }
-        for input in [
-            &two_factor.password,
-            &two_factor.code,
-            &your_data.password,
-            &delete_account.username,
-            &delete_account.password,
-        ] {
-            subs.push(cx.subscribe(input, |_, _, _: &Cancel, cx| {
-                cx.emit(SettingsEvent::Dismiss)
-            }));
         }
         let mut panel = SettingsPanel {
             theme,

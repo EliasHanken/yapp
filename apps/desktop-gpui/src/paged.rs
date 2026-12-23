@@ -4,7 +4,7 @@
 //! it, the page's title, and how the keys get around.
 
 use gpui::{
-    AnyElement, App, Context, FocusHandle, Focusable, FontWeight, InteractiveElement as _,
+    AnyElement, App, Context, Entity, FocusHandle, Focusable, FontWeight, InteractiveElement as _,
     ParentElement as _, Render, Role, ScrollHandle, SharedString, Stateful,
     StatefulInteractiveElement as _, Styled as _, Window, actions, div,
     prelude::FluentBuilder as _, px,
@@ -20,7 +20,9 @@ use crate::ui::section_label::section_label;
 pub(crate) mod find;
 mod finder;
 mod inner;
+pub(crate) mod leaving;
 
+use crate::text_input::TextInput;
 use find::{Found, Setting};
 #[cfg(test)]
 pub(crate) use finder::matches;
@@ -130,6 +132,11 @@ pub(crate) trait Paged: Focusable + Render {
     }
     /// What the list says beside `tab`, if anything.
     fn beside(&self, _tab: Self::Tab, _cx: &App) -> Option<AnyElement> {
+        None
+    }
+
+    /// The page's own search, if it has one: Escape there drops what's typed first.
+    fn search(&self) -> Option<&Entity<TextInput>> {
         None
     }
 
@@ -247,7 +254,8 @@ pub(crate) fn window<V: Paged>(
         let field = this.frame().finder.input.focus_handle(cx);
         window.focus(&field, cx);
     });
-    inner::goes_back(form::trap_focus(div().id(V::NAME), &frame.focus), cx)
+    let around_all = form::trap_focus(div().id(V::NAME), &frame.focus);
+    leaving::leaves_fields(inner::goes_back(around_all, cx), cx)
         .key_context(format!("{KEY_CONTEXT} {}", form::KEY_CONTEXT).as_str())
         .on_action(find)
         .role(Role::Dialog)
