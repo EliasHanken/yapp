@@ -4,10 +4,12 @@
 //! captures from its microphone, macOS moves it to the call profile, whose output is
 //! mono and slower, and back when capture stops. That happens some time after capture
 //! started or stopped, under a call that plays on the headset: when the call's
-//! microphone moves to or from it, or when another app opens or closes its microphone.
-//! As far as we know the output stays the same device and only its format changes; it
-//! may also come back as a device with a new number. Either is seen here: outputs are
-//! known by their lasting name (CoreAudio's UID), not their number.
+//! microphone moves to or from it, when you mute or unmute on it (libwebrtc stops
+//! capture while muted), or when another app opens or closes its microphone. The output
+//! stays the same device and only its format changes (seen in CoreAudio's log of a call,
+//! 2026-12-23: mono at 16 kHz, then stereo at 44.1 kHz). Should it come back as a device
+//! with a new number instead, that is seen here too: outputs are known by their lasting
+//! name (CoreAudio's UID), not their number.
 //!
 //! libwebrtc's macOS device module doesn't follow that. Read from the prebuilt's own
 //! code (`AudioDeviceMac` in `libwebrtc.a`, webrtc-sdk a6e4448, disassembled; its
@@ -20,7 +22,8 @@
 //!   in a call sets it back to two. So with a mono microphone, which a laptop's and a
 //!   headset's are, no change that leaves an output in stereo is followed: not the
 //!   headset's way back to music, and not a new sample rate alone either. What is heard
-//!   from then on is converted for a format the output no longer has.
+//!   from then on is converted for a format the output no longer has: mono at 16 kHz,
+//!   played as stereo at 44.1 kHz, is several times too fast and too high.
 //! - A change that passes the check is followed (the converter is made again), as the
 //!   way into the call profile is for a call that captures in mono.
 //! - Only `InitPlayout` reads the output's format afresh, and nothing called it: the
@@ -50,17 +53,20 @@
 //!   module (playout isn't set up, so the SDK's switch starts nothing): the next try
 //!   starts playout on them.
 //! - If a look panics, following ends for that call, with an error in the log.
-//! - After a visit to the call profile, playout stays mono until the app restarts (the
+//! - After a visit to the call profile, playout stays mono for the rest of the call (the
 //!   device module only ever lowers its playout channel count). On a stereo output
 //!   CoreAudio's converter then plays it on both sides (tried without a device:
-//!   `AudioConverter`, mono into stereo, no channel map).
+//!   `AudioConverter`, mono into stereo, no channel map). The next call is in stereo
+//!   again: the SDK lets the device module go with the last thing that holds it, and the
+//!   next one starts afresh (`LkRuntime::instance`; the same log shows it).
 //! - macOS only. Elsewhere nothing is read and no watcher runs: the fault is in the
 //!   macOS device module. Windows and Linux weren't looked into; nothing like it is
 //!   reported there.
 //!
-//! Not tried with a real headset: tests never open a microphone or speakers, so that
-//! macOS changes the format as described, and that this ends the garbled sound, is
-//! still to be seen on one. The logic runs against fakes below; reading the outputs is
+//! Not tried with a real headset: tests never open a microphone or speakers, so that a
+//! restart in a live call ends the garbled sound is still to be heard on one. The logic
+//! runs against fakes below; that people's volumes stay on their voices is tested on
+//! libwebrtc's stand-in for a sound card (tests/playout_hook.rs); reading the outputs is
 //! run by hand (`mac::tests`).
 
 #[cfg(target_os = "macos")]
@@ -500,14 +506,22 @@ mod tests {
         assert_eq!(restarts(&did), 1, "once");
     }
 
+    /// A call as CoreAudio's log had it: the microphone moved to the headset and, twelve
+    /// seconds later, back to the laptop's. One device all along, in another shape.
     #[test]
-    fn playout_restarts_when_the_headset_goes_into_a_call_too() {
-        let (fake, did) = Fake::new(&[music(), call_mode(), music()]);
+    fn a_headset_into_a_call_and_back_restarts_playout_once_each_way() {
+        let of = |channels, rate| vec![built_in(), output(HEADSET, channels, rate)];
+        let (stereo, mono) = (of(2, 44_100), of(1, 16_000));
+        let looks = [&stereo, &stereo, &mono, &mono, &mono, &stereo, &stereo].map(Clone::clone);
+        let (fake, did) = Fake::new(&looks);
         let mut follower = Follower::new(fake);
-        follower.look();
-        assert_eq!(restarts(&did), 1);
-        follower.look();
-        assert_eq!(restarts(&did), 2, "and back");
+        let after_each_look: Vec<_> = (1..looks.len())
+            .map(|_| {
+                assert_eq!(follower.look(), None, "nothing to tell");
+                restarts(&did)
+            })
+            .collect();
+        assert_eq!(after_each_look, [0, 1, 1, 1, 2, 2]);
     }
 
     #[test]
@@ -771,6 +785,64 @@ mod tests {
         );
         assert_eq!(restarts(&did), 2);
         watching.abort();
+    }
+
+    /// Speakers that take until told to restart, and say when they're let go.
+    struct Slow {
+        fake: Fake,
+        restarting: std::sync::mpsc::Sender<()>,
+        go_on: std::sync::mpsc::Receiver<()>,
+        _held: Arc<()>,
+    }
+
+    impl Speakers for Slow {
+        fn outputs(&mut self) -> Vec<Output> {
+            self.fake.outputs()
+        }
+
+        fn playing(&mut self) -> bool {
+            self.fake.playing()
+        }
+
+        fn restart(&mut self) -> Result<(), CallError> {
+            self.restarting.send(()).unwrap();
+            self.go_on.recv().unwrap();
+            self.fake.restart()
+        }
+    }
+
+    /// The device module is held until then, so a restart never runs on one that's gone.
+    #[tokio::test]
+    async fn a_call_left_during_a_restart_lets_the_speakers_go_once_its_done() {
+        let (fake, did) = Fake::new(&[call_mode(), music(), call_mode()]);
+        let (restarting, begun) = std::sync::mpsc::channel();
+        let (go_on, told) = std::sync::mpsc::channel();
+        let held = Arc::new(());
+        let speakers = Slow {
+            fake,
+            restarting,
+            go_on: told,
+            _held: held.clone(),
+        };
+        let (events, mut heard) = CallEvents::channel();
+        let watching = watch(Follower::new(speakers), events);
+        let begun = tokio::task::spawn_blocking(move || begun.recv_timeout(10 * POLL));
+        begun.await.unwrap().expect("a restart begins");
+
+        watching.abort();
+        assert!(watching.await.unwrap_err().is_cancelled(), "at once");
+        assert_eq!(Arc::strong_count(&held), 2, "held while it restarts");
+        go_on.send(()).unwrap();
+        let let_go = async {
+            while Arc::strong_count(&held) > 1 {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        };
+        tokio::time::timeout(10 * POLL, let_go)
+            .await
+            .expect("let go");
+        assert_eq!(restarts(&did), 1, "and no other");
+        assert_eq!(heard.recv().await, None);
     }
 
     /// Counts the errors logged on this thread while it is the thread's subscriber.
