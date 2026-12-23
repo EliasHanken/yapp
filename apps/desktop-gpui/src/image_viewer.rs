@@ -33,6 +33,7 @@ use crate::image_zoom::{Frame, KEY_STEP, Zoom, is_click};
 use crate::shell::Shell;
 use crate::theme::Theme;
 use crate::ui::icon_button::{IconButton, icon_button};
+use crate::ui::problem::outcome;
 
 /// An open image viewer.
 pub(crate) struct ImageViewer {
@@ -367,17 +368,9 @@ impl Shell {
         // Always dark, like a photo viewer, whichever appearance the app is in.
         let t = Theme::load(true);
         let c = t.colors;
-        let note = viewer.note.as_ref().map(|note| {
-            let (line, tone) = match note {
-                Note::Said(line) => (line, c.soft),
-                Note::Failed(line) => (line, c.danger),
-            };
-            div()
-                .id("viewer-note")
-                .role(Role::Status)
-                .aria_label(line.clone())
-                .text_color(tone)
-                .child(line.clone())
+        let note = viewer.note.as_ref().map(|note| match note {
+            Note::Said(line) => outcome(Ok(line.clone()), &t),
+            Note::Failed(line) => outcome(Err(line.clone()), &t),
         });
         let path = self.local_file(&file, cx);
         let failed = matches!(self.local_files.get(&file.id), Some(LocalFile::Failed));

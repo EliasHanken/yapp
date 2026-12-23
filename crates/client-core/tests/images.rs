@@ -127,6 +127,9 @@ async fn cache() -> (tempfile::TempDir, Cache, ChannelId) {
         everyone_moves: false,
         may_start_rooms: false,
         link_cards_off: false,
+        kept_out: Vec::new(),
+        tone: Default::default(),
+        standing: None,
     };
     cache
         .upsert_directory(vec![home], Vec::new())

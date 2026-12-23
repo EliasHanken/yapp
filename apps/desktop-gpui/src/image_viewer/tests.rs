@@ -59,10 +59,11 @@ fn can_go_back(o: &mut Opened<'_>) -> bool {
     a11y_tree::tree(o.cx).has("Button", "Previous image")
 }
 
-fn said(o: &mut Opened<'_>) -> Option<String> {
+/// What the viewer says failed, as a screen reader is told at once.
+fn failure(o: &mut Opened<'_>) -> Option<String> {
     let tree = a11y_tree::tree(o.cx);
     let dialog = tree.one("Dialog");
-    let status = |n: &&&a11y_tree::A11yNode| n.role == "Status";
+    let alert = |n: &&&a11y_tree::A11yNode| n.role == "Alert";
     let mut below = tree.children_of(dialog);
     let mut at = 0;
     while at < below.len() {
@@ -70,7 +71,7 @@ fn said(o: &mut Opened<'_>) -> Option<String> {
         below.extend(more);
         at += 1;
     }
-    below.iter().find(status).and_then(|n| n.label.clone())
+    below.iter().find(alert).and_then(|n| n.label.clone())
 }
 
 #[gpui::test]
@@ -111,10 +112,10 @@ fn stepping_back_without_the_server_says_so_in_the_viewer(cx: &mut TestAppContex
     let mut o = open(cx, vec![home], messages.clone());
     view_newest(&mut o, &messages);
     assert!(can_go_back(&mut o), "there may be older ones on the server");
-    assert_eq!(said(&mut o), None, "and it doesn't ask until you do");
+    assert_eq!(failure(&mut o), None, "and it doesn't ask until you do");
     step(&mut o, "left");
     assert!(shows(&mut o, "300.png"));
-    let line = said(&mut o).expect("a line about it");
+    let line = failure(&mut o).expect("a line about it");
     assert!(line.starts_with("Couldn't look for older images"), "{line}");
     assert!(can_go_back(&mut o), "to try again");
 }
@@ -134,7 +135,7 @@ fn a_download_that_fails_says_so_where_you_see_it(cx: &mut TestAppContext) {
     view_newest(&mut o, &messages);
     save(&mut o);
     assert!(o.until(|s| s.image_viewer.as_ref().is_some_and(|v| v.note.is_some())));
-    let line = said(&mut o).expect("a line about it");
+    let line = failure(&mut o).expect("a line about it");
     assert!(line.starts_with("Not saved"), "{line}");
     o.shell(|s, _, _| assert_eq!(s.composer_notice, None, "said once"));
 
