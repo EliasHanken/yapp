@@ -150,6 +150,8 @@ fn closing_the_viewer_stops_the_look_through_history(cx: &mut TestAppContext) {
     let (home, messages) = general(101..=300, &[300], |_| mira.clone());
     let mut o = open(cx, vec![home], messages.clone());
     view_newest(&mut o, &messages);
+    // What opening the channel began is over.
+    o.run_jobs();
     let jobs = |o: &Opened<'_>| o.rt.metrics().num_alive_tasks();
     let before = jobs(&o);
     o.cx.simulate_keystrokes("left");
