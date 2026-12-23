@@ -111,6 +111,8 @@ pub(crate) enum ModalKind {
     WhatsNew,
     CrashReport,
     Welcome,
+    KeepOut,
+    KeptOut,
 }
 
 /// A panel over the chat (search, account). Clicking outside or Escape closes it.
@@ -213,6 +215,7 @@ pub struct Shell {
     pub(crate) remind_unless_replied: bool,
     /// The open channel you marked unread: it isn't marked read again while you stay.
     pub(crate) kept_unread: Option<ChannelId>,
+    pub(crate) catch_up: crate::catch_up::CatchUp,
     /// Around the channel's composer and the thread's: whether the keys are inside.
     pub(crate) composer_focus: FocusHandle,
     pub(crate) thread_composer_focus: FocusHandle,
@@ -341,9 +344,15 @@ pub struct Shell {
     pub(crate) voice_messages: crate::voice_message::VoiceMessages,
     /// Local copies of messages' files, as fetched.
     pub(crate) local_files: HashMap<AttachmentId, LocalFile>,
+    /// The moving pictures here, as far as they've played.
+    pub(crate) pictures: crate::gif_play::Pictures,
     /// Local copies of profile pictures and banners, as fetched.
     pub(crate) profile_images: ProfileImages,
     pub(crate) channel_members: crate::details::ChannelMembers,
+    /// What the details panel says of the open channel.
+    pub(crate) going_on: crate::details::GoingOn,
+    /// How long each Join has shown there.
+    pub(crate) details_joins: HashMap<ChannelId, crate::ui::steady::Steady>,
     /// The open channel's workspace's roles, for deleting others' messages.
     pub(crate) member_roles: crate::member_roles::MemberRoles,
     /// Who the private voice rooms are for.
@@ -433,6 +442,8 @@ pub struct Shell {
     /// (`watch_and_talk.rs`).
     pub(crate) only_picture: bool,
     pub(crate) chat_beside: bool,
+    /// The window is wide enough for the chat and a thread beside it (`thread_panel.rs`).
+    pub(crate) room_for_both: bool,
     /// Who just joined your call, and the side panel just opened (`small_moves.rs`).
     pub(crate) stepped_in: crate::small_moves::SteppedIn,
     pub(crate) side_panel: crate::small_moves::SidePanel,
@@ -506,6 +517,7 @@ impl Shell {
                 } else {
                     this.let_go_of_talk_key();
                     this.note_mentions_seen();
+                    this.look_when_away(cx);
                 }
                 this.mark_seen_if_watching(cx);
             }),
@@ -604,6 +616,7 @@ impl Shell {
             remind_unless_replied: false,
             row_menu_keys: crate::ui::menu::MenuState::new(cx),
             kept_unread: None,
+            catch_up: crate::catch_up::CatchUp::new(cx),
             composer_focus: cx.focus_handle(),
             thread_composer_focus: cx.focus_handle(),
             workspace_menu: crate::ui::menu::ContextMenu::new(cx),
@@ -684,8 +697,11 @@ impl Shell {
             sending: HashSet::new(),
             voice_messages,
             local_files: HashMap::new(),
+            pictures: Default::default(),
             profile_images: ProfileImages::default(),
             channel_members: Default::default(),
+            going_on: Default::default(),
+            details_joins: HashMap::new(),
             member_roles: Default::default(),
             room_members: Default::default(),
             person_dragging: None,
@@ -722,6 +738,7 @@ impl Shell {
             keys_before_enlarged: None,
             only_picture: false,
             chat_beside: false,
+            room_for_both: true,
             stepped_in: Default::default(),
             side_panel: Default::default(),
             call_card_folded: false,
@@ -915,6 +932,7 @@ impl Shell {
                 if self.channel == Some(channel_id) {
                     self.refresh_list();
                     self.refresh_forum();
+                    self.going_on_changed(cx);
                     self.mark_seen_if_watching(cx);
                 }
                 // Its root, or reactions on its replies, may have changed.
@@ -985,6 +1003,7 @@ impl Shell {
             }
             // The sidebar's Friends and the open Friends page.
             Some(ClientEvent::FriendsChanged) => self.friends_changed(cx),
+            Some(ClientEvent::Waved { from, answers }) => self.waved(from, answers, cx),
             // Settings › Account follows the list itself, while it's open; a new one is
             // asked about after any event (`passkey_added.rs`).
             Some(ClientEvent::PasskeysChanged) => {}
@@ -995,6 +1014,7 @@ impl Shell {
                 self.observe_sounds(cx);
                 self.tell_of_move(cx);
                 self.load_roles_in_voice(cx);
+                self.friends_moved(cx);
                 self.forget_unwatched_videos(cx);
                 self.camera_dialog_follows_call(cx);
             }
@@ -1027,6 +1047,8 @@ impl Shell {
                 self.observe_sounds(cx);
                 self.notify_rings(cx);
             }
+            // Signs beside people in voice and their menu read it while rendering.
+            Some(ClientEvent::PersonVolumesChanged) => {}
             // Settings' Voice page reads the devices, noise suppression and whether voices
             // are evened out while rendering: redraw it if open.
             Some(
@@ -1154,7 +1176,7 @@ impl Shell {
     }
 
     /// Every channel and conversation in the sidebar.
-    fn known_channels(&self) -> impl Iterator<Item = ChannelId> + '_ {
+    pub(crate) fn known_channels(&self) -> impl Iterator<Item = ChannelId> + '_ {
         self.workspaces
             .iter()
             .flat_map(|w| w.channels.iter().map(|c| c.id))
@@ -1203,6 +1225,7 @@ impl Shell {
     /// Have `channel` open, under a page if one is.
     fn show_channel(&mut self, channel: ChannelId, cx: &mut Context<Self>) {
         self.gone = None;
+        self.deck_follows(channel);
         if self.channel != Some(channel) {
             self.swap_drafts(self.channel, channel, cx);
         }
@@ -1241,8 +1264,6 @@ impl Shell {
         (self.composer.input).update(cx, |input, cx| input.set_placeholder(placeholder, cx));
         self.highlighted = None;
         self.loading_older = false;
-        // An edit belongs to the channel being left.
-        self.editing = None;
         match crate::views::take_or_open(
             &mut self.views,
             channel,
@@ -1266,6 +1287,9 @@ impl Shell {
                 self.list_error = None;
                 self.return_to_place(channel);
                 self.note_new_after(channel);
+                if self.is_dealt(channel) {
+                    self.kept_unread = Some(channel);
+                }
                 self.mark_seen_if_watching(cx);
             }
             Err(e) => {
@@ -1282,11 +1306,14 @@ impl Shell {
 
     /// Put away what belongs to the channel being left.
     pub(crate) fn leave_place(&mut self, cx: &mut Context<Self>) {
+        // An edit belongs to the channel being left.
+        self.editing = None;
         // A thread is under one channel (a reply and files stay with the draft).
         self.leave_thread(cx);
         self.let_boxes_rest();
         self.drop_problem();
         self.writing_in = ComposeTarget::Channel;
+        self.pictures.forget();
         self.hovered_row = None;
         self.over_toolbar = None;
         self.row_menu = None;
@@ -1408,6 +1435,7 @@ impl Shell {
         use crate::escape::Layer;
         match layer {
             Layer::Panel => self.modal.is_some(),
+            Layer::CatchUp => self.catching_up_in_view(),
             Layer::ImageViewer => self.image_viewer.is_some(),
             Layer::Actions => self.actions.is_some(),
             Layer::StatusMenu => self.status_menu.is_open() || self.status_editor.is_some(),
@@ -2010,6 +2038,7 @@ impl Shell {
             Command::Members => self.open_members(window, cx),
             Command::WelcomePage => self.open_welcome(window, cx),
             Command::Activity => self.open_activity(window, cx),
+            Command::CatchUp => self.catch_up(window, cx),
             Command::Mentions => self.open_mentions(window, cx),
             Command::Saved => self.open_saved(window, cx),
             Command::Pins => self.open_pins(window, cx),
@@ -3059,6 +3088,7 @@ impl Render for Shell {
                         .collect();
                 self.keep_peace_ticking(cx);
                 let header = self.render_header(cx);
+                let catch_up = self.render_catch_up(cx);
                 let sharing_bar = self.render_sharing_bar(cx);
                 let camera_note = self.render_camera_note(cx);
                 let effect_note = self.render_camera_effect_note(cx);
@@ -3119,7 +3149,7 @@ impl Render for Shell {
                     }
                     Some(_) => (None, None),
                     // No room for both: the thread is where the chat was.
-                    None if self.thread_covers_the_chat(window) => {
+                    None if self.thread_covers_the_chat() => {
                         let style = StyleRefinement::default().flex_1().w_full().min_h_0();
                         (Some(vec![place(&sections.side, style, window)]), None)
                     }
@@ -3156,6 +3186,8 @@ impl Render for Shell {
                             .map(|d| {
                                 if let Some(page) = self.activity_page() {
                                     d.children(banner).child(page.clone())
+                                } else if let Some(end) = self.render_caught_up(cx) {
+                                    d.children(banner).child(end)
                                 } else if let Some(open) = &self.requests {
                                     d.children(banner)
                                         .children(self.render_back_bar(cx))
@@ -3174,11 +3206,13 @@ impl Render for Shell {
                                 } else if let Some(large) = enlarged {
                                     d.children((!alone).then_some(header))
                                         .children(banner)
+                                        .children(catch_up)
                                         .child(large)
                                         .children(under_picture)
                                 } else {
                                     d.child(header)
                                         .children(banner)
+                                        .children(catch_up)
                                         .children(stage)
                                         .children(chat.into_iter().flatten())
                                 }

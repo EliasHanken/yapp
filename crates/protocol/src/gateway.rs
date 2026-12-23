@@ -231,6 +231,11 @@ pub enum ServerFrame {
     /// devices that speak it, and never to tell you a request of yours was declined.
     #[serde(rename = "friends.changed")]
     FriendsChanged,
+    /// Your friend `from` waves at you (`waves.v1`). To your own devices, and not while
+    /// you set Do Not Disturb. It's for now only: a device that isn't connected never
+    /// hears of it.
+    #[serde(rename = "friend.waved")]
+    FriendWaved { from: UserId },
     /// What needs you changed (`inbox.v1`): a message came to need you, or one was
     /// finished, put back, or left, here or on another device. Read the list again
     /// (`GET /v1/inbox`), at most once a second. Sent only to your own devices that speak
@@ -481,6 +486,7 @@ const KNOWN_SERVER_FRAMES: &[&str] = &[
     "reminders.changed",
     "dm_requests.changed",
     "friends.changed",
+    "friend.waved",
     "inbox.changed",
     "passkeys.changed",
     "account.export",

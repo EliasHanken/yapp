@@ -107,6 +107,8 @@ async fn fixture_in(dir: tempfile::TempDir) -> Fx {
                 everyone_moves: false,
                 may_start_rooms: false,
                 link_cards_off: false,
+                kept_out: Vec::new(),
+                tone: Default::default(),
             }],
             vec![],
         )
@@ -606,6 +608,26 @@ async fn others_messages_after_a_seq_come_newest_first_without_yours_or_deleted_
 }
 
 #[tokio::test]
+async fn which_of_some_messages_were_deleted_is_one_question() {
+    let f = fixture().await;
+    let a = user("a");
+    let (kept, mut gone, mut other) = (
+        msg(f.x, 1, &a, "kept"),
+        msg(f.x, 2, &a, ""),
+        msg(f.y, 3, &a, ""),
+    );
+    (gone.deleted, other.deleted) = (true, true);
+    let asked = [kept.id, gone.id, MessageId::new()];
+    let only = [gone.id].into();
+    f.cache
+        .apply_messages(vec![kept, gone, other])
+        .await
+        .unwrap();
+    assert_eq!(f.cache.deleted_among(&asked).unwrap(), only);
+    assert!(f.cache.deleted_among(&[]).unwrap().is_empty());
+}
+
+#[tokio::test]
 async fn upsert_removing_channel_purges_its_messages() {
     let f = fixture().await;
     let a = user("a");
@@ -641,6 +663,8 @@ async fn upsert_removing_channel_purges_its_messages() {
                 everyone_moves: false,
                 may_start_rooms: false,
                 link_cards_off: false,
+                kept_out: Vec::new(),
+                tone: Default::default(),
             }],
             vec![],
         )
@@ -690,6 +714,8 @@ async fn a_mute_whose_time_has_passed_reads_as_none() {
                 channels: vec![chan(f.x, "x", Some(later)), chan(f.y, "y", Some(past))],
                 may_start_rooms: false,
                 link_cards_off: false,
+                kept_out: Vec::new(),
+                tone: Default::default(),
             }],
             vec![],
         )
@@ -1535,6 +1561,8 @@ async fn a_draft_is_kept_per_channel_until_cleared_or_the_channel_goes() {
         everyone_moves: false,
         may_start_rooms: false,
         link_cards_off: false,
+        kept_out: Vec::new(),
+        tone: Default::default(),
     };
     f.cache.upsert_directory(vec![ws], vec![]).await.unwrap();
     assert_eq!(

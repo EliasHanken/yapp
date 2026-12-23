@@ -133,6 +133,29 @@ mockup's colour keeps its other jobs:
   place, a reaction's number rolls, someone joining a call steps in, a side panel slides
   from its edge. Each is under a fifth of a second, plays once, and never for what was
   there already or with reduced motion on. A new one takes its timing from there.
+- The details panel answers "what's going on here?": who's in voice nearby, what's pinned,
+  the latest files and links, apps' cards, then people. It keeps still: what comes while
+  you're here waits for "Show new", or for you to look at another window (then at most
+  every half a minute).
+- Catch up deals what's unread one conversation at a time, people first. It's a button you
+  choose, never how the app opens, and has no streaks or scores. Nothing dealt counts as
+  read before you say Done, or answer. Its letters are keys on the strip only, once per
+  press; after a reply the caret stays in the message box, and Escape goes to the strip.
+  "All caught up" is never said while something new waits.
+- The Friends page sorts by what people are up for: in a room you can drop in on, around,
+  away. Drop in opens a microphone, so it goes by `ui::steady` and only ever to the room
+  its button showed. Rows move as people come and go; the keys stay with the person they
+  were on. A wave makes no sound and no notification, waits an hour for its answer, and isn't passed on to someone who set Do
+  Not Disturb. Calling and ending a friendship are in the ⋯ menu.
+- Where the caret goes: a click on a channel or conversation puts it in the message box
+  there; a click on a button leaves it where it was (`ui::focus::reachable`). Someone going
+  by Tab keeps their place, and nothing takes the caret out of a dialog, an edit or a
+  thread's reply box that stays open.
+- Tone: a workspace is Focus, Mixed or Play, and anyone may choose their own in Settings.
+  It changes four things and nothing else: whether GIFs play by themselves (never, once,
+  always), whether GIFs and stickers have buttons by the message box, how big a lone emoji
+  is, and how a poll's end is shown. Layout, colours and what you may do are the same in
+  all three. Something new that moves by itself goes by it (`tone.rs`, `gif_play.rs`).
 - Every view has empty, loading, error, offline and permission-denied states. No
   misleading disabled controls in demos.
 

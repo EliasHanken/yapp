@@ -12,7 +12,8 @@
 //!
 //! A track can also be in the room as far as the SDK knows, and not as far as the media
 //! server does. So after each reconnect, [`reception`] looks whether the server receives
-//! it; one that isn't goes out, and is brought back the same way.
+//! it; one that isn't goes out, and is brought back the same way. If even that one isn't
+//! sent, the connection is stuck, and a new one takes its place ([`FreshStarts`]).
 //!
 //! What's brought back is a new track of the same sound ([`Microphone::renew`]). The one
 //! before is closed for good, and goes out if the SDK still puts it back late: others
@@ -27,6 +28,7 @@ use tokio::sync::Notify;
 use tokio::time::Instant;
 use yapp_client_core::call::{CallEvent, CallEvents, MicrophoneState};
 
+use super::fresh_start::{FreshStarts, Next};
 use super::{microphone_publish_options, set_chain};
 use crate::noise::Chain;
 use crate::reception::{self, Numbers, Reception, Unanswered};
@@ -67,6 +69,7 @@ pub(super) struct Microphone {
     unseen: Arc<AtomicBool>,
     /// For the connection there is now.
     pub(super) unanswered: Arc<Mutex<Unanswered>>,
+    pub(super) fresh_starts: Arc<FreshStarts>,
 }
 
 /// The track that is your microphone now, and how it is to be.
@@ -118,6 +121,7 @@ impl Microphone {
             look: Arc::default(),
             unseen: Arc::default(),
             unanswered: Arc::default(),
+            fresh_starts: Arc::default(),
         };
         microphone.send(send);
         microphone
@@ -236,14 +240,16 @@ impl Microphone {
     async fn stands(&self, room: &Room) -> Standing {
         self.unseen.store(false, Ordering::SeqCst);
         let session = room.local_participant().sid();
-        let sent = || async {
-            let stats = room.get_stats().await.ok()?;
-            let there = self.standing(room) == Standing::InTheRoom
-                && room.local_participant().sid() == session;
-            there.then(|| Numbers::of(&stats.publisher_stats, &self.lock().id()))
-        };
+        let sent = || self.numbers(room, &session);
+        // Muted when that was found out: now it's missed.
+        if self.fresh_starts.is_stuck(&session)
+            && self.lock().sending
+            && sent().await.is_some_and(|now| now.lineless)
+        {
+            return self.without_a_line(room, &session).await;
+        }
         match reception::watch(sent, &self.unanswered).await {
-            Reception::Received => {}
+            Reception::Received => self.fresh_starts.received(),
             Reception::Unknown => {
                 let there = self.standing(room) == Standing::InTheRoom;
                 self.unseen.store(there, Ordering::SeqCst);
@@ -252,6 +258,39 @@ impl Microphone {
                 tracing::warn!("the media server doesn't receive the microphone");
                 self.take_out(room, |_| true).await;
                 tokio::time::sleep(UNTIL_GONE).await;
+            }
+            Reception::NotSent => return self.without_a_line(room, &session).await,
+        }
+        self.standing(room)
+    }
+
+    /// What's sent of it in this `session`; `None` if it isn't in `room` or that's over.
+    async fn numbers(&self, room: &Room, session: &ParticipantSid) -> Option<Numbers> {
+        let stats = reception::numbers_of(room).await?;
+        let there = self.standing(room) == Standing::InTheRoom
+            && room.local_participant().sid() == *session;
+        there.then(|| Numbers::of(&stats, &self.lock().id()))
+    }
+
+    /// It's in `room`, and has no line to the server in this `session`.
+    async fn without_a_line(&self, room: &Room, session: &ParticipantSid) -> Standing {
+        // First, so an unmute from here on is looked at.
+        self.unseen.store(true, Ordering::SeqCst);
+        let sends = || self.lock().sending;
+        match self.fresh_starts.next(session, sends()) {
+            Next::WaitForUnmute => {}
+            Next::PublishAgain | Next::GiveUp => {
+                tracing::warn!("the microphone isn't sent");
+                self.take_out(room, |_| true).await;
+            }
+            Next::Reconnect(pause) => {
+                tokio::time::sleep(pause).await;
+                // A slow server may have given it one meanwhile: then people hear you.
+                let numbers = self.numbers(room, session).await;
+                let still = numbers.is_some_and(|now| now.lineless) && sends();
+                if still && self.fresh_starts.reconnect(room).await {
+                    return Standing::Away;
+                }
             }
         }
         self.standing(room)

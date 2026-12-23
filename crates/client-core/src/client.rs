@@ -1,5 +1,6 @@
 //! The public client API that UIs and the CLI use.
 
+use std::collections::HashSet;
 use std::net::IpAddr;
 use std::ops::RangeInclusive;
 use std::path::{Path, PathBuf};
@@ -270,6 +271,9 @@ pub enum ClientEvent {
     /// Your choice to make everyone equally loud changed (see
     /// [`ClientHandle::even_voices`]).
     EvenVoicesChanged,
+    /// How loud someone is for you changed, or whether you've muted them for yourself
+    /// (see [`ClientHandle::person_volume`]).
+    PersonVolumesChanged,
     /// Your own screen share started, stopped or changed (see
     /// [`ClientHandle::screen_share`]).
     ShareChanged,
@@ -341,6 +345,12 @@ pub enum ClientEvent {
     /// by the other person), or the lists were fetched on connecting. Read them with
     /// [`ClientHandle::friend_lists`].
     FriendsChanged,
+    /// The friend `from` waves at you. `answers`: it answers a wave of yours, so it wants
+    /// none back.
+    Waved {
+        from: UserId,
+        answers: bool,
+    },
     /// Your passkeys changed (`passkeys.v1`): one was added, named, used or removed, here
     /// or on another device, or the list was read for the first time. Read them with
     /// [`ClientHandle::passkeys`]; [`ClientHandle::take_passkeys_added`] says whether to
@@ -769,7 +779,10 @@ impl ClientHandle {
             peace: Default::default(),
             welcome: Default::default(),
             rooms: Default::default(),
+            tones: Default::default(),
+            waves: Default::default(),
             link_cards: Default::default(),
+            kept_out: Default::default(),
             scheduled: Default::default(),
             reminders: Default::default(),
             voice: Default::default(),
@@ -781,6 +794,7 @@ impl ClientHandle {
             server_threads: Default::default(),
             server_threads_also: Default::default(),
             server_timed_mute: Default::default(),
+            server_files_and_links: Default::default(),
             server_mark_unread: Default::default(),
             server_thread_follows: Default::default(),
             server_forward: Default::default(),
@@ -913,6 +927,11 @@ impl ClientHandle {
     /// The cached message with server id `id`.
     pub fn message(&self, id: MessageId) -> Result<Option<MessageView>> {
         self.shared.cache.message(id)
+    }
+
+    /// Which of `messages` were deleted, as this device knows.
+    pub fn deleted_among(&self, messages: &[MessageId]) -> Result<HashSet<MessageId>> {
+        self.shared.cache.deleted_among(messages)
     }
 
     /// The cached message at row `local_id`, sent or not.

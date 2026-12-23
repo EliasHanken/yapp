@@ -279,6 +279,7 @@ fn a_setting_is_found_by_the_words_people_use() {
         ("undo send", Messages, "Undo Send"),
         ("unsend", Messages, "Undo Send"),
         ("dark mode", Appearance, "Theme"),
+        ("autoplay", Appearance, "Tone"),
         ("ptt", Voice, "Mode"),
         ("push to talk", Voice, "Mode"),
         ("2fa", Account, "Two-step sign-in"),

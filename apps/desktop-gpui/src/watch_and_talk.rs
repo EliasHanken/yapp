@@ -88,9 +88,11 @@ impl Shell {
             && (self.enlarged_share_here().is_some() || self.enlarged_camera_here().is_some())
     }
 
-    /// Before drawing: whether the chat is in sight beside something large, and no
-    /// picture alone once there is none, so the next one opens with everything around it.
+    /// Before drawing: whether the chat is in sight beside something large and has room
+    /// beside a thread, and no picture alone once there is none, so the next one opens
+    /// with everything around it.
     pub(crate) fn settle_watching(&mut self, window: &Window) {
+        self.room_for_both = self.thread_beside_the_chat(window).is_some();
         self.only_picture = self.picture_alone();
         self.chat_beside = match self.chat_while_watching(window) {
             Some(Chat::Beside(_)) => self.thread.is_none(),

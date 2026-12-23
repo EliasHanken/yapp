@@ -51,10 +51,12 @@ pub(crate) enum Layer {
     Highlight,
     /// An answer only you see, above an empty composer: the newest goes.
     AnswerCard,
+    /// Catching up on what's unread (`catch_up.rs`).
+    CatchUp,
 }
 
 impl Layer {
-    const TOP_FIRST: [Layer; 25] = [
+    const TOP_FIRST: [Layer; 26] = [
         Layer::Carried,
         Layer::Confirm,
         Layer::Panel,
@@ -80,6 +82,7 @@ impl Layer {
         Layer::Selection,
         Layer::Highlight,
         Layer::AnswerCard,
+        Layer::CatchUp,
     ];
 
     /// Whether it's something the composer holds (what's being written, or about to
@@ -116,9 +119,13 @@ impl Shell {
     }
 
     /// Whether the open channel's messages are out of sight: behind any of those, under a
-    /// page, or with something enlarged in their place. Nothing there is read meanwhile.
+    /// page, or with something enlarged or a thread in their place. Nothing there is read
+    /// meanwhile.
     pub(crate) fn channel_covered(&self, cx: &gpui::App) -> bool {
-        self.window_covered() || self.page_open() || self.is_open(Layer::EnlargedShare, cx)
+        self.window_covered()
+            || self.page_open()
+            || self.thread_covers_the_chat()
+            || self.is_open(Layer::EnlargedShare, cx)
     }
 
     /// Give the keys back to what had them before a share or camera was enlarged, once
@@ -196,6 +203,7 @@ impl Shell {
             Layer::AnswerCard => {
                 self.dismiss_newest_card();
             }
+            Layer::CatchUp => self.leave_catch_up(window, cx),
         }
         cx.notify();
     }

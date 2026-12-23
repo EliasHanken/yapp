@@ -28,6 +28,7 @@ use yapp_protocol::welcome::{
 
 use crate::app::AppState;
 use crate::auth::AuthedSession;
+use crate::authz;
 use crate::error::AppError;
 use crate::finish::to_the_end;
 use crate::http::{json_error, parse_id};
@@ -93,6 +94,13 @@ pub(crate) async fn apply_template(
             .execute(&mut *tx)
             .await?;
     }
+    if !template.tone.is_default() {
+        sqlx::query("UPDATE workspaces SET tone = $2 WHERE id = $1")
+            .bind(workspace.as_uuid())
+            .bind(template.tone.as_str())
+            .execute(&mut *tx)
+            .await?;
+    }
     if !template.rules.is_empty() {
         // Stored as parsed, so saving them unchanged later isn't a new version.
         let rules = Rules::parse(template.rules)
@@ -149,14 +157,17 @@ pub async fn welcome(
     .bind(viewer.as_uuid())
     .fetch_one(&mut *conn)
     .await?;
-    // Only public channels: one made private since it was suggested isn't shown.
-    let suggested: Vec<(Uuid, String, String)> = sqlx::query_as(
+    // Only public channels: one made private since it was suggested isn't shown. Nor is
+    // one someone keeps them out of.
+    let suggested: Vec<(Uuid, String, String)> = sqlx::query_as(concat!(
         "SELECT c.id, c.name, c.topic FROM welcome_channels wc \
          JOIN channels c ON c.id = wc.channel_id \
-         WHERE wc.workspace_id = $1 AND c.workspace_id = $1 AND c.kind = 'public' \
-         ORDER BY wc.position",
-    )
+         WHERE wc.workspace_id = $1 AND c.workspace_id = $1 AND c.kind = 'public' AND ",
+        authz::readable_predicate!("$2"),
+        " ORDER BY wc.position",
+    ))
     .bind(workspace.as_uuid())
+    .bind(viewer.as_uuid())
     .fetch_all(&mut *conn)
     .await?;
     let version = u32::try_from(row.rules_version).unwrap_or(0);

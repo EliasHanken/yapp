@@ -671,6 +671,11 @@ impl LoginLimiter {
         }
     }
 
+    /// Forget every attempt of `key`: what it was held back for is over.
+    pub fn forget(&self, key: &str) {
+        self.lock().windows.remove(key);
+    }
+
     fn lock(&self) -> std::sync::MutexGuard<'_, Keys> {
         self.keys.lock().unwrap_or_else(|p| p.into_inner())
     }

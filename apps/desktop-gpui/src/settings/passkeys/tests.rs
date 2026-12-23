@@ -286,6 +286,49 @@ fn a_row_says_when_it_was_added_and_used() {
     assert_eq!(line(Some(before)), "Added 22 Dec 2026 · used 2 Jan 2027");
 }
 
+/// What Tab reaches from where the keys are, one press after another.
+fn tabbed(p: &mut Page, presses: usize) -> Vec<String> {
+    let next = |_| {
+        p.cx.simulate_keystrokes("tab");
+        let tree = a11y_tree::tree(p.cx);
+        let on = (tree.nodes.iter()).find(|n| Some(&n.key) == tree.focus.as_ref());
+        on.and_then(|n| n.label.clone()).unwrap_or_default()
+    };
+    (0..presses).map(next).collect()
+}
+
+/// Each step opens with the keys in its field, and Tab goes on in the order it's drawn.
+#[gpui::test]
+fn tab_goes_through_each_step_in_order(cx: &mut TestAppContext) {
+    let mut p = page(cx, vec![passkey("Desk")]);
+    let desk = p.on(|p, _, _| p.list.loaded().unwrap()[0].id);
+    p.on(|p, window, cx| p.open(Step::Password, window, cx));
+    assert_eq!(tabbed(&mut p, 2), ["Continue", "Cancel"]);
+    p.cx.simulate_keystrokes("shift-tab shift-tab");
+    p.cx.simulate_input("secret");
+    let typed = p.on(|p, _, cx| p.password.read(cx).text().to_owned());
+    assert_eq!(typed, "secret", "and back to the field");
+
+    p.on(|p, window, cx| {
+        p.needs_code = true;
+        p.open(Step::Password, window, cx)
+    });
+    assert_eq!(tabbed(&mut p, 3), ["Two-step code", "Continue", "Cancel"]);
+    p.on(|p, window, cx| {
+        p.open(
+            Step::Name {
+                id: desk,
+                new: true,
+            },
+            window,
+            cx,
+        )
+    });
+    assert_eq!(tabbed(&mut p, 3), ["Save", "Not now", "Remove it"]);
+    p.on(|p, window, cx| p.open(Step::Remove(desk), window, cx));
+    assert_eq!(tabbed(&mut p, 2), ["Remove", "Cancel"]);
+}
+
 /// Before the app has connected since it was opened, it doesn't know whether there are any.
 #[gpui::test]
 fn a_password_change_waits_until_its_known_whether_there_are_any(cx: &mut TestAppContext) {

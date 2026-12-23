@@ -13,7 +13,7 @@ use gpui::{
 use yapp_client_core::commands::{POLL, apps_of, args_of};
 use yapp_client_core::composer::Visual;
 use yapp_client_core::format::Format;
-use yapp_domain::InstallationId;
+use yapp_domain::{InstallationId, Tone};
 
 use crate::command_chip::key_hint;
 use crate::composer::{ComposeTarget, actions_button, send_button};
@@ -32,6 +32,7 @@ pub(crate) enum Add {
     Upload,
     Poll,
     Gif,
+    Sticker,
     CodeBlock,
     /// What has a button of its own where there's room: `@`, the emoji picker, the Aa menu.
     Mention,
@@ -102,7 +103,7 @@ enum Room {
     All,
     /// Without the key hint.
     NoHint,
-    /// And ⌘J and "Scheduled (n)" without their words.
+    /// And ⌘J and "Scheduled (n)" without their words, and Play's GIF and sticker buttons.
     Icons,
     /// And Send without its word: the arrow alone.
     Arrow,
@@ -146,6 +147,8 @@ impl Shell {
             .filter(|_| room < Room::NoHint);
         let folded = room >= Room::OnePlus;
         let send_in_words = room < Room::Arrow;
+        // They're in the + menu too.
+        let fun = room < Room::Icons && self.fun_within_reach(target);
         let add = match folded {
             true => "Add, mention or format",
             false => "Add a file, poll or GIF",
@@ -220,6 +223,22 @@ impl Shell {
                         },
                     )),
                 )
+                .children(fun.then(|| {
+                    tool("composer-gif", Icon::Gif, "GIF", None).on_click(cx.listener(
+                        move |this, _, window, cx| {
+                            this.writing_in = target;
+                            this.open_gif_picker_for(EmojiTarget::Composer(target), window, cx)
+                        },
+                    ))
+                }))
+                .children(fun.then(|| {
+                    tool("composer-sticker", Icon::Sticker, "Sticker", None).on_click(cx.listener(
+                        move |this, _, window, cx| {
+                            this.writing_in = target;
+                            this.open_sticker_picker(window, cx)
+                        },
+                    ))
+                }))
                 .child(
                     div()
                         .relative()
@@ -269,6 +288,12 @@ impl Shell {
     ) {
         self.start_mention(target, cx);
         self.focus_composer_of(target, window, cx);
+    }
+
+    /// Whether GIFs and stickers have buttons of their own: in Play, by the channel's
+    /// message box. They're in the + menu everywhere.
+    fn fun_within_reach(&self, target: ComposeTarget) -> bool {
+        target == ComposeTarget::Channel && self.tone_here() == Tone::Play
     }
 
     fn toggle_add_menu(
@@ -331,6 +356,7 @@ impl Shell {
                 self.open_command_form(target, POLL, &typed, cx);
             }
             Add::Gif => self.open_gif_picker_for(EmojiTarget::Composer(target), window, cx),
+            Add::Sticker => self.open_sticker_picker(window, cx),
             Add::CodeBlock => {
                 if let Some(composer) = self.composer(target) {
                     (composer.input).update(cx, |input, cx| input.code_block(cx));
@@ -399,12 +425,20 @@ impl Shell {
                     .icon(Icon::Poll)
                     .hint("/poll"),
             )
-            .item(MenuItem::new(Add::Gif, "GIF").icon(Icon::Gif).hint("/gif"))
-            .item(
-                MenuItem::new(Add::CodeBlock, "Code block")
-                    .icon(Icon::Code)
-                    .hint("```"),
+            .item(MenuItem::new(Add::Gif, "GIF").icon(Icon::Gif).hint("/gif"));
+        // A sticker goes into the channel at once; a thread has none.
+        if self.tools_for == ComposeTarget::Channel {
+            menu = menu.item(
+                MenuItem::new(Add::Sticker, "Sticker")
+                    .icon(Icon::Sticker)
+                    .hint("/sticker"),
             );
+        }
+        menu = menu.item(
+            MenuItem::new(Add::CodeBlock, "Code block")
+                .icon(Icon::Code)
+                .hint("```"),
+        );
         if with_tools {
             menu = menu
                 .item(

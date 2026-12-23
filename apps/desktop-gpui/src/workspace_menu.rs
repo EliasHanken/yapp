@@ -21,6 +21,8 @@ use crate::ui::menu::{Menu, MenuEvent, MenuItem, ShowMenu};
 /// Something to do with the workspace, chosen from its menu.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Action {
+    /// What's unread, everywhere, one conversation at a time.
+    CatchUp,
     MarkRead,
     InvitePeople,
     NewChannel,
@@ -47,7 +49,7 @@ fn actions(f: &Facts) -> Vec<Vec<Action>> {
     use Action::*;
     let manages = f.role.manages_channels();
     let groups = [
-        f.unread.then_some(vec![MarkRead]),
+        f.unread.then_some(vec![CatchUp, MarkRead]),
         manages.then_some(vec![InvitePeople, NewChannel]),
         Some(match f.welcome {
             true => vec![Members, Welcome],
@@ -74,6 +76,7 @@ fn menu(name: &str, f: &Facts) -> Menu<Action> {
 
 fn item(action: Action, f: &Facts) -> MenuItem<Action> {
     let (glyph, label) = match action {
+        Action::CatchUp => (Icon::Show, "Catch up"),
         Action::MarkRead => (Icon::Check, "Mark all as read"),
         Action::InvitePeople => (Icon::Invites, "Invite people"),
         Action::NewChannel => (Icon::Add, "New channel"),
@@ -183,6 +186,7 @@ impl Shell {
             return;
         };
         match action {
+            Action::CatchUp => self.catch_up(window, cx),
             Action::MarkRead => self.mark_workspace_read(cx),
             Action::InvitePeople => self.invite_people(ix, window, cx),
             Action::NewChannel => self.new_channel(window, cx),
@@ -285,7 +289,10 @@ mod tests {
             welcome: false,
             ..facts(Role::Member)
         };
-        assert_eq!(actions(&f), [vec![MarkRead], vec![Members], vec![Leave]]);
+        assert_eq!(
+            actions(&f),
+            [vec![CatchUp, MarkRead], vec![Members], vec![Leave]]
+        );
     }
 
     fn rows(o: &mut Opened<'_>) -> Vec<String> {
@@ -317,7 +324,7 @@ mod tests {
         let mut o = open(cx, vec![home], vec![hello]);
         focus_name(&mut o);
         o.press("enter");
-        assert_eq!(rows(&mut o)[0], "Mark all as read");
+        assert_eq!(rows(&mut o)[..2], ["Catch up", "Mark all as read"]);
         o.cx.simulate_keystrokes("escape");
         assert!(rows(&mut o).is_empty());
 
@@ -327,7 +334,7 @@ mod tests {
         o.cx.simulate_keystrokes("escape");
 
         o.press("enter");
-        o.cx.simulate_keystrokes("home enter");
+        o.cx.simulate_keystrokes("home down enter");
         assert!(
             o.until(|s| s.workspaces[0]
                 .channels

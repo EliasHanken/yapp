@@ -20,6 +20,7 @@ use yapp_domain::{ChannelId, DisplayName, InviteId, NewPassword, UserId, Usernam
 use yapp_protocol::http::{AuditAction, InviteDto, UserDto};
 
 use crate::auth::{self, SessionMeta, SessionRow};
+use crate::authz;
 use crate::error::AppError;
 use crate::moderation::{self, BanLock};
 use crate::profiles::user_dto;
@@ -544,10 +545,15 @@ pub async fn join(
             .await?;
         outbox::member_joined(&mut tx, WorkspaceId::from_uuid(workspace), user).await?;
     }
+    // Someone may keep them out of it, from when they were here before.
+    let landing = match landing.map(ChannelId::from_uuid) {
+        Some(channel) => (authz::can_read(&mut tx, user, channel).await?).then_some(channel),
+        None => None,
+    };
     tx.commit().await?;
     Ok(Joined {
         workspace: WorkspaceId::from_uuid(workspace),
-        landing: landing.map(ChannelId::from_uuid),
+        landing,
     })
 }
 
