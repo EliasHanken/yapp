@@ -27,6 +27,7 @@ use yapp_client_core::call::{
 use crate::camera::CameraSender;
 use crate::devices::{self, IfGone, devices_error};
 use crate::even::{EvenVoices, is_voice};
+use crate::gate::{Gate, Gated};
 use crate::headless::{self, Hear, SAMPLE_RATE};
 use crate::meter;
 use crate::noise::{CallNoise, CaptureNoise, Chain, SetChain};
@@ -43,7 +44,7 @@ mod fresh_start;
 mod leaving;
 mod microphone;
 
-use microphone::{Microphone, may_speak};
+use microphone::{InCall, Microphone, may_speak};
 
 /// Opus's ceiling for the microphone, in bits per second. Without one, LiveKit's SDK
 /// sets 48 kbit/s (its MUSIC preset); 64 leaves Opus more bits for the same voice, for
@@ -57,7 +58,7 @@ pub(crate) struct LiveKitCall {
     room: Arc<Room>,
     /// Not in the room where the pass doesn't let us send it: a call to listen in. Getting
     /// it there takes a new connection, with a fresh pass (the server ends this one then).
-    microphone: Microphone,
+    microphone: InCall,
     /// Follows the room's events: what to tell client-core, and how new tracks are heard.
     follower: JoinHandle<()>,
     /// Brings the microphone back if a reconnect lost it.
@@ -126,6 +127,7 @@ impl LiveKitCall {
         voices.set_on(controls.even_voices);
         // For the log line once connected: where a join's time goes on this device.
         let started = Instant::now();
+        let gate = Gate::default();
         let (source, mut devices, headless, control, hook) = match audio {
             Audio::Devices => {
                 // Opening the devices blocks (and may wait on a permission prompt): not on
@@ -134,9 +136,10 @@ impl LiveKitCall {
                     .await
                     .map_err(|e| CallError::Devices(format!("opening them stopped: {e}")))??;
                 // Our processor goes after echo cancellation in what the device module
-                // captures, with gain control after it (libwebrtc's is before).
+                // captures, with gain control after it (libwebrtc's is before), and the gate
+                // last.
                 let (processor, control) = CaptureNoise::new(true);
-                let hook = Hook::install(processor);
+                let hook = Hook::install(Gated::new(processor, gate.clone()));
                 (
                     devices.platform.rtc_source(),
                     Some(devices),
@@ -158,7 +161,7 @@ impl LiveKitCall {
                 (
                     RtcAudioSource::Native(source.clone()),
                     None,
-                    Some((source, headless, processor)),
+                    Some((source, headless, Gated::new(processor, gate.clone()))),
                     control,
                     None,
                 )
@@ -167,9 +170,9 @@ impl LiveKitCall {
         let devices_opened = devices.is_some().then(|| started.elapsed());
         let track = LocalAudioTrack::create_audio_track("microphone", source);
         // Muted before it is published, so a muted join never sends a sound.
-        let microphone = Microphone::new(track.clone(), controls.send);
+        let microphone = InCall(Microphone::new(track.clone(), gate, controls.send));
         let set_chain: SetChain = if devices.is_some() {
-            let microphone = microphone.clone();
+            let microphone = microphone.0.clone();
             Box::new(move |chain| microphone.set_chain(chain))
         } else {
             // Headless: libwebrtc processes nothing; there is nothing to set.
@@ -234,9 +237,9 @@ impl LiveKitCall {
             .as_mut()
             .and_then(|opened| opened.playout.take())
             .map(|follower| playout::watch(follower, events.clone()));
-        let measured = microphone.clone();
+        let measured = microphone.0.clone();
         let meter = meter::watch(move || measured.track(), events.clone());
-        let keeper = tokio::spawn(microphone.clone().keep(room.clone(), events.clone()));
+        let keeper = tokio::spawn(microphone.0.clone().keep(room.clone(), events.clone()));
         let events_for_share = events.clone();
         let sharer = Sharer::new(screens, events_for_share.clone());
         let camera = cameras.map(|cameras| CameraSender::new(cameras, events_for_share));
@@ -254,7 +257,7 @@ impl LiveKitCall {
                 own_volumes: own_volumes.clone(),
             },
             watchers.clone(),
-            microphone.clone(),
+            microphone.0.clone(),
             sent.into_iter().flatten().cloned().collect(),
         ));
         let (platform, at_start) = match devices {
@@ -295,10 +298,7 @@ impl LiveKitCall {
         self.keeper.abort();
         self.meter.abort();
         self.noise_watch.abort();
-        for task in [&self.mouth, &self.watcher, &self.playout]
-            .into_iter()
-            .flatten()
-        {
+        for task in [&self.watcher, &self.playout].into_iter().flatten() {
             task.abort();
         }
         for ear in self
@@ -343,7 +343,7 @@ impl Call for LiveKitCall {
         device: Option<ChosenDevice>,
     ) -> BoxFuture<'static, Result<(), CallError>> {
         let platform = self.devices.clone();
-        let microphone = self.microphone.clone();
+        let microphone = self.microphone.0.clone();
         Box::pin(async move {
             // Headless: there are none to switch.
             let Some(platform) = platform else {
@@ -480,7 +480,9 @@ impl Call for LiveKitCall {
         }
     }
 
+    /// Nothing you say goes out from this call on, before any of the rest is under way.
     fn hang_up(mut self: Box<Self>) -> BoxFuture<'static, ()> {
+        self.microphone.end();
         Box::pin(async move {
             self.stop_tasks();
             leaving::leave(&self.room).await;
@@ -498,6 +500,10 @@ impl Call for LiveKitCall {
 impl Drop for LiveKitCall {
     fn drop(&mut self) {
         self.stop_tasks();
+        // Only now: a device's microphone too goes on until its call has left the room.
+        if let Some(mouth) = &self.mouth {
+            mouth.abort();
+        }
     }
 }
 
@@ -763,7 +769,7 @@ struct Hook {
 static INSTALLED: Mutex<u64> = Mutex::new(0);
 
 impl Hook {
-    fn install(processor: CaptureNoise) -> Hook {
+    fn install(processor: Gated) -> Hook {
         let slot = LkRuntime::instance().pc_factory().capture_post_processor();
         let mut installed = INSTALLED.lock().unwrap_or_else(|p| p.into_inner());
         *installed += 1;
@@ -827,9 +833,13 @@ mod fresh_start_tests;
 #[cfg(test)]
 mod microphone_tests;
 #[cfg(test)]
+mod mute_tests;
+#[cfg(test)]
 mod receiving_tests;
 #[cfg(test)]
 mod reconnect_tests;
+#[cfg(test)]
+mod relay;
 #[cfg(test)]
 mod voices_tests;
 
