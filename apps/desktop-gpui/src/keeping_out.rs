@@ -9,6 +9,8 @@ pub(crate) mod known;
 mod list;
 #[cfg(test)]
 mod shell_tests;
+#[cfg(test)]
+mod undo_tests;
 
 use std::rc::Rc;
 
@@ -25,7 +27,7 @@ use crate::person_menu::MenuPlace;
 use crate::shell::{ModalKind, Shell};
 use crate::ui::toast::OnUndo;
 use dialog::{KeepOutDialog, KeepOutEvent};
-use known::Term;
+use known::{Before, Term};
 use list::{KeptOutEvent, KeptOutList};
 
 /// How long, in minutes, with its label; `None` until they're let back in.
@@ -80,8 +82,6 @@ struct Whom {
     channel: ChannelId,
     /// The channel as it's said: `#general`.
     place: String,
-    /// What kept them out before, where that is known: what Undo puts back.
-    before: Option<Term>,
 }
 
 impl Shell {
@@ -173,9 +173,8 @@ impl Shell {
             user,
             channel,
             place,
-            before: None,
         };
-        self.open_keep_out(whom, window, cx);
+        self.open_keep_out(whom, None, window, cx);
     }
 
     /// Ask how long, from now on, `user` is kept out of `channel`. `term` is what holds now.
@@ -192,62 +191,69 @@ impl Shell {
             user,
             channel,
             place,
-            before: Some(term),
         };
-        self.open_keep_out(whom, window, cx);
+        self.open_keep_out(whom, Some(term), window, cx);
     }
 
-    fn open_keep_out(&mut self, whom: Whom, window: &mut Window, cx: &mut Context<Self>) {
+    fn open_keep_out(
+        &mut self,
+        whom: Whom,
+        now: Option<Term>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let (rt, client, theme) = (self.rt.clone(), self.client.clone(), self.theme);
-        let dialog = cx.new(|cx| KeepOutDialog::new(rt, client, theme, whom, window, cx));
+        let dialog = cx.new(|cx| KeepOutDialog::new(rt, client, theme, whom, now, window, cx));
         let sub = cx.subscribe_in(&dialog, window, |this, _, event, window, cx| {
             this.close_modal(window, cx);
-            if let KeepOutEvent::Done(whom) = event {
-                this.say_kept_out(whom.clone(), cx);
+            if let KeepOutEvent::Done(whom, before) = event {
+                this.say_kept_out(whom.clone(), before.clone(), cx);
             }
         });
         self.open_modal(ModalKind::KeepOut, dialog, sub, window, cx);
     }
 
-    /// They're kept out now: say so, with Undo.
-    fn say_kept_out(&mut self, whom: Whom, cx: &mut Context<Self>) {
+    /// They're kept out now: say so, with Undo if it's known what was `before`.
+    fn say_kept_out(&mut self, whom: Whom, before: Before, cx: &mut Context<Self>) {
         let text = format!(
             "{} is kept out of {}",
             shown_name(&whom.user),
             whom.place.clone()
         );
-        let undo: OnUndo<Self> = Rc::new(move |this, _, cx| match &whom.before {
-            Some(term) => this.keep_out_as_before(whom.clone(), term.clone(), cx),
-            None => this.let_back_in(whom.clone(), cx),
-        });
+        let undo: Option<OnUndo<Self>> = match before {
+            Before::Nothing => Some(Rc::new(move |this, _, cx| {
+                this.let_back_in(whom.clone(), true, cx)
+            })),
+            Before::This(term) => Some(Rc::new(move |this, _, cx| {
+                this.keep_out_as_before(whom.clone(), term.clone(), cx)
+            })),
+            Before::Unknown => None,
+        };
         self.bans_changed(cx);
-        self.show_toast(text, Some(undo), cx);
+        self.show_toast(text, undo, cx);
     }
 
-    /// Let `user`, whose menu said they're kept out of `channel`, back in, with Undo.
+    /// Let `user` back into `channel`, called `place`.
     pub(crate) fn let_back_into(
         &mut self,
         user: UserDto,
         channel: ChannelId,
         place: String,
-        term: Term,
         cx: &mut Context<Self>,
     ) {
         let whom = Whom {
             user,
             channel,
             place,
-            before: Some(term),
         };
-        self.let_back_in(whom, cx);
+        self.let_back_in(whom, false, cx);
     }
 
     /// Keep them out as `term` did, for what is left of it.
     fn keep_out_as_before(&mut self, whom: Whom, term: Term, cx: &mut Context<Self>) {
         let Some(minutes) = term.left(OffsetDateTime::now_utc()) else {
             // It would have ended by now.
-            let before = None;
-            return self.let_back_in(Whom { before, ..whom }, cx);
+            return self.let_back_in(whom, true, cx);
         };
         let (client, channel, user) = (self.client.clone(), whom.channel, whom.user.id);
         let job = (self.rt)
@@ -271,15 +277,22 @@ impl Shell {
         .detach();
     }
 
-    fn let_back_in(&mut self, whom: Whom, cx: &mut Context<Self>) {
+    /// Let them back in. When that `undoes` something there's no Undo of it in turn.
+    fn let_back_in(&mut self, whom: Whom, undoes: bool, cx: &mut Context<Self>) {
         let (client, channel, user) = (self.client.clone(), whom.channel, whom.user.id);
-        let job = (self.rt).spawn(async move { client.let_back_in(channel, user).await });
+        let job = (self.rt).spawn(async move {
+            let before = match undoes {
+                true => Before::Unknown,
+                false => Before::of(&client, channel, user).await,
+            };
+            client.let_back_in(channel, user).await.map(|()| before)
+        });
         cx.spawn(async move |this, cx| {
             let result = job.await;
             let _ = this.update(cx, |this, cx| {
                 let name = shown_name(&whom.user);
                 let line = match result {
-                    Ok(Ok(())) => return this.say_let_back_in(whom, cx),
+                    Ok(Ok(before)) => return this.say_let_back_in(whom, before, cx),
                     Ok(Err(e)) => format!(
                         "{name} is still kept out: {}",
                         errors::user_message(&e, "the server")
@@ -293,10 +306,14 @@ impl Shell {
         .detach();
     }
 
-    /// They're back in: say so, with Undo where what kept them out is known.
-    fn say_let_back_in(&mut self, whom: Whom, cx: &mut Context<Self>) {
+    /// They're back in: say so, with Undo if something kept them out `before`.
+    fn say_let_back_in(&mut self, whom: Whom, before: Before, cx: &mut Context<Self>) {
         let text = format!("{} can read {} again", shown_name(&whom.user), whom.place);
-        let undo = whom.before.clone().map(|term| -> OnUndo<Self> {
+        let term = match before {
+            Before::This(term) => Some(term),
+            Before::Nothing | Before::Unknown => None,
+        };
+        let undo = term.map(|term| -> OnUndo<Self> {
             Rc::new(move |this, _, cx| this.keep_out_as_before(whom.clone(), term.clone(), cx))
         });
         self.bans_changed(cx);

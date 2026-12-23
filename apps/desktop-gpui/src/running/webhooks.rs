@@ -117,6 +117,12 @@ impl WebhooksPage {
         cx.notify();
     }
 
+    /// What's said of a webhook `by` made.
+    #[cfg(test)]
+    pub(super) fn marks_for_tests(&self, by: UserId) -> Option<&'static str> {
+        self.makers.as_ref().and_then(|makers| outlived(by, makers))
+    }
+
     /// The page for `workspace`. Nothing is fetched until it's shown ([`Self::reload`]).
     pub fn new(
         rt: tokio::runtime::Handle,

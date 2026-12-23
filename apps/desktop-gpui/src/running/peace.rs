@@ -55,7 +55,9 @@ pub(super) struct PeaceState {
     filter_word: Entity<TextInput>,
     filter_action: FilterAction,
     /// The note blocked senders see.
-    filter_note: Entity<TextInput>,
+    pub(super) filter_note: Entity<TextInput>,
+    /// The note as the server last said it: the field has something else once you type.
+    kept_note: String,
     /// The time-out being set up: for whom, and for how long.
     timing_out: Option<(UserDto, u32)>,
     timeout_reason: Entity<TextInput>,
@@ -109,6 +111,7 @@ impl PeaceState {
             filter_word: input("A word, or a prefix ending in *", cx),
             filter_action: FilterAction::Block,
             filter_note: input("This message has words this workspace doesn't allow", cx),
+            kept_note: String::new(),
             timing_out: None,
             timeout_reason: input("Why (optional; they don't see it)", cx),
         }
@@ -116,6 +119,15 @@ impl PeaceState {
 }
 
 impl PeaceState {
+    /// The server says the note is `note`: the field follows, unless you're writing there.
+    fn note_arrived(&mut self, note: &str, cx: &mut Context<RunPanel>) {
+        let untouched = self.filter_note.read(cx).text().trim() == self.kept_note.trim();
+        if untouched {
+            self.filter_note.update(cx, |i, cx| i.set_text(note, cx));
+        }
+        self.kept_note = note.to_owned();
+    }
+
     pub(super) fn set_colors(
         &self,
         colors: crate::text_input::InputColors,
@@ -188,8 +200,7 @@ impl RunPanel {
                     Ok((timeouts, held, filter)) => {
                         let p = &mut this.peace;
                         if let Some(Ok(f)) = &filter {
-                            let note = f.note.clone();
-                            p.filter_note.update(cx, |i, cx| i.set_text(&note, cx));
+                            p.note_arrived(&f.note, cx);
                         }
                         standing::fill(&mut p.timeouts, timeouts);
                         standing::fill(&mut p.held, held);

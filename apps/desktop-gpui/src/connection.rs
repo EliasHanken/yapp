@@ -45,9 +45,7 @@ impl Shell {
         if let Some(settings) = self.settings_panel() {
             settings.update(cx, |s, cx| s.connected(cx));
         }
-        if let Some(run) = self.run_panel() {
-            run.update(cx, |r, cx| r.connected(cx));
-        }
+        self.tell_run_panel(cx, |r, cx| r.connected(cx));
         self.look_again(cx);
         if let Some(channel) = self.channel {
             self.load_channel_widgets(channel, cx);

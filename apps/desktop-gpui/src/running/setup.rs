@@ -106,6 +106,11 @@ impl RunPanel {
         let (Some(page), Some(people)) = (&self.setup.webhooks, self.members.loaded()) else {
             return;
         };
+        // A server with roles always has some: they couldn't be fetched, and without them
+        // anyone could look like someone who may not.
+        if self.client.server_has_roles() && self.roles.is_empty() {
+            return;
+        }
         let may = |m: &MemberDto| role_rules::may(m, &self.roles, Power::ManageWebhooks);
         let makers = people.iter().map(|m| (m.user.id, may(m))).collect();
         page.update(cx, |page, cx| page.set_makers(makers, cx));

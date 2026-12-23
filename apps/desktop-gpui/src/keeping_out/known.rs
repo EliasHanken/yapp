@@ -2,6 +2,7 @@
 //! changes, so each menu asks again as it opens, and shows what was last said meanwhile.
 
 use time::OffsetDateTime;
+use yapp_client_core::ClientHandle;
 use yapp_domain::{ChannelId, UserId};
 use yapp_protocol::channel_bans::{ChannelBanDto, KEEP_OUT_MAX_MINUTES, KEEP_OUT_MIN_MINUTES};
 
@@ -14,6 +15,13 @@ pub(crate) struct Term {
 }
 
 impl Term {
+    fn of(ban: &ChannelBanDto) -> Term {
+        Term {
+            until: ban.until,
+            reason: ban.reason.clone(),
+        }
+    }
+
     /// What's left of it at `now`, in the minutes the server takes: `None` once it's over,
     /// `Some(None)` for no end. One about to end lasts the shortest there is.
     pub(super) fn left(&self, now: OffsetDateTime) -> Option<Option<u32>> {
@@ -23,6 +31,32 @@ impl Term {
         let seconds = (until - now).whole_seconds();
         let minutes = u32::try_from(seconds).ok()?.div_ceil(60);
         (minutes > 0).then(|| Some(minutes.clamp(KEEP_OUT_MIN_MINUTES, KEEP_OUT_MAX_MINUTES)))
+    }
+}
+
+/// What kept someone out right before that was changed: what Undo brings back.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum Before {
+    Nothing,
+    This(Term),
+    /// It couldn't be asked, so there's nothing to say what Undo would do.
+    Unknown,
+}
+
+impl Before {
+    /// Ask, as the last thing before the change: the menu may have been open for long.
+    pub(super) async fn of(client: &ClientHandle, channel: ChannelId, user: UserId) -> Before {
+        // What someone else changes between this answer and the change itself is missed.
+        match client.channel_bans(channel).await {
+            Ok(bans) => match bans.iter().find(|ban| ban.user.id == user) {
+                Some(ban) => Before::This(Term::of(ban)),
+                None => Before::Nothing,
+            },
+            Err(e) => {
+                log::warn!("asking what Undo would bring back: {e}");
+                Before::Unknown
+            }
+        }
     }
 }
 
@@ -58,10 +92,7 @@ impl KeptOutHere {
     pub(crate) fn term(&self, channel: ChannelId, user: UserId) -> Option<Term> {
         let mut bans = self.bans.iter().filter(|_| self.channel == Some(channel));
         let ban = bans.find(|ban| ban.user.id == user)?;
-        let term = Term {
-            until: ban.until,
-            reason: ban.reason.clone(),
-        };
+        let term = Term::of(ban);
         term.left(OffsetDateTime::now_utc()).map(|_| term)
     }
 }

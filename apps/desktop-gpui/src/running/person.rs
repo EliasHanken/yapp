@@ -89,8 +89,8 @@ impl RunPanel {
             PersonAction::Remove => self.remove(&user, cx),
             PersonAction::Ban => self.ban(&user, cx),
             PersonAction::LetBackIn => {
-                if let Some((here, term)) = self.kept_out_here(user.id) {
-                    cx.emit(RunEvent::LetBackIn(user, here, term));
+                if let Some((here, _)) = self.kept_out_here(user.id) {
+                    cx.emit(RunEvent::LetBackIn(user, here));
                 }
             }
             PersonAction::KeepOutFor => {

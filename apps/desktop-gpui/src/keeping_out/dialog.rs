@@ -9,6 +9,7 @@ use gpui::{
 };
 use yapp_client_core::ClientHandle;
 
+use super::known::{Before, Term};
 use super::{FOR, Whom, when};
 use crate::blocking::shown_name;
 use crate::errors;
@@ -25,7 +26,7 @@ use crate::ui::problem::problem;
 pub(super) enum KeepOutEvent {
     Dismiss,
     /// The server keeps them out now.
-    Done(Whom),
+    Done(Whom, Before),
 }
 
 pub(super) struct KeepOutDialog {
@@ -33,6 +34,8 @@ pub(super) struct KeepOutDialog {
     rt: tokio::runtime::Handle,
     client: ClientHandle,
     whom: Whom,
+    /// What keeps them out now, as far as their menu knew.
+    now: Option<Term>,
     /// Which of [`FOR`] is picked.
     picked: usize,
     reason: Entity<TextInput>,
@@ -51,14 +54,14 @@ impl KeepOutDialog {
         client: ClientHandle,
         theme: Theme,
         whom: Whom,
+        now: Option<Term>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
         let colors = input_colors(&theme);
-        let before = whom.before.clone();
         let reason = cx.new(|cx| {
             let mut field = TextInput::new("Optional", colors, cx);
-            if let Some(term) = &before {
+            if let Some(term) = &now {
                 field.set_text(&term.reason, cx);
             }
             field
@@ -74,16 +77,18 @@ impl KeepOutDialog {
             }),
         ];
         window.focus(&reason.focus_handle(cx), cx);
+        // One without an end keeps none unless you pick one.
+        let picked = match now.as_ref().is_some_and(|term| term.until.is_none()) {
+            true => FOR.len() - 1,
+            false => 0,
+        };
         KeepOutDialog {
             theme,
             rt,
             client,
             whom,
-            // One without an end keeps none unless you pick one.
-            picked: match before.is_some_and(|term| term.until.is_none()) {
-                true => FOR.len() - 1,
-                false => 0,
-            },
+            now,
+            picked,
             reason,
             error: None,
             busy: false,
@@ -100,8 +105,11 @@ impl KeepOutDialog {
         let (client, whom, minutes) = (self.client.clone(), self.whom.clone(), FOR[self.picked].0);
         let reason = self.reason.read(cx).text().trim().to_owned();
         let (channel, user) = (whom.channel, whom.user.id);
-        let job =
-            (self.rt).spawn(async move { client.keep_out(channel, user, minutes, &reason).await });
+        let job = (self.rt).spawn(async move {
+            let before = Before::of(&client, channel, user).await;
+            let done = client.keep_out(channel, user, minutes, &reason).await;
+            done.map(|()| before)
+        });
         self.busy = true;
         self.error = None;
         self._task = Some(cx.spawn(async move |this, cx| {
@@ -112,7 +120,7 @@ impl KeepOutDialog {
             let _ = this.update(cx, |this, cx| {
                 this.busy = false;
                 match result {
-                    Ok(()) => cx.emit(KeepOutEvent::Done(whom)),
+                    Ok(before) => cx.emit(KeepOutEvent::Done(whom, before)),
                     Err(e) => this.error = Some(errors::sentence(&e)),
                 }
                 cx.notify();
@@ -134,11 +142,11 @@ impl Render for KeepOutDialog {
         let c = t.colors;
         let name = shown_name(&self.whom.user).to_owned();
         let place = &self.whom.place;
-        let title: SharedString = match &self.whom.before {
+        let title: SharedString = match &self.now {
             Some(_) => format!("How long {name} is kept out of {place}").into(),
             None => format!("Keep {name} out of {place}").into(),
         };
-        let what_it_does: SharedString = match &self.whom.before {
+        let what_it_does: SharedString = match &self.now {
             Some(term) => {
                 let now = match term.until {
                     Some(until) => format!("until {}", when(until)),
@@ -162,7 +170,7 @@ impl Render for KeepOutDialog {
                     },
                 ))
             }));
-        let button = match (self.whom.before.is_some(), self.busy) {
+        let button = match (self.now.is_some(), self.busy) {
             (false, false) => "Keep them out",
             (false, true) => "Keeping them out…",
             (true, false) => "Change",

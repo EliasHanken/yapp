@@ -202,8 +202,8 @@ impl Shell {
                 }
             }
             PersonAction::LetBackIn => {
-                if let Some((channel, name, term)) = self.kept_out_of(user.id, place) {
-                    self.let_back_into(user, channel, name, term, cx);
+                if let Some((channel, name, _)) = self.kept_out_of(user.id, place) {
+                    self.let_back_into(user, channel, name, cx);
                 }
             }
             PersonAction::KeepOutFor => {

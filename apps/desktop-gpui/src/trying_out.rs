@@ -321,6 +321,27 @@ mod tests {
         assert_eq!(now(&mut opened).1, None);
     }
 
+    /// The appearance changed while the page was aside.
+    #[gpui::test]
+    fn the_page_comes_back_in_the_theme_there_is_now(cx: &mut TestAppContext) {
+        let mut opened = opened(cx);
+        let shell = opened.shell.clone();
+        for dark in [true, false] {
+            opened.try_a_helper();
+            let theme = crate::theme::Theme::load(dark);
+            opened.cx.update(|window, cx| {
+                shell.update(cx, |s, cx| {
+                    s.theme = theme;
+                    s.stop_trying_out(window, cx);
+                })
+            });
+            let page = shell.read_with(opened.cx, |s, _| s.run_panel());
+            let page = page.expect("back");
+            let drawn = page.read_with(opened.cx, |p, _| crate::paged::Paged::theme(p).colors.bg);
+            assert_eq!(drawn, theme.colors.bg);
+        }
+    }
+
     /// What was refused meanwhile is said at the top until it's over; what else is said
     /// there stays.
     #[gpui::test]

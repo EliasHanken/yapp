@@ -77,19 +77,43 @@ fn tab_walks_the_page_and_wraps_inside_it(cx: &mut TestAppContext) {
         p.members = Remote::Loaded(vec![member(Role::Owner), member(Role::Member)]);
         cx.notify();
     });
-    // Opened as the shell opens it: the dialog itself has focus.
-    let dialog = view.read_with(cx, |p, _| p.frame.focus.clone());
-    cx.update(|window, cx| window.focus(&dialog, cx));
+    // Opened as the shell opens it: the page has focus.
+    let (dialog, page) = view.read_with(cx, |p, cx| (p.frame.focus.clone(), p.focus_handle(cx)));
+    assert!(page == view.read_with(cx, |p, _| p.frame.page.clone()));
+    cx.update(|window, cx| window.focus(&page, cx));
     cx.run_until_parked();
 
     let stops = tab_stops(cx, &dialog, 12);
-    assert!(!stops.contains(&dialog), "every Tab lands on a control");
+    let on_none = stops.contains(&dialog) || stops.contains(&page);
+    assert!(!on_none, "every Tab lands on a control");
     let reached = distinct(&stops);
     assert!(reached >= 2, "Tab reaches more than one control");
     assert_eq!(
         stops[reached], stops[0],
         "and wraps round inside the dialog"
     );
+}
+
+/// For tests of what leads here and from here.
+impl RunPanel {
+    pub(crate) fn has_failed_to_load(&self) -> bool {
+        matches!(self.members, Remote::Failed(_))
+    }
+
+    /// Open the menu of `user`'s row by its key, as if they were the only one here.
+    pub(crate) fn open_menu_for_tests(
+        &mut self,
+        user: UserDto,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let them = MemberDto {
+            user,
+            ..member(Role::Member)
+        };
+        self.members = Remote::Loaded(vec![them.clone()]);
+        self.person_keyed(&them, window, cx);
+    }
 }
 
 pub(super) fn member(role: Role) -> MemberDto {

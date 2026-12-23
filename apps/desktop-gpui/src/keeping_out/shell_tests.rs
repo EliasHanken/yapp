@@ -29,7 +29,7 @@ fn kept_out(
     list
 }
 
-fn in_plans(cx: &mut TestAppContext) -> (Opened<'_>, ListWorkspacesResponse) {
+pub(super) fn in_plans(cx: &mut TestAppContext) -> (Opened<'_>, ListWorkspacesResponse) {
     Opened::at(cx, |_| {
         two_workspaces(|ws| channel(ws, "plans", ChannelKind::Public))
     })
@@ -77,7 +77,7 @@ fn bob() -> UserDto {
 }
 
 /// You're a `mine` in `plans`, where Bob is a member; the server has channel bans or not.
-fn above_bob(
+pub(super) fn above_bob(
     o: &mut Opened<'_>,
     list: &ListWorkspacesResponse,
     mine: Role,
@@ -258,14 +258,9 @@ fn letting_back_in_that_fails_says_so(cx: &mut TestAppContext) {
     let plans = list.workspaces[1].channels[1].id;
     let them = above_bob(&mut o, &list, Role::Moderator, true);
     let shell = o.shell.clone();
-    let term = Term {
-        until: None,
-        reason: String::new(),
-    };
-    let given = term.clone();
     (o.cx).update(|_, cx| {
         shell.update(cx, |s, cx| {
-            s.let_back_into(them, plans, "#plans".into(), given, cx)
+            s.let_back_into(them, plans, "#plans".into(), cx)
         })
     });
     let waiting = shell.clone();
@@ -275,22 +270,10 @@ fn letting_back_in_that_fails_says_so(cx: &mut TestAppContext) {
     let said = o.toast();
     assert!(said.starts_with("Bob is still kept out: "), "{said}");
     assert!(!a11y_tree::tree(o.cx).has("Button", "Undo"));
-
-    // Had it worked, Undo would keep them out as before.
-    let whom = Whom {
-        user: bob(),
-        channel: plans,
-        place: "#plans".into(),
-        before: Some(term),
-    };
-    (o.cx).update(|_, cx| shell.update(cx, |s, cx| s.say_let_back_in(whom, cx)));
-    o.cx.run_until_parked();
-    assert_eq!(o.toast(), "Bob can read #plans again");
-    assert!(a11y_tree::tree(o.cx).has("Button", "Undo"));
 }
 
 /// Up through the open menu to `label`, then Return.
-fn choose_by_key(o: &mut Opened<'_>, label: &str) {
+pub(super) fn choose_by_key(o: &mut Opened<'_>, label: &str) {
     let tree = a11y_tree::tree(o.cx);
     let items = tree.with_role("MenuItem");
     let at = (items.iter()).position(|n| n.label.as_deref() == Some(label));

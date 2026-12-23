@@ -661,7 +661,10 @@ moderator the name of a room they can't see. Moving yourself is a join and isn't
 - The menu of someone who is kept out of the open channel has "Let back into #general" and
   "Change how long…" where "Keep out of #general…" would be: on their name, on their card,
   and on their row on the People page. Undo keeps them out again for what was left, for the
-  same reason, but in the name of who pressed it. Nobody is told when someone else is kept
+  same reason, but in the name of who pressed it. What held is asked right before each
+  change, since someone else may have changed it while the menu was open; if that can't be
+  read there's no Undo, and what changes in the moment between the two is missed (the server
+  could answer a change with what it replaced). Nobody is told when someone else is kept
   out, so a menu asks as it opens, and for a moment may still offer to keep them out (which
   then only replaces how long). Look again if an event for moderators is ever added.
 - Someone kept out doesn't find it in the moderation log, then or later, and reads nothing

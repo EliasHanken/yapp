@@ -1199,9 +1199,7 @@ impl Shell {
             }
         }
         self.open_landing(cx);
-        if let Some(run) = self.run_panel() {
-            run.update(cx, |p, cx| p.channels_changed(cx));
-        }
+        self.tell_run_panel(cx, |p, cx| p.channels_changed(cx));
         self.refresh_card_roles(cx);
     }
 
@@ -1553,9 +1551,12 @@ impl Shell {
     ) {
         self.modal = Some(modal);
         self.card_gives_way(window, cx);
-        if let Some(run) = self.run_panel() {
-            run.update(cx, |run, cx| run.came_back(window, cx));
-        }
+        // The appearance may have changed meanwhile too.
+        let theme = self.theme;
+        self.tell_run_panel(cx, |run, cx| {
+            run.set_theme(theme, cx);
+            run.came_back(window, cx);
+        });
         cx.notify();
     }
 
@@ -1967,6 +1968,31 @@ impl Shell {
         }
     }
 
+    /// The open channel, for the page that runs `workspace`: if it's there, and you may keep
+    /// people out of it.
+    fn channel_behind(&self, workspace: WorkspaceId) -> Option<(ChannelId, String)> {
+        let here = |open: &ChannelId| self.workspace_of(*open) == Some(workspace);
+        let open = self.channel.filter(here)?;
+        let name = self.channel_in_words(open)?;
+        self.sees_kept_out(open).then_some((open, name))
+    }
+
+    /// `tell` the page that runs a workspace, if it's open, once it knows what is behind it.
+    pub(crate) fn tell_run_panel(
+        &self,
+        cx: &mut Context<Self>,
+        tell: impl FnOnce(&mut RunPanel, &mut Context<RunPanel>),
+    ) {
+        let Some(run) = self.run_panel() else {
+            return;
+        };
+        let behind = self.channel_behind(run.read(cx).workspace());
+        run.update(cx, |run, cx| {
+            run.set_open_channel(behind);
+            tell(run, cx);
+        });
+    }
+
     pub(crate) fn open_run_with(
         &mut self,
         ws: usize,
@@ -1981,10 +2007,7 @@ impl Shell {
             workspace: w.id,
             workspace_name: w.name.clone(),
             standing: w.standing,
-            open_channel: (self.channel)
-                .filter(|open| w.channels.iter().any(|c| c.id == *open))
-                .filter(|open| self.sees_kept_out(*open))
-                .and_then(|open| Some((open, self.channel_in_words(open)?))),
+            open_channel: self.channel_behind(w.id),
             private_channel,
             landing,
             page,
@@ -2028,8 +2051,8 @@ impl Shell {
             }
             RunEvent::NewChannel(workspace) => self.new_channel_in(*workspace, window, cx),
             // Undo is on the toast, which the page would cover.
-            RunEvent::LetBackIn(user, (channel, place), term) => {
-                self.let_back_into(user.clone(), *channel, place.clone(), term.clone(), cx)
+            RunEvent::LetBackIn(user, (channel, place)) => {
+                self.let_back_into(user.clone(), *channel, place.clone(), cx)
             }
             RunEvent::KeepOutFor(user, (channel, place), term) => self.ask_how_long(
                 user.clone(),

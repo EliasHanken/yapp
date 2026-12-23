@@ -30,13 +30,23 @@ fn page(cx: &mut TestAppContext, me: Standing, first: RunPage) -> Page<'_> {
 
 /// [`page`], on a server that `has_all` there is, or is an older one.
 fn page_on(cx: &mut TestAppContext, me: Standing, first: RunPage, has_all: bool) -> Page<'_> {
+    page_of(cx, offline_client(), me, first, has_all)
+}
+
+/// [`page_on`], over this client.
+fn page_of(
+    cx: &mut TestAppContext,
+    (rt, client, dir): (tokio::runtime::Runtime, ClientHandle, tempfile::TempDir),
+    me: Standing,
+    first: RunPage,
+    has_all: bool,
+) -> Page<'_> {
     cx.update(|cx| {
         form::bind_keys(cx);
         crate::text_input::bind_keys(cx);
         crate::paged::bind_keys(cx);
         bind_keys(cx);
     });
-    let (rt, client, dir) = offline_client();
     let workspace = WorkspaceId::new();
     if has_all {
         client.pretend_all_to_run(workspace, me);
@@ -175,6 +185,11 @@ fn all_that_is_on_the_pages_is_found(cx: &mut TestAppContext) {
 #[gpui::test]
 fn it_is_worked_from_the_keyboard(cx: &mut TestAppContext) {
     let mut p = page(cx, Standing::built_in(Role::Owner), RunPage::Invites);
+    let page = p.view.read_with(p.cx, |p, _| p.frame.page.clone());
+    assert!(
+        p.cx.update(|window, _| page.is_focused(window)),
+        "it begins there"
+    );
     p.cx.simulate_keystrokes("tab tab");
     let first = p.focused().expect("something has the keys");
     assert_ne!(first.role, "Tab", "the page's own, not the list: {first:?}");
@@ -517,4 +532,167 @@ fn someone_kept_out_of_the_open_channel_is_let_back_in_from_their_row(cx: &mut T
             );
         }
     }
+}
+
+/// What a server on this computer says of the workspace.
+#[derive(Default)]
+struct Said {
+    note: &'static str,
+    asked: Vec<String>,
+}
+
+type Server = std::sync::Arc<std::sync::Mutex<Said>>;
+
+/// [`page`], over that server. It knows the word filter and who is here, and no more.
+fn page_served(cx: &mut TestAppContext, me: Standing, first: RunPage) -> (Page<'_>, Server) {
+    let server = Server::default();
+    let at = server.clone();
+    let served = crate::form::testing::client_served(move |asked| {
+        let mut said = at.lock().unwrap();
+        said.asked.push(asked.path.clone());
+        let answer = match asked.path.rsplit('/').next() {
+            Some("word-filter") => serde_json::json!({ "entries": [], "note": said.note }),
+            Some("members") => serde_json::json!({ "members": [] }),
+            _ => return std::future::ready((500, "{}".to_owned())),
+        };
+        std::future::ready((200, answer.to_string()))
+    });
+    (page_of(cx, served, me, first, true), server)
+}
+
+impl Page<'_> {
+    fn until(&mut self, done: impl Fn(&RunPanel, &App) -> bool) -> bool {
+        let view = self.view.clone();
+        crate::form::testing::run_jobs_until(&self._kept.0, self.cx, |cx| view.read_with(cx, &done))
+    }
+}
+
+/// Anything that changes here fetches the page again, while you may be typing.
+#[gpui::test]
+fn a_note_being_written_outlasts_a_reload(cx: &mut TestAppContext) {
+    let (mut p, server) = page_served(cx, only(&[Switch::ManageWorkspace]), RunPage::Held);
+    let reload = |p: &mut Page<'_>, note: &'static str| {
+        let before = {
+            let mut said = server.lock().unwrap();
+            said.note = note;
+            said.asked.len()
+        };
+        p.view.update(p.cx, |p, cx| {
+            p.peace.filter = Some(Remote::Loading);
+            p.load_peace(cx);
+        });
+        assert!(p.until(|p, _| matches!(p.peace.filter, Some(Remote::Loaded(_)))));
+        assert!(server.lock().unwrap().asked.len() > before);
+        let field = p.view.read_with(p.cx, |p, _| p.peace.filter_note.clone());
+        field.read_with(p.cx, |i, _| i.text().to_owned())
+    };
+    assert_eq!(reload(&mut p, "Be kind"), "Be kind");
+    assert_eq!(
+        reload(&mut p, "Be nice"),
+        "Be nice",
+        "nothing typed: it follows"
+    );
+    let field = p.view.read_with(p.cx, |p, _| p.peace.filter_note.clone());
+    field.update(p.cx, |i, cx| i.set_text("Mind your", cx));
+    assert_eq!(reload(&mut p, "Be nice"), "Mind your");
+    assert_eq!(reload(&mut p, "Be good"), "Mind your");
+    // Saved, it's what the server has, and follows again.
+    assert_eq!(reload(&mut p, "Mind your"), "Mind your");
+    assert_eq!(reload(&mut p, "Be kind"), "Be kind");
+}
+
+/// While a role was tried out nothing reached the page.
+#[gpui::test]
+fn it_is_fetched_again_when_it_comes_back(cx: &mut TestAppContext) {
+    let (mut p, server) = page_served(cx, Standing::built_in(Role::Owner), RunPage::People);
+    assert!(p.until(|p, _| p.members.loaded().is_some()));
+    p.view.update(p.cx, |p, _| p.members = Remote::Loading);
+    server.lock().unwrap().asked.clear();
+    p.cx.update(|window, cx| p.view.update(cx, |p, cx| p.came_back(window, cx)));
+    assert!(p.until(|p, _| p.members.loaded().is_some()));
+    let asked = server.lock().unwrap().asked.clone();
+    assert!(asked.iter().any(|path| path.contains("/reports")));
+}
+
+#[gpui::test]
+fn what_went_wrong_doesnt_hide_the_save_bar(cx: &mut TestAppContext) {
+    let p = page(cx, Standing::built_in(Role::Owner), RunPage::Roles);
+    let roles = p.view.read_with(p.cx, |p, _| p.setup.roles.clone());
+    roles
+        .expect("theirs")
+        .update(p.cx, roles::tests::change_a_role);
+    p.view.update(p.cx, |p, cx| {
+        p.error = Some("The server didn't answer".into());
+        cx.notify();
+    });
+    let tree = a11y_tree::tree(p.cx);
+    assert!(tree.has("Button", "Save"));
+    let says = |n: &A11yNode| (n.label.as_deref()).is_some_and(|l| l.contains("didn't answer"));
+    assert!(tree.nodes.iter().any(says));
+}
+
+/// Without the roles, a role that lets people make webhooks looks like any other.
+#[gpui::test]
+fn makers_arent_judged_by_roles_that_didnt_come(cx: &mut TestAppContext) {
+    use crate::role_look::tests::{a_member, a_role, built_ins};
+    let p = page(cx, Standing::built_in(Role::Owner), RunPage::Webhooks);
+    let webhooks = p.view.read_with(p.cx, |p, _| p.setup.webhooks.clone());
+    let webhooks = webhooks.expect("theirs");
+    let host = a_role("Host", &[Switch::ManageApps]);
+    let kim = a_member("Kim", Role::Member, &[host.id]);
+    let mut all = built_ins();
+    all.push(host);
+    let mut marked = |roles: Vec<RoleDto>| {
+        p.view.update(p.cx, |p, cx| {
+            p._tasks.clear();
+            p.people_arrived(Remote::Loaded(vec![kim.clone()]), roles, cx)
+        });
+        webhooks.read_with(p.cx, |w, _| w.marks_for_tests(kim.user.id))
+    };
+    assert_eq!(marked(Vec::new()), None);
+    assert_eq!(marked(all), None);
+    assert!(marked(built_ins()).is_some());
+}
+
+/// It follows the channel, and whether you may keep people out of it, while it's open.
+#[gpui::test]
+fn the_channel_behind_the_page_is_known_to_those_who_may(cx: &mut TestAppContext) {
+    let both = vec![
+        workspace("Gamers", Role::Moderator, &["general"]),
+        workspace("Work", Role::Moderator, &["plans"]),
+    ];
+    let mut o = open(cx, both, Vec::new());
+    o.shell(|s, _, cx| {
+        s.client.channel_bans_for_tests(true);
+        s.select_channel(s.workspaces[0].channels[0].id, cx);
+    });
+    let general = o.shell(|s, _, _| s.workspaces[0].channels[0].id);
+    let behind = |o: &mut Opened<'_>| {
+        o.shell(|s, _, cx| {
+            s.run_panel()
+                .and_then(|p| p.read(cx).target.open_channel.clone())
+        })
+    };
+    let here = Some((general, "#general".to_owned()));
+    o.shell(|s, window, cx| s.open_run(1, RunPage::People, window, cx).is_some());
+    assert_eq!(behind(&mut o), None, "another workspace's");
+    o.shell(|s, window, cx| s.open_run(0, RunPage::People, window, cx).is_some());
+    assert_eq!(behind(&mut o), here);
+    for (role, there) in [(Role::Member, None), (Role::Moderator, here)] {
+        let mut list = standing::tests::listed(o.shell(|s, _, _| s.workspaces[0].id), role);
+        let mut now = workspace("Gamers", role, &["general"]).channels;
+        now[0].id = general;
+        now[0].workspace_id = list.workspaces[0].id;
+        list.workspaces[0].channels = now;
+        let client = o.shell(|s, _, _| s.client.clone());
+        o.rt.block_on(client.list_for_tests(list)).unwrap();
+        o.shell(|s, _, cx| s.channels_changed(cx));
+        assert_eq!(behind(&mut o), there, "{role:?}");
+    }
+    o.shell(|s, window, cx| s.close_modal(window, cx));
+    let writing = o.shell(|s, window, cx| {
+        let input = s.composer.input.clone();
+        input.focus_handle(cx).is_focused(window)
+    });
+    assert!(writing, "the keys go to the message box");
 }

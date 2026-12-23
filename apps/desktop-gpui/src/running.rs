@@ -117,9 +117,9 @@ pub enum RunEvent {
     EditChannel(ChannelId),
     /// Make a channel here.
     NewChannel(WorkspaceId),
-    /// Let them back into this channel. The term is what keeps them out of it now.
-    LetBackIn(UserDto, (ChannelId, String), Term),
-    /// Ask how long they're kept out of it from now on.
+    /// Let them back into this channel.
+    LetBackIn(UserDto, (ChannelId, String)),
+    /// Ask how long they're kept out of it from now on. The term is what holds now.
     KeepOutFor(UserDto, (ChannelId, String), Term),
 }
 
@@ -324,13 +324,23 @@ impl RunPanel {
         cx.notify();
     }
 
-    /// Shown again after being put aside, as it was left.
+    /// Shown again after being put aside, as it was left. Nothing reached it meanwhile.
     pub fn came_back(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         window.focus(&self.frame.page, cx);
-        self.channels_changed(cx);
+        self.follow_standing(cx);
+        self.connected(cx);
         if let Some(page) = &self.setup.roles {
             page.update(cx, |page, cx| page.reload(cx));
         }
+    }
+
+    pub(crate) fn workspace(&self) -> WorkspaceId {
+        self.target.workspace
+    }
+
+    /// The channel open behind the page now ([`RunTarget::open_channel`]).
+    pub(crate) fn set_open_channel(&mut self, open: Option<(ChannelId, String)>) {
+        self.target.open_channel = open;
     }
 
     /// Whether what's called `name` ([`pages`]) is here for you.
@@ -1342,6 +1352,11 @@ impl Render for RunPanel {
                 .font_weight(FontWeight::MEDIUM)
                 .into_any_element()
         });
+        let below: Vec<_> = failed.into_iter().chain(self.save_bar(cx)).collect();
+        let footer = (!below.is_empty()).then(|| {
+            let below = div().flex().flex_col().gap(Theme::space(2)).children(below);
+            below.into_any_element()
+        });
         let name = format!("Run {}", self.target.workspace_name);
         let name = match pages::helps_run(self.target.standing, &self.client) {
             true => name,
@@ -1351,7 +1366,7 @@ impl Render for RunPanel {
             name: name.clone().into(),
             heading: Some(name.into()),
             page: page.into_any_element(),
-            footer: failed.or_else(|| self.save_bar(cx)),
+            footer,
             foot: None,
         };
         paged::window(self, shown, window, cx)

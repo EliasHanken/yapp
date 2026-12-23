@@ -5,6 +5,7 @@
 use std::rc::Rc;
 
 use gpui::{Context, Entity, Focusable as _, TestAppContext, VisualTestContext, Window};
+use yapp_client_core::ClientHandle;
 use yapp_client_core::cache::{Cache, Timeline};
 use yapp_domain::{
     ChannelId, ChannelKind, ChannelMedium, ClientMessageId, MessageBody, MessageId, Role, Seq,
@@ -94,12 +95,20 @@ impl<'a> Opened<'a> {
         cx: &'a mut TestAppContext,
         list: impl FnOnce(UserId) -> ListWorkspacesResponse,
     ) -> (Self, ListWorkspacesResponse) {
+        Self::with(cx, offline_client(), list)
+    }
+
+    /// The same, for this client.
+    pub(crate) fn with(
+        cx: &'a mut TestAppContext,
+        (rt, client, dir): (tokio::runtime::Runtime, ClientHandle, tempfile::TempDir),
+        list: impl FnOnce(UserId) -> ListWorkspacesResponse,
+    ) -> (Self, ListWorkspacesResponse) {
         cx.update(|cx| {
             crate::form::bind_keys(cx);
             crate::text_input::bind_keys(cx);
             crate::confirm::bind_keys(cx);
         });
-        let (rt, client, dir) = offline_client();
         let list = list(client.user_id());
         let handle = rt.handle().clone();
         let (shell, cx) = cx.add_window_view(|window, cx| {
