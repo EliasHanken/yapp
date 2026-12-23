@@ -386,6 +386,18 @@ impl Updates {
 /// Start the updater for the whole app, on `rt`, keeping its files under `data_dir`.
 /// A build without an update source gets an `Updates` that says so.
 pub(crate) fn start(rt: &tokio::runtime::Handle, data_dir: &Path, cx: &mut App) {
+    #[cfg(debug_assertions)]
+    match crate::dev_update::status(std::env::var(crate::dev_update::VAR).ok().as_deref()) {
+        Ok(None) => {}
+        Ok(Some(made_up)) => {
+            let updates = cx.new(|_| Updates::idle(made_up));
+            return cx.set_global(AppUpdates(updates));
+        }
+        Err(e) => {
+            eprintln!("yapp-gpui: {e}");
+            std::process::exit(2);
+        }
+    }
     let install = Install::of_this_process();
     let (source, cant_run) = match this_build_source() {
         None => (None, None),

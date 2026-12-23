@@ -91,6 +91,7 @@ elsewhere) and have a search box; ⌘K finds channels, people and actions.
   because the binary's signature changes.
 - `YAPP_TEST_CAMERA=1` (debug builds only): a drawn camera (moving bars) in place of this machine's, and calls open no microphone or speakers: you send silence and hear nothing. `unplug` goes away after ten seconds, `denied` has no permission, `in-use` is held by another app, `slow` takes four seconds to close.
 - `YAPP_TEST_SCREEN=1` (debug builds only): never the real screen, and macOS isn't asked for permission. Quick capture (⌘K › "Send part of your screen", macOS) gets drawn pictures of the displays. Sharing in a call offers two drawn displays and a drawn window in the app's own list, on every system: 2560 × 1440 at 60 frames a second (sent at 1080p), an upright 1080 × 1920 and a 960 × 640 window at 30. Each shows its number, a running clock, the frame's number, and lines, stripes and a circle to judge sharpness and scaling by. `denied` behaves as if the permission had been refused and `fails` as if no picture came. Set `YAPP_TEST_CAMERA=1` too for a call that opens no device at all.
+- `YAPP_TEST_UPDATE=ready` (debug builds only): says a made-up version 99.0.0 is ready, to walk the notice over your bar and Settings › About and updates. `download` says one has to be downloaded by hand. No update server is asked and nothing restarts: Restart to update says it couldn't.
 - `YAPP_FIXTURE=<cache.sqlite3>`: open a fixture with no network (benchmarks).
 
 ## Voice audio

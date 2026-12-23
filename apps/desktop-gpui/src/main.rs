@@ -58,6 +58,8 @@ mod details;
 mod dev_camera;
 #[cfg(debug_assertions)]
 mod dev_screen;
+#[cfg(debug_assertions)]
+mod dev_update;
 mod dm_requests;
 mod draft_gif;
 mod drafts;
