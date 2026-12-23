@@ -2,12 +2,12 @@ use std::time::Duration;
 
 use gpui::{Bounds, Global, Modifiers, MouseButton, Pixels, Point, TestAppContext, point, px};
 use yapp_client_core::ClientEvent;
-use yapp_domain::{ChannelMedium, Role as WorkspaceRole};
+use yapp_domain::{ChannelMedium, ChannelUse, Role as WorkspaceRole};
 use yapp_protocol::share::ShareDto;
 
 use super::*;
 use crate::a11y_tree;
-use crate::shell_fixture::{Opened, open, workspace};
+use crate::shell_fixture::{Opened, not_for_you, open, workspace};
 
 fn names(n: usize) -> Vec<String> {
     let known = ["Jonas", "Ida", "Ola", "Mira", "Tom"];
@@ -208,6 +208,28 @@ fn only_a_room_with_people_offers_join(cx: &mut TestAppContext) {
     // Yours already: nothing to join.
     joined(&mut o, room);
     assert!(joins(&mut o).is_empty());
+}
+
+/// You see who's in it: on its row, in Details and on its card, which says why there's no
+/// Join.
+#[gpui::test]
+fn a_room_only_others_may_join_shows_who_is_there_and_no_join(cx: &mut TestAppContext) {
+    let (mut o, room) = lounge(cx, vec![None, None]);
+    assert!(o.cx.debug_bounds("details-join").is_some());
+    o.shell(|s, _, cx| {
+        let home = s.workspaces[0].id;
+        (s.client).pretend_access(home, room, not_for_you(ChannelUse::Join));
+        cx.notify();
+    });
+    assert_eq!(joins(&mut o), Vec::<String>::new());
+    assert!(o.cx.debug_bounds("details-join").is_none());
+    assert!(a11y_tree::tree(o.cx).has("ListItem", "2 in lounge"));
+    let on_it = on_row(&mut o, "lounge");
+    rest(&mut o, on_it);
+    assert!(has_card(&mut o));
+    for button in ["card-join", "card-join-muted"] {
+        assert!(o.cx.debug_bounds(button).is_none(), "{button}");
+    }
 }
 
 #[gpui::test]

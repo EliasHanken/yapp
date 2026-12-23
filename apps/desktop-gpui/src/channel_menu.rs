@@ -179,6 +179,8 @@ pub(crate) struct ChannelFacts {
     pub timed_mute: bool,
     /// Where you are with its call (voice channels).
     pub seat: Seat,
+    /// You may join its call.
+    pub may_join: bool,
     /// The server is at an address a `yapp://` link can name.
     pub linkable: bool,
     /// What you may do with it as a temporary room, if it is one.
@@ -202,6 +204,7 @@ pub(crate) fn channel_actions(f: &ChannelFacts) -> Vec<ChannelAction> {
     if f.voice() {
         match f.seat {
             Seat::Here => rows.push(LeaveVoice),
+            _ if !f.may_join => {}
             _ => rows.extend([JoinVoice, JoinMuted]),
         }
     } else {
@@ -443,6 +446,7 @@ mod tests {
             muted_until: None,
             timed_mute: true,
             seat: Seat::None,
+            may_join: true,
             linkable: true,
             room: None,
             kept_out: false,
@@ -614,6 +618,16 @@ mod tests {
         assert_eq!(rows, [JoinVoice, JoinMuted, CopyLink]);
         let admin = channel_actions(&voice(Role::Admin, Seat::None));
         assert_eq!(admin, [JoinVoice, JoinMuted, InvitePeople, CopyLink, Edit]);
+    }
+
+    #[test]
+    fn a_voice_channel_only_others_may_join_offers_neither_but_lets_you_leave() {
+        let closed = |seat| ChannelFacts {
+            may_join: false,
+            ..voice(Role::Member, seat)
+        };
+        assert_eq!(channel_actions(&closed(Seat::None)), [CopyLink]);
+        assert_eq!(channel_actions(&closed(Seat::Here)), [LeaveVoice, CopyLink]);
     }
 
     #[test]

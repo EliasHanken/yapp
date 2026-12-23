@@ -216,7 +216,7 @@ impl Shell {
                     div()
                         .text_size(px(t.size.small))
                         .text_color(c.muted)
-                        .child("Only some roles may join here")
+                        .child(crate::room_row::ONLY_SOME_JOIN)
                 });
                 let join = primary_button("stage-join", label, may, &t).when(may, |d| {
                     d.on_click(cx.listener(move |this, _, _, cx| this.join_voice(channel, cx)))

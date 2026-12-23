@@ -100,6 +100,7 @@ impl Shell {
             muted_until,
             timed_mute: self.client.server_has_timed_mute(),
             seat,
+            may_join: self.client.may_use(ch.id, yapp_domain::ChannelUse::Join),
             linkable: self.client.channel_link(ch.id).is_some(),
             room: self.room_powers(ch.id),
             kept_out: self.sees_kept_out(ch.id),

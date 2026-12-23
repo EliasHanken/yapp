@@ -728,9 +728,12 @@ const USUAL_IN_LISTS: &[Key] = &[
     in_month(&["enter", "space"], "Pick the day", || {
         Box::new(day_grid::PickDay)
     }),
-    in_month(&["escape"], "Put the month away", || {
-        Box::new(day_grid::PutAway)
-    }),
+    Key::new(
+        &["escape"],
+        "Put the month away",
+        day_grid::MONTH_CONTEXT,
+        || Box::new(day_grid::PutAway),
+    ),
     on_message(&["up"], "Up", || Box::new(message_row::RowUp)).goes_on(),
     on_message(&["down"], "Down", || Box::new(message_row::RowDown)).goes_on(),
     on_message(&["home"], "The first", || Box::new(message_row::FirstRow)).goes_on(),

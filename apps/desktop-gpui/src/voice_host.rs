@@ -27,6 +27,8 @@ pub(crate) enum CantTake {
     Full,
     /// It's private, and they aren't among its people.
     NotAMember,
+    /// Only some may join it, and you, who would go there, aren't one of them.
+    NotYou,
 }
 
 impl CantTake {
@@ -36,6 +38,7 @@ impl CantTake {
             CantTake::AlreadyHere => "Already here",
             CantTake::Full => "Full",
             CantTake::NotAMember => "They can't join",
+            CantTake::NotYou => "You can't join",
         }
     }
 }
