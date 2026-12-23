@@ -10,7 +10,7 @@ use yapp_domain::{ChannelId, UserId, WebhookId, WorkspaceId};
 use yapp_protocol::http::UserDto;
 use yapp_protocol::webhooks::WebhookDto;
 
-use super::{WebhooksPage, new_webhook};
+use super::{WebhooksPage, new_webhook, outlived};
 use crate::a11y_tree;
 use crate::remote::Remote;
 use crate::theme::Theme;
@@ -176,6 +176,23 @@ fn a_new_webhook_needs_a_proper_name_and_a_channel() {
         new_webhook("CI", None),
         Err("Pick the channel it posts in.".to_owned())
     );
+}
+
+#[test]
+fn a_webhook_is_marked_once_its_maker_couldnt_make_it() {
+    let maker = UserId::new();
+    let says = |known: Option<Option<bool>>| {
+        let makers = known.map(|may| (maker, may)).into_iter().collect();
+        outlived(maker, &makers)
+    };
+    assert!(says(None).unwrap().contains("has left"));
+    assert!(
+        says(Some(Some(false)))
+            .unwrap()
+            .contains("can't make webhooks")
+    );
+    assert_eq!(says(Some(Some(true))), None);
+    assert_eq!(says(Some(None)), None, "nothing is said on a guess");
 }
 
 #[test]

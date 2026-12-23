@@ -11,10 +11,11 @@ use gpui::{
 };
 use yapp_protocol::webhooks::WebhookDto;
 
-use super::{Copyable, WebhooksPage};
+use super::{Copyable, WebhooksPage, outlived};
 use crate::form;
 use crate::icons::Icon;
 use crate::remote::Remote;
+use crate::settings::helper_text;
 use crate::theme::Theme;
 use crate::ui::button::{danger_button, ghost_button, primary_button, secondary_button};
 use crate::ui::empty_state::empty_state;
@@ -202,6 +203,10 @@ impl WebhooksPage {
             ),
             None => self.local_time(w.created_at.unix_timestamp()),
         };
+        let outlived = match (&w.created_by, &self.makers) {
+            (Some(by), Some(makers)) => outlived(by.id, makers),
+            _ => None,
+        };
         let (renew, delete) = (w.clone(), w.clone());
         card(&t)
             .id(("webhook", ix))
@@ -238,6 +243,7 @@ impl WebhooksPage {
                     .child(property_row("Last used", last_used, &t))
                     .child(property_row("Made", made, &t)),
             )
+            .children(outlived.map(|why| helper_text(why, &t)))
             .child(
                 div()
                     .flex()

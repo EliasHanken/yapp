@@ -90,7 +90,7 @@ fn tab_walks_the_page_and_wraps_inside_it(cx: &mut TestAppContext) {
     );
 }
 
-fn member(role: Role) -> MemberDto {
+pub(super) fn member(role: Role) -> MemberDto {
     MemberDto {
         user: UserDto {
             id: UserId::new(),

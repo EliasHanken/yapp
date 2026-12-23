@@ -1149,6 +1149,12 @@ built-in ones. Changing someone's role answers which others went with it.
 - **The workspace's pages left Settings** (Roles, Apps, Webhooks, AI tools, GitHub), so
   Settings is about you, this device and the server.
 
+- **A report is one card**: who and what, where and when, the message as a quote, then who
+  reported it and why. Dismiss and Delete message are quiet buttons; Remove and Ban are
+  links at the other end of the row, still one press (or Tab) away, and still ask first.
+- **Finding someone**: past 8 people, People has a field for a name and a choice of role.
+- **A webhook whose maker couldn't make it now**, or has left, says so, with what to do.
+
 What the Members panel and those pages in Settings could do, and where it is now:
 
 | Before | Now |
@@ -1236,13 +1242,15 @@ webhook's address keeps working for whoever has it, and an app's token for whoev
 Those who manage webhooks or apps see who made each, and can renew, disable or delete it.
 Join links are different: they end with their maker's right to invite.
 
-**Proposed**, not built. Ending them too would break things others rely on (build results,
-an app everyone uses) because one person changed jobs, so they stay, and it's said instead:
+**Proposed**; 1 isn't built, as the server has to count. Ending them too would break things
+others rely on (build results, an app everyone uses) because one person changed jobs, so
+they stay, and it's said instead:
 
 1. The answer to whoever takes the role, or removes the person, counts what they set up that
    goes on ("Kim made 2 webhooks and installed 1 app, and they still work"), with a link to
    the pages where each can be given a new address or token.
-2. Those pages mark what was made by someone who couldn't make it now.
+2. Those pages mark what was made by someone who couldn't make it now. ✅ for webhooks, with
+   9b. An installation doesn't say who added it, so apps wait for a field from the server.
 
 No new permission and no new table: both rows already name who made them and, since channel
 bans, who was last handed the token or address (`bot_keepers`), which is whom to count. It

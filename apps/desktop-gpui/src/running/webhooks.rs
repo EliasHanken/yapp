@@ -8,6 +8,8 @@
 //! only copied, and dropped on Done or when the page closes. The server checks every
 //! step again; what the page offers is only a convenience.
 
+use std::collections::HashMap;
+
 use gpui::{AppContext as _, ClipboardItem, Context, Entity, EventEmitter, Subscription, Task};
 use jiff::tz::TimeZone;
 use yapp_client_core::ClientHandle;
@@ -15,7 +17,7 @@ use yapp_client_core::cache::ChannelSummary;
 use yapp_client_core::webhooks::NewWebhook;
 use yapp_domain::{
     ChannelId, ChannelKind, ChannelMedium, DisplayName, DisplayNameError, MAX_DISPLAY_NAME_CHARS,
-    WebhookId, WorkspaceId,
+    UserId, WebhookId, WorkspaceId,
 };
 use yapp_protocol::webhooks::WebhookDto;
 
@@ -47,6 +49,9 @@ pub struct WebhooksPage {
     workspace: WorkspaceId,
     workspace_name: String,
     webhooks: Remote<Vec<WebhookDto>>,
+    /// Everyone here, and whether they may still make webhooks, where you may know that.
+    /// `None` until it's known who is here.
+    makers: Option<HashMap<UserId, Option<bool>>>,
     /// The channels a webhook may post into: the text channels you can read here.
     channels: Vec<(ChannelId, String)>,
     name: Entity<TextInput>,
@@ -93,7 +98,25 @@ pub fn new_webhook(name: &str, channel: Option<ChannelId>) -> Result<(String, Ch
     Ok((name.as_str().to_owned(), channel))
 }
 
+/// What to know about a webhook whose maker, `by`, couldn't make it now: it goes on
+/// posting for whoever has its URL.
+pub fn outlived(by: UserId, makers: &HashMap<UserId, Option<bool>>) -> Option<&'static str> {
+    match makers.get(&by) {
+        None => Some("Whoever made it has left. New URL if they shouldn't use it any more."),
+        Some(Some(false)) => Some(
+            "Whoever made it can't make webhooks now. New URL if they shouldn't use it any more.",
+        ),
+        Some(_) => None,
+    }
+}
+
 impl WebhooksPage {
+    /// Who is here, and whether each may still make webhooks, as far as you may know.
+    pub fn set_makers(&mut self, makers: HashMap<UserId, Option<bool>>, cx: &mut Context<Self>) {
+        self.makers = Some(makers);
+        cx.notify();
+    }
+
     /// The page for `workspace`. Nothing is fetched until it's shown ([`Self::reload`]).
     pub fn new(
         rt: tokio::runtime::Handle,
@@ -124,6 +147,7 @@ impl WebhooksPage {
             tz: TimeZone::system(),
             workspace: workspace.0,
             workspace_name: workspace.1,
+            makers: None,
             webhooks: Remote::Loading,
             channels: Vec::new(),
             name,

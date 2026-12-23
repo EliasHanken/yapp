@@ -55,6 +55,7 @@ mod invite_form;
 mod moderation;
 pub(crate) mod pages;
 mod peace;
+mod people;
 mod person;
 mod reports;
 pub(crate) mod roles;
@@ -138,6 +139,8 @@ pub struct RunPanel {
     roles: Vec<RoleDto>,
     /// Each one's roles as their row shows them, worked out as they arrive.
     looks: HashMap<UserId, Vec<RoleLook>>,
+    /// What people are looked for by.
+    finding: people::Finding,
     /// Whose roles are being set, in a card of its own.
     roles_of: Option<gpui::Entity<PersonRoles>>,
     /// Open join links, for those who invite people.
@@ -230,6 +233,7 @@ impl RunPanel {
         )
         .detach();
         let peace = peace::PeaceState::new(colors, cx);
+        let finding = people::Finding::new(colors, theme, cx);
         let mut panel = RunPanel {
             frame: Frame::new::<Self>(RunPage::People, &theme, window, cx),
             theme,
@@ -261,6 +265,7 @@ impl RunPanel {
             members: Remote::Loading,
             roles: Vec::new(),
             looks: HashMap::new(),
+            finding,
             roles_of: None,
             busy: false,
             error: None,
@@ -287,6 +292,7 @@ impl RunPanel {
         self.landing_picker
             .update(cx, |d, cx| d.set_theme(theme, cx));
         self.peace.set_colors(colors, cx);
+        self.finding.set_look(colors, theme, cx);
         if let Some(editor) = &self.welcome_editor {
             editor.update(cx, |e, cx| e.set_theme(theme, cx));
         }
@@ -446,6 +452,10 @@ impl RunPanel {
         let people = members.loaded().into_iter().flatten();
         self.looks = people.map(|m| (m.user.id, held(m, &roles))).collect();
         (self.members, self.roles) = (members, roles);
+        let ordered: Vec<_> = self.roles.iter().map(|r| r.name.clone()).collect();
+        let names = people::role_names(self.looks.values().flatten(), &ordered);
+        self.finding.set_roles(names, cx);
+        self.tell_makers(cx);
         self.refresh_roles_of(cx);
     }
 
@@ -753,12 +763,26 @@ impl RunPanel {
             Remote::Loading => div().text_color(c.muted).child("Loading…"),
             Remote::Failed(e) => div().child(problem(e.clone(), &t)),
             Remote::Loaded(list) => {
-                let rows: Vec<_> = people_and_apps(list)
-                    .0
-                    .into_iter()
+                let people = people_and_apps(list).0;
+                let bar = self.finding.bar(people.len(), &t);
+                let looks =
+                    |m: &MemberDto| self.looks.get(&m.user.id).map_or(&[][..], Vec::as_slice);
+                let asked_for =
+                    |m: &MemberDto| bar.is_none() || self.finding.takes(m, looks(m), cx);
+                let shown: Vec<_> = people.into_iter().filter(|(_, m)| asked_for(m)).collect();
+                let none = shown.is_empty();
+                let rows: Vec<_> = (shown.into_iter())
                     .map(|(i, m)| self.member_row(i, m, cx))
                     .collect();
-                div().flex().flex_col().gap(Theme::space(2)).children(rows)
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(Theme::space(2))
+                    .children(bar)
+                    .children(rows)
+                    .when(none, |d| {
+                        d.child(div().text_color(c.muted).child("Nobody like that here."))
+                    })
             }
         };
         section(format!("People in {}", self.target.workspace_name), &t)

@@ -2,7 +2,7 @@
 //! nothing the server would refuse, and says why. The server checks it all again; a test
 //! holds the two to the same answers (`tests/role_rules.rs`).
 
-use yapp_domain::{Level, Role, Standing, Switch, Switches, UserId};
+use yapp_domain::{Level, Power, Role, Standing, Switch, Switches, UserId};
 use yapp_protocol::http::MemberDto;
 use yapp_protocol::roles::{BuiltInRole, RoleDto};
 
@@ -61,6 +61,25 @@ pub fn holds(member: &MemberDto, role: &RoleDto) -> bool {
         Some(BuiltInRole::Unknown) => false,
         None => member.roles.contains(&role.id),
     }
+}
+
+/// Whether `member` has `power` by what their roles turn on, as far as you may know:
+/// `None` when a role of theirs doesn't tell you. On a server from before custom roles
+/// (`roles` is empty) their built-in one says it all.
+pub fn may(member: &MemberDto, roles: &[RoleDto], power: Power) -> Option<bool> {
+    if roles.is_empty() {
+        return Some(Standing::before_roles(member.role).may(power));
+    }
+    if member.stands_at().is_at_least(Level::Admin) {
+        return Some(true);
+    }
+    let theirs = || roles.iter().filter(|role| holds(member, role));
+    if theirs().any(|role| turns_on(role).has(Switch::of(power))) {
+        return Some(true);
+    }
+    theirs()
+        .all(|role| role.switches.is_some())
+        .then_some(false)
 }
 
 /// Whether you gave `member` the role `role`, if you may know.
@@ -271,6 +290,30 @@ mod tests {
         assert!(may(manager, &[given]).name, "nor who you gave it to");
         let less = helper_with(&[Switch::ManageRoles]);
         assert_eq!(may(less, &[]).why, Some(Obstacle::MoreThanYou));
+    }
+
+    #[test]
+    fn whether_someone_may_is_told_only_when_every_role_of_theirs_tells() {
+        let (apps, mute) = (a_role(&[Switch::ManageApps]), a_role(&[Switch::TimeOut]));
+        let may = |member: &MemberDto, roles: &[RoleDto]| may(member, roles, Power::ManageWebhooks);
+        let roles = [apps.clone(), mute.clone()];
+        assert_eq!(may(&a_member(Level::Staff, &[apps.id]), &roles), Some(true));
+        assert_eq!(
+            may(&a_member(Level::Staff, &[mute.id]), &roles),
+            Some(false)
+        );
+        assert_eq!(may(&a_member(Level::Admin, &[]), &roles), Some(true));
+        let untold = RoleDto {
+            switches: None,
+            ..mute.clone()
+        };
+        let theirs = a_member(Level::Staff, &[mute.id]);
+        assert_eq!(may(&theirs, &[untold]), None);
+        assert_eq!(
+            may(&a_member(Level::Member, &[]), &[]),
+            Some(false),
+            "an older server"
+        );
     }
 
     #[test]

@@ -3,6 +3,10 @@
 
 use gpui::{AnyElement, AppContext as _, Context, Entity, IntoElement as _, Window};
 
+use yapp_client_core::role_rules;
+use yapp_domain::Power;
+use yapp_protocol::http::MemberDto;
+
 use super::apps::{AppsEvent, AppsPage};
 use super::github::GitHubPage;
 use super::pages::RunPage;
@@ -95,6 +99,16 @@ impl RunPanel {
         keep(&mut self.setup.github, is_yours(RunPage::GitHub), || {
             cx.new(|_| GitHubPage::new(rt, client.clone(), theme, ws))
         });
+    }
+
+    /// Tell Webhooks who here may still make one, so those that outlived that are marked.
+    pub(super) fn tell_makers(&self, cx: &mut Context<Self>) {
+        let (Some(page), Some(people)) = (&self.setup.webhooks, self.members.loaded()) else {
+            return;
+        };
+        let may = |m: &MemberDto| role_rules::may(m, &self.roles, Power::ManageWebhooks);
+        let makers = people.iter().map(|m| (m.user.id, may(m))).collect();
+        page.update(cx, |page, cx| page.set_makers(makers, cx));
     }
 
     /// Whether `page` is in the list now, as you stand here.

@@ -388,3 +388,91 @@ fn trying_out_a_role_shows_only_its_pages(cx: &mut TestAppContext) {
     o.shell(|s, window, cx| s.stop_trying_out(window, cx));
     assert_eq!(opened_on(&mut o), Some(RunPage::Roles));
 }
+
+#[gpui::test]
+fn a_report_is_one_card_with_everything_within_reach(cx: &mut TestAppContext) {
+    let mut p = page(
+        cx,
+        only(&[
+            Switch::HandleReports,
+            Switch::DeleteMessages,
+            Switch::RemovePeople,
+        ]),
+        RunPage::Reports,
+    );
+    let mut group = reports::tests::message_group(false);
+    let mut carol = member(Role::Member);
+    carol.user = group.target.clone().expect("someone");
+    group.reports.push(group.reports[0].clone());
+    p.view.update(p.cx, |p, cx| {
+        p._tasks.clear();
+        p.members = Remote::Loaded(vec![carol]);
+        p.reports = Some(Remote::Loaded(vec![group]));
+        cx.notify();
+    });
+    assert_eq!(p.entries()[0], "Reports, 1 waiting");
+    let tree = a11y_tree::tree(p.cx);
+    let card = tree.labelled("A message by Carol");
+    assert_eq!(card.role, "Group");
+    let mut order = Vec::new();
+    p.cx.update(|window, cx| window.focus(&p.view.read(cx).frame.page.clone(), cx));
+    for _ in 0..5 {
+        p.cx.simulate_keystrokes("tab");
+        order.extend(p.focused().and_then(|n| n.label));
+    }
+    let actions = [
+        "Dismiss",
+        "Delete Carol's message",
+        "Remove Carol",
+        "Ban Carol",
+    ];
+    assert_eq!(order[1..], actions, "after Close, by Tab alone");
+}
+
+#[gpui::test]
+fn someone_is_found_by_name_and_by_role(cx: &mut TestAppContext) {
+    let mut p = page(cx, Standing::built_in(Role::Owner), RunPage::People);
+    let people = |names: &[(&str, Role)]| -> Vec<MemberDto> {
+        let people = names.iter().map(|(name, role)| {
+            let mut m = member(*role);
+            m.user.display_name = (*name).into();
+            m
+        });
+        people.collect()
+    };
+    let mut names = vec![("Ada", Role::Owner), ("Kim", Role::Moderator)];
+    names.extend(["Per", "Tom", "Liv", "Eva", "Jon"].map(|n| (n, Role::Member)));
+    let shown = |p: &mut Page<'_>| -> Vec<String> {
+        let tree = a11y_tree::tree(p.cx);
+        let rows = tree.with_role("Button").into_iter();
+        let rows = rows.filter_map(|n| n.label.clone());
+        rows.filter_map(|l| l.strip_prefix("Actions for ").map(str::to_owned))
+            .collect()
+    };
+    let set = |p: &mut Page<'_>, list: Vec<MemberDto>| {
+        p.view.update(p.cx, |p, cx| {
+            p._tasks.clear();
+            p.people_arrived(Remote::Loaded(list), Vec::new(), cx);
+            cx.notify();
+        });
+        p.cx.run_until_parked();
+    };
+    set(&mut p, people(&names));
+    assert!(
+        !a11y_tree::tree(p.cx).has("ComboBox", "Role"),
+        "few enough to see"
+    );
+    names.extend([("Kai", Role::Member), ("Bo", Role::Member)]);
+    set(&mut p, people(&names));
+    assert_eq!(shown(&mut p).len(), names.len());
+    p.view
+        .update(p.cx, |p, cx| p.finding.look_for("k", None, cx));
+    assert_eq!(shown(&mut p), ["Kim", "Kai"]);
+    p.view
+        .update(p.cx, |p, cx| p.finding.look_for("k", Some("Moderator"), cx));
+    assert_eq!(shown(&mut p), ["Kim"]);
+    // The last moderator is one no more: nobody is hidden behind a role that's gone.
+    names[1].1 = Role::Member;
+    set(&mut p, people(&names));
+    assert_eq!(shown(&mut p), ["Kim", "Kai"]);
+}
