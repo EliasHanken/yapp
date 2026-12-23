@@ -173,6 +173,7 @@ impl Shell {
         self.row_menu = None;
         self.close_requests();
         self.friends = None;
+        self.close_caught_up();
         let page = match &mut self.activity.open {
             Some(open) => {
                 open.aside = false;
@@ -214,6 +215,7 @@ impl Shell {
         match event {
             ActivityEvent::Open(row) => self.open_from_activity(row, window, cx),
             ActivityEvent::Finish(rows) => self.finish_in_activity(rows.clone(), cx),
+            ActivityEvent::CatchUp => self.catch_up(window, cx),
             ActivityEvent::Say(words) => self.show_toast(*words, None, cx),
         }
     }

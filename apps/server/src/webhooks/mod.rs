@@ -89,12 +89,8 @@ pub async fn create(
     let name =
         DisplayName::parse(&req.name).map_err(|e| AppError::InvalidRequest(e.to_string()))?;
     let mut tx = pool.begin().await?;
-    standing::ensure_may(&mut tx, actor, workspace, Power::ManageWebhooks).await?;
-    // The workspace row, so two makers can't both take the last place.
-    sqlx::query("SELECT 1 FROM workspaces WHERE id = $1 FOR NO KEY UPDATE")
-        .bind(workspace.as_uuid())
-        .execute(&mut *tx)
-        .await?;
+    // One at a time, so two makers can't both take the last place.
+    standing::take_turn(&mut tx, actor, workspace, Power::ManageWebhooks).await?;
     let channel: Option<(String, String)> =
         sqlx::query_as("SELECT kind, medium FROM channels WHERE id = $1 AND workspace_id = $2")
             .bind(req.channel_id.as_uuid())
@@ -139,7 +135,8 @@ pub async fn create(
     let fresh = Fresh::new(id, sealing)?;
     sqlx::query(
         "INSERT INTO webhooks (id, workspace_id, channel_id, bot_id, token_hash, secret_ct, \
-         secret_nonce, created_by) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)",
+         secret_nonce, created_by, secrets_holder) \
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $8)",
     )
     .bind(id.as_uuid())
     .bind(workspace.as_uuid())
@@ -152,15 +149,8 @@ pub async fn create(
     .execute(&mut *tx)
     .await?;
     let row = row(&mut tx, id).await?.ok_or(AppError::NotFound)?;
-    moderation::record(
-        &mut tx,
-        workspace,
-        actor,
-        AuditAction::WebhookCreated,
-        Some(bot),
-        &row.audit_detail(),
-    )
-    .await?;
+    row.record(&mut tx, actor, AuditAction::WebhookCreated)
+        .await?;
     tx.commit().await?;
     Ok(WebhookCreatedResponse {
         webhook: row.into_dto(),
@@ -254,9 +244,24 @@ macro_rules! select_rows {
 }
 
 impl Row {
-    /// "GitHub in #general": what the audit log says of it.
-    fn audit_detail(&self) -> String {
-        format!("{} in #{}", self.bot_name, self.channel_name)
+    /// Record what `actor` did to it, as "GitHub in #general": in the channel, whose name
+    /// not everyone who reads the log may know.
+    async fn record(
+        &self,
+        db: &mut PgConnection,
+        actor: UserId,
+        action: AuditAction,
+    ) -> Result<(), AppError> {
+        moderation::record_in_channel(
+            db,
+            WorkspaceId::from_uuid(self.workspace_id),
+            actor,
+            action,
+            Some(UserId::from_uuid(self.bot_id)),
+            &format!("{} in #{}", self.bot_name, self.channel_name),
+            ChannelId::from_uuid(self.channel_id),
+        )
+        .await
     }
 
     fn into_dto(self) -> WebhookDto {
@@ -317,16 +322,36 @@ pub async fn list(
     Ok(rows.into_iter().map(Row::into_dto).collect())
 }
 
+/// Whether `bot` is a webhook's that posts into `channel`.
+pub(crate) async fn posts_into(
+    db: &mut PgConnection,
+    bot: UserId,
+    channel: ChannelId,
+) -> Result<bool, AppError> {
+    Ok(sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM webhooks WHERE bot_id = $1 AND channel_id = $2)",
+    )
+    .bind(bot.as_uuid())
+    .bind(channel.as_uuid())
+    .fetch_one(db)
+    .await?)
+}
+
 /// Lock webhook `id` for a change by `actor`, who must manage its workspace's webhooks
-/// and read its channel: renewing hands out a URL that posts there (T72).
+/// and read its channel: renewing hands out a URL that posts there (T72). Its workspace
+/// first ([`standing::take_turn`]).
 async fn managed(db: &mut PgConnection, actor: UserId, id: WebhookId) -> Result<Row, AppError> {
     let workspace: Option<Uuid> =
-        sqlx::query_scalar("SELECT workspace_id FROM webhooks WHERE id = $1 FOR UPDATE")
+        sqlx::query_scalar("SELECT workspace_id FROM webhooks WHERE id = $1")
             .bind(id.as_uuid())
             .fetch_optional(&mut *db)
             .await?;
     let workspace = WorkspaceId::from_uuid(workspace.ok_or(AppError::NotFound)?);
-    standing::ensure_may(db, actor, workspace, Power::ManageWebhooks).await?;
+    standing::take_turn(db, actor, workspace, Power::ManageWebhooks).await?;
+    sqlx::query("SELECT 1 FROM webhooks WHERE id = $1 FOR UPDATE")
+        .bind(id.as_uuid())
+        .execute(&mut *db)
+        .await?;
     let row = row(db, id).await?.ok_or(AppError::NotFound)?;
     if !authz::can_read(db, actor, ChannelId::from_uuid(row.channel_id)).await? {
         return Err(AppError::NotFound);
@@ -345,23 +370,18 @@ pub async fn regenerate(
     let row = managed(&mut tx, actor, id).await?;
     let fresh = Fresh::new(id, sealing)?;
     sqlx::query(
-        "UPDATE webhooks SET token_hash = $2, secret_ct = $3, secret_nonce = $4 WHERE id = $1",
+        "UPDATE webhooks SET token_hash = $2, secret_ct = $3, secret_nonce = $4, \
+         secrets_holder = $5 WHERE id = $1",
     )
     .bind(id.as_uuid())
     .bind(&fresh.token_hash)
     .bind(&fresh.sealed.ciphertext)
     .bind(&fresh.sealed.nonce[..])
+    .bind(actor.as_uuid())
     .execute(&mut *tx)
     .await?;
-    moderation::record(
-        &mut tx,
-        WorkspaceId::from_uuid(row.workspace_id),
-        actor,
-        AuditAction::WebhookRegenerated,
-        Some(UserId::from_uuid(row.bot_id)),
-        &row.audit_detail(),
-    )
-    .await?;
+    row.record(&mut tx, actor, AuditAction::WebhookRegenerated)
+        .await?;
     tx.commit().await?;
     Ok(WebhookCreatedResponse {
         webhook: row.into_dto(),
@@ -383,15 +403,8 @@ pub async fn delete(pool: &PgPool, actor: UserId, id: WebhookId) -> Result<UserI
         .execute(&mut *tx)
         .await?;
     workspaces::remove_in(&mut tx, actor, workspace, bot).await?;
-    moderation::record(
-        &mut tx,
-        workspace,
-        actor,
-        AuditAction::WebhookDeleted,
-        Some(bot),
-        &row.audit_detail(),
-    )
-    .await?;
+    row.record(&mut tx, actor, AuditAction::WebhookDeleted)
+        .await?;
     tx.commit().await?;
     Ok(bot)
 }

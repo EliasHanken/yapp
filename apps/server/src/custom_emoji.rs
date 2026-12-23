@@ -114,11 +114,7 @@ async fn record(
 ) -> Result<CustomEmojiDto, AppError> {
     let mut tx = state.pool.begin().await?;
     // Still allowed now, and one add at a time per workspace so the cap holds.
-    standing::ensure_may(&mut tx, actor, workspace, Power::ManageEmoji).await?;
-    sqlx::query("SELECT 1 FROM workspaces WHERE id = $1 FOR NO KEY UPDATE")
-        .bind(workspace.as_uuid())
-        .execute(&mut *tx)
-        .await?;
+    standing::take_turn(&mut tx, actor, workspace, Power::ManageEmoji).await?;
     let count: i64 =
         sqlx::query_scalar("SELECT count(*) FROM custom_emoji WHERE workspace_id = $1")
             .bind(workspace.as_uuid())
@@ -166,7 +162,8 @@ async fn record(
     })
 }
 
-/// Remove the custom emoji `id` from `workspace`.
+/// Remove the custom emoji `id` from `workspace`: your own, or that of someone below you;
+/// whoever manages the workspace, any.
 pub async fn remove(
     state: &AppState,
     actor: UserId,
@@ -174,15 +171,18 @@ pub async fn remove(
     id: CustomEmojiId,
 ) -> Result<(), AppError> {
     let mut tx = state.pool.begin().await?;
-    standing::ensure_may(&mut tx, actor, workspace, Power::ManageEmoji).await?;
-    let name: Option<String> = sqlx::query_scalar(
-        "DELETE FROM custom_emoji WHERE id = $1 AND workspace_id = $2 RETURNING name",
+    let standing = standing::take_turn(&mut tx, actor, workspace, Power::ManageEmoji).await?;
+    let removed: Option<(String, Option<Uuid>)> = sqlx::query_as(
+        "DELETE FROM custom_emoji WHERE id = $1 AND workspace_id = $2 \
+         RETURNING name, created_by",
     )
     .bind(id.as_uuid())
     .bind(workspace.as_uuid())
     .fetch_optional(&mut *tx)
     .await?;
-    let name = name.ok_or(AppError::NotFound)?;
+    let (name, maker) = removed.ok_or(AppError::NotFound)?;
+    let maker = maker.map(UserId::from_uuid);
+    standing::ensure_may_tidy(&mut tx, workspace, (actor, &standing), maker).await?;
     let detail = format!(":{name}:");
     moderation::record(
         &mut tx,

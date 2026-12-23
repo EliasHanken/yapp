@@ -26,10 +26,11 @@
 	# Caddy's own log (to journald): its errors can carry the request too (a 502 while
 	# the server is down logs its URI), so no query string (T54), and no webhook token
 	# either: log_skip keeps hook URLs out of the access logs, not out of this one (T72).
-	# /v1/hooks/<id>/<token>/github becomes /v1/hooks/<id>/…, a query string becomes …
+	# /v1/hooks/<id>/<token>/github becomes /v1/hooks/<id>/…, a query string becomes …;
+	# and /passkeys/<page> becomes /passkeys/… (T97).
 	log default {
 		format filter {
-			request>uri regexp ^(/v1/hooks/[^/?]+/)[^?]*|[?].* $1…
+			request>uri regexp ^(/v1/hooks/[^/?]+/|/passkeys/)[^?]*|[?].* $1…
 		}
 	}
 }
@@ -70,6 +71,8 @@
 	log_skip /i/*
 	# Incoming webhooks carry their token in the path: never log them (T72).
 	log_skip /v1/hooks/*
+	# A passkey page's address is a secret while it lasts: never log it (T97).
+	log_skip /passkeys/*
 	# The server takes files up to 25 MiB (Config::max_attachment_bytes); a little more
 	# here, so the server itself answers "too large" with its own message.
 	request_body {

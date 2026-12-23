@@ -7,7 +7,7 @@ use time::OffsetDateTime;
 use yapp_client_core::commands::{POLL, PickedCommand};
 use yapp_domain::{
     ChannelId, ChannelMedium, ClientMessageId, InstallationId, MessageId, Role, ScheduledMessageId,
-    UserId,
+    Tone, UserId,
 };
 use yapp_protocol::http::VoiceStateDto;
 use yapp_protocol::interactions::CommandDto;
@@ -104,6 +104,7 @@ fn sharing(room: ChannelId, user: UserId) -> VoiceStateDto {
         }),
         camera: false,
         muted_by_staff: false,
+        terminal: None,
     }
 }
 
@@ -260,6 +261,31 @@ fn choose(o: &mut Opened<'_>, item: &str) {
         o.cx.simulate_keystrokes("down");
     }
     panic!("no {item}");
+}
+
+/// In Play the row has GIFs and stickers too. They're in the + menu anyway, so they go
+/// before anything that isn't.
+#[gpui::test]
+fn plays_own_buttons_make_room_for_send(cx: &mut TestAppContext) {
+    with_both_names(cx, |cx| {
+        let mut o = at(cx, BESIDE, true);
+        o.shell(|s, _, cx| {
+            let home = s.workspaces[0].id;
+            s.client.pretend_tone(home, Tone::Play);
+            cx.notify();
+        });
+        let has = |o: &mut Opened<'_>, tool: &str| a11y_tree::tree(o.cx).has("Button", tool);
+        assert!(!has(&mut o, "GIF") && has(&mut o, "Emoji"));
+        assert_inside(o.cx, "composer-box", &TOOLS, "in Play");
+        o.shell(|s, _, cx| s.close_large(cx));
+        for window in (SMALL as u32..=1600).step_by(20) {
+            o.cx.simulate_resize(size(px(window as f32), px(800.0)));
+            assert_inside(o.cx, "composer-box", &TOOLS, &format!("at {window}"));
+        }
+        for tool in ["GIF", "Sticker"] {
+            assert!(has(&mut o, tool), "{tool}, with room");
+        }
+    });
 }
 
 /// With least room, @, emoji and Aa are in the + menu, and do there what they did.

@@ -7,14 +7,14 @@
 
 use sqlx::{PgConnection, PgPool};
 use time::OffsetDateTime;
+use uuid::Uuid;
 use yapp_domain::{ChannelId, Power, UserId, WorkspaceId};
 use yapp_protocol::http::AuditAction;
 use yapp_protocol::voice_host::VOICE_MUTE_MINUTES;
 
 use crate::error::AppError;
 use crate::moderation::record;
-use crate::standing::Standing;
-use crate::workspaces::role_of;
+use crate::standing;
 
 /// When the mute of `user` in the workspace of `channel` ends, if one is going on.
 pub(crate) async fn muted_until(
@@ -48,26 +48,42 @@ pub(crate) async fn muted_until_each(
 }
 
 /// `me` may mute `target` in `workspace` now, or lift their mute: `NotFound` for someone
-/// who isn't in it, `Forbidden` on someone above them.
+/// who isn't in it, `Forbidden` on someone above them, and while they're muted by someone
+/// above `me`: that's neither to lift nor to put a shorter one in its place.
 async fn ensure_may_mute(
     conn: &mut PgConnection,
     me: UserId,
     workspace: WorkspaceId,
     target: UserId,
 ) -> Result<(), AppError> {
-    let standing = Standing::of(&mut *conn, me, workspace).await?;
-    standing.may(Power::MuteInVoice)?;
+    // One at a time, so a mute from above made meanwhile counts.
+    let standing = standing::take_turn(&mut *conn, me, workspace, Power::MuteInVoice).await?;
     if target == me {
         return Err(AppError::InvalidRequest(
             "mute yourself in the call instead".into(),
         ));
     }
-    let role = role_of(&mut *conn, target, workspace).await?;
-    standing.may_on(Power::MuteInVoice, Some(role.ok_or(AppError::NotFound)?))?;
+    let level = standing::level_of(&mut *conn, target, workspace).await?;
+    standing.may_on(Power::MuteInVoice, Some(level.ok_or(AppError::NotFound)?))?;
     // As with a time-out: an app is uninstalled or disabled instead.
-    match crate::apps::is_bot(conn, target).await? {
-        true => Err(AppError::UninstallApp),
-        false => Ok(()),
+    if crate::apps::is_bot(&mut *conn, target).await? {
+        return Err(AppError::UninstallApp);
+    }
+    let by: Option<Option<Uuid>> = sqlx::query_scalar(
+        "SELECT by_user FROM voice_mutes \
+         WHERE workspace_id = $1 AND user_id = $2 AND until > now()",
+    )
+    .bind(workspace.as_uuid())
+    .bind(target.as_uuid())
+    .fetch_optional(&mut *conn)
+    .await?;
+    let by = match by.flatten() {
+        Some(by) => standing::level_of(conn, UserId::from_uuid(by), workspace).await?,
+        None => None,
+    };
+    match standing.level().reaches_in_voice(by) {
+        true => Ok(()),
+        false => Err(AppError::Forbidden),
     }
 }
 

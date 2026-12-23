@@ -117,7 +117,7 @@ pub(crate) async fn start(
             told: Vec::new(),
         });
     }
-    if !settings.who.include(standing.role()) {
+    if !settings.who.include(standing.who()) {
         return Err(AppError::Forbidden);
     }
     let open: i64 =
@@ -269,7 +269,7 @@ pub(crate) async fn rename(
     peace::ensure_may_act(&mut tx, actor, channel).await?;
     word_filter::screen_name(&mut tx, actor, room.workspace, &[&words(name)]).await?;
     channel_settings::set_name(&mut tx, channel, name).await?;
-    let can_see = channel_settings::audience(&mut tx, channel, room.workspace, room.public).await?;
+    let can_see = authz::readers_of(&mut tx, channel).await?;
     tx.commit().await?;
     Ok(can_see)
 }

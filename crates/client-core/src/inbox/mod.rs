@@ -135,6 +135,11 @@ impl InboxState {
         self.wake.notify_one();
     }
 
+    /// Changes that waited for something here may go now.
+    pub(crate) fn try_again(&self) {
+        self.wake.notify_one();
+    }
+
     /// A message of yours arrived, failed or was taken back: something put back before or
     /// after answering with it may go now.
     pub(crate) fn answer_settled(&self) {
@@ -222,6 +227,12 @@ impl ClientHandle {
         }
     }
 
+    /// A change is kept here first and sent when it can be, so it's refused here.
+    fn may_change_inbox(&self) -> Result<()> {
+        self.ensure_not_trying_out()?;
+        self.need_inbox()
+    }
+
     /// [`Self::inbox`], if it was put together since the app started: `None` for the
     /// moment before that, as reading it all from the cache isn't for a render. A
     /// [`ClientEvent::InboxChanged`] says when it's there, also if it's empty.
@@ -265,7 +276,7 @@ impl ClientHandle {
     /// returns, on this device; on the server, so on your others, as soon as there's a
     /// connection. If the server refuses, they go back to how it has them.
     pub async fn set_inbox_done(&self, messages: &[MessageId], done: bool) -> Result<()> {
-        self.need_inbox()?;
+        self.may_change_inbox()?;
         let sh = &self.shared;
         sh.cache.change_inbox(messages.to_vec(), done).await?;
         sh.look_at_inbox(Look::items());
@@ -287,7 +298,7 @@ impl ClientHandle {
     /// Returns how to take it back, if it can be: not a reminder, whose time has passed,
     /// nor a thread, which can't be marked unread; a conversation only while connected.
     pub async fn finish_inbox_row(&self, key: InboxKey) -> Result<Option<InboxUndo>> {
-        self.need_inbox()?;
+        self.may_change_inbox()?;
         let inbox = self.inbox();
         let Some(row) = inbox.row(key) else {
             return Ok(None);
@@ -337,7 +348,7 @@ impl ClientHandle {
     /// Take back what finished a row, as [`Self::finish_inbox_row`] said how. The list
     /// shows it when this returns.
     pub async fn undo_inbox_done(&self, undo: InboxUndo) -> Result<()> {
-        self.need_inbox()?;
+        self.may_change_inbox()?;
         match undo {
             InboxUndo::Items(items) => self.set_inbox_done(&items, false).await,
             InboxUndo::Conversation { channel, from } => {

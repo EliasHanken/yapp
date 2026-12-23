@@ -22,7 +22,7 @@ use yapp_client_core::call::CallState;
 use yapp_domain::{ChannelId, UserId};
 use yapp_protocol::share::MediaSource;
 use yapp_server::media::livekit::{ApiSecret, LiveKit, LiveKitConfig};
-use yapp_server::media::{MediaBackend, Occupant, Pass};
+use yapp_server::media::{MaySend, MediaBackend, Occupant, Pass};
 
 static ONE_AT_A_TIME: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
@@ -33,6 +33,14 @@ const ALL: &[MediaSource] = &[
     MediaSource::Camera,
 ];
 const SHARE: &[MediaSource] = &[MediaSource::ScreenShare, MediaSource::ScreenShareAudio];
+
+/// No data, and of tracks only `sources`.
+fn only(sources: &[MediaSource]) -> MaySend {
+    MaySend {
+        sources: sources.to_vec(),
+        data: false,
+    }
+}
 
 #[sqlx::test(migrations = "../../apps/server/migrations")]
 async fn a_time_out_silences_someone_already_speaking(pool: PgPool) {
@@ -175,7 +183,7 @@ async fn livekit_holds_someone_connected_to_less_until_told_otherwise() {
     let media = media(&env);
     let (bob, lounge) = (UserId::new(), ChannelId::new());
     let who = Occupant::of(bob, lounge);
-    let held = media.restrict(&who, SHARE).await.unwrap();
+    let held = media.restrict(&who, &only(SHARE)).await.unwrap();
     assert_eq!(held, None, "not there yet");
     let now = OffsetDateTime::now_utc();
     let pass = media.admit(&Pass {
@@ -191,7 +199,9 @@ async fn livekit_holds_someone_connected_to_less_until_told_otherwise() {
     let as_livekit_says = async || {
         let present = media.occupants().await.unwrap();
         let bob = present.into_iter().find(|p| p.who == who).expect("there");
-        (bob.may_send.expect("LiveKit says what he may"), bob.sends)
+        let may = bob.may_send.expect("LiveKit says what he may");
+        assert!(!may.data, "a pass never lets him send data");
+        (may.sources, bob.sends)
     };
     // It lists a new track a moment later.
     let listed = async || as_livekit_says().await == (ALL.to_vec(), ALL[..1].to_vec());
@@ -210,7 +220,7 @@ async fn livekit_holds_someone_connected_to_less_until_told_otherwise() {
     };
     let first = connection().await;
     assert!(first.is_some());
-    assert_eq!(media.restrict(&who, SHARE).await.unwrap(), first);
+    assert_eq!(media.restrict(&who, &only(SHARE)).await.unwrap(), first);
     assert_eq!(connection().await, first, "the same connection goes on");
     let (may, sends) = as_livekit_says().await;
     assert_eq!(may, SHARE);
@@ -218,7 +228,7 @@ async fn livekit_holds_someone_connected_to_less_until_told_otherwise() {
     let refused = speak(&room).await.unwrap_err().to_string();
     assert!(refused.contains("NOT_ALLOWED"), "{refused}");
     // Nothing at all isn't read as everything.
-    media.restrict(&who, &[]).await.unwrap();
+    media.restrict(&who, &only(&[])).await.unwrap();
     assert!(as_livekit_says().await.0.is_empty());
     assert!(speak(&room).await.is_err());
 
