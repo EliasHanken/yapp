@@ -72,6 +72,7 @@ impl Shell {
             && self.stage_folded != self.channel
             && self.enlarged_camera.is_none()
             && self.enlarged_share_here().is_none()
+            && self.opened_terminal_here().is_none()
     }
 
     /// The camera filling the main area: one you enlarged in your call, open here,
@@ -87,6 +88,7 @@ impl Shell {
         self.enlarged_camera = user;
         if user.is_some() {
             self.enlarged_share = None;
+            self.terminals.opened = None;
         }
         cx.notify();
     }

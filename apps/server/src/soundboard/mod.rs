@@ -1,8 +1,8 @@
 //! The soundboard (`soundboard.v1`, docs/plans/2026-12-22-soundboard.md): a workspace's
 //! sounds, and playing one in its voice rooms ([`playing`]).
 //!
-//! Whoever may add emoji adds, renames and removes sounds; whoever added one may remove it
-//! too. The workspace's members list and fetch them, and anyone else gets 404, as for the
+//! Whoever may add emoji adds sounds, and renames and removes their own and those of people
+//! below them; whoever manages the workspace, any. The workspace's members list and fetch them, and anyone else gets 404, as for the
 //! workspace. Each change is audited and sent live (`sounds.changed`).
 //!
 //! An upload is one mono Ogg Opus stream of a few seconds, read by the server itself
@@ -168,13 +168,8 @@ async fn record(pool: &PgPool, actor: UserId, sound: &SoundDto, size: u64) -> Re
     let duration_ms = i32::try_from(sound.duration_ms).map_err(internal)?;
     let workspace = sound.workspace_id;
     let mut tx = pool.begin().await?;
-    // One add at a time per workspace so the cap holds. Only then whether they still may:
-    // a ban that this waited for counts.
-    sqlx::query("SELECT 1 FROM workspaces WHERE id = $1 FOR NO KEY UPDATE")
-        .bind(workspace.as_uuid())
-        .execute(&mut *tx)
-        .await?;
-    standing::ensure_may(&mut tx, actor, workspace, Power::ManageEmoji).await?;
+    // Still allowed now, and one add at a time per workspace so the cap holds.
+    standing::take_turn(&mut tx, actor, workspace, Power::ManageEmoji).await?;
     let count: i64 = sqlx::query_scalar("SELECT count(*) FROM sounds WHERE workspace_id = $1")
         .bind(workspace.as_uuid())
         .fetch_one(&mut *tx)
@@ -219,7 +214,7 @@ async fn audit(
     moderation::record(tx, workspace, actor, action, None, detail).await
 }
 
-/// Call the sound `id` of `workspace` something else.
+/// Call the sound `id` of `workspace` something else, for whoever may [`remove`] it.
 pub async fn edit(
     state: &AppState,
     actor: UserId,
@@ -228,15 +223,16 @@ pub async fn edit(
     label: Label,
 ) -> Result<SoundDto, AppError> {
     let mut tx = state.pool.begin().await?;
-    standing::ensure_may(&mut tx, actor, workspace, Power::ManageEmoji).await?;
-    let before: Option<String> = sqlx::query_scalar(
-        "SELECT name FROM sounds WHERE id = $1 AND workspace_id = $2 FOR UPDATE",
-    )
-    .bind(id.as_uuid())
-    .bind(workspace.as_uuid())
-    .fetch_optional(&mut *tx)
-    .await?;
-    let before = before.ok_or(AppError::NotFound)?;
+    let standing = standing::take_turn(&mut tx, actor, workspace, Power::ManageEmoji).await?;
+    let before: Option<(String, Option<Uuid>)> =
+        sqlx::query_as("SELECT name, created_by FROM sounds WHERE id = $1 AND workspace_id = $2")
+            .bind(id.as_uuid())
+            .bind(workspace.as_uuid())
+            .fetch_optional(&mut *tx)
+            .await?;
+    let (before, maker) = before.ok_or(AppError::NotFound)?;
+    let maker = maker.map(UserId::from_uuid);
+    standing::ensure_may_tidy(&mut tx, workspace, (actor, &standing), maker).await?;
     let row: Row = sqlx::query_as(
         "UPDATE sounds SET name = $2, emoji = $3 WHERE id = $1 \
          RETURNING id, workspace_id, name, emoji, duration_ms, created_by",
@@ -262,7 +258,8 @@ pub async fn edit(
     row.try_into()
 }
 
-/// Remove the sound `id` from `workspace`.
+/// Remove the sound `id` from `workspace`: your own, or that of someone below you; whoever
+/// manages the workspace, any.
 pub async fn remove(
     state: &AppState,
     actor: UserId,
@@ -270,19 +267,18 @@ pub async fn remove(
     id: SoundId,
 ) -> Result<(), AppError> {
     let mut tx = state.pool.begin().await?;
-    ensure_member(&mut tx, actor, workspace).await?;
-    let sound: Option<(String, Option<Uuid>)> = sqlx::query_as(
+    let standing = standing::take_turn(&mut tx, actor, workspace, Power::ManageEmoji).await?;
+    let removed: Option<(String, Option<Uuid>)> = sqlx::query_as(
         "DELETE FROM sounds WHERE id = $1 AND workspace_id = $2 RETURNING name, created_by",
     )
     .bind(id.as_uuid())
     .bind(workspace.as_uuid())
     .fetch_optional(&mut *tx)
     .await?;
-    let (name, created_by) = sound.ok_or(AppError::NotFound)?;
+    let (name, maker) = removed.ok_or(AppError::NotFound)?;
+    let maker = maker.map(UserId::from_uuid);
     // Refused, the transaction is dropped and the sound stays.
-    if created_by != Some(actor.as_uuid()) {
-        standing::ensure_may(&mut tx, actor, workspace, Power::ManageEmoji).await?;
-    }
+    standing::ensure_may_tidy(&mut tx, workspace, (actor, &standing), maker).await?;
     audit(&mut tx, workspace, actor, AuditAction::SoundRemoved, &name).await?;
     tx.commit().await?;
     if let Err(e) = state.objects.delete(&id.to_string()).await {
@@ -326,7 +322,7 @@ pub async fn switch(
     enabled: bool,
 ) -> Result<Vec<UserId>, AppError> {
     let mut tx = pool.begin().await?;
-    standing::ensure_may(&mut tx, actor, workspace, Power::ManageSettings).await?;
+    standing::take_turn(&mut tx, actor, workspace, Power::ManageSettings).await?;
     let changed =
         sqlx::query("UPDATE workspaces SET soundboard = $2 WHERE id = $1 AND soundboard <> $2")
             .bind(workspace.as_uuid())

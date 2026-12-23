@@ -34,7 +34,6 @@ use crate::error::AppError;
 use crate::moderation::{maybe_user, name_in_log, record_in_channel};
 use crate::profiles::user_dto;
 use crate::standing::{self, Standing};
-use crate::workspaces::role_of;
 use crate::{inbox, rooms, webhooks};
 
 /// Keep `target` out of `channel`, as `actor`; asked again, for this long and this reason
@@ -73,9 +72,9 @@ async fn keep_out(
         .execute(&mut *tx)
         .await?;
     // Only someone in the workspace: anyone else is as unknown as a wrong id.
-    let role = role_of(&mut tx, target, workspace).await?;
-    let role = role.ok_or(AppError::NotFound)?;
-    standing.may_on(Power::BanFromChannel, Some(role))?;
+    let level = standing::level_of(&mut tx, target, workspace).await?;
+    let level = level.ok_or(AppError::NotFound)?;
+    standing.may_on(Power::BanFromChannel, Some(level))?;
     if rooms::is_theirs(&mut tx, target, channel).await? {
         return Err(AppError::Conflict("they made this room: end it instead"));
     }
@@ -130,8 +129,8 @@ async fn let_back_in(
     let mut tx = pool.begin().await?;
     let workspace = workspace_of(&mut tx, actor, channel).await?;
     let standing = Standing::of(&mut tx, actor, workspace).await?;
-    let role = role_of(&mut tx, target, workspace).await?;
-    standing.may_on(Power::BanFromChannel, role)?;
+    let level = standing::level_of(&mut tx, target, workspace).await?;
+    standing.may_on(Power::BanFromChannel, level)?;
     let lifted = sqlx::query(
         "DELETE FROM channel_bans WHERE channel_id = $1 AND user_id = $2 \
          AND (until IS NULL OR until > now())",

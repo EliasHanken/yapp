@@ -291,6 +291,8 @@ async fn a_block_takes_away_what_you_may_send_in_a_one_to_one_call(pool: PgPool)
         speak: true,
         share_screen: true,
         camera: true,
+        share_terminal: true,
+        watch_terminal: true,
         ..MediaRights::default()
     };
     let none = MediaRights::default();
@@ -575,6 +577,8 @@ mod hub {
             wants_inbox: false,
             wants_voice_host: false,
             wants_soundboard: false,
+            wants_terminals: false,
+            wants_passkeys: false,
         });
         rx
     }

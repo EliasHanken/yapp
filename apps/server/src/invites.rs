@@ -16,7 +16,9 @@ use crate::apps::outbox;
 use sqlx::PgPool;
 use time::OffsetDateTime;
 use uuid::Uuid;
-use yapp_domain::{ChannelId, DisplayName, InviteId, NewPassword, UserId, Username, WorkspaceId};
+use yapp_domain::{
+    ChannelId, DisplayName, InviteId, NewPassword, Power, UserId, Username, WorkspaceId,
+};
 use yapp_protocol::http::{AuditAction, InviteDto, UserDto};
 
 use crate::auth::{self, SessionMeta, SessionRow};
@@ -25,6 +27,7 @@ use crate::error::AppError;
 use crate::moderation::{self, BanLock};
 use crate::profiles::user_dto;
 use crate::sign_up_ceiling::SignUpCeilings;
+use crate::standing;
 
 use yapp_protocol::invite::CODE_PREFIX;
 
@@ -44,19 +47,24 @@ macro_rules! usable {
 /// allows workspace sign-up links now. The one place this rule lives: registering and
 /// joining both use it. A workspace's sign-up link needs the operator's setting, an
 /// instance admin's leave for that workspace (anyone may make a workspace and own it), and
-/// its maker still owner; a join link needs its maker still owner or admin. A lockdown of
-/// its workspace pauses every invite to it (beta slice 5b): nothing is revoked, so
-/// lifting it restores them, and lists of invites still show them.
+/// its maker still owner; a join link needs its maker to still have
+/// [`Power::ManageInvites`](yapp_domain::Power::ManageInvites). A lockdown of its
+/// workspace pauses every invite to it (beta slice 5b): nothing is revoked, so lifting it
+/// restores them, and lists of invites still show them.
 macro_rules! authorized {
     () => {
-        "(i.issued_as = 'instance' OR ((NOT i.creates_accounts OR ($2 \
+        concat!(
+            "(i.issued_as = 'instance' OR ((NOT i.creates_accounts OR ($2 \
            AND EXISTS (SELECT 1 FROM workspaces w \
            WHERE w.id = i.workspace_id AND w.sign_up_allowed))) \
            AND EXISTS (SELECT 1 FROM memberships m \
            WHERE m.workspace_id = i.workspace_id AND m.user_id = i.created_by \
-           AND (m.role = 'owner' OR (m.role = 'admin' AND NOT i.creates_accounts))))) \
+           AND (m.role = 'owner' OR (NOT i.creates_accounts AND ",
+            $crate::standing::holds!("m", "'invite_people'"),
+            "))))) \
          AND NOT EXISTS (SELECT 1 FROM workspace_lockdowns wl \
            WHERE wl.workspace_id = i.workspace_id)"
+        )
     };
 }
 
@@ -279,30 +287,46 @@ pub async fn list_for_workspace(
     Ok(rows.into_iter().map(dto).collect())
 }
 
-/// Revoke an invite as `actor`; with `workspace`, only one into that workspace (and the
-/// workspace's audit log records it).
-pub async fn revoke(
+/// Revoke any invite, as someone who administers the server.
+pub async fn revoke(pool: &PgPool, id: InviteId) -> Result<(), AppError> {
+    let revoked =
+        sqlx::query("UPDATE invites SET revoked_at = now() WHERE id = $1 AND revoked_at IS NULL")
+            .bind(id.as_uuid())
+            .execute(pool)
+            .await?
+            .rows_affected();
+    match revoked {
+        0 => Err(AppError::NotFound),
+        _ => Ok(()),
+    }
+}
+
+/// Revoke the invite `id` into `workspace` as `actor`, who may invite there: one they made,
+/// or one of someone below them. Its audit log records it.
+pub async fn revoke_in_workspace(
     pool: &PgPool,
     actor: UserId,
+    workspace: WorkspaceId,
     id: InviteId,
-    workspace: Option<WorkspaceId>,
 ) -> Result<(), AppError> {
     let mut tx = pool.begin().await?;
+    // Before reading where they stand: a role given meanwhile counts.
+    moderation::lock_bans(&mut tx, workspace, BanLock::Change).await?;
+    let standing = standing::ensure_may(&mut tx, actor, workspace, Power::ManageInvites).await?;
     let made_by: Option<Option<Uuid>> = sqlx::query_scalar(
         "UPDATE invites SET revoked_at = now() WHERE id = $1 AND revoked_at IS NULL \
-         AND ($2::uuid IS NULL OR workspace_id = $2) RETURNING created_by",
+         AND workspace_id = $2 RETURNING created_by",
     )
     .bind(id.as_uuid())
-    .bind(workspace.map(|w| w.as_uuid()))
+    .bind(workspace.as_uuid())
     .fetch_optional(&mut *tx)
     .await?;
-    let Some(made_by) = made_by else {
-        return Err(AppError::NotFound);
-    };
-    if let Some(ws) = workspace {
-        let target = made_by.map(UserId::from_uuid);
-        moderation::record(&mut tx, ws, actor, AuditAction::InviteRevoked, target, "").await?;
+    let made_by = made_by.ok_or(AppError::NotFound)?.map(UserId::from_uuid);
+    if !standing::may_undo(&mut tx, workspace, (actor, &standing), made_by).await? {
+        return Err(AppError::Forbidden);
     }
+    let action = AuditAction::InviteRevoked;
+    moderation::record(&mut tx, workspace, actor, action, made_by, "").await?;
     tx.commit().await?;
     Ok(())
 }
@@ -501,6 +525,15 @@ pub async fn join(
 ) -> Result<Joined, AppError> {
     let hash = auth::token_hash(code);
     let mut tx = pool.begin().await?;
+    // Its workspace before the link, as ending links takes them: what's found below holds
+    // until this commits.
+    let into: Option<Option<Uuid>> =
+        sqlx::query_scalar("SELECT workspace_id FROM invites WHERE token_hash = $1")
+            .bind(&hash)
+            .fetch_optional(&mut *tx)
+            .await?;
+    let into = into.flatten().ok_or(AppError::InvalidInvite)?;
+    moderation::lock_bans(&mut tx, WorkspaceId::from_uuid(into), BanLock::Check).await?;
     const FIND: &str = concat!(
         "SELECT i.id, i.workspace_id, ",
         landing_now!(),
@@ -523,7 +556,6 @@ pub async fn join(
     else {
         return Err(AppError::InvalidInvite);
     };
-    moderation::lock_bans(&mut tx, WorkspaceId::from_uuid(workspace), BanLock::Check).await?;
     if moderation::is_banned(&mut tx, workspace, user).await? {
         // Like any other unusable code: a link doesn't say who is kept out.
         return Err(AppError::InvalidInvite);

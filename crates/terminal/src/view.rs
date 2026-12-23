@@ -6,10 +6,13 @@ use std::collections::VecDeque;
 
 use unicode_width::UnicodeWidthChar as _;
 
-use crate::wire::{Attrs, COLS, MARKS, PACKET, PARTS, ROWS, Row, SCROLL, Update, hidden};
+use crate::wire::{Attrs, COLS, MARKS, PACKET, PARTS, ROWS, Row, Run, SCROLL, Update, hidden};
 
 /// Lines kept from when watching began.
 const KEPT: usize = 5_000;
+/// What they may take, in bytes. Ordinary output takes a tenth of it; lines in which every
+/// cell has a colour of its own are fewer.
+const KEPT_BYTES: usize = 16 << 20;
 
 /// What became of a packet.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -53,6 +56,8 @@ pub struct View {
     cursor: Option<[u16; 2]>,
     screen: Vec<Row>,
     past: VecDeque<Past>,
+    /// What `past` takes ([`takes`]).
+    past_bytes: usize,
     epoch: u32,
     n: u64,
     /// There is a full screen to build on.
@@ -174,6 +179,7 @@ impl View {
                     self.size = [cols, rows];
                     self.screen = vec![Row::default(); usize::from(rows)];
                     self.past.clear();
+                    self.past_bytes = 0;
                 }
                 self.replace(lines)?;
                 if self.past.len() + past.len() > SCROLL {
@@ -181,7 +187,9 @@ impl View {
                 }
                 for row in past {
                     let row = self.checked(row)?;
-                    self.past.push_front(Past::Line(row));
+                    let line = Past::Line(row);
+                    self.past_bytes += takes(&line);
+                    self.past.push_front(line);
                 }
                 self.point(cursor);
             }
@@ -201,9 +209,12 @@ impl View {
                     if i >= shift {
                         return None;
                     }
-                    let row = self.checked(row)?;
-                    *self.past.get_mut(start + usize::from(i))? = Past::Line(row);
+                    let line = Past::Line(self.checked(row)?);
+                    self.past_bytes += takes(&line);
+                    let place = self.past.get_mut(start + usize::from(i))?;
+                    self.past_bytes -= takes(&std::mem::replace(place, line));
                 }
+                self.let_go();
                 self.replace(lines)?;
                 self.point(cursor);
             }
@@ -219,21 +230,34 @@ impl View {
         }
         let rows = self.screen.len();
         if skipped > 0 {
-            self.past.push_back(Past::Skipped(skipped));
+            self.push(Past::Skipped(skipped));
             self.screen.fill(Row::default());
         }
         for _ in 0..shift.min(rows) {
             // Blank after a skip, when `scrolled` brings every line.
-            self.past.push_back(Past::Line(self.screen.remove(0)));
+            let line = Past::Line(self.screen.remove(0));
+            self.push(line);
             self.screen.push(Row::default());
         }
         for _ in rows..shift {
-            self.past.push_back(Past::Line(Row::default()));
-        }
-        while self.past.len() > KEPT {
-            self.past.pop_front();
+            self.push(Past::Line(Row::default()));
         }
         Some(())
+    }
+
+    fn push(&mut self, line: Past) {
+        self.past_bytes += takes(&line);
+        self.past.push_back(line);
+    }
+
+    /// Of the past, no more is kept than [`KEPT`] and [`KEPT_BYTES`] say.
+    fn let_go(&mut self) {
+        while self.past.len() > KEPT || self.past_bytes > KEPT_BYTES {
+            let Some(oldest) = self.past.pop_front() else {
+                return;
+            };
+            self.past_bytes -= takes(&oldest);
+        }
     }
 
     fn replace(&mut self, lines: Vec<(u16, Row)>) -> Option<()> {
@@ -282,9 +306,23 @@ impl View {
             } else {
                 run.text.chars().map(boxed).collect()
             };
+            run.text.shrink_to_fit();
         }
+        row.runs.shrink_to_fit();
         Some(row)
     }
+}
+
+/// About what `line` takes in memory, in bytes.
+fn takes(line: &Past) -> usize {
+    // Text is on the heap, which hands out no less than this at once.
+    const LEAST: usize = 16;
+    let row = match line {
+        Past::Line(row) => row,
+        Past::Skipped(_) => return size_of::<Past>(),
+    };
+    let text = row.runs.iter().map(|run| run.text.capacity().max(LEAST));
+    size_of::<Past>() + row.runs.capacity() * size_of::<Run>() + text.sum::<usize>()
 }
 
 #[cfg(test)]
@@ -444,5 +482,29 @@ mod tests {
             assert_eq!(view.take(json(&more)), Took::Current);
         }
         assert_eq!(view.past().len(), KEPT);
+    }
+
+    /// Few bytes on the wire can become many here: every cell a run of its own.
+    #[test]
+    fn colourful_output_takes_no_more_than_its_share_of_memory() {
+        let mut view = View::default();
+        let first = r#"{"t":"screen","epoch":1,"n":4,"part":[1,1],"size":[500,3],"cursor":[0,0]}"#;
+        assert_eq!(view.take(json(first)), Took::Current);
+        let cells: Vec<String> = (0..500)
+            .map(|i| format!(r#"["x",{},null,0]"#, i % 2))
+            .collect();
+        let row = format!(r#"{{"r":[{}]}}"#, cells.join(","));
+        for n in 5..2_005 {
+            let more = format!(
+                r#"{{"t":"rows","epoch":1,"n":{n},"part":[1,1],"cursor":[0,0],"shift":1,"scrolled":[[0,{row}]]}}"#
+            );
+            assert_eq!(view.take(json(&more)), Took::Current);
+        }
+        let taken: usize = view.past().iter().map(takes).sum();
+        assert_eq!(taken, view.past_bytes);
+        assert!(taken <= KEPT_BYTES, "{taken}");
+        let kept = view.past().len();
+        assert!((400..2_000).contains(&kept), "{kept} lines");
+        assert_eq!(view.past()[kept - 1], view.past()[0], "the newest stay");
     }
 }

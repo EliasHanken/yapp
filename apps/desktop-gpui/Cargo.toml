@@ -28,6 +28,8 @@ yapp-marks = { path = "../../crates/marks" }
 yapp-media-livekit = { path = "../../crates/media-livekit" }
 yapp-protocol = { path = "../../crates/protocol" }
 yapp-single-instance = { path = "../../crates/single-instance" }
+# The screens of shared terminals, and where `yapp-term` reaches the app.
+yapp-terminal = { path = "../../crates/terminal" }
 # Plays the app's sounds (src/sounds/) and the microphone test on the Voice
 # settings page (src/mic_test/): the thinnest cross-platform capture and output
 # there is (CoreAudio, WASAPI, ALSA), with no decoders; our own reader handles the WAVs.
@@ -76,6 +78,14 @@ harfrust = "0.12"
 # (0.0.2 shipped that way). CI opens the window: scripts/linux-window-smoke.sh.
 [target.'cfg(target_os = "linux")'.dependencies]
 gpui_platform = { version = "0.3", features = ["wayland", "x11"] }
+# Hearing from logind that the screen locked or the computer sleeps
+# (src/screen_lock/linux.rs); already in the tree through GPUI and yapp-client-core, at the
+# same version and with these features on.
+zbus = { version = "5", default-features = false, features = ["async-io", "blocking-api"] }
+
+# The same on any Unix for its tests, which make up a bus of their own (`p2p`).
+[target.'cfg(unix)'.dev-dependencies]
+zbus = { version = "5", default-features = false, features = ["async-io", "blocking-api", "p2p"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 # Hearing that the screen locked or went to sleep (src/screen_lock/mac.rs); already in the
@@ -84,7 +94,7 @@ objc2 = "0.6"
 # NSWorkspace for the above; the rest so quick capture's windows show while the app is
 # hidden (src/quick_capture/mac.rs), the one setting GPUI lacks.
 objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSPanel", "NSResponder", "NSScreen", "NSView", "NSWindow", "NSWorkspace"] }
-objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSDistributedNotificationCenter", "NSNotification", "NSObject", "NSString"] }
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSDistributedNotificationCenter", "NSNotification", "NSObject", "NSString", "NSURL"] }
 # How long since the last keyboard or mouse input anywhere, for going idle on its own.
 objc2-core-graphics = { version = "0.3", default-features = false, features = ["std", "CGEventSource", "CGEventTypes"] }
 # The window behind GPUI's handle, for the same. Already in the tree through GPUI.

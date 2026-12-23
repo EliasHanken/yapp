@@ -731,6 +731,40 @@ async fn the_audit_log_names_the_webhook_and_never_its_secrets(pool: PgPool) {
     }
 }
 
+/// Moderators read the log too, and one says where it posts.
+#[sqlx::test(migrations = "./migrations")]
+async fn the_log_names_a_private_channel_only_to_those_in_it(pool: PgPool) {
+    let c = Ctx::new(pool).await;
+    let (ws, alice) = (c.s.ws_a, c.login("alice").await);
+    let (_, mira) = c.joined("mira", ws, "moderator").await;
+    let (_, adam) = c.joined("adam", ws, "admin").await;
+    for channel in [c.s.a_private, c.s.a_general] {
+        let made = c.webhook(&alice, ws, channel, "GitHub").await.webhook.id;
+        assert_eq!(c.regenerate(&alice, made).await.status(), StatusCode::OK);
+        let r = c.delete(&alice, &format!("/v1/webhooks/{made}")).await;
+        assert_eq!(r.status(), StatusCode::NO_CONTENT);
+    }
+    let named = async |who: &str| {
+        let entries = c.audit(who, ws).await.entries;
+        let of = |channel: &str| {
+            entries
+                .iter()
+                .filter(|e| e.detail.ends_with(channel))
+                .count()
+        };
+        (of("#private"), of("#general"))
+    };
+    assert_eq!(named(&mira).await, (0, 3));
+    assert_eq!(named(&adam).await, (3, 3));
+    // Entries from before they said which channel: for admins only, as nobody can tell.
+    sqlx::query("UPDATE audit_log SET channel_id = NULL")
+        .execute(&c.pool)
+        .await
+        .unwrap();
+    assert_eq!(named(&mira).await, (0, 0));
+    assert_eq!(named(&adam).await, (3, 3));
+}
+
 #[derive(Clone, Default)]
 struct Buf(Arc<Mutex<Vec<u8>>>);
 

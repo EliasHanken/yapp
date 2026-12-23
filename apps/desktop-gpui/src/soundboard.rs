@@ -206,8 +206,16 @@ impl Shell {
             true => (Anchor::BottomLeft, px(-6.0)),
             false => (Anchor::TopLeft, px(6.0)),
         };
+        let t = self.theme;
         let panel = (self.soundboard.panel.as_ref()).map(|open| {
+            // The surface is what scrolls in a low window, or that would cut its shadow off.
             let panel = div()
+                .id("sounds-floating")
+                .bg(t.colors.panel)
+                .border_1()
+                .border_color(t.colors.line)
+                .rounded(px(t.radius.md))
+                .shadow_lg()
                 .on_mouse_down_out(cx.listener(|this, press: &MouseDownEvent, window, cx| {
                     this.soundboard.toggle.pressed_outside(press.position);
                     this.put_panel_away(window, cx);

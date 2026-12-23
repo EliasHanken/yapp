@@ -7,7 +7,7 @@ use std::time::Duration;
 use anyhow::Context as _;
 use axum::Router;
 use axum::extract::DefaultBodyLimit;
-use axum::routing::{delete, get, post, put};
+use axum::routing::{delete, get, patch, post, put};
 use sqlx::PgPool;
 use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
@@ -155,6 +155,8 @@ pub struct Config {
     /// (`soundboard.v1`): never two at once in a room, whatever this says.
     pub sounds_per_user: (usize, Duration),
     pub sounds_per_room: (usize, Duration),
+    /// Changes one person may make to roles, giving and taking them included.
+    pub role_changes_per_user: (usize, Duration),
     /// Crash reports an account may send (beta slice 8), and the whole server takes in
     /// a day, whoever sends them: a bound on the disk they fill.
     pub crash_reports_per_user: (usize, Duration),
@@ -214,6 +216,12 @@ pub struct Config {
     /// Rows the bot API's refusals of one installation's requests may add to its app's
     /// log: a bot hammering a refusal writes one now and then, not one a request.
     pub app_log_api_errors: (usize, Duration),
+    /// The domain passkeys belong to (`--passkey-domain`); none, and there are none:
+    /// `passkeys.v1` isn't listed and its routes don't exist.
+    pub passkeys: Option<crate::passkeys::Site>,
+    /// How long a passkey page works, and the code it hands back.
+    pub passkey_page_life: Duration,
+    pub passkey_code_life: Duration,
 }
 
 impl Default for Config {
@@ -273,6 +281,7 @@ impl Default for Config {
             voice_moves_per_person: (3, Duration::from_secs(60)),
             sounds_per_user: (1, yapp_protocol::soundboard::ONE_EVERY),
             sounds_per_room: (6, Duration::from_secs(60)),
+            role_changes_per_user: (30, Duration::from_secs(60)),
             crash_reports_per_user: (10, Duration::from_secs(60 * 60)),
             crash_reports_per_user_per_day: 20,
             crash_reports_per_day: 500,
@@ -298,6 +307,9 @@ impl Default for Config {
             test_events_per_caller: (10, Duration::from_secs(60)),
             official_bots: Default::default(),
             app_log_api_errors: (30, Duration::from_secs(60)),
+            passkeys: None,
+            passkey_page_life: Duration::from_secs(yapp_protocol::passkeys::PAGE_SECONDS),
+            passkey_code_life: Duration::from_secs(yapp_protocol::passkeys::CODE_SECONDS),
         }
     }
 }
@@ -317,6 +329,8 @@ pub struct AppState {
     pub login_limiter: Arc<LoginLimiter>,
     /// Per-IP login limiter.
     pub login_ip_limiter: Arc<LoginLimiter>,
+    /// Passkey pages under way, and their answers waiting for the app.
+    pub passkey_pages: Arc<crate::passkeys::pages::Pages>,
     /// The ceilings for workspace sign-up links ([`Config::workspace_sign_ups_per_hour`]).
     pub sign_up_ceilings: Arc<crate::sign_up_ceiling::SignUpCeilings>,
     /// Per-account delay after repeated failed logins.
@@ -339,6 +353,7 @@ pub struct AppState {
     /// Times each person was moved between voice rooms by members.
     pub voice_moved_limiter: Arc<LoginLimiter>,
     pub sound_limiter: Arc<LoginLimiter>,
+    pub role_limiter: Arc<LoginLimiter>,
     pub room_limiter: Arc<LoginLimiter>,
     pub room_people_limiter: Arc<LoginLimiter>,
     pub crash_report_limiter: Arc<LoginLimiter>,
@@ -417,6 +432,10 @@ impl AppState {
                 config.login_attempts.0,
                 config.login_attempts.1,
             )),
+            passkey_pages: Arc::new(crate::passkeys::pages::Pages::new(
+                config.passkey_page_life,
+                config.passkey_code_life,
+            )),
             login_ip_limiter: Arc::new(LoginLimiter::new(
                 config.login_attempts_per_ip.0,
                 config.login_attempts_per_ip.1,
@@ -482,6 +501,10 @@ impl AppState {
             sound_limiter: Arc::new(LoginLimiter::new(
                 config.sounds_per_user.0,
                 config.sounds_per_user.1,
+            )),
+            role_limiter: Arc::new(LoginLimiter::new(
+                config.role_changes_per_user.0,
+                config.role_changes_per_user.1,
             )),
             room_limiter: Arc::new(LoginLimiter::new(
                 config.rooms_per_user.0,
@@ -656,6 +679,7 @@ impl AppState {
             RateLimitKind::VoiceHost => &self.voice_host_limiter,
             RateLimitKind::Rooms => &self.room_limiter,
             RateLimitKind::Sounds => &self.sound_limiter,
+            RateLimitKind::Roles => &self.role_limiter,
             RateLimitKind::CrashReports => &self.crash_report_limiter,
             _ => &self.send_limiter,
         };
@@ -690,6 +714,38 @@ pub fn router(state: AppState) -> Router {
             get(crate::account::export::http::download),
         )
         .route("/v1/account/recovery-codes", post(http::new_recovery_codes))
+        .route("/v1/sign-in", get(crate::passkeys::http::options))
+        .route(
+            "/v1/passkeys/pages",
+            post(crate::passkeys::http::start_sign_in),
+        )
+        .route(
+            "/v1/passkeys/finish",
+            post(crate::passkeys::http::finish_sign_in),
+        )
+        .route("/v1/account/passkeys", get(crate::passkeys::http::list))
+        .route(
+            "/v1/account/passkeys/pages",
+            post(crate::passkeys::http::start_adding),
+        )
+        .route(
+            "/v1/account/passkeys/finish",
+            post(crate::passkeys::http::finish_adding),
+        )
+        .route(
+            "/v1/account/passkeys/{id}",
+            patch(crate::passkeys::http::rename),
+        )
+        .route(
+            "/v1/account/passkeys/{id}/remove",
+            post(crate::passkeys::http::remove),
+        )
+        // The page itself, in the browser, and what it sends back.
+        .route("/passkeys/{page}", get(crate::passkeys::http::show))
+        .route(
+            "/passkeys/{page}/answer",
+            post(crate::passkeys::http::answer),
+        )
         .route(
             "/v1/account/two-factor",
             get(crate::two_factor::http::status),
@@ -948,6 +1004,18 @@ pub fn router(state: AppState) -> Router {
             axum::routing::put(http::set_role),
         )
         .route(
+            "/v1/workspaces/{id}/roles",
+            get(crate::roles::http::list).post(crate::roles::http::create),
+        )
+        .route(
+            "/v1/workspaces/{id}/roles/{role}",
+            axum::routing::patch(crate::roles::http::edit).delete(crate::roles::http::delete),
+        )
+        .route(
+            "/v1/workspaces/{id}/members/{user_id}/roles/{role}",
+            put(crate::roles::http::give).delete(crate::roles::http::take),
+        )
+        .route(
             "/v1/channels/{id}/messages",
             get(http::history).post(http::post_message),
         )
@@ -1108,6 +1176,24 @@ pub fn router(state: AppState) -> Router {
         .route(
             "/v1/voice/camera",
             axum::routing::put(http::start_camera).delete(http::stop_camera),
+        )
+        .route(
+            "/v1/voice/terminal",
+            axum::routing::put(crate::voice::terminals::http::share)
+                .delete(crate::voice::terminals::http::stop),
+        )
+        .route(
+            "/v1/voice/terminal/shares/{share_id}",
+            axum::routing::put(crate::voice::terminals::http::go_on),
+        )
+        .route(
+            "/v1/voice/terminal/{user_id}/watch",
+            axum::routing::put(crate::voice::terminals::http::watch)
+                .delete(crate::voice::terminals::http::unwatch),
+        )
+        .route(
+            "/v1/voice/terminal/watchers/{user_id}",
+            delete(crate::voice::terminals::http::remove_watcher),
         )
         .route(
             "/v1/voice/ping",
@@ -1367,6 +1453,20 @@ async fn spawn_inner(
     let shut = crate::apps::secrets::unopenable(&state.pool, &state.config.two_factor_key)
         .await
         .context("opening apps' webhook secrets")?;
+    // Passkeys belong to one domain for good: those made for another can't be used here.
+    let domain = state
+        .config
+        .passkeys
+        .as_ref()
+        .map(crate::passkeys::Site::domain);
+    let elsewhere = crate::passkeys::made_for_another_domain(&state.pool, domain).await?;
+    if elsewhere > 0 {
+        tracing::warn!(
+            passkeys = elsewhere,
+            "stored passkeys were made for another domain than --passkey-domain: they don't \
+             work, and their owners sign in with their password"
+        );
+    }
     if shut > 0 {
         tracing::warn!(
             apps = shut,
@@ -1440,6 +1540,13 @@ pub async fn serve(
     config: Config,
     tls: Option<crate::tls::ServerTls>,
 ) -> anyhow::Result<()> {
+    let filled_in = crate::roles::fill_in_built_in(&pool).await?;
+    if filled_in > 0 {
+        tracing::info!(
+            workspaces = filled_in,
+            "gave them the roles every workspace has"
+        );
+    }
     let state = AppState::with_config(pool, config);
     let server = spawn_inner(state, bind, tls).await?;
     tokio::signal::ctrl_c().await?;

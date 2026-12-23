@@ -11,6 +11,8 @@ mod bot_ws;
 mod media;
 #[path = "support/peace.rs"]
 mod peace;
+#[path = "support/roles.rs"]
+mod role_support;
 #[path = "support/mod.rs"]
 mod support;
 #[path = "support/voice.rs"]
@@ -26,7 +28,7 @@ use serde_json::{Value, json};
 use sqlx::PgPool;
 use support::{Ctx, Ws, error_code, next_matching};
 use uuid::Uuid;
-use yapp_domain::{AppId, ChannelId, ClientMessageId, MessageId, UserId};
+use yapp_domain::{AppId, ChannelId, ClientMessageId, MessageId, Switch, UserId};
 use yapp_protocol::apps::{BotTokenResponse, InstallAppResponse, RegisterAppResponse};
 use yapp_protocol::bot_gateway::BotServerFrame;
 use yapp_protocol::channel_bans::{ChannelBanDto, ChannelBansResponse, KeptOutDto};
@@ -36,6 +38,7 @@ use yapp_protocol::http::{
     AttachmentDto, AuditAction, AuditLogResponse, CreateInviteResponse, ListWorkspacesResponse,
     MessageDto, WorkspaceDto,
 };
+use yapp_protocol::roles::BuiltInRole;
 use yapp_protocol::webhooks::WebhookCreatedResponse;
 use yapp_server::app::Config;
 use yapp_server::apps::delivery::DeliveryConfig;
@@ -110,7 +113,7 @@ impl Ctx {
         let path = format!("/v1/workspaces/{}/members/{who}/role", self.s.ws_a);
         let admin = json!({ "role": "admin" });
         let r = self.ask(owner, Method::PUT, &path, &admin).await;
-        assert_eq!(r.status(), StatusCode::NO_CONTENT);
+        assert_eq!(r.status(), StatusCode::OK, "says what went");
     }
 
     async fn keep_out(&self, token: &str, ch: ChannelId, who: UserId, minutes: Value) -> Response {
@@ -696,6 +699,81 @@ async fn who_may_keep_whom_out(pool: PgPool) {
     assert!(c.time_out(&alice, ws, mira, 5).await.is_success());
     let r = c.keep_out(&mira_in, here, kim, FOREVER).await;
     assert_eq!(error_code(r).await, "timed_out");
+}
+
+/// Roles only ever add, but to what a ban takes away nothing adds (T100, T105).
+#[sqlx::test(migrations = "./migrations")]
+async fn no_role_opens_a_channel_to_someone_kept_out_of_it(pool: PgPool) {
+    let c = Ctx::with_config(pool, busy()).await;
+    let (alice, bob) = (c.login("alice").await, c.login("bob").await);
+    let (public, private) = (c.s.a_general, c.s.a_private);
+    add_channel_member(&c.pool, private, c.s.bob).await;
+    let before = c.role(&alice, "Before", &[Switch::ManageChannels]).await;
+    assert!(c.give(&alice, c.s.bob, before).await.is_success());
+    for channel in [public, private] {
+        c.kept(&alice, channel, c.s.bob).await;
+    }
+    let still_out = async |when: &str| {
+        for channel in [public, private] {
+            let reads = c.reads(&bob, channel).await || c.lists(&bob, channel).await;
+            assert!(!reads, "{when}");
+            for answer in [
+                c.let_in(&bob, channel, c.s.bob).await,
+                c.bans(&bob, channel).await.status(),
+            ] {
+                assert_eq!(answer, StatusCode::NOT_FOUND, "{when}");
+            }
+        }
+    };
+    still_out("with a role from before").await;
+    let everything = c.role(&alice, "Everything", &Switch::ALL).await;
+    assert!(c.give(&alice, c.s.bob, everything).await.is_success());
+    still_out("with every switch").await;
+    c.made_admin(&alice, c.s.bob).await;
+    still_out("an admin too").await;
+}
+
+/// The switch opens the door, and how high someone stands says to whom.
+#[sqlx::test(migrations = "./migrations")]
+async fn a_role_that_keeps_people_out_reaches_only_those_below(pool: PgPool) {
+    let c = Ctx::with_config(pool, busy()).await;
+    let (alice, bob) = (c.login("alice").await, c.login("bob").await);
+    let (ws, here) = (c.s.ws_a, c.s.a_general);
+    let (ann, _) = c.joined("ann", ws, "admin").await;
+    let (max, max_in) = c.joined("max", ws, "moderator").await;
+    let (kim, _) = c.joined("kim", ws, "member").await;
+    let (eve, _) = c.joined("eve", ws, "member").await;
+    let try_on = async |who: &str, on: UserId| c.keep_out(who, here, on, FOREVER).await.status();
+    let door = c.role(&alice, "Door", &[Switch::KeepOut]).await;
+    let host = c.role(&alice, "Host", &[Switch::MovePeople]).await;
+    let helper = c.role(&alice, "Helper", &[Switch::TimeOut]).await;
+    for (who, role) in [(kim, host), (eve, helper)] {
+        assert!(c.give(&alice, who, role).await.is_success());
+    }
+    // Without it, asking doesn't tell who is in the workspace either.
+    for on in [kim, c.s.carol, c.s.bob] {
+        assert_eq!(try_on(&bob, on).await, StatusCode::FORBIDDEN, "without it");
+    }
+
+    assert!(c.give(&alice, c.s.bob, door).await.is_success());
+    for on in [eve, max, ann, c.s.alice] {
+        assert_eq!(try_on(&bob, on).await, StatusCode::FORBIDDEN);
+    }
+    assert_eq!(try_on(&bob, kim).await, StatusCode::NO_CONTENT);
+    assert_eq!(c.banned(&bob, here).await.len(), 1);
+    // Made staff since: theirs to let back in no more.
+    assert!(c.give(&alice, kim, helper).await.is_success());
+    assert_eq!(c.let_in(&bob, here, kim).await, StatusCode::FORBIDDEN);
+    assert!(c.take(&alice, kim, helper).await.is_success());
+    assert_eq!(c.let_in(&bob, here, kim).await, StatusCode::NO_CONTENT);
+
+    // Moderators have it until the workspace takes it off their role.
+    assert_eq!(try_on(&max_in, kim).await, StatusCode::NO_CONTENT);
+    let moderator = c.built_in(&alice, BuiltInRole::Moderator).await;
+    let without = json!({ "switches": [Switch::TimeOut] });
+    assert!(c.edit_role(&alice, moderator, without).await.is_success());
+    assert_eq!(try_on(&max_in, kim).await, StatusCode::FORBIDDEN);
+    assert_eq!(c.let_in(&max_in, here, kim).await, StatusCode::FORBIDDEN);
 }
 
 #[sqlx::test(migrations = "./migrations")]

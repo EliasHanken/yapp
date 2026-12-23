@@ -571,6 +571,8 @@ const KEPT: &[(&str, &str)] = &[
     ("member_timeouts", "by_user"),
     ("voice_mutes", "by_user"),
     ("channel_bans", "banned_by"),
+    // Who gave a role: the holder keeps it. The account's own go with its membership.
+    ("member_roles", "given_by"),
     ("word_filters", "created_by"),
     ("workspace_lockdowns", "started_by"),
     // Incoming webhooks: who made one, as with `invites.created_by`; its bot is no person.
@@ -603,8 +605,9 @@ const EMPTIED: &[(&str, &str)] = &[
     ("channel_bans", "user_id"),
     ("slow_mode_posts", "user_id"),
     ("account_exports", "user_id"),
-    // Two-step sign-in's sealed secret.
+    // Two-step sign-in's sealed secret, and passkeys.
     ("two_factor", "user_id"),
+    ("passkeys", "user_id"),
     // What they did with their apps that counts against a limit (Connect slice 1).
     ("app_developer_actions", "developer_id"),
     // Personal AI tokens (Connect slice 6): revoked when deletion is asked for, gone
@@ -718,6 +721,20 @@ async fn an_emptied_account_leaves_nothing_personal_in_any_table(pool: sqlx::PgP
     .execute(&c.pool)
     .await
     .unwrap();
+    // A passkey.
+    sqlx::query(
+        "INSERT INTO passkeys (id, user_id, credential_id, credential, domain, name) \
+         VALUES (gen_random_uuid(), $1, '\\x01', '{}', 'example.org', 'My phone')",
+    )
+    .bind(c.s.bob.as_uuid())
+    .execute(&c.pool)
+    .await
+    .unwrap();
+    sqlx::query("UPDATE users SET passkey_handle = gen_random_uuid() WHERE id = $1")
+        .bind(c.s.bob.as_uuid())
+        .execute(&c.pool)
+        .await
+        .unwrap();
     // A personal AI token, and a call its AI tool made (Recent use goes with it).
     let ai_token = uuid::Uuid::now_v7();
     sqlx::query(
@@ -808,6 +825,13 @@ async fn an_emptied_account_leaves_nothing_personal_in_any_table(pool: sqlx::PgP
             "{table}.{column} still holds the deleted account's rows"
         );
     }
+    let handle: Option<uuid::Uuid> =
+        sqlx::query_scalar("SELECT passkey_handle FROM users WHERE id = $1")
+            .bind(c.s.bob.as_uuid())
+            .fetch_one(&c.pool)
+            .await
+            .unwrap();
+    assert_eq!(handle, None, "what their devices know them by goes too");
     // Activity names its owner without a foreign key, so it isn't among those above.
     let items: i64 = sqlx::query_scalar("SELECT count(*) FROM inbox_items")
         .fetch_one(&c.pool)

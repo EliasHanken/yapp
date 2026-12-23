@@ -18,7 +18,7 @@ use yapp_protocol::http::UserDto;
 use crate::blocking::shown_name;
 use crate::errors;
 use crate::local_time;
-use crate::member_roles::RoleHere;
+use crate::member_roles::LevelHere;
 use crate::person_menu::MenuPlace;
 use crate::shell::{ModalKind, Shell};
 use crate::ui::toast::OnUndo;
@@ -102,12 +102,12 @@ impl Shell {
             MenuPlace::Conversation(_) => None,
         }?;
         let name = self.channel_in_words(channel)?;
-        let mine = self.role_in_workspace_of(channel)?;
+        let mine = self.standing_in_workspace_of(channel)?;
         let theirs = self
             .member_roles
-            .role_here(self.workspace_of(channel)?, user);
+            .level_here(self.workspace_of(channel)?, user);
         // Someone who left isn't kept out: there's nobody to look for in the workspace.
-        let RoleHere::Known(theirs @ Some(_)) = theirs else {
+        let LevelHere::Known(theirs @ Some(_)) = theirs else {
             return None;
         };
         // Who made a room can't be kept out of it.
@@ -181,8 +181,9 @@ impl Shell {
 
     /// Whether you may see who is kept out of `channel`, and let them back in.
     pub(crate) fn sees_kept_out(&self, channel: ChannelId) -> bool {
-        let role = self.role_in_workspace_of(channel);
-        self.client.server_has_channel_bans() && role.is_some_and(|r| r.may(Power::BanFromChannel))
+        let standing = self.standing_in_workspace_of(channel);
+        self.client.server_has_channel_bans()
+            && standing.is_some_and(|me| me.may(Power::BanFromChannel))
     }
 
     /// Who is kept out of `channel` now.

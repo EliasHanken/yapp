@@ -7,9 +7,9 @@ use sqlx::{FromRow, PgConnection, PgPool};
 use time::OffsetDateTime;
 use uuid::Uuid;
 use yapp_domain::{
-    AttachmentId, BodyError, ChannelId, ChannelKind, ChannelMedium, ClientMessageId,
-    MAX_ATTACHMENTS_PER_MESSAGE, MessageBody, MessageId, PollOptions, PostTitle, Power, Role, Seq,
-    Tone, UserId, WorkspaceId,
+    AttachmentId, BodyError, ChannelId, ChannelKind, ChannelMedium, ClientMessageId, Level,
+    MAX_ATTACHMENTS_PER_MESSAGE, MessageBody, MessageId, PollOptions, PostTitle, Power, RoleId,
+    Seq, Switch, Tone, UserId, WorkspaceId,
 };
 use yapp_protocol::forward::ForwardedDto;
 use yapp_protocol::http::{
@@ -29,9 +29,8 @@ use crate::moderation;
 use crate::polls::{self, CheckedPoll};
 use crate::profiles::user_dto;
 use crate::reactions;
-use crate::standing::Standing;
+use crate::standing::{self, Standing};
 use crate::threads;
-use crate::workspaces;
 
 /// Result of a post: a new message, or the original one for a repeated idempotency key.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1031,10 +1030,10 @@ pub(crate) async fn may_delete_anothers(
     found: &Changing,
 ) -> Result<WorkspaceId, AppError> {
     let workspace = found.workspace.ok_or(AppError::Forbidden)?;
-    let author_role = workspaces::role_of(&mut *tx, found.author, workspace).await?;
+    let author_level = standing::level_of(&mut *tx, found.author, workspace).await?;
     Standing::of(&mut *tx, actor, workspace)
         .await?
-        .may_on(Power::DeleteOthersMessages, author_role)?;
+        .may_on(Power::DeleteOthersMessages, author_level)?;
     Ok(workspace)
 }
 
@@ -1511,7 +1510,10 @@ struct ChannelRow {
 struct WorkspaceRow {
     id: Uuid,
     name: String,
-    role: String,
+    #[sqlx(flatten)]
+    standing: standing::StandingRow,
+    /// The custom roles they hold.
+    roles: Vec<Uuid>,
     sign_up_allowed: bool,
     lockdown_since: Option<time::OffsetDateTime>,
     lockdown_reason: Option<String>,
@@ -1519,7 +1521,6 @@ struct WorkspaceRow {
     /// The rules' version, 0 while there are none, and the one `viewer` agreed to.
     rules_version: i32,
     rules_accepted: i32,
-    everyone_moves: bool,
     room_makers: String,
     link_cards: bool,
     tone: String,
@@ -1540,6 +1541,8 @@ pub struct Listing {
     pub voice_host: bool,
     /// The app speaks `channel.bans.v1`: where someone keeps the viewer out.
     pub channel_bans: bool,
+    /// The app speaks `roles.v1`: where the viewer stands.
+    pub roles: bool,
 }
 
 /// Workspaces `viewer` belongs to, each with only the channels `viewer` may read, and
@@ -1555,19 +1558,26 @@ pub async fn list_workspaces(
         welcome,
         voice_host,
         channel_bans,
+        roles,
     } = listing;
-    let workspaces: Vec<WorkspaceRow> = sqlx::query_as(
-        "SELECT w.id, w.name, m.role, w.sign_up_allowed, l.started_at AS lockdown_since, \
+    let workspaces: Vec<WorkspaceRow> = sqlx::query_as(concat!(
+        "SELECT w.id, w.name, w.sign_up_allowed, l.started_at AS lockdown_since, \
          l.reason AS lockdown_reason, t.until AS timed_out_until, \
          CASE WHEN w.rules = '' THEN 0 ELSE w.rules_version END AS rules_version, \
-         m.rules_accepted_version AS rules_accepted, w.everyone_moves, w.room_makers, w.link_cards, \
-         w.tone, w.soundboard FROM workspaces w \
+         m.rules_accepted_version AS rules_accepted, w.room_makers, w.link_cards, w.tone, \
+         w.soundboard, \
+         ARRAY(SELECT mr.role_id FROM member_roles mr \
+             JOIN workspace_roles r ON r.id = mr.role_id \
+             WHERE mr.workspace_id = w.id AND mr.user_id = $1 ORDER BY lower(r.name)) AS roles, ",
+        standing::standing_columns!("m"),
+        "FROM workspaces w \
          JOIN memberships m ON m.workspace_id = w.id \
          LEFT JOIN workspace_lockdowns l ON l.workspace_id = w.id \
          LEFT JOIN member_timeouts t ON t.workspace_id = w.id AND t.user_id = $1 \
-             AND t.until > now() \
-         WHERE m.user_id = $1 ORDER BY w.name, w.id",
-    )
+             AND t.until > now()",
+        standing::join_standing!("m"),
+        "WHERE m.user_id = $1 ORDER BY w.name, w.id"
+    ))
     .bind(viewer.as_uuid())
     .fetch_all(pool)
     .await?;
@@ -1598,10 +1608,13 @@ pub async fn list_workspaces(
     workspaces
         .into_iter()
         .map(|w| {
-            let WorkspaceRow { id, name, role, .. } = w;
-            let role = Role::parse(&role).ok_or_else(|| {
-                AppError::Internal(anyhow::anyhow!("unknown role {role:?} in database"))
+            let who = w.standing.standing().ok_or_else(|| {
+                AppError::Internal(anyhow::anyhow!(
+                    "unknown role in database: {:?}",
+                    w.standing
+                ))
             })?;
+            let WorkspaceRow { id, name, .. } = w;
             let chans = channels
                 .iter()
                 .filter(|c| c.workspace_id == id)
@@ -1636,8 +1649,8 @@ pub async fn list_workspaces(
             Ok(WorkspaceDto {
                 id: WorkspaceId::from_uuid(id),
                 name,
-                sign_up_allowed: sign_up && w.sign_up_allowed && role == Role::Owner,
-                role,
+                sign_up_allowed: sign_up && w.sign_up_allowed && who.level() == Level::Owner,
+                role: who.role(),
                 channels: chans,
                 lockdown: w.lockdown_since.filter(|_| moderation).map(|since| {
                     yapp_protocol::peace::LockdownDto {
@@ -1648,18 +1661,23 @@ pub async fn list_workspaces(
                 timed_out_until: w.timed_out_until.filter(|_| moderation),
                 rules_pending: welcome
                     && crate::welcome::rules_pending(
-                        role,
+                        &who,
                         u32::try_from(w.rules_version).unwrap_or(0),
                         u32::try_from(w.rules_accepted).unwrap_or(0),
                     ),
-                everyone_moves: voice_host && w.everyone_moves,
+                everyone_moves: voice_host && who.everyone().has(Switch::MovePeople),
                 may_start_rooms: yapp_domain::RoomMakers::parse(&w.room_makers)
-                    .is_some_and(|who| who.include(role)),
+                    .is_some_and(|makers| makers.include(&who)),
                 link_cards_off: !w.link_cards,
                 kept_out: (kept_out.remove(&WorkspaceId::from_uuid(id))).unwrap_or_default(),
                 // An unknown spelling can't be stored (a CHECK).
                 tone: Tone::parse(&w.tone).unwrap_or_default(),
                 soundboard: w.soundboard,
+                standing: roles.then(|| yapp_protocol::roles::StandingDto {
+                    level: who.level(),
+                    switches: who.switches().iter().collect(),
+                    roles: w.roles.into_iter().map(RoleId::from_uuid).collect(),
+                }),
             })
         })
         .collect()

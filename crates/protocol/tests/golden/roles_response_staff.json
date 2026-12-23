@@ -1,0 +1,25 @@
+{
+  "roles": [
+    {
+      "built_in": "everyone",
+      "icon": "smile",
+      "id": "01900000-0000-7000-8000-000000000001",
+      "mentionable": false,
+      "name": "Everyone",
+      "switches": [],
+      "version": 3
+    },
+    {
+      "colour": "teal",
+      "icon": "smile",
+      "id": "01900000-0000-7000-8000-000000000002",
+      "mentionable": true,
+      "name": "Helper",
+      "switches": [
+        "delete_messages",
+        "handle_reports"
+      ],
+      "version": 3
+    }
+  ]
+}

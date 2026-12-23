@@ -168,6 +168,7 @@ mod tests {
                 kept_out: Vec::new(),
                 tone: Default::default(),
                 soundboard: false,
+                standing: None,
             }],
             direct: Vec::new(),
         };

@@ -10,7 +10,7 @@ use yapp_domain::{Power, UserId};
 use yapp_protocol::http::{AuditAction, AuditEntryDto, AuditLogResponse, UserDto};
 use yapp_protocol::rooms::A_PRIVATE_ROOM;
 
-use super::{After, MembersPanel, person_row, section};
+use super::{After, MembersPanel, person_row, section, standing};
 use crate::blocking::shown_name;
 use crate::confirm::asks;
 use crate::errors;
@@ -39,7 +39,17 @@ pub const LOG_KINDS: [(&str, &[AuditAction]); 5] = [
         ],
     ),
     ("Deleted", &[AuditAction::MessageDeleted]),
-    ("Roles", &[AuditAction::RoleChanged]),
+    (
+        "Roles",
+        &[
+            AuditAction::RoleChanged,
+            AuditAction::RoleGiven,
+            AuditAction::RoleTaken,
+            AuditAction::RoleCreated,
+            AuditAction::RoleEdited,
+            AuditAction::RoleDeleted,
+        ],
+    ),
     ("Reports", &[AuditAction::ReportResolved]),
 ];
 
@@ -115,17 +125,11 @@ impl MembersPanel {
             let _ = this.update(cx, |this, cx| {
                 match result {
                     Ok((bans, log, reports)) => {
-                        if let Some(r) = bans {
-                            this.bans = Some(Remote::from_result(Ok(r)));
+                        standing::fill(&mut this.bans, bans);
+                        if page.fits(this.log_kinds, this.log.as_ref()) {
+                            standing::fill(&mut this.log, log);
                         }
-                        if let Some(r) = log
-                            && page.fits(this.log_kinds, this.log.as_ref())
-                        {
-                            this.log = Some(Remote::from_result(Ok(r)));
-                        }
-                        if let Some(r) = reports {
-                            this.reports = Some(Remote::from_result(Ok(r)));
-                        }
+                        standing::fill(&mut this.reports, reports);
                     }
                     Err(e) => this.error = Some(e.to_string()),
                 }
@@ -254,7 +258,7 @@ impl MembersPanel {
 
     pub(super) fn render_bans(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
         let bans = self.bans.as_ref()?;
-        let lifts = self.target.my_role.may(Power::LiftBan);
+        let lifts = self.target.standing.may(Power::LiftBan);
         let t = self.theme;
         let c = t.colors;
         let body = match bans {
@@ -439,6 +443,12 @@ pub fn describe(entry: &AuditEntryDto) -> String {
         AuditAction::SoundboardChanged => {
             format!("{actor} turned the soundboard {}", entry.detail)
         }
+        // Custom roles: the detail is the role, and what was turned on or off.
+        AuditAction::RoleCreated => format!("{actor} made the role {}", entry.detail),
+        AuditAction::RoleEdited => format!("{actor} changed the role {}", entry.detail),
+        AuditAction::RoleDeleted => format!("{actor} deleted the role {}", entry.detail),
+        AuditAction::RoleGiven => format!("{actor} gave {target} the role {}", entry.detail),
+        AuditAction::RoleTaken => format!("{actor} took the role {} from {target}", entry.detail),
         AuditAction::AiTokenCreated => format!("{actor} made the AI token “{}”", entry.detail),
         AuditAction::AiTokenRevoked if same => {
             format!("{actor} revoked their AI token “{}”", entry.detail)

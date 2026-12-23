@@ -182,6 +182,13 @@ pub const ROOMS: &str = "rooms.v1";
 /// is answered as on an unknown route, and nobody is moved on one. Ours keeps the first in
 /// `crates/client-core/src/voice/arrival.rs`: change that only with its tests.
 pub const VOICE_HOST: &str = "voice.host.v1";
+/// Terminals shared in calls ([`crate::terminal`]): the routes under `/v1/voice/terminal`,
+/// `terminal` in voice states, and the `terminal.watchers` and `terminal.unwatched`
+/// frames. An app that names it promises to send a terminal only to those the server
+/// lists, and to clear one it watches when the server says it's over. Older apps ignore
+/// the field, and are never sent what's on a terminal. A server without it has no such
+/// routes; an app without it is answered as on an unknown route.
+pub const TERMINAL: &str = "terminal.v1";
 
 /// Cards in messages (docs/plans/2026-12-22-official-bots.md): the `card` component
 /// ([`crate::interactions::CardDto`]), and the `time`, `people` and `channel` nodes in
@@ -228,6 +235,21 @@ pub const WAVES: &str = "waves.v1";
 /// route, and hears nothing.
 pub const SOUNDBOARD: &str = "soundboard.v1";
 
+/// Passkeys (docs/plans/2026-12-22-passkeys.md, see [`crate::passkeys`]): signing in with
+/// one through a page of the server's in the person's browser, `keep_passkeys` in
+/// `ChangePasswordRequest`, `passkeys_removed` in `LoginResponse` and the
+/// `passkeys.changed` frame. Listed only by a server its operator gave a domain for them
+/// (`--passkey-domain`); any other, and an app without it, is answered as on an unknown
+/// route. An app that isn't signed in asks `GET /v1/sign-in`.
+pub const PASSKEYS: &str = "passkeys.v1";
+
+/// Custom roles ([`crate::roles`]): the routes there, `standing` in `WorkspaceDto`, and
+/// `roles` and `level` in `MemberDto`. A server without it has none of these, and the four
+/// built-in roles do what [`yapp_domain::Role::may`] says. An app without it is answered as
+/// on an unknown route, and goes by the built-in role: it may offer something that's then
+/// refused, or not offer something a custom role allows.
+pub const ROLES: &str = "roles.v1";
+
 /// Optional capabilities this build supports. The effective set is the intersection.
 pub const FEATURES: &[&str] = &[
     "resume.v1",
@@ -271,6 +293,9 @@ pub const FEATURES: &[&str] = &[
     FILES_AND_LINKS,
     TONE,
     WAVES,
+    TERMINAL,
+    PASSKEYS,
+    ROLES,
     SOUNDBOARD,
 ];
 

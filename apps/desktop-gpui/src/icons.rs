@@ -111,6 +111,7 @@ icons! {
     Sounds => "music",
     NoiseSuppression => "audio-lines",
     Share => "screen-share",
+    Terminal => "terminal-window",
     StopSharing => "screen-share-off",
     Camera => "video",
     CameraOff => "video-off",

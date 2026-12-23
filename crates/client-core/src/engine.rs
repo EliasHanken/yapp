@@ -18,10 +18,10 @@ use yapp_protocol::http::{
 };
 use yapp_protocol::version::{
     APPS_DEV, CHANNEL_BANS, CRASH_REPORTS, DM_REQUESTS, FILES_AND_LINKS, FORUM, FORWARD, FRIENDS,
-    INBOX, LINK_CARDS, MCP, MODERATION, MUTE_TIMED, OFFICIAL_APPS, PROFILE_EXTRAS,
-    PROTOCOL_VERSION, READ_UNREAD, REMINDERS, ROOMS, SOUNDBOARD, THREADS, THREADS_ALSO,
-    THREADS_FOLLOW, TONE, TWO_FACTOR, VOICE_HOST, VOICE_MESSAGES, VOICE_PING, WAVES, WEBHOOKS,
-    WELCOME, app_features,
+    INBOX, LINK_CARDS, MCP, MODERATION, MUTE_TIMED, OFFICIAL_APPS, PASSKEYS, PROFILE_EXTRAS,
+    PROTOCOL_VERSION, READ_UNREAD, REMINDERS, ROLES, ROOMS, SOUNDBOARD, TERMINAL, THREADS,
+    THREADS_ALSO, THREADS_FOLLOW, TONE, TWO_FACTOR, VOICE_HOST, VOICE_MESSAGES, VOICE_PING, WAVES,
+    WEBHOOKS, WELCOME, app_features,
 };
 
 use crate::api::{Api, ApiError, Page};
@@ -140,12 +140,16 @@ pub(crate) struct Shared {
     pub(crate) server_webhooks: std::sync::atomic::AtomicBool,
     /// Whether it has temporary voice rooms (`rooms.v1`).
     pub(crate) server_rooms: std::sync::atomic::AtomicBool,
+    /// The server has custom roles (`roles.v1`), as of the last connection.
+    pub(crate) server_roles: std::sync::atomic::AtomicBool,
     /// Whether it has message requests (`dm_requests.v1`).
     pub(crate) server_dm_requests: std::sync::atomic::AtomicBool,
     /// Whether it passes round trips between people in a call (`voice.ping.v1`).
     pub(crate) server_voice_ping: std::sync::atomic::AtomicBool,
     /// Whether it carries cameras in calls (`camera.v1`).
     pub(crate) server_camera: std::sync::atomic::AtomicBool,
+    /// Whether it knows terminals shared in calls (`terminal.v1`).
+    pub(crate) server_terminal: std::sync::atomic::AtomicBool,
     /// Whether it has personal AI tokens and AI tools (`mcp.v1`).
     pub(crate) server_mcp: std::sync::atomic::AtomicBool,
     /// Whether it has the Developer page's routes (`apps.dev.v1`).
@@ -164,6 +168,8 @@ pub(crate) struct Shared {
     pub(crate) hosting: crate::voice_host::Hosting,
     /// Your friends and friend requests, as the server last said (or the cache kept).
     pub(crate) friends: crate::friends::Friends,
+    /// Your passkeys, and the ones you know of.
+    pub(crate) passkeys: crate::passkeys::Passkeys,
     /// Activity: everything that needs you.
     pub(crate) inbox: crate::inbox::InboxState,
     /// Thread states that came while the followed list was being fetched.
@@ -583,6 +589,10 @@ async fn handle_frame(sh: &Arc<Shared>, frame: ServerFrame, attempt: &mut u32) -
                 ready.features.iter().any(|f| f == ROOMS),
                 std::sync::atomic::Ordering::Relaxed,
             );
+            sh.server_roles.store(
+                ready.features.iter().any(|f| f == ROLES),
+                std::sync::atomic::Ordering::Relaxed,
+            );
             sh.server_voice_ping.store(
                 ready.features.iter().any(|f| f == VOICE_PING),
                 std::sync::atomic::Ordering::Relaxed,
@@ -592,6 +602,10 @@ async fn handle_frame(sh: &Arc<Shared>, frame: ServerFrame, attempt: &mut u32) -
                     .features
                     .iter()
                     .any(|f| f == yapp_protocol::version::CAMERA),
+                std::sync::atomic::Ordering::Relaxed,
+            );
+            sh.server_terminal.store(
+                ready.features.iter().any(|f| f == TERMINAL),
                 std::sync::atomic::Ordering::Relaxed,
             );
             sh.server_mcp.store(
@@ -651,6 +665,8 @@ async fn handle_frame(sh: &Arc<Shared>, frame: ServerFrame, attempt: &mut u32) -
             crate::dm_requests::connected(sh, ready.features.iter().any(|f| f == DM_REQUESTS));
             // And friends: lists and requests may have changed while away.
             crate::friends::connected(sh, ready.features.iter().any(|f| f == FRIENDS));
+            // And passkeys: one added meanwhile is told.
+            crate::passkeys::connected(sh, ready.features.iter().any(|f| f == PASSKEYS));
             let hosting = ready.features.iter().any(|f| f == VOICE_HOST);
             sh.hosting.server_has(hosting);
             // What needs you may have changed on another device, or come, meanwhile.
@@ -1005,6 +1021,7 @@ async fn handle_frame(sh: &Arc<Shared>, frame: ServerFrame, attempt: &mut u32) -
         // (`SERVER_ONLY_FEATURES`, until fast voice slice 7b), so a server never sends
         // these; one that did is ignored, and the call stays on the relay.
         ServerFrame::CallDirect { .. } | ServerFrame::CallSignal { .. } => {}
+        ServerFrame::PasskeysChanged => crate::passkeys::changed(sh),
         ServerFrame::InboxChanged => sh.inbox.want_read(),
         // Before the seat's own word: until the app has said who moved you, your
         // microphone stays closed.
@@ -1036,6 +1053,15 @@ async fn handle_frame(sh: &Arc<Shared>, frame: ServerFrame, attempt: &mut u32) -
                 return Some(Outcome::Retry);
             }
         },
+        ServerFrame::TerminalWatchers {
+            id,
+            watchers,
+            fresh,
+        } => {
+            crate::voice::learn_unknown(sh, watchers.iter().copied());
+            crate::call::terminals::listed(sh, id, watchers, fresh);
+        }
+        ServerFrame::TerminalUnwatched { id, .. } => crate::call::terminals::unwatched(sh, id),
     }
     None
 }
@@ -1077,7 +1103,10 @@ pub(crate) async fn outbox_loop(sh: Arc<Shared>) {
             sh.cancel.cancelled().await;
             return;
         }
+        // What waits goes on waiting while you try out a role; stopping wakes this.
+        let trying_out = sh.api.trying_out().is_on();
         let items = match sh.cache.next_outbox(now_ms()) {
+            Ok(_) if trying_out => Vec::new(),
             Ok(items) => items,
             Err(ClientError::Closed) => return,
             Err(e) => {
@@ -1095,7 +1124,7 @@ pub(crate) async fn outbox_loop(sh: Arc<Shared>) {
             continue;
         }
         let wait = match sh.cache.next_outbox_due() {
-            Ok(Some(due)) => {
+            Ok(Some(due)) if !trying_out => {
                 Duration::from_millis(u64::try_from(due - now_ms()).unwrap_or(0).max(10))
             }
             _ => Duration::from_secs(60),
@@ -1242,6 +1271,7 @@ async fn store_sent(sh: &Arc<Shared>, it: OutboxItem, result: Result<crate::api:
             tracing::debug!(error = %e, attempts = it.attempts, "send failed; will retry");
             let reason = match e {
                 ApiError::Transport(_) => "network".to_owned(),
+                ApiError::TryingOut => "trying_out".to_owned(),
                 ApiError::Status { status, .. } => format!("http_{status}"),
             };
             sh.cache

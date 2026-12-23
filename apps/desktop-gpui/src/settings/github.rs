@@ -7,7 +7,7 @@ use gpui::{
     StatefulInteractiveElement as _, Styled as _, Window, div, px,
 };
 use yapp_client_core::ClientHandle;
-use yapp_domain::{Power, Role as WorkspaceRole, WorkspaceId};
+use yapp_domain::{Power, Standing, WorkspaceId};
 
 use super::ai_tools::notice_line;
 use crate::errors;
@@ -26,8 +26,8 @@ pub const THE_LIMIT: &str = "GitHub answers this server about 60 times an hour. 
 
 /// Whether this person may switch the workspace's cards: owners and admins. The server
 /// checks again.
-pub fn manages(role: Option<WorkspaceRole>) -> bool {
-    role.is_some_and(|r| r.may(Power::ManageSettings))
+pub fn manages(standing: Option<Standing>) -> bool {
+    standing.is_some_and(|me| me.may(Power::ManageSettings))
 }
 
 pub struct GitHubPage {

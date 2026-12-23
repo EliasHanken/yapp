@@ -9,6 +9,7 @@
 //! who is banned and the moderation log (`moderation`). Apps' bots are listed apart, after the people, with no status
 //! and no role or remove buttons: an app is managed in Settings → Apps.
 
+use std::collections::HashMap;
 use std::future::Future;
 
 use gpui::{
@@ -19,9 +20,10 @@ use gpui::{
 };
 use jiff::tz::TimeZone;
 use yapp_client_core::{ClientError, ClientHandle};
-use yapp_domain::{ChannelId, Power, Role, Status, UserId, WorkspaceId};
+use yapp_domain::{ChannelId, Level, Power, Role, Standing, Status, UserId, WorkspaceId};
 use yapp_protocol::http::{AuditLogResponse, BanDto, InviteDto, MemberDto, UserDto};
 use yapp_protocol::reports::ReportGroupDto;
+use yapp_protocol::roles::RoleDto;
 
 use crate::avatar::{self, ProfileImages};
 use crate::blocking::shown_name;
@@ -31,7 +33,9 @@ use crate::errors;
 use crate::form;
 use crate::icons::Icon;
 use crate::message_list::now_ms;
+use crate::person_roles::{PersonRoles, lowered_line};
 use crate::remote::Remote;
+use crate::role_look::{self, RoleLook, held};
 use crate::status;
 use crate::theme::Theme;
 use crate::ui::button;
@@ -50,7 +54,9 @@ mod moderation;
 mod peace;
 mod person;
 mod reports;
+mod roles_of;
 mod room_settings;
+pub(crate) mod standing;
 mod welcome_editor;
 
 /// Whose members the panel shows.
@@ -58,7 +64,8 @@ mod welcome_editor;
 pub struct MembersTarget {
     pub workspace: WorkspaceId,
     pub workspace_name: String,
-    pub my_role: Role,
+    /// Where you stand there.
+    pub standing: Standing,
     /// The open channel, when it is private: its people can be managed too.
     pub private_channel: Option<(ChannelId, String)>,
     /// The channel the next invite link opens in, picked already ("Invite people" in a
@@ -100,7 +107,13 @@ pub struct MembersPanel {
     target: MembersTarget,
     members: Remote<Vec<MemberDto>>,
     channel_members: Option<Remote<Vec<UserDto>>>,
-    /// Open join links, for the owner and admins.
+    /// The workspace's roles, on a server that has custom ones.
+    roles: Vec<RoleDto>,
+    /// Each one's roles as their row shows them, worked out as they arrive.
+    looks: HashMap<UserId, Vec<RoleLook>>,
+    /// Whose roles are being set, in a card of its own.
+    roles_of: Option<gpui::Entity<PersonRoles>>,
+    /// Open join links, for those who invite people.
     invites: Option<Remote<Vec<InviteDto>>>,
     /// What happened to the last link made or revoked.
     invite_note: Option<Result<String, String>>,
@@ -141,6 +154,8 @@ pub struct MembersPanel {
 
 /// A person's picture in a row, in points.
 const ROW_AVATAR: f32 = crate::ui::avatar::AvatarSize::Message.px();
+/// Roles shown in a row before the rest is counted.
+const ROW_ROLES: usize = 3;
 
 impl MembersPanel {
     /// Start fetching the pictures of everyone listed, so rows can show them.
@@ -186,57 +201,39 @@ impl MembersPanel {
             },
         )
         .detach();
-        let works_reports =
-            target.my_role.may(Power::WorkReports) && client.server_has_moderation();
-        let peace = peace::PeaceState::new(
-            peace::PeacePowers::of(target.my_role, client.server_has_moderation()),
-            colors,
-            cx,
-        );
+        let peace = peace::PeaceState::new(colors, cx);
         let welcome = client.server_has_welcome();
-        let welcome_editor = (welcome && target.my_role.may(Power::ManageSettings)).then(|| {
-            let (rt, client, ws) = (rt.clone(), client.clone(), target.workspace);
-            cx.new(|cx| welcome_editor::WelcomeEditor::new(rt, client, theme, ws, cx))
-        });
-        let sets_rooms = client.server_has_rooms() && target.my_role.may(Power::ManageSettings);
-        let room_settings = sets_rooms.then(|| {
-            let (rt, client, ws) = (rt.clone(), client.clone(), target.workspace);
-            cx.new(|cx| room_settings::RoomSettings::new(rt, client, theme, ws, cx))
-        });
         let mut panel = MembersPanel {
             theme,
             rt,
             me: client.user_id(),
             client,
             channel_members: target.private_channel.as_ref().map(|_| Remote::Loading),
-            invites: target.my_role.manages_channels().then_some(Remote::Loading),
+            invites: None,
             invite_note: None,
             invite_form: {
-                let mut form = invite_form::InviteForm::new(target.my_role);
+                let mut form = invite_form::InviteForm::new(target.standing.level());
                 form.set_landing(target.landing);
                 form
             },
             landing_picker,
             landing_choices: Vec::new(),
-            bans: target
-                .my_role
-                .may(Power::BanMember)
-                .then_some(Remote::Loading),
-            log: target
-                .my_role
-                .may(Power::ReadAudit)
-                .then_some(Remote::Loading),
+            bans: None,
+            log: None,
             log_kinds: moderation::LogKinds::default(),
-            reports: works_reports.then_some(Remote::Loading),
+            reports: None,
             peace,
-            emoji: target.my_role.manages_channels().then_some(Remote::Loading),
+            emoji: None,
             emoji_name,
             welcome,
-            welcome_editor,
-            room_settings,
+            welcome_editor: None,
+            room_settings: None,
             tz: TimeZone::system(),
             target,
             members: Remote::Loading,
+            roles: Vec::new(),
+            looks: HashMap::new(),
+            roles_of: None,
             busy: false,
             error: None,
             images: ProfileImages::default(),
@@ -245,13 +242,16 @@ impl MembersPanel {
             person_menu: crate::ui::menu::ContextMenu::new(cx),
             _tasks: Vec::new(),
         };
+        panel.offer_what_you_may(cx);
         panel.load(cx);
         panel
     }
 
-    /// Channels were added, renamed or removed: offer what's there now.
+    /// Channels were added, renamed or removed, or where you stand changed: offer what's
+    /// there now, and yours to do.
     pub fn channels_changed(&mut self, cx: &mut Context<Self>) {
-        if self.target.my_role.manages_channels() {
+        self.follow_standing(cx);
+        if self.target.standing.may(Power::ManageInvites) {
             self.refresh_landing_choices(cx);
             cx.notify();
         }
@@ -296,9 +296,12 @@ impl MembersPanel {
         let client = self.client.clone();
         let workspace = self.target.workspace;
         let channel = self.target.private_channel.as_ref().map(|(id, _)| *id);
-        let manages = self.target.my_role.manages_channels();
-        let owner = self.target.my_role == Role::Owner;
-        if manages {
+        let (invites, emoji) = (
+            self.target.standing.may(Power::ManageInvites),
+            self.target.standing.may(Power::ManageEmoji),
+        );
+        let owner = self.target.standing.level() == Level::Owner;
+        if invites {
             self.refresh_landing_choices(cx);
         }
         if client.server_has_official_apps() {
@@ -309,40 +312,47 @@ impl MembersPanel {
         }
         let job = self.rt.spawn(async move {
             let members = client.members(workspace).await;
+            // Without them the built-in roles show as they always did.
+            let roles = match client.server_has_roles() {
+                true => client.roles(workspace).await.unwrap_or_else(|e| {
+                    log::warn!("loading the workspace's roles: {e}");
+                    Vec::new()
+                }),
+                false => Vec::new(),
+            };
             let in_channel = match channel {
                 Some(ch) => Some(client.channel_members(ch).await),
                 None => None,
             };
-            let managed = match manages {
-                true => Some((
-                    client.workspace_invites(workspace).await,
-                    emoji::load(&client, workspace).await,
-                    match owner {
-                        // Not offered when the server can't say: making one would fail.
-                        true => client
-                            .may_make_sign_up_links(workspace)
-                            .await
-                            .inspect_err(|e| log::warn!("asking about sign-up links: {e}"))
-                            .unwrap_or(false),
-                        false => false,
-                    },
-                )),
+            let invites = match invites {
+                true => Some(client.workspace_invites(workspace).await),
                 false => None,
             };
-            (members, in_channel, managed)
+            let emoji = match emoji {
+                true => Some(emoji::load(&client, workspace).await),
+                false => None,
+            };
+            let sign_up = match owner {
+                // Not offered when the server can't say: making one would fail.
+                true => client
+                    .may_make_sign_up_links(workspace)
+                    .await
+                    .inspect_err(|e| log::warn!("asking about sign-up links: {e}"))
+                    .unwrap_or(false),
+                false => false,
+            };
+            (members, roles, in_channel, invites, emoji, sign_up)
         });
         self._tasks.push(cx.spawn(async move |this, cx| {
             let result = job.await;
             let _ = this.update(cx, |this, cx| {
                 match result {
-                    Ok((members, in_channel, managed)) => {
-                        this.members = Remote::from_result(Ok(members));
+                    Ok((members, roles, in_channel, invites, emoji, sign_up)) => {
+                        this.people_arrived(Remote::from_result(Ok(members)), roles, cx);
                         this.channel_members = in_channel.map(|r| Remote::from_result(Ok(r)));
-                        if let Some((invites, emoji, sign_up)) = managed {
-                            this.invite_form.set_allowed(sign_up);
-                            this.invites = Some(Remote::from_result(Ok(invites)));
-                            this.emoji = Some(Remote::from_result(Ok(emoji)));
-                        }
+                        this.invite_form.set_allowed(sign_up);
+                        standing::fill(&mut this.invites, invites);
+                        standing::fill(&mut this.emoji, emoji);
                     }
                     Err(e) => this.members = Remote::Failed(e.to_string()),
                 }
@@ -353,11 +363,38 @@ impl MembersPanel {
         self.load_peace(cx);
     }
 
+    fn people_arrived(
+        &mut self,
+        members: Remote<Vec<MemberDto>>,
+        roles: Vec<RoleDto>,
+        cx: &mut Context<Self>,
+    ) {
+        let people = members.loaded().into_iter().flatten();
+        self.looks = people.map(|m| (m.user.id, held(m, &roles))).collect();
+        (self.members, self.roles) = (members, roles);
+        self.refresh_roles_of(cx);
+    }
+
     /// Run a change on the server, then reload or report having left.
     fn act<F>(&mut self, job: F, after: After, cx: &mut Context<Self>)
     where
         F: Future<Output = Result<(), ClientError>> + Send + 'static,
     {
+        let done = move |this: &mut Self, (), cx: &mut Context<Self>| match after {
+            After::Reload => this.load(cx),
+            After::Stay => {}
+            After::Left => cx.emit(MembersEvent::Left),
+        };
+        self.act_then(job, done, cx);
+    }
+
+    /// Run `job`, one at a time, and `done` with what it answers; a failure is shown on top.
+    fn act_then<T: Send + 'static>(
+        &mut self,
+        job: impl Future<Output = Result<T, ClientError>> + Send + 'static,
+        done: impl FnOnce(&mut Self, T, &mut Context<Self>) + 'static,
+        cx: &mut Context<Self>,
+    ) {
         if self.busy {
             return;
         }
@@ -369,11 +406,7 @@ impl MembersPanel {
             let _ = this.update(cx, |this, cx| {
                 this.busy = false;
                 match result {
-                    Ok(Ok(())) => match after {
-                        After::Reload => this.load(cx),
-                        After::Stay => {}
-                        After::Left => cx.emit(MembersEvent::Left),
-                    },
+                    Ok(Ok(value)) => done(this, value, cx),
                     Ok(Err(e)) => this.error = Some(errors::user_message(&e, "the server")),
                     Err(e) => this.error = Some(e.to_string()),
                 }
@@ -393,11 +426,19 @@ impl MembersPanel {
         cx.emit(MembersEvent::Confirm(Confirmation::new(ask, cx, yes)));
     }
 
-    fn set_role(&mut self, user: UserId, role: Role, cx: &mut Context<Self>) {
+    /// Give `user` the built-in `role`. When custom roles went with it, their card opens and
+    /// says so: one can be given back there.
+    fn set_role(&mut self, user: &UserDto, role: Role, cx: &mut Context<Self>) {
         let (client, ws) = (self.client.clone(), self.target.workspace);
-        self.act(
-            async move { client.set_role(ws, user, role).await },
-            After::Reload,
+        let (id, who) = (user.id, shown_name(user).to_owned());
+        self.act_then(
+            async move { client.set_role(ws, id, role).await },
+            move |this, went, cx| {
+                if let Some(said) = lowered_line(&who, role, &went) {
+                    this.show_roles_of(id, Some(said), cx);
+                }
+                this.load(cx);
+            },
             cx,
         );
     }
@@ -493,6 +534,19 @@ impl MembersPanel {
         }));
     }
 
+    /// Whether you may undo what `maker` made here: yours, or that of someone below you or
+    /// whose account is gone.
+    fn may_undo(&self, maker: Option<UserId>) -> bool {
+        let Some(maker) = maker else {
+            return true;
+        };
+        let Remote::Loaded(members) = &self.members else {
+            return maker == self.me;
+        };
+        let level = (members.iter().find(|m| m.user.id == maker)).map(|m| m.stands_at());
+        may_undo(self.target.standing, maker == self.me, level)
+    }
+
     fn revoke_link(&mut self, invite: &InviteDto, cx: &mut Context<Self>) {
         let ask = asks::revoke_invite(
             Some(&self.target.workspace_name),
@@ -556,12 +610,19 @@ impl MembersPanel {
                                     .child(div().font_weight(FontWeight::MEDIUM).child(kind))
                                     .child(div().text_color(c.muted).child(detail)),
                             )
-                            .child(
-                                danger_icon_button(("revoke-link", i), Icon::Delete, "Revoke", &t)
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        this.revoke_link(&invite, cx)
-                                    })),
-                            )
+                            .children(self.may_undo(inv.created_by.as_ref().map(|u| u.id)).then(
+                                || {
+                                    danger_icon_button(
+                                        ("revoke-link", i),
+                                        Icon::Delete,
+                                        "Revoke",
+                                        &t,
+                                    )
+                                    .on_click(cx.listener(
+                                        move |this, _, _, cx| this.revoke_link(&invite, cx),
+                                    ))
+                                },
+                            ))
                             .into_any_element()
                     })
                     .collect();
@@ -625,7 +686,7 @@ impl MembersPanel {
         };
         section(format!("People in {}", self.target.workspace_name), &t)
             .child(body)
-            .when(self.target.my_role != Role::Owner, |d| {
+            .when(self.target.standing.level() != Level::Owner, |d| {
                 d.child(
                     form::link("leave-workspace", "Leave workspace", c.danger, &t)
                         .on_click(cx.listener(|this, _, _, cx| this.leave_workspace(cx))),
@@ -665,40 +726,42 @@ impl MembersPanel {
         let label = format!("Actions for {}", shown_name(&m.user));
         let shown = (!m.user.bot).then(|| self.client.status_of(id));
         let official = self.apps.official(id);
-        person_row(
-            &m.user,
-            role_badge(m.role),
-            shown,
-            &self.images,
-            official,
-            &t,
-        )
-        .on_mouse_down(
-            MouseButton::Right,
-            cx.listener(move |this, press, window, cx| {
-                this.person_right_clicked(&for_click, press, window, cx)
-            }),
-        )
-        // The Menu key or ⇧F10 while the row's ⋯ button has the keys.
-        .on_action(
-            cx.listener(move |this, _: &crate::ui::menu::ShowMenu, window, cx| {
-                this.person_keyed(&for_keys, window, cx)
-            }),
-        )
-        .child(
-            div()
-                .relative()
-                .flex_none()
-                .child(
-                    IconButton::new(("member-more", i), Icon::More, label)
-                        .build(&t)
-                        .on_click(cx.listener(move |this, click, window, cx| {
-                            this.person_button_clicked(&for_button, click, window, cx)
-                        })),
-                )
-                .children(self.render_person_menu(id, cx)),
-        )
-        .into_any_element()
+        let looks = self.looks.get(&id).map_or(&[][..], Vec::as_slice);
+        let roles = role_look::tags(("member-roles", i), looks, ROW_ROLES, &t);
+        let roles = roles.map(IntoElement::into_any_element);
+        let row = person_row(&m.user, roles, shown, &self.images, official, &t)
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(move |this, press, window, cx| {
+                    this.person_right_clicked(&for_click, press, window, cx)
+                }),
+            )
+            // The Menu key or ⇧F10 while the row's ⋯ button has the keys.
+            .on_action(
+                cx.listener(move |this, _: &crate::ui::menu::ShowMenu, window, cx| {
+                    this.person_keyed(&for_keys, window, cx)
+                }),
+            )
+            .child(
+                div()
+                    .relative()
+                    .flex_none()
+                    .child(
+                        IconButton::new(("member-more", i), Icon::More, label)
+                            .build(&t)
+                            .on_click(cx.listener(move |this, click, window, cx| {
+                                this.person_button_clicked(&for_button, click, window, cx)
+                            })),
+                    )
+                    .children(self.render_person_menu(id, cx)),
+            );
+        div()
+            .flex()
+            .flex_col()
+            .gap(Theme::space(2))
+            .child(row)
+            .children(self.render_roles_of(id, cx))
+            .into_any_element()
     }
 
     fn render_channel(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
@@ -708,7 +771,7 @@ impl MembersPanel {
         let c = t.colors;
         // Its maker takes people out of a room, as those who manage channels do.
         let room = self.client.room(channel);
-        let manages = self.target.my_role.manages_channels()
+        let manages = self.target.standing.may(Power::ManageChannels)
             || room.is_some_and(|r| r.made_by == Some(self.me));
         let body = match in_channel {
             Remote::Loading => div().text_color(c.muted).child("Loading…"),
@@ -800,7 +863,7 @@ impl MembersPanel {
     }
 }
 
-/// What `viewer` (with `viewer_role`) may do to one member, as menu items.
+/// What `viewer` (who has `standing` there) may do to one member, as menu items.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct MemberActions {
     /// The roles they may be given, in the order offered.
@@ -812,7 +875,7 @@ pub struct MemberActions {
 /// `moderation`: the server has moderators (`moderation.v1`), so the role is offered.
 pub fn actions_for(
     viewer: UserId,
-    viewer_role: Role,
+    standing: Standing,
     member: &MemberDto,
     moderation: bool,
 ) -> MemberActions {
@@ -820,18 +883,31 @@ pub fn actions_for(
     if member.user.id == viewer || member.user.bot {
         return MemberActions::default();
     }
-    let roles = match viewer_role.may_on(Power::ManageRoles, Some(member.role)) {
+    let theirs = Some(member.stands_at());
+    // A built-in role is an admin's or the owner's to give, below their own. On a server
+    // before custom roles an admin manages none.
+    let gives = standing.may(Power::ManageRoles)
+        && standing.level().is_at_least(Level::Admin)
+        && standing.level().outranks(theirs);
+    let roles = match gives {
         true => [Role::Admin, Role::Moderator, Role::Member]
             .into_iter()
-            .filter(|r| *r != member.role && (moderation || *r != Role::Moderator))
+            .filter(|r| *r != member.role && standing.level().above(r.level()))
+            .filter(|r| moderation || *r != Role::Moderator)
             .collect(),
         false => Vec::new(),
     };
     MemberActions {
         roles,
-        remove: viewer_role.may_on(Power::RemoveMember, Some(member.role)),
-        ban: viewer_role.may_on(Power::BanMember, Some(member.role)),
+        remove: standing.may_on(Power::RemoveMember, theirs),
+        ban: standing.may_on(Power::BanMember, theirs),
     }
+}
+
+/// Whether what someone made is yours to undo: `mine`, or by someone below you (at `maker`;
+/// `None` if they left).
+fn may_undo(standing: Standing, mine: bool, maker: Option<Level>) -> bool {
+    mine || standing.level().outranks(maker)
 }
 
 /// How long an invite still works, from its remaining seconds.
@@ -859,16 +935,6 @@ pub fn people_and_apps(list: &[MemberDto]) -> (Placed<'_>, Placed<'_>) {
     list.iter().enumerate().partition(|(_, m)| !m.user.bot)
 }
 
-fn role_badge(role: Role) -> Option<&'static str> {
-    match role {
-        Role::Owner => Some("Owner"),
-        Role::Admin => Some("Admin"),
-        Role::Moderator => Some("Moderator"),
-        // A role a newer server knows shows as a member's.
-        Role::Member | Role::Unknown => None,
-    }
-}
-
 fn section(title: String, t: &Theme) -> gpui::Div {
     div()
         .flex()
@@ -877,11 +943,11 @@ fn section(title: String, t: &Theme) -> gpui::Div {
         .child(section_label(title, t))
 }
 
-/// A person or bot (`official`: one of YAPP's own), with an optional badge and their
+/// A person or bot (`official`: one of YAPP's own), with their roles if shown and their
 /// status if they have one; actions are added as further children.
 pub(crate) fn person_row(
     user: &UserDto,
-    badge: Option<&'static str>,
+    roles: Option<gpui::AnyElement>,
     shown: Option<Status>,
     images: &ProfileImages,
     official: bool,
@@ -913,18 +979,7 @@ pub(crate) fn person_row(
                     .text_color(c.muted)
                     .child(format!("@{}", user.username)),
             )
-            .when_some(badge, |d, b| {
-                d.child(
-                    div()
-                        .px(Theme::space(2))
-                        .rounded(px(t.radius.sm))
-                        .border_1()
-                        .border_color(c.line)
-                        .text_size(px(t.size.caption))
-                        .text_color(c.muted)
-                        .child(b),
-                )
-            }),
+            .children(roles),
     )
 }
 
@@ -981,7 +1036,7 @@ impl MembersPanel {
     /// owner and admins.
     fn render_voice(&self, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
         let ws = self.target.workspace;
-        let mine = self.target.my_role.may(yapp_domain::Power::ManageSettings);
+        let mine = self.target.standing.may(yapp_domain::Power::ManageSettings);
         if !mine || !self.client.server_has_voice_host() {
             return None;
         }
@@ -1005,10 +1060,10 @@ impl MembersPanel {
         )
     }
 
-    /// "Tone": how lively it is here, for the owner and admins.
+    /// "Tone": how lively it is here, for those who manage the workspace.
     fn render_tone(&self, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
         let ws = self.target.workspace;
-        let mine = self.target.my_role.may(yapp_domain::Power::ManageSettings);
+        let mine = self.target.standing.may(yapp_domain::Power::ManageSettings);
         if !mine || !self.client.server_has_tones() {
             return None;
         }
@@ -1154,12 +1209,12 @@ mod tests {
         let target = MembersTarget {
             workspace: WorkspaceId::new(),
             workspace_name: "Gamers".into(),
-            my_role: role,
+            standing: Standing::before_roles(role),
             private_channel: None,
             landing: None,
         };
         if server_has {
-            client.pretend_hosting(target.workspace, role, true);
+            client.pretend_hosting(target.workspace, target.standing, true);
         }
         let handle = rt.handle().clone();
         let (_, cx) = cx.add_window_view(|_, cx| {
@@ -1199,7 +1254,7 @@ mod tests {
         let target = MembersTarget {
             workspace: WorkspaceId::new(),
             workspace_name: "Gamers".into(),
-            my_role: Role::Member,
+            standing: Standing::before_roles(Role::Member),
             private_channel: None,
             landing: None,
         };
@@ -1238,13 +1293,21 @@ mod tests {
                 bot: false,
             },
             role,
+            roles: Vec::new(),
+            level: None,
+            given_by_you: Vec::new(),
         }
     }
 
     #[test]
     fn the_owner_gives_any_role_and_removes_everyone_else() {
         let me = UserId::new();
-        let m = actions_for(me, Role::Owner, &member(Role::Member), true);
+        let m = actions_for(
+            me,
+            Standing::before_roles(Role::Owner),
+            &member(Role::Member),
+            true,
+        );
         assert_eq!(
             m,
             MemberActions {
@@ -1253,14 +1316,24 @@ mod tests {
                 ban: true,
             }
         );
-        let a = actions_for(me, Role::Owner, &member(Role::Admin), true);
+        let a = actions_for(
+            me,
+            Standing::before_roles(Role::Owner),
+            &member(Role::Admin),
+            true,
+        );
         assert_eq!(a.roles, [Role::Moderator, Role::Member]);
-        let md = actions_for(me, Role::Owner, &member(Role::Moderator), true);
+        let md = actions_for(
+            me,
+            Standing::before_roles(Role::Owner),
+            &member(Role::Moderator),
+            true,
+        );
         assert_eq!(md.roles, [Role::Admin, Role::Member]);
         let mut myself = member(Role::Owner);
         myself.user.id = me;
         assert_eq!(
-            actions_for(me, Role::Owner, &myself, true),
+            actions_for(me, Standing::before_roles(Role::Owner), &myself, true),
             MemberActions::default()
         );
     }
@@ -1268,15 +1341,50 @@ mod tests {
     /// Beta slice 5a: a server without moderators isn't offered one.
     #[test]
     fn no_moderator_role_on_a_server_without_moderation() {
-        let m = actions_for(UserId::new(), Role::Owner, &member(Role::Member), false);
+        let m = actions_for(
+            UserId::new(),
+            Standing::before_roles(Role::Owner),
+            &member(Role::Member),
+            false,
+        );
         assert_eq!(m.roles, [Role::Admin]);
+    }
+
+    /// With custom roles an admin gives the built-in ones below their own; someone who
+    /// manages roles without being one gives none of them.
+    #[test]
+    fn an_admin_gives_the_roles_below_their_own() {
+        let on = |standing, theirs| actions_for(UserId::new(), standing, &member(theirs), true);
+        let admin = Standing::built_in(Role::Admin);
+        assert_eq!(on(admin, Role::Member).roles, [Role::Moderator]);
+        assert_eq!(on(admin, Role::Moderator).roles, [Role::Member]);
+        assert!(on(admin, Role::Admin).roles.is_empty());
+        let has = yapp_domain::Switches::of(&[yapp_domain::Switch::ManageRoles]);
+        let manager = Standing::said(Role::Member, Level::Staff, has);
+        assert!(on(manager, Role::Member).roles.is_empty());
+        // Nor instead of a role this app doesn't know.
+        let mut newer = member(Role::Unknown);
+        newer.level = Some(Level::Member);
+        let done = actions_for(UserId::new(), manager, &newer, true);
+        assert!(done.roles.is_empty());
+    }
+
+    #[test]
+    fn a_join_link_is_its_makers_and_of_those_above_them_to_end() {
+        let admin = Standing::built_in(Role::Admin);
+        assert!(may_undo(admin, true, Some(Level::Admin)));
+        assert!(may_undo(admin, false, Some(Level::Staff)));
+        assert!(may_undo(admin, false, None), "they left");
+        assert!(!may_undo(admin, false, Some(Level::Owner)));
+        assert!(!may_undo(admin, false, Some(Level::Admin)));
     }
 
     /// Beta slice 5a: each acts only on those below them; only the owner gives roles.
     #[test]
     fn admins_and_moderators_act_on_those_below_them() {
         let me = UserId::new();
-        let on = |mine, theirs| actions_for(me, mine, &member(theirs), true);
+        let on =
+            |mine, theirs| actions_for(me, Standing::before_roles(mine), &member(theirs), true);
         let acts = MemberActions {
             roles: Vec::new(),
             remove: true,
@@ -1299,7 +1407,12 @@ mod tests {
         let mut bot = member(Role::Member);
         bot.user.bot = true;
         assert_eq!(
-            actions_for(UserId::new(), Role::Owner, &bot, true),
+            actions_for(
+                UserId::new(),
+                Standing::before_roles(Role::Owner),
+                &bot,
+                true
+            ),
             MemberActions::default()
         );
     }

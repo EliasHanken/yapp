@@ -22,6 +22,15 @@ pub struct Seeded {
 
 use crate::seed;
 
+/// Leaves the database of `pool` with nothing in it. A test with `migrations = false` isn't
+/// given an empty one everywhere: on CI new databases start out migrated (`db.rs`).
+pub async fn empty_database(pool: &PgPool) -> Result<(), sqlx::Error> {
+    sqlx::raw_sql("DROP SCHEMA public CASCADE; CREATE SCHEMA public")
+        .execute(pool)
+        .await
+        .map(drop)
+}
+
 /// The most connections a server under test opens: as many as sqlx's pool for a test.
 const SERVER_CONNECTIONS: u32 = 5;
 

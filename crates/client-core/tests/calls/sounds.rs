@@ -4,7 +4,7 @@
 use reqwest::Method;
 use tokio::sync::broadcast;
 use yapp_client_core::{KnownSounds, SoundList, SoundboardPrefs};
-use yapp_domain::{UserId, WorkspaceId};
+use yapp_domain::{Role, Standing, UserId, WorkspaceId};
 use yapp_ogg_opus::Writer;
 use yapp_protocol::http::{LoginRequest, LoginResponse};
 use yapp_protocol::soundboard::SoundDto;
@@ -95,7 +95,7 @@ impl Party {
     }
 
     /// With `a_minute` sounds in a room at most.
-    async fn with(pool: PgPool, engine: FakeEngine, a_minute: u32) -> Party {
+    async fn with(pool: PgPool, engine: FakeEngine, a_minute: usize) -> Party {
         let config = yapp_server::app::Config {
             media: Some(Arc::new(FakeMediaServer::default())),
             sounds_per_user: (1_000, Duration::from_secs(10)),
@@ -362,6 +362,26 @@ async fn the_sounds_are_there_without_a_microphone_too(pool: PgPool) {
     let knows = || async { known(&p.alice).is_some() };
     assert!(eventually(T, knows).await);
     p.alice.play_sound(p.horn.id).await.unwrap();
+}
+
+/// Others' sounds go on, as the call does.
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn while_trying_out_a_role_you_play_none(pool: PgPool) {
+    let p = Party::new(pool, FakeEngine::default()).await;
+    let ready = || async { known(&p.alice).is_some() };
+    assert!(eventually(T, ready).await);
+    let mut events = p.bob.events();
+    p.alice
+        .try_out(p.board.workspace, Standing::built_in(Role::Member));
+    let refused = p.alice.play_sound(p.horn.id).await;
+    let why = refused.expect_err("refused").to_string();
+    assert!(why.contains("trying out"), "{why}");
+    assert_eq!(said(&mut events), [], "nobody hears of it");
+    p.hears_the_horn().await;
+
+    p.alice.stop_trying_out();
+    let plays = || async { p.alice.play_sound(p.horn.id).await.is_ok() };
+    assert!(eventually(T, plays).await, "it took no turn of hers");
 }
 
 /// The sounds `of`'s call has, once known.

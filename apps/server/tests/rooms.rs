@@ -1160,6 +1160,7 @@ fn a_visit_between_two_looks_starts_the_wait_again() {
         blocks: Default::default(),
         wants_presence: false,
         wants_voice: true,
+        wants_terminals: false,
         wants_typing: false,
         wants_directory: false,
         wants_calls: false,
@@ -1177,6 +1178,7 @@ fn a_visit_between_two_looks_starts_the_wait_again() {
         wants_inbox: false,
         wants_voice_host: false,
         wants_soundboard: false,
+        wants_passkeys: false,
     });
     let made = Instant::now();
     assert!(hub.empty_rooms(&[room], made, WAIT).is_empty());

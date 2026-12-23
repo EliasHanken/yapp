@@ -407,6 +407,16 @@ mod tests {
         }
     }
 
+    /// Wait until so many hold what they share: the recording, its thread, and once the
+    /// microphone is being opened what it gives its sound.
+    fn wait_until_held_by(holders: usize, shared: &Arc<Shared>) {
+        let start = Instant::now();
+        while Arc::strong_count(shared) != holders {
+            assert!(start.elapsed() < Duration::from_secs(20), "{holders}");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
     #[test]
     fn it_records_until_it_is_stopped() {
         let mut recording = record(pretending(Pretend::Speech));
@@ -474,6 +484,8 @@ mod tests {
     fn a_microphone_that_never_opens_is_given_up() {
         for stop in [true, false] {
             let mut recording = record(pretending(Pretend::Hanging));
+            // Stopped before it opens anything, it would simply have stopped.
+            wait_until_held_by(3, &recording.shared);
             let start = Instant::now();
             let mut looks = (1..).map(|n| start + Duration::from_millis(n * 100));
             for now in looks.by_ref().take(20) {
@@ -506,18 +518,11 @@ mod tests {
     fn a_microphone_that_opens_too_late_closes_again() {
         let recording = record(pretending(Pretend::Late));
         let shared = recording.shared.clone();
-        let wait_until_held_by = |holders| {
-            let start = Instant::now();
-            while Arc::strong_count(&shared) != holders {
-                assert!(start.elapsed() < Duration::from_secs(20), "{holders}");
-                std::thread::sleep(Duration::from_millis(10));
-            }
-        };
-        // This test, the recording, its thread, and what the microphone gives its sound.
-        wait_until_held_by(4);
+        // This test holds it too.
+        wait_until_held_by(4, &shared);
         drop(recording);
         MAY_OPEN.store(true, Ordering::Relaxed);
-        wait_until_held_by(1);
+        wait_until_held_by(1, &shared);
         assert!(!shared.heard.load(Ordering::Relaxed));
         assert_eq!(shared.loudest.load(Ordering::Relaxed), 0);
     }

@@ -168,6 +168,10 @@ async fn run(socket: &mut WebSocket, state: &AppState, seat: &mut Seat) -> Resul
     if state.config.link_cards.is_none() {
         features.retain(|f| f != version::LINK_CARDS);
     }
+    // Listed only when the operator named a domain for them (`--passkey-domain`).
+    if state.config.passkeys.is_none() {
+        features.retain(|f| f != version::PASSKEYS);
+    }
     let wants_presence = features.iter().any(|f| f == version::PRESENCE);
     let wants_voice = features.iter().any(|f| f == version::VOICE);
     let wants_typing = features.iter().any(|f| f == version::TYPING);
@@ -187,6 +191,8 @@ async fn run(socket: &mut WebSocket, state: &AppState, seat: &mut Seat) -> Resul
     let wants_inbox = features.iter().any(|f| f == version::INBOX);
     let wants_voice_host = features.iter().any(|f| f == version::VOICE_HOST);
     let wants_soundboard = features.iter().any(|f| f == version::SOUNDBOARD);
+    let wants_terminals = features.iter().any(|f| f == version::TERMINAL);
+    let wants_passkeys = features.iter().any(|f| f == version::PASSKEYS);
     let user = session.user.id;
     let (chosen, chosen_rev) = presence::chosen(&state.pool, user)
         .await
@@ -231,6 +237,8 @@ async fn run(socket: &mut WebSocket, state: &AppState, seat: &mut Seat) -> Resul
         wants_inbox,
         wants_voice_host,
         wants_soundboard,
+        wants_terminals,
+        wants_passkeys,
     });
     let result = async {
         // Everything sent before the live pump.
@@ -311,6 +319,9 @@ async fn run(socket: &mut WebSocket, state: &AppState, seat: &mut Seat) -> Resul
                 // What holds you back in it, if anything does; queued like any change.
                 if wants_voice_host {
                     hub.tell_rights_again(user, session.session_id);
+                }
+                if wants_terminals {
+                    hub.tell_watchers_again(user, session.session_id);
                 }
             }
             if wants_calls && !kill.is_killed() {

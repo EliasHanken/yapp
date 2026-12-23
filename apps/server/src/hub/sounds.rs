@@ -117,8 +117,7 @@ impl Hub {
             };
             for (user, session) in inner.seats.devices_in(room) {
                 if user == by || !inner.blocks.hidden(by, user) {
-                    let conns = inner.device_conns(user, session);
-                    out.deliver(conns.filter(|(_, c)| c.soundboard), &text);
+                    out.deliver(inner.conns_of(user, session, |c| c.soundboard), &text);
                 }
             }
         }

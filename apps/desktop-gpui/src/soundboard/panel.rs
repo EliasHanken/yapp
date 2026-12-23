@@ -439,11 +439,6 @@ impl Render for SoundPanel {
             .flex()
             .flex_col()
             .gap(Theme::space(3))
-            .bg(c.panel)
-            .border_1()
-            .border_color(c.line)
-            .rounded(px(t.radius.md))
-            .shadow_lg()
             .text_size(px(t.size.small))
             .text_color(c.text)
             .child(

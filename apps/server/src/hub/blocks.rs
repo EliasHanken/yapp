@@ -116,7 +116,8 @@ impl Hub {
         share: bool,
     ) -> PublishStats {
         let at = OffsetDateTime::now_utc();
-        let (stats, dead) = {
+        let mut out = super::voice::Outbox::default();
+        let shown = {
             let mut inner = self.write();
             let was = inner.blocks.hidden(blocker, blocked);
             inner.blocks.record(Change {
@@ -126,14 +127,17 @@ impl Hub {
                 on,
             });
             let hidden = inner.blocks.hidden(blocker, blocked);
-            if !share || was == hidden {
-                return PublishStats::default();
-            }
-            merge(
-                inner.show_to(blocker, blocked, hidden, at),
-                inner.show_to(blocked, blocker, hidden, at),
-            )
+            // In a call together, neither watches the other's terminal any more.
+            inner.hold_terminals(&mut out);
+            (share && was != hidden).then(|| {
+                merge(
+                    inner.show_to(blocker, blocked, hidden, at),
+                    inner.show_to(blocked, blocker, hidden, at),
+                )
+            })
         };
+        self.finish_voice(out);
+        let (stats, dead) = shown.unwrap_or_default();
         self.finish(stats, dead)
     }
 }

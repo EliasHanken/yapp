@@ -120,6 +120,7 @@ async fn fixture() -> Fx {
                 kept_out: Vec::new(),
                 tone: Default::default(),
                 soundboard: false,
+                standing: None,
             }],
             vec![],
         )
@@ -301,6 +302,7 @@ async fn migration_29_to_30_keeps_unsent_messages() {
              DROP TABLE forum_posts;
              ALTER TABLE messages DROP COLUMN post_title;
              DROP TABLE voice_played;
+             ALTER TABLE workspaces DROP COLUMN standing;
              PRAGMA user_version = 29;",
         )
         .unwrap();

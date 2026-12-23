@@ -7,8 +7,8 @@ use url::Url;
 use yapp_client_core::cache::{AppliedDelta, Cache, DeliveryState, MessageQuery, Timeline};
 use yapp_client_core::paths::cache_path;
 use yapp_domain::{
-    AttachmentId, ChannelId, ChannelKind, ClientMessageId, MessageBody, MessageId, ProfileImageId,
-    ReactionEmoji, Role, Seq, UserId, WorkspaceId,
+    AttachmentId, ChannelId, ChannelKind, ClientMessageId, Level, MessageBody, MessageId, Power,
+    ProfileImageId, ReactionEmoji, Role, Seq, Standing, Switch, UserId, WorkspaceId,
 };
 use yapp_protocol::gateway::ReactionChange;
 use yapp_protocol::http::{
@@ -16,6 +16,7 @@ use yapp_protocol::http::{
 };
 use yapp_protocol::interactions::{CardDto, ComponentDto};
 use yapp_protocol::link_cards::{LinkCardDto, LinkCardKind, LinkCardState, LinkCardsChange};
+use yapp_protocol::roles::StandingDto;
 use yapp_protocol::voice_messages::{FILE_NAME, VoiceDto, Waveform};
 use yapp_protocol::widgets::WidgetNode;
 
@@ -110,6 +111,7 @@ async fn fixture_in(dir: tempfile::TempDir) -> Fx {
                 kept_out: Vec::new(),
                 tone: Default::default(),
                 soundboard: false,
+                standing: None,
             }],
             vec![],
         )
@@ -667,6 +669,7 @@ async fn upsert_removing_channel_purges_its_messages() {
                 kept_out: Vec::new(),
                 tone: Default::default(),
                 soundboard: false,
+                standing: None,
             }],
             vec![],
         )
@@ -719,6 +722,7 @@ async fn a_mute_whose_time_has_passed_reads_as_none() {
                 kept_out: Vec::new(),
                 tone: Default::default(),
                 soundboard: false,
+                standing: None,
             }],
             vec![],
         )
@@ -885,6 +889,7 @@ async fn a_v16_cache_gains_the_live_rows_index() {
              ALTER TABLE messages DROP COLUMN thread_read_seq;
              ALTER TABLE messages DROP COLUMN link_cards;
              ALTER TABLE messages DROP COLUMN link_cards_rev;
+             ALTER TABLE workspaces DROP COLUMN standing;
              PRAGMA user_version = 16;",
         )
         .unwrap();
@@ -991,7 +996,7 @@ async fn pre_release_v1_cache_is_rebuilt_not_trusted() {
         .unwrap()
         .query_row("PRAGMA user_version", [], |r| r.get(0))
         .unwrap();
-    assert_eq!(version, 35);
+    assert_eq!(version, 36);
     assert!(cache.workspaces(UserId::new(), "me").unwrap().is_empty());
     assert!(cache.search("stale", 10).unwrap().is_empty());
 }
@@ -1146,6 +1151,7 @@ async fn a_v2_cache_upgrades_to_the_latest_keeping_unsent_messages() {
              ALTER TABLE messages DROP COLUMN thread_read_seq;
              ALTER TABLE messages DROP COLUMN link_cards;
              ALTER TABLE messages DROP COLUMN link_cards_rev;
+             ALTER TABLE workspaces DROP COLUMN standing;
              ALTER TABLE users DROP COLUMN bot;
              ALTER TABLE users DROP COLUMN avatar_id;
              ALTER TABLE messages DROP COLUMN edited_at_ms;
@@ -1471,6 +1477,7 @@ async fn a_channel_whose_components_were_lost_is_fetched_again() {
             "ALTER TABLE messages DROP COLUMN link_cards;
              ALTER TABLE messages DROP COLUMN link_cards_rev;
              DROP TABLE voice_played;
+             ALTER TABLE workspaces DROP COLUMN standing;
              PRAGMA user_version = 32;",
         )
         .unwrap();
@@ -1567,6 +1574,7 @@ async fn a_draft_is_kept_per_channel_until_cleared_or_the_channel_goes() {
         kept_out: Vec::new(),
         tone: Default::default(),
         soundboard: false,
+        standing: None,
     };
     f.cache.upsert_directory(vec![ws], vec![]).await.unwrap();
     assert_eq!(
@@ -1794,6 +1802,12 @@ async fn older_news_of_a_link_card_never_replaces_newer() {
     assert_eq!(shown(), []);
 }
 
+/// Takes a cache back to v34.
+const BEFORE_VOICE_PLAYED: &str = "
+    ALTER TABLE workspaces DROP COLUMN standing;
+    DROP TABLE voice_played;
+    PRAGMA user_version = 34;";
+
 /// An app from before v35 kept a voice message as a plain file. Once updated it fetches
 /// those channels again, and only those.
 #[tokio::test]
@@ -1831,7 +1845,7 @@ async fn a_channel_with_voice_messages_kept_as_plain_files_is_fetched_again() {
     drop(cache);
     rusqlite::Connection::open(&path)
         .unwrap()
-        .execute_batch("DROP TABLE voice_played; PRAGMA user_version = 34;")
+        .execute_batch(BEFORE_VOICE_PLAYED)
         .unwrap();
     let cache = Cache::open(&path).unwrap();
     assert_eq!(cache.open_channel(x).unwrap().len(), 0);
@@ -1867,11 +1881,85 @@ async fn unreadable_files_do_not_stop_the_update_for_voice_messages() {
         }
         let id = y.as_uuid().as_bytes().to_vec();
         assert_eq!(conn.execute(set, (plain, 2, &id)).unwrap(), 1);
-        conn.execute_batch("DROP TABLE voice_played; PRAGMA user_version = 34;")
-            .unwrap();
+        conn.execute_batch(BEFORE_VOICE_PLAYED).unwrap();
         drop(conn);
         let cache = Cache::open(&path).unwrap_or_else(|e| panic!("{unreadable}: {e}"));
         assert_eq!(cache.resume_map().unwrap()[&x], seq(2), "{unreadable}");
         assert_eq!(cache.resume_map().unwrap()[&y], Seq::ZERO, "{unreadable}");
     }
+}
+
+/// Where you stand is there before the first connection, custom roles included, and a
+/// cache from before them goes by your built-in role until the next list.
+#[tokio::test]
+async fn where_you_stand_is_kept_and_an_older_cache_goes_by_the_role() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("c.sqlite3");
+    let mut list = vec![WorkspaceDto {
+        id: WorkspaceId::new(),
+        name: "W".into(),
+        role: Role::Moderator,
+        sign_up_allowed: false,
+        channels: Vec::new(),
+        lockdown: None,
+        timed_out_until: None,
+        rules_pending: false,
+        everyone_moves: false,
+        may_start_rooms: false,
+        link_cards_off: false,
+        kept_out: Vec::new(),
+        tone: Default::default(),
+        soundboard: false,
+        standing: Some(StandingDto {
+            level: Level::Staff,
+            switches: vec![Switch::InvitePeople],
+            roles: Vec::new(),
+        }),
+    }];
+    let open = || Cache::open(&path).unwrap();
+    let kept = |cache: &Cache| cache.workspaces(UserId::new(), "me").unwrap()[0].standing;
+    let cache = open();
+    cache.upsert_directory(list.clone(), vec![]).await.unwrap();
+    drop(cache);
+    let cache = open();
+    let me = kept(&cache);
+    assert_eq!((me.role(), me.level()), (Role::Moderator, Level::Staff));
+    assert!(me.may(Power::ManageInvites) && !me.may(Power::TimeOut));
+    drop(cache);
+
+    let c = rusqlite::Connection::open(&path).unwrap();
+    c.execute_batch(
+        "ALTER TABLE workspaces DROP COLUMN standing;
+         PRAGMA user_version = 35;",
+    )
+    .unwrap();
+    drop(c);
+    let cache = open();
+    assert_eq!(kept(&cache), Standing::before_roles(Role::Moderator));
+    drop(cache);
+
+    // A row that can't be read keeps nobody from their messages: neither while the cache
+    // is brought up to date nor after.
+    let c = rusqlite::Connection::open(&path).unwrap();
+    c.execute_batch(
+        "ALTER TABLE workspaces DROP COLUMN standing;
+         UPDATE workspaces SET role = 'emperor';
+         PRAGMA user_version = 35;",
+    )
+    .unwrap();
+    drop(c);
+    assert_eq!(kept(&open()), Standing::before_roles(Role::Member));
+    let c = rusqlite::Connection::open(&path).unwrap();
+    c.execute_batch("UPDATE workspaces SET standing = '{\"level\"', role = 'moderator';")
+        .unwrap();
+    drop(c);
+    let cache = open();
+    assert_eq!(kept(&cache), Standing::before_roles(Role::Moderator));
+
+    // A server that went back to before roles says nothing of them: what it said before
+    // doesn't linger.
+    cache.upsert_directory(list.clone(), vec![]).await.unwrap();
+    list[0].standing = None;
+    cache.upsert_directory(list, vec![]).await.unwrap();
+    assert_eq!(kept(&cache), Standing::before_roles(Role::Moderator));
 }

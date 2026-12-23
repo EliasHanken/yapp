@@ -1,6 +1,6 @@
 //! Escape, wherever focus is: it closes what's open, the topmost first, one thing per
 //! press (someone being dragged, a question, a panel, the image viewer, the actions palette, a profile card, a menu (status, Send ▾, +, Aa), an enlarged share, an edit, quick reactions,
-//! a recording, suggestions, a command's form, a command being written, a GIF in the draft, a reply, a thread, a text selection, a highlight). Text
+//! a recording, suggestions, a command's form, a command being written, a GIF in the draft, a reply, a thread, a text selection, a highlight, a role being tried out). Text
 //! boxes see Escape first; the composer and the edit box hand it here, so it works the same
 //! from them.
 //!
@@ -55,10 +55,12 @@ pub(crate) enum Layer {
     AnswerCard,
     /// Catching up on what's unread (`catch_up.rs`).
     CatchUp,
+    /// A role being tried out: stopped, once nothing else is open.
+    TryingOut,
 }
 
 impl Layer {
-    const TOP_FIRST: [Layer; 27] = [
+    const TOP_FIRST: [Layer; 28] = [
         Layer::Carried,
         Layer::Confirm,
         Layer::Panel,
@@ -86,6 +88,7 @@ impl Layer {
         Layer::Highlight,
         Layer::AnswerCard,
         Layer::CatchUp,
+        Layer::TryingOut,
     ];
 
     /// Whether it's something the composer holds (what's being written, or about to
@@ -134,11 +137,16 @@ impl Shell {
     /// Give the keys back to what had them before a share or camera was enlarged, once
     /// none is, unless something else took them meanwhile.
     pub(crate) fn return_keys(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.keys_before_enlarged.is_none() || self.is_open(Layer::EnlargedShare, cx) {
+        // A terminal keeps them with the chat beside it, to be scrolled with.
+        let large = self.is_open(Layer::EnlargedShare, cx) || self.opened_terminal_here().is_some();
+        if self.keys_before_enlarged.is_none() || large {
             return;
         }
+        // A terminal has them itself; what was drawn last still has it.
+        let in_terminal =
+            (self.terminals.keys.take()).is_some_and(|around| around.contains_focused(window, cx));
         if let Some(before) = self.keys_before_enlarged.take()
-            && self.focus.is_focused(window)
+            && (in_terminal || self.focus.is_focused(window))
         {
             cx.defer_in(window, move |_, window, cx| window.focus(&before, cx));
         }
@@ -208,6 +216,7 @@ impl Shell {
                 self.dismiss_newest_card();
             }
             Layer::CatchUp => self.leave_catch_up(window, cx),
+            Layer::TryingOut => self.stop_trying_out(window, cx),
         }
         cx.notify();
     }

@@ -10,9 +10,11 @@
 //!   that isn't one such stream of at most [`LONGEST`] with `invalid_request`, and more than
 //!   [`MAX_BYTES`] with `payload_too_large`. Answers the new [`SoundDto`].
 //! - `PATCH /v1/workspaces/{id}/sounds/{sound_id}` ([`EditSoundRequest`]): whoever may add
-//!   emoji. Answers the [`SoundDto`] as it is now.
-//! - `DELETE /v1/workspaces/{id}/sounds/{sound_id}`: the same people, and whoever added it.
-//! - `PUT /v1/workspaces/{id}/soundboard` ([`SetSoundboardRequest`]): owner and admins. What
+//!   emoji, for their own sounds and those of people below them; whoever manages the
+//!   workspace, for any. Answers the [`SoundDto`] as it is now.
+//! - `DELETE /v1/workspaces/{id}/sounds/{sound_id}`: the same people.
+//! - `PUT /v1/workspaces/{id}/soundboard` ([`SetSoundboardRequest`]): whoever manages the
+//!   workspace. What
 //!   holds now is in [`WorkspaceDto::soundboard`](crate::http::WorkspaceDto::soundboard).
 //! - `POST /v1/voice/sound` ([`PlaySoundRequest`]): from the device in the call, for a sound
 //!   of that room's workspace, by someone who may speak there; muting only yourself doesn't

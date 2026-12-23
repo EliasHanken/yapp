@@ -79,7 +79,7 @@ impl Shell {
 
     /// What `channel`'s menu needs to know.
     fn channel_facts(&self, ch: &ChannelSummary) -> Option<ChannelFacts> {
-        let role = self.role_in_workspace_of(ch.id)?;
+        let standing = self.standing_in_workspace_of(ch.id)?;
         let seat = match (self.client.voice_here(), self.client.my_voice_channel()) {
             (Some(here), _) if here == ch.id => Seat::Here,
             (_, Some(mine)) if mine == ch.id => Seat::OtherDevice,
@@ -94,7 +94,7 @@ impl Shell {
             name: crate::voice::prose_name(ch),
             kind: ch.kind,
             medium: ch.medium,
-            role,
+            standing,
             unread: ch.unread,
             muted: ch.muted,
             muted_until,

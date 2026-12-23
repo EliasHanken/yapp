@@ -3,9 +3,10 @@
 
 use gpui::TestAppContext;
 use time::OffsetDateTime;
-use yapp_domain::{ChannelId, ChannelKind, Role, UserId};
+use yapp_domain::{ChannelId, ChannelKind, Level, Role, Switch, UserId};
 use yapp_protocol::channel_bans::KeptOutDto;
 use yapp_protocol::http::{ListWorkspacesResponse, UserDto};
+use yapp_protocol::roles::StandingDto;
 
 use super::*;
 use crate::a11y_tree;
@@ -90,7 +91,7 @@ fn above_bob(
     (o.cx).update(|_, cx| {
         shell.update(cx, |s, _| {
             s.client.channel_bans_for_tests(server);
-            s.member_roles.arrived_for_tests(ws, &[(id, Role::Member)]);
+            s.member_roles.arrived_for_tests(ws, &[(id, Level::Member)]);
         })
     });
     bob
@@ -125,6 +126,44 @@ fn its_offered_to_those_who_may_on_a_server_that_has_it(cx: &mut TestAppContext)
         assert_eq!(s.keeps_out_of(stranger, MenuPlace::Window), None);
         let from_a_conversation = MenuPlace::Conversation(plans);
         assert_eq!(s.keeps_out_of(bob.id, from_a_conversation), None);
+    });
+}
+
+/// A role with only that switch: it's offered on those below you, whose level is asked for
+/// as their menu opens, as it isn't for deleting messages here.
+#[gpui::test]
+fn a_role_that_keeps_people_out_offers_it_on_those_below(cx: &mut TestAppContext) {
+    let (mut o, mut list) = in_plans(cx);
+    let ws = list.workspaces[1].id;
+    let plans = list.workspaces[1].channels[1].id;
+    list.workspaces[1].standing = Some(StandingDto {
+        level: Level::Staff,
+        switches: vec![Switch::KeepOut],
+        roles: Vec::new(),
+    });
+    let bob = above_bob(&mut o, &list, Role::Member, true).id;
+    let shell = o.shell.clone();
+    (o.cx).update(|_, cx| {
+        shell.update(cx, |s, _| {
+            let offered = |s: &Shell| s.keeps_out_of(bob, MenuPlace::Window).map(|(c, _)| c);
+            assert_eq!(offered(s), Some(plans));
+            assert_eq!(s.where_level_counts(bob), Some(ws));
+            s.member_roles.arrived_for_tests(ws, &[(bob, Level::Staff)]);
+            assert_eq!(offered(s), None, "level with you");
+        })
+    });
+    list.workspaces[1].standing = Some(StandingDto {
+        level: Level::Staff,
+        switches: vec![Switch::TimeOut],
+        roles: Vec::new(),
+    });
+    let bob = above_bob(&mut o, &list, Role::Member, true).id;
+    let shell = o.shell.clone();
+    (o.cx).update(|_, cx| {
+        let s = shell.read(cx);
+        assert_eq!(s.keeps_out_of(bob, MenuPlace::Window), None);
+        assert!(!s.sees_kept_out(plans));
+        assert_eq!(s.where_level_counts(bob), None, "nothing to ask for");
     });
 }
 

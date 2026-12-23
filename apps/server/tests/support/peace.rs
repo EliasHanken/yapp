@@ -28,6 +28,11 @@ impl Ctx {
 
     /// Wait until a query waits for a row another holds.
     pub async fn someone_waits(&self) {
+        self.so_many_wait(1).await;
+    }
+
+    /// [`Self::someone_waits`], for `many` queries at once.
+    pub async fn so_many_wait(&self, many: i64) {
         for _ in 0..200 {
             let waiting: i64 = sqlx::query_scalar(
                 "SELECT count(*) FROM pg_stat_activity \
@@ -36,12 +41,12 @@ impl Ctx {
             .fetch_one(&self.pool)
             .await
             .unwrap();
-            if waiting > 0 {
+            if waiting >= many {
                 return;
             }
             tokio::time::sleep(std::time::Duration::from_millis(20)).await;
         }
-        panic!("nothing waits for a row");
+        panic!("too few wait for a row");
     }
 
     /// A new user in `ws` with `role`, and their token.

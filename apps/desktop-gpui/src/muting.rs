@@ -167,7 +167,7 @@ impl Shell {
 #[cfg(test)]
 mod tests {
     use time::macros::datetime;
-    use yapp_domain::{ChannelKind, ChannelMedium, Role, Seq, WorkspaceId};
+    use yapp_domain::{ChannelKind, ChannelMedium, Role, Seq, Standing, WorkspaceId};
 
     use super::*;
 
@@ -197,7 +197,7 @@ mod tests {
         let ws = |channels| WorkspaceView {
             id: WorkspaceId::new(),
             name: "W".into(),
-            role: Role::Member,
+            standing: Standing::before_roles(Role::Member),
             channels,
         };
         assert_eq!(soonest_end(&[], &[]), None);

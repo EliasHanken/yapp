@@ -502,6 +502,7 @@ pub fn generate(spec: &FixtureSpec) -> FixtureData {
             kept_out: Vec::new(),
             tone: Default::default(),
             soundboard: false,
+            standing: None,
         });
     }
     for threads in &spec.threads {

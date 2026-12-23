@@ -117,7 +117,7 @@ pub(crate) async fn start(
             told: Vec::new(),
         });
     }
-    if !settings.who.include(standing.role()) {
+    if !settings.who.include(standing.who()) {
         return Err(AppError::Forbidden);
     }
     let open: i64 =

@@ -77,6 +77,9 @@ Between two people with a **block**, neither hears the other's sounds.
   and WAV ourselves; **nothing in the tree reads MP3** (question 1).
 - **Who may add:** those who may add emoji (`Power::ManageEmoji`: owner and admins today;
   "Add emoji and stickers" in the roles plan). Whoever added a sound can delete it.
+  *As built on custom roles:* the switch reads "Add emoji, stickers and sounds", and as with
+  those it changes your own and those of people below you; whoever manages the workspace, any.
+  Someone who may not add them any more can't delete theirs either.
 - **Rights:** most famous clips belong to someone. When adding: "I made this, or I'm allowed to
   share it here", unticked, with the adder's name kept on the sound. YAPP ships only a few of
   its own, made by `tools/sounds`.

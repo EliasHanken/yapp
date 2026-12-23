@@ -8,7 +8,7 @@
 
 use gpui::{AnyElement, ClipboardItem, Context, MouseDownEvent, Pixels, Point, Window};
 use yapp_client_core::friends::FriendState;
-use yapp_domain::{ChannelId, UserId};
+use yapp_domain::{ChannelId, UserId, WorkspaceId};
 use yapp_protocol::http::UserDto;
 
 use super::{
@@ -73,6 +73,7 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.look_again_for_menu(user.id, cx);
         let target = PersonMenuTarget::new(user, place);
         self.person_menu.right_clicked(target, press, window, cx);
         cx.notify();
@@ -87,6 +88,7 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.look_again_for_menu(user.id, cx);
         let target = PersonMenuTarget::new(user, MenuPlace::Window);
         self.person_menu.open_at(target, at, window, cx);
         cx.notify();
@@ -100,6 +102,7 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.look_again_for_menu(user.id, cx);
         let target = PersonMenuTarget {
             from_card: true,
             ..PersonMenuTarget::new(user, MenuPlace::Window)
@@ -116,9 +119,25 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.look_again_for_menu(user.id, cx);
         let target = PersonMenuTarget::new(user, place);
         self.person_menu.keyed(target, window, cx);
         cx.notify();
+    }
+
+    /// `user`'s menu opens: how high they stand now decides what's in it.
+    fn look_again_for_menu(&mut self, user: UserId, cx: &mut Context<Self>) {
+        if let Some(workspace) = self.where_level_counts(user) {
+            self.look_again_at(workspace, user, cx);
+        }
+    }
+
+    /// The workspace where how high `user` stands decides what their menu offers: that of
+    /// the voice room they're in, or else of the open channel, if you may keep people out.
+    pub(crate) fn where_level_counts(&self, user: UserId) -> Option<WorkspaceId> {
+        let room = self.client.voice_channel_of(user);
+        let here = || self.channel.filter(|c| self.sees_kept_out(*c));
+        self.workspace_of(room.or_else(here)?)
     }
 
     /// Whether Mention has somewhere to put the name: a channel or conversation is open
@@ -192,6 +211,7 @@ impl Shell {
             // workspace.
             PersonAction::Report
             | PersonAction::SetRole(_)
+            | PersonAction::Roles
             | PersonAction::TimeOut
             | PersonAction::Remove
             | PersonAction::Ban => {}

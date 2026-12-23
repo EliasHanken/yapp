@@ -283,39 +283,69 @@ async fn a_workspaces_sounds_are_kept_by_those_who_keep_its_emoji(pool: PgPool) 
     );
 }
 
+/// "Add emoji, stickers and sounds" may be everyone's: it changes your own and those of
+/// people below you, and whoever manages the workspace changes any.
 #[sqlx::test(migrations = "./migrations")]
-async fn whoever_added_a_sound_may_take_it_down(pool: PgPool) {
+async fn a_role_that_adds_emoji_adds_sounds_and_keeps_to_its_own(pool: PgPool) {
     let c = Ctx::new(pool).await;
     let ws = c.s.ws_a;
     let alice = c.login("alice").await;
-    let (ada_id, ada) = c.joined("ada", ws, "admin").await;
-    let adas = c.blip(&ada, ws, "Ada's").await;
-    let alices = c.blip(&alice, ws, "Alice's").await;
-    let become_a = async |role: &str| {
-        let sql = "UPDATE memberships SET role = $1 WHERE user_id = $2";
-        let q = sqlx::query(sql).bind(role).bind(ada_id.as_uuid());
+    let (_, ada) = c.joined("ada", ws, "admin").await;
+    let (_, mira) = c.joined("mira", ws, "moderator").await;
+    let (kim_id, kim) = c.joined("kim", ws, "member").await;
+    let everyone_adds = async |switches: &[&str]| {
+        let sql = "UPDATE workspace_roles SET switches = $2 \
+                   WHERE workspace_id = $1 AND builtin = 'everyone'";
+        let q = sqlx::query(sql).bind(ws.as_uuid()).bind(switches);
         q.execute(&c.pool).await.unwrap();
     };
+    everyone_adds(&["add_emoji"]).await;
 
-    become_a("member").await;
-    assert_eq!(c.take_down(&ada, &alices).await, StatusCode::FORBIDDEN);
-    let r = c.rename(&ada, &adas, json!({ "name": "Rude" })).await;
-    assert_eq!(r.status(), StatusCode::FORBIDDEN, "no new words from her");
-    assert_eq!(c.take_down(&ada, &adas).await, StatusCode::NO_CONTENT);
+    let kims = c.blip(&kim, ws, "Kim's").await;
+    let renamed = c.rename(&kim, &kims, json!({ "name": "Boing" })).await;
+    assert_eq!(renamed.status(), StatusCode::OK, "her own");
+    for (maker, who, may) in [
+        (&alice, &kim, false),
+        (&mira, &kim, false),
+        (&ada, &mira, false),
+        (&kim, &mira, true),
+        (&alice, &ada, true),
+    ] {
+        let made = c.blip(maker, ws, "Made").await;
+        let renamed = c.rename(who, &made, json!({ "name": "Else" })).await;
+        let removed = c.take_down(who, &made).await;
+        let answers = (renamed.status(), removed);
+        let expected = match may {
+            true => (StatusCode::OK, StatusCode::NO_CONTENT),
+            false => (StatusCode::FORBIDDEN, StatusCode::FORBIDDEN),
+        };
+        assert_eq!(answers, expected);
+    }
 
-    become_a("admin").await;
-    let another = c.blip(&ada, ws, "Another").await;
+    // As with emoji: without the switch not even her own, and nothing once she's gone.
+    everyone_adds(&[]).await;
+    assert_eq!(c.take_down(&kim, &kims).await, StatusCode::FORBIDDEN);
+    everyone_adds(&["add_emoji"]).await;
     sqlx::query("DELETE FROM memberships WHERE user_id = $1")
-        .bind(ada_id.as_uuid())
+        .bind(kim_id.as_uuid())
         .execute(&c.pool)
         .await
         .unwrap();
-    assert_eq!(
-        c.take_down(&ada, &another).await,
-        StatusCode::NOT_FOUND,
-        "she isn't in the workspace any more"
-    );
-    assert_eq!(c.sound_names(&alice, ws).await, ["Alice's", "Another"]);
+    assert_eq!(c.take_down(&kim, &kims).await, StatusCode::NOT_FOUND);
+    assert_eq!(c.take_down(&mira, &kims).await, StatusCode::NO_CONTENT);
+}
+
+/// What was taken from someone while their request waited its turn is gone.
+#[sqlx::test(migrations = "./migrations")]
+async fn whoever_is_made_a_member_meanwhile_changes_no_sound(pool: PgPool) {
+    let c = Ctx::new(pool).await;
+    let (alice, ws) = (c.login("alice").await, c.s.ws_a);
+    let (ada_id, ada) = c.joined("ada", ws, "admin").await;
+    let horn = c.blip(&alice, ws, "Horn").await;
+    let renaming = c.rename(&ada, &horn, json!({ "name": "Late" }));
+    let r = c.demoted_meanwhile(ws, ada_id, renaming).await;
+    assert_eq!(r.status(), StatusCode::FORBIDDEN);
+    assert_eq!(c.sound_names(&alice, ws).await, ["Horn"]);
 }
 
 #[sqlx::test(migrations = "./migrations")]

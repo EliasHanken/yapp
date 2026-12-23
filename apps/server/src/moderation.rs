@@ -8,7 +8,7 @@
 use sqlx::{PgConnection, PgPool};
 use time::OffsetDateTime;
 use uuid::Uuid;
-use yapp_domain::{ChannelId, Power, UserId, WorkspaceId};
+use yapp_domain::{ChannelId, Level, Power, UserId, WorkspaceId};
 use yapp_protocol::http::{AuditAction, AuditEntryDto, BanDto, UserDto};
 use yapp_protocol::rooms::A_PRIVATE_ROOM;
 
@@ -16,14 +16,14 @@ use crate::calendar;
 use crate::error::AppError;
 use crate::profiles::{self, user_dto};
 use crate::standing::{self, Standing};
-use crate::workspaces::{self, role_of};
+use crate::workspaces;
 
 /// Longest ban reason, in characters.
 pub const MAX_REASON_CHARS: usize = 200;
 /// Most audit entries in a page.
 pub const MAX_AUDIT_PAGE: u16 = 100;
 
-fn action_name(action: AuditAction) -> &'static str {
+pub(crate) fn action_name(action: AuditAction) -> &'static str {
     match action {
         AuditAction::MemberRemoved => "member_removed",
         AuditAction::MemberBanned => "member_banned",
@@ -81,6 +81,11 @@ fn action_name(action: AuditAction) -> &'static str {
         AuditAction::SoundRenamed => "sound_renamed",
         AuditAction::SoundRemoved => "sound_removed",
         AuditAction::SoundboardChanged => "soundboard_changed",
+        AuditAction::RoleCreated => "role_created",
+        AuditAction::RoleEdited => "role_edited",
+        AuditAction::RoleDeleted => "role_deleted",
+        AuditAction::RoleGiven => "role_given",
+        AuditAction::RoleTaken => "role_taken",
         AuditAction::Unknown => "unknown",
     }
 }
@@ -336,8 +341,8 @@ pub(crate) async fn ban_in(
     if target == actor {
         return Err(AppError::InvalidRequest("you can't ban yourself".into()));
     }
-    let target_role = role_of(&mut *tx, target, workspace).await?;
-    actor_standing.may_on(Power::BanMember, target_role)?;
+    let target_level = standing::level_of(&mut *tx, target, workspace).await?;
+    actor_standing.may_on(Power::BanMember, target_level)?;
     // Only people the moderator could know exist (a ban mustn't tell whether an id is
     // taken): someone they share a space with, or who has written here before.
     if !profiles::can_see(&mut *tx, actor, target).await?
@@ -459,7 +464,7 @@ pub async fn audit_log(
 ) -> Result<(Vec<AuditEntryDto>, bool), AppError> {
     let limit = i64::from(limit.clamp(1, MAX_AUDIT_PAGE));
     let mut conn = pool.acquire().await?;
-    let role = standing::ensure_may_view(&mut conn, actor, workspace, Power::ReadAudit).await?;
+    let standing = standing::ensure_may_view(&mut conn, actor, workspace, Power::ReadAudit).await?;
     let actions: Vec<&str> = filter.actions.iter().map(|a| action_name(*a)).collect();
     type Row = (
         i64,
@@ -495,7 +500,8 @@ pub async fn audit_log(
              AND EXISTS (SELECT 1 FROM channels c WHERE c.id = l.channel_id AND ",
         crate::authz::kept_out_predicate!("$9"),
         ") IS NOT TRUE) \
-           OR (l.channel_id IS NULL AND l.action <> 'message_deleted') \
+           OR (l.channel_id IS NULL AND l.action NOT IN ('message_deleted', \
+             'webhook_created', 'webhook_regenerated', 'webhook_deleted')) \
            OR EXISTS (SELECT 1 FROM channels c WHERE c.id = l.channel_id AND ",
         crate::authz::readable_predicate!("$9"),
         ")) AND (l.to_channel_id IS NULL \
@@ -512,13 +518,14 @@ pub async fn audit_log(
     .bind(filter.since)
     .bind(filter.until)
     .bind(actor.as_uuid())
-    // Those who manage channels see every channel's name already. Others see an entry
-    // made in a channel only if they can read it; a deleted message's entry from before
-    // entries kept their channel names it only in its text, so it stays hidden. Who was in
+    // Admins and the owner see every channel's name here. Others, whatever a role of theirs
+    // turns on, see an entry made in a channel only if they can read it; a deleted
+    // message's or a webhook's from before entries kept their channel names it only in its
+    // text, so it stays hidden. Who was in
     // a voice room is for those who can read it, whatever they manage; a move, for those
     // who can read both. Nobody reads of a channel they're kept out of, nor, then or
     // later, who kept them out or why.
-    .bind(role.manages_channels())
+    .bind(standing.level().is_at_least(Level::Admin))
     .fetch_all(&mut *conn)
     .await?;
     let has_more = rows.len() as i64 > limit;

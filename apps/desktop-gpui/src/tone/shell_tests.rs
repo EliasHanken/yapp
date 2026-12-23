@@ -4,9 +4,12 @@
 use gpui::TestAppContext;
 use image::codecs::gif::GifEncoder;
 use image::{Delay, Frame, Rgba, RgbaImage};
-use yapp_domain::{ChannelId, PollChoice, PollOptionId, Role as WorkspaceRole, Tone, WorkspaceId};
-use yapp_protocol::http::MessageDto;
+use yapp_domain::{
+    ChannelId, Level, PollChoice, PollOptionId, Role as WorkspaceRole, Switch, Tone, WorkspaceId,
+};
+use yapp_protocol::http::{MessageDto, WorkspaceDto};
 use yapp_protocol::polls::{PollDto, PollOptionDto};
+use yapp_protocol::roles::StandingDto;
 
 use super::*;
 use crate::a11y_tree;
@@ -156,5 +159,29 @@ fn the_end_of_a_poll_is_plain_marked_or_cheered(cx: &mut TestAppContext) {
         );
         assert_eq!(shows(&mut o, "RadioButton", &option("")), !marked);
         assert_eq!(shows(&mut o, "Note", "🎉 Sushi wins!"), cheered, "{tone:?}");
+    }
+}
+
+/// Whoever has "Manage the workspace" chooses its tone, by whichever role.
+#[gpui::test]
+fn the_tone_is_offered_to_those_who_manage_the_workspace(cx: &mut TestAppContext) {
+    for (level, switch, offered) in [
+        (Level::Staff, Switch::ManageWorkspace, true),
+        (Level::Staff, Switch::ManageChannels, false),
+        (Level::Member, Switch::MovePeople, false),
+    ] {
+        let home = WorkspaceDto {
+            standing: Some(StandingDto {
+                level,
+                switches: vec![switch],
+                roles: Vec::new(),
+            }),
+            ..workspace("Home", WorkspaceRole::Member, &["general"])
+        };
+        let ws = home.id;
+        let mut o = open(cx, vec![home], vec![]);
+        set(&mut o, ws, Tone::Play);
+        o.shell(|s, window, cx| s.open_members_with(0, None, None, window, cx));
+        assert_eq!(shows(&mut o, "RadioGroup", "Tone"), offered, "{switch:?}");
     }
 }

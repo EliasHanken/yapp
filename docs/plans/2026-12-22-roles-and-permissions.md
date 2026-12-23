@@ -28,8 +28,8 @@ request and stay small enough that the app can always **say why**.
    switches are all of your roles' switches added together, and **no role ever takes
    anything away**.
 3. A channel is open to everyone, or only to the **people and roles listed** on it.
-4. In a channel, each of five things (post, join, speak, share, camera) is open to
-   everyone who can see it, or only to the **roles listed** for it.
+4. In a channel, each of six things (post, use app commands, join, speak, share, camera)
+   is open to everyone who can see it, or only to the **roles listed** for it.
 5. The only things that say no to a person are personal and named: **kept out of this
    channel**, **timed out**, **muted in voice**, and a lockdown or unread rules.
 6. **You can't act on someone above you, or give what you don't have yourself.**
@@ -55,7 +55,9 @@ request and stay small enough that the app can always **say why**.
 - Transferring ownership, and deleting channels. Neither exists today; temporary rooms
   need the second and bring it themselves.
 - Permissions in direct and group conversations. No role reaches into them, ever.
-- Role colours, `@role` mentions, buying or earning roles, and roles across workspaces.
+- Coloured names in chat, or a colour of one's own choosing for a role. A role has a
+  colour from a short list, on its icon only (approved 2026-12-22).
+- Buying or earning roles, and roles across workspaces.
 
 ## Anti-goals (never)
 
@@ -119,46 +121,61 @@ What a role can turn on, workspace-wide. Each switch opens one or more of today'
 `Power`s, so nothing that checks a power changes meaning. Powers that every built-in role
 holds together today share a switch, which keeps the list at 18.
 
-| Switch, in the app's words | Opens | Mod today |
-|---|---|---|
-| **Everyday** | | |
-| Invite people | `ManageInvites` | no |
-| Add emoji and stickers | `ManageEmoji` | no |
-| Create temporary rooms *(with that feature)* | new `CreateRooms` | no |
-| Move people between voice rooms | new `MovePeople` | **new, on** |
-| Disconnect people from voice | new `DisconnectFromVoice` | **new, on** |
-| Mute people for everyone | new `MuteInVoice` | **new, on** |
-| **Keeping the peace** (makes you staff) | | |
-| Delete others' messages | `DeleteOthersMessages` | yes |
-| Keep people out of a channel | new `BanFromChannel` | **new, on** |
-| Time people out | `TimeOut` | yes |
-| Remove and ban people | `RemoveMember`, `BanMember` | yes |
-| Lift bans | `LiftBan` | no |
-| Slow mode and lockdown | `SetSlowMode`, `Lockdown` | yes |
-| Handle reports | `WorkReports` | yes |
-| Read the audit log | `ReadAudit` | yes |
-| **Running the place** (makes you staff) | | |
-| Manage channels and who may use them | `ManageChannels` | no |
-| Manage apps and webhooks | `ManageApps`, `ManageWebhooks` | no |
-| Manage the workspace | `ManageSettings`, `ManageWordFilter` | no |
-| Manage roles | `ManageRoles` | no |
+They come in five categories (approved 2026-12-22, in place of three groups). **A category
+is only where the app shows a switch.** Whether one makes its holder staff belongs to the
+switch, and is marked here.
+
+| Switch, in the app's words | Opens | Staff | Mod today |
+|---|---|---|---|
+| **Voice rooms** | | | |
+| Host temporary rooms (start one even where only hosts may, and end anyone's) | `EndRooms` | | yes |
+| Move people between rooms | `MovePeople` | | yes |
+| Disconnect people | `DisconnectFromVoice` | | yes |
+| Mute people for everyone | `MuteInVoice` | | yes |
+| **Community** | | | |
+| Invite people | `ManageInvites` | | no |
+| Add emoji and stickers | `ManageEmoji` | | no |
+| **Messages** | | | |
+| Delete others' messages | `DeleteOthersMessages` | yes | yes |
+| Slow mode and lockdown | `SetSlowMode`, `Lockdown` | yes | yes |
+| Handle reports | `WorkReports` | yes | yes |
+| Read the audit log | `ReadAudit` | yes | yes |
+| **People** | | | |
+| Time people out | `TimeOut` | yes | yes |
+| Keep people out of a channel | new `BanFromChannel` | yes | **new, on** |
+| Remove and ban people | `RemoveMember`, `BanMember` | yes | yes |
+| Lift bans | `LiftBan` | yes | no |
+| **Running the place** | | | |
+| Manage channels and who may use them | `ManageChannels` | yes | no |
+| Manage apps and webhooks | `ManageApps`, `ManageWebhooks` | yes | no |
+| Manage the workspace (its tone too) | `ManageSettings`, `ManageWordFilter` | yes | no |
+| Manage roles | `ManageRoles` | yes | no |
 
 - **Moderators gain four things**, all weaker than removing someone, which they may do
   already. Nobody sees more than before.
 - **The Owner has every switch, Admins all but one line**: only the owner makes or unmakes
   an admin. Whether admins get "Manage roles" at all is answer 3. Neither role is
   editable, so a workspace can't lock itself out.
-- **Moderator is editable.** So is **Everyone** (what each member has), but only its
-  everyday switches: if everyone were staff, nobody could moderate anybody. A friends'
+- **Moderator is editable.** So is **Everyone** (what each member has), but only the six
+  switches that don't make someone staff: if everyone were staff, nobody could moderate anybody. A friends'
   workspace can let everyone move everyone.
+- **Mute people for everyone** (`mute_people`, `MuteInVoice`) also covers deafening them once
+  that exists: one switch, whose words then become "Mute and deafen people for everyone".
+  Turning someone down or muting them for yourself needs no permission, as it only changes
+  what you hear.
 - **Not switches**: signing up new accounts (the owner's, with the operator's leave,
   `invites.rs`), and anything in a conversation.
 
-And in one channel, five **uses**, set on the channel rather than on a role:
+Two settings of today say the same thing as a switch, and become it rather than a second
+place to look: "Everyone may move people" is Everyone's *Move people*, and "Moderators and
+up" for starting rooms means whoever has *Host temporary rooms*.
+
+And in one channel, six **uses**, set on the channel rather than on a role:
 
 | Use | Applies to | Default |
 |---|---|---|
-| Post (messages, edits, replies in threads, files, polls, slash commands; a bot's posts too) | every channel | everyone who sees it |
+| Post (messages, edits, replies in threads, files, polls; a bot's posts too) | every channel | everyone who sees it |
+| Use app commands | every channel | everyone who may post |
 | Join | voice rooms | everyone who sees it |
 | Speak | voice rooms | everyone who may join |
 | Share a screen or window | voice rooms | everyone who may join |
@@ -167,6 +184,59 @@ And in one channel, five **uses**, set on the channel rather than on a role:
 Seeing is the channel's own list (below). Reacting, voting, pressing an app's button and
 deleting your own message stay with seeing. Two short lists that never overlap: a switch is
 never set per channel, a use never on a role.
+
+## Starting points for a role
+
+"New role" asks one thing first: what is it for? A starting point fills in a name and
+switches, which you then change like any others. It's a list in the app: the server only
+sees the role, and nothing ties the role to where it started.
+
+| Starting point | What it says | Switches |
+|---|---|---|
+| **A group** | No extra powers. Use it to choose who sees a channel or posts there. | none |
+| **Game host** | Starts and ends temporary rooms, and moves people between voice rooms. | Host rooms, Move |
+| **Event host** | Invites people, and runs voice: moves, mutes and disconnects. | Invite, Host rooms, Move, Disconnect, Mute |
+| **Helper** | Handles reports, deletes messages and gives time-outs. Can't remove or ban anyone. | Reports, Delete messages, Time out |
+| **Bot manager** | Adds, sets up and removes apps and webhooks. | Apps and webhooks |
+| **A copy of…** | The same switches as a role you have already. | that role's |
+
+- Shown as tiles, each with an icon.
+- "A group" comes first: a raid team or a class needs no powers, and it's the safest.
+- A copy takes the switches only, not the people or the channels, and says so. A copy of
+  Admin leaves out what only the owner can do.
+- One with a switch you don't have yourself isn't offered: you couldn't give it.
+- Helper and Bot manager make people staff, and the page says so before you save.
+- The four built-in roles stay as they are, first in the list, never in this one.
+
+## Bots and commands
+
+There are two questions, asked in two places. **The channel says who may start something
+there. The app says who may use it at all.**
+
+| | Everyone who sees the channel | Those who may post and "Use app commands" there | Limited app: its roles only |
+|---|---|---|---|
+| See a bot's messages and cards | yes | | |
+| Press a button or choose on its card or widget | yes | | only if the admin says so |
+| Type its command | | yes | yes, on top |
+
+- **In a channel**, "Use app commands" is its own line. With #general closed for commands,
+  people still press In on a "Who's in?" card there, since the card was made for its
+  readers, as a poll is. So #announcements can hold a card everyone answers.
+- **For one app**, Settings › Apps › *the app* gets "Who can use it": *Everyone*, or *only
+  these roles*. Below it, "Everyone who sees its messages can press their buttons", on by
+  default. Off is for an app whose buttons do something serious.
+- A command you can't use isn't suggested. A button you can't press is drawn quietly, and
+  says why: "Only Event hosts can use Poll." The server refuses it as well.
+- **The owner and admins pass both**, as for every use.
+- **Official bots get no exception, and need none.** "Who's in?" limited to Event hosts:
+  they start games, everyone joins. Adding a bot takes *Manage apps*, so a Bot manager can.
+- **A bot's own posts** follow "Post". Where only listed roles post, give the bot one of
+  those roles. Its commands aren't offered where it can't answer.
+- A person limited this way can still run their own app elsewhere; what a bot does with a
+  press stays that bot's to decide, as today.
+
+Buttons need posting today (`interactions.rs`), which is the same people until a channel
+limits it, so nothing changes until someone does.
 
 ## How a permission is worked out
 
@@ -195,7 +265,7 @@ pub fn may_use(who: &Standing, channel: &ChannelFacts, now: &Gate, what: Use) ->
 ### The hierarchy, without an order to maintain
 
 Four levels: **Owner > Admin > Staff > Member**. You're Staff if you're a Moderator or any
-of your roles has a switch from the second or third group above. The app says so when you
+of your roles has a switch marked staff above. The app says so when you
 turn one on: "People with this role become staff: only admins and the owner can act on
 them." Three rules:
 
@@ -289,7 +359,8 @@ alone.
 ## Storage
 
 Migrations take the next free numbers when built (`0063` is the last on main). Slice 3
-makes `voice_mutes`, slice 5 `channel_bans`, slice 6 the roles, slice 7 the channel lists.
+makes `voice_mutes`, slice 5 `channel_bans`, slice 6 the roles, slice 7 the channel lists,
+slice 7b the app lists and sections.
 
 ```sql
 -- A workspace's roles. The built-in ones have rows so a channel can list them and the
@@ -299,6 +370,10 @@ CREATE TABLE workspace_roles (
     workspace_id uuid NOT NULL REFERENCES workspaces (id) ON DELETE CASCADE,
     builtin      text CHECK (builtin IN ('everyone', 'moderator', 'admin')),
     name         text NOT NULL CHECK (char_length(name) BETWEEN 1 AND 32),
+    handle       text,                           -- what it's mentioned as, unique (9c)
+    mentionable  boolean NOT NULL DEFAULT false,
+    icon         text NOT NULL DEFAULT 'people', -- short names from the domain's lists
+    colour       text,
     switches     text[] NOT NULL DEFAULT '{}',   -- unknown names count for nothing
     staff        boolean NOT NULL DEFAULT false, -- worked out by the domain on every write
     -- The membership roles that hold it without a member_roles row: {moderator, admin,
@@ -338,8 +413,8 @@ CREATE TABLE channel_roles (
     workspace_id uuid NOT NULL,
     channel_id   uuid NOT NULL,
     role_id      uuid NOT NULL,
-    use          text NOT NULL
-                 CHECK (use IN ('see', 'post', 'join', 'speak', 'share', 'camera')),
+    use          text NOT NULL CHECK (use IN
+                 ('see', 'post', 'commands', 'join', 'speak', 'share', 'camera')),
     PRIMARY KEY (channel_id, use, role_id),
     FOREIGN KEY (workspace_id, channel_id)
         REFERENCES channels (workspace_id, id) ON DELETE CASCADE,
@@ -347,6 +422,29 @@ CREATE TABLE channel_roles (
         REFERENCES workspace_roles (workspace_id, id) ON DELETE CASCADE
 );
 CREATE INDEX channel_roles_role ON channel_roles (role_id);
+
+-- Who may use an app (slice 7b), and whether that holds for its buttons too. The same shape
+-- as a channel: whether it's limited is kept apart from the list.
+ALTER TABLE app_installations
+    ADD COLUMN limited boolean NOT NULL DEFAULT false,
+    ADD COLUMN buttons_limited boolean NOT NULL DEFAULT false;
+CREATE TABLE installation_roles (
+    installation_id uuid NOT NULL,
+    workspace_id    uuid NOT NULL,
+    role_id         uuid NOT NULL,
+    PRIMARY KEY (installation_id, role_id)
+    -- both keys carry the workspace, as above
+);
+
+-- Named groups of channels in the sidebar (slice 7b). They hold no permission: see below.
+CREATE TABLE channel_sections (
+    id           uuid PRIMARY KEY,
+    workspace_id uuid NOT NULL REFERENCES workspaces (id) ON DELETE CASCADE,
+    name         text NOT NULL CHECK (char_length(name) BETWEEN 1 AND 32),
+    position     integer NOT NULL,
+    UNIQUE (workspace_id, id)
+);
+-- and channels.section_id, channels.position
 
 -- Kept out of one channel. No key to the membership on purpose: leaving and coming back
 -- must not lift it.
@@ -562,6 +660,10 @@ moderator the name of a room they can't see. Moving yourself is a join and isn't
   admin set. The log says who did.
 - Someone kept out doesn't find it in the moderation log, then or later, and reads nothing
   there of that channel meanwhile; nor do they see reports from it.
+- With custom roles it's a switch of its own, `keep_out`, which moderators have until the
+  workspace takes it off their role. It reaches those below, as every such switch does. A
+  ban asks nothing about roles, so whatever someone is given, they stay out, and can't lift
+  it themselves.
 
 What holds:
 
@@ -596,15 +698,208 @@ Needs "Manage channels" and being able to read the channel.
 
 ## The app (desktop)
 
-Today's look. No permission matrix with 40 rows of ticks and crosses.
+Today's look: the same rows, cards, pills and segmented choices. No permission matrix with
+40 rows of ticks and crosses.
 
-- **Workspace settings › Roles**: the roles on the left (built-in first), one role on the
-  right: name, its switches in the three groups above with a sentence each, who holds it,
-  which channels list it. Admin is shown read-only.
-- **Members**: a person's roles as quiet pills; the person menu gets **Roles…** beside
-  today's Make moderator.
-- **Channel editor**: a "Who can see and use this" page.
-- **"Why?"**: from a member's menu ("What can Kim do?") and beside anything you're refused.
+**Someone who never makes a role notices nothing.** Until a workspace has a custom role,
+nobody has a role pill, the person menu keeps Make moderator, and no channel says who sees
+it. New are one line in the workspace's menu, for staff, and one in Edit channel.
+
+### Running the place (UX idea 16)
+
+Workspace menu › **Run Board game club…** opens a page with a list on the left, as Settings
+has. It replaces the Members panel's long box, and lists only what your switches open. A
+Game host never sees it; a Helper sees Reports, Held and People.
+
+```
+ Run Board game club            People
+ ───────────────────            Search people…              Role: Any ▾
+  Reports            1
+  Held                          (A) Ada          Owner
+  People            14          (K) Kim          Moderator · Raid team     ⋯
+  Roles              3          (P) Per          Game host                 ⋯
+  Channels                      (T) Tom          joined today              ⋯
+  Invites
+  Apps
+  Welcome · Emoji · Bans · Log
+```
+
+Slice 9 builds the page with People, Roles and Channels. Moving the rest out of the Members
+panel, and the calmer report card from idea 16, is its own PR after it, so that neither
+waits for the other. Every page and setting is findable by typing (idea 14), also in ⌘K:
+"who can post", "moderator", "raid team".
+
+### Roles
+
+Approved 2026-12-22, from a mock-up ("Cards that fold"). It's built like Settings: a list
+with icons, a preview on top, named cards, and the bar with Undo and Save.
+
+```
+ Roles          [ + New role ]    (☺)  ( Helper                )
+ ─────────────────────────────         4 people · on #reports      ⛨ Makes people staff
+  Built in
+   ⚿ Owner                1       ┌ Preview: what a Helper can do with someone ───────┐
+   ⛨ Admin                2       │  (T) Tom                  And also                │
+   ✓ Moderator            3       │  Message                  Delete others' messages │
+   ⚉ Everyone            14       │  Time out…                Handle reports          │
+  Your own                        └───────────────────────────────────────────────────┘
+   ♪ Game host            2       ( ⌕ Find a permission                               )
+   ☺ Helper               4       ┌ ♪ Voice rooms   Hosting games and calls     Off  ⌄┐
+   ⚉ Raid team            9       ┌ ⊕ Community     Getting people in …         Off  ⌄┐
+                                  ┌ ▤ Messages      Keeping channels readable  2 of 4 ⌃┐
+                                  │   Delete others' messages                  ( on  ) │
+                                  │   Slow mode and lockdown                   ( off ) │
+                                  │   …                                                │
+                                  ┌ ⚉ People        Time people out            1 of 4 ⌄┐
+                                  ┌ ⚙ Running the place                         Off  ⌄┐
+                                  ┌ Who has it   (K) (P) (I) (O)        [ Add people ] ┐
+
+                 You changed 2 things, for 4 people              [ Undo ]   [ Save ]
+```
+
+1. **The five categories are cards that fold.** A closed one names what's on inside and
+   says "2 of 4", or "Off" with a sentence about it. A role opens with the cards folded out
+   that have something on, two at most.
+2. **Find a permission** filters all of them as you type, by name, sentence or category.
+   Every category and switch has an icon from the app's own set.
+3. **The preview** is the menu this role gets for another person, and "And also" for what
+   isn't in that menu. It changes as you turn things on; what's new in it is marked, in
+   words for a screen reader too.
+4. **"Makes people staff"** is said once, beside the name, when any switch does. Its tip:
+   "Only admins and the owner can act on them."
+5. **Changes gather in the bar** and are saved together: one entry in the log, and people's
+   apps change once. A switch you don't have yourself is shown as it is, and can't be
+   turned.
+6. **New role** asks what it's for: tiles with an icon, a name and a sentence, the last one
+   a copy of the role you were on. Enter takes one, and you're in its name field.
+7. **How it looks**: an icon from sixteen, and a colour from the eight people choose from for
+   themselves, or none. The colour is on the icon only: on the profile card, in People and
+   in the lists of roles. Names in chat are never coloured, and nothing is told by colour
+   alone.
+8. **"Everyone can mention it"** is a switch under the look, on for your own roles and off
+   for the built-in ones. It does nothing until slice 9c, and isn't shown before.
+9. **Try it out, Make a copy, Delete** are below. Delete says what goes: "9 people lose it,
+   and 7 of them lose #raid-plans with it."
+10. **Admin and Owner** are shown, not editable: "These can't be changed, so nobody can lock
+    themselves out."
+11. **Everyone can read a role's name**, and the name field says so, as for a channel nobody
+    should name after its secret.
+12. By keyboard: ↑ ↓ through the roles, → into one, Space turns a switch or folds a card,
+    ⌘S saves.
+
+**Try it out** shows the app as someone with only this role would have it. A bar over the
+window says "You're seeing this as a Helper. Nothing you press does anything. [Stop]". The
+app works it out from what you can see yourself: it asks the server for nothing, and says
+"Channels you aren't in aren't shown", as it can't know more. Escape stops it.
+
+### Giving a role
+
+From a person's menu, their card, or Add people on the role. Always the same list:
+
+```
+ Kim ›  Message                      Roles for Kim
+        Mention                      [✓] Raid team      sees #raid-plans
+        Roles…            ────────▸  [ ] Game host      starts rooms, moves people
+        Time out…                    [ ] Helper         makes Kim staff
+        Remove…                      ─────
+                                     What can Kim do?
+```
+
+- Space gives or takes at once, and the toast has Undo. It asks first only when the role
+  opens a private channel, since what was read can't be unread: "Kim will see #raid-plans
+  and everything written there. [Give Raid team]".
+- It lists what you can give or take. A role they have that you can't touch is there with
+  its reason ("Only an admin can take this"). The built-in roles are at the top for those
+  who may set them.
+- **On the card**, custom roles are pills under the name with their icon in the role's
+  colour, three and "+2". Pressing one
+  shows what it means. People see each other's roles; what a role may do, only staff.
+
+### Mentioning a role (slice 9c)
+
+`@raid-team` in a message. Everyone who has the role **and can read the channel** is
+notified, once, also if they're named as well or have two of the roles.
+
+- **What it's written as**: the name's letters and digits in lower case, with `-` between
+  words. The server keeps it with the role, and no two roles of a workspace share one
+  ("Raid team" and "raid-team" can't both exist). A name of only signs or emoji has none.
+- **A person comes first.** If a member's username is the same, `@name` is them, as today,
+  and the role's page says that it can't be mentioned while that's so.
+- **Who may**: everyone if the role says so, else those who manage roles. For others it
+  stays plain text, and the composer says so before sending.
+- **Everyone** (`@everyone`) is a role like the others here: off for members until an admin
+  turns it on.
+- **It holds to what any mention does**: someone who blocked the author, muted the channel
+  or is on Do not disturb hears nothing. It's a mention in Activity.
+- **Apps' bots** can't mention a role: they hold no switches, and a list of who has a role
+  isn't theirs to reach. An app that needs it can ask for a scope later.
+
+What it costs, and what must be settled when it's built:
+
+| Cost | How it's met |
+|---|---|
+| Finding who to notify | One query from `member_roles` and the read rule, in the message's transaction. A role held by built-in role (Moderator, Everyone) is read from `memberships` instead |
+| Very large roles | At most 50 people are named by a message today (`MAX_MENTIONED`). A role reaches everyone who has it, so rows in Activity are written **after** the message, in batches, by a job that can start over; the message never waits. In a workspace of 1,000, `@everyone` writes 1,000 rows |
+| Too many of them | A limit of its own: 5 a minute per person and 20 a minute per workspace *(proposed)*. A message past it is refused with the reason, not sent without the mention |
+| Editing one in | Adds rows only for those not notified by this message yet; editing one out takes back open items, as for people. An edit counts against the same limit |
+| Who has the role changes | The mention goes to those who have it when the message is posted. Later holders aren't told, and those who lose it keep the item |
+| Phones and apps from before | They see `@raid-team` as text and aren't notified by their own matching, but the item is in Activity |
+| Text in every script | The app finds `@names` by ASCII letters today (`mention.rs`). Roles need letters of any script, without changing what a username is |
+
+### Who can see and use a channel
+
+A page in Edit channel, in sentences, each a choice between everyone and a list:
+
+```
+ #raid-plans                            Who can see and use this channel
+ Who can see it     ( Everyone )( Only some )    [Raid team ×] [Ada ×]  + Add
+ Who can post       ( Everyone who sees it )( Only some )
+ Who can use app commands
+                    ( Everyone who can post )( Only some )
+
+ Ada, Kim and Per can give out Raid team, so they can let people in.
+                                                    [ Cancel ]   [ Save ]
+```
+
+Voice rooms show join, speak, share and camera as well, folded until one is limited. Save
+asks only when someone loses something: "23 people can't open #plans any more. They keep
+what they've already seen."
+
+**In the details panel** (idea 17) a limited channel gets one line, "Raid team and Ada see
+this · Only Announcers post", which opens this page for those who may change it. A channel
+that's open to everyone says nothing.
+
+### Sections (UX idea 8)
+
+A section is a name and an order. **It holds no permission**, or a channel would have two
+places that say who sees it, and dragging one would change who can read it. Instead:
+
+- "New channel here" starts with what the section's channels have in common, shown in the
+  dialog, where you can change it.
+- "Who can see and use these…" on a section opens the page above for all its channels that
+  you may change, and saves to each. After that each is its own.
+- You only get sections with a channel you can see: a name like "Lay-offs" says too much.
+  Whoever arranges them sees the empty ones too, but not that a hidden channel is there.
+- Folding, and "Quiet" for channels you haven't opened for a while, stay on your device.
+
+### Why can or can't they?
+
+"What can Kim do?" on the person's menu, or "Why?" beside a refusal:
+
+```
+ What can Kim do?                       in  #raid-plans ▾
+ ✓ See it              Kim has Raid team
+ ✓ Post                everyone here can
+ ✗ Use app commands    only Event hosts can
+ ✓ Delete messages     Kim is a Moderator
+ ✗ Ban people          no role of Kim's has it.     [ Roles for Kim ]
+```
+
+Signs and words, never colour alone. It asks the server, which answers from the function
+that decides. Without a connection it says so rather than guess.
+
+### Under it
+
 - **Client-core** keeps your `Standing` for each workspace and answers `may(...)` for every
   button. About 35 places in the app call `Role::may`, `may_on` or `manages_channels`; they
   move to it one for one. The server still checks everything.
@@ -625,10 +920,11 @@ Today's look. No permission matrix with 40 rows of ticks and crosses.
   `Role::may`; without `voice.host.v1` nothing can be dragged.
 - **New fields**, only for apps with the feature: `WorkspaceDto.standing`,
   `MemberDto.roles` and `level`, `ChannelDto.limited` and `you_cant`.
-- **Going back to an older server binary** after slice 5 means restoring the backup from
-  before it (docs/self-hosting.md §8), so channel bans made since are lost with the rest.
+- **Going back to an older server binary** means restoring the backup made before the
+  update: an older one doesn't start on a database with a migration it doesn't know
+  (docs/self-hosting.md). What was done since, channel bans and roles among it, is gone.
 - **Templates** (`crates/domain/src/template.rs`) make public channels and no roles. They
-  may gain roles in slice 11: a *Host* for gaming, *Announcers* and a limited
+  may gain roles in slice 11: *Game host* for gaming, a group *Announcers* and a limited
   #announcements for communities. Only for new workspaces.
 - **Export**: your own roles, by name. There's no workspace export today; when there is
   one, roles and channel lists belong in it.
@@ -644,7 +940,7 @@ Today's look. No permission matrix with 40 rows of ticks and crosses.
 | Custom roles in a workspace | 50 |
 | Roles on one person | 20 |
 | Roles listed on one channel, per use | 20 |
-| Role names | 1–32 characters, one line, no hidden characters (`has_hidden_characters`), unique |
+| Role names | 1–32 characters, one line, no hidden characters (`has_hidden_characters`), unique, also as mentioned |
 | Changing roles, lists and channel bans | 30 a minute per person (new `RateLimitKind::Roles`); channel bans came first and count as small changes, 60 a minute |
 | Moves | 30 a minute per mover; 3 a minute per person moved |
 | Disconnects and mutes | 30 a minute per person, with moves (`RateLimitKind::VoiceHost`) |
@@ -684,13 +980,14 @@ Today's look. No permission matrix with 40 rows of ticks and crosses.
 
 ## Security: threat-model row drafts
 
-T84 is being built with slice 3. The other row takes the next free number when slice 6 is.
+T84 was built with slice 3. The other is T105 since slice 6, there as far as it's built;
+what's about channels waits here for slice 7.
 
-| next | Roles and channel access (`roles.v1`): someone giving themselves or a friend more than they have; a role used to enter a private channel unseen; acting on someone above; a path that doesn't know the new rule (search, a file, an app's queue, an AI tool, a list of readers written by hand); access kept after it was taken (an open connection, a voice seat, a queued event, a cache); a deleted role opening a channel; a channel ban dodged by rejoining or a role; the "why" view telling about channels or bans |
+| T105 | Roles and channel access (`roles.v1`): someone giving themselves or a friend more than they have; a role used to enter a private channel unseen; acting on someone above; a path that doesn't know the new rule (search, a file, an app's queue, an AI tool, a list of readers written by hand); access kept after it was taken (an open connection, a voice seat, a queued event, a cache); a deleted role opening a channel; a channel ban dodged by rejoining or a role; the "why" view telling about channels or bans |
 |---|---|
 | **Planned** | One predicate and `readers!` made from it; no hand-written audience. Roles only add; unknown switches count for nothing; a limit stays when its last role goes. You can't give a switch you lack or a role that opens a private channel you can't read, the owner included; "Manage roles" only from the owner or an admin; Everyone never gets staff switches. Tenant keys on every table. Every change works out who lost access in its transaction and rechecks connections, seats and passes. Bans have no key to the membership. "Why" answers `404` for a channel the asker can't read, and doesn't name who banned you. All changes audited, channel ones only to those who can read it. |
 | **Residual** | What was seen or saved can't be recalled, and an offline device keeps its copy until it connects. Anyone in a private channel who can give out a listed role can let people in (the app says who). The refusal to give a role tells you a private channel exists. Two people with "Manage roles" can give each other what each has. |
-| **Tests (to write)** | `apps/server/tests/roles_matrix.rs` (`every_door_asks_the_same_rule`, `a_role_never_takes_anything_away`, `nobody_gives_what_they_dont_have`, `the_owner_cant_enter_a_private_channel_through_a_role`, `deleting_the_last_listed_role_keeps_it_limited`), `migration_readers.rs`; channel bans have theirs (T97) |
+| **Tests (to write)** | `apps/server/tests/roles_matrix.rs` (`every_door_asks_the_same_rule`, `a_role_never_takes_anything_away`, `nobody_gives_what_they_dont_have`, `the_owner_cant_enter_a_private_channel_through_a_role`, `deleting_the_last_listed_role_keeps_it_limited`), `migration_readers.rs`; channel bans have theirs (T100) |
 
 | T84 | Hosting voice (`voice.host.v1`): someone moved to where they're heard by people they didn't choose; a microphone, camera or share opened by someone else; being thrown between rooms; a move used to get into a room, or to find who is in a private call; a mute that a changed app ignores |
 |---|---|
@@ -710,15 +1007,186 @@ concretely, and it needs only today's four roles. The audit runs after 2, 5, 6 a
 | 3 | `feat(server): move, disconnect and mute people in voice` (three powers for moderators up, `voice_mutes`, `Hub::move_seat`, limits, audit, `voice.host.v1`, T84) | M |
 | 4 | `feat(desktop): drag people between voice rooms` (client-core, the toast and the one-second wait, dragging, person menu, ⌘J, screen readers), walked with two accounts | M |
 | ✅ 5 | `feat(server): keep someone out of a channel` (`channel_bans` in the predicate, `readers!` replacing the hand-written audiences, measurements). With `feat(desktop)`: menu, dialog, list | M + S |
-| 6 | `feat(server): custom roles` (first commit: every check asks for its own power through `Standing`, no behaviour change; then tables, giving, levels, limits, `roles.v1`) | L |
+| ✅ 6 | `feat(server): custom roles` (first commit: every check asks for its own power through `Standing`, no behaviour change; then tables, giving, levels, limits, `roles.v1`) | L |
 | 7 | `feat(server): who can see and use a channel` (`channel_roles`, `limited`, closing a channel, `can_post` and what isn't posting, `mcp_reach!`, "why", measurements, its threat row) | M |
+| 7b | `feat(server): who can use an app, and channel sections` (`installation_roles`, commands and buttons, `channel_sections` and order) | M |
 | 8 | `feat(client-core): standing and roles`, and moving the app's checks to it | S–M |
-| 9 | `feat(desktop): the Roles page`, then `feat(desktop): who can see and use this channel, and why`, walked on screen | M + M |
+| 9 | `feat(desktop): the Roles page` (with the Run page around it, People, starting points, giving), then `feat(desktop): who can see and use this channel, and why`, then `feat(desktop): sections`, walked on screen | M + M + M |
+| 9b | `feat(desktop): the rest of the Members panel moves to the Run page`, with the calmer report | M |
+| 9c | `feat: mention a role` (server, core and app: who's notified, its own limit, large roles after the message, edits, Activity, the composer's list, the switch on the role's page), with a threat row | M |
 | 10 | `feat: guests` (fork 7) | S–M |
 | 11 | `feat: templates bring roles` | S |
 
+**As built, slice 6** (server only; the app doesn't name `roles.v1` until slice 8):
+
+- `tests/roles_matrix.rs` was written first, on the code before: every power behind at least
+  one of 45 requests, as each of the four roles, timed out or not, and as an outsider. It
+  passed unchanged before and after every check moved to `Standing`. Custom roles then
+  changed one answer in it, on purpose: an admin sets the built-in roles below their own.
+- **Bots**: the short list is empty, so a role gives a bot nothing yet. No scope an app can
+  ask for covers what a switch does.
+- **A built-in role** is given by admins and up. "Manage roles" alone gives custom ones only.
+- **What Moderator and Everyone turn on** is for admins and up; what Admin does never
+  changes. Everyone only takes switches that don't make someone staff.
+- **Changing or deleting a role** needs everyone else who holds it to be below you, or to
+  have it from you and be no higher than you. Admins and the owner don't count for a change
+  of its switches, which changes nothing for them.
+- **Turning more on in a role you have from someone else** is an admin's. It would be giving
+  yourself more than they did, and it would stay when "Manage roles" is taken from you, since
+  only what you gave yourself goes then.
+- **An edit names the version it was made on** and is refused with `conflict` when the role
+  is another by now. The list of switches is sent whole, so an older one would undo what
+  someone else did.
+- **Taking**: also what you gave yourself, from someone level with you. Otherwise a role that
+  makes its holder staff couldn't be taken back by who gave it.
+- **What everyone may do** is refused to newcomers in a lockdown and before the rules are
+  agreed to, as posting is. The same switch from a role isn't.
+- **"Everyone may move people"** is a switch of Everyone now. The old request changes it,
+  under its old audit entry. `workspaces.everyone_moves` stays until a later migration
+  drops it, for a server from before this that's still running while the new one takes over.
+  Such a server can't be started again on this database: going back means the backup.
+- **A role's switches and others' levels** are sent to staff only, by the server.
+- **The audit log** names private channels to admins and the owner, and to those who can
+  read them; managing channels through a role isn't enough.
+- **Losing**: being given a lower built-in role takes every custom role that turns something
+  on; groups stay. Losing "Manage roles" takes every role you gave yourself. The answer to
+  whoever did it names what went, so the app can say it and offer to give one back. While
+  they still manage roles they keep what they gave themselves, so taking a role from them
+  names those that still do the same.
+- **A role's name and look** need what changing its switches needs: everyone else who holds
+  it is below you, admins too. How the built-in ones look is for admins and up.
+- **Names that look like a built-in role's** are refused, not only the same name.
+- **Join links** are ended by their maker or someone above them, and **a held message** is
+  decided on by someone above its author.
+- **Handing on "Manage roles"** is for admins and the owner: given to a friend by someone
+  below them, it would outlast being taken from the one who gave it. Giving it to yourself
+  changes nothing, and goes when you may no longer manage roles.
+- **Emoji and stickers** are removed by whoever added them, by someone above that person, and
+  by whoever manages the workspace: "Add emoji and stickers" may be everyone's.
+- **A mute** is lifted by whoever made it, someone level with them or above. Nobody below
+  puts a shorter one in its place either.
+- **Webhooks in the audit log** are entries of their channel, so a private one's name shows
+  as for any entry made there. Entries from before that don't say which channel and many of
+  their webhooks are gone, so they're shown to admins and the owner only, not filled in.
+- **"Lift bans" lifts any ban**, the owner's too: it's what the switch says, and a ban keeps
+  out someone who has no place here to be above or below.
+- **100 join links a workspace** stay the limit, also when everyone may invite. Whoever
+  reaches it is told; moderators and up end links of people below them.
+- **A held message costs a look at its author's level** for each one listed. Not measured
+  yet with a full list and 10,000 members: to do before many people
+  have "Handle reports".
+- **Export**: your workspaces, your role in each and your custom roles, by name.
+- **A role's icon, colour and "everyone may mention it"** are kept and checked against the
+  server's lists; mentioning is slice 9c. So is what a role is mentioned as, which no two
+  roles in a workspace share.
+
+**As built, slice 8** (`crates/client-core`): the app names `roles.v1` and keeps what the
+server says of your standing in each workspace, also offline. Everything the app offers asks
+`Standing`, as the server does; on a server from before roles it's worked out from the four
+built-in ones. Changing someone's role answers which others went with it.
+
+**As built, slice 9, the first part** (the Roles page, giving, icon and colour in the lists):
+
+- **One role at a time**, with "All roles" back to the list: the Settings window is too
+  narrow for the two side by side. ↑ ↓ go through the list, → opens a role and ← goes back
+  to it; ⌘S (Ctrl+S) saves, here and on the Profile page. A new role's name has the keys.
+- **What you changed is kept** for each role while Settings is open, not after it's closed.
+  Only the differences are kept: when someone else changes the role meanwhile, yours are on
+  top of theirs, and what you change while Save is under way stays to be saved.
+- **New role** makes the role at once under a free name ("Helper 2"), and its name field is
+  next. A starting point with more than you have yourself isn't offered.
+- **Giving counts at once**, from the role ("Add people") and from Roles… in someone's menu
+  in the Members panel. The same switch takes it back; there's no toast with Undo. The
+  server tells those who manage roles which ones they gave (`MemberDto.given_by_you`), so a
+  helper can take one back later too, from someone it made level with them. The built-in
+  roles are still given from that menu, not on the page.
+- **What the app offers** is decided in `yapp_client_core::role_rules`. A test lets people
+  with random roles try 1,500 things and compares its answers with the server's.
+- **Nobody is told when someone else's roles or a role's look change**: that would be a
+  message to everyone in the workspace. The app asks again about a person when their card or
+  menu opens, and about all when the Members panel or the Roles page does.
+- **What went along** is said where it happened: "Kim is a member now, and no longer has
+  Helper", with their roles open under it to give one back.
+- **In lists** a row shows three roles and counts the rest; the profile card shows six.
+  There, pressing one says what it lets them do. The server tells only staff what a role
+  turns on, so others read that only staff see it. **Roles…** on the card has the same
+  switches as in the Members panel, and is there for whoever may use them.
+- **Try it out** shows the app as someone with only the open role, as it is on the page,
+  and what everyone may. The app works it out by itself
+  (`client-core/src/trying_out.rs`): your own list of workspaces with that standing and
+  without private channels, which no role opens. Every request that would change
+  something is refused in one place before it leaves, except reading, leaving or muting
+  a call you're really in, declining one, and signing out, so something added later is
+  refused too. What starts on this computer asks the same place first, before anything
+  is captured, recorded or put aside: sharing your screen or a terminal, opening someone
+  else's terminal (they see who watches), your camera, joining a room, a voice message,
+  quick capture, sending a picture, adding a passkey, and Done in Activity. What you
+  really share in a call goes on and can be stopped, but a terminal that only asks to be
+  shared is turned away. Messages aren't kept to send afterwards; one you sent just
+  before, still held for Undo, waits and goes when you stop. Settings step aside with
+  what isn't saved (the first ones, if you try out another role from within), a line
+  under the header says what's going on, and Stop or Escape brings everything back. It
+  doesn't show a channel they're in and you aren't: you can't see those either.
+- **Nothing waits for something else** on the page or on someone's card: each save, delete,
+  give and take goes at once and has an answer of its own, said on the role it's about (and
+  on the list, when it failed). The same thing pressed twice is done once. A role opened
+  since stays open. When where you stand changes, the page, the card and the Members panel
+  follow, and keep what isn't saved.
+- **Not yet**: what a role opens (there's nothing to open before slice 7), the
+  page around it (People, Channels), and "why can or can't they?".
+
 Slices 1–5 give moving, channel bans and mutes to every workspace. 6–9 are one feature and
 should land close together: 6 and 7 without 9 can be used only through the API.
+
+**Measured with 10,000 members** (2026-12-23, over HTTP on an Apple M5 Pro with 24 GB, a
+debug build of the server, Postgres in a local container, other builds running beside it,
+nobody connected; five tries each, three for the links):
+
+| What | Median | Slowest |
+|---|---|---|
+| A colour, or a switch, of a role 5 people have | 26 and 40 ms | 76 and 71 ms |
+| A colour, or a switch, of a role 5,000 people have | 129 and 30 ms | 377 and 36 ms |
+| A colour, or a switch, of Everyone | 19 and 35 ms | 29 and 81 ms |
+| "Invite people" off for Everyone, with a link each by 10,000 people | 469 ms | 515 ms |
+| The whole list of members, and five of them | 281 and 8 ms | 294 and 11 ms |
+
+A release build does better. What telling 10,000 connected apps costs isn't in here.
+
+**What came in beside it** (23 December), held against these rules:
+
+| Route | Asks for |
+|---|---|
+| `PUT …/channels/{id}/bans/{user}`, `DELETE`, `GET …/bans` | "Keep people out of a channel", on someone below; looking stays open while timed out |
+| `PUT …/workspaces/{id}/tone` | "Manage the workspace": it changes how things look for everyone, as link cards do, so it needs no switch of its own |
+| `GET …/channels/{id}/files-and-links` | reading the channel, no more |
+| `POST …/friends/{user}/wave` | being friends; no workspace is in it |
+| installing, enabling and removing official apps | "Manage apps and webhooks", as for any app |
+| `POST /v1/bot/channels/{id}/readers` | a bot's approved scope and reading the channel; no role gives a bot more |
+
+The first two are in `roles_matrix.rs` with every built-in role. Someone's menu in a text
+channel asks how high they stand as it opens, if you may keep people out: a role with only
+that switch had nothing to go by.
+
+### Open: what someone set up outlives their role
+
+**Today.** A webhook and an installed app go on when whoever made or installed them loses
+the role that let them, or leaves. Both act as a bot of their own, a plain member that gets
+no switch from any role, so they never do more than post, or what an admin approved. But a
+webhook's address keeps working for whoever has it, and an app's token for whoever copied it.
+Those who manage webhooks or apps see who made each, and can renew, disable or delete it.
+Join links are different: they end with their maker's right to invite.
+
+**Proposed**, not built. Ending them too would break things others rely on (build results,
+an app everyone uses) because one person changed jobs, so they stay, and it's said instead:
+
+1. The answer to whoever takes the role, or removes the person, counts what they set up that
+   goes on ("Kim made 2 webhooks and installed 1 app, and they still work"), with a link to
+   the pages where each can be given a new address or token.
+2. Those pages mark what was made by someone who couldn't make it now.
+
+No new permission and no new table: both rows already name who made them and, since channel
+bans, who was last handed the token or address (`bot_keepers`), which is whom to count. It
+fits with slice 9b, which has the pages.
 
 ## Existing bugs found on the way
 
@@ -749,8 +1217,29 @@ Decided by the lead on the founder's delegation, open to a veto:
 5. **Guests** come as the last slice of this, once the rest is in.
 
 Folding channel sections (UX idea 8) and the moderators' own page (UX idea 16), both
-approved the same day, are designed with slices 7 and 9: a section is a natural place to
-say who sees its channels.
+approved the same day, are designed above and built with slices 7b, 9 and 9b.
+
+## Forks taken with the screens (2026-12-22)
+
+| Chosen | Why | Weak spot | Look again |
+|---|---|---|---|
+| Buttons on a card stay with everyone who sees it; a limited app may close them too | The card was made for its readers, and #announcements needs it | An admin may expect "only Event hosts" to cover buttons without reading the line under it | An app whose buttons moderate becomes common |
+| "Use app commands" needs posting too | One less surprise: closing a channel closes it for commands | A channel for commands only can't be said | Someone asks for one |
+| A section holds no permission | One place says who sees a channel, and dragging is safe | Twenty channels are changed by an action, not by a rule they keep following | A community keeps repeating that action |
+| Role edits are saved together, giving a role is at once | An edit can change what hundreds may do; giving is one person, with Undo | Two habits | People lose edits by leaving the page |
+| Try it out works only from what you can see | It can't become a way to look into a channel | It can't show the hidden half | |
+| Members see each other's roles, only staff see a role's switches | You should know who to ask; how the place is guarded is its own business | "Why can't I?" still names the role that may | |
+| Starting points live in the app, not on the server | No rows to keep, and a better list needs only an app update | Two app versions may offer different ones | |
+
+## Forks taken with the approved screens (2026-12-22)
+
+| Chosen | Why | Weak spot | Look again |
+|---|---|---|---|
+| A role's colours are the eight people choose from for themselves | They're made to read well in light and dark, and have names already | A person's and a role's colour can look related | Someone mistakes one for the other |
+| Icon, colour and "may be mentioned" are kept from slice 6 | One migration | The server keeps a setting that does nothing until 9c | |
+| No two roles are mentioned the same way, from slice 6 | Adding the rule later would mean renaming roles people have made | "Raid team" and "Raid-team!" can't both exist, before mentions do either | |
+| In `@name` a person comes before a role | Usernames were there first, and nobody should lose their mentions to a role | A role called as a member is can't be mentioned | Someone runs into it |
+| Admin can't be changed at all, its look and mentions included | The page says one plain thing | Members can't be allowed to mention @admin | Asked for |
 
 ## Biggest risks
 

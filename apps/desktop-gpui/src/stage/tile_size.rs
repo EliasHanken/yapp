@@ -20,6 +20,8 @@ const EDGES: f32 = 2.0;
 pub(crate) enum Holds {
     /// A share, or someone's camera.
     Picture,
+    /// Someone's terminal: words, which have to stay letters.
+    Terminal,
     Face,
 }
 
@@ -27,22 +29,57 @@ pub(crate) enum Holds {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct TileSize {
     scale: f32,
+    /// A terminal's tile, width and height.
+    terminal: (f32, f32),
     /// A face's size at full scale ([`super::tile_face`]).
     face: f32,
 }
 
 const SCALES: [f32; 10] = [1.0, 0.9, 0.8, 0.7, 0.6, 0.5, 0.4, 0.35, 0.3, 0.25];
+/// The smallest a terminal's tile gets: 80 × 24, the usual size, still has letters in it
+/// (`terminal_grid`). It's higher for its width than the others, as such a screen is.
+pub(crate) const SMALLEST_TERMINAL: (f32, f32) = (148.0, 98.0);
 
 impl TileSize {
     /// The largest at which `tiles`, in this order, all fit in `room`, wrapped into rows;
-    /// none when they don't even at the smallest, which is [`TileSize::smallest`].
+    /// none when they don't even at the smallest, which is [`TileSize::smallest`]. A
+    /// terminal gets smaller only once nothing else can.
     pub(crate) fn fitting(room: Size<Pixels>, tiles: &[Holds], face: f32) -> Option<TileSize> {
-        let mut sizes = SCALES.into_iter().map(|scale| TileSize { scale, face });
+        let terminals = [1.0, 0.9, 0.8, 0.7].map(wide_tile);
+        let terminals = terminals.into_iter().chain([SMALLEST_TERMINAL]);
+        let mut sizes = terminals.flat_map(|terminal| {
+            SCALES.into_iter().map(move |scale| TileSize {
+                scale,
+                terminal,
+                face,
+            })
+        });
         sizes.find(|size| size.fits(room, tiles))
     }
 
+    pub(crate) fn largest(face: f32) -> TileSize {
+        TileSize {
+            scale: 1.0,
+            terminal: wide_tile(1.0),
+            face,
+        }
+    }
+
     pub(crate) fn smallest(face: f32) -> TileSize {
-        TileSize { scale: 0.25, face }
+        TileSize {
+            scale: 0.25,
+            terminal: SMALLEST_TERMINAL,
+            face,
+        }
+    }
+
+    /// The tile of what it `holds`, width and height.
+    pub(crate) fn around(self, holds: Holds) -> (f32, f32) {
+        match holds {
+            Holds::Picture => self.picture(),
+            Holds::Terminal => self.terminal,
+            Holds::Face => self.around_face(),
+        }
     }
 
     fn fits(self, room: Size<Pixels>, tiles: &[Holds]) -> bool {
@@ -50,10 +87,7 @@ impl TileSize {
         // The rows above, the row being filled: its width and height.
         let (mut above, mut row_wide, mut row_high) = (0.0, 0.0, 0.0_f32);
         for holds in tiles {
-            let (w, h) = match holds {
-                Holds::Picture => self.picture(),
-                Holds::Face => self.around_face(),
-            };
+            let (w, h) = self.around(*holds);
             if w > wide {
                 return false;
             }
@@ -69,8 +103,12 @@ impl TileSize {
 
     /// A share's or a camera's tile, width and height.
     pub(crate) fn picture(self) -> (f32, f32) {
-        let width = SHARE_TILE_WIDTH * self.scale;
-        (width, width * 9.0 / 16.0)
+        wide_tile(self.scale)
+    }
+
+    /// A terminal's tile, width and height.
+    pub(crate) fn terminal(self) -> (f32, f32) {
+        self.terminal
     }
 
     /// Whether a picture this size has room for more than whose it is: its buttons.
@@ -98,6 +136,11 @@ impl TileSize {
     pub(crate) fn between_lines(self) -> f32 {
         8.0 * self.scale
     }
+}
+
+fn wide_tile(scale: f32) -> (f32, f32) {
+    let width = SHARE_TILE_WIDTH * scale;
+    (width, width * 9.0 / 16.0)
 }
 
 #[cfg(test)]
@@ -131,12 +174,20 @@ mod tests {
     }
 
     #[test]
+    fn a_terminal_gets_smaller_last_and_stays_letters() {
+        let tiles = [Holds::Picture, Holds::Terminal, Holds::Face, Holds::Face];
+        let size = fitting(560.0, 230.0, &tiles).expect("all in");
+        assert_eq!(size.terminal(), (256.0, 144.0));
+        assert!(size.picture() < (256.0, 144.0));
+        let size = fitting(400.0, 180.0, &tiles).expect("all in");
+        assert!(size.terminal() < (256.0, 144.0), "{size:?}");
+        assert_eq!(size.picture(), TileSize::smallest(88.0).picture());
+        assert_eq!(fitting(140.0, 400.0, &tiles), None, "wider than that");
+    }
+
+    #[test]
     fn rows_count_with_the_space_between_them() {
-        let one = TileSize {
-            scale: 1.0,
-            face: 88.0,
-        }
-        .around_face();
+        let one = TileSize::largest(88.0).around_face();
         let two_rows = 2.0 * one.1 + GAP;
         let tiles = [Holds::Face; 2];
         assert_eq!(
