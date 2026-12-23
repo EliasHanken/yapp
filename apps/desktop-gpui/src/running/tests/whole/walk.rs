@@ -58,12 +58,15 @@ fn a_role_and_a_new_one_can_be_walked(cx: &mut TestAppContext) {
     }
 }
 
+/// Enough people for the page to have a search.
+fn many() -> Vec<MemberDto> {
+    (0..9).map(|_| member(Role::Member)).collect()
+}
+
 #[gpui::test]
 fn escape_in_any_field_closes_the_page(cx: &mut TestAppContext) {
     let mut p = page(cx, Standing::built_in(Role::Owner), RunPage::People);
-    p.view.update(p.cx, |p, cx| {
-        p.pretend_members(vec![member(Role::Owner)], cx)
-    });
+    p.view.update(p.cx, |p, cx| p.pretend_members(many(), cx));
     let closed = Rc::new(Cell::new(0));
     let (count, view) = (closed.clone(), p.view.clone());
     p.cx.update(|_, cx| {
@@ -93,9 +96,7 @@ fn escape_drops_a_search_for_people_first(cx: &mut TestAppContext) {
     let mut o = shell(cx, Role::Owner);
     let run = o.shell(|s, window, cx| s.open_run(0, RunPage::People, window, cx));
     let run = run.expect("open");
-    run.update(o.cx, |p, cx| {
-        p.pretend_members(vec![member(Role::Owner)], cx)
-    });
+    run.update(o.cx, |p, cx| p.pretend_members(many(), cx));
     o.tab_to("Search people");
     o.cx.simulate_input("kim");
     o.cx.simulate_keystrokes("escape");
