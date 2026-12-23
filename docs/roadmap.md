@@ -474,6 +474,19 @@ as anything else (the same warnings as attachments), and it shows each side's IP
 to the other unless the relay is forced, so it's DMs with people you know, with a "use the
 relay" switch.
 
+### See a share before you open it (founder, 2026-12-23: nice to have)
+
+Your own share shows you what you send, and macOS and Wayland show pictures when you pick
+what to share. Two places have none yet:
+
+| | What | How | Cost |
+|---|---|---|---|
+| 1. Before you press Watch | A small, still picture on the tile of someone's share, renewed now and then | The sharer's app sends a small still through the server, only to people in the room, who may open the share anyway. Never kept after the share ends. Nothing for a share that isn't on, and none when the sharer turns it off | S–M |
+| 2. When you pick what to share, on Windows and Linux with X11 | A small picture beside each screen and window, as they only have names today | One still of each when the list opens, on this computer only. The engine reads names only today | S–M |
+
+First 1, as everyone in a call sees it. It has to stay a still: a live one would bring back
+the video for people who don't watch, which opening on demand took away.
+
 ### Share, together (founder idea, 2026-12-18)
 
 A screen share people can work in together, not only watch: Discord has none of this, and
