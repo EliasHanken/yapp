@@ -51,6 +51,8 @@ pub enum PersonAction {
     SetRole(Role),
     /// Stop them posting for a while (beta slice 5b); asks how long first.
     TimeOut,
+    /// Keep them out of the channel their menu was opened in; asks how long first.
+    KeepOut,
     /// Remove them from the workspace.
     Remove,
     /// Remove them and keep them out.
@@ -114,7 +116,8 @@ pub fn person_actions(
 /// put it in, `can_mention`), Copy username, the friend actions for where you stand
 /// (`friend`, `None` where friends aren't offered), then Block or Unblock (`blocked`
 /// says which). Your own name offers View profile and Copy username. The moderation
-/// actions stay in the members panel, which knows each person's role.
+/// actions stay in the members panel, all but Keep out of the channel
+/// (`crate::keeping_out`), which is about where you are.
 pub fn everyday_actions(
     viewer: UserId,
     user: &UserDto,
@@ -178,8 +181,12 @@ pub fn mention_text(before: &str, username: &str) -> String {
 /// The menu for `user` with `actions`: everyday actions first, then how you hear them,
 /// what you may do with them in voice and the moderation ones, with a line between.
 /// Blocking, removing and banning are in the danger colour, and each asks first when
-/// chosen.
-pub fn person_menu(user: &UserDto, actions: &[PersonAction]) -> Menu<PersonAction> {
+/// chosen. `here` is the channel Keep out is about, if it's among them.
+pub fn person_menu(
+    user: &UserDto,
+    actions: &[PersonAction],
+    here: Option<&str>,
+) -> Menu<PersonAction> {
     let name = crate::blocking::shown_name(user).to_owned();
     let mut menu = Menu::new("person-menu", name);
     let mut last = None;
@@ -191,7 +198,7 @@ pub fn person_menu(user: &UserDto, actions: &[PersonAction]) -> Menu<PersonActio
         last = Some(group);
         menu = match action {
             PersonAction::Volume(volume) => menu.slider(person_volume::slider(volume)),
-            _ => menu.item(item(action, user)),
+            _ => menu.item(item(action, user, here)),
         };
     }
     menu
@@ -214,13 +221,14 @@ fn group(action: PersonAction) -> Group {
         PersonAction::Voice(_) => Group::Voice,
         PersonAction::SetRole(_)
         | PersonAction::TimeOut
+        | PersonAction::KeepOut
         | PersonAction::Remove
         | PersonAction::Ban => Group::Moderation,
         _ => Group::Everyday,
     }
 }
 
-fn item(action: PersonAction, user: &UserDto) -> MenuItem<PersonAction> {
+fn item(action: PersonAction, user: &UserDto, here: Option<&str>) -> MenuItem<PersonAction> {
     let (glyph, label) = match action {
         PersonAction::ViewProfile => (Icon::Profile, "View profile"),
         PersonAction::Message => (Icon::Message, "Message"),
@@ -235,6 +243,10 @@ fn item(action: PersonAction, user: &UserDto) -> MenuItem<PersonAction> {
         PersonAction::SetRole(Role::Moderator) => (Icon::MakeAdmin, "Make moderator"),
         PersonAction::SetRole(_) => (Icon::MakeMember, "Make member"),
         PersonAction::TimeOut => (Icon::Limited, "Time out…"),
+        PersonAction::KeepOut => {
+            let label = format!("Keep out of {}…", here.unwrap_or("this channel"));
+            return MenuItem::new(action, label).icon(Icon::Ban);
+        }
         PersonAction::Remove => (Icon::RemovePerson, "Remove from the workspace"),
         PersonAction::Ban => (Icon::Ban, "Ban"),
         // Volume is a slider, not an item ([`person_menu`]): its row's words, if ever.
@@ -583,7 +595,7 @@ mod tests {
                 self.friend,
             );
             let heard = self.heard.clone();
-            person_menu(&markus.user, &actions).build(
+            person_menu(&markus.user, &actions, None).build(
                 &self.keys,
                 |this: &mut Self| &mut this.keys,
                 move |_, event, _, _| heard.borrow_mut().push(event),

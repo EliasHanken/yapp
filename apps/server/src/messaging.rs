@@ -535,11 +535,9 @@ async fn post_within(
             "only a reply in a thread can also go to the channel".to_owned(),
         )));
     }
-    if !authz::can_post(&mut *tx, author, channel).await? {
-        return Err(PostError::App(
-            authz::refusal(&mut *tx, author, channel).await,
-        ));
-    }
+    ensure_can_post(&mut *tx, author, channel)
+        .await
+        .map_err(PostError::App)?;
     // Serializes writers per channel (thread replies included); seq order == commit
     // order, and so is thread_seq order.
     let (last_seq, last_rev, medium): (i64, i64, String) =
@@ -549,6 +547,9 @@ async fn post_within(
             .await?
             // A temporary room may have ended since.
             .ok_or(PostError::App(AppError::NotFound))?;
+    ensure_can_post(&mut *tx, author, channel)
+        .await
+        .map_err(PostError::App)?;
     let forum = medium == ChannelMedium::Forum.as_str();
     check_forum_rules(forum, content).map_err(PostError::App)?;
 
@@ -956,10 +957,24 @@ pub(crate) async fn lock_for_change(
     channel: ChannelId,
     message: MessageId,
 ) -> Result<Changing, AppError> {
-    if !authz::can_post(tx, actor, channel).await? {
-        return Err(authz::refusal(tx, actor, channel).await);
+    ensure_can_post(tx, actor, channel).await?;
+    let found = lock_message(tx, channel, message).await?;
+    ensure_can_post(tx, actor, channel).await?;
+    Ok(found)
+}
+
+/// `user` may post in `channel` now, or the refusal for them. Asked before the channel's
+/// row lock, so nobody outside holds it up, and again once it's held: they may have been
+/// kept out while they waited.
+async fn ensure_can_post(
+    tx: &mut PgConnection,
+    user: UserId,
+    channel: ChannelId,
+) -> Result<(), AppError> {
+    if authz::can_post(tx, user, channel).await? {
+        return Ok(());
     }
-    lock_message(tx, channel, message).await
+    Err(authz::refusal(tx, user, channel).await)
 }
 
 /// Lock `channel` and read `message` in it for a change, with no check of who's asking.
@@ -1522,6 +1537,8 @@ pub struct Listing {
     pub welcome: bool,
     /// The app speaks `voice.host.v1`: where everyone may move people.
     pub voice_host: bool,
+    /// The app speaks `channel.bans.v1`: where someone keeps the viewer out.
+    pub channel_bans: bool,
 }
 
 /// Workspaces `viewer` belongs to, each with only the channels `viewer` may read, and
@@ -1536,6 +1553,7 @@ pub async fn list_workspaces(
         moderation,
         welcome,
         voice_host,
+        channel_bans,
     } = listing;
     let workspaces: Vec<WorkspaceRow> = sqlx::query_as(
         "SELECT w.id, w.name, m.role, w.sign_up_allowed, l.started_at AS lockdown_since, \
@@ -1569,6 +1587,11 @@ pub async fn list_workspaces(
     .bind(viewer.as_uuid())
     .fetch_all(pool)
     .await?;
+
+    let mut kept_out = match channel_bans {
+        true => crate::channel_bans::kept_out_of(pool, viewer).await?,
+        false => Default::default(),
+    };
 
     workspaces
         .into_iter()
@@ -1631,6 +1654,7 @@ pub async fn list_workspaces(
                 may_start_rooms: yapp_domain::RoomMakers::parse(&w.room_makers)
                     .is_some_and(|who| who.include(role)),
                 link_cards_off: !w.link_cards,
+                kept_out: (kept_out.remove(&WorkspaceId::from_uuid(id))).unwrap_or_default(),
                 // An unknown spelling can't be stored (a CHECK).
                 tone: Tone::parse(&w.tone).unwrap_or_default(),
             })

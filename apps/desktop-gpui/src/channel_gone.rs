@@ -1,9 +1,9 @@
 //! When the channel you're in goes: a temporary room that ended, a private channel you
-//! were taken out of, a workspace you left. The page says so in its place, with what you
-//! hadn't sent there to copy ([`crate::unsent`]), and there's no message box until you
-//! choose a channel: opening another one by itself would send your next Enter there. Of a
-//! channel you weren't looking at, or that something covers, a notice says it, if you were
-//! in its call or hadn't sent something there.
+//! were taken out of, one someone keeps you out of, a workspace you left. The page says so
+//! in its place, with what you hadn't sent there to copy ([`crate::unsent`]), and there's
+//! no message box until you choose a channel: opening another one by itself would send your
+//! next Enter there. Of a channel you weren't looking at, or that something covers, a
+//! notice says it, if you were in its call, hadn't sent something there or are kept out.
 
 use std::time::{Duration, Instant};
 
@@ -12,15 +12,18 @@ use gpui::{
     ParentElement as _, Role, SharedString, StatefulInteractiveElement as _, Styled as _, Window,
     div, px,
 };
+use time::OffsetDateTime;
 use yapp_client_core::cache::WorkspaceView;
 use yapp_domain::{ChannelId, ChannelKind};
 
 use crate::icons::Icon;
+use crate::keeping_out::{told, told_briefly};
 use crate::shell::Shell;
 use crate::theme::Theme;
 use crate::ui::button::secondary_button;
 use crate::ui::empty_state::empty_state;
 use crate::unsent;
+use crate::voice::prose_name;
 
 /// How long after a call ended its channel going still explains it: the server takes
 /// everyone out first and tells of the channel right after.
@@ -39,6 +42,8 @@ enum Went {
     /// same for both.
     PrivateRoom,
     Channel(String),
+    /// Someone keeps you out of it (`crate::keeping_out`).
+    KeptOut(String),
     Workspace(String),
     Conversation,
 }
@@ -48,6 +53,7 @@ impl Went {
     fn of(
         channel: ChannelId,
         was_room: bool,
+        kept_out: bool,
         before: &[WorkspaceView],
         now: &[WorkspaceView],
     ) -> Went {
@@ -58,25 +64,48 @@ impl Went {
         match listed {
             None => Went::Conversation,
             Some((w, _)) if !now.iter().any(|n| n.id == w.id) => Went::Workspace(w.name.clone()),
+            Some((_, c)) if kept_out => Went::KeptOut(prose_name(c)),
             Some((_, c)) if !was_room => Went::Channel(c.name.clone()),
             Some((_, c)) if c.kind == ChannelKind::Private => Went::PrivateRoom,
             Some(_) => Went::Room,
         }
     }
 
-    /// What the page says: a line, and more under it if there is more.
-    fn words(&self) -> (String, Option<&'static str>) {
+    /// What the page says: a line, and more under it if there is more. `kept_out` is how
+    /// it stands now with a channel someone kept you out of.
+    fn words(&self, kept_out: KeptOutNow) -> (String, Option<String>) {
         match self {
             Went::Room => ("The room ended, and its messages were deleted".into(), None),
             Went::PrivateRoom => (
                 "You're no longer in this private room".into(),
-                Some("It ended and its messages were deleted, or you were taken out of it."),
+                Some("It ended and its messages were deleted, or you were taken out of it.".into()),
             ),
             Went::Channel(name) => (format!("You're no longer in #{name}"), None),
+            Went::KeptOut(place) => match kept_out {
+                KeptOutNow::Still(until) => {
+                    let (title, detail) = told(place, until);
+                    (title, Some(detail))
+                }
+                KeptOutNow::Back => (
+                    format!("You can read {place} again"),
+                    Some("It's back in the list of channels.".into()),
+                ),
+                KeptOutNow::Gone => (format!("You're no longer in {place}"), None),
+            },
             Went::Workspace(name) => (format!("You're no longer in {name}"), None),
             Went::Conversation => ("This conversation isn't there any more".into(), None),
         }
     }
+}
+
+/// How it stands with a channel someone kept you out of, while the page is there.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum KeptOutNow {
+    Still(Option<OffsetDateTime>),
+    /// It's listed again.
+    Back,
+    /// It isn't, for another reason.
+    Gone,
 }
 
 /// The page in the place of a channel that went while you were in it.
@@ -146,12 +175,19 @@ impl Shell {
         let mut left = self.take_left_behind(before, edit, &known);
         // What covers it may lead straight to another channel, so then a notice says it too.
         let covered = self.covered();
+        let on_page = open.filter(|_| !covered);
+        let kept_out = |c: ChannelId| self.client.kept_out(c);
+        let kept: Vec<_> = (before.iter().flat_map(|w| &w.channels))
+            .filter(|c| !known(c.id) && Some(c.id) != on_page)
+            .filter_map(|c| Some((c.id, prose_name(c), kept_out(c.id)?.until)))
+            .collect();
         if let Some(channel) = open {
             let was_room = self.client.was_room(channel);
+            let kept_out = kept_out(channel).is_some();
             let here = left.iter().find(|l| l.channel == channel);
             let gone = ChannelGone {
                 channel,
-                went: Went::of(channel, was_room, before, &self.workspaces),
+                went: Went::of(channel, was_room, kept_out, before, &self.workspaces),
                 call_ended: cut_off == Some(channel),
                 unsent: here.map(|l| l.text.clone()).unwrap_or_default(),
                 copied: false,
@@ -170,7 +206,13 @@ impl Shell {
         }
         let mut channels = before.iter().flat_map(|w| &w.channels);
         let call = channels.find(|c| cut_off == Some(c.id) && (covered || open != cut_off));
-        if let Some(text) = unsent::notice(call.map(|c| c.name.as_str()), &left) {
+        let call_kept = kept.iter().any(|(c, ..)| cut_off == Some(*c));
+        let places: Vec<_> = (kept.into_iter())
+            .map(|(_, place, until)| (place, until))
+            .collect();
+        let why =
+            told_briefly(&places, call_kept).or_else(|| call.map(|c| unsent::call_ended(&c.name)));
+        if let Some(text) = unsent::notice(why, &left) {
             let longer = (!left.is_empty()).then_some(UNSENT_SHOWN_FOR);
             self.show_toast_for(text, None, longer, cx);
         }
@@ -196,13 +238,19 @@ impl Shell {
     ) -> Option<AnyElement> {
         // A dialog over it keeps the keyboard; after it, it's taken out of the message box.
         let covered = self.covered();
+        let channel = self.gone.as_ref()?.channel;
+        let kept_out = match self.client.kept_out(channel) {
+            Some(kept) => KeptOutNow::Still(kept.until),
+            None if self.workspace_of(channel).is_some() => KeptOutNow::Back,
+            None => KeptOutNow::Gone,
+        };
         let gone = self.gone.as_mut()?;
         if !covered && std::mem::take(&mut gone.keyboard_left) {
             window.focus(&self.focus, cx);
         }
         let t = self.theme;
-        let (title, detail) = gone.went.words();
-        let call = gone.call_ended.then_some("Your call there ended too.");
+        let (title, detail) = gone.went.words(kept_out);
+        let call = (gone.call_ended).then(|| "Your call there ended too.".to_owned());
         let hint = [detail, call].into_iter().flatten().collect::<Vec<_>>();
         let hint = (!hint.is_empty()).then(|| hint.join(" "));
         let said = match &hint {
@@ -263,7 +311,7 @@ mod tests {
 
     #[test]
     fn a_private_room_doesnt_claim_more_than_the_app_knows() {
-        let (title, detail) = Went::PrivateRoom.words();
+        let (title, detail) = Went::PrivateRoom.words(KeptOutNow::Gone);
         assert_eq!(title, "You're no longer in this private room");
         assert!(detail.is_some_and(|d| d.contains("or you were taken out")));
     }

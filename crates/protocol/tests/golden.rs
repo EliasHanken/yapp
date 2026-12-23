@@ -178,6 +178,7 @@ fn golden_workspaces() {
                 everyone_moves: false,
                 may_start_rooms: false,
                 link_cards_off: false,
+                kept_out: Vec::new(),
                 tone: Default::default(),
             }],
             direct: vec![DirectDto {
@@ -500,6 +501,7 @@ fn negotiation() {
     assert_eq!(yapp_protocol::version::LINK_CARDS, "link_cards.v1");
     assert_eq!(yapp_protocol::version::OFFICIAL_APPS, "official_apps.v1");
     assert_eq!(yapp_protocol::version::VOICE_MESSAGES, "voice_messages.v1");
+    assert_eq!(yapp_protocol::version::CHANNEL_BANS, "channel.bans.v1");
     assert_eq!(
         yapp_protocol::version::FILES_AND_LINKS,
         "files_and_links.v1"
@@ -799,6 +801,7 @@ fn workspace_management_types() {
                 everyone_moves: false,
                 may_start_rooms: false,
                 link_cards_off: false,
+                kept_out: Vec::new(),
                 tone: Default::default(),
             },
         },
@@ -817,6 +820,7 @@ fn workspace_management_types() {
             everyone_moves: false,
             may_start_rooms: false,
             link_cards_off: false,
+            kept_out: Vec::new(),
             tone: Default::default(),
         },
     );
@@ -2868,6 +2872,7 @@ fn keep_the_peace_types() {
             everyone_moves: false,
             may_start_rooms: false,
             link_cards_off: false,
+            kept_out: Vec::new(),
             tone: Default::default(),
         },
     );
@@ -3078,6 +3083,7 @@ fn golden_welcome() {
             everyone_moves: false,
             may_start_rooms: false,
             link_cards_off: false,
+            kept_out: Vec::new(),
             tone: Default::default(),
         },
     );
@@ -3862,6 +3868,63 @@ fn room_types() {
     };
     assert_eq!(set("nobody").unwrap().who, RoomMakers::Nobody);
     assert!(set("robots").is_err());
+}
+
+#[test]
+fn golden_channel_bans() {
+    use yapp_protocol::channel_bans::{
+        ChannelBanDto, ChannelBansResponse, KeepOutRequest, KeptOutDto,
+    };
+    check(
+        "keep_out_request",
+        &KeepOutRequest {
+            minutes: Some(60),
+            reason: "spam".into(),
+        },
+    );
+    check("keep_out_request_until_lifted", &KeepOutRequest::default());
+    assert!(
+        serde_json::from_str::<KeepOutRequest>(r#"{"until":"2027-01-01T00:00:00Z"}"#).is_err(),
+        "requests are strict"
+    );
+    let ban = ChannelBanDto {
+        user: user(),
+        banned_by: Some(user()),
+        reason: "spam".into(),
+        at: datetime!(2026-12-22 14:05:00 UTC),
+        until: Some(datetime!(2026-12-22 15:05:00 UTC)),
+    };
+    let open_ended = ChannelBanDto {
+        banned_by: None,
+        reason: String::new(),
+        until: None,
+        ..ban.clone()
+    };
+    check(
+        "channel_bans_response",
+        &ChannelBansResponse {
+            bans: vec![ban, open_ended],
+        },
+    );
+    check(
+        "kept_out",
+        &vec![
+            KeptOutDto {
+                channel_id: ChannelId::from_uuid(uid(3)),
+                until: Some(datetime!(2026-12-22 15:05:00 UTC)),
+            },
+            KeptOutDto {
+                channel_id: ChannelId::from_uuid(uid(4)),
+                until: None,
+            },
+        ],
+    );
+    for (action, name) in [
+        (AuditAction::ChannelBanAdded, "channel_ban_added"),
+        (AuditAction::ChannelBanLifted, "channel_ban_lifted"),
+    ] {
+        assert_eq!(serde_json::to_value(action).unwrap(), name);
+    }
 }
 
 fn link_card() -> yapp_protocol::link_cards::LinkCardDto {

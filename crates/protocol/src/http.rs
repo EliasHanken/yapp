@@ -529,6 +529,10 @@ pub struct WorkspaceDto {
     /// The workspace's owner or an admin turned link cards off (`link_cards.v1`).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub link_cards_off: bool,
+    /// The channels here someone keeps you out of, which `channels` leaves out; only
+    /// those you could read otherwise. Only to apps with `channel.bans.v1`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub kept_out: Vec<crate::channel_bans::KeptOutDto>,
     /// How lively it is here (`tone.v1`), unless someone chose their own. Older apps
     /// ignore it.
     #[serde(default, skip_serializing_if = "Tone::is_default")]
@@ -1382,6 +1386,10 @@ pub enum AuditAction {
     /// A moderator left only the links on someone's message; `target` is its author,
     /// `detail` the channel.
     LinkCardsHidden,
+    /// Kept `target` out of a channel: which, for how long and why.
+    ChannelBanAdded,
+    /// Let `target` back into a channel.
+    ChannelBanLifted,
     /// Recorded by a newer server.
     #[serde(other)]
     Unknown,

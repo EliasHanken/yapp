@@ -1,6 +1,6 @@
 //! Rooms inside the shell: a private one is never swapped for your open one, and what
 //! happens to the page, the keyboard and what you were writing when the room (or any
-//! channel) you're looking at goes.
+//! channel) you're looking at goes. [`Opened`] serves `crate::keeping_out`'s tests too.
 
 use std::rc::Rc;
 
@@ -20,14 +20,14 @@ use crate::shell::Shell;
 
 const ENDED: &str = "The room ended, and its messages were deleted";
 
-struct Opened<'a> {
-    shell: Entity<Shell>,
-    cx: &'a mut VisualTestContext,
+pub(crate) struct Opened<'a> {
+    pub(crate) shell: Entity<Shell>,
+    pub(crate) cx: &'a mut VisualTestContext,
     rt: tokio::runtime::Runtime,
     dir: tempfile::TempDir,
 }
 
-fn channel(ws: WorkspaceId, name: &str, kind: ChannelKind) -> ChannelDto {
+pub(crate) fn channel(ws: WorkspaceId, name: &str, kind: ChannelKind) -> ChannelDto {
     ChannelDto {
         id: ChannelId::new(),
         workspace_id: ws,
@@ -56,7 +56,9 @@ fn room(ws: WorkspaceId, name: &str, kind: ChannelKind, made_by: UserId) -> Chan
 
 /// Two workspaces: the first has the `general` an app starts in; the second, a text
 /// channel and then `last`.
-fn two_workspaces(last: impl FnOnce(WorkspaceId) -> ChannelDto) -> ListWorkspacesResponse {
+pub(crate) fn two_workspaces(
+    last: impl FnOnce(WorkspaceId) -> ChannelDto,
+) -> ListWorkspacesResponse {
     let workspace = |id, name: &str, channels| WorkspaceDto {
         id,
         name: name.into(),
@@ -69,6 +71,7 @@ fn two_workspaces(last: impl FnOnce(WorkspaceId) -> ChannelDto) -> ListWorkspace
         may_start_rooms: true,
         everyone_moves: false,
         link_cards_off: false,
+        kept_out: Vec::new(),
         tone: Default::default(),
     };
     let (first, second) = (WorkspaceId::new(), WorkspaceId::new());
@@ -85,7 +88,7 @@ fn two_workspaces(last: impl FnOnce(WorkspaceId) -> ChannelDto) -> ListWorkspace
 
 impl<'a> Opened<'a> {
     /// The shell with `list` as its workspaces, showing the last channel of the last one.
-    fn at(
+    pub(crate) fn at(
         cx: &'a mut TestAppContext,
         list: impl FnOnce(UserId) -> ListWorkspacesResponse,
     ) -> (Self, ListWorkspacesResponse) {
@@ -115,7 +118,7 @@ impl<'a> Opened<'a> {
     }
 
     /// The server's list is now `list`.
-    fn listed(&mut self, list: &ListWorkspacesResponse) {
+    pub(crate) fn listed(&mut self, list: &ListWorkspacesResponse) {
         let client = (self.cx).update(|_, cx| self.shell.read(cx).client.clone());
         let told = client.list_for_tests(list.clone());
         self.rt.block_on(told).expect("listed");
@@ -134,7 +137,7 @@ impl<'a> Opened<'a> {
         self.cx.run_until_parked();
     }
 
-    fn channel(&mut self) -> Option<ChannelId> {
+    pub(crate) fn channel(&mut self) -> Option<ChannelId> {
         self.cx.update(|_, cx| self.shell.read(cx).channel)
     }
 
@@ -143,12 +146,12 @@ impl<'a> Opened<'a> {
             .update(|_, cx| self.shell.read(cx).shown_workspace())
     }
 
-    fn typed(&mut self) -> String {
+    pub(crate) fn typed(&mut self) -> String {
         let shell = self.shell.clone();
         (self.cx).update(|_, cx| shell.read(cx).composer.input.read(cx).text().to_owned())
     }
 
-    fn writing(&mut self) -> bool {
+    pub(crate) fn writing(&mut self) -> bool {
         let shell = self.shell.clone();
         self.cx.update(|window, cx| {
             let input = shell.read(cx).composer.input.clone();
@@ -157,7 +160,7 @@ impl<'a> Opened<'a> {
     }
 
     /// What the toast showing says.
-    fn toast(&mut self) -> String {
+    pub(crate) fn toast(&mut self) -> String {
         let shell = self.shell.clone();
         let showing = (self.cx).update(|_, cx| shell.read(cx).toasts.showing());
         showing
@@ -166,7 +169,7 @@ impl<'a> Opened<'a> {
     }
 
     /// Whether the page says `text`.
-    fn says(&mut self, text: &str) -> bool {
+    pub(crate) fn says(&mut self, text: &str) -> bool {
         let tree = a11y_tree::tree(self.cx);
         (tree.nodes.iter()).any(|n| n.label.as_deref().is_some_and(|l| l.contains(text)))
     }
@@ -357,7 +360,7 @@ fn undo_doesnt_say_sent_of_what_went_with_its_channel(cx: &mut TestAppContext) {
 }
 
 /// `list` without the channel on screen.
-fn without_the_last(mut list: ListWorkspacesResponse) -> ListWorkspacesResponse {
+pub(crate) fn without_the_last(mut list: ListWorkspacesResponse) -> ListWorkspacesResponse {
     list.workspaces[1].channels.pop();
     list
 }

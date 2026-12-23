@@ -155,7 +155,8 @@ impl Shell {
         // Where the menu was, for the card View profile opens beside it.
         let at = self.person_menu.point();
         let target = self.person_menu.close(window, cx);
-        let (MenuEvent::Chose(action), Some(PersonMenuTarget { user, .. })) = (event, target)
+        let (MenuEvent::Chose(action), Some(PersonMenuTarget { user, place, .. })) =
+            (event, target)
         else {
             return;
         };
@@ -174,6 +175,11 @@ impl Shell {
             PersonAction::Block => self.ask_to_block(&user, window, cx),
             PersonAction::Unblock => self.toggle_block(user.id, cx),
             PersonAction::Voice(action) => self.voice_chose(action, &user, window, cx),
+            PersonAction::KeepOut => {
+                if let Some((channel, name)) = self.keeps_out_of(user.id, place) {
+                    self.ask_to_keep_out(user, channel, name, window, cx);
+                }
+            }
             PersonAction::MuteForMe(mute) => {
                 let volume = self.client.person_volume(user.id).muted(mute);
                 self.client.set_person_volume(user.id, volume);
@@ -298,12 +304,15 @@ impl Shell {
         }
         let guest = self.guest(user.id);
         actions.extend(guest.iter().flat_map(voice_actions));
+        let keeps_out = self.keeps_out_of(user.id, target.place);
+        actions.extend(keeps_out.is_some().then_some(PersonAction::KeepOut));
+        let here = keeps_out.as_ref().map(|(_, name)| name.as_str());
         let name = crate::blocking::shown_name(user);
         let menu = match (target.page, guest) {
             (Page::MoveTo, Some(guest)) => move_page(name, self.rooms_for(user.id, guest.room)),
             (Page::MuteFor, Some(_)) => mute_page(name),
             // Also once they've left voice, whatever the page.
-            _ => person_menu(user, &actions),
+            _ => person_menu(user, &actions, here),
         };
         self.person_menu.render(
             menu,

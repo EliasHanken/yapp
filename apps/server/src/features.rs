@@ -8,9 +8,9 @@ use axum::extract::FromRequestParts;
 use axum::http::HeaderMap;
 use axum::http::request::Parts;
 use yapp_protocol::version::{
-    ACCOUNT, CALLS_DIRECT, CAMERA, DM_REQUESTS, FEATURES_HEADER, FORUM, FRIENDS, INBOX, MODERATION,
-    ONBOARDING, PROFILE_EXTRAS, ROOMS, THREADS, TWO_FACTOR, VOICE_HOST, VOICE_PING, WELCOME,
-    header_names,
+    ACCOUNT, CALLS_DIRECT, CAMERA, CHANNEL_BANS, DM_REQUESTS, FEATURES_HEADER, FORUM, FRIENDS,
+    INBOX, MODERATION, ONBOARDING, PROFILE_EXTRAS, ROOMS, THREADS, TWO_FACTOR, VOICE_HOST,
+    VOICE_PING, WELCOME, header_names,
 };
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -55,6 +55,9 @@ pub struct ClientFeatures {
     pub voice_host: bool,
     /// `rooms.v1`: it makes and runs temporary rooms.
     pub rooms: bool,
+    /// `channel.bans.v1`: it keeps people out of channels, and says where someone keeps
+    /// you out.
+    pub channel_bans: bool,
 }
 
 impl ClientFeatures {
@@ -83,6 +86,7 @@ impl ClientFeatures {
             inbox: named(INBOX),
             voice_host: named(VOICE_HOST),
             rooms: named(ROOMS),
+            channel_bans: named(CHANNEL_BANS),
         }
     }
 }

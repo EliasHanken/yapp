@@ -13,6 +13,7 @@ pub mod cache;
 pub mod call;
 mod capture_prefs;
 pub mod cards;
+mod channel_bans;
 mod client;
 pub mod commands;
 pub mod composer;

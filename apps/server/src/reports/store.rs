@@ -308,7 +308,7 @@ macro_rules! about_a_member {
 /// - to moderators only reports about members (whom they outrank); the rest go to the
 ///   admins and the owner;
 /// - a report about a message only to those who can read its channel, or, when no
-///   moderator is shown it, to the admins and the owner.
+///   moderator is shown it, to the admins and the owner, except one kept out of it.
 macro_rules! shown_to {
     ($v:literal, $s:literal) => {
         concat!(
@@ -329,7 +329,9 @@ macro_rules! shown_to {
             "JOIN channels c ON c.id = r.channel_id ",
             "WHERE mo.workspace_id = r.workspace_id AND mo.role = 'moderator' AND ",
             crate::authz::readable_predicate!("mo.user_id"),
-            "))))))"
+            ")) AND EXISTS (SELECT 1 FROM channels c WHERE c.id = r.channel_id AND ",
+            crate::authz::kept_out_predicate!($v),
+            ") IS NOT TRUE))))"
         )
     };
 }

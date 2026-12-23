@@ -204,6 +204,11 @@ pub const LINK_CARDS: &str = "link_cards.v1";
 /// ignores the field and shows a file to save.
 pub const VOICE_MESSAGES: &str = "voice_messages.v1";
 
+/// Keeping someone out of one channel ([`crate::channel_bans`]): the routes under
+/// `/v1/channels/{id}/bans`, and `kept_out` on `WorkspaceDto`, which says where someone
+/// keeps you out. A server without it has no such routes; an app without it is answered
+/// as on an unknown route, and only sees that the channel is gone.
+pub const CHANNEL_BANS: &str = "channel.bans.v1";
 /// The latest files and links of a channel
 /// ([`crate::http::FilesAndLinksResponse`]). An app hides them from a server without it.
 pub const FILES_AND_LINKS: &str = "files_and_links.v1";
@@ -256,6 +261,7 @@ pub const FEATURES: &[&str] = &[
     LINK_CARDS,
     OFFICIAL_APPS,
     VOICE_MESSAGES,
+    CHANNEL_BANS,
     FILES_AND_LINKS,
     TONE,
     WAVES,

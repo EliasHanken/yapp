@@ -692,6 +692,7 @@ pub async fn list_workspaces(
         moderation: features.moderation,
         welcome: features.welcome,
         voice_host: features.voice_host,
+        channel_bans: features.channel_bans,
     };
     let workspaces = messaging::list_workspaces(&state.pool, session.user.id, listing).await?;
     let direct = direct::list(&state.pool, session.user.id).await?;
