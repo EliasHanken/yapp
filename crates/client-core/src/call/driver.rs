@@ -31,7 +31,7 @@ use super::{
     CallQuiet, CallState, CameraStop, DeviceKind, DeviceSelection, HeardSpeaker, MediaPass,
     MicrophoneState, NoiseSuppressionState, PICK_WAIT, PreviewSize, ScreenShare, SelfView,
     ShareError, ShareFrames, ShareStarted, ShareStop, ShareTarget, Speaker, delay, devices,
-    effects, even_voices, microphone, noise, person_volume, share, stats,
+    effects, even_voices, microphone, noise, person_volume, share, stats, terminals,
 };
 use crate::api::ApiError;
 use crate::client::ClientEvent;
@@ -285,6 +285,7 @@ impl Driver {
                     };
                     match attempt {
                         Ok(live) => {
+                            terminals::line_is(sh, live.call.packets());
                             self.live = Some(live);
                             self.retry.reset();
                             set_state(sh, CallState::Connected);
@@ -463,9 +464,20 @@ impl Driver {
                             }
                         }
                         Some(CallEvent::Reconnecting) => {
+                            terminals::line_is(&self.sh, None);
                             set_state(&self.sh, CallState::Reconnecting);
                         }
-                        Some(CallEvent::Reconnected) => set_state(&self.sh, CallState::Connected),
+                        Some(CallEvent::Reconnected) => {
+                            if let Some(live) = &self.live {
+                                terminals::line_is(&self.sh, live.call.packets());
+                            }
+                            set_state(&self.sh, CallState::Connected);
+                        }
+                        Some(CallEvent::Packet { from, packet }) => {
+                            terminals::received(&self.sh, &from, &packet);
+                            // Nothing in the call changed.
+                            continue;
+                        }
                         Some(CallEvent::ShareEnded(end)) => {
                             tracing::info!(?end, "the share ended by itself");
                             self.stop_share(end.into());
@@ -893,6 +905,7 @@ fn switch_failed(sh: &Shared, kind: DeviceKind, why: Option<String>) {
 
 /// Hang `live` up; a share in it stops for `why`.
 async fn hang_up(sh: &Arc<Shared>, live: Option<Live>, why: ShareStop) {
+    terminals::line_is(sh, None);
     if let Some(mut live) = live {
         camera::leave(sh, &mut live, &why);
         let shared = match live.share {

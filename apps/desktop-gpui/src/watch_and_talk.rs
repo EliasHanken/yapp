@@ -1,4 +1,4 @@
-//! Watching and talking at once (idea 11). A share (or camera) made large keeps the chat
+//! Watching and talking at once (idea 11). A share (or camera, or terminal) made large keeps the chat
 //! beside it, in the place threads and details use, and a strip under it with who's in
 //! the call and its buttons. Where the window is too narrow for both, the chat is its
 //! last message on one line, which brings the whole chat back: the picture is always the
@@ -82,10 +82,12 @@ fn in_a_line(message: &MessageView) -> String {
 }
 
 impl Shell {
-    /// Whether a share or a camera fills the main area.
+    /// Whether a share, a camera or a terminal fills the main area.
     pub(crate) fn watching_large(&self) -> bool {
         !self.page_open()
-            && (self.enlarged_share_here().is_some() || self.enlarged_camera_here().is_some())
+            && (self.enlarged_share_here().is_some()
+                || self.enlarged_camera_here().is_some()
+                || self.opened_terminal_here().is_some())
     }
 
     /// Before drawing: whether the chat is in sight beside something large and has room
@@ -131,6 +133,7 @@ impl Shell {
         }
         self.enlarged_share = None;
         self.enlarged_camera = None;
+        self.terminals.opened = None;
         cx.notify();
     }
 

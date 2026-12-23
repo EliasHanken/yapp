@@ -1545,6 +1545,7 @@ mod tests {
             sharing: None,
             camera: false,
             muted_by_staff: false,
+            terminal: None,
         }
     }
 

@@ -10650,6 +10650,7 @@ dependencies = [
  "yapp-ogg-opus",
  "yapp-protocol",
  "yapp-server",
+ "yapp-terminal",
  "yapp-updater",
  "zbus-secret-service-keyring-store",
 ]
@@ -10765,6 +10766,8 @@ dependencies = [
  "yapp-media-livekit",
  "yapp-protocol",
  "yapp-single-instance",
+ "yapp-terminal",
+ "zbus 5.19.0",
 ]
 
 [[package]]
@@ -10819,7 +10822,10 @@ dependencies = [
  "objc2-core-video",
  "objc2-foundation 0.3.2",
  "objc2-screen-capture-kit",
+ "reqwest 0.13.5",
  "rtrb",
+ "rustls",
+ "serde_json",
  "sha2 0.10.9",
  "sqlx",
  "tempfile",
@@ -10827,6 +10833,7 @@ dependencies = [
  "thread-priority",
  "time",
  "tokio",
+ "tokio-tungstenite 0.30.0",
  "tracing",
  "tract-onnx",
  "url",
@@ -10836,6 +10843,7 @@ dependencies = [
  "yapp-ogg-opus",
  "yapp-protocol",
  "yapp-server",
+ "yapp-terminal",
 ]
 
 [[package]]

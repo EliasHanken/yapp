@@ -182,6 +182,13 @@ pub const ROOMS: &str = "rooms.v1";
 /// is answered as on an unknown route, and nobody is moved on one. Ours keeps the first in
 /// `crates/client-core/src/voice/arrival.rs`: change that only with its tests.
 pub const VOICE_HOST: &str = "voice.host.v1";
+/// Terminals shared in calls ([`crate::terminal`]): the routes under `/v1/voice/terminal`,
+/// `terminal` in voice states, and the `terminal.watchers` and `terminal.unwatched`
+/// frames. An app that names it promises to send a terminal only to those the server
+/// lists, and to clear one it watches when the server says it's over. Older apps ignore
+/// the field, and are never sent what's on a terminal. A server without it has no such
+/// routes; an app without it is answered as on an unknown route.
+pub const TERMINAL: &str = "terminal.v1";
 
 /// Cards in messages (docs/plans/2026-12-22-official-bots.md): the `card` component
 /// ([`crate::interactions::CardDto`]), and the `time`, `people` and `channel` nodes in
@@ -265,6 +272,7 @@ pub const FEATURES: &[&str] = &[
     FILES_AND_LINKS,
     TONE,
     WAVES,
+    TERMINAL,
 ];
 
 /// Features of [`FEATURES`] that only the server has so far: the app can't do its part

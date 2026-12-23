@@ -15,6 +15,8 @@ yapp-domain = { path = "../domain" }
 emojis = "0.9"
 yapp-protocol = { path = "../protocol" }
 yapp-crash = { path = "../crash" }
+# Terminals shared in a call: a viewer's copy of the screen, and `yapp-term`'s channel.
+yapp-terminal = { path = "../terminal" }
 yapp-updater = { path = "../updater" }
 # Update downloads and the update serials: unique temporary files beside their
 # targets, removed if dropped (beta slice 3).

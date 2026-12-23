@@ -6,12 +6,13 @@
 //! also by a mistake in here, the shell goes on.
 
 use std::ffi::OsString;
-use std::io;
+use std::io::{self, Read as _, Write as _};
 use std::os::fd::AsFd as _;
 use std::os::unix::net::UnixStream;
 use std::panic::AssertUnwindSafe;
 use std::path::PathBuf;
 use std::process::ExitCode;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError, mpsc};
 use std::time::Duration;
 
@@ -23,9 +24,10 @@ use signal_hook::iterator::exfiltrator::SignalOnly;
 use yapp_terminal::local::{App, Tell, Why};
 
 use crate::grid::Size;
-use crate::guard::AS_IT_SHOULD;
+use crate::guard::{AS_IT_SHOULD, TITLED};
 use crate::queue::{End, Event, Queue};
 use crate::shell::{Input, LocalKeys, Shell};
+use crate::title::{self, Title};
 
 /// How long the app gets to take the last words after the shell ended.
 const LAST_WORDS: Duration = Duration::from_millis(300);
@@ -112,19 +114,25 @@ fn pass_through(command: &[OsString]) -> Result<(u8, Option<String>), Stop> {
     let input = shell.input()?;
     std::thread::spawn(move || keyboard(&input));
     let queue = Arc::new(Queue::default());
-    let shared = share(&queue, app, size)?;
+    let (sign, turned) = Sign::new()?;
+    let shared = share(&queue, app, size, &sign)?;
+    let mut shown = Window::new(queue.clone(), sign);
 
     let mut buf = vec![0; 65_536];
     let mut open = true;
     let code = loop {
-        let [output, signalled, guarded] =
-            wait(&shell, signals.get_read(), open).map_err(|_| Stop::CutOff)?;
+        let [output, signalled, guarded, turns] =
+            wait(&shell, signals.get_read(), &turned, open).map_err(|_| Stop::CutOff)?;
         if guarded {
             return Err(Stop::CutOff);
         }
+        if turns {
+            let _ = (&turned).read(&mut [0; 64]);
+            shown.say_whether_shared()?;
+        }
         if output {
             match crate::io::read(&shell.end, &mut buf) {
-                Some(bytes) => pass(bytes, &queue)?,
+                Some(bytes) => shown.pass(bytes)?,
                 // Nothing has the terminal open. The shell may still be there.
                 None => open = false,
             }
@@ -156,40 +164,128 @@ fn pass_through(command: &[OsString]) -> Result<(u8, Option<String>), Stop> {
         let Some(bytes) = crate::io::read(&shell.end, &mut buf) else {
             break;
         };
-        pass(bytes, &queue)?;
+        shown.pass(bytes)?;
         left = left.saturating_sub(bytes.len());
     }
     queue.finish();
     let _ = shared.recv_timeout(LAST_WORDS);
+    shown.put_title_back()?;
     Ok((code, queue.ended().map(why)))
 }
 
-/// Output goes to the person first, then to the copy.
-fn pass(bytes: &[u8], queue: &Queue) -> Result<(), Stop> {
-    crate::io::write(rustix::stdio::stdout(), bytes).map_err(|_| Stop::CutOff)?;
-    if queue.ended().is_none() {
-        queue.push(Event::Output(bytes.to_vec()));
-    }
-    Ok(())
+/// Whether viewers may see the terminal now, for its title. Told by the threads that share,
+/// and shown by the one that writes to the terminal.
+#[derive(Clone)]
+struct Sign {
+    shared: Arc<AtomicBool>,
+    turns: Arc<UnixStream>,
 }
 
-/// Waits for output, a signal, or the end of the outer process.
-fn wait(shell: &Shell, signals: &UnixStream, open: bool) -> io::Result<[bool; 3]> {
+impl Sign {
+    /// It, and what can be read from once it turned.
+    fn new() -> io::Result<(Sign, UnixStream)> {
+        let (turns, turned) = UnixStream::pair()?;
+        turns.set_nonblocking(true)?;
+        turned.set_nonblocking(true)?;
+        let sign = Sign {
+            shared: Arc::default(),
+            turns: Arc::new(turns),
+        };
+        Ok((sign, turned))
+    }
+
+    fn turn(&self, shared: bool) {
+        self.shared.store(shared, Ordering::SeqCst);
+        // Full only if it will be read anyway.
+        let _ = (&*self.turns).write(&[0]);
+    }
+
+    fn hears(&self, tell: Tell) {
+        match tell {
+            Tell::Share | Tell::Resume => self.turn(true),
+            Tell::Stop | Tell::Pause => self.turn(false),
+            _ => {}
+        }
+    }
+}
+
+/// The person's terminal window, which gets the output first.
+struct Window {
+    queue: Arc<Queue>,
+    sign: Sign,
+    /// None where a terminal has no title.
+    title: Option<Title>,
+    /// The outer process knows that the title was changed.
+    titled: bool,
+}
+
+impl Window {
+    fn new(queue: Arc<Queue>, sign: Sign) -> Window {
+        Window {
+            queue,
+            sign,
+            title: title::known().then(Title::default),
+            titled: false,
+        }
+    }
+
+    /// Output goes to the person first, then to the copy.
+    fn pass(&mut self, bytes: &[u8]) -> Result<(), Stop> {
+        self.write(bytes)?;
+        if self.queue.ended().is_none() {
+            self.queue.push(Event::Output(bytes.to_vec()));
+        }
+        if let Some(title) = &mut self.title {
+            title.follow(bytes);
+        }
+        self.say_whether_shared()
+    }
+
+    fn say_whether_shared(&mut self) -> Result<(), Stop> {
+        let Some(title) = &mut self.title else {
+            return Ok(());
+        };
+        let shared = self.sign.shared.load(Ordering::SeqCst) && self.queue.ended().is_none();
+        let say = title.say(shared);
+        if !say.is_empty() && !std::mem::replace(&mut self.titled, true) {
+            let _ = crate::io::write(rustix::stdio::stderr(), &[TITLED]);
+        }
+        self.write(say.as_bytes())
+    }
+
+    fn put_title_back(&mut self) -> Result<(), Stop> {
+        let last = self.title.as_mut().map(Title::finish).unwrap_or_default();
+        self.write(last.as_bytes())
+    }
+
+    fn write(&self, bytes: &[u8]) -> Result<(), Stop> {
+        crate::io::write(rustix::stdio::stdout(), bytes).map_err(|_| Stop::CutOff)
+    }
+}
+
+/// Waits for output, a signal, the end of the outer process, or the [`Sign`] to turn.
+fn wait(
+    shell: &Shell,
+    signals: &UnixStream,
+    turned: &UnixStream,
+    open: bool,
+) -> io::Result<[bool; 4]> {
     let stderr = rustix::stdio::stderr();
     let mut fds = [
         PollFd::new(signals, PollFlags::IN),
         // This end of the pipe has nothing to read; macOS says that the reader is gone only
         // when asked something.
         PollFd::new(&stderr, PollFlags::HUP | PollFlags::ERR),
+        PollFd::new(turned, PollFlags::IN),
         PollFd::new(&shell.end, PollFlags::IN),
     ];
-    let fds = if open { &mut fds[..] } else { &mut fds[..2] };
+    let fds = if open { &mut fds[..] } else { &mut fds[..3] };
     match poll(fds, None) {
         Ok(_) | Err(rustix::io::Errno::INTR) => {}
         Err(e) => return Err(e.into()),
     }
     let is = |i: usize| fds.get(i).is_some_and(|f| !f.revents().is_empty());
-    Ok([is(2), is(0), is(1)])
+    Ok([is(3), is(0), is(1), is(2)])
 }
 
 fn keyboard(input: &Input) {
@@ -202,20 +298,23 @@ fn keyboard(input: &Input) {
 }
 
 /// Shares on threads of its own. The receiver hears when that is over.
-fn share(queue: &Arc<Queue>, app: App, size: Size) -> io::Result<mpsc::Receiver<()>> {
+fn share(queue: &Arc<Queue>, app: App, size: Size, sign: &Sign) -> io::Result<mpsc::Receiver<()>> {
     let (done, over) = mpsc::channel();
     let (listens, ends) = (app.handle()?, app.handle()?);
-    let told = queue.clone();
+    let (told, turns) = (queue.clone(), sign.clone());
     std::thread::spawn(move || {
         while let Ok(Some(tell)) = listens.next() {
             told.push(Event::Tell(tell));
+            turns.hears(tell);
         }
         told.close(End::AppGone);
+        turns.turn(false);
     });
-    let queue = queue.clone();
+    let (queue, sign) = (queue.clone(), sign.clone());
     std::thread::spawn(move || {
         contain(&queue, || crate::share::run(&queue, app, size));
         ends.hang_up();
+        sign.turn(false);
         let _ = done.send(());
     });
     Ok(over)
@@ -234,16 +333,15 @@ fn find_app() -> Result<App, Stop> {
     let Some(data) = data_dir() else {
         return say("Can't tell where YAPP keeps its data: set YAPP_DATA_DIR.");
     };
-    let app = match App::connect(&data) {
-        Ok(app) => app,
+    match App::ask(&data) {
+        Ok((app, Tell::Welcome)) => Ok(app),
         Err(e) if e.kind() == io::ErrorKind::PermissionDenied => {
-            return Err(Stop::Say(format!("Not sharing: {e}.")));
+            Err(Stop::Say(format!("Not sharing: {e}.")))
         }
-        Err(_) => return say("YAPP isn't open. Open it, join a call, then try again."),
-    };
-    match app.answer() {
-        Ok(Tell::Welcome) => Ok(app),
-        Ok(Tell::Refused { why }) => say(match why {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {
+            say("YAPP isn't open. Open it, join a call, then try again.")
+        }
+        Ok((_, Tell::Refused { why })) => say(match why {
             Why::NoCall => "Join a call in YAPP first, then try again.",
             Why::AlreadySharing => "You're sharing another terminal already.",
             Why::NotAllowed => "You can't share a terminal in this call.",
@@ -280,6 +378,9 @@ fn window() -> io::Result<Size> {
 /// Words for a share that ended before the shell did.
 fn why(end: End) -> String {
     let because = match end {
+        // No fault, but the window said nothing at the time.
+        End::Declined => return "This terminal wasn't shared.".to_owned(),
+        End::Stopped => return "This terminal wasn't shared any more.".to_owned(),
         End::AppGone => "YAPP closed or stopped answering".to_owned(),
         End::Behind => "the output came faster than it could be shared".to_owned(),
         End::Broken => {

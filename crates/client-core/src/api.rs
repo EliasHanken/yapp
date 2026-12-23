@@ -572,6 +572,11 @@ impl Api {
 
     /// A request with no body whose answer has none either.
     pub(crate) async fn send(&self, method: reqwest::Method, path: &str) -> Result<(), ApiError> {
+        self.ask(method, path).await.map(drop)
+    }
+
+    /// [`Api::send`] for an answer that says something.
+    async fn ask(&self, method: reqwest::Method, path: &str) -> Result<Response, ApiError> {
         let resp = self
             .http
             .request(method, join(&self.base, path))
@@ -579,7 +584,7 @@ impl Api {
             .send()
             .await
             .map_err(transport)?;
-        check(resp).await.map(drop)
+        check(resp).await
     }
 
     /// Authenticated GET of `path`, decoding the JSON reply.
@@ -819,6 +824,43 @@ impl Api {
 
     pub(crate) async fn stop_share(&self) -> Result<(), ApiError> {
         self.send(reqwest::Method::DELETE, "/v1/voice/share").await
+    }
+
+    /// You share a terminal in the call this device holds (`terminal.v1`). Not on Windows
+    /// yet: `yapp-term` isn't there.
+    #[cfg(unix)]
+    pub(crate) async fn share_terminal(
+        &self,
+    ) -> Result<yapp_protocol::terminal::TerminalShareDto, ApiError> {
+        let resp = self.ask(reqwest::Method::PUT, "/v1/voice/terminal").await?;
+        resp.json().await.map_err(transport)
+    }
+
+    /// You go on with your share `id`, on a new connection to the call. Never begins one.
+    #[cfg(unix)]
+    pub(crate) async fn go_on_with_terminal(
+        &self,
+        id: yapp_domain::TerminalId,
+    ) -> Result<(), ApiError> {
+        let path = format!("/v1/voice/terminal/shares/{id}");
+        self.send(reqwest::Method::PUT, &path).await
+    }
+
+    #[cfg(unix)]
+    pub(crate) async fn stop_terminal(&self) -> Result<(), ApiError> {
+        self.send(reqwest::Method::DELETE, "/v1/voice/terminal")
+            .await
+    }
+
+    /// You watch `user`'s terminal, or need a fresh screen of it.
+    pub(crate) async fn watch_terminal(&self, user: UserId) -> Result<(), ApiError> {
+        let path = format!("/v1/voice/terminal/{user}/watch");
+        self.send(reqwest::Method::PUT, &path).await
+    }
+
+    pub(crate) async fn unwatch_terminal(&self, user: UserId) -> Result<(), ApiError> {
+        let path = format!("/v1/voice/terminal/{user}/watch");
+        self.send(reqwest::Method::DELETE, &path).await
     }
 
     /// Your camera is on, in the call this device holds (`camera.v1`).

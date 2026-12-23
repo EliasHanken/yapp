@@ -46,6 +46,7 @@ fn seat(user_id: UserId, channel_id: ChannelId) -> VoiceStateDto {
         sharing: None,
         camera: false,
         muted_by_staff: false,
+        terminal: None,
     }
 }
 
@@ -554,6 +555,7 @@ fn unmuting_while_muted_by_a_moderator_says_why_it_wont_work(cx: &mut TestAppCon
     let mine = VoiceStateDto {
         self_mute: true,
         muted_by_staff: true,
+        terminal: None,
         ..seat(r.client.user_id(), r.lounge)
     };
     r.client.pretend_my_seat(mine);

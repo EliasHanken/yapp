@@ -202,7 +202,8 @@ sending "these rows moved".
   disconnected, and are retried only so often
   ([docs](https://docs.livekit.io/transport/data/packets/)); its server also drops data for
   a slow reader (`pkg/rtc/transportmanager.go`). So a viewer who sees a gap in `n` asks for
-  a fresh `screen`, at most once every 2 s, and shows "Catching up…" meanwhile. It goes only
+  a fresh `screen`, at most once every 2 s (less often if it keeps asking, as each takes
+  from what everyone gets), and shows "Catching up…" meanwhile. It goes only
   to whoever asked: a whole screen replaces a viewer's scrollback.
 - **Bandwidth** (slice 0): typing 0.8 KB/s, a build log 37 KB/s, an htop-like screen 5 KB/s,
   a cap of 64 KB/s per share with short bursts above it. A 1080p30 share of our test pattern
@@ -236,6 +237,14 @@ sending "these rows moved".
   receives nothing by listening. This is stricter than screens, on purpose.
 - **Leaving the list**: leaving the call, losing access, a block, a time-out or the sharer
   removing you takes you off at once. What you already saw stays seen.
+- **As built (slice 1)**, where it says more than the above: a share exists only once
+  LiveKit confirmed the right, and a failed confirmation ends one that went on. Both devices
+  need a live connection that speaks `terminal.v1`: when the sharer's goes, the share ends
+  at once instead of after the 30 s a seat is held, and a watcher's place goes with theirs.
+  Whoever the sharer removed stays off for that share, and gets the same answer as someone
+  blocked. Watching again asks for a fresh screen, since viewers can't send data. In place of
+  `allow_data`, `MediaBackend::restrict` takes the tracks and data together
+  (`MaySend`), so nothing can send half a set. Only the sharer is told who watches.
 - **A viewer trusts an update only** from the identity whose seat says it shares a terminal.
   LiveKit's server writes the sender's identity on user packets (`participant.go`, 1.14.0).
 - **Who can read it**: LiveKit and so our server could, as with voice and shares today. No
@@ -247,6 +256,9 @@ sending "these rows moved".
 - **A tile on the stage** beside share tiles (`apps/desktop-gpui/src/stage.rs`,
   `watching.rs`): "Mira's terminal", a live miniature once opened. Receiving starts only when
   you open it, like shares.
+  The stage gets higher for it, up to its limit. Where that isn't enough, or someone chose
+  the height, the other tiles get smaller first and the terminal's last, never so small that
+  an 80 × 24 screen has no letters (`stage/tile_size.rs`).
 - **Opened**, it fills the main area, or half of it beside an opened screen share. The
   header is ours and outside the grid: whose it is, its size, watchers, **Copy screen**,
   **Suggest**, Actual size. A program can't draw over it.
@@ -262,6 +274,84 @@ sending "these rows moved".
   GPUI re-exports `Role`), rows as text lines and the cursor's row as the position. New
   output isn't read aloud unless **Read new lines** is on, then at most the last three. How
   VoiceOver and NVDA read it is *(unverified)*; the slice walks both.
+
+## The app, as built
+
+Slice 3 and the first half of slice 4: run `yapp-term` in a terminal, say yes in YAPP, others
+in the call see it live, and Stop ends it everywhere.
+
+- **The app listens for `yapp-term` as long as it runs** (`terminal_door.rs`), also outside a
+  call: whoever runs it then reads "Join a call in YAPP first" and not that YAPP isn't open.
+  One terminal is taken at a time, only in a call, and each is asked about. Each copy of the
+  app that runs has a socket of its own, and `yapp-term` goes to the one that's in a call.
+- **The question is a strip at the top of the app, not a dialog.** It comes up by itself,
+  perhaps while you're typing a message, so it takes no keys: only **Share** itself shares,
+  and a click counts only once the button has been there to be seen (`ui/steady.rs`).
+- **While it is shared** the same strip says so wherever you are in the app, with everyone who
+  watches by name and **Stop sharing**. The terminal's own window has "Shared in YAPP" as its
+  title (`apps/term/src/title.rs`) and gets the earlier title back on a stop, a pause and at
+  the end. Nothing is printed into the program on the screen. If the answer was no, or it was
+  stopped, one line says so when the shell ends.
+- **A locked screen, sleep and another user's session stop it**, as they do the camera: you no
+  longer see what the others see, nor that anyone does. You read why when you're back. A
+  question that waits then is answered with no. On
+  Linux logind tells of them (`apps/desktop-gpui/src/screen_lock/linux.rs`), and of a lock
+  only if the desktop tells logind, as GNOME and KDE do. On other desktops, and where there
+  is no logind, the strip says before and while you share: "YAPP can't tell when this screen
+  is locked. Stop sharing before you leave." A screen that goes dark without a lock ends it
+  only on macOS. A closed YAPP window doesn't stop it, as the terminal is still in front of
+  you.
+- **Sending** (`crates/client-core/src/call/terminals/sharing.rs`): one packet is under way at
+  a time and nothing waits behind it, so a blank screen is never late. One that LiveKit
+  doesn't take within 1.5 s is given up, and everyone gets a fresh screen instead. Stop
+  clears the viewers' screens for up to 2 s and then tells the server.
+- **Losing the connection to our server ends the share.** Nobody could say any more who may
+  see it, and it doesn't start again by itself. So does a share that the server took away
+  while the call goes on, as in a time-out: the app goes by its own seat. On a new connection
+  to the call it asks to go on with that one share (`PUT .../shares/{share_id}`), which never
+  begins another, and sends nothing until the answer. A share on your seat that doesn't run
+  here, as when you cancelled and the request got through after that, is ended.
+- **Watching** (`watching.rs` there): only packets from someone whose seat says they share are
+  read, and at most 256 KB/s of them. A gap, or 5 s without a first screen, asks for a fresh
+  one. So does a new connection to the call; from the drop until then the screen isn't said to
+  be live. The screen is forgotten when the share ends, when either leaves, and when our
+  server can't be reached. Of what scrolled off, 5,000 lines are kept, or 16 MB if they're
+  so colourful. Only the columns and rows in view are drawn, and at most 1,500 different
+  characters at a time, with a bar for each word past that; on a tile, text too small to
+  tell apart is bars, too. What still takes long is drawn less often, so that it has about
+  a quarter of the app's time at most.
+- **Opened**, it has the chat beside it like a large share, and ⇧⌘F or its button leaves it
+  alone in the window (`apps/desktop-gpui/src/watch_and_talk.rs`). It keeps the keys, to be
+  scrolled with, until you go to the message box; Escape closes it before anything you're
+  writing.
+- **After Stop** the shell goes on, private. To share it again you leave it and run
+  `yapp-term` once more, as a shared shell can't hold another.
+
+- **In the download**: beside the app's binary in the Mac app, beside `yapp` in the Linux
+  archive, and `YAPP.AppImage yapp-term` for the AppImage. Not for Windows.
+
+**Not yet**, in the order it seems worth doing: a place in the app that tells about
+`yapp-term` and how to start it; **Pause** and **Hide last lines**; copying; **Share again** without
+leaving the shell; your own tile; taking a watcher off; Actual size, and half the area beside
+a screen share; **Read new lines**; the switch and words in Settings; "these rows moved" for
+scrolling in vim.
+
+**Fork 11: how it asks.** *A. A strip that takes no keys (chosen).* Weak spot: with YAPP behind
+other windows nothing shows but the line `yapp-term` prints. *B. The usual dialog.* It can't be
+missed, but there Enter means yes. Look again when people wait for a question they don't see.
+
+**Fork 12: when the app listens.** *A. Always (chosen).* Weak spot: a program of the same user
+can find out that YAPP runs, which it can anyway. *B. Only during a call.* Then `yapp-term`
+can't tell "no call" from "not open".
+
+**Fork 13: what a lost connection does.** *A. Ends the share (chosen).* Weak spot: a short drop
+means running `yapp-term` again. *B. Goes on for a while.* Someone who was just blocked or
+removed would go on watching. Look again with **Share again**.
+
+**Fork 14: what the window's title says.** *A. The same words always (chosen).* The app still
+has no way to send text to a terminal, which T87 rests on. Weak spot: it doesn't say which
+room. *B. The room's name.* Others choose it, so it would have to be cleaned, and the promise
+would be weaker for little. Look again if people share in several rooms.
 
 ## Suggest
 
@@ -375,7 +465,8 @@ and history are.
   that ended by itself leaves its last screen. This is `Terminal::next` in
   `yapp_terminal::local`: it returns the blank screen first, then nothing old.
 - **Hiding things that look like keys**, on by default, in the helper before anything is
-  sent: private key blocks, well-known token shapes (AWS, GitHub, Slack, Stripe, JWT),
+  sent: private key blocks, well-known token shapes (AWS, GitHub, GitLab, Slack,
+  Stripe, Anthropic, OpenAI, npm, Hugging Face, JWT),
   passwords in addresses (up to the last `@` of the word), a line that is one long word of
   mixed base64, and the values of names like `MY_TOKEN`, `aws_secret_access_key`,
   `SecretAccessKey`, `client-secret` or `password`, as shells, ini, JSON and YAML write them.
@@ -389,7 +480,8 @@ and history are.
   once its first row has scrolled off, and an editor does when it scrolls sideways.
 - **What viewers see before a key is known.** Most shapes are known by their beginning, so
   while a key is typed they see that (`ghp_`, `MY_TOKEN=`) and then `•••• hidden` from the
-  next letter on. Later than that: after `ASIA` three letters; after `://name:` five digits,
+  next letter on. Later than that: after `ASIA` three letters, after
+  `npm_` nine and after `hf_` twelve, as names begin so too; after `://name:` five digits,
   which are mostly a port, or everything up to the `@` if the password begins with `$`, `{`,
   `*` or `/` or the name has an `@`; a line of base64 up to its 40th character; a private key
   of which only the end is printed, line by line until its last line.
@@ -574,7 +666,7 @@ compression or encryption. `cargo deny` passes with the first row added (slice 0
 | Scrollback | 200 lines in the helper, 5,000 at a viewer |
 | Output not yet read into the grid | 4 MB; the shell waits for it at most 1 s in all, until it is read |
 | App not answering | 2 s |
-| Fresh screen | 1 per viewer every 2 s |
+| Fresh screen | 1 per viewer every 2 s; for one who keeps asking every 4, 8, then 16 s |
 | Suggestions | 500 characters, 10 a minute, 1 waiting per person, 5 in all |
 | Live typing | 1 person, 10 minutes, 20 messages a second of 1 KB |
 
@@ -600,10 +692,10 @@ Each a squash PR with the usual audit; 1, 6, 7 and 8 get the two-step sign-in le
 | # | PR | Size |
 |---|---|---|
 | 0 | **Done, go.** `spike(terminal)`: LiveKit's live data permission and addressing on our version, the helper's size and cost, Ctrl+Y in zsh. bash 4+ and fish move to slice 6, PowerShell and ConPTY to slice 9 | S–M |
-| 1 | `feat(server): who shares a terminal and who watches` (`terminal.v1`, `share_terminal`, seat state, watch list, `allow_data`, the data right in `reconcile`, rechecks, goldens) | M |
+| 1 | **Built.** `feat(server): who shares a terminal and who watches` (`terminal.v1`, `share_terminal`, seat state, watch list, `allow_data`, the data right in `reconcile`, rechecks, goldens) | M |
 | 2 | **Built.** `feat(term): yapp-term on macOS and Linux` (`apps/term`, `crates/terminal`: pty, pass-through, grid, updates, local socket) | M |
-| 3 | `feat(client-core): send and watch a terminal` (LiveKit data, catching up, measured bandwidth) | M |
-| 4 | `feat(desktop): terminals in a call` (tile, view, copying, start and stop, **Pause**, keyboard, screen readers), walked on screen | M |
+| 3 | **Built** ([the app](#the-app-as-built)). `feat(client-core): send and watch a terminal` (LiveKit data, catching up) | M |
+| 4 | **First half built** ([the app](#the-app-as-built)): the question, the bar, Stop, tiles, the opened view, keyboard, screen readers. Second half: what is listed there under "Not yet" | M |
 | 5 | **Helper built** (`Tell::Hide`, keys, blanking); the button and Settings text come with slice 4. `feat(term): hide lines and things that look like keys` | S |
 | 6 | `feat: suggest a command` (the text check, route, card, shell integrations, the never-reaches-the-pty tests; bash 4+ and fish on Linux, and a shell whose tests don't pass gets Copy) | M |
 | — | **First version ships here, on macOS and Linux.** Nothing goes to people before 5 | |

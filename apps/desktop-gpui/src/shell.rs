@@ -436,6 +436,8 @@ pub struct Shell {
     pub(crate) camera_videos: crate::share_video::Videos,
     /// Whose camera you enlarged to fill the main area; one thing fills it at a time.
     pub(crate) enlarged_camera: Option<UserId>,
+    /// Terminals shared in your call, yours among them (see `terminals.rs`).
+    pub(crate) terminals: crate::terminals::Terminals,
     /// What had the keys before something was enlarged over it (`escape.rs`).
     pub(crate) keys_before_enlarged: Option<FocusHandle>,
     /// Something large is alone in the window, and whether it has the chat beside it
@@ -530,9 +532,11 @@ impl Shell {
             }),
             cx.observe_global::<crate::lifecycle::PutAway>(|this, cx| {
                 this.camera_put_away(*cx.global(), cx);
+                this.terminal_put_away(*cx.global(), cx);
                 this.voice_messages_put_away(cx);
                 this.sight_changed(true, cx);
             }),
+            cx.observe_global::<crate::screen_lock::TellsOfLocks>(|_, cx| cx.notify()),
             cx.subscribe_in(&composer, window, |this, _, _: &EmptyUp, window, cx| {
                 // In a command's form or after its chip, ↑ in an empty field isn't "edit
                 // your last".
@@ -734,6 +738,7 @@ impl Shell {
             your_camera: Default::default(),
             camera_videos: Default::default(),
             enlarged_camera: None,
+            terminals: Default::default(),
             keys_before_enlarged: None,
             only_picture: false,
             chat_beside: false,
@@ -1011,6 +1016,7 @@ impl Shell {
                 self.load_roles_in_voice(cx);
                 self.friends_moved(cx);
                 self.forget_unwatched_videos(cx);
+                self.forget_unwatched_terminals();
                 self.camera_dialog_follows_call(cx);
             }
             Some(ClientEvent::VoiceDisconnected { by, channel_id }) => {
@@ -1068,6 +1074,16 @@ impl Shell {
             Some(ClientEvent::ShareFrame { user_id }) => {
                 return self.share_frame_came(user_id, cx);
             }
+            // Who watches is read while rendering; one that stopped by itself says why.
+            Some(ClientEvent::TerminalChanged) => {
+                self.your_terminal_changed();
+                // About's "Restart to update" waits for it to end.
+                self.redraw_modal(cx);
+            }
+            // Many a second: draws that terminal alone.
+            Some(ClientEvent::TerminalScreen { user_id }) => {
+                return self.terminal_screen_came(user_id, cx);
+            }
             // Your camera's button, tile and voice bar mark are read while rendering; one
             // that stopped by itself says why.
             Some(ClientEvent::CameraChanged) => {
@@ -1122,8 +1138,10 @@ impl Shell {
                     }
                     self.your_share.changed(self.client.screen_share());
                     self.your_camera.changed(self.client.camera());
+                    self.your_terminal_changed();
                     self.camera_dialog_follows_call(cx);
                     self.forget_unwatched_videos(cx);
+                    self.forget_unwatched_terminals();
                 }
             }
         }
@@ -1535,6 +1553,7 @@ impl Shell {
         self.retheme_requests(cx);
         self.retheme_friends(cx);
         self.retheme_activity(cx);
+        self.retheme_terminals(cx);
         cx.notify();
     }
 
@@ -3085,6 +3104,7 @@ impl Render for Shell {
                 let header = self.render_header(cx);
                 let catch_up = self.render_catch_up(cx);
                 let sharing_bar = self.render_sharing_bar(cx);
+                let your_terminal = self.render_your_terminal(cx);
                 let camera_note = self.render_camera_note(cx);
                 let effect_note = self.render_camera_effect_note(cx);
                 let listening_line = self.render_listening_line(cx);
@@ -3092,12 +3112,15 @@ impl Render for Shell {
                 self.follow_your_preview(window);
                 self.catch_up_camera_videos(cx);
                 self.follow_cameras(window);
-                // An enlarged share or camera takes the place of the stage, and the messages
-                // and composer go beside it where there's room (`watch_and_talk.rs`).
-                let enlarged = match self.enlarged_share_here() {
-                    Some(tile) => Some(self.render_enlarged_share(tile, cx)),
-                    None => (self.enlarged_camera_here())
-                        .map(|user| self.render_enlarged_camera(user, cx)),
+                // An enlarged share, camera or terminal takes the place of the stage, and the
+                // messages and composer go beside it where there's room
+                // (`watch_and_talk.rs`).
+                let enlarged = if let Some(tile) = self.enlarged_share_here() {
+                    Some(self.render_enlarged_share(tile, cx))
+                } else if let Some(user) = self.enlarged_camera_here() {
+                    Some(self.render_enlarged_camera(user, cx))
+                } else {
+                    (self.opened_terminal_here()).map(|user| self.render_opened_terminal(user, cx))
                 };
                 // Not drawn behind it either: a camera's one picture is fitted to one place.
                 let stage = match enlarged {
@@ -3174,6 +3197,7 @@ impl Render for Shell {
                             .h_full()
                             .flex()
                             .flex_col()
+                            .children(your_terminal)
                             .children(sharing_bar)
                             .children(camera_note)
                             .children(effect_note)

@@ -131,11 +131,16 @@ impl Shell {
     /// Give the keys back to what had them before a share or camera was enlarged, once
     /// none is, unless something else took them meanwhile.
     pub(crate) fn return_keys(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.keys_before_enlarged.is_none() || self.is_open(Layer::EnlargedShare, cx) {
+        // A terminal keeps them with the chat beside it, to be scrolled with.
+        let large = self.is_open(Layer::EnlargedShare, cx) || self.opened_terminal_here().is_some();
+        if self.keys_before_enlarged.is_none() || large {
             return;
         }
+        // A terminal has them itself; what was drawn last still has it.
+        let in_terminal =
+            (self.terminals.keys.take()).is_some_and(|around| around.contains_focused(window, cx));
         if let Some(before) = self.keys_before_enlarged.take()
-            && self.focus.is_focused(window)
+            && (in_terminal || self.focus.is_focused(window))
         {
             cx.defer_in(window, move |_, window, cx| window.focus(&before, cx));
         }

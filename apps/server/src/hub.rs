@@ -19,6 +19,7 @@ mod calls;
 mod direct;
 mod friends;
 mod rooms;
+mod terminals;
 mod turns;
 mod typing;
 mod voice;
@@ -44,6 +45,7 @@ pub type EncodedFrame = Utf8Bytes;
 
 pub use blocks::Blocks;
 pub use calls::CallEnded;
+pub use terminals::{TerminalRefused, WatchRefused};
 pub use voice::{
     CameraRefused, JoinRefused, MoveRefused, PingReported, SeatChange, SeatChanges, SeatMove,
     SeatRights, VoiceUpdated,
@@ -134,6 +136,8 @@ struct Conn {
     inbox: bool,
     /// Negotiated `voice.host.v1`: can say who moved it, and what it may send.
     voice_host: bool,
+    /// Negotiated `terminal.v1`: may share a terminal in its call, and watch one.
+    terminals: bool,
 }
 
 /// Which of a channel's connections a frame may reach.
@@ -226,6 +230,7 @@ pub struct Registration {
     pub wants_direct_calls: bool,
     pub wants_inbox: bool,
     pub wants_voice_host: bool,
+    pub wants_terminals: bool,
 }
 
 /// What someone chose to show: a status, and maybe a sentence.
@@ -443,6 +448,8 @@ pub struct Hub {
     inner: RwLock<Inner>,
     /// See [`Hub::rights_turn`].
     next_rights_turn: AtomicU64,
+    /// See [`Hub::terminal_turn`].
+    next_terminal_turn: AtomicU64,
     /// Told of every voice seat the media server must follow, when someone listens.
     seat_changes: std::sync::Mutex<Option<SeatChanges>>,
     /// Told of every call in a conversation that ends, when someone listens.
@@ -456,6 +463,7 @@ impl Hub {
             next_id: AtomicU64::new(1),
             inner: RwLock::new(Inner::default()),
             next_rights_turn: AtomicU64::new(1),
+            next_terminal_turn: AtomicU64::new(1),
             seat_changes: Default::default(),
             call_ends: Default::default(),
         }
@@ -501,6 +509,7 @@ impl Hub {
             wants_direct_calls,
             wants_inbox,
             wants_voice_host,
+            wants_terminals,
         } = r;
         let handle = Conn {
             tx: tx.clone(),
@@ -523,6 +532,7 @@ impl Hub {
             direct_calls: wants_direct_calls,
             inbox: wants_inbox,
             voice_host: wants_voice_host,
+            terminals: wants_terminals,
         };
         let mut out = voice::Outbox::default();
         let mut inner = self.write();
@@ -568,6 +578,7 @@ impl Hub {
     }
 
     pub fn unregister(&self, conn: ConnId) {
+        let mut out = voice::Outbox::default();
         let mut inner = self.write();
         if let Some(entry) = inner.conns.remove(&conn) {
             if let Some(conns) = inner.by_user.get_mut(&entry.user) {
@@ -590,7 +601,12 @@ impl Hub {
                     }
                 }
             }
+            // A device that can't be told who watches its terminal doesn't share one, and
+            // one that can't be told it's over doesn't watch.
+            inner.hold_terminals(&mut out);
         }
+        drop(inner);
+        self.finish_voice(out);
     }
 
     /// Encode `frame` once and offer it to every connection subscribed to `channel`.

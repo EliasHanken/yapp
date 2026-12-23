@@ -1083,6 +1083,24 @@ pub fn router(state: AppState) -> Router {
             axum::routing::put(http::start_camera).delete(http::stop_camera),
         )
         .route(
+            "/v1/voice/terminal",
+            axum::routing::put(crate::voice::terminals::http::share)
+                .delete(crate::voice::terminals::http::stop),
+        )
+        .route(
+            "/v1/voice/terminal/shares/{share_id}",
+            axum::routing::put(crate::voice::terminals::http::go_on),
+        )
+        .route(
+            "/v1/voice/terminal/{user_id}/watch",
+            axum::routing::put(crate::voice::terminals::http::watch)
+                .delete(crate::voice::terminals::http::unwatch),
+        )
+        .route(
+            "/v1/voice/terminal/watchers/{user_id}",
+            delete(crate::voice::terminals::http::remove_watcher),
+        )
+        .route(
             "/v1/voice/ping",
             axum::routing::put(http::report_voice_ping),
         )

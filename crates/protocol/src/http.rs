@@ -1550,6 +1550,10 @@ pub struct VoiceStateDto {
     /// whatever they do; left out when not. Older apps show them as muted.
     #[serde(default, skip_serializing_if = "is_false")]
     pub muted_by_staff: bool,
+    /// They share a terminal (`terminal.v1`, see [`crate::terminal`]), beside or without
+    /// `sharing`; left out when not. Ends with the seat, like the others.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub terminal: Option<crate::terminal::TerminalShareDto>,
 }
 
 fn is_false(b: &bool) -> bool {

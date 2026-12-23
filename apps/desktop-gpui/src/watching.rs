@@ -353,6 +353,7 @@ impl Shell {
         // One thing fills the main area at a time.
         if user.is_some() {
             self.enlarged_camera = None;
+            self.terminals.opened = None;
         }
         cx.notify();
     }
@@ -614,6 +615,7 @@ mod tests {
             }),
             camera: false,
             muted_by_staff: false,
+            terminal: None,
         }
     }
 
