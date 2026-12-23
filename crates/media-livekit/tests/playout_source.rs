@@ -13,7 +13,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::Duration;
 
 use livekit::webrtc::native::playout_processing::PlayoutProcessor;
-use livekit::webrtc::native::playout_source::{PlayoutMix, PlayoutSource};
+use livekit::webrtc::native::playout_source::{PlayoutMix, PlayoutSource, PlayoutSourceSlot};
 use livekit::webrtc::peer_connection_factory::native::PeerConnectionFactoryExt as _;
 use livekit::webrtc::prelude::*;
 use peers::{T, received};
@@ -63,10 +63,12 @@ impl Drop for Tone {
     }
 }
 
-struct Panics;
+/// Counts how often it's asked.
+struct Panics(Arc<AtomicUsize>);
 
 impl PlayoutSource for Panics {
     fn fill(&mut self, samples: &mut [i16]) -> bool {
+        self.0.fetch_add(1, Ordering::SeqCst);
         samples.fill(9_000);
         panic!("on purpose");
     }
@@ -136,21 +138,56 @@ fn nothing_plays_while_nobody_is_received() {
     assert!(seen.dropped.load(Ordering::SeqCst));
     assert!(silent(&mixed(&mix, 5)));
 
-    // The last one leaving doesn't take the sound's place away.
+    // The last one leaving cuts it off: whoever comes next doesn't hear the rest.
     mix.set_received(true);
     let (tone, seen) = Tone::new(440.0, 100);
     assert!(slot.set(tone));
+    mixed(&mix, 5);
     mix.set_received(false);
-    assert!(!seen.dropped.load(Ordering::SeqCst));
-    slot.clear();
     assert!(seen.dropped.load(Ordering::SeqCst));
+    mix.set_received(true);
+    assert!(silent(&mixed(&mix, 5)));
 }
 
 #[test]
-fn a_sound_that_panics_is_silent() {
+fn a_sound_that_panics_is_silent_and_asked_no_more() {
     let mix = with_someone();
-    assert!(mix.playout_source().set(Box::new(Panics)));
+    let asked = Arc::<AtomicUsize>::default();
+    assert!(mix.playout_source().set(Box::new(Panics(asked.clone()))));
     assert!(silent(&mixed(&mix, 3)));
+    assert_eq!(asked.load(Ordering::SeqCst), 1);
+}
+
+/// Uses the slot it was in as it goes.
+struct ClearsAsItGoes(PlayoutSourceSlot);
+
+impl PlayoutSource for ClearsAsItGoes {
+    fn fill(&mut self, _: &mut [i16]) -> bool {
+        false
+    }
+}
+
+impl Drop for ClearsAsItGoes {
+    fn drop(&mut self) {
+        self.0.clear();
+    }
+}
+
+#[test]
+fn a_sound_may_use_the_slot_as_it_goes() {
+    let (done, is_done) = std::sync::mpsc::channel();
+    // On a thread of its own: it would hang.
+    std::thread::spawn(move || {
+        let mix = with_someone();
+        let slot = mix.playout_source();
+        let one = || Box::new(ClearsAsItGoes(slot.clone()));
+        assert!(slot.set(one()) && slot.set(one()), "another in its place");
+        slot.clear();
+        assert!(slot.set(one()));
+        mix.set_received(false);
+        done.send(()).unwrap();
+    });
+    is_done.recv_timeout(T).expect("not stuck");
 }
 
 /// Counts the frames of a track that are played.

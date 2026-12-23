@@ -47,8 +47,8 @@ webrtc-sys (C++ glue and its cxx bridges):
   `PlayoutMixer`. So it plays on the call's device and is in the echo canceller's
   reference, and never in what the microphone captured. While nothing is set there is no
   source, and the mix is what it was. libwebrtc plays only while a track is received:
-  without one, setting is refused, and we don't start its playout ourselves. A panic gives
-  silence. `PlayoutMix` is the mixer by itself, for tests. For the soundboard
+  without one, setting is refused, and we don't start its playout ourselves; the last
+  track to end takes the sound with it. A panic gives silence. `PlayoutMix` is the mixer by itself, for tests. For the soundboard
   (`docs/plans/2026-12-22-soundboard.md`).
 - `audio_track.{h,cpp}`: `AudioTrack::set_playout_sink`, which that matching needs.
 - `audio_track.{h,cpp,rs}`: `AudioTrack::set_audio_processing_options`, calling
