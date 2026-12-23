@@ -15,8 +15,8 @@ use std::rc::Rc;
 
 use gpui::{
     Anchor, AnyElement, App, ClickEvent, Context, FocusHandle, InteractiveElement as _,
-    IntoElement as _, KeyBinding, MouseButton, MouseDownEvent, ParentElement as _, Pixels, Point,
-    Styled as _, Window, actions, canvas, div, point, px,
+    IntoElement as _, MouseButton, MouseDownEvent, ParentElement as _, Pixels, Point, Styled as _,
+    Window, actions, canvas, div, point, px,
 };
 
 use super::{Menu, MenuEvent, MenuState, floating};
@@ -30,15 +30,6 @@ actions!(
         ShowMenu
     ]
 );
-
-/// The keys that open a focused row's menu, wherever focus is: a row that has a menu
-/// listens for [`ShowMenu`].
-pub fn bind_keys(cx: &mut App) {
-    cx.bind_keys([
-        KeyBinding::new("shift-f10", ShowMenu, None),
-        KeyBinding::new("menu", ShowMenu, None),
-    ]);
-}
 
 /// How the menu was opened, which says where it shows.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -326,7 +317,7 @@ mod tests {
 
     use super::*;
     use crate::a11y_tree;
-    use crate::ui::menu::{self, MenuItem};
+    use crate::ui::menu::MenuItem;
 
     /// Two rows, each with a menu of two items; what was chosen, and for which row.
     struct Rows {
@@ -403,10 +394,7 @@ mod tests {
     }
 
     fn open(cx: &mut TestAppContext) -> (gpui::Entity<Rows>, &mut VisualTestContext) {
-        cx.update(|cx| {
-            menu::bind_keys(cx);
-            bind_keys(cx);
-        });
+        cx.update(crate::keys::bind_keys);
         let (view, cx) = cx.add_window_view(|_, cx| Rows {
             menu: ContextMenu::new(cx),
             chosen: Vec::new(),

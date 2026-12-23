@@ -666,7 +666,7 @@ mod tests {
     fn a_held_message_is_offered_only_to_those_above_its_author(cx: &mut gpui::TestAppContext) {
         use crate::role_look::tests::a_member;
         use yapp_domain::{ChannelId, Role};
-        cx.update(crate::text_input::bind_keys);
+        cx.update(crate::keys::bind_keys);
         let (rt, client, _dir) = crate::form::testing::offline_client();
         let target = super::super::MembersTarget {
             workspace: WorkspaceId::new(),

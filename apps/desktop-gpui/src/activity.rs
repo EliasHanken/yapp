@@ -18,7 +18,9 @@ mod shell_tests;
 mod tests;
 mod words;
 
-pub(crate) use page::{ActivityEvent, ActivityPage, bind_keys};
+pub(crate) use page::{
+    ActivityEvent, ActivityPage, BottomRow, LIST_CONTEXT, NextRow, OpenRow, PreviousRow, TopRow,
+};
 
 use std::collections::HashSet;
 use std::rc::Rc;
@@ -409,7 +411,7 @@ impl Shell {
     pub(crate) fn render_back_to_activity(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         self.activity_aside().then(|| {
             IconButton::new("back-to-activity", Icon::Previous, "Back to Activity")
-                .shortcut("mod-[")
+                .shortcut(crate::keys::BACK_TO_ACTIVITY.here(cx))
                 .build(&self.theme)
                 .debug_selector(|| "back-to-activity".to_owned())
                 .on_click(cx.listener(|this, _, window, cx| this.back_to_activity(window, cx)))

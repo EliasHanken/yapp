@@ -36,12 +36,15 @@ impl Shell {
             at,
             // Everything an app card shows came with the workspace's apps.
             profile: Fetched::Loading,
+            asking: None,
+            join: Default::default(),
             in_common: None,
             in_common_open: false,
             explained: None,
             setting_roles: None,
             focus,
             return_focus,
+            status: None,
             app: Some(Box::new(app)),
         });
         cx.notify();

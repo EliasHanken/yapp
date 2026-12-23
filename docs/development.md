@@ -1,0 +1,190 @@
+# Setting up and working on YAPP
+
+From nothing to the app open on your screen, signed in as `alice` on a server of your own.
+Then how a normal day of changes goes. Every option is in [running.md](running.md), how we
+work together is in [CONTRIBUTING.md](../CONTRIBUTING.md), and what's where in the code is in
+[architecture.md](architecture.md#where-to-look).
+
+**How well tried is this?** The commands are the ones our scripts and CI use. But nobody
+has walked this page from a clean computer yet, on any system. If you do, please open an issue
+with whatever didn't match.
+
+| | What we know |
+|---|---|
+| **macOS**, Apple silicon | Built and used every day |
+| **Windows 11**, x86-64 | Set up once from new on one PC ([notes](benchmarks/raw/win-markus/results.md)), and used there; CI builds and tests it too |
+| **Linux**, Ubuntu 24.04 | CI builds and tests it and opens the app's window; nobody has used it on a real desktop yet |
+
+Windows on ARM can't build the app: there's no libwebrtc for it.
+
+**Room and time.** Keep at least 25 GB free, which is what one CI run needs; build folders
+grow from there. The first build is the slow one: about 14 minutes for the tests and a release
+build on a fast Windows PC (Ryzen 7 9800X3D). After that, only what you changed is built.
+
+## 1. Install the tools
+
+### macOS
+
+```sh
+xcode-select --install        # Apple's command line tools
+```
+
+Then [rustup](https://rustup.rs) and [Docker Desktop](https://www.docker.com/products/docker-desktop/).
+Start Docker.
+
+### Windows
+
+In PowerShell, or with the installers from each site:
+
+```powershell
+winget install Git.Git
+winget install Rustlang.Rustup
+winget install Docker.DockerDesktop
+winget install Microsoft.VisualStudio.2022.BuildTools
+```
+
+- In the **Visual Studio Installer**, tick **Desktop development with C++**.
+- If rustup asks, choose the **MSVC** toolchain.
+- Start Docker Desktop.
+- Clone to a short path such as `C:\dev\yapp`. Some of libwebrtc's paths are long, and
+  Windows stops at 260 characters unless long paths are turned on.
+
+**From here on, use Git Bash**, which came with Git: open it from the Start menu. Our scripts
+are bash scripts, and in Git Bash every command below is the same as on macOS and Linux. Not
+WSL: it would build the Linux app.
+
+If you prefer PowerShell, `cargo` and `docker` work there as they are. Two things differ:
+
+| In this guide | In PowerShell |
+|---|---|
+| `export NAME=value` | `$env:NAME = "value"` |
+| `scripts/x.sh` | `& "C:\Program Files\Git\bin\bash.exe" scripts/x.sh` |
+
+### Linux (Ubuntu 24.04)
+
+[rustup](https://rustup.rs), [Docker](https://docs.docker.com/engine/install/) with the
+compose plugin, and these packages:
+
+```sh
+sudo apt install git curl jq unzip build-essential pkg-config libssl-dev \
+  libxkbcommon-x11-dev libwayland-dev libx11-xcb-dev libxcb1-dev libfontconfig-dev \
+  libvulkan1 mesa-vulkan-drivers libasound2-dev libglib2.0-dev libx11-dev libxext-dev \
+  libxfixes-dev libxdamage-dev libxrandr-dev libxcomposite-dev libdrm-dev libgbm-dev
+```
+
+You also need **clang 21 or newer**, and Ubuntu 24.04 has 18. Install `clang-21` from
+[apt.llvm.org](https://apt.llvm.org), then tell the build to use it, in every terminal or in
+your shell's profile:
+
+```sh
+export CXX=clang++-21
+```
+
+What CI installs, step by step, is in
+[`linux-desktop-deps/action.yml`](../.github/actions/linux-desktop-deps/action.yml). On
+another distribution, look for the same libraries under its names.
+
+## 2. Get the code and open the app
+
+The same on every system (Windows: in Git Bash).
+
+```sh
+git clone https://github.com/EliasHanken/yapp.git
+cd yapp
+scripts/libwebrtc.sh                                        # voice library, downloaded once
+docker compose -f deployment/compose.dev.yaml up -d --wait  # the database
+cargo build -p yapp-server -p yapp-cli -p yapp-gpui         # the slow one
+scripts/sandbox.sh up                                       # server, demo people, app
+```
+
+YAPP opens, signed in as `alice`, in a workspace called Dev Collective. This is your
+**sandbox**: its own server, database and demo people, on your computer only. Break what you
+like, and `scripts/sandbox.sh reset` deletes it.
+
+Want somebody to talk to? `scripts/sandbox.sh app bob` opens a second window as `bob`.
+
+## If something goes wrong
+
+| What you see | What to do |
+|---|---|
+| `There's no libwebrtc in …` | Run `scripts/libwebrtc.sh`. |
+| `Cannot connect to the Docker daemon`, or `No such container: yapp-dev-postgres-1` | Start Docker, then run the `docker compose` line again. |
+| Windows: an error about `link.exe` | The C++ tools are missing or too old. Install Build Tools 2022 and tick **Desktop development with C++**. |
+| Linux: `clang++ is required …`, or `… is clang 18, but …` | Install clang 21 and set `CXX=clang++-21`. |
+| macOS: it asks for your keychain password after each build | Only outside the sandbox. Start the app with `YAPP_TOKEN_STORE=file`. |
+
+Still stuck? Open an issue with your system, the command and the last lines it printed. Take
+out your user name first if it's in a path.
+
+## Every day
+
+### See your change
+
+```sh
+cargo check -p yapp-gpui      # does it compile? The fastest answer
+scripts/sandbox.sh app        # rebuild the app and open it again
+scripts/sandbox.sh up         # the same, and the server too
+scripts/sandbox.sh down       # stop everything
+```
+
+### Run one test
+
+Tests of the server and the client make their own databases, so Postgres has to run and this
+has to be set:
+
+```sh
+export DATABASE_URL=postgres://yapp:yapp-dev-only@127.0.0.1:55532/yapp
+```
+
+```sh
+cargo test -p yapp-gpui unread                               # the app: tests with "unread" in their name
+cargo test -p yapp-server --test server gateway::            # the server: tests/gateway.rs
+cargo test -p yapp-client-core --test client_core inbox::    # the client: tests/inbox.rs
+cargo test -p yapp-server --lib                              # only what's inside src/
+```
+
+The app's own tests need no database.
+
+### Before a pull request
+
+```sh
+cargo install cargo-deny      # once
+scripts/check.sh              # formatting, lints, licences, every test
+```
+
+It also needs `python3`. **On Windows**, `check.sh` last passed as a whole on 2026-12-15, and
+it has grown since. If a step before `fmt` stops it, run the rest yourself; CI does all of it
+again on your pull request:
+
+```sh
+cargo fmt --all --check
+cargo clippy --workspace --all-targets -- -D warnings
+cargo deny check
+cargo test --workspace
+```
+
+### Try calls, cameras and shares without a real device
+
+These work in debug builds, which is what the sandbox runs. Put them in front of the command:
+`YAPP_TEST_CAMERA=1 scripts/sandbox.sh app`.
+
+| Switch | What you get |
+|---|---|
+| `YAPP_TEST_MICROPHONE=1` | Voice messages record a made-up sound |
+| `YAPP_TEST_CAMERA=1` | A drawn camera, and calls that open no microphone or speakers |
+| `YAPP_TEST_SCREEN=1` | Drawn screens to share, never your own |
+
+Each has more values, for a device that's missing, busy or refused:
+[running.md](running.md#desktop-app). Sound in calls also needs a media server:
+[running.md](running.md#voice-audio).
+
+### Where the logs are
+
+- The sandbox's server: `target/sandbox/server.log`.
+- The sandbox's app: `target/sandbox/app-alice.log`, or the other person's name.
+- Started by hand, both write to the terminal. `RUST_LOG=debug` says more.
+
+### Free some disk
+
+`cargo clean` deletes everything that was built, and the next build is slow again. On macOS,
+`scripts/clean-dev.sh` shows what can go and asks first.

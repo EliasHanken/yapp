@@ -411,6 +411,7 @@ impl Shell {
         {
             self.row_cursor = None;
         }
+        self.quick_reactions.leave(ComposeTarget::Thread);
         // Its list goes without a blur to say so.
         if self.rows_focused == Some(ComposeTarget::Thread) {
             self.rows_focused = None;
@@ -629,8 +630,8 @@ impl Shell {
                     .child(
                         list(
                             state,
-                            cx.processor(|this, ix, _window, cx| {
-                                this.render_moving_row(ComposeTarget::Thread, ix, cx)
+                            cx.processor(|this, ix, window, cx| {
+                                this.render_moving_row(ComposeTarget::Thread, ix, window, cx)
                             }),
                         )
                         .flex_1()

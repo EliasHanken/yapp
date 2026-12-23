@@ -63,7 +63,7 @@ fn page(
         .block_on(ClientHandle::open_offline(&db, UserId::new()))
         .unwrap();
     let handle = rt.handle().clone();
-    cx.update(crate::form::bind_keys);
+    cx.update(crate::keys::bind_keys);
     let (view, cx) = cx.add_window_view(move |_, _| {
         let friends = (WorkspaceId::new(), "Friends".into());
         let mut page = AppsPage::new(handle, client, Theme::load(false), friends);

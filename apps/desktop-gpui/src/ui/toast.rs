@@ -24,9 +24,6 @@ const SHOWN_FOR: Duration = Duration::from_secs(4);
 /// With an Undo, a little longer.
 const UNDO_SHOWN_FOR: Duration = Duration::from_secs(7);
 
-/// The shortcut for Undo.
-pub const UNDO_KEYS: &str = "mod-z";
-
 /// What Undo does, on the view `V` that showed the toast.
 pub type OnUndo<V> = Rc<dyn Fn(&mut V, &mut Window, &mut Context<V>)>;
 
@@ -171,7 +168,10 @@ pub fn toast(
                     .on_click(on_undo)
                     .child("Undo"),
             )
-            .child(tooltip::keys_hint(shortcut::label(UNDO_KEYS).into(), t))
+            .child(tooltip::keys_hint(
+                shortcut::label(crate::keys::UNDO.shown()).into(),
+                t,
+            ))
         })
 }
 

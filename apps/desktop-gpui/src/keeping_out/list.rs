@@ -223,6 +223,28 @@ mod tests {
     use yapp_protocol::http::UserDto;
 
     use super::*;
+    use crate::shell::{ModalKind, Shell};
+
+    impl Shell {
+        /// `people` are kept out, in the list of them if it's open, as if the server had
+        /// said so.
+        pub(crate) fn pretend_kept_out(&mut self, people: Vec<UserDto>, cx: &mut Context<Self>) {
+            let ban = |user| ChannelBanDto {
+                user,
+                banned_by: None,
+                reason: "spam".into(),
+                at: OffsetDateTime::UNIX_EPOCH,
+                until: None,
+            };
+            if let Some(list) = self.modal_view::<KeptOutList>(ModalKind::KeptOut) {
+                list.update(cx, |list, cx| {
+                    list.bans = Remote::Loaded(people.into_iter().map(ban).collect());
+                    list.error = None;
+                    cx.notify();
+                });
+            }
+        }
+    }
 
     #[test]
     fn a_row_says_until_when_by_whom_and_why() {

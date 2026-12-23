@@ -13,8 +13,8 @@ mod toolbar;
 
 use gpui::{
     AnyElement, Context, Div, FontWeight, InteractiveElement as _, IntoElement as _, MouseButton,
-    ParentElement as _, Role, SharedString, StatefulInteractiveElement as _, Styled as _, div,
-    prelude::FluentBuilder as _, px, relative,
+    ParentElement as _, Role, SharedString, StatefulInteractiveElement as _, Styled as _, Window,
+    div, prelude::FluentBuilder as _, px, relative,
 };
 use yapp_client_core::cache::{DeliveryState, MessageView};
 use yapp_client_core::format;
@@ -22,14 +22,15 @@ use yapp_protocol::forward::ForwardedDto;
 use yapp_protocol::interactions::ComponentDto;
 
 pub(crate) use cursor::RowCursor;
-pub(crate) use keyboard::{COMPOSER_KIND, FocusRows, keys_hint};
+pub(crate) use keyboard::{
+    COMPOSER_KIND, EditRow, FirstRow, FocusRows, LastRow, LeaveRows, OpenRow, PlayRow, ReactAgain,
+    RowAuthor, RowDown, RowMore, RowUp, keys_hint,
+};
 pub(crate) use model::RowActions;
-pub(crate) use toolbar::RowMenu;
-
-pub fn bind_keys(cx: &mut gpui::App) {
-    toolbar::bind_keys(cx);
-    keyboard::bind_keys(cx);
-}
+pub(crate) use toolbar::{
+    DeleteMessage, LIST_CONTEXT, PinMessage, ReactToMessage, ReplyToMessage, RowMenu, SaveMessage,
+    ThreadOnMessage,
+};
 
 use crate::composer::ComposeTarget;
 use crate::form;
@@ -56,6 +57,7 @@ impl Shell {
         &mut self,
         pane: ComposeTarget,
         ix: usize,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let t = self.theme;
@@ -125,7 +127,7 @@ impl Shell {
         let reactions = (!collapsed)
             .then(|| self.render_reactions(pane, &row, cx))
             .flatten();
-        let quick_reactions = self.render_quick_reactions(&row, cx);
+        let quick_reactions = self.render_quick_reactions(pane, &row, window, cx);
         let components = (!collapsed && !being_edited)
             .then(|| self.render_components(&row, cx))
             .flatten();
@@ -228,6 +230,7 @@ impl Shell {
             || being_edited
             || keyboard_on
             || self.over_toolbar == Some(local_id)
+            || self.quick_reactions.is_under(pane, local_id)
             || self.row_menu_open_on(local_id)
             || self.person_menu.target().is_some_and(|m| m.place == author);
         div()
