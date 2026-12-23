@@ -760,6 +760,37 @@ async fn what_someone_may_do_in_a_call_follows_the_channel(pool: PgPool) {
     assert_eq!(moved["people"][0]["outcome"], "cannot_join", "{moved}");
 }
 
+/// Keeping order in a room doesn't take being let into its call.
+#[sqlx::test(migrations = "./migrations")]
+async fn a_moderator_who_may_not_join_still_disconnects(pool: PgPool) {
+    let crew = Crew::new(pool).await;
+    let (c, alice, bob_id) = (&crew.c, &crew.alice, crew.bob_id);
+    let (_, miras) = c.joined("mira", c.s.ws_a, "moderator").await;
+    let lounge = c.room(alice, c.s.ws_a, "lounge", "public").await;
+    let studio = c.room(alice, c.s.ws_a, "studio", "public").await;
+    crew.bob_gets(crew.raids).await;
+    c.set_access(alice, lounge, only(ChannelUse::Join, &[crew.raids]))
+        .await;
+    let _bobs = c.gateway_with(&crew.bob, OLDER).await;
+    c.sit(&crew.bob, lounge).await;
+    // Moving is still between rooms you may join yourself.
+    let path = format!("/v1/channels/{lounge}/voice/move");
+    let over = json!({ "to": studio, "user_ids": [bob_id] });
+    let r = c.ask(&miras, Method::POST, &path, &over).await;
+    assert_eq!(r.status(), GONE);
+    assert!(c.seat(lounge, bob_id).is_some());
+    let path = format!("/v1/channels/{lounge}/voice/{bob_id}");
+    let r = c.ask(&miras, Method::DELETE, &path, &json!({})).await;
+    assert_eq!(r.status(), DONE);
+    assert!(c.seat(lounge, bob_id).is_none());
+    // A room she can't see is as unknown as one that isn't there.
+    c.set_access(alice, lounge, closed_to(&[crew.raids])).await;
+    c.sit(&crew.bob, lounge).await;
+    let r = c.ask(&miras, Method::DELETE, &path, &json!({})).await;
+    assert_eq!(r.status(), GONE);
+    assert!(c.seat(lounge, bob_id).is_some());
+}
+
 /// An app's bot is let in and held as a person is; a webhook posts where it was made to.
 #[sqlx::test(migrations = "./migrations")]
 async fn bots_go_by_the_same_and_a_webhook_stays(pool: PgPool) {
