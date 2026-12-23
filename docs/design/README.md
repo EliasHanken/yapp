@@ -138,7 +138,9 @@ mockup's colour keeps its other jobs:
   you're here waits for "Show new", or for you to look at another window.
 - Catch up deals what's unread one conversation at a time, people first. It's a button you
   choose, never how the app opens, and has no streaks or scores. Nothing dealt counts as
-  read before you say Done.
+  read before you say Done, or answer. Its letters are keys on the strip only, once per
+  press; after a reply the caret stays in the message box, and Escape goes to the strip.
+  "All caught up" is never said while something new waits.
 - The Friends page sorts by what people are up for: in a room you can drop in on, around,
   away. Drop in opens a microphone, so it goes by `ui::steady`. A wave makes no sound and
   no notification, rests until it's answered, and isn't passed on to someone who set Do

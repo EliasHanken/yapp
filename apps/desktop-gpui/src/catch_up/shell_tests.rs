@@ -1,8 +1,10 @@
 //! Catching up in the shell: what's dealt, by key, and that nothing is read before you're
 //! done with it.
 
-use gpui::TestAppContext;
+use gpui::{KeyDownEvent, Keystroke, TestAppContext};
+use yapp_client_core::ClientEvent;
 use yapp_domain::{ChannelId, Role as WorkspaceRole};
+use yapp_protocol::http::UserDto;
 
 use crate::a11y_tree;
 use crate::shell_fixture::{Opened, message, open, person, seq, workspace};
@@ -44,6 +46,8 @@ fn behind(cx: &mut TestAppContext) -> (Opened<'_>, [ChannelId; 4]) {
     (o, ids)
 }
 
+const STARTS: [&str; 3] = ["Catch up,", "All caught up", "Something new"];
+
 /// What the strip says, or the end.
 fn says(o: &mut Opened<'_>) -> Option<String> {
     let tree = a11y_tree::tree(o.cx);
@@ -54,7 +58,7 @@ fn says(o: &mut Opened<'_>) -> Option<String> {
             .filter_map(|n| n.label.clone());
         labels
             .into_iter()
-            .find(|l| l.starts_with("Catch up,") || l.starts_with("All caught up"))
+            .find(|l| STARTS.iter().any(|start| l.starts_with(start)))
     });
     said.into_iter().flatten().next()
 }
@@ -65,6 +69,29 @@ fn open_now(o: &mut Opened<'_>) -> Option<ChannelId> {
 
 fn unread(o: &mut Opened<'_>, channel: ChannelId) -> u32 {
     o.shell(|s, _, _| s.client.unread(channel).expect("counted"))
+}
+
+fn draft(o: &mut Opened<'_>) -> String {
+    o.shell(|s, _, cx| s.composer.input.read(cx).text().to_owned())
+}
+
+/// `who` says something in `channel`, as its message number `n`.
+fn says_there(o: &mut Opened<'_>, channel: ChannelId, n: i64, who: &UserDto) {
+    let cache = o.cache.clone();
+    let said = message(channel, n, who, "and another thing");
+    o.rt.block_on(async { cache.apply_messages(vec![said]).await })
+        .expect("kept");
+    let changed = ClientEvent::MessagesChanged {
+        channel_id: channel,
+    };
+    o.shell(|s, _, cx| s.on_event(Some(changed), cx));
+}
+
+fn you(o: &mut Opened<'_>) -> UserDto {
+    UserDto {
+        id: o.shell(|s, _, _| s.client.user_id()),
+        ..person("You")
+    }
 }
 
 fn begin(o: &mut Opened<'_>) {
@@ -126,8 +153,8 @@ fn the_keys_are_letters_again_in_the_message_box(cx: &mut TestAppContext) {
     begin(&mut o);
     o.press("r");
     o.cx.simulate_input("mel");
-    let draft = o.shell(|s, _, cx| s.composer.input.read(cx).text().to_owned());
-    assert_eq!((draft.as_str(), open_now(&mut o)), ("mel", Some(dinner)));
+    assert_eq!(draft(&mut o), "mel");
+    assert_eq!(open_now(&mut o), Some(dinner));
     // Escape goes back to the strip, and from there out of it.
     o.press("escape");
     assert!(says(&mut o).is_some());
@@ -156,4 +183,120 @@ fn space_is_the_strips_until_a_button_has_the_keys(cx: &mut TestAppContext) {
     o.tab_to("Later");
     o.press("space");
     assert_eq!(open_now(&mut o), Some(music));
+}
+
+/// What you write next is words too, not commands.
+#[gpui::test]
+fn sending_a_reply_keeps_the_caret_in_the_box(cx: &mut TestAppContext) {
+    let (mut o, [_, _, _, dinner]) = behind(cx);
+    begin(&mut o);
+    o.press("r");
+    o.cx.simulate_input("count me in");
+    o.press("enter");
+    assert_eq!(draft(&mut o), "", "sent");
+    o.cx.simulate_input("me too");
+    assert_eq!(draft(&mut o), "me too");
+    assert_eq!(open_now(&mut o), Some(dinner));
+    o.press("escape");
+    o.press("l");
+    assert_ne!(open_now(&mut o), Some(dinner), "the strip's again");
+}
+
+#[gpui::test]
+fn a_key_held_down_does_it_once(cx: &mut TestAppContext) {
+    for key in ["e", "l", "m"] {
+        let (mut o, [_, music, ..]) = behind(cx);
+        begin(&mut o);
+        o.cx.simulate_keystrokes(key);
+        for _ in 0..3 {
+            let keystroke = Keystroke::parse(key).expect("a key");
+            o.cx.simulate_event(KeyDownEvent {
+                keystroke,
+                is_held: true,
+                prefer_character_input: false,
+            });
+        }
+        o.run_jobs();
+        assert_eq!(open_now(&mut o), Some(music), "{key}");
+        assert_eq!(unread(&mut o, music), 7, "{key}");
+        assert!(
+            says(&mut o).is_some_and(|s| s.starts_with("Catch up, 2 of 2")),
+            "{key}"
+        );
+    }
+}
+
+/// Your own message reads what came before it, so there's nothing left to come back to.
+#[gpui::test]
+fn one_you_answered_isnt_said_to_wait(cx: &mut TestAppContext) {
+    let (mut o, [_, _, _, dinner]) = behind(cx);
+    begin(&mut o);
+    let you = you(&mut o);
+    says_there(&mut o, dinner, 6, &you);
+    assert_eq!(unread(&mut o, dinner), 0);
+    o.press("l");
+    o.press("e");
+    let end = says(&mut o).expect("the end");
+    assert!(end.starts_with("All caught up."), "{end}");
+    assert!(!end.contains("later"), "{end}");
+}
+
+#[gpui::test]
+fn one_left_and_then_read_elsewhere_doesnt_wait_either(cx: &mut TestAppContext) {
+    let (mut o, [_, _, _, dinner]) = behind(cx);
+    begin(&mut o);
+    o.press("l");
+    o.press("e");
+    assert!(says(&mut o).is_some_and(|s| s.contains("One waits for later")));
+    o.shell(|s, _, cx| s.mark_channel_read(dinner, cx));
+    assert!(o.until(|s| s.unread_of(dinner) == 0));
+    o.cx.run_until_parked();
+    let end = says(&mut o).expect("the end");
+    assert!(!end.contains("later"), "{end}");
+}
+
+#[gpui::test]
+fn what_came_meanwhile_is_dealt_before_its_said_to_be_all(cx: &mut TestAppContext) {
+    let (mut o, [general, music, plans, dinner]) = behind(cx);
+    let mira = person("Mira");
+    begin(&mut o);
+    o.press("e");
+    assert!(o.until(|s| s.unread_of(dinner) == 0));
+    // Again where you were done, somewhere new, and in the muted one.
+    says_there(&mut o, dinner, 6, &mira);
+    says_there(&mut o, general, 4, &mira);
+    says_there(&mut o, plans, 5, &mira);
+    o.press("e");
+    assert_eq!(open_now(&mut o), Some(general));
+    assert!(says(&mut o).is_some_and(|s| s.starts_with("Catch up, 3 of 4: #general, 1 new")));
+    o.press("e");
+    assert_eq!(open_now(&mut o), Some(dinner));
+    o.press("e");
+    let end = says(&mut o).expect("the end");
+    assert!(end.starts_with("All caught up."), "{end}");
+    // Nothing of what you were just done with comes back.
+    assert!(o.until(|s| {
+        [general, music, dinner]
+            .iter()
+            .all(|&c| s.unread_of(c) == 0)
+    }));
+    o.cx.run_until_parked();
+    assert_eq!(says(&mut o), Some(end));
+}
+
+/// The end stays on screen for as long as you like, so it can't go on saying it's all.
+#[gpui::test]
+fn the_end_says_so_when_something_new_comes(cx: &mut TestAppContext) {
+    let (mut o, [_, music, ..]) = behind(cx);
+    begin(&mut o);
+    o.press("e");
+    o.press("e");
+    assert!(o.until(|s| s.unread_of(music) == 0));
+    says_there(&mut o, music, 11, &person("Mira"));
+    let end = says(&mut o);
+    assert_eq!(end.as_deref(), Some("Something new came in."));
+    o.tab_to("Go on");
+    o.press("enter");
+    assert_eq!(open_now(&mut o), Some(music));
+    assert!(says(&mut o).is_some_and(|s| s.starts_with("Catch up, 3 of 3: #music, 1 new")));
 }

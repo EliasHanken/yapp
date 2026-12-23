@@ -1,8 +1,10 @@
 //! Catch up: what's unread, one conversation at a time (idea 19). A button you choose,
 //! never how the app opens. Each is the channel itself, at its first new message, with a
 //! strip over it: Done (E), Reply (R), Later (L), Mute (M), and Space reads on. Until
-//! you're done with one it stays unread, however far you read; Later leaves it so. At the
-//! end it says so, and that's that: no streaks and no scores.
+//! you're done with one it stays unread, however far you read; Later leaves it so. After a
+//! reply the caret stays in the message box, and Escape goes back to the strip. Before the
+//! end it looks again at what came meanwhile; then it says so, and that's that: no streaks
+//! and no scores.
 //!
 //! `catching_up.rs` is the other half: reading on in a channel you opened yourself.
 
@@ -13,13 +15,12 @@ mod shell_tests;
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     AnyElement, App, Context, Div, FocusHandle, InteractiveElement as _, IntoElement as _,
-    KeyBinding, ParentElement as _, Role, SharedString, Stateful, StatefulInteractiveElement as _,
-    Styled as _, Window, actions, div, px,
+    KeyBinding, KeyDownEvent, ParentElement as _, Role, SharedString, Stateful,
+    StatefulInteractiveElement as _, Styled as _, Window, actions, div, px,
 };
-use yapp_domain::ChannelId;
+use yapp_domain::{ChannelId, Seq};
 
 use crate::channel_menu::MuteFor;
-use crate::composer::ComposeTarget;
 use crate::icons::Icon;
 use crate::shell::Shell;
 use crate::small_moves::dealing;
@@ -27,15 +28,11 @@ use crate::theme::Theme;
 use crate::ui::button::{ghost_button, primary_button, secondary_button};
 use crate::ui::empty_state::{empty_state, moves_row};
 use crate::ui::icon_button::IconButton;
-use deck::{Deck, Waiting, order};
+use deck::{Deck, Stands, Waiting, order};
 
 actions!(
     yapp_catch_up,
     [
-        Done,
-        Reply,
-        Later,
-        Mute,
         /// A screen further.
         ReadOn,
         /// A screen back.
@@ -54,10 +51,6 @@ const A_SCREEN: f32 = 0.85;
 pub(crate) fn bind_keys(cx: &mut App) {
     let here = Some(CONTEXT);
     cx.bind_keys([
-        KeyBinding::new("e", Done, here),
-        KeyBinding::new("r", Reply, here),
-        KeyBinding::new("l", Later, here),
-        KeyBinding::new("m", Mute, here),
         KeyBinding::new("space", ReadOn, here),
         KeyBinding::new("pagedown", ReadOn, here),
         KeyBinding::new("shift-space", ReadBack, here),
@@ -154,12 +147,40 @@ impl Shell {
         }
     }
 
-    /// Leave this one, and deal the next that's still unread.
-    fn deal_next(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    /// Leave this one, which `stood` so before you did anything with it, and deal the next
+    /// that's still unread.
+    fn deal_next(&mut self, stood: Stands, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(mut deck) = self.catch_up.deck.take() {
-            deck.next(|channel| self.unread_of(channel) > 0);
+            deck.next(stood, |channel| self.still_unread(channel));
+            if deck.finished() {
+                deck.deal_too(self.news(&deck));
+            }
             self.deal(deck, window, cx);
         }
+    }
+
+    /// From the end, on with what came meanwhile, if anything did.
+    fn go_on(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(mut deck) = self.catch_up.deck.take() {
+            deck.deal_too(self.news(&deck));
+            self.deal(deck, window, cx);
+        }
+    }
+
+    /// What's unread and wasn't dealt, or has more since it was.
+    fn news(&self, deck: &Deck) -> Vec<ChannelId> {
+        let unread = self.unread_in_order().into_iter();
+        unread
+            .filter(|&channel| deck.is_news(channel, self.stands(channel)))
+            .collect()
+    }
+
+    /// Both as they are now, which the sidebar may be a moment behind. The mark is read
+    /// first: should it move in between, what's unread has moved too.
+    fn stands(&self, channel: ChannelId) -> Stands {
+        let read = self.client.read_up_to(channel).unwrap_or(Seq::ZERO);
+        let unread = self.client.unread(channel).unwrap_or(0);
+        Stands { read, unread }
     }
 
     fn dealt(&self) -> Option<ChannelId> {
@@ -170,36 +191,49 @@ impl Shell {
         let Some(channel) = self.dealt() else {
             return;
         };
+        let stood = self.stands(channel);
         self.kept_unread = None;
         self.mark_channel_read(channel, cx);
-        self.deal_next(window, cx);
+        self.deal_next(stood, window, cx);
     }
 
     fn later(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(deck) = self.catch_up.deck.as_mut() {
+        let Some(channel) = self.dealt() else {
+            return;
+        };
+        let stood = self.stands(channel);
+        // Having answered, you've read it: there's nothing left to come back to.
+        if let Some(deck) = self.catch_up.deck.as_mut().filter(|_| stood.unread > 0) {
             deck.put_by();
-            self.deal_next(window, cx);
         }
+        self.deal_next(stood, window, cx);
     }
 
     /// Mute it until unmuted; a toast offers Undo.
     fn mute_it(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(channel) = self.dealt() {
+            let stood = self.stands(channel);
             self.mute_channel(channel, MuteFor::Unmuted, cx);
-            self.deal_next(window, cx);
+            self.deal_next(stood, window, cx);
         }
     }
 
-    /// A message was sent to the channel dealt: the keys go back to the strip, where E
-    /// goes on.
-    pub(crate) fn replied_while_catching_up(
-        &mut self,
-        target: ComposeTarget,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if target == ComposeTarget::Channel && self.dealt().is_some() {
-            window.focus(&self.catch_up.focus, cx);
+    /// The strip's letters. Not actions: those don't tell a key held down from one pressed,
+    /// and E held down would be done with one conversation after another.
+    fn strip_key(&mut self, ev: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let does: fn(&mut Self, &mut Window, &mut Context<Self>) = match &*ev.keystroke.key {
+            "e" => Self::done_with_it,
+            "r" => |this, window, cx| this.focus_composer(window, cx),
+            "l" => Self::later,
+            "m" => Self::mute_it,
+            _ => return,
+        };
+        if ev.keystroke.modifiers.modified() {
+            return;
+        }
+        cx.stop_propagation();
+        if !ev.is_held {
+            does(self, window, cx);
         }
     }
 
@@ -287,12 +321,7 @@ impl Shell {
                 .aria_description("E done, R reply, L later, M mute, Space reads on")
                 .key_context(CONTEXT)
                 .track_focus(&self.catch_up.focus)
-                .on_action(cx.listener(|this, _: &Done, window, cx| this.done_with_it(window, cx)))
-                .on_action(cx.listener(|this, _: &Reply, window, cx| {
-                    this.focus_composer(window, cx);
-                }))
-                .on_action(cx.listener(|this, _: &Later, window, cx| this.later(window, cx)))
-                .on_action(cx.listener(|this, _: &Mute, window, cx| this.mute_it(window, cx)))
+                .on_key_down(cx.listener(Self::strip_key))
                 .on_action(
                     cx.listener(|this, _: &ReadOn, window, cx| this.read_on(1.0, window, cx)),
                 )
@@ -343,11 +372,18 @@ impl Shell {
         )
     }
 
+    fn still_unread(&self, channel: ChannelId) -> bool {
+        self.unread_of(channel) > 0
+    }
+
     /// The end, in the main area.
     pub(crate) fn render_caught_up(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let t = self.theme;
         let deck = self.catch_up.deck.as_ref().filter(|deck| deck.finished())?;
-        let left = match deck.left() {
+        if !self.news(deck).is_empty() {
+            return Some(self.render_something_new(cx));
+        }
+        let left = match deck.left(|channel| self.still_unread(channel)) {
             0 => None,
             1 => Some("One waits for later, as unread as it was.".to_owned()),
             n => Some(format!("{n} wait for later, as unread as they were.")),
@@ -357,7 +393,8 @@ impl Shell {
         let again = left.is_some().then(|| {
             secondary_button("caught-up-again", "Look at those now", &t).on_click(cx.listener(
                 |this, _, window, cx| {
-                    let again = this.catch_up.deck.take().and_then(Deck::again);
+                    let deck = this.catch_up.deck.take();
+                    let again = deck.and_then(|d| d.again(|c| this.still_unread(c)));
                     if let Some(deck) = again {
                         this.deal(deck, window, cx);
                     }
@@ -390,5 +427,26 @@ impl Shell {
                 )
                 .into_any_element(),
         )
+    }
+
+    /// Where the end was, once more came in: it isn't all any more.
+    fn render_something_new(&self, cx: &mut Context<Self>) -> AnyElement {
+        let t = self.theme;
+        const TITLE: &str = "Something new came in";
+        let go_on = primary_button("caught-up-go-on", "Go on", true, &t)
+            .on_click(cx.listener(|this, _, window, cx| this.go_on(window, cx)));
+        let back = secondary_button("caught-up-back", "Back to where you were", &t)
+            .on_click(cx.listener(|this, _, window, cx| this.back_to_where_it_began(window, cx)));
+        div()
+            .id("caught-up")
+            .role(Role::Status)
+            .aria_label(format!("{TITLE}."))
+            .track_focus(&self.catch_up.focus)
+            .size_full()
+            .flex()
+            .child(
+                empty_state(Icon::NewMessage, TITLE, None, &t).children(moves_row([go_on, back])),
+            )
+            .into_any_element()
     }
 }
