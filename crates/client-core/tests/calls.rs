@@ -141,6 +141,8 @@ struct FakeEngine {
     stats: Arc<Stats>,
     /// While set, offers and answers for a direct connection aren't ready.
     slow_direct: Arc<AtomicBool>,
+    /// Whether the other person is on their way into the room still.
+    on_their_way: direct::OnTheirWay,
 }
 
 /// What the fake's calls measure, and how often they were asked.
@@ -239,6 +241,7 @@ impl CallEngine for FakeEngine {
                 switches_finish: self.switches_finish.clone(),
                 stats: self.stats.clone(),
                 slow_direct: self.slow_direct.clone(),
+                on_their_way: self.on_their_way.clone(),
             });
             Ok(Connected {
                 call,
@@ -258,6 +261,7 @@ struct FakeCall {
     switches_finish: Arc<Notify>,
     stats: Arc<Stats>,
     slow_direct: Arc<AtomicBool>,
+    on_their_way: direct::OnTheirWay,
 }
 
 impl Call for FakeCall {

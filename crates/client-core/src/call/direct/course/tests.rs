@@ -17,6 +17,7 @@ fn call(them: UserId) -> Situation {
         room: Some(room(1)),
         them: Some(them),
         up: true,
+        away: false,
     }
 }
 
@@ -187,6 +188,7 @@ fn the_call_ending_mid_setup_leaves_nothing_of_it() {
         room: None,
         them: None,
         up: false,
+        away: false,
     };
     assert_eq!(a.follow(left, now), [Do::Close]);
     assert_eq!(a.failed(the_try, Unmade::Failed, now), []);
@@ -254,6 +256,7 @@ fn an_offer_is_taken_once_and_an_answer_once() {
             room: None,
             them: None,
             up: false,
+            away: false,
         },
         now,
     );
@@ -370,4 +373,37 @@ fn the_waits_have_an_end() {
     assert_eq!(wait_after(2), FIRST_WAIT * 2);
     assert_eq!(wait_after(30), LONGEST_WAIT);
     assert_eq!(wait_after(u32::MAX), LONGEST_WAIT);
+}
+
+/// As this device hears when its connection to the server is back.
+#[test]
+fn what_is_still_offered_starts_nothing_again_that_is_there() {
+    let now = Instant::now();
+    let (mut a, _, at) = listening(now);
+    assert_eq!(a.still_offered(room(1), at), []);
+    assert_eq!(a.withdrawn(room(1)), [Do::Close]);
+    // One that had missed it begins.
+    the_offer(a.still_offered(room(1), at));
+}
+
+#[test]
+fn an_offer_waits_until_the_room_is_back_and_the_latest_counts() {
+    let now = Instant::now();
+    let (low, high) = two();
+    let (mut b, _) = offered(high, low, now);
+    b.signal(room(1), low, offer(1), now);
+    b.news(DirectTry(1), DirectNews::Works, now);
+    let away = Situation {
+        away: true,
+        ..call(low)
+    };
+    assert_eq!(b.follow(away, now), []);
+    assert_eq!(b.signal(room(1), low, offer(2), now), []);
+    assert_eq!(b.signal(room(1), low, offer(3), now), []);
+    let acts = b.follow(call(low), now);
+    assert!(
+        matches!(&acts[..], [Do::Close, Do::Answer(DirectTry(2), id, ..)] if *id == SignalId::of(3)),
+        "{acts:?}"
+    );
+    assert_eq!(b.follow(call(low), now), [], "once");
 }

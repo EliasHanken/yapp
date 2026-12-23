@@ -141,6 +141,44 @@ impl Hub {
         self.finish_voice(out);
     }
 
+    /// `user` has a new seat in `channel`'s call: whoever was offered a direct connection
+    /// with the one before, and none with this one, is told it's over.
+    pub fn settle_direct(&self, user: UserId, channel: ChannelId) {
+        let mut out = Outbox::default();
+        {
+            let mut inner = self.write();
+            let Some(peer) = inner.seats.settle_direct(user, channel) else {
+                return;
+            };
+            let withdrawn = ServerFrame::CallDirect {
+                channel_id: channel,
+                direct: DirectOffer::Withdrawn,
+            };
+            inner.tell_direct(&mut out, peer, &withdrawn);
+        }
+        self.finish_voice(out);
+    }
+
+    /// `user`'s device `session` just connected: what it was told of a direct connection
+    /// may have been lost, so it's told how that stands. One that was offered none hears
+    /// nothing.
+    pub fn tell_direct_again(&self, user: UserId, session: SessionId) {
+        let mut out = Outbox::default();
+        {
+            let inner = self.read();
+            let Some((channel_id, stands)) = inner.seats.direct_word(user, session) else {
+                return;
+            };
+            let direct = match stands {
+                true => DirectOffer::StillOffered,
+                false => DirectOffer::Withdrawn,
+            };
+            let frame = ServerFrame::CallDirect { channel_id, direct };
+            inner.tell_direct(&mut out, (user, session), &frame);
+        }
+        self.finish_voice(out);
+    }
+
     /// Send `frame` from `session`, the device holding `user`'s seat in `channel`'s
     /// call, to the device holding `to`'s seat there, on its connections that speak
     /// `calls.direct.v1`, and to nothing else. Decided again and queued under one lock:

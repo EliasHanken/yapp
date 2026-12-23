@@ -21,6 +21,8 @@ struct State {
     holding_downstream: tokio::sync::watch::Sender<bool>,
     accepting: AtomicBool,
     conns: Mutex<Vec<CancellationToken>>,
+    /// All that clients sent.
+    asked: std::sync::Mutex<Vec<u8>>,
 }
 
 impl FaultProxy {
@@ -32,6 +34,7 @@ impl FaultProxy {
             holding_downstream: tokio::sync::watch::Sender::new(false),
             accepting: AtomicBool::new(true),
             conns: Mutex::new(Vec::new()),
+            asked: Default::default(),
         });
         let st = state.clone();
         tokio::spawn(async move {
@@ -68,6 +71,13 @@ impl FaultProxy {
         self.addr
     }
 
+    /// How often clients sent `text`, such as a request's method and path.
+    pub fn asked_for(&self, text: &str) -> usize {
+        let asked = self.state.asked.lock().unwrap();
+        let text = text.as_bytes();
+        asked.windows(text.len()).filter(|w| *w == text).count()
+    }
+
     /// Drop every open connection.
     pub async fn cut_all(&self) {
         for t in self.state.conns.lock().await.drain(..) {
@@ -102,6 +112,7 @@ async fn pipe(client: TcpStream, server: TcpStream, token: CancellationToken, st
                 Ok(0) | Err(_) => return,
                 Ok(n) => n,
             };
+            st.asked.lock().unwrap().extend(&buf[..n]);
             if sw.write_all(&buf[..n]).await.is_err() {
                 return;
             }

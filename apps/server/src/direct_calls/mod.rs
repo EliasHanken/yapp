@@ -9,18 +9,22 @@
 //! It then carries the two devices' signals to each other and to nothing else
 //! ([`signal`]), reading the rule again each time, so a block, a changed setting or an
 //! ended friendship stops them at once. Offers and signals count against one limit per
-//! person, so neither rejoining nor signalling can flood the other device. A signal is opaque here: never parsed, stored
-//! or logged.
+//! person, so neither rejoining nor signalling can flood the other device. A signal is
+//! opaque here: never parsed, stored or logged.
 //!
 //! An offer stands until one of the two seats goes or the rule stops holding. A change
 //! that may end the rule looks again ([`recheck`]): someone's choice, or a friendship that
-//! ended. If it did, both seats are told (`withdrawn`) and close their connection. A block
-//! needs none of that: it ends the call.
+//! ended. If it did, both seats are told (`withdrawn`) and close their connection. A seat
+//! taken again without a new offer ends the one before for the other seat too
+//! ([`NewSeat`]), and a device that connects again is told how its offer stands
+//! ([`Hub::tell_direct_again`]). A block needs none of that: it ends the call.
 //!
 //! A refusal is the same `404` whatever the reason, so it never tells one person about
 //! the other's blocks, settings or friends.
 
 pub mod http;
+
+use std::sync::Arc;
 
 use sqlx::{PgConnection, PgPool};
 use yapp_domain::{ChannelId, DirectConnections, Known, SessionId, UserId};
@@ -30,6 +34,7 @@ use yapp_protocol::http::RateLimitKind;
 
 use crate::app::AppState;
 use crate::error::AppError;
+use crate::hub::Hub;
 
 /// Who `user`'s calls may connect to directly.
 pub async fn connections(pool: &PgPool, user: UserId) -> Result<DirectConnections, AppError> {
@@ -52,13 +57,57 @@ pub async fn set_connections(
             "that choice isn't one this server knows".into(),
         ));
     }
-    sqlx::query("UPDATE users SET direct_connections = $2 WHERE id = $1")
-        .bind(user.as_uuid())
-        .bind(choice.as_str())
-        .execute(&state.pool)
-        .await?;
-    recheck(state, user).await;
-    Ok(())
+    let pool = state.pool.clone();
+    changing(state, user, async move {
+        sqlx::query("UPDATE users SET direct_connections = $2 WHERE id = $1")
+            .bind(user.as_uuid())
+            .bind(choice.as_str())
+            .execute(&pool)
+            .await?;
+        Ok(())
+    })
+    .await
+}
+
+/// Make a `change` to what the rule reads about `user`, then look at their call again
+/// ([`recheck`]). Once begun both are done, even if whoever asked hangs up in between.
+pub(crate) async fn changing(
+    state: &AppState,
+    user: UserId,
+    change: impl Future<Output = Result<(), AppError>> + Send + 'static,
+) -> Result<(), AppError> {
+    let state = state.clone();
+    let both = tokio::spawn(async move {
+        change.await?;
+        recheck(&state, user).await;
+        Ok(())
+    });
+    both.await.map_err(|e| AppError::Internal(e.into()))?
+}
+
+/// Held while `user` takes a seat in `channel`'s call. However that ends, a request given
+/// up midway included, whoever had a direct connection with the seat before hears that it's
+/// over, unless a new one was offered.
+pub(crate) struct NewSeat {
+    hub: Arc<Hub>,
+    user: UserId,
+    channel: ChannelId,
+}
+
+impl NewSeat {
+    pub(crate) fn taking(state: &AppState, user: UserId, channel: ChannelId) -> NewSeat {
+        NewSeat {
+            hub: state.hub.clone(),
+            user,
+            channel,
+        }
+    }
+}
+
+impl Drop for NewSeat {
+    fn drop(&mut self) {
+        self.hub.settle_direct(self.user, self.channel);
+    }
 }
 
 /// Something the rule reads about `user` changed: if they're in a call that was offered a

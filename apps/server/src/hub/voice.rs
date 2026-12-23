@@ -57,9 +57,20 @@ pub(super) struct Seat {
     /// Set while the owning device has no connection: the grace timer that may end the
     /// seat carries this number, so a timer from an earlier drop does nothing.
     dropped: Option<u64>,
-    /// The seat it was offered a direct connection with (`calls.direct.v1`), if that still
-    /// stands. A new seat, or one in another room, starts without.
-    direct_with: Option<(UserId, SessionId)>,
+    /// What it was told of a direct connection. A new seat, or one in another room, starts
+    /// without.
+    direct: DirectWord,
+}
+
+/// What a seat's device was last told of a direct connection (`calls.direct.v1`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+enum DirectWord {
+    #[default]
+    Nothing,
+    /// It was offered one with this seat, which may be gone by now.
+    With(UserId, SessionId),
+    /// The one it was offered is over.
+    Over,
 }
 
 impl Seat {
@@ -218,7 +229,7 @@ impl Seats {
     pub(super) fn offer_direct(&mut self, a: (UserId, SessionId), b: (UserId, SessionId)) {
         for (one, other) in [(a, b), (b, a)] {
             if let Some(seat) = self.by_user.get_mut(&one.0) {
-                seat.direct_with = Some(other);
+                seat.direct = DirectWord::With(other.0, other.1);
             }
         }
     }
@@ -230,23 +241,56 @@ impl Seats {
         user: UserId,
     ) -> Option<(ChannelId, SessionId, (UserId, SessionId))> {
         let seat = self.by_user.get(&user)?;
-        let other = seat.direct_with?;
-        let theirs = self.by_user.get(&other.0)?;
-        let stands = theirs.channel == seat.channel
-            && theirs.session == other.1
-            && theirs.direct_with == Some((user, seat.session));
-        stands.then_some((seat.channel, seat.session, other))
+        let DirectWord::With(them, theirs) = seat.direct else {
+            return None;
+        };
+        let their_seat = self.by_user.get(&them)?;
+        let stands = their_seat.channel == seat.channel
+            && their_seat.session == theirs
+            && their_seat.direct == DirectWord::With(user, seat.session);
+        stands.then_some((seat.channel, seat.session, (them, theirs)))
     }
 
     /// No offer stands for `user`'s seat any more, nor for the one it was with.
     pub(super) fn withdraw_direct(&mut self, user: UserId) {
-        let other = self
-            .by_user
-            .get_mut(&user)
-            .and_then(|s| s.direct_with.take());
-        if let Some(theirs) = other.and_then(|(them, _)| self.by_user.get_mut(&them)) {
-            theirs.direct_with = None;
+        let Some((_, _, (them, _))) = self.offered_direct(user) else {
+            return;
+        };
+        for one in [user, them] {
+            if let Some(seat) = self.by_user.get_mut(&one) {
+                seat.direct = DirectWord::Over;
+            }
         }
+    }
+
+    /// The seat in `channel` that was offered a direct connection with a seat of `user`'s
+    /// that was replaced since, with no new offer: it's over for that one too.
+    pub(super) fn settle_direct(
+        &mut self,
+        user: UserId,
+        channel: ChannelId,
+    ) -> Option<(UserId, SessionId)> {
+        let mut there = self.by_user.iter().filter(|(_, s)| s.channel == channel);
+        let (them, _) = there.find(|(them, seat)| {
+            matches!(seat.direct, DirectWord::With(with, _) if with == user)
+                && self.offered_direct(**them).is_none()
+        })?;
+        let them = *them;
+        let seat = self.by_user.get_mut(&them)?;
+        seat.direct = DirectWord::Over;
+        Some((them, seat.session))
+    }
+
+    /// `user`'s seat, if `session` holds it and was ever offered a direct connection: the
+    /// call, and whether the offer stands.
+    pub(super) fn direct_word(
+        &self,
+        user: UserId,
+        session: SessionId,
+    ) -> Option<(ChannelId, bool)> {
+        let seat = self.by_user.get(&user).filter(|s| s.session == session)?;
+        let told = seat.direct != DirectWord::Nothing;
+        told.then(|| (seat.channel, self.offered_direct(user).is_some()))
     }
 
     fn states_in(&self, channel: ChannelId) -> Vec<VoiceStateDto> {
@@ -447,7 +491,7 @@ impl Hub {
                 rights: held.filter(|s| s.channel == channel).and_then(|s| s.rights),
                 rtt_ms: None,
                 dropped: None,
-                direct_with: None,
+                direct: DirectWord::Nothing,
             };
             inner.seats.by_user.insert(user, seat);
             if let Some(old) = previous.filter(|old| *old != channel) {
@@ -603,7 +647,7 @@ impl Hub {
                 camera: false,
                 rights: Some((to_do.turn, to_do.rights)),
                 rtt_ms: None,
-                direct_with: None,
+                direct: DirectWord::Nothing,
                 ..held
             };
             seat.silence();

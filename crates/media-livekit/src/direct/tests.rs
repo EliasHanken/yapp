@@ -452,8 +452,13 @@ async fn a_try_waits_a_moment_for_someone_still_on_their_way() {
         tokio::time::sleep(FOR_THEM / 5).await;
         call.ada.joined("bob");
     };
-    let (offered, ()) = tokio::join!(call.ada.offer(TRY, "bob"), later);
-    assert!(offered.is_ok(), "{offered:?}");
+    let from = Instant::now();
+    assert!(call.ada.offer(TRY, "bob").await.is_err(), "not here");
+    assert!(from.elapsed() < FOR_THEM / 5, "a try itself doesn't wait");
+    tokio::join!(call.ada.arrives("bob"), later);
+    assert!(call.ada.offer(TRY, "bob").await.is_ok());
+    // Not for ever.
+    call.ada.arrives("nobody").await;
     call.end();
 }
 

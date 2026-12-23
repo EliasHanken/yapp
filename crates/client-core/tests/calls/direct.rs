@@ -20,10 +20,21 @@ pub enum Asked {
     Close,
 }
 
+/// While true, a try waits for the other person.
+#[derive(Debug, Clone)]
+pub struct OnTheirWay(Arc<tokio::sync::watch::Sender<bool>>);
+
+impl Default for OnTheirWay {
+    fn default() -> Self {
+        OnTheirWay(Arc::new(tokio::sync::watch::Sender::new(false)))
+    }
+}
+
 pub struct FakeDirect {
     calls: Arc<Mutex<Vec<Placed>>>,
     index: usize,
     slow: Arc<AtomicBool>,
+    on_their_way: OnTheirWay,
 }
 
 impl FakeDirect {
@@ -32,6 +43,7 @@ impl FakeDirect {
             calls: call.calls.clone(),
             index: call.index,
             slow: call.slow_direct.clone(),
+            on_their_way: call.on_their_way.clone(),
         }
     }
 
@@ -51,6 +63,13 @@ impl FakeDirect {
 }
 
 impl yapp_client_core::call::DirectWay for FakeDirect {
+    fn arrives(&self, _: &str) -> BoxFuture<'static, ()> {
+        let mut on_their_way = self.on_their_way.0.subscribe();
+        Box::pin(async move {
+            let _ = on_their_way.wait_for(|on| !*on).await;
+        })
+    }
+
     fn offer(&self, of: DirectTry, who: &str) -> BoxFuture<'static, Result<String, CallError>> {
         self.asked(Asked::Offer(of, who.into()));
         self.ready(format!("offer {}/{}", self.index, of.0))
@@ -184,10 +203,25 @@ impl Two {
         }
     }
 
-    /// How many signals the one who makes the offers sent, those the server refused included.
-    fn sent_by_low(&self) -> usize {
+    /// How many signals `side` sent, those the server refused included. Joining a call that
+    /// is offered a direct connection counts as one.
+    fn sent_by(&self, side: &Side) -> usize {
         let signals = yapp_protocol::http::RateLimitKind::CallSignals;
-        self.env.state.counted(signals, self.low.id)
+        self.env.state.counted(signals, side.id)
+    }
+
+    /// The one who makes the offers joins first, so what is counted are signals.
+    fn sent_by_low(&self) -> usize {
+        self.sent_by(&self.low)
+    }
+
+    /// `side` chooses never, and nobody is told: neither its app nor the server's calls.
+    async fn never_unheard(&self, side: &Side) {
+        sqlx::query("UPDATE users SET direct_connections = 'never' WHERE id = $1")
+            .bind(side.id.as_uuid())
+            .execute(&self.env.pool)
+            .await
+            .unwrap();
     }
 
     /// Both hear each other directly.
@@ -271,6 +305,7 @@ async fn a_choice_changed_between_offer_and_answer_keeps_the_answer_here(pool: P
     two.join(0).await;
     let answering = || async { matches!(two.high.asked(0)[..], [Asked::Answer(..)]) };
     assert!(eventually(T, answering).await);
+    assert_eq!(two.sent_by(&two.high), 1, "its join");
     let never = DirectConnections::Never;
     two.high.app.set_direct_connections(never).await.unwrap();
     two.high.closes(0).await;
@@ -279,6 +314,7 @@ async fn a_choice_changed_between_offer_and_answer_keeps_the_answer_here(pool: P
     tokio::time::sleep(ms(300)).await;
     let accepted = |a: &Asked| matches!(a, Asked::Accept(..));
     assert!(!two.low.asked(0).iter().any(accepted), "no answer came");
+    assert_eq!(two.sent_by(&two.high), 1, "and none was sent");
 }
 
 /// The server's word is enough: the offer isn't even sent for it to refuse.
@@ -303,14 +339,14 @@ async fn withdrawn_by_the_other_side_the_offer_being_made_isnt_sent(pool: PgPool
 async fn each_try_asks_your_own_choice_first(pool: PgPool) {
     let two = Two::new(pool).await;
     two.directly().await;
-    sqlx::query("UPDATE users SET direct_connections = 'never' WHERE id = $1")
-        .bind(two.low.id.as_uuid())
-        .execute(&two.env.pool)
-        .await
-        .unwrap();
+    two.never_unheard(&two.low).await;
     let before = two.low.asked(0);
+    let choice = "GET /v1/account/direct-settings";
+    let read = two.low.proxy.asked_for(choice);
     two.low.says(0, FIRST, DirectNews::Over);
-    tokio::time::sleep(ms(6_500)).await;
+    let again = || async { two.low.proxy.asked_for(choice) == read + 1 };
+    assert!(eventually(T * 2, again).await, "it's tried again");
+    tokio::time::sleep(ms(500)).await;
     let after = two.low.asked(0);
     let new = &after[before.len()..];
     assert!(
@@ -407,10 +443,100 @@ async fn ending_a_friendship_ends_it_on_your_side_first(pool: PgPool) {
         assert!(eventually(BACK_ONLINE, known).await);
     }
     two.directly().await;
-    two.high.app.remove_friend(two.low.id).await.unwrap();
+    two.high.proxy.set_holding_downstream(true);
+    let ending = tokio::spawn({
+        let (app, them) = (two.high.app.clone(), two.low.id);
+        async move { app.remove_friend(them).await }
+    });
     two.high.closes(0).await;
+    assert!(!ending.is_finished(), "the server hasn't answered");
+    two.high.proxy.set_holding_downstream(false);
+    ending.await.unwrap().unwrap();
     // "Friends only" on the other side: the server withdraws it from both.
     two.low.closes(0).await;
+}
+
+/// Joining again, a device is offered a direct connection or it has none any more, and
+/// the other one is told.
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn joining_again_without_an_offer_ends_it_on_both_sides(pool: PgPool) {
+    let two = Two::new(pool).await;
+    two.directly().await;
+    two.never_unheard(&two.high).await;
+    two.high.app.join_voice(two.room).await.unwrap();
+    two.high.closes(0).await;
+    two.low.closes(0).await;
+    assert_eq!(two.high.engine.placed(), 1, "the call itself goes on");
+}
+
+/// While the other device has no connection the server has nobody to pass a signal to,
+/// and says not found, as for everything.
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn an_offer_that_found_nobody_is_made_again(pool: PgPool) {
+    let two = Two::new(pool).await;
+    two.low.slow(true);
+    two.join(0).await;
+    let offering = || async { two.low.offers_made(0) == 1 };
+    assert!(eventually(T, offering).await);
+    two.high.proxy.set_accepting(false);
+    two.high.proxy.cut_all().await;
+    tokio::time::sleep(ms(500)).await;
+    two.low.slow(false);
+    let sent = || async { two.sent_by_low() == 1 };
+    assert!(eventually(T, sent).await);
+    two.low.closes(0).await;
+    two.high.proxy.set_accepting(true);
+    let answered = |a: &Asked| matches!(a, Asked::Answer(..));
+    let made = || async { two.high.asked(0).iter().any(answered) };
+    assert!(
+        eventually(BACK_ONLINE, made).await,
+        "{:?}",
+        two.low.asked(0)
+    );
+}
+
+/// Nobody can be begun with while the room connects again, so their offer waits: taking it
+/// would cost the connection that still brings their voice.
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn an_offer_waits_while_the_room_connects_again(pool: PgPool) {
+    let two = Two::new(pool).await;
+    two.directly().await;
+    let before = two.high.asked(0);
+    two.high.engine.report(0, CallEvent::Reconnecting);
+    assert!(state_becomes(&two.high.app, CallState::Reconnecting).await);
+    two.low.says(0, FIRST, DirectNews::Over);
+    let again = || async { two.sent_by_low() == 2 };
+    assert!(eventually(T * 2, again).await, "it offers anew");
+    tokio::time::sleep(ms(500)).await;
+    assert_eq!(two.high.asked(0), before, "what there is stays");
+
+    two.high.engine.report(0, CallEvent::Reconnected);
+    let answer = Asked::Answer(SECOND, two.low.id.to_string(), "offer 0/2".into());
+    let mut taken = before;
+    taken.extend([Asked::Close, answer]);
+    two.high.comes_to(0, &taken).await;
+}
+
+/// Taking an offer has this device knock at theirs, which shows them its address. The
+/// other person can take some seconds to be in the room, so your choice is asked after.
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn an_offer_isnt_taken_after_a_never_chosen_while_waiting_for_them(pool: PgPool) {
+    let two = Two::new(pool).await;
+    let on_their_way = &two.high.engine.on_their_way.0;
+    on_their_way.send_replace(true);
+    two.join(0).await;
+    let waits = || async { on_their_way.receiver_count() == 1 };
+    assert!(eventually(T, waits).await, "it waits for them");
+    // On another device of theirs.
+    two.never_unheard(&two.high).await;
+    on_their_way.send_replace(false);
+    tokio::time::sleep(ms(1_000)).await;
+    let taken = |a: &Asked| matches!(a, Asked::Answer(..));
+    assert!(
+        !two.high.asked(0).iter().any(taken),
+        "{:?}",
+        two.high.asked(0)
+    );
 }
 
 /// Each hears you their own way: they're told how far you are from the server, whichever

@@ -7,6 +7,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use yapp_domain::{ChannelId, UserId};
+use yapp_protocol::direct_calls::DirectOffer;
 use yapp_protocol::http::{JoinVoiceRequest, MediaGrantDto, UpdateVoiceRequest, VoiceStateDto};
 use yapp_protocol::share::{ShareKind, StartShareRequest};
 
@@ -246,6 +247,8 @@ impl ClientHandle {
         // Joining again is also how you ask a call that couldn't open the microphone to
         // try again.
         self.shared.calls.want_retry();
+        let calls = &self.shared.calls;
+        let offers = calls.direct_offers();
         let joined = self.shared.api.join_voice(channel, &req).await?;
         let states = joined.states;
         learn_unknown(&self.shared, states.iter().map(|s| s.user_id));
@@ -259,8 +262,8 @@ impl ClientHandle {
         expire_echoes_later(&self.shared);
         self.voice_changed();
         // Once it's known who else is in it.
-        if let Some(direct) = joined.direct {
-            let calls = &self.shared.calls;
+        let offered_since = calls.direct_offers() != offers;
+        if let Some(direct) = said_of_direct(joined.direct, offered_since) {
             calls.direct_word(DirectWord::Said(channel, direct));
         }
         Ok(())
@@ -1517,9 +1520,25 @@ impl State {
     }
 }
 
+/// What a join's answer means for a direct connection.
+/// Without an offer in it there is none any more, unless one came by the gateway since the
+/// join was sent: the other person joined right after.
+fn said_of_direct(answer: Option<DirectOffer>, offered_since: bool) -> Option<DirectOffer> {
+    answer.or((!offered_since).then_some(DirectOffer::Withdrawn))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_join_answered_without_an_offer_ends_the_one_before_it_only() {
+        let offered = Some(DirectOffer::Offered);
+        assert_eq!(said_of_direct(offered, false), offered);
+        assert_eq!(said_of_direct(None, false), Some(DirectOffer::Withdrawn));
+        // The other person joined right after, and that reached us before the answer.
+        assert_eq!(said_of_direct(None, true), None);
+    }
 
     #[test]
     fn the_microphone_opens_only_here_unmuted_and_when_the_mode_says() {

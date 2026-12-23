@@ -310,6 +310,9 @@ async fn run(socket: &mut WebSocket, state: &AppState, seat: &mut Seat) -> Resul
                 if wants_voice_host {
                     hub.tell_rights_again(user, session.session_id);
                 }
+                if wants_direct_calls {
+                    hub.tell_direct_again(user, session.session_id);
+                }
             }
             if wants_calls && !kill.is_killed() {
                 // Rings decided from here on are queued behind it.

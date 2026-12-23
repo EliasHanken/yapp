@@ -3708,6 +3708,13 @@ fn direct_call_types() {
             direct: DirectOffer::Withdrawn,
         },
     );
+    check(
+        "frame_call_direct_still_offered",
+        &ServerFrame::CallDirect {
+            channel_id: ChannelId::from_uuid(uid(3)),
+            direct: DirectOffer::StillOffered,
+        },
+    );
     check("rate_limit_call_signals", &RateLimitKind::CallSignals);
 }
 

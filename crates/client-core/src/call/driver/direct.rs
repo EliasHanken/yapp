@@ -1,11 +1,15 @@
 //! Carries out what [`Course`] says about going direct: asks the engine for the
 //! connection, and passes what the two apps tell each other through the server.
 //!
-//! This device's addresses go out in an offer or an answer, so every step that makes one
-//! first asks whether it may ([`allowed`]): your own choice, read from the server then
-//! and there, your blocks and friends, and that you called nothing off meanwhile, once
-//! before the engine looks for addresses and again right before they're sent. The server
-//! checks its own rule for both of you as it passes a signal on.
+//! This device's addresses go out in two ways: written in an offer or an answer, and by
+//! connecting. Once the engine takes the other side's offer or answer it sends packets to
+//! the addresses in it, and whoever has those sees where they come from. So a try first
+//! waits until they're in the room and then asks whether it may ([`allowed`]): your own
+//! choice, read from the server then and there, your blocks and friends, and that nothing
+//! is being called off. Right after that an offer is made or taken, and before what the
+//! engine wrote is sent it's asked again whether you called anything off. Their answer is
+//! taken only while the try it answers goes on: calling off ends that. The server checks
+//! its own rule for both of you as it passes a signal on.
 
 use std::sync::Arc;
 
@@ -14,11 +18,10 @@ use yapp_domain::{ChannelId, DirectConnections, UserId};
 use yapp_protocol::direct_calls::{CallSignalRequest, DirectOffer};
 
 use super::Driver;
-use crate::api::ApiError;
 use crate::call::direct::course::{Course, Do, Pair, Situation, Unmade};
 use crate::call::direct::signal::{Signal, SignalId, SignalKind};
 use crate::call::direct::{DirectWord, Leave};
-use crate::call::{BoxFuture, CallError, DirectNews, DirectTry, DirectWay};
+use crate::call::{BoxFuture, CallError, CallState, DirectNews, DirectTry, DirectWay};
 use crate::engine::Shared;
 
 /// Going direct, in the call there is.
@@ -77,6 +80,7 @@ impl Driver {
         let (now, course) = (Instant::now(), &mut self.direct.course);
         let acts = match word {
             DirectWord::Said(room, DirectOffer::Offered) => course.offered(room, now),
+            DirectWord::Said(room, DirectOffer::StillOffered) => course.still_offered(room, now),
             DirectWord::Said(room, DirectOffer::Withdrawn | DirectOffer::Unknown) => {
                 course.withdrawn(room)
             }
@@ -104,6 +108,7 @@ impl Driver {
             room,
             them: room.and_then(|room| the_other(sh, room)),
             up: self.live.is_some(),
+            away: sh.calls.lock().state == CallState::Reconnecting,
         };
         let acts = self.direct.course.follow(situation, Instant::now());
         self.carry_out(acts);
@@ -171,7 +176,7 @@ async fn offer(
     id: SignalId,
     pair: Pair,
 ) -> Result<(), Unmade> {
-    let leave = allowed(&sh, pair.them).await?;
+    let leave = allowed_once_here(&sh, &*way, pair.them).await?;
     let making = way.offer(of, &pair.them.to_string());
     let sdp = making.await.map_err(failed)?;
     send(&sh, pair, leave, Signal::new(id, SignalKind::Offer, sdp)).await
@@ -185,10 +190,21 @@ async fn answer(
     pair: Pair,
     offered: String,
 ) -> Result<(), Unmade> {
-    let leave = allowed(&sh, pair.them).await?;
+    let leave = allowed_once_here(&sh, &*way, pair.them).await?;
     let making = way.answer(of, &pair.them.to_string(), offered);
     let sdp = making.await.map_err(failed)?;
     send(&sh, pair, leave, Signal::new(id, SignalKind::Answer, sdp)).await
+}
+
+/// [`allowed`], asked once `them` is in the room or was waited for: that can take seconds,
+/// in which it may change.
+async fn allowed_once_here(
+    sh: &Shared,
+    way: &dyn DirectWay,
+    them: UserId,
+) -> Result<Leave, Unmade> {
+    way.arrives(&them.to_string()).await;
+    allowed(sh, them).await
 }
 
 /// Whether your side allows a direct connection with `them` now.
@@ -199,15 +215,18 @@ async fn allowed(sh: &Shared, them: UserId) -> Result<Leave, Unmade> {
         tracing::debug!(error = %e, "couldn't read who may connect directly");
         Unmade::Failed
     })?;
-    let yes = match choice {
-        DirectConnections::Talk => true,
-        DirectConnections::Friends => sh.is_friend(them),
-        DirectConnections::Never | DirectConnections::Unknown => false,
-    };
-    if !yes {
-        return Err(Unmade::NotAllowed);
-    }
+    chosen(choice, sh.knows_friend(them))?;
     still_allowed(sh, them, leave)
+}
+
+/// Whether `choice` allows it with someone who is a `friend`, or isn't, as far as is known.
+fn chosen(choice: DirectConnections, friend: Option<bool>) -> Result<(), Unmade> {
+    match (choice, friend) {
+        (DirectConnections::Talk, _) | (DirectConnections::Friends, Some(true)) => Ok(()),
+        (DirectConnections::Friends, None) => Err(Unmade::Failed),
+        (DirectConnections::Friends, Some(false))
+        | (DirectConnections::Never | DirectConnections::Unknown, _) => Err(Unmade::NotAllowed),
+    }
 }
 
 /// Nothing was called off since `leave` was given.
@@ -229,8 +248,8 @@ async fn send(sh: &Shared, pair: Pair, leave: Leave, signal: Signal) -> Result<(
     let body = CallSignalRequest { signal };
     match sh.api.send_json(reqwest::Method::POST, &path, &body).await {
         Ok(_) => Ok(()),
-        // Not found, whatever the reason: this call may not go direct.
-        Err(ApiError::Status { status: 404, .. }) => Err(Unmade::NotAllowed),
+        // Not found, whatever the reason, may be for a moment only, such as their device
+        // being offline. If it's for good the server says so (`withdrawn`).
         Err(e) => {
             tracing::debug!(error = %e, "couldn't send a direct connection's signal");
             Err(Unmade::Failed)
@@ -241,4 +260,22 @@ async fn send(sh: &Shared, pair: Pair, leave: Leave, signal: Signal) -> Result<(
 fn failed(e: CallError) -> Unmade {
     tracing::debug!(error = %e, "a direct connection wasn't made");
     Unmade::Failed
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn friends_only_waits_for_the_list_and_the_rest_is_final() {
+        use DirectConnections::{Friends, Never, Talk, Unknown};
+        for friend in [Some(true), Some(false), None] {
+            assert_eq!(chosen(Talk, friend), Ok(()));
+            assert_eq!(chosen(Never, friend), Err(Unmade::NotAllowed));
+            assert_eq!(chosen(Unknown, friend), Err(Unmade::NotAllowed));
+        }
+        assert_eq!(chosen(Friends, Some(true)), Ok(()));
+        assert_eq!(chosen(Friends, Some(false)), Err(Unmade::NotAllowed));
+        assert_eq!(chosen(Friends, None), Err(Unmade::Failed), "tried again");
+    }
 }

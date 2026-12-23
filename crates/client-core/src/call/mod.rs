@@ -49,10 +49,12 @@ mod stats;
 use std::collections::HashSet;
 use std::fmt;
 use std::pin::Pin;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
 use tokio::sync::{Notify, broadcast, mpsc, oneshot};
-use yapp_domain::UserId;
+use yapp_domain::{ChannelId, UserId};
+use yapp_protocol::direct_calls::DirectOffer;
 use yapp_protocol::http::MediaEngine;
 
 pub use backgrounds::{
@@ -514,6 +516,8 @@ pub(crate) struct Calls {
     pub(crate) quiet: quiet::Quiet,
     /// What direct connections wait for.
     calling_off: direct::CallingOff,
+    /// How many offers of a direct connection came by the gateway.
+    direct_offers: AtomicU64,
 }
 
 /// What the app asks of the driver.
@@ -700,6 +704,19 @@ impl Calls {
         self.commands
             .get()
             .is_some_and(|commands| commands.send(command).is_ok())
+    }
+
+    /// The server said this of `room`'s call by the gateway.
+    pub(crate) fn direct_said(&self, room: ChannelId, direct: DirectOffer) {
+        if direct == DirectOffer::Offered {
+            self.direct_offers.fetch_add(1, Ordering::Relaxed);
+        }
+        self.direct_word(DirectWord::Said(room, direct));
+    }
+
+    /// How many offers came by the gateway so far.
+    pub(crate) fn direct_offers(&self) -> u64 {
+        self.direct_offers.load(Ordering::Relaxed)
     }
 
     /// Tell the driver, if there is one.

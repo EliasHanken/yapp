@@ -308,8 +308,8 @@ impl Direct {
         self.0.arrived.notify_waiters();
     }
 
-    /// Waits until `identity` is in the room, for as long as a try does. Whether they are is
-    /// for [`Direct::begin`] to say.
+    /// Waits until `identity` is in the room, for a while. Whether they are is for
+    /// [`Direct::begin`] to say.
     async fn arrival(&self, identity: &str) {
         let here = async {
             loop {
@@ -577,6 +577,11 @@ impl Direct {
 }
 
 impl DirectWay for Direct {
+    fn arrives(&self, identity: &str) -> BoxFuture<'static, ()> {
+        let (direct, identity) = (self.clone(), identity.to_owned());
+        Box::pin(async move { direct.arrival(&identity).await })
+    }
+
     fn offer(
         &self,
         the_try: DirectTry,
@@ -584,7 +589,6 @@ impl DirectWay for Direct {
     ) -> BoxFuture<'static, Result<String, CallError>> {
         let (direct, identity) = (self.clone(), identity.to_owned());
         Box::pin(async move {
-            direct.arrival(&identity).await;
             let (path, _) = direct.begin(the_try, &identity)?;
             let offer = path.offer(|| direct.described()).await;
             direct.stepped(the_try, offer)
@@ -599,7 +603,6 @@ impl DirectWay for Direct {
     ) -> BoxFuture<'static, Result<String, CallError>> {
         let (direct, identity) = (self.clone(), identity.to_owned());
         Box::pin(async move {
-            direct.arrival(&identity).await;
             let (path, addresses) = direct.begin(the_try, &identity)?;
             let described = || direct.described();
             let answer = path.answer(&offer, &addresses, described).await;

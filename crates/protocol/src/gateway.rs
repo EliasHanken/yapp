@@ -313,7 +313,8 @@ pub enum ServerFrame {
     /// rule holds between you. Sent only to the device holding your seat there; whoever
     /// joins second is told in their join's answer instead. Sent again when the other
     /// seat is taken again (they rejoined, or moved to another device): the direct
-    /// connection you had with them is over, and a new one may start.
+    /// connection you had with them is over, and a new one may start. Also sent as you
+    /// connect again, if you had an offer: how it stands.
     #[serde(rename = "call.direct")]
     CallDirect {
         channel_id: ChannelId,

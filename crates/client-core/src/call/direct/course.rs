@@ -53,6 +53,8 @@ pub(crate) struct Situation {
     pub(crate) them: Option<UserId>,
     /// The call is up.
     pub(crate) up: bool,
+    /// Its room is connecting again: nobody can be begun with until it's back.
+    pub(crate) away: bool,
 }
 
 /// What the driver is to do, in order.
@@ -73,7 +75,7 @@ pub(crate) enum Do {
 /// Why a step of a try came to nothing.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Unmade {
-    /// It isn't allowed, says your own choice or the server: not until it's offered again.
+    /// Your own choice doesn't allow it: not until it's offered again.
     NotAllowed,
     /// Anything else: later, perhaps.
     Failed,
@@ -86,7 +88,10 @@ pub(crate) struct Course {
     offered: Option<ChannelId>,
     /// The call, while it's up with one other person.
     with: Option<Pair>,
-    /// Their latest offer, while the call isn't up or the server's word isn't here yet.
+    /// The call's room is connecting again.
+    away: bool,
+    /// Their latest offer, while the call isn't up, its room is connecting again or the
+    /// server's word isn't here yet.
     early: Option<(Pair, Signal)>,
     /// Which of their offers were taken, newest last.
     taken: VecDeque<SignalId>,
@@ -126,6 +131,7 @@ impl Course {
             me,
             offered: None,
             with: None,
+            away: false,
             early: None,
             taken: VecDeque::new(),
             tries: 0,
@@ -142,6 +148,15 @@ impl Course {
         self.setbacks = 0;
         acts.extend(self.begin(now));
         acts
+    }
+
+    /// The server says it still may, as this device connects again: from the start if it
+    /// missed the offer, and what there is goes on if it didn't.
+    pub(crate) fn still_offered(&mut self, room: ChannelId, now: Instant) -> Vec<Do> {
+        match self.offered == Some(room) {
+            true => Vec::new(),
+            false => self.offered(room, now),
+        }
     }
 
     /// The server says it may not any more.
@@ -194,9 +209,11 @@ impl Course {
         if self.early.as_ref().is_some_and(|(of, _)| Some(*of) != pair) {
             self.early = None;
         }
+        self.away = call.away;
         let with = pair.filter(|_| call.up);
         if with == self.with {
-            return Vec::new();
+            // One may have come while the room was away.
+            return self.take_offer(now);
         }
         let mut acts = self.close();
         self.with = with;
@@ -347,9 +364,10 @@ impl Course {
     }
 
     /// Answer the offer that came, if this call may go direct now: in place of whatever
-    /// there is, since they made a new one.
+    /// there is, since they made a new one. While the room is away it waits: nothing could
+    /// take the place of what there is.
     fn take_offer(&mut self, now: Instant) -> Vec<Do> {
-        let may = self.may();
+        let may = self.may().filter(|_| !self.away);
         let Some((pair, signal)) = self.early.take_if(|(pair, _)| may == Some(*pair)) else {
             return Vec::new();
         };

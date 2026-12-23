@@ -12,6 +12,7 @@ mod peace;
 #[path = "support/mod.rs"]
 mod support;
 
+use std::sync::Arc;
 use std::time::Duration;
 
 use futures_util::StreamExt;
@@ -25,6 +26,7 @@ use yapp_protocol::direct_calls::{DirectOffer, DirectSettingsDto, MAX_SIGNAL_BYT
 use yapp_protocol::gateway::ServerFrame;
 use yapp_protocol::http::{CreateChannelResponse, JoinVoiceResponse, OpenDirectResponse};
 use yapp_server::app::Config;
+use yapp_server::calls::JoinPause;
 use yapp_server::testing::add_member;
 
 /// What an app that speaks direct calls asks for on the gateway.
@@ -182,6 +184,18 @@ async fn offered(ws: &mut Ws, ch: ChannelId, why: &str) {
         Some(ServerFrame::CallDirect {
             channel_id: ch,
             direct: DirectOffer::Offered,
+        }),
+        "{why}"
+    );
+}
+
+/// The device is told, on connecting again, that its offer still stands.
+async fn still_offered(ws: &mut Ws, ch: ChannelId, why: &str) {
+    assert_eq!(
+        direct_frame_within(ws, WAIT).await,
+        Some(ServerFrame::CallDirect {
+            channel_id: ch,
+            direct: DirectOffer::StillOffered,
         }),
         "{why}"
     );
@@ -483,7 +497,7 @@ async fn friends_only_means_friends_only(pool: PgPool) {
     refused(c.signal(&bob, dm, "more").await, "friends no more").await;
     c.leave(&bob).await;
     assert_eq!(c.join(&bob, dm).await, None, "friends no more");
-    nothing_direct(&mut alice_ws, "friends no more").await;
+    withdrawn(&mut alice_ws, dm, "friends no more").await;
 }
 
 #[sqlx::test(migrations = "./migrations")]
@@ -685,13 +699,16 @@ async fn rejoining_in_a_loop_stops_offering(pool: PgPool) {
         offered(&mut alice_ws, dm, "within bob's limit").await;
     }
 
-    // Over it: bob is in the call, on the relay, and alice's app hears nothing new.
+    // Over it: bob is in the call, on the relay, and alice's app is told the one she had
+    // with his seat before is over.
     let r = c.join_naming(&bob, dm, Some(HEADER)).await;
     assert_eq!(r.status(), StatusCode::OK, "the join itself still works");
     let answer: Value = r.json().await.unwrap();
     assert!(answer.get("direct").is_none(), "{answer}");
     assert_eq!(answer["states"].as_array().unwrap().len(), 2);
-    nothing_direct(&mut alice_ws, "bob is over his limit").await;
+    withdrawn(&mut alice_ws, dm, "bob is over his limit").await;
+    assert_eq!(c.join(&bob, dm).await, None);
+    nothing_direct(&mut alice_ws, "said once, however often he joins").await;
     assert_eq!(
         c.signal(&bob, dm, "x").await.status(),
         StatusCode::TOO_MANY_REQUESTS,
@@ -954,5 +971,158 @@ async fn a_ban_or_a_removed_account_does_to_a_direct_call_what_it_does_to_any(po
             !matches!(frame, ServerFrame::CallSignal { .. }),
             "bob is gone: {frame:?}"
         );
+    }
+}
+
+/// Whoever is offered nothing with a new seat has given up the direct connection of the
+/// one before; the other device can only know from the server. A later change of the rule
+/// finds no offer to withdraw.
+#[sqlx::test(migrations = "./migrations")]
+async fn joining_again_without_an_offer_withdraws_the_one_there_was(pool: PgPool) {
+    let c = Ctx::with_config(pool, config()).await;
+    let (alice, bob, mut alice_ws, _bob_ws, dm) = c.two_who_talk().await;
+    let phone = c.login("bob").await;
+    let _phone_ws = c.gateway_with(&phone, OLD_FEATURES).await;
+    c.join(&alice, dm).await;
+    let offer = async |alice_ws: &mut Ws| {
+        assert_eq!(c.join(&bob, dm).await, Some(DirectOffer::Offered));
+        offered(alice_ws, dm, "both are in it").await;
+    };
+
+    // The same device, not naming the feature.
+    offer(&mut alice_ws).await;
+    let r = c.join_naming(&bob, dm, None).await;
+    assert_eq!(r.status(), StatusCode::OK);
+    withdrawn(&mut alice_ws, dm, "bob's app didn't ask").await;
+    c.set_direct(&phone, "never").await;
+    nothing_direct(&mut alice_ws, "she was told already").await;
+    c.set_direct(&phone, "talk").await;
+
+    // The rule doesn't hold any more, which nobody was told of.
+    offer(&mut alice_ws).await;
+    sqlx::query("UPDATE users SET direct_connections = 'never' WHERE id = $1")
+        .bind(c.s.bob.as_uuid())
+        .execute(&c.pool)
+        .await
+        .unwrap();
+    assert_eq!(c.join(&bob, dm).await, None);
+    withdrawn(&mut alice_ws, dm, "bob may not").await;
+    c.set_direct(&phone, "talk").await;
+
+    // Another device takes the seat, with an app from before direct calls.
+    offer(&mut alice_ws).await;
+    let r = c.join_naming(&phone, dm, None).await;
+    assert_eq!(r.status(), StatusCode::OK);
+    withdrawn(&mut alice_ws, dm, "bob's phone can't").await;
+}
+
+/// A request can be given up at any moment, with the seat replaced already.
+#[sqlx::test(migrations = "./migrations")]
+async fn a_join_given_up_midway_withdraws_the_offer_too(pool: PgPool) {
+    let pause = Arc::new(JoinPause::default());
+    let config = Config {
+        call_join_pause: Some(pause.clone()),
+        ..config()
+    };
+    let c = Ctx::with_config(pool, config).await;
+    let (alice, bob, mut alice_ws, _bob_ws, dm) = c.two_who_talk().await;
+    for token in [&alice, &bob] {
+        pause.release();
+        c.join(token, dm).await;
+        pause.reached().await;
+    }
+    offered(&mut alice_ws, dm, "both are in it").await;
+
+    let joining = c.http.put(c.url(&format!("/v1/channels/{dm}/voice")));
+    let joining = joining
+        .bearer_auth(&bob)
+        .header("yapp-features", HEADER)
+        .json(&json!({}));
+    let joining = tokio::spawn(joining.send());
+    pause.reached().await;
+    // With the seat taken, it stops at looking for a block.
+    let mut held = c.pool.begin().await.unwrap();
+    sqlx::query("LOCK TABLE user_blocks IN ACCESS EXCLUSIVE MODE")
+        .execute(&mut *held)
+        .await
+        .unwrap();
+    pause.release();
+    nothing_direct(&mut alice_ws, "it may still be offered").await;
+    joining.abort();
+    withdrawn(&mut alice_ws, dm, "bob's app hung up on the server").await;
+    held.rollback().await.unwrap();
+}
+
+/// What was said while a device had no connection is lost.
+#[sqlx::test(migrations = "./migrations")]
+async fn a_device_that_connects_again_is_told_how_its_offer_stands(pool: PgPool) {
+    let c = Ctx::with_config(pool, config()).await;
+    let (alice, bob, alice_ws, mut bob_ws, dm) = c.two_who_talk().await;
+    let away = async |ws: Ws| {
+        drop(ws);
+        tokio::time::sleep(QUIET).await;
+    };
+
+    // Nothing was offered: nothing is said, or it would tell of the other's choice.
+    c.join(&alice, dm).await;
+    away(alice_ws).await;
+    let mut alice_ws = c.gateway_with(&alice, FEATURES).await;
+    nothing_direct(&mut alice_ws, "bob isn't in the call").await;
+
+    assert_eq!(c.join(&bob, dm).await, Some(DirectOffer::Offered));
+    offered(&mut alice_ws, dm, "both are in it").await;
+    away(alice_ws).await;
+    let mut alice_ws = c.gateway_with(&alice, FEATURES).await;
+    still_offered(&mut alice_ws, dm, "it stands").await;
+
+    away(alice_ws).await;
+    c.set_direct(&bob, "never").await;
+    withdrawn(&mut bob_ws, dm, "bob chose never").await;
+    let mut alice_ws = c.gateway_with(&alice, FEATURES).await;
+    withdrawn(&mut alice_ws, dm, "bob chose never while she was away").await;
+
+    // Another device of hers isn't in it.
+    let phone = c.login("alice").await;
+    let mut phone_ws = c.gateway_with(&phone, FEATURES).await;
+    nothing_direct(&mut phone_ws, "it isn't in the call").await;
+}
+
+/// The change is made, and the app that asked for it is gone before the server got round
+/// to the call.
+#[sqlx::test(migrations = "./migrations")]
+async fn a_change_whose_request_was_given_up_still_withdraws(pool: PgPool) {
+    let c = Ctx::with_config(pool, config()).await;
+    let (alice, bob, mut alice_ws, mut bob_ws, dm) = c.two_who_talk().await;
+    c.friends_already(c.s.alice, c.s.bob).await;
+    c.set_direct(&alice, "friends").await;
+    c.join(&alice, dm).await;
+    let requests = [
+        c.http
+            .delete(c.url(&format!("/v1/friends/{}", c.s.alice)))
+            .bearer_auth(&bob)
+            .header("yapp-features", "friends.v1"),
+        c.http
+            .put(c.url("/v1/account/direct-settings"))
+            .bearer_auth(&bob)
+            .header("yapp-features", HEADER)
+            .json(&json!({ "connections": "never" })),
+    ];
+    for request in requests {
+        assert_eq!(c.join(&bob, dm).await, Some(DirectOffer::Offered));
+        offered(&mut alice_ws, dm, "both are in it").await;
+        // The rule can't be read for now.
+        let mut held = c.pool.begin().await.unwrap();
+        sqlx::query("LOCK TABLE messages IN ACCESS EXCLUSIVE MODE")
+            .execute(&mut *held)
+            .await
+            .unwrap();
+        let asked = request.timeout(Duration::from_secs(1)).send().await;
+        drop(asked);
+        tokio::time::sleep(QUIET).await;
+        held.rollback().await.unwrap();
+        withdrawn(&mut alice_ws, dm, "bob took it back").await;
+        withdrawn(&mut bob_ws, dm, "bob took it back").await;
+        c.friends_no_more().await;
+        c.friends_already(c.s.alice, c.s.bob).await;
     }
 }

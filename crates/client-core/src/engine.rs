@@ -965,7 +965,7 @@ async fn handle_frame(sh: &Arc<Shared>, frame: ServerFrame, attempt: &mut u32) -
             crate::declines::declined(sh, channel_id, user_id);
         }
         ServerFrame::CallDirect { channel_id, direct } => {
-            sh.calls.direct_word(DirectWord::Said(channel_id, direct));
+            sh.calls.direct_said(channel_id, direct);
         }
         ServerFrame::CallSignal {
             channel_id,

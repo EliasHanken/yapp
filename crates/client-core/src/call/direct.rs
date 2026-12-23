@@ -57,6 +57,11 @@ pub enum DirectNews {
 /// Whatever happens here, the call goes on: the media server's copy is always there to
 /// go back to, playing silently.
 pub trait DirectWay: Send + Sync {
+    /// Waits until `identity`, the media server's name for someone, is in the room, or for
+    /// a while: who takes a seat in the call is still on their way there. Whether they are
+    /// is for a try to find out.
+    fn arrives(&self, identity: &str) -> BoxFuture<'static, ()>;
+
     /// Begin `the_try` with `identity`, the media server's name for the other person, in
     /// place of any before it, and give back what to send them. The one before ends then,
     /// with no news of its own: from here on there's only news of this one. If this one
