@@ -1169,6 +1169,10 @@ impl Shell {
         if let Some(members) = self.members_panel() {
             members.update(cx, |p, cx| p.channels_changed(cx));
         }
+        if let Some(settings) = self.settings_panel() {
+            settings.update(cx, |s, cx| s.follow_standing(cx));
+        }
+        self.refresh_card_roles(cx);
     }
 
     /// Every channel and conversation in the sidebar.

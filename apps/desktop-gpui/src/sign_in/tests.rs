@@ -4,66 +4,27 @@
 use std::sync::{Arc, Mutex};
 
 use gpui::{TestAppContext, VisualTestContext};
-use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::TcpListener;
 use yapp_client_core::ClientConfig;
 
 use super::SignIn;
 use crate::a11y_tree::{self, A11yTree};
-use crate::form::testing::{run_jobs, run_jobs_until};
+use crate::form::testing::{Asked, run_jobs, run_jobs_until, serve};
 
 const NAME: &str = "What should we call you?";
 const PASSWORD: &str = "Choose a password";
 const LINK: &str = "Invite link";
 
 /// What was asked: the path, and what was sent.
-type Asked = Arc<Mutex<Vec<(String, String)>>>;
+type AllAsked = Arc<Mutex<Vec<(String, String)>>>;
 
 struct Screen<'a> {
     cx: &'a mut VisualTestContext,
     rt: tokio::runtime::Runtime,
-    asked: Asked,
+    asked: AllAsked,
     /// The server's address, `127.0.0.1:…`.
     host: String,
     _dir: tempfile::TempDir,
-}
-
-/// The whole request in `got`, once it's all there: its path and body.
-fn whole(got: &[u8]) -> Option<(String, String)> {
-    let text = std::str::from_utf8(got).ok()?;
-    let (head, body) = text.split_once("\r\n\r\n")?;
-    let length = (head.lines())
-        .filter_map(|l| l.split_once(':'))
-        .find(|(name, _)| name.eq_ignore_ascii_case("content-length"))
-        .map_or(0, |(_, n)| n.trim().parse().expect("a length"));
-    let path = head.split(' ').nth(1)?.to_owned();
-    (body.len() >= length).then(|| (path, body.to_owned()))
-}
-
-/// Answer every request to `listener` as `answer` says: a status and a body.
-async fn serve(listener: TcpListener, asked: Asked, answer: fn(&str) -> (u16, String)) {
-    while let Ok((mut socket, _)) = listener.accept().await {
-        let mut got = Vec::new();
-        let request = loop {
-            let mut part = [0u8; 4096];
-            let n = socket.read(&mut part).await.unwrap_or(0);
-            got.extend_from_slice(&part[..n]);
-            match whole(&got) {
-                Some(request) => break Some(request),
-                None if n == 0 => break None,
-                None => {}
-            }
-        };
-        let Some(request) = request else { continue };
-        let (status, body) = answer(&request.0);
-        asked.lock().expect("a lock").push(request);
-        let text = format!(
-            "HTTP/1.1 {status} Told\r\ncontent-type: application/json\r\n\
-             content-length: {}\r\nconnection: close\r\n\r\n{body}",
-            body.len()
-        );
-        let _ = socket.write_all(text.as_bytes()).await;
-    }
 }
 
 /// The screen on "create an account", the caret where it starts, over a server that
@@ -79,8 +40,13 @@ fn open(cx: &mut TestAppContext, answer: fn(&str) -> (u16, String)) -> Screen<'_
         .expect("a runtime");
     let listener = (rt.block_on(TcpListener::bind("127.0.0.1:0"))).expect("a port");
     let host = listener.local_addr().expect("an address").to_string();
-    let asked = Asked::default();
-    rt.spawn(serve(listener, asked.clone(), answer));
+    let asked = AllAsked::default();
+    let keep = asked.clone();
+    rt.spawn(serve(listener, move |asked: Asked| {
+        let said = answer(&asked.path);
+        (keep.lock().expect("a lock")).push((asked.path, asked.body));
+        std::future::ready(said)
+    }));
     let dir = tempfile::tempdir().expect("a folder");
     let usual = "http://127.0.0.1:1".parse().expect("an address");
     let config = ClientConfig::new(usual, dir.path().to_owned());

@@ -1125,6 +1125,11 @@ built-in ones. Changing someone's role answers which others went with it.
   on, and Stop
   or Escape brings everything back. It doesn't show a channel they're in and you aren't: you
   can't see those either.
+- **Nothing waits for something else** on the page or on someone's card: each save, delete,
+  give and take goes at once and has an answer of its own, said on the role it's about (and
+  on the list, when it failed). The same thing pressed twice is done once. A role opened
+  since stays open. When where you stand changes, the page, the card and the Members panel
+  follow, and keep what isn't saved.
 - **Not yet**: what a role opens (there's nothing to open before slice 7), the
   page around it (People, Channels), and "why can or can't they?".
 
