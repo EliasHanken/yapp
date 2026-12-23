@@ -25,6 +25,9 @@
 pub mod camera;
 #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
 pub mod desktop;
+// Its bookkeeping is tested on every platform.
+#[cfg(any(target_os = "windows", test))]
+mod leave_out;
 #[cfg(target_os = "macos")]
 pub mod mac;
 #[cfg(target_os = "macos")]

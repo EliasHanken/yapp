@@ -135,6 +135,7 @@ impl CallEngine for FakeEngine {
             picking: SharePicking::List,
             system_audio: false,
             picker_closes: true,
+            leaves_app_out: false,
         }
     }
 
