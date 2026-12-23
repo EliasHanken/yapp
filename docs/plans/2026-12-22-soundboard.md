@@ -138,6 +138,9 @@ routes):
   block its player, or leave; when the next one starts; and when it's removed.
 - "Mute all" and the volume are in Settings › Sounds, muting one person in their menu while
   they're in your call. All are kept on the device, and nobody is told.
+- To check with real speakers: that a sound doesn't come back through the microphone, and
+  that the first one in a call, where nobody has spoken yet, does no harm. It may move the
+  mix to 48 kHz, which would have echo cancellation start over.
 - Not yet: the panel, playing from the app, and who played what (slice 3).
 
 **Tests:** a full-scale square wave and a whisper-quiet clip end at the same loudness; two presses

@@ -192,6 +192,13 @@ async fn a_calls_sound_is_in_its_mix_until_it_ends_is_stopped_or_the_call_is_ove
     tokio::time::sleep(Duration::from_secs(2)).await;
     assert!(!sounds(&mix), "over");
 
+    // The rest of one isn't kept for whoever comes next.
+    assert_eq!(play(&call, &to_play(1.0)).await, SoundRoute::Call);
+    assert!(sounds(&mix));
+    mix.set_received(false);
+    mix.set_received(true);
+    assert!(!sounds(&mix), "the last one left meanwhile");
+
     let bad = SoundToPlay {
         file: Arc::from(*b"no sound"),
         ..to_play(1.0)
