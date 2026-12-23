@@ -207,7 +207,8 @@ mod tests {
         let find = |typed| matching(typed, &Category::ALL);
         assert_eq!(find(" BAN "), [Switch::RemovePeople, Switch::LiftBans]);
         assert_eq!(find("who did"), [Switch::ReadAuditLog]);
-        assert_eq!(find("community"), [Switch::InvitePeople, Switch::AddEmoji]);
+        let community = [Switch::InvitePeople, Switch::AddEmoji, Switch::ManageEvents];
+        assert_eq!(find("community"), community);
         assert!(find("pizza").is_empty());
         assert!(matching("ban", &[Category::Voice]).is_empty());
     }
