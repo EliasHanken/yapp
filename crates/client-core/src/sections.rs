@@ -116,7 +116,7 @@ impl ClientHandle {
     /// A change was made: read the list again, for [`sections`](Self::sections) to have
     /// it. If that fails the change stands all the same, so it's no failure of it, and
     /// asking again would make it twice; a later reading brings it.
-    async fn read_changed_list(&self) {
+    pub(crate) async fn read_changed_list(&self) {
         if let Err(e) = self.refresh_workspaces().await {
             tracing::warn!(error = %e, "reading the list after a change to it failed");
         }

@@ -2,6 +2,8 @@
 //! message they can read, or a person they share a workspace with, to that workspace's
 //! moderators or to the server's admins. Moderators see the message as it was when
 //! reported (its snapshot, kept until 90 days after the report closes) and act on it.
+//! How a workspace looks is always for the server's admins, who can take that look away
+//! ([`crate::looks`]).
 //! A message report is shown only to moderators who can read its channel, or, when none
 //! can, to the admins and the owner.
 //! The reporter learns nothing more; a report about something you can't read is

@@ -58,7 +58,8 @@ Picture, emoji or letters, one of eight colours, and a new name.
   - Changing the name needs "Manage the workspace". There is no way to rename one today.
   - Ten look changes an hour and five new names a day for each workspace. Each one is in the log.
   - A report about how a workspace looks goes to the server's admins. They can remove the look,
-    delete its files and lock it.
+    delete its files and lock it. The app has no page for the server's own reports yet, so they
+    do it with `yapp-server admin looks`.
 - **App:**
   - The Look page in the window that runs a workspace, with a live drawing, Undo and Save. That
     window is still on an open branch, so it has to land first.

@@ -64,7 +64,12 @@ impl Category {
                 Switch::DisconnectPeople,
                 Switch::MutePeople,
             ],
-            Category::Community => &[Switch::InvitePeople, Switch::AddEmoji, Switch::ManageEvents],
+            Category::Community => &[
+                Switch::InvitePeople,
+                Switch::AddEmoji,
+                Switch::ChangeLook,
+                Switch::ManageEvents,
+            ],
             Category::Messages => &[
                 Switch::DeleteMessages,
                 Switch::SlowDown,
@@ -112,6 +117,11 @@ pub(super) fn about(switch: Switch) -> About {
         Switch::MutePeople => (Icon::Muted, "Mute people for everyone", None),
         Switch::InvitePeople => (Icon::AddFriend, "Invite people", None),
         Switch::AddEmoji => (Icon::React, "Add emoji and stickers", None),
+        Switch::ChangeLook => (
+            Icon::Appearance,
+            "Change the look",
+            Some("The workspace's icon, colour and banner. Not its name"),
+        ),
         Switch::ManageEvents => (
             Icon::Pending,
             "Manage events",
@@ -207,7 +217,12 @@ mod tests {
         let find = |typed| matching(typed, &Category::ALL);
         assert_eq!(find(" BAN "), [Switch::RemovePeople, Switch::LiftBans]);
         assert_eq!(find("who did"), [Switch::ReadAuditLog]);
-        let community = [Switch::InvitePeople, Switch::AddEmoji, Switch::ManageEvents];
+        let community = [
+            Switch::InvitePeople,
+            Switch::AddEmoji,
+            Switch::ChangeLook,
+            Switch::ManageEvents,
+        ];
         assert_eq!(find("community"), community);
         assert!(find("pizza").is_empty());
         assert!(matching("ban", &[Category::Voice]).is_empty());

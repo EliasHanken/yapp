@@ -13,12 +13,14 @@ use yapp_protocol::interactions::ComponentDto;
 use yapp_protocol::reports::{
     MAX_REPORT_NOTE_CHARS, MAX_REPORTS_PAGE, ReportEntryDto, ReportGroupDto, ReportReason,
     ReportRequest, ReportSnapshotDto, ReportStatus, ResolveAction, SnapshotFileDto,
+    WorkspaceLookDto,
 };
 
 use crate::apps::components;
 use crate::authz;
 use crate::db;
 use crate::error::AppError;
+use crate::looks;
 use crate::moderation::{self, BanLock, maybe_user};
 use crate::standing::{self, Standing};
 use crate::workspaces::role_of;
@@ -58,8 +60,8 @@ pub async fn file(
     }
     let mut tx = pool.begin().await?;
     let id = ReportId::new();
-    let filed = match (&req.message, &req.user, &req.friend_request) {
-        (Some(m), None, None) => {
+    let filed = match (&req.message, &req.user, &req.friend_request, &req.look) {
+        (Some(m), None, None, None) => {
             let found = reported_message(&mut tx, reporter, m.channel_id, m.message_id).await?;
             if found.author == reporter.as_uuid() {
                 return Err(AppError::InvalidRequest(
@@ -77,6 +79,7 @@ pub async fn file(
                 id,
                 queue,
                 reporter,
+                m.message_id.as_uuid(),
                 Some(found.author),
                 Some(m.channel_id),
                 Some(m.message_id),
@@ -89,7 +92,7 @@ pub async fn file(
             }
             inserted.then_some(queue)
         }
-        (None, Some(u), None) => {
+        (None, Some(u), None, None) => {
             if u.user_id == reporter {
                 return Err(AppError::InvalidRequest("you can't report yourself".into()));
             }
@@ -110,6 +113,7 @@ pub async fn file(
                 id,
                 queue,
                 reporter,
+                u.user_id.as_uuid(),
                 Some(u.user_id.as_uuid()),
                 None,
                 None,
@@ -119,7 +123,7 @@ pub async fn file(
             .await?;
             inserted.then_some(queue)
         }
-        (None, None, Some(f)) => {
+        (None, None, Some(f), None) => {
             // Only a request waiting on you, and reporting it declines it. There may be
             // no workspace in common, so it goes to the server's admins.
             let sent_at = crate::friends::decline_in(&mut tx, reporter, f.user_id).await?;
@@ -129,6 +133,7 @@ pub async fn file(
                 id,
                 queue,
                 reporter,
+                f.user_id.as_uuid(),
                 Some(f.user_id.as_uuid()),
                 None,
                 None,
@@ -145,9 +150,32 @@ pub async fn file(
             }
             inserted.then_some(queue)
         }
+        (None, None, None, Some(l)) => {
+            // Whoever runs the workspace may have chosen it, so it goes past them.
+            let queue = Queue::Instance;
+            if role_of(&mut tx, reporter, l.workspace_id).await?.is_none() {
+                return Err(AppError::NotFound);
+            }
+            let subject = l.workspace_id.as_uuid();
+            let inserted = insert(
+                &mut tx, id, queue, reporter, subject, None, None, None, req.reason, note,
+            )
+            .await?;
+            if inserted {
+                sqlx::query(
+                    "UPDATE reports SET look_of = $2, look_version = \
+                     (SELECT look_version FROM workspaces WHERE id = $2) WHERE id = $1",
+                )
+                .bind(id.as_uuid())
+                .bind(subject)
+                .execute(&mut *tx)
+                .await?;
+            }
+            inserted.then_some(queue)
+        }
         _ => {
             return Err(AppError::InvalidRequest(
-                "report a message, a person or a friend request: one of them".into(),
+                "report a message, a person, a friend request or a look: one of them".into(),
             ));
         }
     };
@@ -227,22 +255,20 @@ async fn reported_message(
     .ok_or(AppError::NotFound)
 }
 
+/// `subject` is what it's about, for grouping: the message, the person or the workspace.
 #[allow(clippy::too_many_arguments)]
 async fn insert(
     db: &mut PgConnection,
     id: ReportId,
     queue: Queue,
     reporter: UserId,
+    subject: Uuid,
     target: Option<Uuid>,
     channel: Option<ChannelId>,
     message: Option<MessageId>,
     reason: ReportReason,
     note: &str,
 ) -> Result<bool, AppError> {
-    // Grouped by what it's about: the message, else the person.
-    let subject = message.map(|m| m.as_uuid()).or(target).ok_or_else(|| {
-        AppError::InvalidRequest("report a message or a person: one of them".into())
-    })?;
     let done = sqlx::query(
         "INSERT INTO reports (id, workspace_id, reporter_id, target_user_id, channel_id, \
          message_id, reason, note, subject) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) \
@@ -401,6 +427,8 @@ struct EntryRow {
     status: String,
     created_at: OffsetDateTime,
     friend_request_sent_at: Option<OffsetDateTime>,
+    look_of: Option<Uuid>,
+    look_version: Option<i32>,
 }
 
 #[derive(FromRow)]
@@ -446,7 +474,8 @@ pub async fn queue(
            u.id AS reporter_id, u.username AS reporter_username, \
            u.display_name AS reporter_display_name, u.avatar_id AS reporter_avatar, \
            u.kind = 'bot' AS reporter_bot, \
-           r.reason, r.note, r.status, r.created_at, r.friend_request_sent_at \
+           r.reason, r.note, r.status, r.created_at, r.friend_request_sent_at, \
+           r.look_of, r.look_version \
          FROM reports r JOIN g ON r.subject = g.subject \
          LEFT JOIN users t ON t.id = r.target_user_id \
          LEFT JOIN users u ON u.id = r.reporter_id \
@@ -503,7 +532,9 @@ pub async fn queue(
             (s.message_id, dto)
         })
         .collect();
-    Ok(group(rows, queue, &mut snapshots))
+    let looks: Vec<Uuid> = rows.iter().filter_map(|r| r.look_of).collect();
+    let looks = looks::reported(&mut conn, &looks).await?;
+    Ok(group(rows, queue, &mut snapshots, &looks))
 }
 
 /// Rows already in group order into groups.
@@ -511,6 +542,7 @@ fn group(
     rows: Vec<EntryRow>,
     queue: Queue,
     snapshots: &mut HashMap<Uuid, ReportSnapshotDto>,
+    looks: &HashMap<Uuid, looks::Reported>,
 ) -> Vec<ReportGroupDto> {
     let mut groups: Vec<ReportGroupDto> = Vec::new();
     let mut last_subject = None;
@@ -555,6 +587,9 @@ fn group(
                 status,
                 reports: Vec::new(),
                 snapshot: r.message_id.and_then(|m| snapshots.remove(&m)),
+                look: r
+                    .look_of
+                    .and_then(|ws| reported_look(ws, looks.get(&ws)?, r.look_version)),
             });
         }
         if let Some(g) = groups.last_mut() {
@@ -564,6 +599,17 @@ fn group(
         }
     }
     groups
+}
+
+/// `workspace`'s look for whoever works the report, which was about its version `version`.
+fn reported_look(workspace: Uuid, now: &looks::Reported, version: Option<i32>) -> WorkspaceLookDto {
+    WorkspaceLookDto {
+        workspace_id: WorkspaceId::from_uuid(workspace),
+        name: now.name.clone(),
+        look: now.look.clone(),
+        changed_since: version != Some(now.version),
+        locked: now.locked,
+    }
 }
 
 fn parse_reason(stored: &str) -> ReportReason {
@@ -578,6 +624,8 @@ pub struct OpenReport {
     pub channel: Option<ChannelId>,
     pub message: Option<MessageId>,
     pub target: Option<UserId>,
+    /// The workspace whose look it's about.
+    pub look_of: Option<WorkspaceId>,
 }
 
 #[derive(FromRow)]
@@ -585,6 +633,7 @@ struct OpenRow {
     workspace_id: Option<Uuid>,
     channel_id: Option<Uuid>,
     target_user_id: Option<Uuid>,
+    look_of: Option<Uuid>,
     subject: Uuid,
 }
 
@@ -607,14 +656,14 @@ struct GroupRow {
     message_id: Option<Uuid>,
 }
 
-/// Lock report `id`'s group (every report on the same message, or the same person) for
+/// Lock report `id`'s group (every report on the same message, person or look) for
 /// `actor` to resolve. A second worker resolving it meanwhile waits, then gets
 /// `Conflict`. `NotFound` unless `actor` works its queue and is shown it, so ids can't
 /// be probed.
 pub async fn claim(pool: &PgPool, actor: UserId, id: ReportId) -> Result<Claim, AppError> {
     let mut tx = pool.begin().await?;
     let row: OpenRow = sqlx::query_as(
-        "SELECT workspace_id, channel_id, target_user_id, subject, status \
+        "SELECT workspace_id, channel_id, target_user_id, look_of, subject, status \
          FROM reports WHERE id = $1",
     )
     .bind(id.as_uuid())
@@ -635,8 +684,13 @@ pub async fn claim(pool: &PgPool, actor: UserId, id: ReportId) -> Result<Claim, 
     if !shown(&mut tx, worker, id).await? {
         return Err(AppError::NotFound);
     }
-    // Its workspace first, as a ban takes it, which this may end in.
-    if let Queue::Workspace(ws) = queue {
+    // Its workspace first, as a ban takes it, which this may end in; or taking its look away.
+    let look_of = row.look_of.map(WorkspaceId::from_uuid);
+    let workspace = match queue {
+        Queue::Workspace(ws) => Some(ws),
+        Queue::Instance => look_of,
+    };
+    if let Some(ws) = workspace {
         moderation::lock_bans(&mut tx, ws, BanLock::Change).await?;
     }
     // Then its channel: resolving may delete the message, and an ending room deletes both
@@ -679,6 +733,7 @@ pub async fn claim(pool: &PgPool, actor: UserId, id: ReportId) -> Result<Claim, 
             channel: claimed.channel_id.map(ChannelId::from_uuid),
             message: claimed.message_id.map(MessageId::from_uuid),
             target: row.target_user_id.map(UserId::from_uuid),
+            look_of,
         },
         ids,
     })
@@ -779,6 +834,7 @@ pub fn outcome(action: ResolveAction) -> &'static str {
         ResolveAction::DeleteMessage => "message_deleted",
         ResolveAction::Remove => "removed",
         ResolveAction::Ban => "banned",
+        ResolveAction::TakeLookAway => "look_removed",
         ResolveAction::Dismiss | ResolveAction::Unknown => "dismissed",
     }
 }

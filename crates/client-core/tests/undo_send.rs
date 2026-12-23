@@ -58,6 +58,7 @@ async fn cache_with_channel() -> (tempfile::TempDir, Cache, ChannelId, UserDto) 
                 tone: Default::default(),
                 standing: None,
                 sections: Vec::new(),
+                look: Default::default(),
             }],
             vec![],
         )

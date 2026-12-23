@@ -128,6 +128,7 @@ impl ClientHandle {
             reason,
             note: note.trim().to_owned(),
             to_instance: false,
+            look: None,
         };
         Ok(self.shared.api.report(&req).await?)
     }
@@ -152,6 +153,7 @@ impl ClientHandle {
             reason,
             note: note.trim().to_owned(),
             to_instance,
+            look: None,
         };
         Ok(self.shared.api.report(&req).await?)
     }

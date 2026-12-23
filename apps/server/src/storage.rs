@@ -140,6 +140,11 @@ pub struct Received<T> {
 }
 
 impl<T: Send + 'static> Received<T> {
+    /// What the screen found.
+    pub fn screened(&self) -> &T {
+        &self.screened
+    }
+
     /// Store it and `record` what the screen found, as nothing else would find a stored
     /// file that has no row. Both happen in a task of their own, so a client hanging up
     /// now can't come between them; if `record` fails, the file is removed again.

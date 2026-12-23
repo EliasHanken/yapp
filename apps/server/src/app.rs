@@ -1179,6 +1179,23 @@ pub fn router(state: AppState) -> Router {
             axum::routing::put(crate::tone::set_tone),
         )
         .route(
+            "/v1/workspaces/{id}/look",
+            get(crate::looks::http::look).put(crate::looks::http::set_look),
+        )
+        .route(
+            "/v1/workspaces/{id}/look/put-back",
+            post(crate::looks::http::put_look_back),
+        )
+        .route(
+            "/v1/workspaces/{id}/name",
+            axum::routing::put(crate::looks::http::rename),
+        )
+        .route("/v1/look-pictures/{id}", get(crate::looks::http::picture))
+        .route(
+            "/v1/admin/workspaces/{id}/look-lock",
+            delete(crate::looks::http::allow_look),
+        )
+        .route(
             "/v1/voice",
             axum::routing::patch(http::update_voice).delete(http::leave_voice),
         )
@@ -1299,6 +1316,14 @@ pub fn router(state: AppState) -> Router {
             post(http::add_workspace_sticker),
         )
         .route("/v1/account/stickers", post(http::add_my_sticker))
+        .route(
+            "/v1/workspaces/{id}/look/icon-picture",
+            post(crate::looks::http::send_icon),
+        )
+        .route(
+            "/v1/workspaces/{id}/look/banner-picture",
+            post(crate::looks::http::send_banner),
+        )
         .layer(DefaultBodyLimit::disable())
         .layer(axum::middleware::from_fn(crate::refused_uploads::read_out))
         .layer(tower_http::timeout::TimeoutLayer::with_status_code(
@@ -1501,6 +1526,7 @@ async fn spawn_inner(
     let token = state.shutdown.clone();
     crate::attachments::spawn_sweeper(state.clone());
     crate::reports::spawn_sweeper(state.clone());
+    crate::looks::spawn_sweeper(state.clone());
     crate::peace::spawn_sweeper(state.clone());
     crate::crash_reports::spawn_sweeper(state.clone());
     crate::profile_extras::spawn_sweeper(state.clone());

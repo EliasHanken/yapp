@@ -308,6 +308,20 @@ enum AdminCommand {
         #[arg(long)]
         look_only: bool,
     },
+    /// List the workspaces whose icon, banner or name people reported; or take one's icon
+    /// and banner away, or let it choose them again.
+    Looks {
+        /// Take this workspace's icon and banner away, delete their pictures and keep it
+        /// from choosing others: its id, or its name if no other workspace has it.
+        #[arg(long, value_name = "WORKSPACE", conflicts_with = "allow")]
+        take_away: Option<String>,
+        /// Let this workspace, whose look was taken away, choose one again.
+        #[arg(long, value_name = "WORKSPACE")]
+        allow: Option<String>,
+        /// The server's own --data-dir, where the pictures are.
+        #[arg(long, env = "YAPP_DATA_DIR", default_value = "yapp-data")]
+        data_dir: PathBuf,
+    },
     /// Create an invite and print its link.
     Invite {
         /// Workspace that people who use the invite join: its id, or its name if no
@@ -719,6 +733,59 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
                     print!("{}", crash_reports::show(&group.latest));
                 }
                 None => print!("{}", crash_reports::describe(&groups)),
+            }
+            Ok(())
+        }
+        Command::Admin {
+            command:
+                AdminCommand::Looks {
+                    take_away,
+                    allow,
+                    data_dir,
+                },
+        } => {
+            use yapp_server::looks::operator;
+            let pool = db::connect(&url, 2).await?;
+            db::MIGRATOR.run(&pool).await?;
+            let named = async |given: &str| {
+                let found = invites::workspace_for_operator(&pool, given).await;
+                found.map_err(anyhow::Error::msg)
+            };
+            if let Some(given) = take_away {
+                let objects = data_dir.join("objects");
+                anyhow::ensure!(
+                    objects.is_dir(),
+                    "{} isn't there: is this the server's data folder?",
+                    objects.display()
+                );
+                let found = named(&given).await?;
+                let store = yapp_server::storage::ObjectStore::local(objects);
+                operator::take_away(&pool, &store, found.id).await?;
+                println!(
+                    "took the look of {:?} ({}) away; --allow lets it choose one again",
+                    found.name, found.id
+                );
+            } else if let Some(given) = allow {
+                let found = named(&given).await?;
+                operator::allow(&pool, found.id).await?;
+                println!("{:?} ({}) may choose a look", found.name, found.id);
+            } else {
+                let waiting = operator::waiting(&pool).await?;
+                if waiting.is_empty() {
+                    println!("no look is reported");
+                }
+                for look in waiting {
+                    let since = if look.changed_since {
+                        ", changed since"
+                    } else {
+                        ""
+                    };
+                    let reasons = look.reasons.join(", ");
+                    println!("{:?} ({}): {reasons}{since}", look.name, look.workspace);
+                    for note in look.notes {
+                        println!("  {note:?}");
+                    }
+                }
             }
             Ok(())
         }

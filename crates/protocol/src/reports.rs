@@ -1,8 +1,9 @@
 //! Reports (beta slice 5a, docs/plans/2026-12-17-beta-slice5.md, `moderation.v1`):
 //! anyone may report a message they can read, or a person they share a workspace with,
 //! to that workspace's moderators (or the server's admins), or a friend request waiting
-//! on them to the server's admins (`friends.v1`). The reporter learns nothing
-//! more; moderators see what was reported as it was then, and act on it.
+//! on them, or how a workspace they're in looks (`look.v1`), to the server's admins. The
+//! reporter learns nothing more; moderators see what was reported as it was then, and act
+//! on it. A look is shown as it is now, and says whether it changed since.
 //!
 //! - `POST /v1/reports` ([`ReportRequest`]): `204`, also for a report already open.
 //! - `GET /v1/workspaces/{id}/reports[?status=open|closed&before=<report id>]`
@@ -17,6 +18,7 @@ use time::OffsetDateTime;
 use yapp_domain::{ChannelId, MessageId, ReportId, UserId, WorkspaceId};
 
 use crate::http::UserDto;
+use crate::look::LookDto;
 
 /// Longest note a reporter may add, in characters.
 pub const MAX_REPORT_NOTE_CHARS: usize = 500;
@@ -83,8 +85,16 @@ pub struct ReportedFriendRequest {
     pub user_id: UserId,
 }
 
-/// Body of `POST /v1/reports`: a message, a person or a friend request (exactly one),
-/// and why.
+/// How a workspace you're in looks (`look.v1`): its name, icon and banner. Reports go to
+/// the server's admins, as whoever runs the workspace may have chosen it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ReportedLook {
+    pub workspace_id: WorkspaceId,
+}
+
+/// Body of `POST /v1/reports`: a message, a person, a friend request or a workspace's look
+/// (exactly one), and why.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ReportRequest {
@@ -94,6 +104,8 @@ pub struct ReportRequest {
     pub user: Option<ReportedUser>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub friend_request: Option<ReportedFriendRequest>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub look: Option<ReportedLook>,
     #[serde(deserialize_with = "crate::strict::known")]
     pub reason: ReportReason,
     /// At most [`MAX_REPORT_NOTE_CHARS`].
@@ -168,7 +180,23 @@ pub struct ReportSnapshotDto {
     pub deleted_since: bool,
 }
 
-/// Every open report on one message, or on one person: they're acted on together.
+/// A workspace whose look was reported, as it is now, for the server's admins.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WorkspaceLookDto {
+    pub workspace_id: WorkspaceId,
+    pub name: String,
+    #[serde(default, skip_serializing_if = "LookDto::is_made_up")]
+    pub look: LookDto,
+    /// It was changed after the first of these reports.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub changed_since: bool,
+    /// Nobody there can change it until an admin of the server allows it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub locked: bool,
+}
+
+/// Every open report on one message, on one person, or on one workspace's look: they're
+/// acted on together.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ReportGroupDto {
     /// The workspace; `None` for the server's own queue.
@@ -186,6 +214,9 @@ pub struct ReportGroupDto {
     pub reports: Vec<ReportEntryDto>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub snapshot: Option<ReportSnapshotDto>,
+    /// The workspace whose look it's about; then there is no message and no `target`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub look: Option<WorkspaceLookDto>,
 }
 
 /// A page of a queue, oldest open first.
@@ -205,6 +236,9 @@ pub enum ResolveAction {
     Remove,
     /// Ban them, with `reason`.
     Ban,
+    /// Take the workspace's look away, with its pictures and the look before it, and keep
+    /// it from being changed until an admin of the server allows it (`look.v1`).
+    TakeLookAway,
     #[serde(other)]
     Unknown,
 }

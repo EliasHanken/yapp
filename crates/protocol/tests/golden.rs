@@ -189,6 +189,7 @@ fn golden_workspaces() {
                 tone: Default::default(),
                 standing: None,
                 sections: Vec::new(),
+                look: Default::default(),
             }],
             direct: vec![DirectDto {
                 id: ChannelId::from_uuid(uid(6)),
@@ -821,6 +822,7 @@ fn workspace_management_types() {
                 tone: Default::default(),
                 standing: None,
                 sections: Vec::new(),
+                look: Default::default(),
             },
         },
     );
@@ -845,6 +847,7 @@ fn workspace_management_types() {
             tone: Default::default(),
             standing: None,
             sections: Vec::new(),
+            look: Default::default(),
         },
     );
     check(
@@ -2675,6 +2678,7 @@ fn report_types() {
             reason: ReportReason::Harassment,
             note: "again".into(),
             to_instance: false,
+            look: None,
         },
     );
     check(
@@ -2689,6 +2693,7 @@ fn report_types() {
             reason: ReportReason::Illegal,
             note: String::new(),
             to_instance: true,
+            look: None,
         },
     );
     check(
@@ -2720,6 +2725,7 @@ fn report_types() {
                     sent_at: datetime!(2026-12-13 10:24:00 UTC),
                     deleted_since: true,
                 }),
+                look: None,
             }],
         },
     );
@@ -2979,6 +2985,7 @@ fn keep_the_peace_types() {
             tone: Default::default(),
             standing: None,
             sections: Vec::new(),
+            look: Default::default(),
         },
     );
 }
@@ -3196,6 +3203,7 @@ fn golden_welcome() {
             tone: Default::default(),
             standing: None,
             sections: Vec::new(),
+            look: Default::default(),
         },
     );
     check(
@@ -3723,6 +3731,7 @@ fn friends_types_are_frozen() {
             reason: ReportReason::Harassment,
             note: String::new(),
             to_instance: false,
+            look: None,
         },
     );
     for (name, code, message) in [
@@ -4405,6 +4414,154 @@ fn golden_sections() {
     let empty: SectionDto =
         serde_json::from_value(serde_json::json!({ "id": work, "name": "Work" })).unwrap();
     assert!(empty.channels.is_empty());
+}
+
+/// How a workspace looks (`look.v1`).
+#[test]
+fn golden_look() {
+    use yapp_domain::{IconShape, LookPictureId, ReportId};
+    use yapp_protocol::look::{
+        BannerDto, IconDto, LastLookDto, LookDto, LookPageDto, LookPictureDto, PutLookBackRequest,
+        RenameWorkspaceRequest, SetLookRequest,
+    };
+    use yapp_protocol::reports::*;
+    use yapp_protocol::version::{FEATURES, LOOK};
+    assert_eq!(LOOK, "look.v1");
+    assert!(FEATURES.contains(&LOOK));
+    let picture = |n| LookPictureId::from_uuid(uid(n));
+    let pictures = LookDto {
+        colour: Some(ProfileColour::Teal),
+        shape: Some(IconShape::Moon),
+        icon: IconDto::Picture {
+            picture: picture(7),
+        },
+        banner: BannerDto::Picture {
+            picture: picture(8),
+        },
+    };
+    let emoji = LookDto {
+        icon: IconDto::Emoji {
+            emoji: "🎲".into()
+        },
+        banner: BannerDto::Drawn,
+        ..LookDto::default()
+    };
+    let letters = LookDto {
+        icon: IconDto::Letters {
+            letters: "NO".into(),
+        },
+        ..LookDto::default()
+    };
+    check("look_with_pictures", &pictures);
+    check("look_with_an_emoji", &emoji);
+    check("look_with_letters", &letters);
+    check("look_made_up", &LookDto::default());
+    check(
+        "look_page",
+        &LookPageDto {
+            look: pictures.clone(),
+            version: 4,
+            changed_by: Some(user()),
+            changed_at: Some(datetime!(2026-12-23 20:00:00 UTC)),
+            last: Some(LastLookDto {
+                look: emoji.clone(),
+                until: datetime!(2026-12-30 20:00:00 UTC),
+            }),
+            locked: false,
+        },
+    );
+    check(
+        "set_look_request",
+        &SetLookRequest {
+            look: emoji,
+            version: 4,
+        },
+    );
+    check("put_look_back_request", &PutLookBackRequest { version: 4 });
+    check("look_picture", &LookPictureDto { id: picture(7) });
+    check(
+        "rename_workspace_request",
+        &RenameWorkspaceRequest {
+            name: "Night Owls".into(),
+        },
+    );
+    check(
+        "audit_actions_look",
+        &[
+            AuditAction::LookChanged,
+            AuditAction::LookRemoved,
+            AuditAction::LookAllowed,
+            AuditAction::WorkspaceRenamed,
+        ],
+    );
+    let workspace_id = WorkspaceId::from_uuid(uid(2));
+    check(
+        "report_look_request",
+        &ReportRequest {
+            message: None,
+            user: None,
+            friend_request: None,
+            look: Some(ReportedLook { workspace_id }),
+            reason: ReportReason::Hate,
+            note: String::new(),
+            to_instance: false,
+        },
+    );
+    check(
+        "report_group_look",
+        &ReportGroupDto {
+            workspace_id: None,
+            channel_id: None,
+            message_id: None,
+            target: None,
+            status: ReportStatus::Open,
+            reports: vec![ReportEntryDto {
+                id: ReportId::from_uuid(uid(9)),
+                reporter: Some(user()),
+                reason: ReportReason::Hate,
+                note: String::new(),
+                at: datetime!(2026-12-23 21:00:00 UTC),
+                friend_request_sent_at: None,
+            }],
+            snapshot: None,
+            look: Some(WorkspaceLookDto {
+                workspace_id,
+                name: "Night Owls".into(),
+                look: pictures,
+                changed_since: true,
+                locked: true,
+            }),
+        },
+    );
+    check(
+        "take_look_away_request",
+        &ResolveReportRequest {
+            action: ResolveAction::TakeLookAway,
+            reason: String::new(),
+        },
+    );
+
+    // Saving is strict: a part this server doesn't know isn't taken for a made-up one.
+    for part in [
+        serde_json::json!({ "colour": "beige" }),
+        serde_json::json!({ "shape": "spiral" }),
+        serde_json::json!({ "icon": { "kind": "hologram" } }),
+        serde_json::json!({ "banner": { "kind": "film" } }),
+    ] {
+        let asked = serde_json::json!({ "look": part, "version": 0 });
+        assert!(serde_json::from_value::<SetLookRequest>(asked).is_err());
+    }
+    // An app reads what a newer server says, and draws what it can.
+    let newer: LookDto = serde_json::from_value(serde_json::json!({
+        "colour": "beige", "shape": "spiral", "glow": true,
+        "icon": { "kind": "hologram", "depth": 3 },
+        "banner": { "kind": "film", "seconds": 5 },
+    }))
+    .unwrap();
+    assert_eq!(
+        (newer.icon, newer.banner),
+        (IconDto::Unknown, BannerDto::Unknown)
+    );
 }
 
 /// Who can see and use a channel (`channel.access.v1`).

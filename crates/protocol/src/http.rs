@@ -567,6 +567,10 @@ pub struct WorkspaceDto {
     /// Only to apps with `sections.v1`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub sections: Vec<crate::sections::SectionDto>,
+    /// Its icon and banner (`look.v1`); left out while both are made up. Older apps ignore
+    /// it.
+    #[serde(default, skip_serializing_if = "crate::look::LookDto::is_made_up")]
+    pub look: crate::look::LookDto,
 }
 
 /// Body of `PUT /v1/workspaces/{id}/tone` (`tone.v1`), for its owner and admins.
@@ -1473,6 +1477,15 @@ pub enum AuditAction {
     SectionCreated,
     SectionRenamed,
     SectionDeleted,
+    /// How the workspace looks was changed, or the look before it put back (`look.v1`); the
+    /// detail says which parts.
+    LookChanged,
+    /// The server's admins took its look away, or allow one again. No actor: they needn't
+    /// be members.
+    LookRemoved,
+    LookAllowed,
+    /// The workspace got a new name; `detail` is both ("Work to Projects").
+    WorkspaceRenamed,
     /// A channel was moved to another section, or out of one ("#design to Work"). Only
     /// those who can read it see it.
     ChannelMoved,

@@ -102,6 +102,10 @@ id_type!(
     ProfileImageId
 );
 id_type!(
+    /// A picture for a workspace's icon or banner.
+    LookPictureId
+);
+id_type!(
     /// A workspace custom emoji.
     CustomEmojiId
 );

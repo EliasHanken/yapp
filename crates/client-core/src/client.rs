@@ -796,6 +796,7 @@ impl ClientHandle {
             welcome: Default::default(),
             rooms: Default::default(),
             tones: Default::default(),
+            looks: Default::default(),
             waves: Default::default(),
             link_cards: Default::default(),
             kept_out: Default::default(),

@@ -88,11 +88,7 @@ pub(crate) async fn apply_template(
             position += 1;
         }
     }
-    let everyone = match template.everyone_moves {
-        true => Switches::of(&[Switch::MovePeople]),
-        false => Switches::NONE,
-    };
-    crate::roles::make_built_in(&mut *tx, workspace, everyone).await?;
+    crate::roles::make_built_in(&mut *tx, workspace, template.everyone).await?;
     if !template.tone.is_default() {
         sqlx::query("UPDATE workspaces SET tone = $2 WHERE id = $1")
             .bind(workspace.as_uuid())
