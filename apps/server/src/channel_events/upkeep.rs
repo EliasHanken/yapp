@@ -3,10 +3,10 @@
 
 use std::time::Duration;
 
-use sqlx::PgPool;
+use sqlx::{PgPool, Postgres, Transaction};
 use time::{Date, OffsetDateTime, Time};
 use uuid::Uuid;
-use yapp_domain::{ChannelEventId, ChannelId, EventTime, MessageId, ZoneName};
+use yapp_domain::{ChannelEventId, ChannelId, EventTime, MessageId, UserId, ZoneName};
 use yapp_protocol::channel_events::EventChange;
 use yapp_protocol::gateway::ServerFrame;
 
@@ -124,6 +124,19 @@ async fn move_if_changed(state: &AppState, date: &Ahead) -> Result<bool, AppErro
     }
     let event = ChannelEventId::from_uuid(date.event_id);
     reminders::plan(&mut tx, event, None, Again::No).await?;
+    say_anew(state, tx, channel, message, rev).await?;
+    Ok(true)
+}
+
+/// Commit `tx`, in which the event of `message` changed as `rev`, and tell whoever reads
+/// `channel` how it is now.
+async fn say_anew(
+    state: &AppState,
+    mut tx: Transaction<'_, Postgres>,
+    channel: ChannelId,
+    message: MessageId,
+    rev: i64,
+) -> Result<(), AppError> {
     messaging::take_rev(&mut tx, channel, message, rev).await?;
     let (event, rev) = store::of_message(&mut tx, message).await?;
     tx.commit().await?;
@@ -134,5 +147,40 @@ async fn move_if_changed(state: &AppState, date: &Ahead) -> Result<bool, AppErro
         event,
     }));
     state.hub.publish_to(channel, &frame, Audience::Events);
-    Ok(true)
+    Ok(())
+}
+
+/// `users` came to read `channels`, or no longer do, so who's going there is others than
+/// before: tell those who read them now, of every event ahead that one of them said yes to.
+pub(crate) async fn count_again(state: &AppState, users: &[UserId], channels: &[ChannelId]) {
+    if let Err(e) = try_count_again(state, users, channels).await {
+        tracing::warn!(error = %e, "telling who is going to an event now failed");
+    }
+}
+
+async fn try_count_again(
+    state: &AppState,
+    users: &[UserId],
+    channels: &[ChannelId],
+) -> Result<(), AppError> {
+    let users: Vec<Uuid> = users.iter().map(UserId::as_uuid).collect();
+    let channels: Vec<Uuid> = channels.iter().map(ChannelId::as_uuid).collect();
+    let theirs: Vec<(Uuid, Uuid)> = sqlx::query_as(
+        "SELECT DISTINCT e.channel_id, e.message_id FROM channel_event_going g \
+         JOIN channel_events e ON e.id = g.event_id \
+         JOIN channel_event_dates d ON d.event_id = g.event_id AND d.day = g.day \
+         WHERE g.user_id = ANY($1) AND NOT g.asked_again AND e.channel_id = ANY($2) \
+         AND e.cancelled_at IS NULL AND d.ends_at > now()",
+    )
+    .bind(users)
+    .bind(channels)
+    .fetch_all(&state.pool)
+    .await?;
+    for (channel, message) in theirs {
+        let channel = ChannelId::from_uuid(channel);
+        let mut tx = state.pool.begin().await?;
+        let rev = messaging::next_rev(&mut tx, channel).await?;
+        say_anew(state, tx, channel, MessageId::from_uuid(message), rev).await?;
+    }
+    Ok(())
 }

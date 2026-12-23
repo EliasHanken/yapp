@@ -1450,6 +1450,37 @@ async fn an_event_goes_with_its_channel_and_comes_back_with_it(pool: PgPool) {
     assert_eq!(c.activity(bob).await, 1, "what he had heard before");
 }
 
+/// An open card says who's going: without him once the channel is shut to him, and with him
+/// when it's his again.
+#[sqlx::test(migrations = "./migrations")]
+async fn an_open_event_says_at_once_that_someone_lost_its_channel(pool: PgPool) {
+    let crew = Crew::new(pool).await;
+    let (c, alice, bob, bob_id) = (&crew.c, &crew.alice, &crew.bob, crew.bob_id);
+    let plans = crew.plans().await;
+    crew.bob_gets(crew.raids).await;
+    let evening = c.holds_event(alice, plans, an_evening()).await;
+    let unanswered = c.holds_event(alice, plans, an_evening()).await;
+    assert_eq!(c.goes(bob, &evening, true).await, StatusCode::OK);
+    let mut alices = c.gateway_with(alice, &["resume.v1", "events.v1"]).await;
+    let mut going = async || {
+        next_matching(&mut alices, "event.changed", |f| match f {
+            ServerFrame::EventChanged(change) => {
+                assert_ne!(change.message_id, unanswered.message_id, "nothing to say");
+                Some(change.event.dates[0].going_count)
+            }
+            _ => None,
+        })
+        .await
+    };
+    assert_eq!(c.take(alice, bob_id, crew.raids).await, StatusCode::OK);
+    assert_eq!(going().await, 0);
+    crew.bob_gets(crew.raids).await;
+    assert_eq!(going().await, 1);
+    // By the channel's own page, too.
+    c.set_access(alice, plans, closed_to(&[])).await;
+    assert_eq!(going().await, 0);
+}
+
 /// Reading is enough to answer one. Making, changing and cancelling one is writing.
 #[sqlx::test(migrations = "./migrations")]
 async fn whoever_only_reads_a_channel_answers_its_events_and_makes_none(pool: PgPool) {

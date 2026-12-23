@@ -13,6 +13,7 @@ use yapp_domain::{ChannelId, Role, RoleId, UserId, WorkspaceId};
 
 use crate::app::AppState;
 use crate::authz;
+use crate::channel_events;
 use crate::error::AppError;
 use crate::inbox;
 
@@ -127,8 +128,9 @@ impl Moved {
         for (users, channels) in &self.gained {
             state.access_grew(users, channels, as_of);
         }
-        for (users, _) in self.lost.iter().chain(&self.gained) {
+        for (users, channels) in self.lost.iter().chain(&self.gained) {
             inbox::announce(state, users);
+            channel_events::count_again(state, users, channels).await;
         }
     }
 

@@ -27,4 +27,5 @@ pub(crate) use making::{CheckedEvent, before_message_goes, create, lock_workspac
 pub use reminders::tell_due;
 pub use store::{Exported, attach_mine, for_export};
 pub(crate) use store::{StoredEvent, event_column, still_belongs};
+pub(crate) use upkeep::count_again;
 pub use upkeep::{UPKEEP_EVERY, spawn_upkeep, tidy, work_out_again};
