@@ -22,14 +22,15 @@ use yapp_protocol::forward::ForwardedDto;
 use yapp_protocol::interactions::ComponentDto;
 
 pub(crate) use cursor::RowCursor;
-pub(crate) use keyboard::{COMPOSER_KIND, FocusRows, ReactAgain, keys_hint};
+pub(crate) use keyboard::{
+    COMPOSER_KIND, EditRow, FirstRow, FocusRows, LastRow, LeaveRows, OpenRow, PlayRow, ReactAgain,
+    RowDown, RowMore, RowUp, keys_hint,
+};
 pub(crate) use model::RowActions;
-pub(crate) use toolbar::{LIST_CONTEXT, RowMenu};
-
-pub fn bind_keys(cx: &mut gpui::App) {
-    toolbar::bind_keys(cx);
-    keyboard::bind_keys(cx);
-}
+pub(crate) use toolbar::{
+    DeleteMessage, LIST_CONTEXT, PinMessage, ReactToMessage, ReplyToMessage, RowMenu, SaveMessage,
+    ThreadOnMessage,
+};
 
 use crate::composer::ComposeTarget;
 use crate::form;

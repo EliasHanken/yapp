@@ -39,7 +39,7 @@ mod tests {
         div, px,
     };
 
-    use crate::form::{bind_keys, trap_focus};
+    use crate::form::trap_focus;
     use crate::icons::Icon;
     use crate::text_input::TextInput;
     use crate::theme::Theme;
@@ -84,10 +84,7 @@ mod tests {
     const CONTROLS: usize = 5;
 
     fn open(cx: &mut TestAppContext) -> (Entity<Dialog>, &mut VisualTestContext) {
-        cx.update(|cx| {
-            bind_keys(cx);
-            crate::text_input::bind_keys(cx);
-        });
+        cx.update(crate::keys::bind_keys);
         let (view, cx) = cx.add_window_view(|_, cx| {
             let colors = crate::shell::input_colors(&Theme::load(true));
             Dialog {

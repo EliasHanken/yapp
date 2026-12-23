@@ -443,10 +443,7 @@ mod tests {
         Rc<RefCell<Vec<String>>>,
         &mut gpui::VisualTestContext,
     ) {
-        cx.update(|cx| {
-            form::bind_keys(cx);
-            crate::keys::bind_keys(cx);
-        });
+        cx.update(crate::keys::bind_keys);
         let (rt, client, _dir) = form::testing::offline_client();
         let handle = rt.handle().clone();
         let (dialog, cx) = cx.add_window_view(|_, cx| {

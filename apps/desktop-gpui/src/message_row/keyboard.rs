@@ -8,14 +8,12 @@
 //! (`aria_active_descendant`).
 
 use gpui::{
-    App, Context, FocusHandle, Focusable as _, InteractiveElement, KeyBinding, Subscription,
-    Window, actions,
+    App, Context, FocusHandle, Focusable as _, InteractiveElement, Subscription, Window, actions,
 };
 use yapp_client_core::cache::DeliveryState;
 
 use super::cursor::{self, Move, RowCursor};
 use super::model::Tool;
-use super::toolbar::LIST_CONTEXT;
 use crate::composer::ComposeTarget;
 use crate::search::Reply;
 use crate::shell::Shell;
@@ -51,30 +49,6 @@ pub fn keys_hint(pane: ComposeTarget) -> &'static str {
 ///
 /// [`TextInput::of_kind`]: crate::text_input::TextInput::of_kind
 pub const COMPOSER_KIND: &str = "Composer";
-
-pub fn bind_keys(cx: &mut App) {
-    let list = Some(LIST_CONTEXT);
-    cx.bind_keys([
-        // From a composer only (a command's chip takes ⇧Tab itself, `text_input.rs`);
-        // every other box keeps ⇧Tab moving focus back.
-        KeyBinding::new(
-            "shift-tab",
-            FocusRows,
-            Some("TextInput && Composer && !reports_start"),
-        ),
-        KeyBinding::new("up", RowUp, list),
-        KeyBinding::new("down", RowDown, list),
-        KeyBinding::new("home", FirstRow, list),
-        KeyBinding::new("end", LastRow, list),
-        KeyBinding::new("enter", OpenRow, list),
-        KeyBinding::new("cmd-e", EditRow, list),
-        KeyBinding::new("ctrl-e", EditRow, list),
-        KeyBinding::new("m", RowMore, list),
-        KeyBinding::new("space", PlayRow, list),
-        // Tab and ⇧Tab move focus as anywhere else.
-        KeyBinding::new("escape", LeaveRows, list),
-    ]);
-}
 
 impl Shell {
     /// Keep [`Shell::rows_focused`] right as `pane`'s list (`handle`) gains and loses
@@ -430,6 +404,7 @@ mod tests {
     };
 
     use super::*;
+    use crate::message_row::toolbar::LIST_CONTEXT;
     use crate::text_input::TextInput;
     use crate::theme::Theme;
 
@@ -480,10 +455,7 @@ mod tests {
     }
 
     fn open(cx: &mut TestAppContext) -> (Entity<Pane>, &mut VisualTestContext) {
-        cx.update(|cx| {
-            crate::text_input::bind_keys(cx);
-            super::bind_keys(cx);
-        });
+        cx.update(crate::keys::bind_keys);
         let colors = crate::shell::input_colors(&Theme::load(true));
         cx.add_window_view(|_, cx| Pane {
             list: cx.focus_handle(),

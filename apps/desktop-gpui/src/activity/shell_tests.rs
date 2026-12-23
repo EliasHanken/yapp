@@ -109,13 +109,7 @@ fn open_with(
     messages: Vec<MessageDto>,
     listed: Option<Vec<InboxItemDto>>,
 ) -> Opened<'_> {
-    cx.update(|cx| {
-        crate::bind_keys(cx);
-        crate::form::bind_keys(cx);
-        crate::text_input::bind_keys(cx);
-        crate::message_row::bind_keys(cx);
-        super::bind_keys(cx);
-    });
+    cx.update(crate::keys::bind_keys);
     let (general, design) = (acme.channels[0].id, acme.channels[1].id);
     let theirs = acme.clone();
     let (rt, client, dir) = offline_client_with(move |cache| async move {
@@ -386,7 +380,7 @@ fn a_request_opens_its_page_with_the_way_back_over_it(cx: &mut TestAppContext) {
 
     // By the key shown there, too.
     o.press("enter");
-    let key = o.cx.update(|_, cx| crate::back_key::here(cx));
+    let key = o.cx.update(|_, cx| crate::keys::BACK_TO_ACTIVITY.here(cx));
     o.press(&key);
     assert!(o.read(|s| s.activity_open() && !s.requests_open()));
 }

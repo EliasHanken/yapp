@@ -17,6 +17,7 @@ use yapp_protocol::http::UserDto;
 
 use crate::composer_palette::symbol_icon;
 use crate::icons::Icon;
+use crate::keys;
 
 /// An action the palettes can run.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -214,12 +215,14 @@ impl Command {
         }
     }
 
-    /// The key combination that runs it outside the palette, as GPUI writes bindings
-    /// (see `main.rs`), for the hint beside it.
+    /// The keys that do it without the palette, for the hint beside it.
     pub fn keys(self) -> Option<&'static str> {
         match self {
-            Command::Settings => Some("mod-,"),
-            Command::Details => Some("mod-i"),
+            Command::Settings => Some(keys::SETTINGS.shown()),
+            Command::Details => Some(keys::DETAILS.shown()),
+            Command::ToggleMute => Some(keys::MUTE.shown()),
+            Command::ToggleDeafen => Some(keys::DEAFEN.shown()),
+            Command::OnlyPicture => Some(keys::ONLY_PICTURE.shown()),
             Command::InComposer(builtin) => builtin.keys,
             _ => None,
         }
@@ -454,6 +457,7 @@ mod tests {
     #[test]
     fn an_action_with_a_shortcut_says_which_keys_run_it() {
         assert_eq!(Command::Settings.keys(), Some("mod-,"));
+        assert_eq!(Command::ToggleMute.keys(), Some("mod-shift-m"));
         assert_eq!(Command::NewChannel.keys(), None, "no shortcut of its own");
     }
 

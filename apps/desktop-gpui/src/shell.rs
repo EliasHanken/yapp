@@ -2596,7 +2596,7 @@ impl Shell {
                         div()
                             .text_size(px(t.size.caption))
                             .text_color(c.muted)
-                            .child(shortcut::label("mod-k")),
+                            .child(shortcut::label(crate::keys::SEARCH.shown())),
                     )
                     .on_click(cx.listener(|this, _, window, cx| this.toggle_search(window, cx))),
             )
@@ -2965,7 +2965,7 @@ impl Shell {
                     .when(self.channel.is_some(), |d| {
                         d.child(
                             IconButton::new("toggle-details", Icon::Details, "Details panel")
-                                .shortcut("mod-i")
+                                .shortcut(crate::keys::DETAILS.shown())
                                 .toggled(self.left_at.details_open)
                                 .build(&t)
                                 .on_click(cx.listener(|this, _, _, cx| this.toggle_details(cx))),

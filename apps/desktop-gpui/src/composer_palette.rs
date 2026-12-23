@@ -26,6 +26,7 @@ use crate::app_commands::Chosen;
 use crate::composer::ComposeTarget;
 use crate::emoji_picker::EmojiTarget;
 use crate::icons::{Icon, icon};
+use crate::keys;
 use crate::message_actions::last_editable;
 use crate::palette::{AppWide, Command, Here};
 use crate::shell::{Shell, input_colors};
@@ -626,7 +627,10 @@ impl Shell {
                 div()
                     .text_size(px(t.size.caption - 0.5))
                     .text_color(c.muted)
-                    .child(format!("{}–3", shortcut::label("mod-1"))),
+                    .child(format!(
+                        "{}–3",
+                        shortcut::label(keys::PALETTE_FIRST_TAB.shown())
+                    )),
             )
     }
 
@@ -880,13 +884,20 @@ fn render_actions_footer(t: &Theme) -> impl IntoElement + use<> {
         .text_size(px(t.size.caption - 0.5))
         .text_color(c.muted)
         .child(hint(
-            format!("{}{}", shortcut::label("up"), shortcut::label("down")),
+            format!(
+                "{}{}",
+                shortcut::label(keys::PALETTE_UP.shown()),
+                shortcut::label(keys::PALETTE_DOWN.shown())
+            ),
             "move",
         ))
-        .child(hint(shortcut::label("enter"), "run"))
-        .child(hint(shortcut::label("tab"), "fill arguments"))
+        .child(hint(shortcut::label(keys::SEND.shown()), "run"))
+        .child(hint(
+            shortcut::label(keys::PALETTE_FILL_IN.shown()),
+            "fill arguments",
+        ))
         .child(div().flex_1())
-        .child(hint(shortcut::label("escape"), "close"))
+        .child(hint(shortcut::label(keys::LEAVE_TEXT.shown()), "close"))
 }
 
 /// Scroll the palette's list so its highlighted action is in view.
@@ -914,34 +925,12 @@ fn row_of(groups: impl IntoIterator<Item = usize>, i: usize) -> usize {
     i
 }
 
-/// The palette's keys, beside the text box's own.
-pub(crate) fn bindings() -> Vec<gpui::KeyBinding> {
-    use gpui::KeyBinding;
-    let context = Some(CONTEXT);
-    let mut keys = vec![
-        KeyBinding::new("up", PaletteUp, context),
-        KeyBinding::new("down", PaletteDown, context),
-        KeyBinding::new("tab", PaletteTab, context),
-    ];
-    const TAB_KEYS: [(&str, &str); 3] = [
-        ("cmd-1", "ctrl-1"),
-        ("cmd-2", "ctrl-2"),
-        ("cmd-3", "ctrl-3"),
-    ];
-    for (digit, (mac, other)) in (1..).zip(TAB_KEYS) {
-        let scope = PaletteScope { digit };
-        keys.push(KeyBinding::new(mac, scope.clone(), context));
-        keys.push(KeyBinding::new(other, scope, context));
-    }
-    keys
-}
-
 #[cfg(test)]
 mod tests {
     use std::cell::RefCell;
     use std::rc::Rc;
 
-    use gpui::{FocusHandle, KeyBinding, Render, TestAppContext};
+    use gpui::{FocusHandle, Render, TestAppContext};
 
     use super::*;
     use crate::shell::SwitchWorkspace;
@@ -986,17 +975,7 @@ mod tests {
             focus: cx.focus_handle(),
             heard: shared,
         });
-        cx.update(|_, cx| {
-            let mut keys = bindings();
-            for (mac, index) in [("cmd-2", 1), ("cmd-4", 3)] {
-                keys.push(KeyBinding::new(
-                    mac,
-                    SwitchWorkspace { index },
-                    Some("Shell"),
-                ));
-            }
-            cx.bind_keys(keys);
-        });
+        cx.update(|_, cx| crate::keys::bind_keys(cx));
         cx.update(|window, cx| window.focus(&view.read(cx).focus.clone(), cx));
         cx.simulate_keystrokes("cmd-2 cmd-4 up");
         assert_eq!(*heard.borrow(), ["scope 2", "workspace 3", "up"]);

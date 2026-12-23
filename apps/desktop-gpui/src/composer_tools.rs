@@ -56,25 +56,25 @@ const FORMATS: [(Formatting, &str, Icon, Option<&str>); 5] = [
         Formatting::Format(Format::Bold),
         "Bold",
         Icon::Bold,
-        Some("mod-b"),
+        Some(keys::BOLD.shown()),
     ),
     (
         Formatting::Format(Format::Italic),
         "Italic",
         Icon::Italic,
-        Some("mod-i"),
+        Some(keys::ITALIC.shown()),
     ),
     (
         Formatting::Format(Format::Code),
         "Code",
         Icon::Code,
-        Some("mod-shift-c"),
+        Some(keys::CODE.shown()),
     ),
     (
         Formatting::Format(Format::Link),
         "Link",
         Icon::Link,
-        Some("mod-k"),
+        Some(keys::LINK.shown()),
     ),
     (Formatting::CodeBlock, "Code block", Icon::Code, None),
 ];
@@ -259,9 +259,11 @@ impl Shell {
                     .items_center()
                     .gap(Theme::space(2))
                     .children(hint.map(|hint| match hint {
-                        KeyHint::CancelReply => key_hint("escape", "cancel reply", &t),
-                        KeyHint::NewLine => key_hint("shift-enter", "new line", &t),
-                        KeyHint::SendFromCode => key_hint("mod-enter", "send", &t),
+                        KeyHint::CancelReply => {
+                            key_hint(keys::LEAVE_TEXT.shown(), "cancel reply", &t)
+                        }
+                        KeyHint::NewLine => key_hint(keys::NEW_LINE.shown(), "new line", &t),
+                        KeyHint::SendFromCode => key_hint(keys::SEND_NOW.shown(), "send", &t),
                     }))
                     .children(self.render_record_button(target, cx))
                     .map(|d| match in_channel {
@@ -419,7 +421,7 @@ impl Shell {
             .item(
                 MenuItem::new(Add::Upload, "Upload a file")
                     .icon(Icon::Attach)
-                    .shortcut("mod-u"),
+                    .shortcut(keys::ATTACH.shown()),
             )
             .item(
                 MenuItem::new(Add::Poll, "Poll")
@@ -558,7 +560,7 @@ fn formatting_button(t: &Theme) -> gpui::Stateful<gpui::Div> {
         .aria_label("Formatting")
         .tooltip(crate::ui::tooltip::Tooltip::with_keys(
             "Formatting · select text",
-            Some("mod-b"),
+            Some(keys::BOLD.shown()),
             *t,
         ))
         .map(reachable)

@@ -31,9 +31,9 @@ use std::path::PathBuf;
 use gpui::{
     App, AvailableSpace, Bounds, ClipboardEntry, ClipboardItem, ContentMask, Context, CursorStyle,
     ElementId, ElementInputHandler, Entity, EntityInputHandler, EventEmitter, FocusHandle,
-    Focusable, GlobalElementId, Hsla, Image, KeyBinding, LayoutId, MouseButton, MouseDownEvent,
-    MouseMoveEvent, MouseUpEvent, PaintQuad, Pixels, Point, SharedString, Size, Style, TextRun,
-    UTF16Selection, Window, actions, div, fill, point, prelude::*, px, relative, size,
+    Focusable, GlobalElementId, Hsla, Image, LayoutId, MouseButton, MouseDownEvent, MouseMoveEvent,
+    MouseUpEvent, PaintQuad, Pixels, Point, SharedString, Size, Style, TextRun, UTF16Selection,
+    Window, actions, div, fill, point, prelude::*, px, relative, size,
 };
 use unicode_segmentation::*;
 
@@ -139,67 +139,6 @@ pub struct InputColors {
     pub placeholder: Hsla,
     pub cursor: Hsla,
     pub selection: Hsla,
-}
-
-pub fn bind_keys(cx: &mut App) {
-    cx.bind_keys([
-        KeyBinding::new("backspace", Backspace, Some("TextInput")),
-        KeyBinding::new("delete", Delete, Some("TextInput")),
-        KeyBinding::new("left", Left, Some("TextInput")),
-        KeyBinding::new("right", Right, Some("TextInput")),
-        KeyBinding::new("shift-left", SelectLeft, Some("TextInput")),
-        KeyBinding::new("shift-right", SelectRight, Some("TextInput")),
-        KeyBinding::new("cmd-a", SelectAll, Some("TextInput")),
-        KeyBinding::new("cmd-v", Paste, Some("TextInput")),
-        KeyBinding::new("cmd-c", Copy, Some("TextInput")),
-        KeyBinding::new("cmd-x", Cut, Some("TextInput")),
-        KeyBinding::new("ctrl-a", SelectAll, Some("TextInput")),
-        KeyBinding::new("ctrl-v", Paste, Some("TextInput")),
-        KeyBinding::new("ctrl-c", Copy, Some("TextInput")),
-        KeyBinding::new("ctrl-x", Cut, Some("TextInput")),
-        KeyBinding::new("home", Home, Some("TextInput")),
-        KeyBinding::new("end", End, Some("TextInput")),
-        KeyBinding::new("enter", Enter, Some("TextInput")),
-        KeyBinding::new("escape", Escape, Some("TextInput")),
-        KeyBinding::new("ctrl-cmd-space", ShowCharacterPalette, Some("TextInput")),
-        // Multi-line only, so single-line inputs inside other contexts (the search overlay
-        // uses Up/Down for its results) keep their parents' bindings.
-        KeyBinding::new("shift-enter", Newline, Some(MULTILINE)),
-        KeyBinding::new("cmd-enter", SendNow, Some(MULTILINE)),
-        KeyBinding::new("ctrl-enter", SendNow, Some(MULTILINE)),
-        KeyBinding::new("up", Up, Some(MULTILINE)),
-        KeyBinding::new("down", Down, Some(MULTILINE)),
-        KeyBinding::new("shift-up", SelectUp, Some(MULTILINE)),
-        KeyBinding::new("shift-down", SelectDown, Some(MULTILINE)),
-        KeyBinding::new("tab", Tab, Some("TextInput && multiline && takes_tab")),
-        KeyBinding::new("shift-tab", BackTab, Some("TextInput && reports_start")),
-    ]);
-    bind_format_keys(cx);
-}
-
-const MULTILINE: &str = "TextInput && multiline";
-
-/// A formatted input with text selected: only then do ⌘B ⌘I ⌘E ⌘K format, so with
-/// nothing selected ⌘K stays search and ⌘I the inspector.
-const FORMATTING: &str = "TextInput && formatting && selected";
-
-/// A formatted input, selection or not: ⌘⇧C, the Code action, also starts a block.
-const CODE_KEY: &str = "TextInput && formatting";
-
-/// The formatting keys, on both modifier keys like the other editing keys.
-fn bind_format_keys(cx: &mut App) {
-    cx.bind_keys([
-        KeyBinding::new("cmd-shift-c", FormatCode, Some(CODE_KEY)),
-        KeyBinding::new("ctrl-shift-c", FormatCode, Some(CODE_KEY)),
-        KeyBinding::new("cmd-b", FormatBold, Some(FORMATTING)),
-        KeyBinding::new("ctrl-b", FormatBold, Some(FORMATTING)),
-        KeyBinding::new("cmd-i", FormatItalic, Some(FORMATTING)),
-        KeyBinding::new("ctrl-i", FormatItalic, Some(FORMATTING)),
-        KeyBinding::new("cmd-e", FormatCode, Some(FORMATTING)),
-        KeyBinding::new("ctrl-e", FormatCode, Some(FORMATTING)),
-        KeyBinding::new("cmd-k", FormatLink, Some(FORMATTING)),
-        KeyBinding::new("ctrl-k", FormatLink, Some(FORMATTING)),
-    ]);
 }
 
 impl EventEmitter<Submit> for TextInput {}
@@ -1465,7 +1404,9 @@ impl Focusable for TextInput {
 mod tests {
     use super::*;
     use gpui::accesskit::{ActionData, TextPosition, TextSelection};
-    use gpui::{AccessibleAction, ClipboardString, ExternalPaths, ImageFormat, TestAppContext};
+    use gpui::{
+        AccessibleAction, ClipboardString, ExternalPaths, ImageFormat, KeyBinding, TestAppContext,
+    };
 
     struct Field14 {
         input: Entity<TextInput>,
@@ -1563,7 +1504,7 @@ mod tests {
 
     #[gpui::test]
     fn backspace_at_the_start_goes_to_an_owner_that_asks(cx: &mut TestAppContext) {
-        cx.update(bind_keys);
+        cx.update(crate::keys::bind_keys);
         let (input, cx) = show(cx, |cx| {
             TextInput::new("Message", colors(), cx)
                 .multiline(5)
@@ -1665,7 +1606,7 @@ mod tests {
         cx: &mut TestAppContext,
     ) {
         cx.update(|cx| {
-            bind_keys(cx);
+            crate::keys::bind_keys(cx);
             cx.bind_keys([KeyBinding::new("cmd-k", OuterK, Some("Outer"))]);
         });
         let (outer, cx) = cx.add_window_view(|_, cx| Outer {
@@ -1713,7 +1654,7 @@ mod tests {
         cx: &'a mut TestAppContext,
         text: &'static str,
     ) -> (Entity<TextInput>, &'a mut gpui::VisualTestContext) {
-        cx.update(bind_keys);
+        cx.update(crate::keys::bind_keys);
         let (input, cx) = show(cx, move |cx| {
             TextInput::new("Message", colors(), cx)
                 .multiline(5)
@@ -1779,7 +1720,7 @@ mod tests {
 
     #[gpui::test]
     fn a_plain_input_doesnt_format(cx: &mut TestAppContext) {
-        cx.update(bind_keys);
+        cx.update(crate::keys::bind_keys);
         let (input, cx) = show(cx, |cx| {
             TextInput::new("Name", colors(), cx).with_text("big")
         });
@@ -1790,7 +1731,7 @@ mod tests {
 
     #[gpui::test]
     fn with_a_list_open_the_arrows_and_enter_are_the_lists(cx: &mut TestAppContext) {
-        cx.update(bind_keys);
+        cx.update(crate::keys::bind_keys);
         let (input, cx) = show(cx, |cx| {
             TextInput::new("Message", colors(), cx)
                 .multiline(5)
@@ -1819,7 +1760,7 @@ mod tests {
 
     #[gpui::test]
     fn up_in_an_empty_input_still_asks_to_edit_the_last_message(cx: &mut TestAppContext) {
-        cx.update(bind_keys);
+        cx.update(crate::keys::bind_keys);
         let (input, cx) = show(cx, |cx| {
             TextInput::new("Message", colors(), cx).multiline(5)
         });

@@ -49,10 +49,16 @@ impl EmojiPicker {
     /// Show `kind`, if there's something of it here, with the keys in its search box.
     pub(super) fn show_kind(&mut self, kind: Kind, window: &mut Window, cx: &mut Context<Self>) {
         if self.offers(kind) {
-            self.kind = kind;
-            self.grid.begin();
+            self.turn_to(kind, cx);
             self.to_search_box(window, cx);
         }
+    }
+
+    /// The same with the keys left where they are: on the kinds.
+    pub(super) fn turn_to(&mut self, kind: Kind, cx: &mut Context<Self>) {
+        self.kind = kind;
+        self.grid.begin();
+        cx.notify();
     }
 
     pub(super) fn pick_kind(

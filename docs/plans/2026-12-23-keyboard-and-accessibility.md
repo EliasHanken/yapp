@@ -1,7 +1,7 @@
 # The whole app by keyboard, and with a screen reader
 
 The founder's wish (2026-12-23): YAPP should be fully usable with only the keyboard, GIFs included, "people love this".
-**Status: decided (section 11), slice 1 is being built.** The findings: our code was read on main at bc665b12, GPUI 0.3.0 and AccessKit from
+**Status: decided (section 11), slices 1 and 2 are being built.** The findings: our code was read on main at bc665b12, GPUI 0.3.0 and AccessKit from
 their source. Nothing was run for them, so **every row is "by reading"**: a fix starts by trying the thing on screen.
 Paths are under `apps/desktop-gpui/src`. ⌘ is Ctrl on Windows and Linux unless a row says otherwise.
 
@@ -147,6 +147,8 @@ high-contrast signal, and no tooltip on focus. On macOS a screen reader can't se
    message in the open channel (at most one line every few seconds). Nothing else.
 9. A new key goes in the key table, with a check on Norwegian, US and German layouts. Never a key the system, a screen
    reader or a game in YAPP uses. No ⌥ + digit, no AltGr. Windows and Linux never get a second Ctrl twin on macOS.
+10. Held down, only what moves or writes goes on (the table says which). What acts is done once a press, and what a
+    press began in one place it doesn't go on with in the next: a held Enter picks a GIF and doesn't send it.
 
 ## 7. The keys
 
@@ -224,7 +226,7 @@ S is under a day, M a day or two, L more and should be split.
 | # | Slice | Size | Useful alone because |
 | --- | --- | --- | --- |
 | 1 | **No dead ends**: picker by keyboard (section 3) on `ui::grid`; `trap_focus` on the six in 4.1; rows in the message panel and pictures open with Enter; ⇧⌘G, ⌃Tab, Enter and `.` on a message; `keys.rs` begins with the new keys; first version of the test over all `ModalKind`s | M | GIFs, sign-up and Saved work without a mouse |
-| 2 | **One key table**: every binding, tooltip and ⌘K entry moves to `keys.rs`; a test finds bindings written elsewhere; Norwegian fix for ⌘[ | M | Keys shown are always the keys that work |
+| 2 | **One key table**: every binding, tooltip and ⌘K entry moves to `keys.rs`; a test finds bindings written elsewhere; Norwegian fix for ⌘[; the picker's kinds, categories and tones are one Tab stop each (`ui::tabs`); every dialog in the test | M | Keys shown are always the keys that work |
 | 3 | **See where you are**: outside ring everywhere, `Reveal` and `ui::scroll_area`, ⌘K, Forward and dropdowns follow the lit row, scroll keys in text pages, keys to the neighbour | M | Settings, Members and the sidebar become usable |
 | 4 | **Say it**: `ui::say`, text with roles, names that say whose, selected state; tried with VoiceOver, then NVDA and Orca | M | First version a blind person can use |
 | 5 | **Typing, inside a message, between parts**: word and line keys, undo and redo, no Ctrl twins on macOS; → into links, code, reactions, polls; 1–8 F U O; F6; the row cursor follows a jump; ⇧⌘N; peek | L: typing first | Closes what's left of #238 |
@@ -263,9 +265,12 @@ with 5.
 | Windows | Alt+←, no question | `map_key_equivalent` gives the key and the ⇧ it needs: **Ctrl+Shift+7** |
 | Linux | Alt+← | No table: we show Ctrl+/ as it's written, and F1 beside it |
 
-`on_keyboard_layout_change` says when to do both again. `back_key.rs` already does the first column for one key; slice 2
-moves its two halves (bind, show) into `keys.rs` for all of them, so there's one answer. An unknown layout shows the
-US name. Tried on real keyboards: not yet.
+`on_keyboard_layout_change` says when to do both again. `keys/layout.rs` does the first column for every ⌘ key that ends
+in one character; the second comes with the key sheet. An unknown layout shows the US name. Tried on real keyboards:
+not yet.
+
+**Two places write keys down outside the table**: client-core describes the composer's own actions, their keys with
+them, and a test holds those to the table. Quick capture's key is the person's own; the table has what it is until then.
 
 **What the work in progress must get right**
 

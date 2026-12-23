@@ -20,6 +20,8 @@ use crate::theme::Theme;
 use crate::ui::row::Row;
 use crate::ui::section_label::section_label;
 
+pub(crate) const KEY_CONTEXT: &str = "Forward";
+
 /// The entries among `targets` whose name or place has every word of `query` in it,
 /// case ignored, in their order.
 pub(crate) fn matching(targets: &[ChannelEntry], query: &str) -> Vec<usize> {
@@ -158,7 +160,7 @@ impl Render for ForwardPicker {
         });
         let empty = self.shown.is_empty();
         form::trap_focus(div().id("forward"), &self.focus)
-            .key_context(format!("{} Forward", form::KEY_CONTEXT).as_str())
+            .key_context(format!("{} {KEY_CONTEXT}", form::KEY_CONTEXT).as_str())
             .on_action(cx.listener(Self::select_next))
             .on_action(cx.listener(Self::select_prev))
             .role(Role::Dialog)

@@ -6,8 +6,8 @@
 //! docs/design/hover.md.
 
 use gpui::{
-    Anchor, App, ClipboardItem, Context, Div, InteractiveElement, IntoElement, KeyBinding,
-    MouseButton, MouseDownEvent, ParentElement as _, Pixels, Point, SharedString, Stateful,
+    Anchor, ClipboardItem, Context, Div, InteractiveElement, IntoElement, MouseButton,
+    MouseDownEvent, ParentElement as _, Pixels, Point, SharedString, Stateful,
     StatefulInteractiveElement as _, Styled as _, Window, actions, div, point,
     prelude::FluentBuilder as _, px,
 };
@@ -35,22 +35,6 @@ actions!(
 
 /// The message list's own context: the keys work while it has focus.
 pub(crate) const LIST_CONTEXT: &str = "MessageList";
-
-pub fn bind_keys(cx: &mut App) {
-    let context = Some(LIST_CONTEXT);
-    let tools = ToolKey::ALL.map(|key| {
-        let keys = key.keys();
-        match key {
-            ToolKey::React => KeyBinding::new(keys, ReactToMessage, context),
-            ToolKey::Reply => KeyBinding::new(keys, ReplyToMessage, context),
-            ToolKey::Thread => KeyBinding::new(keys, ThreadOnMessage, context),
-            ToolKey::Save => KeyBinding::new(keys, SaveMessage, context),
-            ToolKey::Pin => KeyBinding::new(keys, PinMessage, context),
-        }
-    });
-    cx.bind_keys(tools);
-    cx.bind_keys([KeyBinding::new(model::DELETE_KEY, DeleteMessage, context)]);
-}
 
 /// The open More menu: on which row, in which pane, whether on its Remind me page, and
 /// where it floats: at the pointer after a right-click (`at`), else under More. Every
@@ -419,7 +403,7 @@ fn more_item(action: MoreAction, reminder: Option<&str>) -> MenuItem<MoreAction>
             .detail("Takes the card off for everyone"),
         MoreAction::Delete => MenuItem::new(action, "Delete")
             .icon(Icon::Delete)
-            .shortcut(model::DELETE_KEY)
+            .shortcut(crate::keys::DELETE.shown())
             .danger(),
     }
 }

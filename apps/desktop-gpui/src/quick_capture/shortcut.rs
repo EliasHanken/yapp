@@ -11,15 +11,8 @@ use yapp_global_keys::{Combination, Modifiers, Registered, System};
 
 use super::status::State;
 use super::{Current, QuickCapture};
+use crate::keys::CAPTURE_UNTIL_PICKED;
 use crate::ui::shortcut;
-
-/// The keys until you pick others: on macOS beside the system's own screenshots, ⇧⌘3 to
-/// 5.
-const SUGGESTED: &str = if cfg!(target_os = "macos") {
-    "cmd-shift-2"
-} else {
-    "ctrl-shift-2"
-};
 
 /// The shortcut as it stands.
 pub(super) struct Shortcut {
@@ -81,7 +74,10 @@ impl QuickCapture {
 
     /// The suggested keys in words, if others were picked.
     pub(crate) fn other_suggestion(&self) -> Option<String> {
-        self.prefs.keys.as_ref().map(|_| shortcut::label(SUGGESTED))
+        self.prefs
+            .keys
+            .as_ref()
+            .map(|_| shortcut::label(CAPTURE_UNTIL_PICKED))
     }
 
     fn keys(&self) -> Combination {
@@ -177,9 +173,9 @@ impl QuickCapture {
     }
 }
 
-/// [`SUGGESTED`], read.
+/// [`CAPTURE_UNTIL_PICKED`], read.
 fn suggested() -> Combination {
-    SUGGESTED.parse().unwrap_or(Combination {
+    CAPTURE_UNTIL_PICKED.parse().unwrap_or(Combination {
         modifiers: Modifiers::default(),
         key: String::new(),
     })

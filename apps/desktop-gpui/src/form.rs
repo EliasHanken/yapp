@@ -3,9 +3,8 @@
 
 use gpui::{
     AnyElement, App, Div, Entity, FocusHandle, Focusable as _, FontWeight, InteractiveElement as _,
-    IntoElement, KeyBinding, ParentElement as _, Role, SharedString, Stateful,
-    StatefulInteractiveElement as _, Styled as _, Window, actions, div,
-    prelude::FluentBuilder as _, px,
+    IntoElement, ParentElement as _, Role, SharedString, Stateful, StatefulInteractiveElement as _,
+    Styled as _, Window, actions, div, prelude::FluentBuilder as _, px,
 };
 
 use yapp_domain::NewPassword;
@@ -20,13 +19,6 @@ actions!(yapp_form, [FocusNextField, FocusPrevField]);
 
 /// Add this to a form's `key_context` so Tab moves between its fields.
 pub const KEY_CONTEXT: &str = "Form";
-
-pub fn bind_keys(cx: &mut App) {
-    cx.bind_keys([
-        KeyBinding::new("tab", FocusNextField, Some(KEY_CONTEXT)),
-        KeyBinding::new("shift-tab", FocusPrevField, Some(KEY_CONTEXT)),
-    ]);
-}
 
 /// Tab (`forward`) or Shift+Tab inside a dialog whose root tracks `scope`: to the next
 /// or previous control, wrapping round inside the dialog instead of reaching what's
@@ -746,10 +738,7 @@ mod tests {
 
     #[gpui::test]
     fn tab_walks_every_control_in_a_dialog_and_wraps_inside_it(cx: &mut TestAppContext) {
-        cx.update(|cx| {
-            bind_keys(cx);
-            crate::text_input::bind_keys(cx);
-        });
+        cx.update(crate::keys::bind_keys);
         let (view, cx) = cx.add_window_view(|_, cx| {
             let colors = crate::shell::input_colors(&Theme::load(true));
             let name = cx.new(|cx| TextInput::new("Name", colors, cx));

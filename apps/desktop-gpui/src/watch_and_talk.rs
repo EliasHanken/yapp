@@ -16,6 +16,7 @@ use yapp_domain::ChannelMedium;
 
 use crate::composer::ComposeTarget;
 use crate::icons::{Icon, icon};
+use crate::keys;
 use crate::replies;
 use crate::shell::Shell;
 use crate::stage::StageMode;
@@ -31,9 +32,6 @@ mod your_microphone;
 mod tests;
 
 actions!(yapp_watching, [ToggleOnlyPicture]);
-
-/// The key that leaves only the picture, as GPUI writes key bindings.
-pub(crate) const ONLY_PICTURE_KEYS: &str = "mod-shift-f";
 
 /// The narrowest the chat beside a picture gets.
 const CHAT_MIN: f32 = 300.0;
@@ -165,7 +163,7 @@ impl Shell {
 
     /// The button that does it, beside a large picture's Shrink.
     pub(crate) fn render_only_picture_button(&self, cx: &mut Context<Self>) -> Stateful<Div> {
-        let keys = shortcut::label(ONLY_PICTURE_KEYS);
+        let keys = shortcut::label(keys::ONLY_PICTURE.shown());
         let label = format!("Only the picture ({keys})");
         IconButton::new("only-picture", Icon::Enlarge, label)
             .build(&self.theme)

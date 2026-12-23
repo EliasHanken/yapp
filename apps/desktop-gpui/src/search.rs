@@ -46,6 +46,8 @@ use filters::{Choice, Filter};
 
 actions!(yapp_search, [SelectNext, SelectPrev]);
 
+pub(crate) const KEY_CONTEXT: &str = "Search";
+
 /// How many settings are offered at most.
 const MAX_SETTINGS: usize = 5;
 const MAX_CHANNELS: usize = 8;
@@ -1047,7 +1049,7 @@ impl Render for SearchOverlay {
         }
         // The field and the filters under it take Tab; the keys for the list keep working.
         form::trap_focus(div().id("search"), &self.scope)
-            .key_context(format!("Search {}", form::KEY_CONTEXT).as_str())
+            .key_context(format!("{KEY_CONTEXT} {}", form::KEY_CONTEXT).as_str())
             .on_action(cx.listener(Self::select_next))
             .on_action(cx.listener(Self::select_prev))
             .role(Role::Dialog)

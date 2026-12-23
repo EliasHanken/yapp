@@ -1246,10 +1246,7 @@ mod tests {
 
     #[gpui::test]
     fn tab_walks_the_members_dialog_and_wraps_inside_it(cx: &mut TestAppContext) {
-        cx.update(|cx| {
-            form::bind_keys(cx);
-            crate::text_input::bind_keys(cx);
-        });
+        cx.update(crate::keys::bind_keys);
         let (rt, client, _dir) = offline_client();
         let target = MembersTarget {
             workspace: WorkspaceId::new(),

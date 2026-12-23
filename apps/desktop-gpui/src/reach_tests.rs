@@ -35,10 +35,7 @@ fn alone<V: Focusable + Render + gpui::EventEmitter<E>, E: 'static>(
     std::rc::Rc<std::cell::RefCell<Vec<String>>>,
     &mut VisualTestContext,
 ) {
-    cx.update(|cx| {
-        crate::form::bind_keys(cx);
-        crate::text_input::bind_keys(cx);
-    });
+    cx.update(crate::keys::bind_keys);
     let (view, cx) = cx.add_window_view(make);
     let said = std::rc::Rc::<std::cell::RefCell<Vec<String>>>::default();
     let hears = said.clone();
