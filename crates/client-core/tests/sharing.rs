@@ -278,6 +278,19 @@ impl FakeEngine {
         self.with(i, |c| c.watching.contains_key(&user.to_string()))
     }
 
+    /// How loud its first call was last told to play `user`'s shares, in percent.
+    fn plays(&self, user: UserId) -> Option<u8> {
+        let user = user.to_string();
+        self.with(0, |c| {
+            let last = c.volumes.iter().rfind(|(who, ..)| *who == user);
+            last.map(|(_, percent, _)| *percent)
+        })
+    }
+
+    async fn comes_to_play(&self, user: UserId, percent: u8) -> bool {
+        eventually(T, || async { self.plays(user) == Some(percent) }).await
+    }
+
     /// How big call `i` draws your own share for you now, if at all.
     fn previews(&self, i: usize) -> Option<PreviewSize> {
         self.with(i, |c| c.preview.as_ref().map(|(size, _)| *size))
@@ -713,16 +726,24 @@ async fn a_share_begun_while_you_were_offline_isnt_the_one_you_opened(pool: PgPo
     bob.watch_share(a);
     assert!(eventually(T, || async { on_bob.watches(0, a) }).await);
 
+    assert!(on_bob.comes_to_play(a, 70).await, "as loud as at first");
+
     cut_off(&proxy, &bob).await;
+    assert!(on_bob.comes_to_play(a, 0).await, "no share on screen");
+    bob.set_share_volume(a, ShareVolume::new(30));
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(on_bob.plays(a), Some(0), "turned down, but still unseen");
     proxy.set_accepting(true);
     back_online(&[&bob]).await;
     assert!(shows(&bob, lounge, a, Some(ShareKind::Window)).await);
-    tokio::time::sleep(Duration::from_millis(300)).await;
-    assert!(on_bob.watches(0, a), "the same share: still open");
+    assert!(on_bob.comes_to_play(a, 30).await, "the same share: heard");
+    assert!(on_bob.watches(0, a), "and still open");
 
     cut_off(&proxy, &bob).await;
+    assert!(on_bob.comes_to_play(a, 0).await, "no share on screen");
     alice.stop_screen_share().await;
     alice.share_screen(WINDOW).await.unwrap();
+    let said = on_bob.with(0, |c| c.volumes.len());
     assert!(on_bob.watches(0, a), "he can't know yet");
     proxy.set_accepting(true);
     back_online(&[&bob]).await;
@@ -732,6 +753,45 @@ async fn a_share_begun_while_you_were_offline_isnt_the_one_you_opened(pool: PgPo
         eventually(T, closed).await,
         "another share waits to be opened"
     );
+    assert_eq!(
+        on_bob.with(0, |c| c.volumes.len()),
+        said,
+        "and was never heard"
+    );
+}
+
+/// The call can go on while YAPP's server is out of reach: what you close then closes then.
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn a_share_you_close_while_offline_closes_at_once(pool: PgPool) {
+    let env = env(pool).await;
+    let proxy = FaultProxy::start(env.addr).await;
+    let via_proxy = Url::parse(&format!("http://{}", proxy.addr())).unwrap();
+    let (on_alice, on_bob) = (
+        Arc::new(FakeEngine::default()),
+        Arc::new(FakeEngine::default()),
+    );
+    let alice = device(&env, env.origin(), "alice", "alice", &on_alice).await;
+    let bob = device(&env, via_proxy, "bob", "bob", &on_bob).await;
+    let a = env.s.alice;
+    let lounge = voice_channel(&env, &alice).await;
+    join(&alice, lounge).await;
+    join(&bob, lounge).await;
+    alice.share_screen(WINDOW).await.unwrap();
+    assert!(shows(&bob, lounge, a, Some(ShareKind::Window)).await);
+    bob.watch_share(a);
+    assert!(eventually(T, || async { on_bob.watches(0, a) }).await);
+
+    cut_off(&proxy, &bob).await;
+    bob.unwatch_share(a);
+    assert!(
+        eventually(T, || async { !on_bob.watches(0, a) }).await,
+        "closed while offline"
+    );
+    proxy.set_accepting(true);
+    back_online(&[&bob]).await;
+    assert!(shows(&bob, lounge, a, Some(ShareKind::Window)).await);
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(!on_bob.watches(0, a), "and stays closed");
 }
 
 #[sqlx::test(migrations = "../../apps/server/migrations")]

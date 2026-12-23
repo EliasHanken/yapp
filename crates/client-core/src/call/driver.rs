@@ -616,17 +616,20 @@ impl Driver {
 
     /// Receive the shares you watch, and no others: forget those no longer there to
     /// watch, and bring the call in line.
+    ///
+    /// Offline, who shares is unknown and no share is on screen, though the call may go on:
+    /// the ones you had open stay received but silent, until it's known whether each is
+    /// still the same share.
     fn follow_watching(&mut self) {
         let sh = &self.sh;
-        if !sh.voice.seats_known() {
-            // Offline: who shares is unknown; leave things as they are.
-            return;
-        }
+        let known = sh.voice.seats_known();
         let room = sh.voice.here().map(|room| sh.voice.in_channel(room));
         let room = room.as_deref().unwrap_or(&[]);
         let watchable = sh.calls.update_watching(|watching| {
-            let blocked = |user| sh.blocks.contains(user);
-            *watching = share::still_watchable(watching, room, sh.user.id, blocked);
+            if known {
+                let blocked = |user| sh.blocks.contains(user);
+                *watching = share::still_watchable(watching, room, sh.user.id, blocked);
+            }
             watching.clone()
         });
         let Some(live) = self.live.as_mut() else {
@@ -642,6 +645,15 @@ impl Driver {
             live.watching.remove(&user);
             live.call.unwatch(&user.to_string());
             sh.calls.frames.close(user);
+        }
+        if !known {
+            for (user, volume) in &mut live.watching {
+                if std::mem::replace(volume, ShareVolume::SILENT) != ShareVolume::SILENT {
+                    let silent = ShareVolume::SILENT;
+                    live.call.set_share_volume(&user.to_string(), silent);
+                }
+            }
+            return;
         }
         for user in watchable.into_keys() {
             let volume = share_volume::chosen(sh, user);
