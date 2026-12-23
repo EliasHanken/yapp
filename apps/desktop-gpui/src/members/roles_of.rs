@@ -84,6 +84,47 @@ mod tests {
         nodes.filter_map(|n| n.label.clone()).collect()
     }
 
+    /// "Roles…" is in someone's menu only when there's a server with roles and it's yours
+    /// to set theirs.
+    #[gpui::test]
+    fn the_menu_has_roles_only_when_theyre_yours_to_set(cx: &mut gpui::TestAppContext) {
+        cx.update(crate::text_input::bind_keys);
+        let (rt, client, _dir) = crate::form::testing::offline_client();
+        let kim = a_member("Kim", Role::Member, &[]);
+        let target = super::super::MembersTarget {
+            workspace: yapp_domain::WorkspaceId::new(),
+            workspace_name: "Gamers".into(),
+            standing: Standing::built_in(Role::Admin),
+            private_channel: None,
+            landing: None,
+        };
+        let (handle, known) = (rt.handle().clone(), client.clone());
+        let (view, cx) = cx.add_window_view(|_, cx| {
+            MembersPanel::new(handle, client, Theme::load(false), target, cx)
+        });
+        cx.update(|window, cx| {
+            view.update(cx, |p, cx| {
+                p._tasks.clear();
+                p.members = Remote::Loaded(vec![kim.clone()]);
+                p.person_keyed(&kim, window, cx);
+            })
+        });
+        let offered = |cx: &mut gpui::VisualTestContext| {
+            let items = labels(cx, "MenuItem");
+            assert!(!items.is_empty(), "the menu is open");
+            items.iter().any(|l| l.starts_with("Roles"))
+        };
+        assert!(!offered(cx), "a server without them");
+        known.pretend_roles();
+        view.update(cx, |_, cx| cx.notify());
+        assert!(offered(cx));
+        view.update(cx, |p, cx| {
+            p.target.standing = Standing::built_in(Role::Member);
+            cx.notify();
+        });
+        assert!(!offered(cx), "not a member's to set");
+    }
+
     /// The panel of a moderator, with Kim, who has Host.
     #[gpui::test]
     fn someones_roles_are_in_their_row_and_set_in_a_card_under_it(cx: &mut gpui::TestAppContext) {

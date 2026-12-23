@@ -210,6 +210,17 @@ mod tests {
         }
     }
 
+    /// An app's bot has what its install said, and no role on top.
+    #[test]
+    fn a_bot_is_given_no_role() {
+        let owner = Standing::built_in(Role::Owner);
+        let role = a_role(&[]);
+        let mut kim = a_member(Level::Member, &[]);
+        assert!(may_give(UserId::new(), owner, &role, &kim));
+        kim.user.bot = true;
+        assert!(!may_give(UserId::new(), owner, &role, &kim));
+    }
+
     fn helper_with(switches: &[Switch]) -> Standing {
         Standing::said(Role::Member, Level::Staff, Switches::of(switches))
     }

@@ -183,3 +183,17 @@ async fn a_few_members_are_asked_for_by_themselves(pool: PgPool) {
     assert_eq!(ids, [env.s.bob]);
     assert_eq!(alice.members_among(env.s.ws_a, &[]).await.unwrap(), []);
 }
+
+#[tokio::test]
+async fn a_server_without_roles_is_asked_nothing_about_them() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("c.sqlite3");
+    let client = ClientHandle::open_offline(&path, UserId::new())
+        .await
+        .unwrap();
+    let asked = client.roles(WorkspaceId::new()).await;
+    assert!(
+        matches!(asked, Err(ClientError::ServerOutdated)),
+        "{asked:?}"
+    );
+}

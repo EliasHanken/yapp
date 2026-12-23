@@ -1489,4 +1489,21 @@ mod tests {
             assert!(pages.contains(&SettingsTab::Apps));
         });
     }
+
+    #[gpui::test]
+    fn the_roles_page_is_found_by_whoever_manages_them(cx: &mut gpui::TestAppContext) {
+        use crate::shell_fixture::{open, workspace};
+        let home = workspace("Home", yapp_domain::Role::Member, &["general"]);
+        let mut o = open(cx, vec![home], Vec::new());
+        o.shell(|s, _, _| {
+            let found = |s: &crate::shell::Shell, role| {
+                let standing = Some(yapp_domain::Standing::built_in(role));
+                find::known_pages(&s.client, standing).contains(&SettingsTab::Roles)
+            };
+            assert!(!found(s, yapp_domain::Role::Admin), "a server without them");
+            s.client.pretend_roles();
+            assert!(found(s, yapp_domain::Role::Admin));
+            assert!(!found(s, yapp_domain::Role::Member));
+        });
+    }
 }

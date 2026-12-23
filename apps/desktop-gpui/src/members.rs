@@ -1315,6 +1315,11 @@ mod tests {
         let has = yapp_domain::Switches::of(&[yapp_domain::Switch::ManageRoles]);
         let manager = Standing::said(Role::Member, Level::Staff, has);
         assert!(on(manager, Role::Member).roles.is_empty());
+        // Nor instead of a role this app doesn't know.
+        let mut newer = member(Role::Unknown);
+        newer.level = Some(Level::Member);
+        let done = actions_for(UserId::new(), manager, &newer, true);
+        assert!(done.roles.is_empty());
     }
 
     #[test]

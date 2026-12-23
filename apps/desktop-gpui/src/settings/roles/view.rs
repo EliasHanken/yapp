@@ -410,7 +410,11 @@ impl RolesPage {
                             .gap(Theme::space(2))
                             .child(helper_text(says, &t))
                             .children(staff.then(|| {
-                                crate::ui::pill::tag("Makes people staff", &t).id("role-staff")
+                                let says = "Makes people staff";
+                                crate::ui::pill::tag(says, &t)
+                                    .id("role-staff")
+                                    .role(Role::Label)
+                                    .aria_label(says)
                             })),
                     ),
             )

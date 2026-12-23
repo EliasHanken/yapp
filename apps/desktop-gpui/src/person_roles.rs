@@ -23,8 +23,13 @@ use crate::theme::Theme;
 use crate::ui::button;
 use crate::ui::switch::switch_row;
 
+/// Whether to offer setting `to`'s roles, to you at `standing`.
+pub(crate) fn offers_roles(client: &ClientHandle, standing: Standing, to: &MemberDto) -> bool {
+    client.server_has_roles() && may_set_roles(client.user_id(), standing, to)
+}
+
 /// Whether `me`, at `standing`, may give `to` roles at all, or take one they gave them.
-pub(crate) fn may_set_roles(me: UserId, standing: Standing, to: &MemberDto) -> bool {
+fn may_set_roles(me: UserId, standing: Standing, to: &MemberDto) -> bool {
     let level = to.stands_at();
     let gave = !to.given_by_you.is_empty() && standing.level().is_at_least(level);
     standing.may(Power::ManageRoles)
@@ -322,8 +327,12 @@ mod tests {
         assert!(!may(&kim), "level with you");
         kim.given_by_you = kim.roles.clone();
         assert!(may(&kim), "by what you gave them");
-        let member = Standing::built_in(Role::Member);
-        assert!(!may_set_roles(me.user.id, member, &tom));
+        let times_out =
+            Standing::said(Role::Member, Level::Staff, Switches::of(&[Switch::TimeOut]));
+        assert!(!may_set_roles(me.user.id, times_out, &tom), "not theirs");
+        let mut bot = tom;
+        bot.user.bot = true;
+        assert!(!may(&bot), "an app's bot has no roles");
     }
 
     fn went(names: &[&str]) -> Vec<WentRoleDto> {

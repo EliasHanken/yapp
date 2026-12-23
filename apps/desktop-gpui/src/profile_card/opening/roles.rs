@@ -5,7 +5,7 @@ use yapp_domain::{Standing, UserId, WorkspaceId};
 use yapp_protocol::http::MemberDto;
 use yapp_protocol::roles::RoleDto;
 
-use crate::person_roles::{PersonRoles, PersonRolesEvent, may_set_roles};
+use crate::person_roles::{PersonRoles, PersonRolesEvent, offers_roles};
 use crate::shell::Shell;
 
 /// What setting someone's roles needs to know.
@@ -20,8 +20,7 @@ impl Shell {
     pub(super) fn settable_on_card(&self, user: UserId) -> Option<Settable> {
         let workspace = self.workspaces.get(self.ws_ix)?;
         let (member, roles) = self.member_roles.member(workspace.id, user)?;
-        let me = self.client.user_id();
-        let may = self.client.server_has_roles() && may_set_roles(me, workspace.standing, member);
+        let may = offers_roles(&self.client, workspace.standing, member);
         may.then(|| Settable {
             place: (workspace.id, workspace.standing),
             member: member.clone(),

@@ -11,7 +11,7 @@ use yapp_protocol::http::MemberDto;
 use super::{MembersEvent, MembersPanel};
 use crate::errors;
 use crate::person_menu::{PersonAction, person_actions, person_menu, with_roles};
-use crate::person_roles::may_set_roles;
+use crate::person_roles::offers_roles;
 use crate::report_sheet::ReportSubject;
 use crate::ui::menu::MenuEvent;
 
@@ -128,9 +128,10 @@ impl MembersPanel {
             moderation,
             friend,
         );
-        let sets =
-            self.client.server_has_roles() && may_set_roles(self.me, self.target.standing, member);
-        let actions = if sets { with_roles(actions) } else { actions };
+        let actions = match offers_roles(&self.client, self.target.standing, member) {
+            true => with_roles(actions),
+            false => actions,
+        };
         self.person_menu.render(
             person_menu(&member.user, &actions),
             |this: &mut Self| &mut this.person_menu,

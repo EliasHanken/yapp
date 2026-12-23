@@ -524,6 +524,22 @@ fn the_arrows_go_through_the_roles_and_into_one_and_back(cx: &mut TestAppContext
     });
     page.press("left");
     assert_eq!(page.is_open(), Some(helper));
+    assert_eq!(page.press("down"), None, "no row takes the keys");
+}
+
+#[gpui::test]
+fn a_role_that_makes_people_staff_says_so_beside_its_name(cx: &mut TestAppContext) {
+    let mut page = shown(cx, admin());
+    let helper = page.helper;
+    let says = |tree: A11yTree| tree.has("Label", "Makes people staff");
+    assert!(says(page.open(Open::Role(helper))));
+    assert!(!says(page.built_in(BuiltInRole::Everyone)));
+    page.open(Open::Role(helper));
+    page.update(|p, cx| {
+        p.flip(Switch::TimeOut, cx);
+        p.flip(Switch::HandleReports, cx);
+    });
+    assert!(!says(page.tree()), "nothing on that does");
 }
 
 #[gpui::test]
