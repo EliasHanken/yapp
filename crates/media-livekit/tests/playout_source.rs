@@ -76,7 +76,7 @@ impl PlayoutSource for Panics {
 fn mixed(mix: &PlayoutMix, frames: usize) -> Vec<i16> {
     let mut left = Vec::new();
     for _ in 0..frames {
-        for pair in mix.mix(2).chunks_exact(2) {
+        for pair in mix.mix(2).as_chunks::<2>().0 {
             assert_eq!(pair[0], pair[1], "in the middle");
             left.push(pair[0]);
         }
