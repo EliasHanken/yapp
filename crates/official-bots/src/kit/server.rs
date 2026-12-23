@@ -119,7 +119,7 @@ impl From<Error> for Trouble {
             }
             _ => Trouble::Later(A_WHILE),
         };
-        tracing::debug!(error = %e, ?trouble, "who's in: the server said no");
+        tracing::debug!(error = %e, ?trouble, "the server said no to an official bot");
         trouble
     }
 }

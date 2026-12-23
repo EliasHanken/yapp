@@ -1,0 +1,21 @@
+# "Game night" (docs/plans/2026-12-23-game-night.md): a duel, a quiz and a scoreboard in a
+# channel. A change here needs a higher version.
+manifest = 1
+id = "yapp.game-night"
+name = "Game night"
+version = "1.0.0"
+description = "Small games to play in a channel: a duel and a quiz."
+host_api = "^1"
+scopes = ["commands", "messages:write"]
+
+[[commands]]
+name = "duel"
+description = "Play four in a row against whoever takes you on"
+
+[[commands]]
+name = "quiz"
+description = "Five quick questions for everyone here"
+
+[[commands]]
+name = "scores"
+description = "See who's ahead in this channel this month"

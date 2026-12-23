@@ -5,7 +5,7 @@
 //! gets lost on the way, by a [`Relay`] in between, which comes to the same: what's sent
 //! already goes on, as that doesn't pass through here, and nothing new is ever offered.
 
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};

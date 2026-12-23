@@ -79,8 +79,8 @@ Right-click on someone's tile or row in a call.
 |---|---|---|
 | Open | Profile | everyone |
 | | Message ✅ | everyone |
-| Everyday | Volume for them (0–200 %) | you, only for you |
-| | Mute for me | you, only for you |
+| Only for you | Volume (0–200 %) ✅ | you |
+| | Mute for me ✅ | you |
 | | Focus on their screen share | everyone, while they share |
 | Danger | Mute for everyone | moderators |
 | | Disconnect from the call | moderators |
@@ -188,7 +188,7 @@ One small menu component, `ui::menu::ContextMenu` ✅ (the person menu was the f
 1. ✅ Channel and voice channel menus (Mark as read, Mute with times, Invite, Copy link, Edit, Leave), on `ui::menu::ContextMenu`. Delete waits for the server; opening copied links comes next.
 2. ✅ Right-click on messages opens the existing More; Copy link to the message; Mark unread from here. More moves onto `ContextMenu` once #245 lands.
 3. Conversation and workspace menus.
-4. Call menus: per-person volume and mute for me.
+4. Call menus: ✅ per-person volume and mute for me (docs/plans/2026-12-22-person-volume.md).
 5. Voice channel details: people limit, audio quality.
 6. Files and images: Save as, Copy image, Show in Finder.
 7. Profile details: custom status, pronouns.
