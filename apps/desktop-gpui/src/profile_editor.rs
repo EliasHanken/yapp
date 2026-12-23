@@ -1,4 +1,4 @@
-//! The Profile tab of Settings: your profile card, drawn large, is the editor
+//! The Profile tab of Settings: your profile card, as others see it, is the editor
 //! (docs/plans/2026-12-19-identity-and-settings.md). Click the banner or the picture to
 //! pick a new one, and type the name and bio in place; Remove picture and Remove banner
 //! sit under the card. On a server with profile extras (`profile_extras.v1`), beside the
@@ -27,14 +27,15 @@ use yapp_domain::{ProfileColour, ProfileImageId, UserId};
 use yapp_protocol::http::{ProfileDto, UserDto};
 use yapp_protocol::profile::StatusTextDto;
 
-use crate::avatar::{self, Paint, ProfileImages, Ring, corner};
+use crate::avatar::{self, BannerFile, Paint, ProfileImages, Ring, corner};
 use crate::errors;
 use crate::icons::{Icon, icon};
+use crate::profile_card::{self, BANNER_ROOM, PICTURE, Sentence, Under};
 use crate::remote::Remote;
 use crate::settings::SettingsTab;
 use crate::settings::find::{Findable as _, available};
 use crate::shell::input_colors;
-use crate::status_sentence::{self, StatusEnd};
+use crate::status_sentence::StatusEnd;
 use crate::text_input::{Cancel, Changed as TextChanged, Submit, TextInput};
 use crate::theme::Theme;
 use crate::ui::button;
@@ -124,12 +125,6 @@ impl Drafts {
     }
 }
 
-/// The card's width: larger than the card others see, as it's the editor.
-const CARD_WIDTH: f32 = 420.0;
-const PICTURE: f32 = 76.0;
-const BANNER_HEIGHT: f32 = 176.0;
-/// How far the picture and plate sit in from the banner's edges.
-const INSET: f32 = 18.0;
 /// The banner's group, so Change banner shows while the pointer is over it.
 const BANNER_GROUP: &str = "profile-banner";
 
@@ -466,10 +461,13 @@ impl ProfileEditor {
         self.colour.unwrap_or(profile.colour)
     }
 
-    /// The sentence the card shows: as typed, else none.
-    fn shown_sentence(&self, cx: &App) -> Option<String> {
+    /// The sentence the card shows at `now`: as typed, with the end it would have, else
+    /// none.
+    fn shown_sentence(&self, cx: &App, now: time::OffsetDateTime) -> Option<Sentence> {
         let typed = self.status.read(cx).text().trim();
-        (self.has_extras() && !typed.is_empty()).then(|| typed.to_owned())
+        let ends = changes::clear_at(self.status_end, self.saved_status.as_ref(), now);
+        let shows = self.has_extras() && !typed.is_empty();
+        shows.then(|| Sentence::new(typed.to_owned(), ends, now))
     }
 
     fn pick_colour(&mut self, colour: Option<ProfileColour>, cx: &mut Context<Self>) {
@@ -665,18 +663,22 @@ impl ProfileEditor {
         cx.notify();
     }
 
-    /// The banner as it'll be saved: your colour's band, with a picked file or the saved
-    /// image (fetched if needed) on it.
-    fn render_backdrop(&mut self, profile: &ProfileDto, cx: &mut Context<Self>) -> Div {
-        let picture = match changes::shown(profile.banner, self.banner.as_ref()) {
-            Shown::Picked(path) => Some(path),
-            Shown::Saved(id) => self
-                .images
-                .get(id, &self.client, &self.rt, cx, |e| &mut e.images),
+    /// The banner as it'll be saved: a picked file, the saved one (fetched if needed) or
+    /// your colour's band.
+    fn render_banner(&mut self, profile: &ProfileDto, cx: &mut Context<Self>) -> Div {
+        let file = match changes::shown(profile.banner, self.banner.as_ref()) {
+            Shown::Picked(path) => Some(BannerFile::Picked(path)),
+            Shown::Saved(id) => Some(BannerFile::Saved(id)),
             Shown::Nothing => None,
         };
+        let made = file.and_then(|file| {
+            self.images
+                .banner(file, BANNER_ROOM, &self.client, &self.rt, cx, |e| {
+                    &mut e.images
+                })
+        });
         let paint = Paint::of(profile.user.id, self.shown_colour(profile));
-        crate::profile_card::backdrop(paint, picture, BANNER_HEIGHT, &self.theme)
+        profile_card::banner(made.as_ref(), paint, &self.theme)
     }
 
     /// The picture as it'll be saved: a picked file, the saved picture or your initials.
@@ -719,13 +721,12 @@ impl ProfileEditor {
     ) -> AnyElement {
         let t = self.theme;
         let c = t.colors;
-        let backdrop = self.render_backdrop(profile, cx);
+        let banner = self.render_banner(profile, cx);
         let colour = self.shown_colour(profile);
         let face = self.render_face(&profile.user, colour, cx);
         let status = self.client.my_status();
         let ring = avatar::presence_ring(status, &t);
         let reach = Ring::for_size(PICTURE).reach();
-        let top = px(t.radius.xl - 1.0);
         let pick = |which| cx.listener(move |this: &mut Self, _, _, cx| this.pick_image(which, cx));
         let change_banner = div()
             .id("change-banner")
@@ -746,9 +747,10 @@ impl ProfileEditor {
             .text_size(px(t.size.small))
             .font_weight(FontWeight::MEDIUM)
             .cursor_pointer()
-            // Shown while the pointer is over the banner, and whenever it has the keys.
+            // Shown while the pointer is over the banner or it, and whenever it has the keys.
             .opacity(0.0)
             .group_hover(BANNER_GROUP, |s| s.opacity(1.0))
+            .hover(|s| s.opacity(1.0))
             .focus_visible(|s| s.opacity(1.0).border_color(c.focus_ring))
             .on_click(pick(ProfileImage::Banner))
             .child("Change banner");
@@ -767,7 +769,7 @@ impl ProfileEditor {
             .hover(|s| s.opacity(0.9))
             .focus_visible(|s| s.border_color(c.focus_ring))
             .on_click(pick(ProfileImage::Avatar))
-            .child(avatar::ringed(face, PICTURE, ring, Some(c.panel)))
+            .child(avatar::ringed(face, PICTURE, ring, None))
             .child(
                 div()
                     .absolute()
@@ -783,68 +785,21 @@ impl ProfileEditor {
             );
         let name_focused = self.name.focus_handle(cx).is_focused(window);
         let bio_focused = self.bio.focus_handle(cx).is_focused(window);
-        let plate = div()
-            .occlude()
-            .flex_1()
-            .min_w_0()
-            .px(Theme::space(3))
-            .py(Theme::space(2))
-            .rounded(px(t.radius.lg))
-            .bg(c.panel.opacity(0.9))
-            .flex()
-            .flex_col()
-            .gap(px(2.0))
-            .child(
-                in_place(self.name.clone(), name_focused, &t)
-                    .text_size(px(t.size.title))
-                    .font_weight(FontWeight::SEMIBOLD),
-            )
-            .child(match self.has_extras() {
-                true => crate::profile_card::status_line(
-                    "editor-status-line",
-                    &profile.user.username,
-                    status_sentence::shown(self.shown_sentence(cx).as_deref(), status),
-                    status,
-                    &t,
-                )
-                .into_any_element(),
-                false => div()
-                    .text_size(px(t.size.small))
-                    .text_color(c.muted)
-                    .truncate()
-                    .child(format!("@{}", profile.user.username))
-                    .into_any_element(),
-            });
-        let banner = div()
-            .relative()
-            .group(BANNER_GROUP)
-            .flex_none()
-            .h(px(BANNER_HEIGHT))
-            .w_full()
-            .rounded_t(top)
-            .overflow_hidden()
-            .child(
-                backdrop
-                    .id("banner-backdrop")
-                    .cursor_pointer()
-                    .on_click(pick(ProfileImage::Banner)),
-            )
-            .child(change_banner)
-            .child(
-                div()
-                    .absolute()
-                    .left(px(INSET))
-                    .right(px(INSET))
-                    .bottom(px(INSET))
-                    .flex()
-                    .items_end()
-                    .gap(Theme::space(3))
-                    .child(change_picture)
-                    .child(plate),
-            );
+        let name = in_place(self.name.clone(), name_focused, &t)
+            .text_size(px(profile_card::name_size(self.name.read(cx).text())))
+            .font_weight(FontWeight::SEMIBOLD)
+            .into_any_element();
+        let now = time::OffsetDateTime::now_utc();
+        let under = Under {
+            username: profile.user.username.clone(),
+            bot: None,
+            status,
+            local_time: self.shown_local_time(profile, now),
+            sentence: self.shown_sentence(cx, now),
+        };
+        let head = profile_card::head(name, under, change_picture.into_any_element(), &t);
         div()
-            .w_full()
-            .max_w(px(CARD_WIDTH))
+            .w(px(profile_card::WIDTH))
             .rounded(px(t.radius.xl))
             .border_1()
             .border_color(c.line)
@@ -853,17 +808,24 @@ impl ProfileEditor {
             .overflow_hidden()
             .flex()
             .flex_col()
-            .child(banner)
+            .text_color(c.text)
+            .text_size(px(t.size.body))
+            .child(
+                banner
+                    .id("banner")
+                    .group(BANNER_GROUP)
+                    .cursor_pointer()
+                    .on_click(pick(ProfileImage::Banner))
+                    .child(change_banner),
+            )
             .child(
                 div()
-                    .p(px(INSET))
+                    .p(Theme::space(4))
                     .flex()
                     .flex_col()
                     .gap(Theme::space(3))
-                    .text_size(px(t.size.body))
-                    .text_color(c.soft)
-                    .child(in_place(self.bio.clone(), bio_focused, &t))
-                    .children(self.render_chips(profile)),
+                    .child(head)
+                    .child(in_place(self.bio.clone(), bio_focused, &t).text_color(c.soft)),
             )
             .into_any_element()
     }
@@ -988,14 +950,7 @@ impl Render for ProfileEditor {
                     .flex_wrap()
                     .items_start()
                     .gap(Theme::space(6))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w(px(300.0))
-                            .max_w(px(CARD_WIDTH))
-                            .findable("Your card")
-                            .child(card),
-                    )
+                    .child(div().flex_none().findable("Your card").child(card))
                     .children(extras),
             )
             .children(removals)
@@ -1158,12 +1113,10 @@ mod tests {
     #[gpui::test]
     fn a_typed_status_shows_on_the_card_and_waits_for_save(cx: &mut TestAppContext) {
         let (view, cx, _rt) = with_extras(cx, false);
-        assert!(has_label(cx, "@ada · Offline"), "the word, with none set");
+        assert!(cx.debug_bounds("card-sentence").is_none(), "none set");
         type_status(&view, cx, "Focusing until 17:00");
-        assert!(
-            has_label(cx, "@ada · Focusing until 17:00"),
-            "on the card at once"
-        );
+        assert!(has_label(cx, "Focusing until 17:00"), "on the card at once");
+        assert!(has_label(cx, "Offline"), "beside the word");
         assert!(has_label(cx, "You changed your status"));
         assert!(has_label(cx, "20/80"));
         type_status(&view, cx, "");
@@ -1181,6 +1134,24 @@ mod tests {
         assert!(!has_label(cx, "Save"));
         type_status(&view, cx, "Lunch");
         assert!(has_label(cx, "You changed your status"));
+    }
+
+    #[gpui::test]
+    fn the_card_shows_when_the_status_would_end(cx: &mut TestAppContext) {
+        let (view, cx, _rt) = with_extras(cx, false);
+        type_status(&view, cx, "Lunch");
+        click_labelled(cx, "status-end-2");
+        assert!(has_label(cx, "Lunch until midnight"));
+    }
+
+    #[gpui::test]
+    fn the_card_is_the_one_others_see(cx: &mut TestAppContext) {
+        let (_view, cx, _rt) = editor(cx, true);
+        let banner = cx.debug_bounds("banner-drawn").expect("their band");
+        let (width, height) = (profile_card::WIDTH - 2.0, BANNER_ROOM.height);
+        assert_eq!(banner.size, gpui::size(px(width), px(height)));
+        let picture = a11y_tree::tree(cx);
+        assert_eq!(picture.labelled("Change picture").role, "Button");
     }
 
     fn type_name(view: &Entity<ProfileEditor>, cx: &mut VisualTestContext, name: &str) {

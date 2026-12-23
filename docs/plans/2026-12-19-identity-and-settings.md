@@ -64,3 +64,12 @@ With `profile_extras.v1` on the server (#303), the app shows and sets them; on a
 - **Local time.** "Show my local time" under On your card, off by default, says it tells people roughly where you live. The card's chip reads "14:32 where Markus is" (no pronoun guessed), redrawn each minute while the card is open.
 - **Here since.** A chip, "Here since Dec 2026".
 - Everything on Settings › Profile, the sentence included, waits for Save, as the name and bio do; the save bar names it ("You changed your status and colour").
+
+## The card as "A. The person" (2026-12-23)
+
+The founder picked this from three drawn versions: the card answers "who is this?" first. It replaces the scene of part 1 above; the colours, sizes and corners stay the app's own.
+
+- **The banner** is 124 px tall with nothing on it. A photo fills it and is cut at the edges. A see-through picture (more than 2 % of it lets the card through) stands whole on the person's colour, 9 px from the edges. Without one it's the drawn band. The app makes each banner once for the card's size, off the UI thread, and learns there whether it's see-through (`avatar/banner.rs`); an animated one stands still.
+- **Under it** (`profile_card/head.rs`): the name (20 px, 17 px after 22 characters, two lines at most), @username, the status as a shape and a word, the time where they are, and their sentence with "until 17:00" when it ends. The picture is 72 px, at the right. A sentence is never cut: it's at most 80 characters, and a cut would hide its end. One that already ends in "until …" isn't told twice.
+- **Then** their voice room with what they share, with how many, and Join; their bio; their roles; "Friends" and "2 workspaces shared"; a friend request; and the buttons. "Here since" is gone.
+- **Settings › Profile** draws the same card at the same size, so what's cut there is what others see cut.

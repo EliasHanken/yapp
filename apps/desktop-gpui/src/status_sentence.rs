@@ -5,6 +5,8 @@
 //! The words and times are decided here without GPUI; [`EndTimer`] redraws a view when a
 //! sentence it shows ends, as client-core sends no event then.
 
+mod until;
+
 use std::time::Duration;
 
 use gpui::{
@@ -17,6 +19,8 @@ use yapp_domain::{MAX_STATUS_TEXT_CHARS, Status};
 use crate::local_time;
 use crate::segmented::{segment, segmented};
 use crate::theme::Theme;
+
+pub use until::until_words;
 
 /// When a sentence goes by itself: the choices offered as you set one.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -166,7 +170,7 @@ pub fn clears_line(clear_at: OffsetDateTime, now: OffsetDateTime) -> String {
 }
 
 /// A month's first three letters ("Dec").
-pub fn short_month(month: time::Month) -> &'static str {
+fn short_month(month: time::Month) -> &'static str {
     use time::Month::*;
     match month {
         January => "Jan",
@@ -201,7 +205,7 @@ impl EndTimer {
         }
         self.at = at;
         self._wait = at.map(|at| {
-            let wait = until(at, OffsetDateTime::now_utc());
+            let wait = time_left(at, OffsetDateTime::now_utc());
             cx.spawn(async move |this, cx| {
                 cx.background_executor().timer(wait).await;
                 let _ = this.update(cx, |_, cx| cx.notify());
@@ -212,7 +216,7 @@ impl EndTimer {
 
 /// How long from `now` until `at`, a little past it so what's drawn then has gone; none
 /// if it has passed.
-pub fn until(at: OffsetDateTime, now: OffsetDateTime) -> Duration {
+fn time_left(at: OffsetDateTime, now: OffsetDateTime) -> Duration {
     let left = (at - now).whole_milliseconds().max(0);
     Duration::from_millis(u64::try_from(left).unwrap_or(u64::MAX)) + Duration::from_millis(50)
 }
@@ -314,11 +318,11 @@ mod tests {
     fn a_wait_ends_just_past_its_moment_or_at_once() {
         let now = datetime!(2026-12-19 13:32 UTC);
         assert_eq!(
-            until(now + time::Duration::seconds(2), now),
+            time_left(now + time::Duration::seconds(2), now),
             Duration::from_millis(2050)
         );
         assert_eq!(
-            until(now - time::Duration::seconds(2), now),
+            time_left(now - time::Duration::seconds(2), now),
             Duration::from_millis(50)
         );
     }

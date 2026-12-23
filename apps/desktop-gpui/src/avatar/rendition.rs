@@ -129,13 +129,32 @@ fn check_size(decoder: &impl ImageDecoder) -> Result<(), RenditionError> {
     Ok(())
 }
 
-/// One picture, turned the way its camera says (EXIF orientation) and made square.
-fn still(mut decoder: impl ImageDecoder, side: u32) -> Result<Frame, RenditionError> {
+/// `bytes` (a PNG, JPEG, GIF or WebP) whole and at its own size, under the same limits; an
+/// animation's first frame.
+pub(super) fn upright(bytes: &[u8]) -> Result<RgbaImage, RenditionError> {
+    let format = image::guess_format(bytes).map_err(|_| RenditionError::Unsupported)?;
+    match format {
+        ImageFormat::Png | ImageFormat::Jpeg | ImageFormat::Gif | ImageFormat::WebP => {
+            let mut reader = ImageReader::with_format(Cursor::new(bytes), format);
+            reader.limits(limits());
+            turned(reader.into_decoder()?)
+        }
+        _ => Err(RenditionError::Unsupported),
+    }
+}
+
+/// One picture, made square.
+fn still(decoder: impl ImageDecoder, side: u32) -> Result<Frame, RenditionError> {
+    Ok(Frame::new(square(&turned(decoder)?, side)))
+}
+
+/// One picture, turned the way its camera says (EXIF orientation).
+fn turned(mut decoder: impl ImageDecoder) -> Result<RgbaImage, RenditionError> {
     check_size(&decoder)?;
     let orientation = decoder.orientation()?;
     let mut picture = DynamicImage::from_decoder(decoder)?;
     picture.apply_orientation(orientation);
-    Ok(Frame::new(square(&picture.into_rgba8(), side)))
+    Ok(picture.into_rgba8())
 }
 
 /// An animation's frames, as many as [`frames_allowed`] and [`MAX_ANIMATION_TIME`] let
@@ -170,24 +189,28 @@ where
     Ok(frames)
 }
 
-/// `picture`'s centre square, `side` pixels across. A big reduction is first averaged
-/// down to twice the size (fast, and nothing is skipped), then Lanczos makes the last
-/// step sharp.
+/// `picture`'s centre square, `side` pixels across.
 fn square(picture: &RgbaImage, side: u32) -> RgbaImage {
     let (width, height) = picture.dimensions();
     let edge = width.min(height).max(1);
-    let centre = imageops::crop_imm(
-        picture,
-        (width - edge.min(width)) / 2,
-        (height - edge.min(height)) / 2,
-        edge,
-        edge,
+    centre(picture, (edge, edge), (side, side))
+}
+
+/// The middle of `picture`, `part` big, made `size` big. A big reduction is first averaged
+/// down to twice the size (fast, and nothing is skipped), then Lanczos makes the last
+/// step sharp.
+pub(super) fn centre(picture: &RgbaImage, part: (u32, u32), size: (u32, u32)) -> RgbaImage {
+    let (left, top) = (
+        picture.width().saturating_sub(part.0) / 2,
+        picture.height().saturating_sub(part.1) / 2,
     );
-    if edge > side * 4 {
-        let averaged = imageops::thumbnail(&*centre, side * 2, side * 2);
-        imageops::resize(&averaged, side, side, FilterType::Lanczos3)
+    let centre = imageops::crop_imm(picture, left, top, part.0, part.1);
+    let (width, height) = size;
+    if part.0 > width * 4 && part.1 > height * 4 {
+        let averaged = imageops::thumbnail(&*centre, width * 2, height * 2);
+        imageops::resize(&averaged, width, height, FilterType::Lanczos3)
     } else {
-        imageops::resize(&*centre, side, side, FilterType::Lanczos3)
+        imageops::resize(&*centre, width, height, FilterType::Lanczos3)
     }
 }
 

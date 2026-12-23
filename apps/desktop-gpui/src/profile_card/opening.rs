@@ -13,7 +13,8 @@ use yapp_domain::{ChannelId, ChannelMedium};
 use yapp_protocol::http::{ProfileDto, UserDto};
 
 use super::model::{self, CardAction, Opener, Reopen};
-use super::{CardContent, Fetched, PICTURE};
+use super::{BANNER_ROOM, CardContent, Fetched, PICTURE, Room};
+use crate::avatar::BannerFile;
 use crate::shell::Shell;
 use crate::status_sentence::{EndTimer, next_minute};
 use crate::ui::menu;
@@ -28,7 +29,7 @@ pub(crate) struct ProfileCards {
     reopen: Reopen<yapp_domain::UserId>,
     /// Redraws the card when the sentence on it ends.
     sentence_ends: EndTimer,
-    /// Redraws the card when the minute on its local-time chip turns.
+    /// Redraws the card when the minute turns on the time where they are.
     minute_turns: EndTimer,
 }
 
@@ -53,7 +54,7 @@ pub(crate) struct OpenCard {
     profile: Fetched<ProfileDto>,
     /// None on your own card.
     in_common: Option<Fetched<Vec<String>>>,
-    /// Whether the workspaces-in-common chip is open, naming them.
+    /// Whether the workspaces you share are named.
     in_common_open: bool,
     focus: FocusHandle,
     /// What had the keys before the card took them.
@@ -335,15 +336,16 @@ impl Shell {
                 })
         });
         let banner = banner_id.and_then(|id| {
+            let file = BannerFile::Saved(id);
             self.profile_images
-                .get(id, &self.client, &self.rt, cx, |s| &mut s.profile_images)
+                .banner(file, BANNER_ROOM, &self.client, &self.rt, cx, |s| {
+                    &mut s.profile_images
+                })
         });
         let can_call = self.can_call();
-        let room = self.voice_room_of(latest.id);
-        // Their room opens from the card unless you're in it already.
-        let joinable = room
-            .as_ref()
-            .is_some_and(|(id, _)| self.client.my_voice_channel() != Some(*id));
+        let me = self.client.user_id();
+        let room = (self.voice_room_of(latest.id))
+            .map(|(id, name)| Room::new(name, &self.client.voice_in(id), latest.id, me));
         let now = time::OffsetDateTime::now_utc();
         let sentence = self.client.status_text_of(latest.id);
         let extras = model::extras(
@@ -361,7 +363,6 @@ impl Shell {
         let turns = extras.local_time.as_ref().map(|_| next_minute(now));
         self.profile_card.minute_turns.follow(turns, cx);
         let friend = self.friend_state_for(&latest);
-        let me = self.client.user_id();
         let official = self.is_official(&latest, cx);
         let roles = (self.workspaces.get(self.ws_ix))
             .map(|w| self.member_roles.roles_of(w.id, latest.id).to_vec())
@@ -372,8 +373,9 @@ impl Shell {
             extras,
             friend,
             status: self.client.status_of(latest.id),
-            actions: model::actions(me, latest.id, can_call, joinable, friend),
-            now: model::now_line(room.as_ref().map(|(_, name)| name.as_str())),
+            actions: model::actions(me, latest.id, can_call, friend),
+            room,
+            yours: latest.id == me,
             call_label: model::call_label(
                 self.client.my_voice_channel().is_some(),
                 &super::shown_name(&latest),
