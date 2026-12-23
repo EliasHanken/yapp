@@ -72,4 +72,14 @@ std::unique_ptr<AudioProcessingModule> create_apm(
   return std::make_unique<AudioProcessingModule>(config);
 }
 
+std::unique_ptr<AudioProcessingModule> create_gain_control(
+    float initial_gain_db,
+    float max_gain_db) {
+  AudioProcessingConfig config{};
+  config.gain_controller_enabled = true;
+  config.initial_gain_db = initial_gain_db;
+  config.max_gain_db = max_gain_db;
+  return std::make_unique<AudioProcessingModule>(config);
+}
+
 }  // namespace livekit_ffi

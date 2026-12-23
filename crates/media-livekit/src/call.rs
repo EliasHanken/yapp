@@ -30,7 +30,7 @@ use crate::even::{EvenVoices, is_voice};
 use crate::gate::{Gate, Gated};
 use crate::headless::{self, Hear, SAMPLE_RATE};
 use crate::meter;
-use crate::noise::{CallNoise, CaptureNoise, Chain, SetChain};
+use crate::noise::{CallNoise, CaptureNoise, Chain, IN_A_CALL, SetChain};
 use crate::own_volumes::OwnVolumes;
 use crate::packets::{self, Packets};
 use crate::playout::{self, DeviceSpeakers, Follower};
@@ -136,9 +136,8 @@ impl LiveKitCall {
                     .await
                     .map_err(|e| CallError::Devices(format!("opening them stopped: {e}")))??;
                 // Our processor goes after echo cancellation in what the device module
-                // captures, with gain control after it (libwebrtc's is before), and the gate
-                // last.
-                let (processor, control) = CaptureNoise::new(true);
+                // captures, with gain control after it, and the gate last.
+                let (processor, control) = CaptureNoise::new(Some(IN_A_CALL));
                 let hook = Hook::install(Gated::new(processor, gate.clone()));
                 (
                     devices.platform.rtc_source(),
@@ -157,7 +156,7 @@ impl LiveKitCall {
                 );
                 // No audio processing here: what is said goes through our processor
                 // alone, before it is sent.
-                let (processor, control) = CaptureNoise::with_clock(false, headless.pace.clock());
+                let (processor, control) = CaptureNoise::with_clock(None, headless.pace.clock());
                 (
                     RtcAudioSource::Native(source.clone()),
                     None,
@@ -743,13 +742,13 @@ fn microphone_publish_options() -> TrackPublishOptions {
 }
 
 /// Sets libwebrtc's part of a noise suppression chain on the microphone track: its own
-/// suppressor and gain control, which run in the device module's audio processing.
-/// Echo cancellation stays on.
+/// suppressor, which runs in the device module's audio processing. Echo cancellation
+/// stays on. Its gain control stays off: ours runs instead (`crate::noise`).
 fn set_chain(track: &LocalAudioTrack, chain: Chain) {
     let options = AudioSourceOptions {
         echo_cancellation: true,
         noise_suppression: chain.webrtc_noise_suppression,
-        auto_gain_control: chain.webrtc_gain_control,
+        auto_gain_control: false,
     };
     if let Err(e) = track.rtc_track().set_audio_processing_options(options) {
         tracing::warn!(error = %e, "setting the microphone's audio processing");
@@ -790,17 +789,18 @@ impl Drop for Hook {
     }
 }
 
-/// The platform's microphone and speakers, with echo cancellation, noise suppression and
-/// automatic gain on, set to `selection` before anything is captured or played. Which
-/// noise suppression and gain control run is the call's preset's ([`set_chain`]).
+/// The platform's microphone and speakers, with echo cancellation and noise suppression
+/// on, set to `selection` before anything is captured or played. Which noise suppression
+/// runs is the call's preset's ([`set_chain`]); the gain is ours (`crate::noise`).
 fn open_devices(selection: &DeviceSelection) -> Result<Opened, CallError> {
     let devices = PlatformAudio::new().map_err(devices_error)?;
-    // On by default already; said here because the product depends on it.
+    // Echo cancellation is on by default already; said here because the product depends
+    // on it.
     devices
         .configure_audio_processing(AudioProcessingOptions {
             echo_cancellation: true,
             noise_suppression: true,
-            auto_gain_control: true,
+            auto_gain_control: false,
             prefer_hardware_processing: false,
         })
         .map_err(devices_error)?;

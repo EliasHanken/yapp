@@ -1,5 +1,5 @@
-//! The capture processor: Strong's suppressor and gain, on each 10 ms frame the
-//! microphone captured, and its fallbacks (see the module above).
+//! The capture processor: Strong's suppressor and its fallbacks, then every preset's
+//! gain, on each 10 ms frame the microphone captured (see the module above).
 //!
 //! [`CaptureNoise`] lives where the audio is (libwebrtc's capture thread, or a headless
 //! call's sender); [`NoiseControl`] is how the call steers it and reads what it does.
@@ -230,7 +230,7 @@ pub(crate) struct CaptureNoise {
     /// RNNoise, unless a test put another in.
     light: Box<dyn Suppressor + Send>,
     dfn3: Option<Offloaded>,
-    /// Gain control after the suppressor (device calls; see the module above).
+    /// Gain control, last in every preset's chain (device calls; see the module above).
     gain: Option<Gain>,
     dfn3_budget: Budget,
     rnnoise_budget: Budget,
@@ -266,16 +266,19 @@ pub(crate) struct CaptureNoise {
 }
 
 impl CaptureNoise {
-    /// A processor and its control. `gain`: level the audio after suppressing (device
-    /// calls, whose own gain control Strong turns off).
-    pub(crate) fn new(gain: bool) -> (CaptureNoise, NoiseControl) {
+    /// A processor and its control. `gain`: level the audio, whatever the preset,
+    /// by at most this many dB. None for a headless call, which sends its audio as it is.
+    pub(crate) fn new(gain: Option<f32>) -> (CaptureNoise, NoiseControl) {
         CaptureNoise::with_clock(gain, clock::system())
     }
 
     /// [`Self::new`], timing frames by `clock`: whether one is over its budget, and a gap
     /// in capture. DFN3's hand-over goes by the same clock when the control loads it;
     /// one [offered](NoiseControl::offer_dfn3) should have been started with it too.
-    pub(crate) fn with_clock(gain: bool, clock: SharedClock) -> (CaptureNoise, NoiseControl) {
+    pub(crate) fn with_clock(
+        gain: Option<f32>,
+        clock: SharedClock,
+    ) -> (CaptureNoise, NoiseControl) {
         let shared = Arc::new(Shared {
             wanted: AtomicBool::new(false),
             asked: AtomicU32::new(0),
@@ -290,7 +293,7 @@ impl CaptureNoise {
             shared: shared.clone(),
             light: Box::new(Rnnoise::new()),
             dfn3: None,
-            gain: gain.then(Gain::new),
+            gain: gain.map(Gain::new),
             dfn3_budget: Budget::default(),
             rnnoise_budget: Budget::default(),
             dfn3_too_slow: false,
@@ -353,14 +356,18 @@ impl CaptureNoise {
     ///
     /// A panic in here (a bug) is caught: the frame goes out as captured, and from then
     /// on the processor reports [`Running::GaveUp`], so the call hands noise
-    /// suppression and gain control back to libwebrtc (Standard) rather than send the
-    /// microphone unprocessed while it says Strong.
+    /// suppression back to libwebrtc (Standard) rather than send the microphone
+    /// unprocessed while it says Strong. The gain stops with it.
     pub(crate) fn process_frame(&mut self, samples: &mut [f32]) {
         let keep = self.captured.len() == samples.len();
         if keep {
             self.captured.copy_from_slice(samples);
         }
-        let ran = panic::catch_unwind(AssertUnwindSafe(|| self.run(samples)));
+        let ran = panic::catch_unwind(AssertUnwindSafe(|| {
+            let running = self.suppress(samples);
+            self.level(samples);
+            running
+        }));
         let running = ran.unwrap_or_else(|_| {
             self.broken();
             if keep {
@@ -410,7 +417,19 @@ impl CaptureNoise {
         self.broken = true;
     }
 
-    fn run(&mut self, samples: &mut [f32]) -> Running {
+    /// The same gain on every preset's result: it keeps what it learned of a voice when
+    /// the preset changes or falls back, so nothing jumps.
+    fn level(&mut self, samples: &mut [f32]) {
+        if self.broken {
+            return;
+        }
+        if let Some(gain) = &mut self.gain {
+            gain.process(samples, self.rate);
+        }
+    }
+
+    /// Strong's part: DFN3 or what stands in for it, or nothing.
+    fn suppress(&mut self, samples: &mut [f32]) -> Running {
         let wanted = self.shared.wanted.load(Ordering::SeqCst);
         let asked = self.shared.asked.load(Ordering::SeqCst);
         if asked != self.asked {
@@ -451,7 +470,7 @@ impl CaptureNoise {
         {
             self.dfn3 = offer.take();
         }
-        let running = match &mut self.dfn3 {
+        match &mut self.dfn3 {
             Some(dfn3) if !self.dfn3_too_slow && self.resamplers.is_none() => {
                 if self.used != Used::Dfn3 {
                     // Running again after a pause, a fallback or a gap: nothing from
@@ -508,11 +527,7 @@ impl CaptureNoise {
                     Running::Rnnoise
                 }
             }
-        };
-        if let Some(gain) = &mut self.gain {
-            gain.process(samples, self.rate);
         }
-        running
     }
 }
 

@@ -96,7 +96,8 @@ pub(super) fn explain(level: NoiseSuppression) -> String {
             "Standard: steady noise such as fans and hum is turned down, light on your voice."
         }
         NoiseSuppression::Strong => {
-            "Strong: ML noise suppression removes keyboards, voices in the room and street noise."
+            "Strong: ML noise suppression removes keyboards and street noise. People talking \
+             around you are still heard."
         }
     };
     let delay = level.added_delay().as_millis();
@@ -161,8 +162,8 @@ mod tests {
         assert_eq!(LEVELS.map(name), ["Off", "Standard", "Strong"]);
         assert_eq!(
             explain(Strong),
-            "Strong: ML noise suppression removes keyboards, voices in the room and street \
-             noise. Adds about 30 ms of delay."
+            "Strong: ML noise suppression removes keyboards and street noise. People talking \
+             around you are still heard. Adds about 30 ms of delay."
         );
         assert_eq!(
             explain(Standard),

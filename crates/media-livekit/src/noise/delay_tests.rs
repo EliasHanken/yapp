@@ -5,8 +5,8 @@
 //!
 //! Two kinds of chain, as calls run them:
 //! - **Device calls**: libwebrtc's audio processing as each preset sets it (echo
-//!   cancellation always; its suppressor for Standard; its gain control for Off and
-//!   Standard), with our processor in its capture hook (Strong: DFN3, then our gain).
+//!   cancellation always; its suppressor for Standard), with our processor in its
+//!   capture hook (Strong's DFN3, then every preset's gain).
 //!   A standalone audio processing module, as `tests.rs` uses; the device module's
 //!   own may be configured a little differently (to verify when it matters).
 //! - **Headless calls** (bots, and tests/mouth_to_ear.rs): our processor alone. Off and
@@ -37,7 +37,7 @@ use yapp_client_core::call::NoiseSuppression;
 use super::clock::TestClock;
 use super::offload::Offloaded;
 use super::tests::offloaded_dfn3;
-use super::{CaptureNoise, Running, Suppressor, chain};
+use super::{CaptureNoise, IN_A_CALL, Running, Suppressor, chain};
 
 #[path = "../../tests/support/onset.rs"]
 mod onset;
@@ -157,17 +157,12 @@ fn correlated_delay(process: &mut Chain) -> f64 {
 fn device_chain(preset: NoiseSuppression) -> Chain {
     let set = chain(preset);
     let clock = TestClock::still();
-    let (processor, control) = CaptureNoise::with_clock(true, clock.clone());
+    let (processor, control) = CaptureNoise::with_clock(Some(IN_A_CALL), clock.clone());
     if set.ml {
         control.offer_dfn3(Ok(offloaded_dfn3(clock)));
     }
     control.want(set.ml);
-    let mut apm = AudioProcessingModule::new(
-        true,
-        set.webrtc_gain_control,
-        true,
-        set.webrtc_noise_suppression,
-    );
+    let mut apm = AudioProcessingModule::new(true, false, true, set.webrtc_noise_suppression);
     apm.capture_post_processor().set(Box::new(processor));
     Box::new(move |frame| {
         apm.process_stream(frame, 48_000, 1).unwrap();
@@ -231,7 +226,7 @@ fn handover_chain() -> Chain {
 /// Our processor alone, with `model` in DFN3's place for Strong (none: Off).
 fn processor_alone(clock: std::sync::Arc<TestClock>, model: Option<Offloaded>) -> Chain {
     let ml = model.is_some();
-    let (mut processor, control) = CaptureNoise::with_clock(false, clock);
+    let (mut processor, control) = CaptureNoise::with_clock(None, clock);
     if let Some(model) = model {
         control.offer_dfn3(Ok(model));
     }

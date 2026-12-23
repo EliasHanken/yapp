@@ -456,14 +456,17 @@ first-use are not built.
   without republishing.
 - What each preset turns on:
 
-  | | libwebrtc NS | libwebrtc AGC (before our hook) | DFN3, then AGC2 (in our hook) |
+  | | libwebrtc NS | DFN3 (in our hook) | AGC2 (in our hook, last) |
   |---|---|---|---|
-  | Off | off | on | off |
-  | Standard | on | on | off |
-  | Strong | off | off | on |
+  | Off | off | off | on |
+  | Standard | on | off | on |
+  | Strong | off | on | on |
 
-  Echo cancellation is on in all three. For Strong, gain control moves after the model
-  (a standalone AGC2), so it doesn't lift the noise first.
+  Echo cancellation is on in all three. libwebrtc's own gain control, before our hook,
+  is off in all three since 24 December 2026 (until then Off and Standard used it): the
+  same gain runs last in each, so it doesn't lift the noise first and the level stays
+  when the preset changes. It starts at 0 dB and gives at most 6 in a call:
+  [Only your voice](only-your-voice.md).
 - tract allocates while it infers, so DFN3 runs on a thread of its own, one 10 ms frame
   behind, fed through wait-free rings. Per frame the audio thread doesn't allocate (a
   test counts) or take our locks. It does take the hook's own lock (held elsewhere

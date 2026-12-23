@@ -1,9 +1,24 @@
-//! Gain control after our suppressor: libwebrtc's own (AGC2, adaptive digital), in an
-//! audio processing module of its own with nothing else on. Strong turns off the device
-//! module's gain control, which runs before our processor; this takes its place, after
-//! the noise is gone (docs/research/noise-suppression.md, section 3.1).
+//! Gain control, last in every preset's chain: libwebrtc's own (AGC2, adaptive digital),
+//! in an audio processing module of its own with nothing else on. It takes the place of
+//! the device module's, which runs before our processor (docs/research/noise-suppression.md,
+//! section 3.1).
+//!
+//! It can't tell the person at the microphone from others in the room: it lifts whatever
+//! speech it hears, so in every pause it brings the others up. So it starts at nothing
+//! and gives no more than a quiet microphone needs. In a call the listener's own levelling
+//! (`crate::even`) does the rest, up to 12 dB more. Measured:
+//! docs/research/only-your-voice.md.
 
 use livekit::webrtc::native::apm::AudioProcessingModule;
+
+/// The most a call lifts a microphone, in dB: with the listener's levelling, enough for a
+/// very quiet one (-40 dBFS). Less lifts the people around you less, but on a desk Strong
+/// takes a few dB of a voice too, and a quiet person must still be heard.
+pub(crate) const IN_A_CALL: f32 = 12.0;
+/// The most a recording lifts it: whoever plays it has no levelling to do the rest.
+pub(crate) const RECORDED: f32 = 20.0;
+/// Where it starts, in dB: a voice isn't too loud before the gain has heard it.
+const AT_FIRST: f32 = 0.0;
 
 pub(crate) struct Gain {
     apm: AudioProcessingModule,
@@ -12,9 +27,10 @@ pub(crate) struct Gain {
 }
 
 impl Gain {
-    pub(crate) fn new() -> Self {
+    /// Gives at most `most` dB.
+    pub(crate) fn new(most: f32) -> Self {
         Gain {
-            apm: AudioProcessingModule::new(false, true, false, false),
+            apm: AudioProcessingModule::gain_control(AT_FIRST, most),
             pcm: Vec::with_capacity(super::FRAME),
         }
     }

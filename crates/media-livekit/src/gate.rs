@@ -119,7 +119,7 @@ mod tests {
 
     fn gated() -> (Gated, Gate) {
         let gate = Gate::default();
-        let (noise, _control) = CaptureNoise::new(false);
+        let (noise, _control) = CaptureNoise::new(None);
         (Gated::new(noise, gate.clone()), gate)
     }
 
@@ -196,7 +196,7 @@ mod tests {
     /// Strong, as a call runs it, on a clock of its own.
     fn strong() -> (Gated, Gate, Arc<TestClock>) {
         let (gate, clock) = (Gate::default(), TestClock::still());
-        let (noise, control) = CaptureNoise::with_clock(false, clock.clone());
+        let (noise, control) = CaptureNoise::with_clock(None, clock.clone());
         control.offer_dfn3(Ok(offloaded_dfn3(clock.clone())));
         control.want(true);
         (Gated::new(noise, gate.clone()), gate, clock)

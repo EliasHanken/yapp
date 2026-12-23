@@ -24,7 +24,7 @@ use super::frames::FrameCounts;
 use super::offload::Offloaded;
 use super::processor::{CLEAN_RUN, COOL_DOWN, COOL_DOWN_MAX};
 use super::rnnoise::Rnnoise;
-use super::{CaptureNoise, FRAME, NoiseControl, Running, Suppressor};
+use super::{CaptureNoise, FRAME, IN_A_CALL, NoiseControl, Running, Suppressor};
 use yapp_client_core::call::NoiseFallback;
 
 pub(crate) fn fixture(name: &str) -> Vec<f32> {
@@ -162,7 +162,7 @@ fn rnnoise_takes_some_of_it_out_and_keeps_the_speech() {
 
 /// A processor and its control, on a clock that stands still ([`TestClock::still`]):
 /// it never falls back for being slow, and what comes out is the same on any machine.
-fn processor(gain: bool) -> (CaptureNoise, NoiseControl, Arc<TestClock>) {
+fn processor(gain: Option<f32>) -> (CaptureNoise, NoiseControl, Arc<TestClock>) {
     let clock = TestClock::still();
     let (processor, control) = CaptureNoise::with_clock(gain, clock.clone());
     (processor, control, clock)
@@ -212,7 +212,7 @@ fn through_the_hook(processor: CaptureNoise, paced: bool) -> Vec<f32> {
 
 #[test]
 fn strong_runs_dfn3_in_libwebrtcs_capture_hook() {
-    let (processor, control, clock) = processor(false);
+    let (processor, control, clock) = processor(None);
     control.offer_dfn3(Ok(offloaded_dfn3(clock)));
     control.want(true);
     let out = through_the_hook(processor, false);
@@ -222,7 +222,7 @@ fn strong_runs_dfn3_in_libwebrtcs_capture_hook() {
 
 #[test]
 fn off_and_standard_leave_the_audio_as_it_is() {
-    let (mut processor, control, clock) = processor(false);
+    let (mut processor, control, clock) = processor(None);
     control.offer_dfn3(Ok(offloaded_dfn3(clock)));
     let noisy = fixture("keyboard-noisy.wav");
     let mut out = noisy[..FRAME * 20].to_vec();
@@ -292,7 +292,7 @@ fn dfn3_too_slow_for_the_machine_falls_back_to_rnnoise_then_to_standard() {
     // A frame each 10 ms of the test's time; each look at it moves it on a little, so
     // waiting for a result in a burst ends.
     let clock = TestClock::stepping(Duration::from_micros(50));
-    let (processor, control) = CaptureNoise::with_clock(false, clock.clone());
+    let (processor, control) = CaptureNoise::with_clock(None, clock.clone());
     let mut processor = processor.with_light(Box::new(Slow {
         clock: clock.clone(),
         took: Duration::from_millis(5),
@@ -343,7 +343,7 @@ fn late_and_burst_frames_are_counted_for_the_call() {
     // As above: DFN3 never answers. Frames 0 to 2 are its start (excused, each wait
     // running out); 3 to 6 are late; then RNNoise runs.
     let clock = TestClock::stepping(Duration::from_micros(50));
-    let (mut processor, control) = CaptureNoise::with_clock(false, clock.clone());
+    let (mut processor, control) = CaptureNoise::with_clock(None, clock.clone());
     let (stuck, release) = stuck();
     control.offer_dfn3(Offloaded::start(clock.clone(), move || Ok(Box::new(stuck))));
     control.want(true);
@@ -397,7 +397,7 @@ pub(super) fn until_dfn3_has_room(processor: &CaptureNoise) {
 fn dfn3_too_slow_says_why_and_is_tried_again_after_a_cool_down_that_grows() {
     // DFN3 stuck, on a clock whose every look moves it on: each wait for a result ends.
     let clock = TestClock::stepping(Duration::from_micros(50));
-    let (mut processor, control) = CaptureNoise::with_clock(false, clock.clone());
+    let (mut processor, control) = CaptureNoise::with_clock(None, clock.clone());
     let (stuck, model) = stuck();
     control.offer_dfn3(Offloaded::start(clock.clone(), move || Ok(Box::new(stuck))));
     control.want(true);
@@ -439,7 +439,7 @@ fn dfn3_too_slow_says_why_and_is_tried_again_after_a_cool_down_that_grows() {
 #[test]
 fn ten_minutes_of_strong_without_trouble_earns_the_first_cool_down_again() {
     let clock = TestClock::stepping(Duration::from_micros(50));
-    let (mut processor, control) = CaptureNoise::with_clock(false, clock.clone());
+    let (mut processor, control) = CaptureNoise::with_clock(None, clock.clone());
     let (stuck, model) = stuck();
     control.offer_dfn3(Offloaded::start(clock.clone(), move || Ok(Box::new(stuck))));
     control.want(true);
@@ -482,7 +482,7 @@ fn ten_minutes_of_strong_without_trouble_earns_the_first_cool_down_again() {
 #[test]
 fn choosing_strong_again_resets_the_cool_down() {
     let clock = TestClock::stepping(Duration::from_micros(50));
-    let (mut processor, control) = CaptureNoise::with_clock(false, clock.clone());
+    let (mut processor, control) = CaptureNoise::with_clock(None, clock.clone());
     let (stuck, model) = stuck();
     control.offer_dfn3(Offloaded::start(clock.clone(), move || Ok(Box::new(stuck))));
     control.want(true);
@@ -508,7 +508,7 @@ fn choosing_strong_again_resets_the_cool_down() {
 #[test]
 fn each_fallback_says_why() {
     // A 16 kHz headset: RNNoise through resampling.
-    let (mut processor, control, clock) = processor(false);
+    let (mut processor, control, clock) = processor(None);
     control.offer_dfn3(Ok(offloaded_dfn3(clock.clone())));
     control.want(true);
     processor.initialize(16_000, 1);
@@ -525,7 +525,7 @@ fn each_fallback_says_why() {
         (Running::GaveUp, Some(NoiseFallback::Unavailable))
     );
     // A model that didn't load: RNNoise in its place.
-    let (mut processor, control, _clock) = super::tests::processor(false);
+    let (mut processor, control, _clock) = super::tests::processor(None);
     control.offer_dfn3(Err("no model".into()));
     control.want(true);
     processor.process_frame(&mut [0.0; FRAME]);
@@ -534,7 +534,7 @@ fn each_fallback_says_why() {
         (Running::Rnnoise, Some(NoiseFallback::Unavailable))
     );
     // DFN3 running: no fallback, nothing to say.
-    let (mut processor, control, clock) = super::tests::processor(false);
+    let (mut processor, control, clock) = super::tests::processor(None);
     control.offer_dfn3(Ok(offloaded_dfn3(clock)));
     control.want(true);
     processor.process_frame(&mut [0.0; FRAME]);
@@ -565,7 +565,7 @@ fn through_a_16_khz_headset(
 
 #[test]
 fn a_16_khz_headset_gets_rnnoise_through_resampling() {
-    let (mut processor, control, clock) = processor(false);
+    let (mut processor, control, clock) = processor(None);
     let removed = through_a_16_khz_headset(&mut processor, &control, offloaded_dfn3(clock), false);
     assert_eq!(control.running(), Running::Rnnoise, "DFN3 is 48 kHz only");
     eprintln!("RNNoise at 16 kHz: {removed:.1} dB of noise removed");
@@ -574,7 +574,7 @@ fn a_16_khz_headset_gets_rnnoise_through_resampling() {
 
 #[test]
 fn a_capture_rate_it_cant_resample_gives_up_and_passes_the_audio() {
-    let (mut processor, control, _clock) = processor(false);
+    let (mut processor, control, _clock) = processor(None);
     control.want(true);
     processor.initialize(47_900, 1);
     let mut frame = vec![100.0; 479];
@@ -585,7 +585,7 @@ fn a_capture_rate_it_cant_resample_gives_up_and_passes_the_audio() {
 
 #[test]
 fn other_channels_get_the_first_ones_result() {
-    let (mut processor, control, _clock) = processor(false);
+    let (mut processor, control, _clock) = processor(None);
     control.want(true);
     let noisy = fixture("keyboard-noisy.wav");
     let (mut left, mut right) = (noisy[..FRAME].to_vec(), noisy[FRAME..2 * FRAME].to_vec());
@@ -611,7 +611,7 @@ impl Suppressor for PanicsAt {
 
 #[test]
 fn a_panic_in_the_processor_gives_up_so_libwebrtcs_suppressor_takes_over() {
-    let (processor, control, _clock) = processor(true);
+    let (processor, control, _clock) = processor(Some(IN_A_CALL));
     let mut processor = processor.with_light(Box::new(PanicsAt(3)));
     control.want(true);
     let noisy = fixture("keyboard-noisy.wav");
@@ -655,7 +655,7 @@ fn resuming_strong_sends_nothing_from_before_the_pause() {
     let noisy = fixture("keyboard-noisy.wav")[60_000..].to_vec();
     for dfn3 in [true, false] {
         // The clock moves only for the gap below.
-        let (mut processor, control, clock) = processor(false);
+        let (mut processor, control, clock) = processor(None);
         if dfn3 {
             control.offer_dfn3(Ok(offloaded_dfn3(clock.clone())));
         }
@@ -752,7 +752,7 @@ pub(super) mod counting {
 #[test]
 fn the_audio_threads_side_never_allocates() {
     for (rate, ran) in [(48_000usize, Running::Dfn3), (16_000, Running::Rnnoise)] {
-        let (mut processor, control, clock) = processor(true);
+        let (mut processor, control, clock) = processor(Some(IN_A_CALL));
         control.offer_dfn3(Ok(offloaded_dfn3(clock)));
         control.want(true);
         processor.initialize(rate as i32, 1);
@@ -782,7 +782,7 @@ fn the_audio_threads_side_never_allocates() {
 
 #[test]
 fn a_model_handed_over_mid_call_is_picked_up_at_the_next_frame() {
-    let (mut processor, control, clock) = processor(false);
+    let (mut processor, control, clock) = processor(None);
     control.want(true);
     let mut frame = vec![0.0; FRAME];
     processor.process_frame(&mut frame);
@@ -794,7 +794,7 @@ fn a_model_handed_over_mid_call_is_picked_up_at_the_next_frame() {
 
 #[test]
 fn while_dfn3_loads_rnnoise_stands_in_as_strong_and_then_dfn3_takes_over() {
-    let (mut processor, control, _clock) = processor(false);
+    let (mut processor, control, _clock) = processor(None);
     control.want(true);
     // DFN3 loads once the test says so.
     let (go, wait) = mpsc::channel::<()>();
@@ -867,7 +867,7 @@ fn cost_per_frame() {
 
     // The audio thread's side of Strong, as it runs in a call: DFN3 handed over, and
     // gain control.
-    let (mut processor, control) = CaptureNoise::new(true);
+    let (mut processor, control) = CaptureNoise::new(Some(IN_A_CALL));
     control.offer_dfn3(Ok(offloaded_dfn3(clock::system())));
     control.want(true);
     report("Strong, the audio thread's side", 0, true, &mut |i, o| {
@@ -895,7 +895,7 @@ mod hardware {
     #[test]
     #[ignore = "a hardware check; run by hand"]
     fn strong_keeps_dfn3_in_libwebrtcs_capture_hook_at_real_time() {
-        let (processor, control) = CaptureNoise::new(false);
+        let (processor, control) = CaptureNoise::new(None);
         control.offer_dfn3(Ok(offloaded_dfn3(clock::system())));
         control.want(true);
         let out = through_the_hook(processor, true);
@@ -910,7 +910,7 @@ mod hardware {
     #[test]
     #[ignore = "a hardware check; run by hand"]
     fn a_16_khz_headset_keeps_rnnoise_at_real_time() {
-        let (mut processor, control) = CaptureNoise::new(false);
+        let (mut processor, control) = CaptureNoise::new(None);
         let dfn3 = offloaded_dfn3(clock::system());
         let removed = through_a_16_khz_headset(&mut processor, &control, dfn3, true);
         assert_eq!(

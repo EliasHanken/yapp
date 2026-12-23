@@ -1,7 +1,7 @@
 //! Hearing yourself as a call sends you: "Test my mic" (issue #110).
 //!
 //! In a call the microphone goes through libwebrtc's device module: its audio
-//! processing (its own suppressor and gain control, as the preset's [`Chain`] says),
+//! processing (its own suppressor, as the preset's [`Chain`] says),
 //! then our [`CaptureNoise`] in that processing's capture hook. That module can't be
 //! listened to outside a room, so the monitor runs the same chain on the microphone
 //! itself:
@@ -34,7 +34,7 @@ use tokio::sync::mpsc::UnboundedReceiver;
 use yapp_client_core::call::{CallEvent, CallEvents, NoiseSuppression};
 
 use super::resample::Resampler;
-use super::{CallNoise, CaptureNoise, Chain, NoiseControl, SetChain};
+use super::{CallNoise, CaptureNoise, Chain, IN_A_CALL, NoiseControl, RECORDED, SetChain};
 
 /// The most the speakers may lag behind the microphone, beyond what they're playing
 /// now. Older audio is skipped. It's two frames: the microphone hands over a frame or
@@ -89,18 +89,24 @@ pub fn monitor(
     mic_rate: u32,
     speaker_rate: u32,
 ) -> Result<(Monitor, MonitorFeed, MonitorPlayback), String> {
-    // Gain after our processor, as in a call through the devices.
-    build(preset, mic_rate, speaker_rate, CaptureNoise::new(true))
+    build(
+        preset,
+        mic_rate,
+        speaker_rate,
+        CaptureNoise::new(Some(IN_A_CALL)),
+    )
 }
 
-/// [`monitor`] without speakers: what the chain gives, at `rate`, for whoever takes it
-/// from the queue. The queue holds a second; what comes while it's full is dropped.
+/// [`monitor`] without speakers, for a recording: what the chain gives, at `rate`, for
+/// whoever takes it from the queue. The queue holds a second; what comes while it's full
+/// is dropped. The gain gives more than in a call ([`RECORDED`]).
 pub(crate) fn monitor_queue(
     preset: NoiseSuppression,
     mic_rate: u32,
     rate: u32,
 ) -> Result<(Monitor, MonitorFeed, rtrb::Consumer<f32>), String> {
-    let (monitor, feed, playback) = monitor(preset, mic_rate, rate)?;
+    let (monitor, feed, playback) =
+        build(preset, mic_rate, rate, CaptureNoise::new(Some(RECORDED)))?;
     Ok((monitor, feed, playback.queue))
 }
 
@@ -135,17 +141,15 @@ fn build(
     let (events, rx) = CallEvents::channel();
     let noise = CallNoise::new(control, set_chain, preset, events);
     let volume = Arc::new(AtomicU32::new(1.0_f32.to_bits()));
-    let stages = (0..4)
-        .map(|code| {
-            let (noise_suppression, gain_control) = (code & 2 != 0, code & 1 != 0);
+    let stages = [false, true]
+        .map(|noise_suppression| {
             // The high-pass filter is on in a call's processing too.
-            let mut stage =
-                AudioProcessingModule::new(false, gain_control, true, noise_suppression);
+            let mut stage = AudioProcessingModule::new(false, false, true, noise_suppression);
             // Each sets itself up on its first frame: here, not on the audio thread.
             let _ = stage.process_stream(&mut vec![0; frame], mic_rate_i32, 1);
             stage
         })
-        .collect();
+        .into();
     let monitor = Monitor {
         noise,
         events: rx,
@@ -175,7 +179,7 @@ fn build(
 /// `mic_rate`, starting with `preset`, without speakers. The feed's
 /// [`MonitorFeed::hear`] gives the level; what it would play is dropped.
 pub fn meter(preset: NoiseSuppression, mic_rate: u32) -> Result<(Monitor, MonitorFeed), String> {
-    meter_from(preset, mic_rate, CaptureNoise::new(true))
+    meter_from(preset, mic_rate, CaptureNoise::new(Some(IN_A_CALL)))
 }
 
 fn meter_from(
@@ -289,10 +293,10 @@ impl MonitorPlayback {
     }
 }
 
-/// Which of the feed's processing stages a chain runs: by its suppressor and its gain
-/// control (the model's part is the processor's).
+/// Which of the feed's processing stages a chain runs: by its suppressor (the model's
+/// part and the gain are the processor's).
 fn stage_of(chain: Chain) -> u8 {
-    u8::from(chain.webrtc_noise_suppression) * 2 + u8::from(chain.webrtc_gain_control)
+    u8::from(chain.webrtc_noise_suppression)
 }
 
 #[cfg(test)]
@@ -314,7 +318,7 @@ mod tests {
     /// ready: what comes out is the model's on any machine.
     fn steady(preset: NoiseSuppression) -> (Monitor, MonitorFeed, MonitorPlayback) {
         let clock = TestClock::still();
-        let (processor, control) = CaptureNoise::with_clock(true, clock.clone());
+        let (processor, control) = CaptureNoise::with_clock(Some(IN_A_CALL), clock.clone());
         control.offer_dfn3(Ok(offloaded_dfn3(clock)));
         build(preset, 48_000, 48_000, (processor, control)).unwrap()
     }
@@ -353,6 +357,11 @@ mod tests {
         assert_eq!(stage(), stage_of(chain(Strong)));
         assert_ne!(stage_of(chain(Off)), stage_of(chain(Standard)));
         assert_ne!(stage_of(chain(Standard)), stage_of(chain(Strong)));
+        assert_eq!(
+            stage_of(chain(Off)),
+            stage_of(chain(Strong)),
+            "the model runs in the processor"
+        );
     }
 
     #[test]
@@ -392,7 +401,7 @@ mod tests {
     fn strong_given_up_falls_back_to_standards_chain_and_says_so() {
         // A rate the processor can't take (it gives up at the first frame).
         let clock = TestClock::still();
-        let pair = CaptureNoise::with_clock(true, clock.clone());
+        let pair = CaptureNoise::with_clock(Some(IN_A_CALL), clock.clone());
         pair.1.offer_dfn3(Ok(offloaded_dfn3(clock)));
         let (mut monitor, mut feed, _) = build(Strong, 47_900, 47_900, pair).unwrap();
         feed.hear(&[0.01; 479 * 2], 1);
@@ -553,7 +562,7 @@ mod tests {
             let noise = hiss(3.0, rate, 0.03);
             let shown_db = |preset| {
                 let clock = TestClock::still();
-                let (processor, control) = CaptureNoise::with_clock(true, clock.clone());
+                let (processor, control) = CaptureNoise::with_clock(Some(IN_A_CALL), clock.clone());
                 control.offer_dfn3(Ok(offloaded_dfn3(clock)));
                 let (_monitor, mut feed) = meter_from(preset, rate, (processor, control)).unwrap();
                 // After the suppressors have learnt the noise, as in a quiet room.
@@ -576,10 +585,10 @@ mod tests {
     #[test]
     fn a_meter_needs_no_speakers_at_any_rate_a_microphone_runs_at() {
         for rate in [8_000, 16_000, 44_100, 48_000, 96_000] {
-            let pair = CaptureNoise::with_clock(true, TestClock::still());
+            let pair = CaptureNoise::with_clock(Some(IN_A_CALL), TestClock::still());
             assert!(meter_from(Off, rate, pair).is_ok(), "{rate} Hz");
         }
-        let pair = CaptureNoise::with_clock(true, TestClock::still());
+        let pair = CaptureNoise::with_clock(Some(IN_A_CALL), TestClock::still());
         assert!(
             meter_from(Off, 22_050, pair).is_err(),
             "not whole 10 ms frames"
@@ -588,16 +597,16 @@ mod tests {
 
     #[test]
     fn a_microphone_and_speakers_at_rates_it_cant_join_are_refused() {
-        let pair = CaptureNoise::with_clock(true, TestClock::still());
+        let pair = CaptureNoise::with_clock(Some(IN_A_CALL), TestClock::still());
         assert!(build(Off, 47_900, 48_000, pair).is_err());
-        let pair = CaptureNoise::with_clock(true, TestClock::still());
+        let pair = CaptureNoise::with_clock(Some(IN_A_CALL), TestClock::still());
         assert!(build(Off, 16_000, 48_000, pair).is_ok(), "a headset");
     }
 
     #[test]
     fn a_48_khz_microphone_plays_back_on_44_1_khz_headphones() {
         // A Bluetooth headset listening (not in call mode) often runs at 44.1 kHz only.
-        let pair = CaptureNoise::with_clock(true, TestClock::still());
+        let pair = CaptureNoise::with_clock(Some(IN_A_CALL), TestClock::still());
         let (_monitor, mut feed, mut playback) = build(Off, 48_000, 44_100, pair).unwrap();
         let tone: Vec<f32> = (0..4_800)
             .map(|i| (2.0 * std::f32::consts::PI * 440.0 * i as f32 / 48_000.0).sin() * 0.3)
