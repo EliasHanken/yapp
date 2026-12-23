@@ -123,17 +123,20 @@ pub const MARK_READ: Key = Key::new(
 )
 .on_sheet(Sheet::Channels, 4);
 
-/// For those who may arrange the list, on a channel's row or a section's name.
-pub const MOVE_UP: Key = Key::new(
-    &["mod-shift-up"],
-    "Move the channel or section up",
-    channel_sections::ARRANGED,
-    || Box::new(channel_sections::MoveUp),
-);
-pub const MOVE_DOWN: Key = Key::new(
+const fn on_arranged(
+    keys: &'static [&'static str],
+    does: &'static str,
+    action: super::Does,
+) -> Key {
+    Key::new(keys, does, channel_sections::ARRANGED, action).goes_on()
+}
+
+pub const MOVE_UP: Key = on_arranged(&["mod-shift-up"], "Move the channel or section up", || {
+    Box::new(channel_sections::MoveUp)
+});
+pub const MOVE_DOWN: Key = on_arranged(
     &["mod-shift-down"],
     "Move the channel or section down",
-    channel_sections::ARRANGED,
     || Box::new(channel_sections::MoveDown),
 );
 
