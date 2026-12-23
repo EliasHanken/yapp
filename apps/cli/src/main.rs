@@ -390,6 +390,9 @@ async fn run(cli: Cli) -> Result<ExitCode> {
                         | ClientEvent::VoiceDelaysChanged
                         | ClientEvent::AudioDevicesChanged
                         | ClientEvent::NoiseSuppressionChanged
+                        | ClientEvent::SoundboardPrefsChanged
+                        | ClientEvent::PlaySound(_)
+                        | ClientEvent::SoundsChanged { .. }
                         | ClientEvent::EvenVoicesChanged
                         | ClientEvent::ShareChanged
                         | ClientEvent::ShareFrame { .. }

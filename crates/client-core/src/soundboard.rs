@@ -307,6 +307,17 @@ impl ClientHandle {
         kept
     }
 
+    /// Hear the sounds `user` plays, or not. As [`Self::change_soundboard_prefs`].
+    pub fn hear_sounds_of(&self, user: UserId, hear: bool) -> Result<()> {
+        self.change_soundboard_prefs(|prefs| {
+            if hear {
+                prefs.muted.remove(&user);
+            } else {
+                prefs.muted.insert(user);
+            }
+        })
+    }
+
     /// `workspace`'s sounds now. [`ClientEvent::SoundsChanged`] says when to ask again.
     pub async fn sounds(&self, workspace: WorkspaceId) -> Result<SoundList> {
         Ok(Arc::new(self.shared.api.sounds(workspace).await?))

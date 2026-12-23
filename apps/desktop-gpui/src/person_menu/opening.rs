@@ -229,13 +229,7 @@ impl Shell {
     }
 
     fn hear_sounds_of(&mut self, user: UserId, hear: bool, cx: &mut Context<Self>) {
-        let kept = self.client.change_soundboard_prefs(|prefs| {
-            match hear {
-                true => prefs.muted.remove(&user),
-                false => prefs.muted.insert(user),
-            };
-        });
-        if let Err(e) = kept {
+        if let Err(e) = self.client.hear_sounds_of(user, hear) {
             self.show_toast(crate::errors::user_message(&e, "this device"), None, cx);
         }
     }

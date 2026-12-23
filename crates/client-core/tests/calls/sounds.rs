@@ -198,10 +198,10 @@ async fn what_you_dont_want_to_hear_stops_and_the_next_doesnt_start(pool: PgPool
     p.change(|prefs| prefs.on = true);
 
     let playing = p.hears_the_horn().await;
-    p.change(|prefs| drop(prefs.muted.insert(bob)));
+    p.alice.hear_sounds_of(bob, false).unwrap();
     assert!(stops(&playing).await, "bob's muted");
     p.doesnt_hear_the_horn("bob's muted").await;
-    p.change(|prefs| drop(prefs.muted.remove(&bob)));
+    p.alice.hear_sounds_of(bob, true).unwrap();
 
     let playing = p.hears_the_horn().await;
     p.alice.set_self_deaf(true).await.unwrap();
