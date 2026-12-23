@@ -31,6 +31,12 @@ struct Opened<'a> {
     _dir: tempfile::TempDir,
 }
 
+/// The red count on `channel`'s row.
+fn red(s: &Shell, channel: ChannelId) -> u32 {
+    let mut channels = s.workspaces.iter().flat_map(|w| &w.channels);
+    channels.find(|c| c.id == channel).unwrap().mentions
+}
+
 /// Messages from Mira in `channel`: two naming you, and one naming you in the thread
 /// under the first.
 fn mentions(channel: ChannelId) -> Vec<MessageDto> {
@@ -212,6 +218,13 @@ impl Opened<'_> {
         assert!(run_jobs_until(&self.rt, self.cx, shows), "no toast");
     }
 
+    /// Wait until design's red count is `count`: what you read is written first.
+    fn wait_until_red(&mut self, count: u32) {
+        let (shell, design) = (self.shell.clone(), self.design);
+        let is = |cx: &mut VisualTestContext| shell.read_with(cx, |s, _| red(s, design)) == count;
+        assert!(run_jobs_until(&self.rt, self.cx, is), "not {count}");
+    }
+
     /// Let about a second pass, for what isn't to happen.
     fn wait(&mut self) {
         run_jobs(&self.rt, self.cx);
@@ -248,10 +261,7 @@ impl Opened<'_> {
     /// The red count on design's row.
     fn red(&mut self) -> u32 {
         let design = self.design;
-        self.read(|s| {
-            let mut channels = s.workspaces.iter().flat_map(|w| &w.channels);
-            channels.find(|c| c.id == design).unwrap().mentions
-        })
+        self.read(|s| red(s, design))
     }
 
     fn channel(&mut self) -> Option<ChannelId> {
@@ -460,6 +470,7 @@ fn opening_one_mention_leaves_the_others_unread(cx: &mut TestAppContext) {
     o.press("down down");
     assert!(o.on().contains("message 21"), "the oldest");
     o.press("enter");
+    o.wait_until_red(2);
     o.wait();
     assert_eq!(o.channel(), Some(o.design));
     assert_eq!(o.red(), 2, "only the one you opened");
