@@ -172,7 +172,9 @@ pub(crate) fn start_error(e: &ShareError) -> Option<String> {
         ShareError::Busy => {
             Some("A share is still starting or stopping. Try again in a moment.".to_owned())
         }
-        ShareError::TryingOut => Some(crate::errors::sentence(&e.to_string())),
+        ShareError::TryingOut | ShareError::NotAllowed => {
+            Some(crate::errors::sentence(&e.to_string()))
+        }
         ShareError::Cancelled | ShareError::Stopped | ShareError::Failed(_) => None,
     }
 }

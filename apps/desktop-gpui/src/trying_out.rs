@@ -4,7 +4,7 @@
 //! ([`yapp_client_core::ClientHandle::try_out`]).
 
 use gpui::{AnyElement, Context, StatefulInteractiveElement as _, Window};
-use yapp_domain::{ChannelId, Standing, WorkspaceId};
+use yapp_domain::{ChannelId, RoleId, Standing, WorkspaceId};
 
 use crate::peace::banner;
 use crate::shell::{Modal, Shell};
@@ -15,6 +15,8 @@ use crate::ui::button;
 pub(crate) struct Trial {
     pub workspace: WorkspaceId,
     pub standing: Standing,
+    /// The roles they'd hold: it, and those that come with it.
+    pub roles: Vec<RoleId>,
     /// "a Helper".
     pub who: String,
 }
@@ -29,14 +31,15 @@ pub(crate) struct TryingOut {
 fn says(who: &str) -> String {
     format!(
         "You're seeing this as {who}. Nothing you press does anything, and private channels \
-         aren't shown."
+         are shown only if you're in them and the role opens them."
     )
 }
 
 impl Shell {
     /// From within another trial, what comes back is still what was there before the first.
     pub(crate) fn try_out(&mut self, trial: Trial, window: &mut Window, cx: &mut Context<Self>) {
-        self.client.try_out(trial.workspace, trial.standing);
+        let (standing, roles) = (trial.standing, trial.roles.clone());
+        self.client.try_out(trial.workspace, standing, roles);
         let (aside, here) = (self.put_modal_aside(), self.channel);
         let (settings, channel) = match self.trying_out.take() {
             Some(first) => (first.settings, first.channel),
@@ -153,6 +156,7 @@ mod tests {
             muted_until: None,
             slow_mode_s: 0,
             room: None,
+            access: Default::default(),
         }
     }
 
@@ -222,6 +226,7 @@ mod tests {
         Trial {
             workspace,
             standing: Standing::built_in(Role::Moderator),
+            roles: Vec::new(),
             who: "a Helper".into(),
         }
     }

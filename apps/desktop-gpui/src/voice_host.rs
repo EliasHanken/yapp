@@ -105,12 +105,14 @@ pub(crate) fn held_back_lines(
         HeldBackBy::TimeOut => "You're timed out",
         HeldBackBy::Lockdown => "Only listening for now",
         HeldBackBy::Rules => return None,
+        HeldBackBy::Limited => "Only listening here",
         HeldBackBy::Unknown => "You can't speak here now",
     };
     let detail = match (by, until) {
         (HeldBackBy::Lockdown, _) => {
             "You joined just before a lockdown. You can speak once it's lifted.".to_owned()
         }
+        (HeldBackBy::Limited, _) => "Only some roles may speak in this channel.".to_owned(),
         (_, Some(until)) => format!("Until {until}. Unmuting won't work before then."),
         (_, None) => "Unmuting won't work for now.".to_owned(),
     };

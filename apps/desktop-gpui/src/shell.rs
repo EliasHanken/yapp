@@ -1751,7 +1751,10 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        use crate::channel_editor::{ChannelEditor, ChannelEditorEvent, ChannelTarget};
+        use crate::channel_access::{AccessTarget, words::summary};
+        use crate::channel_editor::{
+            ChannelEditor, ChannelEditorEvent, ChannelTarget, EditableAccess,
+        };
         // A room's topic says what becomes of it; its name is its maker's to change too.
         let room = self.room_powers(channel);
         let renames = room.map_or_else(|| self.may_edit(channel), |r| r.rename);
@@ -1763,6 +1766,9 @@ impl Shell {
         let Some(ch) = channels.into_iter().find(|c| c.id == channel) else {
             return;
         };
+        // A room is its maker's, and ends when it's empty.
+        let access = self.may_edit(channel) && room.is_none();
+        let access = access && self.client.server_has_channel_access();
         let target = ChannelTarget {
             channel: ch.id,
             name: ch.name.clone(),
@@ -1770,6 +1776,15 @@ impl Shell {
             renames,
             room: room.is_some(),
             slow_mode: slows.then(|| self.client.channel_slow_mode(ch.id)),
+            access: access.then(|| EditableAccess {
+                summary: summary(ch.kind, &self.client.access_in(ch.id)),
+                target: AccessTarget {
+                    workspace: ch.workspace_id,
+                    channel: ch.id,
+                    name: ch.name.clone(),
+                    medium: ch.medium,
+                },
+            }),
             focus_topic,
         };
         let (rt, client, theme) = (self.rt.clone(), self.client.clone(), self.theme);
@@ -2990,6 +3005,7 @@ impl Shell {
         self.render_blocked_note()
             .or_else(|| self.render_rules_note(cx))
             .or_else(|| self.render_timed_out_note())
+            .or_else(|| self.render_only_others_post_note())
     }
 
     pub(crate) fn render_body(&mut self, cx: &mut Context<Self>) -> AnyElement {

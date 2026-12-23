@@ -9,7 +9,7 @@ use gpui::{
     prelude::FluentBuilder as _, px,
 };
 use yapp_client_core::call::CallState;
-use yapp_domain::ChannelId;
+use yapp_domain::{ChannelId, ChannelUse};
 
 use crate::icons::Icon;
 use crate::share::{ShareAction, share_button};
@@ -153,67 +153,76 @@ impl Shell {
             }));
         let divider = || div().w(px(1.0)).h(px(18.0)).mx(px(2.0)).bg(c.line);
         let row = div().flex().items_center().gap(Theme::space(2));
-        let row =
-            match mode {
-                StageMode::Live => {
-                    let share = share_button(
-                        self.client.call_state() == CallState::Connected,
-                        &self.client.screen_share(),
-                        &self.client.share_support().picking,
-                    )
-                    .map(|(action, label)| {
-                        let (glyph, on) = match action {
-                            ShareAction::Stop => (Icon::StopSharing, true),
-                            _ => (Icon::Share, false),
-                        };
-                        IconButton::new("stage-share", glyph, label)
-                            .toggled(on)
-                            .build(&t)
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                this.press_share(action, window, cx)
-                            }))
-                    });
-                    let dock = div()
-                        .id("call-controls")
-                        .debug_selector(|| "call-controls".into())
-                        .role(Role::Toolbar)
-                        .aria_label("Call controls")
-                        .flex()
-                        .items_center()
-                        .gap(px(2.0))
-                        .p(px(3.0))
-                        .rounded(px(t.radius.md))
-                        .border_1()
-                        .border_color(c.line)
-                        .bg(c.panel)
-                        .children(self.render_mic_and_ears("stage-voice", cx))
-                        .children(share)
-                        .children(self.render_terminal_button(cx))
-                        .children(self.render_camera_button(cx))
-                        .when(!empty, |d| d.child(divider()).child(fold));
-                    row.child(dock).child(
-                        danger_button("stage-leave", "Leave", &t)
-                            .debug_selector(|| "stage-leave".into())
-                            .on_click(cx.listener(|this, _, _, cx| this.leave_call(cx))),
-                    )
-                }
-                StageMode::Preview => {
-                    let mine = self.client.my_voice_channel();
-                    let label = join_label(channel, mine, voice_room);
-                    // In it on another device: say so, so "Join here" makes sense.
-                    let elsewhere = (mine == Some(channel)).then(|| {
-                        div()
-                            .text_size(px(t.size.small))
-                            .text_color(c.muted)
-                            .child("You're in this call on another device")
-                    });
-                    row.children(elsewhere)
-                        .child(primary_button("stage-join", label, true, &t).on_click(
-                            cx.listener(move |this, _, _, cx| this.join_voice(channel, cx)),
-                        ))
-                        .when(!empty, |d| d.child(fold))
-                }
-            };
+        let row = match mode {
+            StageMode::Live => {
+                let share = share_button(
+                    self.client.call_state() == CallState::Connected
+                        && self.client.may_here(ChannelUse::Share),
+                    &self.client.screen_share(),
+                    &self.client.share_support().picking,
+                )
+                .map(|(action, label)| {
+                    let (glyph, on) = match action {
+                        ShareAction::Stop => (Icon::StopSharing, true),
+                        _ => (Icon::Share, false),
+                    };
+                    IconButton::new("stage-share", glyph, label)
+                        .toggled(on)
+                        .build(&t)
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.press_share(action, window, cx)
+                        }))
+                });
+                let dock = div()
+                    .id("call-controls")
+                    .debug_selector(|| "call-controls".into())
+                    .role(Role::Toolbar)
+                    .aria_label("Call controls")
+                    .flex()
+                    .items_center()
+                    .gap(px(2.0))
+                    .p(px(3.0))
+                    .rounded(px(t.radius.md))
+                    .border_1()
+                    .border_color(c.line)
+                    .bg(c.panel)
+                    .children(self.render_mic_and_ears("stage-voice", cx))
+                    .children(share)
+                    .children(self.render_terminal_button(cx))
+                    .children(self.render_camera_button(cx))
+                    .when(!empty, |d| d.child(divider()).child(fold));
+                row.child(dock).child(
+                    danger_button("stage-leave", "Leave", &t)
+                        .debug_selector(|| "stage-leave".into())
+                        .on_click(cx.listener(|this, _, _, cx| this.leave_call(cx))),
+                )
+            }
+            StageMode::Preview => {
+                let mine = self.client.my_voice_channel();
+                let label = join_label(channel, mine, voice_room);
+                // In it on another device: say so, so "Join here" makes sense.
+                let elsewhere = (mine == Some(channel)).then(|| {
+                    div()
+                        .text_size(px(t.size.small))
+                        .text_color(c.muted)
+                        .child("You're in this call on another device")
+                });
+                let may = self.client.may_use(channel, ChannelUse::Join);
+                let others = (!may).then(|| {
+                    div()
+                        .text_size(px(t.size.small))
+                        .text_color(c.muted)
+                        .child("Only some roles may join here")
+                });
+                let join = primary_button("stage-join", label, may, &t).when(may, |d| {
+                    d.on_click(cx.listener(move |this, _, _, cx| this.join_voice(channel, cx)))
+                });
+                row.children(elsewhere)
+                    .children(others)
+                    .child(join)
+                    .when(!empty, |d| d.child(fold))
+            }
+        };
         row.into_any_element()
     }
 }

@@ -541,6 +541,7 @@ fn trying_out_a_role_shows_the_sections_it_would(cx: &mut TestAppContext) {
     let trial = Trial {
         workspace: home.dto.id,
         standing: Standing::said(Role::Member, Level::Member, Switches::NONE),
+        roles: Vec::new(),
         who: "a Member".into(),
     };
     let (asks, no_terminal) = o.shell(|s, window, cx| {

@@ -257,7 +257,7 @@ fn while_trying_out_a_role_the_microphone_stays_closed(cx: &mut TestAppContext) 
     let mut o = open(cx, true);
     let workspace = o.workspace;
     o.client
-        .try_out(workspace, Standing::built_in(Role::Member));
+        .try_out(workspace, Standing::built_in(Role::Member), Vec::new());
     o.update(|s, window, cx| s.toggle_voice_message(window, cx));
     assert_eq!(o.now(), Now::Nothing);
     let why = o.problem();

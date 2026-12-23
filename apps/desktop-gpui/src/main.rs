@@ -33,6 +33,7 @@ mod camera_pane;
 mod camera_view;
 mod catch_up;
 mod catching_up;
+mod channel_access;
 mod channel_editor;
 mod channel_gone;
 mod channel_menu;

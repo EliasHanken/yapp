@@ -26,6 +26,7 @@
 
 pub mod avatar;
 pub mod button;
+pub(crate) mod card_parts;
 pub mod check_box;
 pub mod empty_state;
 pub(crate) mod fitting;

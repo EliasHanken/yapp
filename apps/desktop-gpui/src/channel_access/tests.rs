@@ -1,0 +1,278 @@
+//! The page as assistive technology and the keyboard get it, and against a server on this
+//! computer: what it offers, what Save sends, and what it does when someone else was first.
+
+use std::sync::{Arc, Mutex};
+
+use gpui::{Entity, TestAppContext, VisualTestContext};
+use tokio::net::TcpListener;
+use yapp_domain::Role;
+use yapp_protocol::channel_access::{LimitedTo, SetChannelAccessRequest};
+use yapp_protocol::http::ListMembersResponse;
+use yapp_protocol::roles::ListRolesResponse;
+
+use super::*;
+use crate::a11y_tree::{self, A11yTree};
+use crate::form::testing::{Asked, run_jobs_until, serve};
+use crate::role_look::tests::{a_member, a_role, built_ins};
+
+/// What the server has, and was asked for.
+struct Place {
+    access: ChannelAccessResponse,
+    roles: Vec<RoleDto>,
+    people: Vec<MemberDto>,
+    changes: Vec<(String, String)>,
+}
+
+impl Place {
+    fn answer(&mut self, asked: &Asked) -> (u16, String) {
+        let json = |s: Result<String, _>| s.unwrap_or_else(|e: serde_json::Error| e.to_string());
+        if asked.method == "GET" {
+            let (roles, members) = (self.roles.clone(), self.people.clone());
+            let last = asked.path.rsplit('/').next().unwrap();
+            return (
+                200,
+                match last {
+                    "access" => json(serde_json::to_string(&self.access)),
+                    "roles" => json(serde_json::to_string(&ListRolesResponse { roles })),
+                    _ => json(serde_json::to_string(&ListMembersResponse { members })),
+                },
+            );
+        }
+        (self.changes).push((asked.method.clone(), asked.path.clone()));
+        if !asked.path.ends_with("/access") {
+            return (204, String::new());
+        }
+        let set: SetChannelAccessRequest = serde_json::from_str(&asked.body).unwrap();
+        if set.from != self.access.version {
+            let said = r#"{"error":{"code":"conflict","message":"it was changed meanwhile"}}"#;
+            return (409, said.to_owned());
+        }
+        self.access.version += 1;
+        (self.access.everyone, self.access.roles) = (set.everyone, set.roles);
+        self.access.limits = set.limits;
+        self.access.may_open = !set.everyone;
+        (200, json(serde_json::to_string(&self.access)))
+    }
+}
+
+struct Shown<'a> {
+    page: Entity<AccessPage>,
+    cx: &'a mut VisualTestContext,
+    place: Arc<Mutex<Place>>,
+    rt: tokio::runtime::Runtime,
+    _dir: tempfile::TempDir,
+}
+
+/// The page of a channel everyone sees, where Kim is a Host and Per has no role.
+fn shown(cx: &mut TestAppContext, medium: ChannelMedium) -> Shown<'_> {
+    cx.update(|cx| {
+        crate::form::bind_keys(cx);
+        crate::text_input::bind_keys(cx);
+    });
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let origin = format!("http://{}", listener.local_addr().unwrap());
+    let host = a_role("Host", &[]);
+    let mut roles = built_ins();
+    let people = vec![
+        a_member("Kim", Role::Member, &[host.id]),
+        a_member("Per", Role::Member, &[]),
+    ];
+    roles.push(host);
+    let place = Arc::new(Mutex::new(Place {
+        access: ChannelAccessResponse {
+            version: 1,
+            everyone: true,
+            roles: Vec::new(),
+            people: Vec::new(),
+            limits: Vec::new(),
+            may_open: false,
+        },
+        roles,
+        people,
+        changes: Vec::new(),
+    }));
+    let at = place.clone();
+    let answer = move |asked: Asked| {
+        let said = at.lock().unwrap().answer(&asked);
+        async move { said }
+    };
+    let within = rt.enter();
+    let listener = TcpListener::from_std(listener).unwrap();
+    drop(within);
+    rt.spawn(serve(listener, answer));
+    let (cache, me) = (dir.path().join("c.sqlite3"), UserId::new());
+    let client = ClientHandle::open_offline_at(&cache, me, origin.parse().unwrap()).unwrap();
+    client.pretend_roles();
+    client.pretend_channel_access();
+    let handle = rt.handle().clone();
+    let target = AccessTarget {
+        workspace: WorkspaceId::new(),
+        channel: ChannelId::new(),
+        name: "general".into(),
+        medium,
+    };
+    let (page, cx) = cx.add_window_view(|_, cx| {
+        let mut page = AccessPage::new(handle, client, Theme::load(false), target, cx);
+        page.reload(cx);
+        page
+    });
+    let mut shown = Shown {
+        page,
+        cx,
+        place,
+        rt,
+        _dir: dir,
+    };
+    shown.until(|p| p.here.loaded().is_some());
+    shown
+}
+
+impl Shown<'_> {
+    fn until(&mut self, done: impl Fn(&AccessPage) -> bool) {
+        let page = self.page.clone();
+        let done = |cx: &mut VisualTestContext| page.read_with(cx, |p, _| done(p));
+        assert!(run_jobs_until(&self.rt, self.cx, done));
+    }
+
+    fn update(&mut self, change: impl FnOnce(&mut AccessPage, &mut gpui::Context<AccessPage>)) {
+        self.page.update(self.cx, change);
+        self.cx.run_until_parked();
+    }
+
+    fn tree(&mut self) -> A11yTree {
+        self.cx.run_until_parked();
+        a11y_tree::tree(self.cx)
+    }
+
+    fn role(&self, name: &str) -> RoleId {
+        let place = self.place.lock().unwrap();
+        place.roles.iter().find(|r| r.name == name).unwrap().id
+    }
+
+    fn person(&self, name: &str) -> UserId {
+        let place = self.place.lock().unwrap();
+        let mut people = place.people.iter();
+        people
+            .find(|m| m.user.display_name == name)
+            .unwrap()
+            .user
+            .id
+    }
+}
+
+fn labels(tree: &A11yTree, role: &str) -> Vec<String> {
+    let nodes = tree.with_role(role).into_iter();
+    nodes.filter_map(|n| n.label.clone()).collect()
+}
+
+#[gpui::test]
+fn a_text_channel_asks_who_sees_it_posts_and_uses_commands(cx: &mut TestAppContext) {
+    let mut page = shown(cx, ChannelMedium::Text);
+    let tree = page.tree();
+    let groups = labels(&tree, "Group");
+    let cards = ["Who can see it", "Who can post", "Who can use app commands"];
+    assert_eq!(groups, cards, "and nothing about voice");
+    assert!(tree.with_role("CheckBox").is_empty(), "no role to pick yet");
+    assert!(!tree.has("Button", "Save"), "nothing to save");
+}
+
+#[gpui::test]
+fn a_voice_rooms_own_cards_unfold(cx: &mut TestAppContext) {
+    let mut page = shown(cx, ChannelMedium::Voice);
+    let fold = "In the voice room. Everyone who sees it";
+    let tree = page.tree();
+    assert!(tree.has("Button", fold) && !tree.has("Group", "Who can speak"));
+    page.update(|p, cx| {
+        p.voice_unfolded = true;
+        cx.notify();
+    });
+    let tree = page.tree();
+    for card in ["Who can join", "Who can speak", "Who can share"] {
+        assert!(tree.has("Group", card), "{card}");
+    }
+}
+
+#[gpui::test]
+fn closing_it_says_who_loses_it_and_save_sends_it_whole(cx: &mut TestAppContext) {
+    let mut page = shown(cx, ChannelMedium::Text);
+    let (host, per) = (page.role("Host"), page.person("Per"));
+    page.update(|p, cx| p.change(|d| d.set_everyone(false), cx));
+    let tree = page.tree();
+    assert!(tree.has("Status", "Closes it to 2 people who can see it now."));
+    let roles = labels(&tree, "CheckBox");
+    assert_eq!(roles, ["Admin", "Moderator", "Host"], "not Everyone");
+    page.update(|p, cx| p.change(|d| d.flip(None, host), cx));
+    let says = "Closes it to 1 person who can see it now.";
+    assert!(page.tree().has("Status", says));
+    page.update(|p, cx| p.add(per, cx));
+    let tree = page.tree();
+    assert!(!tree.has("Status", says) && tree.has("Button", "Take Per out"));
+    assert!(tree.has("Button", "Save"));
+    assert!(page.place.lock().unwrap().changes.is_empty(), "it waits");
+
+    page.update(|p, cx| {
+        p.change(|d| d.set_limited(ChannelUse::Post, true), cx);
+        p.save(cx);
+    });
+    page.until(|p| !p.saving && p.draft.is_none());
+    let place = page.place.lock().unwrap();
+    assert!(!place.access.everyone);
+    assert_eq!(place.access.roles, [host]);
+    let nobody = LimitedTo {
+        what: ChannelUse::Post,
+        roles: Vec::new(),
+    };
+    assert_eq!(place.access.limits, [nobody]);
+    drop(place);
+    let tree = page.tree();
+    assert!(!tree.has("Button", "Save"));
+}
+
+#[gpui::test]
+fn admins_arent_offered_for_a_limit_they_pass_anyway(cx: &mut TestAppContext) {
+    let mut page = shown(cx, ChannelMedium::Text);
+    page.update(|p, cx| p.change(|d| d.set_limited(ChannelUse::Post, true), cx));
+    let roles = labels(&page.tree(), "CheckBox");
+    assert_eq!(roles, ["Moderator", "Host"]);
+}
+
+#[gpui::test]
+fn a_private_channel_takes_people_at_once(cx: &mut TestAppContext) {
+    let mut page = shown(cx, ChannelMedium::Text);
+    page.place.lock().unwrap().access.everyone = false;
+    page.place.lock().unwrap().access.version = 2;
+    page.update(|p, cx| p.reload(cx));
+    page.until(|p| p.here.loaded().is_some_and(|h| !h.access.everyone));
+    let per = page.person("Per");
+    page.update(|p, cx| p.add(per, cx));
+    page.until(|p| p.moving.is_empty());
+    let changes = page.place.lock().unwrap().changes.clone();
+    let [(method, path)] = &changes[..] else {
+        panic!("{changes:?}")
+    };
+    assert!(method == "PUT" && path.ends_with(&format!("/members/{per}")));
+    assert!(page.page.read_with(page.cx, |p, _| p.draft.is_none()));
+    assert!(!page.tree().has("Button", "Save"));
+}
+
+#[gpui::test]
+fn someone_else_was_first(cx: &mut TestAppContext) {
+    let mut page = shown(cx, ChannelMedium::Text);
+    page.place.lock().unwrap().access.version = 5;
+    page.update(|p, cx| {
+        p.change(|d| d.set_limited(ChannelUse::Post, true), cx);
+        p.save(cx);
+    });
+    page.until(|p| p.here.loaded().is_some_and(|h| h.access.version == 5));
+    page.page.read_with(page.cx, |p, _| {
+        assert!(p.draft.is_none() && !p.saving);
+        assert!(matches!(&p.notice, Some(Err(_))), "{:?}", p.notice);
+    });
+    assert!(page.place.lock().unwrap().access.limits.is_empty());
+}

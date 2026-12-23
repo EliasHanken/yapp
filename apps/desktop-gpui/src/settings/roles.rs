@@ -17,12 +17,14 @@ use yapp_domain::{
     ProfileColour, Role, RoleIcon, RoleId, RoleName, Standing, Switch, Switches, UserId,
     WorkspaceId,
 };
+use yapp_protocol::channel_access::ChannelAccessDto;
 use yapp_protocol::http::MemberDto;
 use yapp_protocol::roles::{
     BuiltInRole, CreateRoleRequest, RoleDto, RolesWentResponse, StillRoleDto,
 };
 
 use crate::blocking::shown_name;
+use crate::channel_access::words::opens;
 use crate::confirm::{Confirmation, asks};
 use crate::errors;
 use crate::person_roles::{now_holds, taken_line};
@@ -94,6 +96,8 @@ struct Here {
     roles: Vec<RoleDto>,
     /// Everyone in the workspace, apps' bots aside: they hold no roles.
     people: Vec<MemberDto>,
+    /// The channels you see where roles have a say, by name.
+    channels: Vec<(String, ChannelAccessDto)>,
 }
 
 pub(crate) struct RolesPage {
@@ -269,13 +273,36 @@ impl RolesPage {
             .collect();
         let gone = |id: RoleId| roles.iter().all(|r| r.id != id);
         let open_is_gone = matches!(self.open, Some(Open::Role(id)) if gone(id));
-        self.here = Remote::Loaded(Here { roles, people });
+        let channels = self.channels_with_access();
+        self.here = Remote::Loaded(Here {
+            roles,
+            people,
+            channels,
+        });
         self.changes += 1;
         self.keep_rows(cx);
         if open_is_gone {
             self.show_list(cx);
         }
         self.show_name(cx);
+    }
+
+    fn channels_with_access(&self) -> Vec<(String, ChannelAccessDto)> {
+        let listed = self.client.workspaces().unwrap_or_default();
+        let here = listed.into_iter().find(|w| w.id == self.workspace);
+        (here.into_iter())
+            .flat_map(|w| w.channels)
+            .map(|c| (c.name, self.client.access_in(c.id)))
+            .filter(|(_, access)| !access.is_open())
+            .collect()
+    }
+
+    /// What `role` gets someone in each channel where it's listed: its name, and in words.
+    fn channels_of(&self, role: RoleId) -> Vec<(&str, String)> {
+        let channels = self.here.loaded().map_or(&[][..], |h| &h.channels);
+        (channels.iter())
+            .filter_map(|(name, access)| Some((name.as_str(), opens(access, role)?)))
+            .collect()
     }
 
     fn roles(&self) -> &[RoleDto] {
@@ -580,9 +607,16 @@ impl RolesPage {
             Some(_) => "a member".to_owned(),
             None => preview::with_article(&self.draft_of(role).name),
         };
+        // Whoever stands above a moderator is one too, for what opens to moderators.
+        let with_it = |r: &&RoleDto| {
+            r.id == role.id
+                || role.built_in == Some(BuiltInRole::Admin)
+                    && r.built_in == Some(BuiltInRole::Moderator)
+        };
         Trial {
             workspace: self.workspace,
             standing: self.standing_with(role),
+            roles: self.roles().iter().filter(with_it).map(|r| r.id).collect(),
             who,
         }
     }

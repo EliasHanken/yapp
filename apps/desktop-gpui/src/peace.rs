@@ -199,22 +199,32 @@ impl Shell {
         let ms = until.unix_timestamp() * 1000;
         let clock = crate::message_list::time_label(ms, &jiff::tz::TimeZone::system());
         let says = timed_out_text(&clock);
+        Some(self.composer_line("timed-out-note", says))
+    }
+
+    /// In place of the composer where only some roles post, and none of yours.
+    pub(crate) fn render_only_others_post_note(&self) -> Option<AnyElement> {
+        let access = self.client.access_in(self.channel?);
+        let says = crate::channel_access::words::only_others_post(&access)?;
+        Some(self.composer_line("only-others-post-note", says))
+    }
+
+    /// A quiet line where the composer would be.
+    fn composer_line(&self, id: &'static str, says: String) -> AnyElement {
         let t = self.theme;
-        Some(
-            div()
-                .id("timed-out-note")
-                .role(Role::Status)
-                .aria_label(says.clone())
-                .flex_none()
-                .px(Theme::space(4))
-                .py(Theme::space(3))
-                .border_t_1()
-                .border_color(t.colors.line)
-                .text_size(px(t.size.small))
-                .text_color(t.colors.muted)
-                .child(says)
-                .into_any_element(),
-        )
+        div()
+            .id(id)
+            .role(Role::Status)
+            .aria_label(says.clone())
+            .flex_none()
+            .px(Theme::space(4))
+            .py(Theme::space(3))
+            .border_t_1()
+            .border_color(t.colors.line)
+            .text_size(px(t.size.small))
+            .text_color(t.colors.muted)
+            .child(says)
+            .into_any_element()
     }
 
     /// How long until you may send in `channel` again under slow mode.

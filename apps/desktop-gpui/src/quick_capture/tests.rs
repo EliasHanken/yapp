@@ -60,6 +60,7 @@ fn channel(id: ChannelId, workspace: WorkspaceId, name: &str) -> ChannelDto {
         muted_until: None,
         slow_mode_s: 0,
         room: None,
+        access: Default::default(),
     }
 }
 
@@ -318,8 +319,11 @@ fn from_the_press_to_the_note_and_nothing_has_left_yet(cx: &mut TestAppContext) 
 #[gpui::test]
 fn while_trying_out_a_role_no_picture_is_taken(cx: &mut TestAppContext) {
     let app = App::new(cx);
-    app.client
-        .try_out(WorkspaceId::new(), Standing::built_in(Role::Member));
+    app.client.try_out(
+        WorkspaceId::new(),
+        Standing::built_in(Role::Member),
+        Vec::new(),
+    );
     app.press(cx);
     assert_eq!(app.stills.taken(), 0);
     let stage = cx.read(|cx| matches!(app.capture.read(cx).stage, Stage::Notice(_)));

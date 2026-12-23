@@ -3,7 +3,10 @@
 
 use gpui::{Entity, TestAppContext, VisualTestContext};
 use yapp_client_core::{ClientHandle, role_rules};
-use yapp_domain::{Level, Role, RoleIcon, RoleId, Standing, Switch, Switches, UserId, WorkspaceId};
+use yapp_domain::{
+    ChannelUse, Level, Role, RoleIcon, RoleId, Standing, Switch, Switches, UserId, WorkspaceId,
+};
+use yapp_protocol::channel_access::{ChannelAccessDto, LimitDto, NamedRoleDto};
 use yapp_protocol::http::MemberDto;
 use yapp_protocol::roles::{BuiltInRole, RoleDto, StillRoleDto};
 
@@ -114,6 +117,36 @@ fn the_list_says_how_many_have_each_role(cx: &mut TestAppContext) {
     ] {
         assert!(buttons.iter().any(|b| b == row), "{row}: {buttons:?}");
     }
+}
+
+/// What it opens is changed in the channel; here it's only said.
+#[gpui::test]
+fn a_role_says_which_channels_it_opens(cx: &mut TestAppContext) {
+    let mut page = shown(cx, admin());
+    let helper = page.helper;
+    let tree = page.open(Open::Role(helper));
+    assert!(!tree.has("List", "Channels it opens"), "none yet");
+    page.update(|p, cx| {
+        let named = NamedRoleDto {
+            id: helper,
+            name: "Helper".into(),
+        };
+        let access = ChannelAccessDto {
+            opened_by: vec![named.clone()],
+            limits: vec![LimitDto {
+                what: ChannelUse::Post,
+                roles: vec![named],
+                you_may: true,
+            }],
+        };
+        let here = p.here_mut().unwrap();
+        here.channels = vec![("staff-room".into(), access)];
+        here.roles.last_mut().unwrap().opens_unseen = true;
+        cx.notify();
+    });
+    let tree = page.tree();
+    assert!(tree.has("ListItem", "staff-room. Sees it, and can post"));
+    assert!(tree.has("Group", "Channels"));
 }
 
 #[gpui::test]
@@ -580,7 +613,7 @@ fn the_page_follows_where_you_stand(cx: &mut TestAppContext) {
         });
     }
     // What's tried out isn't where you stand.
-    client.try_out(workspace, admin());
+    client.try_out(workspace, admin(), Vec::new());
     page.update(|p, cx| p.follow_standing(cx));
     let standing = page.page.read_with(page.cx, |p, _| p.standing);
     assert_eq!(standing.role(), Role::Member);
