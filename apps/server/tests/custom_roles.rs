@@ -31,7 +31,7 @@ use yapp_protocol::roles::{BuiltInRole, RolesWentResponse};
 use yapp_server::app::Config;
 use yapp_server::db::MIGRATOR;
 use yapp_server::roles::Edit;
-use yapp_server::testing::{add_member, insert_channel, insert_workspace};
+use yapp_server::testing::{add_member, empty_database, insert_channel, insert_workspace};
 
 const DONE: StatusCode = StatusCode::NO_CONTENT;
 /// Taking one says what else went.
@@ -1557,8 +1557,10 @@ async fn a_mute_from_above_stays(pool: PgPool) {
 /// The workspaces there before roles: everyone may do, and read, what they could.
 #[sqlx::test(migrations = false)]
 async fn the_migration_changes_nothing_for_anyone(pool: PgPool) {
-    const ROLES: i64 = 77;
-    for m in MIGRATOR.iter().filter(|m| m.version < ROLES) {
+    empty_database(&pool).await.unwrap();
+    let ours = MIGRATOR.iter().find(|m| m.description == "custom roles");
+    let ours = ours.expect("the migration that brings roles").version;
+    for m in MIGRATOR.iter().filter(|m| m.version < ours) {
         sqlx::raw_sql(m.sql.clone()).execute(&pool).await.unwrap();
     }
     let (calm, lively) = (uuid::Uuid::now_v7(), uuid::Uuid::now_v7());
@@ -1575,7 +1577,7 @@ async fn the_migration_changes_nothing_for_anyone(pool: PgPool) {
     add_member(&pool, ws, person, "moderator").await;
     insert_channel(&pool, ws, "general", "public").await;
 
-    for m in MIGRATOR.iter().filter(|m| m.version >= ROLES) {
+    for m in MIGRATOR.iter().filter(|m| m.version >= ours) {
         sqlx::raw_sql(m.sql.clone()).execute(&pool).await.unwrap();
     }
     type Row = (uuid::Uuid, String, Vec<String>, bool, Vec<String>);

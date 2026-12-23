@@ -3,15 +3,11 @@ use std::time::Duration;
 use sqlx::PgPool;
 use yapp_server::app::{AppState, spawn};
 use yapp_server::db::{MIGRATOR, pending_migrations};
-use yapp_server::testing::server_pool;
+use yapp_server::testing::{empty_database, server_pool};
 
 #[sqlx::test(migrations = false)]
 async fn a_database_behind_the_code_lists_what_it_is_missing(pool: PgPool) {
-    // Empty even where new databases start out migrated (src/db.rs).
-    sqlx::raw_sql("DROP SCHEMA public CASCADE; CREATE SCHEMA public")
-        .execute(&pool)
-        .await
-        .unwrap();
+    empty_database(&pool).await.unwrap();
     let all: Vec<i64> = MIGRATOR.iter().map(|m| m.version).collect();
     assert_eq!(
         pending_migrations(&pool).await.unwrap(),
