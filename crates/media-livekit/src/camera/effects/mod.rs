@@ -5,7 +5,9 @@
 //! **Per frame**, with an effect on: the frame becomes I420 (scaled down if the machine
 //! is slow, [`ladder`]); if the mask thread ([`masks`]) is idle and a mask is due (10 a
 //! second to start), it gets the model's small input from this frame; the frame is
-//! composited at once with the newest mask ([`compositor`]), never waiting for one.
+//! composited at once with the newest mask ([`compositor`]), never waiting for one: the
+//! mask is carried along with the person from the frame it was made of ([`carry`]) and
+//! fitted to the picture's own edges ([`matte`]).
 //!
 //! **Never unblurred.** Only [`CameraLook::None`], chosen by the person, sends frames
 //! as captured. Otherwise a frame goes out composited with a mask made from a frame at
@@ -15,11 +17,17 @@
 //! the room is never sent without the effect, whatever the mask thread does; the tests
 //! in `tests.rs` check that against slow, stuck, panicking and silent segmenters.
 
+mod blur;
+mod carry;
 mod compositor;
+#[cfg(test)]
+mod edge_check;
 mod frame;
 mod ladder;
 pub(crate) mod masks;
+mod matte;
 pub(crate) mod model;
+mod scale;
 #[cfg(test)]
 mod tests;
 
@@ -159,19 +167,23 @@ impl Effects {
             return Applied::Nothing;
         }
         self.fit();
+        let mut asked = false;
         if let Some(step) = step {
             let make = &self.make;
             let masks = self
                 .masks
                 .get_or_insert_with(|| MaskThread::start(make.clone()));
-            if masks.idle() && self.next_input.is_none_or(|due| now >= due) {
+            let idle = masks.idle();
+            // Taken before the next one is asked for, so none is lost or mixed up.
+            if let Some(mask) = masks.take() {
+                self.mask = Some(mask);
+            }
+            if idle && self.next_input.is_none_or(|due| now >= due) {
                 let mut input = vec![0.0; MASK_W * MASK_H * 3];
                 model_input(&self.frame, &mut input);
                 masks.offer(input, now);
                 self.next_input = Some(now + step.every);
-            }
-            if let Some(mask) = masks.take() {
-                self.mask = Some(mask);
+                asked = true;
             }
         }
         let fresh = match (&self.mask, step) {
@@ -197,6 +209,10 @@ impl Effects {
                 compositor.composite(&self.frame, &mask.pixels, &background, &mut self.out)
             }
             _ => compositor.fully(&self.frame, &background, &mut self.out),
+        }
+        if asked {
+            // After the mask in hand was used, which is of the frame asked about before.
+            compositor.asked(&self.frame);
         }
         Applied::Made(&self.out)
     }

@@ -1,20 +1,24 @@
-//! The compositor (camera plan, "Effects"; from the spike, docs/research/camera-effects.md).
+//! The compositor (camera plan, "Effects"; docs/research/camera-effects.md).
 //!
 //! Per frame, with the newest person mask (`MASK_W`×`MASK_H`, 0 = background, 255 = person):
-//! 1. the mask is mixed with the previous one over time (so it doesn't flicker);
-//! 2. it is scaled up to the frame (bilinear) and its edge softened with a smooth step
-//!    over a narrow band (a 256-entry table);
-//! 3. the background is either a blurred copy of the frame (scaled down 4×, three box
-//!    passes, scaled back up while blending) or a prepared image of the frame's size;
-//! 4. out = background + (frame − background) × alpha.
+//! 1. the frame is made four times smaller ([`Small`]), where steps 2 to 4 happen;
+//! 2. the mask is moved to where the person is by now, and mixed with the last one so it
+//!    doesn't flicker ([`Carrier`]);
+//! 3. it is fitted to the picture's own edges, which gives how much of every pixel of the
+//!    frame is person ([`Matte`]);
+//! 4. the background is either the room, blurred without the person in it
+//!    ([`BlurredRoom`]), or a prepared image of the frame's size;
+//! 5. out = background + (frame − background) × person.
 //!
 //! [`Compositor::fully`] is the background alone: what goes out without a fresh mask.
-//! I420 throughout (one luma plane, two quarter-size chroma planes); chroma uses the mask
-//! scaled to its own size. Plain Rust, fixed point, one thread, nothing allocated per
-//! frame.
+//! I420 throughout. Plain Rust, one thread, nothing allocated per frame.
 
+use super::blur::BlurredRoom;
+use super::carry::Carrier;
 use super::frame::I420;
+use super::matte::Matte;
 use super::model::{MASK_H, MASK_W};
+use super::scale::{RowCache, Small, Upscale};
 
 /// How the background is replaced.
 pub(crate) enum Background<'a> {
@@ -35,121 +39,21 @@ fn scaled(radius: usize, lines: usize) -> usize {
     (radius * lines).div_ceil(720).max(1)
 }
 
-/// How much of the new mask goes into the smoothed one each frame (of 256).
-const TEMPORAL_NEW: u32 = 160;
-/// The smooth step's band, in mask units (0..=255): below `EDGE_LO` is background, above
-/// `EDGE_HI` is person.
-const EDGE_LO: f32 = 80.0;
-const EDGE_HI: f32 = 176.0;
-
-/// One plane's bilinear scale-up table: for each output column (or row), the first source
-/// index and the weight of the next one (0..=256).
-struct Taps {
-    index: Vec<u32>,
-    weight: Vec<u16>,
-}
-
-impl Taps {
-    /// Pixel-centre aligned, as libyuv's bilinear does.
-    fn new(src: usize, dst: usize) -> Self {
-        let mut index = Vec::with_capacity(dst);
-        let mut weight = Vec::with_capacity(dst);
-        let scale = src as f32 / dst as f32;
-        for d in 0..dst {
-            let s = ((d as f32 + 0.5) * scale - 0.5).clamp(0.0, (src - 1) as f32);
-            let i = (s.floor() as usize).min(src.saturating_sub(2));
-            let w = ((s - i as f32) * 256.0).round() as u16;
-            index.push(i as u32);
-            weight.push(w.min(256));
-        }
-        Self { index, weight }
-    }
-}
-
-/// A plane-sized scale-up from a small plane: per-row and per-column taps.
-struct Upscale {
-    cols: Taps,
-    rows: Taps,
-}
-
-impl Upscale {
-    fn new(src_w: usize, src_h: usize, dst_w: usize, dst_h: usize) -> Self {
-        Self {
-            cols: Taps::new(src_w, dst_w),
-            rows: Taps::new(src_h, dst_h),
-        }
-    }
-
-    /// Output row `y` of `src` (`src_w` wide), scaled up into `out`, as 8-bit values.
-    /// Horizontal first, once per source row (kept in `cache`), then vertical per output
-    /// row: the vertical step is plain arithmetic over two rows, which vectorises.
-    fn row(&self, src: &[u8], src_w: usize, y: usize, cache: &mut RowCache, out: &mut [u8]) {
-        let i = self.rows.index[y] as usize;
-        let wy = u32::from(self.rows.weight[y]);
-        let n = out.len();
-        if cache.keys != [i, i + 1] {
-            if cache.keys[1] == i {
-                cache.rows.swap(0, 1);
-            } else {
-                self.horizontal(&src[i * src_w..][..src_w], &mut cache.rows[0][..n]);
-            }
-            self.horizontal(&src[(i + 1) * src_w..][..src_w], &mut cache.rows[1][..n]);
-            cache.keys = [i, i + 1];
-        }
-        let (a, b) = (&cache.rows[0][..n], &cache.rows[1][..n]);
-        for ((o, &a), &b) in out.iter_mut().zip(a).zip(b) {
-            *o = ((u32::from(a) * (256 - wy) + u32::from(b) * wy + (1 << 15)) >> 16) as u8;
-        }
-    }
-
-    /// One source row scaled to the output width, 8.8 fixed point (at most 255 × 256).
-    fn horizontal(&self, src: &[u8], out: &mut [u16]) {
-        for ((o, &x), &wx) in out.iter_mut().zip(&self.cols.index).zip(&self.cols.weight) {
-            let x = x as usize;
-            let wx = u32::from(wx);
-            *o = (u32::from(src[x]) * (256 - wx) + u32::from(src[x + 1]) * wx) as u16;
-        }
-    }
-}
-
-/// The two horizontally scaled source rows an output row lies between.
-struct RowCache {
-    rows: [Vec<u16>; 2],
-    keys: [usize; 2],
-}
-
-impl RowCache {
-    fn new(width: usize) -> Self {
-        Self {
-            rows: [vec![0; width], vec![0; width]],
-            keys: [usize::MAX; 2],
-        }
-    }
-    fn reset(&mut self) {
-        self.keys = [usize::MAX; 2];
-    }
-}
-
 /// Reusable buffers and tables: made once per frame size, nothing allocated per frame.
 pub(crate) struct Compositor {
     w: usize,
     h: usize,
-    /// The smoothed mask, 8.8 fixed point.
-    smooth: Vec<u16>,
-    smooth_u8: Vec<u8>,
-    first: bool,
-    edge: [u8; 256],
-    mask_luma: Upscale,
-    mask_chroma: Upscale,
-    /// The quarter-size background planes and a blur scratch plane.
-    small: [Vec<u8>; 3],
-    scratch: Vec<u8>,
-    bg_luma: Upscale,
-    bg_chroma: Upscale,
-    mask_rows: RowCache,
-    bg_rows: RowCache,
-    alpha_row: Vec<u8>,
-    bg_row: Vec<u8>,
+    small: Small,
+    carrier: Carrier,
+    matte: Matte,
+    room: BlurredRoom,
+    /// The blurred room's way back up, for light and for colour.
+    up: [Upscale; 2],
+    room_rows: [RowCache<u16>; 3],
+    room_row: Vec<u8>,
+    /// How much of each pixel is person, for two rows of light and their row of colour.
+    light: [Vec<u8>; 2],
+    colour: Vec<u8>,
 }
 
 impl Compositor {
@@ -159,35 +63,36 @@ impl Compositor {
             w.is_multiple_of(8) && h.is_multiple_of(8) && w > 0 && h > 0,
             "frame sizes here are multiples of 8"
         );
-        let mut edge = [0u8; 256];
-        for (i, e) in edge.iter_mut().enumerate() {
-            let t = ((i as f32 - EDGE_LO) / (EDGE_HI - EDGE_LO)).clamp(0.0, 1.0);
-            *e = (t * t * (3.0 - 2.0 * t) * 255.0).round() as u8;
-        }
-        let (sw, sh) = (w / 4, h / 4);
+        let small = Small::new(w, h);
+        let (sw, sh) = (small.w, small.h);
+        let carrier = Carrier::new(sw, sh);
         Self {
             w,
             h,
-            smooth: vec![0; MASK_W * MASK_H],
-            smooth_u8: vec![0; MASK_W * MASK_H],
-            first: true,
-            edge,
-            mask_luma: Upscale::new(MASK_W, MASK_H, w, h),
-            mask_chroma: Upscale::new(MASK_W, MASK_H, w / 2, h / 2),
-            small: [vec![0; sw * sh], vec![0; sw * sh / 4], vec![0; sw * sh / 4]],
-            scratch: vec![0; sw * sh],
-            bg_luma: Upscale::new(sw, sh, w, h),
-            bg_chroma: Upscale::new(sw / 2, sh / 2, w / 2, h / 2),
-            mask_rows: RowCache::new(w),
-            bg_rows: RowCache::new(w),
-            alpha_row: vec![0; w],
-            bg_row: vec![0; w],
+            matte: Matte::new(sw, sh, carrier.across),
+            carrier,
+            room: BlurredRoom::new(sw, sh),
+            up: [
+                Upscale::new(sw, sh, w, h),
+                Upscale::new(sw, sh, w / 2, h / 2),
+            ],
+            small,
+            room_rows: [w, w / 2, w / 2].map(RowCache::new),
+            room_row: vec![0; w],
+            light: [vec![0; w], vec![0; w]],
+            colour: vec![0; w / 2],
         }
     }
 
     /// The frame size this was made for.
     pub(crate) fn size(&self) -> (usize, usize) {
         (self.w, self.h)
+    }
+
+    /// The model was just handed `frame`: the next new mask is of it.
+    pub(crate) fn asked(&mut self, frame: &I420) {
+        self.small.copy_from(frame);
+        self.carrier.asked(&self.small.y);
     }
 
     /// Composites `frame` into `out` with `mask` (the newest, `MASK_W`×`MASK_H`).
@@ -201,70 +106,41 @@ impl Compositor {
         assert_eq!((frame.width, frame.height), (self.w, self.h));
         assert_eq!((out.width, out.height), (self.w, self.h));
         assert_eq!(mask.len(), MASK_W * MASK_H);
-        self.mix_mask(mask);
-
+        self.small.copy_from(frame);
+        let (mask, blocks) = self.carrier.carry(&self.small.y, mask);
+        self.matte.fit(&self.small, mask, blocks);
         if let Background::Blur { radius } = *background {
-            self.blur_background(frame, radius);
+            let person = self.matte.at_small_size(&self.small);
+            self.room
+                .blur(&self.small, scaled(radius, self.h), |i| person[i]);
         }
-        let image = match background {
-            Background::Image(image) => Some(*image),
-            Background::Blur { .. } => None,
-        };
-        let planes = [
-            (
-                &frame.y,
-                &mut out.y,
-                self.w,
-                self.h,
-                &self.mask_luma,
-                &self.bg_luma,
-                0,
-            ),
-            (
-                &frame.u,
-                &mut out.u,
-                self.w / 2,
-                self.h / 2,
-                &self.mask_chroma,
-                &self.bg_chroma,
-                1,
-            ),
-            (
-                &frame.v,
-                &mut out.v,
-                self.w / 2,
-                self.h / 2,
-                &self.mask_chroma,
-                &self.bg_chroma,
-                2,
-            ),
-        ];
-        for (src, dst, pw, ph, mask_up, bg_up, p) in planes {
-            self.mask_rows.reset();
-            self.bg_rows.reset();
-            for y in 0..ph {
-                let alpha = &mut self.alpha_row[..pw];
-                mask_up.row(&self.smooth_u8, MASK_W, y, &mut self.mask_rows, alpha);
-                for a in alpha.iter_mut() {
-                    *a = self.edge[*a as usize];
-                }
-                let bg: &[u8] = match image {
-                    Some(image) => &image.plane(p)[y * pw..][..pw],
-                    None => {
-                        let small_w = pw / 4;
-                        bg_up.row(
-                            &self.small[p],
-                            small_w,
-                            y,
-                            &mut self.bg_rows,
-                            &mut self.bg_row[..pw],
-                        );
-                        &self.bg_row[..pw]
+        self.room_rows.iter_mut().for_each(RowCache::reset);
+        for pair in 0..self.h / 2 {
+            let [first, second] = &mut self.light;
+            self.matte
+                .rows(frame, pair, [&mut *first, &mut *second], &mut self.colour);
+            for (p, y, person) in [
+                (0, 2 * pair, &self.light[0]),
+                (0, 2 * pair + 1, &self.light[1]),
+                (1, pair, &self.colour),
+                (2, pair, &self.colour),
+            ] {
+                let width = person.len();
+                let behind: &[u8] = match background {
+                    Background::Image(image) => &image.plane(p)[y * width..][..width],
+                    Background::Blur { .. } => {
+                        let row = &mut self.room_row[..width];
+                        room_row(&self.room, &self.up, &mut self.room_rows[p], p, y, row);
+                        row
                     }
                 };
-                let fg = &src[y * pw..][..pw];
-                let row = &mut dst[y * pw..][..pw];
-                blend(fg, bg, alpha, row);
+                let from = &frame.plane(p)[y * width..][..width];
+                blend(
+                    from,
+                    behind,
+                    person,
+                    &mut out.plane_mut(p)[y * width..][..width],
+                );
             }
         }
     }
@@ -275,7 +151,7 @@ impl Compositor {
     pub(crate) fn fully(&mut self, frame: &I420, background: &Background, out: &mut I420) {
         assert_eq!((frame.width, frame.height), (self.w, self.h));
         assert_eq!((out.width, out.height), (self.w, self.h));
-        self.first = true;
+        self.carrier.start_over();
         match *background {
             Background::Image(image) => {
                 out.y.copy_from_slice(&image.y);
@@ -283,61 +159,30 @@ impl Compositor {
                 out.v.copy_from_slice(&image.v);
             }
             Background::Blur { radius } => {
-                self.blur_background(frame, radius);
-                let planes = [
-                    (&mut out.y, self.w, self.h, &self.bg_luma, 0),
-                    (&mut out.u, self.w / 2, self.h / 2, &self.bg_chroma, 1),
-                    (&mut out.v, self.w / 2, self.h / 2, &self.bg_chroma, 2),
-                ];
-                for (dst, pw, ph, bg_up, p) in planes {
-                    self.bg_rows.reset();
-                    for y in 0..ph {
-                        let row = &mut dst[y * pw..][..pw];
-                        bg_up.row(&self.small[p], pw / 4, y, &mut self.bg_rows, row);
+                self.small.copy_from(frame);
+                self.room.blur(&self.small, scaled(radius, self.h), |_| 0);
+                self.room_rows.iter_mut().for_each(RowCache::reset);
+                for (p, width) in [(0, self.w), (1, self.w / 2), (2, self.w / 2)] {
+                    let cache = &mut self.room_rows[p];
+                    for (y, row) in out.plane_mut(p).chunks_exact_mut(width).enumerate() {
+                        room_row(&self.room, &self.up, cache, p, y, row);
                     }
                 }
             }
         }
     }
+}
 
-    fn mix_mask(&mut self, mask: &[u8]) {
-        if self.first {
-            for (s, &m) in self.smooth.iter_mut().zip(mask) {
-                *s = u16::from(m) << 8;
-            }
-            self.first = false;
-        } else {
-            for (s, &m) in self.smooth.iter_mut().zip(mask) {
-                let new = u32::from(m) << 8;
-                *s = ((u32::from(*s) * (256 - TEMPORAL_NEW) + new * TEMPORAL_NEW) >> 8) as u16;
-            }
-        }
-        for (o, &s) in self.smooth_u8.iter_mut().zip(&self.smooth) {
-            *o = ((u32::from(s) + 128) >> 8).min(255) as u8;
-        }
-    }
-
-    /// Quarter-size copies of the frame's planes, each blurred with three box passes.
-    fn blur_background(&mut self, frame: &I420, radius: usize) {
-        let (w, h) = (self.w, self.h);
-        let radius = scaled(radius, h);
-        downscale4(&frame.y, w, h, &mut self.small[0]);
-        downscale4(&frame.u, w / 2, h / 2, &mut self.small[1]);
-        downscale4(&frame.v, w / 2, h / 2, &mut self.small[2]);
-        // Chroma at half the luma radius: it is half the resolution.
-        let sizes = [
-            (w / 4, h / 4, radius),
-            (w / 8, h / 8, radius.div_ceil(2)),
-            (w / 8, h / 8, radius.div_ceil(2)),
-        ];
-        for (p, (sw, sh, r)) in sizes.into_iter().enumerate() {
-            let scratch = &mut self.scratch[..sw * sh];
-            for _ in 0..3 {
-                box_rows(&self.small[p], scratch, sw, sh, r);
-                box_cols(scratch, &mut self.small[p], sw, sh, r);
-            }
-        }
-    }
+/// Row `y` of the blurred room's plane `p`, at the frame's size.
+fn room_row(
+    room: &BlurredRoom,
+    up: &[Upscale; 2],
+    cache: &mut RowCache<u16>,
+    p: usize,
+    y: usize,
+    out: &mut [u8],
+) {
+    up[p.min(1)].row(&room.planes[p], room.w, y, cache, out);
 }
 
 /// out = bg + (fg − bg) × alpha / 255, rounded.
@@ -348,65 +193,6 @@ fn blend(fg: &[u8], bg: &[u8], alpha: &[u8], out: &mut [u8]) {
         // (f*a + b*(255-a)) / 255 via the usual +128, *257 >> 16 trick.
         let v = u32::from(f) * a + u32::from(b) * (255 - a) + 128;
         *o = ((v + (v >> 8)) >> 8) as u8;
-    }
-}
-
-/// The mean of each 4×4 block.
-fn downscale4(src: &[u8], w: usize, h: usize, dst: &mut [u8]) {
-    let dw = w / 4;
-    let mut sums = vec![0u16; dw];
-    for dy in 0..h / 4 {
-        sums.iter_mut().for_each(|s| *s = 0);
-        for r in 0..4 {
-            let row = &src[(dy * 4 + r) * w..][..w];
-            for (s, px) in sums.iter_mut().zip(row.as_chunks::<4>().0) {
-                *s += u16::from(px[0]) + u16::from(px[1]) + u16::from(px[2]) + u16::from(px[3]);
-            }
-        }
-        for (d, &s) in dst[dy * dw..][..dw].iter_mut().zip(&sums) {
-            *d = ((s + 8) >> 4) as u8;
-        }
-    }
-}
-
-/// A horizontal box of radius `r` (edges clamped), running sums.
-fn box_rows(src: &[u8], dst: &mut [u8], w: usize, h: usize, r: usize) {
-    let n = (2 * r + 1) as u32;
-    let at = |row: &[u8], x: isize| u32::from(row[x.clamp(0, w as isize - 1) as usize]);
-    for y in 0..h {
-        let row = &src[y * w..][..w];
-        let out = &mut dst[y * w..][..w];
-        let mut sum: u32 = (-(r as isize)..=r as isize).map(|x| at(row, x)).sum();
-        for (x, o) in out.iter_mut().enumerate() {
-            *o = ((sum + n / 2) / n) as u8;
-            let x = x as isize;
-            sum += at(row, x + r as isize + 1);
-            sum -= at(row, x - r as isize);
-        }
-    }
-}
-
-/// A vertical box of radius `r`, a row of running sums at a time (cache friendly).
-fn box_cols(src: &[u8], dst: &mut [u8], w: usize, h: usize, r: usize) {
-    let n = (2 * r + 1) as u32;
-    let row = |y: isize| &src[y.clamp(0, h as isize - 1) as usize * w..][..w];
-    let mut sums = vec![0u32; w];
-    for y in -(r as isize)..=r as isize {
-        for (s, &v) in sums.iter_mut().zip(row(y)) {
-            *s += u32::from(v);
-        }
-    }
-    for y in 0..h {
-        for (o, &s) in dst[y * w..][..w].iter_mut().zip(&sums) {
-            *o = ((s + n / 2) / n) as u8;
-        }
-        let (add, sub) = (
-            row(y as isize + r as isize + 1),
-            row(y as isize - r as isize),
-        );
-        for ((s, &a), &b) in sums.iter_mut().zip(add).zip(sub) {
-            *s = *s + u32::from(a) - u32::from(b);
-        }
     }
 }
 
@@ -564,13 +350,84 @@ mod tests {
         assert_eq!(out, frame);
     }
 
+    /// Half of `w`×`h` lit like a face, half like a wall, the edge at `edge`.
+    fn halves(w: usize, h: usize, edge: usize, wall: u8) -> I420 {
+        let mut frame = I420::new(w, h);
+        for (i, y) in frame.y.iter_mut().enumerate() {
+            *y = if i % w < edge { 160 } else { wall };
+        }
+        frame
+    }
+
+    /// A mask of the left half of 320 pixels, up to `edge` with teeth two mask pixels deep.
+    fn toothed(edge: usize) -> Vec<u8> {
+        let edge = edge * MASK_W / 320;
+        (0..MASK_W * MASK_H)
+            .map(|i| {
+                let tooth = if (i / MASK_W / 3).is_multiple_of(2) {
+                    2
+                } else {
+                    0
+                };
+                if i % MASK_W < edge + tooth { 255 } else { 0 }
+            })
+            .collect()
+    }
+
+    /// Composited over black: how far each row's person reaches.
+    fn reaches(frame: &I420, mask: &[u8]) -> Vec<usize> {
+        let (w, h) = (frame.width, frame.height);
+        let (image, mut out) = (I420::new(w, h), I420::new(w, h));
+        Compositor::new(w, h).composite(frame, mask, &Background::Image(&image), &mut out);
+        out.y
+            .chunks_exact(w)
+            .zip(frame.y.chunks_exact(w))
+            .map(|(out, frame)| {
+                let kept = |(o, f): (&u8, &u8)| i32::from(*o) - 16 > (i32::from(*f) - 16) / 2;
+                out.iter().zip(frame).rposition(kept).map_or(0, |x| x + 1)
+            })
+            .collect()
+    }
+
     #[test]
-    fn box_blur_keeps_a_flat_plane() {
-        let src = vec![77u8; 40 * 20];
-        let mut a = vec![0u8; 40 * 20];
-        let mut b = vec![0u8; 40 * 20];
-        box_rows(&src, &mut a, 40, 20, 3);
-        box_cols(&a, &mut b, 40, 20, 3);
-        assert!(b.iter().all(|&v| v == 77));
+    fn the_edge_follows_the_picture_not_the_masks_teeth() {
+        // The mask is a few pixels off, and toothed.
+        let reaches = reaches(&halves(320, 176, 160, 60), &toothed(164));
+        assert!(reaches.iter().all(|x| x.abs_diff(160) <= 1), "{reaches:?}");
+    }
+
+    #[test]
+    fn without_an_edge_in_the_picture_the_masks_teeth_are_smoothed() {
+        let reaches = reaches(&halves(320, 176, 160, 160), &toothed(160));
+        let middle = &reaches[40..136];
+        let teeth = middle.iter().max().unwrap() - middle.iter().min().unwrap();
+        assert!(teeth <= 1, "{middle:?}");
+    }
+
+    /// "When in doubt a pixel is room": a busy room beside the person stays all hidden.
+    #[test]
+    fn nothing_of_the_room_shows_away_from_the_masks_edge() {
+        let (frame, image) = (noisy(320, 176, 1), noisy(320, 176, 9));
+        let width = frame.width;
+        let mut out = I420::new(320, 176);
+        let mut c = Compositor::new(320, 176);
+        c.composite(&frame, &toothed(160), &Background::Image(&image), &mut out);
+        for (out, image) in out.y.chunks_exact(width).zip(image.y.chunks_exact(width)) {
+            assert_eq!(out[232..], image[232..]);
+        }
+    }
+
+    #[test]
+    fn the_smallest_picture_is_composited_too() {
+        for (w, h) in [(8, 8), (64, 8), (8, 64), (72, 40)] {
+            let frame = noisy(w, h, 1);
+            let mut out = I420::new(w, h);
+            let mut c = Compositor::new(w, h);
+            c.asked(&frame);
+            for edge in [100, 200] {
+                let look = Background::Blur { radius: STRONG };
+                c.composite(&frame, &toothed(edge), &look, &mut out);
+            }
+        }
     }
 }
