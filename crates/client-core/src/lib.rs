@@ -42,6 +42,7 @@ mod inbox;
 mod input_sensitivity;
 pub mod interactions;
 mod kept_files;
+pub mod known_servers;
 mod landing;
 mod left_at;
 pub mod link_cards;

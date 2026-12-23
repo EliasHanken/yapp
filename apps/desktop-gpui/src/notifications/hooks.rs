@@ -18,6 +18,7 @@ use super::text::{Content, Where};
 use super::{deliver, rules};
 use crate::calls::person_name;
 use crate::channel_events::joining::way_in;
+use crate::files_said::files_said;
 use crate::people::conversation_name;
 use crate::shell::Shell;
 
@@ -100,6 +101,7 @@ impl Shell {
             return;
         };
         let posts = notices.messages(&place, &arrivals, &situation, Instant::now());
+        self.ask_for_attention(&posts, Some(channel), cx);
         deliver(posts, &mut **cx);
     }
 
@@ -125,7 +127,23 @@ impl Shell {
             return;
         };
         let posts = notices.rings(&rings, &situation);
+        self.ask_for_attention(&posts, None, cx);
         deliver(posts, &mut **cx);
+    }
+
+    /// The taskbar button or Dock icon asks for you with `posts`, about `channel`, if the
+    /// rules say so.
+    fn ask_for_attention(
+        &self,
+        posts: &[Post],
+        channel: Option<ChannelId>,
+        cx: &mut Context<Self>,
+    ) {
+        let workspace = channel.and_then(|channel| self.workspace_of(channel));
+        let tone = self.client.tone_in(workspace);
+        if rules::asks_for_attention(posts, self.window_active, tone, rules::DOCK) {
+            crate::lifecycle::ask_for_attention(cx);
+        }
     }
 
     /// Reminders came due (`newly_due`, each told once on this device) or stopped being
@@ -152,8 +170,7 @@ impl Shell {
                     content: Content {
                         text: yapp_client_core::format::rendered(&m.body).text,
                         gif: m.gif.is_some(),
-                        files: m.attachments.len(),
-                        sticker: m.attachments.iter().any(|a| a.sticker),
+                        files: files_said(&m.attachments),
                     },
                 }
             })
@@ -357,8 +374,7 @@ fn arrival(m: &MessageView, username: &str, blocked: bool) -> Arrival {
             // As it shows: a notification has no bold or links, so no markup either.
             text: yapp_client_core::format::rendered(&m.body).text,
             gif: m.gif.is_some(),
-            files: m.attachments.len(),
-            sticker: m.attachments.iter().any(|a| a.sticker),
+            files: files_said(&m.attachments),
         },
     }
 }

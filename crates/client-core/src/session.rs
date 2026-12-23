@@ -147,7 +147,7 @@ impl SessionStorage {
 }
 
 /// Write atomically with user-only permissions (dir 0700, file 0600 on Unix).
-fn save_file(path: &Path, json: &[u8]) -> Result<()> {
+pub(crate) fn save_file(path: &Path, json: &[u8]) -> Result<()> {
     if let Some(dir) = path.parent() {
         let mut b = std::fs::DirBuilder::new();
         b.recursive(true);
@@ -158,7 +158,9 @@ fn save_file(path: &Path, json: &[u8]) -> Result<()> {
         }
         b.create(dir)?;
     }
-    let tmp = path.with_extension("token.tmp");
+    let mut tmp = path.as_os_str().to_owned();
+    tmp.push(".tmp");
+    let tmp = PathBuf::from(tmp);
     let _ = std::fs::remove_file(&tmp);
     let mut o = std::fs::OpenOptions::new();
     o.write(true).create_new(true);

@@ -238,8 +238,8 @@ pub struct Quoted {
     /// Empty once deleted.
     pub body: String,
     pub deleted: bool,
-    /// How many files it carries.
-    pub files: usize,
+    /// The files it carries.
+    pub files: Vec<AttachmentDto>,
     /// Whether it's a GIF.
     pub gif: bool,
     /// Its event, as held: what's said of it is hidden with it
@@ -342,7 +342,7 @@ fn map_quote(r: &rusqlite::Row<'_>) -> rusqlite::Result<Option<Quote>> {
             },
             body: r.get(21)?,
             deleted: r.get(22)?,
-            files: super::attachments_from(&r.get::<_, String>(23)?).len(),
+            files: super::attachments_from(&r.get::<_, String>(23)?),
             gif: r.get(26)?,
             event: super::channel_events::event_from(r.get(42)?),
         }),

@@ -1,6 +1,7 @@
 //! Updates in the desktop app (beta slice 3, step 6; ADR-0018): the updater runs for the
-//! whole app (not per account), Settings › About shows its state with the channel and
-//! "Check now", and a quiet dot on the settings button says an update waits for you.
+//! whole app (not per account), Settings › About and updates shows its state with the
+//! channel and "Check now", and a version that waits for you says so over your bar
+//! (`update_notice.rs`) and as a quiet dot on the settings button.
 //! "Restart to update" never interrupts a call or a share, and keeps your drafts.
 
 use std::path::Path;
@@ -9,6 +10,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use gpui::{App, AppContext as _, Context, Entity, Global, Task};
+use time::OffsetDateTime;
 use yapp_client_core::call::{CallState, ScreenShare};
 use yapp_client_core::updater::swap::{
     CodeRequirement, Install, InstallKind, ManualReason, RealSystem,
@@ -26,7 +28,7 @@ pub(crate) const DOWNLOAD_PAGE: &str = "https://github.com/EliasHanken/yapp/rele
 /// The first check, a little after start so it doesn't compete with signing in.
 const FIRST_CHECK: Duration = Duration::from_secs(60);
 
-/// What About offers next to the state.
+/// What the page offers next to the state.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum UpdateAction {
     CheckNow,
@@ -34,7 +36,7 @@ pub(crate) enum UpdateAction {
     Download,
 }
 
-/// What About says about updates, and the one thing it offers.
+/// What the page says about updates, and the one thing it offers.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct UpdateLine {
     pub text: String,
@@ -169,12 +171,21 @@ pub(crate) fn restart_blocked(call: CallState, share: &ScreenShare) -> Option<&'
     (call != CallState::Idle).then_some("Restart once you leave the call.")
 }
 
-/// Whether the settings button wears the quiet dot: an update waits for you.
-pub(crate) fn shows_dot(status: &UpdateStatus) -> bool {
-    matches!(
-        status,
-        UpdateStatus::ReadyToRestart(_) | UpdateStatus::Manual { .. }
-    )
+/// A new version that waits for you, by what gets it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Waiting {
+    /// It's in place: the next start runs it.
+    Restart(Version),
+    /// This app can't take it by itself: you download it.
+    Download(Version),
+}
+
+fn waiting(status: &UpdateStatus) -> Option<Waiting> {
+    match status {
+        UpdateStatus::ReadyToRestart(v) => Some(Waiting::Restart(v.clone())),
+        UpdateStatus::Manual { version, .. } => Some(Waiting::Download(version.clone())),
+        _ => None,
+    }
 }
 
 /// How to start the new app once this one (process `pid`) has quit: a shell (PowerShell
@@ -213,10 +224,20 @@ pub(crate) struct Updates {
     updater: Option<Updater>,
     install: Option<Install>,
     status: UpdateStatus,
+    /// The version that waits for you. A check on the way doesn't take it back: what it
+    /// finds does.
+    waiting: Option<Waiting>,
+    /// The one whose notice you put away, until YAPP starts again.
+    put_away: Option<Waiting>,
+    /// When the update server last answered, since YAPP started.
+    checked_at: Option<OffsetDateTime>,
     /// A restart is under way: further clicks do nothing.
     restarting: bool,
     /// Why the last "Restart to update" didn't restart.
     restart_error: Option<String>,
+    /// How often a test asked for a check.
+    #[cfg(test)]
+    pub asked: usize,
     _watch: Option<Task<()>>,
 }
 
@@ -239,22 +260,64 @@ impl Updates {
         Updates {
             updater: None,
             install: None,
+            waiting: waiting(&status),
             status,
+            put_away: None,
+            checked_at: None,
             restarting: false,
             restart_error: None,
+            #[cfg(test)]
+            asked: 0,
             _watch: None,
         }
     }
 
     pub fn line(&self) -> UpdateLine {
         match (&self.updater, &self.status) {
-            (Some(_), _) | (None, UpdateStatus::CantRun(_)) => update_line(&self.status),
-            (None, _) => no_updates_line(),
+            (None, UpdateStatus::NotChecked) => no_updates_line(),
+            _ => update_line(&self.status),
         }
     }
 
-    pub fn status(&self) -> &UpdateStatus {
-        &self.status
+    /// The updater says `status`, at `now`.
+    fn became(&mut self, status: UpdateStatus, now: OffsetDateTime) {
+        if self.is_an_answer(&status) {
+            self.checked_at = Some(now);
+        }
+        if status != UpdateStatus::Checking {
+            self.waiting = waiting(&status);
+        }
+        self.status = status;
+    }
+
+    /// Whether `status` means the update server just answered. A version that's in place
+    /// already is said again without asking it.
+    fn is_an_answer(&self, status: &UpdateStatus) -> bool {
+        use UpdateStatus::{Downloading, Manual, ReadyToRestart, UpToDate};
+        match status {
+            UpToDate | Downloading(_) | Manual { .. } => true,
+            ReadyToRestart(_) => !matches!(self.status, Downloading(_) | ReadyToRestart(_)),
+            _ => false,
+        }
+    }
+
+    pub fn waiting(&self) -> Option<&Waiting> {
+        self.waiting.as_ref()
+    }
+
+    /// The version to tell of over your bar: the one that waits, unless you put it away.
+    pub fn notice(&self) -> Option<&Waiting> {
+        let put_away = self.put_away.as_ref();
+        self.waiting().filter(|w| Some(*w) != put_away)
+    }
+
+    /// Say no more of the version that waits, until YAPP starts again. The dot stays.
+    pub fn put_notice_away(&mut self) {
+        self.put_away = self.waiting.clone();
+    }
+
+    pub fn checked_at(&self) -> Option<OffsetDateTime> {
+        self.checked_at
     }
 
     /// The channel followed, as the updater keeps it; none when there's no updater
@@ -267,12 +330,16 @@ impl Updates {
     }
 
     pub fn check_now(&mut self) {
+        #[cfg(test)]
+        {
+            self.asked += 1;
+        }
         if let Some(u) = &self.updater {
             u.check_now();
         }
     }
 
-    /// Ask the updater to follow `channel`; About shows it once the updater has it.
+    /// Ask the updater to follow `channel`; the page shows it once the updater has it.
     pub fn set_channel(&mut self, channel: Channel) {
         if let Some(u) = &self.updater {
             u.set_channel(channel);
@@ -294,7 +361,7 @@ impl Updates {
         self.restart_error = Some(why);
     }
 
-    /// Start the new app after this one quits, then quit. A failure is kept for About.
+    /// Start the new app after this one quits, then quit. A failure is kept, to say.
     pub fn restart(&mut self, cx: &mut Context<Self>) {
         let Some(install) = &self.install else {
             self.restart_failed(
@@ -319,6 +386,18 @@ impl Updates {
 /// Start the updater for the whole app, on `rt`, keeping its files under `data_dir`.
 /// A build without an update source gets an `Updates` that says so.
 pub(crate) fn start(rt: &tokio::runtime::Handle, data_dir: &Path, cx: &mut App) {
+    #[cfg(debug_assertions)]
+    match crate::dev_update::status(std::env::var(crate::dev_update::VAR).ok().as_deref()) {
+        Ok(None) => {}
+        Ok(Some(made_up)) => {
+            let updates = cx.new(|_| Updates::idle(made_up));
+            return cx.set_global(AppUpdates(updates));
+        }
+        Err(e) => {
+            eprintln!("yapp-gpui: {e}");
+            std::process::exit(2);
+        }
+    }
     let install = Install::of_this_process();
     let (source, cant_run) = match this_build_source() {
         None => (None, None),
@@ -367,7 +446,7 @@ pub(crate) fn start(rt: &tokio::runtime::Handle, data_dir: &Path, cx: &mut App) 
                 while changes.changed().await.is_ok() {
                     let status = changes.borrow_and_update().clone();
                     let updated = this.update(cx, |this: &mut Updates, cx| {
-                        this.status = status;
+                        this.became(status, OffsetDateTime::now_utc());
                         cx.notify();
                     });
                     if updated.is_err() {
@@ -376,15 +455,12 @@ pub(crate) fn start(rt: &tokio::runtime::Handle, data_dir: &Path, cx: &mut App) 
                 }
             })
         });
+        let status = (updater.as_ref()).map_or(UpdateStatus::NotChecked, Updater::status);
         Updates {
-            status: updater
-                .as_ref()
-                .map_or(UpdateStatus::NotChecked, Updater::status),
             updater,
             install,
-            restarting: false,
-            restart_error: None,
             _watch: watch,
+            ..Updates::idle(status)
         }
     });
     cx.set_global(AppUpdates(entity));
@@ -407,7 +483,48 @@ pub(crate) fn quiet_dot(t: &Theme) -> gpui::Div {
 
 /// Whether the settings button wears the quiet dot now.
 pub(crate) fn dot(cx: &App) -> bool {
-    updates(cx).is_some_and(|u| shows_dot(u.read(cx).status()))
+    updates(cx).is_some_and(|u| u.read(cx).waiting().is_some())
+}
+
+/// Whether a version is in place and only a restart is missing.
+pub(crate) fn restart_waits(cx: &App) -> bool {
+    updates(cx).is_some_and(|u| matches!(u.read(cx).waiting(), Some(Waiting::Restart(_))))
+}
+
+/// An updater that says what a test has it say. It checks, downloads and restarts nothing.
+#[cfg(test)]
+pub(crate) mod testing {
+    use super::*;
+
+    pub(crate) fn version(text: &str) -> Version {
+        text.parse().expect("a version")
+    }
+
+    pub(crate) fn ready(text: &str) -> UpdateStatus {
+        UpdateStatus::ReadyToRestart(version(text))
+    }
+
+    pub(crate) fn manual(text: &str) -> UpdateStatus {
+        UpdateStatus::Manual {
+            version: version(text),
+            why: ManualWhy::TooOld,
+        }
+    }
+
+    /// Start one, before what follows it is made.
+    pub(crate) fn start(cx: &mut App) {
+        let updates = cx.new(|_| Updates::without_updater());
+        cx.set_global(AppUpdates(updates));
+    }
+
+    /// Have it say `status` now.
+    pub(crate) fn say(status: UpdateStatus, cx: &mut App) {
+        let updates = updates(cx).expect("started");
+        updates.update(cx, |u, cx| {
+            u.became(status, OffsetDateTime::now_utc());
+            cx.notify();
+        });
+    }
 }
 
 #[cfg(test)]
@@ -573,7 +690,7 @@ mod tests {
     fn the_dot_shows_only_when_an_update_waits_for_you() {
         for status in every_status() {
             assert_eq!(
-                shows_dot(&status),
+                waiting(&status).is_some(),
                 matches!(
                     status,
                     UpdateStatus::ReadyToRestart(_) | UpdateStatus::Manual { .. }
@@ -628,6 +745,53 @@ mod tests {
                  Start-Process -FilePath 'C:/Users/O''Neil/YAPP/YAPP.exe'",
             ]
         );
+    }
+
+    #[test]
+    fn a_check_on_the_way_doesnt_take_the_waiting_version_back() {
+        let now = OffsetDateTime::UNIX_EPOCH;
+        let mut updates = Updates::without_updater();
+        updates.became(testing::manual("1.4.0"), now);
+        updates.became(UpdateStatus::Checking, now);
+        assert_eq!(updates.waiting(), Some(&Waiting::Download(v("1.4.0"))));
+        updates.became(UpdateStatus::UpToDate, now);
+        assert_eq!(updates.waiting(), None, "what the check found does");
+    }
+
+    #[test]
+    fn a_notice_put_away_stays_away_for_that_version() {
+        let now = OffsetDateTime::UNIX_EPOCH;
+        let mut updates = Updates::without_updater();
+        updates.became(testing::manual("1.4.0"), now);
+        updates.put_notice_away();
+        assert_eq!(updates.notice(), None);
+        assert!(updates.waiting().is_some(), "the dot stays");
+        for status in [UpdateStatus::Checking, testing::manual("1.4.0")] {
+            updates.became(status, now);
+            assert_eq!(updates.notice(), None);
+        }
+        updates.became(testing::manual("1.5.0"), now);
+        assert_eq!(updates.notice(), Some(&Waiting::Download(v("1.5.0"))));
+    }
+
+    #[test]
+    fn last_checked_is_when_the_server_last_answered() {
+        let at = |s| OffsetDateTime::UNIX_EPOCH + Duration::from_secs(s);
+        let mut updates = Updates::without_updater();
+        let steps = [
+            (UpdateStatus::Checking, None),
+            (UpdateStatus::Failed(Failure::Unreachable), None),
+            (UpdateStatus::UpToDate, Some(at(3))),
+            (UpdateStatus::Failed(Failure::Unreachable), Some(at(3))),
+            (UpdateStatus::Downloading(v("1.4.0")), Some(at(5))),
+            (testing::ready("1.4.0"), Some(at(5))),
+            // Said again when asked, without a check.
+            (testing::ready("1.4.0"), Some(at(5))),
+        ];
+        for (second, (status, checked)) in (1..).zip(steps) {
+            updates.became(status.clone(), at(second));
+            assert_eq!(updates.checked_at(), checked, "{second}: {status:?}");
+        }
     }
 
     #[test]

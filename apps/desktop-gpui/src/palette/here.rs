@@ -36,6 +36,8 @@ pub struct Here {
     pub threads: bool,
     pub reminders: bool,
     pub sentences: bool,
+    /// A new version waits for a restart, and nothing holds the restart up.
+    pub restart: bool,
     /// The composer's own actions that work where you write.
     pub in_composer: Vec<Builtin>,
 }
@@ -73,6 +75,9 @@ impl Here {
             threads: client.server_has_threads(),
             reminders: client.server_has_reminders(),
             sentences: client.server_has_profile_extras(),
+            restart: crate::updates::restart_waits(cx)
+                && crate::updates::restart_blocked(client.call_state(), &client.screen_share())
+                    .is_none(),
             in_composer: in_composer.to_vec(),
         }
     }

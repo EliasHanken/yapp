@@ -468,6 +468,8 @@ pub struct Shell {
     /// was last a new one.
     pub(crate) call_card_folded: bool,
     pub(crate) call_card_pictured: Option<Instant>,
+    /// Holds the keys where the notice of a new version was put away (`update_notice.rs`).
+    pub(crate) update_notice: FocusHandle,
     /// The rail, the sidebar, the messages and what's beside them, each drawn again only
     /// when something changed (see `sections.rs`).
     pub(crate) sections: crate::sections::Sections,
@@ -769,12 +771,13 @@ impl Shell {
             side_panel: Default::default(),
             call_card_folded: false,
             call_card_pictured: None,
+            update_notice: cx.focus_handle(),
             sections: crate::sections::Sections::new(cx),
             lit_faces: crate::lit_faces::LitFaces::new(cx),
             image_viewer: None,
             your_share_hidden,
             _subs: {
-                // The quiet dot on the settings button follows the updater.
+                // The notice over your bar and the dot on Settings follow the updater.
                 if let Some(updates) = crate::updates::updates(cx) {
                     subs.push(cx.observe(&updates, |_, _, cx| cx.notify()));
                 }
@@ -829,7 +832,7 @@ impl Shell {
     }
 
     /// Redraw the open dialog, which reads the client while rendering (Settings' Voice
-    /// page, About's restart button).
+    /// page, "Restart to update").
     fn redraw_modal(&self, cx: &mut Context<Self>) {
         if let Some(modal) = &self.modal {
             let page = modal.view.entity_id();
@@ -840,9 +843,8 @@ impl Shell {
 
     /// "Restart to update": never during a call or a share; the drafts are saved first,
     /// then the new app starts as this one quits.
-    fn restart_to_update(&mut self, cx: &mut Context<Self>) {
-        let call = self.client.call_state();
-        if crate::updates::restart_blocked(call, &self.client.screen_share()).is_some() {
+    pub(crate) fn restart_to_update(&mut self, cx: &mut Context<Self>) {
+        if self.restart_blocked().is_some() {
             return;
         }
         let Some(updates) = crate::updates::updates(cx) else {
@@ -1068,7 +1070,7 @@ impl Shell {
                 if self.connection_quality().is_none() {
                     self.call_details.close();
                 }
-                // About's "Restart to update" waits for the call to end.
+                // "Restart to update" waits for the call to end.
                 self.redraw_modal(cx);
             }
             // The call details go with the connection bars: a call that ends or loses its
@@ -1105,7 +1107,7 @@ impl Shell {
             }
             Some(ClientEvent::ShareChanged) => {
                 self.your_share.changed(self.client.screen_share());
-                // About's "Restart to update" waits for the share to end.
+                // "Restart to update" waits for the share to end.
                 self.redraw_modal(cx);
             }
             // Many a second: redraws only for a share on screen (it notifies itself).
@@ -1116,7 +1118,7 @@ impl Shell {
             Some(ClientEvent::TerminalChanged) => {
                 self.your_terminal_changed();
                 self.terminal_dialog_follows_call(cx);
-                // About's "Restart to update" waits for it to end.
+                // "Restart to update" waits for it to end.
                 self.redraw_modal(cx);
             }
             // Many a second: draws that terminal alone.
@@ -1127,7 +1129,7 @@ impl Shell {
             // that stopped by itself says why.
             Some(ClientEvent::CameraChanged) => {
                 self.your_camera.changed(self.client.camera());
-                // About's "Restart to update" waits for the call to end.
+                // "Restart to update" waits for the call to end.
                 self.redraw_modal(cx);
             }
             // Whose cameras are drawn is read while rendering, which lets go of the
@@ -1749,9 +1751,7 @@ impl Shell {
                 SettingsEvent::Dismiss => this.leave_modal(window, cx),
                 SettingsEvent::SignOut => this.ask_to_sign_out(window, cx),
                 SettingsEvent::Confirm(confirmation) => this.ask(confirmation.clone(), window, cx),
-                SettingsEvent::RestartToUpdate => {
-                    this.before_quitting(window, cx, |this, cx| this.restart_to_update(cx))
-                }
+                SettingsEvent::RestartToUpdate => this.ask_to_restart(window, cx),
                 SettingsEvent::WhatsNew => {
                     this.close_modal(window, cx);
                     this.open_whats_new(window, cx);
@@ -2322,6 +2322,8 @@ impl Shell {
             Command::StatusSentence => self.write_status(window, cx),
             Command::Theme(choice) => self.set_theme_to(choice, cx),
             Command::WhatsNew => self.open_whats_new(window, cx),
+            Command::CheckForUpdates => self.check_for_updates(window, cx),
+            Command::RestartToUpdate => self.ask_to_restart(window, cx),
             Command::SignOut => self.ask_to_sign_out(window, cx),
             Command::InComposer(builtin) => {
                 self.run_builtin(self.writing_in(), builtin, window, cx)
@@ -2458,6 +2460,7 @@ impl Shell {
     ) -> impl IntoElement + use<> {
         let t = self.theme;
         let c = t.colors;
+        let update_notice = self.render_update_notice(window, cx);
         self.lit_faces.begin();
         let card = self.render_user_card(cx);
         let live_call = self.render_live_call(window, cx);
@@ -2616,6 +2619,7 @@ impl Shell {
             .child(
                 div()
                     .id("channels")
+                    .debug_selector(|| "channels".to_owned())
                     .role(Role::List)
                     .aria_label("Channels")
                     .on_drag_move(cx.listener(|this, e, _, cx| this.person_dragged(e, cx)))
@@ -2675,6 +2679,7 @@ impl Shell {
                             .children(directs),
                     ),
             )
+            .children(update_notice)
             .children(live_call)
             .child(card)
     }

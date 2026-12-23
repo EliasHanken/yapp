@@ -2,14 +2,17 @@
 //! button, on servers that offer it, and waiting for the browser. The password form stays
 //! as it is, and is where any failure leads back to.
 
+use std::time::Duration;
+
 use gpui::{
-    App, Context, Focusable as _, FontWeight, InteractiveElement as _, IntoElement,
-    ParentElement as _, Role, StatefulInteractiveElement as _, Styled as _, Window, div, px,
+    AnyElement, App, Context, Focusable as _, FontWeight, InteractiveElement as _, IntoElement,
+    ParentElement as _, Role, StatefulInteractiveElement as _, Styled as _, Window, div,
+    prelude::FluentBuilder as _, px,
 };
 use tokio::task::JoinHandle;
 use url::Url;
 use yapp_client_core::passkeys::PasskeySignIn;
-use yapp_client_core::{ClientError, ClientHandle};
+use yapp_client_core::{ClientError, ClientHandle, server_address};
 
 use super::{Done, Mode, SignIn, address};
 use crate::errors;
@@ -18,6 +21,13 @@ use crate::theme::Theme;
 use crate::ui::button;
 
 pub(super) const TITLE: &str = "Sign in with a passkey";
+/// The button beside Sign in, and the one under the two-step code.
+const USE: &str = "Use a passkey";
+const USE_INSTEAD: &str = "Use a passkey instead";
+/// Beneath the main button, where a passkey was used before: the form as it was.
+const USE_PASSWORD: &str = "Use your password";
+/// How long the server's field rests before its address counts as typed.
+const TYPED_AFTER: Duration = Duration::from_millis(600);
 /// Puts the address passkeys work at, which the line above it names, in the form.
 const USE_ADDRESS: &str = "Use that address";
 
@@ -25,10 +35,11 @@ type Finishing = JoinHandle<Result<ClientHandle, ClientError>>;
 
 impl SignIn {
     /// Ask the server in the form whether passkeys can sign in there. Asked when the form
-    /// opens and when the server's field is left, not of half an address being typed. Only
-    /// while signing in: joining asks an invite's server nothing before you go on.
+    /// opens, when typing the address stops and it reads as whole, and when its field is
+    /// left. Only while signing in: joining asks an invite's server nothing before you go
+    /// on.
     pub(super) fn ask_for_passkeys(&mut self, cx: &mut Context<Self>) {
-        if self.mode != Mode::SignIn {
+        if !self.may_use_passkey() {
             return;
         }
         let Ok(server) = self.server_typed(cx) else {
@@ -37,6 +48,7 @@ impl SignIn {
         if self.passkeys_at.as_ref() == Some(&server) {
             return;
         }
+        self._typing = None;
         let config = self.config_for(server.clone());
         let job = self
             .rt
@@ -50,9 +62,91 @@ impl SignIn {
         }));
     }
 
-    /// Whether the server in the form is the one that said yes.
-    pub(super) fn offers_passkeys(&self, cx: &App) -> bool {
-        self.mode == Mode::SignIn && self.is_typed(self.passkeys_at.as_ref(), cx)
+    /// The server's field changed: what another server said no longer counts, and this one
+    /// is asked once typing stops.
+    pub(super) fn server_changed(&mut self, cx: &mut Context<Self>) {
+        self._asking = None;
+        if !self.is_typed(self.passkeys_at.as_ref(), cx) {
+            self.passkeys_at = None;
+        }
+        self._typing = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(TYPED_AFTER).await;
+            let _ = this.update(cx, |this, cx| {
+                if server_address::read_whole(this.server.read(cx).text()).is_some() {
+                    this.ask_for_passkeys(cx)
+                }
+            });
+        }));
+    }
+
+    /// Whether this step is one a passkey can take the place of.
+    fn may_use_passkey(&self) -> bool {
+        matches!(self.mode, Mode::SignIn | Mode::Code)
+    }
+
+    /// Whether the server in the form is the one that said yes. It says so to everyone: a
+    /// button here tells nothing about an account.
+    fn offers_passkeys(&self, cx: &App) -> bool {
+        self.may_use_passkey() && self.is_typed(self.passkeys_at.as_ref(), cx)
+    }
+
+    /// The button, where the server offers it: as wide as Sign in beside it, or under the
+    /// two-step code.
+    pub(super) fn render_passkey_button(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let instead = self.mode == Mode::Code;
+        self.offers_passkeys(cx).then(|| {
+            let words = if instead { USE_INSTEAD } else { USE };
+            button::secondary_button("sign-in-passkey", words, &self.theme)
+                .debug_selector(|| "sign-in-passkey".to_owned())
+                .when(!instead, |d| d.flex_1())
+                .on_click(cx.listener(|this, _, window, cx| {
+                    // From the code step: the password it holds is forgotten first.
+                    this.back_to_password(window, cx);
+                    this.start_passkey(window, cx)
+                }))
+                .into_any_element()
+        })
+    }
+
+    /// Whether signing in starts with the passkey: one was added or used on this computer
+    /// for the server in the form, and the password wasn't asked for.
+    pub(super) fn passkey_first(&self, cx: &App) -> bool {
+        let Ok(server) = self.server_typed(cx) else {
+            return false;
+        };
+        self.mode == Mode::SignIn
+            && self.password_for.as_ref() != Some(&server)
+            && (self.known.iter()).any(|k| k.passkey && k.address == server)
+    }
+
+    /// The username and password after all, for this server.
+    pub(super) fn use_password(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.password_for = self.server_typed(cx).ok();
+        let first = match self.text(&self.username, cx).is_empty() {
+            true => &self.username,
+            false => &self.password,
+        };
+        window.focus(&first.focus_handle(cx), cx);
+        cx.notify();
+    }
+
+    /// The passkey as the main button, and the way to the password beneath.
+    pub(super) fn render_passkey_first(&self, cx: &mut Context<Self>) -> AnyElement {
+        let t = self.theme;
+        div()
+            .flex()
+            .flex_col()
+            .gap(Theme::space(2))
+            .child(
+                button::primary_button("sign-in-passkey", TITLE, !self.busy, &t)
+                    .track_focus(&self.passkey_button)
+                    .on_click(cx.listener(|this, _, window, cx| this.start_passkey(window, cx))),
+            )
+            .child(
+                button::ghost_button("sign-in-password", USE_PASSWORD, &t)
+                    .on_click(cx.listener(|this, _, window, cx| this.use_password(window, cx))),
+            )
+            .into_any_element()
     }
 
     /// Whether the form's field names `server`.
@@ -83,7 +177,7 @@ impl SignIn {
                     Ok(_) if this.mode != Mode::SignIn => None,
                     Ok(signing_in) => Some(this.wait_for_passkey(signing_in, window, cx)),
                     Err(e) => {
-                        this.passkey_not_started(e, server.clone(), cx);
+                        this.passkey_not_started(e, server.clone(), window, cx);
                         None
                     }
                 }
@@ -104,10 +198,24 @@ impl SignIn {
 
     /// `server` gave no page to open. If its passkeys work at another address of its, that
     /// one is offered.
-    fn passkey_not_started(&mut self, e: ClientError, server: Url, cx: &mut Context<Self>) {
+    fn passkey_not_started(
+        &mut self,
+        e: ClientError,
+        server: Url,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let why = errors::user_message(&e, &address(&server));
         if let ClientError::PasskeysElsewhere(at) = e {
             self.passkeys_elsewhere = Some((server, at));
+        }
+        self.passkey_failed(why, window, cx);
+    }
+
+    /// It didn't work: why, over the password form, which always does.
+    fn passkey_failed(&mut self, why: String, window: &mut Window, cx: &mut Context<Self>) {
+        if self.passkey_first(cx) {
+            self.use_password(window, cx);
         }
         self.fail(why, cx);
     }
@@ -170,7 +278,7 @@ impl SignIn {
             }
             Err(why) => {
                 self.set_mode(Mode::SignIn, window, cx);
-                self.fail(why, cx);
+                self.passkey_failed(why, window, cx);
             }
         }
     }

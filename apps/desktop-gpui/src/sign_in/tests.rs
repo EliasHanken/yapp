@@ -2,14 +2,16 @@
 //! computer that answers as told.
 
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use gpui::{Entity, TestAppContext, VisualTestContext};
 use tokio::net::TcpListener;
-use yapp_client_core::ClientConfig;
+use yapp_client_core::known_servers::KnownServers;
 
 use super::SignIn;
 use crate::a11y_tree::{self, A11yTree};
 use crate::form::testing::{Asked, run_jobs, run_jobs_until, serve};
+use crate::servers::Servers;
 
 const NAME: &str = "What should we call you?";
 const PASSWORD: &str = "Choose a password";
@@ -25,12 +27,25 @@ struct Screen<'a> {
     asked: AllAsked,
     /// The server's address, `127.0.0.1:…`.
     host: String,
-    _dir: tempfile::TempDir,
+    dir: tempfile::TempDir,
 }
 
 /// The screen on "create an account", the caret where it starts, over a server that
 /// answers as `answer` says.
 fn open(cx: &mut TestAppContext, answer: fn(&str) -> (u16, String)) -> Screen<'_> {
+    let mut screen = open_after(cx, answer, Some("http://127.0.0.1:1"), |_, _| {});
+    screen.press("Have an invite? Create an account");
+    screen
+}
+
+/// The screen as it opens, with `YAPP_SERVER` as `told`, on a computer where `before`
+/// happened; it gets the server's address.
+fn open_after<'a>(
+    cx: &'a mut TestAppContext,
+    answer: fn(&str) -> (u16, String),
+    told: Option<&str>,
+    before: impl FnOnce(&KnownServers, &str),
+) -> Screen<'a> {
     cx.update(crate::keys::bind_keys);
     let rt = tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -46,23 +61,24 @@ fn open(cx: &mut TestAppContext, answer: fn(&str) -> (u16, String)) -> Screen<'_
         std::future::ready(said)
     }));
     let dir = tempfile::tempdir().expect("a folder");
-    let usual = "http://127.0.0.1:1".parse().expect("an address");
-    let config = ClientConfig::new(usual, dir.path().to_owned());
+    before(&KnownServers::in_dir(dir.path()), &host);
+    let servers = Servers::new(
+        told.map(|t| t.parse().expect("an address")),
+        dir.path().into(),
+    );
     let handle = rt.handle().clone();
     let (form, cx) =
-        cx.add_window_view(|window, cx| SignIn::new(handle, config, None, None, window, cx));
+        cx.add_window_view(|window, cx| SignIn::new(handle, servers, None, None, window, cx));
     // Only a window in front hears of a field being left.
     cx.update(|window, _| window.activate_window());
-    let mut screen = Screen {
+    Screen {
         form,
         cx,
         rt,
         asked,
         host,
-        _dir: dir,
-    };
-    screen.press("Have an invite? Create an account");
-    screen
+        dir,
+    }
 }
 
 impl Screen<'_> {
@@ -325,7 +341,7 @@ fn a_changed_server_is_asked_nothing_while_joining(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn a_passkey_is_offered_once_the_server_field_is_left(cx: &mut TestAppContext) {
-    const OFFER: &str = "Sign in with a passkey";
+    const OFFER: &str = "Use a passkey";
     let mut s = open(cx, with_passkeys);
     s.press("Already have an account? Sign in");
     let server = format!("http://{}", s.host);
@@ -338,6 +354,88 @@ fn a_passkey_is_offered_once_the_server_field_is_left(cx: &mut TestAppContext) {
     assert_eq!(s.paths(), ["/v1/sign-in"]);
     s.press("Have an invite? Create an account");
     assert!(!s.says(OFFER), "joining has its own way in");
+}
+
+/// Resting is enough: the button comes without leaving the field.
+#[gpui::test]
+fn a_server_is_asked_about_passkeys_once_its_address_is_typed(cx: &mut TestAppContext) {
+    const OFFER: &str = "Use a passkey";
+    let mut s = open(cx, with_passkeys);
+    s.press("Already have an account? Sign in");
+    let rest = |s: &mut Screen<'_>| {
+        s.cx.executor().advance_clock(Duration::from_secs(1));
+        run_jobs(&s.rt, s.cx);
+    };
+    let host = s.host.clone();
+    s.cx.simulate_keystrokes("cmd-a");
+    // Up to `127.0.0`, which would be read as another address.
+    let half = host.find(".1:").expect("this computer's");
+    s.cx.simulate_input(&host[..half]);
+    rest(&mut s);
+    assert_eq!(s.paths(), Vec::<String>::new(), "half an address");
+    s.cx.simulate_input(&host[half..]);
+    s.cx.executor().advance_clock(Duration::from_secs(1));
+    assert!(s.until_it_says(OFFER));
+    assert_eq!(s.paths(), ["/v1/sign-in"], "once");
+    // Another address, and back: the old answer is gone.
+    s.cx.simulate_input("9");
+    assert!(!s.says(OFFER));
+    s.cx.simulate_keystrokes("backspace");
+    assert!(!s.says(OFFER), "asked anew");
+    s.cx.executor().advance_clock(Duration::from_secs(1));
+    assert!(s.until_it_says(OFFER));
+}
+
+/// The code step offers it too, and nothing of the password is kept for it.
+#[gpui::test]
+fn a_passkey_takes_the_place_of_the_two_step_code(cx: &mut TestAppContext) {
+    const INSTEAD: &str = "Use a passkey instead";
+    let mut s = open(cx, |path| match path {
+        "/v1/sessions" => {
+            let code = r#"{"error":{"code":"two_factor_required","message":"code"}}"#;
+            (401, code.into())
+        }
+        _ => with_passkeys(path),
+    });
+    let host = s.host.clone();
+    signing_in_at(&mut s, &host);
+    s.cx.simulate_keystrokes("enter");
+    assert!(s.until_it_says("Two-step sign-in"));
+    assert!(s.until_it_says(INSTEAD));
+    s.press(INSTEAD);
+    let held = (s.form).read_with(s.cx, |form, cx| form.password.read(cx).text().to_owned());
+    assert_eq!(held, "");
+    // This server makes no page, so it's back at the password, saying why.
+    assert!(run_jobs_until(&s.rt, s.cx, |cx| {
+        !a11y_tree::tree(cx).with_role("Alert").is_empty()
+    }));
+    assert_eq!(s.fields(), ["Server", "Username", "Password"]);
+    assert!(
+        s.paths().iter().any(|p| p.contains("passkey")),
+        "{:?}",
+        s.paths()
+    );
+}
+
+/// Escape and Back leave the code step as they did, and a server without passkeys offers
+/// none there.
+#[gpui::test]
+fn without_passkeys_the_code_step_is_as_it_was(cx: &mut TestAppContext) {
+    let mut s = open(cx, |path| match path {
+        "/v1/sessions" => {
+            let code = r#"{"error":{"code":"two_factor_required","message":"code"}}"#;
+            (401, code.into())
+        }
+        _ => board_games(path),
+    });
+    let host = s.host.clone();
+    signing_in_at(&mut s, &host);
+    s.cx.simulate_keystrokes("enter");
+    assert!(s.until_it_says("Two-step sign-in"));
+    run_jobs(&s.rt, s.cx);
+    assert!(!s.says("passkey"));
+    s.cx.simulate_keystrokes("escape");
+    assert_eq!(s.fields(), ["Server", "Username", "Password"]);
 }
 
 /// The sign-in form with `server` typed over what its field had, and an account.
@@ -399,4 +497,226 @@ fn joining_takes_a_servers_name_alone_too(cx: &mut TestAppContext) {
     s.cx.simulate_input(&host);
     s.cx.simulate_keystrokes("enter");
     assert!(s.until_it_says("Join Board game club"));
+}
+
+/// What the server's field holds.
+fn server_typed(s: &mut Screen<'_>) -> String {
+    (s.form).read_with(s.cx, |form, cx| form.server.read(cx).text().to_owned())
+}
+
+/// The label of what has the keys.
+fn on(s: &mut Screen<'_>) -> Option<String> {
+    let tree = s.tree();
+    let on = (tree.nodes.iter()).find(|n| Some(&n.key) == tree.focus.as_ref());
+    on.and_then(|n| n.label.clone())
+}
+
+fn used(known: &KnownServers, server: &str) {
+    known
+        .used(&server.parse().expect("an address"))
+        .expect("kept");
+}
+
+/// Nobody's address is filled in, and where one comes from is said.
+#[gpui::test]
+fn at_the_very_first_start_the_server_is_empty(cx: &mut TestAppContext) {
+    let mut s = open_after(cx, board_games, None, |_, _| {});
+    assert_eq!(server_typed(&mut s), "");
+    assert_eq!(
+        on(&mut s).as_deref(),
+        Some("Server"),
+        "the first thing to say"
+    );
+    assert!(s.says("An invite link brings its server with it."));
+    assert!(!s.says("Your servers"), "there are none");
+    run_jobs(&s.rt, s.cx);
+    assert_eq!(s.paths(), Vec::<String>::new());
+
+    // Joining: only the link is asked for, and it brings the server.
+    s.press("Have an invite? Create an account");
+    assert_eq!(s.fields(), [LINK]);
+    let link = format!("http://{}/i/yapp_i_abcdefghijkl", s.host);
+    s.cx.simulate_input(&link);
+    assert_eq!(server_typed(&mut s), format!("http://{}", s.host));
+    s.cx.simulate_keystrokes("enter");
+    assert!(s.until_it_says("Join Board game club"));
+}
+
+/// Only a code, with no server yet: then it has to be said.
+#[gpui::test]
+fn a_code_alone_at_the_first_start_asks_for_the_server(cx: &mut TestAppContext) {
+    let mut s = open_after(cx, board_games, None, |_, _| {});
+    s.press("Have an invite? Create an account");
+    s.cx.simulate_input("yapp_i_abcdefghijkl");
+    assert_eq!(s.fields(), [LINK, "Server"]);
+}
+
+#[gpui::test]
+fn the_servers_used_before_are_offered_by_keyboard(cx: &mut TestAppContext) {
+    let mut s = open_after(cx, with_passkeys, None, |known, _| {
+        used(known, "https://old.example.org");
+        used(known, "https://chat.example.org");
+    });
+    assert_eq!(
+        server_typed(&mut s),
+        "https://chat.example.org",
+        "the last used"
+    );
+    assert_eq!(
+        on(&mut s).as_deref(),
+        Some("Username"),
+        "it's known already"
+    );
+    assert!(!s.says("An invite link brings"));
+    s.press("Your servers");
+    let offered = |s: &mut Screen<'_>| {
+        let tree = s.tree();
+        let rows = tree.nodes.iter().filter(|n| n.role.starts_with("MenuItem"));
+        rows.filter_map(|n| n.label.clone()).collect::<Vec<_>>()
+    };
+    assert_eq!(
+        offered(&mut s),
+        [
+            "chat.example.org",
+            "old.example.org",
+            "Forget chat.example.org"
+        ]
+    );
+    s.cx.simulate_keystrokes("down down enter");
+    assert_eq!(server_typed(&mut s), "https://old.example.org");
+    assert_eq!(
+        on(&mut s).as_deref(),
+        Some("Your servers"),
+        "the keys are back"
+    );
+    assert_eq!(offered(&mut s), Vec::<String>::new());
+
+    // Escape leaves everything.
+    s.press("Your servers");
+    s.cx.simulate_keystrokes("escape");
+    assert_eq!(server_typed(&mut s), "https://old.example.org");
+}
+
+#[gpui::test]
+fn a_server_can_be_forgotten(cx: &mut TestAppContext) {
+    let mut s = open_after(cx, board_games, None, |known, _| {
+        used(known, "https://old.example.org");
+        used(known, "https://chat.example.org");
+    });
+    let kept = |s: &Screen<'_>| {
+        let list = KnownServers::in_dir(s.dir.path()).list();
+        list.into_iter()
+            .map(|k| k.address.to_string())
+            .collect::<Vec<_>>()
+    };
+    s.press("Your servers");
+    s.cx.simulate_keystrokes("end enter");
+    assert_eq!(kept(&s), ["https://old.example.org/"]);
+    assert_eq!(
+        server_typed(&mut s),
+        "https://old.example.org",
+        "the next one"
+    );
+    assert_eq!(on(&mut s).as_deref(), Some("Server"));
+    s.press("Your servers");
+    s.cx.simulate_keystrokes("end enter");
+    assert_eq!(kept(&s), Vec::<String>::new());
+    assert_eq!(server_typed(&mut s), "");
+    assert!(!s.says("Your servers"));
+    assert!(
+        s.says("An invite link brings its server with it."),
+        "as at first"
+    );
+}
+
+/// A server that isn't in the list has nothing to forget.
+#[gpui::test]
+fn only_a_server_in_the_list_can_be_forgotten(cx: &mut TestAppContext) {
+    let mut s = open_after(
+        cx,
+        board_games,
+        Some("https://told.example.org"),
+        |known, _| {
+            used(known, "https://chat.example.org");
+        },
+    );
+    assert_eq!(
+        server_typed(&mut s),
+        "https://told.example.org",
+        "YAPP_SERVER decides"
+    );
+    s.press("Your servers");
+    assert!(s.says("chat.example.org"));
+    assert!(!s.says("Forget"));
+}
+
+/// Where a passkey was used on this computer it comes first, and nothing is typed.
+#[gpui::test]
+fn a_passkey_used_here_comes_first(cx: &mut TestAppContext) {
+    let mut s = open_after(cx, with_passkeys, None, |known, host| {
+        let server = format!("http://{host}").parse().expect("an address");
+        known.set_passkey(&server, true).expect("kept");
+    });
+    assert_eq!(on(&mut s).as_deref(), Some("Sign in with a passkey"));
+    assert_eq!(s.fields(), ["Server"]);
+    s.press("Use your password");
+    assert_eq!(s.fields(), ["Server", "Username", "Password"]);
+    assert_eq!(on(&mut s).as_deref(), Some("Username"));
+    assert!(
+        s.until_it_says("Use a passkey"),
+        "beside Sign in, as elsewhere"
+    );
+    assert!(!s.says("Sign in with a passkey"));
+
+    // Another server has none, and the way back leads to the password too.
+    let host = s.host.clone();
+    s.press("Have an invite? Create an account");
+    s.press("Already have an account? Sign in");
+    assert_eq!(s.fields(), ["Server", "Username", "Password"]);
+    s.cx.simulate_keystrokes("cmd-a");
+    s.cx.simulate_input("https://chat.example.org");
+    assert_eq!(s.fields(), ["Server", "Username", "Password"]);
+    assert_ne!(server_typed(&mut s), host);
+}
+
+/// Whatever goes wrong with it, the password form is there, with why.
+#[gpui::test]
+fn a_passkey_that_doesnt_work_leads_to_the_password(cx: &mut TestAppContext) {
+    let mut s = open_after(cx, with_passkeys, None, |known, host| {
+        let server = format!("http://{host}").parse().expect("an address");
+        known.set_passkey(&server, true).expect("kept");
+    });
+    // Enter in the server's field goes on with the main button too.
+    s.press("Sign in with a passkey");
+    assert!(run_jobs_until(&s.rt, s.cx, |cx| {
+        !a11y_tree::tree(cx).with_role("Alert").is_empty()
+    }));
+    assert!(
+        s.paths().iter().any(|p| p == "/v1/passkeys/pages"),
+        "{:?}",
+        s.paths()
+    );
+    assert_eq!(s.fields(), ["Server", "Username", "Password"]);
+    assert_eq!(on(&mut s).as_deref(), Some("Username"));
+}
+
+/// All of it can be read and pressed in the smallest window, whatever it has to say.
+#[gpui::test]
+fn every_way_in_fits_the_smallest_window(cx: &mut TestAppContext) {
+    let mut s = open_after(cx, with_passkeys, None, |_, _| {});
+    let window = gpui::size(gpui::px(crate::NARROWEST_WINDOW), gpui::px(400.0));
+    s.cx.simulate_resize(window);
+    let fits = |s: &mut Screen<'_>, what: &str| {
+        s.cx.run_until_parked();
+        let form = s.cx.debug_bounds("sign-in").expect("the form");
+        assert!(
+            form.top() >= gpui::px(0.0) && form.bottom() <= window.height,
+            "{what}: {form:?}"
+        );
+    };
+    fits(&mut s, "the first start");
+    (s.form).update(s.cx, |form, cx| {
+        form.fail("Wrong username or password.".into(), cx)
+    });
+    fits(&mut s, "with what went wrong");
 }

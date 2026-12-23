@@ -181,7 +181,7 @@ impl SettingsTab {
             SettingsTab::Privacy => "Who can message you or ask to be friends, and crash reports.",
             SettingsTab::Invites => "Invite links that let people join this server.",
             SettingsTab::RateLimits => "Who ran into this server's limits lately.",
-            SettingsTab::About => "This version of YAPP, the server it talks to, and updates.",
+            SettingsTab::About => "New versions, this one, and the server it talks to.",
         }
     }
 
@@ -203,7 +203,7 @@ impl SettingsTab {
             SettingsTab::Privacy => "Privacy",
             SettingsTab::Invites => "Invites",
             SettingsTab::RateLimits => "Rate limits",
-            SettingsTab::About => "About",
+            SettingsTab::About => "About and updates",
         }
     }
 }
@@ -216,7 +216,7 @@ pub enum SettingsEvent {
     Confirm(Confirmation),
     /// Restart into the update that's in place (the shell keeps the drafts first).
     RestartToUpdate,
-    /// Show this version's notes again (Settings › About).
+    /// Show this version's notes again (Settings › About and updates).
     WhatsNew,
     /// Deleting the account was asked for: the server ends this session as it answers,
     /// so the shell waits for that answer before signing out.
@@ -290,7 +290,7 @@ pub struct SettingsPanel {
     /// Your AI tokens (`None` only in tests that leave it out). Its tab shows once the
     /// server has something to show ([`ai_tools::mine::AiToolsPage::offered`]).
     ai_tools: Option<Entity<ai_tools::mine::AiToolsPage>>,
-    /// The app's updater, for About (none in tests).
+    /// The app's updater, for About and updates (none in most tests).
     updates: Option<Entity<crate::updates::Updates>>,
     _subs: Vec<Subscription>,
     _tasks: Vec<Task<()>>,

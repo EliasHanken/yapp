@@ -18,6 +18,7 @@ use gpui::{
 use yapp_client_core::{ClientError, ClientHandle};
 use yapp_protocol::invite::AppInvite;
 
+use super::server_field::INVITE_BRINGS_IT;
 use super::username::suggested;
 use super::{Mode, SignIn, address};
 use crate::errors;
@@ -104,9 +105,14 @@ impl SignIn {
     }
 
     /// Whether the server's field is shown in place of its line: asked for, or there's
-    /// no address to say.
+    /// no address to say. Not before there's a link either: that one brings it.
     pub(super) fn server_shown(&self, cx: &gpui::App) -> bool {
-        self.server_open || self.server_typed(cx).is_err()
+        self.server_open || (self.server_typed(cx).is_err() && !self.link_to_come(cx))
+    }
+
+    /// Neither a link yet nor a server, as at the very first start.
+    fn link_to_come(&self, cx: &gpui::App) -> bool {
+        [&self.server, &self.invite].map(|i| i.read(cx).text().trim().is_empty()) == [true, true]
     }
 
     /// Whether the username's field is shown in place of its line: asked for, or the
@@ -178,8 +184,8 @@ impl SignIn {
             Err(why) => return self.fail(why.to_string(), cx),
         };
         let host = host_of(&server);
-        let current = host_of(&self.config.server_origin);
-        let known = host == current;
+        let current = self.usual.as_ref().map(host_of);
+        let known = current.as_deref() == Some(host.as_str());
         let invite = AppInvite {
             origin: address(&server),
             host,
@@ -217,7 +223,7 @@ impl SignIn {
                     Answer::Place(name) => this.arrive(name, window, cx),
                     Answer::Not(why) => this.fail(why, cx),
                     Answer::SignIn => {
-                        if let Some(fill) = form_fill(&invite, false, known, &current) {
+                        if let Some(fill) = form_fill(&invite, false, known, current.as_deref()) {
                             this.use_invite(&fill, window, cx)
                         }
                     }
@@ -282,9 +288,11 @@ impl SignIn {
 
     /// The server: its field, or a line that says it.
     fn render_server(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+        if self.link_to_come(cx) && !self.server_open {
+            return said("join-server", INVITE_BRINGS_IT.into(), &self.theme).into_any_element();
+        }
         if self.server_shown(cx) {
-            let field = form::field("Server", &self.server, &self.theme, window, cx);
-            return field.into_any_element();
+            return self.render_server_field(window, cx);
         }
         self.render_server_line("Server: ", cx)
     }

@@ -11,10 +11,8 @@ pub struct Content {
     /// The text as sent (mentions are `@username` in it already).
     pub text: String,
     pub gif: bool,
-    /// Files sent with it, stickers included.
-    pub files: usize,
-    /// It is a sticker.
-    pub sticker: bool,
+    /// The files sent with it, stickers included, in words (`files_said`).
+    pub files: Option<String>,
 }
 
 /// Where a message was written, as a notification names it.
@@ -60,11 +58,11 @@ pub fn body(content: &Content, mentions_you: bool, previews: bool) -> String {
         return cut(&line, PREVIEW_MAX);
     }
     match content {
-        Content { sticker: true, .. } => "Sticker".to_owned(),
         Content { gif: true, .. } => "GIF".to_owned(),
-        Content { files: 1, .. } => "1 file".to_owned(),
-        Content { files: 0, .. } => "New message".to_owned(),
-        Content { files, .. } => format!("{files} files"),
+        Content {
+            files: Some(files), ..
+        } => files.clone(),
+        Content { files: None, .. } => "New message".to_owned(),
     }
 }
 
@@ -190,22 +188,13 @@ mod tests {
             ..Content::default()
         };
         assert_eq!(body(&gif, false, true), "GIF");
-        let one = Content {
-            files: 1,
+        let photo = Content {
+            files: Some("Photo".into()),
             ..Content::default()
         };
-        assert_eq!(body(&one, false, true), "1 file");
-        let three = Content {
-            files: 3,
-            ..Content::default()
-        };
-        assert_eq!(body(&three, false, true), "3 files");
-        let sticker = Content {
-            files: 1,
-            sticker: true,
-            ..Content::default()
-        };
-        assert_eq!(body(&sticker, false, true), "Sticker");
+        assert_eq!(body(&photo, false, true), "Photo");
+        assert_eq!(body(&photo, false, false), "New message", "previews off");
+        assert_eq!(body(&photo, true, false), "Mentioned you");
         assert_eq!(body(&says("  "), false, true), "New message");
     }
 
@@ -213,7 +202,7 @@ mod tests {
     fn with_previews_off_nothing_the_message_says_shows() {
         let secret = Content {
             text: "the launch code is 1234".into(),
-            files: 2,
+            files: Some("salaries 2027.xlsx".into()),
             ..Content::default()
         };
         assert_eq!(body(&secret, false, false), "New message");
