@@ -14,13 +14,13 @@ use gpui::{
     ParentElement as _, Role, SharedString, StatefulInteractiveElement as _, Styled as _, Window,
     div, prelude::FluentBuilder as _, px,
 };
-use yapp_client_core::call::{CallState, ShareFrame};
-use yapp_domain::{ChannelId, ChannelUse, UserId};
+use yapp_client_core::call::ShareFrame;
+use yapp_domain::{ChannelId, UserId};
 use yapp_protocol::http::VoiceStateDto;
 
 use crate::call_button;
 use crate::lit_faces::Face;
-use crate::share::share_button;
+use crate::share::share_action;
 use crate::share_video::Fit;
 use crate::shell::Shell;
 use crate::theme::Theme;
@@ -275,14 +275,8 @@ impl Shell {
 
     /// Share your screen, or stop: the call's own button, here too.
     fn render_card_share(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let share = self.client.screen_share();
-        let action = share_button(
-            self.client.call_state() == CallState::Connected
-                && self.client.may_here(ChannelUse::Share),
-            &share,
-            &self.client.share_support().picking,
-        )?;
-        let button = call_button::screen(&share)
+        let action = share_action(&self.client)?;
+        let button = call_button::screen(&self.client.screen_share())
             .build("live-call-share", None, &self.theme)
             .on_click(cx.listener(move |this, _, window, cx| {
                 cx.stop_propagation();

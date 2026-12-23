@@ -11,7 +11,8 @@ use tokio::sync::mpsc;
 use super::camera_ask::is_wanted;
 use super::{
     CallCommand, CallEngine, CallState, CameraAsk, CameraError, CameraSetup, CameraStop,
-    ChosenCamera, PreviewOf, ScreenShare, ShareFrame, ShareStarted, ShareTarget, YourCamera,
+    ChosenCamera, MicrophoneState, PreviewOf, ScreenShare, ShareFrame, ShareStarted, ShareTarget,
+    YourCamera, microphone,
 };
 use crate::client::{ClientEvent, ClientHandle};
 
@@ -49,6 +50,16 @@ impl ClientHandle {
         calls.set_state(CallState::Connected);
         calls.set_received_cameras(cameras);
         calls.set_camera(camera);
+    }
+
+    /// The connection of the call you're in is `state` now.
+    pub fn pretend_call_state(&self, state: CallState) {
+        self.shared.calls.set_state(state);
+    }
+
+    /// Your microphone in the call you're in is `state` now.
+    pub fn pretend_microphone(&self, state: MicrophoneState) {
+        microphone::set(&self.shared, state);
     }
 
     /// What a preview's picture would show now, for one made up in a test.

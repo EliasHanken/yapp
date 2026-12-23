@@ -47,31 +47,69 @@ impl CallButton {
     }
 }
 
-/// Your microphone. Deafened, nobody hears you either, so it's cut off too; `unheard` is
-/// what else keeps you from being heard, in words.
-pub(crate) fn microphone(choice: VoiceChoice, unheard: Option<String>) -> CallButton {
-    let cut_off = |hint: SharedString| CallButton::new(Icon::Muted, "Mute", hint, Look::CutOff);
-    if let Some(why) = unheard {
-        return cut_off(why.into());
-    }
-    match (choice.self_deaf, choice.self_mute) {
-        (true, _) => cut_off("Unmute, and hear people again".into()),
-        (false, true) => cut_off("Unmute".into()),
-        (false, false) => CallButton::new(Icon::Mic, "Mute", "Mute", Look::Rest),
+/// What keeps you unheard besides your own mute and deafen.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Unheard {
+    /// Why, in whole sentences.
+    pub why: String,
+    /// It mutes you as well (a moderator, or your role), so your own mute says no more.
+    pub mutes_you: bool,
+}
+
+/// What a press on your microphone does.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum MicrophonePress {
+    Mute,
+    Unmute,
+    /// Hear the call and be heard again.
+    UnmuteAndHear,
+    /// Hear the call again, muted.
+    HearMuted,
+    Nothing,
+}
+
+/// While something else keeps you `unheard`, a press never opens the microphone: it would be
+/// live the moment that's over, without you seeing it.
+pub(crate) fn press_microphone(choice: VoiceChoice, unheard: bool) -> MicrophonePress {
+    match (unheard, choice.self_deaf, choice.self_mute) {
+        (_, false, false) => MicrophonePress::Mute,
+        (false, false, true) => MicrophonePress::Unmute,
+        (false, true, _) => MicrophonePress::UnmuteAndHear,
+        (true, true, _) => MicrophonePress::HearMuted,
+        (true, false, true) => MicrophonePress::Nothing,
     }
 }
 
-/// Your headphones: whether you hear the call.
-pub(crate) fn headphones(deaf: bool) -> CallButton {
-    match deaf {
-        true => CallButton::new(
-            Icon::Deafen,
-            "Deafen",
-            "Hear people again, and be heard",
-            Look::CutOff,
-        ),
-        false => CallButton::new(Icon::Listening, "Deafen", "Deafen", Look::Rest),
-    }
+/// Your microphone. Deafened, nobody hears you either, so it's cut off too.
+pub(crate) fn microphone(choice: VoiceChoice, unheard: Option<&Unheard>) -> CallButton {
+    let cut_off = |hint: SharedString| CallButton::new(Icon::Muted, "Mute", hint, Look::CutOff);
+    let press = press_microphone(choice, unheard.is_some());
+    let Some(Unheard { why, mutes_you }) = unheard else {
+        return match press {
+            MicrophonePress::Mute => CallButton::new(Icon::Mic, "Mute", "Mute", Look::Rest),
+            MicrophonePress::UnmuteAndHear => cut_off("Unmute, and hear people again".into()),
+            _ => cut_off("Unmute".into()),
+        };
+    };
+    cut_off(match press {
+        MicrophonePress::Mute => format!("{why} Press to stay muted.").into(),
+        MicrophonePress::HearMuted => {
+            format!("You're deafened. {why} Press to hear people again and stay muted.").into()
+        }
+        _ if *mutes_you => why.clone().into(),
+        _ => format!("You're muted. {why}").into(),
+    })
+}
+
+/// Your headphones: whether you hear the call. `heard` is whether people hear you too once
+/// you're not deafened.
+pub(crate) fn headphones(deaf: bool, heard: bool) -> CallButton {
+    let hint = match (deaf, heard) {
+        (false, _) => return CallButton::new(Icon::Listening, "Deafen", "Deafen", Look::Rest),
+        (true, true) => "Hear people again, and be heard",
+        (true, false) => "Hear people again",
+    };
+    CallButton::new(Icon::Deafen, "Deafen", hint, Look::CutOff)
 }
 
 /// Your camera. No line through it at rest: a line means muted or deafened.
@@ -171,12 +209,59 @@ mod tests {
             let got = shows(microphone(choice(mute, deaf), None));
             assert_eq!(got, (Icon::Muted, Look::CutOff, hint.into()));
         }
-        let held = microphone(choice(false, false), Some("Muted by a moderator".into()));
-        let held = shows(held);
+    }
+
+    #[test]
+    fn unheard_the_microphone_says_whether_youre_muted_too_and_a_press_never_opens_it() {
+        let because = |why: &str, mutes_you| Unheard {
+            why: why.into(),
+            mutes_you,
+        };
+        let lost = because("Your microphone is coming back.", false);
+        let held = because("Muted by a moderator.", true);
+        let deafened = "You're deafened. Your microphone is coming back. \
+            Press to hear people again and stay muted.";
+        for (mute, deaf, unheard, hint, press) in [
+            (
+                false,
+                false,
+                &lost,
+                "Your microphone is coming back. Press to stay muted.",
+                MicrophonePress::Mute,
+            ),
+            (
+                true,
+                false,
+                &lost,
+                "You're muted. Your microphone is coming back.",
+                MicrophonePress::Nothing,
+            ),
+            (false, true, &lost, deafened, MicrophonePress::HearMuted),
+            (true, true, &lost, deafened, MicrophonePress::HearMuted),
+            (
+                true,
+                false,
+                &held,
+                "Muted by a moderator.",
+                MicrophonePress::Nothing,
+            ),
+        ] {
+            let choice = choice(mute, deaf);
+            let button = microphone(choice, Some(unheard));
+            assert_eq!((button.glyph, button.look), (Icon::Muted, Look::CutOff));
+            assert_eq!(button.hint, hint);
+            assert_eq!(press_microphone(choice, true), press);
+        }
+    }
+
+    #[test]
+    fn the_headphones_promise_to_be_heard_only_when_you_will_be() {
         assert_eq!(
-            held,
-            (Icon::Muted, Look::CutOff, "Muted by a moderator".into())
+            headphones(true, true).hint,
+            "Hear people again, and be heard"
         );
+        assert_eq!(headphones(true, false).hint, "Hear people again");
+        assert_eq!(headphones(false, false).hint, "Deafen");
     }
 
     #[test]

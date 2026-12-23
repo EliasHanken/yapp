@@ -24,7 +24,7 @@ use crate::icons::{Icon, icon};
 use crate::shell::Shell;
 use crate::small_moves;
 use crate::theme::Theme;
-use crate::voice::{mute_mark, speaking_ring};
+use crate::voice::speaking_ring;
 use crate::watching::ShareTile;
 
 mod ringing;
@@ -445,7 +445,7 @@ impl Shell {
                 ghost: false,
                 // Only yours: a big call would be full of red.
                 cut_off: (state.user_id == self.client.user_id())
-                    .then(|| mute_mark(state))
+                    .then(|| self.mark_in_call(state))
                     .flatten(),
             };
             let who = tile.person.id;

@@ -3,9 +3,9 @@
 use std::sync::Arc;
 
 use gpui::{TestAppContext, px, size};
-use yapp_client_core::call::YourCamera;
 #[cfg(unix)]
 use yapp_client_core::call::YourTerminal;
+use yapp_client_core::call::{CallState, MicrophoneState, YourCamera};
 use yapp_client_core::{HeldBack, VoiceChoice};
 use yapp_domain::{ChannelMedium, ChannelUse, Role};
 use yapp_protocol::http::VoiceStateDto;
@@ -14,6 +14,8 @@ use yapp_protocol::voice_host::HeldBackBy;
 use crate::a11y_tree::{A11yTree, tree};
 use crate::camera::CameraAction;
 use crate::camera_view::shell_tests::OneCamera;
+use crate::icons::Icon;
+use crate::palette::Here;
 use crate::shell_fixture::{Opened, not_for_you, open, workspace};
 
 /// You alone in the open lounge's call, your camera being `camera`.
@@ -100,6 +102,118 @@ fn the_microphone_gives_both_back_while_deafened(cx: &mut TestAppContext) {
     };
     // Offline it can't be told; it's kept as what you asked for.
     assert!(o.until(move |s| s.client.voice_louder_not_told() == Some(open)));
+}
+
+#[gpui::test]
+fn the_palette_offers_a_share_only_where_your_role_may(cx: &mut TestAppContext) {
+    let mut o = in_call(cx, YourCamera::Off);
+    let _call = o.shell(|s, _, _| {
+        let engine = Arc::new(OneCamera::that_shares());
+        s.client.pretend_engine(engine)
+    });
+    let offered =
+        |o: &mut Opened<'_>| o.shell(|s, _, cx| Here::now(&s.client, None, &[], cx).may_share);
+    assert!(offered(&mut o));
+    o.shell(|s, _, _| {
+        let (home, lounge) = (s.workspaces[0].id, s.channel.expect("the lounge"));
+        (s.client).pretend_access(home, lounge, not_for_you(ChannelUse::Share));
+    });
+    assert!(!offered(&mut o));
+}
+
+/// Your microphone's hint, the same in the call's bar and the voice bar.
+fn microphone_says(o: &mut Opened<'_>) -> String {
+    let tree = tree(o.cx);
+    let buttons = tree.with_role("Button").into_iter();
+    let hints: Vec<_> = buttons
+        .filter(|b| b.label.as_deref() == Some("Mute"))
+        .map(|b| b.description.clone().unwrap_or_default())
+        .collect();
+    assert_eq!(hints.len(), 2, "the call's bar and the voice bar");
+    assert_eq!(hints[0], hints[1]);
+    hints[0].clone()
+}
+
+/// What takes your microphone away in a call, and what gives it back.
+const GONE: [(CallState, MicrophoneState); 5] = [
+    (CallState::Connected, MicrophoneState::GettingBack),
+    (CallState::Connected, MicrophoneState::Lost),
+    (CallState::Connected, MicrophoneState::NotAllowed),
+    (CallState::NoDevices, MicrophoneState::InTheCall),
+    (CallState::Unavailable, MicrophoneState::InTheCall),
+];
+
+/// `press` your microphone while it's gone, having been `mute`d and `deaf`ened; then it's back.
+/// Whether you're muted then, and what you asked for that couldn't be told offline.
+fn pressed_while_gone(
+    cx: &mut TestAppContext,
+    (call, microphone): (CallState, MicrophoneState),
+    (mute, deaf): (bool, bool),
+) -> (VoiceChoice, Option<VoiceChoice>) {
+    let mut o = in_call(cx, YourCamera::Off);
+    seated(&mut o, mute, deaf);
+    o.shell(|s, _, cx| {
+        s.client.pretend_call_state(call);
+        s.client.pretend_microphone(microphone);
+        s.toggle_microphone(cx);
+    });
+    o.run_jobs();
+    o.shell(|s, _, _| {
+        s.client.pretend_call_state(CallState::Connected);
+        s.client.pretend_microphone(MicrophoneState::InTheCall);
+        (s.client.voice_choice(), s.client.voice_louder_not_told())
+    })
+}
+
+#[gpui::test]
+fn muted_a_press_while_the_microphone_is_gone_leaves_you_muted(cx: &mut TestAppContext) {
+    for gone in GONE {
+        let (now, asked) = pressed_while_gone(cx, gone, (true, false));
+        assert!(now.self_mute, "{gone:?}");
+        assert_eq!(asked, None, "{gone:?}: nobody asked to be heard");
+    }
+}
+
+#[gpui::test]
+fn open_a_press_while_the_microphone_is_gone_mutes_you(cx: &mut TestAppContext) {
+    for gone in GONE {
+        let (now, asked) = pressed_while_gone(cx, gone, (false, false));
+        assert!(now.self_mute && asked.is_none(), "{gone:?}");
+    }
+}
+
+#[gpui::test]
+fn deafened_a_press_while_the_microphone_is_gone_only_lets_you_hear(cx: &mut TestAppContext) {
+    let only_hear = VoiceChoice {
+        self_mute: true,
+        self_deaf: false,
+    };
+    for gone in GONE {
+        let (now, asked) = pressed_while_gone(cx, gone, (false, true));
+        assert!(now.self_mute, "{gone:?}");
+        assert_eq!(asked, Some(only_hear), "{gone:?}");
+    }
+}
+
+#[gpui::test]
+fn the_microphone_says_its_gone_and_whether_youre_muted_too(cx: &mut TestAppContext) {
+    let mut o = in_call(cx, YourCamera::Off);
+    o.shell(|s, _, cx| {
+        s.client.pretend_microphone(MicrophoneState::GettingBack);
+        cx.notify();
+    });
+    let open = "Your microphone is coming back. Press to stay muted.";
+    assert_eq!(microphone_says(&mut o), open);
+    seated(&mut o, true, false);
+    let muted = "You're muted. Your microphone is coming back.";
+    assert_eq!(microphone_says(&mut o), muted);
+    // A computer without one.
+    o.shell(|s, _, cx| {
+        s.client.pretend_call_state(CallState::NoDevices);
+        cx.notify();
+    });
+    let none = "You're muted. Your microphone is unavailable.";
+    assert_eq!(microphone_says(&mut o), none);
 }
 
 #[gpui::test]
@@ -191,4 +305,18 @@ fn a_shared_terminal_keeps_its_button_and_a_press_stops_it(cx: &mut TestAppConte
     o.tab_to("Share a terminal");
     o.press("enter");
     assert_eq!(answers.next_answer(), Some(false));
+}
+
+#[gpui::test]
+fn your_own_tile_is_marked_while_your_microphone_is_gone(cx: &mut TestAppContext) {
+    let mut o = in_call(cx, YourCamera::Off);
+    let mut mark = |microphone| {
+        o.shell(|s, _, _| {
+            s.client.pretend_microphone(microphone);
+            let seats = s.client.voice_in(s.channel.expect("the lounge"));
+            s.mark_in_call(&seats[0])
+        })
+    };
+    assert_eq!(mark(MicrophoneState::InTheCall), None);
+    assert_eq!(mark(MicrophoneState::Lost), Some(Icon::Muted));
 }

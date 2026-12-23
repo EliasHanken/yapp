@@ -13,7 +13,8 @@ use gpui::{Context, Entity, TestAppContext, VisualTestContext, Window, px, size}
 use yapp_client_core::call::{
     AudioDeviceLists, BoxFuture, CallControls, CallEngine, CallError, CallEvents, CameraEffect,
     CameraHold, CameraLook, ChosenCamera, Connected, DeviceSelection, MediaPass, OpenCamera,
-    Picture, PretendCall, PreviewRequest, SelfView, ShareFrame, ShareFrames, YourCamera,
+    Picture, PretendCall, PreviewRequest, SelfView, ShareFrame, ShareFrames, SharePicking,
+    ShareSupport, YourCamera,
 };
 use yapp_domain::{ChannelId, ChannelMedium, UserId};
 use yapp_fixtures::{FixtureSpec, WorkspaceSpec};
@@ -37,9 +38,18 @@ pub(crate) struct OneCamera {
     frames: Arc<Mutex<Option<ShareFrames>>>,
     /// Set, it isn't closed when it's let go of, but once these are.
     slow: Arc<Mutex<Option<Vec<CameraHold>>>>,
+    /// Whether this computer can share a window or a screen too.
+    shares: bool,
 }
 
 impl OneCamera {
+    pub(crate) fn that_shares() -> Self {
+        OneCamera {
+            shares: true,
+            ..OneCamera::default()
+        }
+    }
+
     fn is_open(&self) -> bool {
         self.open.load(Ordering::SeqCst) > 0
     }
@@ -67,6 +77,14 @@ impl CallEngine for OneCamera {
 
     fn has_camera(&self) -> bool {
         true
+    }
+
+    fn share_support(&self) -> ShareSupport {
+        let mut support = ShareSupport::unavailable("Not here.");
+        if self.shares {
+            support.picking = SharePicking::List;
+        }
+        support
     }
 
     fn preview_camera(
