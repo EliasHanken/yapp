@@ -122,7 +122,20 @@ Tests feed the recorder generated sound; none opens a microphone.
 - When a recording ends by itself, Play has the keyboard, so an Enter meant for Stop sends
   nothing. One left in another channel, or in one you lost, can be deleted from anywhere:
   recording again asks.
-- A microphone that gives nothing at all for 5 seconds, not even silence, is closed.
+- The first time, macOS asks about the microphone. Until it's answered nothing opens, no call
+  goes quiet and no time runs; Stop, Escape and Delete end the wait, and so does going out of
+  sight. Allowed, it records, unless the button was let go meanwhile, as answering with the
+  mouse takes: then it asks for another press. A no is said with where to change it, as for the
+  camera. Windows and Linux have no such question: there the microphone opens or fails, and a no
+  from the system is told in the same words where we can tell it from other failures.
+- A microphone that gives nothing at all for 5 seconds, not even silence, is closed. One that
+  hangs in opening is given up after 6 seconds, or 1 second after Stop; opened, it has as long
+  again for its first sound. One that hangs in closing isn't waited for beyond 2 seconds. If
+  recording itself fails, what was said before is kept where it can be. Each time the call hears
+  you again, and a line says what happened; if you deleted it, only that the microphone didn't
+  close, if it didn't. What still opens later records nothing and is closed at once. One that
+  never closes may keep the system's microphone light on until you quit; no other recording
+  starts while one is stuck.
 - What the system ends (Quit in the Dock's menu, shutting down) can't ask first.
 
 **Slice 4 as built, where the plan left it open:**

@@ -13,7 +13,6 @@
 
 mod desk;
 mod game;
-mod server;
 mod share;
 #[cfg(test)]
 mod tests;
@@ -27,9 +26,9 @@ use yapp_bot::types::BotMemberDto;
 use yapp_bot::{Bot, Client, Interaction, Result};
 
 use crate::OfficialBot;
+use crate::kit::server::Server as _;
 use desk::Desk;
 use game::{AHEAD, Answer, Game, Person};
-use server::Server as _;
 
 pub const WHOS_IN: OfficialBot = OfficialBot {
     manifest: include_str!("whos-in.toml"),

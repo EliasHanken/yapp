@@ -13,7 +13,7 @@ use gpui::{AppContext as _, ClipboardItem, Context, Entity, EventEmitter, Subscr
 use jiff::tz::TimeZone;
 use time::OffsetDateTime;
 use yapp_client_core::{ClientError, ClientHandle};
-use yapp_domain::{AppId, InstallationId, WorkspaceId};
+use yapp_domain::{AppId, InstallationId, Power, WorkspaceId};
 use yapp_protocol::apps::{
     AppDto, AppLogEntryDto, AppLogResponse, DeveloperInstallationDto, WebhookSecretResponse,
 };
@@ -321,7 +321,7 @@ impl DeveloperPage {
             .workspaces()
             .unwrap_or_default()
             .into_iter()
-            .filter(|w| w.role.manages_channels() && !has.contains(&w.id))
+            .filter(|w| w.standing.may(Power::ManageApps) && !has.contains(&w.id))
             .map(|w| (w.id, w.name))
             .collect();
         self.set_workspaces(choices, cx);

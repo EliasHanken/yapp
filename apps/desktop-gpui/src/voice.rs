@@ -124,6 +124,9 @@ pub(crate) fn describe(name: &str, state: &VoiceStateDto) -> String {
     if state.camera {
         heard.push_str(", camera on");
     }
+    if state.terminal.is_some() {
+        heard.push_str(", sharing a terminal");
+    }
     let Some(share) = state.sharing else {
         return heard;
     };
@@ -197,7 +200,7 @@ fn not_told_line(
     })
 }
 
-fn tone_color(tone: Tone, c: &crate::theme::ThemeColors) -> gpui::Hsla {
+pub(crate) fn tone_color(tone: Tone, c: &crate::theme::ThemeColors) -> gpui::Hsla {
     match tone {
         Tone::Good => c.success,
         Tone::Quiet => c.muted,
@@ -257,7 +260,11 @@ pub(crate) fn call_line(here: bool, state: CallState, channel: &str) -> CallLine
 
 /// What the voice bar says instead while your microphone isn't in this device's call: you
 /// hear the others, and they don't hear you, whatever the mute button shows.
-fn microphone_line(here: bool, call: CallState, microphone: MicrophoneState) -> Option<CallLine> {
+pub(crate) fn microphone_line(
+    here: bool,
+    call: CallState,
+    microphone: MicrophoneState,
+) -> Option<CallLine> {
     if !here || call != CallState::Connected {
         return None;
     }
@@ -357,10 +364,7 @@ impl Shell {
         let face = self.lit_faces.note(Face::InRoom(state.user_id), face);
         // Room for the ring outside the picture, so a lit ring keeps to its own row.
         let picture = div().m(px(3.0)).child(face);
-        let label = match speaking {
-            true => format!("{}, speaking", describe(&person.display_name, state)),
-            false => describe(&person.display_name, state),
-        };
+        let label = self.describe_in_voice(&person.display_name, state, speaking);
         let marker = mute_mark(state);
         let marker_color = match state.muted_by_staff {
             true => c.warning,
@@ -424,7 +428,11 @@ impl Shell {
             .when(state.sharing.is_some(), |d| {
                 d.child(icon(Icon::Share, 13.0, c.accent_text))
             })
+            .when(state.terminal.is_some(), |d| {
+                d.child(icon(Icon::Terminal, 13.0, c.accent_text))
+            })
             .when(state.camera, |d| d.child(icon(Icon::Camera, 13.0, c.muted)))
+            .children(self.volume_sign("list", person.id, 13.0))
             .children(marker.map(|m| icon(m, 13.0, marker_color)))
             .children(self.render_person_menu(place, cx))
             .into_any_element()
@@ -451,6 +459,7 @@ impl Shell {
                         .into_any_element(),
                 )
             }
+            Face::OnCard(user) => self.render_lit_card_face(user, cx),
             Face::Yours => self.render_my_lit_face(cx),
         }
     }
@@ -814,6 +823,7 @@ mod tests {
             sharing: None,
             camera: false,
             muted_by_staff: true,
+            terminal: None,
         };
         assert_eq!(describe("Kim", &seat(false)), "Kim, muted by a moderator");
         assert_eq!(
@@ -1003,6 +1013,7 @@ mod tests {
             sharing: None,
             camera: false,
             muted_by_staff: false,
+            terminal: None,
         };
         assert_eq!(describe("Ada", &state(false, false)), "Ada");
         assert_eq!(describe("Ada", &state(true, false)), "Ada, muted");

@@ -166,7 +166,8 @@ async fn updated(ws: &mut Ws) -> MessageDto {
     .await
 }
 
-/// No news of cards comes for a while.
+/// No news of cards comes for a while. Where GitHub is to be asked, wait for that first
+/// (`until_asked`): a busy machine may take longer than this.
 async fn quiet(ws: &mut Ws) {
     let until = tokio::time::Instant::now() + QUIET;
     while let Ok(Some(Ok(Message::Text(t)))) = tokio::time::timeout_at(until, ws.next()).await {
@@ -263,6 +264,7 @@ async fn a_mistyped_or_private_link_stays_a_link_and_is_asked_about_once_a_day(p
     let mut ws = c.gateway(&alice).await;
     let gone = "https://github.com/acme/secret/issues/9";
     c.say(&alice, c.s.a_general, gone).await;
+    c.github.until_asked(1).await;
     quiet(&mut ws).await;
     c.say(&alice, c.s.a_general, gone).await;
     quiet(&mut ws).await;
@@ -276,6 +278,7 @@ async fn a_mistyped_or_private_link_stays_a_link_and_is_asked_about_once_a_day(p
     assert_eq!(c.github.asked().len(), 1);
     c.time_passes(24).await;
     c.refresh(&alice, c.s.a_general).await;
+    c.github.until_asked(2).await;
     quiet(&mut ws).await;
     assert_eq!(c.github.asked().len(), 2);
 }
@@ -511,6 +514,7 @@ async fn only_githubs_own_way_to_a_renamed_repository_is_followed(pool: PgPool) 
         let before = c.github.asked().len();
         c.say(&alice, ch, &format!("https://github.com/old/name/pull/{n}"))
             .await;
+        c.github.until_asked(before + 1).await;
         quiet(&mut ws).await;
         assert_eq!(c.github.asked()[before..], [old(n)]);
     }
@@ -520,6 +524,7 @@ async fn only_githubs_own_way_to_a_renamed_repository_is_followed(pool: PgPool) 
     let before = c.github.asked().len();
     c.say(&alice, ch, "https://github.com/old/name/pull/9")
         .await;
+    c.github.until_asked(before + 2).await;
     quiet(&mut ws).await;
     assert_eq!(c.github.asked().len() - before, 2, "once, then no more");
     assert!(elsewhere.asked().is_empty());
@@ -546,6 +551,7 @@ async fn a_broken_or_endless_answer_is_no_card(pool: PgPool) {
         )
         .await;
     }
+    c.github.until_asked(3).await;
     quiet(&mut ws).await;
     // Each once: the next try is minutes away.
     assert_eq!(c.github.asked().len(), 3);
@@ -596,6 +602,7 @@ async fn a_refusal_stops_every_request_for_a_while(pool: PgPool) {
     c.github.reply("/repos/acme/app/pulls/1", too_much);
     c.say(&alice, c.s.a_general, "https://github.com/acme/app/pull/1")
         .await;
+    c.github.until_asked(1).await;
     quiet(&mut ws).await;
     c.say(&alice, c.s.a_general, PULL).await;
     quiet(&mut ws).await;
@@ -622,13 +629,16 @@ async fn one_person_cant_use_up_everyones_requests(pool: PgPool) {
         &format!("{} {} {}", link(1), link(2), link(3)),
     )
     .await;
+    c.github.until_asked(2).await;
     quiet(&mut ws).await;
     assert_eq!(c.github.asked().len(), 2, "bob's share");
     c.say(&alice, c.s.a_general, &format!("{} {}", link(4), link(5)))
         .await;
+    c.github.until_asked(3).await;
     quiet(&mut ws).await;
     assert_eq!(c.github.asked().len(), 3, "the workspace's");
     c.say(&carol, c.s.b_general, &link(6)).await;
+    c.github.until_asked(4).await;
     quiet(&mut ws).await;
     assert_eq!(c.github.asked().len(), 4, "another workspace has its own");
 }
@@ -646,6 +656,7 @@ async fn every_request_counts_against_the_share_of_who_caused_it(pool: PgPool) {
     let link = |n: u32| format!("https://github.com/old/name/pull/{n}");
     let text = format!("{} {} {}", link(1), link(2), link(3));
     c.say(&alice, c.s.a_general, &text).await;
+    c.github.until_asked(3).await;
     quiet(&mut ws).await;
     assert_eq!(
         c.github.asked().len(),
@@ -663,6 +674,7 @@ async fn an_item_github_keeps_from_us_doesnt_stop_the_others(pool: PgPool) {
     c.github.reply("/repos/acme/app/pulls/1", blocked);
     c.say(&alice, c.s.a_general, "https://github.com/acme/app/pull/1")
         .await;
+    c.github.until_asked(1).await;
     quiet(&mut ws).await;
     c.say(&alice, c.s.a_general, PULL).await;
     assert_eq!(only(&changed(&mut ws).await.cards).number, 412);
@@ -673,6 +685,7 @@ async fn an_item_github_keeps_from_us_doesnt_stop_the_others(pool: PgPool) {
     c.github.pull(3, "Waits", "open");
     c.say(&alice, c.s.a_general, "https://github.com/acme/app/pull/2")
         .await;
+    c.github.until_asked(3).await;
     quiet(&mut ws).await;
     c.say(&alice, c.s.a_general, "https://github.com/acme/app/pull/3")
         .await;
@@ -740,11 +753,13 @@ async fn opening_a_channel_takes_nothing_from_new_links(pool: PgPool) {
         let dead = format!("{} {} {}", link(n), link(n + 1), link(n + 2));
         c.say(&bob, ch, &dead).await;
     }
+    c.github.until_asked(2).await;
     quiet(&mut ws).await;
     assert_eq!(c.github.asked().len(), 2, "bob's links have his share");
     // Opening the channel looks at what's left, with a share of its own.
     for (who, asked) in [(&alice, 4), (&alice, 4), (&bob, 5), (&bob, 5)] {
         c.refresh(who, ch).await;
+        c.github.until_asked(asked).await;
         quiet(&mut ws).await;
         assert_eq!(c.github.asked().len(), asked);
     }
@@ -765,6 +780,7 @@ async fn a_visit_uses_nothing_kept_for_new_links(pool: PgPool) {
         .with("x-ratelimit-reset", soon.unix_timestamp());
     c.github.reply("/repos/acme/app/pulls/1", few_left);
     c.say(&bob, ch, "https://github.com/acme/app/pull/1").await;
+    c.github.until_asked(1).await;
     quiet(&mut ws).await;
     c.say(&bob, ch, PULL).await;
     quiet(&mut ws).await;
@@ -790,6 +806,7 @@ async fn a_visit_looks_at_cards_before_links_without_one(pool: PgPool) {
     changed(&mut ws).await;
     let dead = "https://github.com/acme/app/pull/1 https://github.com/acme/app/pull/2";
     c.say(&bob, ch, dead).await;
+    c.github.until_asked(2).await;
     quiet(&mut ws).await;
     c.time_passes(2).await;
     c.refresh(&alice, ch).await;

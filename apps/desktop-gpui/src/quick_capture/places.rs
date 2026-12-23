@@ -259,7 +259,7 @@ mod tests {
         WorkspaceView {
             id: WorkspaceId::new(),
             name: name.into(),
-            role: yapp_domain::Role::Member,
+            standing: yapp_domain::Standing::built_in(yapp_domain::Role::Member),
             channels,
         }
     }

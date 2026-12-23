@@ -168,7 +168,8 @@ pub async fn list(
     Ok(rows.into_iter().map(HeldRow::into_dto).collect())
 }
 
-/// A held message, locked, for `actor` who may work on it: `NotFound` otherwise.
+/// A held message, locked, for `actor` who may work on it: `NotFound` otherwise, and
+/// `Forbidden` for their own and that of someone who isn't below them.
 struct Found {
     workspace: WorkspaceId,
     channel: ChannelId,
@@ -221,17 +222,22 @@ async fn find(tx: &mut PgConnection, actor: UserId, id: HeldMessageId) -> Result
         return Err(AppError::NotFound);
     };
     let workspace = WorkspaceId::from_uuid(r.0);
-    standing::ensure_may(&mut *tx, actor, workspace, Power::WorkReports)
+    let standing = standing::ensure_may(&mut *tx, actor, workspace, Power::WorkReports)
         .await
         .map_err(|e| match e {
             // Someone who can read it but not work on held messages learns nothing more.
             AppError::Forbidden => AppError::NotFound,
             e => e,
         })?;
+    let author = UserId::from_uuid(r.2);
+    let theirs = standing::level_of(&mut *tx, author, workspace).await?;
+    if author == actor || !standing.level().outranks(theirs) {
+        return Err(AppError::Forbidden);
+    }
     Ok(Found {
         workspace,
         channel: ChannelId::from_uuid(r.1),
-        author: UserId::from_uuid(r.2),
+        author,
         client_message_id: ClientMessageId::from_uuid(r.3),
         body: r.4,
         thread_root: r.5.map(MessageId::from_uuid),

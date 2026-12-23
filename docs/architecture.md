@@ -55,7 +55,7 @@ flowchart LR
 |---|---|---|---|
 | `crates/domain` | Apache-2.0 OR MIT | IDs, entities, validation rules. No IO, UI or DB. | serde, uuid, thiserror |
 | `crates/protocol` | Apache-2.0 OR MIT | Versioned wire types (HTTP DTOs, gateway frames), protocol version and features | domain, serde |
-| `crates/client-core` | Apache-2.0 OR MIT | Portable client: auth, sync engine, SQLite cache, outbox, typed state and commands for UIs | domain, protocol, tokio, rusqlite, reqwest, tokio-tungstenite |
+| `crates/client-core` | Apache-2.0 OR MIT | Portable client: auth, sync engine, SQLite cache, outbox, typed state and commands for UIs | domain, protocol, terminal, tokio, rusqlite, reqwest, tokio-tungstenite |
 | `crates/fixtures` | Apache-2.0 OR MIT | Deterministic, seeded test and benchmark data | domain |
 | `crates/app-manifest` | Apache-2.0 OR MIT | Parse and validate an app's `yapp-app.toml`; canonical JSON (ADR-0016) | domain, serde, toml, semver |
 | `crates/official-bots` | AGPL-3.0 | YAPP's own bots, and the process that runs them beside the server (`yapp-server bots`, ADR-0016 section 10) | yapp-bot, reqwest |
@@ -63,7 +63,7 @@ flowchart LR
 | `crates/terminal` | Apache-2.0 OR MIT | A shared terminal's updates, a viewer's checked copy of the screen, and the local channel between `yapp-term` and the app | serde, rustix |
 | `apps/server` | AGPL-3.0-only | HTTP API, realtime gateway, auth, authz, persistence | domain, protocol, axum, sqlx |
 | `apps/cli` | AGPL-3.0-only | Headless client for demos, tests and seeding | client-core |
-| `apps/desktop-gpui` | AGPL-3.0-only | The desktop app (GPUI) | client-core, gpui |
+| `apps/desktop-gpui` | AGPL-3.0-only | The desktop app (GPUI) | client-core, terminal (the cells it draws, and where `yapp-term` reaches the app), gpui |
 | `apps/term` | AGPL-3.0-only | `yapp-term`: passes a person's shell through and hands its screen to the app. No network, no token | terminal, alacritty_terminal |
 | `benchmarks/load` | AGPL-3.0-only | Server connection and message-rate load generator | client-core or protocol |
 

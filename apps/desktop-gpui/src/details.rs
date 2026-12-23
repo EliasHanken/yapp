@@ -1,6 +1,7 @@
-//! The details panel beside a channel: its facts as key and value (type, topic,
-//! members, notifications), then who can read it: people with their status, then the
-//! apps (`apps`). Pressing a person opens their profile card, an app its app card.
+//! The details panel beside a channel: what's going on there (`rows`, `going_on`), then
+//! who can read it: people with their status, then the apps (`apps`). Pressing a person
+//! opens their profile card, an app its app card. What kind of channel it is its icon
+//! says, and its menu what you hear from it.
 
 use gpui::{
     AnyElement, Context, FontWeight, InteractiveElement as _, IntoElement, MouseButton,
@@ -8,11 +9,11 @@ use gpui::{
     prelude::FluentBuilder as _, px,
 };
 use yapp_client_core::ClientHandle;
-use yapp_domain::{ChannelId, ChannelKind, ChannelMedium, Status};
+use yapp_client_core::cache::ChannelSummary;
+use yapp_domain::{ChannelId, ChannelKind, Status};
 use yapp_protocol::http::UserDto;
 
-use crate::channel_menu::Notify;
-use crate::icons::icon;
+use crate::icons::{Icon, icon};
 use crate::people::conversation_name;
 use crate::profile_card::Opener;
 use crate::remote::Remote;
@@ -21,11 +22,17 @@ use crate::status;
 use crate::theme::Theme;
 use crate::ui::avatar::{self, AvatarSize};
 use crate::ui::focus::reachable;
-use crate::ui::property_row::{property_list, property_row};
+use crate::ui::problem::problem;
 use crate::ui::section_label::section_label;
 use crate::voice;
 
 mod apps;
+mod going_on;
+mod rows;
+#[cfg(test)]
+mod shell_tests;
+
+pub(crate) use going_on::GoingOn;
 
 /// Who can read the open channel: fetched the first time the panel asks, and forgotten
 /// when channels or people change so the next ask fetches again.
@@ -80,19 +87,24 @@ impl ChannelMembers {
     }
 }
 
-/// The channel in words, as the panel's first line. Kinds and media this build doesn't
-/// know never reach the sidebar (client-core leaves them out); were one to, it reads as
-/// the plainest, most private channel.
-fn describe(kind: ChannelKind, medium: ChannelMedium) -> &'static str {
-    use ChannelKind::{Private, Public};
-    use ChannelMedium::{Text, Voice};
-    match (kind, medium) {
-        (Public, Text | ChannelMedium::Unknown) => "Public text channel",
-        (Private | ChannelKind::Unknown, Text | ChannelMedium::Unknown) => "Private text channel",
-        (Public, Voice) => "Public voice channel",
-        (Private | ChannelKind::Unknown, Voice) => "Private voice channel",
-        (Public, ChannelMedium::Forum) => "Public forum",
-        (Private | ChannelKind::Unknown, ChannelMedium::Forum) => "Private forum",
+/// The panel's title: what it's about.
+fn title(glyph: Option<Icon>, name: String, t: &Theme) -> AnyElement {
+    div()
+        .flex_1()
+        .min_w_0()
+        .flex()
+        .items_center()
+        .gap(Theme::space(1))
+        .children(glyph.map(|glyph| icon(glyph, 14.0, t.colors.muted)))
+        .child(div().min_w_0().truncate().child(name))
+        .into_any_element()
+}
+
+/// The heading over the people: how many of them are here now.
+fn people_here(people: usize, online: usize) -> String {
+    match online {
+        0 => format!("People · {people}"),
+        _ => format!("People · {online} of {people} online"),
     }
 }
 
@@ -128,119 +140,20 @@ fn people_and_bots(list: Vec<UserDto>) -> (Vec<UserDto>, Vec<UserDto>) {
     list.into_iter().partition(|u| !u.bot)
 }
 
-/// What notifications you get from a conversation, in words (a channel's are
-/// [`Notify::label`]).
-fn direct_notify_label(muted: bool) -> &'static str {
-    match muted {
-        true => "Nothing",
-        false => "All messages",
-    }
-}
-
-/// How many pictures the Members line shows before the count.
+/// How many pictures a voice room shows before the count.
 const STACKED: usize = 3;
 
 impl Shell {
     pub(crate) fn render_details(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let t = self.theme;
         let c = t.colors;
-        let channel = self.current_channel().cloned();
-        let mut body = div()
-            .id("details-body")
-            .flex_1()
-            .min_h_0()
-            .overflow_y_scroll()
-            .p(Theme::space(4))
-            .flex()
-            .flex_col()
-            .gap(Theme::space(4))
-            .text_size(px(t.size.body));
-        let divider = || div().h(px(1.0)).bg(c.line);
-        if let Some(ch) = channel {
-            let (client, rt) = (self.client.clone(), self.rt.clone());
-            let members = match self
-                .channel_members
-                .get(ch.id, &client, &rt, cx, |s| &mut s.channel_members)
-            {
-                Remote::Loading => Remote::Loading,
-                Remote::Failed(why) => Remote::Failed(why.clone()),
-                Remote::Loaded(list) => Remote::Loaded(list.clone()),
-            };
-            let count = match &members {
-                Remote::Loaded(list) => self.member_stack(list, cx),
-                Remote::Loading => div()
-                    .text_color(c.muted)
-                    .child("Loading…")
-                    .into_any_element(),
-                Remote::Failed(_) => div()
-                    .text_color(c.muted)
-                    .child("Unknown")
-                    .into_any_element(),
-            };
-            let topic = match ch.topic.is_empty() {
-                true => div().text_color(c.muted).child("None"),
-                false => div().child(ch.topic.clone()),
-            };
-            body = body
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(Theme::space(1))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .child(icon(voice::channel_icon(&ch), 14.0, c.muted))
-                        .child(div().min_w_0().truncate().child(ch.name.clone())),
-                )
-                .child(
-                    property_list(&t)
-                        .child(property_row("Type", describe(ch.kind, ch.medium), &t))
-                        .child(property_row("Topic", topic, &t))
-                        .child(property_row("Members", count, &t))
-                        .child(property_row("Notify", Notify::of(ch.muted).label(), &t)),
-                )
-                .children(self.render_widgets(cx))
-                .child(divider())
-                .child(match members {
-                    Remote::Loading => section_label("Members", &t).into_any_element(),
-                    Remote::Failed(why) => div()
-                        .flex()
-                        .flex_col()
-                        .gap(Theme::space(2))
-                        .child(section_label("Members", &t))
-                        .child(div().text_color(c.danger).child(why))
-                        .into_any_element(),
-                    Remote::Loaded(list) => self.render_people(list, cx),
-                });
-        } else if let Some(direct) = self
-            .channel
-            .and_then(|id| self.directs.iter().find(|d| d.id == id))
-            .cloned()
-        {
-            body = body
-                .child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .gap(px(2.0))
-                        .child(
-                            div()
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .child(conversation_name(&direct.others)),
-                        )
-                        .child(div().text_color(c.muted).child(readers(&direct.others))),
-                )
-                .child(property_list(&t).child(property_row(
-                    "Notify",
-                    direct_notify_label(direct.muted),
-                    &t,
-                )))
-                .child(divider())
-                .child({
-                    let mut people = direct.others.clone();
-                    people.push(self.client.user());
-                    self.render_people(people, cx)
-                });
+        if let Some(channel) = self.channel {
+            self.look_at(channel, cx);
         }
+        let (title, sections) = match self.current_channel().cloned() {
+            Some(ch) => self.channel_details(ch, cx),
+            None => self.conversation_details(cx),
+        };
         div()
             .id("inspector")
             .role(Role::Complementary)
@@ -259,25 +172,112 @@ impl Shell {
                     .flex_none()
                     .flex()
                     .items_center()
+                    .gap(Theme::space(2))
                     .px(Theme::space(4))
                     .border_b_1()
                     .border_color(c.line)
                     .font_weight(FontWeight::SEMIBOLD)
-                    .child("Details"),
+                    .child(title)
+                    .children(self.render_newer(cx)),
             )
-            .child(body)
+            .child(
+                div()
+                    .id("details-body")
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .p(Theme::space(4))
+                    .flex()
+                    .flex_col()
+                    .gap(Theme::space(5))
+                    .text_size(px(t.size.body))
+                    .children(sections),
+            )
             .into_any_element()
     }
 
-    /// The first few members' pictures, overlapping, then how many there are.
-    fn member_stack(&mut self, list: &[UserDto], cx: &mut Context<Self>) -> AnyElement {
+    /// The panel's title for `ch`, and what's going on there: who's in voice, what it's
+    /// for, what's pinned, what came lately, what its apps show, and then its people.
+    fn channel_details(
+        &mut self,
+        ch: ChannelSummary,
+        cx: &mut Context<Self>,
+    ) -> (AnyElement, Vec<AnyElement>) {
         let t = self.theme;
+        let c = t.colors;
+        let title = title(Some(voice::channel_icon(&ch)), ch.name.clone(), &t);
+        let (client, rt) = (self.client.clone(), self.rt.clone());
+        let members = match self
+            .channel_members
+            .get(ch.id, &client, &rt, cx, |s| &mut s.channel_members)
+        {
+            Remote::Loading => Remote::Loading,
+            Remote::Failed(why) => Remote::Failed(why.clone()),
+            Remote::Loaded(list) => Remote::Loaded(list.clone()),
+        };
+        let topic = (!ch.topic.is_empty()).then(|| {
+            div()
+                .text_color(c.soft)
+                .child(ch.topic.clone())
+                .into_any_element()
+        });
+        let people = match members {
+            Remote::Loading => section_label("People", &t).into_any_element(),
+            Remote::Failed(why) => div()
+                .flex()
+                .flex_col()
+                .gap(Theme::space(2))
+                .child(section_label("People", &t))
+                .child(problem(why, &t))
+                .into_any_element(),
+            Remote::Loaded(list) => self.render_people(list, cx),
+        };
+        let private = (ch.kind != ChannelKind::Public).then(|| {
+            div()
+                .text_size(px(t.size.small))
+                .text_color(c.muted)
+                .child("Private: only the people here can read it.")
+                .into_any_element()
+        });
+        let mut sections: Vec<AnyElement> = self.render_rooms_alive(cx).into_iter().collect();
+        sections.extend(topic);
+        sections.extend(self.render_pinned(cx));
+        sections.extend(self.render_found(cx));
+        sections.extend(self.render_widgets(cx));
+        sections.extend(private);
+        sections.push(people);
+        (title, sections)
+    }
+
+    /// The same for the open conversation, if one is.
+    fn conversation_details(&mut self, cx: &mut Context<Self>) -> (AnyElement, Vec<AnyElement>) {
+        let t = self.theme;
+        let open = self
+            .channel
+            .and_then(|id| self.directs.iter().find(|d| d.id == id));
+        let Some(direct) = open.cloned() else {
+            return (title(None, "Details".to_owned(), &t), Vec::new());
+        };
+        let mut sections: Vec<AnyElement> = self.render_pinned(cx).into_iter().collect();
+        sections.extend(self.render_found(cx));
+        sections.push(
+            div()
+                .text_size(px(t.size.small))
+                .text_color(t.colors.muted)
+                .child(readers(&direct.others))
+                .into_any_element(),
+        );
+        let mut people = direct.others.clone();
+        people.push(self.client.user());
+        sections.push(self.render_people(people, cx));
+        (title(None, conversation_name(&direct.others), &t), sections)
+    }
+
+    /// The first few of `people`, overlapping.
+    fn render_faces(&mut self, people: &[UserDto], cx: &mut Context<Self>) -> AnyElement {
         let size = AvatarSize::Row.px();
-        let ring = t.colors.bg;
-        let faces: Vec<AnyElement> = list
-            .iter()
-            .take(STACKED)
-            .enumerate()
+        let ring = self.theme.colors.bg;
+        let faces: Vec<AnyElement> = (people.iter().take(STACKED).enumerate())
             .map(|(i, u)| {
                 div()
                     .rounded_full()
@@ -288,13 +288,7 @@ impl Shell {
                     .into_any_element()
             })
             .collect();
-        div()
-            .flex()
-            .items_center()
-            .gap(Theme::space(2))
-            .child(div().flex().children(faces))
-            .child(list.len().to_string())
-            .into_any_element()
+        div().flex_none().flex().children(faces).into_any_element()
     }
 
     /// Everyone who can read the open channel or conversation: the people, then the
@@ -311,7 +305,7 @@ impl Shell {
             .into_any_element()
     }
 
-    /// "Members · N": the people, here first, with their status on their picture.
+    /// The people, those here first, with their status on their picture.
     fn render_persons(&mut self, mut list: Vec<UserDto>, cx: &mut Context<Self>) -> AnyElement {
         let t = self.theme;
         let c = t.colors;
@@ -320,6 +314,12 @@ impl Shell {
         // Who is speaking shows here while this is the voice channel your call is in.
         let my_call_here = self.client.my_voice_channel().is_some()
             && self.current_channel().map(|ch| ch.id) == self.client.my_voice_channel();
+        let online = (list.iter())
+            .filter(|u| {
+                let status = self.client.status_of(u.id);
+                !matches!(status, Status::Offline | Status::Unknown)
+            })
+            .count();
         let rows: Vec<AnyElement> = list
             .iter()
             .enumerate()
@@ -380,11 +380,11 @@ impl Shell {
         div()
             .id("details-members")
             .role(Role::List)
-            .aria_label("Members")
+            .aria_label("People")
             .flex()
             .flex_col()
             .gap(px(6.0))
-            .child(section_label(format!("Members · {}", list.len()), &t))
+            .child(section_label(people_here(list.len(), online), &t))
             .children(rows)
             .into_any_element()
     }
@@ -416,31 +416,9 @@ mod tests {
     }
 
     #[test]
-    fn notifications_are_described_in_words() {
-        assert_eq!(Notify::of(false).label(), "Mentions and unread count");
-        assert_eq!(Notify::of(true).label(), "Mentions only");
-        assert_eq!(direct_notify_label(false), "All messages");
-        assert_eq!(direct_notify_label(true), "Nothing");
-    }
-
-    #[test]
-    fn a_channel_is_described_in_words() {
-        assert_eq!(
-            describe(ChannelKind::Public, ChannelMedium::Text),
-            "Public text channel"
-        );
-        assert_eq!(
-            describe(ChannelKind::Private, ChannelMedium::Text),
-            "Private text channel"
-        );
-        assert_eq!(
-            describe(ChannelKind::Public, ChannelMedium::Voice),
-            "Public voice channel"
-        );
-        assert_eq!(
-            describe(ChannelKind::Private, ChannelMedium::Voice),
-            "Private voice channel"
-        );
+    fn the_people_s_heading_says_how_many_are_here() {
+        assert_eq!(people_here(14, 2), "People · 2 of 14 online");
+        assert_eq!(people_here(14, 0), "People · 14");
     }
 
     #[test]

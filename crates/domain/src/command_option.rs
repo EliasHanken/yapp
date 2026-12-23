@@ -371,6 +371,13 @@ mod tests {
             ("Valorant 21:00 5", "Valorant", "21:00", "5"),
             ("Rocket League 21:00 5", "Rocket League", "21:00", "5"),
             ("Raid tomorrow 21:00", "Raid", "tomorrow 21:00", ""),
+            ("Minecraft at 20:00 4", "Minecraft", "at 20:00", "4"),
+            (
+                "Minecraft tonight at 20:00",
+                "Minecraft",
+                "tonight at 20:00",
+                "",
+            ),
             (
                 "Left 4 Dead 2 in 2 hours 4",
                 "Left 4 Dead 2",

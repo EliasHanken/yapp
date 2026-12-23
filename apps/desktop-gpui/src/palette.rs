@@ -33,6 +33,7 @@ pub enum Command {
     AddFriend,
     Requests,
     Activity,
+    CatchUp,
     Mentions,
     Threads,
     Reminders,
@@ -46,7 +47,10 @@ pub enum Command {
     ToggleDeafen,
     LeaveVoice,
     ShareScreen,
+    ShareTerminal,
     StopSharing,
+    /// Leave only the share or camera you watch, or bring the rest back.
+    OnlyPicture,
     CaptureScreen,
     Camera,
     StartRoom,
@@ -63,7 +67,7 @@ pub enum Command {
 impl Command {
     /// All but the composer's own, whose list is the composer's
     /// (`composer::sources::builtins`).
-    const ALL: [Command; 40] = [
+    const ALL: [Command; 43] = [
         Command::Settings,
         Command::NewChannel,
         Command::NewConversation,
@@ -76,6 +80,7 @@ impl Command {
         Command::AddFriend,
         Command::Requests,
         Command::Activity,
+        Command::CatchUp,
         Command::Mentions,
         Command::Threads,
         Command::Reminders,
@@ -89,7 +94,9 @@ impl Command {
         Command::ToggleDeafen,
         Command::LeaveVoice,
         Command::ShareScreen,
+        Command::ShareTerminal,
         Command::StopSharing,
+        Command::OnlyPicture,
         Command::CaptureScreen,
         Command::Camera,
         Command::StartRoom,
@@ -121,6 +128,7 @@ impl Command {
             Command::AddFriend => "Add a friend",
             Command::Requests => "Show message requests",
             Command::Activity => "Show Activity: what needs you",
+            Command::CatchUp => "Catch up, one conversation at a time",
             Command::Mentions => "Show your mentions",
             Command::Threads => "Show the threads you follow",
             Command::Reminders => "Show your reminders",
@@ -134,7 +142,9 @@ impl Command {
             Command::ToggleDeafen => "Deafen or undeafen",
             Command::LeaveVoice => "Leave voice",
             Command::ShareScreen => "Share your screen",
+            Command::ShareTerminal => crate::terminal_start::LABEL,
             Command::StopSharing => "Stop sharing your screen",
+            Command::OnlyPicture => "Show only the picture, or everything again",
             Command::CaptureScreen => "Send part of your screen",
             Command::Camera => "Camera preview and effects…",
             Command::StartRoom => "Start a voice room",
@@ -169,6 +179,7 @@ impl Command {
             Command::AddFriend => "new contact request username",
             Command::Requests => "strangers dm accept",
             Command::Activity => "inbox notifications unread catch up",
+            Command::CatchUp => "unread new read all next triage",
             Command::Mentions => "ping pinged tagged",
             Command::Threads => "replies following",
             Command::Reminders => "remind later todo",
@@ -182,7 +193,9 @@ impl Command {
             Command::ToggleDeafen => "sound headphones speakers silence hear",
             Command::LeaveVoice => "hang up end call disconnect quit",
             Command::ShareScreen => "present stream show window",
+            Command::ShareTerminal => "shell console command line yapp-term stream show",
             Command::StopSharing => "present stream end",
+            Command::OnlyPicture => "full screen fullscreen watch large hide focus",
             Command::CaptureScreen => "screenshot snip picture capture",
             Command::Camera => "video webcam blur background",
             Command::StartRoom => "call talk temporary",
@@ -224,6 +237,7 @@ impl Command {
             Command::AddFriend => Icon::AddFriend,
             Command::Requests => Icon::NewMessage,
             Command::Activity => Icon::Bell,
+            Command::CatchUp => Icon::Show,
             Command::Mentions => Icon::AtSign,
             Command::Threads => Icon::Thread,
             Command::Reminders => Icon::Pending,
@@ -237,7 +251,9 @@ impl Command {
             Command::ToggleDeafen => Icon::Deafen,
             Command::LeaveVoice => Icon::LeaveVoice,
             Command::ShareScreen => Icon::Share,
+            Command::ShareTerminal => Icon::Terminal,
             Command::StopSharing => Icon::StopSharing,
+            Command::OnlyPicture => Icon::Enlarge,
             Command::CaptureScreen => crate::quick_capture::ICON,
             Command::Camera => Icon::Camera,
             Command::StartRoom => Icon::Voice,
@@ -255,7 +271,9 @@ impl Command {
         match self {
             Command::ToggleMute | Command::ToggleDeafen | Command::LeaveVoice => here.in_voice,
             Command::ShareScreen => here.may_share,
+            Command::ShareTerminal => here.terminal,
             Command::StopSharing => here.sharing,
+            Command::OnlyPicture => here.watching,
             Command::StartRoom | Command::StartPrivateRoom => here.rooms,
             Command::Camera => here.camera,
             Command::CaptureScreen => here.capture,
@@ -271,11 +289,11 @@ impl Command {
     }
 }
 
-/// How well `query` fits an action: 0 when its words begin words of the name, 1 when
-/// they need the other words, 2 when they're only somewhere inside the name.
+/// How well `query` fits an action: as in Settings ([`crate::settings::find::fit`]), then
+/// 3 when its words are only somewhere inside the name.
 fn fit(query: &str, command: Command) -> Option<u8> {
     crate::settings::find::fit(query, command.label(), command.words())
-        .or_else(|| matches(command.label(), query).then_some(2))
+        .or_else(|| matches(command.label(), query).then_some(3))
 }
 
 /// Whether every word of `query` (lower case) appears in `name`.
@@ -370,6 +388,7 @@ mod tests {
                 Command::NewConversation,
                 Command::NewWorkspace,
                 Command::WhatsNew,
+                Command::CatchUp,
             ]
         );
         assert!(
@@ -388,6 +407,19 @@ mod tests {
         assert_eq!(commands("camera", &with), [Command::Camera]);
         assert_eq!(commands("effects", &with), [Command::Camera]);
         assert!(commands("camera", &Here::default()).is_empty());
+    }
+
+    #[test]
+    fn a_name_that_begins_with_whats_typed_comes_first() {
+        let here = Here {
+            invites: true,
+            ..Here::default()
+        };
+        assert_eq!(
+            commands("inv", &here)[..2],
+            [Command::InvitePeople, Command::JoinWorkspace]
+        );
+        assert_eq!(commands("Invite p", &here)[0], Command::InvitePeople);
     }
 
     #[test]
@@ -480,6 +512,16 @@ mod tests {
         names.sort_unstable();
         names.dedup();
         assert_eq!(names.len(), all);
+    }
+
+    #[test]
+    fn only_the_picture_is_offered_while_one_is_large() {
+        assert!(!commands("full screen", &in_voice()).contains(&Command::OnlyPicture));
+        let watching = Here {
+            watching: true,
+            ..in_voice()
+        };
+        assert_eq!(commands("full screen", &watching)[0], Command::OnlyPicture);
     }
 
     #[test]

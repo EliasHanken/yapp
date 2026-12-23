@@ -99,9 +99,10 @@ fn a_page_over_the_channel_stops_it(cx: &mut TestAppContext) {
     stops(&mut o, "a page");
 }
 
-/// It takes the composer's place, and the recording line with it.
+/// In a small window it takes the composer's place, and the recording line with it. With
+/// the chat beside it, both are there and it goes on.
 #[gpui::test]
-fn an_enlarged_camera_stops_it(cx: &mut TestAppContext) {
+fn an_enlarged_camera_stops_it_unless_the_chat_is_beside(cx: &mut TestAppContext) {
     let mut o = open(cx, true);
     let you = o.client.user_id();
     let seat = VoiceStateDto {
@@ -112,11 +113,35 @@ fn an_enlarged_camera_stops_it(cx: &mut TestAppContext) {
         sharing: None,
         camera: true,
         muted_by_staff: false,
+        terminal: None,
     };
     (o.client).pretend_in_call(o.channel, vec![seat], YourCamera::On);
     o.record();
     o.update(|s, _, cx| s.enlarge_camera(Some(you), cx));
+    let so_far = o.length();
+    o.wait_until("more of it", |o| {
+        o.length() > so_far + Duration::from_millis(200)
+    });
+    assert_eq!(o.now(), Now::Recording);
+    o.cx.simulate_resize(gpui::size(gpui::px(720.0), gpui::px(800.0)));
     stops(&mut o, "an enlarged camera");
+}
+
+/// So does a thread, where it takes the chat's place.
+#[gpui::test]
+fn a_thread_over_the_chat_stops_it(cx: &mut TestAppContext) {
+    let mut o = open(cx, true);
+    let ann = crate::shell_fixture::person("Ann");
+    let said = crate::shell_fixture::message(o.channel, 1, &ann, "Shall we?");
+    let (root, cache) = (said.id, o.client.cache_for_tests());
+    (o.rt.block_on(cache.apply_messages(vec![said]))).expect("kept");
+    o.cx.simulate_resize(gpui::size(gpui::px(720.0), gpui::px(800.0)));
+    o.record();
+    o.update(|s, window, cx| {
+        let root = s.client.message(root).expect("read").expect("kept");
+        s.open_thread(&root, window, cx);
+    });
+    stops(&mut o, "a thread");
 }
 
 #[gpui::test]

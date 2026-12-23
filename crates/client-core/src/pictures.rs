@@ -150,6 +150,7 @@ impl ClientHandle {
             checked_body(text, &[])?;
         }
         self.check_upload_size(picture.bytes.len() as u64)?;
+        self.ensure_not_trying_out()?;
         let sending = async {
             if !undo.wait(hold).await {
                 return Ok(PictureSent::TakenBack);

@@ -91,6 +91,68 @@ expect "back on purpose: status" 0 "$status"
 expect "back on purpose: both still answer" "chat.example.org, chat.example.com" "$(site YAPP_DOMAIN)"
 expect "back on purpose: links" "https://chat.example.org" "$(env_of YAPP_PUBLIC_ORIGIN)"
 
+# Passkeys belong to one name, which must be the server's own or a parent of it, or they
+# stop working: it moves in the same write as the links.
+with_passkeys() { fresh; echo "YAPP_PASSKEY_DOMAIN=$1" >> "$YAPP_ENV_FILE"; conf "${new[@]}"; }
+with_passkeys chat.example.org; run
+expect "passkeys: move with the links" "https://chat.example.com chat.example.com" \
+    "$(env_of YAPP_PUBLIC_ORIGIN) $(env_of YAPP_PASSKEY_DOMAIN)"
+expect_has "passkeys: says what it means for people" "add their passkey again" "$out"
+with_passkeys example.org; run
+expect "passkeys of the old name's parent: move too" "chat.example.com" "$(env_of YAPP_PASSKEY_DOMAIN)"
+with_passkeys chat.example.org; grep -v chat.example.com "$ANSWERING" > "$scratch/a"; cat "$scratch/a" > "$ANSWERING"; run
+expect "no DNS yet: passkeys wait with the links" "chat.example.org" "$(env_of YAPP_PASSKEY_DOMAIN)"
+fresh; echo YAPP_PASSKEY_DOMAIN=example.org >> "$YAPP_ENV_FILE"
+echo talk.example.org >> "$ANSWERING"; conf YAPP_DOMAIN=talk.example.org MEDIA_DOMAIN=media.example.org; run
+expect "passkeys of a parent of both names: stay" "https://talk.example.org example.org" \
+    "$(env_of YAPP_PUBLIC_ORIGIN) $(env_of YAPP_PASSKEY_DOMAIN)"
+expect_lacks "passkeys that stay: nothing to add again" "add their passkey again" "$out"
+
+# Quotes around a value are systemd's to take off, so they're no part of a name.
+for quoted in '"example.org"' "'example.org'" '"example.org" '; do
+    fresh; echo "YAPP_PASSKEY_DOMAIN=$quoted" >> "$YAPP_ENV_FILE"
+    sed 's|^YAPP_PUBLIC_ORIGIN=.*|YAPP_PUBLIC_ORIGIN="https://chat.example.org"|' "$YAPP_ENV_FILE" > "$scratch/e" && cat "$scratch/e" > "$YAPP_ENV_FILE"
+    conf "${one[@]}"; run --check
+    expect "check: passkeys of $quoted fit" "0|" "$status|$out"
+    echo talk.example.org >> "$ANSWERING"; conf YAPP_DOMAIN=talk.example.org MEDIA_DOMAIN=media.example.org; run
+    expect "passkeys of $quoted: stay where they fit" "0 https://talk.example.org $quoted" \
+        "$status $(env_of YAPP_PUBLIC_ORIGIN) $(env_of YAPP_PASSKEY_DOMAIN)"
+    conf "${new[@]}"; run
+    expect "passkeys of $quoted: move where they don't" "0 chat.example.com" "$status $(env_of YAPP_PASSKEY_DOMAIN)"
+    expect_has "passkeys of $quoted: named without quotes" "before to example.org:" "$out"
+done
+
+# Going back puts back the domain that stood there, so the first passkeys work again.
+with_passkeys example.org; run
+expect_has "passkeys: says what they belonged to" "before to example.org" "$out"
+expect_has "passkeys: says how to go back" "--back-to chat.example.org" "$out"
+conf "${one[@]}"; run --back-to chat.example.org --back-to media.example.org
+expect "back on purpose: passkeys as they were" "0 https://chat.example.org example.org" \
+    "$status $(env_of YAPP_PUBLIC_ORIGIN) $(env_of YAPP_PASSKEY_DOMAIN)"
+expect_has "back on purpose: says which work again" "made for example.org before work again" "$out"
+conf "${new[@]}"; run --back-to chat.example.com --back-to media.example.com
+expect "and there again: the new name's" "chat.example.com" "$(env_of YAPP_PASSKEY_DOMAIN)"
+expect "each name is remembered once" "chat.example.com chat.example.org" \
+    "$(sed -n 's/^# passkeys at \(.*\): .*/\1/p' "$YAPP_ENV_FILE" | sort | tr '\n' ' ' | sed 's/ $//')"
+fresh; printf YAPP_PASSKEY_DOMAIN=example.org >> "$YAPP_ENV_FILE"; conf "${new[@]}"; run
+expect "a last line without an end stays whole" "0 chat.example.com" "$status $(env_of YAPP_PASSKEY_DOMAIN)"
+fresh; conf "${new[@]}"; run
+expect_lacks "without passkeys: not a word of them" "asskey" "$out$(cat "$YAPP_ENV_FILE")"
+
+# A passkey domain that doesn't fit the public address turns passkeys off at the next
+# restart: said, and not taken for success.
+for bad in example.com chat.example.or x.chat.example.org org Chat.example.org; do
+    fresh; echo "YAPP_PASSKEY_DOMAIN=$bad" >> "$YAPP_ENV_FILE"; conf "${one[@]}"; run
+    expect "passkeys of $bad: not fine" 1 "$status"
+    expect_has "passkeys of $bad: says why" "YAPP_PASSKEY_DOMAIN=$bad" "$out"
+    before=$(state); run --check
+    expect "check: passkeys of $bad" "1|$before" "$status|$(state)"
+done
+fresh; echo YAPP_PASSKEY_DOMAIN=example.org >> "$YAPP_ENV_FILE"; conf "${one[@]}"; run --check
+expect "check: passkeys that fit" "0|" "$status|$out"
+sed 's|^YAPP_PUBLIC_ORIGIN=.*|YAPP_PUBLIC_ORIGIN=https://front.example.net|' "$YAPP_ENV_FILE" > "$scratch/e" && cat "$scratch/e" > "$YAPP_ENV_FILE"; run
+expect "a hand-written address that passkeys don't fit" 1 "$status"
+
 # The new name doesn't answer yet: both are served, the links wait.
 fresh; conf "${new[@]}"; printf '%s\n' chat.example.org media.example.org media.example.com > "$ANSWERING"; run
 expect "no DNS yet: status" 0 "$status"

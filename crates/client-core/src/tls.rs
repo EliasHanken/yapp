@@ -15,7 +15,7 @@ use crate::error::ClientError;
 /// `ring`, the one crypto provider (as on the server). rustls 0.23.48 deprecated it for
 /// lacking post-quantum key exchange; see threat model T17.
 #[allow(deprecated)]
-fn crypto_provider() -> CryptoProvider {
+pub(crate) fn crypto_provider() -> CryptoProvider {
     rustls::crypto::ring::default_provider()
 }
 

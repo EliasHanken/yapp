@@ -31,6 +31,8 @@ mod share;
 mod shell;
 #[cfg(unix)]
 mod strings;
+#[cfg(unix)]
+mod title;
 
 #[cfg(unix)]
 const HELP: &str = "Share this terminal in a YAPP call.

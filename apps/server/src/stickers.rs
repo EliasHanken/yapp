@@ -21,6 +21,7 @@ use yapp_protocol::http::{AttachmentDto, AuditAction, ImageInfo, StickerDto};
 use crate::app::AppState;
 use crate::attachments::{record_upload, screen, screen_image, served_file_headers};
 use crate::error::AppError;
+use crate::standing::Standing;
 use crate::storage::PutLimits;
 use crate::{authz, moderation, standing, workspaces};
 
@@ -62,7 +63,7 @@ async fn ensure_member(
     }
 }
 
-/// `user` may change `collection`: the workspace's owner or an admin, or its owner.
+/// `user` may add to `collection` and change it: whoever may in the workspace, or its owner.
 async fn ensure_keeper(
     db: &mut PgConnection,
     user: UserId,
@@ -73,6 +74,28 @@ async fn ensure_keeper(
             .await
             .map(drop),
         Collection::Mine => Ok(()),
+    }
+}
+
+/// [`ensure_keeper`], and the only one changing `collection` until `tx` ends. Where they
+/// stand in its workspace, if it's one's.
+async fn take_turn(
+    tx: &mut PgConnection,
+    user: UserId,
+    collection: Collection,
+) -> Result<Option<Standing>, AppError> {
+    match collection {
+        Collection::Workspace(ws) => {
+            let standing = standing::take_turn(tx, user, ws, Power::ManageEmoji).await?;
+            Ok(Some(standing))
+        }
+        Collection::Mine => {
+            sqlx::query("SELECT 1 FROM users WHERE id = $1 FOR UPDATE")
+                .bind(user.as_uuid())
+                .execute(tx)
+                .await?;
+            Ok(None)
+        }
     }
 }
 
@@ -152,18 +175,16 @@ async fn record(
 ) -> Result<StickerDto, AppError> {
     let size = i64::try_from(size).map_err(|e| AppError::Internal(e.into()))?;
     let mut tx = state.pool.begin().await?;
-    ensure_keeper(&mut tx, user, collection).await?;
     // One add at a time per collection, so its cap holds.
-    let (lock, count, cap, workspace, owner) = match collection {
+    take_turn(&mut tx, user, collection).await?;
+    let (count, cap, workspace, owner) = match collection {
         Collection::Workspace(ws) => (
-            "SELECT 1 FROM workspaces WHERE id = $1 FOR NO KEY UPDATE",
             "SELECT count(*) FROM stickers WHERE workspace_id = $1",
             MAX_STICKERS_PER_WORKSPACE,
             Some(ws.as_uuid()),
             None,
         ),
         Collection::Mine => (
-            "SELECT 1 FROM users WHERE id = $1 FOR UPDATE",
             "SELECT count(*) FROM stickers WHERE owner_id = $1",
             MAX_PERSONAL_STICKERS,
             None,
@@ -171,7 +192,6 @@ async fn record(
         ),
     };
     let key = workspace.or(owner).unwrap_or_default();
-    sqlx::query(lock).bind(key).execute(&mut *tx).await?;
     let held: i64 = sqlx::query_scalar(count)
         .bind(key)
         .fetch_one(&mut *tx)
@@ -216,8 +236,9 @@ async fn record(
     })
 }
 
-/// Remove the sticker `id` from `collection`. Stickers already sent stay: they're
-/// attachments now.
+/// Remove the sticker `id` from `collection`: from a workspace's your own, or that of
+/// someone below you; whoever manages the workspace, any. Stickers already sent stay:
+/// they're attachments now.
 pub async fn remove(
     state: &AppState,
     user: UserId,
@@ -225,24 +246,27 @@ pub async fn remove(
     id: StickerId,
 ) -> Result<(), AppError> {
     let mut tx = state.pool.begin().await?;
-    ensure_keeper(&mut tx, user, collection).await?;
+    let standing = take_turn(&mut tx, user, collection).await?;
     let (sql, key) = match collection {
         Collection::Workspace(ws) => (
-            "DELETE FROM stickers WHERE id = $1 AND workspace_id = $2 RETURNING name",
+            "DELETE FROM stickers WHERE id = $1 AND workspace_id = $2 \
+             RETURNING name, created_by",
             ws.as_uuid(),
         ),
         Collection::Mine => (
-            "DELETE FROM stickers WHERE id = $1 AND owner_id = $2 RETURNING name",
+            "DELETE FROM stickers WHERE id = $1 AND owner_id = $2 RETURNING name, created_by",
             user.as_uuid(),
         ),
     };
-    let name: Option<String> = sqlx::query_scalar(sql)
+    let removed: Option<(String, Option<Uuid>)> = sqlx::query_as(sql)
         .bind(id.as_uuid())
         .bind(key)
         .fetch_optional(&mut *tx)
         .await?;
-    let name = name.ok_or(AppError::NotFound)?;
-    if let Collection::Workspace(ws) = collection {
+    let (name, maker) = removed.ok_or(AppError::NotFound)?;
+    if let (Collection::Workspace(ws), Some(standing)) = (collection, standing) {
+        let maker = maker.map(UserId::from_uuid);
+        standing::ensure_may_tidy(&mut tx, ws, (user, &standing), maker).await?;
         moderation::record(&mut tx, ws, user, AuditAction::StickerRemoved, None, &name).await?;
     }
     tx.commit().await?;

@@ -49,7 +49,8 @@ webrtc-sys (C++ glue and its cxx bridges):
   outside a call (voice messages): an encoder and a decoder, mono, 48 kHz. It uses only
   libopus's public functions, and no libwebrtc code. Sizes are checked before and after
   each call, failures are thrown, and the state is owned by a `unique_ptr`.
-- `build.rs`, `lib.rs`: the new files.
+- `build.rs`, `lib.rs`: the new files. `build.rs` also stops when there's no libwebrtc,
+  where upstream downloads one without checking it.
 - The audio jitter buffer's tuning (Fast voice slice 4), **off unless
   `YAPP_VOICE_NETEQ_TUNING=1`** is set when the process makes its first factory (read
   once, there): `peer_connection_factory.cpp`'s `YappAudioFieldTrials` then answers
@@ -83,7 +84,15 @@ playout processor, leaves audio as it is.
 The jitter buffer trial is the exception when switched on: it applies to every factory,
 so to all received audio.
 
-A fix to upstream code, to offer to LiveKit as its own PR:
+Left out for the app's size:
+- AV1 and VP9, in `src/video_encoder_factory.cpp` and `src/video_decoder_factory.cpp`.
+  The app sends H.264, and the SDK falls back to VP8. On Windows and Linux nothing else
+  names libaom, dav1d and libvpx's VP9 half, so the linker drops them, and nobody in a
+  call can hand those decoders anything. On macOS libwebrtc's Objective-C classes name
+  them and they stay. To send AV1 one day, take both changes back first, in a version
+  everyone has before anyone sends it.
+
+Fixes to upstream code, to offer to LiveKit each as its own PR:
 - `src/vaapi/h264_encoder_impl.cpp` and `src/nvidia/h264_encoder_impl.cpp` read the
   remote SDP's `profile-level-id` with `parameters.at(...)`, which throws (and, uncaught,
   crashes the app) when a peer's SDP leaves it out. Both now use
@@ -92,6 +101,15 @@ A fix to upstream code, to offer to LiveKit as its own PR:
   CUDA): not compiled on macOS, so not built here; CI's Linux job compiles the VA-API
   one when libva is installed. No other encoder or decoder in the crate uses `.at()` on
   SDP parameters.
+- `src/objc_video_frame_buffer.mm`: an autorelease pool around handing over a frame's
+  `CVPixelBuffer`. Without it each frame a thread of ours looked at stayed held until
+  that thread ended, and after 16,384 of them a watched share froze on macOS.
+- `src/audio_track.cpp`: a queued `NativeAudioSource` (a call without devices sends from
+  one; the app's microphone doesn't) freed its buffer before it stopped the thread that
+  empties it every 10 ms. Let go at the wrong moment, that thread wrote into freed
+  memory. `~InternalSource` now stops the queue first
+  (`crates/media-livekit/tests/audio_source.rs`). Reported upstream, open on 2026-12-22:
+  [livekit/rust-sdks#1862](https://github.com/livekit/rust-sdks/issues/1862).
 
 ### Offering it upstream
 

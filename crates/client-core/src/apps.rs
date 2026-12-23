@@ -14,7 +14,7 @@ use yapp_domain::{AppId, InstallationId, WorkspaceId};
 use yapp_protocol::apps::{
     AppDto, Approval, BotTokenResponse, InstallAppRequest, InstallAppResponse, InstallationDto,
     ListAppsResponse, ListInstallationsResponse, ManifestUpload, RegisterAppResponse,
-    WorkspaceAppDto, WorkspaceAppsResponse,
+    WorkspaceAppsResponse,
 };
 use yapp_protocol::official::OfficialAppsResponse;
 
@@ -97,11 +97,10 @@ impl ClientHandle {
     }
 
     /// The apps at work in `workspace`, as any member sees them: what each is, who
-    /// added it and what it may do, never how it's run.
-    pub async fn workspace_apps(&self, workspace: WorkspaceId) -> Result<Vec<WorkspaceAppDto>> {
+    /// added it and what it may do, never how it's run. And which bots are YAPP's own.
+    pub async fn workspace_apps(&self, workspace: WorkspaceId) -> Result<WorkspaceAppsResponse> {
         let path = format!("/v1/workspaces/{workspace}/apps/summary");
-        let r: WorkspaceAppsResponse = self.shared.api.get_json(&path).await?;
-        Ok(r.apps)
+        Ok(self.shared.api.get_json(&path).await?)
     }
 
     /// Install `app` into `workspace`, approving exactly `approval` (the version and

@@ -122,7 +122,7 @@ impl Shell {
             _ => None,
         };
         let reactions = (!collapsed)
-            .then(|| self.render_reactions(&row, cx))
+            .then(|| self.render_reactions(pane, &row, cx))
             .flatten();
         let quick_reactions = self.render_quick_reactions(&row, cx);
         let components = (!collapsed && !being_edited)
@@ -176,6 +176,7 @@ impl Shell {
         };
         let delivery = self.render_delivery(&state, local_id, cx);
         let text = div()
+            .debug_selector(move || format!("text-{ix}"))
             .text_size(px(t.size.body))
             .line_height(relative(1.45))
             .when(
@@ -282,12 +283,11 @@ impl Shell {
                         )
                     })
                     .hover(|s| s.bg(c.hover))
-                    .on_click(cx.listener(move |this, _, window, cx| {
+                    // The list takes the keys itself when the row is pressed, but not when
+                    // a button in it is: pressing In while you write leaves the caret be.
+                    .on_click(cx.listener(move |this, _, _, cx| {
                         this.highlighted = None;
                         this.clicked_row(pane);
-                        if let Some(rows) = this.rows_focus(pane).cloned() {
-                            window.focus(&rows, cx);
-                        }
                         cx.notify();
                     }))
                     .child(gutter)

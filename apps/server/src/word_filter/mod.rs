@@ -51,8 +51,8 @@ pub async fn screen(
     texts: &[&str],
     may_hold: bool,
 ) -> Result<Verdict, AppError> {
-    let rules = rules(conn, author, Some(channel), None).await?;
-    judge(&rules, texts, may_hold)
+    let rules = rules(conn, Some(channel), None).await?;
+    judge(conn, author, &rules, texts, may_hold).await
 }
 
 /// Screen `texts` that `author` would name something in `workspace` with, as [`screen`]
@@ -63,48 +63,47 @@ pub async fn screen_name(
     workspace: WorkspaceId,
     texts: &[&str],
 ) -> Result<(), AppError> {
-    let rules = rules(conn, author, None, Some(workspace)).await?;
-    judge(&rules, texts, false).map(drop)
+    let rules = rules(conn, None, Some(workspace)).await?;
+    judge(conn, author, &rules, texts, false).await.map(drop)
 }
 
-/// A pattern and what it does, with the workspace's note and who's writing: their role
-/// and whether they're a bot.
-type Rule = (String, String, String, Option<String>, bool);
+/// A pattern and what it does, with the workspace it holds in and its note.
+type Rule = (String, String, Uuid, String);
 
-/// The filter that holds for `author` in `workspace`, or else in `channel`'s.
+/// The filter that holds in `workspace`, or else in `channel`'s.
 async fn rules(
     conn: &mut PgConnection,
-    author: UserId,
     channel: Option<ChannelId>,
     workspace: Option<WorkspaceId>,
 ) -> Result<Vec<Rule>, AppError> {
     Ok(sqlx::query_as(
-        "SELECT f.pattern, f.action, w.filter_note, m.role, u.kind = 'bot' \
+        "SELECT f.pattern, f.action, w.id, w.filter_note \
          FROM workspaces w \
          JOIN word_filters f ON f.workspace_id = w.id \
-         JOIN users u ON u.id = $2 \
-         LEFT JOIN memberships m ON m.workspace_id = w.id AND m.user_id = $2 \
-         WHERE w.id = COALESCE($3, (SELECT workspace_id FROM channels WHERE id = $1)) \
+         WHERE w.id = COALESCE($2, (SELECT workspace_id FROM channels WHERE id = $1)) \
          ORDER BY f.action, f.created_at",
     )
     .bind(channel.map(|c| c.as_uuid()))
-    .bind(author.as_uuid())
     .bind(workspace.map(|w| w.as_uuid()))
     .fetch_all(conn)
     .await?)
 }
 
-/// What the filter `rows` makes of `texts`.
-fn judge(rows: &[Rule], texts: &[&str], may_hold: bool) -> Result<Verdict, AppError> {
-    let Some((_, _, note, role, bot)) = rows.first() else {
+/// What the filter `rows` makes of `texts` by `author`: anything passes from a bot and from
+/// those who may set slow mode.
+async fn judge(
+    conn: &mut PgConnection,
+    author: UserId,
+    rows: &[Rule],
+    texts: &[&str],
+    may_hold: bool,
+) -> Result<Verdict, AppError> {
+    let Some((_, _, workspace, note)) = rows.first() else {
         return Ok(Verdict::Pass);
     };
-    let exempt = *bot
-        || role
-            .as_deref()
-            .and_then(yapp_domain::Role::parse)
-            .is_some_and(|r| r.may(Power::SetSlowMode));
-    if exempt {
+    let workspace = WorkspaceId::from_uuid(*workspace);
+    let who = standing::look_up(&mut *conn, author, workspace).await?;
+    if who.is_some_and(|w| w.may(Power::SetSlowMode)) || crate::apps::is_bot(conn, author).await? {
         return Ok(Verdict::Pass);
     }
     let text = matcher::Text::new(&texts.join("\n"));
@@ -188,12 +187,8 @@ pub async fn add(
     if action == FilterAction::Unknown {
         return Err(AppError::InvalidRequest("block or hold".into()));
     }
-    standing::ensure_may(&mut *conn, actor, workspace, Power::ManageWordFilter).await?;
     // One change at a time per workspace, so the count and duplicates hold.
-    sqlx::query("SELECT 1 FROM workspaces WHERE id = $1 FOR NO KEY UPDATE")
-        .bind(workspace.as_uuid())
-        .execute(&mut *conn)
-        .await?;
+    standing::take_turn(&mut *conn, actor, workspace, Power::ManageWordFilter).await?;
     let have = entries(&mut *conn, workspace).await?;
     if have.len() >= MAX_ENTRIES {
         return Err(AppError::InvalidRequest(format!(
@@ -243,7 +238,7 @@ pub async fn remove(
     workspace: WorkspaceId,
     entry: WordFilterEntryId,
 ) -> Result<(), AppError> {
-    standing::ensure_may(&mut *conn, actor, workspace, Power::ManageWordFilter).await?;
+    standing::take_turn(&mut *conn, actor, workspace, Power::ManageWordFilter).await?;
     let removed: Option<String> = sqlx::query_scalar(
         "DELETE FROM word_filters WHERE id = $1 AND workspace_id = $2 RETURNING pattern",
     )
@@ -278,7 +273,7 @@ pub async fn set_note(
             "a note is at most {MAX_FILTER_NOTE_CHARS} characters"
         )));
     }
-    standing::ensure_may(&mut *conn, actor, workspace, Power::ManageWordFilter).await?;
+    standing::take_turn(&mut *conn, actor, workspace, Power::ManageWordFilter).await?;
     sqlx::query("UPDATE workspaces SET filter_note = $2 WHERE id = $1")
         .bind(workspace.as_uuid())
         .bind(note)

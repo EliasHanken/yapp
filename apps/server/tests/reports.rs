@@ -724,6 +724,34 @@ async fn a_private_report_no_moderator_can_read_goes_to_admins_and_the_owner(poo
 }
 
 #[sqlx::test(migrations = "./migrations")]
+async fn an_admin_kept_out_of_a_channel_isnt_shown_a_report_from_it(pool: PgPool) {
+    let c = Ctx::new(pool).await;
+    let (ws, private) = (c.s.ws_a, c.s.a_private);
+    let (erin_id, erin) = c.member("erin", ws, "admin").await;
+    add_channel_member(&c.pool, private, c.s.bob).await;
+    let (alice, bob) = (c.login("alice").await, c.login("bob").await);
+    let m = c.say(&bob, private, "between us").await;
+    assert_eq!(
+        c.report_message(&alice, &m, "spam").await,
+        StatusCode::NO_CONTENT
+    );
+    let group = c.queue(&erin, ws).await.remove(0);
+    sqlx::query("INSERT INTO channel_bans (channel_id, user_id) VALUES ($1, $2)")
+        .bind(private.as_uuid())
+        .bind(erin_id.as_uuid())
+        .execute(&c.pool)
+        .await
+        .unwrap();
+    assert!(c.queue(&erin, ws).await.is_empty());
+    let dismiss = json!({ "action": "dismiss" });
+    let r = c.resolve(&erin, &group, dismiss.clone()).await;
+    assert_eq!(r.status(), StatusCode::NOT_FOUND);
+    // The owner can't be kept out, so there is always someone.
+    let r = c.resolve(&alice, &group, dismiss).await;
+    assert_eq!(r.status(), StatusCode::NO_CONTENT);
+}
+
+#[sqlx::test(migrations = "./migrations")]
 async fn a_report_to_moderators_can_still_go_to_the_server_s_admins(pool: PgPool) {
     let c = Ctx::new(pool).await;
     let ws = c.s.ws_a;

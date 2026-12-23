@@ -5,17 +5,16 @@
 use sqlx::{PgConnection, PgPool};
 use time::OffsetDateTime;
 use uuid::Uuid;
-use yapp_domain::{Power, Role, UserId, WorkspaceId};
+use yapp_domain::{Power, UserId, WorkspaceId};
 use yapp_protocol::http::AuditAction;
 use yapp_protocol::peace::{
     MAX_PEACE_REASON_CHARS, TIMEOUT_MAX_MINUTES, TIMEOUT_MIN_MINUTES, TimeoutDto,
 };
 
 use crate::error::AppError;
-use crate::moderation::record;
+use crate::moderation::{BanLock, lock_bans, record};
 use crate::profiles::user_dto;
-use crate::standing::{self, Standing};
-use crate::workspaces::role_of;
+use crate::standing::{self, Standing, StandingRow, join_standing, standing_columns};
 
 /// Time `target` out in `workspace` for `minutes`, as `actor`. Returns when it ends.
 pub(super) async fn set(
@@ -38,6 +37,8 @@ pub(super) async fn set(
         )));
     }
     let mut tx = pool.begin().await?;
+    // Before reading where they stand: a role given meanwhile counts.
+    lock_bans(&mut tx, workspace, BanLock::Change).await?;
     let actor_standing = Standing::of(&mut tx, actor, workspace).await?;
     actor_standing.may(Power::TimeOut)?;
     if target == actor {
@@ -46,10 +47,10 @@ pub(super) async fn set(
         ));
     }
     // Only someone in the workspace: anyone else is as unknown as a wrong id.
-    let Some(target_role) = role_of(&mut tx, target, workspace).await? else {
+    let Some(target_level) = standing::level_of(&mut tx, target, workspace).await? else {
         return Err(AppError::NotFound);
     };
-    actor_standing.may_on(Power::TimeOut, Some(target_role))?;
+    actor_standing.may_on(Power::TimeOut, Some(target_level))?;
     if crate::apps::is_bot(&mut tx, target).await? {
         return Err(AppError::UninstallApp);
     }
@@ -93,10 +94,11 @@ pub(super) async fn lift(
     target: UserId,
 ) -> Result<bool, AppError> {
     let mut tx = pool.begin().await?;
+    lock_bans(&mut tx, workspace, BanLock::Change).await?;
     let actor_standing = Standing::of(&mut tx, actor, workspace).await?;
     actor_standing.may(Power::TimeOut)?;
-    let target_role = role_of(&mut tx, target, workspace).await?;
-    actor_standing.may_on(Power::TimeOut, target_role)?;
+    let target_level = standing::level_of(&mut tx, target, workspace).await?;
+    actor_standing.may_on(Power::TimeOut, target_level)?;
     let lifted = sqlx::query(
         "DELETE FROM member_timeouts WHERE workspace_id = $1 AND user_id = $2 AND until > now()",
     )
@@ -185,14 +187,16 @@ pub async fn may_start_direct(
     others: &[Uuid],
 ) -> Result<(), AppError> {
     // Each workspace I'm in, and whether the gate lets me act there now.
-    let mine: Vec<MyWorkspace> = sqlx::query_as(
-        "SELECT m.workspace_id, m.role, m.created_at, l.started_at, t.until \
-         FROM memberships m \
+    let mine: Vec<MyWorkspace> = sqlx::query_as(concat!(
+        "SELECT m.workspace_id, m.created_at, l.started_at, t.until, ",
+        standing_columns!("m"),
+        "FROM memberships m \
          LEFT JOIN workspace_lockdowns l ON l.workspace_id = m.workspace_id \
          LEFT JOIN member_timeouts t ON t.workspace_id = m.workspace_id \
-             AND t.user_id = m.user_id AND t.until > now() \
-         WHERE m.user_id = $1",
-    )
+             AND t.user_id = m.user_id AND t.until > now()",
+        join_standing!("m"),
+        "WHERE m.user_id = $1"
+    ))
     .bind(me.as_uuid())
     .fetch_all(&mut *conn)
     .await?;
@@ -200,7 +204,7 @@ pub async fn may_start_direct(
     let mut refusal: Option<AppError> = None;
     for w in mine {
         let gate = super::Gate {
-            role: Role::parse(&w.role),
+            standing: w.standing.standing(),
             bot: false,
             timed_out_until: w.until,
             lockdown_since: w.started_at,
@@ -250,7 +254,8 @@ pub async fn may_start_direct(
 #[derive(sqlx::FromRow)]
 struct MyWorkspace {
     workspace_id: Uuid,
-    role: String,
+    #[sqlx(flatten)]
+    standing: StandingRow,
     created_at: OffsetDateTime,
     started_at: Option<OffsetDateTime>,
     until: Option<OffsetDateTime>,
