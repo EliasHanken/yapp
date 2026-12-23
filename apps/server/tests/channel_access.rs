@@ -1521,6 +1521,43 @@ async fn closing_a_channel_with_an_event_can_be_undone_until_someone_answers(poo
     assert!(!now.may_open);
 }
 
+/// The card is counted again when someone who's going loses the channel. That's nothing
+/// anyone did there, but what was done there before it still counts.
+#[sqlx::test(migrations = "./migrations")]
+async fn counting_again_doesnt_open_a_channel_someone_wrote_in(pool: PgPool) {
+    let crew = Crew::new(pool).await;
+    let (c, alice, bob) = (&crew.c, &crew.alice, &crew.bob);
+    for what in ["nothing", "a message", "a reaction"] {
+        let room = insert_channel(&c.pool, c.s.ws_a, &what.replace(' ', "-"), "public").await;
+        crew.bob_gets(crew.raids).await;
+        let evening = c.holds_event(alice, room, an_evening()).await;
+        assert_eq!(c.goes(bob, &evening, true).await, StatusCode::OK);
+        let closed = c.set_access(alice, room, closed_to(&[crew.raids])).await;
+        assert!(closed.may_open, "{what}");
+        let done = match what {
+            "a message" => c.say(alice, room, "between us").await.status(),
+            "a reaction" => {
+                let on = evening.message_id;
+                let path = format!("/v1/channels/{room}/messages/{on}/reactions/%F0%9F%91%8D");
+                (c.ask(alice, Method::PUT, &path, &json!({})).await).status()
+            }
+            _ => StatusCode::OK,
+        };
+        assert!(done.is_success(), "{what}: {done}");
+        let mut alices = c.gateway_with(alice, &["resume.v1", "events.v1"]).await;
+        assert_eq!(c.take(alice, crew.bob_id, crew.raids).await, StatusCode::OK);
+        let counted = next_matching(&mut alices, "event.changed", |f| match f {
+            ServerFrame::EventChanged(change) if change.message_id == evening.message_id => {
+                Some(change.event.dates[0].going_count)
+            }
+            _ => None,
+        });
+        assert_eq!(counted.await, 0, "{what}");
+        let now: ChannelAccessResponse = c.access(alice, room).await.json().await.unwrap();
+        assert_eq!(now.may_open, what == "nothing", "{what}");
+    }
+}
+
 /// Whoever stays in a channel hears of each who comes or goes, however that happens, or their
 /// list of its people would go on naming them. Once each time: they fetch the list then.
 #[sqlx::test(migrations = "./migrations")]

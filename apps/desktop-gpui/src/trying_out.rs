@@ -479,6 +479,37 @@ mod tests {
         );
     }
 
+    /// An older server doesn't say whether everyone may make rooms and events: its list is
+    /// read all the same, and a trial leaves the two out.
+    #[test]
+    fn what_an_older_server_doesnt_say_is_left_out() {
+        let (rt, client, _dir) = crate::form::testing::offline_client();
+        client.pretend_server_has_rooms();
+        client.pretend_events(Some(Vec::new()), &[]);
+        let mut home = crate::shell_fixture::workspace("Home", Role::Owner, &["general"]);
+        let ws = home.id;
+        (home.may_start_rooms, home.may_make_events) = (true, true);
+        let offered_in_a_trial = |home: &WorkspaceDto, says: bool| {
+            let list = ListWorkspacesResponse {
+                workspaces: vec![home.clone()],
+                direct: Vec::new(),
+            };
+            let sent = serde_json::to_string(&list).unwrap();
+            assert_eq!(sent.contains("everyone_starts_rooms"), says);
+            assert_eq!(sent.contains("everyone_makes_events"), says);
+            let list = serde_json::from_str(&sent).expect("read");
+            rt.block_on(client.list_for_tests(list)).unwrap();
+            let may = || (client.may_start_rooms(ws), client.may_make_events(ws));
+            client.stop_trying_out();
+            assert_eq!(may(), (true, true), "yours");
+            client.try_out(ws, Standing::built_in(Role::Member), Vec::new());
+            may()
+        };
+        assert_eq!(offered_in_a_trial(&home, false), (false, false));
+        (home.everyone_starts_rooms, home.everyone_makes_events) = (true, true);
+        assert_eq!(offered_in_a_trial(&home, true), (true, true));
+    }
+
     #[test]
     fn the_line_says_whom_you_are_seeing_it_as() {
         assert!(says("a Helper").starts_with("You're seeing this as a Helper."));
