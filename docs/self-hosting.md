@@ -238,8 +238,9 @@ YAPP comes with a few bots of its own, which a workspace's admin adds with one c
 run beside the server as a second process of the same program, `yapp-server bots`, with a
 user of its own, so a bot that fails can't stop chat. They are **Who's in?**, which gathers
 people for a game or a call (`/whosin Valorant 21:00 5`), and **Game night**, with a duel
-(`/duel`), a quiz (`/quiz`) and scores (`/scores`) in a channel. Without this, the server
-runs as before, and Settings › Apps says it isn't running them.
+(`/duel`), a quiz (`/quiz`), scores (`/scores`) and results of daily puzzles played elsewhere
+(`/daily`) in a channel. Without this, the server runs as before, and Settings › Apps says it
+isn't running them.
 
 At each start the server writes a new key to a file, and the bots' process reads it. The key
 lets its holder act as every one of those bots, so only the two users may read the file.

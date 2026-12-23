@@ -848,7 +848,7 @@ async fn a_game_night_goes_on_through_a_restart_and_pings_nobody(pool: PgPool) {
     let bob = c.login("bob").await;
     let app = &c.official(&alice).await.apps[0];
     let scopes = ["commands", "messages:write"];
-    let r = c.install(&alice, c.s.ws_a, app.id, "1.0.0", &scopes).await;
+    let r = c.install(&alice, c.s.ws_a, app.id, "1.1.0", &scopes).await;
     let added: InstallAppResponse = r.json().await.unwrap();
     let command = |name: &str| {
         json!({ "type": "command", "name": name,
@@ -911,6 +911,51 @@ async fn a_game_night_goes_on_through_a_restart_and_pings_nobody(pool: PgPool) {
     c.until(async || c.body(quiz).await.contains("It's **").then_some(()))
         .await;
 
+    for token in [&alice, &bob] {
+        assert!(c.needed_by(token).await.is_empty(), "nobody is pinged");
+    }
+    process.abort();
+}
+
+/// Results of a daily puzzle, pasted as they are: one card for both, also with the bots
+/// killed in between, and the name in them reaches nobody.
+#[sqlx::test(migrations = "./migrations")]
+async fn daily_results_share_a_card_through_a_restart_and_ping_nobody(pool: PgPool) {
+    let dir = tempfile::tempdir().unwrap();
+    let options = yapp_official_bots::Options {
+        min_backoff: Duration::from_millis(50),
+        max_backoff: Duration::from_millis(500),
+    };
+    let run = || {
+        let (key_file, options) = (dir.path().join("key"), options.clone());
+        tokio::spawn(async move { yapp_official_bots::run(SHIPPED, &key_file, options).await })
+    };
+    let process = run();
+    let config = carrying(GAME_NIGHT.manifest, Some(dir.path().join("key")));
+    let c = Ctx::with_config(pool, config).await;
+    let alice = c.login("alice").await;
+    let bob = c.login("bob").await;
+    let app = &c.official(&alice).await.apps[0];
+    let scopes = ["commands", "messages:write"];
+    let r = c.install(&alice, c.s.ws_a, app.id, "1.1.0", &scopes).await;
+    let added: InstallAppResponse = r.json().await.unwrap();
+    let daily = |text: &str| {
+        json!({ "type": "command", "name": "daily", "text": text,
+        "installation_id": added.installation.id })
+    };
+
+    let pasted = "Look!\n\n**@bob** Somegame 1,234 4/6*\n\n⬛🟨⬛⬛🟩\n🟩🟩🟩🟩🟩";
+    let one = "bob Somegame 1234: 1 person so far, best 4/6.";
+    let card = c.interact_until(&alice, &daily(pasted), one).await;
+
+    process.abort();
+    let process = run();
+    let two = "bob Somegame 1234: 2 people so far, best 3/6.";
+    let pasted = "@bob Somegame 1\u{202f}234 3/6\n🟨🟩";
+    assert_eq!(c.interact_until(&bob, &daily(pasted), two).await, card);
+
+    let list = "Daily scores in this channel: bob Somegame 1234.";
+    c.interact_until(&bob, &daily(""), list).await;
     for token in [&alice, &bob] {
         assert!(c.needed_by(token).await.is_empty(), "nobody is pinged");
     }

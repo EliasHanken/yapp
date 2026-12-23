@@ -1,7 +1,7 @@
 //! Who may use how much of what the server lets the bot do: 30 messages and changes a
 //! minute for a whole workspace, one a second in a channel, and 5,000 a day. A game that
-//! waits for its next move or question goes first; who joined or answered, and private
-//! answers, only while there's plenty.
+//! waits for its next move or question goes first; who joined or answered, results of
+//! daily puzzles and private answers, only while there's plenty.
 
 use std::collections::HashMap;
 use std::sync::{Mutex, MutexGuard, PoisonError};
@@ -25,19 +25,30 @@ const TELLS: Rate = Rate {
     most: 2.0,
     every: Duration::from_secs(8),
 };
-/// Games one person starts, and scores they ask for.
+/// Games one person starts, and lists of scores they ask for.
 const STARTS: Rate = Rate {
     most: 8.0,
     every: Duration::from_secs(2 * 60),
 };
-/// Games started by everyone together. One takes up to 30 writes: at most 4,900 in the
+/// Games started by everyone together. One takes up to 30 writes: at most 4,320 in the
 /// busiest day.
 const ALL_STARTS: Rate = Rate {
     most: 60.0,
-    every: Duration::from_secs(14 * 60),
+    every: Duration::from_secs(17 * 60),
 };
-/// Scores posted in one channel.
-const SCORES: Rate = Rate {
+/// Results of daily puzzles one person pastes: they may have a few of them.
+const RESULTS: Rate = Rate {
+    most: 8.0,
+    every: Duration::from_secs(2 * 60),
+};
+/// Those of everyone together. One takes two writes, the card and an answer: at most 600
+/// in the busiest day, which is 4,920 with the games.
+const ALL_RESULTS: Rate = Rate {
+    most: 60.0,
+    every: Duration::from_secs(6 * 60),
+};
+/// Each list of scores posted in one channel.
+const LISTS: Rate = Rate {
     most: 1.0,
     every: Duration::from_secs(60),
 };
@@ -46,12 +57,14 @@ const SCORES: Rate = Rate {
 struct OfOne {
     tells: Used,
     starts: Used,
+    results: Used,
 }
 
 #[derive(Default)]
 struct All {
     writes: Lately,
     starts: Used,
+    results: Used,
     people: HashMap<UserId, OfOne>,
     channels: HashMap<ChannelId, OfChannel>,
 }
@@ -59,7 +72,17 @@ struct All {
 #[derive(Default)]
 struct OfChannel {
     last: Option<Instant>,
-    scores: Used,
+    /// When each [`List`] was posted.
+    lists: [Used; 2],
+}
+
+/// A list of scores.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum List {
+    /// Of the games played here.
+    Games,
+    /// Of daily puzzles.
+    Daily,
 }
 
 /// What was used lately, in memory: after a restart everyone starts afresh.
@@ -73,8 +96,9 @@ impl Shares {
 
     fn of_one<T>(&self, who: UserId, f: impl FnOnce(&mut OfOne) -> T) -> T {
         let mut all = self.all();
-        all.people
-            .retain(|_, p| p.tells.now(&TELLS) + p.starts.now(&STARTS) > 0.0);
+        all.people.retain(|_, p| {
+            p.tells.now(&TELLS) + p.starts.now(&STARTS) + p.results.now(&RESULTS) > 0.0
+        });
         f(all.people.entry(who).or_default())
     }
 
@@ -83,14 +107,21 @@ impl Shares {
         self.of_one(who, |p| p.starts.try_take(&STARTS)) && self.all().starts.try_take(&ALL_STARTS)
     }
 
-    /// Whether `who` may have the scores of `channel` posted now, which counts.
-    pub fn scores(&self, who: UserId, channel: ChannelId) -> bool {
+    /// Whether a result `who` pasted may count now, which counts.
+    pub fn result(&self, who: UserId) -> bool {
+        self.of_one(who, |p| p.results.try_take(&RESULTS))
+            && self.all().results.try_take(&ALL_RESULTS)
+    }
+
+    /// Whether `who` may have `list` of `channel` posted now, which counts.
+    pub fn list(&self, who: UserId, channel: ChannelId, list: List) -> bool {
         let mut all = self.all();
         all.channels.retain(|_, c| {
-            c.last.is_some_and(|at| at.elapsed() < APART) || c.scores.now(&SCORES) > 0.0
+            c.last.is_some_and(|at| at.elapsed() < APART)
+                || c.lists.iter().any(|l| l.now(&LISTS) > 0.0)
         });
-        let recent = &mut all.channels.entry(channel).or_default().scores;
-        if !recent.try_take(&SCORES) {
+        let lists = &mut all.channels.entry(channel).or_default().lists;
+        if !lists[list as usize].try_take(&LISTS) {
             return false;
         }
         drop(all);
@@ -168,13 +199,27 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
+    async fn results_have_their_own_share_and_a_day_fits() {
+        let shares = Shares::default();
+        let ada = UserId::new();
+        assert_eq!((0..20).filter(|_| shares.result(ada)).count(), 8);
+        assert!(shares.start(ada), "a game can still start");
+        let all = (0..200).filter(|_| shares.result(UserId::new())).count();
+        assert_eq!(all, 52);
+        let a_day = |rate: &Rate| rate.most + 86_400.0 / rate.every.as_secs_f64();
+        let writes = 30.0 * a_day(&ALL_STARTS) + 2.0 * a_day(&ALL_RESULTS);
+        assert!(writes < 5000.0, "{writes}");
+    }
+
+    #[tokio::test(start_paused = true)]
     async fn scores_are_posted_once_a_minute_in_a_channel() {
         let shares = Shares::default();
         let (ada, bo, here) = (UserId::new(), UserId::new(), ChannelId::new());
-        assert!(shares.scores(ada, here));
-        assert!(!shares.scores(bo, here));
-        assert!(shares.scores(bo, ChannelId::new()));
-        tokio::time::sleep(SCORES.every).await;
-        assert!(shares.scores(bo, here));
+        assert!(shares.list(ada, here, List::Games));
+        assert!(!shares.list(bo, here, List::Games));
+        assert!(shares.list(bo, here, List::Daily), "each has its own");
+        assert!(shares.list(bo, ChannelId::new(), List::Games));
+        tokio::time::sleep(LISTS.every).await;
+        assert!(shares.list(bo, here, List::Games));
     }
 }
