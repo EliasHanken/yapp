@@ -80,6 +80,33 @@ fn each_page_leads_back_to_the_one_it_was_opened_from(cx: &mut TestAppContext) {
     assert_eq!(page(&mut o), None);
 }
 
+/// Each page of it, with the keys: ↓ comes by every row, and what's chosen is what's lit.
+#[gpui::test]
+fn every_page_can_be_walked(cx: &mut TestAppContext) {
+    let mut o = waiting(cx);
+    let one = o.shell(|s, _, _| s.client.scheduled()[0].id);
+    for show in [
+        SendPage::Main,
+        SendPage::Later,
+        SendPage::Scheduled,
+        SendPage::One(one),
+    ] {
+        open_on(&mut o, show);
+        let (mut listed, _) = rows(&mut o);
+        let mut came_by = Vec::new();
+        for _ in 0..listed.len() {
+            o.cx.simulate_keystrokes("down");
+            came_by.extend(rows(&mut o).1);
+        }
+        listed.sort();
+        came_by.sort();
+        assert_eq!(came_by, listed, "{show:?}");
+        assert!(!listed.is_empty());
+        o.cx.simulate_keystrokes("escape");
+        assert_eq!(page(&mut o), None);
+    }
+}
+
 #[gpui::test]
 fn a_page_opened_by_itself_has_nowhere_to_go_back_to(cx: &mut TestAppContext) {
     let mut o = waiting(cx);

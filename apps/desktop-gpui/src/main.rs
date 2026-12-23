@@ -20,7 +20,6 @@ mod app_widgets;
 mod appearance;
 mod attachments;
 mod avatar;
-mod back_key;
 mod bench;
 mod blocking;
 mod bridge;
@@ -89,6 +88,7 @@ mod image_zoom;
 mod in_browser;
 mod invite_offer;
 mod keeping_out;
+mod keys;
 mod leaving;
 mod lifecycle;
 mod link_card;
@@ -130,6 +130,8 @@ mod profile_editor;
 mod push_to_talk;
 mod quick_capture;
 mod quitting;
+#[cfg(test)]
+mod reach_tests;
 mod reactions;
 mod recovery_sheet;
 mod reminders;
@@ -209,19 +211,13 @@ mod whats_new;
 mod workspace_apps;
 mod workspace_menu;
 
-use gpui::{App, AppContext as _, KeyBinding, WindowBounds, WindowOptions, px, size};
+use gpui::{App, AppContext as _, WindowBounds, WindowOptions, px, size};
 
 use yapp_media_livekit::capture::still::platform_stills;
 use yapp_single_instance::Start;
 
 use crate::app_links::Arrival;
 use crate::root::Root;
-use crate::shell::{
-    AttachFiles, CloseTopmost, CopyMessage, NextChannel, NextUnread, OpenSettings, PrevChannel,
-    PrevUnread, Quit, SwitchWorkspace, ThreadOnLast, ToggleActions, ToggleInspector, ToggleSearch,
-    UndoToast,
-};
-use crate::voice_message::RecordVoiceMessage;
 
 fn main() {
     // Warnings and errors to stderr; `RUST_LOG=yapp_gpui=info` adds startup and window
@@ -300,27 +296,9 @@ fn main() {
         // Before any window or notification: Windows toasts need an AppUserModelID.
         cx.set_app_identity(notifications::APP_ID, notifications::APP_NAME);
         flags::register(cx);
-        bind_keys(cx);
-        text_input::bind_keys(cx);
-        form::bind_keys(cx);
-        dropdown::bind_keys(cx);
-        confirm::bind_keys(cx);
-        paged::bind_keys(cx);
-        sign_in::bind_keys(cx);
-        settings::bind_keys(cx);
-        running::bind_keys(cx);
-        ui::menu::bind_keys(cx);
-        call_controls::bind_keys(cx);
-        message_row::bind_keys(cx);
-        tabbing::bind_keys(cx);
-        channel_sections::bind_keys(cx);
-        terminal_screen::bind_keys(cx);
-        quick_capture::bind_keys(cx);
+        keys::bind_keys(cx);
         install_quick_capture(cx);
-        activity::bind_keys(cx);
-        dm_requests::bind_keys(cx);
         quitting::listen(cx);
-        catch_up::bind_keys(cx);
         match bridge::data_dir() {
             Ok(dir) => updates::start(&handle, &dir, cx),
             Err(e) => log::warn!("updates are off: {e}"),
@@ -432,63 +410,4 @@ fn single_instance(rt: &tokio::runtime::Runtime, source: &bridge::Source) -> Opt
 enum Taking {
     Now(yapp_single_instance::Primary),
     Later(yapp_single_instance::Waiting),
-}
-
-fn bind_keys(cx: &mut App) {
-    let shell = Some("Shell");
-    let mut keys = vec![
-        KeyBinding::new("cmd-k", ToggleSearch, shell),
-        KeyBinding::new("ctrl-k", ToggleSearch, shell),
-        KeyBinding::new("cmd-j", ToggleActions, shell),
-        KeyBinding::new("ctrl-j", ToggleActions, shell),
-        KeyBinding::new("cmd-u", AttachFiles, shell),
-        KeyBinding::new("ctrl-u", AttachFiles, shell),
-        KeyBinding::new("cmd-shift-t", ThreadOnLast, shell),
-        KeyBinding::new("ctrl-shift-t", ThreadOnLast, shell),
-        KeyBinding::new("cmd-shift-r", RecordVoiceMessage, shell),
-        KeyBinding::new("ctrl-shift-r", RecordVoiceMessage, shell),
-        KeyBinding::new("alt-up", PrevChannel, shell),
-        KeyBinding::new("alt-down", NextChannel, shell),
-        KeyBinding::new("alt-shift-up", PrevUnread, shell),
-        KeyBinding::new("alt-shift-down", NextUnread, shell),
-        KeyBinding::new("cmd-,", OpenSettings, shell),
-        KeyBinding::new("ctrl-,", OpenSettings, shell),
-        KeyBinding::new("cmd-i", ToggleInspector, shell),
-        KeyBinding::new("ctrl-i", ToggleInspector, shell),
-        KeyBinding::new(
-            catching_up::MARK_READ_KEYS,
-            catching_up::MarkOpenRead,
-            shell,
-        ),
-        KeyBinding::new("cmd-shift-f", watch_and_talk::ToggleOnlyPicture, shell),
-        KeyBinding::new("ctrl-shift-f", watch_and_talk::ToggleOnlyPicture, shell),
-        KeyBinding::new("cmd-z", UndoToast, shell),
-        KeyBinding::new("ctrl-z", UndoToast, shell),
-        KeyBinding::new("cmd-c", CopyMessage, Some("MessageList")),
-        KeyBinding::new("ctrl-c", CopyMessage, Some("MessageList")),
-        KeyBinding::new("up", search::SelectPrev, Some("Search")),
-        KeyBinding::new("down", search::SelectNext, Some("Search")),
-        KeyBinding::new("up", search::SelectPrev, Some("Forward")),
-        KeyBinding::new("down", search::SelectNext, Some("Forward")),
-        KeyBinding::new("cmd-q", Quit, None),
-        KeyBinding::new("escape", CloseTopmost, shell),
-    ];
-    const WORKSPACE_KEYS: [(&str, &str); 9] = [
-        ("cmd-1", "ctrl-1"),
-        ("cmd-2", "ctrl-2"),
-        ("cmd-3", "ctrl-3"),
-        ("cmd-4", "ctrl-4"),
-        ("cmd-5", "ctrl-5"),
-        ("cmd-6", "ctrl-6"),
-        ("cmd-7", "ctrl-7"),
-        ("cmd-8", "ctrl-8"),
-        ("cmd-9", "ctrl-9"),
-    ];
-    for (index, (mac, other)) in WORKSPACE_KEYS.into_iter().enumerate() {
-        keys.push(KeyBinding::new(mac, SwitchWorkspace { index }, shell));
-        keys.push(KeyBinding::new(other, SwitchWorkspace { index }, shell));
-    }
-    keys.extend(composer_palette::bindings());
-    cx.bind_keys(keys);
-    back_key::bind("Shell", cx);
 }

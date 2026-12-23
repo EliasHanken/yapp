@@ -53,7 +53,7 @@ fn page(
     &mut VisualTestContext,
     tokio::runtime::Runtime,
 ) {
-    cx.update(crate::text_input::bind_keys);
+    cx.update(crate::keys::bind_keys);
     let rt = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()

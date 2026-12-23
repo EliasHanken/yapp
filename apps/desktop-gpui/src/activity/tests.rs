@@ -15,7 +15,7 @@ use yapp_protocol::inbox::{InboxItemDto, InboxKind};
 use yapp_protocol::reminders::ReminderDto;
 
 use super::board::{Board, Change, Group, Line};
-use super::page::{ActivityEvent, ActivityPage, bind_keys};
+use super::page::{ActivityEvent, ActivityPage};
 use super::words::{GONE, Words};
 use crate::a11y_tree::{self, A11yTree};
 use crate::form::testing::offline_client;
@@ -471,7 +471,7 @@ impl Opened<'_> {
 
 /// The page with `inbox`, the keys on its list.
 fn open(cx: &mut TestAppContext, inbox: Arc<Inbox>) -> Opened<'_> {
-    cx.update(bind_keys);
+    cx.update(crate::keys::bind_keys);
     let (rt, client, dir) = offline_client();
     let handle = rt.handle().clone();
     let (page, cx) = cx.add_window_view(move |_, cx| {

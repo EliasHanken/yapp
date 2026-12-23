@@ -18,7 +18,9 @@ mod shell_tests;
 mod tests;
 mod words;
 
-pub(crate) use page::{ActivityEvent, ActivityPage, bind_keys};
+pub(crate) use page::{
+    ActivityEvent, ActivityPage, BottomRow, LIST_CONTEXT, NextRow, OpenRow, PreviousRow, TopRow,
+};
 
 use std::collections::HashSet;
 use std::rc::Rc;
@@ -32,9 +34,9 @@ use yapp_client_core::{Inbox, InboxAbout, InboxKey, InboxRow, InboxUndo};
 use yapp_domain::{ChannelId, MessageId, WorkspaceId};
 use yapp_protocol::http::MessageDto;
 
-use crate::back_key;
 use crate::escape::topmost;
 use crate::icons::{Icon, icon};
+use crate::keys;
 use crate::search::{Reply, Target};
 use crate::shell::Shell;
 use crate::theme::Theme;
@@ -417,7 +419,7 @@ impl Shell {
     pub(crate) fn render_back_to_activity(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         self.activity_aside().then(|| {
             // The key goes to the list of requests first, if you opened one there.
-            let key = (!self.opened_from_the_requests(cx)).then(|| back_key::here(cx));
+            let key = (!self.opened_from_the_requests(cx)).then(|| keys::BACK.here(cx));
             back_to("back-to-activity", "Activity", key, &self.theme)
                 .on_click(cx.listener(|this, _, window, cx| this.open_activity(window, cx)))
                 .into_any_element()

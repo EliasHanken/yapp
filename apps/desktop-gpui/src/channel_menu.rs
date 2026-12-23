@@ -22,6 +22,7 @@ use yapp_domain::{ChannelKind, ChannelMedium, Power, SectionId, Standing};
 
 use crate::channel_sections::Arrange;
 use crate::icons::Icon;
+use crate::keys;
 use crate::rooms::RoomPowers;
 use crate::ui::menu::{Menu, MenuItem};
 
@@ -389,8 +390,8 @@ fn item(
         },
         Notify(n) => item.checked(n == self::Notify::of(f.muted)),
         Leave | EndRoom => item.danger(),
-        MoveUp => item.shortcut("mod-shift-up"),
-        MoveDown => item.shortcut("mod-shift-down"),
+        MoveUp => item.shortcut(keys::MOVE_UP.shown()),
+        MoveDown => item.shortcut(keys::MOVE_DOWN.shown()),
         MoveTo(section) => item.checked(f.arrange.as_ref().is_some_and(|a| a.section == section)),
         _ => item,
     }
@@ -425,7 +426,7 @@ mod tests {
     use super::*;
     use crate::a11y_tree;
     use crate::theme::Theme;
-    use crate::ui::menu::{self, MenuEvent, MenuState};
+    use crate::ui::menu::{MenuEvent, MenuState};
     use ChannelAction::*;
     use yapp_domain::Role;
 
@@ -661,7 +662,7 @@ mod tests {
         page: Page,
         facts: ChannelFacts,
     ) -> (&mut VisualTestContext, Heard) {
-        cx.update(menu::bind_keys);
+        cx.update(crate::keys::bind_keys);
         let heard = Heard::default();
         let log = heard.clone();
         let (view, cx) = cx.add_window_view(move |_, cx| Shown {

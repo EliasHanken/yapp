@@ -16,9 +16,9 @@ mod username;
 
 use gpui::{
     AnyElement, App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable,
-    FontWeight, InteractiveElement, IntoElement, KeyBinding, MouseButton, NavigationDirection,
-    ParentElement, Render, Role, SharedString, StatefulInteractiveElement as _, Styled,
-    Subscription, Task, Window, div, prelude::FluentBuilder, px,
+    FontWeight, InteractiveElement, IntoElement, MouseButton, NavigationDirection, ParentElement,
+    Render, Role, SharedString, StatefulInteractiveElement as _, Styled, Subscription, Task,
+    Window, div, prelude::FluentBuilder, px,
 };
 use url::Url;
 use yapp_client_core::{ClientConfig, ClientHandle, NewAccount, SignedUp};
@@ -27,7 +27,6 @@ use yapp_protocol::invite::AppInvite;
 use crate::in_browser::InBrowser;
 use crate::invite_offer::FormFill;
 
-use crate::back_key::{self, GoBack};
 use crate::form::{self, FocusNextField, FocusPrevField};
 use crate::icons::Icon;
 use crate::recovery_sheet::{CodesDone, RecoverySheet};
@@ -38,15 +37,10 @@ use crate::ui::button;
 use crate::ui::focus::reachable;
 use crate::ui::icon_button::IconButton;
 use crate::ui::problem::problem;
+use crate::ui::way_back::GoBack;
 use joining::Joining;
 
-const KEY_CONTEXT: &str = "SignIn";
-
-/// Back from the code step, wherever the keys are in it.
-pub(crate) fn bind_keys(cx: &mut App) {
-    back_key::bind(KEY_CONTEXT, cx);
-    cx.bind_keys([KeyBinding::new("escape", GoBack, Some(KEY_CONTEXT))]);
-}
+pub(crate) const KEY_CONTEXT: &str = "SignIn";
 
 /// Emitted with the new client once signing in (or creating the account) succeeds.
 pub struct SignedIn {

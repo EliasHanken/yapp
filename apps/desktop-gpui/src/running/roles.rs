@@ -37,7 +37,7 @@ use crate::ui::keys_to::KeysTo;
 
 mod catalog;
 mod draft;
-pub(super) mod keys;
+pub(crate) mod keys;
 mod preview;
 mod starting;
 #[cfg(test)]

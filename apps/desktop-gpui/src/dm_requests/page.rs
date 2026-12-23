@@ -24,7 +24,6 @@ use super::friend_rows::FriendAnswer;
 use super::keys::{self, Place};
 use super::{asking, block_target, names, others, preview_line};
 use crate::avatar::{self, ProfileImages};
-use crate::back_key;
 use crate::blocking::shown_name;
 use crate::confirm::{Confirmation, asks};
 use crate::errors;
@@ -458,7 +457,9 @@ impl RequestsPage {
             .border_color(c.line)
             .when(reading.is_some(), |d| {
                 // From Activity, the back key goes there.
-                let key = self.opened_from_the_list().then(|| back_key::here(cx));
+                let key = self
+                    .opened_from_the_list()
+                    .then(|| crate::keys::BACK.here(cx));
                 d.child(
                     back_to("requests-back", "Requests", key, &t)
                         .on_click(cx.listener(|this, _, _, cx| this.back(cx))),
@@ -862,10 +863,13 @@ impl Render for RequestsPage {
         div()
             .id("requests-page")
             .track_focus(&self.focus)
-            .key_context(match self.reading {
-                Some(_) => keys::WHILE_READING,
-                None => keys::KEY_CONTEXT,
-            })
+            .key_context(
+                match self.reading {
+                    Some(_) => format!("{} {}", keys::KEY_CONTEXT, keys::READING),
+                    None => keys::KEY_CONTEXT.to_owned(),
+                }
+                .as_str(),
+            )
             .when(self.reading.is_none(), |d| {
                 d.on_action(
                     cx.listener(|this, _: &keys::Next, window, cx| this.step(true, window, cx)),
@@ -935,7 +939,7 @@ mod tests {
         cx: &mut TestAppContext,
         (rt, client, dir): (tokio::runtime::Runtime, ClientHandle, tempfile::TempDir),
     ) -> Opened<'_> {
-        cx.update(crate::ui::menu::bind_keys);
+        cx.update(crate::keys::bind_keys);
         let handle = rt.handle().clone();
         let (mut me, mira) = (person("Me"), person("Mira"));
         me.id = client.user_id();

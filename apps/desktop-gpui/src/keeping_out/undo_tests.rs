@@ -66,7 +66,7 @@ struct There<'a> {
 }
 
 fn there(cx: &mut TestAppContext) -> There<'_> {
-    cx.update(crate::ui::menu::bind_keys);
+    cx.update(crate::keys::bind_keys);
     let plans = Arc::<Mutex<Plans>>::default();
     let at = plans.clone();
     let served = client_served(move |asked| {

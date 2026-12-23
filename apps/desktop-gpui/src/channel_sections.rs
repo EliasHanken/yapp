@@ -18,7 +18,7 @@ mod shell_tests;
 
 use std::collections::{HashMap, HashSet};
 
-use gpui::{App, Context, FocusHandle, KeyBinding, Window, actions};
+use gpui::{App, Context, FocusHandle, Window, actions};
 use yapp_client_core::cache::{ChannelSummary, SectionView, WorkspaceView};
 use yapp_client_core::{ChannelListPrefs, ClientHandle};
 use yapp_domain::{ChannelId, SectionId, WorkspaceId};
@@ -38,17 +38,7 @@ actions!(
 );
 
 /// Around a row or a section's name that you may move.
-const ARRANGED: &str = "Arranged";
-
-pub(crate) fn bind_keys(cx: &mut App) {
-    let on = Some(ARRANGED);
-    cx.bind_keys([
-        KeyBinding::new("cmd-shift-up", MoveUp, on),
-        KeyBinding::new("ctrl-shift-up", MoveUp, on),
-        KeyBinding::new("cmd-shift-down", MoveDown, on),
-        KeyBinding::new("ctrl-shift-down", MoveDown, on),
-    ]);
-}
+pub(crate) const ARRANGED: &str = "Arranged";
 
 /// What the shell keeps for its channel list.
 pub(crate) struct ChannelList {

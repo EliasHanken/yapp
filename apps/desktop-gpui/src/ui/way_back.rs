@@ -1,10 +1,11 @@
 //! Where you are inside a page, and the way back: "‹ Roles › Moderator". The first part goes
 //! back; what you're in comes after [`inside`]. The keys that do the same are
-//! [`crate::back_key`]'s.
+//! [`crate::keys::BACK`] and its like: they ask for [`GoBack`], and what's around the keys goes
+//! back.
 
 use gpui::{
     Div, InteractiveElement as _, ParentElement as _, Role, SharedString, Stateful,
-    StatefulInteractiveElement as _, Styled as _, Svg, div, px,
+    StatefulInteractiveElement as _, Styled as _, Svg, actions, div, px,
 };
 
 use crate::form;
@@ -12,6 +13,8 @@ use crate::icons::{Icon, icon};
 use crate::theme::Theme;
 use crate::ui::focus::reachable;
 use crate::ui::tooltip::Tooltip;
+
+actions!(yapp, [GoBack]);
 
 /// "‹ Roles": back to the page called `to`, as `key` does if one goes there. Its arrow lines
 /// up with the page's left edge.

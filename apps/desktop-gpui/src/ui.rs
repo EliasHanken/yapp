@@ -8,6 +8,7 @@
 //! - [`icon_button`]: an action shown as an icon, with a tooltip and its shortcut.
 //! - [`button`]: an action in words: primary, secondary, ghost or danger.
 //! - [`check_box`]: the box of a choice that is on or off.
+//! - [`grid`]: things to pick from in rows or columns, walked with the arrows.
 //! - [`row`]: one entry in a list: an icon, a label, something at the end.
 //! - [`section_label`]: the small heading over a group of rows.
 //! - [`property_row`]: a key and its value, as in a call's details.
@@ -30,6 +31,7 @@ pub mod check_box;
 pub mod empty_state;
 pub(crate) mod fitting;
 pub mod focus;
+pub mod grid;
 pub mod icon_button;
 pub mod keycap;
 pub(crate) mod keys_to;
@@ -45,6 +47,7 @@ pub mod section_label;
 pub mod shortcut;
 pub mod steady;
 pub mod switch;
+pub mod tabs;
 pub mod toast;
 pub mod tooltip;
 pub(crate) mod way_back;

@@ -48,6 +48,14 @@ pub(super) fn poll() -> InstallationDto {
     }
 }
 
+impl AppsPage {
+    /// One app is installed, as if the server had said so.
+    pub(in crate::running) fn pretend_installed(&mut self, cx: &mut Context<Self>) {
+        self.installations = Remote::Loaded(vec![poll()]);
+        cx.notify();
+    }
+}
+
 /// The page, not yet asked anything of a server, as `fill` leaves it.
 fn page(
     cx: &mut TestAppContext,
@@ -63,7 +71,7 @@ fn page(
         .block_on(ClientHandle::open_offline(&db, UserId::new()))
         .unwrap();
     let handle = rt.handle().clone();
-    cx.update(crate::form::bind_keys);
+    cx.update(crate::keys::bind_keys);
     let (view, cx) = cx.add_window_view(move |_, _| {
         let friends = (WorkspaceId::new(), "Friends".into());
         let mut page = AppsPage::new(handle, client, Theme::load(false), friends);

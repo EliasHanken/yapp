@@ -1,6 +1,6 @@
 //! Pages inside a page: a role, a new role, one of your apps. The header then says where you
 //! are ("‹ Roles › Moderator"), and its first half is the way back. The back key
-//! ([`back_key`]), a mouse's back button and the page's own entry in the list go back too.
+//! ([`keys::BACK_IN_PAGES`]), a mouse's back button and the page's own entry in the list go back too.
 //!
 //! The view keeps what's open in its page, and where the keys go when that changes. This is
 //! what goes around it: the header, and a place to scroll of its own, so the page is as you
@@ -11,17 +11,13 @@ use gpui::{
     ScrollHandle, SharedString, Stateful, Window, div, prelude::*, px,
 };
 
-use super::{KEY_CONTEXT, Paged, Tab as _, find::Findable as _};
-use crate::back_key::{self, GoBack};
+use super::{Paged, Tab as _, find::Findable as _};
 use crate::form;
 use crate::icons::Icon;
+use crate::keys;
 use crate::theme::Theme;
 use crate::ui::icon_button::icon_button;
-use crate::ui::way_back::{self, back_to};
-
-pub(super) fn bind_keys(cx: &mut App) {
-    back_key::bind(KEY_CONTEXT, cx);
-}
+use crate::ui::way_back::{self, GoBack, back_to};
 
 /// What the window keeps for the page inside the one on screen.
 pub(crate) struct Inner {
@@ -81,7 +77,7 @@ pub(super) fn header<V: Paged>(view: &V, cx: &mut Context<V>) -> AnyElement {
             .findable(label)
             .into_any_element();
     };
-    let key = back_key::here(cx);
+    let key = keys::BACK_IN_PAGES.here(cx);
     div()
         .flex()
         .items_center()

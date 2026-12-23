@@ -850,7 +850,7 @@ pub(crate) fn actions_button(
         .map(crate::ui::focus::reachable)
         .tooltip(crate::ui::tooltip::Tooltip::with_keys(
             "Actions",
-            Some("mod-j"),
+            Some(crate::keys::ACTIONS.shown()),
             *t,
         ))
         .flex_none()
@@ -866,7 +866,9 @@ pub(crate) fn actions_button(
         .cursor_pointer()
         .hover(|s| s.bg(c.selected))
         .child(icon(Icon::Actions, 14.0, c.accent))
-        .when(with_key, |d| d.child(shortcut::label("mod-j")))
+        .when(with_key, |d| {
+            d.child(shortcut::label(crate::keys::ACTIONS.shown()))
+        })
         .on_click(cx.listener(move |this, click, window, cx| {
             this.writing_in = target;
             this.actions_button(click, window, cx)
@@ -906,12 +908,12 @@ pub(crate) fn send_button(
                 div()
                     .text_size(px(t.size.caption - 0.5))
                     .opacity(0.7)
-                    .child(shortcut::label("enter")),
+                    .child(shortcut::label(crate::keys::SEND.shown())),
             ),
             false => d
                 .tooltip(crate::ui::tooltip::Tooltip::with_keys(
                     label,
-                    Some("enter"),
+                    Some(crate::keys::SEND.shown()),
                     *t,
                 ))
                 .child(icon(Icon::Enter, 14.0, c.on_strong)),

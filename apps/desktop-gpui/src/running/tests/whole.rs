@@ -11,6 +11,7 @@ use crate::paged::find::testing::{Drawn, unlisted};
 use crate::shell_fixture::{Opened, open, workspace};
 
 mod inside;
+mod walk;
 
 /// Someone with only `switches`.
 fn only(switches: &[Switch]) -> Standing {
@@ -43,12 +44,7 @@ fn page_of(
     first: RunPage,
     has_all: bool,
 ) -> Page<'_> {
-    cx.update(|cx| {
-        form::bind_keys(cx);
-        crate::text_input::bind_keys(cx);
-        crate::paged::bind_keys(cx);
-        bind_keys(cx);
-    });
+    cx.update(crate::keys::bind_keys);
     let workspace = WorkspaceId::new();
     if has_all {
         client.pretend_all_to_run(workspace, me);

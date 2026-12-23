@@ -250,9 +250,11 @@ impl Render for StatusEditor {
                         cx,
                         Self::choose_end,
                     ))
-                    .children(kept.map(|at| {
-                        status_sentence::clears_note("status-editor-clears", at, now, &t)
-                    })),
+                    .children(
+                        kept.map(|at| {
+                            status_sentence::stays_note("status-editor-stays", at, now, &t)
+                        }),
+                    ),
             )
             .when_some(self.error.clone(), |d, why| {
                 d.child(
@@ -312,10 +314,7 @@ mod tests {
     }
 
     fn open<'a>(cx: &'a mut TestAppContext, current: Option<&str>) -> Opened<'a> {
-        cx.update(|cx| {
-            form::bind_keys(cx);
-            crate::text_input::bind_keys(cx);
-        });
+        cx.update(crate::keys::bind_keys);
         let (rt, client, dir) = offline_client();
         let handle = rt.handle().clone();
         let current = current.map(|text| StatusTextDto {
@@ -461,7 +460,7 @@ mod tests {
             o.cx.update(|_, cx| o.view.read(cx).request(cx, now).map(|r| r.1))
         };
         assert_eq!(end(&mut o), Ok(Some(ends)), "a typo fixed keeps its end");
-        a11y_tree::tree(o.cx).labelled(&status_sentence::clears_line(ends, now));
+        a11y_tree::tree(o.cx).labelled(&status_sentence::stays_line(ends, now));
         click(&mut o, "status-editor-end-0");
         assert_eq!(end(&mut o), Ok(None), "Never, once picked");
     }

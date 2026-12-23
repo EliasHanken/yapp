@@ -380,7 +380,7 @@ mod tests {
         can_manage: bool,
         official: bool,
     ) -> (&mut gpui::VisualTestContext, Heard) {
-        cx.update(form::bind_keys);
+        cx.update(crate::keys::bind_keys);
         let heard = Heard::default();
         let log = heard.clone();
         let (_, cx) = cx.add_window_view(move |_, cx| Card {

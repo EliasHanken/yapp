@@ -10,10 +10,10 @@ use yapp_protocol::roles::{BuiltInRole, RoleDto, StillRoleDto};
 use super::catalog::Category;
 use super::{Open, RolesPage, starting, view};
 use crate::a11y_tree::{self, A11yTree};
-use crate::back_key::GoBack;
 use crate::role_look::tests::{a_member, a_role, built_ins};
 use crate::theme::Theme;
 use crate::ui::keys_to::KeysTo;
+use crate::ui::way_back::GoBack;
 
 mod going_on;
 
@@ -31,6 +31,10 @@ impl RolesPage {
     pub(in crate::running) fn pretend_open_first(&mut self, cx: &mut gpui::Context<Self>) {
         let first = self.roles().first().expect("a role").id;
         self.open_a_role(Open::Role(first), cx);
+    }
+
+    pub(in crate::running) fn pretend_open_new(&mut self, cx: &mut gpui::Context<Self>) {
+        self.show_starting(cx);
     }
 
     pub(in crate::running) fn name_field(&self, cx: &gpui::App) -> gpui::FocusHandle {
@@ -54,7 +58,7 @@ fn shown(cx: &mut TestAppContext, standing: Standing) -> Shown<'_> {
 
 /// [`shown`], with the server at `origin`.
 fn shown_at<'a>(cx: &'a mut TestAppContext, standing: Standing, origin: &str) -> Shown<'a> {
-    cx.update(crate::text_input::bind_keys);
+    cx.update(crate::keys::bind_keys);
     let rt = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
@@ -528,7 +532,7 @@ impl Shown<'_> {
 
 #[gpui::test]
 fn the_arrows_go_through_the_roles_and_into_one_and_back(cx: &mut TestAppContext) {
-    cx.update(super::keys::bind_keys);
+    cx.update(crate::keys::bind_keys);
     let mut page = shown(cx, admin());
     let helper = Open::Role(page.helper);
     let entity = page.page.clone();

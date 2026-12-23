@@ -429,10 +429,7 @@ mod tests {
 
     #[gpui::test]
     fn tab_walks_the_people_and_the_buttons_and_space_chooses_someone(cx: &mut TestAppContext) {
-        cx.update(|cx| {
-            form::bind_keys(cx);
-            crate::text_input::bind_keys(cx);
-        });
+        cx.update(crate::keys::bind_keys);
         let (rt, client, _dir) = offline_client();
         let handle = rt.handle().clone();
         let (view, cx) = cx.add_window_view(|window, cx| {

@@ -14,8 +14,8 @@ use yapp_client_core::ClientError;
 use yapp_client_core::two_factor;
 
 use super::SignIn;
-use crate::back_key;
 use crate::errors;
+use crate::keys;
 use crate::shell::Shell;
 use crate::theme::Theme;
 use crate::ui::way_back::{self, back_to};
@@ -85,7 +85,7 @@ impl SignIn {
     /// The top of the step: the way back to the password, and what this is.
     pub(super) fn render_code_title(&self, cx: &mut Context<Self>) -> AnyElement {
         let t = self.theme;
-        let key = back_key::here(cx);
+        let key = keys::BACK_SIGNING_IN.here(cx);
         let back = cx.listener(|this, _, window, cx| this.back_to_password(window, cx));
         div()
             .flex()
@@ -134,11 +134,7 @@ mod tests {
     /// The step is on the screen after a right password, the keys in its field.
     #[gpui::test]
     fn the_way_back_is_at_the_top_and_leads_to_the_password(cx: &mut gpui::TestAppContext) {
-        cx.update(|cx| {
-            crate::form::bind_keys(cx);
-            crate::text_input::bind_keys(cx);
-            crate::sign_in::bind_keys(cx);
-        });
+        cx.update(crate::keys::bind_keys);
         let rt = tokio::runtime::Runtime::new().unwrap();
         let dir = tempfile::tempdir().unwrap();
         // Nothing listens there: this form asks nobody.
@@ -163,12 +159,15 @@ mod tests {
         let buttons: Vec<_> = buttons.filter_map(|b| b.label.clone()).collect();
         let lost = "Lost your phone? Use a recovery code";
         assert_eq!(buttons, ["Back to Sign in", "Verify", lost], "one way back");
+        let round = crate::reach_tests::round(cx);
+        assert_eq!(round, ["Verify", lost, "Back to Sign in", "Code"]);
+        ask(cx);
         let back = cx.debug_bounds("sign-in-back").expect("drawn");
         cx.simulate_click(back.center(), gpui::Modifiers::none());
         assert_eq!(has_keys(cx).as_deref(), Some("Password"));
 
         // By key: from the field, and from a button.
-        let here = cx.update(|_, cx| back_key::here(cx));
+        let here = cx.update(|_, cx| keys::BACK_SIGNING_IN.here(cx));
         for keys in ["escape", "tab escape", "shift-tab enter", "cmd-[", &here] {
             ask(cx);
             cx.simulate_keystrokes(keys);

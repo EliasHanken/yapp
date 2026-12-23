@@ -54,12 +54,8 @@ mod your_data;
 
 pub(crate) use ai_tools::day;
 use find::Findable as _;
+pub(crate) use two_factor::{CopySetupKey, KEY_CONTEXT as SETUP_KEY_CONTEXT};
 pub(crate) use voice::devices::device_to_open;
-
-/// The keys of Settings' own pages; those of the window are [`crate::paged`]'s.
-pub(crate) fn bind_keys(cx: &mut App) {
-    two_factor::bind_keys(cx);
-}
 
 /// The settings window's tabs, in order.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1419,6 +1415,9 @@ pub(crate) fn local_link_note(link: &str) -> &'static str {
 }
 
 #[cfg(test)]
+mod walk_tests;
+
+#[cfg(test)]
 mod tests {
     use std::cell::RefCell;
     use std::rc::Rc;
@@ -1475,12 +1474,7 @@ mod tests {
         tokio::runtime::Runtime,
         ClientHandle,
     ) {
-        cx.update(|cx| {
-            form::bind_keys(cx);
-            crate::text_input::bind_keys(cx);
-            paged::bind_keys(cx);
-            bind_keys(cx);
-        });
+        cx.update(crate::keys::bind_keys);
         let rt = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
@@ -2158,7 +2152,7 @@ mod tests {
     }
 
     /// Settings on the page of your app Dice, with a new secret of its on screen.
-    fn show_a_secret(panel: &mut SettingsPanel, cx: &mut Context<SettingsPanel>) {
+    pub(super) fn show_a_secret(panel: &mut SettingsPanel, cx: &mut Context<SettingsPanel>) {
         let (rt, client) = (panel.rt.clone(), panel.client.clone());
         panel.developer = Some(cx.new(|cx| {
             let mut d = developer::DeveloperPage::new(rt, client, Theme::load(false), cx);

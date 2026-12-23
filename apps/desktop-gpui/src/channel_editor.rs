@@ -392,10 +392,7 @@ mod tests {
 
     #[gpui::test]
     fn tab_walks_both_fields_and_the_buttons_and_wraps_inside_the_dialog(cx: &mut TestAppContext) {
-        cx.update(|cx| {
-            form::bind_keys(cx);
-            crate::text_input::bind_keys(cx);
-        });
+        cx.update(crate::keys::bind_keys);
         let (rt, client, _dir) = offline_client();
         let target = ChannelTarget {
             channel: ChannelId::new(),

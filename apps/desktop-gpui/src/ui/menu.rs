@@ -25,8 +25,8 @@ use std::rc::Rc;
 
 use gpui::{
     Anchor, AnyElement, App, Context, Div, FocusHandle, Hsla, InteractiveElement as _, IntoElement,
-    KeyBinding, MouseButton, MouseDownEvent, NavigationDirection, ParentElement as _, Pixels,
-    Point, RenderOnce, Role, ScrollHandle, SharedString, Stateful, StatefulInteractiveElement as _,
+    MouseButton, MouseDownEvent, NavigationDirection, ParentElement as _, Pixels, Point,
+    RenderOnce, Role, ScrollHandle, SharedString, Stateful, StatefulInteractiveElement as _,
     Styled as _, Toggled, Window, actions, anchored, deferred, div, prelude::FluentBuilder as _,
     px,
 };
@@ -35,10 +35,10 @@ pub use context::{ContextMenu, ShowMenu};
 pub use model::MenuModel;
 pub use slider::{MenuSlider, Scale};
 
-use crate::back_key::GoBack;
 use crate::icons::{Icon, icon};
 use crate::theme::Theme;
 use crate::ui::shortcut;
+use crate::ui::way_back::GoBack;
 use lit::{Lit, Rows};
 use slider::Move;
 
@@ -47,32 +47,13 @@ actions!(
     [Up, Down, Less, More, First, Last, Choose, Dismiss]
 );
 
-const KEY_CONTEXT: &str = "Menu";
+pub const KEY_CONTEXT: &str = "Menu";
 
 /// How many entries the way back takes, at the top of a page: its row, and the line.
 const BACK_ENTRIES: usize = 2;
 
 /// The narrowest a menu gets.
 const MIN_WIDTH: f32 = 200.0;
-
-pub fn bind_keys(cx: &mut App) {
-    let context = Some(KEY_CONTEXT);
-    cx.bind_keys([
-        KeyBinding::new("up", Up, context),
-        KeyBinding::new("down", Down, context),
-        // Tab moves through the items too, so focus can't wander off an open menu.
-        KeyBinding::new("tab", Down, context),
-        KeyBinding::new("shift-tab", Up, context),
-        KeyBinding::new("left", Less, context),
-        KeyBinding::new("right", More, context),
-        KeyBinding::new("home", First, context),
-        KeyBinding::new("end", Last, context),
-        KeyBinding::new("enter", Choose, context),
-        KeyBinding::new("space", Choose, context),
-        KeyBinding::new("escape", Dismiss, context),
-    ]);
-    context::bind_keys(cx);
-}
 
 /// What an open menu keeps between draws: the highlight, and focus for its keys.
 pub struct MenuState {
@@ -724,7 +705,7 @@ mod tests {
     }
 
     fn open(cx: &mut TestAppContext) -> (&mut VisualTestContext, Heard) {
-        cx.update(bind_keys);
+        cx.update(crate::keys::bind_keys);
         let heard = Heard::default();
         let log = heard.clone();
         let (view, cx) = cx.add_window_view(move |_, cx| Actions {
@@ -759,7 +740,7 @@ mod tests {
     /// In a window as low as it goes, the wheel and the keys reach what's below.
     #[gpui::test]
     fn a_menu_too_high_for_the_window_scrolls(cx: &mut TestAppContext) {
-        cx.update(bind_keys);
+        cx.update(crate::keys::bind_keys);
         let (view, cx) = cx.add_window_view(|_, cx| Long(MenuState::new(cx)));
         cx.simulate_resize(gpui::size(px(700.0), px(400.0)));
         cx.update(|window, cx| view.update(cx, |v, cx| v.0.opened(window, cx)));
@@ -873,7 +854,7 @@ mod tests {
 
     /// [`Pages`] open, and what was chosen in it.
     fn pages(cx: &mut TestAppContext) -> (&mut VisualTestContext, Heard) {
-        cx.update(bind_keys);
+        cx.update(crate::keys::bind_keys);
         let heard = Heard::default();
         let log = heard.clone();
         let (view, cx) = cx.add_window_view(move |_, cx| Pages {
@@ -946,7 +927,7 @@ mod tests {
 
     #[gpui::test]
     fn the_keys_stay_on_an_item_when_the_ones_above_it_go(cx: &mut TestAppContext) {
-        cx.update(bind_keys);
+        cx.update(crate::keys::bind_keys);
         let (view, cx) = cx.add_window_view(|_, cx| Things {
             keys: MenuState::new(cx),
             list: vec!["one", "two", "three", "four"],

@@ -32,13 +32,7 @@ fn open(cx: &mut TestAppContext) -> Opened<'_> {
 
 /// The shell for an offline client whose cache kept `kept`.
 fn open_kept(cx: &mut TestAppContext, kept: FriendsResponse) -> Opened<'_> {
-    cx.update(|cx| {
-        crate::form::bind_keys(cx);
-        crate::tabbing::bind_keys(cx);
-        crate::text_input::bind_keys(cx);
-        crate::confirm::bind_keys(cx);
-        crate::ui::menu::bind_keys(cx);
-    });
+    cx.update(crate::keys::bind_keys);
     let (rt, client, dir) = offline_client_with(move |cache| async move {
         cache.store_friends(Some(&kept)).await.expect("kept");
     });
@@ -231,7 +225,7 @@ fn a_friends_card_says_so_and_its_more_menu_offers_remove(cx: &mut TestAppContex
     });
     o.cx.run_until_parked();
     let tree = a11y_tree::tree(o.cx);
-    assert_eq!(tree.labelled("You and Mira are friends").role, "Group");
+    assert_eq!(tree.labelled("You and Mira are friends").role, "Label");
     // More: what the card has no button for, Remove friend among it.
     o.cx.update(|window, cx| shell.update(cx, |s, cx| s.open_card_more(mira, at, window, cx)));
     o.cx.run_until_parked();

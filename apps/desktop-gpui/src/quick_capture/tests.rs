@@ -131,9 +131,7 @@ impl App {
         };
         let shown: Rc<RefCell<Vec<ChannelId>>> = Rc::default();
         let capture = cx.update(|cx| {
-            crate::text_input::bind_keys(cx);
-            crate::form::bind_keys(cx);
-            bind_keys(cx);
+            crate::keys::bind_keys(cx);
             install(ports, cx);
             let capture = begin(client.clone(), rt.handle().clone(), cx).unwrap();
             let shown = shown.clone();

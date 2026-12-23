@@ -2,28 +2,17 @@
 //! and the back key leave it again, as the shell does, with the keys on the one you came
 //! from.
 
-use gpui::{App, Context, FocusHandle, KeyBinding, Window, actions};
+use gpui::{App, Context, FocusHandle, Window, actions};
 use yapp_domain::ChannelId;
 
 use super::page::RequestsPage;
-use crate::back_key::GoBack;
 use crate::ui::keys_to::{self, KeysTo};
 
 actions!(requests, [Previous, Next, Open]);
 
-pub(super) const KEY_CONTEXT: &str = "Requests";
-/// While one is being read.
-pub(super) const WHILE_READING: &str = "Requests ReadingRequest";
-
-pub(crate) fn bind_keys(cx: &mut App) {
-    let context = Some(KEY_CONTEXT);
-    cx.bind_keys([
-        KeyBinding::new("up", Previous, context),
-        KeyBinding::new("down", Next, context),
-        KeyBinding::new("right", Open, context),
-        KeyBinding::new("left", GoBack, Some("ReadingRequest")),
-    ]);
-}
+pub(crate) const KEY_CONTEXT: &str = "Requests";
+/// Besides, while one is being read.
+pub(crate) const READING: &str = "ReadingRequest";
 
 /// A row for the keys to go to.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -119,7 +108,6 @@ mod tests {
     use super::super::page::Answer;
     use super::*;
     use crate::a11y_tree;
-    use crate::back_key;
     use crate::composer::ComposeTarget;
     use crate::dm_requests::RequestsEvent;
     use crate::dm_requests::tests::{person, request};
@@ -127,7 +115,7 @@ mod tests {
 
     /// The requests page in the shell, with one from each of Mira, Tom and Ida.
     fn requests(cx: &mut TestAppContext) -> Opened<'_> {
-        cx.update(bind_keys);
+        cx.update(crate::keys::bind_keys);
         let home = workspace("Home", yapp_domain::Role::Member, &["general"]);
         let mut o = shell_fixture::open(cx, vec![home], vec![]);
         o.shell(|s, window, cx| s.open_requests(window, cx));
@@ -181,8 +169,8 @@ mod tests {
         assert!(has_keys(&mut o).starts_with("Request from Tom"));
 
         // As on a Norwegian Mac, which this may not be.
-        (o.cx).update(|_, cx| back_key::bind_to("cmd-ø", "Shell", cx));
-        let here = o.cx.update(|_, cx| back_key::here(cx));
+        (o.cx).update(|_, cx| crate::keys::BACK.bind("cmd-ø", cx));
+        let here = o.cx.update(|_, cx| crate::keys::BACK.here(cx));
         for back in ["left", "escape", "cmd-[", "cmd-ø", &here] {
             o.cx.simulate_keystrokes("right");
             assert!(reading(&mut o), "{back}");

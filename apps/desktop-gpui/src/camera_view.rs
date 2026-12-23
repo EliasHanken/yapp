@@ -31,7 +31,7 @@ use crate::voice::mute_mark;
 use crate::watching::{Drawn, your_preview};
 
 #[cfg(test)]
-mod shell_tests;
+pub(crate) mod shell_tests;
 
 /// A face on a camera tile while its first picture is on its way.
 const WAITING_FACE: f32 = 56.0;

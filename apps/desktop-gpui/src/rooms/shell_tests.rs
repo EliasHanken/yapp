@@ -104,11 +104,7 @@ impl<'a> Opened<'a> {
         (rt, client, dir): (tokio::runtime::Runtime, ClientHandle, tempfile::TempDir),
         list: impl FnOnce(UserId) -> ListWorkspacesResponse,
     ) -> (Self, ListWorkspacesResponse) {
-        cx.update(|cx| {
-            crate::form::bind_keys(cx);
-            crate::text_input::bind_keys(cx);
-            crate::confirm::bind_keys(cx);
-        });
+        cx.update(crate::keys::bind_keys);
         let list = list(client.user_id());
         let handle = rt.handle().clone();
         let (shell, cx) = cx.add_window_view(|window, cx| {

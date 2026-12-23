@@ -451,10 +451,10 @@ impl Shell {
         let busy = composer.form_busy;
         let keys = format!(
             "{} next · {} {} · {} back to text",
-            shortcut::label("tab"),
-            shortcut::label("enter"),
+            shortcut::label(crate::keys::FILL_IN.shown()),
+            shortcut::label(crate::keys::SEND.shown()),
             if busy { "sending…" } else { spec.submit },
-            shortcut::label("escape"),
+            shortcut::label(crate::keys::LEAVE_TEXT.shown()),
         );
         Some(
             div()

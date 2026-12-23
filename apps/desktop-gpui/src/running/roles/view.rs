@@ -392,7 +392,7 @@ impl RolesPage {
                 .id(id)
                 .role(Role::RadioButton)
                 .aria_label(label)
-                .aria_selected(chosen)
+                .aria_toggled(chosen.into())
                 .map(reachable)
                 .flex_none()
                 .size(px(32.0))

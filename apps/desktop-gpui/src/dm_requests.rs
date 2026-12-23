@@ -13,7 +13,7 @@ mod friend_rows;
 mod keys;
 mod page;
 
-pub(crate) use keys::bind_keys;
+pub(crate) use keys::{KEY_CONTEXT, Next, Open, Previous, READING};
 pub(crate) use page::{RequestsEvent, RequestsPage};
 
 use gpui::{

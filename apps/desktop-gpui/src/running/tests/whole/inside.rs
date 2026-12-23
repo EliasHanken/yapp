@@ -4,8 +4,7 @@
 use gpui::{MouseButton, NavigationDirection, Pixels, Point, point};
 
 use super::*;
-use crate::back_key;
-use crate::paged::KEY_CONTEXT;
+use crate::keys;
 use crate::paged::find::{self, Found};
 use crate::role_look::tests::{a_role, built_ins};
 
@@ -75,8 +74,8 @@ fn the_header_says_where_you_are_and_leads_back(cx: &mut TestAppContext) {
 fn the_keys_the_mouse_and_its_entry_go_back_too(cx: &mut TestAppContext) {
     let mut p = roles(cx, "Host");
     // As on a Norwegian Mac, which this may not be.
-    (p.cx).update(|_, cx| back_key::bind_to("cmd-ø", KEY_CONTEXT, cx));
-    let here = p.cx.update(|_, cx| back_key::here(cx));
+    (p.cx).update(|_, cx| keys::BACK_IN_PAGES.bind("cmd-ø", cx));
+    let here = p.cx.update(|_, cx| keys::BACK_IN_PAGES.here(cx));
     for keys in ["cmd-[", "ctrl-[", "cmd-ø", &here, "left"] {
         p.open_the_first();
         p.cx.simulate_keystrokes(keys);
@@ -114,7 +113,7 @@ fn alt_left_goes_back_from_a_text_box_but_not_on_macos(cx: &mut TestAppContext) 
     assert_eq!(p.inside().is_some(), stays);
 
     // As on Windows and Linux, wherever this runs.
-    (p.cx).update(|_, cx| back_key::bind_to("alt-left", KEY_CONTEXT, cx));
+    (p.cx).update(|_, cx| keys::BACK_IN_PAGES.bind("alt-left", cx));
     p.cx.simulate_keystrokes("alt-left");
     assert_eq!(p.inside(), None);
 }

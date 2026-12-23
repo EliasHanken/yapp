@@ -65,16 +65,11 @@ mod room_settings;
 mod setup;
 pub(crate) mod standing;
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 mod webhooks;
 mod welcome_editor;
 
 pub(crate) use pages::RunPage;
-
-/// The keys of its own pages; those of the window are [`crate::paged`]'s.
-pub(crate) fn bind_keys(cx: &mut App) {
-    roles::keys::bind_keys(cx);
-}
 
 /// Which workspace, and where in it to begin.
 #[derive(Clone)]

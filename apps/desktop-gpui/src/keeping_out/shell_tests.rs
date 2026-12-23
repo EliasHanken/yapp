@@ -289,7 +289,7 @@ pub(super) fn choose_by_key(o: &mut Opened<'_>, label: &str) {
 /// opens from its More menu closes it all the same, and gives the keys to the message box.
 #[gpui::test]
 fn what_opens_from_a_cards_menu_by_keyboard_closes_the_card(cx: &mut TestAppContext) {
-    cx.update(crate::ui::menu::bind_keys);
+    cx.update(crate::keys::bind_keys);
     let (mut o, list) = in_plans(cx);
     let plans = list.workspaces[1].channels[1].id;
     let bob = above_bob(&mut o, &list, Role::Moderator, true);

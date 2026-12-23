@@ -5,7 +5,7 @@
 
 use gpui::{
     AnyElement, App, Context, FocusHandle, Focusable, FontWeight, InteractiveElement as _,
-    KeyBinding, ParentElement as _, Render, Role, ScrollHandle, SharedString, Stateful,
+    ParentElement as _, Render, Role, ScrollHandle, SharedString, Stateful,
     StatefulInteractiveElement as _, Styled as _, Window, actions, div,
     prelude::FluentBuilder as _, px,
 };
@@ -21,9 +21,9 @@ mod finder;
 mod inner;
 
 use find::{Found, Setting};
-pub(crate) use finder::Finder;
 #[cfg(test)]
 pub(crate) use finder::matches;
+pub(crate) use finder::{Finder, KEY_CONTEXT as FINDER_CONTEXT};
 pub(crate) use inner::Inner;
 
 actions!(
@@ -41,17 +41,6 @@ pub(crate) const KEY_CONTEXT: &str = "Paged";
 const WIDTH: f32 = 720.0;
 const HEIGHT: f32 = 560.0;
 const LIST_WIDTH: f32 = 168.0;
-
-pub(crate) fn bind_keys(cx: &mut App) {
-    finder::bind_keys(cx);
-    inner::bind_keys(cx);
-    cx.bind_keys([
-        KeyBinding::new("cmd-s", SaveChanges, Some(KEY_CONTEXT)),
-        KeyBinding::new("ctrl-s", SaveChanges, Some(KEY_CONTEXT)),
-        KeyBinding::new("cmd-f", FindOnPages, Some(KEY_CONTEXT)),
-        KeyBinding::new("ctrl-f", FindOnPages, Some(KEY_CONTEXT)),
-    ]);
-}
 
 /// One of the pages.
 pub(crate) trait Tab: Copy + PartialEq + std::fmt::Debug + 'static {

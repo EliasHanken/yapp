@@ -241,7 +241,7 @@ impl Shell {
                         PollChoice::Many | PollChoice::Unknown => Role::CheckBox,
                     })
                     .aria_label(SharedString::from(spoken))
-                    .aria_selected(picked)
+                    .aria_toggled(picked.into())
                     .when(can_vote, reachable)
                     .relative()
                     .overflow_hidden()

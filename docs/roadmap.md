@@ -23,16 +23,13 @@ one's look.
 | **People** | Friends, message requests, profiles, two-step sign-in, passkeys, export and delete your account |
 | **Running a place** | Roles of your own, reports, word filter, slow mode, time-outs, lockdown, bans (also from one channel), a welcome page with rules |
 | **Building on it** | Bots in Rust, TypeScript and Python, the Developer page, webhooks, GitHub cards, a read-only MCP server for your own AI tools, two official bots |
-| **Around it** | Installers for Windows and Linux, signed updates, crash reports if you say yes, a public server with nightly backups |
+| **Around it** | Downloads for Windows, Linux and Mac, signed updates, crash reports if you say yes, a public server with nightly backups |
 
-**Released:** app 0.0.3 (Windows and Linux) and server 0.0.4, both as pre-releases.
+**Released:** app 0.0.4 (Windows, Linux and, for the first time, Mac) and server 0.0.5 on
+2026-12-23, both as pre-releases ([what's in it](../apps/desktop-gpui/assets/whats-new/0.0.4.md)).
 What was tried on which system is in the [README](../README.md#what-works-where).
 
 ## Now
-
-**About to be released:** app 0.0.4 and server 0.0.5
-([what's in it](../apps/desktop-gpui/assets/whats-new/0.0.4.md)). A Mac download waits for
-Apple's check of the app.
 
 **Built, waiting for a last check before they go to `main`:**
 
@@ -135,6 +132,7 @@ The founder lets me pick the recommended option at each fork (2026-12-17), as lo
 | Who may move people (founder 2026-12-22) | Moderators and up; everyone in workspaces made from the Friends or Gaming template; one switch | Friends drag each other around for fun, a community doesn't want that | A template now decides a permission, which people may not notice | Custom roles are in |
 | Roles, the smaller choices (2026-12-22, delegated) | Admins manage roles but can't make admins; the owner still can't enter every private channel; guests come last | Keeps today's promise about private channels, and an admin can already remove anyone they could appoint | A private channel everyone has left can't be opened again | A workspace loses a channel that way |
 | Terminal sharing, what it's made of (founder 2026-12-22) | `alacritty_terminal` with the small crates it brings, and a small helper program in the download; live typing only for people you already talk to, after reading two matching words aloud. macOS and Linux first | A proven terminal instead of our own, and typing is as strong as handing over your keyboard | A second program to sign and update; licences are checked before it goes in | The prototype is measured |
+| Terminal sharing, the order (2026-12-23, delegated) | Suggesting a command first, then sharing from Windows, then live typing | Most of the people who use YAPP today are on Windows and can only watch | Live typing comes later | The founder wants typing sooner |
 | Linux windows (founder 2026-12-22) | Turn on GPUI's X11 and Wayland support for Linux builds, with an automatic test that a window opens | We build for Linux but never opened a window there in a test | The test uses a virtual screen, not a real desktop | A friend runs it on Linux |
 | UX ideas (founder 2026-12-22) | Yes to all 20. Quick wins first, then the ones people meet every day; channel sections and the moderators' page together with permissions | Small daily annoyances cost more than missing features | Twenty changes at once would be hard to judge, so they go in small groups | Each group has been used by friends |
 | Everyone equally loud (2026-12-22) | On by default, on the listener's side, at most 12 dB up or down; a switch in Settings › Voice | The sender's own gain already lifts quiet voices but leaves loud ones loud | Judged on recordings, not yet by ear in a real call; background noise rises with a boost | After the first real calls with it |
@@ -297,6 +295,8 @@ The founder lets me pick the recommended option at each fork (2026-12-17), as lo
 | Volume for one person, in detail (2026-12-23, delegated) | The percentage is plain gain, and moving the slider unmutes. "Back to 100 %" does too. Someone muted for you shows no ring when they speak | One control does what it shows | 200 % of a quiet voice also makes its noise louder | People expect the slider to keep someone muted |
 | Blocking someone in a call (2026-12-23, delegated) | They're muted for you, with a sign and a way back, and their share closes. They aren't told and still hear you. Unblocking brings the voice back to where it was, but doesn't open the share again | Who blocks someone doesn't want to hear or see them | In a talk between several people you miss half of it without noticing | People ask why someone is silent |
 | A connection that sends nothing new (2026-12-23, delegated) | A microphone that never gets a line to the media server is published once more, and then the app reconnects in full, at most three times in a row | Nothing shorter helped in our tests, and without it nobody hears you while the app says you're in the call | A gap of a moment for everyone in that call. A camera or share that's stuck by itself isn't noticed yet | The SDK mends its queue |
+| The profile card, in detail (2026-12-23, delegated) | Join on the card joins at once, as in Details. An end is said in your own time, with "your time" when their clock is on the card and differs. A picture over 25 megapixels is refused when you pick it. The last 30 banners stay in memory, and one that failed is tried again after a minute | The card says and does what its words promise, and nobody saves a banner others can't see | "Your time" makes the line longer. Someone who comes back to card 31 sees the drawn band for a moment | People join a call by mistake, or miss larger pictures |
+| Keys, in detail (2026-12-23, delegated) | One table holds every key, and tooltips and ⌘K read it. A key does its thing once per press unless the table says it repeats: moving, deleting and new lines do. A row of kinds or categories is one Tab stop, and its arrows switch at once. Enter on a GIF puts it in the message, ⌘Enter sends it. E on a message goes to the reactions. Space never starts a share, and Escape doesn't close recovery codes that are shown | A held key can't send, delete or undo twice, and the coming Shortcuts page has one source | Holding ⌘V pastes once. On X11 a held key is told by a missing key-up, which nobody tried on a real desktop | Someone uses YAPP on X11, or people choose their own keys |
 | The call card and a narrow window (2026-12-22, delegated) | Mute and Leave stay in the bar while the card is shown. The card's picture of a share changes twice a second. In a narrow window Send is an arrow, and a thread and the chat share the room there is | What you need most is always in the same place, and a small picture needs no more | Two pictures a second look jerky | People watch shares in the card |
 | Passkeys on our own domain (founder 2026-12-22) | They start on a name of a domain we own already. If YAPP gets another domain later, people add their passkey once more. The password stays, always | Waiting for the final name would hold it up for no gain | A passkey belongs to its domain, so everyone does it again | There's a domain for YAPP |
 

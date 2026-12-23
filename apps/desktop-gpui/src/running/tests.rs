@@ -53,10 +53,7 @@ fn who_may_move_people_is_for_the_owner_and_admins_to_say(cx: &mut TestAppContex
 
 #[gpui::test]
 fn tab_walks_the_page_and_wraps_inside_it(cx: &mut TestAppContext) {
-    cx.update(|cx| {
-        form::bind_keys(cx);
-        crate::text_input::bind_keys(cx);
-    });
+    cx.update(crate::keys::bind_keys);
     let (rt, client, _dir) = offline_client();
     let target = RunTarget {
         workspace: WorkspaceId::new(),
@@ -96,6 +93,12 @@ fn tab_walks_the_page_and_wraps_inside_it(cx: &mut TestAppContext) {
 
 /// For tests of what leads here and from here.
 impl RunPanel {
+    /// `members` are the workspace's, as if the server had said so.
+    pub(crate) fn pretend_members(&mut self, members: Vec<MemberDto>, cx: &mut Context<Self>) {
+        self.people_arrived(Remote::Loaded(members), Vec::new(), cx);
+        cx.notify();
+    }
+
     pub(crate) fn has_failed_to_load(&self) -> bool {
         matches!(self.members, Remote::Failed(_))
     }
@@ -116,7 +119,7 @@ impl RunPanel {
     }
 }
 
-pub(super) fn member(role: Role) -> MemberDto {
+pub(crate) fn member(role: Role) -> MemberDto {
     MemberDto {
         user: UserDto {
             id: UserId::new(),
