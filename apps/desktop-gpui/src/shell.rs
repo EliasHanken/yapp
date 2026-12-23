@@ -1751,7 +1751,7 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        use crate::channel_access::{AccessTarget, words::summary};
+        use crate::channel_access::{AccessTarget, words::summary_now};
         use crate::channel_editor::{
             ChannelEditor, ChannelEditorEvent, ChannelTarget, EditableAccess,
         };
@@ -1777,7 +1777,7 @@ impl Shell {
             room: room.is_some(),
             slow_mode: slows.then(|| self.client.channel_slow_mode(ch.id)),
             access: access.then(|| EditableAccess {
-                summary: summary(ch.kind, &self.client.access_in(ch.id)),
+                summary: summary_now(&self.client, ch.id),
                 target: AccessTarget {
                     workspace: ch.workspace_id,
                     channel: ch.id,

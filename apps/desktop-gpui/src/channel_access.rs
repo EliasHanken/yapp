@@ -13,7 +13,7 @@ use gpui::{
     Window,
 };
 use yapp_client_core::{ClientError, ClientHandle, role_rules};
-use yapp_domain::{ChannelId, ChannelMedium, ChannelUse, RoleId, UserId, WorkspaceId};
+use yapp_domain::{ChannelId, ChannelMedium, ChannelUse, Level, RoleId, UserId, WorkspaceId};
 use yapp_protocol::channel_access::ChannelAccessResponse;
 use yapp_protocol::http::{MemberDto, UserDto};
 use yapp_protocol::roles::{BuiltInRole, RoleDto};
@@ -330,7 +330,7 @@ impl AccessPage {
         let stays = |m: &MemberDto| {
             m.user.id == me
                 || chosen.add.contains(&m.user.id)
-                || listed.iter().any(|r| role_rules::holds(m, r))
+                || listed.iter().any(|r| lets_in(r, m))
         };
         here.people.iter().filter(|m| !stays(m)).count()
     }
@@ -338,6 +338,17 @@ impl AccessPage {
     /// The save bar goes with the button that was pressed: the keys stay on the page.
     fn keep_keys(&self, window: &mut Window, cx: &mut Context<Self>) {
         window.focus(&self.focus, cx);
+    }
+}
+
+/// Whether `role`, listed on a channel, lets `member` in. Whoever stands above a moderator
+/// counts as one there, though the list of members names only their own role.
+fn lets_in(role: &RoleDto, member: &MemberDto) -> bool {
+    let stands = |at: Level| member.role.level().is_at_least(at);
+    match role.built_in {
+        Some(BuiltInRole::Moderator) => stands(Level::Staff),
+        Some(BuiltInRole::Admin) => stands(Level::Admin),
+        _ => role_rules::holds(member, role),
     }
 }
 

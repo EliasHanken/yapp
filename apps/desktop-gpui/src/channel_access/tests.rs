@@ -235,6 +235,23 @@ fn closing_it_says_who_loses_it_and_save_sends_it_whole(cx: &mut TestAppContext)
 }
 
 #[gpui::test]
+fn a_role_lets_in_whoever_stands_above_it_too(_: &mut TestAppContext) {
+    let roles = built_ins();
+    let lets = |which, member: &MemberDto| {
+        let role = roles.iter().find(|r| r.built_in == Some(which)).unwrap();
+        lets_in(role, member)
+    };
+    let (owner, member) = (
+        a_member("Ada", Role::Owner, &[]),
+        a_member("Kim", Role::Member, &[]),
+    );
+    let mira = a_member("Mira", Role::Moderator, &[]);
+    assert!(lets(BuiltInRole::Moderator, &owner) && lets(BuiltInRole::Admin, &owner));
+    assert!(lets(BuiltInRole::Moderator, &mira) && !lets(BuiltInRole::Admin, &mira));
+    assert!(!lets(BuiltInRole::Moderator, &member));
+}
+
+#[gpui::test]
 fn admins_arent_offered_for_a_limit_they_pass_anyway(cx: &mut TestAppContext) {
     let mut page = shown(cx, ChannelMedium::Text);
     page.update(|p, cx| p.change(|d| d.set_limited(ChannelUse::Post, true), cx));

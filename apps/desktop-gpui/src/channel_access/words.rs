@@ -1,7 +1,8 @@
 //! A channel's access in words: on Edit channel's card, on the Roles page, and in place of
 //! the composer where only others post.
 
-use yapp_domain::{ChannelKind, ChannelUse};
+use yapp_client_core::ClientHandle;
+use yapp_domain::{ChannelId, ChannelKind, ChannelUse};
 use yapp_protocol::channel_access::{ChannelAccessDto, LimitDto, NamedRoleDto};
 
 use crate::role_look::listed;
@@ -39,6 +40,17 @@ pub(crate) fn summary(kind: ChannelKind, access: &ChannelAccessDto) -> String {
         true => seen,
         false => format!("{seen}. Only some can {}", listed(&limited)),
     }
+}
+
+/// [`summary`] of a channel in your list, as it is by now.
+pub(crate) fn summary_now(client: &ClientHandle, channel: ChannelId) -> String {
+    let listed = client.workspaces().unwrap_or_default();
+    let mut channels = listed.iter().flat_map(|w| &w.channels);
+    let kind = channels.find(|c| c.id == channel).map(|c| c.kind);
+    summary(
+        kind.unwrap_or(ChannelKind::Private),
+        &client.access_in(channel),
+    )
 }
 
 /// In place of the composer where you can't post, though others can: who does.

@@ -12,7 +12,7 @@ use gpui::{
 use yapp_client_core::ClientHandle;
 use yapp_domain::{ChannelId, ChannelName};
 
-use crate::channel_access::{AccessEvent, AccessPage, AccessTarget};
+use crate::channel_access::{AccessEvent, AccessPage, AccessTarget, words::summary_now};
 use crate::errors;
 use crate::form;
 use crate::icons::{Icon, icon};
@@ -222,6 +222,9 @@ impl ChannelEditor {
             AccessEvent::Close => cx.emit(ChannelEditorEvent::Dismiss),
             AccessEvent::Back => {
                 this.access_page = None;
+                if let Some(access) = &mut this.access {
+                    access.summary = summary_now(&this.client, access.target.channel);
+                }
                 window.focus(&this.focus, cx);
                 cx.notify();
             }
