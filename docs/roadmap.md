@@ -6,7 +6,8 @@ This file is the truth for **what comes and why**. Who is on what is in the
 [issues](https://github.com/EliasHanken/yapp/issues), how each feature should work in
 [plans/](plans/), and what each version brought in its
 [notes](../apps/desktop-gpui/assets/whats-new). Finished stages, slice by slice, are in
-[history.md](history.md). The order can change, and dates are guesses.
+[history.md](history.md). The order can change, and there are no dates: a version comes when
+it's ready.
 
 **What YAPP should feel like** (founder 2026-12-17): *a productivity app's calm, with
 Discord's fun.* Calm surfaces, keyboard first, one Activity list instead of badges
@@ -31,33 +32,58 @@ What was tried on which system is in the [README](../README.md#what-works-where)
 
 ## Now
 
-**Built, waiting for a last check before they go to `main`:**
+**Already on `main` for 0.0.5:** GIFs, reactions and dialogs by keyboard, the new profile card
+with a status that ends by itself, signing in with only the server's name, and fixes for
+Bluetooth headsets on a Mac and for call stats.
 
-- calls that go on while the server restarts
-- a page for running the place: members, reports, bans
-- who may see and use each channel, by role, and sections to group channels
-- the [soundboard](plans/2026-12-22-soundboard.md)
-- [direct calls](plans/2026-12-20-fast-voice.md) between two people, without the server in between
-- [sound in screen shares](plans/2026-12-22-share-sound.md): hearing it first, sending it one version later
+**The rest of 0.0.5**, built and being checked, or being built:
 
-**Being built:**
-
-- [events](plans/2026-12-22-events.md) in a channel, with a reminder and Join
-- the whole app by keyboard, in small steps, and later with a screen reader
-- a new profile card
+- [events](plans/2026-12-22-events.md) in a channel ([#471](https://github.com/EliasHanken/yapp/issues/471)), together with who can see
+  each channel ([#467](https://github.com/EliasHanken/yapp/issues/467)) and sections to group channels ([#468](https://github.com/EliasHanken/yapp/issues/468))
+- every page inside another leads back ([#503](https://github.com/EliasHanken/yapp/issues/503)), with one page for running a place ([#167](https://github.com/EliasHanken/yapp/issues/167))
+- menus that open their choices beside the row, with Call for everyone you can call ([#504](https://github.com/EliasHanken/yapp/issues/504))
+- one-line fields that follow what you write ([#505](https://github.com/EliasHanken/yapp/issues/505))
+- a button that says an update is ready ([#506](https://github.com/EliasHanken/yapp/issues/506))
+- signing in: the servers you've used, and the passkey easier to find ([#507](https://github.com/EliasHanken/yapp/issues/507))
+- mute that is silent at once ([#450](https://github.com/EliasHanken/yapp/pull/450))
+- photos sent without their hidden notes ([#508](https://github.com/EliasHanken/yapp/issues/508))
+- from contributors, in review: stepping through all of a channel's pictures
+  ([#147](https://github.com/EliasHanken/yapp/issues/147)), a person's menu by keyboard
+  ([#144](https://github.com/EliasHanken/yapp/issues/144)), YAPP's own windows left out of a
+  screen shared from Windows ([#134](https://github.com/EliasHanken/yapp/issues/134)), and a
+  Windows build to test with ([#495](https://github.com/EliasHanken/yapp/issues/495))
 
 ## Next, in order
 
-1. **Finish what is started** (the two lists above). No new big feature before that.
-2. **Early January:** a [panel](plans/2026-12-23-app-panels.md) in a channel that a bot
-   keeps, [side talk](plans/2026-12-22-side-talk.md) after a try with a real microphone,
-   and the last beta steps (below).
-3. **Later in January:** your events in Google and Apple Calendar,
-   [sending a file directly](#send-a-file-directly-peer-to-peer), better screen shares for
-   [games](plans/2026-12-22-game-share.md), guests in a
-   [meeting](#meetings-and-two-calls-at-once-2026-12-23).
-4. **After that:** two calls at once, the full calendar, ["Clip that"](plans/2026-12-22-clips.md),
-   and [a server on your own computer, and calls without the internet](plans/2026-12-22-host-and-lan.md).
+1. **Right after 0.0.5: a community's own look** ([#509](https://github.com/EliasHanken/yapp/issues/509)), in five steps that each work alone:
+   made-up icons, a Look page with a new name, an icon while you make a workspace, a banner
+   and colour, and a warmer welcome.
+2. **0.0.6:** [sound in shares](plans/2026-12-22-share-sound.md) ([#487](https://github.com/EliasHanken/yapp/issues/487);
+   hearing it first, sending it one version later), the
+   [soundboard](plans/2026-12-22-soundboard.md) ([#489](https://github.com/EliasHanken/yapp/issues/489)),
+   [direct calls](plans/2026-12-20-fast-voice.md) between two people ([#470](https://github.com/EliasHanken/yapp/issues/470)), calls that
+   go on while the server restarts ([#466](https://github.com/EliasHanken/yapp/issues/466)),
+   [sharing a terminal](plans/2026-12-22-terminal-sharing.md) from Windows ([#493](https://github.com/EliasHanken/yapp/issues/493)), cleaner
+   edges around you on camera ([#510](https://github.com/EliasHanken/yapp/issues/510)), and three older changes: joining a call faster, the
+   delay on each tile, and a hint about Bluetooth.
+3. **Then:** YAPP stays with you on Windows after you close the window ([#515](https://github.com/EliasHanken/yapp/issues/515)), a bell on a
+   voice room ([#516](https://github.com/EliasHanken/yapp/issues/516)), and videos that play in the chat ([#517](https://github.com/EliasHanken/yapp/issues/517)).
+4. **After that:** the rest of the keyboard and screen reader work ([#238](https://github.com/EliasHanken/yapp/issues/238)),
+   [side talk](plans/2026-12-22-side-talk.md) after a try with a real microphone ([#488](https://github.com/EliasHanken/yapp/issues/488)),
+   [sending a file directly](#send-a-file-directly-peer-to-peer) ([#485](https://github.com/EliasHanken/yapp/issues/485)), and the last beta
+   steps (below).
+
+**Games** go beside this, smallest first:
+
+- scores for daily word games, in the [Game night bot](plans/2026-12-23-game-night.md): being
+  built ([#512](https://github.com/EliasHanken/yapp/issues/512))
+- web games in a window of their own: a trial is running, and nothing is decided until it's
+  done ([#513](https://github.com/EliasHanken/yapp/issues/513))
+- the game box, where games run inside YAPP in a sandbox: its own milestone,
+  [Play](https://github.com/EliasHanken/yapp/milestones) ([#514](https://github.com/EliasHanken/yapp/issues/514))
+
+**Being looked at:** only your own voice in a call, not the people talking around you
+([#511](https://github.com/EliasHanken/yapp/issues/511)). A plan comes first.
 
 **The beta.** Friends use YAPP today. Before a first group of strangers may join, three
 things are left: measuring on the real server, rehearsing a restore from its backups, and the
@@ -67,7 +93,9 @@ founder's go.
 
 | | What |
 |---|---|
-| **YAPP Play** | Games people play inside YAPP, in a sandbox ([plan](plans/2026-12-18-play.md)) |
+| **The game box (Play)** | Games people play inside YAPP, in a sandbox ([plan](plans/2026-12-18-play.md)) |
+| **Can wait** | A [panel](plans/2026-12-23-app-panels.md) in a channel that a bot keeps ([#462](https://github.com/EliasHanken/yapp/issues/462)), your events in Google and Apple Calendar ([#465](https://github.com/EliasHanken/yapp/issues/465)), better shares for [games](plans/2026-12-22-game-share.md) ([#473](https://github.com/EliasHanken/yapp/issues/473)), guests in a [meeting](#meetings-and-two-calls-at-once-2026-12-23) ([#478](https://github.com/EliasHanken/yapp/issues/478)), two calls at once ([#490](https://github.com/EliasHanken/yapp/issues/490)) |
+| **After those** | The full calendar, ["Clip that"](plans/2026-12-22-clips.md) ([#469](https://github.com/EliasHanken/yapp/issues/469)), and [a server on your own computer, and calls without the internet](plans/2026-12-22-host-and-lan.md) ([#474](https://github.com/EliasHanken/yapp/issues/474)) |
 | **Encryption end to end** | Calls first, then direct messages. Nothing is called encrypted before an outside review |
 | **Studio** | Make your own pages, from templates first |
 | **Phones** | Once the desktop app has settled: read, reply, notifications, voice |
@@ -98,7 +126,7 @@ The stages come from [AGENT.md](../AGENT.md) §13. What each one brought is in
 | Beta | Strangers can join and stay | Built; the last steps are above |
 | M4 | Events, then the calendar | Events being built |
 | M5 | Studio | Later |
-| M6 | Play | Later, before encryption |
+| M6 | Play | The game box: later, before encryption. Web games: a trial is running |
 | M7, M8 | Library, workflows | Later |
 | M9 | AI | Only the parts people build with |
 
@@ -299,6 +327,11 @@ The founder lets me pick the recommended option at each fork (2026-12-17), as lo
 | Keys, in detail (2026-12-23, delegated) | One table holds every key, and tooltips and ⌘K read it. A key does its thing once per press unless the table says it repeats: moving, deleting and new lines do. A row of kinds or categories is one Tab stop, and its arrows switch at once. Enter on a GIF puts it in the message, ⌘Enter sends it. E on a message goes to the reactions. Space never starts a share, and Escape doesn't close recovery codes that are shown | A held key can't send, delete or undo twice, and the coming Shortcuts page has one source | Holding ⌘V pastes once. On X11 a held key is told by a missing key-up, which nobody tried on a real desktop | Someone uses YAPP on X11, or people choose their own keys |
 | The call card and a narrow window (2026-12-22, delegated) | Mute and Leave stay in the bar while the card is shown. The card's picture of a share changes twice a second. In a narrow window Send is an arrow, and a thread and the chat share the room there is | What you need most is always in the same place, and a small picture needs no more | Two pictures a second look jerky | People watch shares in the card |
 | Passkeys on our own domain (founder 2026-12-22) | They start on a name of a domain we own already. If YAPP gets another domain later, people add their passkey once more. The password stays, always | Waiting for the final name would hold it up for no gain | A passkey belongs to its domain, so everyone does it again | There's a domain for YAPP |
+| Versions instead of months (2026-12-23, delegated) | The roadmap and the milestones say 0.0.5, 0.0.6, Next, Later and Play, and no months | A month reads as a promise, and the order changes more often than we thought | Nobody can plan around a date | People outside need one |
+| What goes into 0.0.5, and what comes after (founder 2026-12-23) | 0.0.5 stays small: events with channel access and sections, ways back, menus, fields, the update button, signing in, mute and photos. Then a community's own look, then the calls and sound work as 0.0.6 | What people meet every day comes out sooner, and the big changes to calls get more time for checking | Much finished work waits a version longer, and has to be kept in step with `main` | 0.0.5 is out |
+| YAPP stays with you on Windows comes first after 0.0.6 (founder 2026-12-23) | Then a bell on a voice room, and videos in the chat. Panels, the calendar feed, shares for games, meeting guests and two calls at once can wait | On Windows, closing the window ends YAPP, and then no call, message or reminder arrives. Most friends use Windows | An app that stays after you close it annoys some people, so it says so once and has a switch. Panels, which others could build on, come later | Someone asks to build on panels, or to invite a guest |
+| A community's own look (founder 2026-12-23) | All five steps. Made-up icons show letters over a shape. The colour stays in its own corner: the icon, the open channel and the banner. A new switch says who may change the look: the owner and admins, and everyone in workspaces made from Friends. An invite shows the icon in the app, not on the web page. The welcome opens once for everyone, if someone filled it in | People love to make a place their own, and it helps you tell places apart. Buttons and links stay YAPP's, so the app stays calm and readable | Someone can set a bad picture; others can hide it and report it past the owner | Friends have used the first steps |
+| Games, the order (founder 2026-12-23) | Scores for daily word games first, then a trial of web games in a window of their own, and the game box as its own milestone. ADR-0019 stays as it is until the trial says go | Scores need no change in the app, and many good web games exist already | A web game brings a web page's risks and size, which the trial has to measure | The trial is done |
 
 ## Ideas, in more detail
 
@@ -366,6 +399,9 @@ The spec: [docs/plans/2026-12-18-play.md](plans/2026-12-18-play.md) and
 [ADR-0019](adr/0019-play-runtime.md) (draft, 2026-12-18) answer the questions below,
 some after slice 0's measurements.
 
+Since 2026-12-23 a trial of web games in a window of their own is running, outside the app.
+Nothing above changes unless the trial says so.
+
 Open questions for the spec: embedded in the window or a pop-out window first (AGENT.md
 allows a pop-out for the first slice); how a game's backend is reached (a relay through
 our server, or direct to declared hosts); what a game may store with us (leaderboards
@@ -374,7 +410,7 @@ outside its developer's own workspace (M7 Library); 2D first, 3D when budgets ho
 
 ### Send a file directly (peer to peer)
 
-The idea from 2026-12-13, now placed (item 7 above). Attachments stay the default: they're
+The idea from 2026-12-13, now placed in "Next" above. Attachments stay the default: they're
 there later, on every device, for everyone in the channel. **Send directly** is for what
 attachments can't do: a file bigger than the server's limit (a video, a game build) goes
 from your computer straight to theirs, encrypted end to end, stored nowhere. Both must be
