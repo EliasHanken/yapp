@@ -42,6 +42,7 @@ pub(crate) mod find;
 mod finder;
 mod friend_requests;
 mod github;
+mod in_view;
 mod messages;
 mod notifications;
 mod passkeys;
@@ -564,8 +565,10 @@ impl SettingsPanel {
             window,
             |this, _, _: &Changed, window, cx| this.two_factor_code_changed(window, cx),
         ));
+        let page_scroll = gpui::ScrollHandle::default();
         let passkeys = cx.new(|cx| {
-            passkeys::PasskeysSection::new(rt.clone(), client.clone(), theme, window, cx)
+            let page = page_scroll.clone();
+            passkeys::PasskeysSection::new(rt.clone(), client.clone(), page, theme, window, cx)
         });
         subs.push(cx.subscribe(
             &passkeys,
@@ -626,7 +629,7 @@ impl SettingsPanel {
             undo_send_result: None,
             privacy: privacy::PrivacyPage::new(),
             tab: SettingsTab::Profile,
-            page_scroll: Default::default(),
+            page_scroll,
             finder,
             profile,
             developer,

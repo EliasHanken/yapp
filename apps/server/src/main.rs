@@ -293,7 +293,8 @@ enum AdminCommand {
     /// their recovery codes. Check it's really them first: this is a way into the account.
     TwoFactorOff { username: String },
     /// Remove every passkey of someone who lost the device they're on. They sign in with
-    /// their password; anyone signed in already stays so.
+    /// their password. Devices already signed in stay so, with a passkey too: Settings ›
+    /// Devices in the app signs them out.
     PasskeysOff { username: String },
     /// Create an invite and print its link.
     Invite {
@@ -728,6 +729,10 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
                 None => anyhow::bail!("no user {}", username.as_str()),
                 Some((id, removed)) => {
                     println!("removed {removed} passkeys of {} ({id})", username.as_str());
+                    println!(
+                        "devices already signed in stay signed in: they can sign them out in \
+                         Settings › Devices"
+                    );
                 }
             }
             Ok(())

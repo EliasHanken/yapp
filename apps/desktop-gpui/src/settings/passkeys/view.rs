@@ -67,7 +67,9 @@ impl Render for PasskeysSection {
                         .map(IntoElement::into_any_element),
                 );
                 let working = list.iter().filter(|p| p.works).count();
-                body.push(self.render_step(working, window, cx));
+                let step = self.render_step(working, window, cx);
+                let step = div().relative().child(step).child(self.step_in_view.spot());
+                body.push(step.into_any_element());
                 body
             }
         };
@@ -251,7 +253,10 @@ impl PasskeysSection {
         div()
             .flex()
             .gap(Theme::space(2))
-            .child(main.on_click(cx.listener(|this, _, window, cx| this.submit(window, cx))))
+            .child(
+                main.debug_selector(|| "passkey-go".into())
+                    .on_click(cx.listener(|this, _, window, cx| this.submit(window, cx))),
+            )
             .child(self.back_button(back, cx))
     }
 

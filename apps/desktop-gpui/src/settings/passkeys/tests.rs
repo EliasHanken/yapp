@@ -285,3 +285,31 @@ fn a_row_says_when_it_was_added_and_used() {
     let before = datetime!(2027-01-02 23:00:00 UTC);
     assert_eq!(line(Some(before)), "Added 22 Dec 2026 · used 2 Jan 2027");
 }
+
+/// A form that opens under the page's edge scrolls up, down to its button.
+#[gpui::test]
+fn a_step_opens_with_all_of_it_in_view(cx: &mut TestAppContext) {
+    let mut p = page(cx, vec![passkey("Desk"), passkey("Blue key")]);
+    p.cx.simulate_resize(gpui::size(gpui::px(1200.0), gpui::px(600.0)));
+    let scroll = (p.cx).update(|_, cx| p.panel.read(cx).page_scroll.clone());
+    let blue = p.on(|p, _, _| p.list.loaded().unwrap()[1].id);
+    for step in [Step::Password, Step::Remove(blue)] {
+        p.on(|_, _, _| scroll.set_offset(Default::default()));
+        p.on(|p, window, cx| p.open(step, window, cx));
+        let button = p.cx.debug_bounds("passkey-go").expect("its button");
+        let shown = scroll.bounds();
+        assert!(shown.contains(&button.origin) && shown.contains(&button.bottom_right()));
+        assert!(scroll.offset().y < gpui::px(0.0), "it was under the edge");
+    }
+    // Scrolled away from by hand, it stays away.
+    p.on(|_, _, cx| {
+        scroll.set_offset(Default::default());
+        cx.notify();
+    });
+    assert_eq!(scroll.offset().y, gpui::px(0.0));
+}
+
+#[test]
+fn removing_one_says_that_its_devices_stay_signed_in() {
+    assert!(REMOVED.contains("stay signed in") && REMOVED.contains("Settings › Devices"));
+}

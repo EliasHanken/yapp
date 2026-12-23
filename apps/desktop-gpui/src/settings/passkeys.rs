@@ -16,7 +16,7 @@ use std::collections::HashSet;
 use std::future::Future;
 
 use gpui::{App, AppContext as _, Context, Entity, EventEmitter, Focusable as _, Subscription};
-use gpui::{Task, Window};
+use gpui::{ScrollHandle, Task, Window};
 use jiff::tz::TimeZone;
 use tokio::sync::broadcast::error::RecvError;
 use tokio::task::AbortHandle;
@@ -25,6 +25,7 @@ use yapp_client_core::{ClientError, ClientEvent, ClientHandle, ConnectionState};
 use yapp_domain::PasskeyId;
 use yapp_protocol::passkeys::PasskeyDto;
 
+use super::in_view::InView;
 use crate::errors;
 use crate::form;
 use crate::in_browser::InBrowser;
@@ -62,6 +63,8 @@ pub(super) struct PasskeysSection {
     tz: TimeZone,
     list: Remote<Vec<PasskeyDto>>,
     step: Step,
+    /// Where the step is on the page.
+    step_in_view: InView,
     /// Two-step sign-in is on (or the server asked for a code): adding asks for one.
     needs_code: bool,
     password: Entity<TextInput>,
@@ -99,7 +102,8 @@ fn added_note(codes_needed: bool) -> String {
 }
 
 /// What a removed one says.
-const REMOVED: &str = "Removed: it can't sign in any more. It's still in your computer's \
+const REMOVED: &str = "Removed: it can't sign in any more. Devices it signed in stay signed \
+    in: sign out any that aren't yours in Settings › Devices. It's still in your computer's \
     password settings or on your key, where you can delete it too.";
 
 impl PasskeysSection {
@@ -107,6 +111,7 @@ impl PasskeysSection {
     pub(super) fn new(
         rt: tokio::runtime::Handle,
         client: ClientHandle,
+        page: ScrollHandle,
         theme: Theme,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -141,6 +146,7 @@ impl PasskeysSection {
             tz: TimeZone::system(),
             list: Remote::Loading,
             step: Step::List,
+            step_in_view: InView::on(page),
             needs_code: false,
             password,
             code,
@@ -274,7 +280,8 @@ impl PasskeysSection {
 
     // ---- the steps -----------------------------------------------------------------
 
-    /// Go to `step`, with nothing left in its fields, and the first one ready to type in.
+    /// Go to `step`, all of it in view, with nothing left in its fields and the first one
+    /// ready to type in.
     fn go(&mut self, step: Step, window: &mut Window, cx: &mut Context<Self>) {
         self.step = step;
         for input in [&self.password, &self.code, &self.name] {
@@ -285,6 +292,9 @@ impl PasskeysSection {
             Step::Name { .. } => Some(&self.name),
             Step::List | Step::Browser(_) => None,
         };
+        if !matches!(self.step, Step::List) {
+            self.step_in_view.ask();
+        }
         if let Some(input) = first {
             window.focus(&input.focus_handle(cx), cx);
         }
