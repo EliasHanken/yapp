@@ -84,8 +84,8 @@ async fn a_file_that_is_no_picture_goes_as_it_is(pool: PgPool) {
     // A picture inside a document is part of the document.
     let document = [b"%PDF-1.7\n", &with_notes(Kind::Jpeg)[..]].concat();
     for (name, bytes) in [("report.pdf", document), ("photo.jpg", b"not one".to_vec())] {
-        let path = file(&env, name, &bytes);
-        let sent = alice.upload_attachments(env.s.a_general, &[path], StuckNotes::Refuse);
+        let files = [file(&env, name, &bytes)];
+        let sent = alice.upload_attachments(env.s.a_general, &files, StuckNotes::Refuse);
         let sent = sent.await.unwrap();
         assert_eq!(arrives(&alice, &bob, &env, &sent[0]).await, bytes, "{name}");
     }

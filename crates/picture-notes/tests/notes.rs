@@ -178,7 +178,8 @@ fn odd_files_are_no_trouble() {
         let mut photo = random.choice(&photos).unwrap().clone();
         for _ in 0..random.usize(1..6) {
             let at = random.usize(..photo.len());
-            photo[at] = *random.choice(&[0, 1, 0x7F, 0xFF, random.u8(..)]).unwrap();
+            let any = random.u8(..);
+            photo[at] = *random.choice(&[0, 1, 0x7F, 0xFF, any]).unwrap();
         }
         check_answer(&photo, &format!("round {round}"));
     }

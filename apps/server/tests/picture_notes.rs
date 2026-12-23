@@ -277,7 +277,15 @@ async fn a_picture_removed_meanwhile_stays_removed(pool: PgPool) {
         .await
         .unwrap();
     let removed = async {
-        while b.files() == files {
+        // Once its clean copy is stored and waits for its owner's row.
+        let waiting = "SELECT count(*) FROM pg_stat_activity \
+                       WHERE datname = current_database() AND wait_event_type = 'Lock'";
+        while sqlx::query_scalar::<_, i64>(waiting)
+            .fetch_one(&b.c.pool)
+            .await
+            .unwrap()
+            == 0
+        {
             tokio::time::sleep(Duration::from_millis(5)).await;
         }
         owner.commit().await.unwrap();
