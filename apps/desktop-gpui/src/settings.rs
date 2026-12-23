@@ -1556,6 +1556,13 @@ impl SettingsPanel {
         }
     }
 
+    /// The list of workspaces came again, and with it where you stand.
+    pub(crate) fn follow_standing(&mut self, cx: &mut Context<Self>) {
+        if let Some(page) = &self.roles {
+            page.update(cx, |page, cx| page.follow_standing(cx));
+        }
+    }
+
     /// ⌘S: what the save bar of the page on screen would do.
     fn save_page(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         match (self.tab, &self.roles) {

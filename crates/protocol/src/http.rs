@@ -1050,16 +1050,17 @@ pub struct StickerDto {
 
 /// `GET /v1/workspaces/{id}/stickers` (members) and `GET /v1/account/stickers` (yours).
 /// Add one with `POST` to the same path, the image as the body and `?name=`; remove one
-/// with `DELETE …/stickers/{sticker_id}`. A workspace's are kept by its owner and admins.
+/// with `DELETE …/stickers/{sticker_id}`. In a workspace that takes "Add emoji and stickers",
+/// which removes your own and those of people below you; "Manage the workspace" any.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StickerListResponse {
     pub stickers: Vec<StickerDto>,
 }
 
 /// `GET /v1/workspaces/{id}/emoji`: the workspace's custom emoji, by name.
-/// `PUT /v1/workspaces/{id}/emoji/{name}` (the image as the body; owners and admins)
-/// answers with the new one as a [`CustomEmojiDto`]; `DELETE
-/// /v1/workspaces/{id}/emoji/{emoji_id}` removes one.
+/// `PUT /v1/workspaces/{id}/emoji/{name}` (the image as the body) answers with the
+/// new one as a [`CustomEmojiDto`]; `DELETE /v1/workspaces/{id}/emoji/{emoji_id}` removes
+/// one. Who may is as for stickers ([`StickerListResponse`]).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CustomEmojiListResponse {
     pub emoji: Vec<CustomEmojiDto>,

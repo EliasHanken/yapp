@@ -11,7 +11,7 @@ use gpui::{
 };
 use yapp_client_core::cache::Cache;
 use yapp_client_core::{ConnectionState, UndoSend};
-use yapp_domain::{ChannelKind, ChannelMedium, Role, Seq, UserId, WorkspaceId};
+use yapp_domain::{ChannelKind, ChannelMedium, Role, Seq, Standing, UserId, WorkspaceId};
 use yapp_global_keys::{FakeKeys, RegisterError};
 use yapp_media_livekit::capture::still::TestStills;
 use yapp_protocol::http::{ChannelDto, DirectDto, WorkspaceDto};
@@ -312,6 +312,22 @@ fn from_the_press_to_the_note_and_nothing_has_left_yet(cx: &mut TestAppContext) 
     let tree = a11y_tree::tree(&mut app.corner(cx));
     tree.labelled("Sending to #design in Acme");
     assert_eq!(tree.labelled("Undo").role, "Button");
+}
+
+/// The picture would go nowhere: nothing is captured, and a card says why.
+#[gpui::test]
+fn while_trying_out_a_role_no_picture_is_taken(cx: &mut TestAppContext) {
+    let app = App::new(cx);
+    app.client
+        .try_out(WorkspaceId::new(), Standing::built_in(Role::Member));
+    app.press(cx);
+    assert_eq!(app.stills.taken(), 0);
+    let stage = cx.read(|cx| matches!(app.capture.read(cx).stage, Stage::Notice(_)));
+    assert!(stage, "it's said");
+    app.client.stop_trying_out();
+    app.capture.update(cx, |q, cx| q.clear(cx));
+    app.press(cx);
+    assert_eq!(app.stills.taken(), 1);
 }
 
 #[gpui::test]

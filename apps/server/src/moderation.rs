@@ -500,7 +500,8 @@ pub async fn audit_log(
              AND EXISTS (SELECT 1 FROM channels c WHERE c.id = l.channel_id AND ",
         crate::authz::kept_out_predicate!("$9"),
         ") IS NOT TRUE) \
-           OR (l.channel_id IS NULL AND l.action <> 'message_deleted' AND ($11 \
+           OR (l.channel_id IS NULL AND l.action NOT IN ('message_deleted', \
+             'webhook_created', 'webhook_regenerated', 'webhook_deleted') AND ($11 \
              OR l.action NOT IN ('section_created', 'section_renamed', 'section_deleted'))) \
            OR EXISTS (SELECT 1 FROM channels c WHERE c.id = l.channel_id AND ",
         crate::authz::readable_predicate!("$9"),
@@ -519,8 +520,9 @@ pub async fn audit_log(
     .bind(filter.until)
     .bind(actor.as_uuid())
     // Admins and the owner see every channel's name here. Others, whatever a role of theirs
-    // turns on, see an entry made in a channel only if they can read it; a deleted message's entry from before
-    // entries kept their channel names it only in its text, so it stays hidden. Who was in
+    // turns on, see an entry made in a channel only if they can read it; a deleted
+    // message's or a webhook's from before entries kept their channel names it only in its
+    // text, so it stays hidden. Who was in
     // a voice room is for those who can read it, whatever they manage; a move, for those
     // who can read both. Nobody reads of a channel they're kept out of, nor, then or
     // later, who kept them out or why.

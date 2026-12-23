@@ -6,8 +6,8 @@
 //! docs/design/hover.md.
 
 use gpui::{
-    Anchor, App, ClipboardItem, Context, InteractiveElement, IntoElement, KeyBinding, MouseButton,
-    MouseDownEvent, ParentElement as _, Pixels, Point, SharedString,
+    Anchor, App, ClipboardItem, Context, Div, InteractiveElement, IntoElement, KeyBinding,
+    MouseButton, MouseDownEvent, ParentElement as _, Pixels, Point, SharedString, Stateful,
     StatefulInteractiveElement as _, Styled as _, Window, actions, div, point,
     prelude::FluentBuilder as _, px,
 };
@@ -71,7 +71,7 @@ impl Shell {
 
     /// Where row menus float (More, and its Remind me page): at the pointer after a
     /// right-click, else under the More button, right edges lined up.
-    pub(crate) fn place_row_menu(&self, built: impl IntoElement) -> gpui::Div {
+    pub(crate) fn place_row_menu(&self, built: Stateful<Div>) -> gpui::Div {
         let at = self.row_menu.and_then(|m| m.at);
         let (anchor, offset) = match at {
             Some(_) => (Anchor::TopLeft, point(px(0.0), px(0.0))),

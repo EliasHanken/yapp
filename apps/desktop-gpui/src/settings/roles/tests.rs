@@ -8,11 +8,12 @@ use yapp_protocol::http::MemberDto;
 use yapp_protocol::roles::{BuiltInRole, RoleDto, StillRoleDto};
 
 use super::catalog::Category;
-use super::{Open, RolesPage};
+use super::{Open, RolesPage, view};
 use crate::a11y_tree::{self, A11yTree};
-use crate::remote::Remote;
 use crate::role_look::tests::{a_member, a_role, built_ins};
 use crate::theme::Theme;
+
+mod going_on;
 
 struct Shown<'a> {
     page: Entity<RolesPage>,
@@ -25,18 +26,19 @@ struct Shown<'a> {
 /// The page for someone at `standing`, with the built-in roles and Helper, which Kim and
 /// Per have; Tom has none.
 fn shown(cx: &mut TestAppContext, standing: Standing) -> Shown<'_> {
+    shown_at(cx, standing, "http://offline.invalid")
+}
+
+/// [`shown`], with the server at `origin`.
+fn shown_at<'a>(cx: &'a mut TestAppContext, standing: Standing, origin: &str) -> Shown<'a> {
     cx.update(crate::text_input::bind_keys);
     let rt = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
         .unwrap();
     let dir = tempfile::tempdir().unwrap();
-    let client = rt
-        .block_on(ClientHandle::open_offline(
-            &dir.path().join("c.sqlite3"),
-            UserId::new(),
-        ))
-        .unwrap();
+    let (cache, origin) = (dir.path().join("c.sqlite3"), origin.parse().unwrap());
+    let client = ClientHandle::open_offline_at(&cache, UserId::new(), origin).unwrap();
     client.pretend_roles();
     let handle = rt.handle().clone();
     let helper = a_role("Helper", &[Switch::TimeOut, Switch::HandleReports]);
@@ -226,9 +228,7 @@ fn someone_who_manages_roles_is_offered_only_what_they_have(cx: &mut TestAppCont
     assert!(!buttons.iter().any(|b| b == "Give Helper to Ada"));
 
     page.update(|p, cx| {
-        let Remote::Loaded(here) = &mut p.here else {
-            unreachable!()
-        };
+        let here = p.here_mut().unwrap();
         here.people.retain(|m: &MemberDto| m.roles.is_empty());
         cx.notify();
     });
@@ -261,45 +261,6 @@ fn turns(tree: &A11yTree, name: &str) -> bool {
     let mut named = all.filter(|s| s.label.as_deref().is_some_and(|l| l.starts_with(name)));
     let found = named.next();
     found.unwrap_or_else(|| panic!("{name}")).accepts("Click")
-}
-
-/// Saving takes a moment, and the page stays usable meanwhile.
-#[gpui::test]
-fn what_you_change_while_its_saved_isnt_lost(cx: &mut TestAppContext) {
-    let mut page = shown(cx, admin());
-    let helper = page.helper;
-    page.open(Open::Role(helper));
-    page.update(|p, cx| {
-        p.flip(Switch::MovePeople, cx);
-        p.pick_icon(RoleIcon::Bell, cx);
-        let sent = p.drafts[&helper].clone();
-        // On its way: one taken back, one more, and another name.
-        p.flip(Switch::MovePeople, cx);
-        p.flip(Switch::DeleteMessages, cx);
-        p.saved(helper, &sent);
-        cx.notify();
-    });
-    page.page.read_with(page.cx, |p, _| {
-        let role = p.open_role().unwrap();
-        let saved = role_rules::turns_on(role);
-        assert!(saved.has(Switch::MovePeople) && !saved.has(Switch::DeleteMessages));
-        assert_eq!(role.icon, RoleIcon::Bell);
-        let left = &p.drafts[&helper];
-        assert_eq!(left.count(), 2);
-        let wanted = left.over(role).switches;
-        assert!(!wanted.has(Switch::MovePeople) && wanted.has(Switch::DeleteMessages));
-    });
-    let said = labels(&page.tree(), "Status");
-    assert!(said[0].starts_with("Saved, but for"), "{said:?}");
-
-    page.update(|p, cx| {
-        let sent = p.drafts[&helper].clone();
-        p.saved(helper, &sent);
-        cx.notify();
-    });
-    let said = labels(&page.tree(), "Status");
-    assert_eq!(said[0], "Saved. It counts from now on.");
-    assert!(page.page.read_with(page.cx, |p, _| p.drafts.is_empty()));
 }
 
 /// The list comes again with what someone else did, and yours is on top of it.
@@ -346,10 +307,9 @@ fn a_role_someone_gave_you_says_why_it_takes_no_more(cx: &mut TestAppContext) {
     let tree = page.tree();
     assert!(turns(&tree, "Time people out"), "off again");
     assert!(!turns(&tree, "Move people between rooms"));
-    let why = page.page.read_with(page.cx, |p, _| {
-        let role = p.open_role().unwrap();
-        let may = role_rules::may_change((p.me, p.standing), role, p.people());
-        p.why_not(role, may)
+    let why = page.page.update(page.cx, |p, cx| {
+        let worked = p.worked(cx);
+        view::why_not(worked.role.as_ref().unwrap())
     });
     assert!(why.is_some_and(|w| w.starts_with("Someone else gave you this role")));
 
@@ -392,7 +352,7 @@ fn a_role_that_still_does_the_same_can_be_taken_too(cx: &mut TestAppContext) {
             name: "Helper".into(),
             switches: vec![Switch::TimeOut, Switch::HandleReports],
         };
-        p.still = Some((kim.unwrap().user.id, vec![still]));
+        p.still = vec![(kim.unwrap().user.id, still)];
         cx.notify();
     });
     let tree = page.tree();
@@ -466,8 +426,11 @@ fn a_role_is_tried_out_as_its_on_the_page_with_what_everyone_may(cx: &mut TestAp
             .read_with(page.cx, |p, _| p.trial(p.open_role().unwrap()))
     };
     let of = trial(&mut page);
-    let has = Switches::of(&[Switch::TimeOut, Switch::InvitePeople]);
-    let expected = Standing::said(Role::Member, Level::Staff, has);
+    let (of_role, of_everyone) = (
+        Switches::of(&[Switch::TimeOut]),
+        Switches::of(&[Switch::InvitePeople]),
+    );
+    let expected = Standing::new(Role::Member, of_role, of_everyone);
     assert_eq!((of.standing, of.who.as_str()), (expected, "a Helper"));
     page.built_in(BuiltInRole::Everyone);
     let of = trial(&mut page);
@@ -568,7 +531,7 @@ pub(in crate::settings) fn change_a_role(page: &mut RolesPage, cx: &mut gpui::Co
 }
 
 pub(in crate::settings) fn is_saving(page: &RolesPage) -> bool {
-    page.busy
+    !page.doing.is_empty()
 }
 
 /// Roles as the tests above have them are what the server sends to staff.
@@ -579,4 +542,55 @@ fn a_role_without_its_switches_turns_nothing_on() {
         ..a_role("Group", &[])
     };
     assert!(role_rules::turns_on(&role).is_empty());
+}
+
+/// Without a switch of theirs left on, moderators still stand above members.
+#[gpui::test]
+fn a_moderator_without_switches_is_still_staff(cx: &mut TestAppContext) {
+    let mut page = shown(cx, admin());
+    page.update(|p, cx| {
+        let (mut roles, people) = (p.roles().to_vec(), p.people().to_vec());
+        let bare = |r: &&mut RoleDto| r.built_in == Some(BuiltInRole::Moderator);
+        roles.iter_mut().find(bare).unwrap().switches = Some(Vec::new());
+        p.arrived(roles, people, cx);
+    });
+    let tree = page.built_in(BuiltInRole::Moderator);
+    assert!(tree.has("Label", "Makes people staff"));
+    let level = |p: &RolesPage| p.trial(p.open_role().unwrap()).standing.level();
+    assert_eq!(page.page.read_with(page.cx, |p, _| level(p)), Level::Staff);
+}
+
+/// Made an admin with the page open, and no more: what isn't saved stays.
+#[gpui::test]
+fn the_page_follows_where_you_stand(cx: &mut TestAppContext) {
+    let mut page = shown(cx, Standing::built_in(Role::Moderator));
+    let (client, workspace) = page
+        .page
+        .read_with(page.cx, |p, _| (p.client.clone(), p.workspace));
+    let helper = page.helper;
+    page.open(Open::Role(helper));
+    page.update(|p, cx| p.pick_icon(RoleIcon::Bell, cx));
+    for role in [Role::Admin, Role::Member] {
+        let listed = crate::members::standing::tests::listed(workspace, role);
+        page._rt.block_on(client.list_for_tests(listed)).unwrap();
+        page.update(|p, cx| p.follow_standing(cx));
+        page.page.read_with(page.cx, |p, _| {
+            assert_eq!(p.standing.role(), role);
+            assert_eq!(p.drafts.len(), 1);
+        });
+    }
+    // What's tried out isn't where you stand.
+    client.try_out(workspace, admin());
+    page.update(|p, cx| p.follow_standing(cx));
+    let standing = page.page.read_with(page.cx, |p, _| p.standing);
+    assert_eq!(standing.role(), Role::Member);
+}
+
+#[test]
+fn the_page_says_who_gives_a_built_in_role() {
+    let says = |which| view::how_given(Some(which));
+    let admin = says(BuiltInRole::Admin);
+    assert!(admin.starts_with("Only the owner makes admins"), "{admin}");
+    let moderator = says(BuiltInRole::Moderator);
+    assert!(moderator.starts_with("Admins and the owner"), "{moderator}");
 }

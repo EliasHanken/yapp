@@ -7,15 +7,16 @@ use gpui::{
     Render, Role, SharedString, Stateful, StatefulInteractiveElement as _, Styled as _, Window,
     div, prelude::FluentBuilder as _, px,
 };
-use yapp_client_core::role_rules::{self, CantTurn, MayChange, Obstacle};
-use yapp_domain::{ProfileColour, RoleIcon, Switch};
+use yapp_client_core::role_rules::{self, CantTurn, Obstacle};
+use yapp_domain::{Level, ProfileColour, RoleIcon, Switch};
 use yapp_protocol::http::MemberDto;
-use yapp_protocol::roles::{BuiltInRole, RoleDto, StillRoleDto};
+use yapp_protocol::roles::{BuiltInRole, RoleDto};
 
 use super::catalog::{self, Category};
 use super::draft::{self, Draft};
 use super::keys::{self, AllRoles, NextRole, OpenRole, PreviousRole};
-use super::{Open, RolesPage, categories, preview, starting};
+use super::worked::{First, Worked, WorkedRole};
+use super::{Doing, Open, RolesPage, categories, preview, starting};
 use crate::avatar::{Paint, colour_name};
 use crate::blocking::shown_name;
 use crate::icons::{Icon, icon};
@@ -33,16 +34,13 @@ use crate::ui::save_bar::{SaveBarIds, save_bar};
 use crate::ui::section_label::section_label;
 use crate::ui::switch::switch_row;
 
-/// People shown as having a role, and as someone to give it to, before the rest is counted.
-const SHOWN_HOLDERS: usize = 24;
-const SHOWN_CHOICES: usize = 8;
-
 const TILE: f32 = 28.0;
 const BIG_TILE: f32 = 44.0;
 
 impl Render for RolesPage {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.hand_keys(window, cx);
+        let worked = self.worked(cx);
         let t = self.theme;
         let content = match (&self.here, self.open) {
             (Remote::Loading, _) => helper_text("Loading…", &t).into_any_element(),
@@ -51,11 +49,11 @@ impl Render for RolesPage {
                     .on_click(cx.listener(|this, _, _, cx| this.reload(cx)));
                 load_failed(why.clone(), retry, &t).into_any_element()
             }
-            (Remote::Loaded(_), None) => self.render_list(cx).into_any_element(),
+            (Remote::Loaded(_), None) => self.render_list(&worked, cx).into_any_element(),
             (Remote::Loaded(_), Some(Open::Owner)) => self.render_owner(cx).into_any_element(),
-            (Remote::Loaded(_), Some(Open::Role(_))) => match self.open_role().cloned() {
-                Some(role) => self.render_role(&role, cx).into_any_element(),
-                None => self.render_list(cx).into_any_element(),
+            (Remote::Loaded(_), Some(Open::Role(_))) => match (self.open_role(), &worked.role) {
+                (Some(role), Some(known)) => self.render_role(role, known, cx).into_any_element(),
+                _ => self.render_list(&worked, cx).into_any_element(),
             },
         };
         div()
@@ -80,7 +78,7 @@ impl Render for RolesPage {
 // ---- the list ------------------------------------------------------------------------
 
 impl RolesPage {
-    fn render_list(&self, cx: &mut Context<Self>) -> Div {
+    fn render_list(&self, worked: &Worked, cx: &mut Context<Self>) -> Div {
         let t = self.theme;
         let (built_in, own): (Vec<&RoleDto>, Vec<&RoleDto>) =
             self.roles().iter().partition(|r| r.built_in.is_some());
@@ -93,12 +91,13 @@ impl RolesPage {
                 .into_iter()
                 .map(|r| {
                     let unsaved = self.drafts.contains_key(&r.id);
-                    let count = self.holders(r).count();
+                    let count = worked.count(r.id);
                     self.list_row(Open::Role(r.id), &RoleLook::of(r), count, unsaved, cx)
                 })
                 .collect()
         };
         let own_rows = rows(own, cx);
+        let making = self.is_doing(Doing::Making);
         let none_yet = own_rows.is_empty().then(|| {
             helper_text(
                 "None yet. Make one for people who host, help, or belong together.",
@@ -114,18 +113,18 @@ impl RolesPage {
                  have several, and may do what they all turn on.",
                 &t,
             ))
-            .children(notice_line("roles-notice", self.notice.clone(), &t))
+            .children(notice_line("roles-notice", self.notice_here(), &t))
             .child(match self.starting {
                 true => self.render_starting(cx).into_any_element(),
                 false => div()
                     .flex()
                     .child(
-                        primary_button("role-new", "New role", !self.busy, &t).on_click(
-                            cx.listener(|this, _, _, cx| {
+                        primary_button("role-new", "New role", !making, &t).on_click(cx.listener(
+                            |this, _, _, cx| {
                                 this.starting = true;
                                 cx.notify();
-                            }),
-                        ),
+                            },
+                        )),
                     )
                     .into_any_element(),
             })
@@ -284,16 +283,16 @@ impl RolesPage {
             }))
     }
 
-    fn render_role(&self, role: &RoleDto, cx: &mut Context<Self>) -> Div {
+    fn render_role(&self, role: &RoleDto, known: &WorkedRole, cx: &mut Context<Self>) -> Div {
         let t = self.theme;
         let draft = self.draft_of(role);
-        let may = role_rules::may_change((self.me, self.standing), role, self.people());
+        let may = known.may;
         let everyone = role.built_in == Some(BuiltInRole::Everyone);
         let fixed = role.built_in == Some(BuiltInRole::Admin);
         page()
             .child(self.back(cx))
-            .child(self.render_head(role, &draft, may, cx))
-            .children(notice_line("roles-notice", self.notice.clone(), &t))
+            .child(self.render_head(role, &draft, known, cx))
+            .children(notice_line("roles-notice", self.notice_here(), &t))
             .children(self.render_still(cx))
             .children((self.picking_look && may.look).then(|| self.render_look(&draft, cx)))
             .children((!everyone && !fixed).then(|| {
@@ -303,46 +302,27 @@ impl RolesPage {
                 };
                 preview::preview(name, draft.switches, role_rules::turns_on(role), &t)
             }))
-            .children(self.why_not(role, may).map(|why| helper_text(why, &t)))
+            .children(why_not(known).map(|why| helper_text(why, &t)))
             .child(self.render_find(cx))
-            .children(self.render_permissions(role, &draft, may, cx))
-            .children((!everyone).then(|| self.render_holders(role, cx)))
-            .child(self.render_doing(role, may, cx))
-    }
-
-    /// Why you can't change all of `role`, if there's something to say for the whole of it.
-    pub(super) fn why_not(&self, role: &RoleDto, may: MayChange) -> Option<&'static str> {
-        let given = || {
-            let turns = |s: &Switch| self.may_turn(role, *s) == Err(CantTurn::GivenToYou);
-            Switch::ALL.iter().any(turns).then_some(GIVEN_TO_YOU)
-        };
-        match may.why {
-            Some(why) => Some(obstacle(why)),
-            None => given(),
-        }
-    }
-
-    fn may_turn(&self, role: &RoleDto, switch: Switch) -> Result<(), CantTurn> {
-        role_rules::may_turn((self.me, self.standing), role, self.people(), switch)
+            .children(self.render_permissions(role, &draft, known, cx))
+            .children((!everyone).then(|| self.render_holders(role, known, cx)))
+            .child(self.render_doing(role, known, cx))
     }
 
     /// What still lets someone do what the role just taken from them did.
     fn render_still(&self, cx: &mut Context<Self>) -> Vec<Stateful<Div>> {
-        let Some((user, still)) = &self.still else {
-            return Vec::new();
-        };
-        let Some(person) = self.people().iter().find(|m| m.user.id == *user) else {
-            return Vec::new();
-        };
-        let row = |still: &StillRoleDto| {
-            let (id, person_) = (still.id, person.clone());
+        let rows = self.still.iter().filter_map(|(user, still)| {
+            let person = self.people().iter().find(|m| m.user.id == *user)?;
+            let (id, whose) = (still.id, person.clone());
             let role = self.roles().iter().find(|r| r.id == id);
-            let may = role.is_some_and(|r| role_rules::may_take(self.me, self.standing, r, person));
+            let may = role.is_some_and(|r| role_rules::may_take(self.me, self.standing, r, person))
+                && !self.is_doing(Doing::Giving(id, *user));
             let take =
-                may.then(|| cx.listener(move |this, _, _, cx| this.give(id, &person_, false, cx)));
-            still_row(shown_name(&person.user), still, take, &self.theme)
-        };
-        still.iter().map(row).collect()
+                may.then(|| cx.listener(move |this, _, _, cx| this.give(id, &whose, false, cx)));
+            let who = shown_name(&person.user);
+            Some(still_row(who, still, take, &self.theme))
+        });
+        rows.collect()
     }
 
     /// The role's icon, its name (a field, if you may change it), how many have it, and
@@ -351,11 +331,11 @@ impl RolesPage {
         &self,
         role: &RoleDto,
         draft: &Draft,
-        may: MayChange,
+        known: &WorkedRole,
         cx: &mut Context<Self>,
     ) -> Div {
         let t = self.theme;
-        let c = t.colors;
+        let (c, may) = (t.colors, known.may);
         let picture = tile(glyph(draft.icon).0, draft.colour, BIG_TILE, &t);
         let picture = match may.look {
             false => picture.into_any_element(),
@@ -382,13 +362,13 @@ impl RolesPage {
             true => framed(self.name.clone(), &t).into_any_element(),
             false => heading(role.name.clone().into(), &t).into_any_element(),
         };
-        let staff = role.built_in != Some(BuiltInRole::Admin) && draft.switches.make_staff();
+        let staff = self.standing_with(role).level() == Level::Staff;
         let says = match role.built_in {
             Some(BuiltInRole::Everyone) => {
                 "What every member may do. Only everyday permissions.".to_owned()
             }
             Some(BuiltInRole::Admin) => "Can do everything but make admins.".to_owned(),
-            _ => draft::people(self.holders(role).count()),
+            _ => draft::people(known.holders.count),
         };
         div()
             .flex()
@@ -514,7 +494,7 @@ impl RolesPage {
         &self,
         role: &RoleDto,
         draft: &Draft,
-        may: MayChange,
+        known: &WorkedRole,
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
         let t = self.theme;
@@ -522,14 +502,14 @@ impl RolesPage {
         let typed = self.find.read(cx).text().trim().to_owned();
         if typed.is_empty() {
             return (categories.into_iter())
-                .map(|category| self.render_card(category, role, draft, may, cx))
+                .map(|category| self.render_card(category, draft, known, cx))
                 .collect();
         }
         let found = catalog::matching(&typed, &categories);
         let nothing = found
             .is_empty()
             .then(|| helper_text("No permission by that name.", &t));
-        let rows = self.render_switches(&found, role, draft, may, cx);
+        let rows = self.render_switches(&found, draft, known, cx);
         vec![
             group("Found", &t)
                 .children(rows)
@@ -542,9 +522,8 @@ impl RolesPage {
     fn render_card(
         &self,
         category: Category,
-        role: &RoleDto,
         draft: &Draft,
-        may: MayChange,
+        known: &WorkedRole,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let t = self.theme;
@@ -600,7 +579,7 @@ impl RolesPage {
                 c.muted,
             ));
         let rows = match open {
-            true => self.render_switches(category.switches(), role, draft, may, cx),
+            true => self.render_switches(category.switches(), draft, known, cx),
             false => Vec::new(),
         };
         choice_card(&t)
@@ -613,19 +592,18 @@ impl RolesPage {
     fn render_switches(
         &self,
         switches: &[Switch],
-        role: &RoleDto,
         draft: &Draft,
-        may: MayChange,
+        known: &WorkedRole,
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
         let t = self.theme;
         let rows = switches.iter().map(|&switch| {
             let about = catalog::about(switch);
-            let can = self.may_turn(role, switch);
-            let turns = may.switches && can.is_ok();
+            let can = known.may_turn(switch);
+            let turns = known.may.switches && can.is_ok();
             // Why this one can't be, where the page doesn't say it for the whole role.
             let detail = match can {
-                Err(why) if may.switches => Some(cant_turn(why)),
+                Err(why) if known.may.switches => Some(cant_turn(why)),
                 _ => about.detail,
             };
             switch_row(
@@ -647,18 +625,22 @@ impl RolesPage {
 
     // ---- who has it ----------------------------------------------------------------------
 
-    fn render_holders(&self, role: &RoleDto, cx: &mut Context<Self>) -> Stateful<Div> {
+    fn render_holders(
+        &self,
+        role: &RoleDto,
+        known: &WorkedRole,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
         let t = self.theme;
-        let holders: Vec<&MemberDto> = self.holders(role).collect();
-        let more = holders.len().saturating_sub(SHOWN_HOLDERS);
-        let takes = |m: &MemberDto| role_rules::may_take(self.me, self.standing, role, m);
-        let pills: Vec<_> = holders
-            .iter()
-            .take(SHOWN_HOLDERS)
+        let takes = |m: &MemberDto| {
+            role_rules::may_take(self.me, self.standing, role, m)
+                && !self.is_doing(Doing::Giving(role.id, m.user.id))
+        };
+        let pills: Vec<_> = (known.holders.shown.iter())
             .map(|m| {
                 let who = shown_name(&m.user).to_owned();
                 let take = takes(m).then(|| {
-                    let (person, label) = ((*m).clone(), format!("Take {} from {who}", role.name));
+                    let (person, label) = (m.clone(), format!("Take {} from {who}", role.name));
                     let id = role.id;
                     small_button(format!("role-take-{}", m.user.id), label, &t)
                         .on_click(
@@ -670,70 +652,72 @@ impl RolesPage {
             })
             .collect();
         let nobody = pills.is_empty().then(|| helper_text("Nobody yet.", &t));
-        let how = match role.built_in {
-            Some(_) => "Admins and the owner give this one from People, in someone's menu.",
-            None => "Giving it or taking it counts at once.",
-        };
+        let more = more(&known.holders, |more| {
+            format!("and {} more", draft::people(more))
+        });
         group("Who has it", &t)
             .gap(Theme::space(3))
-            .child(wrapped().children(pills).children(nobody).children(
-                (more > 0).then(|| helper_text(format!("and {} more", draft::people(more)), &t)),
-            ))
+            .child(
+                wrapped()
+                    .children(pills)
+                    .children(nobody)
+                    .children(more.map(|says| helper_text(says, &t))),
+            )
             .children(
                 role.built_in
                     .is_none()
-                    .then(|| self.render_giving(role, cx)),
+                    .then(|| self.render_giving(role, &known.choices, cx)),
             )
-            .child(helper_text(how, &t))
+            .child(helper_text(how_given(role.built_in), &t))
     }
 
     /// People to give the role to: those whose name goes on from what's typed.
-    fn render_giving(&self, role: &RoleDto, cx: &mut Context<Self>) -> Div {
+    fn render_giving(&self, role: &RoleDto, choices: &First, cx: &mut Context<Self>) -> Div {
         let t = self.theme;
-        let typed = self.give_to.read(cx).text().trim().to_lowercase();
-        let named = |m: &&MemberDto| {
-            let names = [shown_name(&m.user).to_lowercase(), m.user.username.clone()];
-            typed.is_empty() || names.iter().any(|n| n.contains(&typed))
-        };
-        let choices: Vec<&MemberDto> = (self.people().iter())
-            .filter(|m| !role_rules::holds(m, role))
-            .filter(|m| role_rules::may_give(self.me, self.standing, role, m))
-            .filter(named)
-            .collect();
-        let more = choices.len().saturating_sub(SHOWN_CHOICES);
-        let nobody = (choices.is_empty() && !typed.is_empty())
+        let typed = !self.give_to.read(cx).text().trim().is_empty();
+        let nobody = (choices.count == 0 && typed)
             .then(|| helper_text("Nobody by that name you can give it to.", &t));
-        let chips: Vec<_> = choices
-            .into_iter()
-            .take(SHOWN_CHOICES)
+        let chips: Vec<_> = (choices.shown.iter())
             .map(|m| {
                 let (person, who) = (m.clone(), shown_name(&m.user).to_owned());
                 let id = role.id;
                 let label = format!("Give {} to {who}", role.name);
+                // It's on its way to them: pressing again would do nothing.
+                let going = self.is_doing(Doing::Giving(id, m.user.id));
                 small_button(format!("role-give-{}", m.user.id), label, &t)
                     .px(px(8.0))
                     .py(px(3.0))
                     .border_1()
                     .border_dashed()
                     .border_color(t.colors.line)
-                    .on_click(cx.listener(move |this, _, _, cx| this.give(id, &person, true, cx)))
+                    .when(going, |d| d.text_color(t.colors.muted))
+                    .when(!going, |d| {
+                        d.on_click(
+                            cx.listener(move |this, _, _, cx| this.give(id, &person, true, cx)),
+                        )
+                    })
                     .child(icon(Icon::Add, 12.0, t.colors.muted))
                     .child(who)
             })
             .collect();
+        let more = more(choices, |more| format!("and {more} more: type a name"));
         div()
             .flex()
             .flex_col()
             .gap(Theme::space(2))
             .child(framed(self.give_to.clone(), &t))
-            .child(wrapped().children(chips).children(nobody).children(
-                (more > 0).then(|| helper_text(format!("and {more} more: type a name"), &t)),
-            ))
+            .child(
+                wrapped()
+                    .children(chips)
+                    .children(nobody)
+                    .children(more.map(|says| helper_text(says, &t))),
+            )
     }
 
     /// Make a copy, and for your own ones Delete.
-    fn render_doing(&self, role: &RoleDto, may: MayChange, cx: &mut Context<Self>) -> Div {
-        let t = self.theme;
+    fn render_doing(&self, role: &RoleDto, known: &WorkedRole, cx: &mut Context<Self>) -> Div {
+        let (t, may) = (self.theme, known.may);
+        let deleting = self.is_doing(Doing::Deleting(role.id));
         // Everyone's permissions are everyone's already, and a copy can't have more than you.
         let copies = role.built_in != Some(BuiltInRole::Everyone)
             && role_rules::may_make(self.standing, role_rules::turns_on(role));
@@ -743,17 +727,18 @@ impl RolesPage {
                 secondary_button("role-copy", "Make a copy", &t)
                     .on_click(cx.listener(move |this, _, _, cx| this.make(request.clone(), cx)))
             }))
-            .children((may.name && may.switches).then(|| {
+            .children((may.name && may.switches && !deleting).then(|| {
                 danger_button("role-delete", "Delete", &t)
                     .on_click(cx.listener(|this, _, _, cx| this.ask_to_delete(cx)))
             }))
     }
 
     /// The save bar while the open role is changed, for Settings to pin under the page.
-    pub(crate) fn save_bar(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let role = self.open_role()?;
-        let changes = self.drafts.get(&role.id)?.count();
-        let summary = draft::summary(changes, self.holders(role).count())?;
+    pub(crate) fn save_bar(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let id = self.on_page()?;
+        let changes = self.drafts.get(&id)?.count();
+        let summary = draft::summary(changes, self.worked(cx).count(id))?;
+        let saving = self.is_doing(Doing::Saving(id));
         let ids = SaveBarIds {
             undo: "role-undo",
             save: "role-save",
@@ -766,7 +751,7 @@ impl RolesPage {
             this.save(cx);
             this.keep_keys(window, cx);
         });
-        Some(save_bar(ids, summary, self.busy, undo, save, &self.theme).into_any_element())
+        Some(save_bar(ids, summary, saving, undo, save, &self.theme).into_any_element())
     }
 }
 
@@ -774,6 +759,22 @@ impl RolesPage {
 
 const GIVEN_TO_YOU: &str = "Someone else gave you this role, so you can take from it but not add \
      to it: you would be giving yourself more than they did. An admin can.";
+
+/// Why you can't change all of the open role, if there's something to say for the whole of
+/// it.
+pub(super) fn why_not(known: &WorkedRole) -> Option<&'static str> {
+    let given = || known.is_given_to_you().then_some(GIVEN_TO_YOU);
+    known.may.why.map(obstacle).or_else(given)
+}
+
+/// How people get a role, under who has it.
+pub(super) fn how_given(built_in: Option<BuiltInRole>) -> &'static str {
+    match built_in {
+        Some(BuiltInRole::Admin) => "Only the owner makes admins: from People, in someone's menu.",
+        Some(_) => "Admins and the owner give this one from People, in someone's menu.",
+        None => "Giving it or taking it counts at once.",
+    }
+}
 
 fn obstacle(why: Obstacle) -> &'static str {
     match why {
@@ -811,6 +812,12 @@ fn page() -> Div {
 
 fn wrapped() -> Div {
     div().flex().flex_wrap().items_center().gap(px(6.0))
+}
+
+/// What says that there are more than are shown.
+fn more(people: &First, says: impl Fn(usize) -> String) -> Option<String> {
+    let more = people.count - people.shown.len();
+    (more > 0).then(|| says(more))
 }
 
 /// A titled card, named for a screen reader.

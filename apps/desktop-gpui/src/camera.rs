@@ -221,6 +221,7 @@ pub(crate) fn start_error(e: &CameraError) -> Option<String> {
         CameraError::NotInCall => "You can turn your camera on once the call is connected.",
         CameraError::Busy => "Your camera is still turning on or off. Try again in a moment.",
         CameraError::Unavailable => "Cameras aren't available on this server or device.",
+        CameraError::TryingOut => return Some(crate::errors::sentence(&e.to_string())),
         CameraError::Full
         | CameraError::Denied
         | CameraError::NotAllowed

@@ -805,6 +805,7 @@ impl ClientHandle {
     /// stops when you stop it, leave or move, the call drops, or the window closes;
     /// [`Self::screen_share`] says which ([`crate::ClientEvent::ShareChanged`]).
     pub async fn share_screen(&self, target: ShareTarget) -> Result<(), ShareError> {
+        (self.ensure_not_trying_out()).map_err(|_| ShareError::TryingOut)?;
         let (reply, answer) = oneshot::channel();
         if !self.shared.calls.command(CallCommand::Start(target, reply)) {
             return Err(ShareError::Failed("this app can't share a screen".into()));
@@ -958,6 +959,7 @@ impl ClientHandle {
         &self,
         setup: CameraSetup,
     ) -> Result<oneshot::Receiver<Result<(), CameraError>>, CameraError> {
+        (self.ensure_not_trying_out()).map_err(|_| CameraError::TryingOut)?;
         if !self.camera_available() {
             return Err(CameraError::Unavailable);
         }

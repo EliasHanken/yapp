@@ -34,15 +34,22 @@ fn says(who: &str) -> String {
 }
 
 impl Shell {
+    /// From within another trial, what comes back is still what was there before the first.
     pub(crate) fn try_out(&mut self, trial: Trial, window: &mut Window, cx: &mut Context<Self>) {
         self.client.try_out(trial.workspace, trial.standing);
+        let (aside, here) = (self.put_modal_aside(), self.channel);
+        let (settings, channel) = match self.trying_out.take() {
+            Some(first) => (first.settings, first.channel),
+            None => (aside, here),
+        };
         self.trying_out = Some(TryingOut {
-            settings: self.put_modal_aside(),
-            channel: self.channel,
+            settings,
+            channel,
             trial,
         });
         self.reload_workspaces();
         self.leave_hidden_channel(cx);
+        self.load_levels(cx);
         self.focus_composer(window, cx);
         cx.notify();
     }
@@ -60,6 +67,7 @@ impl Shell {
         {
             self.select_channel(channel, cx);
         }
+        self.load_levels(cx);
         if let Some(settings) = tried.settings {
             self.bring_modal_back(settings, window, cx);
         }
@@ -208,13 +216,17 @@ mod tests {
         }
     }
 
+    fn helper(workspace: WorkspaceId) -> Trial {
+        Trial {
+            workspace,
+            standing: Standing::built_in(Role::Moderator),
+            who: "a Helper".into(),
+        }
+    }
+
     impl Opened<'_> {
         fn try_a_helper(&mut self) {
-            let trial = Trial {
-                workspace: self.workspace,
-                standing: Standing::built_in(Role::Moderator),
-                who: "a Helper".into(),
-            };
+            let trial = helper(self.workspace);
             let shell = self.shell.clone();
             self.cx.update(|window, cx| {
                 shell.update(cx, |s, cx| s.try_out(trial, window, cx));
@@ -260,6 +272,54 @@ mod tests {
         assert_eq!(opened.shows(), (Some(private), true, false));
         let back = opened.shell.read_with(opened.cx, |s, _| s.settings_panel());
         assert_eq!(back, settings, "the same, with what wasn't saved");
+    }
+
+    /// From Settings opened during it, with their own unsaved changes.
+    #[gpui::test]
+    fn another_role_tried_out_from_within_brings_the_first_settings_back(cx: &mut TestAppContext) {
+        let mut opened = opened(cx);
+        let private = opened.private;
+        let settings = opened.shell.read_with(opened.cx, |s, _| s.settings_panel());
+        opened.try_a_helper();
+        opened.cx.update(|window, cx| {
+            let shell = opened.shell.clone();
+            shell.update(cx, |s, cx| s.toggle_settings(window, cx));
+        });
+        opened.try_a_helper();
+        assert!(!opened.shows().1, "these step aside too");
+        opened.escape();
+        assert_eq!(opened.shows(), (Some(private), true, false));
+        let back = opened.shell.read_with(opened.cx, |s, _| s.settings_panel());
+        assert_eq!(back, settings, "the first, with what wasn't saved");
+    }
+
+    /// Delete on others' messages waits for how high their authors stand: what the role may
+    /// is asked for when it starts, and what you may when it's over.
+    #[gpui::test]
+    fn levels_are_asked_for_again_at_both_ends(cx: &mut TestAppContext) {
+        let opened = opened(cx);
+        let workspace = opened.workspace;
+        // A channel that stays open throughout.
+        opened.shell.update(opened.cx, |s, cx| {
+            let channels = s.workspaces[0].channels.iter();
+            let public = channels.map(|c| c.id).find(|c| Some(*c) != s.channel);
+            s.select_channel(public.unwrap(), cx);
+        });
+        let mut turn = |on: bool| {
+            let shell = opened.shell.clone();
+            opened.cx.update(|window, cx| {
+                shell.update(cx, |s, cx| {
+                    s.member_roles.forget();
+                    match on {
+                        true => s.try_out(helper(workspace), window, cx),
+                        false => s.stop_trying_out(window, cx),
+                    }
+                    s.member_roles.has_all_for_tests(workspace)
+                })
+            })
+        };
+        assert!(turn(true), "a moderator deletes too");
+        assert!(turn(false));
     }
 
     #[gpui::test]

@@ -187,12 +187,8 @@ pub async fn add(
     if action == FilterAction::Unknown {
         return Err(AppError::InvalidRequest("block or hold".into()));
     }
-    standing::ensure_may(&mut *conn, actor, workspace, Power::ManageWordFilter).await?;
     // One change at a time per workspace, so the count and duplicates hold.
-    sqlx::query("SELECT 1 FROM workspaces WHERE id = $1 FOR NO KEY UPDATE")
-        .bind(workspace.as_uuid())
-        .execute(&mut *conn)
-        .await?;
+    standing::take_turn(&mut *conn, actor, workspace, Power::ManageWordFilter).await?;
     let have = entries(&mut *conn, workspace).await?;
     if have.len() >= MAX_ENTRIES {
         return Err(AppError::InvalidRequest(format!(
@@ -242,7 +238,7 @@ pub async fn remove(
     workspace: WorkspaceId,
     entry: WordFilterEntryId,
 ) -> Result<(), AppError> {
-    standing::ensure_may(&mut *conn, actor, workspace, Power::ManageWordFilter).await?;
+    standing::take_turn(&mut *conn, actor, workspace, Power::ManageWordFilter).await?;
     let removed: Option<String> = sqlx::query_scalar(
         "DELETE FROM word_filters WHERE id = $1 AND workspace_id = $2 RETURNING pattern",
     )
@@ -277,7 +273,7 @@ pub async fn set_note(
             "a note is at most {MAX_FILTER_NOTE_CHARS} characters"
         )));
     }
-    standing::ensure_may(&mut *conn, actor, workspace, Power::ManageWordFilter).await?;
+    standing::take_turn(&mut *conn, actor, workspace, Power::ManageWordFilter).await?;
     sqlx::query("UPDATE workspaces SET filter_note = $2 WHERE id = $1")
         .bind(workspace.as_uuid())
         .bind(note)

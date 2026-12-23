@@ -108,6 +108,9 @@ pub enum CameraError {
     /// It went off before it was on (the call ended, or you turned it off).
     #[error("your camera went off before it came on")]
     Stopped,
+    /// You're trying out a role ([`crate::ClientHandle::try_out`]): it wasn't opened.
+    #[error("{}", crate::trying_out::REFUSAL)]
+    TryingOut,
     /// Opening, sending or telling the server didn't work.
     #[error("couldn't turn your camera on: {0}")]
     Failed(String),

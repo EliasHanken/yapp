@@ -51,8 +51,8 @@ impl MembersPanel {
         let user = shown.read(cx).user();
         match members.iter().find(|m| m.user.id == user).cloned() {
             Some(member) => {
-                let roles = self.roles.clone();
-                shown.update(cx, |shown, cx| shown.refresh(member, roles, cx));
+                let (standing, roles) = (self.target.standing, self.roles.clone());
+                shown.update(cx, |shown, cx| shown.refresh(standing, member, roles, cx));
             }
             None => self.roles_of = None,
         }
@@ -150,8 +150,7 @@ mod tests {
         // Without asking the (absent) server.
         view.update(cx, |p, cx| {
             p._tasks.clear();
-            p.members = Remote::Loaded(vec![kim.clone()]);
-            p.roles = roles;
+            p.people_arrived(Remote::Loaded(vec![kim.clone()]), roles.clone(), cx);
             cx.notify();
         });
         assert!(labels(cx, "Label").iter().any(|l| l == "Role: Host"));

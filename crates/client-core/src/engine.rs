@@ -1068,7 +1068,10 @@ pub(crate) async fn outbox_loop(sh: Arc<Shared>) {
             sh.cancel.cancelled().await;
             return;
         }
+        // What waits goes on waiting while you try out a role; stopping wakes this.
+        let trying_out = sh.api.trying_out().is_on();
         let items = match sh.cache.next_outbox(now_ms()) {
+            Ok(_) if trying_out => Vec::new(),
             Ok(items) => items,
             Err(ClientError::Closed) => return,
             Err(e) => {
@@ -1086,7 +1089,7 @@ pub(crate) async fn outbox_loop(sh: Arc<Shared>) {
             continue;
         }
         let wait = match sh.cache.next_outbox_due() {
-            Ok(Some(due)) => {
+            Ok(Some(due)) if !trying_out => {
                 Duration::from_millis(u64::try_from(due - now_ms()).unwrap_or(0).max(10))
             }
             _ => Duration::from_secs(60),

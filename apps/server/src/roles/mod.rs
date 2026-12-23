@@ -8,8 +8,8 @@
 //!   theirs to change and take from someone it made level with them;
 //! - nobody but an admin turns more on in a role they have from someone else: that would be
 //!   giving it to themselves, and would stay when they may no longer manage roles;
-//! - only admins and the owner say who manages roles, and what everyone and moderators may
-//!   do;
+//! - only admins and the owner say who manages roles: they alone put it on a role, and give
+//!   such a role to someone else. They alone say what everyone and moderators may do;
 //! - whoever loses a role keeps nothing by one they gave themselves ([`losing`]);
 //! - one change at a time in a workspace, each decided on what holds once it's its turn, so
 //!   two at once can't add up to more than either.
@@ -738,8 +738,13 @@ pub async fn give(
     let role = custom_role(&mut tx, workspace, id).await?;
     ensure_covers(&standing, role.turns_on())?;
     let level = member(&mut tx, workspace, target).await?;
-    if target != actor && !standing.level().outranks(Some(level)) {
-        return Err(AppError::Forbidden);
+    if target != actor {
+        // Handed on, managing roles would outlast being taken from whoever handed it on.
+        let hands_on = role.turns_on().has(Switch::ManageRoles);
+        let may_hand_on = !hands_on || standing.level().is_at_least(Level::Admin);
+        if !may_hand_on || !standing.level().outranks(Some(level)) {
+            return Err(AppError::Forbidden);
+        }
     }
     let held: Vec<Uuid> = sqlx::query_scalar(
         "SELECT role_id FROM member_roles WHERE workspace_id = $1 AND user_id = $2",
