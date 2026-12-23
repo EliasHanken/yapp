@@ -133,23 +133,41 @@ impl Held {
         }
     }
 
-    /// Change what's held by `change`, which says whether an event stays; whether any went.
-    fn keep(&self, stays: impl Fn(&EventDto) -> bool) -> bool {
+    /// Your own answer came back: `event` as of its message's `rev`. If someone else's came
+    /// first and is newer, only what's yours is taken from it.
+    pub(super) fn answered(&self, event: &EventDto, rev: u64, now: OffsetDateTime) -> Then {
         let mut list = self.lock();
-        let before = list.entries.len();
-        list.entries.retain(|e| stays(&e.event));
-        let changed = list.entries.len() != before;
-        list.changes += u64::from(changed);
-        changed
+        let newer = (list.entries.iter_mut()).find(|e| e.event.id == event.id && rev < e.rev);
+        let Some(entry) = newer else {
+            drop(list);
+            return self.take(event, rev, now);
+        };
+        // An answer to how it was before it changed may not hold any more.
+        if event.version != entry.event.version {
+            return Then::Read;
+        }
+        entry.event = Arc::new(event_with_mine(&entry.event.shared(), Some(event)));
+        list.changes += 1;
+        Then::Show
+    }
+
+    /// Only the events that `stays` says so of stay. Those that went.
+    fn keep(&self, stays: impl Fn(&EventDto) -> bool) -> Vec<Arc<EventDto>> {
+        let mut list = self.lock();
+        let gone: Vec<Entry> = (list.entries)
+            .extract_if(.., |e| !stays(&e.event))
+            .collect();
+        list.changes += u64::from(!gone.is_empty());
+        gone.into_iter().map(|e| e.event).collect()
     }
 
     /// `message` was deleted, and its event with it.
-    pub(super) fn message_gone(&self, message: MessageId) -> bool {
+    pub(super) fn message_gone(&self, message: MessageId) -> Vec<Arc<EventDto>> {
         self.keep(|e| e.message_id != message)
     }
 
     /// Only the events in channels `readable` says you read stay.
-    pub(super) fn only_in(&self, readable: impl Fn(ChannelId) -> bool) -> bool {
+    pub(super) fn only_in(&self, readable: impl Fn(ChannelId) -> bool) -> Vec<Arc<EventDto>> {
         self.keep(|e| readable(e.channel_id))
     }
 
@@ -243,6 +261,29 @@ mod tests {
         assert_eq!(held.take(&moved, 5, at(0)), Then::Read);
     }
 
+    /// Bo's answer came while yours was on its way back.
+    #[test]
+    fn your_answer_survives_a_newer_one_of_someone_else() {
+        let held = Held::default();
+        let event = an_event("games", 5);
+        held.replace(0, vec![event.clone()]);
+        held.take(&going(&event, 2), 8, at(0));
+        let mut answer = going(&event, 1);
+        answer.mine = Some(MyEventDto {
+            interested: true,
+            ..MyEventDto::default()
+        });
+        assert_eq!(held.take(&answer, 7, at(0)), Then::Nothing, "an old copy");
+        assert_eq!(held.answered(&answer, 7, at(0)), Then::Show);
+        let now = held.of_message(event.message_id).unwrap();
+        assert_eq!((now.dates[0].going_count, &now.mine), (2, &answer.mine));
+        // It moved meanwhile: a yes to the old time is none to the new.
+        let mut moved = going(&event, 0);
+        moved.version += 1;
+        held.take(&moved, 9, at(0));
+        assert_eq!(held.answered(&answer, 7, at(0)), Then::Read);
+    }
+
     #[test]
     fn one_that_is_new_here_is_read_for_whats_yours_unless_its_over() {
         let held = Held::default();
@@ -270,9 +311,13 @@ mod tests {
         let held = Held::default();
         let (a, b) = (an_event("a", 1), an_event("b", 2));
         held.replace(0, vec![a.clone(), b.clone()]);
-        assert!(held.message_gone(a.message_id));
-        assert!(!held.message_gone(a.message_id), "once");
-        assert!(held.only_in(|channel| channel != b.channel_id));
+        let gone = |events: Vec<Arc<EventDto>>| -> Vec<MessageId> {
+            events.iter().map(|e| e.message_id).collect()
+        };
+        assert_eq!(gone(held.message_gone(a.message_id)), [a.message_id]);
+        assert_eq!(gone(held.message_gone(a.message_id)), [], "once");
+        let left = held.only_in(|channel| channel != b.channel_id);
+        assert_eq!(gone(left), [b.message_id]);
         assert!(held.coming(at(0)).is_empty());
     }
 }

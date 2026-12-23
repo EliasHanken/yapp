@@ -19,9 +19,11 @@ use crate::ui::icon_button::icon_button;
 /// How much of the original a quote shows.
 const EXCERPT_CHARS: usize = 90;
 
-/// A quote's parts: who wrote the original (if known) and what to show of it.
-pub fn quote_text(quote: &Quote) -> (Option<String>, String) {
+/// A quote's parts: who wrote the original (if known) and what to show of it, unless the
+/// original is `folded` as from someone you blocked.
+pub fn quote_text(quote: &Quote, folded: bool) -> (Option<String>, String) {
     match &quote.held {
+        Some(_) if folded => (None, "Message from someone you blocked".into()),
         None => (None, "Replying to an earlier message".into()),
         Some(q) if q.deleted => (None, "The original message was deleted".into()),
         Some(q) => (
@@ -126,7 +128,7 @@ impl Shell {
     ) -> AnyElement {
         let t = self.theme;
         let c = t.colors;
-        let (author, text) = quote_text(quote);
+        let (author, text) = quote_text(quote, self.quotes_hidden_event(quote));
         let quote = quote.clone();
         div()
             .id(("quote", local_id as u64 as usize))
@@ -166,6 +168,15 @@ impl Shell {
             )
             .on_click(cx.listener(move |this, _, _, cx| this.go_to_quote(&quote, cx)))
             .into_any_element()
+    }
+
+    /// Whether `quote` is of an event that's hidden, and not unfolded.
+    fn quotes_hidden_event(&self, quote: &Quote) -> bool {
+        let Some(held) = &quote.held else {
+            return false;
+        };
+        let hidden = (held.event.as_ref()).is_some_and(|e| self.client.event_is_hidden(e));
+        hidden && !self.shown_anyway.contains(&held.local_id)
     }
 
     fn go_to_quote(&mut self, quote: &Quote, cx: &mut Context<Self>) {
@@ -223,6 +234,7 @@ mod tests {
                 deleted,
                 files,
                 gif,
+                event: None,
             }),
         }
     }
@@ -247,27 +259,27 @@ mod tests {
     #[test]
     fn a_quote_says_who_and_what_or_why_not() {
         assert_eq!(
-            quote_text(&quote(Some(("lunch?", false, 0)))),
+            quote_text(&quote(Some(("lunch?", false, 0))), false),
             (Some("Alice".into()), "lunch?".into())
         );
         assert_eq!(
-            quote_text(&quote(Some(("", false, 2)))),
+            quote_text(&quote(Some(("", false, 2))), false),
             (Some("Alice".into()), "2 files".into())
         );
         assert_eq!(
-            quote_text(&quote(Some(("", false, 1)))),
+            quote_text(&quote(Some(("", false, 1))), false),
             (Some("Alice".into()), "A file".into())
         );
         assert_eq!(
-            quote_text(&quote_of(Some(("", false, 0, true)))),
+            quote_text(&quote_of(Some(("", false, 0, true))), false),
             (Some("Alice".into()), "GIF".into())
         );
         assert_eq!(
-            quote_text(&quote(Some(("", true, 0)))),
+            quote_text(&quote(Some(("", true, 0))), false),
             (None, "The original message was deleted".into())
         );
         assert_eq!(
-            quote_text(&quote(None)),
+            quote_text(&quote(None), false),
             (None, "Replying to an earlier message".into())
         );
     }

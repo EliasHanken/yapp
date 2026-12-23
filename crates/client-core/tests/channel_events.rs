@@ -15,7 +15,7 @@ use support::{Env, PW, eventually, gone_offline, server_config};
 use time::OffsetDateTime;
 use tokio::sync::broadcast::Receiver;
 use yapp_client_core::{
-    ClientError, ClientEvent, ClientHandle, ConnectionState, InboxAbout, InboxKey,
+    ClientError, ClientEvent, ClientHandle, ConnectionState, InboxAbout, InboxKey, SearchScope,
 };
 use yapp_domain::{ChannelId, ClientMessageId, EventMakers, MessageId, RemindBefore};
 use yapp_protocol::channel_events::{EventDay, EventDto, EventInput, EventTimeDto, MyEventDto};
@@ -278,6 +278,88 @@ async fn blocking_a_maker_hides_their_events_but_not_your_plans(pool: PgPool) {
 
     bob.unblock(env.s.alice).await.unwrap();
     assert!(coming(&bob, other).is_some());
+}
+
+/// Two events with the same word, one of them your plan; then you block their maker.
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn a_search_doesnt_find_an_event_thats_hidden(pool: PgPool) {
+    let env = Env::with_config(pool, quick()).await;
+    let (alice, bob) = (env.client("alice").await, env.client("bob").await);
+    online(&[&alice, &bob]).await;
+    let ch = env.s.a_general;
+    let (plan, other) = (
+        make(&alice, ch, games(2)).await,
+        make(&alice, ch, games(3)).await,
+    );
+    for made in [plan, other] {
+        shows(&bob, ch, made, |_, _| true).await;
+    }
+    let event = card(&bob, ch, plan).unwrap();
+    bob.set_event_interest(&event, true, RemindBefore::Hour)
+        .await
+        .unwrap();
+    let here = |c: &ClientHandle| c.search("Board games", 10).unwrap().len();
+    let there = async |c: &ClientHandle| -> Vec<MessageId> {
+        let found = c.search_messages("Board games", SearchScope::default(), None);
+        found.await.unwrap().messages.iter().map(|m| m.id).collect()
+    };
+    assert_eq!((here(&bob), there(&bob).await), (2, vec![other, plan]));
+    bob.block(env.s.alice).await.unwrap();
+    assert_eq!((here(&bob), there(&bob).await), (1, vec![plan]));
+}
+
+/// Reminded of an event in a private channel, Bob is taken out of it.
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn a_reminder_is_over_when_its_channel_is_lost(pool: PgPool) {
+    let env = Env::with_config(pool, quick()).await;
+    let (alice, bob) = (env.client("alice").await, env.client("bob").await);
+    online(&[&alice, &bob]).await;
+    let ch = env.s.a_private;
+    alice.add_channel_member(ch, env.s.bob).await.unwrap();
+    let made = make(&alice, ch, games(2)).await;
+    assert!(eventually(PATIENCE, || async { coming(&bob, made).is_some() }).await);
+    let event = coming(&bob, made).unwrap();
+    bob.set_event_interest(&event, true, RemindBefore::Hour)
+        .await
+        .unwrap();
+    let mut events = bob.events();
+    sqlx::query("UPDATE channel_event_reminders SET remind_at = now()")
+        .execute(&env.pool)
+        .await
+        .unwrap();
+    let key = InboxKey::Event(made);
+    assert!(eventually(PATIENCE, || async { bob.inbox().row(key).is_some() }).await);
+    assert_eq!(told(&mut events).await, (vec![made], vec![]));
+    alice.remove_channel_member(ch, env.s.bob).await.unwrap();
+    assert!(eventually(PATIENCE, || async { coming(&bob, made).is_none() }).await);
+    assert_eq!(told(&mut events).await, (vec![], vec![made]));
+}
+
+/// Alice's screen still has the event as it was before it was changed elsewhere.
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn a_refused_change_says_what_the_event_is_now(pool: PgPool) {
+    let env = Env::with_config(pool, quick()).await;
+    let alice = env.client("alice").await;
+    online(&[&alice]).await;
+    let ch = env.s.a_general;
+    let made = make(&alice, ch, games(2)).await;
+    let old = card(&alice, ch, made).unwrap();
+    assert_eq!(alice.changed_since(&old), None);
+    let film = EventInput {
+        name: "Film".into(),
+        ..games(2)
+    };
+    alice.change_event(&old, film).await.unwrap();
+    assert!(alice.change_event(&old, games(6)).await.is_err());
+    let now = alice.changed_since(&old).unwrap();
+    assert_eq!((now.name.as_str(), now.version), ("Film", old.version + 1));
+    alice.change_event(&now, games(6)).await.unwrap();
+    alice.cancel_event(&now).await.unwrap();
+    assert_eq!(
+        alice.changed_since(&now),
+        None,
+        "there's nothing to go on from"
+    );
 }
 
 #[sqlx::test(migrations = "../../apps/server/migrations")]

@@ -625,6 +625,7 @@ mod tests {
                 deleted: false,
                 files: 0,
                 gif: false,
+                event: None,
             }),
         });
         f.s.roots.insert(root, Arc::new(quoting));

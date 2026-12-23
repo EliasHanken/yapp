@@ -119,6 +119,42 @@ pub(crate) fn away(
     }
 }
 
+/// When [`away`] says something else of `date`: with each minute, then each hour, then each
+/// day less, when it starts and when it's over. `None` after that.
+pub(crate) fn next_change(
+    date: &EventDateDto,
+    minutes: u32,
+    now: OffsetDateTime,
+    tz: &TimeZone,
+) -> Option<OffsetDateTime> {
+    let left = (date.starts_at - now).whole_seconds();
+    if left <= 0 {
+        let end = date.starts_at + time::Duration::minutes(i64::from(minutes));
+        return (end > now).then_some(end);
+    }
+    // Just after as many whole `unit`s are left as now.
+    let one_less = |unit: i64| {
+        let whole = time::Duration::seconds(left / unit * unit);
+        date.starts_at - whole + time::Duration::MILLISECOND
+    };
+    match left {
+        _ if left < 2 * MINUTE => Some(date.starts_at),
+        _ if left < HOUR => Some(one_less(MINUTE)),
+        _ if left < 12 * HOUR => Some(one_less(HOUR)),
+        _ => {
+            let in_hours = date.starts_at - time::Duration::hours(12) + time::Duration::MILLISECOND;
+            let midnight = on(now, tz)
+                .tomorrow()
+                .and_then(|day| day.start_of_day())
+                .ok();
+            let midnight = midnight.and_then(|at| {
+                OffsetDateTime::from_unix_timestamp(at.timestamp().as_second()).ok()
+            });
+            Some(midnight.map_or(in_hours, |at| at.min(in_hours)))
+        }
+    }
+}
+
 /// The time on the maker's clock, if yours says another: "19:00 in London, where Ada made
 /// it".
 pub(crate) fn elsewhere(event: &EventDto, date: &EventDateDto, tz: &TimeZone) -> Option<String> {
@@ -254,6 +290,29 @@ mod tests {
         assert_eq!(says(datetime!(2026-12-26 11:00 UTC)), "in 3 days");
         assert_eq!(says(datetime!(2026-12-23 11:30 UTC)), "on now");
         assert_eq!(says(datetime!(2026-12-23 11:00 UTC)), "over");
+    }
+
+    /// From one change to the next, each says something else, and nothing changed between.
+    #[test]
+    fn it_says_when_it_will_say_something_else() {
+        let party = date(datetime!(2026-12-25 11:30 UTC));
+        let says = |now| away(&party, 60, now, &oslo());
+        let (mut now, mut said) = (NOW, vec![says(NOW)]);
+        while let Some(next) = next_change(&party, 60, now, &oslo()) {
+            assert!(next > now);
+            let before = next - time::Duration::SECOND;
+            if before > now {
+                assert_eq!(says(before), says(now), "until {next}");
+            }
+            now = next;
+            if said.last() != Some(&says(now)) {
+                said.push(says(now));
+            }
+        }
+        assert_eq!(said[..4], ["in 2 days", "tomorrow", "today", "in 11 h"]);
+        assert_eq!(said[13..16], ["in 1 h", "in 59 min", "in 58 min"]);
+        assert_eq!(said[said.len() - 3..], ["in 1 min", "on now", "over"]);
+        assert_eq!(now, party.starts_at + time::Duration::HOUR);
     }
 
     #[test]

@@ -223,11 +223,10 @@ impl Shell {
     /// The chat as its last message: a press brings the whole of it back.
     fn render_last_message(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let list = self.list.as_mut()?;
-        let last = (0..list.len())
-            .rev()
-            .take(LOOKBACK)
-            .filter_map(|i| list.row(i))
-            .find(|m| !m.deleted && m.call.is_none())?;
+        let latest = (0..list.len()).rev().take(LOOKBACK);
+        let latest: Vec<MessageView> = latest.filter_map(|i| list.row(i)).collect();
+        let last = (latest.into_iter())
+            .find(|m| !m.deleted && m.call.is_none() && !self.is_collapsed(m))?;
         let t = self.theme;
         let c = t.colors;
         let who = last.author.display_name.clone();

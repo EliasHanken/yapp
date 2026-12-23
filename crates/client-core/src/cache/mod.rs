@@ -257,6 +257,8 @@ pub struct SearchHit {
     /// For a reply only in a thread: the thread's root, to open it there at this row
     /// (ADR-0015). Your reply not sent yet has no id, so the row is how it's found.
     pub in_thread: Option<MessageId>,
+    /// Its event, as held.
+    pub event: Option<yapp_protocol::channel_events::EventDto>,
 }
 
 /// What [`Cache::search_filtered`] looks for.
@@ -2089,7 +2091,7 @@ impl Cache {
              AND (?4 IS NULL OR m.channel_id IN (SELECT id FROM channels WHERE name = ?4))
              AND (?5 IS NULL OR m.created_at_ms >= ?5)";
         const ROW: &str = "m.thread_root, m.seq, m.created_at_ms, u.id, u.username, \
-             u.display_name, u.avatar_id, u.bot";
+             u.display_name, u.avatar_id, u.bot, m.event";
         let filtered = query.from.is_some() || query.channel.is_some() || query.since_ms.is_some();
         let indexed = query.text.chars().count() >= 3;
         if !indexed && !filtered {
@@ -2142,6 +2144,7 @@ impl Cache {
                     created_at_ms: r.get(5)?,
                     snippet: if indexed { text } else { plain_snippet(&text) },
                     in_thread,
+                    event: channel_events::event_from(r.get(11)?),
                 })
             })?;
             Ok(rows.collect::<rusqlite::Result<_>>()?)

@@ -9,6 +9,7 @@
 //! - `back_button`: the way back from a page inside another.
 //! - [`button`]: an action in words: primary, secondary, ghost or danger.
 //! - [`check_box`]: the box of a choice that is on or off.
+//! - `day_grid`: a month to pick a day in, by the keys too.
 //! - [`row`]: one entry in a list: an icon, a label, something at the end.
 //! - [`section_label`]: the small heading over a group of rows.
 //! - [`property_row`]: a key and its value, as in a call's details.
@@ -29,6 +30,7 @@ pub mod avatar;
 pub(crate) mod back_button;
 pub mod button;
 pub mod check_box;
+pub(crate) mod day_grid;
 pub mod empty_state;
 pub(crate) mod fitting;
 pub mod focus;

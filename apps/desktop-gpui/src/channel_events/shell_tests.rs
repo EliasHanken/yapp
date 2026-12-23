@@ -6,7 +6,7 @@ use time::{Duration, OffsetDateTime};
 use yapp_client_core::ClientEvent;
 use yapp_domain::{ChannelId, Role, WorkspaceId};
 use yapp_protocol::channel_events::{EventDto, MyEventDto};
-use yapp_protocol::http::{MessageDto, UserDto};
+use yapp_protocol::http::{MessageDto, ReplyRef, UserDto};
 
 use super::testing::an_event;
 use crate::a11y_tree;
@@ -166,6 +166,45 @@ fn one_by_someone_you_blocked_is_folded_and_leaves_an_open_page_at_once(cx: &mut
     f.o.cx.simulate_keystrokes("enter");
     f.o.cx.run_until_parked();
     assert!(f.has("Heading", "Board games"), "and it's back in the list");
+}
+
+/// A reply to an event, whose maker you block and unblock.
+#[gpui::test]
+fn a_reply_doesnt_quote_an_event_thats_hidden(cx: &mut TestAppContext) {
+    let mut f = acme(cx, true);
+    let event = f.comes("Board games", 48, false);
+    let reply = MessageDto {
+        reply_to: Some(ReplyRef {
+            id: event.message_id,
+            seq: Some(event.message_seq),
+            thread_seq: None,
+        }),
+        ..message(f.general, 2, &person("Bo"), "count me in")
+    };
+    let cache = f.o.cache.clone();
+    f.o.rt.block_on(cache.apply_messages(vec![reply])).unwrap();
+    f.o.shell(|s, _, cx| {
+        s.refresh_list();
+        cx.notify();
+    });
+    let quotes = |f: &mut Fx<'_>, what: &str| {
+        f.has("Link", &format!("Go to the message this answers: {what}"))
+    };
+    assert!(quotes(&mut f, "Event: in one line"));
+    f.block(&event, true);
+    assert!(!quotes(&mut f, "Event: in one line"));
+    assert!(quotes(&mut f, "Message from someone you blocked"));
+    let mut plan = event.clone();
+    plan.mine = Some(MyEventDto {
+        interested: true,
+        ..MyEventDto::default()
+    });
+    let ws = f.ws;
+    f.o.shell(|s, _, cx| {
+        s.client.pretend_events(Some(vec![plan]), &[ws]);
+        cx.notify();
+    });
+    assert!(quotes(&mut f, "Event: in one line"), "one you answered");
 }
 
 #[gpui::test]
