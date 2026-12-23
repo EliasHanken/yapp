@@ -34,15 +34,14 @@ impl PlayoutSourceSlot {
 
     /// Plays `source` from the next frame, in place of any before it, until
     /// [`Self::clear`]. False, and nothing plays, if no track is being received: libwebrtc
-    /// plays only while one is. If the last one ends meanwhile, `source` isn't asked for
-    /// more until another comes, so give up on it by the clock.
+    /// plays only while one is. If the last one ends meanwhile, `source` goes with it.
     #[must_use = "nothing plays while no track is received"]
     pub fn set(&self, source: Box<dyn PlayoutSource>) -> bool {
         self.sys_handle.set(Box::new(PlayoutSourceWrapper::new(source)))
     }
 
     /// Ends it: the source is dropped, on this thread. Waits for a frame in progress, so
-    /// never call it from a source.
+    /// never call it from [`PlayoutSource::fill`].
     pub fn clear(&self) {
         self.sys_handle.clear();
     }

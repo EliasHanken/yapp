@@ -65,13 +65,15 @@ class PlayoutMixer : public webrtc::AudioMixer {
 
   // One source of the application's own beside the tracks (playout_source.h), in
   // place of the one before it. False, and it isn't added, while there are no
-  // tracks: nobody mixes then.
+  // tracks: nobody mixes then. The last track to go takes it along.
   bool SetOwnSource(std::unique_ptr<Source> source);
   // Removes it. Waits for a mix in progress.
   void ClearOwnSource();
 
  private:
   class ProcessedSource;
+
+  std::unique_ptr<Source> TakeOwnSource() RTC_EXCLUSIVE_LOCKS_REQUIRED(mutex_);
 
   const webrtc::scoped_refptr<webrtc::AudioMixer> mixer_;
   // Never held while mixing: only adding and removing sources take it.
