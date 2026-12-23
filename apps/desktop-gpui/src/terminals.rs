@@ -210,11 +210,12 @@ impl Shell {
     }
 
     /// The app went `away` from your sight: your terminal isn't shared any more, if it was,
-    /// and you read why when you're back.
+    /// and you read why when you're back. The question ends too: a yes just before may still
+    /// be on its way.
     pub(crate) fn terminal_put_away(&mut self, away: PutAway, cx: &mut Context<Self>) {
         let shared = matches!(
             self.client.your_terminal(),
-            YourTerminal::Starting | YourTerminal::On { .. }
+            YourTerminal::Asking | YourTerminal::Starting | YourTerminal::On { .. }
         );
         let Some(why) = put_away_note(away).filter(|_| shared) else {
             return;

@@ -202,7 +202,8 @@ sending "these rows moved".
   disconnected, and are retried only so often
   ([docs](https://docs.livekit.io/transport/data/packets/)); its server also drops data for
   a slow reader (`pkg/rtc/transportmanager.go`). So a viewer who sees a gap in `n` asks for
-  a fresh `screen`, at most once every 2 s, and shows "Catching up…" meanwhile. It goes only
+  a fresh `screen`, at most once every 2 s (less often if it keeps asking, as each takes
+  from what everyone gets), and shows "Catching up…" meanwhile. It goes only
   to whoever asked: a whole screen replaces a viewer's scrollback.
 - **Bandwidth** (slice 0): typing 0.8 KB/s, a build log 37 KB/s, an htop-like screen 5 KB/s,
   a cap of 64 KB/s per share with short bursts above it. A 1080p30 share of our test pattern
@@ -289,7 +290,8 @@ in the call see it live, and Stop ends it everywhere.
   the end. Nothing is printed into the program on the screen. If the answer was no, or it was
   stopped, one line says so when the shell ends.
 - **A locked screen, sleep and another user's session stop it**, as they do the camera: you no
-  longer see what the others see, nor that anyone does. You read why when you're back. On
+  longer see what the others see, nor that anyone does. You read why when you're back. A
+  question that waits then is answered with no. On
   Linux logind tells of them (`apps/desktop-gpui/src/screen_lock/linux.rs`), and of a lock
   only if the desktop tells logind, as GNOME and KDE do. On other desktops, and where there
   is no logind, the strip says before and while you share: "YAPP can't tell when this screen
@@ -304,14 +306,17 @@ in the call see it live, and Stop ends it everywhere.
   see it, and it doesn't start again by itself. So does a share that the server took away
   while the call goes on, as in a time-out: the app goes by its own seat. On a new connection
   to the call it asks to go on with that one share (`PUT .../shares/{share_id}`), which never
-  begins another, and sends nothing until the answer.
+  begins another, and sends nothing until the answer. A share on your seat that doesn't run
+  here, as when you cancelled and the request got through after that, is ended.
 - **Watching** (`watching.rs` there): only packets from someone whose seat says they share are
   read, and at most 256 KB/s of them. A gap, or 5 s without a first screen, asks for a fresh
   one. So does a new connection to the call; from the drop until then the screen isn't said to
   be live. The screen is forgotten when the share ends, when either leaves, and when our
   server can't be reached. Of what scrolled off, 5,000 lines are kept, or 16 MB if they're
-  so colourful. A screen that takes long to draw is drawn less often, so that it takes about
-  a quarter of the app's time at most, but at least once a second.
+  so colourful. Only the columns and rows in view are drawn, and at most 1,500 different
+  characters at a time, with a bar for each word past that; on a tile, text too small to
+  tell apart is bars, too. What still takes long is drawn less often, so that it has about
+  a quarter of the app's time at most.
 - **Opened**, it has the chat beside it like a large share, and ⇧⌘F or its button leaves it
   alone in the window (`apps/desktop-gpui/src/watch_and_talk.rs`). It keeps the keys, to be
   scrolled with, until you go to the message box; Escape closes it before anything you're
@@ -658,7 +663,7 @@ compression or encryption. `cargo deny` passes with the first row added (slice 0
 | Scrollback | 200 lines in the helper, 5,000 at a viewer |
 | Output not yet read into the grid | 4 MB; the shell waits for it at most 1 s in all, until it is read |
 | App not answering | 2 s |
-| Fresh screen | 1 per viewer every 2 s |
+| Fresh screen | 1 per viewer every 2 s; for one who keeps asking every 4, 8, then 16 s |
 | Suggestions | 500 characters, 10 a minute, 1 waiting per person, 5 in all |
 | Live typing | 1 person, 10 minutes, 20 messages a second of 1 KB |
 

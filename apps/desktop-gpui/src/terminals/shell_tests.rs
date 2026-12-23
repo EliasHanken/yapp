@@ -209,7 +209,7 @@ fn your_terminal_stops_when_the_screen_locks_and_you_read_why(cx: &mut TestAppCo
 
 #[cfg(unix)]
 #[gpui::test]
-fn a_closed_window_or_a_mere_question_stops_nothing(cx: &mut TestAppContext) {
+fn a_closed_window_stops_nothing_but_a_locked_screen_even_the_question(cx: &mut TestAppContext) {
     let mut call = in_call(cx);
     let mut answers = call.app.shell(|s, _, _| s.client.pretend_answers());
     call.yours_is(YourTerminal::On { watchers: vec![] });
@@ -221,7 +221,11 @@ fn a_closed_window_or_a_mere_question_stops_nothing(cx: &mut TestAppContext) {
     call.app
         .cx
         .update(|_, cx| cx.set_global(PutAway::ScreenLocked));
-    assert_eq!(answers.next_answer(), None, "nothing is shared yet");
+    assert_eq!(answers.next_answer(), Some(false), "no share behind it");
+    call.yours_is(YourTerminal::Off);
+    let notes = labels(&call.tree(), "Status");
+    let about = |n: &&String| n.contains("terminal");
+    assert_eq!(notes.iter().find(about), None, "nothing was shared");
 }
 
 #[cfg(unix)]

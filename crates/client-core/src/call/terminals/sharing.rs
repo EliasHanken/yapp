@@ -47,6 +47,8 @@ pub(super) struct Sharing {
     state: Mutex<YourTerminal>,
     line: watch::Sender<Option<Line>>,
     asks: OnceLock<mpsc::UnboundedSender<Ask>>,
+    /// The last share the server heard the end of; your seat can have it a moment longer.
+    over: Mutex<Option<TerminalId>>,
 }
 
 impl Default for Sharing {
@@ -55,6 +57,7 @@ impl Default for Sharing {
             state: Mutex::default(),
             line: watch::Sender::new(None),
             asks: OnceLock::new(),
+            over: Mutex::default(),
         }
     }
 }
@@ -86,6 +89,10 @@ enum Said {
 impl Sharing {
     fn lock(&self) -> MutexGuard<'_, YourTerminal> {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn over(&self) -> MutexGuard<'_, Option<TerminalId>> {
+        self.over.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     pub(super) fn state(&self) -> YourTerminal {
@@ -173,11 +180,23 @@ fn refuse(terminal: Terminal, why: Why) {
 pub(super) async fn run(sh: Arc<Shared>) {
     let (asks, mut asked) = mpsc::unbounded_channel();
     let _ = sh.calls.terminals.sharing.asks.set(asks);
+    let mut wake = sh.events.subscribe();
     let mut current: Option<(mpsc::UnboundedSender<Said>, tokio::task::JoinHandle<()>)> = None;
     loop {
         let ask = tokio::select! {
             () = sh.calls_end.cancelled() => break,
             Some(ask) = asked.recv() => ask,
+            woke = wake.recv() => {
+                if may_change_the_seat(&woke) {
+                    // Awaited here: a yes to the next one is only passed on after it, so
+                    // this can't end that.
+                    tokio::select! {
+                        () = sh.calls_end.cancelled() => break,
+                        () = end_strays(&sh) => {}
+                    }
+                }
+                continue;
+            }
         };
         let busy = current.as_ref().filter(|(_, task)| !task.is_finished());
         match (ask, busy) {
@@ -195,6 +214,37 @@ pub(super) async fn run(sh: Arc<Shared>) {
     if let Some((said, task)) = current {
         drop(said);
         let _ = task.await;
+    }
+}
+
+/// Whether what `woke` us can put a share on your seat, or end the one that runs here.
+fn may_change_the_seat(woke: &Result<ClientEvent, broadcast::error::RecvError>) -> bool {
+    use broadcast::error::RecvError;
+    matches!(
+        woke,
+        Ok(ClientEvent::VoiceChanged | ClientEvent::TerminalChanged | ClientEvent::Connection(_))
+            | Err(RecvError::Lagged(_))
+    )
+}
+
+/// Ends a share that your seat has and none here runs: the request for one that you
+/// cancelled can reach the server after the word that you stopped. Others would see it, and
+/// you'd have no Stop.
+async fn end_strays(sh: &Shared) {
+    let sharing = &sh.calls.terminals.sharing;
+    let runs = !matches!(
+        sharing.state(),
+        YourTerminal::Off | YourTerminal::Asking | YourTerminal::Stopped(_)
+    );
+    let Some(stray) = shared_by(sh, sh.user.id).filter(|_| !runs) else {
+        return;
+    };
+    if *sharing.over() == Some(stray) {
+        return;
+    }
+    match sh.api.stop_terminal().await {
+        Ok(()) => *sharing.over() = Some(stray),
+        Err(e) => tracing::warn!(error = %e, "couldn't end a terminal that isn't shared here"),
     }
 }
 
@@ -313,19 +363,21 @@ impl Share {
             return set(&self.sh, YourTerminal::Off);
         }
         set(&self.sh, YourTerminal::Starting);
-        let why = match self.begin().await {
+        let (id, why) = match self.begin().await {
             Ok(id) => {
                 self.tell(Tell::Share);
                 let why = self.carry(id).await;
                 self.clear(id, &why).await;
-                why
+                (Some(id), why)
             }
             Err(why) => {
                 self.hang_up();
-                why
+                (None, why)
             }
         };
-        self.say_stopped().await;
+        if self.say_stopped().await && id.is_some() {
+            *self.sh.calls.terminals.sharing.over() = id;
+        }
         set(&self.sh, YourTerminal::Stopped(why));
     }
 
@@ -545,18 +597,19 @@ impl Share {
 
     /// The server hears that you stopped, whatever the reason: nobody may send in your name
     /// or be shown a share that has no strip here. Where the seat or the connection is
-    /// gone, it knows.
-    async fn say_stopped(&mut self) {
+    /// gone, it knows. Whether it said so.
+    async fn say_stopped(&mut self) -> bool {
         for attempt in 1..=TELL_STOP {
             if self.in_the_call().is_err() {
-                return;
+                return false;
             }
             let Err(e) = self.sh.api.stop_terminal().await else {
-                return;
+                return true;
             };
             tracing::warn!(error = %e, "couldn't say that the terminal isn't shared any more");
             tokio::time::sleep(Duration::from_millis(300) * attempt).await;
         }
+        false
     }
 }
 

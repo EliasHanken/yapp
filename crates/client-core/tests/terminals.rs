@@ -358,6 +358,25 @@ impl World {
         assert!(self.bob_sees(text).await);
     }
 
+    async fn alices_session(&self) -> yapp_domain::SessionId {
+        let of_alice = "SELECT id FROM sessions WHERE user_id = $1";
+        let session: uuid::Uuid = sqlx::query_scalar(of_alice)
+            .bind(self.env.s.alice.as_uuid())
+            .fetch_one(&self.env.pool)
+            .await
+            .unwrap();
+        yapp_domain::SessionId::from_uuid(session)
+    }
+
+    /// A request of Alice's to share gets through that her app gave up on.
+    fn a_late_request_begins(&self, session: yapp_domain::SessionId) {
+        let (hub, alice) = (&self.env.hub, self.env.s.alice);
+        let now = time::OffsetDateTime::now_utc();
+        let turn = hub.terminal_turn();
+        let share = hub.begin_terminal(alice, session, self.lounge, turn, now);
+        assert!(hub.terminal_confirmed(alice, share.unwrap().id));
+    }
+
     async fn bob_can_watch(&self) {
         let shown = || async { self.shown_to_bob() };
         assert!(eventually(T, shown).await, "bob is told that she shares");
@@ -764,21 +783,10 @@ async fn a_share_that_isnt_hers_any_more_ends_and_so_does_the_other(pool: PgPool
     let mut helper = w.sharing("one").await;
     w.watched(&mut helper, "one").await;
     let hub = w.env.hub.clone();
-    let (alice, lounge) = (w.env.s.alice, w.lounge);
-    let session: uuid::Uuid = sqlx::query_scalar("SELECT id FROM sessions WHERE user_id = $1")
-        .bind(alice.as_uuid())
-        .fetch_one(&w.env.pool)
-        .await
-        .unwrap();
-    let session = yapp_domain::SessionId::from_uuid(session);
+    let (alice, session) = (w.env.s.alice, w.alices_session().await);
     let id = hub.terminal_of(alice, session).unwrap();
     hub.end_terminal(alice, id);
-    let now = time::OffsetDateTime::now_utc();
-    let turn = hub.terminal_turn();
-    let other = hub
-        .begin_terminal(alice, session, lounge, turn, now)
-        .unwrap();
-    assert!(hub.terminal_confirmed(alice, other.id));
+    w.a_late_request_begins(session);
 
     w.is(YourTerminal::Stopped(TerminalStop::TakenAway)).await;
     assert_eq!(
@@ -788,6 +796,37 @@ async fn a_share_that_isnt_hers_any_more_ends_and_so_does_the_other(pool: PgPool
     );
     helper.is_hung_up_on().await;
     w.bob_has_nothing().await;
+    w.env.stop_server().await;
+}
+
+/// She pressed Share and then Cancel, and the server hears of the stop first. Others would
+/// see a terminal that never opens, and she'd have nothing to stop it with.
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn a_share_that_comes_after_its_cancel_ends(pool: PgPool) {
+    let w = World::new(pool).await;
+    let (hub, alice) = (w.env.hub.clone(), w.env.s.alice);
+    let session = w.alices_session().await;
+    let over = || async { hub.terminal_of(alice, session).is_none() };
+
+    let _helper = w.sharing("one").await;
+    w.alice.stop_terminal();
+    w.is(YourTerminal::Stopped(TerminalStop::You)).await;
+    w.a_late_request_begins(session);
+    assert!(eventually(T, over).await, "nothing is shared here");
+
+    // Being asked about another one shares nothing either, and the yes to it counts.
+    let next = Helper::offered_to(&w.alice).await;
+    w.is(YourTerminal::Asking).await;
+    w.a_late_request_begins(session);
+    assert!(eventually(T, over).await, "she hasn't said yes");
+    w.alice.share_terminal();
+    next.hears(Tell::Share).await;
+    tokio::time::sleep(QUIET).await;
+    assert_eq!(
+        w.alice.your_terminal(),
+        YourTerminal::On { watchers: vec![] }
+    );
+    assert!(!over().await);
     w.env.stop_server().await;
 }
 
