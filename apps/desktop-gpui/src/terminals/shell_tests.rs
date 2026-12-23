@@ -5,7 +5,7 @@ use gpui::{Modifiers, TestAppContext, px, size};
 use yapp_client_core::call::YourCamera;
 #[cfg(unix)]
 use yapp_client_core::call::{TerminalStop, YourTerminal};
-use yapp_domain::{ChannelMedium, Role, TerminalId, UserId};
+use yapp_domain::{ChannelMedium, Role, Standing, TerminalId, UserId};
 use yapp_protocol::http::{UserDto, VoiceStateDto};
 use yapp_protocol::terminal::TerminalShareDto;
 use yapp_terminal::wire::{Row, Run, Update};
@@ -375,6 +375,28 @@ fn a_terminal_that_ends_leaves_nothing_on_screen(cx: &mut TestAppContext) {
         .app
         .shell(|s, _, _| (s.terminals.screens.len(), s.terminals.opened));
     assert_eq!(kept, (0, None));
+}
+
+/// Mira would see that you watch. One you watch already stays open to look at.
+#[gpui::test]
+fn while_trying_out_a_role_no_other_terminal_is_opened(cx: &mut TestAppContext) {
+    let mut call = in_call(cx);
+    call.app.shell(|s, _, _| {
+        let studio = s.workspaces[0].id;
+        s.client.try_out(studio, Standing::built_in(Role::Member));
+    });
+    let mira = call.mira.id;
+    call.app
+        .shell(move |s, window, cx| s.open_terminal(mira, window, cx));
+    let says = labels(&call.tree(), "Status");
+    let why = |label: &String| label.starts_with("You're trying out a role");
+    assert!(says.iter().any(why), "{says:?}");
+
+    call.watch(&["$ make"]);
+    call.app
+        .shell(move |s, window, cx| s.open_terminal(mira, window, cx));
+    let opened = call.app.shell(|s, _, _| s.opened_terminal_here());
+    assert_eq!(opened, Some(mira));
 }
 
 #[gpui::test]

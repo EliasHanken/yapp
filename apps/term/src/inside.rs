@@ -345,6 +345,7 @@ fn find_app() -> Result<App, Stop> {
             Why::NoCall => "Join a call in YAPP first, then try again.",
             Why::AlreadySharing => "You're sharing another terminal already.",
             Why::NotAllowed => "You can't share a terminal in this call.",
+            Why::TryingOut => "You're trying out a role in YAPP. Stop that first, then try again.",
             Why::Unknown => "YAPP can't share this terminal now.",
         }),
         _ => say("YAPP didn't answer. Try again, or restart it."),

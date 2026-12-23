@@ -24,6 +24,7 @@ use tokio::net::{TcpListener, TcpStream};
 use url::Url;
 use yapp_client_core::passkeys::PasskeySignIn;
 use yapp_client_core::{ClientError, ClientEvent, ClientHandle};
+use yapp_domain::{Role, Standing};
 use yapp_protocol::version::{FEATURES_HEADER, PASSKEYS};
 use yapp_server::app::{AppState, Config, RunningServer, spawn};
 use yapp_server::passkeys::Site;
@@ -696,4 +697,25 @@ async fn its_code_is_sent_nowhere(pool: PgPool, gives: Gives) {
     assert!(page.text().await.unwrap().contains("didn't work"));
     waiting.abort();
     other.heard_no_code(&[signed_in.code, added.code]);
+}
+
+/// Nothing is asked of the server, and no page is waited for.
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn none_is_added_or_removed_while_trying_out_a_role(pool: PgPool) {
+    let env = env(pool).await;
+    let alice = env.client("alice").await;
+    holds(&alice, 0).await;
+    let mine = add(&alice).await;
+    alice.try_out(env.s.ws_a, Standing::built_in(Role::Member));
+    let refused = |said: Option<ClientError>| matches!(said, Some(ClientError::Refused(_)));
+    // Not even its own checks come first.
+    let adding = alice.start_adding_passkey("wrong", Some("no code")).await;
+    let trying = "trying out a role";
+    assert!(adding.err().unwrap().to_string().contains(trying));
+    assert!(refused(alice.remove_passkey(mine.id, PW).await.err()));
+    assert!(refused(alice.rename_passkey(mine.id, "Desk").await.err()));
+    alice.stop_trying_out();
+    let list = alice.refresh_passkeys().await.unwrap();
+    assert_eq!(list, [mine]);
+    add(&alice).await;
 }

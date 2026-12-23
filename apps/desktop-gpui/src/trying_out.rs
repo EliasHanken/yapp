@@ -71,6 +71,7 @@ impl Shell {
         if let Some(settings) = tried.settings {
             self.bring_modal_back(settings, window, cx);
         }
+        self.ask_about_added_passkey(window, cx);
         cx.notify();
     }
 
@@ -130,8 +131,9 @@ mod tests {
     use std::rc::Rc;
 
     use gpui::{Entity, TestAppContext, VisualTestContext};
-    use yapp_domain::{ChannelKind, ChannelMedium, Role, Seq};
+    use yapp_domain::{ChannelKind, ChannelMedium, PasskeyId, Role, Seq};
     use yapp_protocol::http::{ChannelDto, ListWorkspacesResponse, WorkspaceDto};
+    use yapp_protocol::passkeys::PasskeyDto;
 
     use super::*;
     use crate::a11y_tree;
@@ -319,6 +321,35 @@ mod tests {
         };
         assert!(turn(true), "a moderator deletes too");
         assert!(turn(false));
+    }
+
+    /// Their page would refuse to remove it meanwhile, and the question comes only once.
+    #[gpui::test]
+    fn an_added_passkey_is_asked_about_when_its_over(cx: &mut TestAppContext) {
+        let mut opened = opened(cx);
+        opened.try_a_helper();
+        let shell = opened.shell.clone();
+        let asked = |cx: &mut VisualTestContext| {
+            cx.run_until_parked();
+            shell.read_with(cx, |s, _| s.confirming.is_some())
+        };
+        opened.cx.update(|window, cx| {
+            shell.update(cx, |s, cx| {
+                s.window_active = true;
+                let added = PasskeyDto {
+                    id: PasskeyId::new(),
+                    name: "Desk".into(),
+                    created_at: time::OffsetDateTime::UNIX_EPOCH,
+                    last_used_at: None,
+                    works: true,
+                };
+                s.client.pretend_passkeys(true, Some(vec![added]));
+                s.ask_about_added_passkey(window, cx);
+            })
+        });
+        assert!(!asked(opened.cx), "it waits");
+        opened.escape();
+        assert!(asked(opened.cx));
     }
 
     #[gpui::test]

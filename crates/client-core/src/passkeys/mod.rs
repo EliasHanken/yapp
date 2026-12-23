@@ -312,6 +312,7 @@ impl ClientHandle {
         password: &str,
         code: Option<&str>,
     ) -> Result<PasskeyPage> {
+        self.ensure_not_trying_out()?;
         self.need_passkeys()?;
         let code = code.map(crate::two_factor::checked_code).transpose()?;
         let server = self.shared.api.base();

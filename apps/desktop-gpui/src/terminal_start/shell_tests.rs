@@ -7,7 +7,7 @@ use gpui::{TestAppContext, px, size};
 use time::OffsetDateTime;
 use yapp_client_core::HeldBack;
 use yapp_client_core::call::{TerminalStop, YourCamera, YourTerminal};
-use yapp_domain::{ChannelMedium, Role};
+use yapp_domain::{ChannelMedium, Role, Standing};
 use yapp_protocol::http::VoiceStateDto;
 use yapp_protocol::voice_host::HeldBackBy;
 
@@ -143,6 +143,28 @@ fn the_palette_does_the_same(cx: &mut TestAppContext) {
     let found = |here: &_| crate::palette::commands("share a terminal", here);
     assert_eq!(found(&here), [Command::ShareTerminal]);
     assert!(!found(&crate::palette::Here::default()).contains(&Command::ShareTerminal));
+}
+
+/// From the button and from the palette alike, before anything is opened.
+#[gpui::test]
+fn while_trying_out_a_role_nothing_is_opened_and_you_read_why(cx: &mut TestAppContext) {
+    let (asked, how) = opens(true);
+    let mut call = in_call(cx, Some(how));
+    (call.app).shell(|s, _, _| {
+        let studio = s.workspaces[0].id;
+        s.client.try_out(studio, Standing::built_in(Role::Member));
+    });
+    call.app.tab_to(LABEL);
+    call.app.press("enter");
+    assert!(call.says("You're trying out a role"));
+    (call.app).shell(|s, window, cx| s.run_command(Command::ShareTerminal, window, cx));
+    assert!(asked.borrow().is_empty());
+    (call.app).shell(|s, window, cx| {
+        s.client.stop_trying_out();
+        s.start_terminal(window, cx);
+    });
+    assert_eq!(asked.borrow().len(), 1);
+    assert!(!call.says("You're trying out a role"));
 }
 
 #[gpui::test]

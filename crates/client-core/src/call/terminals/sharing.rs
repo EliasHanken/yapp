@@ -79,6 +79,9 @@ enum Ask {
 enum Said {
     Yes,
     Stop,
+    /// You try out a role from now on: a terminal that asks is turned away, and one that's
+    /// shared goes on.
+    TryingOut,
     Listed {
         id: TerminalId,
         watchers: Vec<UserId>,
@@ -119,6 +122,10 @@ impl Sharing {
         self.ask(Ask::Said(Said::Stop));
     }
 
+    pub(super) fn trying_out(&self) {
+        self.ask(Ask::Said(Said::TryingOut));
+    }
+
     fn ask(&self, ask: Ask) {
         if let Some(asks) = self.asks.get() {
             let _ = asks.send(ask);
@@ -148,7 +155,7 @@ impl PretendAnswers {
             match self.0.try_recv().ok()? {
                 Ask::Said(Said::Yes) => return Some(true),
                 Ask::Said(Said::Stop) => return Some(false),
-                Ask::Said(Said::Listed { .. }) | Ask::Offered(_) => {}
+                Ask::Said(Said::Listed { .. } | Said::TryingOut) | Ask::Offered(_) => {}
             }
         }
     }
@@ -329,6 +336,9 @@ impl Share {
         let (Some(room), true) = (here(sh), line.borrow().is_some()) else {
             return Err((terminal, Why::NoCall));
         };
+        if sh.api.trying_out().is_on() {
+            return Err((terminal, Why::TryingOut));
+        }
         if !sh
             .server_terminal
             .load(std::sync::atomic::Ordering::Relaxed)
@@ -426,7 +436,7 @@ impl Share {
                 said = self.said.recv() => match said {
                     Some(Said::Yes) => return self.in_the_call().is_ok(),
                     Some(Said::Listed { .. }) => {}
-                    Some(Said::Stop) | None => return false,
+                    Some(Said::Stop | Said::TryingOut) | None => return false,
                 },
                 _ = self.wake.recv() => if self.in_the_call().is_err() {
                     return false;
@@ -450,7 +460,7 @@ impl Share {
                     Some(Said::Listed { id, watchers, fresh }) => {
                         self.audience.list(id, watchers, fresh);
                     }
-                    Some(Said::Yes) => {}
+                    Some(Said::Yes | Said::TryingOut) => {}
                     Some(Said::Stop) | None => return Err(TerminalStop::You),
                 },
                 _ = self.wake.recv() => self.in_the_call()?,
@@ -492,7 +502,7 @@ impl Share {
                             self.tell(Tell::Fresh);
                         }
                     }
-                    Some(Said::Yes) => {}
+                    Some(Said::Yes | Said::TryingOut) => {}
                     Some(Said::Stop) | None => return TerminalStop::You,
                 },
                 _ = self.wake.recv() => if let Err(why) = self.still_shared(id) {

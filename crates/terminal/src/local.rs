@@ -116,6 +116,8 @@ pub enum Why {
     AlreadySharing,
     /// They may not share one in this call.
     NotAllowed,
+    /// They're trying out a role in the app: nothing they press does anything meanwhile.
+    TryingOut,
     /// A reason from a newer app.
     #[serde(other)]
     Unknown,

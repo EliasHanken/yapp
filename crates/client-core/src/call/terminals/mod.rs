@@ -96,6 +96,14 @@ pub(super) fn line_is(sh: &Shared, line: Option<Arc<dyn PacketLine>>) {
     sh.calls.terminals.sharing.line_is(line);
 }
 
+/// You try out a role from now on: a terminal of yours that asks is turned away.
+pub(crate) fn trying_out(sh: &Shared) {
+    #[cfg(unix)]
+    sh.calls.terminals.sharing.trying_out();
+    #[cfg(not(unix))]
+    let _ = sh;
+}
+
 /// The server says that `watchers` watch your share `id`, of whom `fresh` need a full
 /// screen.
 pub(crate) fn listed(sh: &Shared, id: TerminalId, watchers: Vec<UserId>, fresh: Vec<UserId>) {
@@ -124,8 +132,11 @@ impl ClientHandle {
     /// [`Self::with_terminal`], and every change with
     /// [`ClientEvent::TerminalScreen`]. Forgotten, screen and all, when the share ends or
     /// is another one, when either of you leaves, and when the server can't be reached.
+    /// They see that you watch, so none is opened while you try out a role.
     pub fn watch_terminal(&self, user: UserId) {
-        watching::watch(&self.shared, user);
+        if !self.is_trying_out() {
+            watching::watch(&self.shared, user);
+        }
     }
 
     /// Stop watching `user`'s terminal.

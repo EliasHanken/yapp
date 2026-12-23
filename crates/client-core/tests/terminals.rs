@@ -29,7 +29,7 @@ use yapp_client_core::call::{
     PacketLine, ShareSupport, TerminalStop, TerminalWatch, YourTerminal,
 };
 use yapp_client_core::{ClientConfig, ClientHandle, ConnectionState};
-use yapp_domain::{ChannelId, ChannelKind, ChannelMedium, UserId};
+use yapp_domain::{ChannelId, ChannelKind, ChannelMedium, Role, Standing, UserId};
 use yapp_protocol::http::{MediaEngine, MediaGrantDto};
 use yapp_terminal::local::{App, Listener, Tell, Told, Why};
 use yapp_terminal::wire::{Look, Row, Run, Update};
@@ -933,5 +933,86 @@ async fn a_flood_closes_the_terminal(pool: PgPool) {
     let closed =
         || async { w.bob.terminal_watch(w.env.s.alice) == Some(TerminalWatch::Unreadable) };
     assert!(eventually(T, closed).await);
+    w.env.stop_server().await;
+}
+
+/// As with a shared screen: what's really shared goes on, on a new connection to the call
+/// too, and can be stopped. Nothing else begins.
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn while_trying_out_a_role_your_terminal_goes_on_and_no_other_begins(pool: PgPool) {
+    let mut w = World::new(pool).await;
+    let mut helper = w.sharing("one").await;
+    w.watched(&mut helper, "one").await;
+    w.alice
+        .try_out(w.env.s.ws_a, Standing::built_in(Role::Member));
+    helper.changes("two");
+    assert!(w.bob_sees("two").await);
+    w.room.media.leave(w.env.s.alice, w.lounge);
+    let lost = CallEvent::Ended(yapp_client_core::call::CallEnd::Lost);
+    w.room.report(w.env.s.alice, lost);
+    helper.hears(Tell::Fresh).await;
+    helper.shows("three", Told::Fresh);
+    assert!(w.bob_sees("three").await);
+
+    w.alice.stop_terminal();
+    w.is(YourTerminal::Stopped(TerminalStop::You)).await;
+    w.bob_has_nothing().await;
+    let over = || async { !w.shown_to_bob() };
+    assert!(eventually(T, over).await, "the server knows");
+
+    let another = Helper::offered_to(&w.alice).await;
+    let why = Why::TryingOut;
+    assert_eq!(another.told().await, Some(Tell::Refused { why }));
+    w.is(YourTerminal::Stopped(TerminalStop::You)).await;
+
+    w.alice.stop_trying_out();
+    let mut helper = w.sharing("four").await;
+    w.watched(&mut helper, "four").await;
+    w.env.stop_server().await;
+}
+
+/// The question is gone when the trial starts, and isn't back when it ends: a yes given to
+/// it then would be to something else.
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn a_terminal_that_asks_is_turned_away_when_you_try_out_a_role(pool: PgPool) {
+    let mut w = World::new(pool).await;
+    let helper = Helper::offered_to(&w.alice).await;
+    helper.hears(Tell::Welcome).await;
+    w.is(YourTerminal::Asking).await;
+    w.alice
+        .try_out(w.env.s.ws_a, Standing::built_in(Role::Member));
+    w.alice.share_terminal();
+    helper.is_hung_up_on().await;
+    w.is(YourTerminal::Off).await;
+    w.alice.stop_trying_out();
+    w.alice.share_terminal();
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    w.is(YourTerminal::Off).await;
+    assert!(!w.shown_to_bob());
+    w.env.stop_server().await;
+}
+
+/// Whoever shares sees who watches, so opening one is something you do. What you watch
+/// already goes on, with a fresh screen when one is needed, and can be closed.
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn while_trying_out_a_role_no_terminal_is_opened_but_an_open_one_goes_on(pool: PgPool) {
+    let mut w = World::new(pool).await;
+    let alice = w.env.s.alice;
+    let mut helper = w.sharing("one").await;
+    w.bob_can_watch().await;
+    let member = Standing::built_in(Role::Member);
+    w.bob.try_out(w.env.s.ws_a, member);
+    w.bob.watch_terminal(alice);
+    assert!(w.bob.watched_terminals().is_empty());
+    w.bob.stop_trying_out();
+
+    w.watched(&mut helper, "one").await;
+    w.bob.try_out(w.env.s.ws_a, member);
+    w.bobs_call_drops(false).await;
+    helper.hears(Tell::Fresh).await;
+    helper.shows("two", Told::Fresh);
+    assert!(w.bob_sees("two").await);
+    w.bob.unwatch_terminal(alice);
+    w.is(YourTerminal::On { watchers: vec![] }).await;
     w.env.stop_server().await;
 }

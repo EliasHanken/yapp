@@ -59,10 +59,11 @@ fn since(at: OffsetDateTime, now: OffsetDateTime, tz: &TimeZone) -> String {
 
 impl Shell {
     /// Ask, if one was added elsewhere, this window can be seen and no other question is
-    /// open: then it waits for that one.
+    /// open: then it waits for that one, and until you no longer try out a role, as their
+    /// page removes none meanwhile.
     pub(crate) fn ask_about_added_passkey(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let seen = self.window_active && self.confirming.is_none();
-        if !seen {
+        if !seen || self.client.is_trying_out() {
             return;
         }
         let added = self.client.take_passkeys_added();

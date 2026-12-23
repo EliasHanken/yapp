@@ -171,6 +171,9 @@ impl Shell {
         if !offered(&self.client, cx) {
             return;
         }
+        if self.no_terminal_while_trying_out() {
+            return cx.notify();
+        }
         let start = cx.global::<TerminalStart>().clone();
         self.terminals.note = None;
         match (start.helper(), &start.how) {

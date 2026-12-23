@@ -24,6 +24,7 @@ use yapp_client_core::call::{TerminalStop, YourTerminal};
 use yapp_domain::UserId;
 use yapp_protocol::http::VoiceStateDto;
 
+use crate::errors;
 use crate::escape::Layer;
 use crate::icons::{Icon, icon};
 use crate::lifecycle::PutAway;
@@ -339,10 +340,24 @@ impl Shell {
         (here && self.client.watched_terminals().contains(&user)).then_some(user)
     }
 
+    /// Whether you try out a role, and so may begin nothing with terminals: that's said.
+    pub(crate) fn no_terminal_while_trying_out(&mut self) -> bool {
+        let why = self.client.ensure_not_trying_out().err();
+        let why = why.map(|e| errors::user_message(&e, "the server"));
+        let refused = why.is_some();
+        if refused {
+            self.terminals.note = why;
+        }
+        refused
+    }
+
     /// Watch `user`'s terminal, or go back to it, filling the main area: it's there to be
     /// read. The keys go to it, and come back to where they were (`escape.rs`).
     fn open_terminal(&mut self, user: UserId, window: &mut Window, cx: &mut Context<Self>) {
         if !self.client.watched_terminals().contains(&user) {
+            if self.no_terminal_while_trying_out() {
+                return cx.notify();
+            }
             self.terminals.screens.remove(&user);
             self.client.watch_terminal(user);
             if !self.client.watched_terminals().contains(&user) {

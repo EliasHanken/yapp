@@ -5,7 +5,8 @@
 //! What changes something at the server is refused where every request leaves
 //! (`api::Door`). What acts before it asks, or keeps something here to send later, says no
 //! at its start with [`ClientHandle::ensure_not_trying_out`]: capturing a screen, opening
-//! the camera or a microphone, sending again. So does the app for what only it does.
+//! the camera or a microphone, sending again, a passkey's page. So does the app for what
+//! only it does.
 
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
@@ -77,25 +78,38 @@ pub(crate) fn goes_anyway(method: &Method, path: &str) -> bool {
         (Method::DELETE, "/v1/voice"),
         (Method::DELETE, "/v1/voice/share"),
         (Method::DELETE, "/v1/voice/camera"),
+        (Method::DELETE, "/v1/voice/terminal"),
         (Method::DELETE, "/v1/sessions/current"),
     ];
     let mut listed = by_itself.iter().chain(&your_own);
     // What's read is read, whoever it's looked at as.
     let of_a_channel = [(Method::POST, "/call/decline"), (Method::PUT, "/read")];
     let mut of_a_channel = of_a_channel.iter();
+    // One you share goes on over a new connection, and one you watch gets a fresh screen.
+    // Neither begins with these alone: the app asks first (`call::terminals`).
+    let of_a_terminal = || match path.strip_prefix("/v1/voice/terminal/") {
+        Some(rest) if *method == Method::PUT => {
+            rest.starts_with("shares/") || rest.ends_with("/watch")
+        }
+        Some(rest) => *method == Method::DELETE && rest.ends_with("/watch"),
+        None => false,
+    };
     listed.any(|(m, p)| m == method && *p == path)
         || path.starts_with("/v1/channels/")
             && of_a_channel.any(|(m, end)| m == method && path.ends_with(end))
+        || of_a_terminal()
 }
 
 impl ClientHandle {
     /// See `workspace` as someone who stands at `standing` there would, until
     /// [`stop_trying_out`](Self::stop_trying_out). Meanwhile what would change something
     /// is refused here ([`ClientError::Refused`]), but for reading, leaving and muting
-    /// yourself in a call, and signing out. [`workspaces`](Self::workspaces) says it at
-    /// once.
+    /// yourself in a call, and signing out. What you share in one goes on until you stop
+    /// it; a terminal that asks to be shared is turned away.
+    /// [`workspaces`](Self::workspaces) says it at once.
     pub fn try_out(&self, workspace: WorkspaceId, standing: Standing) {
         *self.shared.api.trying_out().lock() = Some((workspace, standing));
+        crate::call::terminals::trying_out(&self.shared);
     }
 
     /// Yours again. What you had sent or finished before, and was still waiting, goes now.
@@ -126,6 +140,10 @@ mod tests {
             (Method::DELETE, "/v1/voice"),
             (Method::PATCH, "/v1/voice"),
             (Method::DELETE, "/v1/voice/share"),
+            (Method::DELETE, "/v1/voice/terminal"),
+            (Method::PUT, "/v1/voice/terminal/shares/01900000"),
+            (Method::PUT, "/v1/voice/terminal/01900000/watch"),
+            (Method::DELETE, "/v1/voice/terminal/01900000/watch"),
             (Method::POST, "/v1/channels/01900000/call/decline"),
             (Method::PUT, "/v1/channels/01900000/read"),
             (Method::PUT, "/v1/channels/01900000/threads/01900001/read"),
@@ -135,6 +153,11 @@ mod tests {
         }
         for (method, path) in [
             (Method::PUT, "/v1/voice/share"),
+            (Method::PUT, "/v1/voice/terminal"),
+            (Method::DELETE, "/v1/voice/terminal/watchers/01900000"),
+            (Method::POST, "/v1/account/passkeys/pages"),
+            (Method::POST, "/v1/account/passkeys/finish"),
+            (Method::POST, "/v1/account/passkeys/01900000/remove"),
             (Method::DELETE, "/v1/workspaces/01900000"),
             (Method::POST, "/v1/channels/01900000/messages"),
             (Method::DELETE, "/v1/channels/01900000/call/decline"),
