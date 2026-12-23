@@ -34,11 +34,17 @@ fn says(who: &str) -> String {
 }
 
 impl Shell {
+    /// From within another trial, what comes back is still what was there before the first.
     pub(crate) fn try_out(&mut self, trial: Trial, window: &mut Window, cx: &mut Context<Self>) {
         self.client.try_out(trial.workspace, trial.standing);
+        let (aside, here) = (self.put_modal_aside(), self.channel);
+        let (settings, channel) = match self.trying_out.take() {
+            Some(first) => (first.settings, first.channel),
+            None => (aside, here),
+        };
         self.trying_out = Some(TryingOut {
-            settings: self.put_modal_aside(),
-            channel: self.channel,
+            settings,
+            channel,
             trial,
         });
         self.reload_workspaces();
@@ -207,13 +213,17 @@ mod tests {
         }
     }
 
+    fn helper(workspace: WorkspaceId) -> Trial {
+        Trial {
+            workspace,
+            standing: Standing::built_in(Role::Moderator),
+            who: "a Helper".into(),
+        }
+    }
+
     impl Opened<'_> {
         fn try_a_helper(&mut self) {
-            let trial = Trial {
-                workspace: self.workspace,
-                standing: Standing::built_in(Role::Moderator),
-                who: "a Helper".into(),
-            };
+            let trial = helper(self.workspace);
             let shell = self.shell.clone();
             self.cx.update(|window, cx| {
                 shell.update(cx, |s, cx| s.try_out(trial, window, cx));
@@ -259,6 +269,25 @@ mod tests {
         assert_eq!(opened.shows(), (Some(private), true, false));
         let back = opened.shell.read_with(opened.cx, |s, _| s.settings_panel());
         assert_eq!(back, settings, "the same, with what wasn't saved");
+    }
+
+    /// From Settings opened during it, with their own unsaved changes.
+    #[gpui::test]
+    fn another_role_tried_out_from_within_brings_the_first_settings_back(cx: &mut TestAppContext) {
+        let mut opened = opened(cx);
+        let private = opened.private;
+        let settings = opened.shell.read_with(opened.cx, |s, _| s.settings_panel());
+        opened.try_a_helper();
+        opened.cx.update(|window, cx| {
+            let shell = opened.shell.clone();
+            shell.update(cx, |s, cx| s.toggle_settings(window, cx));
+        });
+        opened.try_a_helper();
+        assert!(!opened.shows().1, "these step aside too");
+        opened.escape();
+        assert_eq!(opened.shows(), (Some(private), true, false));
+        let back = opened.shell.read_with(opened.cx, |s, _| s.settings_panel());
+        assert_eq!(back, settings, "the first, with what wasn't saved");
     }
 
     #[gpui::test]
