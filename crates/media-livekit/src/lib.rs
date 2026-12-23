@@ -78,6 +78,7 @@ mod own_volumes;
 mod packets;
 mod receiving;
 mod reception;
+mod rights;
 mod sent;
 mod share;
 mod stats;

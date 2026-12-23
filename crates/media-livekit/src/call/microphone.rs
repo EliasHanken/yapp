@@ -32,6 +32,7 @@ use super::fresh_start::{FreshStarts, Next};
 use super::{microphone_publish_options, set_chain};
 use crate::noise::Chain;
 use crate::reception::{self, Numbers, Reception, Unanswered};
+use crate::rights::allowed;
 use crate::taking_out::take_out;
 
 /// The waits before each try to bring the microphone back.
@@ -377,26 +378,11 @@ pub(super) fn standing(room: &Room, track: &str) -> Standing {
         Standing::Away
     } else if published {
         Standing::InTheRoom
-    } else if allowed(&me) {
+    } else if allowed(&me, TrackSource::Microphone) {
         Standing::Missing
     } else {
         Standing::NotAllowed
     }
-}
-
-/// Whether the server lets `me` speak here, as far as it said.
-pub(super) fn allowed(me: &LocalParticipant) -> bool {
-    me.permission().is_none_or(|may| {
-        let sources = may.can_publish_sources().map(TrackSource::from);
-        may_speak(may.can_publish, sources)
-    })
-}
-
-/// Whether someone may send a microphone who may publish at all, or not, and `sources`;
-/// none named: all of them.
-pub(super) fn may_speak(can_publish: bool, sources: impl Iterator<Item = TrackSource>) -> bool {
-    let mut sources = sources.peekable();
-    can_publish && (sources.peek().is_none() || sources.any(|s| s == TrackSource::Microphone))
 }
 
 /// Bring the microphone back whenever it's `asked` for, and look at one still `unseen` every
@@ -584,15 +570,5 @@ mod tests {
         microphone.send(true);
         microphone.unseen.store(true, Ordering::SeqCst);
         assert!(microphone.is_unseen(), "looked at again by itself");
-    }
-
-    #[test]
-    fn who_may_speak() {
-        use TrackSource::{Camera, Microphone};
-        let may = |can_publish, sources: &[_]| may_speak(can_publish, sources.iter().copied());
-        assert!(may(true, &[]));
-        assert!(may(true, &[Camera, Microphone]));
-        assert!(!may(true, &[Camera]), "a camera only");
-        assert!(!may(false, &[]));
     }
 }

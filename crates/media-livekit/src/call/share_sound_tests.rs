@@ -14,6 +14,7 @@ use yapp_client_core::call::{NoiseSuppression, ShareSupport, ShareVolume};
 use yapp_domain::ChannelId;
 use yapp_protocol::share::MediaSource;
 use yapp_server::media::livekit::LiveKit;
+use yapp_server::media::{MaySend, MediaBackend as _, Occupant};
 
 use super::reconnect_tests::{T, Turn, livekit, pass, turn};
 use super::*;
@@ -399,6 +400,20 @@ impl Heard {
         tokio::time::timeout(T, over).await.expect("back");
     }
 
+    /// From now on `call`, in the same room, may send `sources` alone.
+    async fn lets_send(&self, call: &LiveKitCall, sources: &[MediaSource]) {
+        let who = Occupant {
+            room: self.channel.to_string(),
+            identity: call.room.local_participant().identity().to_string(),
+        };
+        let may = MaySend {
+            sources: sources.to_vec(),
+            data: false,
+        };
+        let there = self.media.restrict(&who, &may).await.unwrap();
+        assert!(there.is_some(), "in the room");
+    }
+
     async fn ends(self) {
         Box::new(self.you).hang_up().await;
         self.ada.room.close().await.ok();
@@ -652,12 +667,7 @@ async fn a_drawn_screens_tone_goes_with_the_share_and_ends_with_it() {
     let Some(heard) = Heard::in_a_call(true, false).await else {
         return;
     };
-    let sources = [
-        MediaSource::Microphone,
-        MediaSource::ScreenShare,
-        MediaSource::ScreenShareAudio,
-    ];
-    let (bo, mut said) = shares_a_drawn_screen(&heard, &sources).await;
+    let (bo, mut said) = shares_a_drawn_screen(&heard, &SHARING).await;
     let quiet = Duration::from_secs(1);
     heard
         .shares
@@ -698,6 +708,67 @@ async fn a_room_that_takes_no_sound_gets_the_picture() {
     tokio::time::sleep(Duration::from_secs(1)).await;
     assert!(sent_from(&bo, TrackSource::Screenshare));
     assert!(!sent_from(&bo, TrackSource::ScreenshareAudio));
+    Box::new(bo).hang_up().await;
+    heard.ends().await;
+}
+
+/// What someone sharing may send while they're muted for everyone, and otherwise.
+const MUTED: [MediaSource; 1] = [MediaSource::ScreenShare];
+const SHARING: [MediaSource; 3] = [
+    MediaSource::Microphone,
+    MediaSource::ScreenShare,
+    MediaSource::ScreenShareAudio,
+];
+
+/// A mute for everyone takes the sound of a share too. When it's over, that comes back as
+/// the microphone does, if the share is still on.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_right_to_speak_given_back_brings_your_shares_sound_back() {
+    let Some(heard) = Heard::in_a_call(true, false).await else {
+        return;
+    };
+    // The first mute is from before the share.
+    let (bo, _said) = shares_a_drawn_screen(&heard, &MUTED).await;
+    let who = bo.room.local_participant().identity().to_string();
+    heard.you.set_share_volume(&who, ShareVolume::FULL);
+    heard.you.watch(&who, ShareFrames::new(|_| {}));
+    let quiet = Duration::from_secs(1);
+    for _ in 0..2 {
+        heard.shares.stays_quiet(quiet, "while muted").await;
+        assert!(sent_from(&bo, TrackSource::Screenshare), "the picture");
+        heard.lets_send(&bo, &SHARING).await;
+        heard.shares.comes_to_hear(330.0, 20.0).await;
+        heard.lets_send(&bo, &MUTED).await;
+    }
+    heard.shares.stays_quiet(quiet, "muted again").await;
+    bo.stop_sharing().await;
+    heard.lets_send(&bo, &SHARING).await;
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    assert!(!sent_from(&bo, TrackSource::ScreenshareAudio), "stopped");
+    Box::new(bo).hang_up().await;
+    heard.ends().await;
+}
+
+/// The connection starts anew while muted.
+#[tokio::test(flavor = "multi_thread")]
+async fn your_shares_sound_comes_back_after_a_reconnect_and_a_mute() {
+    let Some(heard) = Heard::in_a_call(true, false).await else {
+        return;
+    };
+    let (bo, mut said) = shares_a_drawn_screen(&heard, &SHARING).await;
+    let who = bo.room.local_participant().identity().to_string();
+    heard.you.set_share_volume(&who, ShareVolume::FULL);
+    heard.you.watch(&who, ShareFrames::new(|_| {}));
+    heard.shares.comes_to_hear(330.0, 20.0).await;
+    heard.lets_send(&bo, &MUTED).await;
+    let how = SimulateScenario::SignalReconnect;
+    bo.room.simulate_scenario(how).await.unwrap();
+    let back = async { while !matches!(said.recv().await, Some(CallEvent::Reconnected)) {} };
+    tokio::time::timeout(T, back).await.expect("back");
+    let quiet = Duration::from_secs(1);
+    heard.shares.stays_quiet(quiet, "while muted").await;
+    heard.lets_send(&bo, &SHARING).await;
+    heard.shares.comes_to_hear(330.0, 20.0).await;
     Box::new(bo).hang_up().await;
     heard.ends().await;
 }

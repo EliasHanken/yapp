@@ -34,10 +34,11 @@ use crate::meter;
 use crate::noise::{CallNoise, CaptureNoise, Chain, SetChain};
 use crate::own_volumes::OwnVolumes;
 use crate::packets::{self, Packets};
+use crate::rights::may_send;
 use crate::sent::Sent;
-use crate::share::Sharer;
 use crate::share::sound::{ShareSounds, is_share_sound};
 use crate::share::watch::{Watchers, always_heard, ask_again, hear_everyone};
+use crate::share::{OwnSound, Sharer};
 use crate::stats::{self, Totals};
 use crate::{Audio, LiveKitEngine};
 
@@ -45,7 +46,7 @@ mod fresh_start;
 mod leaving;
 mod microphone;
 
-use microphone::{Microphone, may_speak};
+use microphone::Microphone;
 
 /// Opus's ceiling for the microphone, in bits per second. Without one, LiveKit's SDK
 /// sets 48 kbit/s (its MUSIC preset); 64 leaves Opus more bits for the same voice, for
@@ -251,7 +252,7 @@ impl LiveKitCall {
         let camera = cameras.map(|cameras| CameraSender::new(cameras, events_for_share));
         let sent = [
             Some(&sharer.sent.picture),
-            Some(&sharer.sent.sound),
+            Some(sharer.sent.sound.sent()),
             camera.as_ref().map(|c| &c.sent),
         ];
         let follower = tokio::spawn(follow(
@@ -268,8 +269,11 @@ impl LiveKitCall {
                 share_sounds: share_sounds.clone(),
             },
             watchers.clone(),
-            microphone.clone(),
-            sent.into_iter().flatten().cloned().collect(),
+            Sending {
+                microphone: microphone.clone(),
+                share_sound: sharer.sent.sound.clone(),
+                sent: sent.into_iter().flatten().cloned().collect(),
+            },
         ));
         let (platform, at_start) = match devices {
             Some(opened) => (Some(opened.platform), opened.at_start),
@@ -623,6 +627,14 @@ struct Hearing {
     share_sounds: Arc<ShareSounds>,
 }
 
+/// What you send in the call.
+struct Sending {
+    microphone: Microphone,
+    share_sound: OwnSound,
+    /// Everything but the microphone.
+    sent: Vec<Sent>,
+}
+
 /// Headless only: hands what each person says to the call's `hear`.
 struct Ears {
     hear: Hear,
@@ -647,9 +659,13 @@ async fn follow(
     events: CallEvents,
     hearing: Hearing,
     watchers: Arc<Watchers>,
-    microphone: Microphone,
-    sent: Vec<Sent>,
+    sending: Sending,
 ) {
+    let Sending {
+        microphone,
+        share_sound,
+        sent,
+    } = sending;
     while let Some(event) = room_events.recv().await {
         if let Some(packet) = packets::received(&event) {
             events.send(packet);
@@ -712,11 +728,17 @@ async fn follow(
                 participant: Participant::Local(_),
                 permission,
             } => {
-                let may = permission.is_none_or(|may| {
-                    let sources = may.can_publish_sources().map(TrackSource::from);
-                    may_speak(may.can_publish, sources)
-                });
-                microphone.rights_changed(&room, may).await;
+                let may = |source| {
+                    permission.as_ref().is_none_or(|may| {
+                        let sources = may.can_publish_sources().map(TrackSource::from);
+                        may_send(source, may.can_publish, sources)
+                    })
+                };
+                let may_share_sound = may(TrackSource::ScreenshareAudio);
+                microphone
+                    .rights_changed(&room, may(TrackSource::Microphone))
+                    .await;
+                share_sound.rights_changed(&room, may_share_sound).await;
             }
             RoomEvent::ActiveSpeakersChanged { .. } => {
                 events.send(CallEvent::Speakers(others_speaking(&room)));
@@ -733,6 +755,7 @@ async fn follow(
                         events.send(ended);
                     }
                 }
+                share_sound.reconnected(&room).await;
             }
             RoomEvent::Disconnected { reason } => {
                 events.send(CallEvent::Ended(end_of(reason.into())));
@@ -745,7 +768,7 @@ async fn follow(
 }
 
 /// What to say of a track from `source` that a reconnect left out of the room. Nothing of
-/// a share's sound: the picture goes on without.
+/// a share's sound, which is put back ([`OwnSound::reconnected`]).
 fn ended_by_reconnect(source: TrackSource) -> Option<CallEvent> {
     let why = "it couldn't be sent again after the connection dropped";
     let end = CaptureEnd::Failed(why.into());

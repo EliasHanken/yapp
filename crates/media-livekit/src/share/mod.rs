@@ -29,7 +29,7 @@ use crate::capture::{
 use crate::sent::Sent;
 pub(crate) use encoding::CODEC;
 use encoding::{ScreenEncoding, screen_encoding};
-use own_sound::OwnSound;
+pub(crate) use own_sound::OwnSound;
 #[cfg(target_os = "macos")]
 pub use watch::{PixelBuffer, pixel_buffer};
 
@@ -51,19 +51,18 @@ pub(crate) struct Sharer {
 #[derive(Clone)]
 pub(crate) struct SentShare {
     pub(crate) picture: Sent,
-    pub(crate) sound: Sent,
+    pub(crate) sound: OwnSound,
 }
 
 impl SentShare {
     /// Take the share out of `room`.
     async fn unpublish(&self, room: &Room) {
-        tokio::join!(self.picture.unpublish(room), self.sound.unpublish(room));
+        tokio::join!(self.picture.unpublish(room), self.sound.stop(room));
     }
 }
 
 /// A share that is up.
 struct Published {
-    _sound: Option<OwnSound>,
     /// Dropping it stops capturing.
     _capture: Capture,
     /// App Nap held off for as long as the share runs.
@@ -80,7 +79,7 @@ impl Sharer {
             shares: Arc::default(),
             sent: SentShare {
                 picture: Sent::new(TrackSource::Screenshare),
-                sound: Sent::new(TrackSource::ScreenshareAudio),
+                sound: OwnSound::default(),
             },
             preview: Preview::default(),
         }
@@ -162,6 +161,7 @@ impl Sharer {
     /// Stop capturing at once, without telling the room (it is closing).
     pub(crate) fn drop_share(&self) {
         self.shares.fetch_add(1, Ordering::SeqCst);
+        self.sent.sound.fall_silent();
         if let Ok(mut now) = self.now.try_lock() {
             now.take();
         }
@@ -234,9 +234,10 @@ async fn publish(
         max_bitrate = encoding.max_bitrate,
         "sharing"
     );
-    let sound = sound.map(|say| OwnSound::start(room.clone(), sent.sound.clone(), say));
+    if let Some(say) = sound {
+        sent.sound.start(room, say);
+    }
     let published = Published {
-        _sound: sound,
         _capture: capture,
         #[cfg(target_os = "macos")]
         _awake: crate::capture::mac::KeepAwake::new("sharing your screen in a call"),

@@ -122,6 +122,11 @@ impl Sent {
         to_be_there && !there() && room.connection_state() == ConnectionState::Connected
     }
 
+    /// Whether a track is to be in the room, there already or on its way.
+    pub(crate) fn is_wanted(&self) -> bool {
+        self.lock().is_some()
+    }
+
     pub(crate) fn source(&self) -> TrackSource {
         self.source
     }
