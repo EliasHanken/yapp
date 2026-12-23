@@ -330,19 +330,14 @@ fn sound_rows(r: &mut Rooms<'_>, choose: bool) -> Vec<String> {
     (r.cx).simulate_mouse_up(kim, MouseButton::Right, Modifiers::none());
     r.cx.run_until_parked();
     let rows = r.labels("MenuItem");
-    let about_sounds = |row: &&String| row.ends_with("their sounds");
-    if choose {
-        let ix = rows.iter().position(|row| about_sounds(&row)).unwrap();
-        r.cx.simulate_keystrokes("home");
-        for _ in 0..ix {
-            r.cx.simulate_keystrokes("down");
-        }
-        r.cx.simulate_keystrokes("enter");
-    } else {
-        r.cx.simulate_keystrokes("escape");
+    let about_sounds = |row: &String| row.ends_with("their sounds");
+    let rows: Vec<String> = rows.into_iter().filter(about_sounds).collect();
+    match rows.first().filter(|_| choose) {
+        Some(row) => r.choose(row),
+        None => r.cx.simulate_keystrokes("escape"),
     }
     r.cx.run_until_parked();
-    rows.iter().filter(about_sounds).cloned().collect()
+    rows
 }
 
 #[gpui::test]
