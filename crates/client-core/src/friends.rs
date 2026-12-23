@@ -373,6 +373,7 @@ impl ClientHandle {
     /// before the server is told; if you two may still have one, it's made again soon.
     pub async fn remove_friend(&self, user: UserId) -> Result<()> {
         self.need_friends()?;
+        self.ensure_not_trying_out()?;
         let _off = self.shared.call_off_direct(Some(user));
         let path = format!("/v1/friends/{user}");
         self.shared.api.send(reqwest::Method::DELETE, &path).await?;

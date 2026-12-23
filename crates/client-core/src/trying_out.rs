@@ -5,8 +5,8 @@
 //! What changes something at the server is refused where every request leaves
 //! (`api::Door`). What acts before it asks, or keeps something here to send later, says no
 //! at its start with [`ClientHandle::ensure_not_trying_out`]: capturing a screen, opening
-//! the camera or a microphone, sending again, a passkey's page. So does the app for what
-//! only it does.
+//! the camera or a microphone, sending again, a passkey's page, ending a direct
+//! connection. So does the app for what only it does.
 
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
@@ -82,6 +82,8 @@ pub(crate) fn goes_anyway(method: &Method, path: &str) -> bool {
         (Method::DELETE, "/v1/sessions/current"),
     ];
     let mut listed = by_itself.iter().chain(&your_own);
+    // The call you're in goes direct, and back, by itself.
+    let direct = path.starts_with("/v1/calls/") && path.ends_with("/signal");
     // What's read is read, whoever it's looked at as.
     let of_a_channel = [(Method::POST, "/call/decline"), (Method::PUT, "/read")];
     let mut of_a_channel = of_a_channel.iter();
@@ -95,6 +97,7 @@ pub(crate) fn goes_anyway(method: &Method, path: &str) -> bool {
         None => false,
     };
     listed.any(|(m, p)| m == method && *p == path)
+        || direct && *method == Method::POST
         || path.starts_with("/v1/channels/")
             && of_a_channel.any(|(m, end)| m == method && path.ends_with(end))
         || of_a_terminal()
@@ -145,6 +148,7 @@ mod tests {
             (Method::PUT, "/v1/voice/terminal/01900000/watch"),
             (Method::DELETE, "/v1/voice/terminal/01900000/watch"),
             (Method::POST, "/v1/channels/01900000/call/decline"),
+            (Method::POST, "/v1/calls/01900000/signal"),
             (Method::PUT, "/v1/channels/01900000/read"),
             (Method::PUT, "/v1/channels/01900000/threads/01900001/read"),
             (Method::DELETE, "/v1/sessions/current"),
@@ -164,6 +168,7 @@ mod tests {
             (Method::PUT, "/v1/channels/01900000/unread"),
             (Method::DELETE, "/v1/sessions/01900000"),
             (Method::PATCH, "/v1/account/profile"),
+            (Method::PUT, "/v1/account/direct-settings"),
         ] {
             assert!(!goes_anyway(&method, path), "{method} {path}");
         }

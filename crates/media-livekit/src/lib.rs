@@ -32,7 +32,7 @@
 //!
 //! Direct connections (`direct`): between two people, a voice can also go straight from
 //! one computer to the other, beside the media server's copy, and each side changes
-//! between the two without a gap. Nothing asks for one yet.
+//! between the two without a gap. Client-core says when.
 //!
 //! "Test my mic" ([`monitor`]): the microphone through a call's own noise suppression
 //! chain, played back live, outside a call.

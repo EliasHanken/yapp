@@ -227,6 +227,11 @@ impl Two {
     /// Both hear each other directly.
     async fn directly(&self) {
         self.join(0).await;
+        self.connect().await;
+    }
+
+    /// The first try of the first call works.
+    async fn connect(&self) {
         self.low
             .comes_to(
                 0,
@@ -537,6 +542,31 @@ async fn an_offer_isnt_taken_after_a_never_chosen_while_waiting_for_them(pool: P
         "{:?}",
         two.high.asked(0)
     );
+}
+
+/// The call is real, so it goes direct as ever; what you'd take back is not.
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn while_trying_out_a_role_it_goes_direct_and_nothing_you_press_ends_it(pool: PgPool) {
+    use yapp_domain::{Role, Standing};
+    let two = Two::new(pool).await;
+    two.low.slow(true);
+    two.join(0).await;
+    for side in [&two.low, &two.high] {
+        let member = Standing::built_in(Role::Member);
+        side.app.try_out(two.env.s.ws_a, member);
+    }
+    two.low.slow(false);
+    two.connect().await;
+    let (app, them) = (&two.low.app, two.high.id);
+    let before = two.low.asked(0);
+    let never = app.set_direct_connections(DirectConnections::Never);
+    assert!(matches!(never.await, Err(ClientError::Refused(_))));
+    let ended = app.remove_friend(them).await;
+    assert!(matches!(ended, Err(ClientError::Refused(_))));
+    let blocked = app.block(them).await;
+    assert!(matches!(blocked, Err(ClientError::Refused(_))));
+    tokio::time::sleep(ms(500)).await;
+    assert_eq!(two.low.asked(0), before, "it goes on");
 }
 
 /// Each hears you their own way: they're told how far you are from the server, whichever

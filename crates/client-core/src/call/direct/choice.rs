@@ -99,6 +99,7 @@ impl ClientHandle {
                 "that choice isn't one this app knows".into(),
             ));
         }
+        self.ensure_not_trying_out()?;
         let _off =
             (connections != DirectConnections::Talk).then(|| self.shared.call_off_direct(None));
         let body = UpdateDirectSettingsRequest { connections };
