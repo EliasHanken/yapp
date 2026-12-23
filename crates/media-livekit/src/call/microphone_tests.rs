@@ -12,7 +12,9 @@ use yapp_domain::ChannelId;
 use yapp_protocol::share::MediaSource;
 
 use super::microphone::{Standing, allowed, standing};
-use super::reconnect_tests::{Placed, T, Turn, livekit, pass, placed_in, placed_with, turn};
+use super::reconnect_tests::{
+    Placed, T, Turn, livekit, pass, placed_in, placed_through, placed_with, turn,
+};
 use super::*;
 use crate::reception::Unanswered;
 use crate::taking_out::take_out;
@@ -25,15 +27,20 @@ const SILENT: u16 = 200;
 const ON_ITS_WAY: Duration = Duration::from_millis(700);
 
 /// You, saying a steady tone, and someone listening to it.
-struct Heard {
+pub(super) struct Heard {
     _turn: Turn,
-    you: Placed,
+    pub(super) you: Placed,
     listener: Placed,
     /// When the listener last heard you.
     last: Arc<Mutex<Option<Instant>>>,
 }
 
 async fn heard() -> Option<Heard> {
+    heard_through(None).await
+}
+
+/// You're in the call with LiveKit's signalling at `url`, if that's not where it is.
+pub(super) async fn heard_through(url: Option<&str>) -> Option<Heard> {
     let turn = turn().await;
     let channel = ChannelId::new();
     let last = Arc::new(Mutex::new(None));
@@ -56,7 +63,7 @@ async fn heard() -> Option<Heard> {
         pace: Pace::default(),
     };
     let listener = placed_in(channel, listening).await?;
-    let you = placed_in(channel, speaking).await?;
+    let you = placed_through(url, channel, speaking).await?;
     let heard = Heard {
         _turn: turn,
         you,
@@ -72,7 +79,7 @@ impl Heard {
         self.you.may_send(sources).await;
     }
 
-    fn send(&self, send: bool) {
+    pub(super) fn send(&self, send: bool) {
         self.apply(send, false);
     }
 
@@ -86,7 +93,7 @@ impl Heard {
     }
 
     /// Whether you're heard soon, by something said from now on.
-    async fn comes_through(&self) -> bool {
+    pub(super) async fn comes_through(&self) -> bool {
         tokio::time::sleep(ON_ITS_WAY).await;
         let from = Instant::now();
         while from.elapsed() < T {
@@ -147,7 +154,7 @@ impl Heard {
         media.published(channel).await.unwrap().len() - 1
     }
 
-    async fn over(self) {
+    pub(super) async fn over(self) {
         Box::new(self.you.call).hang_up().await;
         Box::new(self.listener.call).hang_up().await;
     }

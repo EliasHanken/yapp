@@ -56,8 +56,9 @@ what pressing the button means). The ring UI should show who is already in the c
 In a group, a block only stops ringing: someone you blocked isn't rung by your call and
 doesn't ring you, but can still join a group call you're in, and be heard, just as their
 messages still reach a group you share (M1 slice 9: blocks act on one-to-one
-conversations; groups are moderated by their people leaving). The app may hide or mute
-them locally. A ring stops when you join the call
+conversations; groups are moderated by their people leaving). The app mutes
+them and hides their camera for you alone
+([plan](../plans/2026-12-22-person-volume.md)). A ring stops when you join the call
 (on any device), decline, it times out, the caller leaves the call (even if others stay),
 the call ends, you block the caller or they you, or you lose the conversation.
 
