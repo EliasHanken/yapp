@@ -343,6 +343,11 @@ impl ProfileEditor {
         }));
     }
 
+    #[cfg(test)]
+    pub(crate) fn status_field(&self) -> &Entity<TextInput> {
+        &self.status
+    }
+
     /// The server has status sentences, colours and local time (`profile_extras.v1`).
     fn has_extras(&self) -> bool {
         available(&self.client, SettingsTab::Profile, "Status")

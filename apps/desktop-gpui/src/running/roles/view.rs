@@ -29,6 +29,7 @@ use crate::theme::Theme;
 use crate::ui::button::{danger_button, primary_button, secondary_button};
 use crate::ui::card_parts::{framed, group, person_pill, small_button};
 use crate::ui::focus::reachable;
+use crate::ui::in_view::in_view;
 use crate::ui::load_failed::{load_failed, retry_button};
 use crate::ui::save_bar::{SaveBarIds, save_bar};
 use crate::ui::switch::switch_row;
@@ -586,8 +587,10 @@ impl RolesPage {
                 Err(why) if known.may.switches => Some(cant_turn(why)),
                 _ => about.detail,
             };
-            switch_row(
-                SharedString::from(format!("role-switch-{}", switch.as_str())),
+            let id = SharedString::from(format!("role-switch-{}", switch.as_str()));
+            let selector = id.to_string();
+            let row = switch_row(
+                id.clone(),
                 icon(about.icon, 16.0, t.colors.muted),
                 about.name,
                 detail.map(SharedString::from),
@@ -595,10 +598,11 @@ impl RolesPage {
                 turns,
                 &t,
             )
+            .debug_selector(move || selector)
             .when(turns, |d| {
                 d.on_click(cx.listener(move |this, _, _, cx| this.flip(switch, cx)))
-            })
-            .into_any_element()
+            });
+            in_view(id, row).into_any_element()
         });
         rows.collect()
     }

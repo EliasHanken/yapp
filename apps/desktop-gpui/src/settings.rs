@@ -1375,6 +1375,8 @@ pub(crate) fn local_link_note(link: &str) -> &'static str {
 }
 
 #[cfg(test)]
+mod save_bar_tests;
+#[cfg(test)]
 mod walk_tests;
 
 #[cfg(test)]
