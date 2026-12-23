@@ -65,7 +65,8 @@ struct Facts {
     reports: u32,
     /// The server has welcome pages.
     welcome: bool,
-    /// You may arrange its channels in sections, on a server that has them.
+    /// It's the open one, and you may arrange its channels in sections, on a server that
+    /// has them.
     sections: bool,
     /// Quiet is on.
     quiet: bool,
@@ -146,7 +147,8 @@ impl Shell {
             runs: pages::helps_run(ws.standing, &self.client),
             reports: self.client.open_reports(ws.id),
             welcome: self.client.server_has_welcome(),
-            sections: self.may_arrange_here(),
+            // They're made where you see them.
+            sections: self.may_arrange_here() && self.is_open_workspace(ws.id),
             quiet: self.channel_list.quiet(),
         }
     }

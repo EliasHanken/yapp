@@ -267,6 +267,21 @@ mod tests {
     }
 
     #[gpui::test]
+    fn a_new_section_is_offered_only_where_its_seen(cx: &mut TestAppContext) {
+        let both = ["Home", "Work"].map(|name| workspace(name, Role::Admin, &["general"]));
+        let mut o = open(cx, both.into(), vec![]);
+        o.shell(|s, _, _| s.client.pretend_server_has_sections_for_tests());
+        let new_section = "New section".to_owned();
+        right_click(&mut o, "ws-1");
+        assert_eq!(menu(&mut o).as_deref(), Some("Work"));
+        assert!(!rows(&mut o).contains(&new_section), "Home is the open one");
+        o.cx.simulate_keystrokes("escape");
+        right_click(&mut o, "ws-0");
+        assert_eq!(menu(&mut o).as_deref(), Some("Home"));
+        assert!(rows(&mut o).contains(&new_section));
+    }
+
+    #[gpui::test]
     fn an_invite_to_another_workspace_doesnt_land_in_the_open_channel(cx: &mut TestAppContext) {
         let both = ["Home", "Work"].map(|name| workspace(name, Role::Admin, &["general"]));
         let open_channel = both[0].channels[0].id;
