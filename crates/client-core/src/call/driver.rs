@@ -89,6 +89,8 @@ struct Live {
     sampler: stats::Sampler,
     /// Reports your round trip to the server; goes with it.
     reporter: delay::Reporter,
+    /// The others speaking in it, as the engine last said: it says so only as that changes.
+    heard: Vec<HeardSpeaker>,
     /// Who shows as speaking in it.
     speaking: Speaking,
     /// Your share in it.
@@ -264,6 +266,7 @@ impl Driver {
                         live.look_rev = Some(look_rev);
                     }
                     hush(sh, live);
+                    show_others(sh, live);
                     if live.switching.is_none() {
                         start_switch(live, devices::selection(sh));
                     }
@@ -431,10 +434,9 @@ impl Driver {
                     match event {
                         Some(CallEvent::Speakers(heard)) => {
                             if let Some(live) = self.live.as_mut() {
-                                let others = others(&self.sh, &heard);
-                                self.recent.heard(others.iter().map(|s| s.user));
-                                live.speaking.others(others, Instant::now());
-                                set_speakers(&self.sh, live.speaking.shown());
+                                live.heard = heard;
+                                let others = show_others(&self.sh, live);
+                                self.recent.heard(others);
                             }
                         }
                         Some(CallEvent::YouSpeaking(level)) => {
@@ -848,6 +850,7 @@ async fn connect(sh: &Shared, engine: &dyn CallEngine, room: ChannelId) -> Resul
                 switching: None,
                 sampler: stats::Sampler::new(),
                 reporter: delay::Reporter::new(),
+                heard: Vec::new(),
                 speaking: Speaking::default(),
                 share: LiveShare::Off,
                 watching: HashMap::new(),
@@ -1064,6 +1067,16 @@ fn others(sh: &Shared, heard: &[HeardSpeaker]) -> Vec<Speaker> {
             })
         })
         .collect()
+}
+
+/// Shows who of the others speaks, as last heard: also who you've come to hear again. Gives
+/// them back.
+fn show_others(sh: &Shared, live: &mut Live) -> Vec<UserId> {
+    let others = others(sh, &live.heard);
+    let users = others.iter().map(|s| s.user).collect();
+    live.speaking.others(others, Instant::now());
+    set_speakers(sh, live.speaking.shown());
+    users
 }
 
 /// Whether `user` muted themselves (deafened is muted too), as their voice state says.
