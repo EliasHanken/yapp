@@ -102,18 +102,37 @@ mockup's colour keeps its other jobs:
 
 ## Interaction rules
 
-- Every interactive element is reachable by keyboard and has a visible focus ring.
+- Every interactive element is reachable by keyboard and has a visible focus ring. Only
+  what covers the window keeps Tab to itself (`form::trap_focus`), and `Esc` leaves it. A
+  page in the main area doesn't, and neither does a text box, unless it asks for Tab
+  (`TextInput::takes_tab`).
+- Every error is made with `ui::problem`, which a screen reader says too; plain text is
+  silent. A test finds one that isn't.
+- Going to a channel leaves the keys in the message box, from a page too. Enter on its row
+  keeps them on the row: a second Enter must never send what was already written.
 - `⌘K` / `Ctrl+K` finds everything the app can do, by its name or the other words people
   use for it. Before you type it shows where you were last and what fits right now.
   `⌘J` / `Ctrl+J` is the same list over the composer, starting at the composer's part.
   `⌥↑/⌥↓` (`Alt+↑/↓`) moves between channels. `⌥⇧↑/⌥⇧↓` (`Alt+Shift+↑/↓`) jumps to the previous or next channel or conversation with something unread (muted ones only for mentions).
   `⇧Esc` marks the open channel read. `⌘1…9` / `Ctrl+1…9` switches workspace. `Esc` closes the overlay and returns focus.
+- `⇧⌘F` / `Ctrl+Shift+F` leaves only the share or camera you made large; again, or
+  `Esc`, brings the rest back. A small sign on it still says whether your microphone is on.
+- A row says less where there's less room, by its own width and not the window's
+  (`ui::fitting`): under the message box the key hint goes first, then the words on `⌘J`,
+  then the word on Send, and last `@`, emoji and Aa move into the + menu. Send and its
+  arrow are always whole.
+- A thread stands beside the chat while both are at least 300 points wide; with less room
+  it takes the chat's place until it's closed. The window is at least 560 wide.
 - Messages are grouped by author when consecutive and less than 5 minutes apart, with day
   separators.
 - Delivery states are visible: _pending_ (muted, clock), _sent_ (normal), _failed_
   (danger color, with a retry action).
 - Themes: light, dark and system. Honor reduced-motion (`motion.reduced_ms`).
 - No constant idle animation. Render on demand.
+- Four movements say what just changed (`small_moves.rs`): a new message settles into
+  place, a reaction's number rolls, someone joining a call steps in, a side panel slides
+  from its edge. Each is under a fifth of a second, plays once, and never for what was
+  there already or with reduced motion on. A new one takes its timing from there.
 - Every view has empty, loading, error, offline and permission-denied states. No
   misleading disabled controls in demos.
 

@@ -22,6 +22,7 @@ use crate::shell::input_colors;
 use crate::text_input::TextInput;
 use crate::theme::Theme;
 use crate::ui::button;
+use crate::ui::problem::problem;
 
 /// The step is over (codes saved, or "Later"): open the chat.
 pub struct CodesStepDone;
@@ -202,12 +203,7 @@ impl Render for CodesStep {
                 ))
                 .child(form::field("Password", &self.password, &t, window, cx))
                 .when_some(self.error.clone(), |d, e| {
-                    d.child(
-                        div()
-                            .text_color(c.danger)
-                            .font_weight(FontWeight::MEDIUM)
-                            .child(e),
-                    )
+                    d.child(problem(e, &t).font_weight(FontWeight::MEDIUM))
                 })
                 .child(
                     div()

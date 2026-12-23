@@ -13,6 +13,7 @@ use crate::form;
 use crate::quick_capture;
 use crate::settings::find::QUICK_CAPTURE;
 use crate::theme::Theme;
+use crate::ui::problem::problem;
 
 /// What the group remembers while Settings is open.
 #[derive(Default)]
@@ -145,15 +146,7 @@ impl SettingsPanel {
         let group = section(&t, QUICK_CAPTURE)
             .child(toggle)
             .child(row)
-            .children(trouble.map(|why| {
-                div()
-                    .id("capture-trouble")
-                    .role(Role::Alert)
-                    .aria_label(why.clone())
-                    .text_size(px(t.size.small))
-                    .text_color(c.danger)
-                    .child(why)
-            }))
+            .children(trouble.map(|why| problem(why, &t).text_size(px(t.size.small))))
             .child(helper_text(hint, &t));
         Some(group.into_any_element())
     }

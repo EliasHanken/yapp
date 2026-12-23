@@ -33,7 +33,7 @@ impl Sections {
         Sections {
             rail: Section::new(|shell, _, cx| shell.render_rail(cx).into_any_element(), cx),
             sidebar: Section::new(
-                |shell, _, cx| shell.render_sidebar(cx).into_any_element(),
+                |shell, window, cx| shell.render_sidebar(window, cx).into_any_element(),
                 cx,
             ),
             messages: Section::new(|shell, _, cx| shell.render_body(cx), cx),

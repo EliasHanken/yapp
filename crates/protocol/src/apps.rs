@@ -6,7 +6,7 @@
 
 use serde::{Deserialize, Serialize};
 use time::OffsetDateTime;
-use yapp_domain::{AppId, InstallationId, WorkspaceId};
+use yapp_domain::{AppId, InstallationId, UserId, WorkspaceId};
 
 use crate::http::{Redacted, UserDto};
 
@@ -232,6 +232,10 @@ pub struct AppCommandDto {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WorkspaceAppsResponse {
     pub apps: Vec<WorkspaceAppDto>,
+    /// The bots of YAPP's own apps here, newest first: those switched off or removed too,
+    /// whose messages stay.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub official_bots: Vec<UserId>,
 }
 
 /// `POST /v1/installations/{id}/token`: a new token for the bot; the old one stops

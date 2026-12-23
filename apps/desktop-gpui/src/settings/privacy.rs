@@ -28,6 +28,7 @@ use crate::remote::Remote;
 use crate::theme::Theme;
 use crate::ui::button;
 use crate::ui::load_failed::{load_failed, retry_button};
+use crate::ui::problem::problem;
 
 /// What each "Who can message me" choice is called, what it means, its icon, and its
 /// element id. With `friends` (a server with them), each says what friends get: they
@@ -369,15 +370,12 @@ impl SettingsPanel {
             }
         };
         Some(
-            card.children(self.privacy.dm_from_error.clone().map(|e| {
-                div()
-                    .id("dm-from-error")
-                    .role(Role::Alert)
-                    .aria_label(gpui::SharedString::from(e.clone()))
-                    .text_size(px(t.size.small))
-                    .text_color(c.danger)
-                    .child(e)
-            }))
+            card.children(
+                self.privacy
+                    .dm_from_error
+                    .clone()
+                    .map(|e| problem(e, &t).text_size(px(t.size.small))),
+            )
             .into_any_element(),
         )
     }

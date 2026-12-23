@@ -24,6 +24,7 @@ use crate::theme::Theme;
 use crate::ui::button;
 use crate::ui::empty_state::{empty_state, moves_row};
 use crate::ui::focus::reachable;
+use crate::ui::problem::problem;
 
 pub enum NewDirectEvent {
     Dismiss,
@@ -274,7 +275,7 @@ impl Render for NewDirectDialog {
         let c = t.colors;
         let body = match &self.people {
             Remote::Loading => div().text_color(c.muted).child("Loading people…"),
-            Remote::Failed(e) => div().text_color(c.danger).child(e.clone()),
+            Remote::Failed(e) => div().child(problem(e.clone(), &t)),
             Remote::Loaded(all) if all.is_empty() => div().child(self.render_nobody(cx)),
             Remote::Loaded(_) => {
                 let visible = self.visible(cx);
@@ -326,14 +327,7 @@ impl Render for NewDirectDialog {
                     .child(body),
             )
             .when_some(self.error.clone(), |d, e| {
-                d.child(
-                    div()
-                        .id("new-direct-error")
-                        .role(Role::Alert)
-                        .text_color(c.danger)
-                        .font_weight(FontWeight::MEDIUM)
-                        .child(e),
-                )
+                d.child(problem(e, &t).font_weight(FontWeight::MEDIUM))
             })
             .child(
                 div()
