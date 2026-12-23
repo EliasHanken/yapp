@@ -28,10 +28,23 @@ fn seat(user: &UserDto, room: ChannelId) -> VoiceStateDto {
 /// The Friends page with Mira and Tom, in a workspace with a lounge; Ida is in the
 /// workspace too, but no friend.
 fn open(cx: &mut TestAppContext) -> (Opened<'_>, ChannelId, [UserDto; 3]) {
+    let (o, [lounge], people) = open_with(cx, &["lounge"]);
+    (o, lounge, people)
+}
+
+/// The same with these `rooms`.
+fn open_with<'a, const N: usize>(
+    cx: &'a mut TestAppContext,
+    rooms: &[&str; N],
+) -> (Opened<'a>, [ChannelId; N], [UserDto; 3]) {
     let people = ["Mira", "Tom", "Ida"].map(person);
-    let mut home = workspace("Home", Role::Member, &["general", "lounge"]);
-    home.channels[1].medium = ChannelMedium::Voice;
-    let (general, lounge) = (home.channels[0].id, home.channels[1].id);
+    let names: Vec<&str> = ["general"].iter().chain(rooms).copied().collect();
+    let mut home = workspace("Home", Role::Member, &names);
+    for room in &mut home.channels[1..] {
+        room.medium = ChannelMedium::Voice;
+    }
+    let general = home.channels[0].id;
+    let rooms = std::array::from_fn(|ix| home.channels[ix + 1].id);
     // Having written something, they're known by name.
     let said = (people.iter().zip(1..))
         .map(|(who, n)| message(general, n, who, "hello"))
@@ -43,7 +56,7 @@ fn open(cx: &mut TestAppContext) -> (Opened<'_>, ChannelId, [UserDto; 3]) {
         s.show_friends(true, friends, cx);
         s.open_friends(window, cx);
     });
-    (o, lounge, people)
+    (o, rooms, people)
 }
 
 fn in_voice(o: &mut Opened<'_>, seats: Vec<VoiceStateDto>) {
@@ -112,6 +125,55 @@ fn dropping_in_is_never_an_accident(cx: &mut TestAppContext) {
         o.shell(|s, _, _| s.friends_open()),
         "not a click on the row"
     );
+}
+
+/// The room is read off the button, so it's that room or none.
+#[gpui::test]
+fn dropping_in_is_only_to_the_room_the_button_showed(cx: &mut TestAppContext) {
+    let (mut o, [lounge, studio], [mira, tom, _]) = open_with(cx, &["lounge", "studio"]);
+    in_voice(&mut o, vec![seat(&tom, lounge)]);
+    o.cx.executor().advance_clock(Duration::from_secs(1));
+    o.cx.run_until_parked();
+    let button = o.cx.debug_bounds("friend-drop-in-0").expect("Drop in");
+    // Tom moves just before the press, and then while the button is held.
+    in_voice(&mut o, vec![seat(&tom, studio)]);
+    o.cx.simulate_click(button.center(), Modifiers::none());
+    assert_eq!(asked(&mut o), [], "it says studio only since now");
+    o.cx.executor().advance_clock(Duration::from_secs(1));
+    o.cx.run_until_parked();
+    let left = gpui::MouseButton::Left;
+    o.cx.simulate_mouse_down(button.center(), left, Modifiers::none());
+    in_voice(&mut o, vec![seat(&tom, lounge)]);
+    o.cx.simulate_mouse_up(button.center(), left, Modifiers::none());
+    assert_eq!(asked(&mut o), [], "pressed for studio, let go over lounge");
+
+    // By keyboard: the keys are on Tom's room, and he goes somewhere else.
+    o.tab_to("Drop in: lounge");
+    in_voice(&mut o, vec![seat(&tom, studio)]);
+    o.press("enter");
+    assert_eq!(asked(&mut o), []);
+    // Or Mira comes, whose row is before his.
+    o.tab_to("Drop in: studio");
+    in_voice(&mut o, vec![seat(&tom, studio), seat(&mira, lounge)]);
+    o.press("enter");
+    assert_eq!(asked(&mut o), [(studio, false)], "still Tom's room");
+}
+
+/// Whoever comes online takes a place in the list, not the keys.
+#[gpui::test]
+fn the_keys_stay_with_a_friend_whose_row_moves(cx: &mut TestAppContext) {
+    let (mut o, _, [mira, tom, _]) = open(cx);
+    o.tab_to("Message Tom");
+    let ada = person("Ada");
+    let friends = lists(&[&ada, &mira, &tom]);
+    o.shell(|s, _, cx| s.show_friends(true, friends, cx));
+    let tree = a11y_tree::tree(o.cx);
+    let on = tree
+        .nodes
+        .iter()
+        .find(|n| Some(&n.key) == tree.focus.as_ref());
+    let on = on.and_then(|n| n.label.clone());
+    assert_eq!(on.as_deref(), Some("Message Tom"));
 }
 
 #[gpui::test]

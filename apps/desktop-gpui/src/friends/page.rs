@@ -84,7 +84,7 @@ pub struct FriendsPage {
     /// Which of them are in a voice room, as the shell last saw.
     rooms: HashMap<UserId, InRoom>,
     /// What keeps each one's Drop in from being pressed by accident.
-    drop_ins: HashMap<UserId, Steady>,
+    drop_ins: HashMap<(UserId, ChannelId), Steady>,
     /// The action on its way: the page's buttons wait for it.
     pub(super) acting: Option<Action>,
     /// Why the last action didn't go through.
@@ -139,8 +139,10 @@ impl FriendsPage {
 
     /// Show who is in which voice room.
     pub(crate) fn set_rooms(&mut self, rooms: HashMap<UserId, InRoom>, cx: &mut Context<Self>) {
-        // One that goes comes back as something new.
-        (self.drop_ins).retain(|user, _| rooms.get(user).is_some_and(|there| there.join.is_some()));
+        // One that goes comes back as something new, and so is one to another room.
+        (self.drop_ins).retain(|(user, room), _| {
+            (rooms.get(user)).is_some_and(|there| there.room == *room && there.join.is_some())
+        });
         self.rooms = rooms;
         cx.notify();
     }
@@ -412,8 +414,11 @@ impl FriendsPage {
             [] => format!("{word}: {}", there.name),
             with => format!("{word}: {} with {}", there.name, all_of(with)),
         };
-        let steady = self.drop_ins.entry(user).or_default().clone();
-        let button = button::secondary_button(("friend-drop-in", ix), word, &self.theme)
+        let steady = self.drop_ins.entry((user, room)).or_default().clone();
+        // By the room too: a press begun on one room's button, or keys that are on it,
+        // never do anything for another's.
+        let id = SharedString::from(format!("friend-drop-in-{room}"));
+        let button = button::secondary_button(id, word, &self.theme)
             .aria_label(SharedString::from(label))
             .debug_selector(move || format!("friend-drop-in-{ix}"));
         // Someone coming to a room puts it where another button was.
@@ -442,7 +447,7 @@ impl FriendsPage {
             return None;
         }
         let (t, id) = (&self.theme, user.id);
-        let (key, word) = (("friend-wave", ix), wave_word(wave));
+        let (key, word) = ("friend-wave", wave_word(wave));
         let button = match wave {
             // It keeps its place, and the keys, while it rests.
             Wave::Yours => button::ghost_button(key, word, t).text_color(t.colors.muted),
@@ -459,6 +464,8 @@ impl FriendsPage {
         )
     }
 
+    /// The row is known by the friend, and its buttons by the row: whoever comes online
+    /// moves rows about, and the keys stay with the person they were on.
     fn render_friend(&mut self, ix: usize, user: &UserDto, cx: &mut Context<Self>) -> AnyElement {
         let t = self.theme;
         let name = shown_name(user).to_owned();
@@ -470,7 +477,7 @@ impl FriendsPage {
             None => crate::status_sentence::shown(sentence.as_deref(), status),
         };
         let id = user.id;
-        let message = button::secondary_button(("friend-message", ix), "Message", &t)
+        let message = button::secondary_button("friend-message", "Message", &t)
             .aria_label(SharedString::from(format!("Message {name}")))
             .debug_selector(move || format!("friend-message-{ix}"))
             .on_click(cx.listener(move |_, _, _, cx| {
@@ -480,7 +487,7 @@ impl FriendsPage {
             }));
         let more = {
             let user = user.clone();
-            icon_button(("friend-more", ix), Icon::More, "More", &t)
+            icon_button("friend-more", Icon::More, "More", &t)
                 .aria_label(SharedString::from(format!("More for {name}")))
                 .debug_selector(move || format!("friend-more-{ix}"))
                 .on_click(cx.listener(move |_, click, _, cx| {
@@ -497,7 +504,7 @@ impl FriendsPage {
             Some(more),
         ];
         self.person_row(
-            format!("page-friend-{ix}").into(),
+            format!("page-friend-{id}").into(),
             label,
             self.picture(user, true),
             name,
