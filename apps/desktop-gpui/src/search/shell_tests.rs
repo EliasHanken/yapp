@@ -4,6 +4,7 @@
 use gpui::TestAppContext;
 use yapp_client_core::Appearance;
 use yapp_domain::{ChannelId, Role};
+use yapp_protocol::http::VoiceStateDto;
 
 use crate::a11y_tree::{self, A11yNode};
 use crate::shell::ModalKind;
@@ -73,7 +74,16 @@ fn in_a_call_leaving_it_is_at_hand_but_never_the_first_row(cx: &mut TestAppConte
     o.shell(|s, _, cx| {
         s.select_channel(plans, cx);
         s.select_channel(general, cx);
-        s.client.pretend_in_voice(plans, Vec::new());
+        let you = VoiceStateDto {
+            user_id: s.client.user_id(),
+            channel_id: plans,
+            self_mute: false,
+            self_deaf: false,
+            sharing: None,
+            camera: false,
+            muted_by_staff: false,
+        };
+        s.client.pretend_in_voice(plans, vec![you]);
     });
     o.cx.simulate_keystrokes("cmd-k");
     let shown = rows(&mut o);

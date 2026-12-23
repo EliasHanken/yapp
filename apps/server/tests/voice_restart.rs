@@ -317,7 +317,7 @@ async fn a_mute_that_ends_around_the_restart_is_over(pool: PgPool) {
     let told = next_matching(&mut ws, "his rights", |f| match f {
         ServerFrame::VoiceRights {
             sources, reason, ..
-        } => Some((sources.clone(), *reason)),
+        } => Some((sources.clone(), reason.clone())),
         _ => None,
     });
     assert_eq!(told.await, (ALL.to_vec(), None));
