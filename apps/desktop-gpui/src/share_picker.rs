@@ -7,9 +7,8 @@
 
 use gpui::{
     AnyElement, App, ClickEvent, Context, EventEmitter, FocusHandle, Focusable, InteractiveElement,
-    IntoElement, KeyDownEvent, ParentElement, Render, Role, SharedString,
-    StatefulInteractiveElement as _, Styled, Task, Toggled, Window, div, prelude::FluentBuilder,
-    px,
+    IntoElement, KeyDownEvent, ParentElement, Render, Role, ScrollHandle, SharedString,
+    StatefulInteractiveElement as _, Styled, Task, Window, div, prelude::FluentBuilder, px,
 };
 use yapp_client_core::ClientHandle;
 use yapp_client_core::call::{ShareSource, ShareTarget};
@@ -18,7 +17,7 @@ use crate::form;
 use crate::icons::{Icon, icon};
 use crate::theme::Theme;
 use crate::ui::button;
-use crate::ui::focus::reachable;
+use crate::ui::grid::{Grid, GridKey, Step, Went};
 use crate::ui::icon_button::icon_button;
 use crate::ui::section_label::section_label;
 
@@ -68,10 +67,8 @@ impl Choices {
         }
     }
 
-    /// Move the pick `by` places, stopping at either end.
-    pub(crate) fn step(&mut self, by: isize) {
-        let last = self.sources.len().saturating_sub(1);
-        self.picked = self.picked.saturating_add_signed(by).min(last);
+    pub(crate) fn len(&self) -> usize {
+        self.sources.len()
     }
 }
 
@@ -95,6 +92,9 @@ pub(crate) struct SharePickerDialog {
     rt: tokio::runtime::Handle,
     client: ClientHandle,
     listing: Listing,
+    /// The sources: the one the keys are on is the pick.
+    grid: Grid,
+    scroll: ScrollHandle,
     focus: FocusHandle,
     _load: Option<Task<()>>,
 }
@@ -106,11 +106,14 @@ impl SharePickerDialog {
         theme: Theme,
         cx: &mut Context<Self>,
     ) -> Self {
+        let scroll = ScrollHandle::new();
         let mut dialog = SharePickerDialog {
             theme,
             rt,
             client,
             listing: Listing::Loading,
+            grid: Grid::new(scroll.clone(), cx),
+            scroll,
             focus: cx.focus_handle(),
             _load: None,
         };
@@ -145,17 +148,35 @@ impl SharePickerDialog {
         }
     }
 
-    fn key_down(&mut self, e: &KeyDownEvent, cx: &mut Context<Self>) {
-        let Listing::Listed(choices) = &mut self.listing else {
-            return;
-        };
+    /// Keys with nothing pressed first: the arrows go into the list, Enter shares the pick.
+    /// On a button Enter is that button's.
+    fn key_down(&mut self, e: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let on_the_list = self.focus.is_focused(window) || self.grid.has_keys(window);
         match e.keystroke.key.as_str() {
-            "up" => choices.step(-1),
-            "down" => choices.step(1),
-            "enter" => return self.share(cx),
+            "enter" if on_the_list => self.share(cx),
+            "up" => self.go(Step::Up, window, cx),
+            "down" => self.go(Step::Down, window, cx),
             _ => return,
         }
         cx.stop_propagation();
+    }
+
+    /// A key on the list.
+    fn grid_key(&mut self, key: &GridKey, window: &mut Window, cx: &mut Context<Self>) {
+        match key {
+            GridKey::Go(step) => self.go(*step, window, cx),
+            // It's the pick already. Enter is the dialog's; Space must not start a share.
+            GridKey::Pick => cx.propagate(),
+        }
+    }
+
+    fn go(&mut self, step: Step, window: &mut Window, cx: &mut Context<Self>) {
+        if let Listing::Listed(choices) = &mut self.listing
+            && self.grid.enter(window, cx)
+            && let Went::To(ix) = self.grid.step(step)
+        {
+            choices.pick(ix);
+        }
         cx.notify();
     }
 
@@ -163,6 +184,7 @@ impl SharePickerDialog {
     fn clicked(&mut self, ix: usize, double: bool, cx: &mut Context<Self>) {
         if let Listing::Listed(choices) = &mut self.listing {
             choices.pick(ix);
+            self.grid.light(ix);
         }
         if double {
             self.share(cx);
@@ -176,6 +198,8 @@ impl SharePickerDialog {
 /// click. Apart from the dialog so it can be drawn on its own in tests.
 fn source_sections<V: 'static>(
     choices: &Choices,
+    grid: &Grid,
+    window: &Window,
     t: &Theme,
     clicked: fn(&mut V, usize, bool, &mut Context<V>),
     cx: &mut Context<V>,
@@ -187,16 +211,11 @@ fn source_sections<V: 'static>(
         }
         let rows = rows.into_iter().map(|(ix, source)| {
             let picked = choices.is_picked(ix);
-            div()
+            let row = div()
                 .id(("share-source", ix))
                 .role(Role::RadioButton)
                 .aria_label(SharedString::from(source.title.clone()))
-                .aria_toggled(if picked {
-                    Toggled::True
-                } else {
-                    Toggled::False
-                })
-                .map(reachable)
+                .aria_toggled(picked.into())
                 .flex()
                 .items_center()
                 .gap(Theme::space(2))
@@ -207,7 +226,6 @@ fn source_sections<V: 'static>(
                 .border_color(if picked { c.accent } else { c.bg })
                 .when(picked, |d| d.bg(c.selected))
                 .hover(|s| s.bg(c.hover))
-                .focus_visible(|s| s.border_color(c.focus_ring))
                 .cursor_pointer()
                 .on_click(cx.listener(move |view, click: &ClickEvent, _, cx| {
                     clicked(view, ix, click.click_count() >= 2, cx)
@@ -219,7 +237,8 @@ fn source_sections<V: 'static>(
                         .min_w_0()
                         .truncate()
                         .child(source.title.clone()),
-                )
+                );
+            grid.cell(ix, row, window, t)
         });
         Some(
             div()
@@ -246,9 +265,13 @@ impl Focusable for SharePickerDialog {
 }
 
 impl Render for SharePickerDialog {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = self.theme;
         let c = t.colors;
+        self.grid.holds(match &self.listing {
+            Listing::Listed(choices) => choices.len(),
+            Listing::Loading | Listing::Failed(_) => 0,
+        });
         let note = |text: String, color| div().py(Theme::space(2)).text_color(color).child(text);
         let (list, can_share) = match &self.listing {
             Listing::Loading => (
@@ -275,6 +298,8 @@ impl Render for SharePickerDialog {
             Listing::Listed(choices) => (
                 source_sections(
                     choices,
+                    &self.grid,
+                    window,
                     &t,
                     |this: &mut Self, ix, double, cx| this.clicked(ix, double, cx),
                     cx,
@@ -282,12 +307,10 @@ impl Render for SharePickerDialog {
                 true,
             ),
         };
-        div()
-            .id("share-picker")
-            .track_focus(&self.focus)
+        form::trap_focus(div().id("share-picker"), &self.focus)
             .role(Role::Dialog)
             .aria_label("Share your screen")
-            .on_key_down(cx.listener(|this, e, _, cx| this.key_down(e, cx)))
+            .on_key_down(cx.listener(Self::key_down))
             .w(px(420.0))
             .p(Theme::space(5))
             .flex()
@@ -307,12 +330,16 @@ impl Render for SharePickerDialog {
                 &t,
             ))
             .child(
-                div()
-                    .id("share-sources")
+                self.grid
+                    .frame(
+                        div().id("share-sources").aria_label("What to share"),
+                        window,
+                        cx.listener(Self::grid_key),
+                    )
                     .role(Role::RadioGroup)
-                    .aria_label("What to share")
                     .max_h(px(320.0))
                     .overflow_y_scroll()
+                    .track_scroll(&self.scroll)
                     .flex()
                     .flex_col()
                     .gap(Theme::space(3))
@@ -343,6 +370,9 @@ fn is_screen(target: ShareTarget) -> bool {
 
 #[cfg(test)]
 mod tests {
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
     use gpui::Render;
 
     use super::*;
@@ -388,14 +418,8 @@ mod tests {
     }
 
     #[test]
-    fn the_arrow_keys_move_the_pick_and_stop_at_the_ends() {
+    fn a_pick_is_one_of_them() {
         let mut choices = Choices::new(listed());
-        choices.step(-1);
-        assert_eq!(choices.picked().map(|s| s.title.as_str()), Some("Screen 1"));
-        choices.step(1);
-        assert_eq!(choices.picked().map(|s| s.title.as_str()), Some("Notes"));
-        choices.step(5);
-        assert_eq!(choices.picked().map(|s| s.title.as_str()), Some("Budget"));
         choices.pick(1);
         assert_eq!(choices.picked().map(|s| s.title.as_str()), Some("Notes"));
         choices.pick(9);
@@ -406,20 +430,88 @@ mod tests {
         );
     }
 
+    /// The dialog with [`listed`] in it, and what it says.
+    fn dialog(
+        cx: &mut gpui::TestAppContext,
+    ) -> (
+        gpui::Entity<SharePickerDialog>,
+        Rc<RefCell<Vec<String>>>,
+        &mut gpui::VisualTestContext,
+    ) {
+        cx.update(crate::keys::bind_keys);
+        let (rt, client, _dir) = form::testing::offline_client();
+        let handle = rt.handle().clone();
+        let (dialog, cx) = cx.add_window_view(|_, cx| {
+            let mut dialog = SharePickerDialog::new(handle, client, Theme::load(true), cx);
+            dialog._load = None;
+            dialog.listing = Listing::Listed(Choices::new(listed()));
+            dialog
+        });
+        let said = Rc::<RefCell<Vec<String>>>::default();
+        let hears = said.clone();
+        cx.update(|window, cx| {
+            window.focus(&dialog.focus_handle(cx), cx);
+            let heard = move |_, e: &SharePickerEvent, _: &mut App| {
+                hears.borrow_mut().push(match e {
+                    SharePickerEvent::Dismiss => "closed".into(),
+                    SharePickerEvent::Picked(source) => source.title.clone(),
+                })
+            };
+            cx.subscribe(&dialog, heard).detach();
+        });
+        cx.run_until_parked();
+        (dialog, said, cx)
+    }
+
+    #[gpui::test]
+    fn the_arrows_move_the_pick_and_enter_shares_it(cx: &mut gpui::TestAppContext) {
+        let (dialog, said, cx) = dialog(cx);
+        let picked = |cx: &mut gpui::VisualTestContext| {
+            dialog.read_with(cx, |d, _| match &d.listing {
+                Listing::Listed(choices) => choices.picked().map(|s| s.title.clone()),
+                _ => None,
+            })
+        };
+        for (key, title) in [
+            ("up", "Screen 1"),
+            ("down", "Notes"),
+            ("down", "Budget"),
+            ("down", "Budget"),
+            ("space", "Budget"),
+        ] {
+            cx.simulate_keystrokes(key);
+            assert_eq!(picked(cx).as_deref(), Some(title), "after {key}");
+        }
+        assert!(said.borrow().is_empty(), "Space doesn't start a share");
+        cx.simulate_keystrokes("enter");
+        assert_eq!(*said.borrow(), ["Budget"]);
+    }
+
+    #[gpui::test]
+    fn enter_on_cancel_doesnt_share(cx: &mut gpui::TestAppContext) {
+        let (_, said, cx) = dialog(cx);
+        // Round by the back: Share, then Cancel.
+        cx.simulate_keystrokes("shift-tab shift-tab enter");
+        let keystroke = gpui::Keystroke::parse("enter").expect("a key");
+        cx.simulate_event(gpui::KeyUpEvent { keystroke });
+        assert_eq!(*said.borrow(), ["closed"]);
+    }
+
     struct List {
         choices: Choices,
+        grid: Grid,
     }
 
     impl Render for List {
-        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
             let t = Theme::load(true);
+            self.grid.holds(self.choices.len());
             let clicked = |this: &mut Self, ix, _, cx: &mut Context<Self>| {
                 this.choices.pick(ix);
                 cx.notify();
             };
-            div()
-                .size_full()
-                .children(source_sections(&self.choices, &t, clicked, cx))
+            let sections = source_sections(&self.choices, &self.grid, window, &t, clicked, cx);
+            div().size_full().children(sections)
         }
     }
 
@@ -427,8 +519,9 @@ mod tests {
     fn every_screen_and_window_is_a_named_choice_and_the_pick_is_checked(
         cx: &mut gpui::TestAppContext,
     ) {
-        let (_, cx) = cx.add_window_view(|_, _| List {
+        let (_, cx) = cx.add_window_view(|_, cx| List {
             choices: Choices::new(listed()),
+            grid: Grid::new(ScrollHandle::new(), cx),
         });
         let tree = crate::a11y_tree::tree(cx);
         let groups: Vec<_> = tree
@@ -452,7 +545,6 @@ mod tests {
     fn with_nothing_to_share_nothing_is_picked() {
         let mut choices = Choices::new(Vec::new());
         assert_eq!(choices.picked(), None);
-        choices.step(1);
         choices.pick(0);
         assert_eq!(choices.picked(), None);
         assert_eq!(choices.screens().count() + choices.windows().count(), 0);

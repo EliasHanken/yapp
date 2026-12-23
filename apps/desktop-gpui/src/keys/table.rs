@@ -1,0 +1,665 @@
+//! The table itself, in the order the Shortcuts page shows it. A key someone is shown has a
+//! name of its own here, for whoever shows it; the others are only listed.
+
+use super::{Key, Place, Sheet};
+use crate::shell::{self, CloseTopmost};
+use crate::ui::{grid, menu, tabs};
+use crate::{
+    activity, call_controls, catch_up, catching_up, composer_palette, confirm, dropdown,
+    emoji_picker, form, gif_shelf, message_row, quick_capture, search, settings, tabbing,
+    terminal_screen, text_input, voice_message, watch_and_talk,
+};
+
+/// Every key there is, by group.
+pub const TABLE: &[(Place, &[Key])] = &[
+    (Place::Anywhere, ANYWHERE),
+    (Place::Channels, CHANNELS),
+    (Place::Message, ON_A_MESSAGE),
+    (Place::Writing, WRITING),
+    (Place::Call, IN_A_CALL),
+    (Place::Reading, READING),
+    (Place::Lists, LISTS),
+    (Place::Usual, USUAL_IN_TEXT),
+    (Place::Usual, USUAL_IN_LISTS),
+];
+
+/// The window, whatever has the keys in it.
+const SHELL: &str = "Shell";
+const TEXT: &str = "TextInput";
+/// Not in a box of one line: what's around that one (a search, a list) has ↑ and ↓.
+const MULTILINE: &str = "TextInput && multiline";
+/// With text selected: only then do these format, so with nothing selected ⌘K stays the
+/// search and ⌘I the details.
+const SELECTED: &str = "TextInput && formatting && selected";
+/// A box with formatting, selection or not: Code also starts a block.
+const FORMATTED: &str = "TextInput && formatting";
+
+/// The GIFs' grid only: other grids have keys of their own.
+const ON_A_GIF: &str = "Gifs > Grid";
+
+/// Going back. On a Norwegian keyboard `[` needs ⌥ or AltGr, so that key alone is never
+/// ours: macOS moves ⌘[ to a key you can press (⌘Ø there), and Windows and Linux have Alt+←.
+/// macOS doesn't: ⌥← is for moving by a word.
+const BACK: &[&str] = if cfg!(target_os = "macos") {
+    &["mod-["]
+} else {
+    &["alt-left", "mod-["]
+};
+
+/// Quick capture's until you pick others, from any app: on macOS beside the system's own
+/// screenshots, ⇧⌘3 to 5. The system binds it (`quick_capture/shortcut.rs`), not we.
+pub const CAPTURE_UNTIL_PICKED: &str = if cfg!(target_os = "macos") {
+    "cmd-shift-2"
+} else {
+    "ctrl-shift-2"
+};
+
+// Anywhere.
+
+pub const SEARCH: Key = Key::new(&["mod-k"], "Find anything, do anything", SHELL, || {
+    Box::new(shell::ToggleSearch)
+});
+pub const ACTIONS: Key = Key::new(&["mod-j"], "Actions for what you write", SHELL, || {
+    Box::new(shell::ToggleActions)
+});
+pub const SETTINGS: Key = Key::new(&["mod-,"], "Settings", SHELL, || {
+    Box::new(shell::OpenSettings)
+});
+pub const DETAILS: Key = Key::new(&["mod-i"], "Show or hide details", SHELL, || {
+    Box::new(shell::ToggleInspector)
+});
+pub const UNDO: Key = Key::new(&["mod-z"], "Undo what you just did", SHELL, || {
+    Box::new(shell::UndoToast)
+});
+pub const BACK_TO_ACTIVITY: Key = Key::new(BACK, "Back to Activity", SHELL, || {
+    Box::new(shell::BackToActivity)
+});
+pub const BACK_IN_SETTINGS: Key = Key::new(
+    BACK,
+    "Back to the page before, in Settings",
+    settings::KEY_CONTEXT,
+    || Box::new(settings::GoBack),
+);
+
+const ANYWHERE: &[Key] = &[
+    SEARCH,
+    ACTIONS,
+    SETTINGS,
+    BACK_TO_ACTIVITY,
+    BACK_IN_SETTINGS,
+    DETAILS,
+    UNDO,
+    Key::new(
+        &["mod-s"],
+        "Save your changes, in Settings",
+        settings::KEY_CONTEXT,
+        || Box::new(settings::SaveChanges),
+    ),
+    Key::each(
+        &[
+            "mod-1", "mod-2", "mod-3", "mod-4", "mod-5", "mod-6", "mod-7", "mod-8", "mod-9",
+        ],
+        "Workspace 1 to 9",
+        SHELL,
+        |index| Box::new(shell::SwitchWorkspace { index }),
+    ),
+    Key::anywhere(&["cmd-q"], "Quit YAPP", || Box::new(shell::Quit)),
+];
+
+// Channels.
+
+pub const MARK_READ: Key = Key::new(
+    &["shift-escape"],
+    "Mark this channel as read",
+    SHELL,
+    || Box::new(catching_up::MarkOpenRead),
+)
+.on_sheet(Sheet::Channels, 4);
+
+const CHANNELS: &[Key] = &[
+    Key::new(&["alt-up"], "Channel above", SHELL, || {
+        Box::new(shell::PrevChannel)
+    })
+    .goes_on(),
+    Key::new(&["alt-down"], "Channel below", SHELL, || {
+        Box::new(shell::NextChannel)
+    })
+    .goes_on()
+    .on_sheet(Sheet::Channels, 2),
+    Key::new(&["alt-shift-up"], "Unread channel above", SHELL, || {
+        Box::new(shell::PrevUnread)
+    })
+    .goes_on(),
+    Key::new(&["alt-shift-down"], "Unread channel below", SHELL, || {
+        Box::new(shell::NextUnread)
+    })
+    .goes_on()
+    .on_sheet(Sheet::Channels, 1),
+    MARK_READ,
+    Key::new(
+        &["ctrl-tab"],
+        "The last place you were, and back",
+        SHELL,
+        || Box::new(shell::LastPlace),
+    )
+    .on_sheet(Sheet::Channels, 3),
+];
+
+// On a message.
+
+const fn on_message(keys: &'static [&'static str], does: &'static str, action: super::Does) -> Key {
+    Key::new(keys, does, message_row::LIST_CONTEXT, action)
+}
+
+pub const TO_MESSAGES: Key = Key::new(
+    &["shift-tab"],
+    "Go to the messages",
+    // From a message box only (a command's chip takes ⇧Tab itself); every other box keeps
+    // ⇧Tab moving focus back.
+    "TextInput && Composer && !reports_start",
+    || Box::new(message_row::FocusRows),
+)
+.goes_on()
+.on_sheet(Sheet::Writing, 6);
+pub const REACT: Key = on_message(&["e"], "React", || Box::new(message_row::ReactToMessage))
+    .on_sheet(Sheet::Messages, 2);
+pub const REPLY: Key = on_message(&["r"], "Reply", || Box::new(message_row::ReplyToMessage))
+    .on_sheet(Sheet::Messages, 1);
+pub const THREAD: Key = on_message(&["t"], "Reply in a thread", || {
+    Box::new(message_row::ThreadOnMessage)
+})
+.on_sheet(Sheet::Messages, 3);
+pub const SAVE: Key = on_message(&["s"], "Save for later", || {
+    Box::new(message_row::SaveMessage)
+})
+.on_sheet(Sheet::Messages, 4);
+pub const PIN: Key =
+    on_message(&["p"], "Pin", || Box::new(message_row::PinMessage)).on_sheet(Sheet::Messages, 5);
+pub const DELETE: Key = on_message(&["backspace"], "Delete", || {
+    Box::new(message_row::DeleteMessage)
+});
+pub const COPY_MESSAGE: Key = on_message(&["mod-c"], "Copy", || Box::new(shell::CopyMessage));
+
+const ON_A_MESSAGE: &[Key] = &[
+    TO_MESSAGES,
+    REPLY,
+    REACT,
+    on_message(&["."], "Your last reaction again", || {
+        Box::new(message_row::ReactAgain)
+    })
+    .on_sheet(Sheet::Messages, 6),
+    THREAD,
+    on_message(
+        &["enter"],
+        "The likeliest: try again, its thread or its picture",
+        || Box::new(message_row::OpenRow),
+    )
+    .on_sheet(Sheet::Messages, 7),
+    SAVE,
+    PIN,
+    on_message(&["mod-e"], "Edit", || Box::new(message_row::EditRow)),
+    COPY_MESSAGE,
+    DELETE,
+    on_message(&["space"], "Play a voice message", || {
+        Box::new(message_row::PlayRow)
+    }),
+    on_message(&["m"], "More", || Box::new(message_row::RowMore)).on_sheet(Sheet::Messages, 8),
+    on_message(&["escape"], "Back to writing", || {
+        Box::new(message_row::LeaveRows)
+    }),
+];
+
+// While you write.
+
+/// In a code block too, where it's a new line: held down, ⇧Enter goes on.
+pub const SEND: Key = Key::new(&["enter"], "Send", TEXT, || Box::new(text_input::Enter));
+pub const NEW_LINE: Key = Key::new(&["shift-enter"], "New line", MULTILINE, || {
+    Box::new(text_input::Newline)
+})
+.goes_on();
+pub const SEND_NOW: Key = Key::new(&["mod-enter"], "Send now, no waiting", MULTILINE, || {
+    Box::new(text_input::SendNow)
+});
+/// In a box with something in it, ↑ is a line up.
+pub const EDIT_LAST: Key = Key::new(
+    &["up"],
+    "Edit your last message, in an empty box",
+    MULTILINE,
+    || Box::new(text_input::Up),
+)
+.goes_on()
+.on_sheet(Sheet::Writing, 4);
+pub const ATTACH: Key = Key::new(&["mod-u"], "Attach a file", SHELL, || {
+    Box::new(shell::AttachFiles)
+})
+.on_sheet(Sheet::Writing, 2);
+pub const RECORD: Key = Key::new(&["mod-shift-r"], "Voice message", SHELL, || {
+    Box::new(voice_message::RecordVoiceMessage)
+})
+.on_sheet(Sheet::Writing, 3);
+/// While you reply it moves the reply between here and the thread.
+pub const THREAD_ON_LAST: Key = Key::new(
+    &["mod-shift-t"],
+    "Thread on the newest message",
+    SHELL,
+    || Box::new(shell::ThreadOnLast),
+)
+.on_sheet(Sheet::Writing, 5);
+pub const BOLD: Key = Key::new(&["mod-b"], "Bold, with text selected", SELECTED, || {
+    Box::new(text_input::FormatBold)
+});
+pub const ITALIC: Key = Key::new(&["mod-i"], "Italic, with text selected", SELECTED, || {
+    Box::new(text_input::FormatItalic)
+});
+pub const LINK: Key = Key::new(&["mod-k"], "Link, with text selected", SELECTED, || {
+    Box::new(text_input::FormatLink)
+});
+pub const CODE: Key = Key::new(&["mod-shift-c"], "Code", FORMATTED, || {
+    Box::new(text_input::FormatCode)
+});
+
+pub const GIFS: Key = Key::new(&["mod-shift-g"], "GIFs", SHELL, || {
+    Box::new(shell::OpenGifs)
+})
+.on_sheet(Sheet::Writing, 1);
+pub const SEND_GIF: Key = Key::new(&["mod-enter"], "Send the GIF at once", ON_A_GIF, || {
+    Box::new(gif_shelf::SendGif)
+});
+pub const STAR_GIF: Key = Key::new(
+    &["mod-s"],
+    "Keep the GIF as a favorite, or not",
+    ON_A_GIF,
+    || Box::new(gif_shelf::StarGif),
+);
+
+const fn picker_kind(
+    keys: &'static [&'static str],
+    does: &'static str,
+    action: super::Does,
+) -> Key {
+    Key::new(keys, does, emoji_picker::PICKER_CONTEXT, action)
+}
+
+const WRITING: &[Key] = &[
+    SEND,
+    NEW_LINE,
+    SEND_NOW,
+    EDIT_LAST,
+    GIFS,
+    SEND_GIF,
+    STAR_GIF,
+    picker_kind(&["mod-1"], "Emoji and stickers, in the picker", || {
+        Box::new(emoji_picker::PickKind { digit: 1 })
+    }),
+    picker_kind(&["mod-2"], "Emoji, in the picker", || {
+        Box::new(emoji_picker::PickKind { digit: 2 })
+    }),
+    picker_kind(&["mod-3"], "Stickers, in the picker", || {
+        Box::new(emoji_picker::PickKind { digit: 3 })
+    }),
+    picker_kind(&["mod-4"], "GIFs, in the picker", || {
+        Box::new(emoji_picker::PickKind { digit: 4 })
+    }),
+    ATTACH,
+    RECORD,
+    THREAD_ON_LAST,
+    BOLD,
+    ITALIC,
+    CODE,
+    Key::new(&["mod-e"], "Code, with text selected", SELECTED, || {
+        Box::new(text_input::FormatCode)
+    }),
+    LINK,
+    Key::new(
+        &["ctrl-cmd-space"],
+        "The system's emoji, on a Mac",
+        TEXT,
+        || Box::new(text_input::ShowCharacterPalette),
+    ),
+];
+
+// In a call.
+
+pub const MUTE: Key = Key::new(&["mod-shift-m"], "Microphone on or off", SHELL, || {
+    Box::new(call_controls::ToggleMicrophone)
+})
+.on_sheet(Sheet::Call, 1);
+pub const DEAFEN: Key = Key::new(&["mod-shift-d"], "Sound on or off", SHELL, || {
+    Box::new(call_controls::ToggleDeafen)
+})
+.on_sheet(Sheet::Call, 2);
+pub const ONLY_PICTURE: Key = Key::new(&["mod-shift-f"], "Only the picture", SHELL, || {
+    Box::new(watch_and_talk::ToggleOnlyPicture)
+})
+.on_sheet(Sheet::Call, 3);
+
+const IN_A_CALL: &[Key] = &[MUTE, DEAFEN, ONLY_PICTURE];
+
+// Reading: Activity, Catch up, pictures and shared terminals.
+
+pub const DONE: Key = Key::heard(&["e"], "Done with it, in Activity");
+
+pub const CATCH_UP_DONE: Key = Key::heard(&["e"], "Done with it, catching up");
+pub const CATCH_UP_REPLY: Key = Key::heard(&["r"], "Reply, catching up");
+pub const CATCH_UP_LATER: Key = Key::heard(&["l"], "Later, catching up");
+pub const CATCH_UP_MUTE: Key = Key::heard(&["m"], "Mute it, catching up");
+
+pub const PICTURE_BEFORE: Key = Key::heard(&["left"], "The picture before");
+pub const PICTURE_AFTER: Key = Key::heard(&["right"], "The picture after");
+pub const PICTURE_LARGER: Key = Key::heard(&["+", "="], "A picture larger");
+pub const PICTURE_SMALLER: Key = Key::heard(&["-"], "A picture smaller");
+pub const PICTURE_ACTUAL: Key = Key::heard(&["1"], "A picture at its actual size");
+pub const PICTURE_FITTED: Key = Key::heard(&["0"], "A picture fitted to the window");
+
+const fn in_terminal(
+    keys: &'static [&'static str],
+    does: &'static str,
+    action: super::Does,
+) -> Key {
+    Key::new(keys, does, terminal_screen::KEY_CONTEXT, action)
+}
+
+const READING: &[Key] = &[
+    DONE,
+    CATCH_UP_DONE,
+    CATCH_UP_REPLY,
+    CATCH_UP_LATER,
+    CATCH_UP_MUTE,
+    Key::new(
+        &["space", "pagedown"],
+        "Read on, catching up",
+        catch_up::CONTEXT,
+        || Box::new(catch_up::ReadOn),
+    )
+    .goes_on(),
+    Key::new(
+        &["shift-space", "pageup"],
+        "Read back, catching up",
+        catch_up::CONTEXT,
+        || Box::new(catch_up::ReadBack),
+    )
+    .goes_on(),
+    PICTURE_BEFORE,
+    PICTURE_AFTER,
+    PICTURE_LARGER,
+    PICTURE_SMALLER,
+    PICTURE_ACTUAL,
+    PICTURE_FITTED,
+    in_terminal(&["up"], "A line up, in a terminal", || {
+        Box::new(terminal_screen::LineUp)
+    })
+    .goes_on(),
+    in_terminal(&["down"], "A line down, in a terminal", || {
+        Box::new(terminal_screen::LineDown)
+    })
+    .goes_on(),
+    in_terminal(&["left"], "To the left, in a terminal", || {
+        Box::new(terminal_screen::ColumnsLeft)
+    })
+    .goes_on(),
+    in_terminal(&["right"], "To the right, in a terminal", || {
+        Box::new(terminal_screen::ColumnsRight)
+    })
+    .goes_on(),
+    in_terminal(&["pageup"], "A page up, in a terminal", || {
+        Box::new(terminal_screen::PageUp)
+    })
+    .goes_on(),
+    in_terminal(&["pagedown"], "A page down, in a terminal", || {
+        Box::new(terminal_screen::PageDown)
+    })
+    .goes_on(),
+    in_terminal(&["home"], "The start, in a terminal", || {
+        Box::new(terminal_screen::ToStart)
+    })
+    .goes_on(),
+    in_terminal(&["end"], "The end, in a terminal", || {
+        Box::new(terminal_screen::ToEnd)
+    })
+    .goes_on(),
+];
+
+// Lists and menus.
+
+pub const PICK: Key = in_grid(&["enter", "space"], "Pick it", || Box::new(grid::Pick));
+pub const CLOSE: Key = Key::new(&["escape"], "Close one thing", SHELL, || {
+    Box::new(CloseTopmost)
+});
+
+const LISTS: &[Key] = &[
+    Key::anywhere(&["shift-f10", "menu"], "The right-click menu", || {
+        Box::new(menu::ShowMenu)
+    })
+    .on_sheet(Sheet::Channels, 5),
+    Key::new(&["tab"], "The next thing", SHELL, || {
+        Box::new(tabbing::NextControl)
+    })
+    .goes_on(),
+    Key::new(&["shift-tab"], "The thing before", SHELL, || {
+        Box::new(tabbing::PreviousControl)
+    })
+    .goes_on(),
+    CLOSE,
+    Key::new(
+        &["down"],
+        "From the search box to what it found, in the picker",
+        emoji_picker::PICKER_CONTEXT,
+        || Box::new(emoji_picker::IntoGrid),
+    )
+    .goes_on(),
+];
+
+// What any app does.
+
+const fn in_text(keys: &'static [&'static str], does: &'static str, action: super::Does) -> Key {
+    Key::new(keys, does, TEXT, action)
+}
+
+const fn in_lines(keys: &'static [&'static str], does: &'static str, action: super::Does) -> Key {
+    Key::new(keys, does, MULTILINE, action)
+}
+
+/// Fills in what's suggested, and goes on through a command's parts.
+pub const FILL_IN: Key = Key::new(
+    &["tab"],
+    "Fill in",
+    "TextInput && multiline && takes_tab",
+    || Box::new(text_input::Tab),
+);
+/// Leaves what's being typed in: a command, a reply, a list of suggestions.
+pub const LEAVE_TEXT: Key = in_text(&["escape"], "Leave", || Box::new(text_input::Escape));
+pub const COPY: Key = in_text(&["mod-c"], "Copy", || Box::new(text_input::Copy));
+
+const USUAL_IN_TEXT: &[Key] = &[
+    in_text(&["backspace"], "Delete back", || {
+        Box::new(text_input::Backspace)
+    })
+    .goes_on(),
+    in_text(&["delete"], "Delete ahead", || Box::new(text_input::Delete)).goes_on(),
+    in_text(&["left"], "Left", || Box::new(text_input::Left)).goes_on(),
+    in_text(&["right"], "Right", || Box::new(text_input::Right)).goes_on(),
+    in_text(&["shift-left"], "Select to the left", || {
+        Box::new(text_input::SelectLeft)
+    })
+    .goes_on(),
+    in_text(&["shift-right"], "Select to the right", || {
+        Box::new(text_input::SelectRight)
+    })
+    .goes_on(),
+    in_text(&["home"], "The start", || Box::new(text_input::Home)).goes_on(),
+    in_text(&["end"], "The end", || Box::new(text_input::End)).goes_on(),
+    in_text(&["mod-a"], "Select all", || Box::new(text_input::SelectAll)),
+    COPY,
+    in_text(&["mod-x"], "Cut", || Box::new(text_input::Cut)),
+    in_text(&["mod-v"], "Paste", || Box::new(text_input::Paste)),
+    LEAVE_TEXT,
+    in_lines(&["down"], "Down", || Box::new(text_input::Down)).goes_on(),
+    in_lines(&["shift-up"], "Select up", || {
+        Box::new(text_input::SelectUp)
+    })
+    .goes_on(),
+    in_lines(&["shift-down"], "Select down", || {
+        Box::new(text_input::SelectDown)
+    })
+    .goes_on(),
+    FILL_IN,
+    Key::new(&["shift-tab"], "Back", "TextInput && reports_start", || {
+        Box::new(text_input::BackTab)
+    }),
+    Key::new(
+        &["mod-c"],
+        "Copy the setup key",
+        settings::SETUP_KEY_CONTEXT,
+        || Box::new(settings::CopySetupKey),
+    ),
+];
+
+const fn in_grid(keys: &'static [&'static str], does: &'static str, action: super::Does) -> Key {
+    Key::new(keys, does, grid::KEY_CONTEXT, action)
+}
+
+const fn in_tabs(keys: &'static [&'static str], does: &'static str, action: super::Does) -> Key {
+    Key::new(keys, does, tabs::KEY_CONTEXT, action).goes_on()
+}
+
+const fn in_menu(keys: &'static [&'static str], does: &'static str, action: super::Does) -> Key {
+    Key::new(keys, does, menu::KEY_CONTEXT, action)
+}
+
+const fn in_dropdown(
+    keys: &'static [&'static str],
+    does: &'static str,
+    action: super::Does,
+) -> Key {
+    Key::new(keys, does, dropdown::KEY_CONTEXT, action)
+}
+
+const fn in_activity(
+    keys: &'static [&'static str],
+    does: &'static str,
+    action: super::Does,
+) -> Key {
+    Key::new(keys, does, activity::LIST_CONTEXT, action)
+}
+
+const fn in_roles(keys: &'static [&'static str], does: &'static str, action: super::Does) -> Key {
+    Key::new(keys, does, settings::ROLES_CONTEXT, action)
+}
+
+/// ↑ in the lists under a search box: what `context` found.
+const fn found_above(context: &'static str) -> Key {
+    Key::new(&["up"], "Up", context, || Box::new(search::SelectPrev)).goes_on()
+}
+
+const fn found_below(context: &'static str) -> Key {
+    Key::new(&["down"], "Down", context, || Box::new(search::SelectNext)).goes_on()
+}
+
+const fn in_palette(keys: &'static [&'static str], does: &'static str, action: super::Does) -> Key {
+    Key::new(keys, does, composer_palette::CONTEXT, action)
+}
+
+pub const PALETTE_UP: Key =
+    in_palette(&["up"], "Up", || Box::new(composer_palette::PaletteUp)).goes_on();
+pub const PALETTE_DOWN: Key = in_palette(&["down"], "Down", || {
+    Box::new(composer_palette::PaletteDown)
+})
+.goes_on();
+pub const PALETTE_FILL_IN: Key = in_palette(&["tab"], "Fill in", || {
+    Box::new(composer_palette::PaletteTab)
+});
+pub const PALETTE_FIRST_TAB: Key = in_palette(&["mod-1"], "The first tab", || {
+    Box::new(composer_palette::PaletteScope { digit: 1 })
+});
+
+const USUAL_IN_LISTS: &[Key] = &[
+    PICK,
+    in_grid(&["up"], "Up", || Box::new(grid::Up)).goes_on(),
+    in_grid(&["down"], "Down", || Box::new(grid::Down)).goes_on(),
+    in_grid(&["left"], "Left", || Box::new(grid::Left)).goes_on(),
+    in_grid(&["right"], "Right", || Box::new(grid::Right)).goes_on(),
+    in_grid(&["home"], "The first", || Box::new(grid::First)).goes_on(),
+    in_grid(&["end"], "The last", || Box::new(grid::Last)).goes_on(),
+    in_grid(&["pageup"], "A page up", || Box::new(grid::PageUp)).goes_on(),
+    in_grid(&["pagedown"], "A page down", || Box::new(grid::PageDown)).goes_on(),
+    in_tabs(&["left"], "The one before", || Box::new(tabs::Before)),
+    in_tabs(&["right"], "The next one", || Box::new(tabs::After)),
+    in_tabs(&["home"], "The first", || Box::new(tabs::First)),
+    in_tabs(&["end"], "The last", || Box::new(tabs::Last)),
+    // Tab moves through the items too, so focus can't wander off an open menu.
+    in_menu(&["up", "shift-tab"], "Up", || Box::new(menu::Up)).goes_on(),
+    in_menu(&["down", "tab"], "Down", || Box::new(menu::Down)).goes_on(),
+    in_menu(&["left"], "Less", || Box::new(menu::Less)).goes_on(),
+    in_menu(&["right"], "More", || Box::new(menu::More)).goes_on(),
+    in_menu(&["home"], "The first", || Box::new(menu::First)).goes_on(),
+    in_menu(&["end"], "The last", || Box::new(menu::Last)).goes_on(),
+    in_menu(&["enter", "space"], "Choose it", || Box::new(menu::Choose)),
+    in_menu(&["escape"], "Close", || Box::new(menu::Dismiss)),
+    in_dropdown(&["up"], "Up", || Box::new(dropdown::SelectPrev)).goes_on(),
+    in_dropdown(&["down", "alt-down"], "Down, or open it", || {
+        Box::new(dropdown::SelectNext)
+    })
+    .goes_on(),
+    in_dropdown(&["home"], "The first", || Box::new(dropdown::SelectFirst)).goes_on(),
+    in_dropdown(&["end"], "The last", || Box::new(dropdown::SelectLast)).goes_on(),
+    in_dropdown(&["enter", "space"], "Choose it", || {
+        Box::new(dropdown::Confirm)
+    }),
+    in_dropdown(&["escape"], "Close", || Box::new(dropdown::Close)),
+    in_dropdown(&["tab", "shift-tab"], "Leave it", || {
+        Box::new(dropdown::Leave)
+    }),
+    in_activity(&["up"], "Up", || Box::new(activity::PreviousRow)).goes_on(),
+    in_activity(&["down"], "Down", || Box::new(activity::NextRow)).goes_on(),
+    in_activity(&["home"], "The first", || Box::new(activity::TopRow)).goes_on(),
+    in_activity(&["end"], "The last", || Box::new(activity::BottomRow)).goes_on(),
+    in_activity(&["enter"], "Open it", || Box::new(activity::OpenRow)),
+    on_message(&["up"], "Up", || Box::new(message_row::RowUp)).goes_on(),
+    on_message(&["down"], "Down", || Box::new(message_row::RowDown)).goes_on(),
+    on_message(&["home"], "The first", || Box::new(message_row::FirstRow)).goes_on(),
+    on_message(&["end"], "The last", || Box::new(message_row::LastRow)).goes_on(),
+    in_roles(&["up"], "Up", || Box::new(settings::PreviousRole)).goes_on(),
+    in_roles(&["down"], "Down", || Box::new(settings::NextRole)).goes_on(),
+    in_roles(&["right"], "Open the role", || Box::new(settings::OpenRole)),
+    in_roles(&["left"], "Back to the role", || {
+        Box::new(settings::AllRoles)
+    }),
+    found_above(search::KEY_CONTEXT),
+    found_below(search::KEY_CONTEXT),
+    found_above(crate::forward::KEY_CONTEXT),
+    found_below(crate::forward::KEY_CONTEXT),
+    found_above(settings::FINDER_CONTEXT),
+    found_below(settings::FINDER_CONTEXT),
+    found_above(quick_capture::CARD_CONTEXT),
+    found_below(quick_capture::CARD_CONTEXT),
+    PALETTE_UP,
+    PALETTE_DOWN,
+    PALETTE_FILL_IN,
+    PALETTE_FIRST_TAB,
+    in_palette(&["mod-2"], "The second tab", || {
+        Box::new(composer_palette::PaletteScope { digit: 2 })
+    }),
+    in_palette(&["mod-3"], "The third tab", || {
+        Box::new(composer_palette::PaletteScope { digit: 3 })
+    }),
+    Key::new(&["escape"], "Close", emoji_picker::PICKER_CONTEXT, || {
+        Box::new(emoji_picker::ClosePicker)
+    }),
+    Key::new(&["tab"], "The next field", form::KEY_CONTEXT, || {
+        Box::new(form::FocusNextField)
+    })
+    .goes_on(),
+    Key::new(
+        &["shift-tab"],
+        "The field before",
+        form::KEY_CONTEXT,
+        || Box::new(form::FocusPrevField),
+    )
+    .goes_on(),
+    Key::new(&["enter"], "Yes", confirm::KEY_CONTEXT, || {
+        Box::new(confirm::Yes)
+    }),
+    Key::new(&["escape"], "No", confirm::KEY_CONTEXT, || {
+        Box::new(confirm::No)
+    }),
+];

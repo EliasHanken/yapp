@@ -78,6 +78,10 @@ actions!(
         PrevUnread,
         ToggleInspector,
         CopyMessage,
+        /// ⇧⌘G: the GIFs, for the message being written.
+        OpenGifs,
+        /// ⌃Tab: the channel or conversation you were in before this one.
+        LastPlace,
         OpenSettings,
         /// Undo what the toast showing offers to undo.
         UndoToast,
@@ -370,8 +374,9 @@ pub struct Shell {
     pub(crate) gif_library: Entity<crate::gif_library::GifLibrary>,
     /// The question open in the confirm dialog, over everything else.
     pub(crate) confirming: Option<crate::confirming::Confirming>,
-    /// The row (local id) whose quick reactions are open.
-    pub(crate) reacting: Option<i64>,
+    pub(crate) quick_reactions: crate::reactions::QuickReactions,
+    /// The emoji you reacted with last, since the app started, for `.` on a message.
+    pub(crate) last_reaction: Option<yapp_domain::ReactionEmoji>,
     /// The row (local id) the pointer is on, and the row whose toolbar it's on (the
     /// toolbar reaches above its row). Together they decide which toolbar is drawn.
     pub(crate) hovered_row: Option<i64>,
@@ -520,6 +525,7 @@ impl Shell {
                     crate::motion::refresh(&mut this.motion_checked, cx);
                     this.ask_about_added_passkey(window, cx);
                 } else {
+                    crate::keys::window_left(cx);
                     this.let_go_of_talk_key();
                     this.note_mentions_seen();
                     this.look_when_away(cx);
@@ -678,7 +684,8 @@ impl Shell {
             confirming: None,
             hovered_row: None,
             over_toolbar: None,
-            reacting: None,
+            quick_reactions: crate::reactions::QuickReactions::new(cx),
+            last_reaction: None,
             channel_people: HashMap::new(),
             people_fetches: Default::default(),
             nodes: Default::default(),
@@ -1350,6 +1357,7 @@ impl Shell {
         self.hovered_row = None;
         self.over_toolbar = None;
         self.row_menu = None;
+        self.quick_reactions.leave(ComposeTarget::Channel);
         self.kept_unread = None;
         self.person_menu.dismiss();
         self.row_cursor = None;
@@ -1483,7 +1491,7 @@ impl Shell {
             Layer::EnlargedShare => self.watching_large() && !self.chat_beside,
             Layer::EnlargedBesideChat => self.watching_large() && self.chat_beside,
             Layer::Edit => self.editing.is_some(),
-            Layer::QuickReactions => self.reacting.is_some(),
+            Layer::QuickReactions => self.quick_reactions.is_open(),
             Layer::Confirm => self.confirming.is_some(),
             Layer::Recording => self.is_recording(),
             Layer::Suggestions => self
@@ -1841,7 +1849,7 @@ impl Shell {
         }
     }
 
-    fn new_direct(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn new_direct(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let (rt, client, theme) = (self.rt.clone(), self.client.clone(), self.theme);
         let may = MayFind {
             add_friends: self.friends_shown,
@@ -2595,7 +2603,7 @@ impl Shell {
                         div()
                             .text_size(px(t.size.caption))
                             .text_color(c.muted)
-                            .child(shortcut::label("mod-k")),
+                            .child(shortcut::label(crate::keys::SEARCH.shown())),
                     )
                     .on_click(cx.listener(|this, _, window, cx| this.toggle_search(window, cx))),
             )
@@ -2964,7 +2972,7 @@ impl Shell {
                     .when(self.channel.is_some(), |d| {
                         d.child(
                             IconButton::new("toggle-details", Icon::Details, "Details panel")
-                                .shortcut("mod-i")
+                                .shortcut(crate::keys::DETAILS.shown())
                                 .toggled(self.left_at.details_open)
                                 .build(&t)
                                 .on_click(cx.listener(|this, _, _, cx| this.toggle_details(cx))),
@@ -3014,8 +3022,9 @@ impl Shell {
                     .child(
                         list(
                             state,
-                            cx.processor(|this, ix, _window, cx| {
-                                let row = this.render_moving_row(ComposeTarget::Channel, ix, cx);
+                            cx.processor(|this, ix, window, cx| {
+                                let pane = ComposeTarget::Channel;
+                                let row = this.render_moving_row(pane, ix, window, cx);
                                 this.watch_row(ix, row)
                             }),
                         )
@@ -3041,7 +3050,7 @@ impl Render for Shell {
         self.return_keys(window, cx);
         let t = self.theme;
         let c = t.colors;
-        let root = div()
+        let root = crate::keys::tells(div())
             .key_context("Shell")
             .track_focus(&self.focus)
             .capture_key_down(cx.listener(|this, ev, _, cx| this.talk_key_down(ev, cx)))
@@ -3091,6 +3100,10 @@ impl Render for Shell {
             .on_action(cx.listener(|this, _: &PrevUnread, window, cx| {
                 this.go_and_write(window, cx, |this, cx| this.step_unread(false, cx))
             }))
+            .on_action(cx.listener(|this, _: &OpenGifs, window, cx| this.toggle_gifs(window, cx)))
+            .on_action(
+                cx.listener(|this, _: &LastPlace, window, cx| this.go_to_last_place(window, cx)),
+            )
             .on_action(cx.listener(|this, a: &SwitchWorkspace, window, cx| {
                 this.go_and_write(window, cx, |this, cx| this.switch_workspace(a.index, cx))
             }))
@@ -3128,10 +3141,7 @@ impl Render for Shell {
             )
             // Any input in the window means someone's here (for going idle on its own).
             .on_mouse_move(cx.listener(|this, _, _, _| this.idle.touch(Instant::now())))
-            .capture_key_down(cx.listener(|this, ev: &gpui::KeyDownEvent, _, cx| {
-                this.idle.touch(Instant::now());
-                this.voice_shortcut_down(ev.is_held, cx);
-            }))
+            .capture_key_down(cx.listener(|this, _, _, _| this.idle.touch(Instant::now())))
             .size_full()
             .relative()
             .flex()

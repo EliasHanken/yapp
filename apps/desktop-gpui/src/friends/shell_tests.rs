@@ -32,13 +32,7 @@ fn open(cx: &mut TestAppContext) -> Opened<'_> {
 
 /// The shell for an offline client whose cache kept `kept`.
 fn open_kept(cx: &mut TestAppContext, kept: FriendsResponse) -> Opened<'_> {
-    cx.update(|cx| {
-        crate::form::bind_keys(cx);
-        crate::tabbing::bind_keys(cx);
-        crate::text_input::bind_keys(cx);
-        crate::confirm::bind_keys(cx);
-        crate::ui::menu::bind_keys(cx);
-    });
+    cx.update(crate::keys::bind_keys);
     let (rt, client, dir) = offline_client_with(move |cache| async move {
         cache.store_friends(Some(&kept)).await.expect("kept");
     });

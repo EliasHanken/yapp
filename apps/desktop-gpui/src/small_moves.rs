@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 
 use gpui::{
     Animation, AnimationExt as _, AnyElement, Context, Div, ElementId, InteractiveElement as _,
-    IntoElement, ParentElement as _, Pixels, Styled as _, div, ease_out_quint, px,
+    IntoElement, ParentElement as _, Pixels, Styled as _, Window, div, ease_out_quint, px,
 };
 use yapp_client_core::cache::MessageView;
 use yapp_domain::{ChannelId, ReactionEmoji, UserId};
@@ -204,9 +204,10 @@ impl Shell {
         &mut self,
         pane: ComposeTarget,
         ix: usize,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let row = self.render_row(pane, ix, cx);
+        let row = self.render_row(pane, ix, window, cx);
         let id = self.list_of(pane).and_then(|list| list.row(ix));
         match id.map(|row| row.local_id) {
             Some(id) if self.moves_in(pane).is_some_and(|m| m.settles(id)) => settling(row, id),

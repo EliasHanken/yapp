@@ -147,7 +147,7 @@ impl Shell {
                                     "Settings"
                                 },
                             )
-                            .shortcut("mod-,")
+                            .shortcut(crate::keys::SETTINGS.shown())
                             .build(&t)
                             .on_click(cx.listener(
                                 |this, _, window, cx| {
@@ -628,7 +628,7 @@ mod tests {
         connected: bool,
         sentence: Option<Option<&'static str>>,
     ) -> (&'a mut gpui::VisualTestContext, Heard) {
-        cx.update(menu::bind_keys);
+        cx.update(crate::keys::bind_keys);
         let heard = Heard::default();
         let log = heard.clone();
         let (view, cx) = cx.add_window_view(move |_, cx| StatusMenu {

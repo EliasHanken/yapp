@@ -16,8 +16,8 @@ use std::time::Instant;
 
 use gpui::{
     App, ClickEvent, Context, EventEmitter, FocusHandle, Focusable, InteractiveElement as _,
-    IntoElement, KeyBinding, KeyDownEvent, MouseDownEvent, ParentElement as _, Render, Role,
-    SharedString, StatefulInteractiveElement as _, Styled as _, Window, actions, deferred, div,
+    IntoElement, KeyDownEvent, MouseDownEvent, ParentElement as _, Render, Role, SharedString,
+    StatefulInteractiveElement as _, Styled as _, Window, actions, deferred, div,
     prelude::FluentBuilder as _, px,
 };
 
@@ -40,26 +40,10 @@ actions!(
     ]
 );
 
-const KEY_CONTEXT: &str = "Dropdown";
+pub(crate) const KEY_CONTEXT: &str = "Dropdown";
 
 /// The tallest the list gets before it scrolls.
 const LIST_MAX_HEIGHT: f32 = 260.0;
-
-pub fn bind_keys(cx: &mut App) {
-    let context = Some(KEY_CONTEXT);
-    cx.bind_keys([
-        KeyBinding::new("up", SelectPrev, context),
-        KeyBinding::new("down", SelectNext, context),
-        KeyBinding::new("alt-down", SelectNext, context),
-        KeyBinding::new("home", SelectFirst, context),
-        KeyBinding::new("end", SelectLast, context),
-        KeyBinding::new("enter", Confirm, context),
-        KeyBinding::new("space", Confirm, context),
-        KeyBinding::new("escape", Close, context),
-        KeyBinding::new("tab", Leave, context),
-        KeyBinding::new("shift-tab", Leave, context),
-    ]);
-}
 
 /// An option was picked: its index among the options last given.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -364,7 +348,7 @@ mod tests {
         &mut VisualTestContext,
         Rc<RefCell<Vec<usize>>>,
     ) {
-        cx.update(bind_keys);
+        cx.update(crate::keys::bind_keys);
         let (dropdown, cx) = cx.add_window_view(|_, cx| {
             let mut d = Dropdown::new("mic", "Microphone", Theme::load(true), cx);
             d.set_options(MICS.map(DropdownOption::new).to_vec(), Some(0), cx);

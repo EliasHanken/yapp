@@ -314,10 +314,7 @@ mod tests {
     }
 
     fn open<'a>(cx: &'a mut TestAppContext, current: Option<&str>) -> Opened<'a> {
-        cx.update(|cx| {
-            form::bind_keys(cx);
-            crate::text_input::bind_keys(cx);
-        });
+        cx.update(crate::keys::bind_keys);
         let (rt, client, dir) = offline_client();
         let handle = rt.handle().clone();
         let current = current.map(|text| StatusTextDto {

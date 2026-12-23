@@ -292,7 +292,9 @@ impl Shell {
                         .flex()
                         .items_center()
                         .gap(Theme::space(2))
-                        .when(with_hint, |d| d.child(key_hint("escape", "cancel", &t)))
+                        .when(with_hint, |d| {
+                            d.child(key_hint(crate::keys::LEAVE_TEXT.shown(), "cancel", &t))
+                        })
                         .child(self.render_send_split("Run", true, cx)),
                 )
                 .into_any_element(),
@@ -339,7 +341,9 @@ impl Shell {
                 .text_size(px(t.size.small))
                 .text_color(c.muted)
                 .child(div().flex_1().min_w_0().child(line))
-                .when(fix, |d| d.child(key_hint("tab", "to fix", &t)))
+                .when(fix, |d| {
+                    d.child(key_hint(crate::keys::FILL_IN.shown(), "to fix", &t))
+                })
                 .into_any_element(),
         )
     }

@@ -10,9 +10,9 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use gpui::{
-    AnyElement, App, Context, EventEmitter, FocusHandle, FontWeight, InteractiveElement as _,
-    IntoElement, KeyBinding, ListHorizontalSizingBehavior, ParentElement as _, Pixels, Point,
-    Render, Role, SharedString, Size, StatefulInteractiveElement as _, Styled as _, Task,
+    AnyElement, Context, EventEmitter, FocusHandle, FontWeight, InteractiveElement as _,
+    IntoElement, ListHorizontalSizingBehavior, ParentElement as _, Pixels, Point, Render, Role,
+    SharedString, Size, StatefulInteractiveElement as _, Styled as _, Task,
     UniformListScrollHandle, Window, actions, canvas, div, point, prelude::FluentBuilder as _, px,
     size, uniform_list,
 };
@@ -27,7 +27,6 @@ use crate::terminal_grid::{Cells, Cost, Grid, paint_row};
 use crate::theme::Theme;
 use crate::ui::icon_button::{IconButton, icon_button};
 use crate::ui::shortcut;
-use crate::watch_and_talk::ONLY_PICTURE_KEYS;
 
 actions!(
     yapp_terminal,
@@ -43,21 +42,7 @@ actions!(
     ]
 );
 
-const KEY_CONTEXT: &str = "TerminalScreen";
-
-pub fn bind_keys(cx: &mut App) {
-    let context = Some(KEY_CONTEXT);
-    cx.bind_keys([
-        KeyBinding::new("up", LineUp, context),
-        KeyBinding::new("down", LineDown, context),
-        KeyBinding::new("pageup", PageUp, context),
-        KeyBinding::new("pagedown", PageDown, context),
-        KeyBinding::new("home", ToStart, context),
-        KeyBinding::new("end", ToEnd, context),
-        KeyBinding::new("left", ColumnsLeft, context),
-        KeyBinding::new("right", ColumnsRight, context),
-    ]);
-}
+pub(crate) const KEY_CONTEXT: &str = "TerminalScreen";
 
 /// Text to read is no smaller than this; a wider terminal scrolls sideways.
 const READABLE: [f32; 2] = [9.0, 16.0];
@@ -423,7 +408,10 @@ impl TerminalScreen {
     ) -> AnyElement {
         let t = *t;
         let c = t.colors;
-        let only = format!("Only the terminal ({})", shortcut::label(ONLY_PICTURE_KEYS));
+        let only = format!(
+            "Only the terminal ({})",
+            shortcut::label(crate::keys::ONLY_PICTURE.shown())
+        );
         div()
             .flex_none()
             .flex()

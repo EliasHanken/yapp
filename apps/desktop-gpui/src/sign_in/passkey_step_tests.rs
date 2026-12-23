@@ -23,7 +23,7 @@ struct Page<'a> {
 }
 
 fn page(cx: &mut TestAppContext) -> Page<'_> {
-    cx.update(crate::form::bind_keys);
+    cx.update(crate::keys::bind_keys);
     let rt = tokio::runtime::Runtime::new().unwrap();
     let dir = tempfile::tempdir().unwrap();
     // Nothing listens there: this form asks nobody.

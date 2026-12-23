@@ -31,10 +31,7 @@ struct Screen<'a> {
 /// The screen on "create an account", the caret where it starts, over a server that
 /// answers as `answer` says.
 fn open(cx: &mut TestAppContext, answer: fn(&str) -> (u16, String)) -> Screen<'_> {
-    cx.update(|cx| {
-        crate::form::bind_keys(cx);
-        crate::text_input::bind_keys(cx);
-    });
+    cx.update(crate::keys::bind_keys);
     let rt = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()

@@ -52,7 +52,7 @@ fn shown(cx: &mut TestAppContext, standing: Standing) -> Shown<'_> {
 
 /// [`shown`], with the server at `origin`.
 fn shown_at<'a>(cx: &'a mut TestAppContext, standing: Standing, origin: &str) -> Shown<'a> {
-    cx.update(crate::text_input::bind_keys);
+    cx.update(crate::keys::bind_keys);
     let rt = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
@@ -526,7 +526,7 @@ impl Shown<'_> {
 
 #[gpui::test]
 fn the_arrows_go_through_the_roles_and_into_one_and_back(cx: &mut TestAppContext) {
-    cx.update(super::keys::bind_keys);
+    cx.update(crate::keys::bind_keys);
     let mut page = shown(cx, admin());
     let helper = Open::Role(page.helper);
     let entity = page.page.clone();

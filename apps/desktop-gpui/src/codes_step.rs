@@ -9,17 +9,17 @@
 
 use gpui::{
     AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable, FontWeight,
-    InteractiveElement as _, IntoElement, ParentElement as _, Render, Role,
+    InteractiveElement as _, IntoElement, KeyDownEvent, ParentElement as _, Render, Role,
     StatefulInteractiveElement as _, Styled as _, Subscription, Task, Window, div,
     prelude::FluentBuilder as _, px,
 };
-use yapp_client_core::ClientHandle;
+use yapp_client_core::{ClientHandle, RecoveryCodes};
 
 use crate::errors;
 use crate::form;
 use crate::recovery_sheet::{CodesDone, RecoverySheet};
 use crate::shell::input_colors;
-use crate::text_input::TextInput;
+use crate::text_input::{Cancel, TextInput};
 use crate::theme::Theme;
 use crate::ui::button;
 use crate::ui::problem::problem;
@@ -37,6 +37,8 @@ pub struct CodesStep {
     /// The new codes, shown once until "I saved them".
     sheet: Option<(Entity<RecoverySheet>, Subscription)>,
     focus: FocusHandle,
+    /// Escape in the password box.
+    _left: Subscription,
     _task: Option<Task<()>>,
 }
 
@@ -101,6 +103,7 @@ impl CodesStep {
         let theme = crate::appearance::theme(window, cx);
         let colors = input_colors(&theme);
         let password = cx.new(|cx| TextInput::new("Your password", colors, cx).masked());
+        let left = cx.subscribe(&password, |_, _, _: &Cancel, cx| cx.emit(CodesStepDone));
         CodesStep {
             rt,
             client,
@@ -110,6 +113,7 @@ impl CodesStep {
             error: None,
             sheet: None,
             focus: cx.focus_handle(),
+            _left: left,
             _task: None,
         }
     }
@@ -139,29 +143,32 @@ impl CodesStep {
                 this.busy = false;
                 this.password.update(cx, |p, cx| p.clear(window, cx));
                 match result {
-                    Ok(codes) => {
-                        let (theme, rt, client) =
-                            (this.theme, this.rt.clone(), this.client.clone());
-                        let sheet = cx.new(|cx| {
-                            RecoverySheet::new(codes, client, rt, theme, cx).with_later()
-                        });
-                        let sub = cx.subscribe(&sheet, |this, _, done: &CodesDone, cx| {
-                            this.sheet = None;
-                            match after_sheet(*done) {
-                                None => cx.emit(CodesStepDone),
-                                Some(why) => this.error = Some(why),
-                            }
-                            cx.notify();
-                        });
-                        window.focus(&sheet.focus_handle(cx), cx);
-                        this.sheet = Some((sheet, sub));
-                    }
+                    Ok(codes) => this.show(codes, window, cx),
                     Err(e) => this.error = Some(e),
                 }
                 cx.notify();
             });
         }));
         cx.notify();
+    }
+
+    /// The codes just made, until they're saved, put off, or have waited too long.
+    fn show(&mut self, codes: RecoveryCodes, window: &mut Window, cx: &mut Context<Self>) {
+        let (theme, rt, client) = (self.theme, self.rt.clone(), self.client.clone());
+        let sheet = cx.new(|cx| RecoverySheet::new(codes, client, rt, theme, cx).with_later());
+        let sub = cx.subscribe_in(&sheet, window, |this, _, done: &CodesDone, window, cx| {
+            this.sheet = None;
+            match after_sheet(*done) {
+                None => cx.emit(CodesStepDone),
+                Some(why) => {
+                    this.error = Some(why);
+                    window.focus(&this.password.focus_handle(cx), cx);
+                }
+            }
+            cx.notify();
+        });
+        window.focus(&sheet.focus_handle(cx), cx);
+        self.sheet = Some((sheet, sub));
     }
 }
 
@@ -182,9 +189,12 @@ impl Render for CodesStep {
         }
         let label = if self.busy { "Making…" } else { "Make codes" };
         page.child(
-            div()
-                .id("codes-step")
-                .track_focus(&self.focus)
+            form::trap_focus(div().id("codes-step"), &self.focus)
+                .on_key_down(cx.listener(|_, e: &KeyDownEvent, _, cx| {
+                    if e.keystroke.key == "escape" {
+                        cx.emit(CodesStepDone);
+                    }
+                }))
                 .role(Role::Form)
                 .aria_label("Make your recovery codes")
                 .w(px(340.0))
@@ -225,6 +235,29 @@ impl Render for CodesStep {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[gpui::test]
+    fn codes_that_ran_out_leave_you_in_the_password_box(cx: &mut gpui::TestAppContext) {
+        let (rt, client, _dir) = form::testing::offline_client();
+        let handle = rt.handle().clone();
+        let (step, cx) =
+            cx.add_window_view(|window, cx| CodesStep::new(handle, client, window, cx));
+        cx.update(|window, cx| {
+            step.update(cx, |step, cx| {
+                let batch = yapp_domain::RecoveryBatchId::new();
+                let codes = RecoveryCodes::new(batch, vec!["yapp_r_AAAA-BBBB-CCCC-0000".into()]);
+                step.show(codes, window, cx);
+                let (sheet, _) = step.sheet.as_ref().expect("the codes");
+                sheet.update(cx, |_, cx| cx.emit(CodesDone::Expired));
+            })
+        });
+        cx.run_until_parked();
+        let typing = cx.update(|window, cx| {
+            let step = step.read(cx);
+            step.error.is_some() && step.password.focus_handle(cx).is_focused(window)
+        });
+        assert!(typing);
+    }
 
     #[test]
     fn the_servers_answer_decides_the_step() {
