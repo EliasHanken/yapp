@@ -562,6 +562,7 @@ const KEPT: &[(&str, &str)] = &[
     ("app_installations", "token_holder"),
     ("apps", "developer_id"),
     ("app_installations", "bot_id"),
+    ("official_bots", "bot_id"),
     // A direct conversation keeps both its people, so the other keeps it.
     ("channel_members", "user_id"),
     ("account_deletions", "user_id"),

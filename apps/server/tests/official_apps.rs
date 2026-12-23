@@ -181,6 +181,55 @@ async fn an_admin_adds_an_official_app_and_nobody_sees_a_token(pool: PgPool) {
     assert_eq!(which, [(false, true), (true, false)]);
 }
 
+/// What it wrote stays, and so does who wrote it: members learn the bots of official apps
+/// that are switched off or gone, and of no other app.
+#[sqlx::test(migrations = "./migrations")]
+async fn a_removed_official_bot_is_still_known_as_one(pool: PgPool) {
+    let dir = tempfile::tempdir().unwrap();
+    let c = Ctx::with_config(pool, with_bots(dir.path())).await;
+    let (alice, bob) = (c.login("alice").await, c.login("bob").await);
+    let known = async |token: &str, ws| -> Vec<UserId> {
+        let path = format!("/v1/workspaces/{ws}/apps/summary");
+        let said: Value = c.get_ok(token, &path).await;
+        let bots = said.get("official_bots").cloned().unwrap_or(json!([]));
+        serde_json::from_value(bots).unwrap()
+    };
+    let remove = async |id: InstallationId| {
+        let url = c.url(&format!("/v1/installations/{id}"));
+        let r = c.http.delete(url).bearer_auth(&alice).send().await.unwrap();
+        assert_eq!(r.status(), StatusCode::NO_CONTENT);
+    };
+
+    let first = c.add_probe(&alice).await.installation;
+    let poll = c.bot_app(&alice, "com.example.poll", &[], "").await;
+    assert_eq!(known(&bob, c.s.ws_a).await, [first.bot.id]);
+    let r = c.act(&alice, first.id, "disable").await;
+    assert_eq!(r.status(), StatusCode::OK);
+    assert_eq!(known(&bob, c.s.ws_a).await, [first.bot.id], "switched off");
+    // One added before the table was there, as the migration fills it in.
+    sqlx::query("DELETE FROM official_bots")
+        .execute(&c.pool)
+        .await
+        .unwrap();
+    let migration = include_str!("../migrations/0074_official_bots.sql");
+    let fill_in = &migration[migration.find("INSERT").unwrap()..];
+    sqlx::raw_sql(fill_in).execute(&c.pool).await.unwrap();
+    remove(first.id).await;
+    remove(poll.installation.id).await;
+    assert_eq!(known(&bob, c.s.ws_a).await, [first.bot.id], "gone");
+
+    let again = c.add_probe(&alice).await.installation;
+    assert_ne!(again.bot.id, first.bot.id);
+    remove(again.id).await;
+    let both = known(&bob, c.s.ws_a).await;
+    assert_eq!(both, [again.bot.id, first.bot.id], "the newest first");
+    let carol = c.login("carol").await;
+    assert!(
+        known(&carol, c.s.ws_b).await.is_empty(),
+        "another workspace"
+    );
+}
+
 #[sqlx::test(migrations = "./migrations")]
 async fn the_key_opens_only_the_processs_own_door(pool: PgPool) {
     let dir = tempfile::tempdir().unwrap();
