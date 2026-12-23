@@ -125,6 +125,26 @@ void PlayoutMixer::RemoveSource(Source* audio_source) {
   sources_.erase(it);
 }
 
+bool PlayoutMixer::SetOwnSource(std::unique_ptr<Source> source) {
+  webrtc::MutexLock lock(&mutex_);
+  if (sources_.empty()) {
+    return false;
+  }
+  if (own_source_) {
+    mixer_->RemoveSource(own_source_.get());
+  }
+  own_source_ = std::move(source);
+  return mixer_->AddSource(own_source_.get());
+}
+
+void PlayoutMixer::ClearOwnSource() {
+  webrtc::MutexLock lock(&mutex_);
+  if (own_source_) {
+    mixer_->RemoveSource(own_source_.get());
+    own_source_ = nullptr;
+  }
+}
+
 void PlayoutMixer::Mix(size_t number_of_channels,
                        webrtc::AudioFrame* audio_frame_for_mixing) {
   mixer_->Mix(number_of_channels, audio_frame_for_mixing);
