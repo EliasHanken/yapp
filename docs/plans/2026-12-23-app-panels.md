@@ -1,7 +1,7 @@
 # App panels: a page in a channel that a bot keeps
 
 The founder's decision (2026-12-23): YAPP makes no finished AI workflows. It gives people the parts to build their own,
-AI helpers included. **Status: plan, nothing built.** What this says about our code was read on main at 54b7a6fe; **not
+AI helpers included. **Status: approved 2026-12-23, nothing built; designs first.** What this says about our code was read on main at 54b7a6fe; **not
 checked** marks the rest.
 
 **In short.** A panel is a tab beside a channel's chat. A bot says what's on it, our server keeps it, and the app draws
@@ -252,16 +252,11 @@ direct messages, where bots can't be. Widgets in Details stay. Adding and removi
 **Not checked:** the examples (not compiled), how a 150-block page scrolls on a slow computer, memory with many panels
 held on the server, and how the row of tabs looks with today's header.
 
-## 9. Questions only the founder can answer
+## 9. What the founder decided (2026-12-23)
 
-1. **Where should a panel live first?** (a) A tab in the channel. (b) Beside the chat, where threads open. (c) Its own
-   row in the sidebar. My pick: **(a)**: it has room and changes nothing for channels without one. The cost: you can't
-   see chat and panel together until slice 7.
-2. **What should the first one be?** (a) Game night's Scores. (b) A game server's players, which needs a friend to run a
-   bot from day one. (c) A task list. My pick: **(a)**, with (b) as what the guide builds.
-3. **Who may add a panel to a channel?** (a) Whoever may manage the channel. (b) Admins only. (c) Everyone in it. My
-   pick: **(a)**. (c) is more playful, but one person then changes the channel for all.
-4. **How far now?** (a) Slices 1 to 3, about 5 or 6 days, then two weeks of use. (b) Through slice 4 as well, about 2
-   days more, if a friend already wants to connect their own AI. (c) Slice 1 alone. My pick: **(a)**.
+1. **Where:** a tab in the channel. You can't see chat and panel together until slice 7.
+2. **The first one:** Game night's Scores. The guide in slice 3 builds the game server panel.
+3. **Who may add one:** whoever may manage the channel.
+4. **How far now:** slices 1 to 3, then two weeks of use before going on.
 
 [slack]: https://docs.slack.dev/surfaces/app-home
