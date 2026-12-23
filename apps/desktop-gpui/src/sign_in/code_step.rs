@@ -142,13 +142,13 @@ mod tests {
             .unwrap();
         let dir = tempfile::tempdir().unwrap();
         // Nothing listens there: this form asks nobody.
-        let nobody = "http://127.0.0.1:9".parse().unwrap();
-        let servers = Servers::new(Some(nobody), dir.path().into());
+        let nobody: url::Url = "http://127.0.0.1:9".parse().unwrap();
+        let servers = Servers::new(Some(nobody.clone()), dir.path().into());
         let handle = rt.handle().clone();
         let (form, cx) =
             cx.add_window_view(|window, cx| SignIn::new(handle, servers, None, None, window, cx));
         let ask = |cx: &mut gpui::VisualTestContext| {
-            cx.update(|window, cx| form.update(cx, |f, cx| f.ask_code(window, cx)));
+            cx.update(|window, cx| form.update(cx, |f, cx| f.ask_code(nobody.clone(), window, cx)));
             cx.run_until_parked();
             assert!(a11y_tree::tree(cx).has("Heading", TITLE));
         };

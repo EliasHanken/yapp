@@ -2,6 +2,7 @@
 //! downloaded or restarted.
 
 use gpui::{Bounds, Pixels, TestAppContext, VisualTestContext, px, size};
+use yapp_client_core::ClientEvent;
 use yapp_client_core::call::YourCamera;
 use yapp_client_core::updater::{Failure, UpdateStatus};
 use yapp_domain::{ChannelId, ChannelMedium, Role};
@@ -15,6 +16,7 @@ use crate::updates::testing::{self, manual, ready, version};
 use crate::updates::{DOWNLOAD_PAGE, updates};
 
 const RESTART: &str = "Restart to update";
+const WHY: &str = "YAPP doesn't know where it's installed. Quit and open it again.";
 const PUT_AWAY: &str = "Put away";
 const GEAR_WITH_DOT: &str = "Settings, an update is waiting";
 
@@ -58,8 +60,27 @@ impl Opened<'_> {
                 terminal: None,
             };
             s.client.pretend_in_call(room, vec![me], YourCamera::Off);
-            cx.notify();
+            s.on_event(Some(ClientEvent::CallChanged), cx);
         });
+    }
+
+    fn leave(&mut self) {
+        self.shell(|s, _, cx| {
+            s.client.pretend_left_call();
+            s.on_event(Some(ClientEvent::CallChanged), cx);
+        });
+    }
+
+    /// Press Restart, which a test's app can't do: it isn't installed anywhere. So this is
+    /// as far as a restart gets.
+    fn restart_in_vain(&mut self) {
+        self.tab_to(RESTART);
+        self.press("enter");
+        let failed = |cx: &mut VisualTestContext| {
+            cx.update(|_, cx| updates(cx).is_some_and(|u| u.read(cx).restart_error().is_some()))
+        };
+        assert!(run_jobs_until(&self.rt, self.cx, failed));
+        assert!(self.has("Alert", WHY));
     }
 
     /// What has the keys.
@@ -99,15 +120,23 @@ fn only_a_version_that_waits_for_you_is_told_of(cx: &mut TestAppContext) {
 fn enter_restarts_and_says_why_when_it_cant(cx: &mut TestAppContext) {
     let (mut o, _) = home(cx);
     o.updater_says(ready("1.4.0"));
-    o.tab_to(RESTART);
-    o.press("enter");
-    // A test's app isn't installed anywhere: this is as far as a restart gets.
-    let why = "YAPP doesn't know where it's installed. Quit and open it again.";
-    let failed = |cx: &mut VisualTestContext| {
-        cx.update(|_, cx| updates(cx).is_some_and(|u| u.read(cx).restart_error().is_some()))
-    };
-    assert!(run_jobs_until(&o.rt, o.cx, failed));
-    assert!(o.has("Alert", why));
+    o.restart_in_vain();
+}
+
+/// Why it couldn't belongs to that press: it doesn't stand under what the row says next.
+#[gpui::test]
+fn why_it_couldnt_goes_when_a_call_starts_or_ends(cx: &mut TestAppContext) {
+    let (mut o, lounge) = home(cx);
+    o.updater_says(ready("1.4.0"));
+    o.restart_in_vain();
+    o.join(lounge);
+    assert!(o.has("Note", "Restart once you leave the call."));
+    assert!(!o.has("Alert", WHY));
+    o.leave();
+    assert!(o.has("Button", RESTART) && !o.has("Alert", WHY));
+    o.restart_in_vain();
+    o.updater_says(ready("1.5.0"));
+    assert!(!o.has("Alert", WHY), "nor under another version");
 }
 
 #[gpui::test]
@@ -128,10 +157,7 @@ fn in_a_call_it_says_the_restart_waits(cx: &mut TestAppContext) {
     assert!(o.has("Status", "Version 1.4.0 is ready"));
     assert!(!o.has("Button", RESTART), "nothing cuts the call");
     assert!(o.has("Note", "Restart once you leave the call."));
-    o.shell(|s, _, cx| {
-        s.client.pretend_left_call();
-        cx.notify();
-    });
+    o.leave();
     assert!(o.has("Button", RESTART));
 }
 

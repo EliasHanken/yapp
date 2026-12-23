@@ -78,7 +78,7 @@ impl SignIn {
             |this, event, window, cx| {
                 this.server_menu.close(window, cx);
                 match event {
-                    MenuEvent::Chose(Choice::Use(server)) => this.use_server(&server, cx),
+                    MenuEvent::Chose(Choice::Use(server)) => this.use_server(&server, window, cx),
                     MenuEvent::Chose(Choice::Forget(server)) => {
                         this.forget_server(&server, window, cx)
                     }
@@ -109,14 +109,19 @@ impl SignIn {
         self.known.iter().any(|k| k.address == *server)
     }
 
-    fn use_server(&mut self, server: &Url, cx: &mut Context<Self>) {
-        self.server
-            .update(cx, |s, cx| s.set_text(address(server), cx));
+    pub(super) fn use_server(&mut self, server: &Url, window: &mut Window, cx: &mut Context<Self>) {
+        self.set_server(address(server), window, cx);
         self.ask_for_passkeys(cx);
     }
 
-    /// Forget `server`, and go on with the next one there is.
-    fn forget_server(&mut self, server: &Url, window: &mut Window, cx: &mut Context<Self>) {
+    /// Forget `server` and what it left here, and go on with the next one there is.
+    pub(super) fn forget_server(
+        &mut self,
+        server: &Url,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.give_up();
         if let Err(e) = self.servers.forget(server) {
             log::warn!("couldn't forget a server: {e}");
             return self.fail("The server couldn’t be forgotten. Try again.".into(), cx);
@@ -124,7 +129,7 @@ impl SignIn {
         self.known = self.servers.known();
         self.usual = self.servers.usual();
         let next = (self.known.first()).map_or_else(String::new, |k| address(&k.address));
-        self.server.update(cx, |s, cx| s.set_text(next, cx));
+        self.set_server(next, window, cx);
         self.ask_for_passkeys(cx);
         window.focus(&self.server.focus_handle(cx), cx);
     }

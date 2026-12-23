@@ -148,6 +148,15 @@ impl SessionStorage {
 
 /// Write atomically with user-only permissions (dir 0700, file 0600 on Unix).
 pub(crate) fn save_file(path: &Path, json: &[u8]) -> Result<()> {
+    let mut tmp = path.as_os_str().to_owned();
+    tmp.push(".tmp");
+    let tmp = PathBuf::from(tmp);
+    let _ = std::fs::remove_file(&tmp);
+    save_file_by_way_of(&tmp, path, json)
+}
+
+/// The same by way of `tmp`, a new file beside it. A save that fails leaves none.
+pub(crate) fn save_file_by_way_of(tmp: &Path, path: &Path, json: &[u8]) -> Result<()> {
     if let Some(dir) = path.parent() {
         let mut b = std::fs::DirBuilder::new();
         b.recursive(true);
@@ -158,10 +167,14 @@ pub(crate) fn save_file(path: &Path, json: &[u8]) -> Result<()> {
         }
         b.create(dir)?;
     }
-    let mut tmp = path.as_os_str().to_owned();
-    tmp.push(".tmp");
-    let tmp = PathBuf::from(tmp);
-    let _ = std::fs::remove_file(&tmp);
+    let saved = write_new(tmp, json).and_then(|()| std::fs::rename(tmp, path));
+    if saved.is_err() {
+        let _ = std::fs::remove_file(tmp);
+    }
+    Ok(saved?)
+}
+
+fn write_new(path: &Path, json: &[u8]) -> std::io::Result<()> {
     let mut o = std::fs::OpenOptions::new();
     o.write(true).create_new(true);
     #[cfg(unix)]
@@ -169,10 +182,7 @@ pub(crate) fn save_file(path: &Path, json: &[u8]) -> Result<()> {
         use std::os::unix::fs::OpenOptionsExt as _;
         o.mode(0o600);
     }
-    let mut f = o.open(&tmp)?;
+    let mut f = o.open(path)?;
     f.write_all(json)?;
-    f.sync_all()?;
-    drop(f);
-    std::fs::rename(&tmp, path)?;
-    Ok(())
+    f.sync_all()
 }

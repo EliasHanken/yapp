@@ -50,25 +50,32 @@ impl KnownServers {
     /// All of them, last used first. A list that can't be read counts as none: the
     /// address is typed again.
     pub fn list(&self) -> Vec<KnownServer> {
-        let written: Vec<Written> = match std::fs::read(&self.file) {
-            Ok(json) => serde_json::from_slice(&json).unwrap_or_else(|e| {
-                tracing::warn!(error = %e, "the list of servers can't be read");
-                Vec::new()
-            }),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Vec::new(),
-            Err(e) => {
-                tracing::warn!(error = %e, "the list of servers can't be read");
-                Vec::new()
-            }
+        self.read().unwrap_or_else(|e| {
+            tracing::warn!(error = %e, "the list of servers can't be read");
+            Vec::new()
+        })
+    }
+
+    /// The list as it is on disk: empty before there's a file, and when what the file
+    /// holds is no list.
+    fn read(&self) -> std::io::Result<Vec<KnownServer>> {
+        let json = match std::fs::read(&self.file) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+            json => json?,
         };
-        (written.into_iter())
+        let written: Vec<Written> = serde_json::from_slice(&json).unwrap_or_else(|e| {
+            tracing::warn!(error = %e, "the file of servers holds no list");
+            Vec::new()
+        });
+        let servers = (written.into_iter())
             .filter_map(|w| {
                 Some(KnownServer {
                     address: server_address::read(&w.address).ok()?,
                     passkey: w.passkey,
                 })
             })
-            .collect()
+            .collect();
+        Ok(servers)
     }
 
     /// Signed in to `server`: it's the last used.
@@ -105,7 +112,8 @@ impl KnownServers {
 
     fn change(&self, change: impl FnOnce(&mut Vec<KnownServer>)) -> Result<()> {
         let _turn = CHANGING.lock().unwrap_or_else(PoisonError::into_inner);
-        let before = self.list();
+        // One that can't be read now isn't written over: it may be fine the next time.
+        let before = self.read()?;
         let mut list = before.clone();
         change(&mut list);
         list.truncate(MOST);
@@ -119,7 +127,9 @@ impl KnownServers {
             })
             .collect();
         let json = serde_json::to_vec(&written).map_err(|e| ClientError::Corrupt(e.to_string()))?;
-        crate::session::save_file(&self.file, &json)
+        // A name of its own: another copy of the app may be saving too.
+        let tmp = format!("servers-{:016x}.tmp", fastrand::u64(..));
+        crate::session::save_file_by_way_of(&self.file.with_file_name(tmp), &self.file, &json)
     }
 }
 
@@ -206,6 +216,38 @@ mod tests {
         servers.forget(&a).unwrap();
         servers.used(&a).unwrap();
         assert_eq!(passkeys(), [false, false], "forgotten with it");
+    }
+
+    /// Something else has the plain temporary name; and nothing is left lying about.
+    #[test]
+    fn each_save_goes_by_way_of_a_file_of_its_own() {
+        let (servers, _dir) = servers();
+        let folder = servers.file.parent().unwrap();
+        std::fs::create_dir_all(folder.join("servers.json.tmp")).unwrap();
+        servers.used(&url("https://a.example")).unwrap();
+        assert_eq!(hosts(&servers), ["a.example"]);
+        assert_eq!(std::fs::read_dir(folder).unwrap().count(), 2);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_list_that_cant_be_read_isnt_written_over() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let (servers, _dir) = servers();
+        servers.used(&url("https://a.example")).unwrap();
+        let may = |mode| {
+            let mode = std::fs::Permissions::from_mode(mode);
+            std::fs::set_permissions(&servers.file, mode).unwrap()
+        };
+        may(0o000);
+        // The system's administrator may read it all the same.
+        if std::fs::read(&servers.file).is_ok() {
+            return;
+        }
+        assert_eq!(servers.list(), []);
+        assert!(servers.used(&url("https://b.example")).is_err());
+        may(0o600);
+        assert_eq!(hosts(&servers), ["a.example"]);
     }
 
     #[test]

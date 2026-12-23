@@ -327,7 +327,8 @@ impl SignIn {
         )
     }
 
-    /// Over the place's name: that it's an invitation. Under it: whose word the name is.
+    /// Over the place's name: that it's an invitation. Under it: whose word the name is. At
+    /// the two-step code: which server it goes to.
     pub(super) fn render_place_title(
         &self,
         title: SharedString,
@@ -357,6 +358,9 @@ impl SignIn {
             )
             .when(place.is_some(), |d| {
                 d.child(self.render_server_line("on ", cx))
+            })
+            .when_some(self.code_for.as_ref(), |d, server| {
+                d.child(said("code-server", format!("on {}", host_of(server)), &t))
             })
             .into_any_element()
     }

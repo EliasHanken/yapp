@@ -842,6 +842,15 @@ impl Shell {
         }
     }
 
+    /// A call or a share may have started or ended: "Restart to update" waits for that.
+    fn restart_may_wait(&self, cx: &mut Context<Self>) {
+        if let Some(updates) = crate::updates::updates(cx) {
+            let why = self.restart_blocked();
+            updates.update(cx, |u, _| u.waits_for(why));
+        }
+        self.redraw_modal(cx);
+    }
+
     /// "Restart to update": never during a call or a share; the drafts are saved first,
     /// then the new app starts as this one quits.
     pub(crate) fn restart_to_update(&mut self, cx: &mut Context<Self>) {
@@ -1071,8 +1080,7 @@ impl Shell {
                 if self.connection_quality().is_none() {
                     self.call_details.close();
                 }
-                // "Restart to update" waits for the call to end.
-                self.redraw_modal(cx);
+                self.restart_may_wait(cx);
             }
             // The call details go with the connection bars: a call that ends or loses its
             // numbers closes them, so they don't come back by themselves next call.
@@ -1108,8 +1116,7 @@ impl Shell {
             }
             Some(ClientEvent::ShareChanged) => {
                 self.your_share.changed(self.client.screen_share());
-                // "Restart to update" waits for the share to end.
-                self.redraw_modal(cx);
+                self.restart_may_wait(cx);
             }
             // Many a second: redraws only for a share on screen (it notifies itself).
             Some(ClientEvent::ShareFrame { user_id }) => {

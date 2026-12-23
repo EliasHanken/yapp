@@ -457,12 +457,12 @@ pub(crate) fn check_origin(origin: &Url) -> Result<()> {
 /// The cache preference that says this device asked the account to make recovery codes.
 const CODES_ASKED: &str = "recovery_codes_asked";
 
-fn session_storage(config: &ClientConfig) -> SessionStorage {
+pub(crate) fn session_storage(config: &ClientConfig) -> SessionStorage {
     let file = instance_dir(&config.data_dir, &config.server_origin).join("session.token");
     SessionStorage::new(&config.token_store, file, &config.server_origin)
 }
 
-fn remove_if_exists(path: &Path) -> Result<()> {
+pub(crate) fn remove_if_exists(path: &Path) -> Result<()> {
     match std::fs::remove_file(path) {
         Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.into()),
         _ => Ok(()),

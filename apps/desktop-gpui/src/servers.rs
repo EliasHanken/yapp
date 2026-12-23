@@ -91,8 +91,10 @@ impl Servers {
         }
     }
 
-    /// Offer `server` no more. What it kept here goes with signing out of it.
+    /// Offer `server` no more, and delete what it left here: a session that ran out, and
+    /// the messages and files kept with it.
     pub fn forget(&self, server: &Url) -> Result<(), yapp_client_core::ClientError> {
+        ClientHandle::delete_kept(&self.config(server.clone()))?;
         self.known.forget(server)
     }
 }
@@ -117,6 +119,23 @@ mod tests {
         assert_eq!(at(None), Some(url("https://b.example")));
         let told = "http://127.0.0.1:7292";
         assert_eq!(at(Some(told)), Some(url(told)));
+    }
+
+    #[test]
+    fn forgetting_one_deletes_what_it_left() {
+        let dir = tempfile::tempdir().expect("a folder");
+        let servers = Servers::new(None, dir.path().into());
+        let server = url("https://a.example");
+        servers.known.used(&server).expect("kept");
+        let folder = yapp_client_core::paths::instance_dir(dir.path(), &server);
+        std::fs::create_dir_all(&folder).expect("its folder");
+        let left = ["session.token", "ida.sqlite3"].map(|name| folder.join(name));
+        for file in &left {
+            std::fs::write(file, "x").expect("written");
+        }
+        servers.forget(&server).expect("forgotten");
+        assert_eq!(servers.known(), []);
+        assert_eq!(left.map(|file| file.exists()), [false, false]);
     }
 
     #[test]
