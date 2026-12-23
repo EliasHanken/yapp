@@ -6,7 +6,9 @@ use std::sync::{Arc, Mutex};
 use tokio::net::TcpListener;
 use tokio::sync::Semaphore;
 use yapp_protocol::http::ListMembersResponse;
-use yapp_protocol::roles::{EditRoleRequest, ListRolesResponse, RolesWentResponse};
+use yapp_protocol::roles::{
+    CreateRoleRequest, EditRoleRequest, ListRolesResponse, RolesWentResponse,
+};
 
 use super::*;
 use crate::form::testing::{Asked, run_jobs_until, serve};
@@ -23,6 +25,12 @@ struct Place {
 impl Place {
     /// Do what was `asked`, by the ids in its path.
     fn change(&mut self, asked: &Asked) -> (u16, String) {
+        if asked.method == "POST" {
+            let wanted: CreateRoleRequest = serde_json::from_str(&asked.body).unwrap();
+            let made = a_role(wanted.name.as_str(), &wanted.switches);
+            self.roles.push(made.clone());
+            return (201, serde_json::to_string(&made).unwrap());
+        }
         let path: Vec<&str> = asked.path.split('/').collect();
         let id: RoleId = path[path.len() - 1].parse().unwrap();
         if let ["members", user, "roles", _] = path[4..] {
@@ -214,6 +222,31 @@ fn deleting_a_role_leaves_the_one_you_opened_since(cx: &mut TestAppContext) {
     assert_eq!(going.says().0, ["Helper is deleted."]);
     let gone = |p: &RolesPage| p.roles().iter().all(|r| r.id != helper);
     assert!((going.page.page).read_with(going.page.cx, |p, _| gone(p)));
+}
+
+/// It's made from scratch, and opens with its name to type over, unless you went back.
+#[gpui::test]
+fn a_new_role_opens_once_its_made_unless_you_went_back(cx: &mut TestAppContext) {
+    let mut going = going_on(cx);
+    for went_back in [false, true] {
+        going.page.update(|p, cx| {
+            p.show_starting(cx);
+            let mut starts = starting::offered(p.standing);
+            let from_scratch = starts.next().unwrap().request(p.roles());
+            p.make(from_scratch, cx);
+            if went_back {
+                p.go_back(cx);
+            }
+        });
+        going.answer(1);
+        let open = going.page.page.read_with(going.page.cx, |p, _| {
+            p.open_role().map(|r| (r.name.clone(), r.switches.clone()))
+        });
+        let made = ("New role".to_owned(), Some(Vec::new()));
+        assert_eq!(open, (!went_back).then_some(made));
+    }
+    let names = |p: &RolesPage| p.roles().iter().any(|r| r.name == "New role 2");
+    assert!(going.page.page.read_with(going.page.cx, |p, _| names(p)));
 }
 
 #[gpui::test]

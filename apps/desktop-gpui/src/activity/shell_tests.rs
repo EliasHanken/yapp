@@ -383,6 +383,12 @@ fn a_request_opens_its_page_with_the_way_back_over_it(cx: &mut TestAppContext) {
     o.click("back-to-activity");
     assert!(o.read(|s| s.activity_open() && !s.requests_open()));
     assert!(o.on().contains("Ola wants to be friends"));
+
+    // By the key shown there, too.
+    o.press("enter");
+    let key = o.cx.update(|_, cx| crate::back_key::here(cx));
+    o.press(&key);
+    assert!(o.read(|s| s.activity_open() && !s.requests_open()));
 }
 
 #[gpui::test]

@@ -20,6 +20,7 @@ mod app_widgets;
 mod appearance;
 mod attachments;
 mod avatar;
+mod back_key;
 mod bench;
 mod blocking;
 mod bridge;
@@ -452,8 +453,6 @@ fn bind_keys(cx: &mut App) {
             catching_up::MarkOpenRead,
             shell,
         ),
-        KeyBinding::new("cmd-[", BackToActivity, shell),
-        KeyBinding::new("ctrl-[", BackToActivity, shell),
         KeyBinding::new("cmd-shift-f", watch_and_talk::ToggleOnlyPicture, shell),
         KeyBinding::new("ctrl-shift-f", watch_and_talk::ToggleOnlyPicture, shell),
         KeyBinding::new("cmd-z", UndoToast, shell),
@@ -484,4 +483,5 @@ fn bind_keys(cx: &mut App) {
     }
     keys.extend(composer_palette::bindings());
     cx.bind_keys(keys);
+    back_key::bind(BackToActivity, "Shell", cx);
 }
