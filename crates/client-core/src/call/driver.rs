@@ -487,6 +487,8 @@ impl Driver {
                             tracing::info!(?end, "the camera ended by itself");
                             self.stop_camera(end.into());
                         }
+                        // Nothing asks for one yet (fast voice slice 7b).
+                        Some(CallEvent::Direct(..)) => {}
                         Some(CallEvent::Ended(why)) => {
                             tracing::info!(?why, "the call ended; connecting again if still seated");
                             self.call_ended().await;

@@ -1,0 +1,546 @@
+//! Two devices in this process, connected directly over this computer's own network, and
+//! a stand-in for the media server's copy of the voice: a second connection between them.
+//! No media server and no sound card: what is played is what libwebrtc's mixer gets.
+//! With a real media server: tests/direct.rs.
+
+#[path = "../../tests/support/wire.rs"]
+mod wire;
+
+use livekit::rtc_engine::lk_runtime::LkRuntime;
+use livekit::webrtc::audio_source::AudioSourceOptions;
+use livekit::webrtc::audio_source::native::NativeAudioSource;
+use livekit::webrtc::media_stream_track::MediaStreamTrack;
+use livekit::webrtc::native::playout_processing::OnlyProcessed;
+use livekit::webrtc::peer_connection::{AnswerOptions, OfferOptions, PeerConnection};
+use livekit::webrtc::peer_connection_factory::RtcConfiguration;
+use livekit::webrtc::stats::RtcStats;
+use tokio::sync::mpsc;
+
+use super::*;
+use crate::headless::{self, Headless, Pace, SAMPLE_RATE};
+use crate::noise::CaptureNoise;
+use wire::Wire;
+
+/// How long anything may take on a busy machine.
+const T: Duration = Duration::from_secs(20);
+/// Louder than this is the tone, which is at 8000: not noise, nor the start of a fade.
+const LOUD: u16 = 1_000;
+const TRY: DirectTry = DirectTry(1);
+/// In a change both ways are heard for so many rounds of the mixer at most: one fades in,
+/// and the other out, in the same round or, if it was asked first, in the next.
+const OVERLAP: usize = 2;
+
+/// A frame as the mixer got it.
+#[derive(Debug, Clone, Copy)]
+struct Played {
+    way: Way,
+    loud: bool,
+}
+
+/// Ada, who says a steady tone, and bob, who hears her.
+struct Call {
+    ada: Direct,
+    bob: Direct,
+    /// Ada's track in the media server's room.
+    ada_track: LocalAudioTrack,
+    /// What bob's speakers get of ada.
+    played: Arc<Mutex<Vec<Played>>>,
+    ada_news: mpsc::UnboundedReceiver<CallEvent>,
+    bob_news: mpsc::UnboundedReceiver<CallEvent>,
+    wire: Wire,
+    talking: JoinHandle<()>,
+    relay: [PeerConnection; 2],
+    /// Held as the room holds it: its gate goes with it.
+    _relayed: RtcAudioTrack,
+}
+
+/// `from`'s addresses, passed on to `to`.
+fn trickle(from: &PeerConnection, to: &PeerConnection) {
+    let to = to.clone();
+    let (tx, mut found) = mpsc::unbounded_channel();
+    from.on_ice_candidate(Some(Box::new(move |c| drop(tx.send(c)))));
+    tokio::spawn(async move {
+        // Once both know each other.
+        while to.current_remote_description().is_none() {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        while let Some(candidate) = found.recv().await {
+            let _ = to.add_ice_candidate(candidate).await;
+        }
+    });
+}
+
+/// Sends `track` over a connection of its own, and gives back what arrives.
+async fn relayed(track: &LocalAudioTrack) -> (RtcAudioTrack, [PeerConnection; 2]) {
+    let runtime = LkRuntime::instance();
+    let peer = || {
+        let factory = runtime.pc_factory();
+        factory
+            .create_peer_connection(RtcConfiguration::default())
+            .unwrap()
+    };
+    let (from, to) = (peer(), peer());
+    trickle(&from, &to);
+    trickle(&to, &from);
+    let (tx, mut tracks) = mpsc::unbounded_channel();
+    to.on_track(Some(Box::new(move |event| drop(tx.send(event.track)))));
+    from.add_track(track.rtc_track().into(), &["room"]).unwrap();
+    let offer = from.create_offer(OfferOptions::default()).await.unwrap();
+    from.set_local_description(offer.clone()).await.unwrap();
+    to.set_remote_description(offer).await.unwrap();
+    let answer = to.create_answer(AnswerOptions::default()).await.unwrap();
+    to.set_local_description(answer.clone()).await.unwrap();
+    from.set_remote_description(answer).await.unwrap();
+    let arrived = tokio::time::timeout(T, tracks.recv()).await.unwrap();
+    let Some(MediaStreamTrack::Audio(track)) = arrived else {
+        panic!("a voice arrives");
+    };
+    (track, [from, to])
+}
+
+fn side(source: &NativeAudioSource) -> (Direct, mpsc::UnboundedReceiver<CallEvent>) {
+    let (events, news) = CallEvents::channel();
+    let source = RtcAudioSource::Native(source.clone());
+    let direct = Direct::new(Beside {
+        source,
+        voices: Arc::default(),
+        own_volumes: Arc::new(OwnVolumes::new(false)),
+        hear: None,
+        set_chain: None,
+        events,
+    });
+    direct.send(true);
+    (direct, news)
+}
+
+impl Call {
+    /// Bob hears ada through the media server.
+    async fn new() -> Call {
+        let microphone =
+            || NativeAudioSource::new(AudioSourceOptions::default(), SAMPLE_RATE, 1, 100);
+        let (hers, his) = (microphone(), microphone());
+        let ((ada, ada_news), (bob, bob_news)) = (side(&hers), side(&his));
+        let ada_track =
+            LocalAudioTrack::create_audio_track("microphone", RtcAudioSource::Native(hers.clone()));
+        let (unchanged, _) = CaptureNoise::new(false);
+        let talking = headless::speak(hers, Headless::tone(440.0), Pace::Queued, unchanged);
+        let (track, relay) = relayed(&ada_track).await;
+        ada.joined("bob");
+        bob.joined("ada");
+        bob.relayed("ada", &track, bob.0.call.own_volumes.plays_at("ada"));
+        let played = Arc::new(Mutex::new(Vec::new()));
+        bob.tap("ada", {
+            let played = played.clone();
+            Arc::new(move |way: Way, samples: &[i16], _: usize| {
+                let loud = samples.iter().any(|s| s.unsigned_abs() > LOUD);
+                played.lock().unwrap().push(Played { way, loud });
+            })
+        });
+        let call = Call {
+            ada,
+            bob,
+            ada_track,
+            played,
+            ada_news,
+            bob_news,
+            wire: Wire::default(),
+            talking,
+            relay,
+            _relayed: track,
+        };
+        call.plays(Way::Relay).await;
+        call
+    }
+
+    /// They connect directly.
+    async fn connect(&mut self) {
+        let offer = self.ada.offer(TRY, "bob").await.unwrap();
+        let offer = self.wire.plug(0, &offer).await;
+        let answer = self.bob.answer(TRY, "ada", offer).await.unwrap();
+        let answer = self.wire.plug(1, &answer).await;
+        self.ada.accept(TRY, answer).await.unwrap();
+        assert_eq!(news(&mut self.bob_news).await, DirectNews::Works);
+        assert_eq!(news(&mut self.ada_news).await, DirectNews::Works);
+    }
+
+    async fn connected() -> Call {
+        let mut call = Call::new().await;
+        call.connect().await;
+        call
+    }
+
+    /// Waits until bob's speakers get her by `way`, and by that one only.
+    async fn plays(&self, way: Way) {
+        self.heard(|round| {
+            // The one it's played by brings something, and the other nothing.
+            round.iter().any(|p| p.loud) && round.iter().all(|p| p.loud == (p.way == way))
+        })
+        .await;
+    }
+
+    async fn is_silent(&self) {
+        self.heard(|round| round.iter().all(|p| !p.loud)).await;
+    }
+
+    /// Waits until ten rounds of the mixer in a row are as `is` says.
+    async fn heard(&self, is: impl Fn(&[Played]) -> bool) {
+        let waited = async {
+            loop {
+                let rounds = rounds(&self.played.lock().unwrap());
+                if rounds.len() > 11 && rounds.iter().rev().skip(1).take(10).all(|r| is(r)) {
+                    return;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        };
+        let waited = tokio::time::timeout(T, waited).await;
+        assert!(waited.is_ok(), "{}", self.shown());
+    }
+
+    /// The last second of what bob's speakers got, a word for each round: `R` and `D` for
+    /// what came by the relay and directly, small where it was silent.
+    fn shown(&self) -> String {
+        let rounds = rounds(&self.played.lock().unwrap());
+        let last = rounds.len().saturating_sub(100);
+        let shown = |round: &Vec<Played>| -> String {
+            let letter = |p: &Played| match (p.way, p.loud) {
+                (Way::Relay, true) => 'R',
+                (Way::Relay, false) => 'r',
+                (Way::Direct, true) => 'D',
+                (Way::Direct, false) => 'd',
+            };
+            round.iter().map(letter).collect()
+        };
+        let works = self.bob.lock().current.as_ref().map(|live| live.works);
+        let rounds: Vec<String> = rounds[last..].iter().map(shown).collect();
+        format!("works: {works:?}, {}", rounds.join(" "))
+    }
+
+    /// The longest silence, and how often both ways were heard at once, in rounds of the
+    /// mixer (10 ms each), since this was last asked.
+    fn silent_and_double(&self) -> (usize, usize) {
+        let played = std::mem::take(&mut *self.played.lock().unwrap());
+        let rounds = rounds(&played);
+        let loud = |round: &[Played]| round.iter().filter(|p| p.loud).count();
+        let silent = rounds.chunk_by(|a, b| (loud(a) == 0) == (loud(b) == 0));
+        let silent = silent.filter(|run| loud(&run[0]) == 0).map(<[_]>::len);
+        let double = rounds.iter().filter(|round| loud(round) > 1).count();
+        (silent.max().unwrap_or(0), double)
+    }
+
+    fn end(self) {
+        self.talking.abort();
+        self.ada.stop();
+        self.bob.stop();
+        self.relay.iter().for_each(PeerConnection::close);
+    }
+}
+
+/// What the mixer got, by its rounds: it asks each stream once in each.
+fn rounds(played: &[Played]) -> Vec<Vec<Played>> {
+    let mut rounds: Vec<Vec<Played>> = Vec::new();
+    for &frame in played {
+        match rounds.last_mut() {
+            Some(round) if round.iter().all(|p| p.way != frame.way) => round.push(frame),
+            _ => rounds.push(vec![frame]),
+        }
+    }
+    rounds
+}
+
+async fn news(from: &mut mpsc::UnboundedReceiver<CallEvent>) -> DirectNews {
+    match tokio::time::timeout(T, from.recv()).await.unwrap().unwrap() {
+        CallEvent::Direct(TRY, news) => news,
+        other => panic!("{other:?}"),
+    }
+}
+
+/// The plan's checks before building on it: a second track of the same microphone sends
+/// while the first is muted, and what comes to a connection of our own is played by the
+/// same mixer as the room's.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_track_of_its_own_goes_on_while_the_rooms_is_muted_and_the_other_way_round() {
+    let call = Call::connected().await;
+    call.ada_track.mute();
+    call.is_silent().await;
+    call.bob.listen(TRY, true);
+    call.plays(Way::Direct).await;
+
+    call.ada_track.unmute();
+    call.ada.send(false);
+    call.is_silent().await;
+    call.bob.listen(TRY, false);
+    call.plays(Way::Relay).await;
+    call.end();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn going_direct_and_back_is_never_silent_and_overlaps_for_20_ms_at_most() {
+    let call = Call::connected().await;
+    call.silent_and_double();
+    for (directly, way) in [(true, Way::Direct), (false, Way::Relay)] {
+        call.bob.listen(TRY, directly);
+        call.plays(way).await;
+        let (silent, double) = call.silent_and_double();
+        assert_eq!(silent, 0, "{way:?}");
+        assert!(double <= OVERLAP, "{way:?}: {double} rounds of both");
+    }
+    call.end();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_path_cut_in_mid_sentence_gives_way_to_the_relay_and_comes_back() {
+    let mut call = Call::connected().await;
+    call.bob.listen(TRY, true);
+    call.plays(Way::Direct).await;
+    call.silent_and_double();
+    let cut = Instant::now();
+    call.wire.cut(true);
+    assert_eq!(news(&mut call.bob_news).await, DirectNews::Quiet);
+    let noticed = cut.elapsed();
+    call.plays(Way::Relay).await;
+    let (silent, double) = call.silent_and_double();
+    eprintln!("cut: noticed after {noticed:?}, silent for {silent} frames, double for {double}");
+    assert!(silent <= 10, "silent for {silent} frames of 10 ms");
+    assert!(double <= OVERLAP);
+
+    call.wire.cut(false);
+    assert_eq!(news(&mut call.bob_news).await, DirectNews::Works);
+    call.plays(Way::Relay).await;
+    call.bob.listen(TRY, true);
+    call.plays(Way::Direct).await;
+    call.end();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn one_side_ending_it_leaves_the_other_no_gap() {
+    let mut call = Call::connected().await;
+    call.bob.listen(TRY, true);
+    call.plays(Way::Direct).await;
+    call.silent_and_double();
+    call.ada.close();
+    assert_eq!(news(&mut call.bob_news).await, DirectNews::Over);
+    call.plays(Way::Relay).await;
+    let (silent, double) = call.silent_and_double();
+    assert_eq!(silent, 0);
+    assert!(double <= OVERLAP);
+    // It's over: there's nothing to listen to.
+    call.bob.listen(TRY, true);
+    call.plays(Way::Relay).await;
+    call.end();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn nothing_is_heard_directly_of_who_isnt_in_the_room() {
+    let mut call = Call::connected().await;
+    call.bob.listen(TRY, true);
+    call.plays(Way::Direct).await;
+    // The media server goes on for the test's sake: only the direct way may stop here.
+    call.ada_track.mute();
+    call.bob.gone("ada");
+    assert_eq!(news(&mut call.bob_news).await, DirectNews::Over);
+    call.is_silent().await;
+    call.end();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn while_the_room_connects_again_the_direct_way_goes_on() {
+    let mut call = Call::connected().await;
+    call.bob.listen(TRY, true);
+    call.plays(Way::Direct).await;
+    call.bob.reconnecting();
+    call.bob.gone("ada");
+    call.plays(Way::Direct).await;
+    call.bob.reconnected(&[Present {
+        identity: "ada".into(),
+        microphone: true,
+    }]);
+    call.plays(Way::Direct).await;
+    // Back without her: she may not be heard any more.
+    call.ada_track.mute();
+    call.bob.reconnecting();
+    call.bob.reconnected(&[]);
+    assert_eq!(news(&mut call.bob_news).await, DirectNews::Over);
+    call.is_silent().await;
+    call.end();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn deafened_or_silenced_nothing_comes_or_goes_directly() {
+    let mut call = Call::connected().await;
+    call.bob.listen(TRY, true);
+    call.plays(Way::Direct).await;
+    call.bob.deafen(true);
+    call.is_silent().await;
+    call.bob.deafen(false);
+    call.plays(Way::Direct).await;
+
+    call.ada_track.mute();
+    call.ada.may_speak(false);
+    // Unmuting doesn't bring it back, on what is left of it either.
+    call.ada.send(true);
+    assert_eq!(news(&mut call.ada_news).await, DirectNews::Over);
+    assert_eq!(news(&mut call.bob_news).await, DirectNews::Over);
+    call.is_silent().await;
+    let refused = call.ada.offer(DirectTry(2), "bob").await;
+    assert!(refused.is_err(), "{refused:?}");
+    call.end();
+}
+
+/// A try's offer and answer hold this device's addresses.
+#[tokio::test(flavor = "multi_thread")]
+async fn who_isnt_in_the_call_gets_no_address() {
+    let call = Call::new().await;
+    let offer = call.ada.offer(TRY, "bob").await.unwrap();
+    assert!(call.ada.offer(TRY, "nobody").await.is_err());
+    let answer = call.bob.answer(TRY, "nobody", offer.clone()).await;
+    assert!(answer.is_err());
+    // Nor does anyone while the room can't say who is in it.
+    call.bob.reconnecting();
+    assert!(call.bob.answer(TRY, "ada", offer).await.is_err());
+    call.end();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn who_leaves_while_an_offer_is_made_doesnt_get_it() {
+    let call = Call::new().await;
+    let offer = call.ada.offer(TRY, "bob");
+    let (offered, ()) = tokio::join!(offer, async { call.ada.left("bob") });
+    assert!(offered.is_err());
+    call.end();
+}
+
+/// Bob's microphone was never in ada's room here.
+#[tokio::test(flavor = "multi_thread")]
+async fn it_ends_when_someone_leaves_who_had_no_microphone() {
+    let mut call = Call::connected().await;
+    call.ada.left("bob");
+    assert_eq!(news(&mut call.ada_news).await, DirectNews::Over);
+    call.end();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn it_ends_when_the_room_comes_back_without_someone_who_had_no_microphone() {
+    let mut call = Call::connected().await;
+    call.ada.reconnecting();
+    call.ada.reconnected(&[]);
+    assert_eq!(news(&mut call.ada_news).await, DirectNews::Over);
+    call.end();
+}
+
+/// Ada's app announces another source than the one it sends.
+async fn announcing_another_source() -> Call {
+    let call = Call::new().await;
+    let offer = call.ada.offer(TRY, "bob").await.unwrap();
+    let source = offer.split("a=ssrc:").nth(1).unwrap();
+    let source = source.split(' ').next().unwrap();
+    let other = source.parse::<u32>().unwrap() ^ 1;
+    let offer = offer.replace(&format!("a=ssrc:{source}"), &format!("a=ssrc:{other}"));
+    let answer = call.bob.answer(TRY, "ada", offer).await.unwrap();
+    call.ada.accept(TRY, answer).await.unwrap();
+    call
+}
+
+/// libwebrtc plays what nobody announced, and no gate is on it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_source_nobody_announced_isnt_played() {
+    let before = OnlyProcessed::silenced();
+    let call = announcing_another_source().await;
+    let silenced = async {
+        while OnlyProcessed::silenced() == before {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    };
+    let silenced = tokio::time::timeout(T, silenced).await;
+    assert!(silenced.is_ok(), "it came, and was silenced");
+    call.end();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_source_nobody_announced_ends_the_connection() {
+    let mut call = announcing_another_source().await;
+    while news(&mut call.bob_news).await != DirectNews::Over {}
+    call.end();
+}
+
+/// The volume you chose for someone goes for both ways.
+#[tokio::test(flavor = "multi_thread")]
+async fn someone_you_muted_for_yourself_is_silent_directly_too() {
+    let call = Call::connected().await;
+    call.bob.listen(TRY, true);
+    call.plays(Way::Direct).await;
+    let own = call.bob.0.call.own_volumes.plays_at("ada");
+    own.store(0, Ordering::Relaxed);
+    call.is_silent().await;
+    own.store(100, Ordering::Relaxed);
+    call.plays(Way::Direct).await;
+    call.end();
+}
+
+/// As through the media server: RED around Opus at 64 kbit/s, and next to nothing sent
+/// in a pause. And one voice comes, no more.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_voice_goes_out_as_it_does_through_the_media_server() {
+    let call = Call::connected().await;
+    let path = call.ada.lock().current.as_ref().unwrap().path.clone();
+    let sent = || async {
+        let stats = path.stats().await;
+        let bytes = stats.iter().find_map(|s| match s {
+            RtcStats::OutboundRtp(out) => Some(out.sent.bytes_sent),
+            _ => None,
+        });
+        bytes.unwrap()
+    };
+    let kilobits = |bytes: u64, over: Duration| bytes as f64 * 8.0 / 1_000.0 / over.as_secs_f64();
+    let before = sent().await;
+    let from = Instant::now();
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    let talking = kilobits(sent().await - before, from.elapsed());
+    call.ada.send(false);
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    let (before, from) = (sent().await, Instant::now());
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    let muted = kilobits(sent().await - before, from.elapsed());
+    eprintln!("direct: {talking:.0} kbit/s talking, {muted:.0} muted");
+    // Each packet twice (RED: the stats only name the Opus inside it), at 64 at most.
+    assert!((100.0..=140.0).contains(&talking), "{talking}");
+    assert!(muted < 10.0, "{muted}");
+    assert!(!path.has_strangers().await);
+    drop(path);
+    call.end();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn what_makes_no_sense_is_refused_without_a_word_of_it() {
+    let call = Call::new().await;
+    let offer = call.ada.offer(TRY, "bob").await.unwrap();
+    for bad in [
+        "",
+        "hello",
+        offer
+            .replace("a=fingerprint:", "a=fingerprint:192.0.2.7")
+            .as_str(),
+    ] {
+        let refused = call.bob.answer(TRY, "ada", bad.to_owned()).await;
+        let said = refused.expect_err("refused").to_string();
+        assert!(!said.contains("192.0.2.7"), "{said}");
+    }
+    // An answer to a try given up, and one that isn't an answer.
+    let late = call.ada.accept(DirectTry(0), offer.clone()).await;
+    assert!(late.is_err());
+    assert!(call.ada.accept(TRY, offer).await.is_err());
+    // The call goes on.
+    call.plays(Way::Relay).await;
+    call.end();
+}
+
+/// An address of this device leaves it in what `offer` gives back, and that's given to
+/// nobody once the try was given up.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_offer_given_up_meanwhile_isnt_handed_out() {
+    let call = Call::new().await;
+    let offer = call.ada.offer(TRY, "bob");
+    let (offered, ()) = tokio::join!(offer, async { call.ada.close() });
+    assert!(offered.is_err());
+    call.end();
+}

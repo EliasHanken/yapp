@@ -1,0 +1,67 @@
+//! A direct connection beside the call (fast voice slices 7a and 7b,
+//! docs/plans/2026-12-20-fast-voice.md "Direct 1:1 calls"): in a call between two people,
+//! their devices may also connect straight to each other. The call itself stays where it
+//! is: everyone sends their voice both ways, and each listener picks the one they hear.
+//!
+//! This is the engine's side of it, [`DirectWay`]: it makes the connection, and changes
+//! what is heard without a gap. Whether to connect at all, and with whom, isn't its to
+//! decide.
+
+use super::{BoxFuture, CallError};
+
+/// One try at a direct connection, counted within a call by client-core.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct DirectTry(pub u64);
+
+/// What became of a direct connection.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DirectNews {
+    /// What they send arrives steadily: it can be listened to ([`DirectWay::listen`]).
+    Works,
+    /// Nothing arrives, or no sound where the media server has some. The engine has gone
+    /// back to the media server's copy by itself, and stays there until told otherwise.
+    /// [`DirectNews::Works`] follows if it comes back.
+    Quiet,
+    /// It's gone, and won't come back.
+    Over,
+}
+
+/// Direct connections in a call that is up, one at a time. From the moment one is made,
+/// your microphone goes both ways, muted and unmuted as one.
+///
+/// Whatever happens here, the call goes on: the media server's copy is always there to
+/// go back to, playing silently.
+pub trait DirectWay: Send + Sync {
+    /// Begin `the_try` with `identity`, the media server's name for the other person, in
+    /// place of any before it, and give back what to send them. It holds this device's
+    /// network addresses: only for someone who may have them.
+    fn offer(
+        &self,
+        the_try: DirectTry,
+        identity: &str,
+    ) -> BoxFuture<'static, Result<String, CallError>>;
+
+    /// Begin `the_try` with `identity` from what they offered, in place of any before it,
+    /// and give back the answer. It holds addresses, as an offer does.
+    fn answer(
+        &self,
+        the_try: DirectTry,
+        identity: &str,
+        offer: String,
+    ) -> BoxFuture<'static, Result<String, CallError>>;
+
+    /// They answered the offer of `the_try`.
+    fn accept(
+        &self,
+        the_try: DirectTry,
+        answer: String,
+    ) -> BoxFuture<'static, Result<(), CallError>>;
+
+    /// Listen to them directly in `the_try`, or through the media server. The change waits
+    /// for a pause in what they say, for a few seconds at most, and the way left is only
+    /// silenced once the other one plays.
+    fn listen(&self, the_try: DirectTry, directly: bool);
+
+    /// End the direct connection, if there is one: back to the media server's copy first.
+    fn close(&self);
+}

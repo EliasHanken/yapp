@@ -31,6 +31,7 @@ mod camera_preview;
 mod camera_settings;
 mod delay;
 mod devices;
+mod direct;
 mod driver;
 mod effects;
 mod even_voices;
@@ -72,6 +73,7 @@ pub use devices::{
     AudioDevice, AudioDeviceId, AudioDeviceLists, AudioDevices, ChosenDevice, DeviceChoice,
     DeviceKind, DeviceSelection, find_device,
 };
+pub use direct::{DirectNews, DirectTry, DirectWay};
 pub(crate) use driver::run;
 pub use effects::{
     BACKGROUND_SIZE, BackgroundPicture, BlurStrength, BuiltinBackground, CameraEffect,
@@ -210,7 +212,13 @@ pub trait Call: Send {
     /// ([`CallEvent::Microphone`] says how that goes). Fine if it is.
     fn bring_microphone_back(&self) {}
 
-    /// Leave the room and release the microphone and speakers. Stops any share.
+    /// Direct connections beside this call, if the engine makes them. None by default.
+    fn direct(&self) -> Option<Arc<dyn DirectWay>> {
+        None
+    }
+
+    /// Leave the room and release the microphone and speakers. Stops any share, and ends
+    /// any direct connection.
     fn hang_up(self: Box<Self>) -> BoxFuture<'static, ()>;
 
     /// Capture `target` and send it into the call as a screen share, in place of
@@ -391,6 +399,8 @@ pub enum CallEvent {
     /// Why your camera's effect isn't running as chosen (`None`: it is again), as it
     /// changes. Your camera stays on.
     CameraEffect(Option<CameraEffectFallback>),
+    /// What became of the direct connection of that try ([`Call::direct`]).
+    Direct(DirectTry, DirectNews),
 }
 
 /// Someone speaking, as the engine names them: for our rooms the identity is a user id.
@@ -446,6 +456,9 @@ pub enum CallError {
     /// The camera couldn't be sent: opening or publishing failed, or the engine can't.
     #[error("{0}")]
     Camera(String),
+    /// No direct connection came of it; the call goes on without.
+    #[error("couldn't connect directly: {0}")]
+    Direct(String),
     /// The system doesn't let this app use the camera.
     #[error("this app may not use the camera")]
     CameraDenied,

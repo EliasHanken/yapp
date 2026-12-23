@@ -32,7 +32,7 @@ use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 
-use livekit::prelude::{RemoteAudioTrack, TrackSource};
+use livekit::prelude::TrackSource;
 use livekit::webrtc::native::playout_processing::PlayoutProcessor;
 
 use leveller::Leveller;
@@ -77,16 +77,10 @@ impl EvenVoices {
         }
     }
 
-    /// Evens out `track`, the voice of `identity`, from its next frame until it is
-    /// dropped, and then plays it at `own` percent, as that changes.
-    pub(crate) fn follow(&self, identity: &str, track: &RemoteAudioTrack, own: Arc<AtomicU8>) {
-        track
-            .rtc_track()
-            .set_playout_processor(Box::new(self.voice(identity, own)));
-    }
-
-    /// The voice of `identity`, going on from what was learned of it.
-    fn voice(&self, identity: &str, own: Arc<AtomicU8>) -> Voice {
+    /// Evens out the voice of `identity`, going on from what was learned of it, and then
+    /// plays it at `own` percent, as that changes: for the track that carries it
+    /// ([`crate::direct::Direct`] puts it there).
+    pub(crate) fn voice(&self, identity: &str, own: Arc<AtomicU8>) -> Voice {
         let leveller = self
             .lock()
             .people
@@ -106,7 +100,7 @@ impl EvenVoices {
 }
 
 /// One track of someone's voice, on the playout thread.
-struct Voice {
+pub(crate) struct Voice {
     on: Arc<AtomicBool>,
     /// Shared with the same person's next track, not with another thread at work: only
     /// the playout thread ever locks it, so it never waits.

@@ -159,6 +159,11 @@ impl OwnVolumes {
         state.person(identity).plays_at.clone()
     }
 
+    /// What the voice of `identity` plays at, however it arrives.
+    pub(crate) fn plays_at(&self, identity: &str) -> Arc<AtomicU8> {
+        self.lock().person(identity).plays_at.clone()
+    }
+
     fn follow(&self, room: &Room, identity: &str) {
         let state = self.lock();
         if let Some(person) = named(room, identity) {

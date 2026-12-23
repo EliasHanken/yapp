@@ -1,0 +1,368 @@
+//! One direct connection: your voice to them, theirs to you, and a beat both ways
+//! ([`pulse`](super::pulse)).
+//!
+//! A peer connection of its own, beside the room's. Your voice is a second track of the
+//! same microphone: the room's is muted by the SDK's doing, and this one by ours. The two
+//! sides exchange one offer and one answer, complete with addresses, and each is cut down
+//! to what it should hold ([`sdp`](super::sdp)). There is no STUN and no TURN server: it
+//! connects over a network both are on, or not at all.
+
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::{Duration, Instant};
+
+use livekit::prelude::{LocalAudioTrack, RtcAudioSource};
+use livekit::rtc_engine::lk_runtime::LkRuntime;
+use livekit::webrtc::audio_track::RtcAudioTrack;
+use livekit::webrtc::data_channel::{DataChannel, DataChannelInit};
+use livekit::webrtc::native::playout_processing::OnlyProcessed;
+use livekit::webrtc::peer_connection::{
+    AnswerOptions, IceGatheringState, OfferOptions, PeerConnection, PeerConnectionState,
+};
+use livekit::webrtc::peer_connection_factory::{ContinualGatheringPolicy, RtcConfiguration};
+use livekit::webrtc::session_description::{SdpType, SessionDescription};
+use livekit::webrtc::stats::RtcStats;
+use livekit::webrtc::{MediaType, RtcError};
+use tokio::sync::mpsc;
+use tokio::task::JoinHandle;
+use yapp_client_core::call::CallError;
+
+use super::gate::Gate;
+use super::sdp::{self, Addresses, Unusable};
+use crate::call::VOICE_BITRATE;
+use crate::headless::{self, Hear};
+
+/// A device knows its own addresses at once; one network that doesn't answer isn't waited
+/// for longer.
+const GATHERING: Duration = Duration::from_secs(2);
+
+/// What the data channel carries: that this side is there, or that it's leaving.
+const HERE: &[u8] = b"+";
+const LEAVING: &[u8] = b"-";
+
+pub(super) struct Path {
+    peer: PeerConnection,
+    ours: LocalAudioTrack,
+    /// Held for the gate on it, which goes with it.
+    _theirs: RtcAudioTrack,
+    /// Headless only: hands what they say to the call's `hear`.
+    ear: Option<JoinHandle<()>>,
+    beats: DataChannel,
+    heard: Arc<Heard>,
+    /// The source their voice comes from, once they said (its SSRC).
+    announced: Mutex<Option<u32>>,
+    /// libwebrtc plays what comes without having been announced, too: not while this is up.
+    _only_processed: OnlyProcessed,
+    /// This device's addresses as they're found, then `None`. For the one description.
+    found: Mutex<Option<mpsc::UnboundedReceiver<Option<String>>>>,
+}
+
+/// What came over the data channel.
+#[derive(Default)]
+struct Heard {
+    last_beat: Mutex<Option<Instant>>,
+    leaving: AtomicBool,
+}
+
+impl Path {
+    /// A connection that sends `source`, if you're to `send`, and plays what comes through
+    /// `gate`. It finds no addresses and connects to nothing yet.
+    pub(super) fn new(
+        source: RtcAudioSource,
+        send: bool,
+        gate: Gate,
+        ear: Option<(String, Hear)>,
+    ) -> Result<Path, CallError> {
+        let runtime = LkRuntime::instance();
+        let factory = runtime.pc_factory();
+        let mut config = RtcConfiguration::default();
+        config.continual_gathering_policy = ContinualGatheringPolicy::GatherOnce;
+        config.audio_jitter_buffer_fast_accelerate = crate::neteq::tuning();
+        let peer = factory
+            .create_peer_connection(config)
+            .map_err(|_| failed("no connection could be made"))?;
+        let found = addresses_of(&peer);
+
+        // Muted before it's added, so it never sends a sound it shouldn't.
+        let ours = LocalAudioTrack::create_audio_track("microphone", source);
+        turn(&ours, send);
+        peer.add_track(ours.rtc_track().into(), &["direct"])
+            .map_err(|_| failed("it took no microphone"))?;
+        let transceiver = (peer.transceivers().into_iter().next())
+            .ok_or_else(|| failed("it has no place for a voice"))?;
+        // As through the media server: RED first (each packet also carries the one before,
+        // so a single lost one is recovered), around Opus.
+        let mut codecs = factory
+            .get_rtp_receiver_capabilities(MediaType::Audio)
+            .codecs;
+        let place = |mime: &str| {
+            ["audio/red", "audio/opus"]
+                .iter()
+                .position(|codec| codec.eq_ignore_ascii_case(mime))
+        };
+        codecs.retain(|codec| place(&codec.mime_type).is_some());
+        codecs.sort_by_key(|codec| place(&codec.mime_type));
+        transceiver
+            .set_codec_preferences(codecs)
+            .map_err(|_| failed("it takes no voice codec"))?;
+
+        // On theirs before anything can come.
+        let theirs = match transceiver.receiver().track() {
+            Some(livekit::webrtc::media_stream_track::MediaStreamTrack::Audio(track)) => track,
+            _ => return Err(failed("it plays no voice")),
+        };
+        theirs.set_playout_processor(Box::new(gate));
+        let ear = ear.map(|(who, hear)| headless::listen(theirs.clone(), who, hear));
+
+        // Both sides open it by the same number, and a late beat is worth nothing.
+        let beats = DataChannelInit {
+            ordered: false,
+            max_retransmits: Some(0),
+            negotiated: true,
+            id: 0,
+            ..DataChannelInit::default()
+        };
+        let beats = peer
+            .create_data_channel("beats", beats)
+            .map_err(|_| failed("it has no data channel"))?;
+        let heard = Arc::new(Heard::default());
+        beats.on_message(Some(Box::new({
+            let heard = heard.clone();
+            move |message| {
+                if message.data == LEAVING {
+                    heard.leaving.store(true, Ordering::SeqCst);
+                } else {
+                    let mut last = lock(&heard.last_beat);
+                    *last = Some(Instant::now());
+                }
+            }
+        })));
+        Ok(Path {
+            peer,
+            ours,
+            _theirs: theirs,
+            ear,
+            beats,
+            heard,
+            announced: Mutex::new(None),
+            _only_processed: OnlyProcessed::new(),
+            found: Mutex::new(Some(found)),
+        })
+    }
+
+    /// What to send them, to begin.
+    pub(super) async fn offer(&self) -> Result<String, CallError> {
+        // Not the default, which would make it send only.
+        let both_ways = OfferOptions {
+            offer_to_receive_audio: None,
+            offer_to_receive_video: None,
+            ..OfferOptions::default()
+        };
+        let offer = (self.peer.create_offer(both_ways).await)
+            .map_err(|_| failed("it couldn't make an offer"))?;
+        self.describe(offer).await
+    }
+
+    /// What to send back for `offer`, whose addresses count towards `theirs`.
+    pub(super) async fn answer(
+        &self,
+        offer: &str,
+        theirs: &Mutex<Addresses>,
+    ) -> Result<String, CallError> {
+        self.take(offer, SdpType::Offer, theirs).await?;
+        let answer = (self.peer.create_answer(AnswerOptions::default()).await)
+            .map_err(|_| failed("it couldn't answer"))?;
+        let answer = self.describe(answer).await?;
+        self.limit_bitrate();
+        Ok(answer)
+    }
+
+    /// They answered.
+    pub(super) async fn accept(
+        &self,
+        answer: &str,
+        theirs: &Mutex<Addresses>,
+    ) -> Result<(), CallError> {
+        self.take(answer, SdpType::Answer, theirs).await?;
+        self.limit_bitrate();
+        Ok(())
+    }
+
+    /// Takes what they sent. An error never quotes it: it holds their addresses.
+    async fn take(
+        &self,
+        text: &str,
+        kind: SdpType,
+        theirs: &Mutex<Addresses>,
+    ) -> Result<(), CallError> {
+        let (text, source) = sdp::received(text, &mut lock(theirs)).map_err(unusable)?;
+        *lock(&self.announced) = Some(source);
+        let description = SessionDescription::parse(&text, kind)
+            .map_err(|_| failed("what they sent can't be read"))?;
+        (self.peer.set_remote_description(description).await)
+            .map_err(|_| failed("what they sent doesn't fit"))
+    }
+
+    /// Finds this device's addresses, and says it all in one.
+    async fn describe(&self, description: SessionDescription) -> Result<String, CallError> {
+        let text = description.to_string();
+        let found = lock(&self.found).take();
+        let mut found = found.ok_or_else(|| failed("it's described already"))?;
+        (self.peer.set_local_description(description).await)
+            .map_err(|_| failed("it doesn't take its own description"))?;
+        let mut candidates = Vec::new();
+        let all = async {
+            while let Some(Some(candidate)) = found.recv().await {
+                candidates.push(candidate);
+            }
+        };
+        // What was found by then will do.
+        let _ = tokio::time::timeout(GATHERING, all).await;
+        sdp::to_send(&text, &candidates).map_err(unusable)
+    }
+
+    /// Opus's ceiling, as through the media server.
+    fn limit_bitrate(&self) {
+        for sender in self.peer.senders() {
+            let mut parameters = sender.parameters();
+            for encoding in &mut parameters.encodings {
+                encoding.max_bitrate = Some(VOICE_BITRATE);
+            }
+            if sender.set_parameters(parameters).is_err() {
+                tracing::warn!("a direct connection didn't take the voice's bitrate");
+            }
+        }
+    }
+
+    pub(super) fn ours(&self) -> &LocalAudioTrack {
+        &self.ours
+    }
+
+    /// Sends your voice, or silence.
+    pub(super) fn send(&self, send: bool) {
+        turn(&self.ours, send);
+    }
+
+    pub(super) fn beat(&self) {
+        // Not open yet, or not any more: they'll notice.
+        let _ = self.beats.send(HERE, true);
+    }
+
+    /// Tells them this side is leaving, so they needn't find out.
+    pub(super) fn say_leaving(&self) {
+        let _ = self.beats.send(LEAVING, true);
+    }
+
+    pub(super) fn last_beat(&self) -> Option<Instant> {
+        *lock(&self.heard.last_beat)
+    }
+
+    /// Whether it won't come back: they're leaving, or nothing connects them any more.
+    pub(super) fn is_over(&self) -> bool {
+        use PeerConnectionState::{Closed, Failed};
+        self.heard.leaving.load(Ordering::SeqCst)
+            || matches!(self.peer.connection_state(), Closed | Failed)
+    }
+
+    /// Whether anything else comes than the one voice they said they'd send. It isn't
+    /// played ([`OnlyProcessed`]), but nobody who means well sends it.
+    pub(super) async fn has_strangers(&self) -> bool {
+        let announced = *lock(&self.announced);
+        has_strangers(self.peer.get_stats().await, announced)
+    }
+
+    #[cfg(test)]
+    pub(super) async fn stats(&self) -> Vec<RtcStats> {
+        self.peer.get_stats().await.unwrap_or_default()
+    }
+}
+
+impl Drop for Path {
+    fn drop(&mut self) {
+        if let Some(ear) = &self.ear {
+            ear.abort();
+        }
+        self.peer.close();
+    }
+}
+
+/// The addresses `peer` finds from here on, and then `None`.
+fn addresses_of(peer: &PeerConnection) -> mpsc::UnboundedReceiver<Option<String>> {
+    let (tx, found) = mpsc::unbounded_channel();
+    peer.on_ice_candidate(Some(Box::new({
+        let tx = tx.clone();
+        move |candidate| drop(tx.send(Some(candidate.candidate())))
+    })));
+    peer.on_ice_gathering_state_change(Some(Box::new(move |state| {
+        if state == IceGatheringState::Complete {
+            let _ = tx.send(None);
+        }
+    })));
+    found
+}
+
+/// Whether `stats` show a source other than the one they `announced`, or can't say.
+fn has_strangers(stats: Result<Vec<RtcStats>, RtcError>, announced: Option<u32>) -> bool {
+    let Ok(stats) = stats else {
+        return true;
+    };
+    stats.iter().any(|stats| match stats {
+        RtcStats::InboundRtp(inbound) => Some(inbound.stream.ssrc) != announced,
+        _ => false,
+    })
+}
+
+fn turn(track: &LocalAudioTrack, send: bool) {
+    if send {
+        track.enable();
+    } else {
+        track.disable();
+    }
+}
+
+fn failed(why: &str) -> CallError {
+    CallError::Direct(why.to_owned())
+}
+
+fn unusable(why: Unusable) -> CallError {
+    CallError::Direct(why.to_string())
+}
+
+fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+#[cfg(test)]
+mod tests {
+    use livekit::webrtc::RtcErrorType;
+    use livekit::webrtc::stats::InboundRtpStats;
+
+    use super::*;
+
+    fn comes_from(sources: &[u32]) -> Result<Vec<RtcStats>, RtcError> {
+        let inbound = |ssrc: &u32| {
+            let mut stats = InboundRtpStats::default();
+            stats.stream.ssrc = *ssrc;
+            RtcStats::InboundRtp(stats)
+        };
+        Ok(sources.iter().map(inbound).collect())
+    }
+
+    #[test]
+    fn whoever_wasnt_announced_is_a_stranger_alone_or_not() {
+        assert!(!has_strangers(comes_from(&[]), Some(7)), "nothing yet");
+        assert!(!has_strangers(comes_from(&[7]), Some(7)));
+        assert!(has_strangers(comes_from(&[7, 8]), Some(7)));
+        assert!(has_strangers(comes_from(&[8]), Some(7)), "alone");
+        assert!(has_strangers(comes_from(&[7]), None), "none announced yet");
+    }
+
+    #[test]
+    fn not_knowing_who_comes_counts_as_a_stranger() {
+        let error = RtcError {
+            error_type: RtcErrorType::Internal,
+            message: String::new(),
+        };
+        assert!(has_strangers(Err(error), Some(7)));
+    }
+}

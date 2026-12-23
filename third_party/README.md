@@ -41,7 +41,11 @@ webrtc-sys (C++ glue and its cxx bridges):
   libwebrtc's own mixer (`AudioMixerImpl`, through the factory's `audio_mixer`) and
   hands each source's frame to its track's processor; the comment there says how a
   source is matched to its track. A panic is caught, as in the capture hook. For making
-  everyone equally loud (`crates/media-livekit/src/even/`).
+  everyone equally loud (`crates/media-livekit/src/even/`). While `OnlyProcessed` is held,
+  a source whose track has no processor is silent: libwebrtc makes one for each SSRC that
+  arrives unannounced (up to four a connection) and plays it, and none of its public
+  settings turns that off. Held while there is a direct connection
+  (`crates/media-livekit/src/direct/path.rs`).
 - `audio_track.{h,cpp}`: `AudioTrack::set_playout_sink`, which that matching needs.
 - `audio_track.{h,cpp,rs}`: `AudioTrack::set_audio_processing_options`, calling
   libwebrtc's `SetAudioProcessingOptions` with the existing `AudioSourceOptions`.
@@ -72,7 +76,7 @@ libwebrtc (safe Rust API):
 - `PeerConnectionFactoryExt::capture_post_processor()` and
   `AudioProcessingModule::capture_post_processor()`.
 - `RtcAudioTrack::set_audio_processing_options(AudioSourceOptions)`.
-- `native::playout_processing::PlayoutProcessor`, with
+- `native::playout_processing::PlayoutProcessor` and `OnlyProcessed`, with
   `RtcAudioTrack::set_playout_processor` and `clear_playout_processor`.
 - `native::opus`: `OpusEncoder` and `OpusDecoder`, safe to use with anyone's bytes.
 - `RtcConfiguration::audio_jitter_buffer_fast_accelerate` (default false, as

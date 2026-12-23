@@ -556,6 +556,55 @@ and when to look again:
 - (c) Enforce `MAX_CANDIDATES` on what the other side sends.
 - (d) Remove `CALLS_DIRECT` from `SERVER_ONLY_FEATURES`, so the app names the feature.
 
+### Slice 7a notes
+
+**The checks asked for first:**
+
+- *A track of its own from the same source:* holds. With the room's track muted the direct
+  one goes on, and the other way round (`direct/tests.rs`).
+- *Capture stops when every sent track is muted:* read, not seen. libwebrtc's header
+  (`webrtc_voice_engine.h`, `OnChannelMuteStateChange`) says it takes the mute of all send
+  channels together, so a direct track that sends keeps capture running. Without a
+  microphone there's no capture to watch: look at it on a real Mac. Both tracks are muted
+  together here, so nothing depends on it.
+- *Remote audio on our own connection plays through the same mixer:* holds; the gates on
+  both streams are called from it.
+
+**Decided here:**
+
+1. **The change is made in playout** (`direct/gate.rs`), between each stream's jitter
+   buffer and the mixer, where voices are evened out. Both streams are always decoded, so
+   either can be heard from one frame to the next. *Weak spot:* the two are a few
+   milliseconds apart, so a change skips or repeats that much, and for up to 20 ms both
+   are heard, one fading in and one out (the other choice was a short silence). It waits for
+   a pause of 100 ms, for 3 s at most. *Revisit* if someone hears it.
+2. **A beat every 20 ms over a data channel** tells whether the path is alive (80 ms
+   without one: it isn't), as a pause in a voice sends next to nothing and ICE takes
+   seconds. *Weak spot:* some tens of kbit/s each way, estimated, not measured, and a busy
+   computer that misses 80 ms goes back to the relay for nothing.
+3. **The relay is held against the direct way** while that plays: 150 ms of sound there
+   and none here, and the relay takes over, whatever the reason.
+4. **The SDP is filtered, not written by us.** libwebrtc writes it, and one filter cuts it
+   down both ways (`direct/sdp.rs`). No C++ change was needed to leave out link-local
+   addresses.
+5. **Deafened, their direct voice still arrives** and is thrown away. *Why:* stopping it
+   takes a renegotiation. *Revisit* with slice 11 (send nothing nobody hears).
+6. **While the room reconnects the direct way goes on**, and ends if they aren't in the
+   room once it's back. *Why:* it may be the only way they're heard.
+
+7. **While a direct connection exists, only sounds with a playout processor are played**
+   (`OnlyProcessed`, in our mixer hook). *Why:* libwebrtc plays sources nobody announced,
+   and looking at the stats each second leaves time to be heard. *Weak spot:* it holds for
+   the whole process, so any new kind of sound in a call must get a processor (`AsItIs`
+   for one that plays as it comes), or it's silent while you're connected directly.
+8. **Addresses only to who is in the room**, with a microphone or not. While the room
+   reconnects it can't say who is, so a new try is refused then. *Weak spot:* client-core
+   has to try again afterwards.
+
+**What slice 7b must know:** the engine never goes direct by itself. It says
+`DirectNews::Works`, `Quiet` (back on the relay already) or `Over`; client-core decides
+when to `listen`, and how long to wait after a `Quiet`.
+
 ## Open questions for the founder
 
 1. **Strong costs about 40 ms (30 after slice 4).** Keep it as the default and show its

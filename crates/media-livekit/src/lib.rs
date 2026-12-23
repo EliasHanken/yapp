@@ -30,6 +30,10 @@
 //! Everyone equally loud (`even`): each person's voice evened out as it is played, before
 //! it is mixed with the others'.
 //!
+//! Direct connections (`direct`): between two people, a voice can also go straight from
+//! one computer to the other, beside the media server's copy, and each side changes
+//! between the two without a gap. Nothing asks for one yet.
+//!
 //! "Test my mic" ([`monitor`]): the microphone through a call's own noise suppression
 //! chain, played back live, outside a call.
 //!
@@ -66,6 +70,7 @@ mod camera;
 pub mod capture;
 pub mod clips;
 mod devices;
+mod direct;
 mod even;
 mod headless;
 mod meter;
