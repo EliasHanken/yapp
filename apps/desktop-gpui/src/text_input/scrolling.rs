@@ -1,7 +1,8 @@
-//! Scrolling a text taller than its input, with a wheel or trackpad. The input goes back
-//! to the caret when the caret, the text or the input's size changes, not at every frame.
+//! Scrolling a text taller than its input, with a wheel or trackpad, and one wider than its
+//! one-line field, to the caret. The input goes back to the caret when the caret, the text
+//! or the input's size changes, not at every frame.
 
-use gpui::{Context, Pixels, ScrollEvent, SharedString, Size, Window, px};
+use gpui::{Bounds, Context, Pixels, Point, ScrollEvent, SharedString, Size, Window, px};
 
 use super::TextInput;
 use crate::text_model::reveal;
@@ -14,7 +15,7 @@ pub(super) struct Revealed {
     pub size: Size<Pixels>,
 }
 
-/// How far a text `content` tall can scroll in an input `viewport` tall.
+/// How far a text `content` tall or wide can scroll in an input `viewport` tall or wide.
 fn furthest(content: Pixels, viewport: Pixels) -> Pixels {
     (content - viewport).max(px(0.))
 }
@@ -30,38 +31,52 @@ impl TextInput {
             return;
         };
         let by = event.delta.pixel_delta(layout.line_height).y;
-        let to = (self.scroll_y - by)
+        let to = (self.scroll.y - by)
             .min(furthest(layout.height, bounds.size.height))
             .max(px(0.));
         // At either end the event goes on, to a page the input may be in.
-        if to != self.scroll_y {
-            self.scroll_y = to;
+        if to != self.scroll.y {
+            self.scroll.y = to;
             cx.stop_propagation();
             cx.notify();
         }
     }
 
-    /// Where a text `content` tall is scrolled to in this frame. `caret_top` and `row` are
-    /// where the caret's row starts in it, and how tall that row is.
+    /// Where a text this big (`content`) is scrolled to in this frame, `caret` being where
+    /// the caret is in it: up with several rows, sideways with one. A one-line field without
+    /// the keys shows its beginning.
     pub(super) fn scroll_to_show(
         &mut self,
         now: Revealed,
-        caret_top: Pixels,
-        row: Pixels,
-        content: Pixels,
-    ) -> Pixels {
-        let viewport = now.size.height;
-        if self.revealed.as_ref() != Some(&now) {
-            self.scroll_y = px(reveal(
-                self.scroll_y.into(),
-                caret_top.into(),
-                (caret_top + row).into(),
-                viewport.into(),
-            ));
-            self.revealed = Some(now);
+        caret: Bounds<Pixels>,
+        content: Size<Pixels>,
+        has_keys: bool,
+    ) -> Point<Pixels> {
+        if !self.multiline && !has_keys {
+            self.revealed = None;
+            self.scroll = Point::default();
+            return self.scroll;
         }
-        self.scroll_y = self.scroll_y.min(furthest(content, viewport));
-        self.scroll_y
+        let viewport = now.size;
+        let moved = self.revealed.as_ref() != Some(&now);
+        let along = |scroll: Pixels, from: Pixels, to: Pixels, viewport: Pixels| match moved {
+            true => px(reveal(
+                scroll.into(),
+                from.into(),
+                to.into(),
+                viewport.into(),
+            )),
+            false => scroll,
+        };
+        if self.multiline {
+            let y = along(self.scroll.y, caret.top(), caret.bottom(), viewport.height);
+            self.scroll.y = y.min(furthest(content.height, viewport.height));
+        } else {
+            let x = along(self.scroll.x, caret.left(), caret.right(), viewport.width);
+            self.scroll.x = x.min(furthest(content.width, viewport.width));
+        }
+        self.revealed = Some(now);
+        self.scroll
     }
 }
 
@@ -84,7 +99,7 @@ mod tests {
     /// The first row in view.
     fn top_row(input: &Entity<TextInput>, cx: &mut VisualTestContext) -> f32 {
         input.read_with(cx, |i, _| {
-            i.scroll_y / i.last_layout.as_ref().unwrap().line_height
+            i.scroll.y / i.last_layout.as_ref().unwrap().line_height
         })
     }
 
