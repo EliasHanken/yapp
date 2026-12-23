@@ -66,9 +66,10 @@ after a dropped connection.
 
 1. **This week:** release 0.0.4, then finish what is started. No new big feature before that.
 2. **Early January:** events with reminders and Join; side talk, after a short try with a real
-   microphone; the one-day test of "Catch me up" (needs the founder's yes); beta slice 10
-   (measure on the server, rehearse a restore).
-3. **Later in January:** the calendar feed for Google and Apple Calendar, Send a file directly,
+   microphone; the plan for **custom views** (App panels, see
+   [Build anything inside YAPP](#build-anything-inside-yapp-founder-idea-2026-12-18)); beta
+   slice 10 (measure on the server, rehearse a restore).
+3. **Later in January:** the first custom view a bot can own in a channel, the calendar feed for Google and Apple Calendar, Send a file directly,
    games mode for shares, guests in a meeting (see [Meetings](#meetings-and-two-calls-at-once-2026-12-23)).
 4. **After that:** two calls at once, the full calendar, "Clip that", LAN mode and hosting from
    your own computer.
@@ -205,7 +206,7 @@ and are added with one click.
 | M6 | Play vertical slice: isolated 2D runtime, authoritative multiplayer Pong. A short guide so games written in Rust (Bevy, macroquad) compile to our WASM interface; then two first-party games people play in voice (a drawing and guessing game, a turn-based board game). | Not started |
 | M7 | Shared Library and collaborative Studio. Run it like Raycast's store: open review, clear guidelines, the permission diff shown on every update. | Not started |
 | M8 | Connectors and workflows, **template-first** like Slack's Workflow Builder ("welcome new members", "weekly stand-up") before any node editor. | Not started |
-| M9 | Optional AI + MCP. Slack's rule, which matches ours: admins turn it on, it sees only what the user can see, never a hidden call. "Catch me up" on unread is the first feature; a local model is an option. | MCP is built (see Connect). "Catch me up" waits for the founder's yes to a one-day test |
+| M9 | Optional AI + MCP. Slack's rule, which matches ours: admins turn it on, it sees only what the user can see, never a hidden call. "Catch me up" on unread is the first feature; a local model is an option. | MCP is built (see Connect). **Set aside by the founder 2026-12-23**: YAPP builds what others can build on, and people bring their own AI |
 | M10 | Expand video, productivity, visual scripting, richer games by adoption. | Not started |
 | Later | Federation, private E2EE, 3D worlds, multi-region, commercial hosting — each a separate spec. | — |
 
@@ -292,6 +293,7 @@ The founder lets me pick the recommended option at each fork (2026-12-17), as lo
 | Intel Macs in the beta | Apple silicon only: the macOS release is built for arm64 (docs/ops/releasing.md) | A universal build needs two extra downloads (the `x86_64-apple-darwin` Rust target and libwebrtc for it) and more build time per release; beta testers are likely on M-series Macs | A tester on an Intel Mac can't join | A tester asks |
 | Composer look | "Composer, ours": a calm raised surface, YAPP's keyboard character kept | The founder found the outline cheap and the pure AI look not ours | Every extra tool in the row costs calm. If people don't use a tool, it should move into + | After 2 weeks of use |
 | Media stack | LiveKit now; our own SFU (str0m) stays research | Working voice and screen share fast | A dependency we don't control; self-hosters run two services | When self-hosting feedback arrives |
+| AI (founder, 2026-12-23) | YAPP makes the system: MCP, bots, components and custom views. No finished AI workflows of our own; "Catch me up", agents in threads and drafts are set aside | People want very different things from AI, and bots and views let each server choose | Someone without a bot gets no AI at all, and rivals show it off | A bot made by someone else is used so much that people expect it built in |
 | AI | An AI decision record before any AI feature (M9) | Privacy and trust come first; it needs admin opt-in | Rivals ship AI now; the ⌘J Actions spot is reserved so it slots in without a redesign | When Connect's MCP server ships |
 | Who makes sign-up links | **Owners of workspaces an instance admin allowed** (`yapp-server admin allow-sign-up`), while the operator runs `--workspace-sign-up`. Corrects 2026-12-17's "workspace owners only" after review of #239. Admins keep join-only links | Anyone with an account may make a workspace and own it, so "owner" alone let any account mint accounts, and everyone they invited could do the same: invite-only became open. An instance admin's leave is the real trust boundary; the owner check stays so the right person in an allowed workspace holds the power | The operator runs a CLI command per workspace, with no admin UI yet. **Self-critique:** the design treated workspace roles as trust without asking how one gets the role; the threat row named "an owner adds accounts" but never "who can become an owner". Ask that of every role-gated power | An admin UI for instance settings arrives, or many workspaces ask |
 | Slice 4 in five PRs | 1. Sign-up links and landing channels on the server; 2. the app (invite form, landing); 3. the invite page; 4. recovery codes; 5. `yapp://` links and installers | Each one is reviewable alone and lands working: the server's rules first, each behind `onboarding.v1` | Until PR 2, owners can't make sign-up links from the app (only the API), and recovery codes come after people can sign up through owners' links | Never: the order follows what depends on what |
