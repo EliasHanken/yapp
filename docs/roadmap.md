@@ -55,21 +55,23 @@ Bluetooth headsets on a Mac and for call stats.
 
 ## Next, in order
 
-1. **Right after 0.0.5: a community's own look** ([#509](https://github.com/EliasHanken/yapp/issues/509)), in five steps that each work alone:
-   made-up icons, a Look page with a new name, an icon while you make a workspace, a banner
-   and colour, and a warmer welcome.
-2. **0.0.6:** [sound in shares](plans/2026-12-22-share-sound.md) ([#487](https://github.com/EliasHanken/yapp/issues/487);
-   hearing it first, sending it one version later), the
-   [soundboard](plans/2026-12-22-soundboard.md) ([#489](https://github.com/EliasHanken/yapp/issues/489)),
-   [direct calls](plans/2026-12-20-fast-voice.md) between two people ([#470](https://github.com/EliasHanken/yapp/issues/470)), calls that
-   go on while the server restarts ([#466](https://github.com/EliasHanken/yapp/issues/466)),
-   [sharing a terminal](plans/2026-12-22-terminal-sharing.md) from Windows ([#493](https://github.com/EliasHanken/yapp/issues/493)), better
-   blur and backgrounds on camera, with clean edges around you ([#510](https://github.com/EliasHanken/yapp/issues/510)), the first
-   steps to a voice that sounds as good as the best ([#519](https://github.com/EliasHanken/yapp/issues/519)) and to only your own
-   voice, not the people talking around you ([#511](https://github.com/EliasHanken/yapp/issues/511)), and three older changes: joining a call faster, the
-   delay on each tile, and a hint about Bluetooth.
-3. **Then:** YAPP stays with you on Windows after you close the window ([#515](https://github.com/EliasHanken/yapp/issues/515)), a bell on a
-   voice room ([#516](https://github.com/EliasHanken/yapp/issues/516)), and videos that play in the chat ([#517](https://github.com/EliasHanken/yapp/issues/517)).
+1. **0.0.6: how it sounds and how it looks.** In this order:
+   - a voice that sounds as good as the best ([#519](https://github.com/EliasHanken/yapp/issues/519)), and only your own voice, not the
+     people talking around you ([#511](https://github.com/EliasHanken/yapp/issues/511)): measured first, then built, on for everyone
+     from the start
+   - a community's own look ([#509](https://github.com/EliasHanken/yapp/issues/509)), in five steps that each work alone: made-up icons,
+     a Look page with a new name, an icon while you make a workspace, a banner and colour,
+     and a warmer welcome
+   - [sound in shares](plans/2026-12-22-share-sound.md) ([#487](https://github.com/EliasHanken/yapp/issues/487)), hearing it first and sending it one version later
+   - the [soundboard](plans/2026-12-22-soundboard.md) ([#489](https://github.com/EliasHanken/yapp/issues/489))
+   - if they're ready: [sharing a terminal](plans/2026-12-22-terminal-sharing.md) from Windows ([#493](https://github.com/EliasHanken/yapp/issues/493)), better blur
+     and backgrounds on camera, with clean edges around you ([#510](https://github.com/EliasHanken/yapp/issues/510)), joining a call
+     faster, the delay on each tile, and a hint about Bluetooth
+2. **0.0.7: YAPP is there, and calls hold.** YAPP stays with you on Windows after you close
+   the window ([#515](https://github.com/EliasHanken/yapp/issues/515)), a bell on a voice room ([#516](https://github.com/EliasHanken/yapp/issues/516)), [direct calls](plans/2026-12-20-fast-voice.md)
+   between two people ([#470](https://github.com/EliasHanken/yapp/issues/470)), and calls that go on while the server restarts ([#466](https://github.com/EliasHanken/yapp/issues/466)).
+   The last two wait for a proper try with friends.
+3. **Then:** videos that play in the chat ([#517](https://github.com/EliasHanken/yapp/issues/517)), and web games if the trial goes well ([#513](https://github.com/EliasHanken/yapp/issues/513)).
 4. **After that:** the rest of the keyboard and screen reader work ([#238](https://github.com/EliasHanken/yapp/issues/238)),
    [side talk](plans/2026-12-22-side-talk.md) after a try with a real microphone ([#488](https://github.com/EliasHanken/yapp/issues/488)),
    [sending a file directly](#send-a-file-directly-peer-to-peer) ([#485](https://github.com/EliasHanken/yapp/issues/485)), and the last beta
@@ -138,6 +140,7 @@ The founder lets me pick the recommended option at each fork (2026-12-17), as lo
 
 | Decision | Chosen | Why | Self-critique: what could be better or go wrong | Revisit when |
 |---|---|---|---|---|
+| 0.0.6 in two (2026-12-23, founder) | 0.0.6 is voice quality, the community look, sound in shares and the soundboard. Direct calls and calls that outlive a server restart go to 0.0.7, with YAPP staying on Windows and the bell | It had grown too big, and those two need real tries with friends. A smaller release is easier to trust and to put right | Two finished pieces of work lie longer and have to be brought up to date again | 0.0.6 is out |
 | Who may be moved where every member may move people (2026-12-22) | "Everyone can move people" never reaches someone ranked above you: a member can't move a moderator, an admin or the owner. The switch says so | It's the same rule as everywhere else in moderation, and an owner can't be pulled out of a talk | In a group of friends the person who made the workspace is the one nobody can move | Friends ask why they can't move the owner |
 | Hiding keys in a shared terminal (2026-12-22) | Best effort: known key shapes, passwords in addresses and what follows words like `password=`. An ordinary address with an `@` in its path stays visible, and names in capitals get no exceptions | Hiding too much makes a shared terminal useless; the plan never promises that every secret is caught | A secret in a shape we don't know is shown. A share must never be called safe for secrets | A real secret shown in a test, or too much hidden |
 | Who may send terminal text in a call (2026-12-22) | One value (`MaySend`) says all a person may send: microphone, camera, screen and data, always written together | Separate calls for each right could overwrite one another | Every change writes all four, also when one changed | LiveKit lets rights be changed one at a time |
