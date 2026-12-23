@@ -224,6 +224,12 @@ impl VoiceMessages {
     }
 }
 
+/// A voice message where a few words stand in for it.
+pub(crate) fn said(voice: VoiceDto) -> String {
+    let length = Duration::from_millis(voice.duration_ms.into());
+    format!("Voice message, {}", bar::total(length))
+}
+
 /// What a screen reader calls a voice message among other words.
 pub(crate) fn spoken(voice: VoiceDto) -> String {
     let length = Duration::from_millis(voice.duration_ms.into());

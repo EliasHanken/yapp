@@ -19,6 +19,7 @@ use yapp_protocol::http::AttachmentDto;
 
 use crate::composer::ComposeTarget;
 use crate::errors;
+use crate::files_said::files_said;
 use crate::gif_play;
 use crate::icons::{Icon, icon};
 use crate::shell::Shell;
@@ -498,6 +499,8 @@ impl Shell {
             .as_ref()
             .map(|e| e.removed.clone())
             .unwrap_or_default();
+        let going = files.iter().filter(|f| removed.contains(&f.id));
+        let going = files_said(&going.cloned().collect::<Vec<_>>());
         let mut items = Vec::new();
         for (i, f) in files.iter().enumerate() {
             if removed.contains(&f.id) {
@@ -523,7 +526,6 @@ impl Shell {
                     .into_any_element(),
             );
         }
-        let n = removed.len();
         div()
             // Keep focus in the edit box (a click on a row focuses the message list).
             .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
@@ -532,12 +534,7 @@ impl Shell {
             .gap(Theme::space(2))
             .pt(Theme::space(1))
             .children(items)
-            .when(n > 0, |d| {
-                let what = if n == 1 {
-                    "1 file".to_owned()
-                } else {
-                    format!("{n} files")
-                };
+            .when_some(going, |d, what| {
                 d.child(
                     div()
                         .flex()

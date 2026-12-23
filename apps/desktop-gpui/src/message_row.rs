@@ -31,8 +31,10 @@ pub(crate) use toolbar::{
     DeleteMessage, LIST_CONTEXT, PinMessage, ReactToMessage, ReplyToMessage, RowMenu, SaveMessage,
     ThreadOnMessage,
 };
+use yapp_protocol::http::AttachmentDto;
 
 use crate::composer::ComposeTarget;
+use crate::files_said::files_said;
 use crate::form;
 use crate::icons::{Icon, icon};
 use crate::message_actions::{can_edit, can_report};
@@ -615,13 +617,15 @@ fn row_label(row: &MessageView, name: &str, time: &str, collapsed: bool, officia
         return format!("{name}, {time}: message from someone you blocked");
     }
     let files = match row.attachments.as_slice() {
-        [] => String::new(),
-        [file] => match file.voice {
-            Some(voice) => format!(" ({})", crate::voice_message::spoken(voice)),
-            None => " (1 file)".to_owned(),
-        },
-        files => format!(" ({} files)", files.len()),
+        // Its length in words, which "0:12" isn't when read out.
+        [
+            AttachmentDto {
+                voice: Some(voice), ..
+            },
+        ] => Some(crate::voice_message::spoken(*voice)),
+        files => files_said(files),
     };
+    let files = files.map_or_else(String::new, |said| format!(" ({said})"));
     let gif = match &row.gif {
         Some(g) if g.title.trim().is_empty() => " (GIF)".to_owned(),
         Some(g) => format!(" (GIF: {})", g.title.trim()),

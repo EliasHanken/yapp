@@ -68,6 +68,7 @@ mod effects_picker;
 mod emoji_picker;
 mod errors;
 mod escape;
+mod files_said;
 mod first_moves;
 mod flags;
 mod form;

@@ -242,12 +242,7 @@ impl Offer {
 /// around it), no control, formatting, direction or blank-looking filler characters
 /// (which could hide or reorder text), spaces collapsed, and cut short.
 pub(crate) fn shown_name(name: &str) -> String {
-    let words: String = name
-        .chars()
-        .map(|c| if c.is_whitespace() { ' ' } else { c })
-        .filter(|c| !c.is_control() && !is_hidden(*c) && !is_quote(*c))
-        .collect();
-    let words = words.split_whitespace().collect::<Vec<_>>().join(" ");
+    let words = plain_line(&name.replace(is_quote, ""));
     match words.chars().count() > NAME_CHARS {
         true => {
             let cut: String = words.chars().take(NAME_CHARS - 1).collect();
@@ -255,6 +250,16 @@ pub(crate) fn shown_name(name: &str) -> String {
         }
         false => words,
     }
+}
+
+/// `text` on one line, spaces collapsed, without characters that could hide or reorder it.
+pub(crate) fn plain_line(text: &str) -> String {
+    let line: String = text
+        .chars()
+        .map(|c| if c.is_whitespace() { ' ' } else { c })
+        .filter(|c| !c.is_control() && !is_hidden(*c))
+        .collect();
+    line.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
 /// Characters that show nothing, or change how text around them reads: direction

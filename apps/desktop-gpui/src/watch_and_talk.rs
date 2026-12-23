@@ -73,7 +73,7 @@ fn in_a_line(message: &MessageView) -> String {
         (Some(_), _) if message.body.trim().is_empty() => "A poll".to_owned(),
         (_, Some(_)) if message.body.trim().is_empty() => "A forwarded message".to_owned(),
         _ => {
-            let (files, gif) = (message.attachments.len(), message.gif.is_some());
+            let (files, gif) = (&message.attachments, message.gif.is_some());
             replies::preview(&message.body, files, gif)
         }
     }

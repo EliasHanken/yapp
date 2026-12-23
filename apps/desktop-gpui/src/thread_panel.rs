@@ -18,6 +18,7 @@ use yapp_domain::{ChannelId, MessageId};
 
 use crate::composer::{ComposeTarget, ComposerState};
 use crate::errors;
+use crate::files_said::files_said;
 use crate::icons::Icon;
 use crate::message_list::{MessageList, Refreshed, time_label};
 use crate::search::Reply;
@@ -670,16 +671,10 @@ impl Shell {
             })
             .child(picture);
         let time = time_label(row.created_at_ms, &self.tz);
-        let body = match (
-            row.body.trim().is_empty(),
-            row.attachments.len(),
-            row.gif.is_some(),
-        ) {
-            (false, _, _) => yapp_client_core::format::rendered(&row.body).text,
-            (true, 0, true) => "GIF".to_owned(),
-            (true, 0, false) => String::new(),
-            (true, 1, _) => "A file".to_owned(),
-            (true, n, _) => format!("{n} files"),
+        let body = match (row.body.trim().is_empty(), row.gif.is_some()) {
+            (false, _) => yapp_client_core::format::rendered(&row.body).text,
+            (true, true) => "GIF".to_owned(),
+            (true, false) => files_said(&row.attachments).unwrap_or_default(),
         };
         let label = SharedString::from(format!(
             "{}{}, {time}: {}",

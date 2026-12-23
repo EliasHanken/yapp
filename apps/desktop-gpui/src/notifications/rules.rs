@@ -13,7 +13,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::time::{Duration, Instant};
 
 use yapp_client_core::NotificationPrefs;
-use yapp_domain::{ChannelId, MessageId, UserId};
+use yapp_domain::{ChannelId, MessageId, Tone, UserId};
 
 use super::text::{self, Content, Where};
 
@@ -234,6 +234,26 @@ fn of_your_seat(tag: Tag, line: String, body: &str, focused: bool) -> Option<Pos
     })
 }
 
+/// On a Mac asking for attention bounces the Dock icon: too much for every message, so
+/// it's for calls only.
+pub const DOCK: bool = cfg!(target_os = "macos");
+
+/// Whether the app's button in the taskbar (or its icon in the `dock`) asks for you along
+/// with `posts`: for a call, and for a message to you or a mention, while YAPP isn't in
+/// front. What notifies nobody (Do Not Disturb, a muted conversation) isn't among them, and
+/// where it's Focus, a notification is enough.
+pub fn asks_for_attention(posts: &[Post], focused: bool, tone: Tone, dock: bool) -> bool {
+    let asks = |post: &Post| match post {
+        Post::Show(notice) => match notice.tag {
+            Tag::Call(_) => true,
+            Tag::Message(_) => !dock,
+            Tag::Reminder { .. } | Tag::Moved(_) | Tag::Disconnected(_) => false,
+        },
+        Post::Dismiss(_) => false,
+    };
+    !focused && tone != Tone::Focus && posts.iter().any(asks)
+}
+
 /// What clicking the notification tagged `tag` (or its button `action`) asks for.
 pub fn clicked(tag: &str, action: Option<&str>) -> Option<Click> {
     match (Tag::parse(tag)?, action) {
@@ -412,6 +432,43 @@ fn deserves(place: &Place, a: &Arrival, me: UserId) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn calls_and_messages_to_you_ask_for_attention_but_only_calls_in_the_dock() {
+        let show = |tag| {
+            vec![Post::Show(Notice {
+                tag,
+                title: "Bob".into(),
+                body: "hi".into(),
+            })]
+        };
+        let ring = RingId {
+            channel: ChannelId::new(),
+            since_ms: 1,
+        };
+        let (call, message) = (show(Tag::Call(ring)), show(Tag::Message(ring.channel)));
+        let asks = |posts: &[Post], dock| asks_for_attention(posts, false, Tone::Mixed, dock);
+        assert!(asks(&call, false) && asks(&call, true));
+        assert!(asks(&message, false));
+        assert!(
+            !asks(&message, true),
+            "a bounce for every message is too much"
+        );
+        for posts in [&call, &message] {
+            assert!(
+                !asks_for_attention(posts, true, Tone::Mixed, false),
+                "in front"
+            );
+            assert!(
+                !asks_for_attention(posts, false, Tone::Focus, false),
+                "in Focus"
+            );
+        }
+        // A call that stopped, a move, and nothing at all.
+        assert!(!asks(&[Post::Dismiss(Tag::Call(ring))], false));
+        assert!(!asks(&show(Tag::Moved(ring.channel)), false));
+        assert!(!asks(&[], false));
+    }
 
     #[test]
     fn being_moved_is_notified_unless_yapp_is_in_front() {

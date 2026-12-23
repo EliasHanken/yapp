@@ -83,8 +83,7 @@ pub fn panel_name(root: Option<&MessageView>, collapsed: bool) -> String {
         Some(root) if root.deleted => format!("Thread: {DELETED}"),
         Some(_) if collapsed => "Thread: message from a blocked user".to_owned(),
         Some(root) => {
-            let text =
-                crate::replies::preview(&root.body, root.attachments.len(), root.gif.is_some());
+            let text = crate::replies::preview(&root.body, &root.attachments, root.gif.is_some());
             let who = match root.author.display_name.as_str() {
                 "" => root.author.username.as_str(),
                 name => name,
