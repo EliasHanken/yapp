@@ -45,6 +45,7 @@ pub enum Command {
     Details,
     ToggleMute,
     ToggleDeafen,
+    Sounds,
     LeaveVoice,
     ShareScreen,
     StopSharing,
@@ -66,7 +67,7 @@ pub enum Command {
 impl Command {
     /// All but the composer's own, whose list is the composer's
     /// (`composer::sources::builtins`).
-    const ALL: [Command; 42] = [
+    const ALL: [Command; 43] = [
         Command::Settings,
         Command::NewChannel,
         Command::NewConversation,
@@ -91,6 +92,7 @@ impl Command {
         Command::Details,
         Command::ToggleMute,
         Command::ToggleDeafen,
+        Command::Sounds,
         Command::LeaveVoice,
         Command::ShareScreen,
         Command::StopSharing,
@@ -138,6 +140,7 @@ impl Command {
             Command::Details => "Show or hide the details panel",
             Command::ToggleMute => "Mute or unmute your microphone",
             Command::ToggleDeafen => "Deafen or undeafen",
+            Command::Sounds => "Play a sound to your call",
             Command::LeaveVoice => "Leave voice",
             Command::ShareScreen => "Share your screen",
             Command::StopSharing => "Stop sharing your screen",
@@ -188,6 +191,7 @@ impl Command {
             Command::Details => "sidebar right side about",
             Command::ToggleMute => "mic talk silence",
             Command::ToggleDeafen => "sound headphones speakers silence hear",
+            Command::Sounds => "soundboard sounds effect joke airhorn",
             Command::LeaveVoice => "hang up end call disconnect quit",
             Command::ShareScreen => "present stream show window",
             Command::StopSharing => "present stream end",
@@ -245,6 +249,7 @@ impl Command {
             Command::Details => Icon::Details,
             Command::ToggleMute => Icon::Muted,
             Command::ToggleDeafen => Icon::Deafen,
+            Command::Sounds => Icon::Sounds,
             Command::LeaveVoice => Icon::LeaveVoice,
             Command::ShareScreen => Icon::Share,
             Command::StopSharing => Icon::StopSharing,
@@ -265,6 +270,7 @@ impl Command {
     fn fits(self, here: &Here) -> bool {
         match self {
             Command::ToggleMute | Command::ToggleDeafen | Command::LeaveVoice => here.in_voice,
+            Command::Sounds => here.sounds,
             Command::ShareScreen => here.may_share,
             Command::StopSharing => here.sharing,
             Command::OnlyPicture => here.watching,

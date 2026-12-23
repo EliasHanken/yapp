@@ -48,7 +48,7 @@ pub(crate) mod privacy;
 mod recovery;
 mod safety;
 mod sharing;
-mod sounds;
+pub(crate) mod sounds;
 mod two_factor;
 mod video;
 mod voice;

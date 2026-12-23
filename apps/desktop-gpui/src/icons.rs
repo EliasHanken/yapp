@@ -108,6 +108,7 @@ icons! {
     Voice => "volume-2",
     Quieter => "volume-1",
     Silent => "volume-x",
+    Sounds => "music",
     NoiseSuppression => "audio-lines",
     Share => "screen-share",
     StopSharing => "screen-share-off",

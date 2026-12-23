@@ -407,7 +407,8 @@ impl Shell {
                     .text_color(c.text)
                     .children(mark.map(|m| icon(m, 12.0, c.muted)))
                     .children(self.volume_sign("camera", user, 12.0))
-                    .child(div().min_w_0().truncate().child(person.display_name)),
+                    .child(div().min_w_0().truncate().child(person.display_name))
+                    .children(self.played_sign("camera", user)),
             )
             .into_any_element()
     }

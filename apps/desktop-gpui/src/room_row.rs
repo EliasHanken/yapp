@@ -251,7 +251,7 @@ impl Shell {
     /// Whether something is open that a card would cover, as one is drawn over
     /// everything: a click meant for a menu could land on the card's Join.
     fn card_would_cover(&self, cx: &App) -> bool {
-        const OPEN: [Layer; 12] = [
+        const OPEN: [Layer; 13] = [
             Layer::Confirm,
             Layer::Panel,
             Layer::ImageViewer,
@@ -262,6 +262,7 @@ impl Shell {
             Layer::AddMenu,
             Layer::FormatMenu,
             Layer::CallDetails,
+            Layer::Sounds,
             Layer::QuickReactions,
             Layer::Suggestions,
         ];

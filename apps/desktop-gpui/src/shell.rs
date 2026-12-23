@@ -232,6 +232,8 @@ pub struct Shell {
     pub(crate) toasts: crate::ui::toast::Toasts<Shell>,
     /// The call's details over the voice bar's connection bars.
     pub(crate) call_details: crate::popover::PopoverToggle,
+    /// The call's sounds, and who played what.
+    pub(crate) soundboard: crate::soundboard::Soundboard,
     /// The call's report was just copied (cleared when the details open again).
     pub(crate) call_report_copied: bool,
     /// Why the last status change failed, shown in the menu.
@@ -624,6 +626,7 @@ impl Shell {
             poll_voters: Default::default(),
             toasts: Default::default(),
             call_details: Default::default(),
+            soundboard: Default::default(),
             call_report_copied: false,
             presence_error: None,
             idle: crate::idle::IdleWatch::new(Instant::now()),
@@ -1012,6 +1015,7 @@ impl Shell {
                 self.friends_moved(cx);
                 self.forget_unwatched_videos(cx);
                 self.camera_dialog_follows_call(cx);
+                self.sounds_changed(cx);
             }
             Some(ClientEvent::VoiceDisconnected { by, channel_id }) => {
                 self.tell_of_disconnect(by, channel_id, cx);
@@ -1051,12 +1055,19 @@ impl Shell {
                 | ClientEvent::NoiseSuppressionChanged
                 | ClientEvent::EvenVoicesChanged,
             ) => self.redraw_modal(cx),
-            // Settings' Sounds page and a person's menu read it while rendering.
-            Some(ClientEvent::SoundboardPrefsChanged) => self.redraw_modal(cx),
-            Some(ClientEvent::PlaySound(sound)) => {
-                return crate::soundboard::play(&self.client, sound);
+            // Settings' Sounds page, the call's sounds and a person's menu read it while
+            // rendering.
+            Some(ClientEvent::SoundboardPrefsChanged) => {
+                self.sounds_changed(cx);
+                self.redraw_modal(cx);
             }
-            // Nothing lists a workspace's sounds yet (soundboard slice 3).
+            Some(ClientEvent::PlaySound(sound)) => {
+                return crate::soundboard::play_alone(&self.client, sound);
+            }
+            Some(ClientEvent::SoundPlayed { by, name }) => self.sound_played(by, name, cx),
+            Some(ClientEvent::CallSoundsChanged) => self.sounds_changed(cx),
+            // The core reads your call's anew and says so; nothing shows another
+            // workspace's yet (soundboard slice 4).
             Some(ClientEvent::SoundsChanged { .. }) => return,
             Some(ClientEvent::TypingChanged { channel_id }) => self.typing_changed(channel_id, cx),
             // How apps are answering, and their answers only you see, are read while
@@ -1099,7 +1110,10 @@ impl Shell {
                 self.custom_emoji_changed(workspace_id, cx)
             }
             Some(ClientEvent::StickersChanged(which)) => self.stickers_changed(Some(which), cx),
-            Some(ClientEvent::Connection(state)) => self.connection_is(state, cx),
+            Some(ClientEvent::Connection(state)) => {
+                self.connection_is(state, cx);
+                self.sounds_changed(cx);
+            }
             Some(ClientEvent::ChannelsChanged) | None => {
                 if ev.is_none() {
                     self.follow_connection(cx);
@@ -1449,6 +1463,7 @@ impl Shell {
             Layer::CallDetails => {
                 self.call_details.is_open() && self.connection_quality().is_some()
             }
+            Layer::Sounds => self.sounds_open(),
             Layer::EnlargedShare => self.watching_large() && !self.chat_beside,
             Layer::EnlargedBesideChat => self.watching_large() && self.chat_beside,
             Layer::Edit => self.editing.is_some(),
@@ -1542,6 +1557,7 @@ impl Shell {
         self.retheme_requests(cx);
         self.retheme_friends(cx);
         self.retheme_activity(cx);
+        self.retheme_sounds(cx);
         cx.notify();
     }
 
@@ -2049,6 +2065,7 @@ impl Shell {
             Command::MarkWorkspaceRead => self.mark_workspace_read(cx),
             Command::ToggleMute => self.toggle_microphone(cx),
             Command::ToggleDeafen => self.toggle_deafen(cx),
+            Command::Sounds => self.open_sounds(window, cx),
             Command::LeaveVoice => self.leave_call(cx),
             Command::OnlyPicture => self.toggle_only_picture(cx),
             Command::CaptureScreen => crate::quick_capture::start(cx),
@@ -2974,6 +2991,7 @@ impl Render for Shell {
         self.settle_menus(window, cx);
         self.defer_crash_offer(window, cx);
         self.settle_watching(window);
+        self.settle_sounds(window, cx);
         self.keep_open_what_you_write_in(window, cx);
         self.follow_joining();
         self.return_keys(window, cx);
@@ -3062,6 +3080,11 @@ impl Render for Shell {
             .on_action(
                 cx.listener(|this, _: &crate::call_controls::ToggleDeafen, _, cx| {
                     this.toggle_deafen(cx)
+                }),
+            )
+            .on_action(
+                cx.listener(|this, _: &crate::soundboard::ToggleSounds, window, cx| {
+                    this.toggle_sounds(window, cx)
                 }),
             )
             // Any input in the window means someone's here (for going idle on its own).

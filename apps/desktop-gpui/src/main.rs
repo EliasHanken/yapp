@@ -295,6 +295,7 @@ fn main() {
         settings::bind_keys(cx);
         ui::menu::bind_keys(cx);
         call_controls::bind_keys(cx);
+        soundboard::bind_keys(cx);
         message_row::bind_keys(cx);
         tabbing::bind_keys(cx);
         quick_capture::bind_keys(cx);

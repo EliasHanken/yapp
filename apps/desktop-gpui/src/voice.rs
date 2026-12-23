@@ -426,6 +426,7 @@ impl Shell {
                 d.child(icon(Icon::Share, 13.0, c.accent_text))
             })
             .when(state.camera, |d| d.child(icon(Icon::Camera, 13.0, c.muted)))
+            .children(self.played_sign("list", person.id))
             .children(self.volume_sign("list", person.id, 13.0))
             .children(marker.map(|m| icon(m, 13.0, marker_color)))
             .children(self.render_person_menu(place, cx))

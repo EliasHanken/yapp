@@ -20,7 +20,8 @@ use crate::ui::problem::problem;
 use crate::ui::section_label::section_label;
 
 /// The volume steps offered, as the setting's 0–100.
-const VOLUMES: [(u8, &str); 4] = [(25, "Quiet"), (50, "Low"), (75, "Medium"), (100, "Full")];
+pub(crate) const VOLUMES: [(u8, &str); 4] =
+    [(25, "Quiet"), (50, "Low"), (75, "Medium"), (100, "Full")];
 
 /// What the volume steps set.
 #[derive(Clone, Copy)]
@@ -32,7 +33,7 @@ enum VolumeOf {
 }
 
 /// The step to show as chosen: the nearest to `volume` (a stored value may be any).
-fn volume_step(volume: u8) -> u8 {
+pub(crate) fn volume_step(volume: u8) -> u8 {
     VOLUMES
         .iter()
         .map(|(v, _)| *v)

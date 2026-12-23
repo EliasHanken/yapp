@@ -1,115 +1,267 @@
-//! A soundboard's sound while nobody else is heard in your call: the call plays nothing
-//! then (`SoundRoute::Speakers`), so it plays here, on the speakers chosen for calls and
-//! as loud as it would there. Each on a thread of its own, until it's over or the core
-//! stops it.
+//! The soundboard in your call (docs/plans/2026-12-22-soundboard.md): the Sounds button
+//! among the call's, the panel that hangs from it (`panel.rs`), and who played what beside
+//! them for a moment. What plays, and how loud, is client-core's; a sound nobody else in
+//! the call makes room for plays from here (`alone.rs`).
 
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::{Duration, Instant};
+use std::collections::HashMap;
+use std::time::Duration;
 
-use yapp_client_core::ClientHandle;
-use yapp_client_core::call::SoundToPlay;
-use yapp_media_livekit::soundboard::{EvenSound, Sounding};
+use gpui::{
+    Anchor, AnyElement, App, AppContext as _, Context, Entity, FocusHandle, Focusable as _,
+    InteractiveElement as _, IntoElement as _, KeyBinding, MouseDownEvent, ParentElement as _,
+    SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, Task, Window,
+    actions, div, point, prelude::FluentBuilder as _, px,
+};
+use yapp_domain::{SoundName, UserId};
 
-use crate::voice_message::devices::Devices;
+use crate::icons::{Icon, icon};
+use crate::popover::{self, PopoverToggle};
+use crate::shell::Shell;
+use crate::theme::Theme;
+use crate::ui::icon_button::IconButton;
+use crate::ui::menu::floating;
 
-/// How often it's looked at whether it's over.
-const TICK: Duration = Duration::from_millis(20);
-/// Speakers that haven't played it this long after it should have ended won't.
-const STUCK_AFTER: Duration = Duration::from_secs(3);
-/// How long the speakers stay open for the last of it to be heard.
-const LAST_SOUND: Duration = Duration::from_millis(200);
+mod alone;
+mod panel;
+#[cfg(test)]
+mod tests;
 
-pub(crate) fn play(client: &ClientHandle, sound: SoundToPlay) {
-    let devices = Devices::chosen(client);
-    let thread = std::thread::Builder::new()
-        .name("yapp-sound".into())
-        .spawn(move || {
-            if let Err(e) = run(&devices, sound) {
-                log::warn!("a sound wasn't played: {e}");
+pub(crate) use alone::play as play_alone;
+use panel::{PanelEvent, SoundPanel};
+
+actions!(
+    yapp_soundboard,
+    [
+        /// ⌘⇧S: open or close the call's sounds.
+        ToggleSounds
+    ]
+);
+
+/// The shortcut, as the tooltip spells it.
+const KEYS: &str = "mod-shift-s";
+/// How long it's shown who played what.
+const SHOWN_FOR: Duration = Duration::from_secs(3);
+
+pub fn bind_keys(cx: &mut App) {
+    let shell = Some("Shell");
+    cx.bind_keys([
+        KeyBinding::new("cmd-shift-s", ToggleSounds, shell),
+        KeyBinding::new("ctrl-shift-s", ToggleSounds, shell),
+    ]);
+}
+
+/// What the shell keeps of it.
+#[derive(Default)]
+pub(crate) struct Soundboard {
+    toggle: PopoverToggle,
+    /// The panel, while it's open.
+    panel: Option<OpenPanel>,
+    /// What each person played a moment ago.
+    played: HashMap<UserId, Played>,
+}
+
+struct OpenPanel {
+    view: Entity<SoundPanel>,
+    /// What had the keys before.
+    keys_before: Option<FocusHandle>,
+    _sub: Subscription,
+}
+
+struct Played {
+    name: SharedString,
+    /// Takes it away again.
+    _over: Task<()>,
+}
+
+impl Shell {
+    /// Whether the panel is open, for Escape.
+    pub(crate) fn sounds_open(&self) -> bool {
+        self.soundboard.panel.is_some()
+    }
+
+    /// Whether the call's buttons are on screen, with Sounds among them.
+    fn sounds_in_reach(&self) -> bool {
+        self.channel.is_some()
+            && self.channel == self.client.voice_here()
+            && !self.page_open()
+            && !self.picture_alone()
+            && self.client.call_sounds().is_some()
+    }
+
+    /// Open the call's sounds, going to the call first if something else is on screen.
+    pub(crate) fn open_sounds(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let call = self.client.voice_here();
+        let Some(call) = call.filter(|_| self.client.call_sounds().is_some()) else {
+            return;
+        };
+        if self.channel != Some(call) || self.page_open() {
+            self.select_channel(call, cx);
+        }
+        if self.picture_alone() {
+            self.toggle_only_picture(cx);
+        }
+        if !self.sounds_open() {
+            self.soundboard.toggle.clicked(None);
+            self.show_sound_panel(window, cx);
+        }
+    }
+
+    pub(crate) fn toggle_sounds(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.window_covered() {
+            return;
+        }
+        match self.sounds_open() {
+            true => self.close_sounds(window, cx),
+            false => self.open_sounds(window, cx),
+        }
+    }
+
+    fn show_sound_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let keys_before = window.focused(cx);
+        let (rt, client, theme) = (self.rt.clone(), self.client.clone(), self.theme);
+        let view = cx.new(|cx| SoundPanel::new(rt, client, theme, window, cx));
+        let sub = cx.subscribe_in(&view, window, |this, _, event, window, cx| match event {
+            PanelEvent::Dismiss => this.close_sounds(window, cx),
+        });
+        window.focus(&view.focus_handle(cx), cx);
+        self.soundboard.panel = Some(OpenPanel {
+            view,
+            keys_before,
+            _sub: sub,
+        });
+        cx.notify();
+    }
+
+    /// Close the panel and give the keys back, unless something else has them by now.
+    pub(crate) fn close_sounds(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.soundboard.toggle.close();
+        self.put_panel_away(window, cx);
+    }
+
+    fn put_panel_away(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(open) = self.soundboard.panel.take() else {
+            return;
+        };
+        cx.defer_in(window, move |this, window, cx| {
+            if open.view.read(cx).has_keys(window, cx) {
+                match &open.keys_before {
+                    Some(before) => window.focus(before, cx),
+                    None => this.focus_composer(window, cx),
+                }
             }
         });
-    if let Err(e) = thread {
-        log::warn!("a sound wasn't played: {e}");
+        cx.notify();
     }
-}
 
-/// Plays `sound` until it's over or stopped.
-fn run(devices: &Devices, sound: SoundToPlay) -> Result<(), String> {
-    let even = EvenSound::read(&sound.file)?;
-    let latest = Instant::now() + even.length() + STUCK_AFTER;
-    let over = Arc::new(AtomicBool::new(false));
-    let speakers = devices.open_speakers(|rate| {
-        let mut sounding = Sounding::new(even.at_rate(rate)?, sound.volume, sound.stop);
-        let over = over.clone();
-        Ok(move |out: &mut [f32], channels: usize| {
-            sounding.play(out, channels);
-            over.store(sounding.is_over(), Ordering::Relaxed);
-        })
-    })?;
-    while !over.load(Ordering::Relaxed) {
-        if speakers.is_broken() || Instant::now() > latest {
-            return Err("no sound got to the speakers".into());
-        }
-        std::thread::sleep(TICK);
-    }
-    std::thread::sleep(LAST_SOUND);
-    Ok(())
-}
-
-#[cfg(test)]
-mod tests {
-    use yapp_client_core::call::{NoiseSuppression, StopSound};
-
-    use super::*;
-    use crate::voice_message::pretend::Pretend;
-
-    /// A second and a half.
-    fn sound() -> SoundToPlay {
-        let mut file = yapp_ogg_opus::Writer::new(0);
-        for _ in 0..75 {
-            file.push(&[31 << 3; 80]).unwrap();
-        }
-        SoundToPlay {
-            file: file.finish(72_000).unwrap().into(),
-            volume: 1.0,
-            stop: StopSound::default(),
+    /// Before drawing: the panel closes with the buttons it hangs from.
+    pub(crate) fn settle_sounds(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.sounds_open() && !self.sounds_in_reach() {
+            self.close_sounds(window, cx);
         }
     }
 
-    fn speakers(pretend: Pretend) -> Devices {
-        Devices {
-            input: None,
-            output: None,
-            preset: NoiseSuppression::Off,
-            pretend: Some(pretend),
+    /// Something the panel shows changed.
+    pub(crate) fn sounds_changed(&self, cx: &mut Context<Self>) {
+        if let Some(open) = &self.soundboard.panel {
+            open.view.update(cx, |panel, cx| panel.refresh(cx));
         }
     }
 
-    #[test]
-    fn alone_it_plays_to_its_end_or_until_its_stopped() {
-        let began = Instant::now();
-        assert_eq!(run(&speakers(Pretend::Speech), sound()), Ok(()));
-        assert!(began.elapsed() >= Duration::from_millis(1_400), "all of it");
-
-        // Speakers this slow would take fifteen seconds for all of it.
-        let slow = sound();
-        let stop = slow.stop.clone();
-        let playing = std::thread::spawn(move || run(&speakers(Pretend::Slow), slow));
-        std::thread::sleep(Duration::from_millis(300));
-        assert!(!playing.is_finished());
-        stop.stop();
-        assert_eq!(playing.join().unwrap(), Ok(()));
-        assert!(began.elapsed() < Duration::from_secs(5), "well before");
+    pub(crate) fn retheme_sounds(&self, cx: &mut Context<Self>) {
+        if let Some(open) = &self.soundboard.panel {
+            let theme = self.theme;
+            open.view.update(cx, |panel, cx| panel.set_theme(theme, cx));
+        }
     }
 
-    #[test]
-    fn without_speakers_or_a_sound_it_says_why() {
-        assert!(run(&speakers(Pretend::None), sound()).is_err());
-        let bad = SoundToPlay {
-            file: Arc::from(*b"no sound"),
-            ..sound()
+    /// The Sounds button among the call's, with its panel while that's open; nothing in a
+    /// call without sounds.
+    pub(crate) fn render_sounds_button(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        self.client.call_sounds()?;
+        let button = IconButton::new("stage-sounds", Icon::Sounds, "Sounds")
+            .shortcut(KEYS)
+            .toggled(self.sounds_open())
+            .build(&self.theme)
+            .debug_selector(|| "stage-sounds".to_owned())
+            .on_click(cx.listener(|this, click, window, cx| {
+                this.soundboard.toggle.clicked(popover::pressed_at(click));
+                match this.soundboard.toggle.is_open() {
+                    true => this.show_sound_panel(window, cx),
+                    false => this.put_panel_away(window, cx),
+                }
+            }));
+        // Over the messages; under a large picture the buttons are at the bottom.
+        let above = self.watching_large();
+        let (anchor, gap) = match above {
+            true => (Anchor::BottomLeft, px(-6.0)),
+            false => (Anchor::TopLeft, px(6.0)),
         };
-        assert!(run(&speakers(Pretend::Speech), bad).is_err());
+        let panel = (self.soundboard.panel.as_ref()).map(|open| {
+            let panel = div()
+                .on_mouse_down_out(cx.listener(|this, press: &MouseDownEvent, window, cx| {
+                    this.soundboard.toggle.pressed_outside(press.position);
+                    this.put_panel_away(window, cx);
+                }))
+                .child(open.view.clone());
+            div()
+                .absolute()
+                .left_0()
+                .map(|d| match above {
+                    true => d.top_0(),
+                    false => d.bottom_0(),
+                })
+                .child(floating(panel, anchor, point(px(0.0), gap), None))
+        });
+        Some(
+            div()
+                .relative()
+                .child(button)
+                .children(panel)
+                .into_any_element(),
+        )
+    }
+
+    /// `by` played a sound in your call: say so beside them for a moment.
+    pub(crate) fn sound_played(
+        &mut self,
+        by: UserId,
+        name: Option<SoundName>,
+        cx: &mut Context<Self>,
+    ) {
+        let name = name.map_or("a sound".into(), |name| name.to_string().into());
+        let over = cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(SHOWN_FOR).await;
+            let _ = this.update(cx, |this, cx| {
+                this.soundboard.played.remove(&by);
+                cx.notify();
+            });
+        });
+        let played = Played { name, _over: over };
+        self.soundboard.played.insert(by, played);
+        cx.notify();
+    }
+
+    /// The sound `user` played a moment ago.
+    pub(crate) fn just_played(&self, user: UserId) -> Option<SharedString> {
+        let played = self.soundboard.played.get(&user)?;
+        Some(played.name.clone())
+    }
+
+    /// The same as a sign beside them (`place` keeps its name apart).
+    pub(crate) fn played_sign(&self, place: &'static str, user: UserId) -> Option<AnyElement> {
+        let name = self.just_played(user)?;
+        let t = self.theme;
+        let color = t.colors.accent_text;
+        let sign = div()
+            .debug_selector(move || format!("{place}-played-{user}"))
+            .min_w_0()
+            .flex()
+            .items_center()
+            .gap(Theme::space(1))
+            .text_size(px(t.size.caption))
+            .text_color(color)
+            .child(icon(Icon::Sounds, 12.0, color))
+            .child(div().min_w_0().truncate().child(name));
+        Some(sign.into_any_element())
     }
 }

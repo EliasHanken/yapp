@@ -495,7 +495,10 @@ impl Shell {
                     .line_height(px(tile_size::CAPTION_LINE))
                     .text_size(px(t.size.caption))
                     .text_color(c.muted)
-                    .children(tile.caption),
+                    .map(|d| match self.played_sign("tile", who) {
+                        Some(played) => d.flex().justify_center().child(played),
+                        None => d.children(tile.caption),
+                    }),
             )
             .into_any_element()
     }
@@ -531,6 +534,7 @@ impl Shell {
                     .gap(Theme::space(1))
                     .child(speaking_ring(picture, 28.0, level, ring))
                     .children(sign)
+                    .children(self.played_sign("strip", state.user_id))
                     .into_any_element()
             })
             .collect();

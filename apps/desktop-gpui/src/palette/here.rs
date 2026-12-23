@@ -13,6 +13,8 @@ use crate::share::{ShareAction, share_button};
 pub struct Here {
     /// You're in voice.
     pub in_voice: bool,
+    /// Your call has sounds to play, and you may.
+    pub sounds: bool,
     /// Your call is up and this device can share.
     pub may_share: bool,
     pub sharing: bool,
@@ -55,6 +57,7 @@ impl Here {
         let sharing = matches!(share, Some((ShareAction::Stop, _)));
         Here {
             in_voice: client.my_voice_channel().is_some(),
+            sounds: client.call_sounds().is_some() && client.microphone_held_back().is_none(),
             may_share: share.is_some() && !sharing,
             sharing,
             watching: false,
