@@ -80,6 +80,12 @@ impl FreshStarts {
         *self.lock() = State::default();
     }
 
+    /// As if one had been made and hadn't helped: the next has to wait.
+    #[cfg(test)]
+    pub(super) fn made_one(&self) {
+        self.lock().made = 1;
+    }
+
     /// Reconnect `room` in full; whether that has begun.
     pub(super) async fn reconnect(&self, room: &Room) -> bool {
         self.lock().made += 1;

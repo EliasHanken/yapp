@@ -69,7 +69,7 @@ pub(super) struct Microphone {
     unseen: Arc<AtomicBool>,
     /// For the connection there is now.
     pub(super) unanswered: Arc<Mutex<Unanswered>>,
-    fresh_starts: Arc<FreshStarts>,
+    pub(super) fresh_starts: Arc<FreshStarts>,
 }
 
 /// The track that is your microphone now, and how it is to be.
@@ -240,12 +240,7 @@ impl Microphone {
     async fn stands(&self, room: &Room) -> Standing {
         self.unseen.store(false, Ordering::SeqCst);
         let session = room.local_participant().sid();
-        let sent = || async {
-            let stats = reception::numbers_of(room).await?;
-            let there = self.standing(room) == Standing::InTheRoom
-                && room.local_participant().sid() == session;
-            there.then(|| Numbers::of(&stats, &self.lock().id()))
-        };
+        let sent = || self.numbers(room, &session);
         // Muted when that was found out: now it's missed.
         if self.fresh_starts.is_stuck(&session)
             && self.lock().sending
@@ -269,6 +264,14 @@ impl Microphone {
         self.standing(room)
     }
 
+    /// What's sent of it in this `session`; `None` if it isn't in `room` or that's over.
+    async fn numbers(&self, room: &Room, session: &ParticipantSid) -> Option<Numbers> {
+        let stats = reception::numbers_of(room).await?;
+        let there = self.standing(room) == Standing::InTheRoom
+            && room.local_participant().sid() == *session;
+        there.then(|| Numbers::of(&stats, &self.lock().id()))
+    }
+
     /// It's in `room`, and has no line to the server in this `session`.
     async fn without_a_line(&self, room: &Room, session: &ParticipantSid) -> Standing {
         // First, so an unmute from here on is looked at.
@@ -282,9 +285,9 @@ impl Microphone {
             }
             Next::Reconnect(pause) => {
                 tokio::time::sleep(pause).await;
-                let still = self.standing(room) == Standing::InTheRoom
-                    && room.local_participant().sid() == *session
-                    && sends();
+                // A slow server may have given it one meanwhile: then people hear you.
+                let numbers = self.numbers(room, session).await;
+                let still = numbers.is_some_and(|now| now.lineless) && sends();
                 if still && self.fresh_starts.reconnect(room).await {
                     return Standing::Away;
                 }
