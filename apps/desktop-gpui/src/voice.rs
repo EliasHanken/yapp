@@ -792,7 +792,8 @@ impl Shell {
     }
 
     /// Run a voice change on the client's runtime; a failure shows where the composer's
-    /// errors do. The change itself arrives as [`yapp_client_core::ClientEvent::VoiceChanged`].
+    /// errors do, or in a toast while a page covers it. The change itself arrives as
+    /// [`yapp_client_core::ClientEvent::VoiceChanged`].
     pub(crate) fn voice_job(
         &mut self,
         job: impl Future<Output = Result<(), ClientError>> + Send + 'static,
@@ -804,6 +805,10 @@ impl Shell {
             let _ = this.update(cx, |this, cx| {
                 match result {
                     Ok(Ok(())) => {}
+                    Ok(Err(e)) if this.page_open() => {
+                        let why = crate::errors::user_message(&e, "the server");
+                        this.show_toast(why, None, cx);
+                    }
                     Ok(Err(e)) => this.show_failure(None, &e, cx),
                     Err(e) => this.show_problem(e.to_string()),
                 }

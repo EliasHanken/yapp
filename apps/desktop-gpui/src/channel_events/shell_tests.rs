@@ -1,37 +1,51 @@
 //! Events inside the shell: the card on a message, its menu, the dialog, the page and the
 //! ways to them, for an offline client that holds an event.
 
-use gpui::{Focusable as _, Modifiers, ScrollDelta, ScrollEvent, TestAppContext, point, px, size};
+use gpui::{
+    Context, Focusable as _, Modifiers, ScrollDelta, ScrollEvent, TestAppContext, point, px, size,
+};
 use time::{Duration, OffsetDateTime};
 use yapp_client_core::ClientEvent;
 use yapp_domain::{ChannelId, ChannelMedium, ChannelUse, Role, WorkspaceId};
-use yapp_protocol::channel_events::{EventDto, MyEventDto};
+use yapp_protocol::channel_events::{EventDto, EventReminderDto, MyEventDto};
 use yapp_protocol::http::{MessageDto, ReplyRef, UserDto};
 
+use super::form::{EventForm, EventFormEvent};
+use super::joining::Door;
 use super::testing::an_event;
 use crate::a11y_tree;
 use crate::composer::ComposeTarget;
-use crate::shell::ModalKind;
-use crate::shell_fixture::{Opened, message, not_for_you, open, person, workspace};
+use crate::notifications::rules::Click;
+use crate::room_row;
+use crate::shell::{ModalKind, Shell};
+use crate::shell_fixture::{Opened, message, not_for_you, open, person, seq, workspace};
 
 struct Fx<'a> {
     o: Opened<'a>,
     ws: WorkspaceId,
     general: ChannelId,
+    /// A voice channel there.
+    lounge: ChannelId,
 }
 
 /// A member of Acme with #general open, on a server that has events, where you may make
 /// them if `may`.
 fn acme(cx: &mut TestAppContext, may: bool) -> Fx<'_> {
-    let acme = workspace("Acme", Role::Member, &["general"]);
-    let (ws, general) = (acme.id, acme.channels[0].id);
+    let mut acme = workspace("Acme", Role::Member, &["general", "lounge"]);
+    acme.channels[1].medium = ChannelMedium::Voice;
+    let (ws, general, lounge) = (acme.id, acme.channels[0].id, acme.channels[1].id);
     let mut o = open(cx, vec![acme], vec![]);
     o.shell(|s, _, cx| {
         let makes = if may { vec![ws] } else { vec![] };
         s.client.pretend_events(Some(Vec::new()), &makes);
         s.events_changed(cx);
     });
-    Fx { o, ws, general }
+    Fx {
+        o,
+        ws,
+        general,
+        lounge,
+    }
 }
 
 impl Fx<'_> {
@@ -47,12 +61,48 @@ impl Fx<'_> {
             false => person("Ada"),
         };
         let mut event = an_event(name, OffsetDateTime::now_utc() + Duration::hours(hours));
+        event.made_by = made_by;
+        self.arrives(event)
+    }
+
+    /// One by Ada in the lounge that starts in `minutes`, which you're reminded of.
+    fn gathers(&mut self, minutes: i64) -> EventDto {
+        let now = OffsetDateTime::now_utc();
+        let mut event = an_event("Games", now + Duration::minutes(minutes));
+        event.in_voice = true;
+        event.message_seq = seq(minutes);
+        event.mine = Some(MyEventDto {
+            interested: true,
+            voice_channel: Some(self.lounge),
+            reminder: Some(EventReminderDto {
+                starts_at: event.dates[0].starts_at,
+                since: now,
+            }),
+            ..MyEventDto::default()
+        });
+        self.arrives(event)
+    }
+
+    /// Where you were asked to be put in voice.
+    fn joined(&mut self) -> Vec<ChannelId> {
+        self.o.cx.run_until_parked();
+        let asked = room_row::tests::asked(&mut self.o);
+        asked.into_iter().map(|(room, _)| room).collect()
+    }
+
+    /// `event`'s message came to #general, and it's among what's coming.
+    fn arrives(&mut self, mut event: EventDto) -> EventDto {
         event.channel_id = self.general;
-        event.made_by = made_by.clone();
+        let made_by = event.made_by.clone();
         let said = MessageDto {
             id: event.message_id,
             event: Some(Box::new(event.clone())),
-            ..message(self.general, 1, &made_by, "Event: in one line")
+            ..message(
+                self.general,
+                event.message_seq.get(),
+                &made_by,
+                "Event: in one line",
+            )
         };
         let cache = self.o.cache.clone();
         self.o
@@ -260,7 +310,7 @@ fn the_page_gives_way_and_goes_with_its_server(cx: &mut TestAppContext) {
 #[gpui::test]
 fn one_is_offered_only_where_you_may_make_it(cx: &mut TestAppContext) {
     let mut f = acme(cx, false);
-    let may = |s: &mut crate::shell::Shell| s.may_make_event_in(ComposeTarget::Channel);
+    let may = |s: &mut Shell| s.may_make_event_in(ComposeTarget::Channel);
     assert!(!f.o.shell(|s, _, _| may(s)));
     f.o.shell(|s, window, cx| s.new_event(ComposeTarget::Channel, window, cx));
     assert!(!f.o.shell(|s, _, _| s.has_modal()));
@@ -270,6 +320,121 @@ fn one_is_offered_only_where_you_may_make_it(cx: &mut TestAppContext) {
     assert!(!f.o.shell(|s, _, _| s.may_make_event_in(ComposeTarget::Thread)));
     f.o.shell(|s, window, cx| s.new_event(ComposeTarget::Channel, window, cx));
     assert!(f.has("Dialog", "New event"));
+}
+
+/// #general open in Acme, where #news takes no posts of yours, and a second workspace
+/// without voice.
+#[gpui::test]
+fn from_the_page_you_pick_its_channel_the_last_open_one_first(cx: &mut TestAppContext) {
+    let mut acme = workspace(
+        "Acme",
+        Role::Member,
+        &["ideas", "general", "news", "lounge"],
+    );
+    acme.channels[3].medium = ChannelMedium::Voice;
+    let club = workspace("Club", Role::Member, &["games"]);
+    let quiet = workspace("Quiet", Role::Member, &["office"]);
+    let (general, news) = (acme.channels[1].id, acme.channels[2].id);
+    let may = [acme.id, club.id];
+    let mut o = open(cx, vec![acme, club, quiet], vec![]);
+    o.shell(|s, window, cx| {
+        s.client.pretend_events(Some(Vec::new()), &may);
+        let access = not_for_you(ChannelUse::Post);
+        s.client.pretend_access(may[0], news, access);
+        s.select_channel(general, cx);
+        s.new_event(ComposeTarget::Channel, window, cx);
+    });
+    o.cx.run_until_parked();
+    let picked = |o: &mut Opened<'_>, what: &str| {
+        let tree = a11y_tree::tree(o.cx);
+        let mut boxes = tree.with_role("ComboBox").into_iter();
+        let found = boxes.find(|n| n.label.as_deref() == Some(what));
+        found.map(|n| n.value.clone().unwrap_or_default())
+    };
+    assert_eq!(picked(&mut o, "Channel"), None, "it's for the open one");
+    o.shell(|s, window, cx| {
+        s.close_modal(window, cx);
+        s.open_events(window, cx);
+    });
+    o.cx.run_until_parked();
+    let new = o.cx.debug_bounds("events-new").unwrap();
+    o.cx.simulate_click(new.center(), Modifiers::none());
+    o.cx.run_until_parked();
+    assert_eq!(picked(&mut o, "Channel").unwrap(), "#general, Acme");
+    assert!(picked(&mut o, "Voice channel").is_some());
+    o.tab_to("Channel");
+    o.cx.simulate_keystrokes("enter");
+    let tree = a11y_tree::tree(o.cx);
+    let offered = tree.with_role("ListBoxOption").into_iter();
+    let offered: Vec<_> = offered.filter_map(|n| n.label.clone()).collect();
+    let all = [
+        "#ideas, Acme",
+        "#general, Acme",
+        "#lounge, Acme",
+        "#games, Club",
+    ];
+    assert_eq!(offered, all);
+    o.cx.simulate_keystrokes("g a enter");
+    o.cx.run_until_parked();
+    assert_eq!(picked(&mut o, "Channel").unwrap(), "#games, Club");
+    assert_eq!(picked(&mut o, "Voice channel"), None, "Club has none");
+}
+
+#[gpui::test]
+fn new_event_is_on_the_page_though_not_for_the_open_channel(cx: &mut TestAppContext) {
+    let mut f = acme(cx, true);
+    let (ws, general) = (f.ws, f.general);
+    f.o.shell(|s, window, cx| {
+        let access = not_for_you(ChannelUse::Post);
+        s.client.pretend_access(ws, general, access);
+        s.open_events(window, cx);
+    });
+    f.click("events-new".into());
+    // Only the lounge's chat is left: nothing to pick.
+    assert!(f.has("Dialog", "New event") && !f.has("ComboBox", "Channel"));
+}
+
+/// The one you made may be in the list by then, or come later.
+#[gpui::test]
+fn the_keys_are_on_the_event_you_just_made(cx: &mut TestAppContext) {
+    let mut f = acme(cx, true);
+    let old = f.comes("Board games", 48, false);
+    let mut new = an_event("Picnic", OffsetDateTime::now_utc() + Duration::hours(72));
+    new.channel_id = f.general;
+    let ws = f.ws;
+    for listed_first in [true, false] {
+        f.o.shell(|s, window, cx| {
+            s.client.pretend_events(Some(vec![old.clone()]), &[ws]);
+            s.close_events();
+            s.open_events(window, cx);
+        });
+        f.click("events-new".into());
+        let both = vec![old.clone(), new.clone()];
+        let comes = |s: &mut Shell, cx: &mut Context<Shell>| {
+            s.client.pretend_events(Some(both), &[ws]);
+            s.events_changed(cx);
+        };
+        let message = new.message_id;
+        let made = |s: &mut Shell, cx: &mut Context<Shell>| {
+            let form = s.modal_view::<EventForm>(ModalKind::EventForm).unwrap();
+            form.update(cx, |_, cx| cx.emit(EventFormEvent::Made(message)));
+        };
+        match listed_first {
+            true => {
+                f.o.shell(|s, _, cx| comes(s, cx));
+                f.o.shell(|s, _, cx| made(s, cx));
+            }
+            false => {
+                f.o.shell(|s, _, cx| made(s, cx));
+                f.o.shell(|s, _, cx| comes(s, cx));
+            }
+        }
+        f.o.cx.run_until_parked();
+        assert!(!f.has("Dialog", "New event"));
+        f.o.cx.simulate_keystrokes("enter");
+        f.o.cx.run_until_parked();
+        assert!(f.has("Heading", "Picnic"), "listed first: {listed_first}");
+    }
 }
 
 /// As low as the window gets, with the month open.
@@ -365,12 +530,12 @@ fn an_event_says_so_when_you_cant_join_its_room(cx: &mut TestAppContext) {
             mine.voice_channel = Some(studio.id);
         }
         s.workspaces[0].channels.push(studio.clone());
-        let before = s.voice_channel_of(&event);
+        let before = s.voice_place_of(&event);
         let access = not_for_you(ChannelUse::Join);
         s.client.pretend_access(ws, studio.id, access);
-        [before, s.voice_channel_of(&event)]
+        [before, s.voice_place_of(&event)]
     });
-    let place = place.map(Option::unwrap);
+    let place = place.map(|place| place.unwrap().name);
     assert_eq!(place, ["Studio", "Studio, which only some roles may join"]);
 }
 
@@ -387,4 +552,113 @@ fn a_key_held_down_on_the_page_acts_once(cx: &mut TestAppContext) {
     assert!(f.o.shell(|s, _, _| s.toasts.showing().is_none()));
     f.o.hold("enter", 3);
     assert!(f.has("Heading", "Board games"), "opened, and still open");
+}
+
+#[gpui::test]
+fn its_voice_channel_is_a_press_away_once_people_gather(cx: &mut TestAppContext) {
+    let mut f = acme(cx, true);
+    f.gathers(60);
+    assert!(!f.has("Button", "Join lounge, Games"), "an hour before");
+    let event = f.gathers(5);
+    assert!(f.has("Button", "Join lounge, Games"));
+    f.click(format!("event-join-{}", event.message_id));
+    assert_eq!(f.joined(), [f.lounge]);
+    let lounge = f.lounge;
+    room_row::tests::joined(&mut f.o, lounge);
+    assert!(!f.has("Button", "Join lounge, Games"), "you're there");
+}
+
+#[gpui::test]
+fn one_whose_voice_channel_you_may_not_join_offers_no_way_in(cx: &mut TestAppContext) {
+    let mut f = acme(cx, true);
+    let event = f.gathers(5);
+    assert!(f.has("Button", "Join lounge, Games"));
+    let (ws, lounge) = (f.ws, f.lounge);
+    f.o.shell(|s, window, cx| s.open_events(window, cx));
+    f.o.shell(|s, _, cx| {
+        (s.client).pretend_access(ws, lounge, not_for_you(ChannelUse::Join));
+        s.on_event(Some(ClientEvent::ChannelsChanged), cx);
+    });
+    f.o.hold("j", 1);
+    assert!(
+        f.joined().is_empty(),
+        "nor by its key, on a page open since"
+    );
+    f.o.shell(|s, _, cx| {
+        let click = Click::JoinEvent {
+            channel: event.channel_id,
+            message: event.message_id,
+        };
+        s.notification_clicked(click, cx);
+    });
+    assert!(!f.has("Button", "Join lounge, Games"));
+    assert!(f.joined().is_empty(), "nor from its notification");
+    let said = f.o.shell(|s, _, _| s.voice_place_of(&event).unwrap());
+    assert_eq!((said.name.as_str(), said.door), ("lounge", Door::OnlySome));
+    f.o.shell(|s, _, cx| {
+        s.close_events();
+        cx.notify();
+    });
+    f.o.cx.run_until_parked();
+    let says = f.o.cx.debug_bounds("event-only-some");
+    assert!(says.is_some(), "its card says why");
+}
+
+#[gpui::test]
+fn one_in_a_voice_channel_you_cant_see_offers_no_way_in(cx: &mut TestAppContext) {
+    let mut f = acme(cx, true);
+    f.lounge = ChannelId::new();
+    f.gathers(5);
+    assert!(a11y_tree::tree(f.o.cx).buttons_in("Join").is_empty());
+}
+
+#[gpui::test]
+fn j_joins_from_the_page_and_from_activity_once_a_press(cx: &mut TestAppContext) {
+    let mut f = acme(cx, true);
+    f.gathers(5);
+    let hold = |f: &mut Fx<'_>| {
+        f.o.hold("j", 2);
+        f.joined()
+    };
+    f.o.shell(|s, window, cx| s.open_events(window, cx));
+    f.o.cx.run_until_parked();
+    assert_eq!(hold(&mut f), [f.lounge], "from the list");
+    f.o.cx.simulate_keystrokes("enter");
+    f.o.cx.run_until_parked();
+    assert!(f.has("Button", "Join lounge, Games"));
+    assert_eq!(hold(&mut f), [f.lounge], "from the event");
+    let client = f.o.shell(|s, _, _| s.client.clone());
+    f.o.rt
+        .block_on(client.pretend_inbox(Some(Vec::new())))
+        .unwrap();
+    f.o.shell(|s, window, cx| {
+        s.on_event(Some(ClientEvent::InboxChanged), cx);
+        s.open_activity(window, cx);
+    });
+    f.o.cx.run_until_parked();
+    assert!(f.has("Button", "Join: Coming up: Games"));
+    f.o.cx.simulate_keystrokes("home");
+    assert_eq!(hold(&mut f), [f.lounge], "from Activity");
+    f.click("activity-join-1".into());
+    assert_eq!(f.joined(), [f.lounge], "and with the mouse");
+}
+
+#[gpui::test]
+fn join_on_a_notification_goes_to_voice_or_to_whats_become_of_it(cx: &mut TestAppContext) {
+    let mut f = acme(cx, true);
+    let press = |f: &mut Fx<'_>, event: &EventDto| {
+        let click = Click::JoinEvent {
+            channel: event.channel_id,
+            message: event.message_id,
+        };
+        f.o.shell(|s, _, cx| s.notification_clicked(click, cx));
+        f.joined()
+    };
+    let event = f.gathers(5);
+    assert_eq!(press(&mut f, &event), [f.lounge]);
+    let mut off = event.clone();
+    off.cancelled = true;
+    off.version += 1;
+    f.arrives(off);
+    assert!(press(&mut f, &event).is_empty(), "nobody's there any more");
 }

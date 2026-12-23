@@ -1047,6 +1047,9 @@ impl Shell {
                 self.tell_of_move(cx);
                 self.load_roles_in_voice(cx);
                 self.friends_moved(cx);
+                // Where you are says whether there's still a way into an event's channel.
+                self.show_events(cx);
+                self.redraw_activity(cx);
                 self.forget_unwatched_videos(cx);
                 self.forget_unwatched_terminals();
                 self.camera_dialog_follows_call(cx);
@@ -1157,6 +1160,9 @@ impl Shell {
                 self.room_members_may_be_old(cx);
                 self.workspace_apps.forget();
                 self.channels_changed(cx);
+                // Where you may make events and join their voice channels, too.
+                self.show_events(cx);
+                self.redraw_activity(cx);
                 self.mind_what_is_heard(cx);
                 self.channel_people_changed(cx);
                 self.load_levels(cx);
