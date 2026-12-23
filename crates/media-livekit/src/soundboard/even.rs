@@ -66,7 +66,7 @@ impl EvenSound {
         let mut samples = Vec::new();
         let mut part = vec![0.0; (rate / 100) as usize];
         // It's whole parts: see `read`.
-        for from in self.samples.chunks_exact(PART) {
+        for from in self.samples.as_chunks::<PART>().0 {
             resampler.process(from, &mut part);
             samples.extend_from_slice(&part);
         }
