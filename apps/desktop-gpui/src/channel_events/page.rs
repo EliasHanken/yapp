@@ -877,15 +877,14 @@ mod tests {
         let tree = a11y_tree::tree(f.cx);
         assert!(tree.has("Button", "Back to Events") && tree.has("Heading", "Film"));
         assert!(tree.has("Button", "Going, Film"), "it says whose");
-        hold(f.cx, "g");
-        hold(f.cx, "i");
+        f.cx.simulate_keystrokes("g i");
         assert_eq!(
             f.asked.borrow()[2..],
             [
                 ("Film".to_owned(), Act::Going(day, true)),
                 ("Film".to_owned(), Act::Interested(true))
             ],
-            "it's answered inside too, once a press"
+            "it's answered inside too"
         );
         f.cx.simulate_keystrokes("escape");
         assert!(a11y_tree::tree(f.cx).has("Heading", "Events"));

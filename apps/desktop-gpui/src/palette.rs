@@ -240,6 +240,7 @@ impl Command {
             | Command::AddFriend
             | Command::Requests
             | Command::Activity
+            | Command::Events
             | Command::CatchUp
             | Command::Mentions
             | Command::Threads
