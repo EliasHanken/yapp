@@ -6,16 +6,18 @@
 use reqwest::{Method, StatusCode};
 use serde_json::{Value, json};
 use yapp_domain::{ChannelId, ClientMessageId, MessageId};
+use yapp_protocol::channel_events::EventDto;
 use yapp_protocol::http::{AttachmentDto, MessageDto};
 
 use super::support::Ctx;
 
 /// The lists something in the channel is in, and what each answer calls them.
-const LISTS: [(&str, &str); 4] = [
+const LISTS: [(&str, &str); 5] = [
     ("/v1/search?q=zebra", "messages"),
     ("/v1/inbox", "items"),
     ("/v1/account/saved", "messages"),
     ("/v1/reminders", "reminders"),
+    ("/v1/events", "events"),
 ];
 
 pub struct Doors(Vec<(Method, String, Value)>);
@@ -50,6 +52,9 @@ impl Doors {
             .says(alice, here, json!({ "body": "", "poll": poll }))
             .await;
         let option = poll.poll.as_ref().unwrap().options[0].id;
+        let evening = an_evening();
+        let event = c.holds_event(alice, here, evening.clone()).await;
+        let bobs = c.holds_event(bob, here, evening.clone()).await;
         let nearby = c.says(bob, elsewhere, json!({ "body": "nearby" })).await;
         let later = "2027-06-01T12:00:00Z";
         let key = ClientMessageId::new;
@@ -143,6 +148,36 @@ impl Doors {
                 json!({ "message": { "channel_id": here, "message_id": m }, "reason": "spam" }),
             ),
             (
+                Method::POST,
+                format!("{at}/events"),
+                json!({ "client_message_id": key(), "event": evening }),
+            ),
+            (
+                Method::GET,
+                format!("{at}/events/{}/going/{EVENING}", event.id),
+                json!({}),
+            ),
+            (
+                Method::PUT,
+                format!("{at}/events/{}/going/{EVENING}", event.id),
+                json!({ "going": true, "starts_at": format!("{EVENING}T18:00:00Z") }),
+            ),
+            (
+                Method::PUT,
+                format!("{at}/events/{}/interest", event.id),
+                json!({ "interested": true }),
+            ),
+            (
+                Method::PUT,
+                format!("{at}/events/{}", bobs.id),
+                json!({ "version": bobs.version, "event": evening }),
+            ),
+            (
+                Method::POST,
+                format!("{at}/events/{}/cancel", bobs.id),
+                json!({}),
+            ),
+            (
                 Method::PUT,
                 format!("/v1/channels/{lounge}/voice"),
                 json!({}),
@@ -198,7 +233,28 @@ async fn found(c: &Ctx, token: &str, path: &str, key: &str) -> usize {
     list.unwrap_or_else(|| panic!("{path}: {answer}")).len()
 }
 
+/// The day of [`an_evening`].
+const EVENING: &str = "2027-06-01";
+
+/// What an event is made of.
+pub fn an_evening() -> Value {
+    json!({
+        "name": "Zebra evening",
+        "starts": { "day": EVENING, "clock": "18:00", "zone": "Etc/UTC" },
+        "minutes": 60,
+    })
+}
+
 impl Ctx {
+    /// `token` makes an event in `ch`.
+    pub async fn holds_event(&self, token: &str, ch: ChannelId, event: Value) -> EventDto {
+        let body = json!({ "client_message_id": ClientMessageId::new(), "event": event });
+        let path = format!("/v1/channels/{ch}/events");
+        let r = self.ask(token, Method::POST, &path, &body).await;
+        assert_eq!(r.status(), StatusCode::CREATED, "{:?}", r.text().await);
+        *r.json::<MessageDto>().await.unwrap().event.unwrap()
+    }
+
     pub async fn says(&self, token: &str, ch: ChannelId, body: Value) -> MessageDto {
         let mut body = body;
         body["client_message_id"] = json!(ClientMessageId::new());

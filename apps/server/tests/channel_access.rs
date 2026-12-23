@@ -22,7 +22,7 @@ mod voice;
 
 use std::time::Duration;
 
-use doors::Doors;
+use doors::{Doors, an_evening};
 use futures_util::StreamExt;
 use media::{ALL, Asked, FakeMedia, eventually};
 use reqwest::{Method, Response, StatusCode};
@@ -33,6 +33,7 @@ use uuid::Uuid;
 use yapp_domain::{ChannelId, ChannelUse, ClientMessageId, MessageId, RoleId, Switch, UserId};
 use yapp_protocol::bot_gateway::BotServerFrame;
 use yapp_protocol::channel_access::{ChannelAccessDto, ChannelAccessResponse};
+use yapp_protocol::channel_events::{EventDto, EventPeopleResponse};
 use yapp_protocol::events::Event;
 use yapp_protocol::gateway::ServerFrame;
 use yapp_protocol::http::{AuditAction, ChannelDto};
@@ -82,6 +83,54 @@ fn only(what: ChannelUse, roles: &[RoleId]) -> Value {
 }
 
 impl Ctx {
+    /// Ask `what` of `event`, after its own path.
+    async fn of_event(
+        &self,
+        token: &str,
+        how: Method,
+        event: &EventDto,
+        what: &str,
+        body: Value,
+    ) -> Response {
+        let path = format!(
+            "/v1/channels/{}/events/{}{what}",
+            event.channel_id, event.id
+        );
+        self.ask(token, how, &path, &body).await
+    }
+
+    /// `token` says they're going to `event`, or (`false`) aren't.
+    async fn goes(&self, token: &str, event: &EventDto, going: bool) -> StatusCode {
+        let date = json!(event.dates[0]);
+        let path = format!("/going/{}", date["day"].as_str().unwrap());
+        let body = json!({ "going": going, "starts_at": date["starts_at"] });
+        let r = self.of_event(token, Method::PUT, event, &path, body);
+        r.await.status()
+    }
+
+    /// Who's going to `event`, by name.
+    async fn going(&self, token: &str, event: &EventDto) -> Vec<String> {
+        let date = json!(event.dates[0]);
+        let path = format!("/going/{}", date["day"].as_str().unwrap());
+        let r = self.of_event(token, Method::GET, event, &path, json!({}));
+        let people: EventPeopleResponse = r.await.json().await.unwrap();
+        people.people.into_iter().map(|p| p.username).collect()
+    }
+
+    /// What's coming, as `token` sees it.
+    async fn events(&self, token: &str) -> Vec<EventDto> {
+        let r = self.ask(token, Method::GET, "/v1/events", &json!({})).await;
+        let list: Value = r.json().await.unwrap();
+        serde_json::from_value(list["events"].clone()).unwrap()
+    }
+
+    /// How many lines `token`'s Activity has.
+    async fn activity(&self, token: &str) -> usize {
+        let r = self.ask(token, Method::GET, "/v1/inbox", &json!({})).await;
+        let list: Value = r.json().await.unwrap();
+        list["items"].as_array().unwrap().len()
+    }
+
     async fn access(&self, token: &str, ch: ChannelId) -> Response {
         let path = format!("/v1/channels/{ch}/access");
         self.ask(token, Method::GET, &path, &json!({})).await
@@ -1340,4 +1389,149 @@ async fn the_list_of_readers_and_each_ones_own_answer_agree(pool: PgPool) {
         }
         assert!(!c.reads(&stranger, channel).await);
     }
+}
+
+// Events (`events.v1`) go by their channel.
+
+/// Bob answers alice's event in a channel a role opens for him, and loses the role.
+#[sqlx::test(migrations = "./migrations")]
+async fn an_event_goes_with_its_channel_and_comes_back_with_it(pool: PgPool) {
+    let config = Config {
+        scheduled_every: Duration::from_millis(30),
+        ..busy()
+    };
+    let crew = Crew::with(pool, config).await;
+    let (c, alice, bob, bob_id) = (&crew.c, &crew.alice, &crew.bob, crew.bob_id);
+    let plans = crew.plans().await;
+    crew.bob_gets(crew.raids).await;
+    let evening = c.holds_event(alice, plans, an_evening()).await;
+    let off = c.holds_event(alice, plans, an_evening()).await;
+    let moved = c.holds_event(alice, plans, an_evening()).await;
+    for event in [&evening, &off, &moved] {
+        assert_eq!(c.goes(bob, event, true).await, StatusCode::OK);
+    }
+    let mut later = an_evening();
+    later["starts"]["clock"] = json!("19:00");
+    let later = json!({ "version": moved.version, "event": later });
+    let r = c.of_event(alice, Method::PUT, &moved, "", later).await;
+    assert_eq!(r.status(), StatusCode::OK);
+    assert_eq!(c.events(bob).await.len(), 3);
+    assert_eq!(c.activity(bob).await, 1, "one has a new time");
+
+    assert_eq!(c.take(alice, bob_id, crew.raids).await, StatusCode::OK);
+    assert!(c.events(bob).await.is_empty());
+    assert_eq!(c.activity(bob).await, 0);
+    assert_eq!(c.goes(bob, &evening, false).await, GONE);
+    assert!(c.going(alice, &evening).await.is_empty(), "nor is he named");
+    // His reminder's time comes, and the other one is called off: he hears of neither.
+    let due = "UPDATE channel_event_reminders SET remind_at = now() WHERE event_id = $1";
+    let due = sqlx::query(due).bind(evening.id.as_uuid());
+    due.execute(&c.pool).await.unwrap();
+    let decided = "SELECT NOT EXISTS (SELECT 1 FROM channel_event_reminders \
+                   WHERE event_id = $1 AND told_at IS NULL)";
+    for tries in 0.. {
+        let decided = sqlx::query_scalar(decided).bind(evening.id.as_uuid());
+        if decided.fetch_one(&c.pool).await.unwrap() {
+            break;
+        }
+        assert!(tries < 500, "his reminder is never decided");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    let r = c.of_event(alice, Method::POST, &off, "/cancel", json!({}));
+    assert_eq!(r.await.status(), StatusCode::OK);
+
+    crew.bob_gets(crew.raids).await;
+    let back = c.events(bob).await;
+    assert_eq!(back.len(), 3);
+    let same = back.iter().find(|e| e.id == evening.id).unwrap();
+    let mine = same.mine.as_ref().unwrap();
+    assert_eq!((mine.going.len(), mine.reminder), (1, None));
+    assert_eq!(c.going(alice, &evening).await, ["bob"]);
+    assert_eq!(c.activity(bob).await, 1, "what he had heard before");
+}
+
+/// Reading is enough to answer one. Making, changing and cancelling one is writing.
+#[sqlx::test(migrations = "./migrations")]
+async fn whoever_only_reads_a_channel_answers_its_events_and_makes_none(pool: PgPool) {
+    let crew = Crew::new(pool).await;
+    let (c, alice, bob, here) = (&crew.c, &crew.alice, &crew.bob, crew.c.s.a_general);
+    let alices = c.holds_event(alice, here, an_evening()).await;
+    let bobs = c.holds_event(bob, here, an_evening()).await;
+    c.set_access(alice, here, only(ChannelUse::Post, &[crew.raids]))
+        .await;
+    assert_eq!(c.goes(bob, &alices, true).await, StatusCode::OK);
+    let interested = json!({ "interested": true, "remind": "hour" });
+    let r = c.of_event(bob, Method::PUT, &alices, "/interest", interested);
+    assert_eq!(r.await.status(), StatusCode::OK);
+
+    let make = json!({ "client_message_id": ClientMessageId::new(), "event": an_evening() });
+    let change = json!({ "version": bobs.version, "event": an_evening() });
+    let path = format!("/v1/channels/{here}/events");
+    let writes = async || {
+        [
+            c.ask(bob, Method::POST, &path, &make).await,
+            c.of_event(bob, Method::PUT, &bobs, "", change.clone())
+                .await,
+            c.of_event(bob, Method::POST, &bobs, "/cancel", json!({}))
+                .await,
+        ]
+    };
+    for r in writes().await {
+        assert_eq!(r.status(), REFUSED);
+        assert_eq!(said(r).await, "only some roles may post here");
+    }
+    crew.bob_gets(crew.raids).await;
+    for r in writes().await {
+        assert!(r.status().is_success(), "{}", r.status());
+    }
+}
+
+/// An event in a voice room: named to whoever sees the room, and no way in for more.
+#[sqlx::test(migrations = "./migrations")]
+async fn an_events_voice_room_keeps_its_own_door(pool: PgPool) {
+    let crew = Crew::new(pool).await;
+    let (c, alice, bob) = (&crew.c, &crew.alice, &crew.bob);
+    let studio = c.room(alice, c.s.ws_a, "studio", "public").await;
+    let mut evening = an_evening();
+    evening["voice_channel"] = json!(studio);
+    c.holds_event(alice, c.s.a_general, evening).await;
+    let _bobs = c.gateway_with(bob, OLDER).await;
+    let room = async || {
+        let event = c.events(bob).await.remove(0);
+        let way_in = format!("/v1/channels/{studio}/voice");
+        let r = c.ask(bob, Method::PUT, &way_in, &json!({})).await;
+        (
+            event.in_voice,
+            event.mine.unwrap().voice_channel,
+            r.status(),
+        )
+    };
+    c.set_access(alice, studio, only(ChannelUse::Join, &[crew.raids]))
+        .await;
+    assert_eq!(room().await, (true, Some(studio), REFUSED));
+    c.set_access(alice, studio, closed_to(&[crew.raids])).await;
+    assert_eq!(room().await, (true, None, GONE));
+}
+
+/// Who's going is said among those who were let in, so it keeps a channel closed as a
+/// message does; who's interested is said to nobody.
+#[sqlx::test(migrations = "./migrations")]
+async fn an_answer_behind_the_door_keeps_a_channel_closed(pool: PgPool) {
+    let crew = Crew::new(pool).await;
+    let (c, alice, bob, here) = (&crew.c, &crew.alice, &crew.bob, crew.c.s.a_general);
+    crew.bob_gets(crew.raids).await;
+    let event = c.holds_event(alice, here, an_evening()).await;
+    c.set_access(alice, here, closed_to(&[crew.raids])).await;
+    let may_open = async || {
+        let now: ChannelAccessResponse = c.access(alice, here).await.json().await.unwrap();
+        now.may_open
+    };
+    let interested = json!({ "interested": true });
+    let r = c.of_event(bob, Method::PUT, &event, "/interest", interested);
+    assert_eq!(r.await.status(), StatusCode::OK);
+    assert!(may_open().await);
+    assert_eq!(c.goes(bob, &event, true).await, StatusCode::OK);
+    assert!(!may_open().await);
+    let r = c.try_access(alice, here, json!({ "everyone": true })).await;
+    assert_eq!(r.status(), CONFLICT);
 }

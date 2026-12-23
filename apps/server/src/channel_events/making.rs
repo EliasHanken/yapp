@@ -254,8 +254,8 @@ struct Changing {
 }
 
 /// Hold `channel` and find `event` there, for `actor` to change: its maker, or someone who
-/// manages events and outranks its maker, and not while something keeps them from writing
-/// there. `NotFound` to whoever can't read the channel.
+/// manages events and outranks its maker, if they may write there now: it's a message saying
+/// something new. `NotFound` to whoever can't read the channel.
 async fn lock(
     tx: &mut PgConnection,
     actor: UserId,
@@ -287,6 +287,7 @@ async fn lock(
     if found.author != actor {
         messaging::may_on_author(&mut *tx, actor, &found, Power::ManageEvents).await?;
     }
+    authz::ensure_can_post(&mut *tx, actor, channel).await?;
     peace::ensure_may_act(&mut *tx, actor, channel).await?;
     Ok(Changing {
         message,

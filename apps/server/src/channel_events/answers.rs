@@ -107,8 +107,9 @@ pub(super) async fn interest(
 }
 
 /// Say whether `who` is going to `event` on `day`, which started `at` when they saw it: a
-/// yes is to that time and no other, a no is a no. Saying so is said to everyone there, so
-/// it stops when posting does; taking it back never does.
+/// yes is to that time and no other, a no is a no. Whoever reads the channel may, also where
+/// only some roles post. Saying so is said to everyone there, so a time-out, a lockdown and
+/// rules not agreed to stop it; taking it back is never stopped.
 pub(super) async fn going(
     pool: &PgPool,
     who: UserId,

@@ -31,7 +31,9 @@ use gpui::{
 use time::OffsetDateTime;
 use yapp_client_core::cache::MessageView;
 use yapp_client_core::{ClientError, ConnectionState};
-use yapp_domain::{ChannelId, ChannelKind, ChannelMedium, MessageId, Power, RemindBefore};
+use yapp_domain::{
+    ChannelId, ChannelKind, ChannelMedium, ChannelUse, MessageId, Power, RemindBefore,
+};
 use yapp_protocol::channel_events::EventDto;
 
 use self::card::{Act, Around, CARD_WIDTH, OnAct};
@@ -167,11 +169,16 @@ impl Shell {
         })
     }
 
-    /// The voice channel `event` is in, by name, if you can see it.
+    /// The voice channel `event` is in, by name, if you can see it; and that you can't join
+    /// it, if so.
     fn voice_channel_of(&self, event: &EventDto) -> Option<String> {
         let id = event.mine.as_ref()?.voice_channel?;
         let mut channels = self.workspaces.iter().flat_map(|w| &w.channels);
-        channels.find(|c| c.id == id).map(|c| c.name.clone())
+        let name = &channels.find(|c| c.id == id)?.name;
+        Some(match self.client.may_use(id, ChannelUse::Join) {
+            true => name.clone(),
+            false => format!("{name}, which only some roles may join"),
+        })
     }
 
     /// Show the Events page in the main area.
@@ -250,12 +257,13 @@ impl Shell {
 /// Making, answering and changing.
 impl Shell {
     /// Whether you may make an event where `target` writes: a channel of a workspace,
-    /// where events may be; not a thread, a conversation or a forum.
+    /// where events may be and you may write now; not a thread, a conversation or a forum.
     pub(crate) fn may_make_event_in(&self, target: ComposeTarget) -> bool {
         if target != ComposeTarget::Channel || self.fixture {
             return false;
         }
         self.channel_for_events()
+            .filter(|channel| self.client.may_post(*channel))
             .and_then(|channel| self.workspace_of(channel))
             .is_some_and(|ws| self.client.may_make_events(ws))
     }
@@ -270,9 +278,12 @@ impl Shell {
         fits.then_some(open)
     }
 
-    /// Whether you may change or cancel `event`: it's yours, or you manage events and
-    /// its maker isn't above you.
+    /// Whether you may change or cancel `event`: you may write in its channel now, and it's
+    /// yours, or you manage events and its maker isn't above you.
     fn may_change_event(&self, event: &EventDto) -> bool {
+        if !self.client.may_post(event.channel_id) {
+            return false;
+        }
         if event.made_by.id == self.client.user_id() {
             return true;
         }

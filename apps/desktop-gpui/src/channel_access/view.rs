@@ -44,7 +44,7 @@ fn about(what: ChannelUse) -> About {
         ChannelUse::Post => (
             "Who can post",
             Icon::Message,
-            "Messages, threads, files and polls. Whoever sees it can read and react",
+            "Messages, threads, files, polls and events. Whoever sees it can read and react",
         ),
         ChannelUse::Commands => (
             "Who can use app commands",

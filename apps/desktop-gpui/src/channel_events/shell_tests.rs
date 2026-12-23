@@ -4,7 +4,8 @@
 use gpui::{Focusable as _, Modifiers, TestAppContext};
 use time::{Duration, OffsetDateTime};
 use yapp_client_core::ClientEvent;
-use yapp_domain::{ChannelId, Role, WorkspaceId};
+use yapp_domain::{ChannelId, ChannelMedium, ChannelUse, Role, WorkspaceId};
+use yapp_protocol::channel_access::{ChannelAccessDto, LimitDto};
 use yapp_protocol::channel_events::{EventDto, MyEventDto};
 use yapp_protocol::http::{MessageDto, UserDto};
 
@@ -248,4 +249,57 @@ fn slash_event_opens_the_dialog_with_its_name(cx: &mut TestAppContext) {
     let left =
         f.o.shell(|s, _, cx| s.composer.input.read(cx).text().to_owned());
     assert_eq!(left, "", "nothing is left to send");
+}
+
+/// `what` is for others in a channel.
+fn not_for_you(what: ChannelUse) -> ChannelAccessDto {
+    ChannelAccessDto {
+        limits: vec![LimitDto {
+            what,
+            roles: Vec::new(),
+            you_may: false,
+        }],
+        ..ChannelAccessDto::default()
+    }
+}
+
+#[gpui::test]
+fn where_only_others_post_you_answer_and_neither_make_nor_change_one(cx: &mut TestAppContext) {
+    let mut f = acme(cx, true);
+    let event = f.comes("Board games", 48, true);
+    assert!(f.has("Button", "Options for Board games"));
+    let (ws, general) = (f.ws, f.general);
+    f.o.shell(|s, window, cx| {
+        let access = not_for_you(ChannelUse::Post);
+        s.client.pretend_access(ws, general, access);
+        s.on_event(Some(ClientEvent::ChannelsChanged), cx);
+        s.new_event(ComposeTarget::Channel, window, cx);
+        assert!(!s.has_modal());
+        assert!(!s.may_make_event_in(ComposeTarget::Channel));
+        assert!(!s.may_change_event(&event));
+    });
+    f.o.cx.run_until_parked();
+    assert!(f.has("Button", "Going, Board games"));
+}
+
+#[gpui::test]
+fn an_event_says_so_when_you_cant_join_its_room(cx: &mut TestAppContext) {
+    let mut f = acme(cx, true);
+    let mut event = f.comes("Board games", 48, false);
+    let ws = f.ws;
+    let place = f.o.shell(|s, _, _| {
+        let mut studio = s.workspaces[0].channels[0].clone();
+        (studio.id, studio.name) = (ChannelId::new(), "Studio".into());
+        studio.medium = ChannelMedium::Voice;
+        if let Some(mine) = event.mine.as_mut() {
+            mine.voice_channel = Some(studio.id);
+        }
+        s.workspaces[0].channels.push(studio.clone());
+        let before = s.voice_channel_of(&event);
+        let access = not_for_you(ChannelUse::Join);
+        s.client.pretend_access(ws, studio.id, access);
+        [before, s.voice_channel_of(&event)]
+    });
+    let place = place.map(Option::unwrap);
+    assert_eq!(place, ["Studio", "Studio, which only some roles may join"]);
 }

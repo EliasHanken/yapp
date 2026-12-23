@@ -72,8 +72,8 @@ struct Known {
 
 /// What a new workspace list means for the events held.
 struct Taken {
-    /// Some went, with their channel.
-    gone: bool,
+    /// What was held, if some went with their channel.
+    before: Option<Vec<Arc<EventDto>>>,
     /// There's a channel that wasn't there, whose events aren't known.
     new_channel: bool,
 }
@@ -108,13 +108,14 @@ impl ChannelEvents {
         let channels: HashSet<ChannelId> = (dir.workspaces.iter())
             .flat_map(|w| w.channels.iter().map(|c| c.id))
             .collect();
+        let held = self.held.all();
         let gone = self.held.only_in(|channel| channels.contains(&channel));
         let may_make = dir.workspaces.iter().filter(|w| w.may_make_events);
         let mut known = self.known();
         known.may_make = may_make.map(|w| w.id).collect();
         let before = std::mem::replace(&mut known.channels, channels);
         Taken {
-            gone,
+            before: gone.then_some(held),
             new_channel: !known.channels.is_subset(&before),
         }
     }
@@ -238,8 +239,9 @@ impl Shared {
     /// isn't known here, so the list is read again.
     pub(crate) fn take_events_directory(&self, dir: &ListWorkspacesResponse) {
         let taken = self.channel_events.take_directory(dir);
-        if taken.gone {
-            self.events_changed(Vec::new(), Vec::new());
+        if let Some(before) = taken.before {
+            let now = self.channel_events.held.all();
+            self.events_changed(Vec::new(), no_longer_due(&before, &now));
         }
         if taken.new_channel && self.channel_events.on.load(Ordering::Relaxed) {
             read_again(self);

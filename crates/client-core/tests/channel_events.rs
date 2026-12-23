@@ -18,6 +18,7 @@ use yapp_client_core::{
     ClientError, ClientEvent, ClientHandle, ConnectionState, InboxAbout, InboxKey,
 };
 use yapp_domain::{ChannelId, ClientMessageId, EventMakers, MessageId, RemindBefore};
+use yapp_protocol::channel_access::SetChannelAccessRequest;
 use yapp_protocol::channel_events::{EventDay, EventDto, EventInput, EventTimeDto, MyEventDto};
 use yapp_protocol::inbox::InboxKind;
 use yapp_server::app::Config;
@@ -230,6 +231,42 @@ async fn a_reminder_is_told_once_a_device_and_put_away_on_all(pool: PgPool) {
     let away = || async { laptop.inbox().row(key).is_none() };
     assert!(eventually(PATIENCE, away).await);
     assert_eq!(told(&mut laptop_events).await, (vec![], vec![made]));
+}
+
+/// Bob is reminded of an event in #general, which then closes to him.
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn an_event_and_its_reminder_go_with_the_channel(pool: PgPool) {
+    let env = Env::with_config(pool, quick()).await;
+    let (alice, bob) = (env.client("alice").await, env.client("bob").await);
+    online(&[&alice, &bob]).await;
+    let ch = env.s.a_general;
+    let made = make(&alice, ch, games(2)).await;
+    shows(&bob, ch, made, |_, _| true).await;
+    let mut events = bob.events();
+    let event = card(&bob, ch, made).unwrap();
+    bob.set_event_interest(&event, true, RemindBefore::Hour)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE channel_event_reminders SET remind_at = now()")
+        .execute(&env.pool)
+        .await
+        .unwrap();
+    let key = InboxKey::Event(made);
+    assert!(eventually(PATIENCE, || async { bob.inbox().row(key).is_some() }).await);
+    assert_eq!(told(&mut events).await.0, [made]);
+
+    let now = alice.channel_access(ch).await.unwrap();
+    let closed = SetChannelAccessRequest {
+        from: now.version,
+        everyone: false,
+        roles: Vec::new(),
+        add: Vec::new(),
+        limits: Vec::new(),
+    };
+    alice.set_channel_access(ch, &closed).await.unwrap();
+    let gone = || async { coming(&bob, made).is_none() && bob.inbox().row(key).is_none() };
+    assert!(eventually(PATIENCE, gone).await);
+    assert_eq!(told(&mut events).await.1, [made], "its notification too");
 }
 
 /// Bob blocks Alice, having said he's interested in one of her two events.
