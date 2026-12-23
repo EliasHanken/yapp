@@ -514,6 +514,28 @@ async fn one_person_has_ten_coming_up_at_most(pool: PgPool) {
 }
 
 #[sqlx::test(migrations = "./migrations")]
+async fn a_workspace_has_a_hundred_coming_up_at_most(pool: PgPool) {
+    let c = Ctx::quick(pool).await;
+    let bob = c.login("bob").await;
+    let mut last = None;
+    for _ in 0..100 {
+        last = Some(c.make(&bob, c.s.a_general, games_in(HOUR)).await);
+        // It's alice's from here, so bob's own ten never fill up.
+        sqlx::query("UPDATE messages SET author_id = $1 WHERE author_id = $2")
+            .bind(c.s.alice.as_uuid())
+            .bind(c.s.bob.as_uuid())
+            .execute(&c.pool)
+            .await
+            .unwrap();
+    }
+    let full = c.try_make(&bob, c.s.a_general, games_in(HOUR)).await;
+    assert_eq!(full.status(), StatusCode::CONFLICT);
+    // One that's over makes room.
+    c.time_passes(&last.unwrap(), 3 * HOUR).await;
+    c.make(&bob, c.s.a_general, games_in(HOUR)).await;
+}
+
+#[sqlx::test(migrations = "./migrations")]
 async fn a_filtered_word_stops_it_in_its_name_and_in_its_text(pool: PgPool) {
     let c = Ctx::quick(pool).await;
     let (alice, bob) = (c.login("alice").await, c.login("bob").await);
@@ -921,6 +943,36 @@ async fn whoever_leaves_isnt_going_and_whoever_is_kept_out_still_is(pool: PgPool
     assert!(c.delete(&alice, &path).await.status().is_success());
     assert_eq!(c.going(&alice, &made).await, ["dora"]);
     assert_eq!(c.event(&alice).await.dates[0].going_count, 1);
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn whoever_leaves_while_they_answer_leaves_no_answer(pool: PgPool) {
+    let c = Ctx::quick(pool).await;
+    let (alice, bob) = (c.login("alice").await, c.login("bob").await);
+    let made = c.make(&alice, c.s.a_general, games_in(HOUR)).await;
+    let mut leaving = c.pool.begin().await.unwrap();
+    sqlx::query("DELETE FROM memberships WHERE workspace_id = $1 AND user_id = $2")
+        .bind(c.s.ws_a.as_uuid())
+        .bind(c.s.bob.as_uuid())
+        .execute(&mut *leaving)
+        .await
+        .unwrap();
+    let gone = async {
+        c.someone_waits().await;
+        leaving.commit().await.unwrap();
+    };
+    let ((), answer) = tokio::join!(gone, c.go(&bob, &made, true));
+    assert_eq!(answer.status(), StatusCode::NOT_FOUND);
+    assert_eq!(c.going(&alice, &made).await, Vec::<String>::new());
+    let kept: i64 = sqlx::query_scalar(
+        "SELECT (SELECT count(*) FROM channel_event_people WHERE user_id = $1) \
+         + (SELECT count(*) FROM channel_event_reminders WHERE user_id = $1)",
+    )
+    .bind(c.s.bob.as_uuid())
+    .fetch_one(&c.pool)
+    .await
+    .unwrap();
+    assert_eq!(kept, 0);
 }
 
 // Being told before it starts.
