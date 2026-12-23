@@ -23,7 +23,7 @@ use crate::calls::declined_line;
 use crate::shell::Shell;
 use crate::small_moves;
 use crate::theme::Theme;
-use crate::voice::{describe, speaking_ring};
+use crate::voice::speaking_ring;
 use crate::watching::ShareTile;
 
 mod ringing;
@@ -338,10 +338,7 @@ impl Shell {
             let person = self.person_in_call(state.user_id);
             let level = self.speaking_level(state.user_id, cx);
             let caption = tile_caption(state, level.is_some());
-            let label = match level.is_some() {
-                true => format!("{}, speaking", describe(&person.display_name, state)),
-                false => describe(&person.display_name, state),
-            };
+            let label = self.describe_in_voice(&person.display_name, state, level.is_some());
             if cameras.contains(&state.user_id) {
                 tiles.push(self.render_camera_tile(person, state, level, label, cx));
                 continue;
@@ -426,6 +423,10 @@ impl Shell {
             true => ring,
             false => c.line,
         };
+        // Only while they're in the call: until then there's nothing to hear.
+        let sign = (!tile.ghost)
+            .then(|| self.volume_sign("tile", tile.person.id, 13.0))
+            .flatten();
         let menu_for = tile.person.clone();
         div()
             .id(SharedString::from(format!("stage-{}", tile.person.id)))
@@ -454,11 +455,13 @@ impl Shell {
             .child(
                 div()
                     .max_w_full()
-                    .min_w_0()
-                    .truncate()
+                    .flex()
+                    .items_center()
+                    .gap(Theme::space(1))
                     .text_size(px(t.size.small))
                     .font_weight(FontWeight::SEMIBOLD)
-                    .child(tile.person.display_name),
+                    .child(div().min_w_0().truncate().child(tile.person.display_name))
+                    .children(sign),
             )
             .child(
                 div()
@@ -485,6 +488,7 @@ impl Shell {
                 let level = self.speaking_level(state.user_id, cx);
                 let ring = self.voice_ring(state.user_id);
                 let picture = self.render_avatar(&person, 28.0, cx);
+                let sign = self.volume_sign("strip", person.id, 12.0);
                 div()
                     .id(SharedString::from(format!("strip-{}", person.id)))
                     .on_mouse_down(
@@ -495,7 +499,11 @@ impl Shell {
                         }),
                     )
                     .m(px(3.0))
+                    .flex()
+                    .items_center()
+                    .gap(Theme::space(1))
                     .child(speaking_ring(picture, 28.0, level, ring))
+                    .children(sign)
                     .into_any_element()
             })
             .collect();

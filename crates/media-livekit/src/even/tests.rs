@@ -249,7 +249,7 @@ fn someone_who_mutes_or_connects_again_keeps_their_volume() {
     let hear = |identity: &str, said: &[i16]| {
         let mut heard = said.to_vec();
         // A new track each time, as after connecting again.
-        let mut voice = voices.voice(identity);
+        let mut voice = voices.voice(identity, plays_at(100));
         for frame in heard.chunks_mut(FRAME) {
             voice.process(RATE as i32, 1, frame);
         }
@@ -264,6 +264,92 @@ fn someone_who_mutes_or_connects_again_keeps_their_volume() {
     assert!(hear("bob", &said) < 6.0, "each person has their own");
     voices.enter("other room");
     assert!(hear("ann", &said) < 6.0, "another call starts afresh");
+}
+
+fn plays_at(percent: u8) -> Arc<AtomicU8> {
+    Arc::new(AtomicU8::new(percent))
+}
+
+/// `samples` through `voice`, as the playout thread hands them over.
+fn heard_through(voice: &mut Voice, samples: &[i16]) -> Vec<i16> {
+    let mut out = samples.to_vec();
+    for frame in out.chunks_mut(FRAME) {
+        voice.process(RATE as i32, 1, frame);
+    }
+    out
+}
+
+/// A voice that isn't evened out, so only your own volume for it is heard.
+fn as_it_comes(at: &Arc<AtomicU8>) -> Voice {
+    EvenVoices::default().voice("ann", at.clone())
+}
+
+#[test]
+fn your_own_volume_for_someone_turns_only_them_and_100_leaves_every_sample() {
+    let said = speech(2, -26.0, 1.0);
+    assert!(heard_through(&mut as_it_comes(&plays_at(100)), &said) == said);
+    for (percent, by) in [(50, -6.0), (25, -12.0), (200, 6.0)] {
+        let out = heard_through(&mut as_it_comes(&plays_at(percent)), &said);
+        let turned = loudness(&out) - loudness(&said);
+        assert!((turned - by).abs() < 0.3, "{turned:.2} dB at {percent} %");
+    }
+}
+
+#[test]
+fn someone_muted_for_you_is_silent_from_their_first_sample() {
+    let said = speech(1, -20.0, 1.0);
+    let out = heard_through(&mut as_it_comes(&plays_at(0)), &said);
+    assert!(out.iter().all(|s| *s == 0));
+}
+
+/// Evened out first, and your own choice on top: or evening out would undo it.
+#[test]
+fn your_own_volume_stands_after_evening_out() {
+    let voices = EvenVoices::default();
+    voices.set_on(true);
+    let said = speech(24, -34.0, 1.0);
+    let last = |percent| {
+        let out = heard_through(&mut voices.voice("ann", plays_at(percent)), &said);
+        loudness(&out[out.len() - 6 * RATE..])
+    };
+    let (usual, half, twice) = (last(100), last(50), last(200));
+    assert!((usual + 22.0).abs() < 2.0, "evened out: {usual:.1} dBFS");
+    assert!((half - usual + 6.0).abs() < 0.5, "{half:.1} dBFS");
+    assert!((twice - usual - 6.0).abs() < 0.7, "{twice:.1} dBFS");
+}
+
+#[test]
+fn moving_the_volume_while_they_talk_doesnt_click() {
+    // Steady, so every step from one sample to the next is the volume's.
+    let said = vec![8_000; 4 * FRAME];
+    let at = plays_at(200);
+    let mut voice = as_it_comes(&at);
+    let mut out = heard_through(&mut voice, &said);
+    for percent in [0, 200, 100, 150] {
+        at.store(percent, Ordering::Relaxed);
+        out.extend(heard_through(&mut voice, &said));
+        assert_eq!(*out.last().unwrap(), 80 * i16::from(percent));
+    }
+    let steps = out.windows(2).map(|w| w[0].abs_diff(w[1]));
+    // All the way in one frame of 480 samples.
+    assert!(steps.max() <= Some(34), "a jump");
+}
+
+#[test]
+fn twice_as_loud_never_clips() {
+    let shout = speech(3, -14.0, 1.0);
+    let peak = |s: &[i16]| f32::from(s.iter().map(|s| s.saturating_abs()).max().unwrap());
+    assert!(peak(&shout) > 20_000.0, "loud enough to clip");
+    let out = heard_through(&mut as_it_comes(&plays_at(200)), &shout);
+    let ceiling = CEILING.max(peak(&shout) / 32_768.0) * 32_768.0 + 1.0;
+    assert!(peak(&out) <= ceiling, "{} over {ceiling}", peak(&out));
+    let flat = out
+        .iter()
+        .zip(&shout)
+        .filter(|(o, i)| f32::from(o.saturating_abs()) >= CEILING * 32_767.0 && o != i)
+        .count();
+    let share = flat as f64 / out.len() as f64;
+    assert!(share < 0.001, "held back smoothly, not cut flat: {share}");
 }
 
 #[test]

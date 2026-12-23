@@ -364,10 +364,7 @@ impl Shell {
         let face = self.lit_faces.note(Face::InRoom(state.user_id), face);
         // Room for the ring outside the picture, so a lit ring keeps to its own row.
         let picture = div().m(px(3.0)).child(face);
-        let label = match speaking {
-            true => format!("{}, speaking", describe(&person.display_name, state)),
-            false => describe(&person.display_name, state),
-        };
+        let label = self.describe_in_voice(&person.display_name, state, speaking);
         let marker = mute_mark(state);
         let marker_color = match state.muted_by_staff {
             true => c.warning,
@@ -435,6 +432,7 @@ impl Shell {
                 d.child(icon(Icon::Terminal, 13.0, c.accent_text))
             })
             .when(state.camera, |d| d.child(icon(Icon::Camera, 13.0, c.muted)))
+            .children(self.volume_sign("list", person.id, 13.0))
             .children(marker.map(|m| icon(m, 13.0, marker_color)))
             .children(self.render_person_menu(place, cx))
             .into_any_element()

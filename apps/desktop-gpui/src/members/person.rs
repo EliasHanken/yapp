@@ -83,8 +83,12 @@ impl MembersPanel {
             PersonAction::Remove => self.remove(&user, cx),
             PersonAction::Ban => self.ban(&user, cx),
             // Not offered in the panel: its rows have no profile card or composer.
-            // Voice is hosted from the voice lists and the call.
-            PersonAction::ViewProfile | PersonAction::Mention | PersonAction::Voice(_) => {}
+            // How you hear them, and hosting voice, are in the voice lists and the call.
+            PersonAction::ViewProfile
+            | PersonAction::Mention
+            | PersonAction::Volume(_)
+            | PersonAction::MuteForMe(_)
+            | PersonAction::Voice(_) => {}
         }
     }
 
