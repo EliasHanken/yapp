@@ -55,7 +55,8 @@ impl OurWindows for ThisProcess {
 
     fn leave_out(&self, id: isize) -> bool {
         set(id, WDA_EXCLUDEFROMCAPTURE)
-            .inspect_err(|e| tracing::debug!(error = %e, "a window stays in the share"))
+            // Refused again at each look, ten times a second: too often for `debug`.
+            .inspect_err(|e| tracing::trace!(error = %e, "a window stays in the share"))
             .is_ok()
     }
 
