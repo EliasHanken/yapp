@@ -3,6 +3,8 @@
 //! sees them, and they work only in their own workspace.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
+#[path = "support/peace.rs"]
+mod peace;
 #[path = "support/mod.rs"]
 mod support;
 
@@ -216,6 +218,18 @@ async fn a_workspace_has_at_most_so_many(pool: PgPool) {
         c.add_emoji(&alice, ws, "one_more", PNG).await.status(),
         StatusCode::BAD_REQUEST
     );
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn whoever_is_banned_meanwhile_adds_no_emoji(pool: PgPool) {
+    let c = Ctx::new(pool).await;
+    let (alice, ws) = (c.login("alice").await, c.s.ws_a);
+    let (ada_id, ada) = c.joined("ada", ws, "admin").await;
+    let r = c
+        .banned_meanwhile(ws, ada_id, c.add_emoji(&ada, ws, "late", PNG))
+        .await;
+    assert_eq!(r.status(), StatusCode::NOT_FOUND);
+    assert!(names(c.emoji_of(&alice, ws).await).await.is_empty());
 }
 
 #[sqlx::test(migrations = "./migrations")]
