@@ -234,17 +234,7 @@ fn shown_name(user: &UserDto) -> String {
 /// The banner, with their picture and the plate bearing their name in it.
 fn scene(content: &CardContent, t: &Theme) -> Div {
     let top = px(t.radius.xl - 1.0);
-    // Under a picture too, which may be see-through. A drawn band needs corners of its own:
-    // GPUI clips to a plain rectangle.
     let paint = Paint::of(content.user.id, content.extras.colour);
-    let picture_on_it = content.banner.clone().map(|path| {
-        div().absolute().top_0().left_0().size_full().child(
-            img(path)
-                .size_full()
-                .rounded_t(top)
-                .object_fit(ObjectFit::Cover),
-        )
-    });
     div()
         .relative()
         .flex_none()
@@ -252,12 +242,7 @@ fn scene(content: &CardContent, t: &Theme) -> Div {
         .w_full()
         .rounded_t(top)
         .overflow_hidden()
-        .child(
-            band(paint, BANNER_HEIGHT)
-                .rounded_t(top)
-                .debug_selector(|| "card-band".into()),
-        )
-        .children(picture_on_it)
+        .child(backdrop(paint, content.banner.clone(), BANNER_HEIGHT, t))
         .child(
             div()
                 .absolute()
@@ -270,6 +255,23 @@ fn scene(content: &CardContent, t: &Theme) -> Div {
                 .child(picture(content, t))
                 .child(plate(content, t)),
         )
+}
+
+/// What fills a banner `height` tall at the top of a card: their band, under a `picture` too,
+/// which may be see-through. Each has the card's corners: GPUI clips to a plain rectangle.
+pub fn backdrop(paint: Paint, picture: Option<PathBuf>, height: f32, t: &Theme) -> Div {
+    let top = px(t.radius.xl - 1.0);
+    let fill = || div().absolute().top_0().left_0().size_full();
+    fill()
+        .child(
+            band(paint, height)
+                .rounded_t(top)
+                .debug_selector(|| "card-band".into()),
+        )
+        .children(picture.map(|path| {
+            let picture = img(path).size_full().rounded_t(top);
+            fill().child(picture.object_fit(ObjectFit::Cover))
+        }))
 }
 
 /// A band of someone's colour (`paint`) for a banner `height` tall, with a quiet drawn
