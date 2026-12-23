@@ -2,20 +2,24 @@
 //! next, Home and End to the first and last, and what's gone to is chosen at once. The row
 //! has the focus, and tells screen readers which choice it's on.
 //!
-//! The owner keeps [`Tabs`], gives the row and each choice their roles, and says what is
-//! chosen. A click on a choice leaves the keys where they were. The keys are a grid's
-//! ([`super::grid`]); ↑ and ↓ are left to what's around the row.
+//! The owner keeps [`Tabs`], gives the row its role, and says what is chosen. A click on a
+//! choice leaves the keys where they were. ↑ and ↓ are left to what's around the row.
 
 use std::rc::Rc;
 
 use gpui::{
-    App, FocusHandle, InteractiveElement as _, ParentElement as _, Stateful,
-    StatefulInteractiveElement as _, Styled as _, Window, div, prelude::FluentBuilder as _, px,
+    App, FocusHandle, InteractiveElement as _, ParentElement as _, Role, Stateful,
+    StatefulInteractiveElement as _, Styled as _, Window, actions, div,
+    prelude::FluentBuilder as _, px,
 };
 
-use super::grid::{First, KEY_CONTEXT, Last, Left, Right};
 use crate::theme::Theme;
 use crate::ui::focus::keeps_focus;
+
+/// Its own, not a grid's: what a grid's other keys do is done to one of its cells.
+pub const KEY_CONTEXT: &str = "Tabs";
+
+actions!(yapp_tabs, [Before, After, First, Last]);
 
 pub struct Tabs {
     focus: FocusHandle,
@@ -51,17 +55,41 @@ impl Tabs {
                 }
             }
         };
-        let (left, right) = (to(at.saturating_sub(1)), to((at + 1).min(last)));
-        let (home, end) = (to(0), to(last));
+        let (before, after) = (to(at.saturating_sub(1)), to((at + 1).min(last)));
+        let (first, last) = (to(0), to(last));
         el.key_context(KEY_CONTEXT)
-            .on_action(move |_: &Left, window, cx| left(window, cx))
-            .on_action(move |_: &Right, window, cx| right(window, cx))
-            .on_action(move |_: &First, window, cx| home(window, cx))
-            .on_action(move |_: &Last, window, cx| end(window, cx))
+            .on_action(move |_: &Before, window, cx| before(window, cx))
+            .on_action(move |_: &After, window, cx| after(window, cx))
+            .on_action(move |_: &First, window, cx| first(window, cx))
+            .on_action(move |_: &Last, window, cx| last(window, cx))
     }
 
-    /// `el` as one of the choices, `chosen` or not: with a ring while the keys are on it.
-    pub fn choice(
+    /// `el` as one of a row of tabs, `chosen` or not.
+    pub fn tab(
+        &self,
+        el: Stateful<gpui::Div>,
+        chosen: bool,
+        window: &Window,
+        t: &Theme,
+    ) -> Stateful<gpui::Div> {
+        let el = el.role(Role::Tab).aria_selected(chosen);
+        self.choice(el, chosen, window, t)
+    }
+
+    /// `el` as one of a group of which one is on, `chosen` or not.
+    pub fn radio(
+        &self,
+        el: Stateful<gpui::Div>,
+        chosen: bool,
+        window: &Window,
+        t: &Theme,
+    ) -> Stateful<gpui::Div> {
+        let el = el.role(Role::RadioButton).aria_toggled(chosen.into());
+        self.choice(el, chosen, window, t)
+    }
+
+    /// With a ring while the keys are on it.
+    fn choice(
         &self,
         el: Stateful<gpui::Div>,
         chosen: bool,
@@ -69,7 +97,7 @@ impl Tabs {
         t: &Theme,
     ) -> Stateful<gpui::Div> {
         let lit = chosen && self.focus.is_focused(window);
-        keeps_focus(el).aria_selected(chosen).when(lit, |d| {
+        keeps_focus(el).when(lit, |d| {
             let ring = div().absolute().inset_0().rounded(px(t.radius.sm));
             d.aria_active_descendant()
                 .child(ring.border_1().border_color(t.colors.focus_ring))

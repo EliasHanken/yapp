@@ -374,8 +374,7 @@ pub struct Shell {
     pub(crate) gif_library: Entity<crate::gif_library::GifLibrary>,
     /// The question open in the confirm dialog, over everything else.
     pub(crate) confirming: Option<crate::confirming::Confirming>,
-    /// The row (local id) whose quick reactions are open.
-    pub(crate) reacting: Option<i64>,
+    pub(crate) quick_reactions: crate::reactions::QuickReactions,
     /// The emoji you reacted with last, since the app started, for `.` on a message.
     pub(crate) last_reaction: Option<yapp_domain::ReactionEmoji>,
     /// The row (local id) the pointer is on, and the row whose toolbar it's on (the
@@ -526,6 +525,7 @@ impl Shell {
                     crate::motion::refresh(&mut this.motion_checked, cx);
                     this.ask_about_added_passkey(window, cx);
                 } else {
+                    crate::keys::window_left(cx);
                     this.let_go_of_talk_key();
                     this.note_mentions_seen();
                     this.look_when_away(cx);
@@ -684,7 +684,7 @@ impl Shell {
             confirming: None,
             hovered_row: None,
             over_toolbar: None,
-            reacting: None,
+            quick_reactions: crate::reactions::QuickReactions::new(cx),
             last_reaction: None,
             channel_people: HashMap::new(),
             people_fetches: Default::default(),
@@ -1357,6 +1357,7 @@ impl Shell {
         self.hovered_row = None;
         self.over_toolbar = None;
         self.row_menu = None;
+        self.quick_reactions.leave(ComposeTarget::Channel);
         self.kept_unread = None;
         self.person_menu.dismiss();
         self.row_cursor = None;
@@ -1490,7 +1491,7 @@ impl Shell {
             Layer::EnlargedShare => self.watching_large() && !self.chat_beside,
             Layer::EnlargedBesideChat => self.watching_large() && self.chat_beside,
             Layer::Edit => self.editing.is_some(),
-            Layer::QuickReactions => self.reacting.is_some(),
+            Layer::QuickReactions => self.quick_reactions.is_open(),
             Layer::Confirm => self.confirming.is_some(),
             Layer::Recording => self.is_recording(),
             Layer::Suggestions => self
@@ -3021,8 +3022,9 @@ impl Shell {
                     .child(
                         list(
                             state,
-                            cx.processor(|this, ix, _window, cx| {
-                                let row = this.render_moving_row(ComposeTarget::Channel, ix, cx);
+                            cx.processor(|this, ix, window, cx| {
+                                let pane = ComposeTarget::Channel;
+                                let row = this.render_moving_row(pane, ix, window, cx);
                                 this.watch_row(ix, row)
                             }),
                         )
@@ -3139,10 +3141,7 @@ impl Render for Shell {
             )
             // Any input in the window means someone's here (for going idle on its own).
             .on_mouse_move(cx.listener(|this, _, _, _| this.idle.touch(Instant::now())))
-            .capture_key_down(cx.listener(|this, ev: &gpui::KeyDownEvent, _, cx| {
-                this.idle.touch(Instant::now());
-                this.voice_shortcut_down(ev.is_held, cx);
-            }))
+            .capture_key_down(cx.listener(|this, _, _, _| this.idle.touch(Instant::now())))
             .size_full()
             .relative()
             .flex()

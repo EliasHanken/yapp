@@ -8,8 +8,7 @@
 use gpui::{
     AnyElement, App, ClickEvent, Context, EventEmitter, FocusHandle, Focusable, InteractiveElement,
     IntoElement, KeyDownEvent, ParentElement, Render, Role, ScrollHandle, SharedString,
-    StatefulInteractiveElement as _, Styled, Task, Toggled, Window, div, prelude::FluentBuilder,
-    px,
+    StatefulInteractiveElement as _, Styled, Task, Window, div, prelude::FluentBuilder, px,
 };
 use yapp_client_core::ClientHandle;
 use yapp_client_core::call::{ShareSource, ShareTarget};
@@ -216,11 +215,7 @@ fn source_sections<V: 'static>(
                 .id(("share-source", ix))
                 .role(Role::RadioButton)
                 .aria_label(SharedString::from(source.title.clone()))
-                .aria_toggled(if picked {
-                    Toggled::True
-                } else {
-                    Toggled::False
-                })
+                .aria_toggled(picked.into())
                 .flex()
                 .items_center()
                 .gap(Theme::space(2))

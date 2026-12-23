@@ -39,7 +39,7 @@ impl GifShelf {
         cx.notify();
     }
 
-    /// The GIF the keys are on.
+    /// The GIF the keys are on, or would be.
     fn lit(&self, cx: &gpui::App) -> Option<GifDto> {
         let lit = self.grid.lit()?;
         self.shown(cx).ok()?.into_iter().nth(lit)
@@ -58,8 +58,10 @@ impl GifShelf {
         cx.notify();
     }
 
-    pub(super) fn send_lit(&mut self, _: &SendGif, _: &mut Window, cx: &mut Context<Self>) {
-        self.pick_lit(true, cx);
+    pub(crate) fn send_lit(&mut self, _: &SendGif, window: &mut Window, cx: &mut Context<Self>) {
+        if self.has_keys(window) {
+            self.pick_lit(true, cx);
+        }
     }
 
     fn pick_lit(&mut self, send: bool, cx: &mut Context<Self>) {
@@ -68,8 +70,8 @@ impl GifShelf {
         }
     }
 
-    pub(super) fn star_lit(&mut self, _: &StarGif, _: &mut Window, cx: &mut Context<Self>) {
-        if let Some(gif) = self.lit(cx) {
+    pub(super) fn star_lit(&mut self, _: &StarGif, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(gif) = self.lit(cx).filter(|_| self.has_keys(window)) {
             self.library.update(cx, |l, cx| l.toggle(&gif, cx));
         }
     }

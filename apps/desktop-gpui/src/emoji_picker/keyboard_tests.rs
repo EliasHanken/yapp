@@ -108,14 +108,10 @@ fn enter_puts_the_gif_in_the_message_and_the_keys_with_it(cx: &mut TestAppContex
 fn command_s_stars_the_gif_and_takes_the_star_back(cx: &mut TestAppContext) {
     let mut o = picking_gifs(cx);
     walk(&mut o, &["down", "cmd-s"]);
-    let starred = |o: &mut Opened<'_>| {
-        o.shell(|s, _, cx| s.gif_library.read(cx).favorites().first().cloned())
-            .map(|g| g.title)
-    };
-    assert_eq!(starred(&mut o).as_deref(), Some("Cat"));
+    assert_eq!(starred(&mut o), ["Cat"]);
     assert_eq!(on(&mut o), "Cat, starred", "and the keys stay on it");
     walk(&mut o, &["ctrl-s"]);
-    assert_eq!(starred(&mut o), None);
+    assert_eq!(starred(&mut o), Vec::<String>::new());
 }
 
 #[gpui::test]
@@ -360,4 +356,78 @@ fn command_shift_g_does_nothing_over_the_actions(cx: &mut TestAppContext) {
     let mut o = writing(cx);
     walk(&mut o, &["cmd-j", "cmd-shift-g"]);
     assert!(o.shell(|s, _, _| s.actions.is_some() && !s.has_modal()));
+}
+
+/// The names of the GIFs kept as favorites.
+fn starred(o: &mut Opened<'_>) -> Vec<String> {
+    let kept = o.shell(|s, _, cx| s.gif_library.read(cx).favorites().to_vec());
+    kept.into_iter().map(|g| g.title).collect()
+}
+
+#[gpui::test]
+fn on_the_sections_no_gif_is_sent_or_starred(cx: &mut TestAppContext) {
+    let mut o = picking_gifs(cx);
+    tab_to(&mut o, "Trending");
+    walk(&mut o, &["cmd-s", "cmd-enter"]);
+    assert_eq!(starred(&mut o), Vec::<String>::new());
+    assert!(o.shell(|s, _, _| s.has_modal()), "still picking");
+    assert_eq!(drafted(&mut o), None);
+    // Nor when it's asked for some other way than by a key.
+    let shelf = picker(&mut o).read_with(o.cx, |p, _| p.gifs.clone().expect("GIFs"));
+    o.cx.update(|window, cx| {
+        shelf.update(cx, |s, cx| {
+            s.send_lit(&crate::gif_shelf::SendGif, window, cx)
+        })
+    });
+    assert_eq!(drafted(&mut o), None);
+}
+
+#[gpui::test]
+fn on_x11_a_key_held_down_acts_once_too(cx: &mut TestAppContext) {
+    let mut o = picking_gifs(cx);
+    o.bring_to_front();
+    o.cx.update(|_, cx| crate::keys::held::testing::as_on_x11(cx));
+    walk(&mut o, &["down"]);
+    o.comes_up("down");
+    // There a repeat is a press like any other, but for the key-up that isn't there.
+    walk(&mut o, &["cmd-s", "cmd-s", "cmd-s"]);
+    assert_eq!(starred(&mut o), ["Cat"]);
+    o.comes_up("cmd-s");
+    walk(&mut o, &["cmd-s"]);
+    assert_eq!(starred(&mut o), Vec::<String>::new(), "a press of its own");
+
+    // Let go of while another window was in front: nobody said so here.
+    o.cx.deactivate_window();
+    o.bring_to_front();
+    walk(&mut o, &["cmd-s"]);
+    assert_eq!(starred(&mut o), ["Cat"], "it isn't lost");
+    o.comes_up("cmd-s");
+
+    walk(&mut o, &["enter", "enter", "enter"]);
+    o.run_jobs();
+    assert_eq!(drafted(&mut o).as_deref(), Some("Cat"));
+    assert_eq!(o.shell(|s, _, _| s.composer_notice.clone()), None);
+}
+
+#[gpui::test]
+fn on_x11_a_key_that_comes_up_by_another_name_is_up(cx: &mut TestAppContext) {
+    let mut o = picking_gifs(cx);
+    o.cx.update(|_, cx| crate::keys::held::testing::as_on_x11(cx));
+    walk(&mut o, &["down", "cmd-s"]);
+    o.comes_up("ß");
+    walk(&mut o, &["cmd-s"]);
+    assert_eq!(starred(&mut o), Vec::<String>::new());
+}
+
+#[gpui::test]
+fn the_skin_tones_say_which_one_is_chosen(cx: &mut TestAppContext) {
+    let mut o = picking(cx, Kind::Emoji);
+    let first = super::group_name(super::Group::PeopleAndBody);
+    tab_to(&mut o, super::group_name(super::Group::SmileysAndEmotion));
+    assert_eq!(walk(&mut o, &["right"]), [first]);
+    let tree = a11y_tree::tree(o.cx);
+    let tones = tree.with_role("RadioButton").into_iter();
+    let chosen = tones.filter(|n| n.toggled.as_deref() == Some("True"));
+    let chosen: Vec<_> = chosen.filter_map(|n| n.label.as_deref()).collect();
+    assert_eq!(chosen, ["Skin tone: default"]);
 }

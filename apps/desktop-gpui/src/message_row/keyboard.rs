@@ -303,7 +303,7 @@ impl Shell {
     ) {
         match self.key_target_row(pane, window) {
             Some(row) if self.tools_on(pane, &row).contains(&Tool::React) => {
-                self.react_again(&row, cx)
+                self.react_again(pane, &row, window, cx)
             }
             _ => cx.propagate(),
         }

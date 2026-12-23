@@ -3,15 +3,22 @@
 //! table, so ours move too. Windows and Linux move none of these: a key there that some
 //! keyboards don't have needs another beside it, as Alt+← for Ctrl+[.
 
+use std::collections::HashMap;
+
 use gpui::App;
 
-/// Where macOS puts `keys` on this keyboard, if it moves them.
-pub(super) fn moved(keys: &str, cx: &App) -> Option<String> {
-    let to = cx
-        .keyboard_mapper()
-        .get_key_equivalents()?
-        .get(&sign(keys)?);
-    to.map(|to| put(keys, *to))
+/// Which sign is at the key of which, on this keyboard.
+pub(super) type Moves = HashMap<char, char>;
+
+/// What macOS moves on the keyboard in use: nothing on a US one, and nothing elsewhere.
+pub(super) fn here(cx: &App) -> Moves {
+    let moves = cx.keyboard_mapper().get_key_equivalents();
+    moves.into_iter().flatten().map(|(a, b)| (*a, *b)).collect()
+}
+
+/// Where `keys` are with `moves`, if they move.
+pub(super) fn moved(keys: &str, moves: &Moves) -> Option<String> {
+    moves.get(&sign(keys)?).map(|to| put(keys, *to))
 }
 
 /// The one character after ⌘ in `keys`: only shortcuts with ⌘ move.

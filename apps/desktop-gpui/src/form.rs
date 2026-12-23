@@ -236,7 +236,7 @@ pub fn choice_card(
         .id(id)
         .role(Role::RadioButton)
         .aria_label(title)
-        .aria_selected(chosen)
+        .aria_toggled(chosen.into())
         .map(reachable)
         .flex_1()
         .min_w_0()

@@ -365,9 +365,9 @@ impl EmojiPicker {
             .enumerate()
             .map(|(i, (shelf, face, name))| {
                 let active = self.shelf == shelf;
-                let tab = div().id(("emoji-tab", i)).role(Role::Tab).aria_label(name);
+                let tab = div().id(("emoji-tab", i)).aria_label(name);
                 self.shelves
-                    .choice(tab, active, window, &t)
+                    .tab(tab, active, window, &t)
                     .size(px(30.0))
                     .flex()
                     .items_center()
@@ -411,12 +411,9 @@ impl EmojiPicker {
         kinds.retain(|(kind, _)| self.offers(*kind));
         let tabs = kinds.iter().enumerate().map(|(i, &(kind, name))| {
             let active = self.kind == kind;
-            let tab = div()
-                .id(("picker-kind", i))
-                .role(Role::Tab)
-                .aria_label(name);
+            let tab = div().id(("picker-kind", i)).aria_label(name);
             self.kinds
-                .choice(tab, active, window, &t)
+                .tab(tab, active, window, &t)
                 .px(Theme::space(2))
                 .py(px(2.0))
                 .rounded(px(t.radius.sm))
@@ -458,10 +455,9 @@ impl EmojiPicker {
             let (tone, active) = (*tone, self.tone == *tone);
             let choice = div()
                 .id(("emoji-tone", i))
-                .role(Role::RadioButton)
                 .aria_label(SharedString::from(format!("Skin tone: {name}")));
             self.tones
-                .choice(choice, active, window, &t)
+                .radio(choice, active, window, &t)
                 .size(px(26.0))
                 .flex()
                 .items_center()
@@ -669,6 +665,8 @@ pub(crate) enum EmojiTarget {
     Reaction {
         channel: ChannelId,
         message: MessageId,
+        /// Whose list the keys came from, to go back to the message there.
+        back: Option<ComposeTarget>,
     },
 }
 
@@ -794,9 +792,18 @@ impl Shell {
                     EmojiEvent::Dismiss => {}
                 }
                 this.close_modal(window, cx);
-                // Back into the edit it was opened from.
-                if let (EmojiTarget::Edit, Some(e)) = (target, this.editing.as_ref()) {
-                    window.focus(&e.input.focus_handle(cx), cx);
+                // Back to the edit or the message it was opened from.
+                match (target, this.editing.as_ref()) {
+                    (EmojiTarget::Edit, Some(e)) => window.focus(&e.input.focus_handle(cx), cx),
+                    (
+                        EmojiTarget::Reaction {
+                            back: Some(pane), ..
+                        },
+                        _,
+                    ) => {
+                        this.go_to_rows(pane, window, cx);
+                    }
+                    _ => {}
                 }
             },
         );
@@ -815,7 +822,9 @@ impl Shell {
                     e.input.update(cx, |input, cx| input.insert(picked, cx));
                 }
             }
-            EmojiTarget::Reaction { channel, message } => {
+            EmojiTarget::Reaction {
+                channel, message, ..
+            } => {
                 if let Ok(emoji) = ReactionEmoji::parse(picked) {
                     self.react(channel, message, emoji, true, cx);
                 }

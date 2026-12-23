@@ -6,7 +6,7 @@
 //! docs/design/hover.md.
 
 use gpui::{
-    Anchor, ClipboardItem, Context, Div, InteractiveElement, IntoElement, MouseButton,
+    Anchor, ClickEvent, ClipboardItem, Context, Div, InteractiveElement, IntoElement, MouseButton,
     MouseDownEvent, ParentElement as _, Pixels, Point, SharedString, Stateful,
     StatefulInteractiveElement as _, Styled as _, Window, actions, div, point,
     prelude::FluentBuilder as _, px,
@@ -150,7 +150,7 @@ impl Shell {
             model::pressed(key, &tools).map(|tool| (tool, row))
         });
         match pressed {
-            Some((tool, row)) => self.run_tool(tool, pane, &row, window, cx),
+            Some((tool, row)) => self.run_tool(tool, pane, &row, true, window, cx),
             None => cx.propagate(),
         }
     }
@@ -166,16 +166,18 @@ impl Shell {
         model::tools(&can, saved, pinned)
     }
 
+    /// Do what `tool` says to `row`; `keyed`: by key.
     fn run_tool(
         &mut self,
         tool: Tool,
         pane: ComposeTarget,
         row: &MessageView,
+        keyed: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         match tool {
-            Tool::React => self.toggle_quick_reactions(row.local_id, cx),
+            Tool::React => self.toggle_quick_reactions(pane, row.local_id, keyed, window, cx),
             Tool::Reply => self.start_reply(pane, row, window, cx),
             Tool::Thread => self.open_thread(row, window, cx),
             Tool::Save { saved } => {
@@ -295,9 +297,11 @@ impl Shell {
                 .shortcut(tool.keys())
                 .build(&t)
                 .debug_selector(move || format!("{tool:?}"))
-                .on_click(cx.listener(move |this, _, window, cx| {
-                    this.run_tool(tool, pane, &row, window, cx)
-                }))
+                .on_click(cx.listener(
+                    move |this, pressed: &ClickEvent, window, cx| {
+                        this.run_tool(tool, pane, &row, pressed.is_keyboard(), window, cx)
+                    },
+                ))
             }))
             .when(!more.is_empty(), |d| {
                 d.child(self.render_more(pane, row, &more, cx))

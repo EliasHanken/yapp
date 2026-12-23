@@ -37,10 +37,22 @@ impl Opened<'_> {
         done
     }
 
+    /// Have the window in front, which one isn't in a test until it's asked for. What has the
+    /// keys is told of it only then.
+    pub fn bring_to_front(&mut self) {
+        self.cx.update(|window, _| window.activate_window());
+        self.cx.run_until_parked();
+    }
+
     /// Press the focused button with `key` (Enter or Space): it acts as the key comes
     /// up, which `simulate_keystrokes` leaves out.
     pub fn press(&mut self, key: &'static str) {
         self.cx.simulate_keystrokes(key);
+        self.comes_up(key);
+    }
+
+    /// `key` comes up.
+    pub fn comes_up(&mut self, key: &'static str) {
         let keystroke = Keystroke::parse(key).expect("a key");
         self.cx.simulate_event(KeyUpEvent { keystroke });
     }

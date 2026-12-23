@@ -372,12 +372,9 @@ impl GifShelf {
         ];
         let tabs = SECTIONS.iter().enumerate().map(|(i, &(section, name))| {
             let active = self.section == section;
-            let tab = div()
-                .id(("gif-section", i))
-                .role(Role::Tab)
-                .aria_label(name);
+            let tab = div().id(("gif-section", i)).aria_label(name);
             self.sections
-                .choice(tab, active, window, &t)
+                .tab(tab, active, window, &t)
                 .px(Theme::space(2))
                 .py(px(2.0))
                 .rounded(px(t.radius.sm))

@@ -3,17 +3,17 @@
 //! key sheet (docs/plans/2026-12-23-keyboard-and-accessibility.md), so a key that's shown is
 //! always one that works. A test finds keys written anywhere else.
 
-mod held;
+pub(crate) mod held;
 mod layout;
 mod table;
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 
 use std::rc::Rc;
 
 use gpui::{Action, App, KeyBinding, KeyBindingContextPredicate};
 
-pub use held::tells;
+pub use held::{tells, window_left};
 pub use table::*;
 
 use crate::ui::shortcut;
@@ -42,7 +42,16 @@ pub enum Sheet {
     Call,
 }
 
+/// Makes the action.
 type Does = fn() -> Box<dyn Action>;
+
+#[derive(Clone, Copy)]
+enum Acts {
+    /// Any of the keys does it.
+    Any(Does),
+    /// Each key does its own, by its place among them: the workspaces' digits.
+    Each(fn(usize) -> Box<dyn Action>),
+}
 
 /// One entry: keys that do one thing.
 #[derive(Clone, Copy)]
@@ -62,7 +71,7 @@ pub struct Key {
     /// The key context it works in; none is everywhere.
     context: Option<&'static str>,
     /// None where the place itself hears it ([`Key::heard`]).
-    action: Option<Does>,
+    action: Option<Acts>,
 }
 
 impl Key {
@@ -81,7 +90,21 @@ impl Key {
     /// Also in windows of ours that aren't the app's main one.
     const fn anywhere(keys: &'static [&'static str], does: &'static str, action: Does) -> Key {
         Key {
-            action: Some(action),
+            action: Some(Acts::Any(action)),
+            ..Key::heard(keys, does)
+        }
+    }
+
+    /// Keys that are one thing to people, with an action each.
+    const fn each(
+        keys: &'static [&'static str],
+        does: &'static str,
+        context: &'static str,
+        action: fn(usize) -> Box<dyn Action>,
+    ) -> Key {
+        Key {
+            action: Some(Acts::Each(action)),
+            context: Some(context),
             ..Key::heard(keys, does)
         }
     }
@@ -121,7 +144,7 @@ impl Key {
     /// keyboards have elsewhere.
     pub fn here(&self, cx: &App) -> String {
         let shown = self.shown();
-        layout::moved(shown, cx).unwrap_or_else(|| {
+        layout::moved(shown, &layout::here(cx)).unwrap_or_else(|| {
             let command = match cfg!(target_os = "macos") {
                 true => "cmd-",
                 false => "ctrl-",
@@ -135,17 +158,35 @@ impl Key {
         self.keys.contains(&key)
     }
 
-    /// Have `keys` do it too.
-    pub fn bind(&self, keys: &str, cx: &mut App) {
-        let Some(action) = self.action else { return };
+    /// Its keys, each with what it does. None where the place itself hears them.
+    fn actions(&self) -> impl Iterator<Item = (&'static str, Box<dyn Action>)> {
+        let acts = self.action;
+        self.keys.iter().enumerate().filter_map(move |(i, keys)| {
+            let action = match acts? {
+                Acts::Any(action) => action(),
+                Acts::Each(action) => action(i),
+            };
+            Some((*keys, action))
+        })
+    }
+
+    /// `keys` doing `action` where this one works.
+    fn binding(&self, keys: &str, action: Box<dyn Action>, cx: &App) -> Option<KeyBinding> {
         let context = self
             .context
             .map(|context| Rc::new(KeyBindingContextPredicate::parse(context).expect("a context")));
-        match KeyBinding::load(keys, action(), context, false, None, cx) {
-            Ok(bound) => cx.bind_keys([bound]),
+        KeyBinding::load(keys, action, context, false, None, cx)
             // The keyboard named it, so it may be one GPUI can't read.
-            Err(e) => log::warn!("{keys} doesn't work: {e}"),
-        }
+            .inspect_err(|e| log::warn!("{keys} doesn't work: {e}"))
+            .ok()
+    }
+
+    /// `keys` do it too, as on a keyboard that has it there.
+    #[cfg(test)]
+    pub fn bind(&self, keys: &str, cx: &mut App) {
+        let (_, action) = self.actions().next().expect("bound");
+        let binding = self.binding(keys, action, cx).expect("keys");
+        cx.bind_keys([binding]);
     }
 }
 
@@ -157,23 +198,29 @@ pub fn all() -> impl Iterator<Item = &'static Key> {
 /// Bind all of them, also where another keyboard has them once one is chosen.
 pub fn bind_keys(cx: &mut App) {
     held::listen(cx);
-    for key in all() {
-        for keys in key.keys.iter().flat_map(|keys| written(keys)) {
-            key.bind(&keys, cx);
-        }
-    }
-    bind_moved(cx);
-    cx.on_keyboard_layout_change(bind_moved).detach();
+    bind_for(&layout::here(cx), cx);
+    cx.on_keyboard_layout_change(|cx| rebind(&layout::here(cx), cx))
+        .detach();
 }
 
-fn bind_moved(cx: &mut App) {
+/// As [`bind_for`], for another keyboard than before: what moved on that one goes.
+fn rebind(moves: &layout::Moves, cx: &mut App) {
+    // All of the app's keys are in the table, so none but ours are lost.
+    cx.clear_key_bindings();
+    bind_for(moves, cx);
+}
+
+/// Bind every key as it's written, and where the keyboard in use has it (`moves`).
+fn bind_for(moves: &layout::Moves, cx: &mut App) {
+    let mut bound = Vec::new();
     for key in all() {
-        for keys in key.keys {
-            if let Some(moved) = layout::moved(keys, cx) {
-                key.bind(&moved, cx);
+        for (keys, action) in key.actions() {
+            for keys in written(keys).into_iter().chain(layout::moved(keys, moves)) {
+                bound.extend(key.binding(&keys, action.boxed_clone(), cx));
             }
         }
     }
+    cx.bind_keys(bound);
 }
 
 /// `keys` with ⌘ and with Ctrl for `mod`: both work on every system.

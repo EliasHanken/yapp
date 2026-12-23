@@ -103,9 +103,6 @@ pub(crate) struct VoiceMessages {
     /// The Stop button's focus while you record, and Play's after: when a recording ends
     /// by itself, an Enter meant for Stop then sends nothing.
     main_button: FocusHandle,
-    /// The shortcut was pressed to stop: the key event that follows says if it's only
-    /// held down.
-    stop_pressed: bool,
     ticker: Option<Task<()>>,
 }
 
@@ -181,7 +178,6 @@ impl VoiceMessages {
             quiet: None,
             fading: None,
             main_button,
-            stop_pressed: false,
             ticker: None,
         }
     }
@@ -325,23 +321,9 @@ impl Shell {
     /// ⌘⇧R: record where you're writing, or stop.
     pub(crate) fn toggle_voice_message(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.is_recording() {
-            // Only with the key event behind it (`voice_shortcut_down`).
-            self.voice_messages.stop_pressed = true;
-            return cx.propagate();
+            return self.stop_voice_message(cx);
         }
         self.record_voice_message(self.writing_in(), None, window, cx);
-    }
-
-    /// The key event that ⌘⇧R came with, when that's to stop a recording. Held down, it
-    /// comes again and again, which mustn't stop what it only just started.
-    pub(crate) fn voice_shortcut_down(&mut self, is_held: bool, cx: &mut Context<Self>) {
-        if !std::mem::take(&mut self.voice_messages.stop_pressed) {
-            return;
-        }
-        cx.stop_propagation();
-        if !is_held {
-            self.stop_voice_message(cx);
-        }
     }
 
     /// Whether it records, or will once the system allows it.

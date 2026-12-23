@@ -127,6 +127,11 @@ impl Card {
             cx.subscribe_in(&caption, window, |this, _, _: &Cancel, window, cx| {
                 this.back(window, cx)
             }),
+            cx.observe_window_activation(window, |_, window, cx| {
+                if !window.is_window_active() {
+                    crate::keys::window_left(cx)
+                }
+            }),
         ];
         let watched = client.your_share_shows_this_app();
         let mut card = Card {

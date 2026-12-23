@@ -41,7 +41,7 @@ pub fn segment(
         .id(id)
         .role(Role::RadioButton)
         .aria_label(label.clone())
-        .aria_selected(chosen)
+        .aria_toggled(chosen.into())
         .focusable()
         .tab_stop(true)
         .flex_1()

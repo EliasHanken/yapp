@@ -3,7 +3,7 @@
 
 use super::{Key, Place, Sheet};
 use crate::shell::{self, CloseTopmost};
-use crate::ui::{grid, menu};
+use crate::ui::{grid, menu, tabs};
 use crate::{
     activity, call_controls, catch_up, catching_up, composer_palette, confirm, dropdown,
     emoji_picker, form, gif_shelf, message_row, quick_capture, search, settings, tabbing,
@@ -81,10 +81,6 @@ pub const BACK_IN_SETTINGS: Key = Key::new(
     || Box::new(settings::GoBack),
 );
 
-const fn workspace(keys: &'static [&'static str], action: super::Does) -> Key {
-    Key::new(keys, "Workspace 1 to 9", SHELL, action)
-}
-
 const ANYWHERE: &[Key] = &[
     SEARCH,
     ACTIONS,
@@ -99,15 +95,14 @@ const ANYWHERE: &[Key] = &[
         settings::KEY_CONTEXT,
         || Box::new(settings::SaveChanges),
     ),
-    workspace(&["mod-1"], || Box::new(shell::SwitchWorkspace { index: 0 })),
-    workspace(&["mod-2"], || Box::new(shell::SwitchWorkspace { index: 1 })),
-    workspace(&["mod-3"], || Box::new(shell::SwitchWorkspace { index: 2 })),
-    workspace(&["mod-4"], || Box::new(shell::SwitchWorkspace { index: 3 })),
-    workspace(&["mod-5"], || Box::new(shell::SwitchWorkspace { index: 4 })),
-    workspace(&["mod-6"], || Box::new(shell::SwitchWorkspace { index: 5 })),
-    workspace(&["mod-7"], || Box::new(shell::SwitchWorkspace { index: 6 })),
-    workspace(&["mod-8"], || Box::new(shell::SwitchWorkspace { index: 7 })),
-    workspace(&["mod-9"], || Box::new(shell::SwitchWorkspace { index: 8 })),
+    Key::each(
+        &[
+            "mod-1", "mod-2", "mod-3", "mod-4", "mod-5", "mod-6", "mod-7", "mod-8", "mod-9",
+        ],
+        "Workspace 1 to 9",
+        SHELL,
+        |index| Box::new(shell::SwitchWorkspace { index }),
+    ),
     Key::anywhere(&["cmd-q"], "Quit YAPP", || Box::new(shell::Quit)),
 ];
 
@@ -225,6 +220,15 @@ pub const NEW_LINE: Key = Key::new(&["shift-enter"], "New line", MULTILINE, || {
 pub const SEND_NOW: Key = Key::new(&["mod-enter"], "Send now, no waiting", MULTILINE, || {
     Box::new(text_input::SendNow)
 });
+/// In a box with something in it, ↑ is a line up.
+pub const EDIT_LAST: Key = Key::new(
+    &["up"],
+    "Edit your last message, in an empty box",
+    MULTILINE,
+    || Box::new(text_input::Up),
+)
+.goes_on()
+.on_sheet(Sheet::Writing, 4);
 pub const ATTACH: Key = Key::new(&["mod-u"], "Attach a file", SHELL, || {
     Box::new(shell::AttachFiles)
 })
@@ -280,14 +284,7 @@ const WRITING: &[Key] = &[
     SEND,
     NEW_LINE,
     SEND_NOW,
-    Key::new(
-        &["up"],
-        "Edit your last message, in an empty box",
-        MULTILINE,
-        || Box::new(text_input::Up),
-    )
-    .goes_on()
-    .on_sheet(Sheet::Writing, 4),
+    EDIT_LAST,
     GIFS,
     SEND_GIF,
     STAR_GIF,
@@ -521,6 +518,10 @@ const fn in_grid(keys: &'static [&'static str], does: &'static str, action: supe
     Key::new(keys, does, grid::KEY_CONTEXT, action)
 }
 
+const fn in_tabs(keys: &'static [&'static str], does: &'static str, action: super::Does) -> Key {
+    Key::new(keys, does, tabs::KEY_CONTEXT, action).goes_on()
+}
+
 const fn in_menu(keys: &'static [&'static str], does: &'static str, action: super::Does) -> Key {
     Key::new(keys, does, menu::KEY_CONTEXT, action)
 }
@@ -581,6 +582,10 @@ const USUAL_IN_LISTS: &[Key] = &[
     in_grid(&["end"], "The last", || Box::new(grid::Last)).goes_on(),
     in_grid(&["pageup"], "A page up", || Box::new(grid::PageUp)).goes_on(),
     in_grid(&["pagedown"], "A page down", || Box::new(grid::PageDown)).goes_on(),
+    in_tabs(&["left"], "The one before", || Box::new(tabs::Before)),
+    in_tabs(&["right"], "The next one", || Box::new(tabs::After)),
+    in_tabs(&["home"], "The first", || Box::new(tabs::First)),
+    in_tabs(&["end"], "The last", || Box::new(tabs::Last)),
     // Tab moves through the items too, so focus can't wander off an open menu.
     in_menu(&["up", "shift-tab"], "Up", || Box::new(menu::Up)).goes_on(),
     in_menu(&["down", "tab"], "Down", || Box::new(menu::Down)).goes_on(),

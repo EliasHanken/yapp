@@ -12,16 +12,18 @@ use crate::codes_step::{CodesStep, CodesStepDone};
 use crate::form::testing::offline_client;
 use crate::gallery::testing::image;
 use crate::invite_offer::{Here, InviteOffer, Offer, OfferEvent};
-use crate::message_panel::{PanelRow, SAVED};
+use crate::message_panel::{MENTIONS, PINNED, PanelKind, PanelRow, SAVED};
 use crate::recovery_sheet::{CodesDone, RecoverySheet};
+use crate::reminders::REMINDERS;
 use crate::report_sheet::ReportSubject;
 use crate::search::Target;
 use crate::shell::{ModalKind, Shell};
 use crate::shell_fixture::{Opened, message, open, person, workspace};
 use crate::theme::Theme;
+use crate::thread_follows::THREADS;
 
 /// The most Tabs any of them needs to come round.
-const ROUND: usize = 120;
+const ROUND: usize = 200;
 
 /// A view alone in a window, with the keys, and what it says as `E`.
 fn alone<V: Focusable + Render + gpui::EventEmitter<E>, E: 'static>(
@@ -52,20 +54,47 @@ fn focused(tree: &A11yTree) -> Option<&A11yNode> {
         .find(|n| Some(&n.key) == tree.focus.as_ref())
 }
 
-/// What Tab stops at on its way round, by name, from where the keys are now.
-fn round(cx: &mut VisualTestContext) -> Vec<String> {
-    let mut names: Vec<String> = Vec::new();
+/// Whether `node` is in a dialog of `tree`, or there's none to leave.
+fn is_kept_in(tree: &A11yTree, node: &A11yNode) -> bool {
+    fn holds(tree: &A11yTree, from: &A11yNode, id: &str) -> bool {
+        from.id == id || (tree.children_of(from).into_iter()).any(|n| holds(tree, n, id))
+    }
+    let dialogs = tree.with_role("Dialog");
+    dialogs.is_empty() || dialogs.into_iter().any(|d| holds(tree, d, &node.id))
+}
+
+/// What Tab stops at on its way round, from where the keys are now, and what's wrong with
+/// it: the keys leave the dialog, or don't come round.
+fn round_of(cx: &mut VisualTestContext) -> (Vec<A11yNode>, Vec<String>) {
+    let (mut stops, mut wrong) = (Vec::<A11yNode>::new(), Vec::new());
     for _ in 0..ROUND {
         cx.simulate_keystrokes("tab");
         let tree = a11y_tree::tree(cx);
-        let name = focused(&tree).and_then(|n| n.label.clone().or(n.placeholder.clone()));
-        let name = name.unwrap_or_default();
-        if names.first() == Some(&name) {
-            break;
+        let Some(on) = focused(&tree) else {
+            wrong.push("Tab goes to something a screen reader isn't told of".to_owned());
+            return (stops, wrong);
+        };
+        if !is_kept_in(&tree, on) {
+            wrong.push(format!("Tab leaves it for {} {:?}", on.role, on.label));
+            return (stops, wrong);
         }
-        names.push(name);
+        let contexts = cx.update(|window, _| window.context_stack());
+        wrong.extend(crate::keys::tests::wrong_contexts(&contexts, &on.role));
+        if stops.first().is_some_and(|first| first.id == on.id) {
+            return (stops, wrong);
+        }
+        stops.push(on.clone());
     }
-    names
+    wrong.push(format!("Tab doesn't come round in {ROUND}"));
+    (stops, wrong)
+}
+
+/// The names of what Tab stops at on its way round.
+fn round(cx: &mut VisualTestContext) -> Vec<String> {
+    let (stops, wrong) = round_of(cx);
+    assert!(wrong.is_empty(), "{wrong:#?}");
+    let name = |n: A11yNode| n.label.or(n.placeholder).unwrap_or_default();
+    stops.into_iter().map(name).collect()
 }
 
 fn press(cx: &mut VisualTestContext, key: &'static str) {
@@ -155,20 +184,32 @@ fn at_home(cx: &mut TestAppContext) -> Opened<'_> {
     o
 }
 
+/// The panel of `kind` as the `modal`, with `count` messages of Mira's in #plans.
+fn listing(
+    modal: ModalKind,
+    kind: PanelKind,
+    count: usize,
+    s: &mut Shell,
+    window: &mut Window,
+    cx: &mut gpui::Context<Shell>,
+) {
+    let channel = s.workspaces[0].channels[1].id;
+    let row = |_| PanelRow {
+        channel,
+        target: Target::Local(1),
+        message: Some(MessageId::new()),
+        title: "Mira in # plans".into(),
+        text: "bring cake".into(),
+        when: "today".into(),
+    };
+    let rows = (0..count).map(row).collect();
+    let rows = async move { Ok(rows) };
+    s.open_message_panel(modal, kind, rows, |_, _, _, _| {}, window, cx)
+}
+
 /// The Saved panel with one message of Mira's in #plans.
 fn saved(o: &mut Opened<'_>) {
-    o.shell(|s, window, cx| {
-        let row = PanelRow {
-            channel: s.workspaces[0].channels[1].id,
-            target: Target::Local(1),
-            message: Some(MessageId::new()),
-            title: "Mira in # plans".into(),
-            text: "bring cake".into(),
-            when: "today".into(),
-        };
-        let rows = async move { Ok(vec![row]) };
-        s.open_message_panel(ModalKind::Saved, SAVED, rows, |_, _, _, _| {}, window, cx)
-    });
+    o.shell(|s, window, cx| listing(ModalKind::Saved, SAVED, 1, s, window, cx));
 }
 
 #[gpui::test]
@@ -305,17 +346,17 @@ fn a_dot_on_a_message_repeats_the_last_reaction(cx: &mut TestAppContext) {
     on_the_newest(&mut o);
     o.cx.simulate_keystrokes(".");
     assert!(
-        o.shell(|s, _, _| s.reacting.is_some()),
+        o.shell(|s, _, _| s.quick_reactions.is_open()),
         "none yet: the quick ones"
     );
     let party = yapp_domain::ReactionEmoji::parse("🎉").expect("an emoji");
+    o.cx.simulate_keystrokes("escape");
     o.shell(|s, _, cx| {
-        s.reacting = None;
         s.last_reaction = Some(party);
         cx.notify();
     });
     o.cx.simulate_keystrokes(".");
-    assert!(o.shell(|s, _, _| s.reacting.is_none()));
+    assert!(o.shell(|s, _, _| !s.quick_reactions.is_open()));
     // Offline, so the reaction itself can't arrive: that it was asked for is said.
     assert!(o.until(|s| s.composer_notice.is_some()));
     // Held, it isn't asked for again.
@@ -338,7 +379,7 @@ macro_rules! openings {
             }
         }
 
-        const KINDS: &[ModalKind] = &[$(ModalKind::$kind),+];
+        const KINDS: &[(&str, ModalKind)] = &[$((stringify!($kind), ModalKind::$kind)),+];
     };
 }
 
@@ -353,11 +394,15 @@ openings! {
     NewDirect => |s, window, cx| s.new_direct(window, cx),
     AddFriend => |s, window, cx| s.add_friend(window, cx),
     Members => |s, window, cx| s.open_members_with(0, None, None, window, cx),
-    Mentions => |s, window, cx| s.open_mentions(window, cx),
-    Saved => |s, window, cx| s.open_saved(window, cx),
-    Threads => |s, window, cx| s.open_threads(window, cx),
-    Pins => |s, window, cx| s.open_pins(window, cx),
-    Reminders => |s, window, cx| s.open_reminders(window, cx),
+    Mentions => |s, window, cx| listing(ModalKind::Mentions, MENTIONS, 2, s, window, cx),
+    Saved => |s, window, cx| listing(ModalKind::Saved, SAVED, 2, s, window, cx),
+    Threads => |s, window, cx| listing(ModalKind::Threads, THREADS, 2, s, window, cx),
+    // As for who may pin.
+    Pins => |s, window, cx| {
+        let kind = PanelKind { removable: true, ..PINNED };
+        listing(ModalKind::Pins, kind, 2, s, window, cx)
+    },
+    Reminders => |s, window, cx| listing(ModalKind::Reminders, REMINDERS, 2, s, window, cx),
     ChannelEditor => |s, window, cx| {
         let channel = s.channel.expect("open");
         s.open_channel_editor_for(channel, false, window, cx)
@@ -396,11 +441,20 @@ openings! {
     CrashReport => |s, window, cx| s.pretend_crash(window, cx),
 }
 
+/// Fill what only a server could: who's in a workspace, and who's kept out of a channel.
+fn fill(s: &mut Shell, cx: &mut gpui::Context<Shell>) {
+    let people = ["Mira", "Ola"].map(person);
+    if let Some(panel) = s.modal_view::<crate::members::MembersPanel>(ModalKind::Members) {
+        panel.update(cx, |p, cx| p.pretend_members(people.to_vec(), cx));
+    }
+    s.pretend_kept_out(people.to_vec(), cx);
+}
+
 /// What the arrows go to from Tab's first `stops` stops, where a list or a box over one has
 /// the keys: a few steps, to see that they go from row to row. In a row of choices sideways:
-/// down would leave it for what's below.
+/// down would leave it for what's below. The ids of what was lit.
 fn by_arrows(cx: &mut VisualTestContext, stops: usize) -> Vec<String> {
-    let mut names = Vec::new();
+    let mut walked = Vec::new();
     for _ in 0..stops {
         cx.simulate_keystrokes("tab");
         let stop = a11y_tree::tree(cx);
@@ -415,22 +469,18 @@ fn by_arrows(cx: &mut VisualTestContext, stops: usize) -> Vec<String> {
             let tree = a11y_tree::tree(cx);
             let on = [tree.active.as_ref(), tree.focus.as_ref()];
             let lit = |n: &&A11yNode| on.contains(&Some(&n.key)) || n.selected == Some(true);
-            names.extend(
-                tree.nodes
-                    .iter()
-                    .filter(lit)
-                    .filter_map(|n| n.label.clone()),
-            );
+            walked.extend(tree.nodes.iter().filter(lit).map(|n| n.id.clone()));
         }
         // From a box they went into its list: back, or what's between is passed over.
         for _ in 0..stops {
-            if a11y_tree::tree(cx).focus == stop.focus {
+            let tree = a11y_tree::tree(cx);
+            if focused(&tree).map(|n| &n.id) == focused(&stop).map(|n| &n.id) {
                 break;
             }
             cx.simulate_keystrokes("tab");
         }
     }
-    names
+    walked
 }
 
 /// Whether arrows go through what's in it: a list, or a row of choices.
@@ -450,13 +500,13 @@ fn pressable<'a>(tree: &'a A11yTree, node: &'a A11yNode) -> Vec<&'a A11yNode> {
     found
 }
 
-/// The names of the rows in `tree`'s lists that the arrows go through, as `walked` says:
+/// The ids of the rows in `tree`'s lists that the arrows go through, as `walked` says:
 /// those of a list they went to two of, or to its only one.
 fn rows_walked(tree: &A11yTree, walked: &[String]) -> Vec<String> {
     let lists = tree.nodes.iter().filter(|n| is_list(&n.role));
     let rows = lists.map(|list| {
         let rows = pressable(tree, list).into_iter();
-        rows.filter_map(|n| n.label.clone()).collect::<Vec<_>>()
+        rows.map(|n| n.id.clone()).collect::<Vec<_>>()
     });
     rows.filter(|rows| {
         let went = rows.iter().filter(|row| walked.contains(row)).count();
@@ -466,7 +516,8 @@ fn rows_walked(tree: &A11yTree, walked: &[String]) -> Vec<String> {
     .collect()
 }
 
-/// What can be pressed in the dialog of `tree` and isn't among `reached`, or has no name.
+/// What can be pressed in the dialog of `tree` and isn't among `reached`, by id, or has no
+/// name.
 fn dead_ends(tree: &A11yTree, reached: &[String]) -> Vec<String> {
     let dialogs = tree.with_role("Dialog").into_iter();
     let mut found: Vec<String> = dialogs
@@ -474,7 +525,7 @@ fn dead_ends(tree: &A11yTree, reached: &[String]) -> Vec<String> {
         .filter(|n| n.role != "Dialog")
         .filter_map(|n| match &n.label {
             None => Some(format!("a {} without a name", n.role)),
-            Some(name) => (!reached.contains(name)).then(|| format!("{} “{name}”", n.role)),
+            Some(name) => (!reached.contains(&n.id)).then(|| format!("{} “{name}”", n.role)),
         })
         .collect();
     found.sort();
@@ -482,10 +533,11 @@ fn dead_ends(tree: &A11yTree, reached: &[String]) -> Vec<String> {
     found
 }
 
-#[gpui::test]
-fn a_list_the_arrows_dont_walk_is_a_dead_end(_: &mut TestAppContext) {
-    let node = |key: &str, role: &str, children: &[&str]| A11yNode {
+/// `key` for its name too. It can be pressed, unless it holds something.
+fn plain_node(key: &str, role: &str, children: &[&str]) -> A11yNode {
+    A11yNode {
         key: key.into(),
+        id: key.into(),
         role: role.into(),
         label: Some(key.into()),
         description: None,
@@ -497,7 +549,12 @@ fn a_list_the_arrows_dont_walk_is_a_dead_end(_: &mut TestAppContext) {
             .into_iter()
             .collect(),
         children: children.iter().map(|c| (*c).into()).collect(),
-    };
+    }
+}
+
+#[test]
+fn a_list_the_arrows_dont_walk_is_a_dead_end() {
+    let node = plain_node;
     let tree = A11yTree {
         nodes: vec![
             node("dialog", "Dialog", &["list"]),
@@ -517,43 +574,80 @@ fn a_list_the_arrows_dont_walk_is_a_dead_end(_: &mut TestAppContext) {
     assert_eq!(ends(&["one", "two"]), 0);
 }
 
+/// Two "Remove" buttons, and only one of them has a Tab stop.
+#[test]
+fn a_button_isnt_reached_because_another_has_its_name() {
+    let node = |id: &str, role: &str, children: &[&str]| A11yNode {
+        label: Some("Remove".into()),
+        ..plain_node(id, role, children)
+    };
+    let tree = A11yTree {
+        nodes: vec![
+            node("dialog", "Dialog", &["one", "two"]),
+            node("one", "Button", &[]),
+            node("two", "Button", &[]),
+        ],
+        focus: None,
+        active: None,
+    };
+    assert_eq!(dead_ends(&tree, &["one".into()]).len(), 1);
+    assert!(dead_ends(&tree, &["one".into(), "two".into()]).is_empty());
+}
+
+/// What's wrong for the keys in what's open: Tab leaves it or doesn't come round, something
+/// can't be reached or has no name, or a choice doesn't say whether it's chosen.
+pub(crate) fn wrongs(cx: &mut VisualTestContext) -> Vec<String> {
+    let (stops, mut wrong) = round_of(cx);
+    let mut reached: Vec<String> = stops.iter().map(|n| n.id.clone()).collect();
+    let mut tree = a11y_tree::tree(cx);
+    if !dead_ends(&tree, &reached).is_empty() {
+        let walked = by_arrows(cx, stops.len() + 1);
+        tree = a11y_tree::tree(cx);
+        reached.extend(rows_walked(&tree, &walked));
+    }
+    if tree.with_role("Dialog").is_empty() {
+        wrong.push("it isn't called a dialog".into());
+    }
+    wrong.extend(dead_ends(&tree, &reached));
+    // AccessKit reads a radio button's state from `toggled`, not `selected`.
+    let unsaid = tree.with_role("RadioButton").into_iter();
+    let unsaid = unsaid.filter(|n| n.toggled.is_none());
+    wrong.extend(unsaid.map(|n| format!("whether {:?} is chosen isn't said", n.label)));
+    wrong.sort();
+    wrong.dedup();
+    wrong
+}
+
 /// Every dialog: Tab goes round in it and reaches what can be pressed, and Escape closes it
 /// with the keys in the message box again.
 #[gpui::test]
 fn every_dialog_can_be_walked_and_left(cx: &mut TestAppContext) {
     let mut wrong = Vec::new();
-    for (i, &kind) in KINDS.iter().enumerate() {
+    for &(name, kind) in KINDS {
         let mut o = at_home(cx);
         o.shell(opening(kind));
         o.run_jobs();
-        let named = |what: &str| format!("dialog {i}: {what}");
+        o.shell(|s, _, cx| fill(s, cx));
+        let mut found = |what: &str| wrong.push(format!("{name}: {what}"));
         if !o.shell(|s, _, _| s.modal_is(kind)) {
-            wrong.push(named("didn't open"));
+            found("it didn't open");
             continue;
         }
-        let mut reached = round(o.cx);
-        let mut tree = a11y_tree::tree(o.cx);
-        if !dead_ends(&tree, &reached).is_empty() {
-            let walked = by_arrows(o.cx, reached.len() + 1);
-            tree = a11y_tree::tree(o.cx);
-            reached.extend(rows_walked(&tree, &walked));
+        for what in wrongs(o.cx) {
+            found(&what);
         }
-        if tree.with_role("Dialog").is_empty() {
-            wrong.push(named("isn't called a dialog"));
-        }
-        wrong.extend(dead_ends(&tree, &reached).iter().map(|d| named(d)));
         o.cx.simulate_keystrokes("escape");
         if o.shell(|s, _, _| s.has_modal()) {
             // Once out of a box or a list in it, once out of it.
             o.cx.simulate_keystrokes("escape");
         }
         if o.shell(|s, _, _| s.has_modal()) {
-            wrong.push(named("Escape doesn't close it"));
+            found("Escape doesn't close it");
             continue;
         }
         let writing = o.shell(|s, window, cx| s.composer.input.focus_handle(cx).is_focused(window));
         if !writing {
-            wrong.push(named("the keys aren't in the message box again"));
+            found("the keys aren't in the message box again");
         }
     }
     assert!(wrong.is_empty(), "{wrong:#?}");

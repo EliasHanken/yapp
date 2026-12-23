@@ -69,6 +69,7 @@ pub struct Root {
     _appearance: Subscription,
     _chosen_appearance: Subscription,
     _visibility: Subscription,
+    _in_front: Subscription,
     _open: Task<()>,
     _codes_check: Option<Task<()>>,
     _links: Task<()>,
@@ -115,6 +116,11 @@ impl Root {
             // macOS draws only windows it reports visible; this shows when that changes.
             _visibility: window.observe_window_visibility(|visibility, _, _| {
                 log::info!("window visibility: {visibility:?}")
+            }),
+            _in_front: cx.observe_window_activation(window, |_, window, cx| {
+                if !window.is_window_active() {
+                    crate::keys::window_left(cx)
+                }
             }),
             _open: open,
             _codes_check: None,

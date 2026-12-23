@@ -149,6 +149,8 @@ high-contrast signal, and no tooltip on focus. On macOS a screen reader can't se
    reader or a game in YAPP uses. No ⌥ + digit, no AltGr. Windows and Linux never get a second Ctrl twin on macOS.
 10. Held down, only what moves or writes goes on (the table says which). What acts is done once a press, and what a
     press began in one place it doesn't go on with in the next: a held Enter picks a GIF and doesn't send it.
+    X11 doesn't say what is a repeat, so on Linux the same key without a key-up between is one (`keys/held.rs`; not
+    tried on a real X11 desktop yet).
 
 ## 7. The keys
 
@@ -229,7 +231,7 @@ S is under a day, M a day or two, L more and should be split.
 | 2 | **One key table**: every binding, tooltip and ⌘K entry moves to `keys.rs`; a test finds bindings written elsewhere; Norwegian fix for ⌘[; the picker's kinds, categories and tones are one Tab stop each (`ui::tabs`); every dialog in the test | M | Keys shown are always the keys that work |
 | 3 | **See where you are**: outside ring everywhere, `Reveal` and `ui::scroll_area`, ⌘K, Forward and dropdowns follow the lit row, scroll keys in text pages, keys to the neighbour | M | Settings, Members and the sidebar become usable |
 | 4 | **Say it**: `ui::say`, text with roles, names that say whose, selected state; tried with VoiceOver, then NVDA and Orca | M | First version a blind person can use |
-| 5 | **Typing, inside a message, between parts**: word and line keys, undo and redo, no Ctrl twins on macOS; → into links, code, reactions, polls; 1–8 F U O; F6; the row cursor follows a jump; ⇧⌘N; peek | L: typing first | Closes what's left of #238 |
+| 5 | **Typing, inside a message, between parts**: word and line keys, undo and redo, no Ctrl twins on macOS; → into links, code, reactions, polls (the quick reactions came with slice 2: E puts the keys on them); 1–8 F U O; F6; the row cursor follows a jump; ⇧⌘N; peek | L: typing first | Closes what's left of #238 |
 | 6a | **Shortcuts page** in Settings: every key, grouped, one box that takes words or the keys themselves | 1 day | The answer to "what does this key do" |
 | 6b | **Key sheet**, ⌘/: the keys for where you are | 1 day | Teaches without leaving |
 | 6c | **Learn YAPP**: things to try for real | 2 days | New people find what's fast |

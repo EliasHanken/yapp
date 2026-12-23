@@ -68,7 +68,7 @@ pub enum Command {
 impl Command {
     /// All but the composer's own, whose list is the composer's
     /// (`composer::sources::builtins`).
-    const ALL: [Command; 43] = [
+    pub(crate) const ALL: [Command; 43] = [
         Command::Settings,
         Command::NewChannel,
         Command::NewConversation,
@@ -215,7 +215,8 @@ impl Command {
         }
     }
 
-    /// The keys that do it without the palette, for the hint beside it.
+    /// The keys that do it without the palette, for the hint beside it. Every action is
+    /// named, so a new one has to say whether it has any.
     pub fn keys(self) -> Option<&'static str> {
         match self {
             Command::Settings => Some(keys::SETTINGS.shown()),
@@ -224,7 +225,39 @@ impl Command {
             Command::ToggleDeafen => Some(keys::DEAFEN.shown()),
             Command::OnlyPicture => Some(keys::ONLY_PICTURE.shown()),
             Command::InComposer(builtin) => builtin.keys,
-            _ => None,
+            Command::NewChannel
+            | Command::NewConversation
+            | Command::NewWorkspace
+            | Command::JoinWorkspace
+            | Command::InvitePeople
+            | Command::Members
+            | Command::WelcomePage
+            | Command::Friends
+            | Command::AddFriend
+            | Command::Requests
+            | Command::Activity
+            | Command::CatchUp
+            | Command::Mentions
+            | Command::Threads
+            | Command::Reminders
+            | Command::Saved
+            | Command::Pins
+            | Command::EditChannel
+            | Command::ToggleMuted
+            | Command::MarkWorkspaceRead
+            | Command::LeaveVoice
+            | Command::ShareScreen
+            | Command::ShareTerminal
+            | Command::StopSharing
+            | Command::CaptureScreen
+            | Command::Camera
+            | Command::StartRoom
+            | Command::StartPrivateRoom
+            | Command::Status(_)
+            | Command::StatusSentence
+            | Command::Theme(_)
+            | Command::WhatsNew
+            | Command::SignOut => None,
         }
     }
 
