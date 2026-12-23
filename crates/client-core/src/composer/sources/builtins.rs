@@ -70,7 +70,7 @@ pub const GIF: Builtin = Builtin {
     words: "giphy animation funny",
     description: "Search GIFs and add one to this message.",
     symbol: Symbol::Gif,
-    keys: None,
+    keys: Some("mod-shift-g"),
     hints_presence: false,
     shows_times: false,
 };
@@ -103,7 +103,7 @@ pub const EDIT_LAST: Builtin = Builtin {
     words: "fix typo change correct",
     description: "Open your newest message here for editing (↑ in an empty composer too).",
     symbol: Symbol::Edit,
-    keys: None,
+    keys: Some("up"),
     hints_presence: false,
     shows_times: false,
 };
@@ -223,6 +223,26 @@ pub const SEND_SILENTLY: Builtin = Builtin {
     shows_times: false,
 };
 
+/// All of them, whatever is offered where.
+pub const EVERY_BUILTIN: [Builtin; 16] = [
+    ATTACH,
+    INSERT_EMOJI,
+    GIF,
+    STICKER,
+    MENTION,
+    EDIT_LAST,
+    REPLY_LAST,
+    THREAD_LAST,
+    OPEN_LATEST_THREAD,
+    GO_TO_MESSAGES,
+    CREATE_POLL,
+    CREATE_EVENT,
+    START_ROOM,
+    START_PRIVATE_ROOM,
+    SEND_LATER,
+    SEND_SILENTLY,
+];
+
 /// The built-ins a list offers.
 pub struct Builtins<'a> {
     pub offered: Cow<'a, [Builtin]>,
@@ -269,8 +289,9 @@ fn times(now: time::PrimitiveDateTime) -> Vec<(&'static str, String)> {
     quick.chain([("Pick a time…", String::new())]).collect()
 }
 
-/// The key a command's chip takes for itself while one is being written.
-const CHIP_KEY: &str = "shift-tab";
+/// The keys that do something else while a command is being written: its chip takes ⇧Tab,
+/// and ↑ edits your last message only from an empty box.
+const NOT_WITH_A_COMMAND: [&str; 2] = ["shift-tab", "up"];
 
 fn action(builtin: &Builtin, cx: &ActionContext) -> Action {
     Action {
@@ -283,10 +304,9 @@ fn action(builtin: &Builtin, cx: &ActionContext) -> Action {
         visual: Visual::Symbol(builtin.symbol),
         heading: None,
         spoken: format!("{}, {}", builtin.name, builtin.description),
-        // Not offered while a command's chip would take it instead.
         keys: builtin
             .keys
-            .filter(|k| !(cx.writing_command && *k == CHIP_KEY)),
+            .filter(|k| !(cx.writing_command && NOT_WITH_A_COMMAND.contains(k))),
         terms: vec![builtin.name.to_owned()],
         also: builtin.words,
         effect: Effect::Run,
@@ -301,6 +321,17 @@ mod tests {
     use yapp_domain::Status;
 
     const BOTH: [Builtin; 2] = [SEND_LATER, SEND_SILENTLY];
+
+    #[test]
+    fn every_built_in_is_listed() {
+        let described = include_str!("builtins.rs")
+            .lines()
+            .filter(|line| line.starts_with("pub const ") && line.contains(": Builtin = "))
+            .count();
+        assert_eq!(EVERY_BUILTIN.len(), described);
+        let ids: std::collections::HashSet<_> = EVERY_BUILTIN.iter().map(|b| b.id).collect();
+        assert_eq!(ids.len(), described, "each once");
+    }
 
     #[test]
     fn built_ins_are_offered_in_the_palette() {

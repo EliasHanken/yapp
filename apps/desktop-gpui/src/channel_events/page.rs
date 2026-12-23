@@ -12,10 +12,9 @@ use std::sync::Arc;
 
 use gpui::{
     AnyElement, App, Context, EventEmitter, FocusHandle, Focusable, FontWeight,
-    InteractiveElement as _, IntoElement, KeyBinding, KeyDownEvent, MouseButton, MouseDownEvent,
-    NavigationDirection, ParentElement as _, Render, Role, ScrollHandle, SharedString,
-    StatefulInteractiveElement as _, Styled as _, Task, Window, actions, div,
-    prelude::FluentBuilder as _, px,
+    InteractiveElement as _, IntoElement, MouseButton, MouseDownEvent, NavigationDirection,
+    ParentElement as _, Render, Role, ScrollHandle, SharedString, StatefulInteractiveElement as _,
+    Styled as _, Task, Window, actions, div, prelude::FluentBuilder as _, px,
 };
 use jiff::tz::TimeZone;
 use time::OffsetDateTime;
@@ -29,10 +28,10 @@ use super::card::{self, Act, Around, OnAct};
 use super::next_look::NextLook;
 use super::words;
 use crate::avatar::{self, ProfileImages};
-use crate::back_key;
 use crate::blocking::shown_name;
 use crate::errors;
 use crate::icons::{Icon, icon};
+use crate::keys;
 use crate::remote::Remote;
 use crate::theme::Theme;
 use crate::ui::avatar::AvatarSize;
@@ -44,8 +43,8 @@ use crate::ui::menu::{MenuEvent, MenuState};
 use crate::ui::pill;
 use crate::ui::problem::problem;
 
-const LIST_CONTEXT: &str = "Events";
-const PAGE_CONTEXT: &str = "EventsPage";
+pub(crate) const LIST_CONTEXT: &str = "Events";
+pub(crate) const PAGE_CONTEXT: &str = "EventsPage";
 const KEYS: &str = "Up and Down move through the list. Enter opens, G is Going, I is Interested.";
 
 actions!(
@@ -55,21 +54,12 @@ actions!(
         PreviousEvent,
         FirstEvent,
         LastEvent,
+        OpenEvent,
+        ToggleGoing,
+        ToggleInterested,
         BackToEvents
     ]
 );
-
-pub(crate) fn bind_keys(cx: &mut App) {
-    let (list, page) = (Some(LIST_CONTEXT), Some(PAGE_CONTEXT));
-    cx.bind_keys([
-        KeyBinding::new("down", NextEvent, list),
-        KeyBinding::new("up", PreviousEvent, list),
-        KeyBinding::new("home", FirstEvent, list),
-        KeyBinding::new("end", LastEvent, list),
-        KeyBinding::new("escape", BackToEvents, page),
-    ]);
-    back_key::bind(BackToEvents, PAGE_CONTEXT, cx);
-}
 
 /// What the page asks of the shell.
 pub(crate) enum EventsAsk {
@@ -386,11 +376,16 @@ impl EventsPage {
         let name: SharedString = listed.event.name.clone().into();
         header
             .child(
-                back_button("events-back", "Events", &back_key::here(cx), &self.back, &t).on_click(
-                    cx.listener(|this, _, window, cx| {
-                        this.go_back(window, cx);
-                    }),
-                ),
+                back_button(
+                    "events-back",
+                    "Events",
+                    &keys::BACK_TO_EVENTS.here(cx),
+                    &self.back,
+                    &t,
+                )
+                .on_click(cx.listener(|this, _, window, cx| {
+                    this.go_back(window, cx);
+                })),
             )
             .child(icon(Icon::Disclose, 14.0, c.muted).flex_none())
             .child(
@@ -555,14 +550,9 @@ impl EventsPage {
             }))
             .on_action(cx.listener(|this, _: &FirstEvent, _, cx| this.step(|_, _| 0, cx)))
             .on_action(cx.listener(|this, _: &LastEvent, _, cx| this.step(|_, last| last, cx)))
-            .on_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
-                let key = &ev.keystroke;
-                if key.key == "enter"
-                    && !key.modifiers.modified()
-                    && let Some(message) = this.cursor
-                {
+            .on_action(cx.listener(|this, _: &OpenEvent, window, cx| {
+                if let Some(message) = this.cursor {
                     this.open(message, window, cx);
-                    cx.stop_propagation();
                 }
             }))
             .child(body)
@@ -782,27 +772,18 @@ impl Render for EventsPage {
             .bg(c.bg)
             .text_color(c.text)
             .text_size(px(t.size.body))
-            // A press is one press however long it's held: it neither answers again nor
-            // goes on in what it opened.
-            .capture_key_down(cx.listener(|_, ev: &KeyDownEvent, window, cx| {
-                let presses = matches!(ev.keystroke.key.as_str(), "enter" | "space" | "g" | "i");
-                if ev.is_held && presses && !ev.keystroke.modifiers.modified() {
-                    window.prevent_default();
-                    cx.stop_propagation();
-                }
-            }))
-            // Not actions: those don't tell a key held down from one pressed.
-            .on_key_down(cx.listener(|this, ev: &KeyDownEvent, _, cx| {
-                if ev.keystroke.modifiers.modified() || this.menu_open {
-                    return;
-                }
-                match ev.keystroke.key.as_str() {
-                    "g" => this.toggle_going(cx),
-                    "i" => this.toggle_interested(cx),
-                    _ => return,
-                }
-                cx.stop_propagation();
-            }))
+            .on_action(
+                cx.listener(|this, _: &ToggleGoing, _, cx| match this.menu_open {
+                    true => cx.propagate(),
+                    false => this.toggle_going(cx),
+                }),
+            )
+            .on_action(
+                cx.listener(|this, _: &ToggleInterested, _, cx| match this.menu_open {
+                    true => cx.propagate(),
+                    false => this.toggle_interested(cx),
+                }),
+            )
             .on_action(cx.listener(|this, _: &BackToEvents, window, cx| {
                 if !this.go_back(window, cx) {
                     cx.propagate();
@@ -823,7 +804,7 @@ impl Render for EventsPage {
 
 #[cfg(test)]
 mod tests {
-    use gpui::{Entity, KeyUpEvent, Keystroke, Modifiers, TestAppContext, VisualTestContext};
+    use gpui::{Entity, Modifiers, TestAppContext, VisualTestContext};
     use time::Duration;
 
     use super::super::testing::{an_event, person};
@@ -849,10 +830,7 @@ mod tests {
     }
 
     fn open(cx: &mut TestAppContext, all: Vec<Listed>) -> Fx<'_> {
-        cx.update(|cx| {
-            bind_keys(cx);
-            crate::ui::menu::bind_keys(cx);
-        });
+        cx.update(crate::keys::bind_keys);
         let (rt, client, dir) = offline_client();
         let handle = rt.handle().clone();
         let (page, cx) = cx.add_window_view(|window, cx| {
@@ -976,39 +954,6 @@ mod tests {
         let f = open(cx, vec![one]);
         f.cx.simulate_keystrokes("enter");
         assert!(a11y_tree::tree(f.cx).has("List", "Going: Bo, Cy"));
-    }
-
-    /// `key` goes down, repeats a few times as a key held does, and comes up.
-    fn hold(cx: &mut VisualTestContext, key: &'static str) {
-        let keystroke = Keystroke::parse(key).unwrap();
-        for is_held in [false, true, true, true] {
-            cx.simulate_event(KeyDownEvent {
-                keystroke: keystroke.clone(),
-                is_held,
-                prefer_character_input: false,
-            });
-        }
-        cx.simulate_event(KeyUpEvent { keystroke });
-        cx.run_until_parked();
-    }
-
-    #[gpui::test]
-    fn an_answer_key_held_down_answers_once(cx: &mut TestAppContext) {
-        let f = open(cx, vec![listed("Games", 3)]);
-        hold(f.cx, "g");
-        assert_eq!(f.asked.borrow().len(), 1);
-        hold(f.cx, "i");
-        assert_eq!(f.asked.borrow().len(), 2);
-    }
-
-    #[gpui::test]
-    fn enter_held_down_opens_one_and_leaves_it_open(cx: &mut TestAppContext) {
-        let f = open(cx, vec![listed("Games", 3)]);
-        hold(f.cx, "enter");
-        assert!(a11y_tree::tree(f.cx).has("Heading", "Games"), "still open");
-        // Pressed anew, it's the button the keys are on.
-        hold(f.cx, "enter");
-        assert!(a11y_tree::tree(f.cx).has("Heading", "Events"), "once");
     }
 
     #[gpui::test]

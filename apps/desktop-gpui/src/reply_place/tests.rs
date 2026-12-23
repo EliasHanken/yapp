@@ -47,7 +47,7 @@ fn picked(o: &mut Opened<'_>) -> Option<String> {
     let tree = a11y_tree::tree(o.cx);
     let group = (tree.with_role("RadioGroup").into_iter())
         .find(|n| n.label.as_deref() == Some("Where your reply goes"))?;
-    let on = (tree.children_of(group).into_iter()).find(|n| n.selected == Some(true));
+    let on = (tree.children_of(group).into_iter()).find(|n| n.toggled.as_deref() == Some("True"));
     on.and_then(|n| n.label.clone())
 }
 

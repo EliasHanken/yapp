@@ -2,21 +2,13 @@
 //! (`form::trap_focus`, which keeps them to itself). A message box takes them first: Tab
 //! for its suggestions, ⇧Tab to go to the messages.
 
-use gpui::{App, ClickEvent, Context, Focusable as _, KeyBinding, Window, actions};
+use gpui::{App, ClickEvent, Context, Focusable as _, Window, actions};
 
 use crate::composer::ComposeTarget;
 use crate::escape::Layer;
 use crate::shell::Shell;
 
 actions!(yapp_shell_tabs, [NextControl, PreviousControl]);
-
-pub fn bind_keys(cx: &mut App) {
-    let shell = Some("Shell");
-    cx.bind_keys([
-        KeyBinding::new("tab", NextControl, shell),
-        KeyBinding::new("shift-tab", PreviousControl, shell),
-    ]);
-}
 
 impl Shell {
     /// Move the keys to the next control, or the one before, but never to what's covered:

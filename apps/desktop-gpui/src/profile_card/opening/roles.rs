@@ -116,7 +116,7 @@ mod tests {
     /// An admin's window with Kim's card open.
     #[gpui::test]
     fn roles_are_set_on_the_card_while_theyre_yours_to_set(cx: &mut TestAppContext) {
-        cx.update(crate::form::bind_keys);
+        cx.update(crate::keys::bind_keys);
         let (rt, client, _dir) = crate::form::testing::offline_client();
         client.pretend_roles();
         let handle = rt.handle().clone();

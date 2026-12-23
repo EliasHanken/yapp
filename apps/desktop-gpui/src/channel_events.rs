@@ -38,8 +38,13 @@ use yapp_domain::{
 use yapp_protocol::channel_events::EventDto;
 
 use self::card::{Act, Around, CARD_WIDTH, OnAct};
-use self::form::{EventForm, EventFormEvent, Subject};
+pub(crate) use self::form::EventForm;
+use self::form::{EventFormEvent, Subject};
 use self::next_look::NextLook;
+pub(crate) use self::page::{
+    BackToEvents, FirstEvent, LIST_CONTEXT, LastEvent, NextEvent, OpenEvent, PAGE_CONTEXT,
+    PreviousEvent, ToggleGoing, ToggleInterested,
+};
 use self::page::{EventsAsk, EventsPage, Listed};
 use crate::composer::ComposeTarget;
 use crate::confirm::{Confirmation, asks};
@@ -51,11 +56,6 @@ use crate::theme::Theme;
 use crate::ui::icon_button::IconButton;
 use crate::ui::menu::{self, MenuEvent, MenuState};
 use crate::ui::row::Row;
-
-pub(crate) fn bind_keys(cx: &mut App) {
-    crate::ui::day_grid::bind_keys(cx);
-    page::bind_keys(cx);
-}
 
 /// Where events stand in the shell.
 pub(crate) struct Events {

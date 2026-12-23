@@ -24,11 +24,6 @@ struct Fx<'a> {
 /// A member of Acme with #general open, on a server that has events, where you may make
 /// them if `may`.
 fn acme(cx: &mut TestAppContext, may: bool) -> Fx<'_> {
-    cx.update(|cx| {
-        super::bind_keys(cx);
-        crate::dropdown::bind_keys(cx);
-        crate::form::bind_keys(cx);
-    });
     let acme = workspace("Acme", Role::Member, &["general"]);
     let (ws, general) = (acme.id, acme.channels[0].id);
     let mut o = open(cx, vec![acme], vec![]);
@@ -390,4 +385,19 @@ fn an_event_says_so_when_you_cant_join_its_room(cx: &mut TestAppContext) {
     });
     let place = place.map(Option::unwrap);
     assert_eq!(place, ["Studio", "Studio, which only some roles may join"]);
+}
+
+#[gpui::test]
+fn a_key_held_down_on_the_page_acts_once(cx: &mut TestAppContext) {
+    let mut f = acme(cx, true);
+    f.comes("Board games", 48, false);
+    f.o.shell(|s, window, cx| s.open_events(window, cx));
+    // Offline, so an answer says it can't be given: once.
+    f.o.cx.simulate_keystrokes("down g");
+    assert!(f.o.shell(|s, _, _| s.toasts.showing().is_some()));
+    f.o.shell(|s, _, _| s.toasts = Default::default());
+    f.o.goes_on("g", 3);
+    assert!(f.o.shell(|s, _, _| s.toasts.showing().is_none()));
+    f.o.hold("enter", 3);
+    assert!(f.has("Heading", "Board games"), "opened, and still open");
 }

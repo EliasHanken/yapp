@@ -13,6 +13,7 @@ use super::naming::Naming;
 use super::{Block, Group};
 use crate::confirm::{Confirmation, asks};
 use crate::icons::Icon;
+use crate::keys;
 use crate::shell::Shell;
 use crate::ui::menu::{Menu, MenuEvent, MenuItem};
 
@@ -76,13 +77,13 @@ fn section_menu(name: &str, up: bool, down: bool) -> Menu<SectionAction> {
         .item(
             MenuItem::new(Up, "Move up")
                 .icon(Icon::Fold)
-                .shortcut("mod-shift-up")
+                .shortcut(keys::MOVE_UP.shown())
                 .enabled(up),
         )
         .item(
             MenuItem::new(Down, "Move down")
                 .icon(Icon::Unfold)
-                .shortcut("mod-shift-down")
+                .shortcut(keys::MOVE_DOWN.shown())
                 .enabled(down),
         )
         .item(MenuItem::new(New, "New section").icon(Icon::Add))

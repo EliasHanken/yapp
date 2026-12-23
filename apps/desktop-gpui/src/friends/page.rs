@@ -16,6 +16,7 @@ use gpui::{
     StatefulInteractiveElement as _, Styled as _, Task, Window, div, px,
 };
 use jiff::tz::TimeZone;
+use time::OffsetDateTime;
 use yapp_client_core::waves::Wave;
 use yapp_client_core::{ClientError, ClientHandle, ConnectionState};
 use yapp_domain::{ChannelId, FriendRequestId, UserId};
@@ -28,6 +29,7 @@ use crate::blocking::shown_name;
 use crate::icons::{Icon, icon};
 use crate::message_list::now_ms;
 use crate::room_row::all_of;
+use crate::status_sentence::{EndTimer, Sentence};
 use crate::theme::Theme;
 use crate::thread_summary::{ago, ago_spoken};
 use crate::ui::avatar::AvatarSize;
@@ -90,6 +92,8 @@ pub struct FriendsPage {
     /// Why the last action didn't go through.
     pub(super) error: Option<String>,
     images: ProfileImages,
+    /// Redraws the page when the next of the status sentences on it ends.
+    sentences_end: EndTimer,
     focus: FocusHandle,
     task: Option<Task<()>>,
     /// Statuses to show instead of client-core's, which an offline client can't be told.
@@ -116,6 +120,7 @@ impl FriendsPage {
             acting: None,
             error: None,
             images: ProfileImages::default(),
+            sentences_end: EndTimer::default(),
             focus: cx.focus_handle(),
             task: None,
             #[cfg(test)]
@@ -470,7 +475,8 @@ impl FriendsPage {
         let t = self.theme;
         let name = shown_name(user).to_owned();
         let status = self.status_of(user.id);
-        let sentence = self.client.status_text_of(user.id).map(|s| s.text);
+        let sentence = (self.client.status_text_of(user.id))
+            .map(|s| Sentence::line_of(&s, OffsetDateTime::now_utc()));
         let detail = match self.rooms.get(&user.id) {
             _ if self.client.wave_with(user.id) == Wave::Theirs => "Waves at you".to_owned(),
             Some(there) => there.line(),
@@ -697,6 +703,9 @@ impl Focusable for FriendsPage {
 impl Render for FriendsPage {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.images.set_scale(window.scale_factor());
+        let friends = self.lists.friends.iter();
+        let ends = friends.filter_map(|f| self.client.status_text_of(f.user.id)?.clear_at);
+        self.sentences_end.follow(ends.min(), cx);
         let header = self.render_header(cx);
         let offline = self.render_offline();
         let error = self.render_error();

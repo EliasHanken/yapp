@@ -4,9 +4,8 @@
 
 use gpui::{
     App, Context, EventEmitter, FocusHandle, Focusable, FontWeight, InteractiveElement as _,
-    IntoElement, KeyBinding, ParentElement as _, Render, Role, SharedString,
-    StatefulInteractiveElement as _, Styled as _, Window, actions, div,
-    prelude::FluentBuilder as _, px,
+    IntoElement, ParentElement as _, Render, Role, SharedString, StatefulInteractiveElement as _,
+    Styled as _, Window, actions, div, prelude::FluentBuilder as _, px,
 };
 use time::{Date, Duration};
 
@@ -30,26 +29,9 @@ actions!(
     ]
 );
 
-const KEY_CONTEXT: &str = "DayGrid";
+pub(crate) const KEY_CONTEXT: &str = "DayGrid";
 const CELL: f32 = 36.0;
 const WEEK: [&str; 7] = ["Mo", "Tu", "We", "Th", "Fr", "Sa", "Su"];
-
-pub(crate) fn bind_keys(cx: &mut App) {
-    let grid = Some(KEY_CONTEXT);
-    cx.bind_keys([
-        KeyBinding::new("left", DayBefore, grid),
-        KeyBinding::new("right", DayAfter, grid),
-        KeyBinding::new("up", WeekBefore, grid),
-        KeyBinding::new("down", WeekAfter, grid),
-        KeyBinding::new("pageup", MonthBefore, grid),
-        KeyBinding::new("pagedown", MonthAfter, grid),
-        KeyBinding::new("home", WeekStart, grid),
-        KeyBinding::new("end", WeekEnd, grid),
-        KeyBinding::new("enter", PickDay, grid),
-        KeyBinding::new("space", PickDay, grid),
-        KeyBinding::new("escape", PutAway, grid),
-    ]);
-}
 
 /// What came of it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -302,7 +284,7 @@ mod tests {
 
     #[gpui::test]
     fn the_keys_go_by_day_week_and_month_and_never_into_the_past(cx: &mut TestAppContext) {
-        cx.update(bind_keys);
+        cx.update(crate::keys::bind_keys);
         let today = date!(2026 - 12 - 23);
         let (grid, cx) = cx.add_window_view(|window, cx| {
             let grid = DayGrid::new(Theme::load(true), today, today, cx);

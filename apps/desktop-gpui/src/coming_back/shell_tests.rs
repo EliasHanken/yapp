@@ -118,3 +118,65 @@ fn a_channel_opens_at_the_place_you_were_reading(cx: &mut TestAppContext) {
     });
     assert_eq!(top(&mut o), None, "from its notification: the newest");
 }
+
+#[gpui::test]
+fn control_tab_goes_between_the_last_two_places(cx: &mut TestAppContext) {
+    let all = two_workspaces();
+    let (general, design) = (all[0].channels[0].id, all[1].channels[1].id);
+    let mut o = open(cx, all, vec![]);
+    go(&mut o, general);
+    go(&mut o, design);
+    for there in [general, design, general] {
+        o.cx.simulate_keystrokes("ctrl-tab");
+        assert_eq!(opened(&mut o), Some(there));
+    }
+}
+
+#[gpui::test]
+fn control_tab_passes_over_a_place_that_is_gone(cx: &mut TestAppContext) {
+    let all = two_workspaces();
+    let (general, photos) = (all[0].channels[0].id, all[0].channels[1].id);
+    let mut o = open(cx, all, vec![]);
+    go(&mut o, general);
+    // A conversation that isn't in the list.
+    go(&mut o, ChannelId::new());
+    go(&mut o, photos);
+    o.cx.simulate_keystrokes("ctrl-tab");
+    assert_eq!(opened(&mut o), Some(general));
+}
+
+#[gpui::test]
+fn control_tab_leaves_a_page_for_the_channel_under_it_and_a_dialog_alone(cx: &mut TestAppContext) {
+    let all = two_workspaces();
+    let (general, photos) = (all[0].channels[0].id, all[0].channels[1].id);
+    let mut o = open(cx, all, vec![]);
+    go(&mut o, general);
+    go(&mut o, photos);
+    o.shell(|s, window, cx| {
+        s.friends_shown = true;
+        s.open_friends(window, cx);
+        assert!(s.page_open());
+    });
+    o.cx.simulate_keystrokes("ctrl-tab");
+    assert_eq!(opened(&mut o), Some(photos));
+    assert!(!o.shell(|s, _, _| s.page_open()));
+    o.shell(|s, window, cx| s.toggle_search(window, cx));
+    o.cx.simulate_keystrokes("ctrl-tab");
+    assert_eq!(opened(&mut o), Some(photos));
+    assert!(o.shell(|s, _, _| s.has_modal()));
+}
+
+#[gpui::test]
+fn control_tab_held_goes_once_and_not_from_under_the_actions(cx: &mut TestAppContext) {
+    let all = two_workspaces();
+    let (general, photos) = (all[0].channels[0].id, all[0].channels[1].id);
+    let mut o = open(cx, all, vec![]);
+    go(&mut o, general);
+    go(&mut o, photos);
+    o.hold("ctrl-tab", 1);
+    assert_eq!(opened(&mut o), Some(general));
+    o.shell(|s, window, cx| s.toggle_actions(window, cx));
+    o.press("ctrl-tab");
+    assert_eq!(opened(&mut o), Some(general));
+    assert!(o.shell(|s, _, _| s.actions.is_some()));
+}

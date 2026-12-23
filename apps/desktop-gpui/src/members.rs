@@ -1209,6 +1209,21 @@ mod tests {
     use gpui::TestAppContext;
     use yapp_protocol::http::UserDto;
 
+    impl MembersPanel {
+        /// `people` are the workspace's members, as if the server had said so.
+        pub(crate) fn pretend_members(&mut self, people: Vec<UserDto>, cx: &mut Context<Self>) {
+            let member = |user| MemberDto {
+                user,
+                role: Role::Member,
+                roles: Vec::new(),
+                level: None,
+                given_by_you: Vec::new(),
+            };
+            self.members = Remote::Loaded(people.into_iter().map(member).collect());
+            cx.notify();
+        }
+    }
+
     /// Whether the panel offers "Everyone can move people" to someone who is `role`, on a
     /// server that has it or not.
     fn offers_the_voice_switch(cx: &mut TestAppContext, role: Role, server_has: bool) -> bool {
@@ -1253,10 +1268,7 @@ mod tests {
 
     #[gpui::test]
     fn tab_walks_the_members_dialog_and_wraps_inside_it(cx: &mut TestAppContext) {
-        cx.update(|cx| {
-            form::bind_keys(cx);
-            crate::text_input::bind_keys(cx);
-        });
+        cx.update(crate::keys::bind_keys);
         let (rt, client, _dir) = offline_client();
         let target = MembersTarget {
             workspace: WorkspaceId::new(),

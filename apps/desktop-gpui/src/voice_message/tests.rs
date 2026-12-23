@@ -61,14 +61,7 @@ fn open_with(
     if online {
         client.pretend_online();
     }
-    cx.update(|cx| {
-        crate::form::bind_keys(cx);
-        crate::text_input::bind_keys(cx);
-        crate::confirm::bind_keys(cx);
-        crate::message_row::bind_keys(cx);
-        crate::tabbing::bind_keys(cx);
-        crate::bind_keys(cx);
-    });
+    cx.update(crate::keys::bind_keys);
     let (handle, for_shell) = (rt.handle().clone(), client.clone());
     let (shell, cx) = cx.add_window_view(|window, cx| {
         Shell::new(handle, for_shell, false, None, Rc::default(), window, cx)

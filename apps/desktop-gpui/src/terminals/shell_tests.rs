@@ -18,7 +18,6 @@ use crate::lifecycle::PutAway;
 use crate::screen_lock::TellsOfLocks;
 use crate::shell_fixture::{Opened, message, open, person, workspace};
 use crate::ui::shortcut;
-use crate::watch_and_talk::ONLY_PICTURE_KEYS;
 
 struct InCall<'a> {
     app: Opened<'a>,
@@ -451,7 +450,10 @@ fn a_terminal_can_be_alone_in_the_window(cx: &mut TestAppContext) {
     call.watch(&["$ cargo test"]);
     call.app
         .shell(move |s, window, cx| s.open_terminal(mira, window, cx));
-    let button = format!("Only the terminal ({})", shortcut::label(ONLY_PICTURE_KEYS));
+    let button = format!(
+        "Only the terminal ({})",
+        shortcut::label(crate::keys::ONLY_PICTURE.shown())
+    );
     call.app.tab_to(&button);
     call.app.press("enter");
     let tree = call.tree();

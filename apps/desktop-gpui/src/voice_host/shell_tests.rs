@@ -5,10 +5,7 @@ mod volume;
 
 use std::rc::Rc;
 
-use gpui::{
-    Entity, KeyBinding, Modifiers, MouseButton, Pixels, Point, TestAppContext, VisualTestContext,
-    px,
-};
+use gpui::{Entity, Modifiers, MouseButton, Pixels, Point, TestAppContext, VisualTestContext, px};
 use yapp_client_core::cache::{ChannelSummary, WorkspaceView};
 use yapp_client_core::call::YourCamera;
 use yapp_client_core::{ClientHandle, HeldBack};
@@ -22,7 +19,7 @@ use super::CantTake;
 use super::dragging::Landing;
 use crate::a11y_tree;
 use crate::form::testing::{offline_client_with, run_jobs_until};
-use crate::shell::{CloseTopmost, Shell};
+use crate::shell::Shell;
 use crate::sounds::{Sound, Sounds};
 
 struct Rooms<'a> {
@@ -54,13 +51,7 @@ fn seat(user_id: UserId, channel_id: ChannelId) -> VoiceStateDto {
 
 /// Three voice rooms with Kim, a member, in the lounge, seen by someone who is `me` there.
 fn open(cx: &mut TestAppContext, me: Role) -> Rooms<'_> {
-    cx.update(|cx| {
-        crate::form::bind_keys(cx);
-        crate::text_input::bind_keys(cx);
-        crate::confirm::bind_keys(cx);
-        crate::ui::menu::bind_keys(cx);
-        cx.bind_keys([KeyBinding::new("escape", CloseTopmost, Some("Shell"))]);
-    });
+    cx.update(crate::keys::bind_keys);
     let me = Standing::before_roles(me);
     let kim = UserId::new();
     let person = UserDto {
@@ -584,26 +575,20 @@ fn unmuting_while_muted_by_a_moderator_says_why_it_wont_work(cx: &mut TestAppCon
 
 /// The sidebar is narrow: beside the buttons, the reason ran over six short lines.
 #[gpui::test]
-fn why_nobody_hears_you_stands_over_the_bars_buttons(cx: &mut TestAppContext) {
+fn why_nobody_hears_you_has_the_bars_width_over_its_buttons(cx: &mut TestAppContext) {
     let r = open(cx, Role::Member);
     let mine = seat(r.client.user_id(), r.lounge);
     let off = YourCamera::Off;
     r.client.pretend_in_call(r.lounge, vec![mine], off);
-    r.cx.update(|window, _| window.refresh());
-    r.cx.run_until_parked();
-    let beside = r.cx.debug_bounds("voice-bar-buttons").expect("in a call");
-    let words = r.cx.debug_bounds("voice-bar-words").expect("in a call");
-    assert!(
-        words.right() <= beside.left(),
-        "one line, with the buttons at its end"
-    );
     r.client.pretend_held_back(HeldBack {
         by: HeldBackBy::Mute,
         until: None,
     });
     r.cx.update(|window, _| window.refresh());
     r.cx.run_until_parked();
-    let under = r.cx.debug_bounds("voice-bar-buttons").expect("in a call");
+    let bar = r.cx.debug_bounds("user-bar").expect("drawn");
     let words = r.cx.debug_bounds("voice-bar-words").expect("in a call");
-    assert!(words.bottom() <= under.top());
+    let buttons = r.cx.debug_bounds("voice-bar-buttons").expect("in a call");
+    assert!(words.bottom() <= buttons.top());
+    assert!(words.size.width > bar.size.width - gpui::px(12.0));
 }

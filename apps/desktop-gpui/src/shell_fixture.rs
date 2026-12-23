@@ -3,7 +3,7 @@
 
 use std::rc::Rc;
 
-use gpui::{Entity, KeyUpEvent, Keystroke, TestAppContext, VisualTestContext};
+use gpui::{Entity, KeyDownEvent, KeyUpEvent, Keystroke, TestAppContext, VisualTestContext};
 use time::OffsetDateTime;
 use yapp_client_core::cache::Cache;
 use yapp_domain::{
@@ -37,12 +37,42 @@ impl Opened<'_> {
         done
     }
 
+    /// Have the window in front, which one isn't in a test until it's asked for. What has the
+    /// keys is told of it only then.
+    pub fn bring_to_front(&mut self) {
+        self.cx.update(|window, _| window.activate_window());
+        self.cx.run_until_parked();
+    }
+
     /// Press the focused button with `key` (Enter or Space): it acts as the key comes
     /// up, which `simulate_keystrokes` leaves out.
     pub fn press(&mut self, key: &'static str) {
         self.cx.simulate_keystrokes(key);
+        self.comes_up(key);
+    }
+
+    /// `key` comes up.
+    pub fn comes_up(&mut self, key: &'static str) {
         let keystroke = Keystroke::parse(key).expect("a key");
         self.cx.simulate_event(KeyUpEvent { keystroke });
+    }
+
+    /// Press `key` and hold it, until the system has repeated it `times`.
+    pub fn hold(&mut self, key: &'static str, times: usize) {
+        self.cx.simulate_keystrokes(key);
+        self.goes_on(key, times);
+    }
+
+    /// `key`, down already, is repeated `times` more.
+    pub fn goes_on(&mut self, key: &'static str, times: usize) {
+        for _ in 0..times {
+            self.cx.simulate_event(KeyDownEvent {
+                keystroke: Keystroke::parse(key).expect("a key"),
+                is_held: true,
+                prefer_character_input: false,
+            });
+            self.cx.run_until_parked();
+        }
     }
 
     /// Tab to the control called `label`.
@@ -97,18 +127,7 @@ pub(crate) fn open(
     workspaces: Vec<WorkspaceDto>,
     messages: Vec<MessageDto>,
 ) -> Opened<'_> {
-    cx.update(|cx| {
-        crate::form::bind_keys(cx);
-        crate::text_input::bind_keys(cx);
-        crate::confirm::bind_keys(cx);
-        crate::ui::menu::bind_keys(cx);
-        crate::message_row::bind_keys(cx);
-        crate::tabbing::bind_keys(cx);
-        crate::catch_up::bind_keys(cx);
-        crate::channel_sections::bind_keys(cx);
-        crate::terminal_screen::bind_keys(cx);
-        crate::bind_keys(cx);
-    });
+    cx.update(crate::keys::bind_keys);
     let (rt, client, dir) = offline_client_with(|cache| async move {
         cache
             .upsert_directory(workspaces, Vec::new())

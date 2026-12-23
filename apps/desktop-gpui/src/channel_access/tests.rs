@@ -78,10 +78,7 @@ struct Shown<'a> {
 
 /// The page of a channel everyone sees, where Kim is a Host and Per has no role.
 fn shown(cx: &mut TestAppContext, medium: ChannelMedium) -> Shown<'_> {
-    cx.update(|cx| {
-        crate::form::bind_keys(cx);
-        crate::text_input::bind_keys(cx);
-    });
+    cx.update(crate::keys::bind_keys);
     let rt = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
@@ -343,4 +340,26 @@ fn someone_else_was_first(cx: &mut TestAppContext) {
         assert!(matches!(&p.notice, Some(Err(_))), "{:?}", p.notice);
     });
     assert!(page.place.lock().unwrap().access.limits.is_empty());
+}
+
+/// Open to all, and closed with people and limits: the keys reach what can be pressed.
+#[gpui::test]
+fn the_page_can_be_walked(cx: &mut TestAppContext) {
+    for medium in [ChannelMedium::Text, ChannelMedium::Voice] {
+        let mut page = shown(cx, medium);
+        let focus = page.page.read_with(page.cx, |p, cx| p.focus_handle(cx));
+        page.cx.update(|window, cx| window.focus(&focus, cx));
+        let wrong = crate::reach_tests::wrongs(page.cx);
+        assert!(wrong.is_empty(), "{medium:?}: {wrong:#?}");
+        let kim = page.person("Kim");
+        page.update(|p, cx| {
+            p.change(|d| d.set_everyone(false), cx);
+            for what in ChannelUse::ALL {
+                p.change(|d| d.set_limited(what, true), cx);
+            }
+            p.add(kim, cx);
+        });
+        let wrong = crate::reach_tests::wrongs(page.cx);
+        assert!(wrong.is_empty(), "{medium:?}, closed: {wrong:#?}");
+    }
 }

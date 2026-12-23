@@ -5,7 +5,7 @@
 use gpui::{
     App, AppContext as _, Context, EventEmitter, FocusHandle, Focusable, FontWeight,
     InteractiveElement as _, IntoElement, ParentElement as _, Render, Role, SharedString,
-    StatefulInteractiveElement as _, Styled as _, Window, div, px,
+    StatefulInteractiveElement as _, Styled as _, Window, div, prelude::FluentBuilder as _, px,
 };
 use jiff::tz::TimeZone;
 use yapp_client_core::cache::Mention;
@@ -22,6 +22,7 @@ use crate::shell::{ModalKind, Shell};
 use crate::theme::Theme;
 use crate::ui::button::secondary_button;
 use crate::ui::empty_state::{empty_state, moves_row};
+use crate::ui::focus::reachable;
 use crate::ui::icon_button::icon_button;
 
 /// How many mentions are listed at most.
@@ -38,6 +39,13 @@ pub struct PanelRow {
     pub title: String,
     pub text: String,
     pub when: String,
+}
+
+impl PanelRow {
+    /// What a screen reader says it is.
+    fn name(&self) -> SharedString {
+        format!("{}, {}: {}", self.title, self.when, self.text).into()
+    }
 }
 
 fn title(who: &str, place: Option<&ChannelEntry>, in_thread: bool) -> String {
@@ -226,9 +234,13 @@ impl Render for MessagePanel {
                     div()
                         .id(("panel-row", i))
                         .role(Role::ListItem)
-                        .aria_label(SharedString::from(row.title.clone()))
-                        .px(Theme::space(3))
-                        .py(Theme::space(2))
+                        .aria_label(row.name())
+                        .map(reachable)
+                        .border_1()
+                        .border_color(gpui::transparent_black())
+                        .focus_visible(|s| s.border_color(c.focus_ring))
+                        .px(Theme::space(3) - px(1.0))
+                        .py(Theme::space(2) - px(1.0))
                         .rounded(px(t.radius.sm))
                         .cursor_pointer()
                         .hover(|s| s.bg(c.hover))
@@ -260,6 +272,10 @@ impl Render for MessagePanel {
                                         self.kind.remove_label,
                                         &t,
                                     )
+                                    .aria_label(SharedString::from(format!(
+                                        "{} {}",
+                                        self.kind.remove_label, row.title
+                                    )))
                                     .on_click(cx.listener(
                                         move |this, _, _, cx| {
                                             cx.stop_propagation();

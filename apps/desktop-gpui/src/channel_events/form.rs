@@ -339,7 +339,7 @@ impl EventForm {
     }
 
     /// Show the month, with the keys in it, or put it away and give them back.
-    fn toggle_month(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn toggle_month(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.month.is_some() {
             return self.close_month(window, cx);
         }
@@ -538,12 +538,7 @@ mod tests {
         &mut VisualTestContext,
         (tokio::runtime::Runtime, tempfile::TempDir),
     ) {
-        cx.update(|cx| {
-            form::bind_keys(cx);
-            crate::text_input::bind_keys(cx);
-            crate::dropdown::bind_keys(cx);
-            crate::ui::day_grid::bind_keys(cx);
-        });
+        cx.update(crate::keys::bind_keys);
         let (rt, client, dir) = offline_client();
         let handle = rt.handle().clone();
         let voice = vec![(ChannelId::new(), "Lounge".to_owned())];
