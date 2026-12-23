@@ -47,17 +47,44 @@ impl Sent {
         track: LocalTrack,
         options: TrackPublishOptions,
     ) -> RoomResult<()> {
-        let id = id_of(&track);
+        self.expect(&track);
+        self.publish_expected(room, track, options).await
+    }
+
+    /// From now on `track` is the one to be in the room, once
+    /// [`publish_expected`](Self::publish_expected) has put it there.
+    pub(crate) fn expect(&self, track: &LocalTrack) {
         self.set(Some(Track {
-            id: id.clone(),
+            id: id_of(track),
             published: false,
         }));
-        let published = room.local_participant().publish_track(track, options).await;
-        match &published {
-            Ok(_) => self.is_published(&id),
-            Err(_) => self.set(None),
+    }
+
+    /// Publish the `track` said to be expected, unless it isn't any more. Can take ten
+    /// seconds; called off meanwhile, it's taken out as soon as it's in. Must run to its end.
+    pub(crate) async fn publish_expected(
+        &self,
+        room: &Room,
+        track: LocalTrack,
+        options: TrackPublishOptions,
+    ) -> RoomResult<()> {
+        let id = id_of(&track);
+        if !self.is_expected(&id) {
+            return Ok(());
         }
-        published.map(drop)
+        let published = room.local_participant().publish_track(track, options).await;
+        match published {
+            Ok(publication) => {
+                self.is_published(&id);
+                self.republished(room, &publication).await;
+                Ok(())
+            }
+            Err(e) => {
+                // Another may have taken its place.
+                self.lock().take_if(|track| track.id == id);
+                Err(e)
+            }
+        }
     }
 
     /// Take the track out of `room`, now and if it's still on its way in.
@@ -70,7 +97,7 @@ impl Sent {
         }
     }
 
-    /// The SDK published `publication` anew: it's taken out if it isn't to be there.
+    /// `publication` came into the room, or came back: it's taken out if it isn't to be there.
     pub(crate) async fn republished(&self, room: &Room, publication: &LocalTrackPublication) {
         if publication.source() != self.source {
             return;
@@ -78,8 +105,8 @@ impl Sent {
         let Some(track) = publication.track().map(|track| id_of(&track)) else {
             return;
         };
-        if self.now().is_none_or(|now| now != track) {
-            tracing::debug!(source = ?self.source, "came back after it was stopped");
+        if !self.is_expected(&track) {
+            tracing::debug!(source = ?self.source, "came into the room after it was stopped");
             take_out(&room.local_participant(), &publication.sid()).await;
         }
     }
@@ -110,8 +137,8 @@ impl Sent {
         }
     }
 
-    fn now(&self) -> Option<String> {
-        self.lock().as_ref().map(|t| t.id.clone())
+    fn is_expected(&self, id: &str) -> bool {
+        self.lock().as_ref().is_some_and(|track| track.id == id)
     }
 
     fn lock(&self) -> MutexGuard<'_, Option<Track>> {

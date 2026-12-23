@@ -3,20 +3,25 @@
 //! of ours sends only a drawn screen's, at the end. Against a real LiveKit; skipped unless one is running
 //! (tests/calls.rs's header says how). No sound card: what's played goes to an ear.
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use livekit::SimulateScenario;
 use livekit::webrtc::audio_source::RtcAudioSource;
-use yapp_client_core::call::{NoiseSuppression, ShareVolume};
+use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+use yapp_client_core::call::{NoiseSuppression, ShareSupport, ShareVolume};
 use yapp_domain::ChannelId;
 use yapp_protocol::share::MediaSource;
 use yapp_server::media::livekit::LiveKit;
 
 use super::reconnect_tests::{T, Turn, livekit, pass, turn};
 use super::*;
-use crate::capture::TestScreens;
+use crate::capture::{
+    Capture, CaptureError, FrameOut, FrameSize, OpenSource, ScreenSource, TestScreens,
+};
 use crate::noise::CaptureNoise;
-use crate::{Headless, Pace, SAMPLE_RATE};
+use crate::share::watch::tracks_of;
+use crate::{Headless, Pace, SAMPLE_RATE, Say};
 
 /// What the sharer's microphone says, and their share plays.
 const VOICE: f64 = 440.0;
@@ -33,29 +38,55 @@ const ON_ITS_WAY: Duration = Duration::from_millis(700);
 /// The media server ends a track it pauses with a second of silent packets.
 const LAST_PACKETS: Duration = Duration::from_millis(2_000);
 
-/// The last tenth of a second somebody was heard, and when that was.
+/// What somebody hears.
 #[derive(Default)]
-struct Ear(Mutex<(Vec<i16>, Option<Instant>)>);
+struct Ear(Mutex<Audio>);
+
+#[derive(Default)]
+struct Audio {
+    /// The last tenth of a second.
+    last: Vec<i16>,
+    /// When anything came first, silence too.
+    began: Option<Instant>,
+    /// When it wasn't silent, first and last.
+    loud: Option<(Instant, Instant)>,
+}
 
 impl Ear {
     fn hear(self: &Arc<Self>) -> Hear {
         let ear = self.clone();
         Arc::new(move |_, samples| {
+            let now = Instant::now();
             let mut heard = ear.0.lock().unwrap();
-            heard.0.extend_from_slice(samples);
-            let extra = heard.0.len().saturating_sub(SAMPLE_RATE as usize / 10);
-            heard.0.drain(..extra);
+            heard.began.get_or_insert(now);
+            heard.last.extend_from_slice(samples);
+            let extra = heard.last.len().saturating_sub(SAMPLE_RATE as usize / 10);
+            heard.last.drain(..extra);
             if samples.iter().any(|s| s.unsigned_abs() > 100) {
-                heard.1 = Some(Instant::now());
+                let first = heard.loud.map_or(now, |(first, _)| first);
+                heard.loud = Some((first, now));
             }
         })
+    }
+
+    fn began(&self) -> Option<Instant> {
+        self.0.lock().unwrap().began
+    }
+
+    fn first_loud(&self) -> Option<Instant> {
+        self.0.lock().unwrap().loud.map(|(first, _)| first)
+    }
+
+    fn last_loud(&self) -> Option<Instant> {
+        self.0.lock().unwrap().loud.map(|(_, last)| last)
     }
 
     /// The tone heard now, by how often it crosses zero, and how loud it is.
     fn tone(&self) -> (f64, f64) {
         let heard = self.0.lock().unwrap();
-        let crossings = heard.0.windows(2).filter(|w| (w[0] < 0) != (w[1] < 0));
-        let peak = heard.0.iter().map(|s| s.unsigned_abs()).max();
+        let crossings = heard.last.windows(2);
+        let crossings = crossings.filter(|w| (w[0] < 0) != (w[1] < 0));
+        let peak = heard.last.iter().map(|s| s.unsigned_abs()).max();
         (crossings.count() as f64 * 5.0, f64::from(peak.unwrap_or(0)))
     }
 
@@ -66,7 +97,7 @@ impl Ear {
         while from.elapsed() < T {
             tokio::time::sleep(Duration::from_millis(50)).await;
             let recent = |at: Instant| at > from && at.elapsed() < Duration::from_millis(60);
-            let heard = self.0.lock().unwrap().1.is_some_and(recent);
+            let heard = self.last_loud().is_some_and(recent);
             let (tone, loud) = self.tone();
             if heard && (tone - hz).abs() < 40.0 && (loud / wanted - 1.0).abs() < 0.12 {
                 return;
@@ -83,8 +114,10 @@ impl Ear {
         tokio::time::sleep(ON_ITS_WAY).await;
         let from = Instant::now();
         tokio::time::sleep(long).await;
-        let last = self.0.lock().unwrap().1;
-        assert!(!last.is_some_and(|at| at > from), "heard {when}");
+        assert!(
+            !self.last_loud().is_some_and(|at| at > from),
+            "heard {when}"
+        );
     }
 }
 
@@ -267,6 +300,24 @@ impl Heard {
         assert!(self.packets().await > before, "counted as it comes");
     }
 
+    /// Gets the first sound of ada's share as it arrives, from its first moment on and as
+    /// loud as it was sent. The share ear gets what's played, once our volume is on it.
+    fn outside(&self) -> Arc<Ear> {
+        let ear = Arc::new(Ear::default());
+        let (hear, room, ada) = (ear.hear(), self.you.room.clone(), self.ada.identity.clone());
+        tokio::spawn(async move {
+            let track = loop {
+                let sounds = tracks_of(&room, &ada, TrackSource::ScreenshareAudio);
+                match sounds.first().and_then(RemoteTrackPublication::track) {
+                    Some(RemoteTrack::Audio(track)) => break track,
+                    _ => tokio::time::sleep(Duration::from_millis(1)).await,
+                }
+            };
+            headless::listen(&track, ada, hear).await.ok();
+        });
+        ear
+    }
+
     /// Nothing of a share is heard, and nothing of it sent to you.
     async fn nothing_comes(&self, when: &str) {
         tokio::time::sleep(LAST_PACKETS).await;
@@ -320,8 +371,11 @@ async fn deafened_you_hear_no_share_and_undeafening_opens_none() {
     let Some(heard) = Heard::in_a_call(true, true).await else {
         return;
     };
+    let outside = heard.outside();
     heard.open();
     heard.nothing_comes("deafened as you joined").await;
+    assert!(!heard.sound().unwrap().is_desired(), "not even asked for");
+    assert_eq!(outside.first_loud(), None, "it never came");
     heard.you.apply(controls(false, false));
     heard.comes_to_hear(SHARE, 100.0).await;
     heard.you.apply(controls(true, false));
@@ -568,8 +622,241 @@ async fn a_room_that_takes_no_sound_gets_the_picture() {
         return;
     };
     let (bo, _said) = shares_a_drawn_screen(&heard, &[MediaSource::ScreenShare]).await;
+    // The share is up before the room has answered about its sound.
+    tokio::time::sleep(Duration::from_secs(1)).await;
     assert!(sent_from(&bo, TrackSource::Screenshare));
     assert!(!sent_from(&bo, TrackSource::ScreenshareAudio));
     Box::new(bo).hang_up().await;
+    heard.ends().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_share_turned_all_the_way_down_isnt_even_asked_for() {
+    let Some(heard) = Heard::in_a_call(true, false).await else {
+        return;
+    };
+    let outside = heard.outside();
+    let ada = &heard.ada.identity;
+    heard.you.set_share_volume(ada, ShareVolume::SILENT);
+    heard.you.watch(ada, ShareFrames::new(|_| {}));
+    heard.nothing_comes("turned all the way down").await;
+    assert!(!heard.sound().unwrap().is_desired());
+    assert_eq!(outside.first_loud(), None);
+    heard.you.set_share_volume(ada, ShareVolume::FULL);
+    heard.comes_to_hear(SHARE, 100.0).await;
+    heard.ends().await;
+}
+
+/// Before that it would play as loud as it was sent. The stream gets each frame of 10 ms
+/// just before our volume is on that same frame: one played without comes a frame earlier.
+#[tokio::test(flavor = "multi_thread")]
+async fn your_volume_is_on_a_sound_before_any_of_it_arrives() {
+    for _ in 0..5 {
+        let Some(heard) = Heard::in_a_call(true, false).await else {
+            return;
+        };
+        let outside = heard.outside();
+        let ada = &heard.ada.identity;
+        heard.you.set_share_volume(ada, ShareVolume::new(10));
+        heard.you.watch(ada, ShareFrames::new(|_| {}));
+        heard.comes_to_hear(SHARE, 10.0).await;
+        let (on, came) = (heard.shares.began(), outside.first_loud());
+        let (on, came) = (on.unwrap(), came.unwrap());
+        let late = on.saturating_duration_since(came);
+        assert!(late < Duration::from_millis(5), "{late:?} too late");
+        heard.ends().await;
+    }
+}
+
+/// The SDK tells the media server of each change in a task of its own: of two close
+/// together, the older may arrive last.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_share_closed_and_opened_fast_ends_as_you_left_it() {
+    let Some(heard) = Heard::in_a_call(true, false).await else {
+        return;
+    };
+    heard.open();
+    heard.comes_to_hear(SHARE, 100.0).await;
+    for round in 0..12 {
+        // From closed at once, to closed for longer than it takes to fade.
+        let pause = Duration::from_millis(round % 4 * 45);
+        for _ in 0..3 {
+            heard.close();
+            tokio::time::sleep(pause).await;
+            heard.open();
+            tokio::time::sleep(pause).await;
+        }
+        tokio::time::sleep(Duration::from_millis(800)).await;
+        heard.comes_to_hear(SHARE, 100.0).await;
+    }
+    for _ in 0..4 {
+        heard.open();
+        heard.close();
+    }
+    heard.nothing_comes("closed last").await;
+    heard.ends().await;
+}
+
+/// Passes a call's words with the media server on, until the server's are held back.
+async fn proxy(url: &str) -> (String, Arc<AtomicBool>) {
+    let server = url
+        .split_once("://")
+        .unwrap()
+        .1
+        .trim_end_matches('/')
+        .to_owned();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = format!("ws://{}", listener.local_addr().unwrap());
+    let held = Arc::new(AtomicBool::new(false));
+    let holding = held.clone();
+    tokio::spawn(async move {
+        while let Ok((app, _)) = listener.accept().await {
+            let server = tokio::net::TcpStream::connect(&server).await.unwrap();
+            let (mut from_app, mut to_app) = app.into_split();
+            let (mut from_server, mut to_server) = server.into_split();
+            let held = holding.clone();
+            tokio::spawn(async move { tokio::io::copy(&mut from_app, &mut to_server).await });
+            tokio::spawn(async move {
+                let mut some = vec![0; 16 * 1024];
+                while let Ok(n @ 1..) = from_server.read(&mut some).await {
+                    while held.load(Ordering::SeqCst) {
+                        tokio::time::sleep(Duration::from_millis(5)).await;
+                    }
+                    if to_app.write_all(&some[..n]).await.is_err() {
+                        return;
+                    }
+                }
+            });
+        }
+    });
+    (address, held)
+}
+
+/// A screen with a sound. As it's captured the media server falls silent, so the sound
+/// stays on its way.
+#[derive(Debug, Clone)]
+struct Stalling {
+    silence: Arc<AtomicBool>,
+    captured: Arc<AtomicBool>,
+}
+
+impl ScreenSource for Stalling {
+    fn support(&self) -> ShareSupport {
+        TestScreens::default().support()
+    }
+
+    fn open(
+        &self,
+        _: ShareTarget,
+        _: &dyn Fn() -> bool,
+    ) -> Result<Box<dyn OpenSource>, CaptureError> {
+        Ok(Box::new(self.clone()))
+    }
+}
+
+impl OpenSource for Stalling {
+    fn size(&self) -> FrameSize {
+        FrameSize {
+            width: 320,
+            height: 180,
+        }
+    }
+
+    fn shows_this_app(&self) -> bool {
+        false
+    }
+
+    fn sound(&self) -> Option<Say> {
+        Some(Headless::tone(NEXT))
+    }
+
+    fn start(self: Box<Self>, _: FrameOut) -> Result<Capture, CaptureError> {
+        struct Ends(Arc<AtomicBool>);
+        impl Drop for Ends {
+            fn drop(&mut self) {
+                self.0.store(false, Ordering::SeqCst);
+            }
+        }
+        self.silence.store(true, Ordering::SeqCst);
+        self.captured.store(true, Ordering::SeqCst);
+        Ok(Capture::new(Ends(self.captured.clone())))
+    }
+}
+
+/// An app of ours whose share is up, with its sound still on its way.
+async fn shares_with_its_sound_on_its_way(heard: &Heard) -> (LiveKitCall, Stalling) {
+    let sources = [
+        MediaSource::Microphone,
+        MediaSource::ScreenShare,
+        MediaSource::ScreenShareAudio,
+    ];
+    let mut pass = pass(&heard.media, heard.channel, &sources);
+    let (url, silence) = proxy(&pass.url).await;
+    pass.url = url;
+    let screen = Stalling {
+        silence,
+        captured: Arc::default(),
+    };
+    let engine = LiveKitEngine::headless(Headless {
+        say: Arc::new(|_, samples| samples.fill(0)),
+        hear: None,
+        pace: Pace::default(),
+    })
+    .with_screens(Arc::new(screen.clone()));
+    let (events, _) = CallEvents::channel();
+    let devices = DeviceSelection::default();
+    let (bo, _) = LiveKitCall::connect(engine, pass, controls(false, false), devices, events)
+        .await
+        .unwrap();
+    tokio::spawn(bo.share(ShareTarget::Screen(1)));
+    captured(&screen, true).await;
+    // Past the moment it's asked for.
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    (bo, screen)
+}
+
+async fn captured(screen: &Stalling, is: bool) {
+    let soon = Duration::from_secs(if is { 20 } else { 1 });
+    let from = Instant::now();
+    while screen.captured.load(Ordering::SeqCst) != is {
+        assert!(from.elapsed() < soon, "captured should be {is}");
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_share_stopped_before_its_sound_is_in_ends_at_once_and_leaves_no_sound() {
+    let Some(heard) = Heard::in_a_call(true, false).await else {
+        return;
+    };
+    let (bo, screen) = shares_with_its_sound_on_its_way(&heard).await;
+    let stopping = tokio::spawn(bo.stop_sharing());
+    captured(&screen, false).await;
+    screen.silence.store(false, Ordering::SeqCst);
+    tokio::time::timeout(T, stopping).await.unwrap().unwrap();
+    let who = bo.room.local_participant().identity().to_string();
+    let until = Instant::now() + Duration::from_secs(3);
+    let mut there = true;
+    while Instant::now() < until {
+        there = !tracks_of(&heard.you.room, &who, TrackSource::ScreenshareAudio).is_empty();
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert!(!there, "others see no sound of it");
+    assert!(!sent_from(&bo, TrackSource::ScreenshareAudio));
+    assert!(!sent_from(&bo, TrackSource::Screenshare));
+    Box::new(bo).hang_up().await;
+    heard.ends().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn hanging_up_before_a_shares_sound_is_in_ends_the_share_at_once() {
+    let Some(heard) = Heard::in_a_call(true, false).await else {
+        return;
+    };
+    let (bo, screen) = shares_with_its_sound_on_its_way(&heard).await;
+    let over = tokio::spawn(Box::new(bo).hang_up());
+    captured(&screen, false).await;
+    screen.silence.store(false, Ordering::SeqCst);
+    tokio::time::timeout(T, over).await.unwrap().unwrap();
     heard.ends().await;
 }

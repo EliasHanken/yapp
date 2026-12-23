@@ -290,7 +290,7 @@ pub(crate) fn ask_again(room: &Room) {
 }
 
 /// `identity`'s tracks from `source` in `room`, if they are what that says.
-pub(super) fn tracks_of(
+pub(crate) fn tracks_of(
     room: &Room,
     identity: &str,
     source: TrackSource,

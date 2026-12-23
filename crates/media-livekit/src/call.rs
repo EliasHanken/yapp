@@ -4,7 +4,7 @@
 //! (their sound too) and cameras once watched (received only while watched, see
 //! `crate::share::watch`).
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
@@ -388,7 +388,11 @@ impl Call for LiveKitCall {
                 .map_err(|e| CallError::Stats(e.to_string()))?;
             // Your camera's video isn't your share's: left out, as others' are (`owners`).
             let sent = without_camera(&room, session.publisher_stats);
-            let lists = [sent.as_slice(), session.subscriber_stats.as_slice()];
+            // How good the call is goes by voices: a game's sound is no part of that.
+            let sounds = share_sound_tracks(&room);
+            let lists =
+                [sent, session.subscriber_stats].map(|list| stats::without_sounds(list, &sounds));
+            let lists = lists.each_ref().map(Vec::as_slice);
             let mut totals = totals.lock().unwrap_or_else(|p| p.into_inner());
             let at = Instant::now();
             let (cameras, camera_totals) = stats::cameras(&lists, &camera_owners, &totals, at);
@@ -561,6 +565,18 @@ fn without_camera(room: &Room, stats: Vec<RtcStats>) -> Vec<RtcStats> {
             _ => true,
         })
         .collect()
+}
+
+/// The sound of every share in `room`, yours too, by the track's id.
+fn share_sound_tracks(room: &Room) -> HashSet<String> {
+    let ours = room.local_participant().track_publications().into_values();
+    let ours = ours.filter(|p| is_share_sound(p.source()));
+    let ours = ours.filter_map(|p| p.track().map(|t| t.rtc_track().id()));
+    let people = room.remote_participants().into_values();
+    let theirs = people.flat_map(|person| person.track_publications().into_values());
+    let theirs = theirs.filter(|p| is_share_sound(p.source()));
+    let theirs = theirs.filter_map(|p| p.track().map(|t| t.rtc_track().id()));
+    ours.chain(theirs).collect()
 }
 
 /// The others speaking now. Not the event's own list: LiveKit sends only the speakers

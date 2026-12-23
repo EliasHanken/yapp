@@ -57,8 +57,7 @@ pub(crate) struct SentShare {
 impl SentShare {
     /// Take the share out of `room`.
     async fn unpublish(&self, room: &Room) {
-        self.sound.unpublish(room).await;
-        self.picture.unpublish(room).await;
+        tokio::join!(self.picture.unpublish(room), self.sound.unpublish(room));
     }
 }
 
@@ -172,7 +171,7 @@ impl Sharer {
 /// Find `target`, publish its track, then start capturing into it, each frame offered
 /// to `preview` too.
 async fn publish(
-    room: &Room,
+    room: &Arc<Room>,
     sent: &SentShare,
     screens: Arc<dyn ScreenSource>,
     target: ShareTarget,
@@ -235,10 +234,7 @@ async fn publish(
         max_bitrate = encoding.max_bitrate,
         "sharing"
     );
-    let sound = match sound {
-        Some(say) => own_sound::publish(room, &sent.sound, say).await,
-        None => None,
-    };
+    let sound = sound.map(|say| OwnSound::start(room.clone(), sent.sound.clone(), say));
     let published = Published {
         _sound: sound,
         _capture: capture,
