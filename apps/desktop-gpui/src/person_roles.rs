@@ -74,7 +74,7 @@ pub(crate) fn taken_line(who: &str, name: &str, went: &[WentRoleDto]) -> String 
     }
 }
 
-fn named(roles: &[WentRoleDto]) -> String {
+pub(crate) fn named(roles: &[WentRoleDto]) -> String {
     let names: Vec<&str> = roles.iter().map(|r| r.name.as_str()).collect();
     listed(&names)
 }
@@ -386,7 +386,7 @@ mod tests {
 
     /// Roles for `member`, seen by a helper who has all that `roles` turn on.
     fn shown<'a>(cx: &'a mut TestAppContext, member: MemberDto, own: Vec<RoleDto>) -> Shown<'a> {
-        cx.update(crate::text_input::bind_keys);
+        cx.update(crate::keys::bind_keys);
         let (rt, client, dir) = crate::form::testing::offline_client();
         let has = own.iter().fold(Switches::NONE, |on, r| on.and(turns_on(r)));
         let has = has.and(Switches::of(&[Switch::ManageRoles]));

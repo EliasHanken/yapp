@@ -26,6 +26,7 @@ pub struct IconButton {
     keys: Option<SharedString>,
     danger: bool,
     toggled: Option<bool>,
+    tint: Option<Hsla>,
 }
 
 impl IconButton {
@@ -38,6 +39,7 @@ impl IconButton {
             keys: None,
             danger: false,
             toggled: None,
+            tint: None,
         }
     }
 
@@ -61,10 +63,18 @@ impl IconButton {
         self
     }
 
+    /// Its icon in `color` instead of the quiet one, pointed at or not: for what ends
+    /// something, or is off and shouldn't be missed.
+    pub fn tint(mut self, color: Hsla) -> Self {
+        self.tint = Some(color);
+        self
+    }
+
     pub fn build(self, t: &Theme) -> Stateful<Div> {
         let c = t.colors;
-        let hover: Hsla = if self.danger { c.danger } else { c.text };
+        let hover = (self.tint).unwrap_or(if self.danger { c.danger } else { c.text });
         let on = self.toggled == Some(true);
+        let quiet = self.tint.unwrap_or(if on { c.text } else { c.soft });
         let tooltip = Tooltip::with_keys(self.label.clone(), self.keys.as_deref(), *t);
         div()
             .id(self.id)
@@ -89,7 +99,7 @@ impl IconButton {
             .cursor_pointer()
             .tooltip(tooltip)
             .child(
-                icon(self.glyph, t.layout.icon, if on { c.text } else { c.soft })
+                icon(self.glyph, t.layout.icon, quiet)
                     .group_hover(GROUP, move |s| s.text_color(hover)),
             )
     }

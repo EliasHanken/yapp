@@ -246,6 +246,10 @@ impl Shell {
         paths: impl IntoIterator<Item = PathBuf>,
         cx: &mut Context<Self>,
     ) {
+        // Where a line says you can't write, they'd wait in a composer that isn't there.
+        if !self.may_write_here() {
+            return;
+        }
         if let Some(timeline) = self.timeline_of(target) {
             self.add_pending(timeline, on_disk(paths), cx);
         }
@@ -445,12 +449,13 @@ impl Shell {
             } else {
                 dest
             };
+            let _ = this.update(cx, |s, cx| s.forget_image_failure(cx));
             let job = rt.spawn(async move { client.save_attachment(&file, dest).await });
             let result = job.await;
             let _ = this.update(cx, |s, cx| {
                 match result {
                     Ok(Ok(())) => return,
-                    Ok(Err(e)) => s.show_failure(Some("Not saved"), &e, cx),
+                    Ok(Err(e)) => s.show_file_failure("Not saved", &e, cx),
                     Err(e) => s.show_problem(format!("Not saved: {e}")),
                 }
                 cx.notify();
@@ -549,6 +554,7 @@ impl Shell {
                             div()
                                 .id("undo-remove")
                                 .role(Role::Button)
+                                .aria_label("Undo: keep the files")
                                 .map(reachable)
                                 .text_color(c.accent_text)
                                 .cursor_pointer()
@@ -610,7 +616,8 @@ impl Shell {
                     .border_color(c.line)
                     .bg(c.hover)
             })
-            .cursor_pointer();
+            .cursor_pointer()
+            .focus_visible(|s| s.border_2().border_color(c.focus_ring));
         let opened = file.clone();
         match (self.local_file(file, cx), self.local_files.get(&id)) {
             // Clickable frames are buttons, so assistive technology can find and press them.
@@ -626,6 +633,7 @@ impl Shell {
                 let frame = frame
                     .role(Role::Button)
                     .aria_label(format!("Open {}", file.name))
+                    .map(reachable)
                     .on_click(cx.listener(move |this, _, window, cx| {
                         // The row under it would take the keys back for the list.
                         cx.stop_propagation();
@@ -643,6 +651,7 @@ impl Shell {
             (None, Some(LocalFile::Failed)) => frame
                 .role(Role::Button)
                 .aria_label(format!("Couldn't load {}. Try again", file.name))
+                .map(reachable)
                 .flex()
                 .items_center()
                 .justify_center()

@@ -14,7 +14,7 @@ use gpui::{
 };
 use time::OffsetDateTime;
 use yapp_client_core::cache::WorkspaceView;
-use yapp_domain::{ChannelId, ChannelKind};
+use yapp_domain::{ChannelId, ChannelKind, ChannelUse};
 
 use crate::icons::Icon;
 use crate::keeping_out::{told, told_briefly};
@@ -72,14 +72,16 @@ impl Went {
     }
 
     /// What the page says: a line, and more under it if there is more. `kept_out` is how
-    /// it stands now with a channel someone kept you out of.
+    /// it stands with the channel now.
     fn words(&self, kept_out: KeptOutNow) -> (String, Option<String>) {
         match self {
             Went::Room => ("The room ended, and its messages were deleted".into(), None),
+            Went::PrivateRoom if kept_out == KeptOutNow::Back => again("this private room"),
             Went::PrivateRoom => (
                 "You're no longer in this private room".into(),
                 Some("It ended and its messages were deleted, or you were taken out of it.".into()),
             ),
+            Went::Channel(name) if kept_out == KeptOutNow::Back => again(&format!("#{name}")),
             Went::Channel(name) => (format!("You're no longer in #{name}"), None),
             Went::KeptOut(place) => match kept_out {
                 KeptOutNow::Still(until) => {
@@ -88,17 +90,26 @@ impl Went {
                 }
                 KeptOutNow::Back => (
                     format!("You can read {place} again"),
-                    Some("It's back in the list of channels.".into()),
+                    Some(BACK_IN_THE_LIST.into()),
                 ),
                 KeptOutNow::Gone => (format!("You're no longer in {place}"), None),
             },
+            Went::Workspace(name) if kept_out == KeptOutNow::Back => again(name),
             Went::Workspace(name) => (format!("You're no longer in {name}"), None),
             Went::Conversation => ("This conversation isn't there any more".into(), None),
         }
     }
 }
 
-/// How it stands with a channel someone kept you out of, while the page is there.
+const BACK_IN_THE_LIST: &str = "It's back in the list of channels.";
+
+/// The page's words once you're in `place` again.
+fn again(place: &str) -> (String, Option<String>) {
+    let title = format!("You're in {place} again");
+    (title, Some(BACK_IN_THE_LIST.into()))
+}
+
+/// How it stands with a channel that went, while the page is there.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum KeptOutNow {
     Still(Option<OffsetDateTime>),
@@ -154,6 +165,22 @@ impl LastCall {
             .filter(|(_, at)| now.duration_since(*at) < CALL_JUST_ENDED)
             .map(|(channel, _)| channel);
         self.here.into_iter().chain(just).find(|c| went(*c))
+    }
+
+    /// The channel whose call just ended without you leaving it, if that's because you
+    /// may not join it any more; once.
+    fn shut_out(
+        &mut self,
+        may_join: impl Fn(ChannelId) -> bool,
+        now: Instant,
+    ) -> Option<ChannelId> {
+        let just = |(_, at): &(ChannelId, Instant)| now.duration_since(*at) < CALL_JUST_ENDED;
+        let (channel, _) = self.ended.filter(just)?;
+        if self.here.is_some() || may_join(channel) {
+            return None;
+        }
+        self.ended = None;
+        Some(channel)
     }
 }
 
@@ -216,6 +243,41 @@ impl Shell {
             let longer = (!left.is_empty()).then_some(UNSENT_SHOWN_FOR);
             self.show_toast_for(text, None, longer, cx);
         }
+    }
+
+    /// The lists were read again: a channel that went and is there again opens again, where
+    /// you were. Not while its page holds what you hadn't sent, nor one you were kept out of:
+    /// then the page says that it's back.
+    pub(crate) fn reopen_if_back(
+        &mut self,
+        known: impl Fn(ChannelId) -> bool,
+        cx: &mut Context<Self>,
+    ) {
+        let back = self.gone.as_ref().filter(|gone| {
+            known(gone.channel) && gone.unsent.is_empty() && !matches!(gone.went, Went::KeptOut(_))
+        });
+        if let Some(channel) = back.map(|gone| gone.channel) {
+            self.show_channel(channel, cx);
+        }
+    }
+
+    /// The call or the lists changed: if you were taken out of a call because only others
+    /// may join it now, say so. The one's news may come before the other's.
+    pub(crate) fn tell_if_shut_out(&mut self, cx: &mut Context<Self>) {
+        // What a role tried out may join isn't what you may.
+        if self.client.is_trying_out() {
+            return;
+        }
+        let may_join = |c| self.client.may_use(c, ChannelUse::Join);
+        let Some(channel) = self.last_call.shut_out(may_join, Instant::now()) else {
+            return;
+        };
+        let line = format!(
+            "You were taken out of {}: only some roles may join it now.",
+            self.room_name(channel)
+        );
+        self.notify_disconnected(channel, line.clone(), cx);
+        self.show_toast(line, None, cx);
     }
 
     /// Whether a page or a dialog is over the channel.
@@ -314,6 +376,36 @@ mod tests {
         let (title, detail) = Went::PrivateRoom.words(KeptOutNow::Gone);
         assert_eq!(title, "You're no longer in this private room");
         assert!(detail.is_some_and(|d| d.contains("or you were taken out")));
+    }
+
+    #[test]
+    fn a_call_you_may_not_join_any_more_is_told_once_it_ended() {
+        let (room, start) = (ChannelId::new(), Instant::now());
+        let in_it = || {
+            let mut call = LastCall::default();
+            call.observe(Some(room), start);
+            call
+        };
+        let mut call = in_it();
+        assert_eq!(call.shut_out(|_| false, start), None, "still there");
+        call.observe(None, start);
+        assert_eq!(call.shut_out(|_| true, start), None, "it ended otherwise");
+        assert_eq!(call.shut_out(|_| false, start), Some(room));
+        assert_eq!(call.shut_out(|_| false, start), None, "once");
+
+        let mut call = in_it();
+        call.observe(None, start);
+        let later = start + CALL_JUST_ENDED;
+        assert_eq!(call.shut_out(|_| false, later), None, "long ago");
+
+        let mut call = in_it();
+        call.leaving();
+        call.observe(None, start);
+        assert_eq!(call.shut_out(|_| false, start), None, "you left");
+
+        let mut call = in_it();
+        call.observe(Some(ChannelId::new()), start);
+        assert_eq!(call.shut_out(|_| false, start), None, "you're in another");
     }
 
     #[test]

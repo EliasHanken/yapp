@@ -44,6 +44,7 @@ impl Shell {
             setting_roles: None,
             focus,
             return_focus,
+            status: None,
             app: Some(Box::new(app)),
         });
         cx.notify();

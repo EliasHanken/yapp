@@ -4,8 +4,8 @@
 //! you're in it, a room is a voice channel.
 
 use gpui::{
-    Context, Div, ParentElement as _, Role, Stateful, StatefulInteractiveElement as _, Styled as _,
-    Window, div,
+    Context, Div, InteractiveElement as _, ParentElement as _, Role, Stateful,
+    StatefulInteractiveElement as _, Styled as _, Window, div,
 };
 use yapp_client_core::cache::ChannelSummary;
 use yapp_domain::{ChannelId, ChannelKind, Power, WorkspaceId};
@@ -87,6 +87,7 @@ impl Shell {
         let (open, private) = start_buttons(&self.theme);
         Some(
             div()
+                .debug_selector(|| "start-room".into())
                 .flex()
                 .items_center()
                 .child(div().flex_1().min_w_0().child(open.on_click(

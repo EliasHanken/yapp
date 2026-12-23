@@ -41,6 +41,7 @@ use crate::client::{ClientEvent, ClientHandle};
 use crate::engine::Shared;
 use crate::error::{ClientError, Result};
 use crate::fetching::fetch_until_held;
+use crate::server_address::is_this_computer;
 use hand_back::Listener;
 pub use sign_in::PasskeySignIn;
 
@@ -212,12 +213,7 @@ impl std::fmt::Debug for PasskeyPage {
 /// breaks and tabs.
 fn page_to_open(address: String, server: &Url) -> Result<String> {
     let opens = |url: &Url| {
-        let local = match url.host() {
-            Some(url::Host::Domain(name)) => name == "localhost",
-            Some(url::Host::Ipv4(ip)) => ip.is_loopback(),
-            Some(url::Host::Ipv6(ip)) => ip.is_loopback(),
-            None => false,
-        };
+        let local = is_this_computer(url);
         let plain = url.username().is_empty() && url.password().is_none();
         plain && (url.scheme() == "https" || (url.scheme() == "http" && local))
     };

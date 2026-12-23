@@ -6,9 +6,9 @@
 
 use gpui::{
     AnyElement, App, AppContext as _, ClipboardItem, Context, Entity, EventEmitter, FocusHandle,
-    Focusable, FontWeight, InteractiveElement, IntoElement, KeyBinding, ParentElement, Render,
-    Role, SharedString, StatefulInteractiveElement as _, Styled, Subscription, Task, Window,
-    actions, div, prelude::FluentBuilder as _, px,
+    Focusable, FontWeight, InteractiveElement, IntoElement, ParentElement, Render, Role,
+    SharedString, StatefulInteractiveElement as _, Styled, Subscription, Task, Window, actions,
+    div, prelude::FluentBuilder as _, px,
 };
 use jiff::tz::TimeZone;
 use yapp_client_core::ClientHandle;
@@ -60,23 +60,17 @@ mod your_data;
 
 pub(crate) use ai_tools::day;
 use find::Findable as _;
+pub(crate) use finder::KEY_CONTEXT as FINDER_CONTEXT;
+pub(crate) use inner_page::GoBack;
+pub(crate) use roles::keys::{
+    AllRoles, KEY_CONTEXT as ROLES_CONTEXT, NextRole, OpenRole, PreviousRole,
+};
+pub(crate) use two_factor::{CopySetupKey, KEY_CONTEXT as SETUP_KEY_CONTEXT};
 pub(crate) use voice::devices::device_to_open;
-
-/// The keys of Settings: of the finder, and of the two-step setup key.
-pub(crate) fn bind_keys(cx: &mut App) {
-    two_factor::bind_keys(cx);
-    finder::bind_keys(cx);
-    roles::keys::bind_keys(cx);
-    inner_page::bind_keys(cx);
-    cx.bind_keys([
-        KeyBinding::new("cmd-s", SaveChanges, Some(KEY_CONTEXT)),
-        KeyBinding::new("ctrl-s", SaveChanges, Some(KEY_CONTEXT)),
-    ]);
-}
 
 actions!(settings, [SaveChanges]);
 
-const KEY_CONTEXT: &str = "Settings";
+pub(crate) const KEY_CONTEXT: &str = "Settings";
 
 /// The settings window's tabs, in order.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1794,6 +1788,9 @@ pub(crate) fn local_link_note(link: &str) -> &'static str {
 }
 
 #[cfg(test)]
+mod walk_tests;
+
+#[cfg(test)]
 mod tests {
     use gpui::{TestAppContext, VisualTestContext};
 
@@ -1868,11 +1865,7 @@ mod tests {
         tokio::runtime::Runtime,
         ClientHandle,
     ) {
-        cx.update(|cx| {
-            form::bind_keys(cx);
-            crate::text_input::bind_keys(cx);
-            bind_keys(cx);
-        });
+        cx.update(crate::keys::bind_keys);
         let rt = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()

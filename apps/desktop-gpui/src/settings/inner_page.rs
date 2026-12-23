@@ -1,6 +1,6 @@
 //! Pages inside a Settings page: a role, a new role, one of your apps. The header then says
 //! where you are ("‹ Roles › Moderator"), and its first half is the way back. The back key
-//! ([`back_key`]), a mouse's back button and the page's own tab go back too.
+//! ([`keys::BACK_IN_SETTINGS`]), a mouse's back button and the page's own tab go back too.
 //!
 //! The page keeps what's open in it, and where the keys go when that changes. This is what
 //! goes around it: the header, and a place to scroll of its own, so the page is as you left
@@ -11,20 +11,15 @@ use gpui::{
     SharedString, Stateful, Window, actions, div, prelude::*, px,
 };
 
-use super::{KEY_CONTEXT, SettingsEvent, SettingsPanel, SettingsTab, find::Findable as _};
-use crate::back_key;
+use super::{SettingsEvent, SettingsPanel, SettingsTab, find::Findable as _};
 use crate::form;
 use crate::icons::{Icon, icon};
+use crate::keys;
 use crate::theme::Theme;
-use crate::ui::focus::reachable;
+use crate::ui::back_button;
 use crate::ui::icon_button::icon_button;
-use crate::ui::tooltip::Tooltip;
 
 actions!(settings, [GoBack]);
-
-pub(super) fn bind_keys(cx: &mut App) {
-    back_key::bind(GoBack, KEY_CONTEXT, cx);
-}
 
 impl SettingsPanel {
     /// The name of the page open inside this one, if any.
@@ -91,7 +86,7 @@ impl SettingsPanel {
             .gap(Theme::space(1))
             .text_size(px(t.size.title))
             .child(
-                back_button(label, &back_key::here(cx), &self.back, &t)
+                back_button(label, &keys::BACK_IN_SETTINGS.here(cx), &self.back, &t)
                     .on_click(cx.listener(|this, _, _, cx| this.go_back(cx))),
             )
             .child(icon(Icon::Disclose, 14.0, t.colors.muted).flex_none())
@@ -111,33 +106,9 @@ impl SettingsPanel {
     }
 }
 
-/// "‹ Roles": back to the page called `to`, as `key` does. Its arrow lines up with the page's left edge.
+/// "‹ Roles": its arrow lines up with the page's left edge.
 fn back_button(to: &'static str, key: &str, keys: &FocusHandle, t: &Theme) -> Stateful<Div> {
-    let c = t.colors;
-    div()
-        .id("settings-back")
-        .role(Role::Button)
-        .aria_label(SharedString::from(format!("Back to {to}")))
-        .map(reachable)
-        .track_focus(keys)
-        .debug_selector(|| "settings-back".into())
-        .tooltip(Tooltip::with_keys("Back", Some(key), *t))
-        .flex_none()
-        .h(px(t.layout.icon_button))
-        .ml(px(-form::ICON_INSET))
-        .px(px(form::ICON_INSET - 1.0))
-        .flex()
-        .items_center()
-        .gap(Theme::space(1))
-        .rounded(px(t.radius.sm))
-        .border_1()
-        .border_color(gpui::transparent_black())
-        .text_color(c.soft)
-        .hover(|s| s.bg(c.hover).text_color(c.text))
-        .focus_visible(|s| s.border_color(c.focus_ring))
-        .cursor_pointer()
-        .child(icon(Icon::Previous, t.layout.icon, c.soft))
-        .child(to)
+    back_button::back_button("settings-back", to, key, keys, t).ml(px(-form::ICON_INSET))
 }
 
 #[cfg(test)]
@@ -226,8 +197,8 @@ mod tests {
     fn the_keys_the_mouse_and_the_tab_go_back_too(cx: &mut TestAppContext) {
         let (view, cx, _rt) = roles(cx, "Host");
         // As on a Norwegian Mac, which this may not be.
-        cx.update(|_, cx| back_key::bind_to("cmd-ø", &GoBack, KEY_CONTEXT, cx));
-        let here = cx.update(|_, cx| back_key::here(cx));
+        cx.update(|_, cx| keys::BACK_IN_SETTINGS.bind("cmd-ø", cx));
+        let here = cx.update(|_, cx| keys::BACK_IN_SETTINGS.here(cx));
         for keys in ["cmd-[", "ctrl-[", "cmd-ø", &here] {
             open_the_first(&view, cx);
             cx.simulate_keystrokes(keys);
@@ -264,8 +235,7 @@ mod tests {
         assert_eq!(inside(&view, cx).is_some(), stays);
 
         // As on Windows and Linux, wherever this runs.
-        let alt_left = gpui::KeyBinding::new("alt-left", GoBack, Some(KEY_CONTEXT));
-        cx.update(|_, cx| cx.bind_keys([alt_left]));
+        cx.update(|_, cx| keys::BACK_IN_SETTINGS.bind("alt-left", cx));
         cx.simulate_keystrokes("alt-left");
         assert_eq!(inside(&view, cx), None);
     }

@@ -5,12 +5,15 @@ use std::time::Duration;
 
 use gpui::{Modifiers, TestAppContext};
 use yapp_client_core::ClientEvent;
-use yapp_domain::{ChannelMedium, ProfileImageId, Role as WorkspaceRole, UserId};
+use yapp_domain::{
+    ChannelMedium, ChannelUse, Level, ProfileImageId, Role as WorkspaceRole, UserId,
+};
 use yapp_protocol::http::VoiceStateDto;
 
 use super::*;
+use crate::a11y_tree;
 use crate::room_row::tests::asked;
-use crate::shell_fixture::{Opened, open, person, workspace};
+use crate::shell_fixture::{Opened, not_for_you, open, person, workspace};
 
 fn seat(user: UserId, room: ChannelId) -> VoiceStateDto {
     let seat = serde_json::json!({ "user_id": user, "channel_id": room });
@@ -67,6 +70,21 @@ fn join_on_a_card_joins_once_it_could_be_seen(cx: &mut TestAppContext) {
         assert!(!s.profile_card.is_open());
         assert_eq!(s.channel, room, "as in Details, you stay where you are");
     });
+}
+
+#[gpui::test]
+fn a_card_offers_no_way_into_a_room_only_others_may_join(cx: &mut TestAppContext) {
+    let (mut o, [lounge, _]) = home(cx);
+    let ida = person("Ida");
+    o.shell(|s, _, _| {
+        s.client.pretend_voice(vec![seat(ida.id, lounge)]);
+        let home = s.workspaces[0].id;
+        (s.client).pretend_access(home, lounge, not_for_you(ChannelUse::Join));
+    });
+    show(&mut o, &ida);
+    assert!(o.cx.debug_bounds("JoinVoice").is_none());
+    let room = o.shell(|s, _, _| s.voice_room_of(ida.id).map(|(_, name)| name));
+    assert_eq!(room.as_deref(), Some("lounge"), "the card still names it");
 }
 
 #[gpui::test]
@@ -154,4 +172,58 @@ fn your_card_rises_clear_of_your_bar(cx: &mut TestAppContext) {
     let card = o.cx.debug_bounds("profile-card").expect("opened");
     assert!(card.bottom() < bar.top(), "{card:?} over {bar:?}");
     assert_eq!(card.left(), bar.left());
+}
+
+/// What has the keys, by name.
+fn at_keys(o: &mut Opened<'_>) -> Option<String> {
+    let tree = a11y_tree::tree(o.cx);
+    let mut on = (tree.nodes.iter()).filter(|n| Some(&n.key) == tree.focus.as_ref());
+    on.next().and_then(|n| n.label.clone())
+}
+
+/// By keyboard nothing is pressed beside the card, which closes it for the mouse: a dialog
+/// or a question from its More menu closes it all the same, and can be answered.
+#[gpui::test]
+fn a_question_from_the_more_menu_by_keyboard_takes_the_cards_place(cx: &mut TestAppContext) {
+    let place = workspace("Home", WorkspaceRole::Moderator, &["general"]);
+    let id = place.id;
+    let mut o = open(cx, vec![place], Vec::new());
+    let ida = person("Ida");
+    o.shell(|s, _, _| {
+        s.client.pretend_online();
+        s.client.channel_bans_for_tests(true);
+        let levels = &[(ida.id, Level::Member)];
+        s.member_roles.arrived_for_tests(id, levels);
+    });
+    let writing = Some("Message #general".to_owned());
+    for (row, role, title, answer) in [
+        (
+            "Keep out of #general…",
+            "Dialog",
+            "Keep Ida out of #general",
+            "Keep them out",
+        ),
+        ("Block", "AlertDialog", "Block Ida?", "Block"),
+    ] {
+        o.shell(|s, window, cx| s.focus_composer(window, cx));
+        show(&mut o, &ida);
+        o.tab_to("More for Ida");
+        o.press("enter");
+        o.cx.run_until_parked();
+        let tree = a11y_tree::tree(o.cx);
+        let rows = tree.with_role("MenuItem");
+        let at = rows.iter().position(|n| n.label.as_deref() == Some(row));
+        for _ in 0..rows.len() - at.unwrap_or_else(|| panic!("no {row}")) {
+            o.cx.simulate_keystrokes("up");
+        }
+        o.cx.simulate_keystrokes("enter");
+        o.cx.run_until_parked();
+        assert!(!o.shell(|s, _, _| s.profile_card.is_open()), "{row}");
+        let tree = a11y_tree::tree(o.cx);
+        assert_eq!(tree.one(role).label.as_deref(), Some(title));
+        o.tab_to(answer);
+        o.cx.simulate_keystrokes("escape");
+        o.cx.run_until_parked();
+        assert_eq!(at_keys(&mut o), writing, "after {row}");
+    }
 }

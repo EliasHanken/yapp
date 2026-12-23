@@ -56,6 +56,7 @@ pub fn builtin_command_action(command: &BuiltinCommand) -> Action {
 fn symbol(command: &BuiltinCommand) -> Symbol {
     match command.name {
         "poll" => Symbol::Poll,
+        "event" => Symbol::Event,
         "gif" => Symbol::Gif,
         _ => Symbol::Edit,
     }

@@ -1,23 +1,13 @@
 //! The Roles page by keyboard: ↑ ↓ through the roles, → opens one and ← goes back to it.
 //! ⌘S (Ctrl+S) is the save bar's, for every page that has one.
 
-use gpui::{App, Context, FocusHandle, Focusable as _, KeyBinding, Window, actions};
+use gpui::{App, Context, FocusHandle, Focusable as _, Window, actions};
 
 use super::{Open, RolesPage};
 
 actions!(roles_page, [PreviousRole, NextRole, OpenRole, AllRoles]);
 
-pub(super) const KEY_CONTEXT: &str = "Roles";
-
-pub(in crate::settings) fn bind_keys(cx: &mut App) {
-    let context = Some(KEY_CONTEXT);
-    cx.bind_keys([
-        KeyBinding::new("up", PreviousRole, context),
-        KeyBinding::new("down", NextRole, context),
-        KeyBinding::new("right", OpenRole, context),
-        KeyBinding::new("left", AllRoles, context),
-    ]);
-}
+pub(crate) const KEY_CONTEXT: &str = "Roles";
 
 /// Where the keys go once the page is drawn anew: what had them went with the old one.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

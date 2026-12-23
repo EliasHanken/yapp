@@ -11,6 +11,8 @@
 //! - only admins and the owner say who manages roles: they alone put it on a role, and give
 //!   such a role to someone else. They alone say what everyone and moderators may do;
 //! - whoever loses a role keeps nothing by one they gave themselves ([`losing`]);
+//! - a role that opens a private channel is given only by someone who can read that channel
+//!   ([`reach`]), and what giving or taking one did to who reads what counts at once;
 //! - one change at a time in a workspace, each decided on what holds once it's its turn, so
 //!   two at once can't add up to more than either.
 
@@ -27,6 +29,7 @@ use yapp_domain::{
 use yapp_protocol::http::AuditAction;
 use yapp_protocol::roles::{BuiltInRole, RoleDto, StillRoleDto, WentRoleDto};
 
+use crate::channel_access::reach::{self, Moved, Reach};
 use crate::error::AppError;
 use crate::moderation::record;
 use crate::standing::{self, Standing};
@@ -68,6 +71,8 @@ pub struct Changed {
     /// Someone was lowered and lost roles by it: their connections start over, as when
     /// someone is removed.
     pub lowered: bool,
+    /// The private channels they came to read by it, or no longer do.
+    pub moved: Moved,
 }
 
 impl Changed {
@@ -128,7 +133,9 @@ impl RoleRow {
         }
     }
 
-    fn into_dto(self, to_staff: bool) -> RoleDto {
+    /// As someone who may see what it turns on is told if they're `to_staff`; `opens_unseen`
+    /// is for those who give roles.
+    fn into_dto(self, to_staff: bool, opens_unseen: bool) -> RoleDto {
         RoleDto {
             id: RoleId::from_uuid(self.id),
             built_in: self.built_in(),
@@ -139,6 +146,7 @@ impl RoleRow {
             version: self.version,
             switches: to_staff.then(|| self.turns_on().iter().collect()),
             name: self.name,
+            opens_unseen,
         }
     }
 }
@@ -235,7 +243,18 @@ pub async fn list(
     .bind(workspace.as_uuid())
     .fetch_all(&mut *conn)
     .await?;
-    Ok(rows.into_iter().map(|r| r.into_dto(to_staff)).collect())
+    let unseen = match standing.who().may(Power::ManageRoles) {
+        true => {
+            let ids: Vec<Uuid> = rows.iter().map(|r| r.id).collect();
+            reach::opening_unseen(&mut conn, viewer, &ids).await?
+        }
+        false => Default::default(),
+    };
+    let dto = |r: RoleRow| {
+        let opens_unseen = unseen.contains(&r.id);
+        r.into_dto(to_staff, opens_unseen)
+    };
+    Ok(rows.into_iter().map(dto).collect())
 }
 
 /// `actor` may manage roles in `workspace`, and theirs is the only change to its roles until
@@ -490,7 +509,7 @@ pub async fn create(
     let detail = with_turned(&row.name, Switches::NONE, new.switches);
     record(&mut tx, workspace, actor, action, None, &detail).await?;
     tx.commit().await?;
-    Ok(row.into_dto(true))
+    Ok(row.into_dto(true, false))
 }
 
 /// Write all that may change about `role`.
@@ -562,9 +581,9 @@ pub async fn edit(
     };
     let action = AuditAction::RoleEdited;
     record(&mut tx, workspace, actor, action, None, &detail).await?;
-    let went = losing::settle(&mut tx, actor, workspace, &changed.lost).await?;
+    let changed = settled(&mut tx, actor, workspace, changed).await?;
     tx.commit().await?;
-    Ok(changed.told.taking_along(went, None))
+    Ok(changed)
 }
 
 /// What an edit did.
@@ -572,6 +591,23 @@ struct Edited {
     told: Changed,
     /// Those who have less by it.
     lost: Vec<UserId>,
+}
+
+/// What followed from the edit `done` for those who have less by it: roles they gave
+/// themselves may go, and the channels those opened with them.
+async fn settled(
+    tx: &mut PgConnection,
+    actor: UserId,
+    workspace: WorkspaceId,
+    done: Edited,
+) -> Result<Changed, AppError> {
+    let reach = Reach::of(&mut *tx, workspace, &done.lost).await?;
+    let went = losing::settle(&mut *tx, actor, workspace, &done.lost).await?;
+    let changed = Changed {
+        moved: reach.moved(tx).await?,
+        ..done.told
+    };
+    Ok(changed.taking_along(went, None))
 }
 
 /// [`edit`] in the caller's transaction, whose turn it is: what it did, and how the audit log
@@ -667,13 +703,13 @@ fn ensure_may_edit_built_in(
 
 /// Let everyone in `workspace` move people between voice rooms, or only those given it, as
 /// `actor`: the setting from before there were roles (`voice.host.v1`), which is a switch of
-/// Everyone's. Returns whom to tell: nobody when it was so already.
+/// Everyone's. Returns what that did: nothing when it was so already.
 pub(crate) async fn let_everyone_move(
     pool: &PgPool,
     actor: UserId,
     workspace: WorkspaceId,
     may: bool,
-) -> Result<Vec<UserId>, AppError> {
+) -> Result<Changed, AppError> {
     let mut tx = pool.begin().await?;
     let standing = take_turn(&mut tx, actor, workspace).await?;
     let everyone = built_in_role(&mut tx, workspace, "everyone").await?;
@@ -688,7 +724,7 @@ pub(crate) async fn let_everyone_move(
     };
     let changed = edit_in(&mut tx, (actor, &standing), workspace, &everyone, edit).await?;
     let Some((changed, _)) = changed else {
-        return Ok(Vec::new());
+        return Ok(Changed::default());
     };
     let detail = match may {
         true => "everyone may move people",
@@ -696,9 +732,9 @@ pub(crate) async fn let_everyone_move(
     };
     let action = AuditAction::VoiceSettingsChanged;
     record(&mut tx, workspace, actor, action, None, detail).await?;
-    losing::settle(&mut tx, actor, workspace, &changed.lost).await?;
+    let changed = settled(&mut tx, actor, workspace, changed).await?;
     tx.commit().await?;
-    Ok(changed.told.people)
+    Ok(changed)
 }
 
 /// Delete the custom role `id`: whoever has it loses it.
@@ -714,6 +750,7 @@ pub async fn delete(
     ensure_covers(&standing, role.turns_on())?;
     let people = holders(&mut tx, workspace, &role).await?;
     ensure_above(&mut tx, (actor, &standing), workspace, &role, true).await?;
+    let reach = Reach::of(&mut tx, workspace, &people).await?;
     sqlx::query("DELETE FROM workspace_roles WHERE id = $1")
         .bind(role.id)
         .execute(&mut *tx)
@@ -721,8 +758,13 @@ pub async fn delete(
     let action = AuditAction::RoleDeleted;
     record(&mut tx, workspace, actor, action, None, &role.name).await?;
     let went = losing::settle(&mut tx, actor, workspace, &people).await?;
+    let moved = reach.moved(&mut tx).await?;
     tx.commit().await?;
-    Ok(Changed::by(people, role.turns_on()).taking_along(went, None))
+    let changed = Changed {
+        moved,
+        ..Changed::by(people, role.turns_on())
+    };
+    Ok(changed.taking_along(went, None))
 }
 
 /// Give `target`, in `workspace`, the custom role `id`.
@@ -761,6 +803,8 @@ pub async fn give(
             "they have as many roles as one person may: take one first",
         ));
     }
+    reach::ensure_opens_nothing_unseen(&mut tx, actor, id).await?;
+    let reach = Reach::of(&mut tx, workspace, &[target]).await?;
     sqlx::query(
         "INSERT INTO member_roles (workspace_id, user_id, role_id, given_by) \
          VALUES ($1, $2, $3, $4)",
@@ -773,8 +817,12 @@ pub async fn give(
     .await?;
     let action = AuditAction::RoleGiven;
     record(&mut tx, workspace, actor, action, Some(target), &role.name).await?;
+    let moved = reach.moved(&mut tx).await?;
     tx.commit().await?;
-    Ok(Changed::by(vec![target], role.turns_on()))
+    Ok(Changed {
+        moved,
+        ..Changed::by(vec![target], role.turns_on())
+    })
 }
 
 /// Take the custom role `id` from `target`, and what goes with it ([`losing`]). From someone
@@ -798,6 +846,7 @@ pub async fn take(
     if giver.is_none() {
         return Ok(Changed::default());
     }
+    let reach = Reach::of(&mut tx, workspace, &[target]).await?;
     sqlx::query(
         "DELETE FROM member_roles WHERE workspace_id = $1 AND user_id = $2 AND role_id = $3",
     )
@@ -814,9 +863,11 @@ pub async fn take(
         true => Vec::new(),
         false => losing::still(&mut tx, workspace, target, role.turns_on()).await?,
     };
+    let moved = reach.moved(&mut tx).await?;
     tx.commit().await?;
     let changed = Changed {
         still,
+        moved,
         ..Changed::by(vec![target], role.turns_on())
     };
     Ok(changed.taking_along(went, Some(target)))
@@ -863,34 +914,37 @@ async fn member(
 }
 
 /// `actor` may make someone at `level` who holds the built-in role `from` hold `to`, neither
-/// of them the owner's: admins and up, on someone below them, to a role below their own, and
-/// only with all that a moderator may do if it's about one.
+/// of them the owner's: admins and up, on someone below them, to a role below their own,
+/// only with all that a moderator may do if it's about one, and not to one that opens a
+/// private channel they can't read.
 pub(crate) async fn ensure_may_set(
     tx: &mut PgConnection,
-    actor: &Standing,
+    (actor, standing): (UserId, &Standing),
     workspace: WorkspaceId,
     level: Level,
     (from, to): (Role, Role),
 ) -> Result<(), AppError> {
-    let me = actor.level();
+    let me = standing.level();
     if !me.is_at_least(Level::Admin) || !me.outranks(Some(level)) || !me.above(to.level()) {
         return Err(AppError::Forbidden);
     }
     if from == Role::Moderator || to == Role::Moderator {
         let moderator = built_in_role(tx, workspace, "moderator").await?;
-        ensure_covers(actor, moderator.turns_on())?;
+        ensure_covers(standing, moderator.turns_on())?;
     }
-    Ok(())
+    reach::ensure_setting_opens_nothing_unseen(tx, actor, workspace, (from, to)).await
 }
 
 /// `target`'s built-in role in `workspace` went `from` one `to` another, as `actor`'s doing:
-/// take what they'd otherwise keep, and say whom it's to be told and held to.
+/// take what they'd otherwise keep, and say whom it's to be told and held to. `reach` was
+/// theirs before.
 pub(crate) async fn after_setting(
     tx: &mut PgConnection,
     actor: UserId,
     workspace: WorkspaceId,
     target: UserId,
     (from, to): (Role, Role),
+    reach: Reach,
 ) -> Result<Changed, AppError> {
     let mut went = Vec::new();
     if from.level().above(to.level()) {
@@ -902,6 +956,10 @@ pub(crate) async fn after_setting(
         lowered: !went.is_empty(),
         ..Changed::default()
     };
-    went.extend(losing::settle(tx, actor, workspace, &[target]).await?);
+    went.extend(losing::settle(&mut *tx, actor, workspace, &[target]).await?);
+    let changed = Changed {
+        moved: reach.moved(tx).await?,
+        ..changed
+    };
     Ok(changed.taking_along(went, Some(target)))
 }

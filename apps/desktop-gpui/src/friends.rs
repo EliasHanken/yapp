@@ -33,6 +33,7 @@ use gpui::{
     StatefulInteractiveElement as _, Styled as _, Subscription, Window, div,
     prelude::FluentBuilder as _, px,
 };
+use time::OffsetDateTime;
 use yapp_client_core::waves::Wave;
 use yapp_client_core::{ClientError, ClientHandle, ConnectionState};
 use yapp_domain::{Status, UserId};
@@ -42,6 +43,7 @@ use yapp_protocol::http::UserDto;
 use crate::blocking::shown_name;
 use crate::icons::{Icon, icon};
 use crate::shell::{ModalKind, Shell};
+use crate::status_sentence::Sentence;
 use crate::theme::Theme;
 use crate::ui::avatar::{self, AvatarSize};
 use crate::ui::icon_button::icon_button;
@@ -145,7 +147,7 @@ pub(crate) fn all_friends_label(total: usize) -> String {
 }
 
 /// A friend's sidebar row: `lead` is their picture with its status; `sentence`, their
-/// status sentence, trimmed after the name. The caller adds `.on_click`.
+/// status sentence with its end, trimmed after the name. The caller adds `.on_click`.
 pub(crate) fn friend_row(
     ix: usize,
     user: &UserDto,
@@ -212,7 +214,11 @@ impl Shell {
     /// Whether a page (Activity, Friends, or message requests) covers the open channel:
     /// it isn't on screen, read or marked read meanwhile.
     pub(crate) fn page_open(&self) -> bool {
-        self.activity_open() || self.requests_open() || self.friends_open() || self.caught_up()
+        self.activity_open()
+            || self.requests_open()
+            || self.friends_open()
+            || self.events_open()
+            || self.caught_up()
     }
 
     /// Put away whichever page covers the channel (choosing a channel does).
@@ -220,6 +226,7 @@ impl Shell {
         self.close_requests();
         self.friends = None;
         self.close_activity();
+        self.close_events();
         self.close_caught_up();
     }
 
@@ -283,6 +290,7 @@ impl Shell {
         self.row_menu = None;
         self.close_requests();
         self.close_activity();
+        self.close_events();
         self.close_caught_up();
         window.focus(&page.focus_handle(cx), cx);
         self.friends = Some(OpenFriends { page, _sub: sub });
@@ -337,6 +345,10 @@ impl Shell {
     /// Give the keys back to the page covering the channel, if one is open. Says whether
     /// one was.
     pub(crate) fn focus_page(&self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if let Some(page) = self.events_page() {
+            window.focus(&page.focus_handle(cx), cx);
+            return true;
+        }
         let scope = match (self.activity_page(), &self.friends, &self.requests) {
             (Some(page), ..) => page.focus_handle(cx),
             (None, Some(open), _) => open.page.focus_handle(cx),
@@ -393,13 +405,17 @@ impl Shell {
             |u| self.client.status_of(u),
             |u| self.client.wave_with(u) == Wave::Theirs,
         );
+        let now = OffsetDateTime::now_utc();
+        let mut ends = Vec::new();
         let rows: Vec<AnyElement> = online
             .iter()
             .enumerate()
             .map(|(i, user)| {
                 let size = AvatarSize::Row;
                 let status = self.client.status_of(user.id);
-                let sentence = self.client.status_text_of(user.id).map(|s| s.text);
+                let sentence = self.client.status_text_of(user.id);
+                ends.extend(sentence.as_ref().and_then(|s| s.clear_at));
+                let sentence = sentence.map(|s| Sentence::line_of(&s, now));
                 let picture = self.render_avatar(user, size.px(), cx);
                 let lead = avatar::with_status(picture, size, status, ring, &t);
                 let id = user.id;
@@ -415,6 +431,8 @@ impl Shell {
                 .into_any_element()
             })
             .collect();
+        self.friends_sentences_end
+            .follow(ends.into_iter().min(), cx);
         let total = self.friend_lists.friends.len();
         Some(
             div()

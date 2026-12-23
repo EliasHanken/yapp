@@ -15,7 +15,7 @@ use std::time::Duration;
 
 use gpui::{
     AnyWindowHandle, App, AppContext as _, Context, DisplayId, Entity, EventEmitter, Global,
-    KeyBinding, RenderImage, Subscription, Task, Window, WindowHandle,
+    RenderImage, Subscription, Task, Window, WindowHandle,
 };
 use tokio::sync::broadcast::error::RecvError;
 use yapp_client_core::{
@@ -27,7 +27,6 @@ use yapp_media_livekit::capture::still::{Still, StillOf};
 use yapp_protocol::http::UserDto;
 
 use crate::appearance;
-use crate::search::{SelectNext, SelectPrev};
 
 mod card;
 #[cfg(target_os = "macos")]
@@ -44,6 +43,7 @@ mod status;
 mod tests;
 
 pub(crate) use card::ICON;
+pub(crate) use card::KEY_CONTEXT as CARD_CONTEXT;
 use card::{Card, CardEvent, Draft};
 use notice::{About, Notice, NoticeEvent};
 use overlay::{Number, Overlay, OverlayEvent};
@@ -68,14 +68,6 @@ const SCREEN_RECORDING_SETTINGS: &str =
 struct Current(Entity<QuickCapture>);
 
 impl Global for Current {}
-
-/// The keys of its windows.
-pub(crate) fn bind_keys(cx: &mut App) {
-    cx.bind_keys([
-        KeyBinding::new("up", SelectPrev, Some(card::KEY_CONTEXT)),
-        KeyBinding::new("down", SelectNext, Some(card::KEY_CONTEXT)),
-    ]);
-}
 
 /// You signed in with `client`: quick capture is there from now on, if this platform has
 /// it.
@@ -219,7 +211,7 @@ impl QuickCapture {
         capture
     }
 
-    /// Keep the card right about the connection and where you can write.
+    /// Keep the card right about the connection, where you can write and who sees it.
     fn follow(client: &ClientHandle, cx: &mut Context<Self>) -> Task<()> {
         let mut events = client.events();
         cx.spawn(async move |this, cx| {
@@ -228,7 +220,8 @@ impl QuickCapture {
                     Ok(
                         ClientEvent::Connection(_)
                         | ClientEvent::ChannelsChanged
-                        | ClientEvent::BlocksChanged,
+                        | ClientEvent::BlocksChanged
+                        | ClientEvent::ShareChanged,
                     )
                     | Err(RecvError::Lagged(_)) => {}
                     Ok(_) => continue,

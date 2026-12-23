@@ -45,7 +45,7 @@ use crate::{
     rtp_sender::RtpSender,
     rtp_transceiver::{RtpTransceiver, RtpTransceiverInit},
     session_description::SessionDescription,
-    stats::RtcStats,
+    stats::{parse_report, RtcStats},
     MediaType, RtcError, RtcErrorType,
 };
 
@@ -445,14 +445,9 @@ impl PeerConnection {
         self.sys_handle.get_stats(ctx, |ctx, stats| {
             let tx = ctx.0.downcast::<oneshot::Sender<Result<Vec<RtcStats>, RtcError>>>().unwrap();
 
-            if stats.is_empty() {
-                let _ = tx.send(Ok(vec![]));
-                return;
-            }
-
-            // Unwrap because it should not happens
-            let vec = serde_json::from_str(&stats).unwrap();
-            let _ = tx.send(Ok(vec));
+            // YAPP patch: an error instead of a panic, which would abort the app here (C++
+            // calls this).
+            let _ = tx.send(parse_report(&stats));
         });
 
         rx.await.map_err(|_| RtcError {

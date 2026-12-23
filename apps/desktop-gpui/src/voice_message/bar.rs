@@ -111,7 +111,7 @@ impl Shell {
                 Icon::Mic,
                 "Voice message: hold and talk, or press",
             )
-            .shortcut("mod-shift-r")
+            .shortcut(crate::keys::RECORD.shown())
             .build(&self.theme)
             .debug_selector(|| "composer-voice".into())
             .on_mouse_down(
@@ -216,7 +216,7 @@ impl Shell {
                 .pr(px(8.0))
                 .children(shows)
                 .when(with_hint, |d| {
-                    d.child(key_hint("escape", "stop", &t).flex_none())
+                    d.child(key_hint(crate::keys::CLOSE.shown(), "stop", &t).flex_none())
                 })
                 .child(
                     danger_icon_button("voice-delete", Icon::Delete, "Delete the recording", &t)

@@ -29,6 +29,9 @@ pub enum AppError {
     WrongPassword,
     #[error("forbidden")]
     Forbidden,
+    /// They see the channel, and this is only for some roles there (`channel.access.v1`).
+    #[error("{}", .0.refusal())]
+    LimitedHere(yapp_domain::ChannelUse),
     #[error("invite is invalid, used or expired")]
     InvalidInvite,
     /// One answer for an unknown user, a wrong code and a used one.
@@ -85,6 +88,13 @@ pub enum AppError {
     /// It was done already, such as closing a report that's closed (beta slice 5a).
     #[error("{0}")]
     Conflict(&'static str),
+    /// Closing a channel this way would take it from these people, who stand above whoever
+    /// asks (`channel.access.v1`). All of them read it, as whoever asks does.
+    #[error(
+        "{0} would lose this channel, and you can't take it from someone above you: \
+             add them by name, or list a role they have"
+    )]
+    ShutsOut(String),
     /// Timed out in this workspace until then (beta slice 5b).
     #[error("you're timed out here until {0}")]
     TimedOut(time::OffsetDateTime),
@@ -183,6 +193,12 @@ impl From<PutError> for AppError {
     }
 }
 
+impl From<yapp_domain::EventError> for AppError {
+    fn from(e: yapp_domain::EventError) -> Self {
+        AppError::InvalidRequest(e.to_string())
+    }
+}
+
 impl From<sqlx::Error> for AppError {
     fn from(e: sqlx::Error) -> Self {
         AppError::Internal(e.into())
@@ -199,7 +215,7 @@ impl AppError {
             AppError::UnsupportedMediaType(_) => ErrorCode::InvalidRequest,
             AppError::RateLimited { .. } => ErrorCode::RateLimited,
             AppError::WrongPassword => ErrorCode::WrongPassword,
-            AppError::Forbidden => ErrorCode::Forbidden,
+            AppError::Forbidden | AppError::LimitedHere(_) => ErrorCode::Forbidden,
             AppError::InvalidInvite => ErrorCode::InvalidInvite,
             AppError::InvalidRecovery => ErrorCode::InvalidRecovery,
             AppError::RecoveryCodesExpired => ErrorCode::RecoveryCodesExpired,
@@ -221,7 +237,7 @@ impl AppError {
             AppError::InteractionExpired => ErrorCode::InteractionExpired,
             AppError::PollClosed => ErrorCode::PollClosed,
             AppError::PollLocked => ErrorCode::PollLocked,
-            AppError::Conflict(_) => ErrorCode::Conflict,
+            AppError::Conflict(_) | AppError::ShutsOut(_) => ErrorCode::Conflict,
             AppError::TimedOut(_) => ErrorCode::TimedOut,
             AppError::VoiceMuted(_) => ErrorCode::VoiceMuted,
             AppError::Filtered(_) | AppError::Held(_) => ErrorCode::Filtered,
@@ -251,6 +267,7 @@ impl AppError {
             AppError::RateLimited { .. } => StatusCode::TOO_MANY_REQUESTS,
             AppError::WrongPassword
             | AppError::Forbidden
+            | AppError::LimitedHere(_)
             | AppError::YouBlockedThem
             | AppError::TimedOut(_)
             | AppError::VoiceMuted(_)
@@ -287,6 +304,7 @@ impl AppError {
             AppError::PollClosed
             | AppError::PollLocked
             | AppError::Conflict(_)
+            | AppError::ShutsOut(_)
             | AppError::AlreadyFriends
             | AppError::TooManyRequestsOut
             | AppError::FriendsFull(_)

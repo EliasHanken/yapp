@@ -2,8 +2,13 @@
 //! its cards, its preview and who has it, and that it offers nothing the server refuses.
 
 use gpui::{AppContext as _, Entity, TestAppContext, VisualTestContext};
+use yapp_client_core::cache::ChannelSummary;
 use yapp_client_core::{ClientHandle, role_rules};
-use yapp_domain::{Level, Role, RoleIcon, RoleId, Standing, Switch, Switches, UserId, WorkspaceId};
+use yapp_domain::{
+    ChannelId, ChannelKind, ChannelMedium, ChannelUse, Level, Role, RoleIcon, RoleId, Seq,
+    Standing, Switch, Switches, UserId, WorkspaceId,
+};
+use yapp_protocol::channel_access::{ChannelAccessDto, LimitDto, NamedRoleDto};
 use yapp_protocol::http::MemberDto;
 use yapp_protocol::roles::{BuiltInRole, RoleDto, StillRoleDto};
 
@@ -52,7 +57,7 @@ fn shown(cx: &mut TestAppContext, standing: Standing) -> Shown<'_> {
 
 /// [`shown`], with the server at `origin`.
 fn shown_at<'a>(cx: &'a mut TestAppContext, standing: Standing, origin: &str) -> Shown<'a> {
-    cx.update(crate::text_input::bind_keys);
+    cx.update(crate::keys::bind_keys);
     let rt = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
@@ -113,6 +118,23 @@ impl Shown<'_> {
     }
 }
 
+fn private_channel(name: &str) -> ChannelSummary {
+    ChannelSummary {
+        id: ChannelId::new(),
+        workspace_id: WorkspaceId::new(),
+        name: name.into(),
+        kind: ChannelKind::Private,
+        medium: ChannelMedium::Text,
+        latest_seq: Seq::ZERO,
+        contiguous_seq: Seq::ZERO,
+        unread: 0,
+        mentions: 0,
+        topic: String::new(),
+        muted: false,
+        muted_until: None,
+    }
+}
+
 fn labels(tree: &A11yTree, role: &str) -> Vec<String> {
     let nodes = tree.with_role(role).into_iter();
     nodes.filter_map(|n| n.label.clone()).collect()
@@ -135,6 +157,36 @@ fn the_list_says_how_many_have_each_role(cx: &mut TestAppContext) {
     ] {
         assert!(buttons.iter().any(|b| b == row), "{row}: {buttons:?}");
     }
+}
+
+/// What it opens is changed in the channel; here it's only said.
+#[gpui::test]
+fn a_role_says_which_channels_it_opens(cx: &mut TestAppContext) {
+    let mut page = shown(cx, admin());
+    let helper = page.helper;
+    let tree = page.open(Open::Role(helper));
+    assert!(!tree.has("List", "Channels it opens"), "none yet");
+    page.update(|p, cx| {
+        let named = NamedRoleDto {
+            id: helper,
+            name: "Helper".into(),
+        };
+        let access = ChannelAccessDto {
+            opened_by: vec![named.clone()],
+            limits: vec![LimitDto {
+                what: ChannelUse::Post,
+                roles: vec![named],
+                you_may: true,
+            }],
+        };
+        let here = p.here_mut().unwrap();
+        here.channels = vec![(private_channel("staff-room"), access)];
+        here.roles.last_mut().unwrap().opens_unseen = true;
+        cx.notify();
+    });
+    let tree = page.tree();
+    assert!(tree.has("ListItem", "staff-room. Sees it, and can post"));
+    assert!(tree.has("Group", "Channels"));
 }
 
 #[gpui::test]
@@ -526,7 +578,7 @@ impl Shown<'_> {
 
 #[gpui::test]
 fn the_arrows_go_through_the_roles_and_into_one_and_back(cx: &mut TestAppContext) {
-    cx.update(super::keys::bind_keys);
+    cx.update(crate::keys::bind_keys);
     let mut page = shown(cx, admin());
     let helper = Open::Role(page.helper);
     let entity = page.page.clone();
@@ -701,7 +753,7 @@ fn the_page_follows_where_you_stand(cx: &mut TestAppContext) {
         });
     }
     // What's tried out isn't where you stand.
-    client.try_out(workspace, admin());
+    client.try_out(workspace, admin(), Vec::new());
     page.update(|p, cx| p.follow_standing(cx));
     let standing = page.page.read_with(page.cx, |p, _| p.standing);
     assert_eq!(standing.role(), Role::Member);

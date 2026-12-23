@@ -365,6 +365,7 @@ mod tests {
             thread_seq: None,
             thread: None,
             poll: None,
+            event: None,
             silent: false,
             deleted: false,
             forwarded: None,
