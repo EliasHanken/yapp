@@ -1,10 +1,12 @@
 //! Voice messages through the shell, over an offline client. The microphone and speakers
 //! are the pretend ones, at work in real time.
 
+mod asking;
 mod by_itself;
 mod in_a_call;
 mod leaving;
 mod listening;
+mod narrow;
 mod on_its_way;
 mod out_of_sight;
 
@@ -95,6 +97,7 @@ fn open_with(
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Now {
     Nothing,
+    Asking,
     Recording,
     Ready,
     Held,
@@ -116,6 +119,7 @@ impl Opened<'_> {
         self.update(
             |s, _, _| match s.voice_messages.now.as_ref().map(|v| &v.stage) {
                 None => Now::Nothing,
+                Some(Stage::Asking(_)) => Now::Asking,
                 Some(Stage::Recording(_)) => Now::Recording,
                 Some(Stage::Ready { .. }) => Now::Ready,
                 Some(Stage::Going(going)) if going.is_uploading() => Now::Uploading,
@@ -174,6 +178,11 @@ impl Opened<'_> {
     fn clear(&mut self) {
         self.update(|s, window, cx| s.delete_voice_message(window, cx));
         self.wait_until("it's gone", |o| o.now() == Now::Nothing);
+    }
+
+    /// As if a microphone that hangs for good did let go.
+    fn unstick(&mut self) {
+        self.update(|s, _, _| s.voice_messages.microphone = Default::default());
     }
 
     /// What a screen reader is told as it happens.

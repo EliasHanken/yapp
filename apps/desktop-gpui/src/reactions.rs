@@ -11,13 +11,18 @@ use yapp_client_core::cache::MessageView;
 use yapp_domain::{ChannelId, MessageId, ReactionEmoji};
 use yapp_protocol::http::ReactionDto;
 
+use crate::composer::ComposeTarget;
 use crate::emoji_picker::EmojiTarget;
 use crate::flags;
 use crate::icons::Icon;
 use crate::shell::Shell;
+use crate::small_moves;
 use crate::theme::Theme;
 use crate::ui::focus::reachable;
 use crate::ui::icon_button::icon_button;
+
+/// A count's line height, in its text's size: what it rolls by when it changes.
+const LINE: f32 = 1.4;
 
 /// The quick set offered by React.
 pub(crate) const QUICK: [&str; 8] = ["👍", "❤️", "😂", "🎉", "😮", "😢", "🙏", "👀"];
@@ -43,6 +48,7 @@ impl Shell {
     /// The reactions under `row`, if it has any.
     pub(crate) fn render_reactions(
         &self,
+        pane: ComposeTarget,
         row: &MessageView,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
@@ -53,11 +59,13 @@ impl Shell {
         let t = self.theme;
         let c = t.colors;
         let local_id = row.local_id;
+        let moves = self.moves_in(pane);
         let custom_image = |name: &str| self.emoji_here().and_then(|set| set.image(name));
         let chips = row.reactions.iter().enumerate().map(|(i, r)| {
             let (emoji, me) = (r.emoji.clone(), r.me);
             div()
                 .id(SharedString::from(format!("reaction-{local_id}-{i}")))
+                .debug_selector(move || format!("reaction-{i}"))
                 .role(Role::Button)
                 .aria_label(SharedString::from(describe(r)))
                 .aria_selected(me)
@@ -90,7 +98,15 @@ impl Shell {
                 .child(
                     div()
                         .text_color(if me { c.accent_text } else { c.muted })
-                        .child(r.count.to_string()),
+                        .line_height(px(t.size.small * LINE))
+                        .child(
+                            match moves.and_then(|m| m.rolled_from(local_id, &r.emoji)) {
+                                Some(was) => {
+                                    small_moves::rolling(was, r.count, px(t.size.small * LINE))
+                                }
+                                None => r.count.to_string().into_any_element(),
+                            },
+                        ),
                 )
         });
         Some(

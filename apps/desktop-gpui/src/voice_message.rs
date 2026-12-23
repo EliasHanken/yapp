@@ -5,6 +5,9 @@
 //! There's one at a time in the whole app, and it belongs to the channel or thread it was
 //! begun in. It's kept in memory only, so quitting or signing out asks first.
 //!
+//! The first time, macOS asks the person about the microphone. Nothing is opened, no call
+//! goes quiet and no time runs until they answered ([`Asking`]).
+//!
 //! The microphone is open only while you can see that it is: the recording line, in a
 //! window that shows. Anything over it ends the recording, and keeps it. In a call, the
 //! call neither hears you nor plays here meanwhile ([`CallQuiet`]), so nobody's voice
@@ -16,6 +19,7 @@ mod bar;
 mod bubble;
 mod devices;
 mod listening;
+mod patience;
 mod playing;
 #[cfg(any(test, debug_assertions))]
 mod pretend;
@@ -26,19 +30,21 @@ mod tests;
 
 use std::collections::VecDeque;
 use std::rc::Rc;
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
 use std::time::{Duration, Instant};
 
 use gpui::{App, Context, FocusHandle, Task, Window};
 use yapp_client_core::ClientHandle;
 use yapp_client_core::cache::Timeline;
 use yapp_client_core::call::{CallQuiet, QuietCall};
+use yapp_media_livekit::capture::Permission;
 use yapp_media_livekit::clips::Recorded;
 use yapp_protocol::voice_messages::VoiceDto;
 
 use crate::composer::{ComposeTarget, notice_line};
 use crate::confirm::{Confirmation, asks};
 use crate::escape::Layer;
+use crate::mic_test::streams;
 use crate::shell::Shell;
 use crate::ui::toast::OnUndo;
 
@@ -59,7 +65,7 @@ gpui::actions!(
 const TICK: Duration = Duration::from_millis(100);
 /// Pressed this long, the microphone button was held: letting go stops. Less is a press,
 /// and it records on until you stop it.
-const HELD: Duration = Duration::from_millis(400);
+const HELD: Duration = Duration::from_millis(if cfg!(test) { 2_000 } else { 400 });
 /// How many of the last levels the bar shows.
 const LEVELS: usize = 60;
 /// A microphone that gave no sound at all for this long probably isn't ours to use.
@@ -76,9 +82,19 @@ const LAST_SOUND: Duration = Duration::from_millis(300);
 const NOTHING_HEARD: &str = "No sound came from your microphone. Check that YAPP may use it in \
                              your system's privacy settings, and that it isn't muted.";
 
+/// Said beside whatever else is, or alone if all went well.
+const DIDNT_CLOSE: &str = "Your microphone didn't close: your system may show it in use until \
+                           you quit YAPP.";
+const STILL_STUCK: &str = "Your microphone is still stuck from your last recording. Try again \
+                           in a moment, or quit YAPP and open it again.";
+/// To answer the system's question, whoever held the button had to let it go.
+const PRESS_AGAIN: &str = "YAPP may use your microphone now: press its button again to record.";
+
 /// The voice message being made and the one being played, and what goes with them.
 pub(crate) struct VoiceMessages {
     now: Option<VoiceMessage>,
+    /// The last recording's: see [`Recording::microphone`].
+    microphone: Weak<()>,
     listener: Listener,
     /// Keeps any call quiet while the microphone or speakers are in use.
     quiet: Option<QuietCall>,
@@ -100,6 +116,7 @@ struct VoiceMessage {
 }
 
 enum Stage {
+    Asking(Asking),
     Recording(UnderWay),
     /// Recorded and not sent: yours to listen to, send or delete.
     Ready {
@@ -108,6 +125,17 @@ enum Stage {
         silent: bool,
     },
     Going(Going),
+}
+
+/// The system asks the person whether YAPP may use the microphone.
+#[derive(Debug, Clone, Copy, Default)]
+struct Asking {
+    /// As in [`UnderWay`].
+    pressed: Option<Instant>,
+    /// The microphone button was let go.
+    let_go: bool,
+    /// Stopped, deleted or out of sight: whatever the answer is, nothing records.
+    is_over: bool,
 }
 
 struct UnderWay {
@@ -148,6 +176,7 @@ impl VoiceMessages {
     pub(crate) fn new(client: &ClientHandle, main_button: FocusHandle) -> VoiceMessages {
         VoiceMessages {
             now: None,
+            microphone: Weak::new(),
             listener: Listener::new(client),
             quiet: None,
             fading: None,
@@ -169,14 +198,19 @@ impl VoiceMessages {
         matches!(&self.now, Some(voice) if matches!(voice.stage, Stage::Recording(_)))
     }
 
+    /// The bar is there to stop: it records, or will once the system allows it.
+    fn has_bar(&self) -> bool {
+        matches!(&self.now, Some(voice) if matches!(voice.stage, Stage::Asking(_) | Stage::Recording(_)))
+    }
+
     /// Something goes on by itself, and is to be looked at.
     fn is_busy(&self) -> bool {
-        self.is_recording() || self.listener.is_on()
+        self.has_bar() || self.listener.is_on()
     }
 
     /// Whether there's one that hasn't reached the server: quitting would lose it.
     pub(crate) fn is_unsent(&self) -> bool {
-        self.now.is_some()
+        (self.now.as_ref()).is_some_and(|voice| !matches!(voice.stage, Stage::Asking(_)))
     }
 
     /// Forget it, closing the microphone, and play nothing.
@@ -200,8 +234,19 @@ pub(crate) fn spoken(voice: VoiceDto) -> String {
     format!("voice message, {}", bar::in_words(length))
 }
 
-/// What's said about how a recording ended, if anything.
+/// What's said once a recording has ended, if anything.
 fn ending_line(outcome: &Outcome) -> Option<String> {
+    let says = how_it_ended(outcome);
+    if outcome.closed {
+        return says;
+    }
+    Some(match says {
+        Some(says) => format!("{}. {DIDNT_CLOSE}", says.trim_end_matches('.')),
+        None => DIDNT_CLOSE.into(),
+    })
+}
+
+fn how_it_ended(outcome: &Outcome) -> Option<String> {
     let kept = outcome.recorded.is_some();
     match &outcome.end {
         End::Failed(why) if kept => Some(format!(
@@ -232,7 +277,9 @@ impl Shell {
             return false;
         };
         let replaced = target == ComposeTarget::Channel
-            && (self.is_open(Layer::EnlargedShare, cx) || self.render_blocked_note().is_some());
+            && (self.is_open(Layer::EnlargedShare, cx)
+                || self.thread_covers_the_chat(window)
+                || self.render_blocked_note().is_some());
         window.is_visible()
             && !self.window_covered()
             && !self.page_open()
@@ -258,6 +305,7 @@ impl Shell {
     /// Nobody can see it any more: it stops recording, keeping what was said, or playing.
     pub(crate) fn voice_message_out_of_sight(&mut self, cx: &mut Context<Self>) {
         match self.voice_messages.now.as_mut().map(|v| &mut v.stage) {
+            Some(Stage::Asking(asking)) if !asking.is_over => asking.is_over = true,
             Some(Stage::Recording(under_way)) if under_way.ending.is_none() => {
                 under_way.end(Ending::OutOfSight);
             }
@@ -291,8 +339,9 @@ impl Shell {
         }
     }
 
+    /// Whether it records, or will once the system allows it.
     pub(crate) fn is_recording(&self) -> bool {
-        self.voice_messages.is_recording()
+        self.voice_messages.has_bar()
     }
 
     /// Start recording in `target`'s composer; `pressed` is when the mouse went down on
@@ -322,8 +371,29 @@ impl Shell {
         if let Some(why) = self.why_not_record(target, timeline) {
             return self.show_problem_in(target, why);
         }
+        let stage = match devices::permission() {
+            Permission::Granted => self.open_microphone(pressed),
+            Permission::NotAsked => {
+                devices::ask();
+                Stage::Asking(Asking {
+                    pressed,
+                    ..Asking::default()
+                })
+            }
+            Permission::Denied => {
+                return self.show_problem_in(target, streams::denied(std::env::consts::OS));
+            }
+        };
         self.drop_problem_in(target);
         self.writing_in = target;
+        self.voice_messages.now = Some(VoiceMessage { timeline, stage });
+        // Its Enter and Space stop it.
+        window.focus(&self.voice_messages.main_button.clone(), cx);
+        self.watch_voice_message(window, cx);
+    }
+
+    /// The microphone, open or about to be, and what goes with it.
+    fn open_microphone(&mut self, pressed: Option<Instant>) -> Stage {
         // What played isn't to be recorded either.
         let sounded = self.voice_messages.listener.stop();
         let wait = match self.client.my_voice_channel() {
@@ -331,18 +401,46 @@ impl Shell {
             _ => CALL_FADES,
         };
         let recording = Recording::start(Devices::chosen(&self.client), wait);
-        self.voice_messages.now = Some(VoiceMessage {
+        self.voice_messages.microphone = recording.microphone();
+        Stage::Recording(UnderWay {
+            recording,
+            pressed,
+            levels: VecDeque::new(),
+            ending: None,
+        })
+    }
+
+    /// Whether the system's question is over: answered, or nobody waits for it any more.
+    fn look_for_an_answer(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(VoiceMessage {
             timeline,
-            stage: Stage::Recording(UnderWay {
-                recording,
-                pressed,
-                levels: VecDeque::new(),
-                ending: None,
-            }),
-        });
-        // Its Enter and Space stop it.
-        window.focus(&self.voice_messages.main_button.clone(), cx);
-        self.watch_voice_message(window, cx);
+            stage: Stage::Asking(asking),
+        }) = self.voice_messages.now
+        else {
+            return;
+        };
+        let permission = devices::permission();
+        if permission == Permission::NotAsked && !asking.is_over {
+            return;
+        }
+        let had_focus = self.voice_messages.main_button.is_focused(window);
+        self.voice_messages.now = None;
+        cx.notify();
+        let showing = self.composer_showing(timeline);
+        if let (Some(target), true) = (showing, had_focus) {
+            self.focus_composer_of(target, window, cx);
+        }
+        if asking.is_over {
+            return;
+        }
+        let says = match (permission, showing) {
+            (Permission::Granted, Some(target)) if !asking.let_go => {
+                return self.record_voice_message(target, asking.pressed, window, cx);
+            }
+            (Permission::Granted, _) => PRESS_AGAIN,
+            _ => streams::denied(std::env::consts::OS),
+        };
+        self.show_problem_in(notice_line(showing), says);
     }
 
     /// Where the voice message is that isn't sent, if that isn't `timeline`.
@@ -356,10 +454,14 @@ impl Shell {
     fn why_not_record(&self, target: ComposeTarget, timeline: Timeline) -> Option<String> {
         if let Some(voice) = &self.voice_messages.now {
             return Some(match voice.stage {
+                Stage::Asking(_) => "First say whether YAPP may use your microphone".into(),
                 Stage::Recording(_) => "You're recording a voice message already".into(),
                 Stage::Ready { .. } => "Send this voice message first, or delete it".into(),
                 Stage::Going(_) => "Your last voice message is still being sent".into(),
             });
+        }
+        if self.voice_messages.microphone.strong_count() > 0 {
+            return Some(STILL_STUCK.into());
         }
         self.goes_alone(target, timeline).map(str::to_owned)
     }
@@ -378,28 +480,27 @@ impl Shell {
     /// The mouse button went up, wherever it was: if it held the microphone button down,
     /// that ends the recording. Only that: nothing is sent.
     pub(crate) fn voice_button_let_go(&mut self, now: Instant, cx: &mut Context<Self>) {
-        if let Some(VoiceMessage {
-            stage: Stage::Recording(under_way),
-            ..
-        }) = &mut self.voice_messages.now
-            && let Some(pressed) = under_way.pressed.take()
-            && now.saturating_duration_since(pressed) >= HELD
-        {
-            under_way.end(Ending::Stopped);
-            cx.notify();
+        match self.voice_messages.now.as_mut().map(|v| &mut v.stage) {
+            Some(Stage::Asking(asking)) => asking.let_go |= asking.pressed.take().is_some(),
+            Some(Stage::Recording(under_way)) => {
+                let pressed = under_way.pressed.take();
+                if pressed.is_some_and(|at| now.saturating_duration_since(at) >= HELD) {
+                    under_way.end(Ending::Stopped);
+                    cx.notify();
+                }
+            }
+            _ => {}
         }
     }
 
     /// Stop recording, to listen to it, send it or delete it.
     pub(crate) fn stop_voice_message(&mut self, cx: &mut Context<Self>) {
-        if let Some(VoiceMessage {
-            stage: Stage::Recording(under_way),
-            ..
-        }) = &mut self.voice_messages.now
-        {
-            under_way.end(Ending::Stopped);
-            cx.notify();
+        match self.voice_messages.now.as_mut().map(|v| &mut v.stage) {
+            Some(Stage::Asking(asking)) => asking.is_over = true,
+            Some(Stage::Recording(under_way)) => under_way.end(Ending::Stopped),
+            _ => return,
         }
+        cx.notify();
     }
 
     /// Delete it, recorded or still being recorded; the toast can bring it back.
@@ -409,6 +510,10 @@ impl Shell {
             return;
         };
         match voice.stage {
+            Stage::Asking(ref mut asking) => {
+                asking.is_over = true;
+                self.voice_messages.now = Some(voice);
+            }
             Stage::Recording(ref mut under_way) => {
                 under_way.end(Ending::Deleted);
                 self.voice_messages.now = Some(voice);
@@ -482,6 +587,7 @@ impl Shell {
     fn voice_message_ticked(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.mind_voice_message_sight(window, cx);
         self.listening_ticked(cx);
+        self.look_for_an_answer(window, cx);
         let mut ended = None;
         if let Some(VoiceMessage {
             stage: Stage::Recording(under_way),
@@ -492,6 +598,7 @@ impl Shell {
                 under_way.levels.pop_front();
             }
             (under_way.levels).push_back(under_way.recording.take_level());
+            under_way.recording.look(Instant::now());
             ended = under_way.recording.take_outcome();
             cx.notify();
         }
@@ -532,7 +639,8 @@ impl Shell {
             self.focus_composer_of(target, window, cx);
         }
         if ending == Some(Ending::Deleted) {
-            return self.delete_voice_message(window, cx);
+            self.delete_voice_message(window, cx);
+            says = (!outcome.closed).then(|| DIDNT_CLOSE.into());
         }
         if let Some(says) = says {
             self.show_problem_in(notice_line(showing), says);
@@ -581,7 +689,7 @@ impl Shell {
             Stage::Ready { .. } => {
                 (self.voice_messages.listener.draft_at()).map(|_| CallQuiet::Microphone)
             }
-            Stage::Going(_) => None,
+            Stage::Asking(_) | Stage::Going(_) => None,
         }
     }
 

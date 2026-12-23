@@ -4,7 +4,7 @@
 //! the app quits first, the old ones keep working.
 
 use gpui::{
-    AppContext as _, Context, Entity, FontWeight, IntoElement, ParentElement as _,
+    AppContext as _, Context, Entity, IntoElement, ParentElement as _,
     StatefulInteractiveElement as _, Styled as _, Subscription, Window, div,
     prelude::FluentBuilder as _,
 };
@@ -18,6 +18,7 @@ use crate::shell::input_colors;
 use crate::text_input::TextInput;
 use crate::theme::Theme;
 use crate::ui::button;
+use crate::ui::problem::outcome;
 
 pub(super) struct RecoveryCodesState {
     /// Codes left; `None` from a server that makes none.
@@ -176,13 +177,7 @@ impl SettingsPanel {
                 format!("{n} left. Each sets a new password once, if you forget yours.")
             }
         };
-        let note = state.note.clone().map(|r| match r {
-            Ok(msg) => div().text_color(c.muted).child(msg),
-            Err(e) => div()
-                .text_color(c.danger)
-                .font_weight(FontWeight::MEDIUM)
-                .child(e),
-        });
+        let note = state.note.clone().map(|r| outcome(r, &t));
         let offered = matches!(state.left, Remote::Loaded(Some(_)));
         let label = if state.busy {
             "Making…"

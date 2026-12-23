@@ -197,7 +197,7 @@ fn not_told_line(
     })
 }
 
-fn tone_color(tone: Tone, c: &crate::theme::ThemeColors) -> gpui::Hsla {
+pub(crate) fn tone_color(tone: Tone, c: &crate::theme::ThemeColors) -> gpui::Hsla {
     match tone {
         Tone::Good => c.success,
         Tone::Quiet => c.muted,
@@ -257,7 +257,11 @@ pub(crate) fn call_line(here: bool, state: CallState, channel: &str) -> CallLine
 
 /// What the voice bar says instead while your microphone isn't in this device's call: you
 /// hear the others, and they don't hear you, whatever the mute button shows.
-fn microphone_line(here: bool, call: CallState, microphone: MicrophoneState) -> Option<CallLine> {
+pub(crate) fn microphone_line(
+    here: bool,
+    call: CallState,
+    microphone: MicrophoneState,
+) -> Option<CallLine> {
     if !here || call != CallState::Connected {
         return None;
     }
@@ -449,6 +453,7 @@ impl Shell {
                         .into_any_element(),
                 )
             }
+            Face::OnCard(user) => self.render_lit_card_face(user, cx),
             Face::Yours => self.render_my_lit_face(cx),
         }
     }

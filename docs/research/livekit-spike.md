@@ -434,6 +434,26 @@ Its numbers are in [docs/benchmarks/voice.md](../benchmarks/voice.md).
 Not done: impairment on what participants send, ICE over TCP or TURN, a real network,
 more than five people, CPU and bandwidth per person.
 
+## 12. A connection that takes nothing new any more (2026-12-23)
+
+Twice a test on a busy machine never heard a microphone again after it was put right or
+after a reconnect. The SDK (0.13) can get there by itself. When the server takes part in
+"fast publish", as ours does, the SDK queues its offers, and there are two short moments,
+just as an answer comes in, when one asked for is noted down for a task that has already
+ended. No other task is ever started, so nothing new is offered in that connection again:
+what's sent already goes on, and a new microphone, camera or share never gets out, though
+the SDK counts it as published.
+
+- **Measured:** with one thread held up for 3 ms in that moment, in a copy of the SDK, it
+  got stuck 5 times in 104. Publishing again didn't help, a full reconnect did. Left
+  alone it didn't happen in 1,000: it takes a machine that stops the thread just then.
+- **Not known:** whether that is what those two tests met. It fits all that they logged.
+- **What the app does** (`crates/media-livekit/src/call/fresh_start.rs`): a microphone
+  without a line to the server is published once more, and if that has none either, the app
+  reconnects in full. Not while it's muted, and at most three times in a row, after 0, 10
+  and 30 s. A camera or a share stuck with it comes back too; one stuck by itself, with a
+  microphone that works, isn't noticed yet.
+
 ## Recommendation for slice 3 (audio)
 
 1. **Use `PlatformAudio`** for microphone and speakers. Processing, device lists and
