@@ -76,7 +76,8 @@ the session in the OS keychain and opens straight into the chat on later launche
 password. Your username is made from the name; **Change** beside it picks another.
 Signing out revokes the session and deletes this device's data, all but the server's
 address: the sign-in screen starts with the last server used and lists the others under
-the arrow in its field, where **Forget** removes one. A device whose session is
+the arrow in its field, where **Forget** removes one, with
+anything a session that ran out left here. A device whose session is
 revoked elsewhere does the same and returns to sign-in. **Settings** open with ⌘, (Ctrl+,
 elsewhere) and have a search box; ⌘K finds channels, people and actions.
 

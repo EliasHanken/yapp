@@ -9,6 +9,7 @@
 //! and comes first where one was used on this computer. The server starts as the last one
 //! used, with the others at its field's end (`server_field`).
 
+mod attempt;
 mod code_step;
 mod joining;
 mod passkey_step;
@@ -44,6 +45,7 @@ use crate::ui::focus::reachable;
 use crate::ui::icon_button::IconButton;
 use crate::ui::menu::ContextMenu;
 use crate::ui::problem::problem;
+use attempt::{Attempt, Unclaimed};
 use joining::Joining;
 
 /// A window lower than this has its lines closer together.
@@ -99,6 +101,15 @@ enum Done {
     SignedUp(SignedUp),
 }
 
+impl Done {
+    fn client(&self) -> &ClientHandle {
+        match self {
+            Done::SignedIn(client) => client,
+            Done::SignedUp(new) => &new.client,
+        }
+    }
+}
+
 pub struct SignIn {
     theme: Theme,
     rt: tokio::runtime::Handle,
@@ -141,6 +152,10 @@ pub struct SignIn {
     follow_up: Option<AppInvite>,
     error: Option<String>,
     busy: bool,
+    /// What's on its way, and to which server.
+    attempt: Option<Attempt>,
+    /// The server the two-step code is for: the one that took the password (`Mode::Code`).
+    code_for: Option<Url>,
     focus: FocusHandle,
     _subs: Vec<Subscription>,
     _task: Option<Task<()>>,
@@ -186,12 +201,12 @@ impl SignIn {
             // A pasted link names its server: fill it in. Not when the link names the
             // inviter's own computer and a server that isn't this one is already given:
             // that link was made on the server's machine, and the code is what counts (#91).
-            cx.subscribe(&invite, |this, invite, _: &Changed, cx| {
+            cx.subscribe_in(&invite, window, |this, invite, _: &Changed, window, cx| {
                 let pasted = invite.read(cx).text().to_owned();
                 if let Some(server) = yapp_protocol::invite::parse(&pasted).and_then(|l| l.server)
                     && keeps_link_server(&server, this.server.read(cx).text())
                 {
-                    this.server.update(cx, |s, cx| s.set_text(server, cx));
+                    this.set_server(server, window, cx);
                 }
                 this.invite_changed(cx);
             }),
@@ -264,6 +279,8 @@ impl SignIn {
             follow_up: None,
             error: None,
             busy: false,
+            attempt: None,
+            code_for: None,
             focus: cx.focus_handle(),
             _subs: subs,
             _task: None,
@@ -334,8 +351,7 @@ impl SignIn {
     /// said plainly, then the sign-up form with the invite, or (for the usual server
     /// only) signing in, after which it's asked about again ([`Self::take_follow_up`]).
     pub fn use_invite(&mut self, fill: &FormFill, window: &mut Window, cx: &mut Context<Self>) {
-        self.server
-            .update(cx, |i, cx| i.set_text(fill.server.clone(), cx));
+        self.set_server(fill.server.clone(), window, cx);
         if fill.clear_username {
             self.username.update(cx, |i, cx| i.clear(window, cx));
         }
@@ -369,6 +385,7 @@ impl SignIn {
     }
 
     fn set_mode(&mut self, mode: Mode, window: &mut Window, cx: &mut Context<Self>) {
+        self.give_up();
         if self.mode == Mode::Code {
             self.end_code_step(window, cx);
         }
@@ -390,10 +407,11 @@ impl SignIn {
         cx.notify();
     }
 
-    /// The password was right: ask for the two-step code, holding the password (in its
-    /// field, not shown) until this step ends.
-    fn ask_code(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    /// The password was right at `server`: ask for the two-step code, holding the password
+    /// (in its field, not shown) until this step ends. Both go to that server only.
+    fn ask_code(&mut self, server: Url, window: &mut Window, cx: &mut Context<Self>) {
         self.mode = Mode::Code;
+        self.code_for = Some(server);
         self.error = None;
         self.notice = None;
         self.code.update(cx, |i, cx| i.clear(window, cx));
@@ -405,9 +423,21 @@ impl SignIn {
 
     /// The code step is over: the password it held and the code are forgotten.
     fn end_code_step(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.code_for = None;
+        self.forget_secrets(window, cx);
+    }
+
+    /// Empty every field that holds one.
+    fn forget_secrets(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.show_password(false, cx);
-        self.password.update(cx, |i, cx| i.clear(window, cx));
-        self.code.update(cx, |i, cx| i.clear(window, cx));
+        for input in [
+            &self.password,
+            &self.confirm,
+            &self.recovery_code,
+            &self.code,
+        ] {
+            input.update(cx, |i, cx| i.clear(window, cx));
+        }
     }
 
     /// Show the password as typed, or as dots.
@@ -473,6 +503,26 @@ impl SignIn {
         server_address::read(self.server.read(cx).text())
     }
 
+    /// The server this step is about: the field's, or with the code, the one that took the
+    /// password.
+    fn server_here(&self, cx: &App) -> Result<Url, NotAnAddress> {
+        match &self.code_for {
+            Some(server) => Ok(server.clone()),
+            None => self.server_typed(cx),
+        }
+    }
+
+    /// Put `server` in its field for the person: picked, or from a link. What they typed
+    /// for another one isn't for this one. (Typing in the field themselves, they see both.)
+    fn set_server(&mut self, server: String, window: &mut Window, cx: &mut Context<Self>) {
+        let before = self.server_typed(cx).ok();
+        self.server.update(cx, |s, cx| s.set_text(server, cx));
+        if self.server_typed(cx).ok() != before {
+            self.give_up();
+            self.forget_secrets(window, cx);
+        }
+    }
+
     /// What to connect to `server` with.
     fn config_for(&self, server: Url) -> ClientConfig {
         self.servers.config(server)
@@ -488,7 +538,7 @@ impl SignIn {
         if self.passkey_first(cx) {
             return self.start_passkey(window, cx);
         }
-        let server = match self.server_typed(cx) {
+        let server = match self.server_here(cx) {
             Ok(server) => server,
             Err(why) => return self.fail(why.to_string(), cx),
         };
@@ -504,7 +554,7 @@ impl SignIn {
                 self.rt.spawn(async move {
                     ClientHandle::login(config, &username, &password, None)
                         .await
-                        .map(Done::SignedIn)
+                        .map(|client| Unclaimed::new(Done::SignedIn(client)))
                 })
             }
             Mode::Code => {
@@ -514,7 +564,7 @@ impl SignIn {
                 self.rt.spawn(async move {
                     ClientHandle::login(config, &username, &password, Some(&code))
                         .await
-                        .map(Done::SignedIn)
+                        .map(|client| Unclaimed::new(Done::SignedIn(client)))
                 })
             }
             Mode::Recover => {
@@ -530,7 +580,7 @@ impl SignIn {
                 self.rt.spawn(async move {
                     ClientHandle::recover(config, &username, &code, &password)
                         .await
-                        .map(Done::SignedIn)
+                        .map(|client| Unclaimed::new(Done::SignedIn(client)))
                 })
             }
             Mode::Register => {
@@ -561,16 +611,16 @@ impl SignIn {
                     };
                     ClientHandle::register(config, account)
                         .await
-                        .map(Done::SignedUp)
+                        .map(|new| Unclaimed::new(Done::SignedUp(new)))
                 })
             }
         };
-        self.busy = true;
+        self.sent(server.clone(), job.abort_handle());
         self.error = None;
         self.passkeys_elsewhere = None;
         let step = self.mode.step();
         self._task = Some(cx.spawn_in(window, async move |this, cx| {
-            let result = match job.await {
+            let result = match job.await.map(|r| r.map(Unclaimed::take)) {
                 Ok(r) => r.map_err(|e| code_step::after_failure(step, &e, &address(&server))),
                 Err(e) => {
                     let why = format!("Signing in stopped unexpectedly: {e}");
@@ -596,10 +646,13 @@ impl SignIn {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.busy = false;
+        let server = self.answered();
+        if let Ok(done) = &result {
+            // Now, not once the recovery codes are read: the app may be quit there.
+            self.servers.signed_in(done.client());
+        }
         match result {
             Ok(Done::SignedIn(client)) => {
-                self.recovery_code.update(cx, |i, cx| i.clear(window, cx));
                 self.end_code_step(window, cx);
                 cx.emit(SignedIn::new(client))
             }
@@ -631,7 +684,11 @@ impl SignIn {
                     }
                 }
             }
-            Err(code_step::Failed::AskCode) => self.ask_code(window, cx),
+            Err(code_step::Failed::AskCode) => {
+                if let Some(server) = server {
+                    self.ask_code(server, window, cx)
+                }
+            }
             Err(code_step::Failed::AnotherUsername(e)) => {
                 self.change_username(window, cx);
                 self.error = Some(e);

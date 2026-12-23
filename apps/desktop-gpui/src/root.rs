@@ -294,9 +294,6 @@ impl Root {
             if let Some(invite) = view.update(cx, |v, _| v.take_follow_up()) {
                 this.pending.push_back(invite);
             }
-            if let Some(servers) = &this.servers {
-                servers.signed_in(&e.client);
-            }
             this.signed_in(e.client.clone(), e.codes_put_off, window, cx)
         });
         self.screen = Screen::SignIn { view, _sub: sub };

@@ -720,3 +720,233 @@ fn every_way_in_fits_the_smallest_window(cx: &mut TestAppContext) {
     });
     fits(&mut s, "with what went wrong");
 }
+
+/// An account with two-step sign-in, on a server with passkeys.
+fn with_two_step(path: &str) -> (u16, String) {
+    match path {
+        "/v1/sessions" => {
+            let code = r#"{"error":{"code":"two_factor_required","message":"code"}}"#;
+            (401, code.into())
+        }
+        _ => with_passkeys(path),
+    }
+}
+
+/// Another server on this computer, and what it was asked.
+fn another_server(s: &Screen<'_>) -> (String, AllAsked) {
+    let listener = (s.rt.block_on(TcpListener::bind("127.0.0.1:0"))).expect("a port");
+    let server = format!("http://{}", listener.local_addr().expect("an address"));
+    let asked = AllAsked::default();
+    let keep = asked.clone();
+    s.rt.spawn(serve(listener, move |asked: Asked| {
+        let said = with_two_step(&asked.path);
+        (keep.lock().expect("a lock")).push((asked.path, asked.body));
+        std::future::ready(said)
+    }));
+    (server, asked)
+}
+
+/// How many times each was asked to sign someone in.
+fn sign_ins(asked: &AllAsked) -> usize {
+    let asked = asked.lock().expect("a lock");
+    asked
+        .iter()
+        .filter(|(path, _)| path == "/v1/sessions")
+        .count()
+}
+
+/// What the form holds of the password, its repeat, the recovery code and the code.
+fn secrets(s: &mut Screen<'_>) -> Vec<String> {
+    (s.form).read_with(s.cx, |form, cx| {
+        [
+            &form.password,
+            &form.confirm,
+            &form.recovery_code,
+            &form.code,
+        ]
+        .map(|input| input.read(cx).text().to_owned())
+        .into()
+    })
+}
+
+type Change = Box<dyn FnOnce(&mut SignIn, &mut gpui::Window, &mut gpui::Context<SignIn>)>;
+
+/// The form changed as something other than the person's typing does it.
+fn on_form(
+    s: &mut Screen<'_>,
+    change: impl FnOnce(&mut SignIn, &mut gpui::Window, &mut gpui::Context<SignIn>),
+) {
+    let form = s.form.clone();
+    (s.cx).update(|window, cx| form.update(cx, |form, cx| change(form, window, cx)));
+    s.cx.run_until_parked();
+}
+
+#[gpui::test]
+fn the_code_goes_to_the_server_that_took_the_password(cx: &mut TestAppContext) {
+    let mut s = open(cx, with_two_step);
+    let (other, others) = another_server(&s);
+    let host = s.host.clone();
+    signing_in_at(&mut s, &host);
+    s.cx.simulate_keystrokes("enter");
+    assert!(s.until_it_says("Two-step sign-in"));
+    assert!(s.says(&format!("on {host}")), "which one it is");
+    // Whatever the field, which isn't shown here, says by now.
+    on_form(&mut s, |form, _, cx| {
+        form.server
+            .update(cx, |input, cx| input.set_text(other, cx))
+    });
+    assert!(s.says(&format!("on {host}")));
+    s.cx.simulate_input("123456");
+    let asked = s.asked.clone();
+    assert!(run_jobs_until(&s.rt, s.cx, |_| sign_ins(&asked) == 2));
+    s.cx.executor().advance_clock(Duration::from_secs(1));
+    run_jobs(&s.rt, s.cx);
+    assert_eq!(*others.lock().expect("a lock"), []);
+}
+
+/// Typing another server while the first is still asked: that one's answer is nobody's.
+#[gpui::test]
+fn a_server_typed_while_signing_in_drops_the_first(cx: &mut TestAppContext) {
+    let mut s = open(cx, with_two_step);
+    let (other, others) = another_server(&s);
+    let host = s.host.clone();
+    signing_in_at(&mut s, &host);
+    s.cx.simulate_keystrokes("enter shift-tab shift-tab cmd-a");
+    assert!(s.form.read_with(s.cx, |form, _| form.busy));
+    s.cx.simulate_input(&other);
+    assert!(!s.form.read_with(s.cx, |form, _| form.busy));
+    run_jobs(&s.rt, s.cx);
+    assert_eq!(s.fields(), ["Server", "Username", "Password"]);
+    assert!(s.tree().with_role("Alert").is_empty());
+    assert_eq!(sign_ins(&others), 0, "nor goes the password on by itself");
+    // Both in view, and typed by the same hands: a mistyped address costs no password.
+    assert_eq!(secrets(&mut s)[0], "correct horse");
+}
+
+/// The same address said another way is no other server.
+#[gpui::test]
+fn the_same_server_typed_again_goes_on(cx: &mut TestAppContext) {
+    let mut s = open(cx, with_two_step);
+    let host = s.host.clone();
+    signing_in_at(&mut s, &host);
+    s.cx.simulate_keystrokes("enter shift-tab shift-tab end");
+    s.cx.simulate_input("/");
+    assert!(s.until_it_says("Two-step sign-in"));
+}
+
+/// Going on to another form gives it up too.
+#[gpui::test]
+fn joining_instead_drops_a_sign_in_on_its_way(cx: &mut TestAppContext) {
+    let mut s = open(cx, with_two_step);
+    let host = s.host.clone();
+    signing_in_at(&mut s, &host);
+    s.cx.simulate_keystrokes("enter");
+    s.press("Have an invite? Create an account");
+    run_jobs(&s.rt, s.cx);
+    assert_eq!(s.fields(), [LINK]);
+    assert!(!s.form.read_with(s.cx, |form, _| form.busy));
+}
+
+/// Picked from the list, forgotten, from an invite, or the address passkeys work at.
+#[gpui::test]
+fn another_server_put_in_the_field_starts_with_nothing_typed(cx: &mut TestAppContext) {
+    let mut s = open_after(cx, with_two_step, None, |known, host| {
+        used(known, "https://old.example.org");
+        used(known, &format!("http://{host}"));
+    });
+    let here: url::Url = format!("http://{}", s.host).parse().expect("an address");
+    let old: url::Url = "https://old.example.org".parse().expect("an address");
+    let link = "https://old.example.org/i/yapp_i_abcdefghijkl";
+    let invite = yapp_protocol::invite::AppInvite {
+        origin: "https://old.example.org".into(),
+        host: "old.example.org".into(),
+        code: "yapp_i_abcdefghijkl".into(),
+    };
+    let fill = crate::invite_offer::form_fill(&invite, true, false, None).expect("a form");
+    let ways: [(&str, Change); 4] = [
+        (
+            "an invite",
+            Box::new(move |form, window, cx| form.use_invite(&fill, window, cx)),
+        ),
+        (
+            "a pasted link",
+            Box::new(move |form, _, cx| {
+                form.invite.update(cx, |input, cx| input.set_text(link, cx))
+            }),
+        ),
+        (
+            "the list",
+            Box::new(move |form, window, cx| form.use_server(&old, window, cx)),
+        ),
+        (
+            "Forget",
+            Box::new(move |form, window, cx| form.forget_server(&here, window, cx)),
+        ),
+    ];
+    let start = format!("http://{}", s.host);
+    for (way, go) in ways {
+        on_form(&mut s, |form, window, cx| {
+            form.set_mode(super::Mode::SignIn, window, cx);
+            form.invite.update(cx, |input, cx| input.clear(window, cx));
+            form.server
+                .update(cx, |input, cx| input.set_text(start.clone(), cx));
+        });
+        on_form(&mut s, |form, window, cx| {
+            form.username
+                .update(cx, |input, cx| input.set_text("ida", cx));
+            for input in [&form.password, &form.confirm, &form.recovery_code] {
+                input.update(cx, |input, cx| input.set_text("correct horse", cx));
+            }
+            form.submit(window, cx);
+        });
+        assert!(s.form.read_with(s.cx, |form, _| form.busy), "{way}");
+        on_form(&mut s, go);
+        assert_eq!(server_typed(&mut s), "https://old.example.org", "{way}");
+        assert_eq!(secrets(&mut s), ["", "", "", ""], "{way}");
+        assert!(!s.form.read_with(s.cx, |form, _| form.busy), "{way}");
+    }
+}
+
+/// Picking the server that's already there costs nothing.
+#[gpui::test]
+fn the_same_server_picked_keeps_what_was_typed(cx: &mut TestAppContext) {
+    let mut s = open_after(cx, board_games, None, |known, _| {
+        used(known, "https://chat.example.org");
+    });
+    let server = "https://chat.example.org".parse().expect("an address");
+    on_form(&mut s, |form, window, cx| {
+        (form.password).update(cx, |input, cx| input.set_text("correct horse", cx));
+        form.use_server(&server, window, cx)
+    });
+    assert_eq!(secrets(&mut s)[0], "correct horse");
+}
+
+/// Whoever quits at the recovery codes has an account there all the same.
+#[gpui::test]
+fn a_new_accounts_server_is_kept_before_its_codes_are_read(cx: &mut TestAppContext) {
+    let mut s = open(cx, |path| match path {
+        "/v1/accounts" => (
+            201,
+            r#"{"token":"made-up","expires_at":"2099-01-01T00:00:00Z",
+                "user":{"id":"01890a5d-ac96-774b-bcce-b302099a8057","username":"ida",
+                        "display_name":"Ida"},
+                "recovery_codes":{"batch":"01890a5d-ac96-774b-bcce-b302099a8058",
+                                  "recovery_codes":["yapp_r_made_up"]}}"#
+                .into(),
+        ),
+        _ => board_games(path),
+    });
+    s.paste_the_link();
+    assert!(s.until_it_says(NAME));
+    s.cx.simulate_input("Ida");
+    s.cx.simulate_keystrokes("tab");
+    s.cx.simulate_input("correct horse");
+    s.cx.simulate_keystrokes("enter");
+    let form = s.form.clone();
+    assert!(run_jobs_until(&s.rt, s.cx, |cx| {
+        form.read_with(cx, |form, _| form.codes.is_some())
+    }));
+    let kept = KnownServers::in_dir(s.dir.path()).list();
+    let kept: Vec<_> = kept.iter().map(|k| k.address.to_string()).collect();
+    assert_eq!(kept, [format!("http://{}/", s.host)]);
+}

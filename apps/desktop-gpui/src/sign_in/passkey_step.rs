@@ -12,7 +12,8 @@ use gpui::{
 use tokio::task::JoinHandle;
 use url::Url;
 use yapp_client_core::passkeys::PasskeySignIn;
-use yapp_client_core::{ClientError, ClientHandle, server_address};
+use yapp_client_core::server_address::{self, NotAnAddress};
+use yapp_client_core::{ClientError, ClientHandle};
 
 use super::{Done, Mode, SignIn, address};
 use crate::errors;
@@ -34,7 +35,7 @@ const USE_ADDRESS: &str = "Use that address";
 type Finishing = JoinHandle<Result<ClientHandle, ClientError>>;
 
 impl SignIn {
-    /// Ask the server in the form whether passkeys can sign in there. Asked when the form
+    /// Ask the server this step is about whether passkeys can sign in there. Asked when the form
     /// opens, when typing the address stops and it reads as whole, and when its field is
     /// left. Only while signing in: joining asks an invite's server nothing before you go
     /// on.
@@ -42,7 +43,7 @@ impl SignIn {
         if !self.may_use_passkey() {
             return;
         }
-        let Ok(server) = self.server_typed(cx) else {
+        let Ok(server) = self.server_here(cx) else {
             return;
         };
         if self.passkeys_at.as_ref() == Some(&server) {
@@ -63,10 +64,11 @@ impl SignIn {
     }
 
     /// The server's field changed: what another server said no longer counts, and this one
-    /// is asked once typing stops.
+    /// is asked once typing stops. Nor does what's still on its way to that one.
     pub(super) fn server_changed(&mut self, cx: &mut Context<Self>) {
+        self.give_up_elsewhere(cx);
         self._asking = None;
-        if !self.is_typed(self.passkeys_at.as_ref(), cx) {
+        if !self.is_here(self.passkeys_at.as_ref(), cx) {
             self.passkeys_at = None;
         }
         self._typing = Some(cx.spawn(async move |this, cx| {
@@ -84,10 +86,10 @@ impl SignIn {
         matches!(self.mode, Mode::SignIn | Mode::Code)
     }
 
-    /// Whether the server in the form is the one that said yes. It says so to everyone: a
+    /// Whether the server this step is about is the one that said yes. It says so to everyone: a
     /// button here tells nothing about an account.
     fn offers_passkeys(&self, cx: &App) -> bool {
-        self.may_use_passkey() && self.is_typed(self.passkeys_at.as_ref(), cx)
+        self.may_use_passkey() && self.is_here(self.passkeys_at.as_ref(), cx)
     }
 
     /// The button, where the server offers it: as wide as Sign in beside it, or under the
@@ -100,9 +102,11 @@ impl SignIn {
                 .debug_selector(|| "sign-in-passkey".to_owned())
                 .when(!instead, |d| d.flex_1())
                 .on_click(cx.listener(|this, _, window, cx| {
-                    // From the code step: the password it holds is forgotten first.
+                    // From the code step: that step's server, and the password it holds is
+                    // forgotten first.
+                    let server = this.server_here(cx);
                     this.back_to_password(window, cx);
-                    this.start_passkey(window, cx)
+                    this.start_passkey_at(server, window, cx)
                 }))
                 .into_any_element()
         })
@@ -149,32 +153,39 @@ impl SignIn {
             .into_any_element()
     }
 
-    /// Whether the form's field names `server`.
-    fn is_typed(&self, server: Option<&Url>, cx: &App) -> bool {
-        server.is_some() && self.server_typed(cx).ok().as_ref() == server
+    /// Whether this step is about `server`.
+    fn is_here(&self, server: Option<&Url>, cx: &App) -> bool {
+        server.is_some() && self.server_here(cx).ok().as_ref() == server
     }
 
     /// The button: get a page, open it, and wait for what it hands back.
     pub(super) fn start_passkey(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.start_passkey_at(self.server_here(cx), window, cx)
+    }
+
+    fn start_passkey_at(
+        &mut self,
+        server: Result<Url, NotAnAddress>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if self.busy {
             return;
         }
-        let server = match self.server_typed(cx) {
+        let server = match server {
             Ok(server) => server,
             Err(why) => return self.fail(why.to_string(), cx),
         };
         let config = self.config_for(server.clone());
-        self.busy = true;
         self.error = None;
         self.passkeys_elsewhere = None;
         let start = self.rt.spawn(ClientHandle::start_passkey_sign_in(config));
+        self.sent(server.clone(), start.abort_handle());
         self._task = Some(cx.spawn_in(window, async move |this, cx| {
             let started = joined(start.await);
             let finishing = this.update_in(cx, |this, window, cx| {
-                this.busy = false;
+                this.answered();
                 match started? {
-                    // They went on to another form meanwhile.
-                    Ok(_) if this.mode != Mode::SignIn => None,
                     Ok(signing_in) => Some(this.wait_for_passkey(signing_in, window, cx)),
                     Err(e) => {
                         this.passkey_not_started(e, server.clone(), window, cx);
@@ -227,7 +238,7 @@ impl SignIn {
             return;
         };
         self.error = None;
-        self.server.update(cx, |s, cx| s.set_text(address(&at), cx));
+        self.set_server(address(&at), window, cx);
         window.focus(&self.server.focus_handle(cx), cx);
         self.ask_for_passkeys(cx);
         cx.notify();
@@ -239,7 +250,7 @@ impl SignIn {
         cx: &mut Context<Self>,
     ) -> Option<impl IntoElement> {
         let (asked, _) = self.passkeys_elsewhere.as_ref()?;
-        let shown = self.mode == Mode::SignIn && self.is_typed(Some(asked), cx);
+        let shown = self.mode == Mode::SignIn && self.is_here(Some(asked), cx);
         shown.then(|| {
             button::secondary_button("use-passkeys-address", USE_ADDRESS, &self.theme)
                 .on_click(cx.listener(|this, _, window, cx| this.use_passkeys_address(window, cx)))
