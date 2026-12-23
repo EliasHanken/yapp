@@ -12,16 +12,19 @@ use gpui::{Div, InteractiveElement as _, MouseButton, Stateful, StatefulInteract
 /// click presses without moving focus (unless nothing in the window had focus, when the
 /// control takes it). Use it instead of `.tab_stop(true)` on anything a user can press.
 pub fn reachable(control: Stateful<Div>) -> Stateful<Div> {
-    control
-        .focusable()
-        .tab_stop(true)
-        .on_mouse_down(MouseButton::Left, |_, window, cx| {
-            // GPUI moves focus on mouse down unless the default is prevented. This runs
-            // before that, for this control and every focusable element around it.
-            if window.focused(cx).is_some() {
-                window.prevent_default();
-            }
-        })
+    keeps_focus(control.focusable().tab_stop(true))
+}
+
+/// A click on `el`, or on something in it that takes no focus itself, leaves focus where it
+/// was (unless nothing in the window had it).
+pub fn keeps_focus(el: Stateful<Div>) -> Stateful<Div> {
+    el.on_mouse_down(MouseButton::Left, |_, window, cx| {
+        // GPUI moves focus on mouse down unless the default is prevented. This runs
+        // before that, for this element and every focusable one around it.
+        if window.focused(cx).is_some() {
+            window.prevent_default();
+        }
+    })
 }
 
 #[cfg(test)]

@@ -88,6 +88,7 @@ mod image_zoom;
 mod in_browser;
 mod invite_offer;
 mod keeping_out;
+mod keys;
 mod leaving;
 mod lifecycle;
 mod link_card;
@@ -129,6 +130,8 @@ mod profile_editor;
 mod push_to_talk;
 mod quick_capture;
 mod quitting;
+#[cfg(test)]
+mod reach_tests;
 mod reactions;
 mod recovery_sheet;
 mod reminders;
@@ -308,6 +311,7 @@ fn main() {
         call_controls::bind_keys(cx);
         message_row::bind_keys(cx);
         tabbing::bind_keys(cx);
+        keys::bind_keys(cx);
         terminal_screen::bind_keys(cx);
         quick_capture::bind_keys(cx);
         install_quick_capture(cx);

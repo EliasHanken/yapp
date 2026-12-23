@@ -34,7 +34,7 @@ actions!(
 );
 
 /// The message list's own context: the keys work while it has focus.
-pub(super) const LIST_CONTEXT: &str = "MessageList";
+pub(crate) const LIST_CONTEXT: &str = "MessageList";
 
 pub fn bind_keys(cx: &mut App) {
     let context = Some(LIST_CONTEXT);
@@ -172,7 +172,7 @@ impl Shell {
     }
 
     /// The tools on `row`'s bar in `pane`.
-    fn tools_on(&self, pane: ComposeTarget, row: &MessageView) -> Vec<Tool> {
+    pub(super) fn tools_on(&self, pane: ComposeTarget, row: &MessageView) -> Vec<Tool> {
         let can = self.row_actions_for(pane, row);
         let saved = row.id.is_some_and(|m| self.is_saved(m));
         let pinned = match (self.channel, row.id) {

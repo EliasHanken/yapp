@@ -1,0 +1,232 @@
+//! The picker with the keys only: GIFs, emoji and stickers.
+
+use gpui::TestAppContext;
+use yapp_domain::Role;
+
+use super::{EmojiPicker, Kind};
+use crate::a11y_tree;
+use crate::composer::ComposeTarget;
+use crate::gif_shelf::testing::gif;
+use crate::shell::ModalKind;
+use crate::shell_fixture::{Opened, open, workspace};
+
+/// #general with the caret in its message box.
+fn writing(cx: &mut TestAppContext) -> Opened<'_> {
+    let home = workspace("Home", Role::Owner, &["general"]);
+    let mut o = open(cx, vec![home], vec![]);
+    o.shell(|s, window, cx| s.focus_composer(window, cx));
+    o
+}
+
+/// The open picker.
+fn picker(o: &mut Opened<'_>) -> gpui::Entity<EmojiPicker> {
+    o.shell(|s, _, _| s.modal_view(ModalKind::Emoji))
+        .expect("the picker is open")
+}
+
+/// The picker on `kind`, over the message box.
+fn picking(cx: &mut TestAppContext, kind: Kind) -> Opened<'_> {
+    let mut o = writing(cx);
+    o.shell(|s, window, cx| {
+        let target = super::EmojiTarget::Composer(ComposeTarget::Channel);
+        s.open_picker(target, kind, window, cx)
+    });
+    o
+}
+
+/// The picker on GIFs that have arrived, the third under the first and the fourth under
+/// the second.
+fn picking_gifs(cx: &mut TestAppContext) -> Opened<'_> {
+    let mut o = picking(cx, Kind::Gifs);
+    let shelf = picker(&mut o).read_with(o.cx, |p, _| p.gifs.clone().expect("GIFs"));
+    let found = ["Cat", "Dog", "Owl", "Fox"].map(|name| gif(name, 100, 100));
+    shelf.update(o.cx, |s, cx| s.pretend_found(found.to_vec(), None, cx));
+    o.cx.run_until_parked();
+    o
+}
+
+/// What the keys are on: the lit one of a grid, else what has focus.
+fn on(o: &mut Opened<'_>) -> String {
+    let tree = a11y_tree::tree(o.cx);
+    let key = tree.active.or(tree.focus);
+    let node = tree
+        .nodes
+        .into_iter()
+        .find(|n| Some(&n.key) == key.as_ref());
+    node.and_then(|n| n.label.or(n.placeholder))
+        .unwrap_or_default()
+}
+
+/// What the keys are on after each of `keys`.
+fn walk(o: &mut Opened<'_>, keys: &[&str]) -> Vec<String> {
+    (keys.iter())
+        .map(|key| {
+            o.cx.simulate_keystrokes(key);
+            on(o)
+        })
+        .collect()
+}
+
+/// The GIF waiting above the message box.
+fn drafted(o: &mut Opened<'_>) -> Option<String> {
+    o.shell(|s, _, _| {
+        s.draft_gif(ComposeTarget::Channel)
+            .map(|d| d.gif.title.clone())
+    })
+}
+
+#[gpui::test]
+fn arrows_walk_the_gifs_by_where_they_are(cx: &mut TestAppContext) {
+    let mut o = picking_gifs(cx);
+    assert_eq!(
+        walk(&mut o, &["down", "right", "down", "left", "up"]),
+        ["Cat", "Dog", "Fox", "Owl", "Cat"]
+    );
+    assert_eq!(walk(&mut o, &["end", "home"]), ["Fox", "Cat"]);
+    walk(&mut o, &["up"]);
+    let searching = o.shell(|s, window, cx| {
+        let picker = s.modal_view::<EmojiPicker>(ModalKind::Emoji).unwrap();
+        gpui::Focusable::focus_handle(picker.read(cx), cx).is_focused(window)
+    });
+    assert!(searching, "up from the first row is the search box");
+}
+
+#[gpui::test]
+fn enter_puts_the_gif_in_the_message_and_the_keys_with_it(cx: &mut TestAppContext) {
+    let mut o = picking_gifs(cx);
+    walk(&mut o, &["down", "right"]);
+    o.press("enter");
+    assert_eq!(drafted(&mut o).as_deref(), Some("Dog"));
+    let writing = o.shell(|s, window, cx| {
+        !s.has_modal()
+            && gpui::Focusable::focus_handle(s.composer.input.read(cx), cx).is_focused(window)
+    });
+    assert!(writing, "back in the message box, to write under it");
+}
+
+#[gpui::test]
+fn command_s_stars_the_gif_and_takes_the_star_back(cx: &mut TestAppContext) {
+    let mut o = picking_gifs(cx);
+    walk(&mut o, &["down", "cmd-s"]);
+    let starred = |o: &mut Opened<'_>| {
+        o.shell(|s, _, cx| s.gif_library.read(cx).favorites().first().cloned())
+            .map(|g| g.title)
+    };
+    assert_eq!(starred(&mut o).as_deref(), Some("Cat"));
+    assert_eq!(on(&mut o), "Cat, starred", "and the keys stay on it");
+    walk(&mut o, &["ctrl-s"]);
+    assert_eq!(starred(&mut o), None);
+}
+
+#[gpui::test]
+fn a_letter_in_the_grid_goes_on_searching(cx: &mut TestAppContext) {
+    let mut o = picking_gifs(cx);
+    walk(&mut o, &["down", "p", "a"]);
+    let shelf = picker(&mut o).read_with(o.cx, |p, _| p.gifs.clone().expect("GIFs"));
+    let typed = shelf.read_with(o.cx, |s, cx| s.search_text(cx));
+    assert_eq!(typed, "pa");
+}
+
+#[gpui::test]
+fn tab_goes_round_in_the_picker_and_stops_once_at_the_grid(cx: &mut TestAppContext) {
+    let mut o = picking_gifs(cx);
+    let round = walk(&mut o, &["tab"; 12]);
+    for stop in ["Trending", "Favorites", "Recent", "Cat", "All", "GIFs"] {
+        let times = round.iter().filter(|l| *l == stop).count();
+        assert!(times >= 1, "{stop} in {round:?}");
+    }
+    assert!(!round.iter().any(|l| l == "Dog"), "one stop: {round:?}");
+    assert!(o.shell(|s, _, _| s.modal_is(ModalKind::Emoji)));
+}
+
+#[gpui::test]
+fn the_kinds_have_numbers_while_it_is_open(cx: &mut TestAppContext) {
+    let mut o = picking_gifs(cx);
+    for (keys, name) in [
+        ("cmd-1", "Emoji and stickers"),
+        ("ctrl-2", "Emoji"),
+        ("cmd-3", "Stickers"),
+        ("ctrl-4", "GIFs"),
+    ] {
+        walk(&mut o, &[keys]);
+        assert!(
+            a11y_tree::tree(o.cx).has("Dialog", name),
+            "{keys} is {name}"
+        );
+    }
+}
+
+#[gpui::test]
+fn emoji_go_nine_to_a_row(cx: &mut TestAppContext) {
+    let mut o = picking(cx, Kind::Emoji);
+    let first = walk(&mut o, &["down"]).remove(0);
+    let ninth_on = walk(&mut o, &["right"; 8]).pop();
+    walk(&mut o, &["home", "down"]);
+    let below = on(&mut o);
+    let at = |name: &str| {
+        let group = super::emoji::in_group(super::Group::SmileysAndEmotion);
+        group.map(|e| e.name()).position(|n| n == name)
+    };
+    assert_eq!(at(&first), Some(0));
+    assert_eq!(ninth_on.and_then(|n| at(&n)), Some(8));
+    assert_eq!(at(&below), Some(9));
+    o.press("enter");
+    let written = o.shell(|s, _, cx| s.composer.input.read(cx).text().to_owned());
+    assert!(!written.is_empty(), "it's in the message");
+}
+
+#[gpui::test]
+fn the_grid_scrolls_to_what_the_keys_are_on(cx: &mut TestAppContext) {
+    let mut o = picking(cx, Kind::Emoji);
+    walk(&mut o, &["down", "end"]);
+    let picker = picker(&mut o);
+    let hidden = picker.read_with(o.cx, |p, _| p.grid.hidden());
+    assert!(!hidden, "the last emoji is in view");
+    walk(&mut o, &["home"]);
+    assert!(!picker.read_with(o.cx, |p, _| p.grid.hidden()));
+}
+
+#[gpui::test]
+fn stickers_go_from_shelf_to_shelf_and_enter_sends(cx: &mut TestAppContext) {
+    let mut o = picking(cx, Kind::Stickers);
+    let shelves = picker(&mut o).read_with(o.cx, |p, _| p.stickers.clone().expect("stickers"));
+    shelves.update(o.cx, |s, cx| {
+        s.pretend_stickers(&[&["Hi", "Bye"], &["Mine"]], cx)
+    });
+    o.cx.run_until_parked();
+    assert_eq!(
+        walk(&mut o, &["down", "right", "down", "up"]),
+        ["Hi", "Bye", "Mine", "Hi"]
+    );
+    o.press("enter");
+    assert!(!o.shell(|s, _, _| s.has_modal()), "sent, and closed");
+}
+
+#[gpui::test]
+fn command_shift_g_opens_the_gifs_and_closes_them(cx: &mut TestAppContext) {
+    for keys in ["cmd-shift-g", "ctrl-shift-g"] {
+        let mut o = writing(cx);
+        o.cx.simulate_keystrokes(keys);
+        assert!(a11y_tree::tree(o.cx).has("Dialog", "GIFs"), "{keys}");
+        o.cx.simulate_keystrokes(keys);
+        assert!(!o.shell(|s, _, _| s.has_modal()), "{keys} again");
+    }
+}
+
+#[gpui::test]
+fn command_enter_sends_the_gif_with_whats_written(cx: &mut TestAppContext) {
+    let mut o = picking_gifs(cx);
+    o.shell(|s, _, cx| {
+        s.composer
+            .input
+            .update(cx, |input, cx| input.set_text("look", cx))
+    });
+    assert_eq!(o.shell(|s, _, _| s.composer_notice.clone()), None);
+    walk(&mut o, &["down", "cmd-enter"]);
+    assert!(!o.shell(|s, _, _| s.has_modal()));
+    // Offline here, so it says it wasn't sent, and both are in the message still.
+    assert!(o.until(|s| s.composer_notice.is_some()));
+    assert_eq!(drafted(&mut o).as_deref(), Some("Cat"));
+    let written = o.shell(|s, _, cx| s.composer.input.read(cx).text().to_owned());
+    assert_eq!(written, "look");
+}

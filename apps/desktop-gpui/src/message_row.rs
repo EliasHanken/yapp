@@ -22,9 +22,9 @@ use yapp_protocol::forward::ForwardedDto;
 use yapp_protocol::interactions::ComponentDto;
 
 pub(crate) use cursor::RowCursor;
-pub(crate) use keyboard::{COMPOSER_KIND, FocusRows, keys_hint};
+pub(crate) use keyboard::{COMPOSER_KIND, FocusRows, ReactAgain, keys_hint};
 pub(crate) use model::RowActions;
-pub(crate) use toolbar::RowMenu;
+pub(crate) use toolbar::{LIST_CONTEXT, RowMenu};
 
 pub fn bind_keys(cx: &mut gpui::App) {
     toolbar::bind_keys(cx);

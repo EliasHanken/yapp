@@ -221,7 +221,7 @@ impl Shell {
     }
 
     /// The newest message in `target` that a reply can answer (one the server has).
-    fn newest_answerable(
+    pub(crate) fn newest_answerable(
         &mut self,
         target: ComposeTarget,
     ) -> Option<yapp_client_core::cache::MessageView> {

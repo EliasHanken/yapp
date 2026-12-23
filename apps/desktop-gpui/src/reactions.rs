@@ -209,6 +209,28 @@ impl Shell {
         cx.notify();
     }
 
+    /// `.` on `row`: your last reaction, or taken back if it has that from you. The quick
+    /// emoji while there's none to repeat, or it's another workspace's own.
+    pub(crate) fn react_again(&mut self, row: &MessageView, cx: &mut Context<Self>) {
+        let known = |emoji: &ReactionEmoji| match emoji.custom_name() {
+            Some(name) => {
+                (self.emoji_here()).is_some_and(|e| e.by_name.contains_key(name.as_str()))
+            }
+            None => true,
+        };
+        let again = self.last_reaction.clone().filter(known);
+        match (again, self.channel, row.id) {
+            (Some(emoji), Some(channel), Some(message)) => {
+                let had = row.reactions.iter().any(|r| r.me && r.emoji == emoji);
+                self.react(channel, message, emoji, !had, cx);
+            }
+            _ => {
+                self.reacting = Some(row.local_id);
+                cx.notify();
+            }
+        }
+    }
+
     pub(crate) fn react(
         &mut self,
         channel: ChannelId,
@@ -217,6 +239,9 @@ impl Shell {
         on: bool,
         cx: &mut Context<Self>,
     ) {
+        if on {
+            self.last_reaction = Some(emoji.clone());
+        }
         let client = self.client.clone();
         let job = self
             .rt

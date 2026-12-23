@@ -10,7 +10,7 @@
 #[cfg(test)]
 mod shell_tests;
 
-use gpui::{Context, ListOffset, Pixels};
+use gpui::{Context, ListOffset, Pixels, Window};
 use yapp_client_core::cache::WorkspaceView;
 use yapp_domain::ChannelId;
 
@@ -57,6 +57,26 @@ impl Shell {
     pub(crate) fn been(&self) -> Vec<ChannelId> {
         let been = self.left_at.been().iter().copied();
         been.filter(|c| Some(*c) != self.channel).collect()
+    }
+
+    /// ⌃Tab: the last place you were, and from there back again. From a page over the
+    /// channel (Activity, Friends), that channel. Not while something covers the window.
+    pub(crate) fn go_to_last_place(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.window_covered() {
+            return cx.propagate();
+        }
+        let under_a_page = self.channel.filter(|_| self.page_open());
+        let there = |c: &ChannelId| self.is_listed(*c);
+        let last = under_a_page.or_else(|| self.been().into_iter().find(there));
+        if let Some(channel) = last {
+            self.go_and_write(window, cx, |this, cx| this.select_channel(channel, cx));
+        }
+    }
+
+    /// Whether `channel` is a channel or conversation of yours still.
+    fn is_listed(&self, channel: ChannelId) -> bool {
+        let mut channels = self.workspaces.iter().flat_map(|w| w.channels.iter());
+        channels.any(|c| c.id == channel) || self.directs.iter().any(|d| d.id == channel)
     }
 
     /// Show or hide the details panel, and keep it so.

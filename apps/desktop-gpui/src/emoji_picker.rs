@@ -1,15 +1,18 @@
 //! The picker (M1.5 slices 2 and 5), for reactions and the composer: search by name or
 //! shortcode, browse by category, your recent emoji first, and a skin tone that sticks.
 //! From the composer it has stickers too: one search box across emoji and stickers, and
-//! tabs (All, Emoji, Stickers) to narrow it. Enter picks the first emoji; Escape closes.
+//! tabs (All, Emoji, Stickers) to narrow it. Enter picks the first emoji; Escape closes;
+//! the arrows walk what's shown (`emoji_picker/keyboard.rs`).
 //! GIFs (M1.5 slice 6) have a tab of their own, with their own search: they come from
 //! the server's GIF provider, and its results are never mixed with anything else.
 
+mod keyboard;
+
 use gpui::{
     App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable, FontWeight,
-    InteractiveElement as _, IntoElement, ParentElement as _, Render, Role, SharedString, Stateful,
-    StatefulInteractiveElement as _, Styled as _, Subscription, Window, div, img,
-    prelude::FluentBuilder as _, px,
+    InteractiveElement as _, IntoElement, ParentElement as _, Render, Role, ScrollHandle,
+    SharedString, Stateful, StatefulInteractiveElement as _, Styled as _, Subscription, Window,
+    div, img, prelude::FluentBuilder as _, px,
 };
 use std::path::PathBuf;
 
@@ -26,7 +29,10 @@ use crate::shell::{ModalKind, Shell};
 use crate::sticker_shelves::{StickerEvent, StickerShelves};
 use crate::text_input::{Cancel, Changed, Submit, TextInput};
 use crate::theme::Theme;
-use crate::ui::focus::reachable;
+use crate::ui::focus::{keeps_focus, reachable};
+use crate::ui::grid::Grid;
+
+pub(crate) use keyboard::{ClosePicker, IntoGrid, PICKER_CONTEXT, PickKind};
 
 /// Search shows at most this many matches.
 const MAX_RESULTS: usize = 80;
@@ -39,10 +45,12 @@ pub enum EmojiEvent {
     Picked(String),
     /// A sticker was picked, to send.
     Sticker(StickerDto),
-    /// A GIF was picked, to send; found by `query` (none from trending).
+    /// A GIF was picked, for the message; found by `query` (none from trending).
     Gif {
         gif: GifDto,
         query: Option<String>,
+        /// Send it at once, not when the message is.
+        send: bool,
     },
     Dismiss,
     /// Ask this before doing it (the shell shows the question).
@@ -104,6 +112,12 @@ pub struct EmojiPicker {
     /// GIFs, when picking for the composer.
     gifs: Option<Entity<GifShelf>>,
     kind: Kind,
+    /// The emoji shown.
+    grid: Grid,
+    /// What the emoji, and the stickers under them, scroll in.
+    scroll: ScrollHandle,
+    /// Around all of it: Tab stays inside.
+    focus: FocusHandle,
     _subs: Vec<Subscription>,
 }
 
@@ -169,10 +183,10 @@ impl EmojiPicker {
             cx.subscribe_in(&input, window, |this, _, _: &Changed, _, cx| {
                 this.update_query(cx)
             }),
-            cx.subscribe_in(&input, window, |this, _, _: &Submit, _, cx| {
-                if this.kind != Kind::Stickers
-                    && let Some(first) = this.results.first().cloned()
-                {
+            cx.subscribe_in(&input, window, |this, _, _: &Submit, window, cx| {
+                if this.kind == Kind::Stickers {
+                    this.enter_grid(&IntoGrid, window, cx);
+                } else if let Some(first) = this.results.first().cloned() {
                     this.pick(first, cx)
                 }
             }),
@@ -180,22 +194,26 @@ impl EmojiPicker {
                 cx.emit(EmojiEvent::Dismiss)
             }),
         ];
+        let scroll = ScrollHandle::new();
         if let Some(stickers) = &stickers {
-            subs.push(cx.subscribe(stickers, |_, _, ev: &StickerEvent, cx| {
-                cx.emit(match ev {
-                    StickerEvent::Picked(sticker) => EmojiEvent::Sticker(sticker.clone()),
-                    StickerEvent::Confirm(confirmation) => {
-                        EmojiEvent::Confirm(confirmation.clone())
-                    }
-                });
-            }));
+            stickers.update(cx, |s, _| s.scrolls_in(scroll.clone()));
+            subs.push(cx.subscribe_in(
+                stickers,
+                window,
+                |this, _, ev: &StickerEvent, window, cx| match ev {
+                    StickerEvent::Picked(sticker) => cx.emit(EmojiEvent::Sticker(sticker.clone())),
+                    StickerEvent::Confirm(ask) => cx.emit(EmojiEvent::Confirm(ask.clone())),
+                    StickerEvent::LeftAbove => this.left_stickers(window, cx),
+                },
+            ));
         }
         if let Some(gifs) = &gifs {
             subs.push(cx.subscribe(gifs, |_, _, ev: &GifEvent, cx| {
                 cx.emit(match ev {
-                    GifEvent::Picked { gif, query } => EmojiEvent::Gif {
+                    GifEvent::Picked { gif, query, send } => EmojiEvent::Gif {
                         gif: gif.clone(),
                         query: query.clone(),
+                        send: *send,
                     },
                     GifEvent::Dismiss => EmojiEvent::Dismiss,
                 })
@@ -221,8 +239,34 @@ impl EmojiPicker {
             },
             stickers,
             gifs,
+            grid: Grid::new(scroll.clone(), cx),
+            scroll,
+            focus: cx.focus_handle(),
             _subs: subs,
         }
+    }
+
+    /// Whether it has something of `kind` to pick from here.
+    fn offers(&self, kind: Kind) -> bool {
+        match kind {
+            Kind::All | Kind::Stickers => self.stickers.is_some(),
+            Kind::Emoji => true,
+            Kind::Gifs => self.gifs.is_some(),
+        }
+    }
+
+    fn searching(&self, cx: &App) -> bool {
+        !self.input.read(cx).text().trim().is_empty()
+    }
+
+    /// The stickers, while they show under the emoji: on their own tab, or while searching
+    /// everything.
+    fn stickers_shown(&self, cx: &App) -> Option<Entity<StickerShelves>> {
+        self.stickers.clone().filter(|s| match self.kind {
+            Kind::Stickers => true,
+            Kind::All => self.searching(cx) && s.read(cx).any_match(),
+            Kind::Emoji | Kind::Gifs => false,
+        })
     }
 
     fn update_query(&mut self, cx: &mut Context<Self>) {
@@ -237,6 +281,7 @@ impl EmojiPicker {
             .into_iter()
             .map(Cell::Standard);
         self.results = custom.chain(standard).take(MAX_RESULTS).collect();
+        self.grid.begin();
         if let Some(stickers) = &self.stickers {
             stickers.update(cx, |s, cx| s.set_query(&query, cx));
         }
@@ -266,8 +311,12 @@ impl EmojiPicker {
         cx.notify();
     }
 
-    fn shown(&self, searching: bool) -> Vec<Cell> {
-        match (searching, self.shelf) {
+    /// The emoji shown now, in order.
+    fn shown(&self, cx: &App) -> Vec<Cell> {
+        if self.kind == Kind::Stickers {
+            return Vec::new();
+        }
+        match (self.searching(cx), self.shelf) {
             (true, _) => self.results.clone(),
             (false, Shelf::Recent) => self.recent.iter().copied().map(Cell::Standard).collect(),
             (false, Shelf::Workspace) => self
@@ -321,6 +370,7 @@ impl EmojiPicker {
                     .child(face)
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.shelf = shelf;
+                        this.grid.begin();
                         cx.notify();
                     }))
             });
@@ -341,22 +391,21 @@ impl EmojiPicker {
     fn render_kinds(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let t = self.theme;
         let c = t.colors;
-        let stickers = self.stickers.is_some();
         let tabs = [
-            (Kind::All, "All", stickers),
-            (Kind::Emoji, "Emoji", true),
-            (Kind::Stickers, "Stickers", stickers),
-            (Kind::Gifs, "GIFs", self.gifs.is_some()),
+            (Kind::All, "All"),
+            (Kind::Emoji, "Emoji"),
+            (Kind::Stickers, "Stickers"),
+            (Kind::Gifs, "GIFs"),
         ]
         .into_iter()
-        .filter(|(_, _, offered)| *offered)
-        .map(|(kind, name, _)| (kind, name))
+        .filter(|(kind, _)| self.offers(*kind))
         .enumerate()
         .map(|(i, (kind, name))| {
             let active = self.kind == kind;
             div()
                 .id(("picker-kind", i))
                 .role(Role::Tab)
+                .aria_label(name)
                 .aria_selected(active)
                 .map(reachable)
                 .px(Theme::space(2))
@@ -370,12 +419,8 @@ impl EmojiPicker {
                 .hover(|s| s.bg(c.hover))
                 .focus_visible(|s| s.border_1().border_color(c.focus_ring))
                 .child(name)
-                .on_click(cx.listener(move |this, _, window, cx| {
-                    this.kind = kind;
-                    // GIFs have their own search box: typing goes where the tab is.
-                    window.focus(&this.focus_handle(cx), cx);
-                    cx.notify();
-                }))
+                // GIFs have their own search box: typing goes where the tab is.
+                .on_click(cx.listener(move |this, _, window, cx| this.show_kind(kind, window, cx)))
         });
         div()
             .id("picker-kinds")
@@ -443,46 +488,57 @@ impl EmojiPicker {
 
 impl EmojiPicker {
     /// The picker's box, whatever it shows.
-    fn frame(&self) -> Stateful<gpui::Div> {
+    fn frame(&self, cx: &mut Context<Self>) -> Stateful<gpui::Div> {
         let c = self.theme.colors;
-        div()
-            .id("emoji-picker")
-            .role(Role::Dialog)
-            .aria_label("Emoji")
-            .w(px(CELL * ROW as f32 + 26.0))
-            .h(px(420.0))
-            .flex()
-            .flex_col()
-            .bg(c.panel)
-            .border_1()
-            .border_color(c.line)
-            .rounded(px(self.theme.radius.md))
-            .shadow_lg()
-            .overflow_hidden()
+        let name = match self.kind {
+            Kind::All => "Emoji and stickers",
+            Kind::Emoji => "Emoji",
+            Kind::Stickers => "Stickers",
+            Kind::Gifs => "GIFs",
+        };
+        let inside = format!("{} {PICKER_CONTEXT}", crate::form::KEY_CONTEXT);
+        // A click between its parts leaves the caret in the search box.
+        keeps_focus(crate::form::trap_focus(
+            div().id("emoji-picker"),
+            &self.focus,
+        ))
+        .key_context(inside.as_str())
+        .on_action(cx.listener(Self::pick_kind))
+        .on_action(cx.listener(Self::enter_grid))
+        .on_action(cx.listener(Self::close))
+        .on_key_down(cx.listener(Self::key_down))
+        .role(Role::Dialog)
+        .aria_label(name)
+        .w(px(CELL * ROW as f32 + 26.0))
+        .h(px(420.0))
+        .flex()
+        .flex_col()
+        .bg(c.panel)
+        .border_1()
+        .border_color(c.line)
+        .rounded(px(self.theme.radius.md))
+        .shadow_lg()
+        .overflow_hidden()
     }
 }
 
 impl Render for EmojiPicker {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = self.theme;
         let c = t.colors;
-        let searching = !self.input.read(cx).text().trim().is_empty();
+        let searching = self.searching(cx);
         let kinds = (self.stickers.is_some() || self.gifs.is_some()).then(|| self.render_kinds(cx));
         if let (Kind::Gifs, Some(gifs)) = (self.kind, self.gifs.clone()) {
-            return self.frame().children(kinds).child(gifs).into_any_element();
+            return self
+                .frame(cx)
+                .children(kinds)
+                .child(gifs)
+                .into_any_element();
         }
-        // Stickers under the emoji: on their own tab, or while searching everything.
-        let stickers = self.stickers.clone().filter(|s| match self.kind {
-            Kind::Stickers => true,
-            Kind::All => searching && s.read(cx).any_match(),
-            Kind::Emoji | Kind::Gifs => false,
-        });
+        let stickers = self.stickers_shown(cx);
         let emoji = self.kind != Kind::Stickers;
-        let shown = if emoji {
-            self.shown(searching)
-        } else {
-            Vec::new()
-        };
+        let shown = self.shown(cx);
+        self.grid.holds(shown.len());
         let heading = match (searching, self.shelf) {
             (true, _) if shown.is_empty() => "No matching emoji".to_owned(),
             (true, _) => "Matches".to_owned(),
@@ -504,11 +560,10 @@ impl Render for EmojiPicker {
                     .child(name.clone())
                     .into_any_element(),
             };
-            div()
+            let el = div()
                 .id(("emoji", i))
                 .role(Role::Button)
                 .aria_label(cell.label())
-                .map(reachable)
                 .size(px(CELL))
                 .flex()
                 .items_center()
@@ -517,13 +572,19 @@ impl Render for EmojiPicker {
                 .text_size(px(22.0))
                 .cursor_pointer()
                 .hover(|s| s.bg(c.hover))
-                .focus_visible(|s| s.border_1().border_color(c.focus_ring))
                 .child(face)
-                .on_click(cx.listener(move |this, _, _, cx| this.pick(cell.clone(), cx)))
+                .on_click(cx.listener(move |this, _, _, cx| this.pick(cell.clone(), cx)));
+            self.grid.cell(i, el, window, &t)
         });
+        let cells: Vec<_> = cells.collect();
+        let grid = (self.grid).frame(
+            div().id("emoji-grid").aria_label("Emoji"),
+            window,
+            cx.listener(Self::grid_key),
+        );
         // The kind tabs come first, where the GIF tab has them too, so switching
         // between kinds doesn't move them or the search box.
-        self.frame()
+        self.frame(cx)
             .children(kinds)
             .child(
                 div()
@@ -552,15 +613,12 @@ impl Render for EmojiPicker {
                     .flex_1()
                     .min_h_0()
                     .overflow_y_scroll()
+                    .track_scroll(&self.scroll)
                     .flex()
                     .flex_col()
                     .when(emoji, |d| {
                         d.child(
-                            div()
-                                .id("emoji-grid")
-                                .role(Role::Grid)
-                                .aria_label("Emoji")
-                                .px(Theme::space(2))
+                            grid.px(Theme::space(2))
                                 .py(Theme::space(1))
                                 .flex()
                                 .flex_wrap()
@@ -628,6 +686,26 @@ impl Shell {
         self.open_picker(target, Kind::Gifs, window, cx);
     }
 
+    /// ⇧⌘G: the GIFs, for where you're writing, or away with them.
+    pub(crate) fn toggle_gifs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(picker) = self.modal_view::<EmojiPicker>(ModalKind::Emoji) {
+            return picker.update(cx, |_, cx| cx.emit(EmojiEvent::Dismiss));
+        }
+        let target = match self.writing_target() {
+            EmojiTarget::Edit => EmojiTarget::Edit,
+            _ => EmojiTarget::Composer(self.writing_in()),
+        };
+        // Only where a message box to put one in is in view.
+        let covered = match self.writing_in() {
+            ComposeTarget::Channel => self.channel_covered(cx),
+            ComposeTarget::Thread => self.window_covered() || self.page_open(),
+        };
+        match self.timeline_of(self.writing_in()) {
+            Some(_) if !covered => self.open_gif_picker_for(target, window, cx),
+            _ => cx.propagate(),
+        }
+    }
+
     fn open_picker(
         &mut self,
         target: EmojiTarget,
@@ -641,12 +719,12 @@ impl Shell {
         // Stickers and GIFs are sent, so only from the composer (a reaction is an emoji).
         let (stickers, gifs) = match target {
             EmojiTarget::Composer(ComposeTarget::Channel) => {
-                (self.sticker_shelves(cx), self.gif_shelf(cx))
+                (self.sticker_shelves(cx), self.gif_shelf(window, cx))
             }
             // A sticker goes into the channel at once; a thread's draft takes GIFs.
-            EmojiTarget::Composer(ComposeTarget::Thread) => (None, self.gif_shelf(cx)),
+            EmojiTarget::Composer(ComposeTarget::Thread) => (None, self.gif_shelf(window, cx)),
             // An edit can't turn a message into a sticker.
-            EmojiTarget::Edit => (None, self.gif_shelf(cx)),
+            EmojiTarget::Edit => (None, self.gif_shelf(window, cx)),
             EmojiTarget::Reaction { .. } => (None, None),
         };
         let (client, rt, theme) = (self.client.clone(), self.rt.clone(), self.theme);
@@ -678,10 +756,15 @@ impl Shell {
                     }
                     EmojiEvent::Picked(picked) => this.emoji_picked(target, picked, cx),
                     EmojiEvent::Sticker(sticker) => this.send_sticker(sticker.clone(), cx),
-                    EmojiEvent::Gif { gif, query } => match target {
+                    EmojiEvent::Gif { gif, query, send } => match target {
                         EmojiTarget::Edit => this.edit_gif_picked(gif.clone(), query.clone(), cx),
                         EmojiTarget::Composer(into) => {
-                            this.put_gif_in_draft(into, gif.clone(), query.clone(), cx)
+                            this.put_gif_in_draft(into, gif.clone(), query.clone(), cx);
+                            // With what's written, as Enter in the message box would. A
+                            // command being filled in isn't a message to send.
+                            if *send && !this.has_form(into) {
+                                this.submit_in(into, false, window, cx);
+                            }
                         }
                         // A reaction's picker offers no GIFs.
                         EmojiTarget::Reaction { .. } => {}
@@ -809,6 +892,9 @@ fn offers_tones(shown: &[Cell]) -> bool {
         .iter()
         .any(|cell| matches!(cell, Cell::Standard(e) if e.skin_tones().is_some()))
 }
+
+#[cfg(test)]
+mod keyboard_tests;
 
 #[cfg(test)]
 mod tests {

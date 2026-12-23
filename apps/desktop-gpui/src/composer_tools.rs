@@ -19,6 +19,7 @@ use crate::command_chip::key_hint;
 use crate::composer::{ComposeTarget, actions_button, send_button};
 use crate::emoji_picker::EmojiTarget;
 use crate::icons::Icon;
+use crate::keys;
 use crate::shell::Shell;
 use crate::theme::Theme;
 use crate::ui::fitting::fitting;
@@ -224,12 +225,12 @@ impl Shell {
                     )),
                 )
                 .children(fun.then(|| {
-                    tool("composer-gif", Icon::Gif, "GIF", None).on_click(cx.listener(
-                        move |this, _, window, cx| {
+                    tool("composer-gif", Icon::Gif, "GIF", Some(keys::GIFS.shown())).on_click(
+                        cx.listener(move |this, _, window, cx| {
                             this.writing_in = target;
                             this.open_gif_picker_for(EmojiTarget::Composer(target), window, cx)
-                        },
-                    ))
+                        }),
+                    )
                 }))
                 .children(fun.then(|| {
                     tool("composer-sticker", Icon::Sticker, "Sticker", None).on_click(cx.listener(
@@ -425,7 +426,11 @@ impl Shell {
                     .icon(Icon::Poll)
                     .hint("/poll"),
             )
-            .item(MenuItem::new(Add::Gif, "GIF").icon(Icon::Gif).hint("/gif"));
+            .item(
+                MenuItem::new(Add::Gif, "GIF")
+                    .icon(Icon::Gif)
+                    .shortcut(keys::GIFS.shown()),
+            );
         // A sticker goes into the channel at once; a thread has none.
         if self.tools_for == ComposeTarget::Channel {
             menu = menu.item(

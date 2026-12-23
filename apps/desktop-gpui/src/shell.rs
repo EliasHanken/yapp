@@ -78,6 +78,10 @@ actions!(
         PrevUnread,
         ToggleInspector,
         CopyMessage,
+        /// ⇧⌘G: the GIFs, for the message being written.
+        OpenGifs,
+        /// ⌃Tab: the channel or conversation you were in before this one.
+        LastPlace,
         OpenSettings,
         /// Undo what the toast showing offers to undo.
         UndoToast,
@@ -372,6 +376,8 @@ pub struct Shell {
     pub(crate) confirming: Option<crate::confirming::Confirming>,
     /// The row (local id) whose quick reactions are open.
     pub(crate) reacting: Option<i64>,
+    /// The emoji you reacted with last, since the app started, for `.` on a message.
+    pub(crate) last_reaction: Option<yapp_domain::ReactionEmoji>,
     /// The row (local id) the pointer is on, and the row whose toolbar it's on (the
     /// toolbar reaches above its row). Together they decide which toolbar is drawn.
     pub(crate) hovered_row: Option<i64>,
@@ -679,6 +685,7 @@ impl Shell {
             hovered_row: None,
             over_toolbar: None,
             reacting: None,
+            last_reaction: None,
             channel_people: HashMap::new(),
             people_fetches: Default::default(),
             nodes: Default::default(),
@@ -1835,7 +1842,7 @@ impl Shell {
         }
     }
 
-    fn new_direct(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn new_direct(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let (rt, client, theme) = (self.rt.clone(), self.client.clone(), self.theme);
         let may = MayFind {
             add_friends: self.friends_shown,
@@ -3085,6 +3092,10 @@ impl Render for Shell {
             .on_action(cx.listener(|this, _: &PrevUnread, window, cx| {
                 this.go_and_write(window, cx, |this, cx| this.step_unread(false, cx))
             }))
+            .on_action(cx.listener(|this, _: &OpenGifs, window, cx| this.toggle_gifs(window, cx)))
+            .on_action(
+                cx.listener(|this, _: &LastPlace, window, cx| this.go_to_last_place(window, cx)),
+            )
             .on_action(cx.listener(|this, a: &SwitchWorkspace, window, cx| {
                 this.go_and_write(window, cx, |this, cx| this.switch_workspace(a.index, cx))
             }))
