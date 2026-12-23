@@ -66,6 +66,8 @@ pub(crate) struct Passkeys {
 
 #[derive(Default)]
 struct Held {
+    /// Whether the server has passkeys; `None` until connected once.
+    offered: Option<bool>,
     /// The list; `None` until read.
     list: Option<Vec<PasskeyDto>>,
     /// The ones the owner knows of; `None` on a device that never read the list.
@@ -156,18 +158,18 @@ fn known_at_first(
 /// After `ready`: note whether the server has passkeys (`has`), and read the list in the
 /// background, since a change made while away wasn't heard.
 pub(crate) fn connected(sh: &Arc<Shared>, has: bool) {
-    sh.server_passkeys.store(has, Ordering::Relaxed);
+    sh.passkeys.held().offered = Some(has);
     if has {
-        fetch_until_held(sh, "passkeys", |sh| async move {
-            sh.refresh_passkeys().await.map(drop)
-        });
+        changed(sh);
     }
 }
 
-/// The server said the list changed: read it again in the background.
+/// The list changed, or may have: read it in the background, again until it's read, so
+/// one added elsewhere is told.
 pub(crate) fn changed(sh: &Arc<Shared>) {
-    let sh = sh.clone();
-    tokio::spawn(async move { sh.passkeys_after_change().await });
+    fetch_until_held(sh, "passkeys", |sh| async move {
+        sh.refresh_passkeys().await.map(drop)
+    });
 }
 
 /// A page a passkey is made or used on: this computer listens for what it hands back.
@@ -205,7 +207,9 @@ impl std::fmt::Debug for PasskeyPage {
 /// `address` if it's one to open for a passkey: https, or this computer's own. Browsers
 /// give passkeys to nothing else, and a server mustn't have the app open what it likes.
 /// Nor is it opened at another address than `server`'s, where its code would be dropped
-/// ([`hand_back`]): the person hears where to go before their passkey is asked for.
+/// ([`hand_back`]): the person hears where to go before their passkey is asked for. What's
+/// returned is the address as it was read, not as it was written: reading leaves out line
+/// breaks and tabs.
 fn page_to_open(address: String, server: &Url) -> Result<String> {
     let opens = |url: &Url| {
         let local = match url.host() {
@@ -226,7 +230,7 @@ fn page_to_open(address: String, server: &Url) -> Result<String> {
             url.join("/")
                 .map_err(|e| ClientError::Server(e.to_string()))?,
         )),
-        Some(_) => Ok(address),
+        Some(url) => Ok(url.into()),
     }
 }
 
@@ -261,15 +265,21 @@ impl ClientHandle {
     /// Whether the server has passkeys (`passkeys.v1`: its operator set a domain for
     /// them), as of the last connection: offer them only then; false until connected once.
     pub fn server_has_passkeys(&self) -> bool {
-        self.shared.server_passkeys.load(Ordering::Relaxed)
+        self.server_said_passkeys() == Some(true)
+    }
+
+    /// The same, with `None` until connected once: whether there are any to lose isn't
+    /// known then.
+    pub fn server_said_passkeys(&self) -> Option<bool> {
+        self.shared.passkeys.held().offered
     }
 
     /// Pretend the last connection said whether the server has them, and `list` was read,
     /// for an app's tests with an offline client.
     #[cfg(feature = "testing")]
     pub fn pretend_passkeys(&self, has: bool, list: Option<Vec<PasskeyDto>>) {
-        self.shared.server_passkeys.store(has, Ordering::Relaxed);
         let mut held = self.shared.passkeys.held();
+        held.offered = Some(has);
         held.known.get_or_insert_default();
         held.list = list;
     }
@@ -426,6 +436,22 @@ mod tests {
         ] {
             let e = page_to_open(not.into(), &server).unwrap_err();
             assert!(matches!(e, ClientError::Server(_)), "{not}: {e:?}");
+        }
+    }
+
+    #[test]
+    fn whats_opened_is_the_address_that_was_checked() {
+        let server = Url::parse("https://chat.example.org").unwrap();
+        for written in [
+            "https://chat.example.org/passkeys/a\r\nb\tc",
+            "\n https://chat.example.org/pass\r\nkeys/abc\t\u{0} ",
+            "https://chat.\texample.org/passkeys/ab\nc",
+        ] {
+            let opened = page_to_open(written.into(), &server).unwrap();
+            assert_eq!(
+                opened, "https://chat.example.org/passkeys/abc",
+                "{written:?}"
+            );
         }
     }
 

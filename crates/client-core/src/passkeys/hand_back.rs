@@ -239,7 +239,10 @@ async fn hear(
     let (status, words) = match request {
         Request::Door => match door.get() {
             Some(door) if (door.may_enter)(stream.peer_addr()?, stream.local_addr()?) => {
-                stream.write_all(send_on(&door.page).as_bytes()).await?;
+                let Some(answer) = send_on(&door.page) else {
+                    return Ok(());
+                };
+                stream.write_all(answer.as_bytes()).await?;
                 return stream.shutdown().await;
             }
             Some(_) => (
@@ -268,12 +271,16 @@ async fn worked(form: Form, codes: &mpsc::Sender<Handed>) -> bool {
     codes.send(Handed { form, worked }).await.is_ok() && said.await.unwrap_or(false)
 }
 
-/// To `page`, an address that was parsed: nothing in it ends a header.
-fn send_on(page: &str) -> String {
-    format!(
-        "HTTP/1.1 303 See Other\r\nLocation: {page}\r\nContent-Length: 0\r\n\
+/// To `page`. `None` for what isn't an address as [`Url`] writes it, visible ASCII only:
+/// a line break in it would end the header.
+fn send_on(page: &str) -> Option<String> {
+    let written = page.bytes().all(|b| b.is_ascii_graphic());
+    written.then(|| {
+        format!(
+            "HTTP/1.1 303 See Other\r\nLocation: {page}\r\nContent-Length: 0\r\n\
          Cache-Control: no-store\r\nReferrer-Policy: no-referrer\r\nConnection: close\r\n\r\n"
-    )
+        )
+    })
 }
 
 fn answer(status: &str, words: &str) -> String {
@@ -492,6 +499,18 @@ mod tests {
             assert_eq!(said.contains(PAGE), theirs, "{said}");
             let status = if theirs { "303" } else { "403" };
             assert!(said.starts_with(&format!("HTTP/1.1 {status}")), "{said}");
+        }
+    }
+
+    #[test]
+    fn nothing_but_an_address_goes_in_an_answer() {
+        let page = "https://chat.example.org/passkeys/abc?a=%0D#b";
+        let said = send_on(page).unwrap();
+        assert!(said.contains(&format!("\r\nLocation: {page}\r\n")));
+        for not in [
+            "\r\nX: y", "\n", "\r", "\t", "\0", " ", "\u{7f}", "\u{85}", "é",
+        ] {
+            assert_eq!(send_on(&format!("{page}{not}")), None, "{not:?}");
         }
     }
 

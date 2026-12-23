@@ -883,12 +883,13 @@ impl SettingsPanel {
             cx.notify();
             return;
         }
-        let Some(keep_passkeys) = self.passkeys.read(cx).kept() else {
-            self.password_result = Some(Err(
-                "Your passkeys are still loading. Try again in a moment.".into(),
-            ));
-            cx.notify();
-            return;
+        let keep_passkeys = match self.passkeys.read(cx).kept() {
+            Ok(keep) => keep,
+            Err(why) => {
+                self.password_result = Some(Err(why.into()));
+                cx.notify();
+                return;
+            }
         };
         self.changing = true;
         self.password_result = None;

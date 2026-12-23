@@ -101,6 +101,10 @@ fn added_note(codes_needed: bool) -> String {
     }
 }
 
+/// Why a password change waits.
+const NOT_CONNECTED: &str = "YAPP is still connecting to the server. Try again in a moment.";
+const STILL_LOADING: &str = "Your passkeys are still loading. Try again in a moment.";
+
 /// What a removed one says.
 const REMOVED: &str = "Removed: it can't sign in any more. Devices it signed in stay signed \
     in: sign out any that aren't yours in Settings › Devices. It's still in your computer's \
@@ -480,20 +484,20 @@ impl PasskeysSection {
         cx.notify();
     }
 
-    /// The passkeys a password change keeps. `None` while the list is still on its way:
-    /// changing it now would remove them all unseen.
-    pub(super) fn kept(&self) -> Option<Vec<PasskeyId>> {
-        if !self.client.server_has_passkeys() {
-            return Some(Vec::new());
+    /// The passkeys a password change keeps, or why it waits: while it isn't known which
+    /// there are, or whether, changing it would remove them all unseen.
+    pub(super) fn kept(&self) -> Result<Vec<PasskeyId>, &'static str> {
+        match self.client.server_said_passkeys() {
+            None => return Err(NOT_CONNECTED),
+            Some(false) => return Ok(Vec::new()),
+            Some(true) => {}
         }
         match &self.list {
-            Remote::Loading => None,
-            Remote::Failed(_) => Some(Vec::new()),
-            Remote::Loaded(list) => Some(
-                (list.iter().map(|p| p.id))
-                    .filter(|id| !self.let_go.contains(id))
-                    .collect(),
-            ),
+            Remote::Loading => Err(STILL_LOADING),
+            Remote::Failed(_) => Ok(Vec::new()),
+            Remote::Loaded(list) => Ok((list.iter().map(|p| p.id))
+                .filter(|id| !self.let_go.contains(id))
+                .collect()),
         }
     }
 }

@@ -232,13 +232,13 @@ fn a_password_change_keeps_the_ticked_ones(cx: &mut TestAppContext) {
         boxes(&mut p),
         [ticked("Desk", "True"), ticked("Blue key", "True")]
     );
-    assert_eq!(p.on(|p, _, _| p.kept()), Some(vec![desk_id, blue_id]));
+    assert_eq!(p.on(|p, _, _| p.kept()), Ok(vec![desk_id, blue_id]));
     p.on(|p, _, cx| p.keep(blue_id, false, cx));
     assert_eq!(
         boxes(&mut p),
         [ticked("Desk", "True"), ticked("Blue key", "False")]
     );
-    assert_eq!(p.on(|p, _, _| p.kept()), Some(vec![desk_id]));
+    assert_eq!(p.on(|p, _, _| p.kept()), Ok(vec![desk_id]));
 }
 
 /// A password change removes every passkey it doesn't name, so one that can't name them
@@ -247,7 +247,7 @@ fn a_password_change_keeps_the_ticked_ones(cx: &mut TestAppContext) {
 fn a_password_change_never_removes_them_unseen(cx: &mut TestAppContext) {
     let mut p = page(cx, vec![passkey("Desk")]);
     p.on(|p, _, _| p.list = Remote::Loading);
-    assert_eq!(p.on(|p, _, _| p.kept()), None);
+    assert_eq!(p.on(|p, _, _| p.kept()), Err(STILL_LOADING));
     p.cx.update(|window, cx| {
         p.panel.update(cx, |panel, cx| {
             for input in panel.fields() {
@@ -260,7 +260,7 @@ fn a_password_change_never_removes_them_unseen(cx: &mut TestAppContext) {
         })
     });
     p.on(|p, _, _| p.list = Remote::Failed("Can't reach the server.".into()));
-    assert_eq!(p.on(|p, _, _| p.kept()), Some(Vec::new()));
+    assert_eq!(p.on(|p, _, _| p.kept()), Ok(Vec::new()));
     let (section, cx) = (p.panel.clone(), &mut *p.cx);
     let warned = cx.update(|_, cx| {
         section.update(cx, |panel, cx| {
@@ -284,6 +284,27 @@ fn a_row_says_when_it_was_added_and_used() {
     assert_eq!(line(Some(now)), "Added 22 Dec 2026 · used today");
     let before = datetime!(2027-01-02 23:00:00 UTC);
     assert_eq!(line(Some(before)), "Added 22 Dec 2026 · used 2 Jan 2027");
+}
+
+/// Before the app has connected since it was opened, it doesn't know whether there are any.
+#[gpui::test]
+fn a_password_change_waits_until_its_known_whether_there_are_any(cx: &mut TestAppContext) {
+    let (panel, cx, _rt, client) = panel(cx, SettingsTab::Account);
+    let change = |cx: &mut VisualTestContext| {
+        cx.update(|window, cx| {
+            panel.update(cx, |panel, cx| {
+                for input in panel.fields() {
+                    input.update(cx, |i, cx| i.set_text("a long password", cx));
+                }
+                panel.change_password(window, cx);
+                (panel.changing, panel.password_result.clone())
+            })
+        })
+    };
+    assert_eq!(change(cx), (false, Some(Err(NOT_CONNECTED.into()))));
+    client.pretend_passkeys(false, None);
+    let kept = cx.update(|_, cx| panel.read(cx).passkeys.read(cx).kept());
+    assert_eq!(kept, Ok(Vec::new()), "a server that has none");
 }
 
 /// A form that opens under the page's edge scrolls up, down to its button.

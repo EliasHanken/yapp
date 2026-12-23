@@ -125,8 +125,6 @@ pub(crate) struct Shared {
     pub(crate) server_welcome: std::sync::atomic::AtomicBool,
     /// Whether it has two-step sign-in (`two_factor.v1`).
     pub(crate) server_two_factor: std::sync::atomic::AtomicBool,
-    /// Whether it has passkeys (`passkeys.v1`).
-    pub(crate) server_passkeys: std::sync::atomic::AtomicBool,
     /// Whether it has incoming webhooks (`webhooks.v1`).
     pub(crate) server_webhooks: std::sync::atomic::AtomicBool,
     /// Whether it has temporary voice rooms (`rooms.v1`).

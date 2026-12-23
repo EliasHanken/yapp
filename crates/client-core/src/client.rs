@@ -793,7 +793,6 @@ impl ClientHandle {
             extras: Default::default(),
             server_welcome: Default::default(),
             server_two_factor: Default::default(),
-            server_passkeys: Default::default(),
             passkeys,
             server_webhooks: Default::default(),
             server_rooms: Default::default(),

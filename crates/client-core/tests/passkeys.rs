@@ -11,6 +11,7 @@ mod authenticator;
 mod support;
 
 use std::net::SocketAddr;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -451,6 +452,8 @@ enum Gives {
 struct OtherServer {
     origin: Url,
     heard: Arc<Mutex<Vec<String>>>,
+    /// Whether it fails to list passkeys.
+    lists_fail: Arc<AtomicBool>,
     _srv: RunningServer,
 }
 
@@ -462,6 +465,7 @@ impl OtherServer {
         let state = AppState::with_config(env.pool.clone(), with_passkeys(&named(&origin)));
         let srv = spawn(state, "127.0.0.1:0".parse().unwrap()).await.unwrap();
         let heard = Arc::<Mutex<Vec<String>>>::default();
+        let lists_fail = Arc::<AtomicBool>::default();
         let answers = Arc::new(Answers {
             gives,
             own: origin.clone(),
@@ -469,6 +473,7 @@ impl OtherServer {
             page: Mutex::default(),
             behind: srv.addr,
             heard: heard.clone(),
+            lists_fail: lists_fail.clone(),
         });
         tokio::spawn(async move {
             while let Ok((stream, _)) = front.accept().await {
@@ -479,13 +484,14 @@ impl OtherServer {
         OtherServer {
             origin,
             heard,
+            lists_fail,
             _srv: srv,
         }
     }
 
     /// An app signed in to it.
-    async fn app(&self, env: &Env) -> ClientHandle {
-        let config = env.config(self.origin.clone(), "app");
+    async fn app(&self, env: &Env, name: &str) -> ClientHandle {
+        let config = env.config(self.origin.clone(), name);
         let app = ClientHandle::login(config, "alice", PW, None)
             .await
             .unwrap();
@@ -511,6 +517,9 @@ impl OtherServer {
     }
 }
 
+/// Where your passkeys are listed.
+const LIST: &str = "/v1/account/passkeys";
+
 struct Answers {
     gives: Gives,
     own: Url,
@@ -519,6 +528,7 @@ struct Answers {
     /// The real server, for all but pages.
     behind: SocketAddr,
     heard: Arc<Mutex<Vec<String>>>,
+    lists_fail: Arc<AtomicBool>,
 }
 
 impl Answers {
@@ -556,6 +566,11 @@ impl Answers {
                     "HTTP/1.1 303 See Other\r\nlocation: {page}\r\ncontent-length: 0\r\n\
                      connection: close\r\n\r\n"
                 )
+            }
+            LIST if self.lists_fail.load(Ordering::SeqCst) => {
+                "HTTP/1.1 503 Service Unavailable\r\ncontent-length: 0\r\n\
+                 connection: close\r\n\r\n"
+                    .into()
             }
             _ => {
                 let mut to = TcpStream::connect(self.behind).await.ok()?;
@@ -602,13 +617,43 @@ impl Answers {
     }
 }
 
+/// The server says once that the list changed: a read that fails then is tried again, or
+/// nobody would hear of the new one.
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn one_added_while_the_list_cant_be_read_is_told_later(pool: PgPool) {
+    let env = env(pool).await;
+    let server = OtherServer::start(&env, Gives::AWayThere).await;
+    let phone = server.app(&env, "phone").await;
+    holds(&phone, 0).await;
+    let desk = env.client("alice").await;
+    back_online(&[&desk]).await;
+    let made = add(&desk).await;
+    let laptop = server.app(&env, "laptop").await;
+    holds(&laptop, 1).await;
+    assert_eq!(phone.passkeys().unwrap(), [], "it heard of no change");
+
+    server.heard.lock().unwrap().clear();
+    server.lists_fail.store(true, Ordering::SeqCst);
+    laptop.rename_passkey(made.id, "Desk").await.unwrap();
+    // The laptop's after its own change, and each one's on hearing of it.
+    let asked = eventually(Duration::from_secs(10), || async {
+        let heard = server.heard.lock().unwrap();
+        let list = format!("GET {LIST} ");
+        heard.iter().filter(|r| r.starts_with(&list)).count() >= 3
+    });
+    assert!(asked.await);
+    server.lists_fail.store(false, Ordering::SeqCst);
+    holds(&phone, 1).await;
+    assert_eq!(phone.take_passkeys_added().len(), 1);
+}
+
 /// T97: a code goes only to the server that gave it, signing in and adding alike. A page
 /// that is openly another server's isn't opened at all.
 #[sqlx::test(migrations = "../../apps/server/migrations")]
 async fn another_servers_page_isnt_opened(pool: PgPool) {
     let env = env(pool).await;
     let other = OtherServer::start(&env, Gives::TheirPage).await;
-    let app = other.app(&env).await;
+    let app = other.app(&env, "app").await;
     let adding = app.start_adding_passkey(PW, None).await.map(drop);
     let signing_in = other.start_signing_in(&env).await.map(drop);
     for e in [adding.unwrap_err(), signing_in.unwrap_err()] {
@@ -643,7 +688,7 @@ async fn its_code_is_sent_nowhere(pool: PgPool, gives: Gives) {
     assert!(page.text().await.unwrap().contains("didn't work"));
     waiting.abort();
 
-    let app = other.app(&env).await;
+    let app = other.app(&env, "app").await;
     let adding = app.start_adding_passkey(PW, None).await.unwrap();
     let added = touch_with(adding.address(), |asked, _| key.sign_in(asked)).await;
     let waiting = tokio::spawn(async move { app.finish_adding_passkey(adding).await });
