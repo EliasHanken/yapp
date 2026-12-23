@@ -155,7 +155,8 @@ the login limit for all, and a network one person signed in from would count as 
   `chat.example.org`. **Choose it once.** A passkey works only with the domain it was made for,
   so after a change nobody's works until they make a new one: they sign in with their password,
   and Settings › Account shows the old one with Add and Remove. The server says at start how
-  many that is. Pick the parent only if everything under it is yours; if another site lives
+  many that is, and with a domain that doesn't fit the address it logs an error and runs
+  without passkeys. Pick the parent only if everything under it is yours; if another site lives
   there, name the server's whole address. Keep the page's
   address out of your proxy's log, as for invites: it's under `/passkeys/`.
 
