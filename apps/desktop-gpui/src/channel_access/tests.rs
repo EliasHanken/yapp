@@ -342,6 +342,85 @@ fn someone_else_was_first(cx: &mut TestAppContext) {
     assert!(page.place.lock().unwrap().access.limits.is_empty());
 }
 
+impl Shown<'_> {
+    /// The page closed and opened again, as Edit channel makes it anew each time.
+    fn opened_again(&mut self, was: Option<Entity<AccessPage>>) -> Entity<AccessPage> {
+        drop(was);
+        self.cx.run_until_parked();
+        let made = self.page.read_with(self.cx, |p, _| {
+            (p.rt.clone(), p.client.clone(), p.theme, p.target.clone())
+        });
+        let (rt, client, theme, target) = made;
+        let page = self.cx.new(|cx| {
+            let mut page = AccessPage::new(rt, client, theme, target, cx);
+            page.reload(cx);
+            page
+        });
+        let here = page.clone();
+        let done =
+            |cx: &mut VisualTestContext| here.read_with(cx, |p, _| p.here.loaded().is_some());
+        assert!(run_jobs_until(&self.rt, self.cx, done));
+        page
+    }
+}
+
+#[gpui::test]
+fn what_isnt_saved_is_there_again_when_the_page_is(cx: &mut TestAppContext) {
+    let mut shown = shown(cx, ChannelMedium::Voice);
+    let host = shown.role("Host");
+    let kept = |page: &Entity<AccessPage>, cx: &VisualTestContext| {
+        page.read_with(cx, |p, _| p.draft.as_ref().map(|c| c.draft.clone()))
+    };
+    let page = shown.opened_again(None);
+    assert!(kept(&page, shown.cx).is_none());
+    page.update(shown.cx, |p, cx| {
+        p.change(|d| d.set_everyone(false), cx);
+        p.change(|d| d.flip(None, host), cx);
+        p.change(|d| d.set_limited(ChannelUse::Speak, true), cx);
+    });
+    let chosen = kept(&page, shown.cx);
+    assert!(chosen.is_some());
+    let page = shown.opened_again(Some(page));
+    assert_eq!(kept(&page, shown.cx), chosen);
+    page.read_with(shown.cx, |p, _| {
+        assert!(
+            p.notice.is_none() && p.voice_unfolded,
+            "it shows what's chosen"
+        );
+    });
+
+    // Someone else changes it while the page is closed.
+    drop(page);
+    shown.place.lock().unwrap().access.version += 1;
+    let page = shown.opened_again(None);
+    assert!(kept(&page, shown.cx).is_none());
+    assert!(page.read_with(shown.cx, |p, _| matches!(&p.notice, Some(Err(_)))));
+
+    // Saved, though the page closed before it heard: nobody else did that.
+    page.update(shown.cx, |p, cx| {
+        p.change(|d| d.set_limited(ChannelUse::Speak, true), cx);
+    });
+    {
+        let mut place = shown.place.lock().unwrap();
+        place.access.version += 1;
+        place.access.limits = vec![LimitedTo {
+            what: ChannelUse::Speak,
+            roles: Vec::new(),
+        }];
+    }
+    let page = shown.opened_again(Some(page));
+    assert!(kept(&page, shown.cx).is_none());
+    assert!(page.read_with(shown.cx, |p, _| p.notice.is_none()));
+
+    // Undone is undone.
+    page.update(shown.cx, |p, cx| {
+        p.change(|d| d.set_everyone(false), cx);
+        p.undo(cx);
+    });
+    let page = shown.opened_again(Some(page));
+    assert!(kept(&page, shown.cx).is_none());
+}
+
 /// Open to all, and closed with people and limits: the keys reach what can be pressed.
 #[gpui::test]
 fn the_page_can_be_walked(cx: &mut TestAppContext) {

@@ -6,11 +6,12 @@
 //! What's changed is kept in [`draft`], how it all looks in `view`, and what everyone in the
 //! channel is told of it in [`words`].
 
+use std::collections::HashMap;
 use std::rc::Rc;
 
 use gpui::{
-    AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable, Subscription, Task,
-    Window,
+    AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable, Global, Subscription,
+    Task, Window,
 };
 use yapp_client_core::{ClientError, ClientHandle, role_rules};
 use yapp_domain::{ChannelId, ChannelMedium, ChannelUse, Level, RoleId, UserId, WorkspaceId};
@@ -49,6 +50,20 @@ pub(crate) enum AccessEvent {
 
 impl EventEmitter<AccessEvent> for AccessPage {}
 
+/// What was chosen on pages that closed before it was saved, by who and which channel, for
+/// this run of the app.
+#[derive(Default)]
+struct Unsaved(HashMap<(UserId, ChannelId), Chosen>);
+
+impl Global for Unsaved {}
+
+/// What's chosen and not saved, and the version of the channel's access it was chosen on.
+#[derive(Clone)]
+struct Chosen {
+    draft: Draft,
+    on: i32,
+}
+
 /// What the server says, fetched together.
 struct Here {
     access: ChannelAccessResponse,
@@ -63,8 +78,8 @@ pub(crate) struct AccessPage {
     client: ClientHandle,
     target: AccessTarget,
     here: Remote<Rc<Here>>,
-    /// What's chosen and not saved.
-    draft: Option<Draft>,
+    /// What's chosen and not saved. Closing the page keeps it ([`Unsaved`]).
+    draft: Option<Chosen>,
     /// The voice room's own cards are shown.
     voice_unfolded: bool,
     add: Entity<TextInput>,
@@ -94,14 +109,23 @@ impl AccessPage {
             input.set_label("Add someone, by name", cx);
             input
         });
-        let subs = vec![cx.subscribe(&add, |_, _, _: &Changed, cx| cx.notify())];
+        let whose = (client.user_id(), target.channel);
+        let subs = vec![
+            cx.subscribe(&add, |_, _, _: &Changed, cx| cx.notify()),
+            cx.on_release(move |this: &mut Self, cx| {
+                if let Some(draft) = this.draft.take() {
+                    cx.default_global::<Unsaved>().0.insert(whose, draft);
+                }
+            }),
+        ];
+        let draft = cx.default_global::<Unsaved>().0.remove(&whose);
         AccessPage {
             theme,
             rt,
             client,
             target,
             here: Remote::Loading,
-            draft: None,
+            draft,
             voice_unfolded: false,
             add,
             notice: None,
@@ -146,21 +170,26 @@ impl AccessPage {
 
     fn arrived(&mut self, mut here: Here) {
         here.people.retain(|m| !m.user.bot);
-        let version = self.here.loaded().map(|h| h.access.version);
-        // Changed by someone else meanwhile: yours was chosen on what no longer holds.
-        if version.is_some_and(|v| v != here.access.version) && self.draft.take().is_some() {
+        // Changed meanwhile: yours was chosen on what no longer holds. Unless that was yours,
+        // saved as the page closed.
+        let is_old = |yours: &mut Chosen| yours.on != here.access.version;
+        if let Some(old) = self.draft.take_if(is_old)
+            && !old.draft.is_saved_in(&here.access)
+        {
             let says = "Someone else changed this meanwhile. Here's how it is now.";
             self.notice = Some(Err(says.into()));
         }
-        let now = Draft::of(&here.access);
+        let now = self.chosen(&here);
         self.voice_unfolded |= draft::VOICE.iter().any(|u| now.limit(*u).is_some());
         self.here = Remote::Loaded(Rc::new(here));
     }
 
     /// What's chosen, saved or not.
     fn chosen(&self, here: &Here) -> Draft {
-        let saved = || Draft::of(&here.access);
-        self.draft.clone().unwrap_or_else(saved)
+        match &self.draft {
+            Some(chosen) => chosen.draft.clone(),
+            None => Draft::of(&here.access),
+        }
     }
 
     fn change(&mut self, change: impl FnOnce(&mut Draft), cx: &mut Context<Self>) {
@@ -169,7 +198,10 @@ impl AccessPage {
         };
         let mut chosen = self.chosen(&here);
         change(&mut chosen);
-        self.draft = (chosen != Draft::of(&here.access)).then_some(chosen);
+        self.draft = (chosen != Draft::of(&here.access)).then_some(Chosen {
+            draft: chosen,
+            on: here.access.version,
+        });
         self.notice = None;
         cx.notify();
     }
@@ -188,7 +220,7 @@ impl AccessPage {
         if self.saving {
             return;
         }
-        let request = draft.request(here.access.version);
+        let request = draft.draft.request(here.access.version);
         let (client, channel) = (self.client.clone(), self.target.channel);
         self.saving = true;
         self.notice = None;
