@@ -135,7 +135,7 @@ The same menu from both. From an icon it acts in that workspace, and you stay wh
 
 | Group | Row | Who | Today |
 |---|---|---|---|
-| Everyday | Catch up ✅ · Mark all as read ✅ | everyone, with something unread | ✅ |
+| Everyday | Catch up ✅ · Mark all as read ✅ | everyone, with something unread | ✅ Catch up only from the name: it goes through everything unread, and takes you there |
 | | Mute the workspace | everyone | to build |
 | | Invite people ✅ · Invite link ✅ | who may invite | ✅ |
 | | New channel ✅ · New voice channel | admins | ✅ text |

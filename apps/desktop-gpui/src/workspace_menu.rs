@@ -1,5 +1,6 @@
 //! A workspace's menu: the open one's from its name over the sidebar (a click, Enter, a
-//! right-click or ⇧F10), any of them from its icon in the rail (a right-click or ⇧F10). Which rows it has, by your role, is plain data ([`actions`]).
+//! right-click or ⇧F10), any of them from its icon in the rail (a right-click or ⇧F10).
+//! Which rows it has, by your role, is plain data ([`actions`]).
 //! Everything in it can also be done elsewhere; this is where people look for it.
 
 use gpui::prelude::FluentBuilder as _;
@@ -21,7 +22,8 @@ use crate::ui::menu::{Menu, MenuEvent, MenuItem, ShowMenu};
 /// Something to do with the workspace, chosen from its menu.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Action {
-    /// What's unread, everywhere, one conversation at a time.
+    /// What's unread, everywhere, one conversation at a time. It takes you there, so only
+    /// the open workspace's name offers it.
     CatchUp,
     MarkRead,
     InvitePeople,
@@ -50,6 +52,7 @@ pub(crate) enum Hangs {
 /// What the menu needs to know about the workspace and you.
 #[derive(Debug, Clone, Copy)]
 struct Facts {
+    from: Hangs,
     standing: Standing,
     /// Something in one of its channels is unread.
     unread: bool,
@@ -71,7 +74,10 @@ fn actions(f: &Facts) -> Vec<Vec<Action>> {
     .filter_map(|(may, action)| may.then_some(action))
     .collect();
     let groups = [
-        f.unread.then_some(vec![CatchUp, MarkRead]),
+        f.unread.then_some(match f.from {
+            Hangs::Name => vec![CatchUp, MarkRead],
+            Hangs::Rail => vec![MarkRead],
+        }),
         (!making.is_empty()).then_some(making),
         Some(match f.welcome {
             true => vec![Members, Welcome],
@@ -116,8 +122,9 @@ fn item(action: Action, f: &Facts) -> MenuItem<Action> {
 }
 
 impl Shell {
-    fn workspace_facts(&self, ws: &WorkspaceView) -> Facts {
+    fn workspace_facts(&self, ws: &WorkspaceView, from: Hangs) -> Facts {
         Facts {
+            from,
             standing: ws.standing,
             unread: ws.channels.iter().any(|c| c.unread > 0),
             reports: self.client.open_reports(ws.id),
@@ -140,7 +147,7 @@ impl Shell {
             return None;
         }
         self.workspace_menu.render(
-            menu(&ws.name, &self.workspace_facts(ws)),
+            menu(&ws.name, &self.workspace_facts(ws, from)),
             |this: &mut Self| &mut this.workspace_menu,
             |this, event, window, cx| this.workspace_menu_chose(event, window, cx),
             &self.theme,
@@ -316,6 +323,7 @@ mod tests {
 
     fn facts(role: Role) -> Facts {
         Facts {
+            from: Hangs::Name,
             standing: Standing::before_roles(role),
             unread: false,
             reports: 0,
@@ -349,6 +357,15 @@ mod tests {
         assert_eq!(
             actions(&f),
             [vec![CatchUp, MarkRead], vec![Members], vec![Leave]]
+        );
+        let from_its_icon = Facts {
+            from: Hangs::Rail,
+            ..f
+        };
+        assert_eq!(
+            actions(&from_its_icon)[0],
+            [MarkRead],
+            "from an icon nothing takes you away"
         );
     }
 

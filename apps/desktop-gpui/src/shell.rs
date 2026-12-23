@@ -1945,12 +1945,13 @@ impl Shell {
             private_channel,
             landing,
         };
+        let id = w.id;
         let (rt, client, theme) = (self.rt.clone(), self.client.clone(), self.theme);
         let panel = cx.new(|cx| MembersPanel::new(rt, client, theme, target, cx));
         let sub = cx.subscribe_in(
             &panel,
             window,
-            |this, _, event: &MembersEvent, window, cx| match event {
+            move |this, _, event: &MembersEvent, window, cx| match event {
                 MembersEvent::Confirm(confirmation) => this.ask(confirmation.clone(), window, cx),
                 MembersEvent::Dismiss => this.close_modal(window, cx),
                 MembersEvent::Left => {
@@ -1968,7 +1969,9 @@ impl Shell {
                 }
                 MembersEvent::OpenWelcome => {
                     this.close_modal(window, cx);
-                    this.open_welcome(window, cx);
+                    if let Some(ix) = this.workspaces.iter().position(|w| w.id == id) {
+                        this.open_welcome_in(ix, window, cx);
+                    }
                 }
                 // As Message and Report do, the panel gives way: the answer is a toast,
                 // which it would cover.
