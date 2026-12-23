@@ -6,7 +6,6 @@
 //! you scrolled away from it. Nothing new is read aloud by itself, as a build's log would
 //! never stop; a screen reader finds each line in view as text.
 
-use std::cell::Cell;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
@@ -24,7 +23,7 @@ use yapp_terminal::wire::Row;
 use yapp_terminal::{Past, State, View};
 
 use crate::icons::{Icon, icon};
-use crate::terminal_grid::{Cells, Grid, paint_row};
+use crate::terminal_grid::{Cells, Cost, Grid, paint_row};
 use crate::theme::Theme;
 use crate::ui::icon_button::{IconButton, icon_button};
 use crate::ui::shortcut;
@@ -45,12 +44,6 @@ actions!(
 );
 
 const KEY_CONTEXT: &str = "TerminalScreen";
-
-/// The longest a drawing waits for its turn.
-const SLOWEST: Duration = Duration::from_secs(1);
-
-/// Time spent painting, counted where that happens.
-type Spent = Rc<Cell<Duration>>;
 
 pub fn bind_keys(cx: &mut App) {
     let context = Some(KEY_CONTEXT);
@@ -166,9 +159,10 @@ fn line(view: &View, ix: usize) -> Option<Line> {
 
 /// How long to wait before the next drawing, `since` after the last one began, which took
 /// `took`. A screen full of colours can take longer to draw than changes are apart, and
-/// someone could send nothing else: it gets at most a quarter of the app's time.
+/// someone could send nothing else: it gets at most a quarter of the app's time, however
+/// long that makes the wait.
 fn breather(took: Duration, since: Duration) -> Option<Duration> {
-    let wait = (took * 4).min(SLOWEST).checked_sub(since)?;
+    let wait = (took * 4).checked_sub(since)?;
     (wait > Duration::ZERO).then_some(wait)
 }
 
@@ -191,9 +185,9 @@ pub(crate) struct TerminalScreen {
     scroll: UniformListScrollHandle,
     /// The room it had for its lines when last drawn, which decides the text's size.
     area: Size<Pixels>,
-    /// When it was last drawn, and how long that took.
+    /// When it was last drawn, and what that cost.
     began: Instant,
-    took: Spent,
+    cost: Rc<Cost>,
     /// Until the next drawing, if that has to wait.
     waits: Option<Task<()>>,
 }
@@ -217,7 +211,7 @@ impl TerminalScreen {
             scroll: UniformListScrollHandle::new(),
             area: size(px(0.0), px(0.0)),
             began: cx.background_executor().now(),
-            took: Spent::default(),
+            cost: Rc::default(),
             waits: None,
         }
     }
@@ -228,7 +222,7 @@ impl TerminalScreen {
             return;
         }
         let since = cx.background_executor().now() - self.began;
-        let Some(wait) = breather(self.took.get(), since) else {
+        let Some(wait) = breather(self.cost.took(), since) else {
             return cx.notify();
         };
         let time = cx.background_executor().timer(wait);
@@ -304,7 +298,7 @@ impl TerminalScreen {
     /// The whole screen, as small as it takes.
     fn render_small(&self, theme: Theme) -> AnyElement {
         let (client, user) = (self.client.clone(), self.user);
-        let took = self.took.clone();
+        let cost = self.cost.clone();
         canvas(
             move |_, _, _| {
                 client.with_terminal(user, |v| (v.size(), v.cursor(), v.screen().to_vec()))
@@ -313,7 +307,6 @@ impl TerminalScreen {
                 let Some((size, cursor, rows)) = seen else {
                     return;
                 };
-                let began = Instant::now();
                 let grid = Grid {
                     cols: usize::from(size[0]),
                     cells: Cells::fitting(size, bounds.size, TINY, window),
@@ -327,9 +320,8 @@ impl TerminalScreen {
                     let cursor = cursor
                         .filter(|[row, _]| usize::from(*row) == i)
                         .map(|[_, col]| usize::from(col));
-                    paint_row(&grid, row, cursor, at, window, cx);
+                    paint_row(&grid, row, cursor, at, &cost, window, cx);
                 }
-                took.set(took.get() + began.elapsed());
             },
         )
         .size_full()
@@ -343,7 +335,7 @@ impl TerminalScreen {
             self.scroll.scroll_to_bottom();
         }
         let (client, user) = (self.client.clone(), self.user);
-        let took = self.took.clone();
+        let cost = self.cost.clone();
         let width = grid.cells.width * grid.cols as f32;
         uniform_list("terminal-lines", seen.lines, move |range, _, _| {
             let lines: Vec<(usize, Option<Line>)> = client
@@ -355,7 +347,7 @@ impl TerminalScreen {
                 match line {
                     Some(Line::Row(row, cursor)) => {
                         let text = row.text();
-                        let took = took.clone();
+                        let cost = cost.clone();
                         place
                             .w(width)
                             // An empty line is nothing to stop at.
@@ -366,9 +358,8 @@ impl TerminalScreen {
                                 canvas(
                                     |_, _, _| {},
                                     move |at, _, window, cx| {
-                                        let began = Instant::now();
-                                        paint_row(&grid, &row, cursor, at.origin, window, cx);
-                                        took.set(took.get() + began.elapsed());
+                                        let to = at.origin;
+                                        paint_row(&grid, &row, cursor, to, &cost, window, cx);
                                     },
                                 )
                                 .size_full(),
@@ -589,7 +580,7 @@ impl TerminalScreen {
 impl Render for TerminalScreen {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.began = cx.background_executor().now();
-        self.took.set(Duration::ZERO);
+        self.cost.start_over();
         match self.place {
             Place::Tile => self.render_tile(window, cx),
             Place::Open | Place::Alone => self.render_open(window, cx),
@@ -638,7 +629,9 @@ mod tests {
         assert_eq!(breather(ms(12), ms(50)), None);
         assert_eq!(breather(ms(60), ms(50)), Some(ms(190)));
         assert_eq!(breather(ms(60), ms(240)), None, "it had its rest");
-        assert_eq!(breather(ms(5_000), ms(0)), Some(SLOWEST));
+        // As it is known at its end, when it already took all of that time.
+        assert_eq!(breather(ms(1_200), ms(1_200)), Some(ms(3_600)));
+        assert_eq!(breather(ms(5_000), ms(5_100)), Some(ms(14_900)));
     }
 
     #[test]

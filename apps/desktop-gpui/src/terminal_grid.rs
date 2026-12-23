@@ -1,6 +1,13 @@
 //! Drawing a shared terminal: cells of the same size, text and colours only. Fonts join
 //! letters, swap in other fonts and draw past their place, so everything is put at its own
-//! column and cut off at its end: what a sharer sends can't spill over the grid.
+//! column and cut off at its end: what a sharer sends can't spill over the grid. Nor can it
+//! hold up the app: only what's in view is drawn, and of ever different characters only so
+//! many ([`Cost`]).
+
+use std::cell::{Cell, RefCell};
+use std::collections::HashSet;
+use std::ops::Range;
+use std::time::{Duration, Instant};
 
 use gpui::{
     App, BorderStyle, Bounds, ContentMask, FontStyle, FontWeight, Hsla, Pixels, Point, Rgba,
@@ -15,6 +22,12 @@ use crate::theme::contrast::{Need, legible_on, ratio};
 
 /// A row's height for each pixel of its text.
 const ROW: f32 = 1.2;
+/// Text smaller than this can't be told apart, so it's drawn as bars.
+const TOLD_APART: f32 = 3.0;
+/// How many different characters, or words of plain letters, one drawing shows: a screen of
+/// Chinese has some hundreds. Each new one is looked up in fonts and drawn, which takes
+/// about 0.1 ms, far longer than drawing it once more.
+const DIFFERENT: usize = 1_500;
 
 /// How big the cells are.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -70,6 +83,39 @@ fn fit(grid: [u16; 2], area: [f32; 2], advance: f32, [least, most]: [f32; 2]) ->
     text.clamp(least, most)
 }
 
+/// What one drawing costs, added up over its rows.
+#[derive(Debug, Default)]
+pub(crate) struct Cost {
+    took: Cell<Duration>,
+    /// What was shown so far, each once: its text, and whether bold and italic.
+    shown: RefCell<HashSet<(String, bool, bool)>>,
+}
+
+impl Cost {
+    /// The next drawing begins.
+    pub(crate) fn start_over(&self) {
+        self.took.set(Duration::ZERO);
+        self.shown.borrow_mut().clear();
+    }
+
+    /// How long its rows took to draw.
+    pub(crate) fn took(&self) -> Duration {
+        self.took.get()
+    }
+
+    /// Whether `piece` is still shown as it is.
+    fn affords(&self, piece: &Piece) -> bool {
+        let marks = piece.look.attrs;
+        let letters = (
+            piece.text.clone(),
+            marks.has(Attrs::BOLD),
+            marks.has(Attrs::ITALIC),
+        );
+        let mut shown = self.shown.borrow_mut();
+        shown.contains(&letters) || (shown.len() < DIFFERENT && shown.insert(letters))
+    }
+}
+
 /// Some of a row that is drawn in one go.
 #[derive(Debug, PartialEq)]
 pub(crate) struct Piece {
@@ -116,6 +162,40 @@ pub(crate) fn pieces(row: &Row, cols: usize) -> Vec<Piece> {
         }
     }
     pieces
+}
+
+/// The columns that `view` shows of a row that begins at `left`.
+fn columns_in(view: Bounds<Pixels>, left: Pixels, cell: Pixels) -> Range<usize> {
+    let column = |x: Pixels| ((x - left) / cell).max(0.0);
+    column(view.left()).floor() as usize..column(view.right()).ceil() as usize
+}
+
+/// The [`pieces`] of `row` that are at least partly in the columns `view`.
+fn pieces_in(view: &Range<usize>, row: &Row, cols: usize) -> Vec<Piece> {
+    let mut pieces = pieces(row, cols);
+    pieces.retain(|p| p.col < view.end && p.col + p.width > view.start);
+    pieces
+}
+
+/// Where the words of `piece` are, as the first column and how many.
+fn words(piece: &Piece) -> Vec<(usize, usize)> {
+    let Some(step) = piece.step else {
+        return match piece.text.trim().is_empty() {
+            true => Vec::new(),
+            false => vec![(piece.col, piece.width)],
+        };
+    };
+    let mut words: Vec<(usize, usize)> = Vec::new();
+    let end = piece.col + piece.width;
+    let cells = (piece.col..end).step_by(step).zip(piece.text.chars());
+    for (col, _) in cells.filter(|(_, c)| *c != ' ') {
+        let width = step.min(end - col);
+        match words.last_mut() {
+            Some((from, long)) if *from + *long == col => *long += width,
+            _ => words.push((col, width)),
+        }
+    }
+    words
 }
 
 /// The sixteen colours programs name by number: ours, in the order they are numbered.
@@ -178,22 +258,26 @@ pub(crate) struct Grid {
     pub theme: Theme,
 }
 
-/// Draws `row` from `at`, with the cursor on column `cursor`.
+/// Draws what is in view of `row` from `at`, with the cursor on column `cursor`, and adds
+/// what that takes to `cost`.
 pub(crate) fn paint_row(
     grid: &Grid,
     row: &Row,
     cursor: Option<usize>,
     at: Point<Pixels>,
+    cost: &Cost,
     window: &mut Window,
     cx: &mut App,
 ) {
+    let began = Instant::now();
     let Grid { cols, cells, theme } = *grid;
     let theme = &theme;
     let place = |col: usize, width: usize| Bounds {
         origin: point(at.x + cells.width * col as f32, at.y),
         size: size(cells.width * width as f32, cells.height),
     };
-    let pieces = pieces(row, cols);
+    let view = columns_in(window.content_mask().bounds, at.x, cells.width);
+    let pieces = pieces_in(&view, row, cols);
     for piece in &pieces {
         if let (_, Some(paper)) = colors(piece.look, theme) {
             window.paint_quad(fill(place(piece.col, piece.width), paper));
@@ -206,6 +290,15 @@ pub(crate) fn paint_row(
             continue;
         }
         let (ink, _) = colors(piece.look, theme);
+        if cells.text < px(TOLD_APART) || !cost.affords(&piece) {
+            for (col, width) in words(&piece) {
+                let mut bar = place(col, width);
+                bar.origin.y += cells.height * 0.3;
+                bar.size.height = cells.height * 0.4;
+                window.paint_quad(fill(bar, ink.opacity(0.6)));
+            }
+            continue;
+        }
         let mut font = font(MONO);
         if marks.has(Attrs::BOLD) {
             font.weight = FontWeight::BOLD;
@@ -253,6 +346,7 @@ pub(crate) fn paint_row(
         window.paint_quad(fill(bounds, theme.colors.accent.opacity(0.35)));
         window.paint_quad(outline(bounds, theme.colors.accent, BorderStyle::Solid));
     }
+    cost.took.set(cost.took.get() + began.elapsed());
 }
 
 #[cfg(test)]
@@ -318,6 +412,58 @@ mod tests {
         assert_eq!(ends(4), Some(4));
         assert_eq!(ends(11), Some(11), "half of a wide one");
         assert_eq!(ends(80), Some(16));
+    }
+
+    #[test]
+    fn only_the_columns_in_view_are_drawn() {
+        let view = |left, right| {
+            let across = size(px(right - left), px(50.0));
+            columns_in(
+                Bounds::new(point(px(left), px(0.0)), across),
+                px(-100.0),
+                px(5.0),
+            )
+        };
+        assert_eq!(view(0.0, 50.0), 20..30);
+        assert_eq!(view(2.0, 51.0), 20..31, "those cut off, too");
+        assert_eq!(view(-500.0, -200.0), 0..0);
+        let far = row(vec![
+            run("plain", Attrs::default()),
+            run(&"日".repeat(200), Attrs::WIDE),
+        ]);
+        let drawn = pieces_in(&(20..30), &far, 405);
+        let places: Vec<_> = drawn.iter().map(|p| p.col).collect();
+        assert_eq!(places, [19, 21, 23, 25, 27, 29]);
+        assert_eq!(pieces_in(&(3..4), &far, 405)[0].text, "plain");
+    }
+
+    #[test]
+    fn ever_different_characters_are_shown_up_to_a_number() {
+        let cost = Cost::default();
+        let shown = |from: u32, attrs| {
+            let all = (from..from + 5_000).filter_map(char::from_u32);
+            let row = row(vec![run(&all.collect::<String>(), attrs)]);
+            let pieces = pieces(&row, 5_000);
+            pieces.iter().filter(|p| cost.affords(p)).count()
+        };
+        assert_eq!(shown(0x4e00, Attrs::default()), DIFFERENT);
+        assert_eq!(shown(0x4e00, Attrs::default()), DIFFERENT, "the same again");
+        assert_eq!(shown(0x7000, Attrs::default()), 0);
+        assert_eq!(shown(0x4e00, Attrs::BOLD), 0, "drawn anew when bold");
+        cost.start_over();
+        assert_eq!(shown(0x7000, Attrs::default()), DIFFERENT);
+    }
+
+    #[test]
+    fn a_bar_stands_for_each_word() {
+        let bars = |text, attrs| {
+            let row = row(vec![run("ab", Attrs::BOLD), run(text, attrs)]);
+            let pieces = pieces(&row, 80);
+            pieces[1..].iter().flat_map(words).collect::<Vec<_>>()
+        };
+        assert_eq!(bars(" cargo  test ", Attrs::default()), [(3, 5), (10, 4)]);
+        assert_eq!(bars("日 本", Attrs::WIDE), [(2, 2), (6, 2)]);
+        assert_eq!(bars("   ", Attrs::default()), []);
     }
 
     #[test]
