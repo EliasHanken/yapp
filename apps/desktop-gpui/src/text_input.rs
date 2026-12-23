@@ -4,7 +4,8 @@
 //! (Copyright Zed Industries, Inc., Apache-2.0). Changes from the example:
 //! - optional multi-line mode ([`TextInput::multiline`]): text wraps to the width,
 //!   Shift+Enter inserts a line break, Up/Down move between rows, pasted line breaks
-//!   are kept, and the input grows up to a row limit and then scrolls to the cursor;
+//!   are kept, and the input grows up to a row limit and then scrolls: to the cursor as it
+//!   moves, and with the wheel;
 //! - Enter emits [`Submit`], Escape emits [`Cancel`], edits emit [`Changed`], moving the
 //!   caret or selection without editing emits [`CaretMoved`];
 //! - while a list is open over it ([`TextInput::set_list_open`]), ↑ ↓ Home End and Enter
@@ -37,11 +38,12 @@ use gpui::{
 use unicode_segmentation::*;
 
 mod a11y;
+mod scrolling;
 
 use crate::text_layout::{
     LaidLine, Layout, MeasureKey, TextMetrics, block_quad, lay_out, runs_for, selection_quads,
 };
-use crate::text_model::{BULLET, Mask, line_for_offset, line_starts, normalize_pasted, reveal};
+use crate::text_model::{BULLET, Mask, line_for_offset, line_starts, normalize_pasted};
 use yapp_client_core::composer::ListKey;
 use yapp_client_core::format::{self, Format};
 
@@ -226,6 +228,8 @@ pub struct TextInput {
     masked: bool,
     max_rows: usize,
     scroll_y: Pixels,
+    /// `None` to bring the caret into view at the next frame (see `scrolling.rs`).
+    revealed: Option<scrolling::Revealed>,
     /// Pasting images or files emits [`PastedFiles`] instead of inserting text.
     accepts_files: bool,
     /// What assistive technology calls the field; its placeholder when `None`.
@@ -472,6 +476,7 @@ impl TextInput {
     fn move_to(&mut self, offset: usize, window: &Window, cx: &mut Context<Self>) {
         self.selected_range = offset..offset;
         self.selection_reversed = false;
+        self.revealed = None;
         window.notify_text_selection_changed(&self.focus_handle);
         cx.emit(CaretMoved);
         cx.notify()
@@ -520,6 +525,7 @@ impl TextInput {
             self.selection_reversed = !self.selection_reversed;
             self.selected_range = self.selected_range.end..self.selected_range.start;
         }
+        self.revealed = None;
         window.notify_text_selection_changed(&self.focus_handle);
         cx.emit(CaretMoved);
         cx.notify()
@@ -587,6 +593,7 @@ impl TextInput {
         self.last_bounds = None;
         self.is_selecting = false;
         self.scroll_y = px(0.);
+        self.revealed = None;
         window.notify_text_input_changed(&self.focus_handle);
         cx.notify();
     }
@@ -614,6 +621,7 @@ impl TextInput {
             masked: false,
             max_rows: 1,
             scroll_y: px(0.),
+            revealed: None,
             accepts_files: false,
             label: None,
             a11y_runs: Default::default(),
@@ -752,7 +760,7 @@ impl TextInput {
         }
         let (layout, bounds) = (self.last_layout.as_ref()?, self.last_bounds?);
         let at = layout.position_for(self.shown(self.selected_range.start));
-        let y = (at.y - self.scroll_y).max(px(0.));
+        let y = (at.y - self.scroll_y).min(bounds.size.height).max(px(0.));
         Some(point(bounds.left() + at.x, bounds.top() + y))
     }
 
@@ -1248,16 +1256,15 @@ impl Element for TextElement {
             _ => Vec::new(),
         };
 
-        // Keep the cursor in view when the text is taller than the input.
         let cursor_pos = layout.position_for(cursor);
-        let scroll = reveal(
-            f32::from(input.scroll_y),
-            f32::from(cursor_pos.y),
-            f32::from(cursor_pos.y + line_height),
-            f32::from(bounds.size.height),
-        );
-        let scroll = px(scroll.min(f32::from((content_height - bounds.size.height).max(px(0.)))));
-        self.input.update(cx, |input, _| input.scroll_y = scroll);
+        let now = scrolling::Revealed {
+            caret: cursor,
+            text: input.content.clone(),
+            size: bounds.size,
+        };
+        let scroll = self.input.update(cx, |input, _| {
+            input.scroll_to_show(now, cursor_pos.y, line_height, content_height)
+        });
         let origin = point(bounds.left(), bounds.top() - scroll);
 
         let blocks = (block_rows.into_iter())
@@ -1427,6 +1434,7 @@ impl Render for TextInput {
             .on_mouse_up(MouseButton::Left, cx.listener(Self::on_mouse_up))
             .on_mouse_up_out(MouseButton::Left, cx.listener(Self::on_mouse_up))
             .on_mouse_move(cx.listener(Self::on_mouse_move))
+            .on_scroll(cx.listener(Self::on_scroll))
             .on_action(cx.listener(Self::enter))
             .on_action(cx.listener(Self::send_now))
             .on_action(cx.listener(Self::tab))
@@ -1701,7 +1709,7 @@ mod tests {
     }
 
     /// A formatted multi-line input holding `text`, focused, its caret at the end.
-    fn message_input<'a>(
+    pub(super) fn message_input<'a>(
         cx: &'a mut TestAppContext,
         text: &'static str,
     ) -> (Entity<TextInput>, &'a mut gpui::VisualTestContext) {

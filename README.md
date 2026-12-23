@@ -8,9 +8,11 @@ from server to pixels: an [axum](https://github.com/tokio-rs/axum) server on Pos
 portable client core with an offline cache, and a desktop app on
 [GPUI](https://www.gpui.rs).
 
-**Status: pre-alpha.** Chat with threads, voice, cameras, screen sharing and bots work, and
-test builds are out for Windows and Linux. See [the roadmap](docs/roadmap.md). Nothing here is production-ready: don't expose a server from this
-repository to the internet.
+**Status: pre-alpha.** We use it ourselves every day, and test builds are out for Windows and
+Linux. It will have flaws: don't run it where a security flaw would hurt anyone
+([SECURITY.md](SECURITY.md)). What comes next is in [the roadmap](docs/roadmap.md).
+
+**Want to help?** [CONTRIBUTING.md](CONTRIBUTING.md) is the way in.
 
 ## Install
 
@@ -20,7 +22,7 @@ repository to the internet.
 irm https://raw.githubusercontent.com/EliasHanken/yapp/main/install.ps1 | iex
 ```
 
-**Mac** (Apple silicon, from version 0.0.4) **and Linux** (from version 0.0.3):
+**Mac** (Apple silicon) **and Linux** (x86-64):
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/EliasHanken/yapp/main/install.sh | sh
@@ -28,97 +30,88 @@ curl -fsSL https://raw.githubusercontent.com/EliasHanken/yapp/main/install.sh | 
 
 Then sign in with a server address and an invite from someone on that server. Both lines
 install for your user only, without an administrator, and check the download's SHA-256. The
-Mac app is signed and checked by Apple; the builds for Windows aren't signed yet. You can read the scripts first
-([install.ps1](install.ps1), [install.sh](install.sh)), or take a file from
-[the releases](https://github.com/EliasHanken/yapp/releases).
+Mac app is signed and checked by Apple; the builds for Windows aren't signed yet. You can
+read the scripts first ([install.ps1](install.ps1), [install.sh](install.sh)), or take a file
+from [the releases](https://github.com/EliasHanken/yapp/releases).
 
 **To update,** run the same line again. YAPP also looks for updates by itself every six
 hours and offers **Restart to update** in Settings › About, where you can check by hand too.
 
-## What works today
+## What it does today
 
-- **Accounts and devices:** sign-up by invite, sessions per device, profiles with picture,
-  banner and bio, presence (online, idle, do not disturb, invisible).
-- **Workspaces and channels:** roles, public and private channels, topics, direct messages,
-  invite links, members and moderation (remove, ban, block, audit log).
-- **Messaging:** offline cache and outbox (send while offline, no duplicates on reconnect),
-  editing, replies, pins, saved messages, mentions, unread state, search, typing, mutes,
-  image and file attachments.
-- **Expression:** reactions, an emoji picker with `:shortcode:`s, workspace custom emoji,
-  sticker packs, animated GIF and WebP, GIF search with favorites and recents.
-- **Threads:** replies under a message in a side panel, with drafts and unread counts.
-- **Voice:** voice channels and calls in DMs (LiveKit), devices, mute and deafen, sounds,
-  and ML noise suppression (DeepFilterNet3) with Off, Standard and Strong.
-- **Screen sharing (in progress):** the engine is done; the in-app controls are in review
-  ([M2b plan](docs/plans/2026-12-15-m2b.md)).
+This is what's on `main`. Some of it is newer than the latest download:
+[what each version brought](apps/desktop-gpui/assets/whats-new).
 
-The desktop app is used day to day on macOS, and on Windows by a team member (chat and a
-voice call across machines worked on 2026-12-15). CI builds and tests everything on Linux
-and Windows. The Linux build of 0.0.2 starts without a window, so it can't be used. Since then
-CI also opens the Linux app's window on X11 and Wayland, but nobody has used it on a real
-Linux desktop yet.
+- **Chat:** channels, direct messages, threads and forums. Edit, reply, pin, save, forward,
+  schedule and search. Polls, reminders, reactions, custom emoji, stickers and GIFs. Files and
+  voice messages. It works offline and sends when you're back.
+- **Activity:** one list of what needs you, and Catch up to go through the rest.
+- **Voice:** rooms you drop into and calls in direct messages, with noise suppression,
+  push-to-talk and a volume for each person. Share a screen, a camera or a terminal.
+- **People:** friends, message requests, profiles and statuses, blocking. Passkeys, two-step
+  sign-in and recovery codes. Export your data or delete your account.
+- **Running a place:** invites, roles of your own, a welcome page with rules, reports, word
+  filter, slow mode, time-outs, bans and an audit log.
+- **Building on it:** bots in Rust, TypeScript or Python ([make your first](docs/guides/first-bot.md)),
+  webhooks, cards for GitHub links, and an MCP server so
+  [your own AI tools](docs/guides/ai-tools.md) can read what you allow.
 
-## Quick start
+## What works where
 
-You need the Rust toolchain (pinned in `rust-toolchain.toml`, installed by `rustup`) and
-Docker for Postgres. [docs/running.md](docs/running.md) has every option; the short version:
+| | macOS (Apple silicon) | Windows (x86-64) | Linux (x86-64) |
+|---|---|---|---|
+| Download | Yes, checked by Apple | Yes, not signed yet | Yes |
+| Tried by people | Every day | Yes, chat and calls, less than on macOS | **Not on a real desktop yet**; CI opens its window on X11 and Wayland |
+| Sharing your screen | Yes | Yes | Built, not tried on a real desktop |
+| Sending your camera | Built, not tried with a real camera yet | Built, not tried with a real camera yet | Not yet; you can watch others |
+| Sharing a terminal | Yes | Not yet; you can watch | Built, not tried on a real desktop |
+| Quick capture (a part of your screen into a message) | Yes | Not yet | Not yet |
+
+The server runs on Linux; [self-hosting.md](docs/self-hosting.md) says how. **If you have a
+Linux desktop or a Windows PC, trying YAPP there and telling us what's off is one of the most
+useful things you can do** ([Linux](https://github.com/EliasHanken/yapp/issues/26),
+[Windows](https://github.com/EliasHanken/yapp/issues/25)).
+
+## Build it yourself
+
+[docs/development.md](docs/development.md) says what to install on macOS, Windows and Linux,
+and what to do when something fails. With the tools in place, it's this:
 
 ```sh
-docker compose -f deployment/compose.dev.yaml up -d     # Postgres for development
-cargo run -p yapp-server -- serve --migrate             # API and gateway on 127.0.0.1:7171
-cargo run -p yapp-server -- seed --profile demo         # demo accounts and a workspace
-cargo run -p yapp-gpui                                  # the desktop app
-scripts/check.sh                                        # format, lints, licenses, all tests
-scripts/sandbox.sh up                                   # or: a throwaway copy, signed in
+git clone https://github.com/EliasHanken/yapp.git && cd yapp
+scripts/libwebrtc.sh                                        # voice library, downloaded once
+docker compose -f deployment/compose.dev.yaml up -d --wait  # the database
+cargo build -p yapp-server -p yapp-cli -p yapp-gpui         # slow the first time
+scripts/sandbox.sh up                                       # a server of your own, and the app
 ```
 
-## Repository layout
+The app opens, signed in as a demo person. On Windows, use Git Bash.
+
+## What's in this repository
 
 | Path | What |
 |---|---|
-| [`apps/server`](apps/server) | The server: HTTP API, realtime gateway, auth, storage. A modular monolith. |
-| [`apps/desktop-gpui`](apps/desktop-gpui) | The desktop app on GPUI. |
-| [`apps/cli`](apps/cli) | A headless client for scripts, demos and debugging. |
-| [`apps/term`](apps/term), [`crates/terminal`](crates/terminal) | `yapp-term`, which shares a terminal in a call, and what it and the app say to each other. |
-| [`crates/client-core`](crates/client-core) | Portable client core: sync engine, SQLite cache and outbox. UIs build on it. |
-| [`crates/protocol`](crates/protocol) | Wire protocol v1: HTTP types and gateway frames, frozen by golden tests. |
-| [`crates/domain`](crates/domain) | Domain types and rules: identifiers, entities, validation. No I/O. |
-| [`crates/app-manifest`](crates/app-manifest) | The app manifest (`yapp-app.toml`): parsed, validated field by field, canonical JSON out ([ADR-0016](docs/adr/0016-extensions.md)). |
-| [`crates/official-bots`](crates/official-bots) | YAPP's own bots, run beside the server by `yapp-server bots`. |
-| [`crates/ogg-opus`](crates/ogg-opus) | Reads and writes the files voice messages are (Ogg Opus), without a codec; the server and the app both use it. |
-| `crates/fixtures`, `crates/marks`, [`benchmarks/`](benchmarks) | Deterministic benchmark data, timing marks, the harness and the load generator. |
-| [`deployment/`](deployment) | Docker Compose for development. |
-| [`scripts/`](scripts) | The quality gate (`check.sh`), a sandbox for testing on screen, backup and restore, benchmarks, cross-platform runs. |
-| [`docs/`](docs) | Plans, decisions, reports, security and design (below). |
+| [`apps/`](apps) | The server, the desktop app, `yapp-cli` and `yapp-term` |
+| [`crates/`](crates) | What they share: the protocol, the client core, calls, the bot kit |
+| [`examples/`](examples) | A bot to copy from |
+| [`scripts/`](scripts), [`packaging/`](packaging), [`deployment/`](deployment) | Checks and the sandbox, installers, servers |
+| [`benchmarks/`](benchmarks) | How fast it is, measured |
+| [`docs/`](docs) | Everything written down |
 
-## Documentation
+[Where to look](docs/architecture.md#where-to-look) says which one to open for which change.
 
-| Document | What |
-|---|---|
-| [`AGENT.md`](AGENT.md) | The founding brief: what YAPP is and the rules every change follows |
-| [`CONTRIBUTING.md`](CONTRIBUTING.md) | How we work: branches, pull requests, tests, review |
-| [`docs/conventions.md`](docs/conventions.md) | How the code is written |
-| [`docs/running.md`](docs/running.md) | Running the server, the apps and the demos locally |
-| [`docs/testing-on-screen.md`](docs/testing-on-screen.md) | A sandbox to click through, by hand or with Claude |
-| [`docs/self-hosting.md`](docs/self-hosting.md) | Running your own server, backups and restore |
-| [`docs/roadmap.md`](docs/roadmap.md) | Milestones and where each one stands |
-| [`docs/plans/`](docs/plans) | Plans for each milestone, slice by slice |
-| [`docs/reports/`](docs/reports) | Milestone reports with test results and measurements |
-| [`docs/architecture.md`](docs/architecture.md) | Architecture and boundaries |
-| [`docs/adr/`](docs/adr) | Architecture decision records |
-| [`docs/security/threat-model.md`](docs/security/threat-model.md) | Threat model |
-| [`docs/benchmarks/`](docs/benchmarks) | Benchmark method and results |
-| [`docs/design/`](docs/design) | Design principles and tokens; [`ui-concepts.html`](ui-concepts.html) for early concepts |
+## Documents
 
-## Contributing
-
-Changes go through pull requests into `main`, reviewed by the founder, with CI green on
-Linux and Windows. Start with [CONTRIBUTING.md](CONTRIBUTING.md).
+- [Setting up and working on it](docs/development.md), and [contributing](CONTRIBUTING.md)
+- [Running your own server](docs/self-hosting.md)
+- [The roadmap](docs/roadmap.md): what's done, now, next and later
+- [How it's put together](docs/architecture.md)
+- [All documents](docs/README.md), and which one is right when two disagree
 
 ## Licensing
 
 The product (server, desktop app, CLI) is licensed under **AGPL-3.0-only**. Shared contract
-crates for third-party clients and integrations (`domain`, `protocol`, `client-core`, and
-later SDKs) are licensed under **Apache-2.0 OR MIT**. Each crate's `Cargo.toml` states its
+crates for third-party clients and integrations (such as `domain`, `protocol`, `client-core`
+and `yapp-bot`) are licensed under **Apache-2.0 OR MIT**. Each crate's `Cargo.toml` states its
 license; license texts are in [`LICENSES/`](LICENSES/). See
 [ADR-0001](docs/adr/0001-licensing.md).

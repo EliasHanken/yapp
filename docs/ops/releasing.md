@@ -1,8 +1,7 @@
 # Releasing the desktop app
 
-Beta slice 2: signed builds. **Nothing here has run for real yet.** No Developer ID
-certificate or notary profile exists, so only the dry run and the offline checks have
-run.
+Beta slice 2: signed builds. Windows and Linux have had real releases since 0.0.2, macOS
+since 0.0.4, checked by Apple (notarization).
 
 Each vendor fact is either cited or marked *to verify*.
 
