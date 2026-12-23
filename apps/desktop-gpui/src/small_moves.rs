@@ -135,9 +135,19 @@ pub(crate) struct SteppedIn {
 }
 
 impl SteppedIn {
-    /// Your call is `call` now, with `people` in it. Whoever was there when you came to it
+    /// Your call is `call` now, with `people` in it, or more if that isn't `complete`.
+    /// Whoever was there when you came to it, or comes back after the server restarted,
     /// didn't step in.
-    pub(crate) fn follow(&mut self, call: Option<ChannelId>, people: HashSet<UserId>) {
+    pub(crate) fn follow(
+        &mut self,
+        call: Option<ChannelId>,
+        people: HashSet<UserId>,
+        complete: bool,
+    ) {
+        if self.call == call && !complete {
+            self.people.extend(people);
+            return;
+        }
         if self.call == call {
             let now = Instant::now();
             for person in people.difference(&self.people) {
@@ -196,7 +206,7 @@ impl Shell {
             .map(|call| self.client.voice_in(call))
             .unwrap_or_default();
         let people = people.into_iter().map(|p| p.user_id).collect();
-        self.stepped_in.follow(call, people);
+        (self.stepped_in).follow(call, people, self.client.voice_complete());
     }
 
     /// Row `ix` of `pane`'s list, settling into place when it just came.

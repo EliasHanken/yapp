@@ -466,7 +466,7 @@ impl Shell {
     }
 
     /// Why no one is shown in `channel`.
-    fn nobody_shown(&self, channel: ChannelId) -> &'static str {
+    pub(crate) fn nobody_shown(&self, channel: ChannelId) -> &'static str {
         let client = &self.client;
         if client.voice_known() {
             return "Nobody's here yet";

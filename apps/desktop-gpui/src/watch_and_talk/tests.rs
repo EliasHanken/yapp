@@ -167,6 +167,35 @@ fn the_picture_alone_ends_with_the_picture(cx: &mut TestAppContext) {
     assert!(a11y_tree::tree(o.cx).has("List", "Channels"));
 }
 
+/// The server restarts: nobody is known to share, then the picture is back, alone as it was.
+#[gpui::test]
+fn the_picture_alone_comes_back_after_a_restart(cx: &mut TestAppContext) {
+    let mut o = watching(cx, 1200.0);
+    o.cx.simulate_keystrokes("cmd-shift-f");
+    let (lounge, ada) = o.shell(|s, _, cx| {
+        s.client.pretend_server_away();
+        cx.notify();
+        (s.channel.expect("the lounge"), s.enlarged_share)
+    });
+    let ada = ada.expect("large");
+    let tree = a11y_tree::tree(o.cx);
+    assert!(
+        tree.has("List", "Channels"),
+        "no picture, so the rest shows"
+    );
+    for back in [vec![], vec![ada]] {
+        o.shell(|s, _, cx| {
+            let you = seat(lounge, s.client.user_id(), false);
+            let others = back.iter().map(|who| seat(lounge, *who, true));
+            s.client
+                .pretend_server_restarted(others.chain([you]).collect());
+            cx.notify();
+        });
+        let alone = a11y_tree::tree(o.cx).has("Button", "Show everything (Esc)");
+        assert_eq!(alone, !back.is_empty());
+    }
+}
+
 #[test]
 fn the_picture_is_always_larger_than_the_chat() {
     for room in (200..2400).map(|w| w as f32) {

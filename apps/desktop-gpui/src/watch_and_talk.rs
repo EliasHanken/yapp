@@ -90,8 +90,9 @@ impl Shell {
 
     /// Before drawing: whether the chat is in sight beside something large, and no
     /// picture alone once there is none, so the next one opens with everything around it.
+    /// While it isn't known who shares, the picture may be back in a moment, alone again.
     pub(crate) fn settle_watching(&mut self, window: &Window) {
-        self.only_picture = self.picture_alone();
+        self.only_picture &= self.watching_large() || !self.client.voice_complete();
         self.chat_beside = match self.chat_while_watching(window) {
             Some(Chat::Beside(_)) => self.thread.is_none(),
             Some(Chat::LastMessage | Chat::Away) | None => false,

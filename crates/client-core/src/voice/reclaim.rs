@@ -12,6 +12,8 @@ use std::time::{Duration, Instant};
 
 use yapp_domain::ChannelId;
 use yapp_protocol::http::ReclaimVoiceRequest;
+#[cfg(feature = "testing")]
+use yapp_protocol::http::VoiceStateDto;
 
 use super::{JoinTicket, Joining, Voices, expire_echoes_later, learn_unknown, tell, voice_changed};
 use crate::api::ApiError;
@@ -121,6 +123,13 @@ impl Voices {
     fn left_meanwhile(&self, channel: ChannelId) -> bool {
         let state = self.lock();
         state.here.is_none() && state.left == Some(channel)
+    }
+
+    #[cfg(feature = "testing")]
+    pub(crate) fn restarted_for_tests(&self, me: yapp_domain::UserId, seats: Vec<VoiceStateDto>) {
+        self.connected();
+        self.replace(me, seats);
+        self.lock().others_back_by = Some(Instant::now() + OTHERS_BACK_WITHIN);
     }
 
     /// Others who were in the call with you may still be on their way back into it.
@@ -263,6 +272,12 @@ impl ClientHandle {
     /// it: who's missing hasn't left, and who turns up isn't new.
     pub fn others_coming_back(&self) -> bool {
         self.shared.voice.others_coming_back(Instant::now())
+    }
+
+    /// Whether who is in voice ([`Self::voice_in`]) is all of them: known, and nobody is
+    /// still coming back after a restart. Until then someone missing says nothing.
+    pub fn voice_complete(&self) -> bool {
+        self.voice_known() && !self.others_coming_back()
     }
 }
 

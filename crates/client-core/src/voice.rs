@@ -86,9 +86,11 @@ impl ClientHandle {
     /// `seats` (yours among them), for an app's tests with an offline client.
     #[cfg(feature = "testing")]
     pub fn pretend_in_voice(&self, channel: ChannelId, seats: Vec<VoiceStateDto>) {
+        self.shared.set_state(ConnectionState::Online);
         let ticket = self.shared.voice.begin_join_as(channel, false);
         let me = self.shared.user.id;
-        (self.shared.voice).joined_room(me, channel, seats, None, ticket);
+        (self.shared.voice).joined_room(me, channel, seats.clone(), None, ticket);
+        self.shared.voice.replace(me, seats);
         self.shared
             .calls
             .set_state(crate::call::CallState::Connected);
