@@ -214,8 +214,11 @@ pub struct PreviewSize {
 pub struct ShareStarted {
     /// What it captures includes this app's own windows: a whole screen where they
     /// can't be left out, or a window of this app. Drawn in the app, it would show
-    /// itself, smaller and smaller.
+    /// itself, smaller and smaller. [`super::CallEvent::ShareShowsThisApp`] says when that
+    /// changes.
     pub shows_this_app: bool,
+    /// A window this app opens during it may be in it.
+    pub may_show_new_windows: bool,
 }
 
 /// One picture of a share.

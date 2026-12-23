@@ -223,7 +223,10 @@ impl Call for FakeCall {
             if cancelled {
                 return Err(CallError::ShareCancelled);
             }
-            Ok(ShareStarted { shows_this_app })
+            Ok(ShareStarted {
+                shows_this_app,
+                may_show_new_windows: false,
+            })
         })
     }
 
@@ -810,6 +813,13 @@ async fn a_share_that_captures_this_app_says_so(pool: PgPool) {
         alice.your_share_shows_this_app(),
         "drawn here it would show itself"
     );
+
+    // The capture finds one of its windows out of it, or in it again, as it goes on.
+    for shows in [false, true] {
+        on_alice.report(0, CallEvent::ShareShowsThisApp(shows));
+        let heard = || async { alice.your_share_shows_this_app() == shows };
+        assert!(eventually(T, heard).await, "{shows}");
+    }
 
     alice.stop_screen_share().await;
     assert!(

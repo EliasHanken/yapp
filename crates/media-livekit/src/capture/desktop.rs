@@ -189,6 +189,7 @@ impl ScreenSource for DesktopCapture {
             }
         };
         Ok(Box::new(Opened {
+            target,
             size: found.size,
             start,
             shows_this_app: found.shows_this_app,
@@ -211,6 +212,15 @@ fn shows_this_app(target: ShareTarget, left_out: bool) -> bool {
     match target {
         ShareTarget::Screen(_) => !left_out,
         ShareTarget::SystemPicker => true,
+        ShareTarget::Window(_) => false,
+    }
+}
+
+/// Whether a window this app opens while `target` is shared may be captured: on a screen,
+/// always counted as so.
+fn may_show_new_windows(target: ShareTarget) -> bool {
+    match target {
+        ShareTarget::Screen(_) | ShareTarget::SystemPicker => true,
         ShareTarget::Window(_) => false,
     }
 }
@@ -251,6 +261,7 @@ struct Found {
 
 /// Starts capture on the capturer's thread; dropped unstarted, the thread ends.
 struct Opened {
+    target: ShareTarget,
     size: FrameSize,
     start: mpsc::Sender<(FrameOut, Arc<AtomicBool>)>,
     shows_this_app: bool,
@@ -263,6 +274,10 @@ impl OpenSource for Opened {
 
     fn shows_this_app(&self) -> bool {
         self.shows_this_app
+    }
+
+    fn may_show_new_windows(&self) -> bool {
+        may_show_new_windows(self.target)
     }
 
     fn start(self: Box<Self>, out: FrameOut) -> Result<Capture, CaptureError> {
@@ -393,7 +408,11 @@ fn run(
     let Ok((out, stop)) = start.recv() else {
         return;
     };
-    without_us.look_again();
+    // Also when a look fails later: the app then stops drawing the share for you.
+    let look_again = |out: &FrameOut| {
+        out.shows_this_app(shows_this_app(target, without_us.look_again()));
+    };
+    look_again(&out);
     lock().out = Some(out);
 
     let every = Duration::from_secs(1) / FPS;
@@ -401,7 +420,9 @@ fn run(
     let mut looked = next;
     while !stop.load(Ordering::SeqCst) {
         if looked.elapsed() >= LOOK_AGAIN_EVERY {
-            without_us.look_again();
+            if let Some(out) = &lock().out {
+                look_again(out);
+            }
             looked = Instant::now();
         }
         // Grabs and calls back before returning.
@@ -488,6 +509,13 @@ mod tests {
             "the portal may pick a screen"
         );
         assert!(!shows_this_app(ShareTarget::Window(11), false));
+    }
+
+    #[test]
+    fn a_window_of_ours_opened_during_a_screen_share_counts_as_seen() {
+        assert!(may_show_new_windows(ShareTarget::Screen(0)));
+        assert!(may_show_new_windows(ShareTarget::SystemPicker));
+        assert!(!may_show_new_windows(ShareTarget::Window(11)));
     }
 
     #[test]

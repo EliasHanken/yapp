@@ -139,6 +139,11 @@ pub trait OpenSource: Send {
     /// would show itself, smaller and smaller, so the app doesn't draw it.
     fn shows_this_app(&self) -> bool;
 
+    /// Whether a window this app opens during the share may be in it.
+    fn may_show_new_windows(&self) -> bool {
+        self.shows_this_app()
+    }
+
     /// Capture it into `out`, scaled to fit [`FrameOut::size`], until the [`Capture`] is
     /// dropped. If capture stops by itself (the window closed), say so with
     /// [`FrameOut::ended`].
@@ -189,7 +194,14 @@ pub struct FrameOut {
     size: FrameSize,
     ended: Arc<dyn Fn(CaptureEnd) + Send + Sync>,
     said_ended: Arc<AtomicBool>,
+    own_windows: Option<Arc<OwnWindows>>,
     preview: Preview,
+}
+
+/// Whether a share shows this app's own windows, and who hears when that changes.
+struct OwnWindows {
+    shown: AtomicBool,
+    changed: Box<dyn Fn(bool) + Send + Sync>,
 }
 
 impl FrameOut {
@@ -205,6 +217,7 @@ impl FrameOut {
             size,
             ended: Arc::new(ended),
             said_ended: Arc::new(AtomicBool::new(false)),
+            own_windows: None,
             preview: Preview::default(),
         }
     }
@@ -212,6 +225,33 @@ impl FrameOut {
     /// Frames are offered to `preview` too, to draw your own share in the app.
     pub(crate) fn with_preview(self, preview: Preview) -> Self {
         FrameOut { preview, ..self }
+    }
+
+    /// `changed` hears when this app's own windows, `shown` in it at first or not, come
+    /// into it or leave it.
+    pub(crate) fn with_own_windows(
+        self,
+        shown: bool,
+        changed: impl Fn(bool) + Send + Sync + 'static,
+    ) -> Self {
+        let own_windows = Some(Arc::new(OwnWindows {
+            shown: AtomicBool::new(shown),
+            changed: Box::new(changed),
+        }));
+        FrameOut {
+            own_windows,
+            ..self
+        }
+    }
+
+    /// Whether this app's own windows are in what's captured now. Said when it changes,
+    /// however often called.
+    pub(crate) fn shows_this_app(&self, shows: bool) {
+        if let Some(own) = &self.own_windows
+            && own.shown.swap(shows, Ordering::SeqCst) != shows
+        {
+            (own.changed)(shows);
+        }
     }
 
     /// The largest picture to send; a capture scales its frames to fit.
@@ -335,6 +375,8 @@ mod tests {
     use std::sync::mpsc;
     use std::time::Instant;
 
+    use livekit::webrtc::video_source::VideoResolution;
+
     use super::*;
 
     #[test]
@@ -361,5 +403,25 @@ mod tests {
             answer_unless_called_off(&rx, &|| true, Duration::from_millis(50)),
             Err(NoAnswer::TimedOut)
         );
+    }
+
+    #[test]
+    fn our_own_windows_coming_into_a_share_later_are_said_once_each_way() {
+        let size = FrameSize {
+            width: 640,
+            height: 360,
+        };
+        let resolution = VideoResolution {
+            width: size.width,
+            height: size.height,
+        };
+        let (said, heard) = mpsc::channel();
+        let out = FrameOut::new(NativeVideoSource::new(resolution, true), size, |_| {})
+            .with_own_windows(false, move |shows| said.send(shows).unwrap());
+        // A look finds one that couldn't be left out, and later that it closed.
+        for shows in [false, true, true, false] {
+            out.shows_this_app(shows);
+        }
+        assert_eq!(heard.try_iter().collect::<Vec<_>>(), [true, false]);
     }
 }
