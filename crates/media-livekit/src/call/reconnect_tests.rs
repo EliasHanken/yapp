@@ -121,6 +121,7 @@ pub(super) async fn placed_with(
             noise_suppression: NoiseSuppression::Off,
             even_voices: false,
         },
+        PersonVolumes::new(),
         DeviceSelection::default(),
         events,
     )

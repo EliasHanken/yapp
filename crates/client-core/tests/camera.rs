@@ -28,8 +28,8 @@ use yapp_client_core::call::{
     CallEngine, CallError, CallEvent, CallEvents, CallState, CameraEffect, CameraEffectFallback,
     CameraError, CameraHold, CameraLook, CameraPreview, CameraQuality, CameraSetup, CameraStop,
     CameraView, CaptureEnd, ChosenCamera, Connected, DeviceKind, DeviceSelection, MeasuredStats,
-    MediaPass, OpenCamera, Picture, PreviewEnd, PreviewNews, PreviewOf, PreviewRequest,
-    PreviewSize, SelfView, ShareFrame, ShareFrames, TileSize, YourCamera,
+    MediaPass, OpenCamera, PersonVolumes, Picture, PreviewEnd, PreviewNews, PreviewOf,
+    PreviewRequest, PreviewSize, SelfView, ShareFrame, ShareFrames, TileSize, YourCamera,
 };
 use yapp_client_core::{ClientConfig, ClientEvent, ClientHandle, ConnectionState};
 use yapp_domain::{ChannelId, ChannelKind, ChannelMedium, UserId};
@@ -236,6 +236,7 @@ impl CallEngine for FakeEngine {
         &self,
         _: MediaPass,
         _: CallControls,
+        _: PersonVolumes,
         _: DeviceSelection,
         events: CallEvents,
     ) -> BoxFuture<'_, Result<Connected, CallError>> {

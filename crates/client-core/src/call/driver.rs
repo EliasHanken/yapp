@@ -807,14 +807,14 @@ async fn connect(sh: &Shared, engine: &dyn CallEngine, room: ChannelId) -> Resul
     // A fresh list, so that a pick unplugged since isn't asked for.
     devices::refresh(sh, engine).await;
     let devices = devices::selection(sh);
-    let controls = controls(sh);
+    let (controls, volumes) = (controls(sh), person_volume::all(sh));
     let (events, receiver) = CallEvents::channel();
     let pass = MediaPass {
         url: pass.url,
         token: pass.token,
         microphone: pass.sources.contains(&MediaSource::Microphone),
     };
-    let connecting = engine.connect(pass, controls, devices.clone(), events);
+    let connecting = engine.connect(pass, controls, volumes.clone(), devices.clone(), events);
     match tokio::time::timeout(CONNECT_TIMEOUT, connecting).await {
         Ok(Ok(super::Connected {
             call,
@@ -828,7 +828,7 @@ async fn connect(sh: &Shared, engine: &dyn CallEngine, room: ChannelId) -> Resul
                 call,
                 events: receiver,
                 controls,
-                volumes: PersonVolumes::default(),
+                volumes,
                 asked: devices,
                 switching: None,
                 sampler: stats::Sampler::new(),

@@ -20,10 +20,11 @@ use tokio::task::JoinHandle;
 use yapp_client_core::call::{
     AudioDeviceLists, BoxFuture, Call, CallControls, CallEnd, CallError, CallEvent, CallEvents,
     CameraLook, CameraSetup, CaptureEnd, ChosenDevice, DeviceKind, DeviceSelection, HeardSpeaker,
-    MeasuredStats, MediaPass, NoiseFrames, PersonVolume, PreviewSize, SelfView, ShareFrames,
-    ShareStarted, ShareTarget, TileSize,
+    MeasuredStats, MediaPass, NoiseFrames, PersonVolume, PersonVolumes, PreviewSize, SelfView,
+    ShareFrames, ShareStarted, ShareTarget, TileSize,
 };
 
+use crate::arriving::{keep_claimed, silent_until_ours};
 use crate::camera::CameraSender;
 use crate::devices::{self, IfGone, devices_error};
 use crate::even::{EvenVoices, is_voice};
@@ -33,7 +34,7 @@ use crate::noise::{CallNoise, CaptureNoise, Chain, SetChain};
 use crate::own_volumes::OwnVolumes;
 use crate::sent::Sent;
 use crate::share::Sharer;
-use crate::share::watch::{Watchers, ask_again, hear_everyone};
+use crate::share::watch::{Watchers, always_heard, ask_again, hear_everyone};
 use crate::stats::{self, Totals};
 use crate::{Audio, LiveKitEngine};
 
@@ -60,6 +61,8 @@ pub(crate) struct LiveKitCall {
     follower: JoinHandle<()>,
     /// Brings the microphone back if a reconnect lost it.
     keeper: JoinHandle<()>,
+    /// Brings back a voice whose arrival we weren't told of.
+    claimer: JoinHandle<()>,
     /// Tells client-core whether you are speaking, measured here.
     meter: JoinHandle<()>,
     /// Headless only: sends what [`headless::Headless::say`] says, and hands what is
@@ -106,6 +109,7 @@ impl LiveKitCall {
         engine: LiveKitEngine,
         pass: MediaPass,
         controls: CallControls,
+        people: PersonVolumes,
         selection: DeviceSelection,
         events: CallEvents,
     ) -> Result<(Self, DevicesAtStart), CallError> {
@@ -177,6 +181,7 @@ impl LiveKitCall {
         if pass.microphone {
             options.publish_tracks = vec![(LocalTrack::Audio(track), microphone_publish_options())];
         }
+        silent_until_ours();
         let (room, room_events) = Room::connect(&pass.url, &pass.token, options)
             .await
             .map_err(|e| CallError::Connect(without(&e.to_string(), &pass.token)))?;
@@ -200,7 +205,7 @@ impl LiveKitCall {
         voices.enter(&room.name());
         hear_everyone(&room);
         let watchers = Arc::new(Watchers::default());
-        let own_volumes = Arc::new(OwnVolumes::new(controls.deafened));
+        let own_volumes = Arc::new(OwnVolumes::new(controls.deafened, people));
         let ears = Arc::new(Mutex::new(Vec::new()));
         let (mouth, hear) = match headless {
             Some((source, headless, processor)) => (
@@ -225,6 +230,7 @@ impl LiveKitCall {
         let measured = microphone.clone();
         let meter = meter::watch(move || measured.track(), events.clone());
         let keeper = tokio::spawn(microphone.clone().keep(room.clone(), events.clone()));
+        let claimer = tokio::spawn(keep_claimed(room.clone(), always_heard));
         let events_for_share = events.clone();
         let sharer = Sharer::new(screens, events_for_share.clone());
         let camera = cameras.map(|cameras| CameraSender::new(cameras, events_for_share));
@@ -259,6 +265,7 @@ impl LiveKitCall {
             microphone,
             follower,
             keeper,
+            claimer,
             meter,
             mouth,
             ears,
@@ -280,6 +287,7 @@ impl LiveKitCall {
         self.watchers.clear();
         self.follower.abort();
         self.keeper.abort();
+        self.claimer.abort();
         self.meter.abort();
         self.noise_watch.abort();
         for task in [&self.mouth, &self.watcher].into_iter().flatten() {
