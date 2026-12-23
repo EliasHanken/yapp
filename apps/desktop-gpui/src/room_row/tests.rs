@@ -28,6 +28,7 @@ fn seat(room: ChannelId, sharing: Option<ShareKind>) -> VoiceStateDto {
         }),
         camera: false,
         muted_by_staff: false,
+        terminal: None,
     }
 }
 
@@ -190,12 +191,13 @@ fn has_card(o: &mut Opened<'_>) -> bool {
     o.cx.debug_bounds("room-card").is_some()
 }
 
+/// What the rows' Joins say; the details panel has its own.
 fn joins(o: &mut Opened<'_>) -> Vec<String> {
     let tree = a11y_tree::tree(o.cx);
     let buttons = tree.with_role("Button").into_iter();
     buttons
         .filter_map(|n| n.label.clone())
-        .filter(|l| l.starts_with("Join") || l.starts_with("Switch"))
+        .filter(|l| l.starts_with("Join: ") || l.starts_with("Switch: "))
         .collect()
 }
 

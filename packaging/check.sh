@@ -136,6 +136,26 @@ assert "-setup.exe" in workflow and "gh release upload" in workflow
 PY
 say "packaging files: ok"
 
+# The AppImage starts the app, or yapp-term if asked, with the arguments as they are.
+appdir=$(mktemp -d)
+mkdir -p "$appdir/usr/bin"
+cp packaging/linux/AppRun "$appdir/AppRun"
+for bin in yapp yapp-term; do
+    printf '#!/bin/sh\necho "%s:$#:$*"\n' "$bin" > "$appdir/usr/bin/$bin"
+    chmod +x "$appdir/usr/bin/$bin"
+done
+app_run() { # expect, then arguments
+    local expect=$1 got; shift
+    got=$("$appdir/AppRun" "$@")
+    [ "$got" = "$expect" ] || { echo "AppRun $*: $got, wanted $expect" >&2; exit 1; }
+}
+app_run "yapp:0:"
+app_run "yapp:1:yapp://invite/a b" "yapp://invite/a b"
+app_run "yapp-term:0:" yapp-term
+app_run "yapp-term:3:-- tmux attach" yapp-term -- tmux attach
+rm -rf "$appdir"
+say "AppRun: ok"
+
 # The update values CI builds with: none is a warning, malformed or half fails.
 good_key=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=
 update_env_check() { # expect(ok|fail), then environment
@@ -159,6 +179,7 @@ if [ "$(uname)" = Darwin ]; then
     tmp=$(mktemp -d)
     trap 'rm -rf "$tmp"' EXIT
     cp /usr/bin/true "$tmp/yapp-gpui"
+    cp /usr/bin/true "$tmp/yapp-term"
     YAPP_RELEASE_BINARY="$tmp/yapp-gpui" YAPP_RELEASE_OUT="$tmp/ok" \
         scripts/release-macos.sh --dry-run > "$tmp/ok.log" 2>&1 \
         || { cat "$tmp/ok.log"; echo "release-macos.sh --dry-run failed" >&2; exit 1; }
@@ -166,6 +187,11 @@ if [ "$(uname)" = Darwin ]; then
         || { echo "the dry run made no DMG" >&2; exit 1; }
     grep -q '^\[dry run, not run\] xcrun notarytool submit .* --keychain-profile yapp-notary --wait$' "$tmp/ok.log" \
         || { echo "the dry run didn't show the notarytool command" >&2; exit 1; }
+    helper="$tmp/ok/YAPP.app/Contents/MacOS/yapp-term"
+    [ -x "$helper" ] || { echo "the app has no yapp-term" >&2; exit 1; }
+    codesign --verify --strict "$helper"
+    [ -z "$(codesign --display --entitlements - --xml "$helper" 2>/dev/null)" ] \
+        || { echo "yapp-term is signed with entitlements it doesn't need" >&2; exit 1; }
     # Over the budget: a sparse file is as big as it says, without using the disk.
     # shellcheck source=size-budget.env
     . packaging/size-budget.env

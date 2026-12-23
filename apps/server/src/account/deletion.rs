@@ -346,6 +346,8 @@ async fn empty(tx: &mut PgConnection, user: UserId) -> Result<Purged, AppError> 
         "DELETE FROM sessions WHERE user_id = $1",
         "DELETE FROM recovery_codes WHERE user_id = $1",
         "DELETE FROM two_factor WHERE user_id = $1",
+        "DELETE FROM passkeys WHERE user_id = $1",
+        "UPDATE users SET passkey_handle = NULL WHERE id = $1",
         "DELETE FROM access_tokens WHERE user_id = $1",
         "DELETE FROM read_states WHERE user_id = $1",
         "DELETE FROM saved_messages WHERE user_id = $1",
@@ -359,6 +361,7 @@ async fn empty(tx: &mut PgConnection, user: UserId) -> Result<Purged, AppError> 
         "DELETE FROM held_messages WHERE author_id = $1",
         "DELETE FROM member_timeouts WHERE user_id = $1",
         "DELETE FROM voice_mutes WHERE user_id = $1",
+        "DELETE FROM channel_bans WHERE user_id = $1",
         "DELETE FROM slow_mode_posts WHERE user_id = $1",
         "DELETE FROM app_developer_actions WHERE developer_id = $1",
         // A temporary room goes on for whoever is in it, without their name.

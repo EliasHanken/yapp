@@ -11,7 +11,7 @@
 //! a retry is due, when the call is due to be sampled ([`stats`]), and when you start or
 //! stop sharing or watching.
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -24,13 +24,14 @@ mod camera;
 
 use super::announce::{Announcer, Answer, Claim, Outcome, Refusal};
 use super::camera::{RecentSpeakers, TileSize};
+use super::person_volume::PersonVolumes;
 use super::speaking::Speaking;
 use super::{
     BoxFuture, Call, CallCommand, CallControls, CallEngine, CallError, CallEvent, CallEvents,
     CallQuiet, CallState, CameraStop, DeviceKind, DeviceSelection, HeardSpeaker, MediaPass,
     MicrophoneState, NoiseSuppressionState, PICK_WAIT, PreviewSize, ScreenShare, SelfView,
     ShareError, ShareFrames, ShareStarted, ShareStop, ShareTarget, Speaker, delay, devices,
-    effects, even_voices, microphone, noise, share, stats,
+    effects, even_voices, microphone, noise, person_volume, share, stats, terminals,
 };
 use crate::api::ApiError;
 use crate::client::ClientEvent;
@@ -39,6 +40,9 @@ use crate::voice;
 
 /// Connecting takes a few round trips; past this the media server isn't answering.
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(20);
+
+/// How long a call waits to know whom you've blocked, where that was never read.
+const BLOCKS_TIMEOUT: Duration = Duration::from_secs(2);
 /// Waits between attempts to connect, doubling up to the cap, with jitter so that a
 /// room full of people dropped at once don't all come back in the same instant.
 const RETRY_FIRST: Duration = Duration::from_millis(500);
@@ -74,6 +78,8 @@ struct Live {
     call: Box<dyn Call>,
     events: mpsc::UnboundedReceiver<CallEvent>,
     controls: CallControls,
+    /// How loud it was told to play whom; the usual for everyone else.
+    volumes: PersonVolumes,
     /// The devices it was last asked to use, whether or not that worked: one that
     /// failed isn't asked for again until what it should use changes.
     asked: DeviceSelection,
@@ -251,6 +257,7 @@ impl Driver {
                         live.call.apply(controls);
                         live.controls = controls;
                     }
+                    follow_volumes(sh, live);
                     let look_rev = effects::revision(sh);
                     if live.look_rev != Some(look_rev) {
                         live.call.set_camera_look(effects::look(sh));
@@ -278,6 +285,7 @@ impl Driver {
                     };
                     match attempt {
                         Ok(live) => {
+                            terminals::line_is(sh, live.call.packets());
                             self.live = Some(live);
                             self.retry.reset();
                             set_state(sh, CallState::Connected);
@@ -357,7 +365,8 @@ impl Driver {
                         | ClientEvent::CameraEffectChanged
                         | ClientEvent::CameraSettingsChanged
                         | ClientEvent::BlocksChanged
-                        | ClientEvent::EvenVoicesChanged,
+                        | ClientEvent::EvenVoicesChanged
+                        | ClientEvent::PersonVolumesChanged,
                     ) => {
                         return Next::Continue;
                     }
@@ -455,9 +464,20 @@ impl Driver {
                             }
                         }
                         Some(CallEvent::Reconnecting) => {
+                            terminals::line_is(&self.sh, None);
                             set_state(&self.sh, CallState::Reconnecting);
                         }
-                        Some(CallEvent::Reconnected) => set_state(&self.sh, CallState::Connected),
+                        Some(CallEvent::Reconnected) => {
+                            if let Some(live) = &self.live {
+                                terminals::line_is(&self.sh, live.call.packets());
+                            }
+                            set_state(&self.sh, CallState::Connected);
+                        }
+                        Some(CallEvent::Packet { from, packet }) => {
+                            terminals::received(&self.sh, &from, &packet);
+                            // Nothing in the call changed.
+                            continue;
+                        }
                         Some(CallEvent::ShareEnded(end)) => {
                             tracing::info!(?end, "the share ended by itself");
                             self.stop_share(end.into());
@@ -720,7 +740,7 @@ fn answer_of(said: Result<(), ApiError>) -> Answer {
             tracing::warn!(error = %e, "couldn't tell the server about the share or camera");
             let retry_after = match e {
                 ApiError::Status { retry_after_s, .. } => retry_after_s.map(Duration::from_secs),
-                ApiError::Transport(_) => None,
+                ApiError::Transport(_) | ApiError::TryingOut => None,
             };
             Answer::Failed { retry_after }
         }
@@ -777,7 +797,9 @@ async fn connect(sh: &Shared, engine: &dyn CallEngine, room: ChannelId) -> Resul
     if sh.voice.joining() == Some(room) {
         return Err(NoCall::Joining);
     }
-    let pass = match voice::media_grant(sh).await {
+    // Known before anyone is heard: someone you've blocked is muted from the start.
+    let (pass, ()) = tokio::join!(voice::media_grant(sh), blocks_read(sh));
+    let pass = match pass {
         Ok(Some(pass)) => pass,
         // No seat here any more (the frame saying so is on its way), or no media service.
         Ok(None) if sh.voice.here() != Some(room) => return Err(NoCall::Moved),
@@ -818,6 +840,7 @@ async fn connect(sh: &Shared, engine: &dyn CallEngine, room: ChannelId) -> Resul
                 call,
                 events: receiver,
                 controls,
+                volumes: PersonVolumes::default(),
                 asked: devices,
                 switching: None,
                 sampler: stats::Sampler::new(),
@@ -882,6 +905,7 @@ fn switch_failed(sh: &Shared, kind: DeviceKind, why: Option<String>) {
 
 /// Hang `live` up; a share in it stops for `why`.
 async fn hang_up(sh: &Arc<Shared>, live: Option<Live>, why: ShareStop) {
+    terminals::line_is(sh, None);
     if let Some(mut live) = live {
         camera::leave(sh, &mut live, &why);
         let shared = match live.share {
@@ -981,6 +1005,20 @@ async fn from_call(live: Option<&mut Live>) -> FromCall {
     }
 }
 
+/// Done once it's known whom you've blocked: at once, but for the first call on a new
+/// device. A server that doesn't say in time doesn't keep you from the call; they're
+/// muted when it does, as whoever you blocked on another device meanwhile.
+async fn blocks_read(sh: &Shared) {
+    if sh.blocks.known() {
+        return;
+    }
+    match tokio::time::timeout(BLOCKS_TIMEOUT, sh.refresh_blocks()).await {
+        Ok(Ok(())) => {}
+        Ok(Err(e)) => tracing::warn!(error = %e, "a call starts without knowing your blocks"),
+        Err(_) => tracing::warn!("a call starts without knowing your blocks: no answer yet"),
+    }
+}
+
 fn controls(sh: &Shared) -> CallControls {
     CallControls {
         send: voice::mic_open_now(sh),
@@ -998,14 +1036,14 @@ fn set_state(sh: &Shared, state: CallState) {
 }
 
 /// The others in `heard`. Our rooms name people by user id; anyone else isn't someone we
-/// can show. You come from [`CallEvent::YouSpeaking`] only, and someone muted is quiet
+/// can show. You come from [`CallEvent::YouSpeaking`] only, and someone [`quiet`] is quiet
 /// whatever is heard of them (audio still on its way).
 fn others(sh: &Shared, heard: &[HeardSpeaker]) -> Vec<Speaker> {
     heard
         .iter()
         .filter_map(|h| {
             let user = h.identity.parse::<UserId>().ok()?;
-            (user != sh.user.id && !muted(sh, user)).then_some(Speaker {
+            (user != sh.user.id && !quiet(sh, user)).then_some(Speaker {
                 user,
                 level: h.level,
             })
@@ -1020,6 +1058,29 @@ fn muted(sh: &Shared, user: UserId) -> bool {
         .is_some_and(|state| state.self_mute || state.self_deaf)
 }
 
+/// Whether nothing of `user` is to be heard: muted by themselves, or silent for you. A
+/// ring says there's something to hear.
+fn quiet(sh: &Shared, user: UserId) -> bool {
+    muted(sh, user) || person_volume::heard_at(sh, user).is_silent()
+}
+
+/// Tells `live` how loud you want people, where that changed.
+fn follow_volumes(sh: &Shared, live: &mut Live) {
+    let volumes = person_volume::all(sh);
+    if volumes == live.volumes {
+        return;
+    }
+    let people: BTreeSet<_> = live.volumes.keys().chain(volumes.keys()).collect();
+    for user in people {
+        let [was, now] =
+            [&live.volumes, &volumes].map(|v| v.get(user).copied().unwrap_or_default());
+        if was != now {
+            live.call.set_person_volume(&user.to_string(), now);
+        }
+    }
+    live.volumes = volumes;
+}
+
 /// Whether others can hear you in `live`: you're sending (not muted, nor push-to-talk let
 /// go), and your microphone is in the call.
 fn heard(sh: &Shared, live: &Live) -> bool {
@@ -1027,9 +1088,9 @@ fn heard(sh: &Shared, live: &Live) -> bool {
 }
 
 /// Whoever can't be heard now goes dark at once, without the hold: you when not
-/// [`heard`], others when muted by their voice state.
+/// [`heard`], others when [`quiet`].
 fn hush(sh: &Shared, live: &mut Live) {
-    let quiet: Vec<UserId> = live
+    let gone_quiet: Vec<UserId> = live
         .speaking
         .shown()
         .iter()
@@ -1038,14 +1099,14 @@ fn hush(sh: &Shared, live: &mut Live) {
             if user == sh.user.id {
                 !heard(sh, live)
             } else {
-                muted(sh, user)
+                quiet(sh, user)
             }
         })
         .collect();
-    if quiet.is_empty() {
+    if gone_quiet.is_empty() {
         return;
     }
-    for user in quiet {
+    for user in gone_quiet {
         live.speaking.silence(user);
     }
     set_speakers(sh, live.speaking.shown());

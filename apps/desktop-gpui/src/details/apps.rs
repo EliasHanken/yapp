@@ -41,6 +41,9 @@ impl Shell {
         // What the cards say, fetched as soon as there are apps to press.
         if let Some(workspace) = self.open_channel_workspace() {
             let (client, rt) = (self.client.clone(), self.rt.clone());
+            for bot in &bots {
+                self.workspace_apps.shows(bot.id);
+            }
             self.workspace_apps
                 .get(workspace, &client, &rt, cx, |s| &mut s.workspace_apps);
         }
@@ -104,5 +107,64 @@ impl Shell {
                 .children(rows)
                 .into_any_element(),
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use gpui::TestAppContext;
+    use yapp_domain::Role;
+    use yapp_protocol::apps::WorkspaceAppsResponse;
+
+    use super::*;
+    use crate::a11y_tree;
+    use crate::remote::Remote;
+    use crate::shell_fixture::{open, person, workspace};
+
+    /// Someone else adds YAPP's bot while the channel is open: Details lists it, and
+    /// says it's Official without a restart.
+    #[gpui::test]
+    fn an_official_app_someone_else_adds_is_official_here(cx: &mut TestAppContext) {
+        let bot = UserDto {
+            bot: true,
+            ..person("Who's in?")
+        };
+        let acme = workspace("Acme", Role::Member, &["general"]);
+        let mut o = open(cx, vec![acme], vec![]);
+        let nothing = || WorkspaceAppsResponse {
+            apps: vec![],
+            official_bots: vec![],
+        };
+        let general = o.shell(|s, _, cx| {
+            s.client.pretend_server_has_official_apps(true);
+            s.left_at.details_open = true;
+            let (client, rt) = (s.client.clone(), s.rt.clone());
+            let here = s.open_channel_workspace().expect("a workspace");
+            s.workspace_apps
+                .get(here, &client, &rt, cx, |s| &mut s.workspace_apps);
+            s.workspace_apps.came(1, Remote::Loaded(nothing()));
+            s.channel.expect("a channel")
+        });
+        // The people are fetched again, and the bot is among them.
+        o.shell(|s, _, cx| {
+            s.channel_members.channel = Some(general);
+            s.channel_members.members = Remote::Loaded(vec![bot.clone()]);
+            cx.notify();
+        });
+        let row = |o: &mut crate::shell_fixture::Opened<'_>| {
+            let tree = a11y_tree::tree(o.cx);
+            let mut labels = tree.nodes.iter().filter_map(|n| n.label.clone());
+            labels.find(|l| l.ends_with("app. What it can do"))
+        };
+        assert!(row(&mut o).is_some_and(|l| !l.contains(&spoken(true))));
+        o.shell(|s, _, cx| {
+            let known = WorkspaceAppsResponse {
+                official_bots: vec![bot.id],
+                ..nothing()
+            };
+            s.workspace_apps.came(2, Remote::Loaded(known));
+            cx.notify();
+        });
+        assert!(row(&mut o).is_some_and(|l| l.contains(&spoken(true))));
     }
 }

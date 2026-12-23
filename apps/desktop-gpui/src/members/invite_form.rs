@@ -4,7 +4,7 @@
 
 use yapp_client_core::WorkspaceInvite;
 use yapp_client_core::cache::ChannelSummary;
-use yapp_domain::{ChannelId, ChannelKind, ChannelMedium, Role};
+use yapp_domain::{ChannelId, ChannelKind, ChannelMedium, Level};
 
 /// How many people one link admits, and for how long.
 pub(super) const LINK_USES: u32 = 25;
@@ -20,13 +20,19 @@ pub(super) struct InviteForm {
 }
 
 impl InviteForm {
-    pub(super) fn new(role: Role) -> InviteForm {
+    pub(super) fn new(level: Level) -> InviteForm {
         InviteForm {
-            owner: role == Role::Owner,
+            owner: level == Level::Owner,
             allowed: false,
             sign_up: false,
             landing: None,
         }
+    }
+
+    /// Where you stand now.
+    pub(super) fn set_level(&mut self, level: Level) {
+        self.owner = level == Level::Owner;
+        self.sign_up &= self.offers_sign_up();
     }
 
     /// What the server said; a sign-up switch left on goes off once it's no longer offered.
@@ -114,18 +120,18 @@ mod tests {
 
     #[test]
     fn the_invite_form_offers_sign_up_only_to_the_owner_when_allowed() {
-        for (role, allowed, offered) in [
-            (Role::Owner, true, true),
-            (Role::Owner, false, false),
-            (Role::Admin, true, false),
-            (Role::Member, true, false),
+        for (level, allowed, offered) in [
+            (Level::Owner, true, true),
+            (Level::Owner, false, false),
+            (Level::Admin, true, false),
+            (Level::Member, true, false),
         ] {
-            let mut form = InviteForm::new(role);
+            let mut form = InviteForm::new(level);
             form.set_allowed(allowed);
             assert_eq!(
                 form.offers_sign_up(),
                 offered,
-                "{role:?}, allowed {allowed}"
+                "{level:?}, allowed {allowed}"
             );
             form.toggle_sign_up();
             assert_eq!(form.sign_up(), offered);
@@ -135,7 +141,7 @@ mod tests {
 
     #[test]
     fn a_sign_up_switch_left_on_goes_off_when_no_longer_allowed() {
-        let mut form = InviteForm::new(Role::Owner);
+        let mut form = InviteForm::new(Level::Owner);
         form.set_allowed(true);
         form.toggle_sign_up();
         assert!(form.request().creates_accounts);
@@ -144,8 +150,17 @@ mod tests {
     }
 
     #[test]
+    fn a_sign_up_switch_left_on_goes_off_when_you_no_longer_own_the_place() {
+        let mut form = InviteForm::new(Level::Owner);
+        form.set_allowed(true);
+        form.toggle_sign_up();
+        form.set_level(Level::Admin);
+        assert!(!form.offers_sign_up() && !form.request().creates_accounts);
+    }
+
+    #[test]
     fn the_link_names_its_landing_channel() {
-        let mut form = InviteForm::new(Role::Admin);
+        let mut form = InviteForm::new(Level::Admin);
         assert_eq!(
             form.request(),
             WorkspaceInvite::join_link(LINK_USES, LINK_HOURS)
@@ -159,7 +174,7 @@ mod tests {
     fn a_landing_channel_that_went_away_is_dropped_and_said() {
         let (general, gone) = (ChannelId::new(), ChannelId::new());
         let choices = [(general, "general".to_owned())];
-        let mut form = InviteForm::new(Role::Admin);
+        let mut form = InviteForm::new(Level::Admin);
         form.set_landing(Some(general));
         assert!(form.keep_landing_among(&choices), "still there");
         assert_eq!(form.request().landing, Some(general));

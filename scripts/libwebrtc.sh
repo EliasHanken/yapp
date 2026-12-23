@@ -3,10 +3,10 @@
 # GitHub published for it, and unpack it where .cargo/config.toml's LK_CUSTOM_WEBRTC
 # points (.libwebrtc/<tag>). Prints that directory.
 #
-# Why: the `livekit` crate's build script would download the same zip itself, over HTTPS
-# but without checking a hash, and release assets can be replaced
-# (docs/research/livekit-spike.md, section 6). scripts/check.sh and CI run this first.
-# A copy that cargo downloaded on its own (no `.sha256` stamp) is replaced.
+# Why: upstream's build script downloads the same zip itself, over HTTPS but without
+# checking a hash, and release assets can be replaced (docs/research/livekit-spike.md,
+# section 6). Ours doesn't: without this one's copy the build stops. scripts/check.sh and
+# CI run this first. A copy without its `.sha256` stamp is replaced.
 #
 # Usage: scripts/libwebrtc.sh            # prints the directory
 # Env:   YAPP_WEBRTC_DOWNLOADS=<dir>     # where the zip is kept (CI caches it)

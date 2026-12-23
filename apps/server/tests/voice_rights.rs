@@ -9,6 +9,8 @@
 mod media;
 #[path = "support/peace.rs"]
 mod peace;
+#[path = "support/roles.rs"]
+mod roles;
 #[path = "support/mod.rs"]
 mod support;
 #[path = "support/voice.rs"]
@@ -24,7 +26,7 @@ use serde_json::json;
 use sqlx::PgPool;
 use support::{Ctx, Ws, error_code};
 use voice::{VOICE_APP, state_where};
-use yapp_domain::{ChannelId, UserId};
+use yapp_domain::{ChannelId, Switch, UserId};
 use yapp_protocol::share::MediaSource;
 use yapp_server::app::Config;
 use yapp_server::media::Occupant;
@@ -295,6 +297,25 @@ async fn a_lockdown_quiets_the_last_hours_joiners_and_lifting_it_lets_them_speak
     let unmute = json!({ "self_mute": false });
     let done = c.sound(&call.bob, unmute).await;
     assert_eq!(done.status(), StatusCode::NO_CONTENT);
+}
+
+/// Those who may start a lockdown speak in one however new they are, and only for as long
+/// as they may.
+#[sqlx::test(migrations = "./migrations")]
+async fn losing_the_role_that_spared_them_a_lockdown_quiets_them_at_once(pool: PgPool) {
+    let call = Call::start(pool, NEVER).await;
+    let (c, bob) = (&call.c, call.bob_id());
+    let steward = c.role(&call.alice, "Steward", &[Switch::SlowDown]).await;
+    const DONE: StatusCode = StatusCode::NO_CONTENT;
+    assert_eq!(c.give(&call.alice, bob, steward).await, DONE);
+    let locked = c.lock_down(&call.alice, c.s.ws_a).await;
+    assert!(locked.status().is_success());
+    assert!(!call.bob_is_muted());
+    assert_eq!(call.bob_may_send().as_deref(), Some(&ALL[..]));
+
+    assert_eq!(c.take(&call.alice, bob, steward).await, StatusCode::OK);
+    assert!(call.bob_is_muted(), "by the time it's answered");
+    assert!(call.bob_is_silenced().await, "{:?}", call.bob_may_send());
 }
 
 #[sqlx::test(migrations = "./migrations")]

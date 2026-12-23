@@ -14,9 +14,10 @@ use support::{BACK_ONLINE, Env, PW, back_online, cut_off, eventually, server_con
 use time::OffsetDateTime;
 use yapp_client_core::cache::DeliveryState;
 use yapp_client_core::{
-    ClientConfig, ClientEvent, ClientHandle, InboxAbout, InboxKey, InboxPlaceKind, SendOptions,
+    ClientConfig, ClientError, ClientEvent, ClientHandle, InboxAbout, InboxKey, InboxPlaceKind,
+    SendOptions,
 };
-use yapp_domain::{ChannelId, ClientMessageId, DmFrom, MessageId};
+use yapp_domain::{ChannelId, ClientMessageId, DmFrom, MessageId, Role, Standing};
 use yapp_protocol::inbox::InboxKind;
 use yapp_protocol::reports::{ReportReason, ResolveAction};
 use yapp_server::app::Config;
@@ -546,6 +547,33 @@ async fn a_finished_mention_leaves_the_red_count_until_its_put_back(pool: PgPool
 }
 
 #[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn nothing_is_finished_while_trying_out_a_role_nor_after(pool: PgPool) {
+    let env = Env::new(pool).await;
+    let (alice, bob) = (env.client("alice").await, env.client("bob").await);
+    back_online(&[&alice, &bob]).await;
+    let mention = say(&bob, env.s.a_general, "@alice the cover?").await;
+    let row = messages(&[mention]);
+    shows(&alice, &row, &[], &[]).await;
+
+    alice.try_out(env.s.ws_a, Standing::built_in(Role::Member));
+    let refused = [
+        alice.set_inbox_done(&[mention], true).await,
+        alice.finish_inbox_row(row[0]).await.map(|_| ()),
+    ];
+    for refused in refused {
+        assert!(
+            matches!(&refused, Err(ClientError::Refused(why)) if why.contains("trying out")),
+            "{refused:?}"
+        );
+    }
+    shows(&alice, &row, &[], &[]).await;
+    alice.stop_trying_out();
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert_eq!(alice.inbox_changes_waiting().unwrap(), 0);
+    shows(&alice, &row, &[], &[]).await;
+}
+
+#[sqlx::test(migrations = "../../apps/server/migrations")]
 async fn a_conversation_finished_by_mistake_is_unread_again(pool: PgPool) {
     let mut env = Env::new(pool).await;
     let proxy = FaultProxy::start(env.addr).await;
@@ -559,6 +587,9 @@ async fn a_conversation_finished_by_mistake_is_unread_again(pool: PgPool) {
     desk.finish_inbox_row(row).await.unwrap();
     say(&bob, dm, "two").await;
     say(&bob, dm, "three").await;
+    // Both are here: what comes after it's finished is new again.
+    let both = || async { desk.unread(dm).unwrap() == 2 };
+    assert!(eventually(T, both).await, "both came");
     shows(&desk, &[row], &[], &[]).await;
     let undo = desk.finish_inbox_row(row).await.unwrap().unwrap();
     shows(&desk, &[], &[], &[]).await;

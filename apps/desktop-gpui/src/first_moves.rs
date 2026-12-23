@@ -8,7 +8,7 @@ use gpui::{
 };
 use yapp_client_core::cache::Timeline;
 use yapp_client_core::{ConnectionState, SendOptions};
-use yapp_domain::{ChannelKind, ChannelMedium, Seq};
+use yapp_domain::{ChannelKind, ChannelMedium, Power, Seq};
 
 use crate::icons::Icon;
 use crate::settings::SettingsTab;
@@ -102,7 +102,7 @@ impl Shell {
             manages: self
                 .workspaces
                 .get(self.ws_ix)
-                .is_some_and(|w| w.role.manages_channels()),
+                .is_some_and(|w| w.standing.may(Power::ManageChannels)),
             may_write: self.composer_note(cx).is_none(),
             has_picture: self.client.user().avatar.is_some(),
         };
@@ -191,7 +191,7 @@ impl Shell {
                 Icon::Channel,
                 "No channels yet".to_owned(),
                 match self.workspaces.get(self.ws_ix) {
-                    Some(w) if w.role.manages_channels() => {
+                    Some(w) if w.standing.may(Power::ManageChannels) => {
                         "People write to each other in channels.".to_owned()
                     }
                     _ => format!("An owner or admin of {workspace} can make one."),

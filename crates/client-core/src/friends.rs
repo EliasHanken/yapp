@@ -245,6 +245,13 @@ impl ClientHandle {
             .store(dm_requests, Ordering::Relaxed);
     }
 
+    /// Pretend these are your friends and the requests waiting, for an app's tests with an
+    /// offline client.
+    #[cfg(feature = "testing")]
+    pub fn pretend_friends(&self, lists: FriendsResponse) {
+        *self.shared.friends.lock() = lists;
+    }
+
     /// Asked of a server without them (or before connecting), nothing is sent.
     fn need_friends(&self) -> Result<()> {
         match self.server_has_friends() {

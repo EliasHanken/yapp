@@ -22,7 +22,7 @@ pub const MAX_TERMS: usize = 8;
 pub const MAX_LIMIT: u16 = 50;
 /// The longest one search may run in the database; a very common word on a large server
 /// stops here instead of tying up a connection.
-const STATEMENT_TIMEOUT: &str = "SET LOCAL statement_timeout = '3s'";
+pub(crate) const STATEMENT_TIMEOUT: &str = "SET LOCAL statement_timeout = '3s'";
 
 /// Where to search: everywhere you can read, or narrowed.
 #[derive(Debug, Clone, Copy, Default)]
@@ -174,12 +174,17 @@ pub async fn search(
 
 /// A search cancelled by [`STATEMENT_TIMEOUT`] is the searcher's to narrow, not a fault.
 fn timed_out(e: sqlx::Error) -> AppError {
-    match &e {
-        sqlx::Error::Database(db) if db.code().as_deref() == Some("57014") => {
+    match ran_out(&e) {
+        true => {
             AppError::InvalidRequest("that search matches too much: add more of the words".into())
         }
-        _ => e.into(),
+        false => e.into(),
     }
+}
+
+/// Whether [`STATEMENT_TIMEOUT`] stopped it.
+pub(crate) fn ran_out(e: &sqlx::Error) -> bool {
+    matches!(e, sqlx::Error::Database(db) if db.code().as_deref() == Some("57014"))
 }
 
 #[cfg(test)]

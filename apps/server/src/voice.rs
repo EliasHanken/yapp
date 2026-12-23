@@ -7,6 +7,7 @@ pub mod host;
 pub mod http;
 pub mod mutes;
 pub mod rights;
+pub mod terminals;
 
 use std::time::Duration;
 

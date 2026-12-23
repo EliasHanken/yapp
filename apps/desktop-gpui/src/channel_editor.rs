@@ -21,6 +21,7 @@ use crate::text_input::{Cancel, Changed, Submit, TextInput};
 use crate::theme::Theme;
 use crate::ui::button;
 use crate::ui::icon_button::icon_button;
+use crate::ui::problem::{not_yet, problem};
 
 /// The longest topic, in characters (the server's limit).
 pub const MAX_TOPIC_CHARS: usize = 250;
@@ -348,9 +349,7 @@ impl Render for ChannelEditor {
             .when(self.renames, |d| {
                 d.child(form::field("Name", &self.name, &t, window, cx))
             })
-            .when_some(name_problem, |d, why| {
-                d.child(div().text_color(c.danger).child(why))
-            })
+            .when_some(name_problem, |d, why| d.child(not_yet(why, &t)))
             .when(self.edits_topic(), |d| {
                 d.child(form::field("Topic", &self.topic, &t, window, cx))
             })
@@ -363,14 +362,7 @@ impl Render for ChannelEditor {
             })
             .children(self.render_slow_mode(cx))
             .when_some(self.error.clone(), |d, e| {
-                d.child(
-                    div()
-                        .id("channel-editor-error")
-                        .role(Role::Alert)
-                        .text_color(c.danger)
-                        .font_weight(FontWeight::MEDIUM)
-                        .child(e),
-                )
+                d.child(problem(e, &t).font_weight(FontWeight::MEDIUM))
             })
             .child(
                 div()

@@ -8,7 +8,7 @@ use gpui::{
     Context, IntoElement, ParentElement as _, PathPromptOptions, StatefulInteractiveElement as _,
     Styled as _, div, img, prelude::FluentBuilder as _, px,
 };
-use yapp_domain::CustomEmojiId;
+use yapp_domain::{CustomEmojiId, Power};
 use yapp_protocol::http::CustomEmojiDto;
 
 use super::{After, MembersPanel, section};
@@ -18,6 +18,7 @@ use crate::remote::Remote;
 use crate::theme::Theme;
 use crate::ui::button;
 use crate::ui::icon_button::danger_icon_button;
+use crate::ui::problem::problem;
 
 /// A custom emoji in the list, with its image if here.
 pub(super) type Listed = (CustomEmojiDto, Option<PathBuf>);
@@ -84,13 +85,19 @@ impl MembersPanel {
         });
     }
 
+    /// Adding them may be everyone's: yours and those of people below you are yours to
+    /// remove, and all of them if you manage the workspace.
+    fn may_remove(&self, emoji: &CustomEmojiDto) -> bool {
+        self.target.standing.may(Power::ManageSettings) || self.may_undo(emoji.created_by)
+    }
+
     pub(super) fn render_emoji(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
         let emoji = self.emoji.as_ref()?;
         let t = self.theme;
         let c = t.colors;
         let body = match emoji {
             Remote::Loading => div().text_color(c.muted).child("Loading…"),
-            Remote::Failed(e) => div().text_color(c.danger).child(e.clone()),
+            Remote::Failed(e) => div().child(problem(e.clone(), &t)),
             Remote::Loaded(list) if list.is_empty() => {
                 div().text_color(c.muted).child("No custom emoji yet.")
             }
@@ -105,18 +112,19 @@ impl MembersPanel {
                             None => div().size(px(28.0)).into_any_element(),
                         };
                         let name = e.name.to_string();
-                        let remove =
-                            cx.listener(move |this, _, _, cx| this.remove_emoji(id, &name, cx));
+                        let remove = self.may_remove(e).then(|| {
+                            danger_icon_button(("emoji-remove", i), Icon::Delete, "Delete", &t)
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.remove_emoji(id, &name, cx)
+                                }))
+                        });
                         div()
                             .flex()
                             .items_center()
                             .gap(Theme::space(3))
                             .child(picture)
                             .child(div().flex_1().child(format!(":{}:", e.name)))
-                            .child(
-                                danger_icon_button(("emoji-remove", i), Icon::Delete, "Delete", &t)
-                                    .on_click(remove),
-                            )
+                            .children(remove)
                     })
                     .collect();
                 div().flex().flex_col().gap(Theme::space(2)).children(rows)
@@ -181,7 +189,10 @@ pub(super) async fn load(
 
 #[cfg(test)]
 mod tests {
+    use yapp_domain::{Role, Standing, Switch, Switches};
+
     use super::*;
+    use crate::role_look::tests::a_member;
 
     #[test]
     fn a_file_name_becomes_an_emoji_name() {
@@ -193,5 +204,50 @@ mod tests {
         let long = format!("{}.png", "a".repeat(40));
         assert_eq!(name_from_file(Path::new(&long)).len(), 32);
         assert_eq!(name_from_file(Path::new("ÅÄ.png")), "__");
+    }
+
+    /// Everyone may add them here: theirs are theirs to delete, an admin's isn't.
+    #[gpui::test]
+    fn deleting_is_offered_for_yours_and_those_below_you(cx: &mut gpui::TestAppContext) {
+        let (rt, client, _dir) = crate::form::testing::offline_client();
+        let me = client.user_id();
+        let workspace = yapp_domain::WorkspaceId::new();
+        let boss = a_member("Ada", Role::Admin, &[]);
+        let made_by = |who, name: &str| {
+            let emoji = CustomEmojiDto {
+                id: CustomEmojiId::new(),
+                workspace_id: workspace,
+                name: yapp_domain::CustomEmojiName::parse(name).unwrap(),
+                created_by: Some(who),
+            };
+            (emoji, None)
+        };
+        let emoji = vec![made_by(me, "mine"), made_by(boss.user.id, "hers")];
+        let adds = Switches::of(&[Switch::AddEmoji]);
+        let target = super::super::MembersTarget {
+            workspace,
+            workspace_name: "Gamers".into(),
+            standing: Standing::new(Role::Member, Switches::NONE, adds),
+            private_channel: None,
+            landing: None,
+        };
+        let handle = rt.handle().clone();
+        let (view, cx) = cx.add_window_view(|_, cx| {
+            MembersPanel::new(handle, client, Theme::load(false), target, cx)
+        });
+        for (standing, deletes) in [(None, 1), (Some(Standing::built_in(Role::Owner)), 2)] {
+            view.update(cx, |p, cx| {
+                p._tasks.clear();
+                p.target.standing = standing.unwrap_or(p.target.standing);
+                p.members = Remote::Loaded(vec![boss.clone()]);
+                p.emoji = Some(Remote::Loaded(emoji.clone()));
+                cx.notify();
+            });
+            cx.run_until_parked();
+            let tree = crate::a11y_tree::tree(cx);
+            let buttons = tree.with_role("Button").into_iter();
+            let shown = buttons.filter(|b| b.label.as_deref() == Some("Delete"));
+            assert_eq!(shown.count(), deletes);
+        }
     }
 }

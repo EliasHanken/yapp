@@ -22,6 +22,7 @@ use crate::search::{SelectNext, SelectPrev};
 use crate::text_input::{Cancel, Changed, Submit, TextInput};
 use crate::theme::Theme;
 use crate::ui::button::{ghost_button, primary_button, secondary_button};
+use crate::ui::problem::problem;
 use crate::ui::row::Row;
 use crate::ui::section_label::section_label;
 
@@ -371,18 +372,15 @@ impl Card {
             )
     }
 
-    fn note(&self, id: &'static str, role: Role, words: SharedString) -> AnyElement {
+    /// Something said on the card, out loud too.
+    fn note(&self, id: &'static str, words: SharedString) -> AnyElement {
         let t = &self.theme;
-        let color = match role {
-            Role::Alert => t.colors.danger,
-            _ => t.colors.muted,
-        };
         div()
             .id(id)
-            .role(role)
+            .role(Role::Status)
             .aria_label(words.clone())
             .text_size(px(t.size.small))
-            .text_color(color)
+            .text_color(t.colors.muted)
             .child(words)
             .into_any_element()
     }
@@ -457,7 +455,7 @@ impl Card {
                     .overflow_y_scroll()
                     .children(rows)
                     .when(self.shown.is_empty(), |d| {
-                        d.child(self.note("capture-no-places", Role::Status, empty.into()))
+                        d.child(self.note("capture-no-places", empty.into()))
                     }),
             )
             .children(chosen.map(|chosen| {
@@ -508,14 +506,10 @@ impl Card {
             ))
             .when(self.watched, |d| {
                 let seen = "People watching your screen can see this.";
-                d.child(self.note("capture-watched", Role::Status, seen.into()))
+                d.child(self.note("capture-watched", seen.into()))
             })
             .child(div().flex_1())
-            .children(
-                stopped
-                    .clone()
-                    .map(|why| self.note("capture-stopped", Role::Status, why)),
-            )
+            .children(stopped.clone().map(|why| self.note("capture-stopped", why)))
             .child(
                 primary_button(
                     "capture-send",
@@ -561,7 +555,7 @@ impl Render for Card {
             .children(
                 self.problem
                     .clone()
-                    .map(|why| self.note("capture-problem", Role::Alert, why)),
+                    .map(|why| problem(why, &t).text_size(px(t.size.small))),
             )
             .child(step);
         div()

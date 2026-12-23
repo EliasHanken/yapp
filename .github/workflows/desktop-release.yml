@@ -203,7 +203,7 @@ jobs:
           YAPP_UPDATE_NEXT_KEY: ${{ vars.YAPP_UPDATE_NEXT_KEY }}
         run: |
           scripts/check-update-env.sh
-          cargo build --profile dist --locked -p yapp-gpui
+          cargo build --profile dist --locked -p yapp-gpui -p yapp-term
       # Before anything is uploaded: the binary people get opens its window.
       - name: The app opens its window (X11 and Wayland)
         uses: ./.github/actions/linux-window-smoke
@@ -224,7 +224,7 @@ jobs:
         run: |
           set -euo pipefail
           . packaging/size-budget.env
-          bytes=$(stat -c %s target/dist/yapp-gpui)
+          bytes=$(($(stat -c %s target/dist/yapp-gpui) + $(stat -c %s target/dist/yapp-term)))
           size=$(awk -v b="$bytes" 'BEGIN { printf "%.1f", b / 1e6 }')
           echo "yapp: $size MB (budget $YAPP_APP_BUDGET_MB MB)"
           [ "$bytes" -le $((YAPP_APP_BUDGET_MB * 1000000)) ] \
@@ -232,7 +232,8 @@ jobs:
           asset="YAPP-$VERSION-linux-x86_64.tar.gz"
           stage=$(mktemp -d) && chmod 0755 "$stage"
           install -m 0755 target/dist/yapp-gpui "$stage/yapp"
-          tar -C "$stage" --owner=0 --group=0 --numeric-owner -czf "$asset" yapp
+          install -m 0755 target/dist/yapp-term "$stage/yapp-term"
+          tar -C "$stage" --owner=0 --group=0 --numeric-owner -czf "$asset" yapp yapp-term
           sha=$(sha256sum "$asset" | cut -d' ' -f1)
           gh release upload "desktop-v$VERSION" "$asset" --repo "$GITHUB_REPOSITORY"
           {
@@ -265,10 +266,11 @@ jobs:
           chmod +x "$tools/appimagetool"
           appdir="$RUNNER_TEMP/YAPP.AppDir"
           install -D -m 0755 target/dist/yapp-gpui "$appdir/usr/bin/yapp"
+          install -m 0755 target/dist/yapp-term "$appdir/usr/bin/yapp-term"
           install -m 0644 packaging/linux/yapp.desktop "$appdir/yapp.desktop"
           # A placeholder until the app has its own icon (Lucide, ISC: assets/icons/LICENSE).
           install -m 0644 apps/desktop-gpui/assets/icons/messages-square.svg "$appdir/yapp.svg"
-          ln -s usr/bin/yapp "$appdir/AppRun"
+          install -m 0755 packaging/linux/AppRun "$appdir/AppRun"
           asset="YAPP-$VERSION-linux-x86_64.AppImage"
           # The runner has no FUSE: the tool unpacks itself and runs (to verify).
           ARCH=x86_64 APPIMAGE_EXTRACT_AND_RUN=1 "$tools/appimagetool" --no-appstream \

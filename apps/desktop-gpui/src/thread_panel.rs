@@ -29,9 +29,19 @@ use crate::text_input::{
 use crate::theme::Theme;
 use crate::thread_also::AlsoSend;
 use crate::ui::icon_button::icon_button;
+use crate::ui::problem::problem;
 
 /// How wide the panel is: wider than the details panel, as it holds a conversation.
 pub(crate) const PANEL_WIDTH: f32 = 400.0;
+/// The narrowest that it, and the chat beside it, get.
+const NARROWEST: f32 = 300.0;
+
+/// How wide a thread is beside the chat, with `room` points for the two. `None`: they
+/// don't both fit, and the thread is in the chat's place until it's closed.
+fn beside_the_chat(room: f32) -> Option<f32> {
+    let left = room - NARROWEST;
+    (left >= NARROWEST).then(|| left.min(PANEL_WIDTH))
+}
 
 /// Under the thread's composer, while "Also send" isn't offered.
 const HINT: &str = "Replies stay in the thread";
@@ -135,6 +145,17 @@ impl ThreadPanel {
 }
 
 impl Shell {
+    /// How wide the open thread is beside the chat, if there's room for both.
+    pub(crate) fn thread_beside_the_chat(&self, window: &Window) -> Option<f32> {
+        beside_the_chat(self.room_beside_the_sidebar(window))
+    }
+
+    /// Whether the open thread is in the chat's place, by the room there was at the last
+    /// draw.
+    pub(crate) fn thread_covers_the_chat(&self) -> bool {
+        self.thread.is_some() && !self.watching_large() && !self.room_for_both
+    }
+
     /// Open the thread under `root` (a message in the open channel) with the replies
     /// held here and its draft, catch it up, and put the caret in its composer.
     pub(crate) fn open_thread(
@@ -170,6 +191,7 @@ impl Shell {
             TextInput::new(placeholder, input_colors(&theme), cx)
                 .multiline(10)
                 .of_kind(crate::message_row::COMPOSER_KIND)
+                .takes_tab()
                 .formatted(crate::shell::rich_colors(&theme))
         });
         let list_focus = cx.focus_handle();
@@ -483,6 +505,7 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
+        self.begin_drawing_voice_messages(ComposeTarget::Thread);
         let panel = self.thread.as_ref()?;
         let t = self.theme;
         let c = t.colors;
@@ -562,7 +585,7 @@ impl Shell {
                     this.add_files(ComposeTarget::Thread, paths.paths().iter().cloned(), cx)
                 }))
                 .flex_none()
-                .w(px(PANEL_WIDTH))
+                .w_full()
                 .h_full()
                 .flex()
                 .flex_col()
@@ -603,7 +626,7 @@ impl Shell {
                         list(
                             state,
                             cx.processor(|this, ix, _window, cx| {
-                                this.render_row(ComposeTarget::Thread, ix, cx)
+                                this.render_moving_row(ComposeTarget::Thread, ix, cx)
                             }),
                         )
                         .flex_1()
@@ -680,7 +703,7 @@ impl Shell {
                 }))
         });
         let files = (!row.attachments.is_empty()).then(|| {
-            self.render_attachments(&row.attachments, cx)
+            self.render_attachments(row, ComposeTarget::Thread, cx)
                 .into_any_element()
         });
         let gif = row
@@ -743,13 +766,12 @@ impl Shell {
     /// The line under the thread's composer: what went wrong, or "Also send to
     /// #channel", or (while that isn't offered) that replies stay in the thread.
     pub(crate) fn render_thread_status(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let c = self.theme.colors;
+        let t = self.theme;
+        let c = t.colors;
         let panel = self.thread.as_ref()?;
         Some(match &panel.error {
-            Some(e) => div()
-                .text_color(c.danger)
+            Some(e) => problem(e.clone(), &t)
                 .font_weight(FontWeight::MEDIUM)
-                .child(e.clone())
                 .into_any_element(),
             None => match self.render_also_send(cx) {
                 Some(check) => check,

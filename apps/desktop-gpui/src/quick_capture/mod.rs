@@ -30,8 +30,6 @@ use crate::appearance;
 use crate::search::{SelectNext, SelectPrev};
 
 mod card;
-#[cfg(debug_assertions)]
-pub(crate) mod dev;
 #[cfg(target_os = "macos")]
 pub(crate) mod mac;
 mod notice;
@@ -417,6 +415,10 @@ impl QuickCapture {
 
     /// Take a picture of every display, then cover each with its own.
     fn take(&mut self, after: Duration, cx: &mut Context<Self>) {
+        if let Err(e) = self.client.ensure_not_trying_out() {
+            let why = crate::errors::sentence(&e.to_string());
+            return self.notice(About::Failed(why.into()), cx);
+        }
         self.turn_to(Stage::Working);
         let turn = self.turn;
         let displays = cx.displays();
