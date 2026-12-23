@@ -153,11 +153,13 @@ pub struct Recovered {
     pub ended: Vec<SessionId>,
     /// Two-step sign-in was on, and is now off: the authenticator may be what was lost.
     pub two_factor_turned_off: bool,
+    /// They had passkeys, now removed: whoever took the account may have added one.
+    pub passkeys_removed: bool,
 }
 
 /// Use `code` to set `username`'s password to `new`: the code is marked used, every
-/// session ends, two-step sign-in is turned off, and one new session is signed in. Any
-/// failure is `InvalidRecovery`.
+/// session ends, two-step sign-in is turned off, passkeys are removed, and one new session
+/// is signed in. Any failure is `InvalidRecovery`.
 /// `from` is the client's network, kept on the code's row.
 pub async fn recover(
     pool: &PgPool,
@@ -227,6 +229,7 @@ pub async fn recover(
     // The lost-account path: whatever AI tokens were made, maybe by whoever took it, end.
     let ai_tokens_ended = crate::ai_tokens::revoke_all_of(&mut tx, id).await?;
     let two_factor_turned_off = crate::two_factor::turn_off(&mut tx, id).await?;
+    let passkeys_removed = crate::passkeys::remove_except(&mut tx, id, &[]).await?;
     let (token, session) = auth::insert_session(&mut *tx, id, meta).await?;
     tx.commit().await?;
     tracing::info!(
@@ -234,6 +237,7 @@ pub async fn recover(
         sessions_ended = ended.len(),
         ai_tokens_ended,
         two_factor_turned_off,
+        passkeys_removed,
         "recovery code used"
     );
     Ok(Recovered {
@@ -245,5 +249,6 @@ pub async fn recover(
             .map(|(s,)| SessionId::from_uuid(s))
             .collect(),
         two_factor_turned_off,
+        passkeys_removed: passkeys_removed > 0,
     })
 }

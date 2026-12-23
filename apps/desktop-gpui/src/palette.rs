@@ -47,6 +47,7 @@ pub enum Command {
     ToggleDeafen,
     LeaveVoice,
     ShareScreen,
+    ShareTerminal,
     StopSharing,
     /// Leave only the share or camera you watch, or bring the rest back.
     OnlyPicture,
@@ -66,7 +67,7 @@ pub enum Command {
 impl Command {
     /// All but the composer's own, whose list is the composer's
     /// (`composer::sources::builtins`).
-    const ALL: [Command; 42] = [
+    const ALL: [Command; 43] = [
         Command::Settings,
         Command::NewChannel,
         Command::NewConversation,
@@ -93,6 +94,7 @@ impl Command {
         Command::ToggleDeafen,
         Command::LeaveVoice,
         Command::ShareScreen,
+        Command::ShareTerminal,
         Command::StopSharing,
         Command::OnlyPicture,
         Command::CaptureScreen,
@@ -140,6 +142,7 @@ impl Command {
             Command::ToggleDeafen => "Deafen or undeafen",
             Command::LeaveVoice => "Leave voice",
             Command::ShareScreen => "Share your screen",
+            Command::ShareTerminal => crate::terminal_start::LABEL,
             Command::StopSharing => "Stop sharing your screen",
             Command::OnlyPicture => "Show only the picture, or everything again",
             Command::CaptureScreen => "Send part of your screen",
@@ -190,6 +193,7 @@ impl Command {
             Command::ToggleDeafen => "sound headphones speakers silence hear",
             Command::LeaveVoice => "hang up end call disconnect quit",
             Command::ShareScreen => "present stream show window",
+            Command::ShareTerminal => "shell console command line yapp-term stream show",
             Command::StopSharing => "present stream end",
             Command::OnlyPicture => "full screen fullscreen watch large hide focus",
             Command::CaptureScreen => "screenshot snip picture capture",
@@ -247,6 +251,7 @@ impl Command {
             Command::ToggleDeafen => Icon::Deafen,
             Command::LeaveVoice => Icon::LeaveVoice,
             Command::ShareScreen => Icon::Share,
+            Command::ShareTerminal => Icon::Terminal,
             Command::StopSharing => Icon::StopSharing,
             Command::OnlyPicture => Icon::Enlarge,
             Command::CaptureScreen => crate::quick_capture::ICON,
@@ -266,6 +271,7 @@ impl Command {
         match self {
             Command::ToggleMute | Command::ToggleDeafen | Command::LeaveVoice => here.in_voice,
             Command::ShareScreen => here.may_share,
+            Command::ShareTerminal => here.terminal,
             Command::StopSharing => here.sharing,
             Command::OnlyPicture => here.watching,
             Command::StartRoom | Command::StartPrivateRoom => here.rooms,

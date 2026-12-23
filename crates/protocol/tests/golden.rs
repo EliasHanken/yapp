@@ -102,6 +102,7 @@ fn golden_login() {
             recovery_codes: None,
             deletion_cancelled: false,
             two_factor_turned_off: false,
+            passkeys_removed: false,
         },
     );
     check(
@@ -117,6 +118,7 @@ fn golden_login() {
             }),
             deletion_cancelled: false,
             two_factor_turned_off: false,
+            passkeys_removed: false,
         },
     );
     check(
@@ -539,6 +541,7 @@ fn golden_sessions_and_password_change() {
         &ChangePasswordRequest {
             current_password: "old password".into(),
             new_password: "new password".into(),
+            keep_passkeys: Vec::new(),
         },
     );
     check(
@@ -685,6 +688,7 @@ fn secrets_never_appear_in_debug_output() {
     let change = ChangePasswordRequest {
         current_password: "old-secret".into(),
         new_password: "new-secret".into(),
+        keep_passkeys: Vec::new(),
     };
     let response = LoginResponse {
         token: "yapp_s_secret".into(),
@@ -697,6 +701,7 @@ fn secrets_never_appear_in_debug_output() {
         }),
         deletion_cancelled: false,
         two_factor_turned_off: false,
+        passkeys_removed: false,
     };
     let recover = RecoverRequest {
         username: "alice".into(),
@@ -1457,6 +1462,7 @@ fn voice_types() {
         sharing: None,
         camera: false,
         muted_by_staff: false,
+        terminal: None,
     };
     check(
         "join_voice_response",
@@ -1567,6 +1573,7 @@ fn share_types() {
             }),
             camera: false,
             muted_by_staff: false,
+            terminal: None,
         }),
     );
     check(
@@ -1601,6 +1608,7 @@ fn camera_types() {
             sharing: None,
             camera: true,
             muted_by_staff: false,
+            terminal: None,
         }),
     );
     check(
@@ -1646,6 +1654,7 @@ fn a_camera_that_is_off_is_left_out() {
         sharing: None,
         camera: false,
         muted_by_staff: false,
+        terminal: None,
     };
     let text = serde_json::to_string(&state).unwrap();
     assert!(!text.contains("camera"), "{text}");
@@ -1755,6 +1764,7 @@ fn voice_host_types() {
             sharing: None,
             camera: false,
             muted_by_staff: true,
+            terminal: None,
         }),
     );
     check("rate_limit_voice_host", &RateLimitKind::VoiceHost);
@@ -1784,6 +1794,68 @@ fn voice_host_types() {
     assert!(
         app_features().contains(&VOICE_HOST),
         "the app says who moved you before your microphone opens"
+    );
+}
+
+// Terminals shared in calls (`terminal.v1`).
+
+#[test]
+fn terminal_types() {
+    use yapp_domain::TerminalId;
+    use yapp_protocol::terminal::*;
+    let (kim, mira) = (UserId::from_uuid(uid(1)), UserId::from_uuid(uid(6)));
+    let id = TerminalId::from_uuid(uid(9));
+    let share = TerminalShareDto {
+        id,
+        since: datetime!(2026-12-22 15:40 UTC),
+    };
+    check("terminal_share", &share);
+    let sharing = VoiceStateDto {
+        user_id: kim,
+        channel_id: ChannelId::from_uuid(uid(3)),
+        self_mute: false,
+        self_deaf: false,
+        sharing: None,
+        camera: false,
+        muted_by_staff: false,
+        terminal: Some(share),
+    };
+    check(
+        "frame_voice_joined_terminal",
+        &ServerFrame::VoiceJoined(sharing),
+    );
+    check(
+        "frame_terminal_watchers",
+        &ServerFrame::TerminalWatchers {
+            id,
+            watchers: vec![kim, mira],
+            fresh: vec![mira],
+        },
+    );
+    check(
+        "frame_terminal_watchers_nobody",
+        &ServerFrame::TerminalWatchers {
+            id,
+            watchers: Vec::new(),
+            fresh: Vec::new(),
+        },
+    );
+    check(
+        "frame_terminal_unwatched",
+        &ServerFrame::TerminalUnwatched { user_id: mira, id },
+    );
+    let stopped = VoiceStateDto {
+        terminal: None,
+        ..sharing
+    };
+    let text = serde_json::to_string(&stopped).unwrap();
+    assert!(!text.contains("terminal"), "left out when not: {text}");
+    use yapp_protocol::version::{FEATURES, TERMINAL, app_features};
+    assert_eq!(TERMINAL, "terminal.v1");
+    assert!(FEATURES.contains(&TERMINAL));
+    assert!(
+        app_features().contains(&TERMINAL),
+        "apps show and share one"
     );
 }
 
@@ -2915,6 +2987,7 @@ fn account_deletion() {
             recovery_codes: None,
             deletion_cancelled: true,
             two_factor_turned_off: false,
+            passkeys_removed: false,
         },
     );
     // Off unless asked, and nothing it doesn't know.
@@ -3824,6 +3897,81 @@ fn an_older_app_reads_a_direct_offer_as_a_plain_join_and_skips_its_frames() {
         );
         assert_eq!(ServerFrame::decode(&text).unwrap(), Some(frame));
     }
+}
+
+#[test]
+fn golden_passkeys() {
+    use yapp_domain::PasskeyId;
+    use yapp_protocol::passkeys::*;
+    let hand_back = HandBack {
+        challenge: "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM".into(),
+        port: 49_152,
+    };
+    check("sign_in_options", &SignInOptions { passkeys: true });
+    check("passkey_hand_back", &hand_back);
+    let add = AddPasskeyRequest {
+        password: "add-pw-secret".into(),
+        code: Some("123456".into()),
+        hand_back,
+    };
+    check("add_passkey_request", &add);
+    let page = PasskeyPageResponse {
+        url: "https://chat.example.org/passkeys/page-secret".into(),
+        expires_in_s: PAGE_SECONDS,
+    };
+    check("passkey_page_response", &page);
+    let finish = FinishPasskeyRequest {
+        code: "code-secret".into(),
+        secret: "app-secret".into(),
+    };
+    check("finish_passkey_request", &finish);
+    let remove = RemovePasskeyRequest {
+        password: "remove-pw-secret".into(),
+    };
+    check("remove_passkey_request", &remove);
+    let shown = format!("{add:?} {page:?} {finish:?} {remove:?}");
+    assert!(!shown.contains("-secret") && !shown.contains("123456"));
+    check(
+        "passkeys_response",
+        &PasskeysResponse {
+            passkeys: vec![PasskeyDto {
+                id: PasskeyId::from_uuid(uid(1)),
+                name: "Blue security key".into(),
+                created_at: datetime!(2026-12-22 10:00:00 UTC),
+                last_used_at: None,
+                works: true,
+            }],
+        },
+    );
+    check(
+        "rename_passkey_request",
+        &RenamePasskeyRequest {
+            name: "Work laptop".into(),
+        },
+    );
+    check("frame_passkeys_changed", &ServerFrame::PasskeysChanged);
+    check(
+        "change_password_request_keeping_passkeys",
+        &ChangePasswordRequest {
+            current_password: "old password".into(),
+            new_password: "new password".into(),
+            keep_passkeys: vec![PasskeyId::from_uuid(uid(1))],
+        },
+    );
+    check(
+        "error_passkey_refused",
+        &ErrorBody {
+            error: ErrorDetail {
+                code: ErrorCode::PasskeyRefused,
+                message: "that passkey didn't work: start again".into(),
+                limit: None,
+            },
+        },
+    );
+    // An older app's password change names none.
+    let older: ChangePasswordRequest =
+        serde_json::from_str(r#"{"current_password":"a","new_password":"b"}"#).unwrap();
+    assert!(older.keep_passkeys.is_empty());
 }
 
 // Temporary voice rooms (`rooms.v1`, docs/plans/2026-12-22-temporary-rooms.md).

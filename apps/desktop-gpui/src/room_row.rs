@@ -35,7 +35,7 @@ pub(crate) fn listed(mut people: Vec<VoiceStateDto>) -> (Vec<VoiceStateDto>, usi
     if people.len() <= LISTED {
         return (people, 0);
     }
-    people.sort_by_key(|p| p.sharing.is_none());
+    people.sort_by_key(|p| p.sharing.is_none() && p.terminal.is_none());
     // The last line is the count's.
     let left_out = people.split_off(LISTED - 1).len();
     (people, left_out)
@@ -101,7 +101,7 @@ impl Shell {
             && !self.client.voice_in(room).is_empty()
     }
 
-    fn name_in_call(&self, user: UserId) -> String {
+    pub(crate) fn name_in_call(&self, user: UserId) -> String {
         crate::calls::person_name(self.client.known_user(user).as_ref())
     }
 

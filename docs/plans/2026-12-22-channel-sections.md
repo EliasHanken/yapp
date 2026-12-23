@@ -27,7 +27,7 @@ one they're kept out of (T100). So:
 
 ## Shape
 
-**Server** (`apps/server/src/sections`, migration 0078, `sections.v1`):
+**Server** (`apps/server/src/sections`, migration 0079, `sections.v1`):
 `channel_sections` (id, workspace, name, position) and `channel_places` (channel, section,
 position). A channel nobody moved has no place: it's in no section, after those that have
 one, in the order they were made. The routes are in `yapp_protocol::sections`. They all ask

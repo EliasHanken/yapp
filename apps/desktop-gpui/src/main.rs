@@ -85,6 +85,7 @@ mod id_set;
 mod idle;
 mod image_viewer;
 mod image_zoom;
+mod in_browser;
 mod invite_offer;
 mod keeping_out;
 mod leaving;
@@ -114,6 +115,7 @@ mod notifications;
 mod offline_banner;
 mod one_at_a_time;
 mod palette;
+mod passkey_added;
 mod peace;
 mod people;
 mod person_menu;
@@ -168,6 +170,12 @@ mod sticker_shelves;
 mod sticker_suggestions;
 mod suggestions;
 mod tabbing;
+#[cfg(unix)]
+mod terminal_door;
+mod terminal_grid;
+mod terminal_screen;
+mod terminal_start;
+mod terminals;
 mod text_input;
 mod text_layout;
 mod text_model;
@@ -301,6 +309,7 @@ fn main() {
         message_row::bind_keys(cx);
         tabbing::bind_keys(cx);
         channel_sections::bind_keys(cx);
+        terminal_screen::bind_keys(cx);
         quick_capture::bind_keys(cx);
         install_quick_capture(cx);
         activity::bind_keys(cx);
@@ -314,6 +323,11 @@ fn main() {
             lifecycle::no_window(&e);
         }
         screen_lock::watch(cx);
+        #[cfg(unix)]
+        if let bridge::Source::Live { config } = &source {
+            terminal_door::open(config.data_dir.clone(), cx);
+        }
+        terminal_start::install(cx);
         let (display_id, bounds) = lifecycle::placement(size(px(1200.0), px(800.0)), cx);
         let opening = cx.open_window(
             WindowOptions {

@@ -1111,20 +1111,22 @@ built-in ones. Changing someone's role answers which others went with it.
   There, pressing one says what it lets them do. The server tells only staff what a role
   turns on, so others read that only staff see it. **Roles…** on the card has the same
   switches as in the Members panel, and is there for whoever may use them.
-- **Try it out** shows the app as someone with only the open role, as it is on the page, and
-  what everyone may. The app works it out by itself (`client-core/src/trying_out.rs`): your
-  own list of workspaces with that standing and without private channels, which no role
-  opens. Every request that would change something is refused in one place before it leaves,
-  except reading, leaving or muting a call you're really in, declining one, and signing out, so
-  something added later is refused too. What starts on this computer asks the same place
-  first, before anything is captured, recorded or put aside: sharing your screen, your
-  camera, joining a room, a voice message, quick capture, sending a picture, and Done in
-  Activity. Messages aren't kept to send afterwards; one you sent just before, still held for
-  Undo, waits and goes when you stop. Settings step aside with what isn't saved (the first
-  ones, if you try out another role from within), a line under the header says what's going
-  on, and Stop
-  or Escape brings everything back. It doesn't show a channel they're in and you aren't: you
-  can't see those either.
+- **Try it out** shows the app as someone with only the open role, as it is on the page,
+  and what everyone may. The app works it out by itself
+  (`client-core/src/trying_out.rs`): your own list of workspaces with that standing and
+  without private channels, which no role opens. Every request that would change
+  something is refused in one place before it leaves, except reading, leaving or muting
+  a call you're really in, declining one, and signing out, so something added later is
+  refused too. What starts on this computer asks the same place first, before anything
+  is captured, recorded or put aside: sharing your screen or a terminal, opening someone
+  else's terminal (they see who watches), your camera, joining a room, a voice message,
+  quick capture, sending a picture, adding a passkey, and Done in Activity. What you
+  really share in a call goes on and can be stopped, but a terminal that only asks to be
+  shared is turned away. Messages aren't kept to send afterwards; one you sent just
+  before, still held for Undo, waits and goes when you stop. Settings step aside with
+  what isn't saved (the first ones, if you try out another role from within), a line
+  under the header says what's going on, and Stop or Escape brings everything back. It
+  doesn't show a channel they're in and you aren't: you can't see those either.
 - **Nothing waits for something else** on the page or on someone's card: each save, delete,
   give and take goes at once and has an answer of its own, said on the role it's about (and
   on the list, when it failed). The same thing pressed twice is done once. A role opened

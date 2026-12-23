@@ -110,6 +110,7 @@ icons! {
     Silent => "volume-x",
     NoiseSuppression => "audio-lines",
     Share => "screen-share",
+    Terminal => "terminal-window",
     StopSharing => "screen-share-off",
     Camera => "video",
     CameraOff => "video-off",

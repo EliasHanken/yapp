@@ -28,6 +28,7 @@ fn seat(room: ChannelId, sharing: Option<ShareKind>) -> VoiceStateDto {
         }),
         camera: false,
         muted_by_staff: false,
+        terminal: None,
     }
 }
 

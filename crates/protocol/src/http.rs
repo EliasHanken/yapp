@@ -4,8 +4,9 @@ use serde::{Deserialize, Serialize};
 use time::OffsetDateTime;
 use yapp_domain::{
     AttachmentId, ChannelId, ChannelKind, ChannelMedium, ClientMessageId, CustomEmojiId,
-    CustomEmojiName, InviteId, MessageId, Presence, ProfileColour, ProfileImageId, ReactionEmoji,
-    RecoveryBatchId, Role, Seq, SessionId, StickerId, StickerName, Tone, UserId, WorkspaceId,
+    CustomEmojiName, InviteId, MessageId, PasskeyId, Presence, ProfileColour, ProfileImageId,
+    ReactionEmoji, RecoveryBatchId, Role, Seq, SessionId, StickerId, StickerName, Tone, UserId,
+    WorkspaceId,
 };
 
 use crate::profile::StatusTextDto;
@@ -65,6 +66,10 @@ pub struct LoginResponse {
     /// say so and offer to turn it on again.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub two_factor_turned_off: bool,
+    /// A recovery code was used, so the account's passkeys were removed: whoever took the
+    /// account may have added one. Only to apps with `passkeys.v1`, which say so.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub passkeys_removed: bool,
 }
 
 impl std::fmt::Debug for LoginResponse {
@@ -77,6 +82,7 @@ impl std::fmt::Debug for LoginResponse {
             .field("recovery_codes", &Redacted)
             .field("deletion_cancelled", &self.deletion_cancelled)
             .field("two_factor_turned_off", &self.two_factor_turned_off)
+            .field("passkeys_removed", &self.passkeys_removed)
             .finish()
     }
 }
@@ -167,12 +173,16 @@ pub struct ListSessionsResponse {
 
 /// `POST /v1/account/password`. On success every other session of the user is revoked,
 /// and their unused recovery codes end: [`AccountDto::recovery_codes_left`] says 0 until
-/// they save new ones.
+/// they save new ones. Passkeys not in `keep_passkeys` are removed.
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ChangePasswordRequest {
     pub current_password: String,
     pub new_password: String,
+    /// The passkeys the person looked at and keeps (`passkeys.v1`): send it only to a
+    /// server that lists that. Without it, all of them are removed.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub keep_passkeys: Vec<PasskeyId>,
 }
 
 impl std::fmt::Debug for ChangePasswordRequest {
@@ -180,6 +190,7 @@ impl std::fmt::Debug for ChangePasswordRequest {
         f.debug_struct("ChangePasswordRequest")
             .field("current_password", &Redacted)
             .field("new_password", &Redacted)
+            .field("keep_passkeys", &self.keep_passkeys)
             .finish()
     }
 }
@@ -1305,6 +1316,10 @@ pub enum ErrorCode {
     /// A bot keeps as many keys, or as much, as one installation may
     /// ([`crate::bot_storage`]): it must delete some first. `409`.
     StorageFull,
+    /// A passkey, or the page's hand-back, wasn't accepted (`passkeys.v1`): one answer
+    /// for every reason, an unknown passkey too. `401` when signing in, `400` when adding
+    /// one. Start again.
+    PasskeyRefused,
     /// Forward compatibility: codes added by newer servers.
     #[serde(other)]
     Unknown,
@@ -1595,6 +1610,10 @@ pub struct VoiceStateDto {
     /// whatever they do; left out when not. Older apps show them as muted.
     #[serde(default, skip_serializing_if = "is_false")]
     pub muted_by_staff: bool,
+    /// They share a terminal (`terminal.v1`, see [`crate::terminal`]), beside or without
+    /// `sharing`; left out when not. Ends with the seat, like the others.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub terminal: Option<crate::terminal::TerminalShareDto>,
 }
 
 fn is_false(b: &bool) -> bool {

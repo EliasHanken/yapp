@@ -3,10 +3,11 @@
 
 use gpui::{Modifiers, MouseButton, Pixels, Point, TestAppContext, point, px};
 use yapp_domain::{
-    ChannelId, ChannelKind, ChannelMedium, Level, Role, SectionId, Standing, Switch, Switches,
-    UserId,
+    ChannelId, ChannelKind, ChannelMedium, Level, PasskeyId, Role, SectionId, Standing, Switch,
+    Switches, UserId,
 };
 use yapp_protocol::http::{VoiceStateDto, WorkspaceDto};
+use yapp_protocol::passkeys::PasskeyDto;
 use yapp_protocol::roles::StandingDto;
 use yapp_protocol::sections::SectionDto;
 
@@ -14,6 +15,7 @@ use super::Asked;
 use crate::a11y_tree;
 use crate::shell::ModalKind;
 use crate::shell_fixture::{Opened, message, open, person, workspace};
+use crate::trying_out::Trial;
 
 /// "Home" with `general` and `random` in no section, and in Work `design` and `build`,
 /// then Empty.
@@ -93,6 +95,7 @@ fn seat(o: &mut Opened<'_>, user: UserId, channel: ChannelId) {
             self_deaf: false,
             sharing: None,
             camera: false,
+            terminal: None,
             muted_by_staff: false,
         });
         cx.notify();
@@ -524,7 +527,8 @@ fn a_role_that_manages_channels_is_offered_to_arrange_them(cx: &mut TestAppConte
 }
 
 /// Trying out a role, the private channels are gone, and with them the sections that hold
-/// nothing else.
+/// nothing else. No terminal is shared meanwhile, and a question about an added passkey
+/// waits; when it's over, all of it is back.
 #[gpui::test]
 fn trying_out_a_role_shows_the_sections_it_would(cx: &mut TestAppContext) {
     let mut home = home(Role::Admin);
@@ -532,19 +536,43 @@ fn trying_out_a_role_shows_the_sections_it_would(cx: &mut TestAppContext) {
         channel.kind = ChannelKind::Private;
     }
     let mut o = home.open(cx);
-    assert!(listed(&mut o).contains(&"Section Work".to_owned()));
-    let ws = home.dto.id;
-    o.shell(|s, _, cx| {
-        let as_member = Standing::said(Role::Member, Level::Member, Switches::NONE);
-        s.client.try_out(ws, as_member);
-        s.channels_changed(cx);
-        cx.notify();
+    let work = "Section Work".to_owned();
+    assert!(listed(&mut o).contains(&work));
+    let trial = Trial {
+        workspace: home.dto.id,
+        standing: Standing::said(Role::Member, Level::Member, Switches::NONE),
+        who: "a Member".into(),
+    };
+    let (asks, no_terminal) = o.shell(|s, window, cx| {
+        s.try_out(trial, window, cx);
+        s.window_active = true;
+        let added = PasskeyDto {
+            id: PasskeyId::new(),
+            name: "Desk".into(),
+            created_at: time::OffsetDateTime::UNIX_EPOCH,
+            last_used_at: None,
+            works: true,
+        };
+        s.client.pretend_passkeys(true, Some(vec![added]));
+        s.ask_about_added_passkey(window, cx);
+        (s.confirming.is_some(), s.no_terminal_while_trying_out())
     });
+    assert_eq!((asks, no_terminal), (false, true));
     let theirs = listed(&mut o);
     assert!(
         !theirs.iter().any(|l| l.starts_with("Section")),
         "{theirs:?}"
     );
+
+    let (asks, no_terminal) = o.shell(|s, window, cx| {
+        s.stop_trying_out(window, cx);
+        (
+            s.confirming.take().is_some(),
+            s.no_terminal_while_trying_out(),
+        )
+    });
+    assert_eq!((asks, no_terminal), (true, false));
+    assert!(listed(&mut o).contains(&work));
 }
 
 /// Tab goes down the list as it's drawn, over the sections' names, and back up.

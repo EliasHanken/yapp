@@ -16,6 +16,8 @@ pub struct Here {
     /// Your call is up and this device can share.
     pub may_share: bool,
     pub sharing: bool,
+    /// A terminal of yours could be shared in your call from this app.
+    pub terminal: bool,
     /// Someone's share or camera is large (`watch_and_talk.rs`).
     pub watching: bool,
     /// You may make a voice room in the workspace on screen.
@@ -57,6 +59,7 @@ impl Here {
             in_voice: client.my_voice_channel().is_some(),
             may_share: share.is_some() && !sharing,
             sharing,
+            terminal: crate::terminal_start::offered(client, cx),
             watching: false,
             rooms: workspace.is_some_and(|(ws, _)| client.may_start_rooms(ws)),
             invites: workspace.is_some_and(|(_, me)| me.may(Power::ManageInvites)),

@@ -99,7 +99,7 @@ async fn what_was_held_for_undo_waits_until_you_stop(pool: PgPool) {
     let there = || async { alice.connection() == ConnectionState::Online };
     assert!(eventually(Duration::from_secs(10), there).await);
     let options = SendOptions {
-        hold: Some(Duration::from_millis(300)),
+        hold: Some(Duration::from_secs(3)),
         ..SendOptions::default()
     };
     let queued = alice.send_with(env.s.a_general, "before", Vec::new(), options);
@@ -111,5 +111,9 @@ async fn what_was_held_for_undo_waits_until_you_stop(pool: PgPool) {
 
     alice.stop_trying_out();
     let went = || async { state() == DeliveryState::Sent };
-    assert!(eventually(Duration::from_secs(1), went).await, "at once");
+    // Left alone, the outbox looks again only after a minute.
+    assert!(
+        eventually(Duration::from_secs(20), went).await,
+        "by stopping"
+    );
 }
