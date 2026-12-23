@@ -38,6 +38,31 @@ pub(super) fn end(clear_at: OffsetDateTime, now: OffsetDateTime) -> String {
     )
 }
 
+/// That a sentence goes at `clear_at`, for whoever sets it: "Goes at 17:00", "Goes tomorrow
+/// at 09:00", "Goes at midnight", "Goes on 26 Dec at 09:00".
+pub(super) fn goes(clear_at: OffsetDateTime, now: OffsetDateTime) -> String {
+    leaving(
+        local_time::wall_clock(clear_at),
+        local_time::wall_clock(now),
+    )
+}
+
+fn leaving(at: PrimitiveDateTime, now: PrimitiveDateTime) -> String {
+    let clock = format!("{:02}:{:02}", at.hour(), at.minute());
+    let day = at.date();
+    if at.time() == Time::MIDNIGHT || day == now.date() {
+        format!("Goes at {}", moment(at, now))
+    } else if Some(day) == now.date().next_day() {
+        format!("Goes tomorrow at {clock}")
+    } else {
+        format!(
+            "Goes on {} {} at {clock}",
+            day.day(),
+            short_month(day.month())
+        )
+    }
+}
+
 /// `at` in as few words as tell it apart from other times, seen from `now`. A midnight
 /// goes by the day it ends, as people say it: "25 Dec, 00:00" reads as the evening after.
 fn moment(at: PrimitiveDateTime, now: PrimitiveDateTime) -> String {
@@ -103,6 +128,25 @@ mod tests {
         assert_eq!(read(datetime!(2026-12-25 0:00)), "midnight tomorrow");
         assert_eq!(read(datetime!(2026-12-26 0:00)), "the end of 25 Dec");
         assert_eq!(read(datetime!(2027-01-01 0:00)), "the end of 31 Dec");
+    }
+
+    #[test]
+    fn whoever_sets_it_hears_which_day_it_goes() {
+        let now = datetime!(2026-12-23 14:32);
+        let read = |at| leaving(at, now);
+        assert_eq!(read(datetime!(2026-12-23 17:00)), "Goes at 17:00");
+        assert_eq!(read(datetime!(2026-12-24 0:00)), "Goes at midnight");
+        assert_eq!(read(datetime!(2026-12-24 2:00)), "Goes tomorrow at 02:00");
+        assert_eq!(read(datetime!(2026-12-24 14:00)), "Goes tomorrow at 14:00");
+        assert_eq!(
+            read(datetime!(2026-12-25 0:00)),
+            "Goes at midnight tomorrow"
+        );
+        assert_eq!(read(datetime!(2026-12-26 9:00)), "Goes on 26 Dec at 09:00");
+        assert_eq!(
+            read(datetime!(2026-12-27 0:00)),
+            "Goes at the end of 26 Dec"
+        );
     }
 
     #[test]

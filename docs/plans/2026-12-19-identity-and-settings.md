@@ -25,7 +25,7 @@ The shell layout, the colours and the chat stay as they are ([[keep-current-look
 
 **2. The user bar (`apps/desktop-gpui/src/user_card.rs`).**
 - A pill: the picture with its presence ring, your name, and your status as a coloured word ("Do not disturb" in red, "Away" in amber). The dot badge goes.
-- Clicking the pill opens your own card; the status menu stays reachable from the ring (and by keyboard as today).
+- Clicking the pill opens your own card, where you also set your status (see "Your own card and the bar" below).
 - Custom status sentences ("Focusing until 17:00") need a server field: a follow-up, not this pass.
 
 **3. Settings › Profile (`apps/desktop-gpui/src/settings/` profile page).**
@@ -59,7 +59,7 @@ Follow-ups: the personal colour (B), custom status sentences, local time and "he
 
 With `profile_extras.v1` on the server (#303), the app shows and sets them; on an older server everything looks as before.
 
-- **Status sentence.** It takes the status word's place in the user bar and on the card's plate (`@user · Focusing until 17:00`), in the status colour. The word is still said: in the picture's and the bar's accessible names, and on hover. Set it from the status menu (Set a status…: a small editor that saves at once, as choosing a status does; Clear status while one is set) or in Settings › Profile beside the card. "Clear it": Never, In 1 hour, End of today (the next midnight on this computer's clock). Views showing a sentence with an end redraw when it passes (`status_sentence::EndTimer`).
+- **Status sentence.** It takes the status word's place in the user bar and on the card's plate (`@user · Focusing until 17:00`), in the status colour. The word is still said: in the picture's and the bar's accessible names, and on hover. Set it on your own card (see "Your own card and the bar" below, which replaced the status menu) or in Settings › Profile beside the card. Views showing a sentence with an end redraw when it passes (`status_sentence::EndTimer`).
 - **Your colour.** Eight swatches and None (the colour the app picks from your id) in Settings › Profile. Each maps to a hue in `avatar::Paint`, a little darker for teal and green so white initials keep 3:1. It paints the card's band when there's no banner image and the picture's fallback, on the card, in Settings and in the user bar.
 - **Local time.** "Show my local time" under On your card, off by default, says it tells people roughly where you live. The card's chip reads "14:32 where Markus is" (no pronoun guessed), redrawn each minute while the card is open.
 - **Here since.** A chip, "Here since Dec 2026".
@@ -74,3 +74,19 @@ The founder picked this from three drawn versions: the card answers "who is this
 - **Then** their voice room with what they share, with how many, and Join, which joins as the Details panel's does (Switch while you're in another call; a press before it could be seen doesn't count); their bio; their roles; "Friends" and "2 workspaces shared"; a friend request; and the buttons. "Here since" is gone.
 - **Settings › Profile** draws the same card at the same size, so what's cut there is what others see cut. A picture or banner is tried where it's picked, and one the app wouldn't draw (over 25 megapixels, broken, another format) is refused there in words (`avatar/picked.rs`): the server takes up to 40 megapixels, and nobody would see it.
 - **An open card** asks for the profile again when the server says they changed (name or picture), when you block or unblock someone, and after missed events. A new banner, bio, colour or shared clock isn't announced to others, so those show when the card next opens.
+
+## Your own card and the bar (2026-12-23)
+
+- **How you're shown.** Under your name the four shapes stand side by side, the chosen one with its word; each says what it does on hover and to a screen reader. A press shows you like that at once; if it didn't take, the card says why. Offline they can't be pressed.
+- **Your status** (`profile_card/status_line.rs`) is a line under that. Pressed, it's a field with an icon, when it goes, and Set. An empty one clears it, as the cross beside the line does. The icon is an emoji at the start of the text (`status_sentence/icon.rs`), so every version of the app shows it, and it counts towards the 80 characters. The field gives way once the server has it; if it didn't take, it stays with what you wrote and says why.
+- **Keys.** Enter sets it. Escape puts the icons away, then the field, then closes the card. "Say what you're up to" in the ⌘J palette opens the card with the field ready.
+- **An end in the words** (`status_sentence/reading.rs`) is taken out of the text and sent as the end: "Painting until 17:00", "Lunch for 30 min". The line under the choices says what was understood before you set it: "Goes at 17:00, read from your words."
+  - Only at the very end, after "until", "till", "til" or "for", and only when something else is left. "Waiting until 5 people are here", "9 till 5" (a range), "Been coding for 6 hours" (how long it has lasted), "for 10 m" (metres) and "until tomorrow" stay words.
+  - `17:00`, `17.00`, `17`, `5 pm`, `5:30pm`, noon and midnight are read. An hour from 1 to 12 without am or pm is whichever comes first: "until 5" at 14:32 is 17:00. "05:00" is the morning.
+  - A time that has passed today is tomorrow's, and said so: "Goes tomorrow at 14:00". Midnight ("midnight", "24:00", "0:00") is the next one.
+  - Times are on this computer's clock and sent as a moment, so others see the end on theirs.
+  - "for" takes up to 24 hours and counts from when you press Set.
+  - "No end" keeps the words as they are, for "Counting till 10". Any other choice takes the place of the end in the words. Of a choice and words, the newer counts.
+- **A status from before** keeps its words and its end until you change its words: opening it, or giving it an icon, reads nothing new into it. Older versions of the app show the text without the end.
+- **The bar** is one button from edge to edge beside the gear: your picture in its ring, your name, and what you're up to in plain text, with your status as a shape before it unless you're online. In a call the call stands over you in the same frame: where, the connection, Leave; the microphone, the headphones, the camera and your screen under it. What's wrong with a call has the bar's whole width.
+- **Settings › Profile** reads ends the same way and has the same choices; it still waits for Save.

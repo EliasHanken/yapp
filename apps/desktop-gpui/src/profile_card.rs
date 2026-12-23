@@ -4,7 +4,8 @@
 //! room they're in (`room`); their bio and roles; what's between you (`facts`); and
 //! Message, Add friend, Call and More, or Edit profile on your own card. It floats beside
 //! what opened it: your profile bar, a person in the Details panel, or a mention in a
-//! message.
+//! message. Your own card is where you say how you're shown and what you're up to (`own`,
+//! `status_line`).
 //!
 //! [`card`] draws it from a [`CardContent`] and reports its buttons through a callback,
 //! so it can be drawn and tested without the shell; `opening` is the shell's side
@@ -15,7 +16,9 @@ mod facts;
 mod head;
 mod model;
 mod opening;
+mod own;
 mod room;
+mod status_line;
 
 use std::rc::Rc;
 use std::sync::Arc;
@@ -33,7 +36,9 @@ pub(crate) use banner::{ROOM as BANNER_ROOM, banner};
 pub(crate) use head::{Under, head, name_size};
 pub(crate) use model::{CardAction, CardExtras, LocalTime, Opener, Sentence, local_time};
 pub(crate) use opening::{ProfileCards, menu_point};
+pub(crate) use own::Own;
 pub(crate) use room::Room;
+pub(crate) use status_line::StatusLine;
 
 use crate::avatar::{self, Banner, Paint};
 use crate::form::{self, FocusNextField, FocusPrevField};
@@ -57,6 +62,9 @@ const MAX_ROLES: usize = 6;
 const SETTING_ROLES_HEIGHT: f32 = 280.0;
 /// How large the icon buttons beside Message are: as tall as it is.
 const ICON_BUTTON: f32 = 32.0;
+
+/// On your own card while what you choose can't reach the server.
+const CONNECT: &str = "Connect to change your status.";
 
 /// Something on the card fetched after it opens.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -93,8 +101,8 @@ pub struct CardContent {
     /// Where you stand as friends; `None` where friends aren't offered (your own card,
     /// an app's bot, someone you blocked, a server without them).
     pub friend: Option<FriendState>,
-    /// This is your card.
-    pub yours: bool,
+    /// Your own card's part; `None` on anyone else's.
+    pub own: Option<Own>,
     /// One of YAPP's own bots.
     pub official: bool,
     /// Their roles in the open workspace, beyond what every member has.
@@ -150,7 +158,14 @@ pub fn card(content: CardContent, focus: &FocusHandle, on: OnAction, t: &Theme) 
                 .flex()
                 .flex_col()
                 .gap(Theme::space(3))
-                .child(who(&content, t))
+                .child(who(&content, on.clone(), t))
+                .children(content.own.as_ref().and_then(|own| own.status.clone()))
+                .children(content.own.as_ref().filter(|own| !own.connected).map(|_| {
+                    head::label("card-connect", CONNECT)
+                        .text_size(px(t.size.small))
+                        .text_color(c.muted)
+                        .child(CONNECT)
+                }))
                 .children(
                     (content.room.clone())
                         .map(|room| room::room_row(room, content.join.clone(), on.clone(), t)),
@@ -159,22 +174,26 @@ pub fn card(content: CardContent, focus: &FocusHandle, on: OnAction, t: &Theme) 
                 .children(roles(&content, on.clone(), t))
                 .children(facts::facts(&content, on.clone(), t))
                 .children(facts::friend_request(&content, on.clone(), t))
-                .children(content.yours.then(|| div().h(px(1.0)).bg(c.line)))
+                .children(content.own.is_some().then(|| div().h(px(1.0)).bg(c.line)))
                 .child(buttons(&content, on, t)),
         )
 }
 
-/// Who it is. Your own card leaves your clock out: you know what time it is.
-fn who(content: &CardContent, t: &Theme) -> Div {
+/// Who it is; on your own card, how you're shown.
+fn who(content: &CardContent, on: OnAction, t: &Theme) -> Div {
+    let name = head::name(shown_name(&content.user), t).into_any_element();
+    let picture = picture(content, t).into_any_element();
+    if let Some(own) = &content.own {
+        return own::own_head(name, &content.user.username, own, picture, on, t);
+    }
     let under = Under {
         username: content.user.username.clone(),
         bot: content.user.bot.then_some(content.official),
         status: content.status,
-        local_time: (content.extras.local_time.clone()).filter(|_| !content.yours),
+        local_time: content.extras.local_time.clone(),
         sentence: content.extras.sentence.clone(),
     };
-    let name = head::name(shown_name(&content.user), t).into_any_element();
-    head(name, under, picture(content, t).into_any_element(), t)
+    head(name, under, picture, t)
 }
 
 /// Their roles, each a button that says what it lets them do; then Roles… for whoever may
@@ -313,7 +332,7 @@ fn buttons(content: &CardContent, on: OnAction, t: &Theme) -> Div {
             .size(px(ICON_BUTTON))
             .border_color(t.colors.line)
     };
-    let shares_time = content.yours && content.extras.local_time.is_some();
+    let shares_time = content.own.is_some() && content.extras.local_time.is_some();
     let note = shares_time.then(|| {
         div()
             .flex_1()
@@ -358,6 +377,7 @@ fn buttons(content: &CardContent, on: OnAction, t: &Theme) -> Div {
             // in this row.
             CardAction::JoinVoice
             | CardAction::GoToRoom
+            | CardAction::ShowAs(_)
             | CardAction::ShowInCommon
             | CardAction::Friend(_)
             | CardAction::ExplainRole(_)
@@ -387,7 +407,7 @@ mod tests {
     use std::cell::RefCell;
 
     use gpui::{Context, IntoElement, Render, TestAppContext};
-    use yapp_domain::UserId;
+    use yapp_domain::{Presence, UserId};
 
     use super::*;
     use crate::a11y_tree;
@@ -442,7 +462,8 @@ mod tests {
         banner: Option<Fit>,
         user: UserDto,
         status: Status,
-        yours: bool,
+        /// Your own card: how you're shown, and whether you're connected.
+        own: Option<(Presence, bool)>,
         extras: CardExtras,
         friend: Option<FriendState>,
         roles: Vec<RoleLook>,
@@ -462,7 +483,7 @@ mod tests {
                 banner: None,
                 user: alice(),
                 status: Status::Idle,
-                yours: false,
+                own: None,
                 extras: CardExtras::default(),
                 friend: None,
                 roles: Vec::new(),
@@ -499,7 +520,11 @@ mod tests {
                 call_label: "Call Alice".into(),
                 extras: shown.extras,
                 friend: shown.friend,
-                yours: shown.yours,
+                own: shown.own.map(|(presence, connected)| Own {
+                    presence,
+                    connected,
+                    status: None,
+                }),
                 official: false,
                 roles: shown.roles,
                 explained: shown.explained,
@@ -571,7 +596,7 @@ mod tests {
             actions: vec![CardAction::EditProfile],
             bio: Fetched::Ready(String::new()),
             in_common: None,
-            yours: true,
+            own: Some((Presence::Online, true)),
             extras: here(),
             ..Shown::default()
         };
@@ -579,6 +604,66 @@ mod tests {
         assert_eq!(button_names(cx), ["Edit profile"]);
         let labels = labels(cx);
         assert!(!labels.iter().any(|l| l.contains("where Alice is")));
+    }
+
+    /// The ways to be shown, by name, and whether each is the chosen one.
+    fn ways(cx: &mut gpui::VisualTestContext) -> Vec<(String, bool)> {
+        let tree = a11y_tree::tree(cx);
+        (tree.children_of(tree.labelled("Show me as")).iter())
+            .map(|way| {
+                assert_eq!(way.role, "RadioButton");
+                let chosen = way.selected == Some(true);
+                (way.label.clone().unwrap_or_default(), chosen)
+            })
+            .collect()
+    }
+
+    fn yours(presence: Presence, connected: bool) -> Shown {
+        Shown {
+            actions: vec![CardAction::EditProfile],
+            in_common: None,
+            own: Some((presence, connected)),
+            ..Shown::default()
+        }
+    }
+
+    #[gpui::test]
+    fn your_own_card_is_where_you_choose_how_youre_shown(cx: &mut TestAppContext) {
+        let (cx, heard) = draw(cx, yours(Presence::DoNotDisturb, true));
+        let of = |name: &str, chosen| (name.to_owned(), chosen);
+        assert_eq!(
+            ways(cx),
+            [
+                of("Online", false),
+                of("Idle", false),
+                of("Do not disturb", true),
+                of("Invisible", false),
+            ]
+        );
+        let invisible = a11y_tree::tree(cx)
+            .labelled("Invisible")
+            .description
+            .clone();
+        assert_eq!(invisible.as_deref(), Some("Look offline, use everything"));
+        let strip = |cx: &mut gpui::VisualTestContext, way| cx.debug_bounds(way).expect("drawn");
+        // The longest word still leaves the picture its place.
+        let last = strip(cx, "show-me-Invisible");
+        let picture = strip(cx, "card-picture");
+        assert!(
+            last.right() <= picture.left(),
+            "{last:?} beside {picture:?}"
+        );
+        cx.simulate_click(last.center(), gpui::Modifiers::none());
+        assert_eq!(*heard.borrow(), [CardAction::ShowAs(Presence::Invisible)]);
+    }
+
+    #[gpui::test]
+    fn offline_your_card_says_why_you_cant_choose(cx: &mut TestAppContext) {
+        let (cx, heard) = draw(cx, yours(Presence::Online, false));
+        let idle = cx.debug_bounds("show-me-Idle").expect("drawn");
+        cx.simulate_click(idle.center(), gpui::Modifiers::none());
+        assert_eq!(*heard.borrow(), []);
+        assert!(labels(cx).contains(&"Connect to change your status.".to_owned()));
     }
 
     /// The extras of someone who shares their local time.

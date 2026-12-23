@@ -164,7 +164,6 @@ mod small_moves;
 mod sounds;
 mod stage;
 mod status;
-mod status_editor;
 mod status_sentence;
 mod sticker_shelves;
 mod sticker_suggestions;

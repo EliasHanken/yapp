@@ -7,17 +7,17 @@ use std::cell::Cell;
 use std::rc::Rc;
 
 use gpui::{
-    AnyElement, App, Bounds, ClickEvent, Context, Div, FocusHandle, InteractiveElement as _,
-    IntoElement, MouseDownEvent, Pixels, Point, SharedString, Stateful, Styled as _, Task, Window,
-    canvas, px,
+    AnyElement, App, AppContext as _, Bounds, ClickEvent, Context, Div, Entity, FocusHandle,
+    InteractiveElement as _, IntoElement, MouseDownEvent, Pixels, Point, SharedString, Stateful,
+    Styled as _, Task, Window, canvas, px,
 };
-use yapp_client_core::ClientError;
 use yapp_client_core::profile_extras::device_utc_offset;
-use yapp_domain::{ChannelId, ChannelMedium};
+use yapp_client_core::{ClientError, ConnectionState};
+use yapp_domain::{ChannelId, ChannelMedium, Presence};
 use yapp_protocol::http::{ProfileDto, UserDto};
 
 use super::model::{self, CardAction, Opener, Reopen};
-use super::{BANNER_ROOM, CardContent, Fetched, PICTURE, Room};
+use super::{BANNER_ROOM, CardContent, Fetched, Own, PICTURE, Room, StatusLine};
 use crate::avatar::BannerFile;
 use crate::room_row::join_word;
 use crate::shell::Shell;
@@ -85,6 +85,8 @@ pub(crate) struct OpenCard {
     explained: Option<usize>,
     /// The switches for their roles, while you're setting them here.
     setting_roles: Option<gpui::Entity<crate::person_roles::PersonRoles>>,
+    /// Your status, on your own card.
+    status: Option<Entity<StatusLine>>,
     /// An app's card, for its bot `user`, in place of the profile card.
     app: Option<Box<yapp_protocol::apps::WorkspaceAppDto>>,
 }
@@ -210,6 +212,10 @@ impl Shell {
             user: user.clone(),
             explained: None,
             setting_roles: None,
+            status: yours.then(|| {
+                let (rt, client, theme) = (self.rt.clone(), self.client.clone(), self.theme);
+                cx.new(|cx| StatusLine::new(rt, client, theme, window, cx))
+            }),
             app: None,
         });
         let now = cx.background_executor().now();
@@ -239,7 +245,6 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> (FocusHandle, Option<FocusHandle>) {
-        self.status_menu.close();
         let return_focus = match self.profile_card.open.take() {
             // Opened from inside another card: the keys go back where that one found them.
             Some(card) => card.return_focus,
@@ -261,6 +266,45 @@ impl Shell {
             None => self.focus_composer(window, cx),
         }
         cx.notify();
+    }
+
+    /// Open your card, unless it is, and begin writing your status on it.
+    pub(crate) fn write_status(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let me = self.client.user();
+        if self.card_of(me.id).is_none() {
+            self.open_profile_card(me, Opener::ProfileBar, Point::default(), window, cx);
+        }
+        if let Some(status) = self.status_on_card() {
+            status.update(cx, |status, cx| status.write(window, cx));
+        }
+    }
+
+    /// Escape on the open card: put away what you were writing on it, or else close it.
+    pub(crate) fn step_back_on_card(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let wrote = (self.status_on_card())
+            .is_some_and(|status| status.update(cx, |status, cx| status.step_back(window, cx)));
+        if !wrote {
+            self.close_profile_card(window, cx);
+        }
+    }
+
+    /// Your status on the open card, if it's yours.
+    pub(super) fn status_on_card(&self) -> Option<Entity<StatusLine>> {
+        self.profile_card.open.as_ref()?.status.clone()
+    }
+
+    /// Be shown as `presence`; the card says so if it didn't take.
+    fn show_me_as(&mut self, presence: Presence, cx: &mut Context<Self>) {
+        let Some(status) = self.status_on_card() else {
+            return;
+        };
+        let client = self.client.clone();
+        let job = self
+            .rt
+            .spawn(async move { client.set_presence(presence).await });
+        status.update(cx, |status, cx| {
+            status.watch(job, "Couldn't change how you're shown", cx)
+        });
     }
 
     /// What the open card shows changed on the server: `whose` profile, or who sees what of
@@ -383,6 +427,7 @@ impl Shell {
             _ => None,
         };
         let (in_common, in_common_open) = (card.in_common.clone(), card.in_common_open);
+        let status = card.status.clone();
         let (explained, setting_roles) = (card.explained, card.setting_roles.clone());
         let picture = latest.avatar.and_then(|id| {
             self.profile_images
@@ -430,6 +475,11 @@ impl Shell {
             .map(|w| self.member_roles.roles_of(w.id, latest.id).to_vec())
             .unwrap_or_default();
         let sets_roles = self.settable_on_card(latest.id).is_some();
+        let own = status.map(|status| Own {
+            presence: self.client.my_presence(),
+            connected: self.connection == ConnectionState::Online,
+            status: status.read(cx).shows().then_some(status.clone()),
+        });
         let content = CardContent {
             official,
             extras,
@@ -438,7 +488,7 @@ impl Shell {
             actions: model::actions(me, latest.id, can_call, friend),
             room,
             join,
-            yours: latest.id == me,
+            own,
             call_label: model::call_label(
                 self.client.my_voice_channel().is_some(),
                 &super::shown_name(&latest),
@@ -503,6 +553,7 @@ impl Shell {
         }
         match action {
             CardAction::EditProfile => self.toggle_settings(window, cx),
+            CardAction::ShowAs(presence) => self.show_me_as(presence, cx),
             CardAction::Message => self.open_conversation_with(user.id, cx),
             CardAction::JoinVoice => {
                 if let Some((room, _)) = self.voice_room_of(user.id) {
@@ -524,7 +575,7 @@ impl Shell {
 
     /// Whether calling someone is worth offering: connected, and not the offline fixture.
     pub(crate) fn can_call(&self) -> bool {
-        !self.fixture && self.connection == yapp_client_core::ConnectionState::Online
+        !self.fixture && self.connection == ConnectionState::Online
     }
 
     /// Open the one-to-one conversation with `user` (starting it if there is none) and

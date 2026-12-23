@@ -3,11 +3,13 @@
 //! each [`segment`] with its own click handler.
 
 use gpui::{
-    Div, ElementId, FontWeight, InteractiveElement as _, ParentElement as _, Role, SharedString,
-    Stateful, StatefulInteractiveElement as _, Styled as _, div, prelude::FluentBuilder as _, px,
+    AnyElement, Div, ElementId, FontWeight, InteractiveElement as _, ParentElement as _, Role,
+    SharedString, Stateful, StatefulInteractiveElement as _, Styled as _, div,
+    prelude::FluentBuilder as _, px,
 };
 
 use crate::theme::Theme;
+use crate::ui::tooltip::Tooltip;
 
 /// The strip, named `name` for assistive technology. Add the segments as children.
 pub fn segmented(
@@ -35,21 +37,57 @@ pub fn segment(
     chosen: bool,
     t: &Theme,
 ) -> Stateful<Div> {
-    let c = t.colors;
     let label = label.into();
-    div()
-        .id(id)
-        .role(Role::RadioButton)
-        .aria_label(label.clone())
-        .aria_selected(chosen)
-        .focusable()
-        .tab_stop(true)
+    choice(id, label.clone(), chosen, t)
         .flex_1()
         .min_w_0()
         .flex()
         .justify_center()
         .py(px(5.0))
         .px(Theme::space(3))
+        .child(div().truncate().child(label))
+}
+
+/// One choice shown by its `shape`, only as wide as that is, and what choosing it does
+/// (`hint`) on hover; the chosen one says its word too.
+pub fn shape_segment(
+    id: impl Into<ElementId>,
+    shape: AnyElement,
+    label: &'static str,
+    hint: &'static str,
+    chosen: bool,
+    t: &Theme,
+) -> Stateful<Div> {
+    choice(id, label, chosen, t)
+        .aria_description(hint)
+        .tooltip(Tooltip::builder(format!("{label}: {hint}"), *t))
+        .flex()
+        .items_center()
+        .gap(px(6.0))
+        .py(px(5.0))
+        .px(px(8.0))
+        .child(shape)
+        .map(|d| match chosen {
+            true => d.min_w_0().child(div().truncate().child(label)),
+            false => d.flex_none(),
+        })
+}
+
+/// A choice in the strip, for the caller to fill, that the keyboard reaches.
+fn choice(
+    id: impl Into<ElementId>,
+    label: impl Into<SharedString>,
+    chosen: bool,
+    t: &Theme,
+) -> Stateful<Div> {
+    let c = t.colors;
+    div()
+        .id(id)
+        .role(Role::RadioButton)
+        .aria_label(label)
+        .aria_selected(chosen)
+        .focusable()
+        .tab_stop(true)
         .rounded(px(t.radius.sm))
         .text_size(px(t.size.small))
         .cursor_pointer()
@@ -67,7 +105,6 @@ pub fn segment(
                 .hover(|s| s.bg(c.hover).text_color(c.text)),
         })
         .focus_visible(|s| s.border_color(c.focus_ring))
-        .child(div().truncate().child(label))
 }
 
 #[cfg(test)]

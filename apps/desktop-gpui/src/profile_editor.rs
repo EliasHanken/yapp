@@ -36,7 +36,7 @@ use crate::remote::Remote;
 use crate::settings::SettingsTab;
 use crate::settings::find::{Findable as _, available};
 use crate::shell::input_colors;
-use crate::status_sentence::StatusEnd;
+use crate::status_sentence::{self, Picked, Plan, Reading, StatusEnd};
 use crate::text_input::{Cancel, Changed as TextChanged, Submit, TextInput};
 use crate::theme::Theme;
 use crate::ui::button;
@@ -150,8 +150,8 @@ pub struct ProfileEditor {
     result: Option<Result<String, String>>,
     /// Your status sentence as typed.
     status: Entity<TextInput>,
-    /// When it clears, if chosen (`None`: as the saved one does).
-    status_end: Option<StatusEnd>,
+    /// When it goes, if picked (else as its words say, or as the saved one does).
+    status_end: Picked,
     /// Your sentence as saved.
     saved_status: Option<StatusTextDto>,
     /// A colour picked, waiting for Save (`Some(None)`: back to the app's own).
@@ -181,7 +181,7 @@ struct Saved {
 /// time, each only if changed.
 #[derive(Default)]
 struct ExtrasEdits {
-    status: Option<(StatusChange, Option<time::OffsetDateTime>)>,
+    status: Option<StatusChange>,
     colour: Option<Option<ProfileColour>>,
     local_time: Option<bool>,
 }
@@ -233,10 +233,10 @@ async fn save_all(
             }
         }
     }
-    if let Some((change, clear_at)) = extras.status {
+    if let Some(change) = extras.status {
         let done = match change {
             StatusChange::Clear => client.clear_status_text().await,
-            StatusChange::Set { text, .. } => client.set_status_text(&text, clear_at).await,
+            StatusChange::Set { text, clear_at } => client.set_status_text(&text, clear_at).await,
         };
         match done {
             Ok(profile) => (saved.profile, saved.status) = (Some(profile), true),
@@ -304,7 +304,7 @@ impl ProfileEditor {
         }
         let mut editor = ProfileEditor {
             status,
-            status_end: None,
+            status_end: Picked::default(),
             saved_status: None,
             colour: None,
             local_time: None,
@@ -373,7 +373,8 @@ impl ProfileEditor {
                     let (picture, banner) = draft.base;
                     self.picture = changes::still_waiting(draft.picture, picture, p.user.avatar);
                     self.banner = changes::still_waiting(draft.banner, banner, p.banner);
-                    self.status_end = draft.status_end;
+                    let heard = self.heard(&draft.status).map(|reading| reading.goes);
+                    self.status_end = Picked::new(draft.status_end, heard);
                     self.colour = draft.colour;
                     self.local_time = draft.local_time;
                     self.fill_with(draft.name, draft.bio, draft.status, cx);
@@ -447,9 +448,9 @@ impl ProfileEditor {
         if !self.has_extras() {
             return ExtrasEdits::default();
         }
-        let saved = self.saved_status.as_ref();
-        let status = changes::status_change(saved, self.status.read(cx).text(), self.status_end)
-            .map(|change| (change, changes::clear_at(self.status_end, saved, now)));
+        let picked = self.status_end.end().is_some();
+        let planned = self.planned_status(cx, now);
+        let status = changes::status_change(self.saved_status.as_ref(), planned, picked);
         ExtrasEdits {
             status,
             colour: changes::changed_to(current.colour, self.colour),
@@ -465,10 +466,21 @@ impl ProfileEditor {
     /// The sentence the card shows at `now`: as typed, with the end it would have, else
     /// none.
     fn shown_sentence(&self, cx: &App, now: time::OffsetDateTime) -> Option<Sentence> {
-        let typed = self.status.read(cx).text().trim();
-        let ends = changes::clear_at(self.status_end, self.saved_status.as_ref(), now);
-        let shows = self.has_extras() && !typed.is_empty();
-        shows.then(|| Sentence::new(typed.to_owned(), ends, false, now))
+        let Plan { text, clear_at, .. } = self.planned_status(cx, now);
+        let shows = self.has_extras() && !text.is_empty();
+        shows.then(|| Sentence::new(text, clear_at, false, now))
+    }
+
+    /// The status Save would set at `now`.
+    fn planned_status(&self, cx: &App, now: time::OffsetDateTime) -> Plan {
+        let (typed, saved) = (self.status.read(cx).text(), self.saved_status.as_ref());
+        status_sentence::plan(typed, self.status_end.end(), saved, now)
+    }
+
+    /// The end `typed` says, and its text without it.
+    fn heard(&self, typed: &str) -> Option<Reading> {
+        let now = time::OffsetDateTime::now_utc();
+        status_sentence::heard(typed, self.saved_status.as_ref(), now)
     }
 
     fn pick_colour(&mut self, colour: Option<ProfileColour>, cx: &mut Context<Self>) {
@@ -484,8 +496,13 @@ impl ProfileEditor {
         if self.busy {
             return;
         }
-        self.status_end = Some(end);
+        self.status_end.pick(end);
         self.result = None;
+        // This end, not the one in the words. With no end they're only words, and stay.
+        let heard = self.heard(self.status.read(cx).text());
+        if let Some(reading) = heard.filter(|_| end != StatusEnd::Never) {
+            self.status.update(cx, |i, cx| i.set_text(reading.text, cx));
+        }
         self.edited(cx);
     }
 
@@ -506,12 +523,14 @@ impl ProfileEditor {
             return;
         };
         let me = current.user.id;
+        let heard = self.heard(self.status.read(cx).text());
+        self.status_end.typed(heard.map(|reading| reading.goes));
         let unsaved = self.changed(cx).any();
         let draft = Draft {
             picture: self.picture.clone(),
             banner: self.banner.clone(),
             status: self.status.read(cx).text().to_owned(),
-            status_end: self.status_end,
+            status_end: self.status_end.end(),
             colour: self.colour,
             local_time: self.local_time,
             base: (current.user.avatar, current.banner),
@@ -600,7 +619,7 @@ impl ProfileEditor {
         let p = p.clone();
         self.picture = None;
         self.banner = None;
-        self.status_end = None;
+        self.status_end = Picked::default();
         self.colour = None;
         self.local_time = None;
         self.result = None;
@@ -648,7 +667,7 @@ impl ProfileEditor {
             self.banner = None;
         }
         if saved.status {
-            self.status_end = None;
+            self.status_end = Picked::default();
         }
         if saved.colour {
             self.colour = None;
@@ -660,12 +679,24 @@ impl ProfileEditor {
             let p = p.clone();
             self.remember_extras(&p);
         }
+        if saved.status {
+            self.leave_the_end_out(cx);
+        }
         self.result = Some(match saved.error {
             None => Ok("Saved".into()),
             Some(e) => Err(errors::user_message(&e, "the server")),
         });
         // The fields keep what's typed: saved, it's no longer a change.
         self.edited(cx);
+    }
+
+    /// The status was saved without the end its words said: the field shows it as saved.
+    fn leave_the_end_out(&mut self, cx: &mut Context<Self>) {
+        let saved = self.saved_status.as_ref().map(|s| s.text.as_str());
+        let heard = self.heard(self.status.read(cx).text());
+        if let Some(reading) = heard.filter(|reading| Some(reading.text.as_str()) == saved) {
+            self.status.update(cx, |i, cx| i.set_text(reading.text, cx));
+        }
     }
 
     /// Draw in `theme` from now on.
@@ -1069,7 +1100,7 @@ mod tests {
     #[gpui::test]
     fn without_the_feature_the_page_is_as_before(cx: &mut TestAppContext) {
         let (_view, cx, _rt) = editor(cx, false);
-        for absent in ["None, chosen", "Teal", "What you're up to", "Clear it"] {
+        for absent in ["None, chosen", "Teal", "What you're up to", "When it goes"] {
             assert!(!has_label(cx, absent), "{absent}");
         }
         let tree = a11y_tree::tree(cx);
@@ -1129,11 +1160,11 @@ mod tests {
     fn a_typed_status_shows_on_the_card_and_waits_for_save(cx: &mut TestAppContext) {
         let (view, cx, _rt) = with_extras(cx, false);
         assert!(cx.debug_bounds("card-sentence").is_none(), "none set");
-        type_status(&view, cx, "Focusing until 17:00");
-        assert!(has_label(cx, "Focusing until 17:00"), "on the card at once");
+        type_status(&view, cx, "Focusing");
+        assert!(has_label(cx, "Focusing"), "on the card at once");
         assert!(has_label(cx, "Offline"), "beside the word");
         assert!(has_label(cx, "You changed your status"));
-        assert!(has_label(cx, "20/80"));
+        assert!(has_label(cx, "8/80"));
         type_status(&view, cx, "");
         assert!(!has_label(cx, "Save"), "emptied again: nothing to save");
     }
@@ -1141,11 +1172,8 @@ mod tests {
     #[gpui::test]
     fn an_end_alone_is_no_change_without_a_sentence(cx: &mut TestAppContext) {
         let (view, cx, _rt) = with_extras(cx, false);
-        assert_eq!(
-            a11y_tree::tree(cx).labelled("In 1 hour").role,
-            "RadioButton"
-        );
-        click_labelled(cx, "status-end-1");
+        assert_eq!(a11y_tree::tree(cx).labelled("1 hour").role, "RadioButton");
+        click_labelled(cx, "status-end-2");
         assert!(!has_label(cx, "Save"));
         type_status(&view, cx, "Lunch");
         assert!(has_label(cx, "You changed your status"));
@@ -1155,8 +1183,55 @@ mod tests {
     fn the_card_shows_when_the_status_would_end(cx: &mut TestAppContext) {
         let (view, cx, _rt) = with_extras(cx, false);
         type_status(&view, cx, "Lunch");
-        click_labelled(cx, "status-end-2");
+        click_labelled(cx, "status-end-3");
         assert!(has_label(cx, "Lunch until midnight"));
+        assert!(has_label(cx, "Goes at midnight."));
+    }
+
+    #[gpui::test]
+    fn an_end_in_the_words_is_read_here_too(cx: &mut TestAppContext) {
+        let (view, cx, _rt) = with_extras(cx, false);
+        let planned = |cx: &mut VisualTestContext| {
+            let now = time::OffsetDateTime::now_utc();
+            cx.update(|_, cx| view.read(cx).planned_status(cx, now))
+        };
+        type_status(&view, cx, "Lunch until midnight");
+        let read = planned(cx);
+        assert!(read.read && read.text == "Lunch" && read.clear_at.is_some());
+        assert!(has_label(cx, "Lunch until midnight"), "on the card");
+        assert!(has_label(cx, "Goes at midnight, read from your words."));
+        assert!(has_label(cx, "5/80"), "what's saved is counted");
+        click_labelled(cx, "status-end-0");
+        let kept = planned(cx);
+        assert_eq!(
+            (kept.text.as_str(), kept.clear_at),
+            ("Lunch until midnight", None)
+        );
+        click_labelled(cx, "status-end-2");
+        cx.update(|_, cx| assert_eq!(view.read(cx).status.read(cx).text(), "Lunch"));
+    }
+
+    #[gpui::test]
+    fn a_saved_status_is_shown_without_the_end_that_was_read(cx: &mut TestAppContext) {
+        let (view, cx, _rt) = with_extras(cx, false);
+        type_status(&view, cx, "Lunch until midnight");
+        cx.update(|_, cx| {
+            view.update(cx, |e, cx| {
+                let mut profile = e.profile.loaded().expect("loaded").clone();
+                let now = time::OffsetDateTime::now_utc();
+                let Plan { text, clear_at, .. } = e.planned_status(cx, now);
+                profile.status_text = Some(StatusTextDto { text, clear_at });
+                let saved = Saved {
+                    profile: Some(profile),
+                    status: true,
+                    ..Saved::default()
+                };
+                e.saved(saved, cx)
+            })
+        });
+        cx.run_until_parked();
+        cx.update(|_, cx| assert_eq!(view.read(cx).status.read(cx).text(), "Lunch"));
+        assert!(!has_label(cx, "You changed your status"));
     }
 
     #[gpui::test]

@@ -2,42 +2,58 @@
 //! beside your name ("Focusing until 17:00") that replaces the status word where it
 //! shows, and goes by itself when its end passes.
 //!
-//! The words and times are decided here without GPUI; [`EndTimer`] redraws a view when a
-//! sentence it shows ends, as client-core sends no event then.
+//! The words and times are decided here without GPUI: an end written in the words
+//! (`reading`), the emoji before them (`icon`), and what setting them will do (`plan`).
+//! [`EndTimer`] redraws a view when a sentence it shows ends, as client-core sends no
+//! event then.
 
+mod icon;
+mod plan;
+mod reading;
 mod until;
 
 use std::time::Duration;
 
 use gpui::{
-    Context, Div, InteractiveElement as _, ParentElement as _, Role, SharedString, Stateful,
-    StatefulInteractiveElement as _, Styled as _, Task, div, px,
+    Context, Div, FontWeight, InteractiveElement as _, ParentElement as _, Role, SharedString,
+    Stateful, StatefulInteractiveElement as _, Styled as _, Task, div, prelude::FluentBuilder as _,
+    px,
 };
 use time::{OffsetDateTime, PrimitiveDateTime};
 use yapp_domain::{MAX_STATUS_TEXT_CHARS, Status};
 
 use crate::local_time;
-use crate::segmented::{segment, segmented};
 use crate::theme::Theme;
+use crate::ui::focus::reachable;
 
+pub use icon::{ICONS, icon_name, split_icon, with_icon};
+pub use plan::{Marked, Picked, Plan, heard, plan};
+pub use reading::Reading;
 pub use until::until_words;
 
 /// When a sentence goes by itself: the choices offered as you set one.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum StatusEnd {
     Never,
+    InHalfAnHour,
     InAnHour,
     EndOfToday,
 }
 
 impl StatusEnd {
-    pub const ALL: [StatusEnd; 3] = [StatusEnd::Never, StatusEnd::InAnHour, StatusEnd::EndOfToday];
+    pub const ALL: [StatusEnd; 4] = [
+        StatusEnd::Never,
+        StatusEnd::InHalfAnHour,
+        StatusEnd::InAnHour,
+        StatusEnd::EndOfToday,
+    ];
 
     pub fn label(self) -> &'static str {
         match self {
-            StatusEnd::Never => "Never",
-            StatusEnd::InAnHour => "In 1 hour",
-            StatusEnd::EndOfToday => "End of today",
+            StatusEnd::Never => "No end",
+            StatusEnd::InHalfAnHour => "30 min",
+            StatusEnd::InAnHour => "1 hour",
+            StatusEnd::EndOfToday => "Today",
         }
     }
 
@@ -46,23 +62,10 @@ impl StatusEnd {
     pub fn at(self, now: OffsetDateTime) -> Option<OffsetDateTime> {
         match self {
             StatusEnd::Never => None,
+            StatusEnd::InHalfAnHour => Some(now + time::Duration::minutes(30)),
             StatusEnd::InAnHour => Some(now + time::Duration::hours(1)),
             StatusEnd::EndOfToday => local_time::instant(end_of_today(local_time::wall_clock(now))),
         }
-    }
-}
-
-/// When a sentence set at `now` goes: at `end` if one was picked; otherwise when the
-/// sentence already went (`kept`), if that's still ahead; otherwise never. Typing new
-/// words doesn't drop the end you set.
-pub fn clear_at(
-    end: Option<StatusEnd>,
-    kept: Option<OffsetDateTime>,
-    now: OffsetDateTime,
-) -> Option<OffsetDateTime> {
-    match end {
-        Some(end) => end.at(now),
-        None => kept.filter(|at| *at > now),
     }
 }
 
@@ -98,48 +101,90 @@ pub fn counter_label(id: &'static str, text: &str, t: &Theme) -> Stateful<Div> {
         .child(said)
 }
 
-/// "Stays until 17:00" under the "Clear it" choices while none is picked: the end the
-/// sentence keeps, said to a screen reader too.
-pub fn stays_note(
-    id: &'static str,
-    at: OffsetDateTime,
-    now: OffsetDateTime,
-    t: &Theme,
-) -> Stateful<Div> {
-    let said = stays_line(at, now);
+/// When a status goes, or how to say so in it ([`Plan::says`]), under its choices; told to
+/// a screen reader as it changes.
+pub fn end_note(id: &'static str, plan: &Plan, now: OffsetDateTime, t: &Theme) -> Stateful<Div> {
+    let said = plan.says(now);
     div()
         .id(id)
-        .role(Role::Label)
+        .role(Role::Status)
         .aria_label(SharedString::from(said.clone()))
         .text_size(px(t.size.caption))
         .text_color(t.colors.muted)
         .child(said)
 }
 
-/// The "Clear it" choices side by side, `chosen` raised (none: as saved); picking one
-/// calls `pick`. Each is `{id}-{n}` (0 for Never).
-pub fn end_strip<V: 'static>(
+/// When a status goes: the choices as chips, with the one `marked`, and another end it has
+/// after them. Picking one calls `pick`. Each is `{id}-{n}`, 0 for no end.
+pub fn ends<V: 'static>(
     id: &'static str,
-    chosen: Option<StatusEnd>,
+    marked: &Marked,
     t: &Theme,
     cx: &mut Context<V>,
     pick: fn(&mut V, StatusEnd, &mut Context<V>),
 ) -> Stateful<Div> {
-    StatusEnd::ALL
-        .into_iter()
-        .enumerate()
-        .fold(segmented(id, "Clear it", t), |strip, (n, end)| {
-            strip.child(
-                segment(
-                    SharedString::from(format!("{id}-{n}")),
-                    end.label(),
-                    chosen == Some(end),
-                    t,
-                )
-                .debug_selector(move || format!("{id}-{n}"))
-                .on_click(cx.listener(move |view, _, _, cx| pick(view, end, cx))),
-            )
+    let choices = StatusEnd::ALL.into_iter().enumerate().map(|(n, end)| {
+        let chosen = *marked == Marked::Choice(end);
+        chip(
+            SharedString::from(format!("{id}-{n}")),
+            end.label(),
+            chosen,
+            t,
+        )
+        .map(reachable)
+        .debug_selector(move || format!("{id}-{n}"))
+        .cursor_pointer()
+        .hover(|s| s.bg(t.colors.hover))
+        .focus_visible(|s| s.border_color(t.colors.focus_ring))
+        .on_click(cx.listener(move |view, _, _, cx| pick(view, end, cx)))
+    });
+    let clock = match marked {
+        Marked::Clock(clock) => Some(chip(
+            SharedString::from(format!("{id}-clock")),
+            clock.clone(),
+            true,
+            t,
+        )),
+        Marked::Choice(_) => None,
+    };
+    div()
+        .id(id)
+        .role(Role::RadioGroup)
+        .aria_label("When it goes")
+        .flex()
+        .flex_wrap()
+        .gap(px(5.0))
+        .children(choices)
+        .children(clock)
+}
+
+fn chip(
+    id: SharedString,
+    label: impl Into<SharedString>,
+    chosen: bool,
+    t: &Theme,
+) -> Stateful<Div> {
+    let c = t.colors;
+    let label = label.into();
+    div()
+        .id(id)
+        .role(Role::RadioButton)
+        .aria_label(label.clone())
+        .aria_selected(chosen)
+        .px(px(9.0))
+        .py(px(3.0))
+        .rounded(px(t.radius.sm))
+        .border_1()
+        .text_size(px(t.size.small))
+        .map(|d| match chosen {
+            true => d
+                .bg(c.selected)
+                .border_color(c.muted)
+                .text_color(c.text)
+                .font_weight(FontWeight::SEMIBOLD),
+            false => d.border_color(c.line).text_color(c.soft),
         })
+        .child(label)
 }
 
 /// Whether `text` is too long to set.
@@ -153,12 +198,6 @@ pub fn shown(sentence: Option<&str>, status: Status) -> String {
         Some(text) => text.to_owned(),
         None => crate::status::label(status).to_owned(),
     }
-}
-
-/// That a sentence goes at `clear_at`, in words on this computer's clock: "Stays until
-/// 17:00", its end told as beside the sentence itself.
-pub fn stays_line(clear_at: OffsetDateTime, now: OffsetDateTime) -> String {
-    format!("Stays until {}", until::end(clear_at, now))
 }
 
 /// Redraws a view when a moment it shows passes (a sentence's end), one moment at a
@@ -232,6 +271,10 @@ mod tests {
         let now = datetime!(2026-12-19 13:32 UTC);
         assert_eq!(StatusEnd::Never.at(now), None);
         assert_eq!(
+            StatusEnd::InHalfAnHour.at(now),
+            Some(datetime!(2026-12-19 14:02 UTC))
+        );
+        assert_eq!(
             StatusEnd::InAnHour.at(now),
             Some(datetime!(2026-12-19 14:32 UTC))
         );
@@ -245,7 +288,7 @@ mod tests {
     #[test]
     fn the_choices_read_as_words() {
         let labels: Vec<_> = StatusEnd::ALL.into_iter().map(StatusEnd::label).collect();
-        assert_eq!(labels, ["Never", "In 1 hour", "End of today"]);
+        assert_eq!(labels, ["No end", "30 min", "1 hour", "Today"]);
     }
 
     #[test]
@@ -259,6 +302,9 @@ mod tests {
         assert_eq!(counter(&"é".repeat(80)), "80/80", "characters, not bytes");
         assert!(!too_long(&"é".repeat(80)));
         assert!(too_long(&"a".repeat(81)));
+        let painted = with_icon(Some("🎨"), &"a".repeat(78));
+        assert_eq!(counter(&painted), "80/80", "its icon counts");
+        assert!(too_long(&with_icon(Some("🎨"), &"a".repeat(79))));
     }
 
     #[test]
@@ -268,20 +314,6 @@ mod tests {
             "Focusing until 17:00"
         );
         assert_eq!(shown(None, Status::DoNotDisturb), "Do not disturb");
-    }
-
-    #[test]
-    fn an_end_is_told_the_same_way_everywhere() {
-        let now = OffsetDateTime::now_utc();
-        for hours in [1, 20, 48] {
-            let at = now + time::Duration::hours(hours);
-            let beside = until_words("Lunch", at, false, now).expect("said");
-            assert_eq!(
-                stays_line(at, now),
-                format!("Stays{beside}"),
-                "in {hours} h"
-            );
-        }
     }
 
     #[test]
