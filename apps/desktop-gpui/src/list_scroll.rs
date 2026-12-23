@@ -24,6 +24,24 @@ pub(crate) fn reveal_if_hidden(state: &ListState, ix: usize) {
     }
 }
 
+/// Scroll `state` so the end of row `ix` is in view, once what was just put there is drawn
+/// and the row's new height known.
+pub(crate) fn reveal_end_once_drawn(state: &ListState, ix: Option<usize>, window: &Window) {
+    let Some(ix) = ix else { return };
+    let state = state.clone();
+    // The next frame draws it; the one after knows where it is.
+    window.on_next_frame(move |window, _| {
+        window.on_next_frame(move |window, _| {
+            let view = state.viewport_bounds();
+            let row = state.bounds_for_item(ix);
+            if row.is_some_and(|row| row.bottom() > view.bottom()) {
+                reveal(&state, ix);
+                window.refresh();
+            }
+        });
+    });
+}
+
 /// A scroll handler for a `ListState` that runs `react` once the list has finished
 /// scrolling. GPUI calls scroll handlers while it holds the list's state, so reading
 /// that state there (`is_following_tail`, `logical_scroll_top`, …) would panic.

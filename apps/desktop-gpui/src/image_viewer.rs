@@ -22,6 +22,7 @@ use crate::form::{step_focus_within, trap_focus};
 use crate::gallery::{Gallery, SIDE_ROOM, TOP_ROOM};
 use crate::icons::Icon;
 use crate::image_zoom::{Frame, KEY_STEP, Zoom, is_click};
+use crate::keys;
 use crate::shell::Shell;
 use crate::theme::Theme;
 use crate::ui::icon_button::{IconButton, icon_button};
@@ -58,8 +59,10 @@ fn stage_point(at: Point<Pixels>) -> (f32, f32) {
 /// something to switch to.
 fn zoom_switch(frame: Option<Frame>, zoom: Zoom) -> Option<(Icon, &'static str, &'static str)> {
     match (frame, zoom.is_fitted()) {
-        (Some(f), true) if f.actual() > 1.0 => Some((Icon::Enlarge, "Actual size", "1")),
-        (Some(_), false) => Some((Icon::Shrink, "Fit to window", "0")),
+        (Some(f), true) if f.actual() > 1.0 => {
+            Some((Icon::Enlarge, "Actual size", keys::PICTURE_ACTUAL.shown()))
+        }
+        (Some(_), false) => Some((Icon::Shrink, "Fit to window", keys::PICTURE_FITTED.shown())),
         _ => None,
     }
 }
@@ -185,14 +188,20 @@ impl Shell {
     fn image_viewer_key(&mut self, ev: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let centre = (0.0, 0.0);
         match ev.keystroke.key.as_str() {
-            "left" => self.step_image(-1, cx),
-            "right" => self.step_image(1, cx),
-            "+" | "=" => self.zoom_image(window, cx, |z, f| z.zoom_by(KEY_STEP, centre, f)),
-            "-" => self.zoom_image(window, cx, |z, f| z.zoom_by(1.0 / KEY_STEP, centre, f)),
-            "0" => self.zoom_image(window, cx, |z, _| {
+            key if keys::PICTURE_BEFORE.is(key) => self.step_image(-1, cx),
+            key if keys::PICTURE_AFTER.is(key) => self.step_image(1, cx),
+            key if keys::PICTURE_LARGER.is(key) => {
+                self.zoom_image(window, cx, |z, f| z.zoom_by(KEY_STEP, centre, f))
+            }
+            key if keys::PICTURE_SMALLER.is(key) => {
+                self.zoom_image(window, cx, |z, f| z.zoom_by(1.0 / KEY_STEP, centre, f))
+            }
+            key if keys::PICTURE_FITTED.is(key) => self.zoom_image(window, cx, |z, _| {
                 std::mem::replace(z, Zoom::FIT) != Zoom::FIT
             }),
-            "1" => self.zoom_image(window, cx, |z, f| z.zoom_to_actual(centre, f)),
+            key if keys::PICTURE_ACTUAL.is(key) => {
+                self.zoom_image(window, cx, |z, f| z.zoom_to_actual(centre, f))
+            }
             _ => return,
         }
         cx.stop_propagation();
@@ -407,7 +416,7 @@ impl Shell {
             })
             .child(
                 IconButton::new("viewer-close", Icon::Close, "Close")
-                    .shortcut("escape")
+                    .shortcut(keys::CLOSE.shown())
                     .build(&t)
                     .on_click(
                         cx.listener(|this, _, window, cx| this.close_image_viewer(window, cx)),

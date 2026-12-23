@@ -7,19 +7,21 @@ use gpui::{Anchor, Pixels, Point, point, px};
 use time::OffsetDateTime;
 use yapp_client_core::ClientError;
 use yapp_client_core::friends::FriendState;
-use yapp_domain::{ProfileColour, UserId};
+use yapp_domain::{Presence, ProfileColour, UserId};
 use yapp_protocol::http::ProfileDto;
 use yapp_protocol::profile::StatusTextDto;
 
 use super::Fetched;
 use crate::friends::FriendAction;
-use crate::status_sentence::until_words;
+use crate::status_sentence::Sentence;
 
 /// What a card's buttons do.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CardAction {
     /// Your own card: open the Profile tab of Settings.
     EditProfile,
+    /// Your own card: be shown like this from now on.
+    ShowAs(Presence),
     /// Open the one-to-one conversation with them, starting it if there is none.
     Message,
     /// Join the voice room they're in, leaving the one you're in.
@@ -48,6 +50,7 @@ impl CardAction {
         !matches!(
             self,
             CardAction::More
+                | CardAction::ShowAs(_)
                 | CardAction::ShowInCommon
                 | CardAction::Friend(_)
                 | CardAction::ExplainRole(_)
@@ -86,33 +89,6 @@ pub struct CardExtras {
     pub sentence: Option<Sentence>,
     pub colour: Option<ProfileColour>,
     pub local_time: Option<LocalTime>,
-}
-
-/// A status sentence as a card shows it.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Sentence {
-    pub text: String,
-    /// What follows it when it ends: " until 17:00" ([`until_words`]).
-    pub end: Option<String>,
-}
-
-impl Sentence {
-    /// `text`, going at `clear_at` if it does, as it reads at `now`; beside the clock of
-    /// someone `elsewhere`, whose hours aren't yours.
-    pub fn new(
-        text: String,
-        clear_at: Option<OffsetDateTime>,
-        elsewhere: bool,
-        now: OffsetDateTime,
-    ) -> Self {
-        let end = clear_at.and_then(|at| until_words(&text, at, elsewhere, now));
-        Sentence { text, end }
-    }
-
-    /// All of it on one line: "Painting the boat until 17:00".
-    pub fn line(&self) -> String {
-        format!("{}{}", self.text, self.end.as_deref().unwrap_or_default())
-    }
 }
 
 /// The time where someone is.
@@ -318,6 +294,7 @@ mod tests {
             "its menu opens over the card"
         );
         assert!(!CardAction::ShowInCommon.closes_card());
+        assert!(!CardAction::ShowAs(Presence::Idle).closes_card());
         assert!(!CardAction::ExplainRole(0).closes_card());
         assert!(!CardAction::SetRoles.closes_card());
         for action in [

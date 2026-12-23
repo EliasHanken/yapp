@@ -28,6 +28,7 @@
 //!   on macOS and Windows), but the SDK doesn't pass that on. So a call lists again every
 //!   [`POLL`] and reports what changed.
 
+use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
@@ -43,6 +44,11 @@ use yapp_client_core::call::{
 /// selection. Where the SDK lists no default stand-in (Windows), there's then no way
 /// back to the system default until the app restarts.
 static PICKED: [AtomicBool; 2] = [AtomicBool::new(false), AtomicBool::new(false)];
+
+/// Held while playout is stopped and started again, by a switch of speakers ([`select`])
+/// and by a restart on the same ones ([`crate::playout`]), so that the steps of one
+/// don't fall between the steps of the other.
+pub(crate) static PLAYOUT: Mutex<()> = Mutex::new(());
 
 /// How often a call lists the devices to notice one plugged in or out. A listing took
 /// 5.8 ms on the reference Mac (median of 50; 2 microphones and 5 outputs; the ignored
@@ -125,10 +131,13 @@ pub(crate) fn select(
             .recording_devices()
             .find(|d| d.id.as_str() == id)
             .map(|d| platform.switch_recording_device(&d.id)),
-        DeviceKind::Output => platform
-            .playout_devices()
-            .find(|d| d.id.as_str() == id)
-            .map(|d| platform.switch_playout_device(&d.id)),
+        DeviceKind::Output => {
+            let _alone = PLAYOUT.lock().unwrap_or_else(|p| p.into_inner());
+            platform
+                .playout_devices()
+                .find(|d| d.id.as_str() == id)
+                .map(|d| platform.switch_playout_device(&d.id))
+        }
     };
     match switched {
         Some(result) => result.map_err(devices_error)?,

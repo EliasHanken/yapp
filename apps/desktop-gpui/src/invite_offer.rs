@@ -17,7 +17,7 @@
 
 use gpui::{
     AnyElement, App, Context, EventEmitter, FocusHandle, Focusable, FontWeight,
-    InteractiveElement as _, IntoElement, ParentElement as _, Render, Role,
+    InteractiveElement as _, IntoElement, KeyDownEvent, ParentElement as _, Render, Role,
     StatefulInteractiveElement as _, Styled as _, Window, div, prelude::FluentBuilder as _, px,
 };
 use yapp_client_core::{ClientConfig, ClientError, ClientHandle};
@@ -25,6 +25,7 @@ use yapp_protocol::http::InvitePreviewResponse;
 use yapp_protocol::invite::AppInvite;
 
 use crate::errors;
+use crate::form;
 use crate::theme::Theme;
 use crate::ui::button;
 
@@ -503,9 +504,13 @@ impl Render for InviteOffer {
                 .text_color(c.muted)
                 .child(text)
         };
-        div()
-            .id("invite-offer")
-            .track_focus(&self.focus)
+        form::trap_focus(div().id("invite-offer"), &self.focus)
+            .on_key_down(cx.listener(|this, e: &KeyDownEvent, _, cx| {
+                // Not while it's joining: the answer comes to this card.
+                if e.keystroke.key == "escape" && this.replaceable() {
+                    cx.emit(OfferEvent::Dismiss);
+                }
+            }))
             .role(Role::Dialog)
             .aria_label(offer.question())
             .w(px(420.0))

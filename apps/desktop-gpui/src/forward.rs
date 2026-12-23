@@ -4,12 +4,14 @@
 
 use gpui::{
     App, AppContext as _, Context, EventEmitter, FocusHandle, Focusable, InteractiveElement,
-    IntoElement, ParentElement, Render, Role, SharedString, StatefulInteractiveElement as _,
-    Styled, Subscription, Window, div, prelude::FluentBuilder as _, px,
+    IntoElement, ParentElement, Render, Role, ScrollHandle, SharedString,
+    StatefulInteractiveElement as _, Styled, Subscription, Window, div,
+    prelude::FluentBuilder as _, px,
 };
 use yapp_client_core::cache::MessageView;
 use yapp_domain::{ChannelId, ChannelMedium, MessageId};
 
+use crate::form;
 use crate::icons::icon;
 use crate::search::{ChannelEntry, SelectNext, SelectPrev};
 use crate::shell::{ModalKind, Shell};
@@ -17,6 +19,8 @@ use crate::text_input::{Cancel, Changed, Submit, TextInput};
 use crate::theme::Theme;
 use crate::ui::row::Row;
 use crate::ui::section_label::section_label;
+
+pub(crate) const KEY_CONTEXT: &str = "Forward";
 
 /// The entries among `targets` whose name or place has every word of `query` in it,
 /// case ignored, in their order.
@@ -42,6 +46,10 @@ pub(crate) struct ForwardPicker {
     targets: Vec<ChannelEntry>,
     shown: Vec<usize>,
     selected: usize,
+    /// The list, which follows the choice.
+    scroll: ScrollHandle,
+    /// Around all of it: Tab stays inside.
+    focus: FocusHandle,
     theme: Theme,
     _subs: Vec<Subscription>,
 }
@@ -85,6 +93,8 @@ impl ForwardPicker {
             targets,
             shown,
             selected: 0,
+            scroll: ScrollHandle::new(),
+            focus: cx.focus_handle(),
             theme,
             _subs: subs,
         }
@@ -93,7 +103,13 @@ impl ForwardPicker {
     fn update_query(&mut self, cx: &mut Context<Self>) {
         let query = self.input.read(cx).text().to_string();
         self.shown = matching(&self.targets, &query);
-        self.selected = 0;
+        self.select(0, cx);
+    }
+
+    /// The choice is row `ix`, in view.
+    fn select(&mut self, ix: usize, cx: &mut Context<Self>) {
+        self.selected = ix;
+        self.scroll.scroll_to_item(ix);
         cx.notify();
     }
 
@@ -105,15 +121,14 @@ impl ForwardPicker {
 
     fn select_next(&mut self, _: &SelectNext, _: &mut Window, cx: &mut Context<Self>) {
         if !self.shown.is_empty() {
-            self.selected = (self.selected + 1) % self.shown.len();
-            cx.notify();
+            self.select((self.selected + 1) % self.shown.len(), cx);
         }
     }
 
     fn select_prev(&mut self, _: &SelectPrev, _: &mut Window, cx: &mut Context<Self>) {
         if !self.shown.is_empty() {
-            self.selected = (self.selected + self.shown.len() - 1) % self.shown.len();
-            cx.notify();
+            let last = self.shown.len() - 1;
+            self.select((self.selected + last) % self.shown.len(), cx);
         }
     }
 }
@@ -139,13 +154,13 @@ impl Render for ForwardPicker {
                 // The field keeps the focus; ↑ and ↓ move the choice.
                 .tab_stop(false)
                 .role(Role::ListItem)
+                .aria_selected(ix == self.selected)
                 .aria_label(aria)
                 .on_click(cx.listener(move |this, _, _, cx| this.choose(ix, cx)))
         });
         let empty = self.shown.is_empty();
-        div()
-            .id("forward")
-            .key_context("Forward")
+        form::trap_focus(div().id("forward"), &self.focus)
+            .key_context(format!("{} {KEY_CONTEXT}", form::KEY_CONTEXT).as_str())
             .on_action(cx.listener(Self::select_next))
             .on_action(cx.listener(Self::select_prev))
             .role(Role::Dialog)
@@ -184,6 +199,7 @@ impl Render for ForwardPicker {
                     .flex_col()
                     .p(Theme::space(2))
                     .overflow_y_scroll()
+                    .track_scroll(&self.scroll)
                     .children(rows)
                     .when(empty, |d| {
                         d.child(

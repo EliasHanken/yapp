@@ -12,9 +12,9 @@ use std::sync::Arc;
 
 use gpui::{
     AnyElement, App, Context, EventEmitter, FocusHandle, Focusable, FontWeight,
-    InteractiveElement as _, IntoElement, KeyBinding, KeyDownEvent, ListAlignment, ListOffset,
-    ListState, ParentElement as _, Render, Role, SharedString, StatefulInteractiveElement as _,
-    Styled as _, Window, actions, div, list, prelude::FluentBuilder as _, px,
+    InteractiveElement as _, IntoElement, KeyDownEvent, ListAlignment, ListOffset, ListState,
+    ParentElement as _, Render, Role, SharedString, StatefulInteractiveElement as _, Styled as _,
+    Window, actions, div, list, prelude::FluentBuilder as _, px,
 };
 use jiff::tz::TimeZone;
 use yapp_client_core::{ClientHandle, ConnectionState, Inbox, InboxAbout, InboxKey, InboxRow};
@@ -23,6 +23,7 @@ use super::board::{Board, Change, Group, Line, Listed};
 use super::words::{Face, GONE};
 use crate::avatar::{self, ProfileImages};
 use crate::icons::{Icon, icon};
+use crate::keys;
 use crate::message_list::now_ms;
 use crate::theme::Theme;
 use crate::thread_summary::{ago, ago_spoken};
@@ -38,7 +39,7 @@ const ROW_HEIGHT: f32 = 52.0;
 const HEADING_HEIGHT: f32 = 36.0;
 /// How far beyond the view rows are drawn.
 const OVERDRAW: f32 = 200.0;
-const LIST_CONTEXT: &str = "Activity";
+pub(crate) const LIST_CONTEXT: &str = "Activity";
 const KEYS: &str = "Up and Down move through the list. Enter opens, E is done.";
 
 const CLEAR_OFFLINE: &str =
@@ -49,17 +50,6 @@ actions!(
     yapp_activity,
     [NextRow, PreviousRow, TopRow, BottomRow, OpenRow]
 );
-
-pub(crate) fn bind_keys(cx: &mut App) {
-    let list = Some(LIST_CONTEXT);
-    cx.bind_keys([
-        KeyBinding::new("down", NextRow, list),
-        KeyBinding::new("up", PreviousRow, list),
-        KeyBinding::new("home", TopRow, list),
-        KeyBinding::new("end", BottomRow, list),
-        KeyBinding::new("enter", OpenRow, list),
-    ]);
-}
 
 /// What the page asks of the shell.
 #[derive(Debug, Clone, PartialEq)]
@@ -486,7 +476,7 @@ impl ActivityPage {
         let done = finishable(&listed.row.about).then(|| {
             let name = format!("Done: {}", listed.words.title);
             IconButton::new(("activity-done", ix), Icon::Check, "Done")
-                .shortcut("e")
+                .shortcut(keys::DONE.shown())
                 .build(&t)
                 // The list's own E does it: Tab needn't pass every row.
                 .tab_stop(false)
@@ -674,7 +664,7 @@ impl Render for ActivityPage {
                     // Not an action: those don't tell a key held down from one pressed.
                     .on_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
                         let key = &ev.keystroke;
-                        if key.key != "e" || key.modifiers.modified() {
+                        if !keys::DONE.is(&key.key) || key.modifiers.modified() {
                             return;
                         }
                         cx.stop_propagation();

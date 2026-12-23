@@ -458,6 +458,9 @@ impl Driver {
                             microphone::set(&self.sh, state);
                         }
                         Some(CallEvent::DevicesChanged(lists)) => devices::listed(&self.sh, lists),
+                        Some(CallEvent::DeviceRestarted(kind, restarted)) => {
+                            restart_failed(&self.sh, kind, restarted.err());
+                        }
                         Some(CallEvent::NoiseSuppression { running, fallback }) => {
                             // Only while the call is up: hanging up says nothing runs.
                             if self.live.is_some() {
@@ -906,6 +909,17 @@ fn switch_failed(sh: &Shared, kind: DeviceKind, why: Option<String>) {
     }
 }
 
+/// Note why the engine's own restart of `kind` didn't work (`None`: it did), and say so
+/// if that's news. Apart from a switch's failure: neither says anything about the other.
+fn restart_failed(sh: &Shared, kind: DeviceKind, why: Option<String>) {
+    if let Some(why) = &why {
+        tracing::warn!(?kind, why, "the engine couldn't restart the call's device");
+    }
+    if sh.calls.set_restart_failed(kind, why) {
+        let _ = sh.events.send(ClientEvent::AudioDevicesChanged);
+    }
+}
+
 /// Hang `live` up; a share in it stops for `why`.
 async fn hang_up(sh: &Arc<Shared>, live: Option<Live>, why: ShareStop) {
     terminals::line_is(sh, None);
@@ -942,6 +956,7 @@ async fn hang_up(sh: &Arc<Shared>, live: Option<Live>, why: ShareStop) {
     delay::ended(sh);
     for kind in [DeviceKind::Input, DeviceKind::Output] {
         switch_failed(sh, kind, None);
+        restart_failed(sh, kind, None);
     }
 }
 
