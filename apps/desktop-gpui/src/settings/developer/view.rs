@@ -26,6 +26,7 @@ use crate::ui::button::{ghost_button, primary_button, secondary_button};
 use crate::ui::empty_state::empty_state;
 use crate::ui::focus::reachable;
 use crate::ui::load_failed::{load_failed, retry_button};
+use crate::ui::problem::{outcome, problem};
 use crate::ui::section_label::section_label;
 
 /// Wide enough for "All" and "Errors only" side by side, unclipped.
@@ -57,23 +58,8 @@ impl DeveloperPage {
     /// The last action's outcome, if `at` is where it belongs, said aloud as it changes:
     /// a confirmation as a status, a failure as an alert.
     fn render_notice(&self, at: Said) -> Option<Stateful<Div>> {
-        let c = self.theme.colors;
         let said = self.notice.clone().filter(|(place, _)| *place == at);
-        said.map(|(_, n)| match n {
-            Ok(said) => div()
-                .id("developer-notice")
-                .role(Role::Status)
-                .aria_label(SharedString::from(said.clone()))
-                .text_color(c.muted)
-                .child(said),
-            Err(why) => div()
-                .id("developer-notice")
-                .role(Role::Alert)
-                .aria_label(SharedString::from(why.clone()))
-                .text_color(c.danger)
-                .font_weight(FontWeight::MEDIUM)
-                .child(why),
-        })
+        said.map(|(_, n)| outcome(n, &self.theme))
     }
 
     // ---- the list -------------------------------------------------------------------
@@ -342,13 +328,9 @@ impl DeveloperPage {
 
     fn render_workspaces(&self, state: AppState, cx: &mut Context<Self>) -> Stateful<Div> {
         let t = self.theme;
-        let c = t.colors;
         let list: AnyElement = match &self.installations {
             Remote::Loading => loading("developer-installations-loading", "Loading…", &t),
-            Remote::Failed(why) => div()
-                .text_color(c.danger)
-                .child(why.clone())
-                .into_any_element(),
+            Remote::Failed(why) => problem(why.clone(), &t).into_any_element(),
             Remote::Loaded(list) if list.is_empty() => {
                 helper_text("It isn't in any workspace yet.", &t).into_any_element()
             }
@@ -517,14 +499,10 @@ impl DeveloperPage {
 
     fn render_log(&self, cx: &mut Context<Self>) -> Stateful<Div> {
         let t = self.theme;
-        let c = t.colors;
         let errors_only = self.log.errors_only;
         let rows: AnyElement = match &self.log.rows {
             Remote::Loading => loading("developer-log-loading", "Loading…", &t),
-            Remote::Failed(why) => div()
-                .text_color(c.danger)
-                .child(why.clone())
-                .into_any_element(),
+            Remote::Failed(why) => problem(why.clone(), &t).into_any_element(),
             Remote::Loaded(rows) if rows.is_empty() => helper_text(
                 if errors_only {
                     "No errors in the last 3 days."

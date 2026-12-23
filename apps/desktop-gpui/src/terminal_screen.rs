@@ -26,7 +26,9 @@ use yapp_terminal::{Past, State, View};
 use crate::icons::{Icon, icon};
 use crate::terminal_grid::{Cells, Grid, paint_row};
 use crate::theme::Theme;
-use crate::ui::icon_button::icon_button;
+use crate::ui::icon_button::{IconButton, icon_button};
+use crate::ui::shortcut;
+use crate::watch_and_talk::ONLY_PICTURE_KEYS;
 
 actions!(
     yapp_terminal,
@@ -77,12 +79,16 @@ pub(crate) enum Place {
     Tile,
     /// Filling the main area.
     Open,
+    /// The same with nothing around it, its own buttons included (`watch_and_talk.rs`).
+    Alone,
 }
 
 /// What was pressed in the opened view.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum TerminalScreenEvent {
     Back,
+    /// Leave only the terminal in the window, or bring the rest back.
+    OnlyScreen,
     StopWatching,
 }
 
@@ -238,8 +244,8 @@ impl TerminalScreen {
     /// Set by whoever draws it, right before. No need to say so: what was drawn in another
     /// place, of another size, isn't used again.
     pub(crate) fn drawn_in(&mut self, place: Place) {
-        if self.place != place {
-            self.place = place;
+        let from = std::mem::replace(&mut self.place, place);
+        if (from == Place::Tile) != (place == Place::Tile) {
             // Opened, it begins at the end, where things happen.
             self.scroll = UniformListScrollHandle::new();
         }
@@ -426,6 +432,7 @@ impl TerminalScreen {
     ) -> AnyElement {
         let t = *t;
         let c = t.colors;
+        let only = format!("Only the terminal ({})", shortcut::label(ONLY_PICTURE_KEYS));
         div()
             .flex_none()
             .flex()
@@ -452,6 +459,15 @@ impl TerminalScreen {
                     .text_color(c.muted)
                     .child(format!("{} × {}", seen.size[0], seen.size[1]))
             }))
+            .child(
+                IconButton::new("terminal-alone", Icon::Enlarge, only)
+                    .build(&t)
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        // This button goes; the terminal keeps the keys.
+                        window.focus(&this.focus, cx);
+                        cx.emit(TerminalScreenEvent::OnlyScreen)
+                    })),
+            )
             .child(
                 icon_button("terminal-back", Icon::Shrink, "Back to the call (Esc)", &t)
                     .on_click(cx.listener(|_, _, _, cx| cx.emit(TerminalScreenEvent::Back))),
@@ -496,7 +512,10 @@ impl TerminalScreen {
             .flex()
             .flex_col()
             .bg(c.sidebar)
-            .child(self.render_header(&title, seen.as_ref(), &t, cx))
+            .children(
+                (self.place == Place::Open)
+                    .then(|| self.render_header(&title, seen.as_ref(), &t, cx)),
+            )
             .child(
                 div().flex_1().min_h_0().p(Theme::space(3)).child(
                     div()
@@ -573,7 +592,7 @@ impl Render for TerminalScreen {
         self.took.set(Duration::ZERO);
         match self.place {
             Place::Tile => self.render_tile(window, cx),
-            Place::Open => self.render_open(window, cx),
+            Place::Open | Place::Alone => self.render_open(window, cx),
         }
     }
 }

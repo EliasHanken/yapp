@@ -69,6 +69,9 @@ pub(crate) struct ComposerState {
     /// The chip's command's options as pills, when it has options (M3 slice 11): the
     /// input holds the focused pill's value.
     pub(crate) options: Option<OptionForm>,
+    /// You've been writing in it here: it stays open when something else gets the keys
+    /// (`composer_rest`).
+    pub(crate) stays_open: bool,
 }
 
 impl ComposerState {
@@ -85,6 +88,7 @@ impl ComposerState {
             form_busy: false,
             form_stash: None,
             options: None,
+            stays_open: false,
         }
     }
 
@@ -614,8 +618,7 @@ impl Shell {
             ComposeTarget::Thread => &self.thread_composer_focus,
         };
         let writing = Open {
-            // Or one of its tools has the keys (Tab): the row must stay for them.
-            focused: focused || around.contains_focused(window, cx),
+            focused: composer.stays_open,
             palette: self.actions.as_ref().is_some_and(|a| a.target == target),
             send_menu: (in_channel && self.send_menu.is_open())
                 || (self.tools_for == target
@@ -670,6 +673,8 @@ impl Shell {
                 })
                 .into_any_element()
         } else {
+            let scheduled = in_channel.then(|| self.render_scheduled_pill(true, cx));
+            let scheduled = scheduled.flatten();
             frame
                 .h(px(46.0))
                 .pl(px(7.0))
@@ -679,7 +684,7 @@ impl Shell {
                 .gap(px(10.0))
                 // Tab goes to the text first, which opens the box; the button is then
                 // after it.
-                .child(actions_button(&t, target, cx).tab_stop(false))
+                .child(actions_button(&t, target, true, cx).tab_stop(false))
                 .child(
                     div()
                         .flex_1()
@@ -688,14 +693,16 @@ impl Shell {
                         .child(composer.input.clone()),
                 )
                 // Your scheduled messages stay one click away while the box rests.
-                .when(in_channel, |d| d.children(self.render_scheduled_pill(cx)))
-                .child(
-                    div()
-                        .flex_none()
-                        .text_size(px(t.size.caption))
-                        .text_color(c.faint)
-                        .child("/ commands"),
-                )
+                .map(|d| match scheduled {
+                    Some(scheduled) => d.child(scheduled),
+                    None => d.child(
+                        div()
+                            .flex_none()
+                            .text_size(px(t.size.caption))
+                            .text_color(c.faint)
+                            .child("/ commands"),
+                    ),
+                })
                 .into_any_element()
         };
         // The mouse may come up anywhere after holding the microphone button down.
@@ -722,6 +729,7 @@ impl Shell {
             })
             .child(
                 div()
+                    .debug_selector(move || format!("{id}-box"))
                     .relative()
                     .children(self.render_actions(target, cx))
                     .child(frame),
@@ -772,7 +780,7 @@ impl Shell {
 /// What keeps the channel's composer open rather than resting as one slim line.
 #[derive(Debug, Default, Clone, Copy)]
 struct Open {
-    /// The caret is in it.
+    /// The caret is in it, or was since you came here.
     focused: bool,
     /// The ⌘J palette is open over it.
     palette: bool,
@@ -820,15 +828,17 @@ pub(crate) fn frame(t: &Theme, focused: bool) -> gpui::Div {
 pub(crate) const COMPOSER_TEXT: f32 = 14.0;
 
 /// The ⌘J button, at the start of `target`'s composer at rest and of its tool row: the
-/// actions palette, for that composer.
+/// actions palette, for that composer. With its key beside the icon, if `with_key`.
 pub(crate) fn actions_button(
     t: &Theme,
     target: ComposeTarget,
+    with_key: bool,
     cx: &mut Context<Shell>,
 ) -> gpui::Stateful<gpui::Div> {
     let c = t.colors;
     div()
         .id("composer-actions-button")
+        .debug_selector(|| "composer-actions-button".into())
         .role(Role::Button)
         .aria_label("Actions")
         .map(crate::ui::focus::reachable)
@@ -850,7 +860,7 @@ pub(crate) fn actions_button(
         .cursor_pointer()
         .hover(|s| s.bg(c.selected))
         .child(icon(Icon::Actions, 14.0, c.accent))
-        .child(shortcut::label("mod-j"))
+        .when(with_key, |d| d.child(shortcut::label("mod-j")))
         .on_click(cx.listener(move |this, click, window, cx| {
             this.writing_in = target;
             this.actions_button(click, window, cx)
@@ -858,11 +868,17 @@ pub(crate) fn actions_button(
 }
 
 /// The labelled half of the split at the end of the tool row: `Send ↵`, or `Run ↵`
-/// for a command.
-pub(crate) fn send_button(label: &'static str, t: &Theme) -> gpui::Stateful<gpui::Div> {
+/// for a command. Without `in_words` it's the arrow alone, and the tooltip says it: drawn,
+/// as the key's name is a word of its own away from macOS.
+pub(crate) fn send_button(
+    label: &'static str,
+    in_words: bool,
+    t: &Theme,
+) -> gpui::Stateful<gpui::Div> {
     let c = t.colors;
     div()
         .id("send")
+        .debug_selector(|| "send".into())
         .role(Role::Button)
         .aria_label(label)
         .map(crate::ui::focus::reachable)
@@ -879,13 +895,21 @@ pub(crate) fn send_button(label: &'static str, t: &Theme) -> gpui::Stateful<gpui
         .font_weight(gpui::FontWeight::MEDIUM)
         .cursor_pointer()
         .hover(|s| s.opacity(0.9))
-        .child(label)
-        .child(
-            div()
-                .text_size(px(t.size.caption - 0.5))
-                .opacity(0.7)
-                .child(shortcut::label("enter")),
-        )
+        .map(|d| match in_words {
+            true => d.child(label).child(
+                div()
+                    .text_size(px(t.size.caption - 0.5))
+                    .opacity(0.7)
+                    .child(shortcut::label("enter")),
+            ),
+            false => d
+                .tooltip(crate::ui::tooltip::Tooltip::with_keys(
+                    label,
+                    Some("enter"),
+                    *t,
+                ))
+                .child(icon(Icon::Enter, 14.0, c.on_strong)),
+        })
 }
 
 /// Which composer shows `timeline`, given what the channel's and the thread's show.

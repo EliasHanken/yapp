@@ -12,6 +12,7 @@ use crate::errors;
 use crate::segmented::{segment, segmented};
 use crate::settings::find::Findable as _;
 use crate::theme::Theme;
+use crate::ui::problem::problem;
 use crate::ui::section_label::section_label;
 
 /// What each choice is called here, and what it does.
@@ -131,12 +132,11 @@ impl SettingsPanel {
                         &t,
                     )),
             )
-            .children(self.undo_send_result.clone().map(|e| {
-                div()
-                    .text_size(px(t.size.small))
-                    .text_color(c.danger)
-                    .child(e)
-            }))
+            .children(
+                self.undo_send_result
+                    .clone()
+                    .map(|e| problem(e, &t).text_size(px(t.size.small))),
+            )
     }
 }
 

@@ -310,8 +310,12 @@ in the call see it live, and Stop ends it everywhere.
   one. So does a new connection to the call; from the drop until then the screen isn't said to
   be live. The screen is forgotten when the share ends, when either leaves, and when our
   server can't be reached. Of what scrolled off, 5,000 lines are kept, or 16 MB if they're
-  so colourful. A screen that takes long to draw is drawn less often, so that it never takes
-  more than a quarter of the app's time.
+  so colourful. A screen that takes long to draw is drawn less often, so that it takes about
+  a quarter of the app's time at most, but at least once a second.
+- **Opened**, it has the chat beside it like a large share, and ⇧⌘F or its button leaves it
+  alone in the window (`apps/desktop-gpui/src/watch_and_talk.rs`). It keeps the keys, to be
+  scrolled with, until you go to the message box; Escape closes it before anything you're
+  writing.
 - **After Stop** the shell goes on, private. To share it again you leave it and run
   `yapp-term` once more, as a shared shell can't hold another.
 

@@ -3,12 +3,12 @@
 //! [`empty_state`](super::empty_state::empty_state).
 
 use gpui::{
-    Div, ElementId, InteractiveElement as _, IntoElement, ParentElement as _, Role, SharedString,
-    Stateful, StatefulInteractiveElement as _, Styled as _, div,
+    Div, ElementId, IntoElement, ParentElement as _, SharedString, Stateful, Styled as _, div,
 };
 
 use super::button::secondary_button;
 use super::empty_state::empty_state;
+use super::problem::alert;
 use crate::icons::Icon;
 use crate::theme::Theme;
 
@@ -19,10 +19,7 @@ pub fn load_failed(
     t: &Theme,
 ) -> Stateful<Div> {
     let message = message.into();
-    div()
-        .id("load-failed")
-        .role(Role::Alert)
-        .aria_label(message.clone())
+    alert(message.clone())
         .flex_1()
         .flex()
         .flex_col()

@@ -3,10 +3,8 @@
 //! those who manage its settings. A choice is saved when it's pressed.
 
 use gpui::{
-    Context, FontWeight, IntoElement, ParentElement as _, Render, Role,
-    StatefulInteractiveElement as _, Styled as _, Task, Window, div,
-    prelude::{FluentBuilder as _, InteractiveElement as _},
-    px,
+    Context, FontWeight, IntoElement, ParentElement as _, Render, StatefulInteractiveElement as _,
+    Styled as _, Task, Window, div, prelude::FluentBuilder as _, px,
 };
 use yapp_client_core::ClientHandle;
 use yapp_domain::{RoomMakers, WorkspaceId};
@@ -17,6 +15,7 @@ use crate::errors;
 use crate::remote::Remote;
 use crate::segmented::{segment, segmented};
 use crate::theme::Theme;
+use crate::ui::problem::problem;
 
 /// Who may make one, with the label.
 const WHO: [(RoomMakers, &str); 3] = [
@@ -148,7 +147,7 @@ impl Render for RoomSettings {
         let c = t.colors;
         let body = match &self.kept {
             Remote::Loading => div().text_color(c.muted).child("Loading…"),
-            Remote::Failed(e) => div().text_color(c.danger).child(e.clone()),
+            Remote::Failed(e) => div().child(problem(e.clone(), &t)),
             Remote::Loaded(kept) => {
                 let now = self.saving.unwrap_or(*kept);
                 self.render_choices(&now, cx)
@@ -166,15 +165,7 @@ impl Render for RoomSettings {
                          change this.",
                     ),
             )
-            .when_some(self.error.clone(), |d, e| {
-                d.child(
-                    div()
-                        .id("room-settings-error")
-                        .role(Role::Alert)
-                        .text_color(c.danger)
-                        .child(e),
-                )
-            })
+            .when_some(self.error.clone(), |d, e| d.child(problem(e, &t)))
     }
 }
 

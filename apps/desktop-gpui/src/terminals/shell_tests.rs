@@ -11,10 +11,14 @@ use yapp_protocol::terminal::TerminalShareDto;
 use yapp_terminal::wire::{Row, Run, Update};
 
 use crate::a11y_tree::{A11yTree, tree};
+use crate::composer::ComposeTarget;
+use crate::escape::Layer;
 #[cfg(unix)]
 use crate::lifecycle::PutAway;
 use crate::screen_lock::TellsOfLocks;
 use crate::shell_fixture::{Opened, message, open, person, workspace};
+use crate::ui::shortcut;
+use crate::watch_and_talk::ONLY_PICTURE_KEYS;
 
 struct InCall<'a> {
     app: Opened<'a>,
@@ -378,4 +382,64 @@ fn the_tile_opens_with_a_click(cx: &mut TestAppContext) {
     let tile = call.app.cx.debug_bounds(selector).expect("a tile");
     call.app.cx.simulate_click(tile.center(), Modifiers::none());
     assert!(!call.tree().with_role("Terminal").is_empty());
+}
+
+/// A terminal is watched like a screen: with the chat beside it, and the keys still its own.
+#[gpui::test]
+fn you_can_write_beside_an_opened_terminal(cx: &mut TestAppContext) {
+    let mut call = in_call(cx);
+    let mira = call.mira.id;
+    call.watch(&["$ cargo test"]);
+    call.app.shell(move |s, window, cx| {
+        let list = s.list.as_mut().expect("lounge");
+        let said = list.row(0).expect("Mira's");
+        s.start_reply(ComposeTarget::Channel, &said, window, cx);
+        s.open_terminal(mira, window, cx)
+    });
+    let tree = call.tree();
+    assert!(tree.has("Region", "Chat") && tree.has("Region", "The call"));
+    let terminal = Some(("Terminal".to_owned(), Some("Mira's terminal".to_owned())));
+    assert_eq!(has_keys(&tree), terminal, "to scroll with");
+
+    call.app.shell(|s, window, cx| s.focus_composer(window, cx));
+    call.tree();
+    call.app.cx.simulate_input("On it");
+    let typed = (call.app).shell(|s, _, cx| s.composer.input.read(cx).text().to_owned());
+    assert_eq!(typed, "On it");
+
+    call.app
+        .shell(move |s, window, cx| s.open_terminal(mira, window, cx));
+    call.tree();
+    call.app.cx.simulate_keystrokes("escape");
+    let tree = call.tree();
+    assert!(tree.with_role("Terminal").is_empty(), "the terminal closed");
+    let replies = (call.app).shell(|s, _, cx| s.is_open(Layer::Reply, cx));
+    assert!(replies, "and the reply being written stayed");
+}
+
+#[gpui::test]
+fn a_terminal_can_be_alone_in_the_window(cx: &mut TestAppContext) {
+    let mut call = in_call(cx);
+    let mira = call.mira.id;
+    call.watch(&["$ cargo test"]);
+    call.app
+        .shell(move |s, window, cx| s.open_terminal(mira, window, cx));
+    let button = format!("Only the terminal ({})", shortcut::label(ONLY_PICTURE_KEYS));
+    call.app.tab_to(&button);
+    call.app.press("enter");
+    let tree = call.tree();
+    assert!(!tree.has("Region", "The call") && !tree.has("List", "Channels"));
+    assert!(!tree.has("Button", "Stop watching"), "nor its own buttons");
+    assert!(tree.has("Button", "Show everything (Esc)"));
+    assert_eq!(
+        has_keys(&tree).map(|(role, _)| role).as_deref(),
+        Some("Terminal")
+    );
+
+    call.app.cx.simulate_keystrokes("escape");
+    let tree = call.tree();
+    assert!(tree.has("List", "Channels") && tree.has("Button", "Stop watching"));
+    assert_eq!(tree.with_role("Terminal").len(), 1, "still open");
+    call.app.cx.simulate_keystrokes("escape");
+    assert!(call.tree().with_role("Terminal").is_empty());
 }

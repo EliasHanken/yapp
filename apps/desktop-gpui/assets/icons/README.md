@@ -11,7 +11,7 @@ To add one: copy `icons/<name>.svg` from the `lucide-static` package here and li
 `terminal-window.svg` is our own too, drawn the same way.
 `play.svg` and `square.svg` (stop) are our own too, on the same grid: a triangle and a square.
 
-`git-pull-request.svg`, `circle-dot.svg` and `workflow.svg` are drawn by hand after Lucide's
+`git-pull-request.svg`, `circle-dot.svg`, `workflow.svg` and `corner-down-left.svg` are drawn by hand after Lucide's
 icons of those names (no package at hand); replace them with the package's at the next
 update.
 

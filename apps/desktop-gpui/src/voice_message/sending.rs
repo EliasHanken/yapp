@@ -13,7 +13,7 @@ use yapp_client_core::{ClientError, ConnectionState, SendOptions};
 use yapp_domain::MessageBody;
 use yapp_media_livekit::clips::Recorded;
 
-use super::{Stage, VoiceMessage};
+use super::{Job, Stage, VoiceMessage};
 use crate::composer::{ComposeTarget, notice_line};
 use crate::shell::Shell;
 use crate::ui::toast::OnUndo;
@@ -28,18 +28,10 @@ pub(super) struct Going {
     reply: Option<Answer>,
     options: SendOptions,
     /// Under way: the server may have it, so it's too late to take it back.
-    upload: Option<Upload>,
+    /// It's the upload and the send after it.
+    upload: Option<Job>,
     /// Holds it, then uploads and sends it.
     _task: Task<()>,
-}
-
-/// The upload and the send after it: stopped when this is dropped, as signing out does.
-struct Upload(tokio::task::AbortHandle);
-
-impl Drop for Upload {
-    fn drop(&mut self) {
-        self.0.abort();
-    }
 }
 
 #[cfg(test)]
@@ -50,7 +42,7 @@ impl Going {
 
     /// As if `upload` were sending it.
     pub(super) fn pretend_uploading(&mut self, upload: tokio::task::AbortHandle) {
-        self.upload = Some(Upload(upload));
+        self.upload = Some(Job(upload));
     }
 }
 
@@ -90,7 +82,6 @@ impl Shell {
                 Stage::Ready {
                     recorded,
                     silent: still_silent,
-                    ..
                 },
             ..
         }) = self.voice_messages.now.take()
@@ -140,7 +131,8 @@ impl Shell {
             }),
         });
         // Listening ends with it.
-        self.keep_call_quiet();
+        self.voice_messages.listener.stop_draft();
+        self.keep_call_quiet(cx);
         self.show_answered_thread(target, goes, window, cx);
     }
 
@@ -191,7 +183,7 @@ impl Shell {
             let sent = client.send_with(channel, &caption, vec![uploaded], options);
             sent.await.map(drop)
         });
-        going.upload = Some(Upload(job.abort_handle()));
+        going.upload = Some(Job(job.abort_handle()));
         Some(job)
     }
 
@@ -243,7 +235,6 @@ impl Shell {
             timeline,
             stage: Stage::Ready {
                 recorded: going.recorded,
-                playing: None,
                 silent: going.options.silent,
             },
         });

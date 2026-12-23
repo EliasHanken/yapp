@@ -30,7 +30,7 @@ pub(crate) enum Layer {
     /// The composer's Aa menu.
     FormatMenu,
     CallDetails,
-    /// A share or a camera filling the main area.
+    /// A share or a camera filling the main area, the messages out of sight.
     EnlargedShare,
     Edit,
     QuickReactions,
@@ -43,6 +43,9 @@ pub(crate) enum Layer {
     Command,
     DraftGif,
     Reply,
+    /// The same with the chat beside it (`watch_and_talk.rs`): what's being written there
+    /// goes first.
+    EnlargedBesideChat,
     Thread,
     Selection,
     Highlight,
@@ -51,7 +54,7 @@ pub(crate) enum Layer {
 }
 
 impl Layer {
-    const TOP_FIRST: [Layer; 24] = [
+    const TOP_FIRST: [Layer; 25] = [
         Layer::Carried,
         Layer::Confirm,
         Layer::Panel,
@@ -72,6 +75,7 @@ impl Layer {
         Layer::Command,
         Layer::DraftGif,
         Layer::Reply,
+        Layer::EnlargedBesideChat,
         Layer::Thread,
         Layer::Selection,
         Layer::Highlight,
@@ -120,7 +124,9 @@ impl Shell {
     /// Give the keys back to what had them before a share or camera was enlarged, once
     /// none is, unless something else took them meanwhile.
     pub(crate) fn return_keys(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.keys_before_enlarged.is_none() || self.is_open(Layer::EnlargedShare, cx) {
+        // A terminal keeps them with the chat beside it, to be scrolled with.
+        let large = self.is_open(Layer::EnlargedShare, cx) || self.opened_terminal_here().is_some();
+        if self.keys_before_enlarged.is_none() || large {
             return;
         }
         // A terminal has them itself; what was drawn last still has it.
@@ -172,11 +178,7 @@ impl Shell {
             Layer::AddMenu => self.close_add_menu(window, cx),
             Layer::FormatMenu => self.close_format_menu(window, cx),
             Layer::CallDetails => self.call_details.close(),
-            Layer::EnlargedShare => {
-                self.enlarged_share = None;
-                self.enlarged_camera = None;
-                self.terminals.opened = None;
-            }
+            Layer::EnlargedShare | Layer::EnlargedBesideChat => self.close_large(cx),
             Layer::Edit => self.cancel_edit(window, cx),
             Layer::QuickReactions => self.reacting = None,
             Layer::Confirm => self.answered(crate::confirm::Answer::No, window, cx),
@@ -284,6 +286,12 @@ mod tests {
             topmost(|l| open.contains(&l)),
             Some(Layer::EnlargedShare),
             "an enlarged share covers the messages being edited"
+        );
+        let open = [Layer::EnlargedBesideChat, Layer::Reply];
+        assert_eq!(
+            topmost(|l| open.contains(&l)),
+            Some(Layer::Reply),
+            "the chat beside it is in sight, so what's written there goes first"
         );
     }
 

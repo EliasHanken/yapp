@@ -10,8 +10,7 @@
 use gpui::{
     App, AppContext as _, ClipboardItem, Context, Entity, EventEmitter, FocusHandle, Focusable,
     FontWeight, InteractiveElement as _, IntoElement, ParentElement as _, Render, Role,
-    SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, Task, Window, div,
-    px,
+    StatefulInteractiveElement as _, Styled as _, Subscription, Task, Window, div, px,
 };
 use yapp_client_core::{ClientError, ClientHandle};
 use yapp_protocol::friends::FriendRequestOutcome;
@@ -23,6 +22,7 @@ use crate::text_input::{Cancel, Changed, Submit, TextInput};
 use crate::theme::Theme;
 use crate::ui::button;
 use crate::ui::icon_button::icon_button;
+use crate::ui::problem::outcome;
 
 /// The one thing said after any send the server took.
 pub(crate) const SENT: &str = "Sent. They'll be in your friends once they accept.";
@@ -166,20 +166,12 @@ impl AddFriendDialog {
     }
 
     fn render_said(&self) -> Option<impl IntoElement + use<>> {
-        let c = self.theme.colors;
-        self.said.as_ref().map(|said| {
-            let words = said.words().to_owned();
-            let (role, colour) = match said {
-                Said::Done(_) => (Role::Status, c.text),
-                Said::Problem(_) => (Role::Alert, c.danger),
-            };
-            div()
-                .id("add-friend-said")
-                .role(role)
-                .aria_label(SharedString::from(words.clone()))
-                .text_color(colour)
-                .font_weight(FontWeight::MEDIUM)
-                .child(words)
+        let t = self.theme;
+        self.said.as_ref().map(|said| match said {
+            Said::Done(words) => outcome(Ok(*words), &t)
+                .text_color(t.colors.text)
+                .font_weight(FontWeight::MEDIUM),
+            Said::Problem(why) => outcome(Err(why.clone()), &t),
         })
     }
 }

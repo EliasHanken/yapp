@@ -28,7 +28,7 @@ use crate::escape::Layer;
 use crate::icons::{Icon, icon};
 use crate::lifecycle::PutAway;
 use crate::screen_lock::TellsOfLocks;
-use crate::shell::Shell;
+use crate::shell::{CloseTopmost, Shell};
 use crate::terminal_screen::{Place, TerminalScreen, TerminalScreenEvent, terminal_name};
 use crate::theme::Theme;
 use crate::ui::button::{danger_button, primary_button, secondary_button};
@@ -416,6 +416,7 @@ impl Shell {
                 this.terminals.opened = None;
                 cx.notify();
             }
+            TerminalScreenEvent::OnlyScreen => this.toggle_only_picture(cx),
             TerminalScreenEvent::StopWatching => this.close_terminal(user, cx),
         });
         self.terminals.screens.insert(user, (screen.clone(), sub));
@@ -429,10 +430,18 @@ impl Shell {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let screen = self.terminal_screen(user, cx);
-        screen.update(cx, |screen, _| screen.drawn_in(Place::Open));
+        let place = match self.picture_alone() {
+            true => Place::Alone,
+            false => Place::Open,
+        };
+        screen.update(cx, |screen, _| screen.drawn_in(place));
         div()
             .flex_1()
             .min_h_0()
+            // What's being written beside it stays, as on a message (#270).
+            .on_action(cx.listener(|this, _: &CloseTopmost, window, cx| {
+                this.escape_outside_composer(window, cx);
+            }))
             .child(Kept(screen))
             .into_any_element()
     }

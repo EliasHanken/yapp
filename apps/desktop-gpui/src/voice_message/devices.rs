@@ -3,6 +3,7 @@
 
 use yapp_client_core::ClientHandle;
 use yapp_client_core::call::NoiseSuppression;
+use yapp_media_livekit::capture::{Permission, microphone};
 
 #[cfg(any(test, debug_assertions))]
 use super::pretend::{self, Pretend};
@@ -24,6 +25,24 @@ pub(super) enum Open {
     Real(Stream),
     #[cfg(any(test, debug_assertions))]
     Pretend(pretend::Running),
+}
+
+/// Whether the system lets us have the microphone, without asking.
+pub(super) fn permission() -> Permission {
+    #[cfg(any(test, debug_assertions))]
+    if let Some(pretend) = Pretend::wanted() {
+        return pretend.permission();
+    }
+    microphone::permission()
+}
+
+/// Have the system ask the person for it: [`permission`] has their answer.
+pub(super) fn ask() {
+    #[cfg(any(test, debug_assertions))]
+    if let Some(pretend) = Pretend::wanted() {
+        return pretend.ask();
+    }
+    microphone::ask();
 }
 
 impl Open {
@@ -86,5 +105,17 @@ impl Devices {
         let picked = streams::output(self.output.as_deref())?;
         let fill = fill(picked.rate)?;
         picked.open_output(fill).map(Open::Real)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Even past the pretend ones there's nothing real to look at or to ask.
+    #[test]
+    fn tests_cant_see_or_ask_for_the_real_permission() {
+        microphone::ask();
+        assert_eq!(microphone::permission(), Permission::Denied);
     }
 }

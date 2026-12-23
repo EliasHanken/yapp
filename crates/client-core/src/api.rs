@@ -1069,7 +1069,13 @@ impl Api {
         check(resp).await?.json().await.map_err(transport)
     }
 
-    pub(crate) async fn download_attachment(&self, id: AttachmentId) -> Result<Vec<u8>, ApiError> {
+    /// File `id`, or `None` if it's longer than `at_most` bytes: no more than that is
+    /// taken, whatever the server says or sends.
+    pub(crate) async fn download_attachment(
+        &self,
+        id: AttachmentId,
+        at_most: Option<u64>,
+    ) -> Result<Option<Vec<u8>>, ApiError> {
         let resp = self
             .http
             .get(join(&self.base, &format!("/v1/attachments/{id}")))
@@ -1078,8 +1084,16 @@ impl Api {
             .send()
             .await
             .map_err(transport)?;
-        let bytes = check(resp).await?.bytes().await.map_err(transport)?;
-        Ok(bytes.to_vec())
+        let mut resp = check(resp).await?;
+        let mut bytes = Vec::new();
+        while let Some(chunk) = resp.chunk().await.map_err(transport)? {
+            let length = (bytes.len() + chunk.len()) as u64;
+            if at_most.is_some_and(|most| length > most) {
+                return Ok(None);
+            }
+            bytes.extend_from_slice(&chunk);
+        }
+        Ok(Some(bytes))
     }
 
     pub(crate) async fn save_message(
