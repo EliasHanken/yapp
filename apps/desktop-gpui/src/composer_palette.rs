@@ -149,9 +149,9 @@ impl Shell {
         if target == ComposeTarget::Channel {
             offered.extend([SEND_LATER, SEND_SILENTLY]);
         }
-        if self
-            .newest_rows(target)
-            .is_some_and(|rows| last_editable(&rows, self.client.user_id()).is_some())
+        let (me, may_post) = (self.client.user_id(), self.may_change_words());
+        if (self.newest_rows(target))
+            .is_some_and(|rows| last_editable(&rows, me, may_post).is_some())
         {
             offered.push(EDIT_LAST);
         }

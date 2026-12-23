@@ -75,6 +75,12 @@ impl ChannelUse {
         }
     }
 
+    /// What someone is told who sees the channel and may not: the server says it, and an app
+    /// knows it by these words.
+    pub fn refusal(self) -> String {
+        format!("only some roles may {} here", self.words())
+    }
+
     /// The use it's no good without.
     pub const fn needs(self) -> Option<ChannelUse> {
         match self {

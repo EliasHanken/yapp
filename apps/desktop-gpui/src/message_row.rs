@@ -373,7 +373,7 @@ impl Shell {
                 && !collapsed
                 && !self.fixture
                 && crate::thread_summary::can_start_thread(row, self.client.server_has_threads()),
-            edit: can_edit(row, me),
+            edit: can_edit(row, me, self.may_change_words()),
             delete: self.may_delete(row),
             // Yours or one you may delete, as the server has it.
             only_links: !collapsed

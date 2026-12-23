@@ -570,9 +570,8 @@ impl Shell {
                     .child(count),
             )
             .child(div().flex_1().h(px(1.0)).bg(c.line));
-        // Rules waiting for you close the thread's composer too (beta slice 6).
-        let note = self.render_rules_note(cx);
-        let composer = match note.or_else(|| self.render_only_others_post_note()) {
+        // What keeps you from writing in the channel closes the thread's composer too.
+        let composer = match self.composer_note(cx) {
             Some(note) => note,
             None => self.render_composer(ComposeTarget::Thread, window, cx),
         };

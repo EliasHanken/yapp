@@ -23,9 +23,10 @@ pub fn toolbar_shown(
     [hovered, over_toolbar, keyboard_row].contains(&Some(row))
 }
 
-/// May `me` edit `row`? Not a forwarded copy: its words are someone else's.
-pub fn can_edit(row: &MessageView, me: UserId) -> bool {
-    row.author.id == me && is_on_server(row) && !row.deleted && row.forwarded.is_none()
+/// May `me` edit `row`? Not a forwarded copy: its words are someone else's. Nor while they
+/// may not write there (`may_post`): an edit is new words.
+pub fn can_edit(row: &MessageView, me: UserId, may_post: bool) -> bool {
+    may_post && row.author.id == me && is_on_server(row) && !row.deleted && row.forwarded.is_none()
 }
 
 /// Sent, so the server knows it (pending and failed rows aren't there yet). A deleted
@@ -59,8 +60,8 @@ pub fn can_report(row: &MessageView, me: UserId) -> bool {
 
 /// The message Up in an empty composer edits: your newest editable one among `rows`
 /// (oldest first).
-pub fn last_editable(rows: &[MessageView], me: UserId) -> Option<&MessageView> {
-    rows.iter().rev().find(|r| can_edit(r, me))
+pub fn last_editable(rows: &[MessageView], me: UserId, may_post: bool) -> Option<&MessageView> {
+    rows.iter().rev().find(|r| can_edit(r, me, may_post))
 }
 
 /// Can `row` be forwarded, on a server that forwards (`server_forwards`)? A sent
@@ -231,7 +232,7 @@ mod tests {
             forwarded: Some(yapp_protocol::forward::ForwardedDto { from: None }),
             ..row(me, DeliveryState::Sent, "x")
         };
-        assert!(!can_edit(&copy, me));
+        assert!(!can_edit(&copy, me, true));
         assert!(
             can_delete(&copy, me, None, LevelHere::Unknown),
             "but taken down as any"
@@ -242,18 +243,22 @@ mod tests {
     fn you_edit_only_your_own_sent_messages() {
         let (me, other) = (UserId::new(), UserId::new());
         let member = MEMBER;
-        assert!(can_edit(&row(me, DeliveryState::Sent, "x"), me));
+        assert!(can_edit(&row(me, DeliveryState::Sent, "x"), me, true));
         assert!(
-            !can_edit(&row(me, DeliveryState::Pending, "x"), me),
+            !can_edit(&row(me, DeliveryState::Sent, "x"), me, false),
+            "where you may only read"
+        );
+        assert!(
+            !can_edit(&row(me, DeliveryState::Pending, "x"), me, true),
             "not yet on the server"
         );
-        assert!(!can_edit(&row(other, DeliveryState::Sent, "x"), me));
+        assert!(!can_edit(&row(other, DeliveryState::Sent, "x"), me, true));
         let gone = MessageView {
             deleted: true,
             ..row(me, DeliveryState::Sent, "x")
         };
-        assert!(!can_edit(&gone, me), "a deleted root (#237 review)");
-        assert_eq!(last_editable(std::slice::from_ref(&gone), me), None);
+        assert!(!can_edit(&gone, me, true), "a deleted root (#237 review)");
+        assert_eq!(last_editable(std::slice::from_ref(&gone), me, true), None);
         assert!(
             !can_delete(&gone, me, as_a(Role::Owner), member),
             "it's gone already"
@@ -324,8 +329,11 @@ mod tests {
             row(other, DeliveryState::Sent, "theirs"),
             row(me, DeliveryState::Pending, "unsent"),
         ];
-        assert_eq!(last_editable(&rows, me).unwrap().body, "newest of mine");
-        assert!(last_editable(&rows[2..], me).is_none());
+        assert_eq!(
+            last_editable(&rows, me, true).unwrap().body,
+            "newest of mine"
+        );
+        assert!(last_editable(&rows[2..], me, true).is_none());
     }
 
     /// In a thread, Up edits your newest reply there: a reply only in the thread has no
@@ -340,7 +348,7 @@ mod tests {
             ..row(author, DeliveryState::Sent, body)
         };
         let replies = vec![reply(me, 1, "mine"), reply(other, 2, "theirs")];
-        let found = last_editable(&replies, me).unwrap();
+        let found = last_editable(&replies, me, true).unwrap();
         assert_eq!((found.body.as_str(), found.seq), ("mine", None));
     }
 }

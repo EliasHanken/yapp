@@ -58,7 +58,14 @@ impl Access {
 
 /// `what` is only for some roles where you are, in words to show.
 fn refusal(what: ChannelUse) -> ClientError {
-    ClientError::Refused(format!("Only some roles may {} here", what.words()))
+    ClientError::Refused(crate::error::sentence(&what.refusal()))
+}
+
+/// How a `forbidden` from the server reads: [`refusal`], if it says that something is only
+/// for some roles.
+pub(crate) fn forbidden(said: &str) -> ClientError {
+    let limited = ChannelUse::ALL.into_iter().find(|u| u.refusal() == said);
+    limited.map_or(ClientError::Forbidden, refusal)
 }
 
 impl ClientHandle {
@@ -83,6 +90,12 @@ impl ClientHandle {
     /// Whether you may do `what` in `channel` as far as roles go.
     pub fn may_use(&self, channel: ChannelId, what: ChannelUse) -> bool {
         self.access_in(channel).may(what)
+    }
+
+    /// Whether you may write in `channel` now, new messages and changes to old ones: one of
+    /// your roles may, and you aren't timed out there.
+    pub fn may_post(&self, channel: ChannelId) -> bool {
+        self.timed_out_in(channel).is_none() && self.may_use(channel, ChannelUse::Post)
     }
 
     /// Refuse, in words to show, what only others may do in `channel`: before a camera is
@@ -121,6 +134,19 @@ impl ClientHandle {
         let path = format!("/v1/channels/{channel}/access");
         let api = &self.shared.api;
         Ok(api.ask_json(Method::PUT, &path, access).await?)
+    }
+
+    /// Pretend `access` is what roles have to do with `channel`, for tests of apps built on
+    /// this.
+    #[cfg(feature = "testing")]
+    pub fn pretend_access(
+        &self,
+        workspace: WorkspaceId,
+        channel: ChannelId,
+        access: ChannelAccessDto,
+    ) {
+        let mut known = self.shared.access.lock();
+        known.channels.insert(channel, (workspace, access));
     }
 
     /// As if the server had it, for tests of apps built on this.

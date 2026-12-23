@@ -119,6 +119,8 @@ async fn what_only_some_may_do_is_known_before_its_tried(pool: PgPool) {
     let (ws, here) = (env.s.ws_a, env.s.a_general);
     let news = a_role(&env, &alice, "Announcers").await;
     assert!(bob.may_use(here, ChannelUse::Post));
+    bob.send_message(here, "his own").await.unwrap();
+    assert!(eventually(SOON, || async { holds(&alice, here, "his own") }).await);
     let from = alice.channel_access(here).await.unwrap().version;
     let only_news = everyone_but(from, ChannelUse::Post, &[news]);
     alice.set_channel_access(here, &only_news).await.unwrap();
@@ -128,6 +130,16 @@ async fn what_only_some_may_do_is_known_before_its_tried(pool: PgPool) {
     assert!(!bob.may_use(here, ChannelUse::Commands), "it needs posting");
     assert!(alice.may_use(here, ChannelUse::Post), "no limit holds her");
     assert!(lists(&bob, here), "he still reads it");
+    assert!(alice.may_post(here) && !bob.may_post(here));
+    // And if his app asks all the same, as for an edit begun before, he's told why.
+    let view = bob.open_channel(here).unwrap();
+    let rows = view.rows(0..view.len()).unwrap();
+    let his = rows.iter().find(|m| m.body == "his own").unwrap().id;
+    let refused = bob.edit_message(here, his.unwrap(), "changed").await;
+    let Err(ClientError::Refused(why)) = &refused else {
+        panic!("{refused:?}")
+    };
+    assert_eq!(why, "Only some roles may post here.");
     alice
         .set_role_held(ws, env.s.bob, news, true)
         .await
@@ -156,7 +168,7 @@ async fn a_room_only_some_join_isnt_asked_for(pool: PgPool) {
     let Err(ClientError::Refused(why)) = &refused else {
         panic!("{refused:?}")
     };
-    assert_eq!(why, "Only some roles may join here");
+    assert_eq!(why, "Only some roles may join here.");
 }
 
 #[sqlx::test(migrations = "../../apps/server/migrations")]

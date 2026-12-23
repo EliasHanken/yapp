@@ -30,7 +30,7 @@ pub enum AppError {
     #[error("forbidden")]
     Forbidden,
     /// They see the channel, and this is only for some roles there (`channel.access.v1`).
-    #[error("only some roles may {} here", .0.words())]
+    #[error("{}", .0.refusal())]
     LimitedHere(yapp_domain::ChannelUse),
     #[error("invite is invalid, used or expired")]
     InvalidInvite,
