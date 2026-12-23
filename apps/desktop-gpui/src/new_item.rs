@@ -438,6 +438,7 @@ impl Render for NewItemDialog {
                             div()
                                 .id("switch-to-join")
                                 .role(Role::Button)
+                                .aria_label("Have an invite link? Join instead")
                                 .map(reachable)
                                 .flex_1()
                                 .text_color(c.accent_text)

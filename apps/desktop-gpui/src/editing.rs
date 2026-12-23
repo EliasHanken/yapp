@@ -218,6 +218,7 @@ impl Shell {
             div()
                 .id(id)
                 .role(Role::Button)
+                .aria_label(label)
                 .map(reachable)
                 .text_color(c.accent_text)
                 .cursor_pointer()
