@@ -6,9 +6,9 @@
 use std::collections::HashSet;
 
 use gpui::{
-    AnyElement, AppContext as _, Context, FontWeight, InteractiveElement as _, IntoElement as _,
-    MouseButton, ParentElement as _, Role, SharedString, StatefulInteractiveElement as _,
-    Styled as _, Window, div, prelude::FluentBuilder as _, px,
+    AnyElement, AppContext as _, Context, Div, FontWeight, InteractiveElement as _,
+    IntoElement as _, MouseButton, ParentElement as _, Role, SharedString, Stateful,
+    StatefulInteractiveElement as _, Styled as _, Window, div, prelude::FluentBuilder as _, px,
 };
 use yapp_client_core::call::{CallState, CameraError, CameraView, YourCamera};
 use yapp_domain::UserId;
@@ -31,7 +31,7 @@ use crate::voice::mute_mark;
 use crate::watching::{Drawn, your_preview};
 
 #[cfg(test)]
-mod shell_tests;
+pub(crate) mod shell_tests;
 
 /// A face on a camera tile while its first picture is on its way.
 const WAITING_FACE: f32 = 56.0;
@@ -299,15 +299,16 @@ impl Shell {
 
     /// On the voice bar throughout your call, wherever you are in the app: turns your
     /// camera on and off (see [`bar_camera_button`]).
-    pub(crate) fn render_voice_bar_camera(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+    pub(crate) fn render_voice_bar_camera(&self, cx: &mut Context<Self>) -> Option<Stateful<Div>> {
         let (action, icon, label) =
             bar_camera_button(self.stage_camera_button(), &self.client.camera())?;
-        let element = IconButton::new("voice-bar-camera", icon, label)
-            .build(&self.theme)
-            .on_click(
-                cx.listener(move |this, _, window, cx| this.press_camera(action, window, cx)),
-            );
-        Some(element.into_any_element())
+        Some(
+            IconButton::new("voice-bar-camera", icon, label)
+                .build(&self.theme)
+                .on_click(
+                    cx.listener(move |this, _, window, cx| this.press_camera(action, window, cx)),
+                ),
+        )
     }
 
     /// Why your camera stopped or couldn't start, at the top of the main area until you

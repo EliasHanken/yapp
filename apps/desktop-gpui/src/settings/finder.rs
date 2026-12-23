@@ -3,8 +3,8 @@
 
 use gpui::{
     AnyElement, App, AppContext as _, Context, Entity, InteractiveElement as _, IntoElement as _,
-    KeyBinding, ParentElement as _, Role, SharedString, StatefulInteractiveElement as _,
-    Styled as _, Subscription, Window, div, prelude::FluentBuilder as _, px,
+    ParentElement as _, Role, SharedString, StatefulInteractiveElement as _, Styled as _,
+    Subscription, Window, div, prelude::FluentBuilder as _, px,
 };
 
 use super::find::{self, Found};
@@ -15,14 +15,7 @@ use crate::shell::input_colors;
 use crate::text_input::{Cancel, Changed, Submit, TextInput};
 use crate::theme::Theme;
 
-const KEY_CONTEXT: &str = "SettingsFinder";
-
-pub(super) fn bind_keys(cx: &mut App) {
-    cx.bind_keys([
-        KeyBinding::new("up", SelectPrev, Some(KEY_CONTEXT)),
-        KeyBinding::new("down", SelectNext, Some(KEY_CONTEXT)),
-    ]);
-}
+pub(crate) const KEY_CONTEXT: &str = "SettingsFinder";
 
 /// The field, and the one of its results that Enter opens.
 pub(super) struct Finder {
@@ -98,6 +91,8 @@ impl SettingsPanel {
     /// Open `found`'s page with it in view, marked for a moment.
     pub(crate) fn show_found(&mut self, found: Found, cx: &mut Context<Self>) {
         self.select_tab(found.tab, cx);
+        // It's on the page itself, not on one left open inside it.
+        self.go_back(cx);
         if found.name == find::SENSITIVITY {
             self.voice.show_advanced();
         }

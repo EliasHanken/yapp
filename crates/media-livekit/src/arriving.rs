@@ -179,10 +179,12 @@ pub(crate) mod witness {
     /// first, and nothing comes. That's another matter, so then it's done over.
     pub(crate) async fn comes_without_a_word(track: &RemoteTrackPublication) {
         for _ in 0..10 {
-            let before = OnlyProcessed::silenced();
             track.set_subscribed(false);
             track.set_subscribed(true);
+            // What came before goes on for a moment, and that comes to nobody too.
             tokio::time::sleep(LOOK).await;
+            let before = OnlyProcessed::silenced();
+            tokio::time::sleep(LOOK / 5).await;
             if !track.is_subscribed() && OnlyProcessed::silenced() > before {
                 return;
             }

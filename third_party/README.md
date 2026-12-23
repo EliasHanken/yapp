@@ -100,6 +100,12 @@ Left out for the app's size:
   everyone has before anyone sends it.
 
 Fixes to upstream code, to offer to LiveKit each as its own PR:
+- libwebrtc's `src/stats.rs` (`parse_report`, new) and the `get_stats` of
+  `src/native/{peer_connection,rtp_sender,rtp_receiver}.rs`: a stats report that can't be
+  read is an `RtcError`. Upstream unwraps it in a callback from C++, where a panic aborts
+  the whole app (#41). Tested in `crates/media-livekit/tests/stats_report.rs`. Offered as
+  [livekit/rust-sdks#1828](https://github.com/livekit/rust-sdks/pull/1828): drop ours once
+  a release has it.
 - `src/vaapi/h264_encoder_impl.cpp` and `src/nvidia/h264_encoder_impl.cpp` read the
   remote SDP's `profile-level-id` with `parameters.at(...)`, which throws (and, uncaught,
   crashes the app) when a peer's SDP leaves it out. Both now use
@@ -108,6 +114,9 @@ Fixes to upstream code, to offer to LiveKit each as its own PR:
   CUDA): not compiled on macOS, so not built here; CI's Linux job compiles the VA-API
   one when libva is installed. No other encoder or decoder in the crate uses `.at()` on
   SDP parameters.
+- `src/objc_video_frame_buffer.mm`: an autorelease pool around handing over a frame's
+  `CVPixelBuffer`. Without it each frame a thread of ours looked at stayed held until
+  that thread ended, and after 16,384 of them a watched share froze on macOS.
 - `src/audio_track.cpp`: a queued `NativeAudioSource` (a call without devices sends from
   one; the app's microphone doesn't) freed its buffer before it stopped the thread that
   empties it every 10 ms. Let go at the wrong moment, that thread wrote into freed
@@ -133,8 +142,9 @@ as one PR. Once a release has it, drop the copies and the `[patch.crates-io]` li
    `PeerConnectionFactoryDependencies::audio_mixer`) in the new libwebrtc's
    headers (`.libwebrtc/<tag>/include/`), and `third_party/opus/src/include/opus.h`,
    then run `cargo test -p yapp-media-livekit --test capture_hook --test playout_hook
-   --test opus_codec` and the noise tests. `crates/media-livekit/build.rs` fails the
-   build if the library lost a libopus function we call.
+   --test opus_codec --test stats_report` and the noise tests.
+   `crates/media-livekit/build.rs` fails the build if the library lost a libopus function
+   we call.
 
 ### Platforms
 

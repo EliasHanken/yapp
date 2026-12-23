@@ -1,25 +1,24 @@
-# Running YAPP locally
+# Running YAPP locally: every option
 
-To run a server for other people, see [self-hosting.md](self-hosting.md).
+**New here? Start with [development.md](development.md)**: what to install on macOS, Windows
+and Linux, and the short way to an open app. This page is the reference. To run a server for
+other people, see [self-hosting.md](self-hosting.md).
 
-This is a development setup: the server binds to loopback and speaks plain HTTP and
-WebSocket. Don't expose it on a network; self-hosting.md covers TLS.
+This is a development setup: the server listens on your computer only and speaks plain HTTP
+and WebSocket. Don't open it to a network; self-hosting.md covers TLS. The commands are for a
+bash shell; on Windows that's Git Bash.
 
-## Prerequisites
+## What it needs
 
-- Rust: the version pinned in `rust-toolchain.toml` (rustup installs it automatically).
+- Rust, at the version in `rust-toolchain.toml` (rustup installs it by itself).
 - Docker, for the development PostgreSQL.
-- `curl` and `jq` for the smoke test and the demo script.
-- `cargo-deny` for `scripts/check.sh` (`cargo install cargo-deny`).
-- libwebrtc, for voice audio (`crates/media-livekit`, linked into the desktop app):
-  `scripts/libwebrtc.sh` downloads LiveKit's prebuilt copy for your machine once (about
-  270 MB on a Mac, 1.1 GB unpacked into `.libwebrtc/`), checks its SHA-256 and unpacks it
-  where cargo looks (`.cargo/config.toml`). `scripts/check.sh` and `scripts/dev-app.sh`
-  run it for you; a plain `cargo build` without it fails and says to run it.
-  - Linux also needs clang 21 or newer as `CXX` (`CXX=clang++-21`) and the glib, X11, DRM
-    and GBM headers; `.github/workflows/ci.yml` lists the packages.
-  - Windows builds use the static C runtime (`+crt-static` in `.cargo/config.toml`),
-    which libwebrtc requires.
+- libwebrtc, for voice: `scripts/libwebrtc.sh` downloads LiveKit's prebuilt copy for your
+  machine once (about 270 MB on a Mac, 1.1 GB unpacked into `.libwebrtc/`), checks its
+  SHA-256 and unpacks it where cargo looks (`.cargo/config.toml`). `scripts/check.sh` and
+  `scripts/dev-app.sh` run it for you; a plain `cargo build` without it stops and says so.
+- `curl` and `jq` for the smoke test and the demo script; `cargo-deny` and `python3` for
+  `scripts/check.sh`.
+- The compilers and libraries of each system: [development.md](development.md#1-install-the-tools).
 
 ## Database
 
@@ -75,13 +74,9 @@ the session in the OS keychain and opens straight into the chat on later launche
 **Have an invite? Create an account** switches to registration: paste the invite link
 (it fills in the server), press **Continue**, then say what to call you and choose a
 password. Your username is made from the name; **Change** beside it picks another.
-**Sign out** (bottom of the channel list) revokes the session and deletes this device's
-data. Click your name, or press ⌘, (Ctrl+, elsewhere), for the account panel: change your
-password (signs out your other devices) and see or sign out the devices signed in to
-your account. Instance admins also get **Invites** there: **Copy a new invite link** puts a
-link on the clipboard that works once, for 7 days, and joins the workspace open in the
-chat; open invites are listed with a **Revoke** button. A device whose session is revoked elsewhere (signed out from another device, or
-the password changed) does the same and returns to sign-in.
+Signing out revokes the session and deletes this device's data. A device whose session is
+revoked elsewhere does the same and returns to sign-in. **Settings** open with ⌘, (Ctrl+,
+elsewhere) and have a search box; ⌘K finds channels, people and actions.
 
 - `YAPP_SERVER` and `YAPP_DATA_DIR`: as for the CLI below.
 - `YAPP_TOKEN_STORE=file`: keep the session in a user-only file instead of the keychain.
@@ -138,7 +133,7 @@ build on the efficiency cores: `taskpolicy -c background target/release/yapp-gpu
 ## CLI client
 
 `yapp-cli` is a headless client built on the same `yapp-client-core` sync engine and
-SQLite cache that the desktop prototypes use.
+SQLite cache that the desktop app uses.
 
 ```sh
 alias yc='cargo run -q -p yapp-cli --'
@@ -208,5 +203,7 @@ original message (HTTP 200 instead of 201) and does not create a duplicate.
 scripts/check.sh   # fmt, clippy -D warnings, cargo deny, all tests (needs the database)
 ```
 
-Windows and Linux runs will use `scripts/xplat/` (planned in M0 Task 16; not written yet). There is no hosted CI
-(see `docs/roadmap.md`).
+CI runs the same on Linux and Windows for each pull request that's ready for review
+(`.github/workflows/ci.yml`); macOS is checked on our own machines. `scripts/xplat/` measures
+the app on a real computer and lists the checks a person has to do by hand
+([README](../scripts/xplat/README.md)).

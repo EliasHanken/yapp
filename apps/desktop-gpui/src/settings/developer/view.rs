@@ -33,7 +33,8 @@ use crate::ui::section_label::section_label;
 const LOG_FILTER_WIDTH: f32 = 200.0;
 
 impl Render for DeveloperPage {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.hand_keys(window, cx);
         let t = self.theme;
         let body = match self.open_app_dto().cloned() {
             Some(app) => self.render_app(&app, cx).into_any_element(),
@@ -46,6 +47,7 @@ impl Render for DeveloperPage {
                 .into_any_element(),
         };
         div()
+            .track_focus(&self.focus)
             .flex()
             .flex_col()
             .gap(Theme::space(4))
@@ -142,6 +144,7 @@ impl DeveloperPage {
                 reach.to_lowercase()
             )))
             .map(reachable)
+            .when(self.was_open == Some(id), |d| d.track_focus(&self.row))
             .flex()
             .items_center()
             .gap(Theme::space(3))
@@ -191,13 +194,6 @@ impl DeveloperPage {
             .flex_col()
             .gap(Theme::space(4))
             .child(
-                div().flex().child(
-                    form::link("developer-back", "‹ Your apps", c.accent_text, &t)
-                        .aria_label("Back to your apps")
-                        .on_click(cx.listener(|this, _, _, cx| this.close_app(cx))),
-                ),
-            )
-            .child(
                 div()
                     .id("developer-app-header")
                     .role(Role::Group)
@@ -216,18 +212,15 @@ impl DeveloperPage {
                             .flex()
                             .items_center()
                             .gap(Theme::space(2))
+                            .child(state_badge(state, &t))
                             .child(
                                 div()
-                                    .text_size(px(t.size.title))
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .child(s.name.clone()),
-                            )
-                            .child(state_badge(state, &t)),
-                    )
-                    .child(
-                        div()
-                            .text_color(c.muted)
-                            .child(format!("{} · version {}", s.manifest_id, s.version)),
+                                    .flex_1()
+                                    .min_w_0()
+                                    .truncate()
+                                    .text_color(c.muted)
+                                    .child(format!("{} · version {}", s.manifest_id, s.version)),
+                            ),
                     )
                     .children(s.description.clone().map(|d| div().child(d))),
             )

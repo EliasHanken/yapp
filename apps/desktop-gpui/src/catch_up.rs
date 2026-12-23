@@ -15,13 +15,14 @@ mod shell_tests;
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     AnyElement, App, Context, Div, FocusHandle, InteractiveElement as _, IntoElement as _,
-    KeyBinding, KeyDownEvent, ParentElement as _, Role, SharedString, Stateful,
+    KeyDownEvent, ParentElement as _, Role, SharedString, Stateful,
     StatefulInteractiveElement as _, Styled as _, Window, actions, div, px,
 };
 use yapp_domain::{ChannelId, Seq};
 
 use crate::channel_menu::MuteFor;
 use crate::icons::Icon;
+use crate::keys;
 use crate::shell::Shell;
 use crate::small_moves::dealing;
 use crate::theme::Theme;
@@ -40,23 +41,13 @@ actions!(
     ]
 );
 
-const CONTEXT: &str = "CatchUp";
+pub(crate) const CONTEXT: &str = "CatchUp";
 
 /// How many read messages show above the first new one, to know what it's about.
 pub(crate) const BEFORE: usize = 2;
 
 /// How much of a screen Space moves on.
 const A_SCREEN: f32 = 0.85;
-
-pub(crate) fn bind_keys(cx: &mut App) {
-    let here = Some(CONTEXT);
-    cx.bind_keys([
-        KeyBinding::new("space", ReadOn, here),
-        KeyBinding::new("pagedown", ReadOn, here),
-        KeyBinding::new("shift-space", ReadBack, here),
-        KeyBinding::new("pageup", ReadBack, here),
-    ]);
-}
 
 /// Where Catch up stands in the shell.
 pub(crate) struct CatchUp {
@@ -222,10 +213,12 @@ impl Shell {
     /// and E held down would be done with one conversation after another.
     fn strip_key(&mut self, ev: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let does: fn(&mut Self, &mut Window, &mut Context<Self>) = match &*ev.keystroke.key {
-            "e" => Self::done_with_it,
-            "r" => |this, window, cx| this.focus_composer(window, cx),
-            "l" => Self::later,
-            "m" => Self::mute_it,
+            key if keys::CATCH_UP_DONE.is(key) => Self::done_with_it,
+            key if keys::CATCH_UP_REPLY.is(key) => {
+                |this, window, cx| this.focus_composer(window, cx)
+            }
+            key if keys::CATCH_UP_LATER.is(key) => Self::later,
+            key if keys::CATCH_UP_MUTE.is(key) => Self::mute_it,
             _ => return,
         };
         if ev.keystroke.modifiers.modified() {

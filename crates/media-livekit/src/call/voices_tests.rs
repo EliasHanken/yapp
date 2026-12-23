@@ -15,6 +15,7 @@ use yapp_server::media::livekit::LiveKit;
 use super::reconnect_tests::{T, Turn, livekit, pass, placed_in, turn};
 use super::*;
 use crate::arriving::witness::{Witness, comes_without_a_word};
+use crate::gate::{Gate, Gated};
 use crate::noise::CaptureNoise;
 use crate::{Headless, Pace};
 
@@ -34,7 +35,10 @@ async fn sound_from(room: &Room, source: TrackSource) -> RoomResult<JoinHandle<(
     me.publish_track(LocalTrack::Audio(track), options).await?;
     let (unchanged, _) = CaptureNoise::new(false);
     let tone = Headless::tone(440.0);
-    Ok(headless::speak(sound, tone, Pace::Queued, unchanged))
+    let gate = Gate::default();
+    gate.set_open(true);
+    let processor = Gated::new(unchanged, gate);
+    Ok(headless::speak(sound, tone, Pace::Queued, processor))
 }
 
 /// Someone in `channel` with a bare LiveKit client, who may send everything there is.

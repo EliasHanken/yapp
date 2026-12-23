@@ -8,7 +8,7 @@ use time::OffsetDateTime;
 use yapp_domain::ProfileImageId;
 use yapp_protocol::profile::StatusTextDto;
 
-use crate::status_sentence::StatusEnd;
+use crate::status_sentence::{EndFrom, Plan};
 
 /// A new picture or banner waiting for Save, or its removal.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -59,42 +59,26 @@ pub fn still_waiting(
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum StatusChange {
     Clear,
-    /// Show `text`, ending as `end` says (`None`: when the saved one ends, if it does).
     Set {
         text: String,
-        end: Option<StatusEnd>,
+        clear_at: Option<OffsetDateTime>,
     },
 }
 
-/// The change from the `saved` sentence to the one `typed`, with an `end` chosen or not:
-/// nothing when it reads the same and no end was chosen; clearing it when the field was
-/// emptied.
-pub fn status_change(
-    saved: Option<&StatusTextDto>,
-    typed: &str,
-    end: Option<StatusEnd>,
-) -> Option<StatusChange> {
-    let typed = typed.trim();
-    let saved_text = saved.map_or("", |s| s.text.as_str());
-    match (typed.is_empty(), saved.is_some()) {
-        (true, true) => Some(StatusChange::Clear),
-        (true, false) => None,
-        _ if typed == saved_text && end.is_none() => None,
-        _ => Some(StatusChange::Set {
-            text: typed.to_owned(),
-            end,
-        }),
+/// The change from the `saved` sentence to the one `planned`: nothing when it reads the
+/// same and has the end it had; clearing it when the field was emptied.
+pub fn status_change(saved: Option<&StatusTextDto>, planned: Plan) -> Option<StatusChange> {
+    let Plan {
+        text,
+        clear_at,
+        from,
+    } = planned;
+    match saved {
+        Some(_) if text.is_empty() => Some(StatusChange::Clear),
+        None if text.is_empty() => None,
+        Some(saved) if text == saved.text && from == EndFrom::Kept => None,
+        _ => Some(StatusChange::Set { text, clear_at }),
     }
-}
-
-/// When a sentence saved at `now` ends: the `end` chosen, or else the `saved` one's end
-/// while it's still ahead.
-pub fn clear_at(
-    end: Option<StatusEnd>,
-    saved: Option<&StatusTextDto>,
-    now: OffsetDateTime,
-) -> Option<OffsetDateTime> {
-    crate::status_sentence::clear_at(end, saved.and_then(|s| s.clear_at), now)
 }
 
 /// A choice `picked` that differs from the `saved` one, if it does.
@@ -144,6 +128,7 @@ impl Changed {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::status_sentence::StatusEnd;
 
     #[test]
     fn the_save_bar_says_what_changed_in_the_cards_order() {
@@ -203,56 +188,31 @@ mod tests {
 
     #[test]
     fn a_status_changes_only_when_its_words_or_end_do() {
+        let change = |saved: Option<&StatusTextDto>, text: &str, from| {
+            let planned = Plan {
+                text: text.into(),
+                clear_at: None,
+                from,
+            };
+            status_change(saved, planned)
+        };
+        let (kept, words) = (EndFrom::Kept, EndFrom::Words);
+        let picked = EndFrom::Picked(StatusEnd::Never);
+        let set = |text: &str| {
+            Some(StatusChange::Set {
+                text: text.into(),
+                clear_at: None,
+            })
+        };
         let saved = sentence("Focusing", None);
-        assert_eq!(status_change(Some(&saved), " Focusing ", None), None);
-        assert_eq!(
-            status_change(Some(&saved), "Focusing", Some(StatusEnd::InAnHour)),
-            Some(StatusChange::Set {
-                text: "Focusing".into(),
-                end: Some(StatusEnd::InAnHour)
-            }),
-            "a new end alone"
-        );
-        assert_eq!(
-            status_change(Some(&saved), "On a train", None),
-            Some(StatusChange::Set {
-                text: "On a train".into(),
-                end: None
-            })
-        );
-        assert_eq!(
-            status_change(Some(&saved), "  ", None),
-            Some(StatusChange::Clear),
-            "emptied: cleared"
-        );
-        assert_eq!(status_change(None, "", Some(StatusEnd::InAnHour)), None);
-        assert_eq!(
-            status_change(None, "Back Monday", None),
-            Some(StatusChange::Set {
-                text: "Back Monday".into(),
-                end: None
-            })
-        );
-    }
-
-    #[test]
-    fn a_sentence_keeps_its_saved_end_unless_another_is_chosen() {
-        use time::macros::datetime;
-        let now = datetime!(2026-12-19 13:00 UTC);
-        let at_five = datetime!(2026-12-19 17:00 UTC);
-        let saved = sentence("Focusing", Some(at_five));
-        assert_eq!(clear_at(None, Some(&saved), now), Some(at_five));
-        assert_eq!(
-            clear_at(Some(StatusEnd::InAnHour), Some(&saved), now),
-            Some(datetime!(2026-12-19 14:00 UTC))
-        );
-        assert_eq!(clear_at(Some(StatusEnd::Never), Some(&saved), now), None);
-        assert_eq!(
-            clear_at(None, Some(&saved), at_five),
-            None,
-            "an end that has passed isn't kept"
-        );
-        assert_eq!(clear_at(None, None, now), None);
+        let saved = Some(&saved);
+        assert_eq!(change(saved, "Focusing", kept), None);
+        assert_eq!(change(saved, "Focusing", picked), set("Focusing"));
+        assert_eq!(change(saved, "Focusing", words), set("Focusing"));
+        assert_eq!(change(saved, "On a train", kept), set("On a train"));
+        assert_eq!(change(saved, "", kept), Some(StatusChange::Clear));
+        assert_eq!(change(None, "", picked), None, "an end of nothing");
+        assert_eq!(change(None, "Back Monday", kept), set("Back Monday"));
     }
 
     #[test]
