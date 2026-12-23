@@ -9,7 +9,7 @@
 
 use gpui::{
     AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable, FontWeight,
-    InteractiveElement as _, IntoElement, ParentElement as _, Render, Role,
+    InteractiveElement as _, IntoElement, KeyDownEvent, ParentElement as _, Render, Role,
     StatefulInteractiveElement as _, Styled as _, Subscription, Task, Window, div,
     prelude::FluentBuilder as _, px,
 };
@@ -19,7 +19,7 @@ use crate::errors;
 use crate::form;
 use crate::recovery_sheet::{CodesDone, RecoverySheet};
 use crate::shell::input_colors;
-use crate::text_input::TextInput;
+use crate::text_input::{Cancel, TextInput};
 use crate::theme::Theme;
 use crate::ui::button;
 use crate::ui::problem::problem;
@@ -37,6 +37,8 @@ pub struct CodesStep {
     /// The new codes, shown once until "I saved them".
     sheet: Option<(Entity<RecoverySheet>, Subscription)>,
     focus: FocusHandle,
+    /// Escape in the password box.
+    _left: Subscription,
     _task: Option<Task<()>>,
 }
 
@@ -101,6 +103,7 @@ impl CodesStep {
         let theme = crate::appearance::theme(window, cx);
         let colors = input_colors(&theme);
         let password = cx.new(|cx| TextInput::new("Your password", colors, cx).masked());
+        let left = cx.subscribe(&password, |_, _, _: &Cancel, cx| cx.emit(CodesStepDone));
         CodesStep {
             rt,
             client,
@@ -110,6 +113,7 @@ impl CodesStep {
             error: None,
             sheet: None,
             focus: cx.focus_handle(),
+            _left: left,
             _task: None,
         }
     }
@@ -182,9 +186,12 @@ impl Render for CodesStep {
         }
         let label = if self.busy { "Making…" } else { "Make codes" };
         page.child(
-            div()
-                .id("codes-step")
-                .track_focus(&self.focus)
+            form::trap_focus(div().id("codes-step"), &self.focus)
+                .on_key_down(cx.listener(|_, e: &KeyDownEvent, _, cx| {
+                    if e.keystroke.key == "escape" {
+                        cx.emit(CodesStepDone);
+                    }
+                }))
                 .role(Role::Form)
                 .aria_label("Make your recovery codes")
                 .w(px(340.0))

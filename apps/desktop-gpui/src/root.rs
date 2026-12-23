@@ -11,9 +11,9 @@ use std::rc::Rc;
 use std::time::Instant;
 
 use gpui::{
-    AnyElement, AppContext as _, Context, Entity, Focusable as _, InteractiveElement as _,
-    IntoElement, ParentElement, Render, Styled, Subscription, Task, Window, div,
-    prelude::FluentBuilder as _, px,
+    AnyElement, AppContext as _, Context, Entity, FocusHandle, Focusable as _,
+    InteractiveElement as _, IntoElement, ParentElement, Render, Styled, Subscription, Task,
+    Window, div, prelude::FluentBuilder as _, px,
 };
 use yapp_client_core::{ClientConfig, ClientError, ClientHandle};
 use yapp_protocol::invite::AppInvite;
@@ -60,6 +60,8 @@ pub struct Root {
     codes_put_off: bool,
     /// The invite being asked about, over the screen.
     offer: Option<(Entity<InviteOffer>, Subscription)>,
+    /// What had the keys before the card took them.
+    keys_before_offer: Option<FocusHandle>,
     /// Invites waiting for a screen that can act on them, or for a join in progress.
     pending: VecDeque<AppInvite>,
     /// Joining with the card's invite.
@@ -105,6 +107,7 @@ impl Root {
             screen: Screen::Opening,
             codes_put_off: false,
             offer: None,
+            keys_before_offer: None,
             pending: VecDeque::new(),
             _join: None,
             _appearance: cx.observe_window_appearance(window, |_, _, cx| cx.notify()),
@@ -306,6 +309,7 @@ impl Root {
     /// A new screen: an invite being asked about is asked again for it (signed in or
     /// out, the answer differs), first; one joining is left to finish.
     fn screen_changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.keys_before_offer = None;
         if let Some((offer, _)) = self.offer.take() {
             let offer = offer.read(cx);
             if offer.replaceable() {
@@ -366,14 +370,27 @@ impl Root {
                 OfferEvent::Join(invite) => this.join(card.clone(), invite, window, cx),
             },
         );
+        // Not another card's: that one is gone.
+        if self.keys_before_offer.is_none() {
+            self.keys_before_offer = window.focused(cx);
+        }
         window.focus(&view.focus_handle(cx), cx);
         self.offer = Some((view, sub));
         cx.notify();
     }
 
     fn close_offer(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let card = self.offer.as_ref().map(|(card, _)| card.focus_handle(cx));
+        let card_has_keys = card.is_some_and(|card| card.contains_focused(window, cx));
         self.offer = None;
         self.offer_pending(window, cx);
+        // Back to what had the keys, unless the form this filled in took them.
+        if self.offer.is_none()
+            && let Some(before) = self.keys_before_offer.take()
+            && card_has_keys
+        {
+            window.focus(&before, cx);
+        }
         cx.notify();
     }
 
