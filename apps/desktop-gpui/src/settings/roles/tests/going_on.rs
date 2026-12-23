@@ -175,6 +175,13 @@ fn what_came_of_a_save_is_said_on_its_own_role(cx: &mut TestAppContext) {
     going.page.update(|p, cx| p.close_role(cx));
     let (_, wrong) = going.says();
     assert!(wrong[0].starts_with("Helper: "), "on the list: {wrong:?}");
+    // Something that goes well elsewhere doesn't cover it.
+    let (id, tom) = (going.host, going.person("tom"));
+    going.refuses(false);
+    going.page.open(host);
+    going.give(id, &tom);
+    going.answer(1);
+    assert_eq!(going.says(), (vec!["Tom has Host now.".into()], vec![]));
     going.page.open(helper);
     let (_, wrong) = going.says();
     assert_eq!(wrong.len(), 1, "{wrong:?}");

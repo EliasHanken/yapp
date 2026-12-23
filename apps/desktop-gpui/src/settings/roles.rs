@@ -79,11 +79,14 @@ enum Doing {
     Giving(RoleId, UserId),
 }
 
-/// What came of something, and the role it's about; `None` for the list.
-#[derive(Clone, Debug, PartialEq, Eq)]
-struct Notice {
-    about: Option<RoleId>,
-    said: Result<String, String>,
+impl Doing {
+    /// The role it's about, unless that's yet to be made.
+    fn role(self) -> Option<RoleId> {
+        match self {
+            Doing::Making => None,
+            Doing::Saving(id) | Doing::Deleting(id) | Doing::Giving(id, _) => Some(id),
+        }
+    }
 }
 
 /// The roles and the people who have them, fetched together.
@@ -112,7 +115,8 @@ pub(crate) struct RolesPage {
     name: Entity<TextInput>,
     find: Entity<TextInput>,
     give_to: Entity<TextInput>,
-    notice: Option<Notice>,
+    /// What came of the last thing about each role, until it's read; `None` for the list.
+    notices: HashMap<Option<RoleId>, Result<String, String>>,
     /// Whom you just took a role from, for each role they gave themselves that still does
     /// the same.
     still: Vec<(UserId, StillRoleDto)>,
@@ -176,7 +180,7 @@ impl RolesPage {
             name,
             find,
             give_to,
-            notice: None,
+            notices: HashMap::new(),
             still: Vec::new(),
             focus: cx.focus_handle(),
             rows: HashMap::new(),
@@ -354,32 +358,34 @@ impl RolesPage {
     /// What there is to say on the page that's open. Said of another role, it waits there;
     /// the list says what went wrong too, with the role's name.
     fn notice_here(&self) -> Option<Result<String, String>> {
-        let Notice { about, said } = self.notice.as_ref()?;
-        match (self.open, about, said) {
-            (Some(Open::Owner), ..) => None,
-            (None, Some(id), Err(why)) => {
-                let role = self.roles().iter().find(|r| r.id == *id)?;
-                Some(Err(format!("{}: {why}", role.name)))
-            }
-            _ => (*about == self.on_page()).then(|| said.clone()),
+        if self.open == Some(Open::Owner) {
+            return None;
         }
+        let wrong = |r: &RoleDto| match self.notices.get(&Some(r.id)) {
+            Some(Err(why)) => Some(Err(format!("{}: {why}", r.name))),
+            _ => None,
+        };
+        let elsewhere = || match self.open {
+            None => self.roles().iter().find_map(wrong),
+            Some(_) => None,
+        };
+        elsewhere().or_else(|| self.notices.get(&self.on_page()).cloned())
     }
 
     /// Leaving the page it's on, it has been read.
     fn leave_notice(&mut self) {
-        let here = self.on_page();
         if self.open != Some(Open::Owner) {
-            self.notice.take_if(|n| n.about == here);
+            self.notices.remove(&self.on_page());
         }
         self.still.clear();
     }
 
     /// Say what came of something about the role `about`. What went wrong stays until the
-    /// next press, whatever else went well meanwhile.
+    /// next press about it, whatever else went well meanwhile.
     fn say(&mut self, about: Option<RoleId>, said: Result<String, String>) {
-        let wrong = matches!(&self.notice, Some(Notice { said: Err(_), .. }));
+        let wrong = matches!(self.notices.get(&about), Some(Err(_)));
         if !(wrong && said.is_ok()) {
-            self.notice = Some(Notice { about, said });
+            self.notices.insert(about, said);
         }
     }
 
@@ -417,8 +423,8 @@ impl RolesPage {
             0 => self.drafts.remove(&role.id),
             _ => self.drafts.insert(role.id, edits),
         };
-        if matches!(self.notice_here(), Some(Err(_))) {
-            self.notice = None;
+        if matches!(self.notices.get(&Some(role.id)), Some(Err(_))) {
+            self.notices.remove(&Some(role.id));
         }
         cx.notify();
     }
@@ -455,10 +461,7 @@ impl RolesPage {
         };
         let request = sent.request(&role);
         if let Some(Err(why)) = request.name.as_deref().map(RoleName::parse) {
-            self.notice = Some(Notice {
-                about: Some(role.id),
-                said: Err(errors::sentence(&why.to_string())),
-            });
+            self.say(Some(role.id), Err(errors::sentence(&why.to_string())));
             return cx.notify();
         }
         let (client, workspace, id) = (self.client.clone(), self.workspace, role.id);
@@ -528,15 +531,16 @@ impl RolesPage {
         if self.is_doing(what) {
             return;
         }
-        if self.doing.is_empty() {
-            self.notice = None;
+        let about = match what {
+            Doing::Making => self.on_page(),
+            _ => what.role(),
+        };
+        // Something about it that's still under way may have just failed: that stays.
+        if !self.doing.iter().any(|doing| doing.role() == about) {
+            self.notices.remove(&about);
             self.still.clear();
         }
         self.doing.push(what);
-        let about = match what {
-            Doing::Making => self.on_page(),
-            Doing::Saving(id) | Doing::Deleting(id) | Doing::Giving(id, _) => Some(id),
-        };
         let job = self.rt.spawn(job);
         self._tasks.push(cx.spawn(async move |this, cx| {
             let result = job.await;
@@ -640,6 +644,7 @@ impl RolesPage {
                     this.close_role(cx);
                 }
                 this.drafts.remove(&id);
+                this.notices.remove(&Some(id));
                 if let Some(here) = this.here_mut() {
                     here.roles.retain(|r| r.id != id);
                 }
@@ -676,8 +681,10 @@ impl RolesPage {
                     false => taken_line(&who, &name, &said.went),
                 };
                 this.say(Some(id), Ok(line));
-                let still = said.still.into_iter().map(|role| (user, role));
-                this.still.extend(still);
+                if this.on_page() == Some(id) {
+                    let still = said.still.into_iter().map(|role| (user, role));
+                    this.still.extend(still);
+                }
             },
             cx,
         );
