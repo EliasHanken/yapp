@@ -10,7 +10,7 @@ use yapp_domain::{Power, UserId};
 use yapp_protocol::http::{AuditAction, AuditEntryDto, AuditLogResponse, UserDto};
 use yapp_protocol::rooms::A_PRIVATE_ROOM;
 
-use super::{After, MembersPanel, person_row, section, standing};
+use super::{After, RunPanel, person_row, section, standing};
 use crate::blocking::shown_name;
 use crate::confirm::asks;
 use crate::errors;
@@ -89,7 +89,7 @@ impl LogPage {
     }
 }
 
-impl MembersPanel {
+impl RunPanel {
     /// Fetch what your role lets you see of the workspace's moderation: its bans, its
     /// log (the kinds picked) and its open reports.
     pub(super) fn load_moderation(&mut self, cx: &mut Context<Self>) {

@@ -396,6 +396,6 @@ mod tests {
         o.press("enter");
         assert_eq!(rows(&mut o)[..2], ["Invite people", "New channel"]);
         o.cx.simulate_keystrokes("home enter");
-        assert!(o.shell(|s, _, _| s.modal_is(ModalKind::Members)));
+        assert!(o.shell(|s, _, _| s.modal_is(ModalKind::Run)));
     }
 }

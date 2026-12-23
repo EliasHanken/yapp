@@ -23,8 +23,8 @@ use yapp_protocol::http::{MemberDto, UserDto};
 
 use crate::friends::FriendAction;
 use crate::icons::Icon;
-use crate::members::actions_for;
 use crate::person_volume;
+use crate::running::actions_for;
 use crate::ui::menu::{Menu, MenuItem};
 use crate::voice_host::{self, VoiceAction};
 

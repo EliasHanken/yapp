@@ -8,14 +8,14 @@ use gpui::{AnyElement, ClickEvent, ClipboardItem, Context, MouseDownEvent, Windo
 use yapp_domain::UserId;
 use yapp_protocol::http::MemberDto;
 
-use super::{MembersEvent, MembersPanel};
+use super::{RunEvent, RunPanel};
 use crate::errors;
 use crate::person_menu::{PersonAction, person_actions, person_menu, with_roles};
 use crate::person_roles::offers_roles;
 use crate::report_sheet::ReportSubject;
 use crate::ui::menu::MenuEvent;
 
-impl MembersPanel {
+impl RunPanel {
     /// The row's ⋯ button was pressed: open `member`'s menu under it, or close it if it
     /// was already open there.
     pub(super) fn person_button_clicked(
@@ -73,8 +73,8 @@ impl MembersPanel {
             }
             PersonAction::Block | PersonAction::Unblock => self.toggle_block(&user, cx),
             // The shell runs friendship actions (and asks before Remove).
-            PersonAction::Friend(friend) => cx.emit(MembersEvent::Friend(friend, user)),
-            PersonAction::Report => cx.emit(MembersEvent::Report(ReportSubject::Person {
+            PersonAction::Friend(friend) => cx.emit(RunEvent::Friend(friend, user)),
+            PersonAction::Report => cx.emit(RunEvent::Report(ReportSubject::Person {
                 workspace: self.target.workspace,
                 user: user.id,
                 name: crate::blocking::shown_name(&user).to_owned(),
@@ -107,7 +107,7 @@ impl MembersPanel {
             let result = job.await;
             let _ = this.update(cx, |this, cx| {
                 match result {
-                    Ok(Ok(channel)) => cx.emit(MembersEvent::OpenDirect(channel)),
+                    Ok(Ok(channel)) => cx.emit(RunEvent::OpenDirect(channel)),
                     Ok(Err(e)) => this.error = Some(errors::user_message(&e, "the server")),
                     Err(e) => this.error = Some(e.to_string()),
                 }

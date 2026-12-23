@@ -16,7 +16,7 @@ use yapp_domain::{HeldMessageId, Power, Standing, UserId, WordFilterEntryId, Wor
 use yapp_protocol::http::{MemberDto, UserDto};
 use yapp_protocol::peace::{FilterAction, HeldForReviewDto, TimeoutDto, WordFilterResponse};
 
-use super::{After, MembersPanel, section, standing};
+use super::{After, RunPanel, section, standing};
 use crate::blocking::shown_name;
 use crate::confirm::asks;
 use crate::form;
@@ -95,9 +95,9 @@ impl PeaceState {
     /// With no section yet: which there are is for where you stand to say.
     pub(super) fn new(
         colors: crate::text_input::InputColors,
-        cx: &mut Context<MembersPanel>,
+        cx: &mut Context<RunPanel>,
     ) -> PeaceState {
-        let input = |placeholder: &'static str, cx: &mut Context<MembersPanel>| {
+        let input = |placeholder: &'static str, cx: &mut Context<RunPanel>| {
             cx.new(|cx| TextInput::new(placeholder, colors, cx))
         };
         PeaceState {
@@ -156,7 +156,7 @@ async fn fetch(
     (timeouts, held, filter)
 }
 
-impl MembersPanel {
+impl RunPanel {
     /// Fetch what your role lets you see of keeping the peace.
     pub(super) fn load_peace(&mut self, cx: &mut Context<Self>) {
         let p = &self.peace;
@@ -668,7 +668,7 @@ mod tests {
         use yapp_domain::{ChannelId, Role};
         cx.update(crate::text_input::bind_keys);
         let (rt, client, _dir) = crate::form::testing::offline_client();
-        let target = super::super::MembersTarget {
+        let target = super::super::RunTarget {
             workspace: WorkspaceId::new(),
             workspace_name: "Gamers".into(),
             standing: Standing::built_in(Role::Moderator),
@@ -676,9 +676,8 @@ mod tests {
             landing: None,
         };
         let handle = rt.handle().clone();
-        let (view, cx) = cx.add_window_view(|_, cx| {
-            MembersPanel::new(handle, client, Theme::load(false), target, cx)
-        });
+        let (view, cx) = cx
+            .add_window_view(|_, cx| RunPanel::new(handle, client, Theme::load(false), target, cx));
         let [tom, mo, gone] = [
             a_member("Tom", Role::Member, &[]),
             a_member("Mo", Role::Moderator, &[]),

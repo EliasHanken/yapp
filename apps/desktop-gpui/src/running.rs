@@ -61,7 +61,7 @@ mod welcome_editor;
 
 /// Whose members the panel shows.
 #[derive(Clone)]
-pub struct MembersTarget {
+pub struct RunTarget {
     pub workspace: WorkspaceId,
     pub workspace_name: String,
     /// Where you stand there.
@@ -73,7 +73,7 @@ pub struct MembersTarget {
     pub landing: Option<ChannelId>,
 }
 
-pub enum MembersEvent {
+pub enum RunEvent {
     Dismiss,
     /// You left the workspace or the channel.
     Left,
@@ -89,7 +89,7 @@ pub enum MembersEvent {
     Friend(crate::friends::FriendAction, yapp_protocol::http::UserDto),
 }
 
-impl EventEmitter<MembersEvent> for MembersPanel {}
+impl EventEmitter<RunEvent> for RunPanel {}
 
 /// What follows a successful action.
 enum After {
@@ -99,12 +99,12 @@ enum After {
     Left,
 }
 
-pub struct MembersPanel {
+pub struct RunPanel {
     theme: Theme,
     rt: tokio::runtime::Handle,
     client: ClientHandle,
     me: UserId,
-    target: MembersTarget,
+    target: RunTarget,
     members: Remote<Vec<MemberDto>>,
     channel_members: Option<Remote<Vec<UserDto>>>,
     /// The workspace's roles, on a server that has custom ones.
@@ -157,7 +157,7 @@ const ROW_AVATAR: f32 = crate::ui::avatar::AvatarSize::Message.px();
 /// Roles shown in a row before the rest is counted.
 const ROW_ROLES: usize = 3;
 
-impl MembersPanel {
+impl RunPanel {
     /// Start fetching the pictures of everyone listed, so rows can show them.
     fn fetch_pictures(&mut self, cx: &mut Context<Self>) {
         let mut ids: Vec<_> = Vec::new();
@@ -182,7 +182,7 @@ impl MembersPanel {
         rt: tokio::runtime::Handle,
         client: ClientHandle,
         theme: Theme,
-        target: MembersTarget,
+        target: RunTarget,
         cx: &mut Context<Self>,
     ) -> Self {
         let colors = crate::shell::input_colors(&theme);
@@ -203,7 +203,7 @@ impl MembersPanel {
         .detach();
         let peace = peace::PeaceState::new(colors, cx);
         let welcome = client.server_has_welcome();
-        let mut panel = MembersPanel {
+        let mut panel = RunPanel {
             theme,
             rt,
             me: client.user_id(),
@@ -383,7 +383,7 @@ impl MembersPanel {
         let done = move |this: &mut Self, (), cx: &mut Context<Self>| match after {
             After::Reload => this.load(cx),
             After::Stay => {}
-            After::Left => cx.emit(MembersEvent::Left),
+            After::Left => cx.emit(RunEvent::Left),
         };
         self.act_then(job, done, cx);
     }
@@ -423,7 +423,7 @@ impl MembersPanel {
         cx: &mut Context<Self>,
         yes: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static,
     ) {
-        cx.emit(MembersEvent::Confirm(Confirmation::new(ask, cx, yes)));
+        cx.emit(RunEvent::Confirm(Confirmation::new(ask, cx, yes)));
     }
 
     /// Give `user` the built-in `role`. When custom roles went with it, their card opens and
@@ -1031,7 +1031,7 @@ fn check_row(
         )
 }
 
-impl MembersPanel {
+impl RunPanel {
     /// "Voice": whether everyone here may move people between the voice rooms, for the
     /// owner and admins.
     fn render_voice(&self, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
@@ -1129,7 +1129,7 @@ impl MembersPanel {
     }
 }
 
-impl MembersPanel {
+impl RunPanel {
     /// "Welcome page": a way to it for everyone, and its editor for owners and admins
     /// (beta slice 6).
     fn render_welcome(&self, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
@@ -1142,9 +1142,7 @@ impl MembersPanel {
                 .child(
                     div().flex().child(
                         button::secondary_button("open-welcome", "Show the welcome page", &t)
-                            .on_click(
-                                cx.listener(|_, _, _, cx| cx.emit(MembersEvent::OpenWelcome)),
-                            ),
+                            .on_click(cx.listener(|_, _, _, cx| cx.emit(RunEvent::OpenWelcome))),
                     ),
                 )
                 .children(self.welcome_editor.clone())
@@ -1153,13 +1151,13 @@ impl MembersPanel {
     }
 }
 
-impl Focusable for MembersPanel {
+impl Focusable for RunPanel {
     fn focus_handle(&self, _: &App) -> FocusHandle {
         self.focus.clone()
     }
 }
 
-impl Render for MembersPanel {
+impl Render for RunPanel {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.images.set_scale(window.scale_factor());
         self.fetch_pictures(cx);
@@ -1185,7 +1183,7 @@ impl Render for MembersPanel {
                 "Members",
                 None,
                 icon_button("members-close", Icon::Close, "Close (Esc)", &t)
-                    .on_click(cx.listener(|_, _, _, cx| cx.emit(MembersEvent::Dismiss))),
+                    .on_click(cx.listener(|_, _, _, cx| cx.emit(RunEvent::Dismiss))),
                 &t,
             ))
             .when_some(self.error.clone(), |d, e| {
@@ -1206,7 +1204,7 @@ mod tests {
     /// server that has it or not.
     fn offers_the_voice_switch(cx: &mut TestAppContext, role: Role, server_has: bool) -> bool {
         let (rt, client, _dir) = offline_client();
-        let target = MembersTarget {
+        let target = RunTarget {
             workspace: WorkspaceId::new(),
             workspace_name: "Gamers".into(),
             standing: Standing::before_roles(role),
@@ -1217,9 +1215,8 @@ mod tests {
             client.pretend_hosting(target.workspace, target.standing, true);
         }
         let handle = rt.handle().clone();
-        let (_, cx) = cx.add_window_view(|_, cx| {
-            MembersPanel::new(handle, client, Theme::load(true), target, cx)
-        });
+        let (_, cx) = cx
+            .add_window_view(|_, cx| RunPanel::new(handle, client, Theme::load(true), target, cx));
         let tree = crate::a11y_tree::tree(cx);
         let switch = (tree.with_role("CheckBox").into_iter())
             .find(|n| (n.label.as_deref()).is_some_and(|l| l.starts_with("Everyone can move")));
@@ -1251,7 +1248,7 @@ mod tests {
             crate::text_input::bind_keys(cx);
         });
         let (rt, client, _dir) = offline_client();
-        let target = MembersTarget {
+        let target = RunTarget {
             workspace: WorkspaceId::new(),
             workspace_name: "Gamers".into(),
             standing: Standing::before_roles(Role::Member),
@@ -1259,9 +1256,8 @@ mod tests {
             landing: None,
         };
         let handle = rt.handle().clone();
-        let (view, cx) = cx.add_window_view(|_, cx| {
-            MembersPanel::new(handle, client, Theme::load(true), target, cx)
-        });
+        let (view, cx) = cx
+            .add_window_view(|_, cx| RunPanel::new(handle, client, Theme::load(true), target, cx));
         // Two members, without asking the (absent) server.
         view.update(cx, |p, cx| {
             p._tasks.clear();

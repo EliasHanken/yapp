@@ -29,7 +29,6 @@ use crate::channel_menu::opening::Place;
 use crate::composer::ComposeTarget;
 use crate::editing::Editing;
 use crate::icons::{Icon, icon};
-use crate::members::{MembersEvent, MembersPanel, MembersTarget};
 use crate::message_list::{MessageList, Refreshed};
 use crate::message_panel;
 use crate::new_direct::{MayFind, NewDirectDialog, NewDirectEvent};
@@ -37,6 +36,7 @@ use crate::new_item::{NewItem, NewItemDialog, NewItemEvent};
 use crate::palette::Command;
 use crate::people::conversation_name;
 use crate::person_menu::MenuPlace;
+use crate::running::{RunEvent, RunPanel, RunTarget};
 use crate::search::{ChannelEntry, EntryKind, SearchEvent, SearchOverlay, Target};
 use crate::sections::place;
 use crate::selectable_text::SelectEvent;
@@ -97,7 +97,7 @@ pub(crate) enum ModalKind {
     NewItem,
     NewDirect,
     AddFriend,
-    Members,
+    Run,
     Mentions,
     Saved,
     Threads,
@@ -907,11 +907,11 @@ impl Shell {
     }
 
     /// The Members panel, if it is open.
-    pub(crate) fn members_panel(&self) -> Option<Entity<MembersPanel>> {
+    pub(crate) fn run_panel(&self) -> Option<Entity<RunPanel>> {
         self.modal
             .as_ref()
-            .filter(|m| m.kind == ModalKind::Members)
-            .and_then(|m| m.view.clone().downcast::<MembersPanel>().ok())
+            .filter(|m| m.kind == ModalKind::Run)
+            .and_then(|m| m.view.clone().downcast::<RunPanel>().ok())
     }
 
     /// `None`: events were dropped; refresh everything.
@@ -928,7 +928,7 @@ impl Shell {
             }
             // An open Members panel fetches the held messages again.
             Some(ClientEvent::HeldChanged { workspace_id }) => {
-                if let Some(members) = self.members_panel() {
+                if let Some(members) = self.run_panel() {
                     members.update(cx, |p, cx| p.held_changed(workspace_id, cx));
                 }
                 cx.notify();
@@ -995,7 +995,7 @@ impl Shell {
             // The Members button's count is read while rendering; an open Members
             // panel fetches its reports again.
             Some(ClientEvent::ReportsChanged { workspace_id }) => {
-                if let Some(members) = self.members_panel() {
+                if let Some(members) = self.run_panel() {
                     members.update(cx, |p, cx| p.reports_changed(workspace_id, cx));
                 }
                 cx.notify();
@@ -1198,7 +1198,7 @@ impl Shell {
             }
         }
         self.open_landing(cx);
-        if let Some(members) = self.members_panel() {
+        if let Some(members) = self.run_panel() {
             members.update(cx, |p, cx| p.channels_changed(cx));
         }
         if let Some(settings) = self.settings_panel() {
@@ -1921,7 +1921,7 @@ impl Shell {
         let Some(w) = self.workspaces.get(ws) else {
             return;
         };
-        let target = MembersTarget {
+        let target = RunTarget {
             workspace: w.id,
             workspace_name: w.name.clone(),
             standing: w.standing,
@@ -1929,39 +1929,40 @@ impl Shell {
             landing,
         };
         let (rt, client, theme) = (self.rt.clone(), self.client.clone(), self.theme);
-        let panel = cx.new(|cx| MembersPanel::new(rt, client, theme, target, cx));
-        let sub = cx.subscribe_in(
-            &panel,
-            window,
-            |this, _, event: &MembersEvent, window, cx| match event {
-                MembersEvent::Confirm(confirmation) => this.ask(confirmation.clone(), window, cx),
-                MembersEvent::Dismiss => this.close_modal(window, cx),
-                MembersEvent::Left => {
-                    this.close_modal(window, cx);
-                    this.channels_changed(cx);
-                }
-                MembersEvent::OpenDirect(channel) => {
-                    this.close_modal(window, cx);
-                    this.reload_workspaces();
-                    this.select_channel(*channel, cx);
-                }
-                MembersEvent::Report(subject) => {
-                    this.close_modal(window, cx);
-                    this.open_report(subject.clone(), window, cx);
-                }
-                MembersEvent::OpenWelcome => {
-                    this.close_modal(window, cx);
-                    this.open_welcome(window, cx);
-                }
-                // As Message and Report do, the panel gives way: the answer is a toast,
-                // which it would cover.
-                MembersEvent::Friend(action, user) => {
-                    this.close_modal(window, cx);
-                    this.friend_action(*action, user.clone(), window, cx);
-                }
-            },
-        );
-        self.open_modal(ModalKind::Members, panel, sub, window, cx);
+        let panel = cx.new(|cx| RunPanel::new(rt, client, theme, target, cx));
+        let sub =
+            cx.subscribe_in(
+                &panel,
+                window,
+                |this, _, event: &RunEvent, window, cx| match event {
+                    RunEvent::Confirm(confirmation) => this.ask(confirmation.clone(), window, cx),
+                    RunEvent::Dismiss => this.close_modal(window, cx),
+                    RunEvent::Left => {
+                        this.close_modal(window, cx);
+                        this.channels_changed(cx);
+                    }
+                    RunEvent::OpenDirect(channel) => {
+                        this.close_modal(window, cx);
+                        this.reload_workspaces();
+                        this.select_channel(*channel, cx);
+                    }
+                    RunEvent::Report(subject) => {
+                        this.close_modal(window, cx);
+                        this.open_report(subject.clone(), window, cx);
+                    }
+                    RunEvent::OpenWelcome => {
+                        this.close_modal(window, cx);
+                        this.open_welcome(window, cx);
+                    }
+                    // As Message and Report do, the panel gives way: the answer is a toast,
+                    // which it would cover.
+                    RunEvent::Friend(action, user) => {
+                        this.close_modal(window, cx);
+                        this.friend_action(*action, user.clone(), window, cx);
+                    }
+                },
+            );
+        self.open_modal(ModalKind::Run, panel, sub, window, cx);
     }
 
     pub(crate) fn toggle_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {

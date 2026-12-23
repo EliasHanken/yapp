@@ -11,7 +11,7 @@ use gpui::{
 use yapp_domain::{CustomEmojiId, Power};
 use yapp_protocol::http::CustomEmojiDto;
 
-use super::{After, MembersPanel, section};
+use super::{After, RunPanel, section};
 use crate::confirm::asks;
 use crate::icons::Icon;
 use crate::remote::Remote;
@@ -39,7 +39,7 @@ pub(super) fn name_from_file(path: &Path) -> String {
         .collect()
 }
 
-impl MembersPanel {
+impl RunPanel {
     /// Pick an image and add it under the typed name (or the file's).
     fn add_emoji(&mut self, cx: &mut Context<Self>) {
         let picked = cx.prompt_for_paths(PathPromptOptions {
@@ -224,7 +224,7 @@ mod tests {
         };
         let emoji = vec![made_by(me, "mine"), made_by(boss.user.id, "hers")];
         let adds = Switches::of(&[Switch::AddEmoji]);
-        let target = super::super::MembersTarget {
+        let target = super::super::RunTarget {
             workspace,
             workspace_name: "Gamers".into(),
             standing: Standing::new(Role::Member, Switches::NONE, adds),
@@ -232,9 +232,8 @@ mod tests {
             landing: None,
         };
         let handle = rt.handle().clone();
-        let (view, cx) = cx.add_window_view(|_, cx| {
-            MembersPanel::new(handle, client, Theme::load(false), target, cx)
-        });
+        let (view, cx) = cx
+            .add_window_view(|_, cx| RunPanel::new(handle, client, Theme::load(false), target, cx));
         for (standing, deletes) in [(None, 1), (Some(Standing::built_in(Role::Owner)), 2)] {
             view.update(cx, |p, cx| {
                 p._tasks.clear();

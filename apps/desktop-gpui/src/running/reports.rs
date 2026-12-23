@@ -13,7 +13,7 @@ use yapp_protocol::reports::{
     ReportEntryDto, ReportGroupDto, ReportReason, ReportSnapshotDto, ResolveAction,
 };
 
-use super::{MembersPanel, section};
+use super::{RunPanel, section};
 use crate::blocking::shown_name;
 use crate::confirm::{Ask, asks};
 use crate::member_roles::LevelHere;
@@ -87,7 +87,7 @@ pub fn about(group: &ReportGroupDto) -> String {
     }
 }
 
-impl MembersPanel {
+impl RunPanel {
     /// `workspace`'s reports changed on the server: fetch them again, if shown.
     pub fn reports_changed(&mut self, workspace: yapp_domain::WorkspaceId, cx: &mut Context<Self>) {
         if self.reports.is_some() && workspace == self.target.workspace {

@@ -5,7 +5,7 @@ use gpui::{AppContext as _, Context};
 use yapp_client_core::ClientError;
 use yapp_domain::Power;
 
-use super::{MembersPanel, peace, room_settings, welcome_editor};
+use super::{RunPanel, peace, room_settings, welcome_editor};
 use crate::remote::Remote;
 
 /// Have `section` if you `may`: one that's there already keeps what it shows.
@@ -22,7 +22,7 @@ pub(super) fn fill<T>(section: &mut Option<Remote<T>>, fetched: Option<Result<T,
     }
 }
 
-impl MembersPanel {
+impl RunPanel {
     pub(super) fn follow_standing(&mut self, cx: &mut Context<Self>) {
         let all = self.client.workspaces().unwrap_or_default();
         let here = all.iter().find(|w| w.id == self.target.workspace);
@@ -79,7 +79,7 @@ pub(crate) mod tests {
     use yapp_protocol::http::{ListWorkspacesResponse, WorkspaceDto};
 
     use super::*;
-    use crate::members::MembersTarget;
+    use crate::running::RunTarget;
     use crate::theme::Theme;
 
     /// A workspace of yours, where you have the built-in `role`.
@@ -111,7 +111,7 @@ pub(crate) mod tests {
     fn the_sections_follow_where_you_stand(cx: &mut TestAppContext) {
         let (rt, client, _dir) = crate::form::testing::offline_client();
         let workspace = WorkspaceId::new();
-        let target = MembersTarget {
+        let target = RunTarget {
             workspace,
             workspace_name: "Gamers".into(),
             standing: Standing::before_roles(Role::Member),
@@ -119,10 +119,9 @@ pub(crate) mod tests {
             landing: None,
         };
         let (handle, shown) = (rt.handle().clone(), client.clone());
-        let (panel, cx) = cx.add_window_view(|_, cx| {
-            MembersPanel::new(handle, shown, Theme::load(false), target, cx)
-        });
-        let sections = |p: &MembersPanel, _: &gpui::App| {
+        let (panel, cx) = cx
+            .add_window_view(|_, cx| RunPanel::new(handle, shown, Theme::load(false), target, cx));
+        let sections = |p: &RunPanel, _: &gpui::App| {
             let there = [p.invites.is_some(), p.emoji.is_some()];
             (there, [p.bans.is_some(), p.log.is_some()])
         };

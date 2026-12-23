@@ -571,7 +571,7 @@ fn the_page_follows_where_you_stand(cx: &mut TestAppContext) {
     page.open(Open::Role(helper));
     page.update(|p, cx| p.pick_icon(RoleIcon::Bell, cx));
     for role in [Role::Admin, Role::Member] {
-        let listed = crate::members::standing::tests::listed(workspace, role);
+        let listed = crate::running::standing::tests::listed(workspace, role);
         page._rt.block_on(client.list_for_tests(listed)).unwrap();
         page.update(|p, cx| p.follow_standing(cx));
         page.page.read_with(page.cx, |p, _| {

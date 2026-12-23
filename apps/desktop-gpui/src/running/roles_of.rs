@@ -3,11 +3,11 @@
 use gpui::{AppContext as _, Context, Entity};
 use yapp_domain::UserId;
 
-use super::MembersPanel;
+use super::RunPanel;
 use crate::person_roles::{PersonRoles, PersonRolesEvent};
 use crate::remote::Remote;
 
-impl MembersPanel {
+impl RunPanel {
     /// Show `user`'s roles under their row, saying `note` if there's something to say.
     pub(super) fn show_roles_of(
         &mut self,
@@ -91,7 +91,7 @@ mod tests {
         cx.update(crate::text_input::bind_keys);
         let (rt, client, _dir) = crate::form::testing::offline_client();
         let kim = a_member("Kim", Role::Member, &[]);
-        let target = super::super::MembersTarget {
+        let target = super::super::RunTarget {
             workspace: yapp_domain::WorkspaceId::new(),
             workspace_name: "Gamers".into(),
             standing: Standing::built_in(Role::Admin),
@@ -99,9 +99,8 @@ mod tests {
             landing: None,
         };
         let (handle, known) = (rt.handle().clone(), client.clone());
-        let (view, cx) = cx.add_window_view(|_, cx| {
-            MembersPanel::new(handle, client, Theme::load(false), target, cx)
-        });
+        let (view, cx) = cx
+            .add_window_view(|_, cx| RunPanel::new(handle, client, Theme::load(false), target, cx));
         cx.update(|window, cx| {
             view.update(cx, |p, cx| {
                 p._tasks.clear();
@@ -136,7 +135,7 @@ mod tests {
         let user = kim.user.id;
         let mut roles = built_ins();
         roles.push(host);
-        let target = super::super::MembersTarget {
+        let target = super::super::RunTarget {
             workspace: yapp_domain::WorkspaceId::new(),
             workspace_name: "Gamers".into(),
             standing: Standing::built_in(Role::Moderator),
@@ -144,9 +143,8 @@ mod tests {
             landing: None,
         };
         let handle = rt.handle().clone();
-        let (view, cx) = cx.add_window_view(|_, cx| {
-            MembersPanel::new(handle, client, Theme::load(false), target, cx)
-        });
+        let (view, cx) = cx
+            .add_window_view(|_, cx| RunPanel::new(handle, client, Theme::load(false), target, cx));
         // Without asking the (absent) server.
         view.update(cx, |p, cx| {
             p._tasks.clear();
