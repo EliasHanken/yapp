@@ -75,7 +75,7 @@ impl Rules {
 /// `input` with LF line endings, each line's trailing whitespace dropped, and blank lines
 /// trimmed from both ends, if it fits `max_chars` on `max_lines` and no line holds a
 /// hidden character ([`has_hidden_characters`]).
-fn plain_text(
+pub(crate) fn plain_text(
     input: &str,
     what: &'static str,
     max_chars: usize,

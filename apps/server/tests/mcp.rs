@@ -17,6 +17,7 @@ use reqwest::StatusCode;
 use serde_json::{Value, json};
 use sqlx::PgPool;
 use support::{Ctx, PW};
+use uuid::Uuid;
 use yapp_domain::{AccessTokenId, ChannelId, ClientMessageId, MessageId, UserId};
 use yapp_protocol::ai_tokens::{AiTokenActivityResponse, AiTokenCreatedResponse, AiTool};
 use yapp_protocol::http::{MessageDto, OpenDirectResponse, RateLimitKind};
@@ -594,6 +595,22 @@ async fn world(pool: PgPool) -> World {
     add_channel_member(&c.pool, c.s.a_private, c.s.bob).await;
     let secret = insert_channel(&c.pool, c.s.ws_a, "secret", "private").await;
     add_channel_member(&c.pool, secret, c.s.alice).await;
+    let by_role = insert_channel(&c.pool, c.s.ws_a, "by role", "private").await;
+    add_channel_member(&c.pool, by_role, c.s.alice).await;
+    sqlx::query(
+        "WITH made AS (INSERT INTO workspace_roles (id, workspace_id, name) \
+             VALUES ($1, $2, 'Crew')), \
+         opens AS (INSERT INTO channel_roles (role_id, workspace_id, channel_id, use) \
+             VALUES ($1, $2, $3, 'see')) \
+         INSERT INTO member_roles (role_id, workspace_id, user_id) VALUES ($1, $2, $4)",
+    )
+    .bind(Uuid::now_v7())
+    .bind(c.s.ws_a.as_uuid())
+    .bind(by_role.as_uuid())
+    .bind(c.s.bob.as_uuid())
+    .execute(&c.pool)
+    .await
+    .unwrap();
     add_member(&c.pool, c.s.ws_b, c.s.bob, "member").await;
     let dm = c.dm(&alice, c.s.bob).await;
     let (_, dave) = c.person("dave").await;
@@ -606,6 +623,7 @@ async fn world(pool: PgPool) -> World {
         ("public", c.s.a_general, &alice, "wordpublic"),
         ("private, a member", c.s.a_private, &alice, "wordprivate"),
         ("private, not a member", secret, &alice, "wordsecret"),
+        ("private, by a role", by_role, &alice, "wordrole"),
         ("a DM", dm, &alice, "worddm"),
         ("a pending request", pending, &dave, "wordpending"),
         ("an ignored request", ignored, &erin, "wordignored"),
@@ -649,7 +667,8 @@ async fn world(pool: PgPool) -> World {
 impl World {
     /// Whether `token` should reach `place`.
     fn reaches(&self, token: &str, place: &Place) -> bool {
-        place.name == "public" || (token == self.on && place.name == "private, a member")
+        let private = ["private, a member", "private, by a role"];
+        place.name == "public" || (token == self.on && private.contains(&place.name))
     }
 
     /// Every channel tool on `place`, as `token`: all answer, or all say "not found".
@@ -786,6 +805,15 @@ async fn a_channel_left_after_the_token_was_made_is_out_of_reach_on_the_next_cal
         .unwrap();
     w.check(&w.on, &private, false).await;
     assert!(!w.listed(&w.on).await.contains(&private.id));
+    // Nor by a role they no longer have.
+    let by_role = w.places[3].clone();
+    w.check(&w.on, &by_role, true).await;
+    sqlx::query("DELETE FROM member_roles")
+        .execute(&w.c.pool)
+        .await
+        .unwrap();
+    w.check(&w.on, &by_role, false).await;
+    assert!(!w.listed(&w.on).await.contains(&by_role.id));
 }
 
 #[sqlx::test(migrations = "./migrations")]

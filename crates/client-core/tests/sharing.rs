@@ -135,6 +135,7 @@ impl CallEngine for FakeEngine {
             picking: SharePicking::List,
             system_audio: false,
             picker_closes: true,
+            leaves_app_out: false,
         }
     }
 
@@ -223,7 +224,10 @@ impl Call for FakeCall {
             if cancelled {
                 return Err(CallError::ShareCancelled);
             }
-            Ok(ShareStarted { shows_this_app })
+            Ok(ShareStarted {
+                shows_this_app,
+                may_show_new_windows: false,
+            })
         })
     }
 
@@ -412,7 +416,7 @@ async fn while_trying_out_a_role_nothing_is_captured_and_no_room_joined(pool: Pg
     let other = other.await.unwrap();
     join(&alice, lounge).await;
 
-    alice.try_out(ws, Standing::built_in(Role::Member));
+    alice.try_out(ws, Standing::built_in(Role::Member), Vec::new());
     let refused = alice.share_screen(WINDOW).await;
     let why = refused.expect_err("refused").to_string();
     assert!(why.contains("trying out"), "{why}");
@@ -810,6 +814,13 @@ async fn a_share_that_captures_this_app_says_so(pool: PgPool) {
         alice.your_share_shows_this_app(),
         "drawn here it would show itself"
     );
+
+    // The capture finds one of its windows out of it, or in it again, as it goes on.
+    for shows in [false, true] {
+        on_alice.report(0, CallEvent::ShareShowsThisApp(shows));
+        let heard = || async { alice.your_share_shows_this_app() == shows };
+        assert!(eventually(T, heard).await, "{shows}");
+    }
 
     alice.stop_screen_share().await;
     assert!(

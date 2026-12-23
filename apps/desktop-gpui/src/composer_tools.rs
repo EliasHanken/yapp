@@ -32,6 +32,7 @@ use crate::ui::menu::{self, Menu, MenuEvent, MenuItem};
 pub(crate) enum Add {
     Upload,
     Poll,
+    Event,
     Gif,
     Sticker,
     CodeBlock,
@@ -358,6 +359,7 @@ impl Shell {
                 let typed = args_of(&composer.draft_text(cx)).to_owned();
                 self.open_command_form(target, POLL, &typed, cx);
             }
+            Add::Event => self.new_event(target, window, cx),
             Add::Gif => self.open_gif_picker_for(EmojiTarget::Composer(target), window, cx),
             Add::Sticker => self.open_sticker_picker(window, cx),
             Add::CodeBlock => {
@@ -427,12 +429,19 @@ impl Shell {
                 MenuItem::new(Add::Poll, "Poll")
                     .icon(Icon::Poll)
                     .hint("/poll"),
-            )
-            .item(
-                MenuItem::new(Add::Gif, "GIF")
-                    .icon(Icon::Gif)
-                    .shortcut(keys::GIFS.shown()),
             );
+        if self.may_make_event_in(self.tools_for) {
+            menu = menu.item(
+                MenuItem::new(Add::Event, "Event")
+                    .icon(Icon::Calendar)
+                    .hint("/event"),
+            );
+        }
+        menu = menu.item(
+            MenuItem::new(Add::Gif, "GIF")
+                .icon(Icon::Gif)
+                .shortcut(keys::GIFS.shown()),
+        );
         // A sticker goes into the channel at once; a thread has none.
         if self.tools_for == ComposeTarget::Channel {
             menu = menu.item(

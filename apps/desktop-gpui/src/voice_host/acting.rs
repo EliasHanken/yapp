@@ -5,7 +5,7 @@ use std::rc::Rc;
 
 use gpui::{Context, Window};
 use yapp_client_core::{ClientError, VoicePowers};
-use yapp_domain::{ChannelId, ChannelMedium, UserId, WorkspaceId};
+use yapp_domain::{ChannelId, ChannelMedium, ChannelUse, UserId, WorkspaceId};
 use yapp_protocol::http::UserDto;
 
 use super::{CantTake, Guest, RoomFor, cant_take, moved_line, mute_length};
@@ -53,17 +53,24 @@ impl Shell {
         let rooms = workspace.into_iter().flat_map(|w| &w.channels);
         rooms
             .filter(|ch| ch.medium == ChannelMedium::Voice)
-            .map(|ch| RoomFor {
-                channel: ch.id,
-                name: ch.name.clone(),
-                cant: cant_take(
-                    ch.id,
-                    from,
-                    self.client.voice_in(ch.id).len(),
-                    self.may_see_room(ch.id, ch.kind, user),
-                ),
+            .map(|ch| {
+                let inside = self.client.voice_in(ch.id).len();
+                let sees = self.may_see_room(ch.id, ch.kind, user);
+                let cant = cant_take(ch.id, from, inside, sees);
+                RoomFor {
+                    channel: ch.id,
+                    name: ch.name.clone(),
+                    cant: cant.or_else(|| self.not_you(ch.id, user)),
+                }
             })
             .collect()
+    }
+
+    /// Whether `user` is you, and `room` is for others to join. Of someone else only the
+    /// server knows.
+    fn not_you(&self, room: ChannelId, user: UserId) -> Option<CantTake> {
+        let closed = user == self.client.user_id() && !self.client.may_use(room, ChannelUse::Join);
+        closed.then_some(CantTake::NotYou)
     }
 
     /// Have what [`Self::rooms_for`] says ready: whose the private rooms beside `from`
@@ -189,7 +196,7 @@ impl Shell {
 
     /// Run `job` on the client's runtime, then `done` with its answer; `what` heads a
     /// failure.
-    fn host_job<T: Send + 'static>(
+    pub(crate) fn host_job<T: Send + 'static>(
         &mut self,
         job: impl Future<Output = Result<T, ClientError>> + Send + 'static,
         what: String,
@@ -225,6 +232,7 @@ impl Shell {
             CantTake::AlreadyHere => return,
             CantTake::Full => format!("{place} is full"),
             CantTake::NotAMember => format!("{name} can't join {place}"),
+            CantTake::NotYou => format!("Only some roles may join {place}"),
         };
         self.show_toast(line, None, cx);
     }

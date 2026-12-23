@@ -34,11 +34,15 @@ mod shell_tests;
 
 pub(crate) use going_on::GoingOn;
 
-/// Who can read the open channel: fetched the first time the panel asks, and forgotten
-/// when channels or people change so the next ask fetches again.
+/// Who can read the open channel: fetched the first time the panel asks, and again at the
+/// next ask after channels or people changed. Those from before show until then.
 pub struct ChannelMembers {
     channel: Option<ChannelId>,
     members: Remote<Vec<UserDto>>,
+    /// They may have changed since they were asked for.
+    old: bool,
+    /// Counts fetches, so an older answer never replaces a newer one.
+    asks: u64,
 }
 
 impl Default for ChannelMembers {
@@ -46,13 +50,16 @@ impl Default for ChannelMembers {
         ChannelMembers {
             channel: None,
             members: Remote::Loading,
+            old: false,
+            asks: 0,
         }
     }
 }
 
 impl ChannelMembers {
-    pub fn forget(&mut self) {
-        self.channel = None;
+    /// Who reads what, or what people are called, may have changed.
+    pub fn may_be_old(&mut self) {
+        self.old = true;
     }
 
     /// `channel`'s members as far as they're here; starts fetching them, and redraws the
@@ -68,17 +75,27 @@ impl ChannelMembers {
         if self.channel != Some(channel) {
             self.channel = Some(channel);
             self.members = Remote::Loading;
+            self.old = true;
+        }
+        if std::mem::take(&mut self.old) {
+            self.asks += 1;
+            let this_ask = self.asks;
             let client = client.clone();
             let job = rt.spawn(async move { client.channel_members(channel).await });
             cx.spawn(async move |this, cx| {
                 let result = Remote::from_result(job.await);
                 let _ = this.update(cx, |view, cx| {
                     let cache = slot(view);
-                    // A newer ask (another channel, or after a change) owns the cache.
-                    if cache.channel == Some(channel) && matches!(cache.members, Remote::Loading) {
-                        cache.members = result;
-                        cx.notify();
+                    if this_ask != cache.asks {
+                        return;
                     }
+                    match result {
+                        Remote::Failed(why) if cache.members.loaded().is_some() => {
+                            log::warn!("asking again who can read a channel: {why}");
+                        }
+                        result => cache.members = result,
+                    }
+                    cx.notify();
                 });
             })
             .detach();
