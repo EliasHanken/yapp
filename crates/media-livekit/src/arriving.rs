@@ -42,7 +42,7 @@ pub(crate) fn silent_until_ours() {
 /// aborted.
 pub(crate) async fn keep_claimed(
     room: Arc<Room>,
-    is_wanted: impl Fn(&RemoteTrackPublication) -> bool,
+    is_wanted: impl Fn(&RemoteParticipant, &RemoteTrackPublication) -> bool,
 ) {
     let mut missing = Missing::default();
     let mut silenced = OnlyProcessed::silenced();
@@ -71,18 +71,18 @@ pub(crate) async fn keep_claimed(
 /// The sound in `room` that `is_wanted` and hasn't come, as far as we were told.
 fn not_here(
     room: &Room,
-    is_wanted: impl Fn(&RemoteTrackPublication) -> bool,
+    is_wanted: impl Fn(&RemoteParticipant, &RemoteTrackPublication) -> bool,
 ) -> Vec<RemoteTrackPublication> {
     // While reconnecting, nothing is.
     if room.connection_state() != ConnectionState::Connected {
         return Vec::new();
     }
-    let people = room.remote_participants().into_values();
-    people
-        .flat_map(|person| person.track_publications().into_values())
-        .filter(|track| track.kind() == TrackKind::Audio)
-        .filter(|track| !track.is_subscribed() && is_wanted(track))
-        .collect()
+    let mut not_here = Vec::new();
+    for person in room.remote_participants().values() {
+        let tracks = person.track_publications().into_values();
+        not_here.extend(tracks.filter(|track| !track.is_subscribed() && is_wanted(person, track)));
+    }
+    not_here
 }
 
 /// What hasn't come, since when, and how often it was asked for anew.

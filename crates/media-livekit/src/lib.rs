@@ -112,6 +112,8 @@ pub struct LiveKitEngine {
     voices: Arc<EvenVoices>,
     /// Gets the sound of others' shares as it's played, for tests.
     share_ear: Option<Hear>,
+    #[cfg(test)]
+    share_witness: Option<arriving::witness::Witness>,
 }
 
 /// Where a call's audio comes from and goes to.
@@ -133,6 +135,8 @@ impl LiveKitEngine {
             cameras: capture::cameras().map(Cameras::new),
             voices: Arc::default(),
             share_ear: None,
+            #[cfg(test)]
+            share_witness: None,
         }
     }
 
@@ -145,6 +149,8 @@ impl LiveKitEngine {
             cameras: Some(Cameras::new(Arc::new(TestCamera::default()))),
             voices: Arc::default(),
             share_ear: None,
+            #[cfg(test)]
+            share_witness: None,
         }
     }
 
@@ -152,6 +158,13 @@ impl LiveKitEngine {
     /// without hardware).
     pub fn with_cameras(mut self, cameras: Arc<dyn CameraSource>) -> Self {
         self.cameras = Some(Cameras::new(cameras));
+        self
+    }
+
+    /// `witness` sees what's played of others' shares.
+    #[cfg(test)]
+    pub(crate) fn with_share_witness(mut self, witness: arriving::witness::Witness) -> Self {
+        self.share_witness = Some(witness);
         self
     }
 

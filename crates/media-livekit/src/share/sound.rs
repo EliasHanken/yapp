@@ -22,6 +22,8 @@ use livekit::webrtc::native::playout_processing::PlayoutProcessor;
 use yapp_client_core::call::ShareVolume;
 
 use super::watch::{as_it_says, tracks_of};
+#[cfg(test)]
+use crate::arriving::witness::Witness;
 use crate::headless::Hear;
 use crate::receiving::{self, FADED, SETTLED};
 
@@ -37,6 +39,8 @@ pub(crate) struct ShareSounds {
     state: Mutex<State>,
     /// Headless only: gets what is played.
     ear: Option<Hear>,
+    #[cfg(test)]
+    witness: Option<Witness>,
 }
 
 struct State {
@@ -85,7 +89,20 @@ impl ShareSounds {
                 sharers: HashMap::new(),
             }),
             ear,
+            #[cfg(test)]
+            witness: None,
         }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn witnessed_by(self, witness: Option<Witness>) -> Self {
+        ShareSounds { witness, ..self }
+    }
+
+    /// Until this is dropped nothing here goes on, as on a machine too busy to.
+    #[cfg(test)]
+    pub(crate) fn held_up(&self) -> impl Drop + '_ {
+        self.lock()
     }
 
     /// You opened the share of `identity`, or closed it.
@@ -171,10 +188,21 @@ impl ShareSounds {
 
     /// `by` published the sound of a share: asked for if it's to be heard.
     pub(crate) fn published(&self, publication: &RemoteTrackPublication, by: &RemoteParticipant) {
-        let heard = self.lock().hears(by.identity().as_str());
-        if heard && as_it_says(publication.kind(), publication.source()) {
+        if self.wants(publication, by) {
             publication.set_subscribed(true);
         }
+    }
+
+    /// Whether `publication` of `by` is the sound of a share, and to be heard now.
+    pub(crate) fn wants(
+        &self,
+        publication: &RemoteTrackPublication,
+        by: &RemoteParticipant,
+    ) -> bool {
+        let source = publication.source();
+        is_share_sound(source)
+            && as_it_says(publication.kind(), source)
+            && self.lock().hears(by.identity().as_str())
     }
 
     /// The sound of a share of `by` arrives from now on. You may have closed the share
@@ -189,12 +217,16 @@ impl ShareSounds {
         let deafened = state.deafened;
         let identity = by.identity().to_string();
         let sharer = state.sharers.entry(identity.clone()).or_default();
-        track
-            .rtc_track()
-            .set_playout_processor(Box::new(Playing::new(
-                sharer.plays_at.clone(),
-                self.ear.clone().map(|ear| (identity, ear)),
-            )));
+        let playing: Box<dyn PlayoutProcessor> = Box::new(Playing::new(
+            sharer.plays_at.clone(),
+            self.ear.clone().map(|ear| (identity, ear)),
+        ));
+        #[cfg(test)]
+        let playing = match &self.witness {
+            Some(witness) => witness.over(playing),
+            None => playing,
+        };
+        track.rtc_track().set_playout_processor(playing);
         receiving::set(publication, sharer.heard(deafened));
     }
 
@@ -226,8 +258,8 @@ fn ask(room: &Room, identity: &str) {
 
 /// Has the sound of the shares of `identity` received, or paused.
 ///
-/// It's asked for only to be heard: on its way in it plays for a moment before [`Playing`]
-/// has it, as loud as it was sent.
+/// It's asked for only to be heard. On its way in it's silent until [`Playing`] has it
+/// ([`crate::arriving`]).
 fn receive(room: &Room, identity: &str, on: bool) {
     for sound in sounds_of(room, identity) {
         match sound.is_subscribed() {

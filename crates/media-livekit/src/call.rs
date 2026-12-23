@@ -63,7 +63,7 @@ pub(crate) struct LiveKitCall {
     follower: JoinHandle<()>,
     /// Brings the microphone back if a reconnect lost it.
     keeper: JoinHandle<()>,
-    /// Brings back a voice whose arrival we weren't told of.
+    /// Brings back a voice, or a share's sound, whose arrival we weren't told of.
     claimer: JoinHandle<()>,
     /// Tells client-core whether you are speaking, measured here.
     meter: JoinHandle<()>,
@@ -123,6 +123,8 @@ impl LiveKitCall {
             cameras,
             voices,
             share_ear,
+            #[cfg(test)]
+            share_witness,
         } = engine;
         voices.set_on(controls.even_voices);
         // For the log line once connected: where a join's time goes on this device.
@@ -211,7 +213,10 @@ impl LiveKitCall {
         hear_everyone(&room);
         let watchers = Arc::new(Watchers::default());
         let own_volumes = Arc::new(OwnVolumes::new(controls.deafened, people));
-        let share_sounds = Arc::new(ShareSounds::new(controls.deafened, share_ear));
+        let share_sounds = ShareSounds::new(controls.deafened, share_ear);
+        #[cfg(test)]
+        let share_sounds = share_sounds.witnessed_by(share_witness);
+        let share_sounds = Arc::new(share_sounds);
         let ears = Arc::new(Mutex::new(Vec::new()));
         let (mouth, hear) = match headless {
             Some((source, headless, processor)) => (
@@ -236,7 +241,10 @@ impl LiveKitCall {
         let measured = microphone.clone();
         let meter = meter::watch(move || measured.track(), events.clone());
         let keeper = tokio::spawn(microphone.clone().keep(room.clone(), events.clone()));
-        let claimer = tokio::spawn(keep_claimed(room.clone(), always_heard));
+        let claimer = tokio::spawn(keep_claimed(room.clone(), {
+            let share_sounds = share_sounds.clone();
+            move |by, track| always_heard(track) || share_sounds.wants(track, by)
+        }));
         let events_for_share = events.clone();
         let sharer = Sharer::new(screens, events_for_share.clone());
         let camera = cameras.map(|cameras| CameraSender::new(cameras, events_for_share));
