@@ -258,11 +258,13 @@ impl Pretend {
                 if self.broken_after().is_some_and(|after| done >= after) {
                     return broken.store(true, Ordering::Relaxed);
                 }
-                while done <= start.elapsed() {
+                // One block at a time: a machine that never catches up still looks above.
+                if done <= start.elapsed() {
                     block();
                     done += BLOCK_TIME;
+                } else {
+                    std::thread::sleep(BLOCK_TIME);
                 }
-                std::thread::sleep(BLOCK_TIME);
             }
         };
         (std::thread::Builder::new().name(name.into()))
@@ -294,6 +296,36 @@ fn speech(at: usize) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Closed or pulled out, it stops at once, also when each block takes longer than the
+    /// 10 ms it stands for, as on a busy machine.
+    #[test]
+    fn a_device_that_cant_keep_up_still_stops() {
+        let slow = || {
+            let (block, blocks) = std::sync::mpsc::channel();
+            let work = move || {
+                std::thread::sleep(2 * BLOCK_TIME);
+                let _ = block.send(());
+            };
+            (work, blocks)
+        };
+        let long = Duration::from_secs(10);
+
+        let (work, blocks) = slow();
+        let closed = Pretend::Speech.run("slow", work).expect("runs");
+        blocks.recv_timeout(long).expect("a block");
+        blocks.recv_timeout(long).expect("behind by now");
+        drop(closed);
+        while blocks.try_recv().is_ok() {}
+        let after = blocks.iter().take(5).count();
+        assert!(after <= 1, "{after} blocks after it was closed");
+
+        // Broken after 300 ms of sound, which is 30 blocks.
+        let (work, blocks) = slow();
+        let broken = Pretend::PanickingLater.run("slow", work).expect("runs");
+        assert_eq!(blocks.iter().take(40).count(), 30, "then it breaks");
+        assert!(broken.broken.load(Ordering::Relaxed));
+    }
 
     #[test]
     fn a_typing_error_never_opens_the_real_microphone() {
