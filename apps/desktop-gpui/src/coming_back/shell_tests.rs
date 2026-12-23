@@ -43,10 +43,9 @@ fn the_next_start_is_where_you_left_with_the_panel_as_it_was(cx: &mut TestAppCon
     let mut o = open(cx, all, vec![]);
     go(&mut o, design);
     o.shell(|s, _, cx| s.toggle_details(cx));
-    // What a next start reads.
-    o.run_jobs();
+    // What a next start reads, once it's written: the panel was the last to change.
+    assert!(o.until(|s| !s.client.left_at().details_open));
     let kept = o.shell(|s, _, _| s.client.left_at());
-    assert!(!kept.details_open);
     o.shell(|s, _, _| {
         s.left_at = kept;
         let (ws, channel) = s.initial_channel().unwrap();

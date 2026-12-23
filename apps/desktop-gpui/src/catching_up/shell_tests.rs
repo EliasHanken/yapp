@@ -51,6 +51,22 @@ fn unread(o: &mut Opened<'_>, channel: ChannelId) -> u32 {
     o.shell(|s, _, _| s.client.unread(channel).unwrap())
 }
 
+/// Wait until as many are unread as `is` says: a mark is written first, however long that
+/// takes. Then [`settle`], so one read too many would show. `why`: for when it fails.
+fn until_unread(
+    o: &mut Opened<'_>,
+    channel: ChannelId,
+    is: impl Fn(u32) -> bool,
+    why: &str,
+) -> u32 {
+    let came = o.until(|s| is(s.client.unread(channel).unwrap()));
+    assert!(came, "{why}: {} unread", unread(o, channel));
+    settle(o, channel);
+    let left = unread(o, channel);
+    assert!(is(left), "{why}: then {left} unread");
+    left
+}
+
 /// Let the shell's jobs run, and take in the marks they made (no event reaches the shell
 /// here: nothing listens for the client's).
 fn settle(o: &mut Opened<'_>, channel: ChannelId) {
@@ -117,12 +133,8 @@ fn more_than_a_screenful_stays_unread_until_you_go_to_it(cx: &mut TestAppContext
     assert!(bar(&mut o).unwrap().starts_with("70 new since "));
 
     o.shell(|s, window, cx| s.go_to_first_new(false, window, cx));
-    settle(&mut o, channel);
-    let left = unread(&mut o, channel);
-    assert!(
-        (1..70).contains(&left),
-        "as far as the screen shows: {left}"
-    );
+    let some = |n| (1..70).contains(&n);
+    let left = until_unread(&mut o, channel, some, "as far as the screen shows");
     assert_eq!(o.shell(|s, _, _| s.catching_up.news()), Some(News::Below));
     a11y_tree::tree(o.cx).labelled(&format!("{left} new below. Go to the newest"));
 }
@@ -205,9 +217,8 @@ fn a_jump_leaves_what_it_skipped_unread(cx: &mut TestAppContext) {
     let (mut o, channel, _) = open_read_to(cx, 20);
     settle(&mut o, channel);
     o.shell(|s, window, cx| s.go_to_first_new(false, window, cx));
-    settle(&mut o, channel);
-    let left = unread(&mut o, channel);
-    assert!((1..70).contains(&left), "{left}");
+    let some = |n| (1..70).contains(&n);
+    let left = until_unread(&mut o, channel, some, "as far as the screen shows");
 
     // The pill, or anything else that goes to the newest.
     let jump = |o: &mut Opened<'_>, to: &dyn Fn(&Shell)| {
@@ -256,8 +267,7 @@ fn marked_unread_on_another_device_it_stays_so_here(cx: &mut TestAppContext) {
     // Read there after all: this device goes on as before.
     read_elsewhere(&mut o, channel, MANY + 1, false);
     arrive(&mut o, channel, &mira, MANY + 2..=MANY + 2);
-    settle(&mut o, channel);
-    assert_eq!(unread(&mut o, channel), 0, "read as it comes");
+    until_unread(&mut o, channel, |n| n == 0, "read as it comes");
 }
 
 #[gpui::test]
@@ -271,8 +281,7 @@ fn only_what_was_drawn_is_read(cx: &mut TestAppContext) {
         s.window_active = true;
         s.mark_seen_if_watching(cx);
     });
-    settle(&mut o, channel);
-    assert_eq!(unread(&mut o, channel), 1);
+    until_unread(&mut o, channel, |n| n == 1, "the one that was drawn");
 }
 
 #[gpui::test]
@@ -288,8 +297,7 @@ fn behind_what_covers_the_window_nothing_is_read_until_it_closes(cx: &mut TestAp
         settle(&mut o, channel);
         assert_eq!(unread(&mut o, channel), 1, "Shift+Escape behind {name}");
         o.shell(|s, window, cx| s.escape(window, cx));
-        settle(&mut o, channel);
-        assert_eq!(unread(&mut o, channel), 0, "{name} closed");
+        until_unread(&mut o, channel, |n| n == 0, &format!("{name} closed"));
     }
 }
 
@@ -309,6 +317,5 @@ fn behind_a_thread_in_its_place_nothing_is_read_until_it_closes(cx: &mut TestApp
     settle(&mut o, channel);
     assert_eq!(unread(&mut o, channel), 1, "Shift+Escape");
     o.shell(|s, window, cx| s.close_thread(window, cx));
-    settle(&mut o, channel);
-    assert_eq!(unread(&mut o, channel), 0, "closed");
+    until_unread(&mut o, channel, |n| n == 0, "closed");
 }
