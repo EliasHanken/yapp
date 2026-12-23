@@ -2,7 +2,7 @@
 //! list is open, which option is highlighted, and what a key or a click picks. Follows
 //! the WAI-ARIA "select-only combobox": focus stays on the button, the arrows move the
 //! highlight, Enter or Space picks, Escape closes without picking, and typing jumps to
-//! the option that starts with what was typed.
+//! the option that starts with what was typed (a channel's `#` needn't be).
 
 use std::time::{Duration, Instant};
 
@@ -192,7 +192,8 @@ impl DropdownModel {
             .highlighted
             .map_or(0, |i| if repeated { i + 1 } else { i });
         let found = (0..n).map(|k| (start + k) % n).find(|&i| {
-            self.can_pick(i) && self.options[i].label.to_lowercase().starts_with(&search)
+            let label = self.options[i].label.to_lowercase();
+            self.can_pick(i) && label.trim_start_matches('#').starts_with(&search)
         });
         if found.is_some() {
             self.highlighted = found;
@@ -408,6 +409,13 @@ mod tests {
         m.type_char('s', ms(10_000));
         m.type_char('y', ms(10_100));
         assert_eq!(m.highlighted(), Some(1), "\"sy\" is the system default");
+    }
+
+    #[test]
+    fn a_channel_is_found_by_its_name_without_the_hash() {
+        let mut m = model(&["#general", "#random"], Some(0));
+        m.type_char('r', Instant::now());
+        assert_eq!(m.highlighted(), Some(1));
     }
 
     #[test]

@@ -1,5 +1,6 @@
 //! The dialog that makes an event, or changes one: its name, when it starts (typed in
-//! words, or a day picked in a month), how long, a voice channel, and what it's about.
+//! words, or a day picked in a month), how long, a voice channel, and what it's about; and
+//! its channel, where that isn't known from where you asked for it.
 //! Times are on your own clock, and it says so; an event made in another time zone keeps
 //! its own.
 
@@ -12,7 +13,7 @@ use jiff::Timestamp;
 use jiff::tz::TimeZone;
 use time::Time;
 use yapp_client_core::ClientHandle;
-use yapp_domain::{ChannelId, ClientMessageId, EventName, EventText};
+use yapp_domain::{ChannelId, ClientMessageId, EventName, EventText, MessageId};
 use yapp_protocol::channel_events::{EventDto, EventInput};
 
 use super::start_time::{Starts, in_full, start_of, written};
@@ -41,13 +42,30 @@ const UNLISTED_VOICE: &str = "One that isn’t in your sidebar";
 
 /// What the dialog is for.
 pub(crate) enum Subject {
-    New { channel: ChannelId, name: String },
+    /// Called `name` so far.
+    New {
+        name: String,
+    },
     Change(Box<EventDto>),
 }
 
 pub(crate) enum EventFormEvent {
     Dismiss,
-    Saved,
+    /// The new one, by its message.
+    Made(MessageId),
+    Changed,
+}
+
+/// A channel the event can be in.
+#[derive(Clone)]
+pub(crate) struct Place {
+    pub(crate) channel: ChannelId,
+    /// `#general`.
+    pub(crate) name: String,
+    /// The same among those of other workspaces: `#general, Acme`.
+    pub(crate) full_name: String,
+    /// The voice channels of its workspace.
+    pub(crate) voice_channels: Vec<(ChannelId, String)>,
 }
 
 pub(crate) struct EventForm {
@@ -55,8 +73,10 @@ pub(crate) struct EventForm {
     rt: tokio::runtime::Handle,
     client: ClientHandle,
     subject: Subject,
-    /// In which channel it is, by name.
-    place: String,
+    /// Where it can be. Never empty; you pick only among several.
+    places: Vec<Place>,
+    at: usize,
+    place: Entity<Dropdown>,
     /// The same for every try, so one whose answer got lost isn't made twice.
     key: ClientMessageId,
     name: Entity<TextInput>,
@@ -68,7 +88,6 @@ pub(crate) struct EventForm {
     length: Entity<Dropdown>,
     minutes: u32,
     voice: Entity<Dropdown>,
-    voice_channels: Vec<(ChannelId, String)>,
     in_voice: Option<ChannelId>,
     /// It was changed elsewhere since the dialog opened: what's new, with what was
     /// written here kept.
@@ -94,17 +113,18 @@ fn voice_of(event: &EventDto) -> Option<ChannelId> {
 }
 
 impl EventForm {
+    /// With the one at `at` picked among `places`.
     pub(crate) fn new(
         (rt, client, theme): (tokio::runtime::Handle, ClientHandle, Theme),
         subject: Subject,
-        place: String,
-        voice_channels: Vec<(ChannelId, String)>,
+        places: Vec<Place>,
+        at: usize,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
         let own = own_zone();
         let (name, when, about, starts, minutes, in_voice) = match &subject {
-            Subject::New { name, .. } => (
+            Subject::New { name } => (
                 name.clone(),
                 String::new(),
                 String::new(),
@@ -154,6 +174,8 @@ impl EventForm {
         subs.push(cx.subscribe(&when, |this, when, _: &Changed, cx| {
             this.starts.read(when.read(cx).text(), Timestamp::now());
         }));
+        let place = cx.new(|cx| Dropdown::new("event-channel", "Channel", theme, cx));
+        subs.push(cx.subscribe(&place, |this, _, Picked(ix), cx| this.move_to(*ix, cx)));
         let length = cx.new(|cx| Dropdown::new("event-length", "How long", theme, cx));
         let voice = cx.new(|cx| Dropdown::new("event-voice", "Voice channel", theme, cx));
         subs.push(cx.subscribe(&length, move |this, _, Picked(ix), cx| {
@@ -163,7 +185,9 @@ impl EventForm {
             }
         }));
         subs.push(cx.subscribe(&voice, |this, _, Picked(ix), cx| {
-            let channel = ix.checked_sub(1).and_then(|ix| this.voice_channels.get(ix));
+            let channel = ix
+                .checked_sub(1)
+                .and_then(|ix| this.voice_channels().get(ix));
             this.in_voice = channel.map(|(id, _)| *id);
             this.show_choices(cx);
         }));
@@ -173,6 +197,8 @@ impl EventForm {
             rt,
             client,
             subject,
+            places,
+            at,
             place,
             key: ClientMessageId::new(),
             name,
@@ -183,7 +209,6 @@ impl EventForm {
             length,
             minutes,
             voice,
-            voice_channels,
             in_voice,
             changed_meanwhile: None,
             tried: false,
@@ -195,6 +220,24 @@ impl EventForm {
         };
         form.show_choices(cx);
         form
+    }
+
+    fn voice_channels(&self) -> &[(ChannelId, String)] {
+        &self.places[self.at].voice_channels
+    }
+
+    /// Have it in the channel at `ix` instead.
+    fn move_to(&mut self, ix: usize, cx: &mut Context<Self>) {
+        if ix == self.at || ix >= self.places.len() {
+            return;
+        }
+        self.at = ix;
+        // One made there is another than one that may have been made where it was.
+        self.key = ClientMessageId::new();
+        let there = |id: &ChannelId| self.voice_channels().iter().any(|(c, _)| c == id);
+        self.in_voice = self.in_voice.filter(there);
+        self.error = None;
+        self.show_choices(cx);
     }
 
     fn show_choices(&mut self, cx: &mut Context<Self>) {
@@ -213,21 +256,26 @@ impl EventForm {
         let unseen = matches!(&self.subject,
             Subject::Change(e) if e.in_voice && voice_of(e).is_none());
         if let Some(id) = self.in_voice
-            && self.voice_channels.iter().all(|(c, _)| *c != id)
+            && self.voice_channels().iter().all(|(c, _)| *c != id)
         {
-            self.voice_channels.push((id, UNLISTED_VOICE.to_owned()));
+            let unlisted = (id, UNLISTED_VOICE.to_owned());
+            self.places[self.at].voice_channels.push(unlisted);
         }
         let none = if unseen { UNSEEN_VOICE } else { "None" };
-        let channels = self.voice_channels.iter();
+        let channels = self.voice_channels().iter();
         let at = self
             .in_voice
-            .and_then(|id| self.voice_channels.iter().position(|(c, _)| *c == id))
+            .and_then(|id| self.voice_channels().iter().position(|(c, _)| *c == id))
             .map_or(0, |ix| ix + 1);
         let labels = std::iter::once(DropdownOption::new(none))
             .chain(channels.map(|(_, name)| DropdownOption::new(name.clone())))
             .collect();
         self.voice
             .update(cx, |d, cx| d.set_options(labels, Some(at), cx));
+        let places = self.places.iter();
+        let labels = places.map(|p| DropdownOption::new(p.full_name.clone()));
+        let (labels, at) = (labels.collect(), Some(self.at));
+        self.place.update(cx, |d, cx| d.set_options(labels, at, cx));
         cx.notify();
     }
 
@@ -257,17 +305,19 @@ impl EventForm {
         };
         let (client, key) = (self.client.clone(), self.key);
         let job = match &self.subject {
-            Subject::New { channel, .. } => {
-                let channel = *channel;
+            Subject::New { .. } => {
+                let channel = self.places[self.at].channel;
                 self.rt.spawn(async move {
                     let made = client.make_event(channel, key, input).await;
-                    made.map(drop).map_err(|e| (e, None))
+                    let made = made.map(EventFormEvent::Made);
+                    made.map_err(|e| (e, None))
                 })
             }
             Subject::Change(event) => {
                 let event = event.clone();
                 self.rt.spawn(async move {
                     let changed = client.change_event(&event, input).await;
+                    let changed = changed.map(|()| EventFormEvent::Changed);
                     changed.map_err(|e| (e, client.changed_since(&event)))
                 })
             }
@@ -280,7 +330,7 @@ impl EventForm {
             let _ = this.update(cx, |this, cx| {
                 this.busy = false;
                 match result {
-                    Ok(Ok(())) => cx.emit(EventFormEvent::Saved),
+                    Ok(Ok(done)) => cx.emit(done),
                     Ok(Err((_, Some(newer)))) => this.take_newer(&newer, cx),
                     Ok(Err((e, None))) => this.error = Some(errors::user_message(&e, "the server")),
                     Err(e) => this.error = Some(e.to_string()),
@@ -410,7 +460,10 @@ impl Render for EventForm {
             Subject::Change(_) => ("Change event", "Save", "Saving…"),
         };
         let subtitle = match &self.subject {
-            Subject::New { .. } => format!("Everyone in {} sees it and can answer.", self.place),
+            Subject::New { .. } => {
+                let place = &self.places[self.at].name;
+                format!("Everyone in {place} sees it and can answer.")
+            }
             Subject::Change(e) if e.dates.iter().any(|d| d.going_count > 0) => {
                 "A new time asks those going again, and tells everyone who answered.".to_owned()
             }
@@ -440,8 +493,9 @@ impl Render for EventForm {
                 .child(picker.clone())
         };
         let in_one = matches!(&self.subject, Subject::Change(e) if e.in_voice);
-        let voices = (in_one || !self.voice_channels.is_empty())
+        let voices = (in_one || !self.voice_channels().is_empty())
             .then(|| labelled("Voice channel", &self.voice));
+        let place = (self.places.len() > 1).then(|| labelled("Channel", &self.place));
         form::trap_focus(div().id("event-form"), &self.focus)
             .role(Role::Dialog)
             .aria_label(title)
@@ -472,6 +526,7 @@ impl Render for EventForm {
                 "event-form-name",
                 form::field("Name", &self.name, &t, window, cx),
             ))
+            .children(place.map(|place| in_view("event-form-channel", place)))
             .child(in_view(
                 "event-form-starts",
                 div()
@@ -543,9 +598,14 @@ mod tests {
         let handle = rt.handle().clone();
         let voice = vec![(ChannelId::new(), "Lounge".to_owned())];
         let (view, cx) = cx.add_window_view(|window, cx| {
-            let place = "#general".to_owned();
+            let place = Place {
+                channel: ChannelId::new(),
+                name: "#general".to_owned(),
+                full_name: "#general, Acme".to_owned(),
+                voice_channels: voice,
+            };
             let kept = (handle, client, Theme::load(true));
-            EventForm::new(kept, subject, place, voice, window, cx)
+            EventForm::new(kept, subject, vec![place], 0, window, cx)
         });
         cx.run_until_parked();
         (view, cx, (rt, dir))
@@ -553,7 +613,6 @@ mod tests {
 
     fn a_new_one() -> Subject {
         Subject::New {
-            channel: ChannelId::new(),
             name: String::new(),
         }
     }

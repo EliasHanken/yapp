@@ -1,8 +1,8 @@
 //! The Events page: what's coming in every channel you read, the soonest first. ↑ ↓ Home
-//! End move, Enter opens one, G says you're going (or takes it back), I that you're
-//! interested, also in the one that's open. An open event is a page
-//! inside this one ("‹ Events › Board games"), with everyone who's going; Escape, the back
-//! key and its first half lead back to the row.
+//! End move, Enter opens one. G says you're going (or takes it back), I that you're
+//! interested, and J joins its voice channel once people gather, also in the one that's
+//! open. An open event is a page inside this one ("‹ Events › Board games"), with everyone
+//! who's going; Escape, the back key and its first half lead back to the row.
 //!
 //! The page decides nothing: what's pressed goes to the shell ([`super`]).
 
@@ -25,6 +25,7 @@ use yapp_protocol::channel_events::{EventDateDto, EventDay, EventDto};
 use yapp_protocol::http::UserDto;
 
 use super::card::{self, Act, Around, OnAct};
+use super::joining::{Door, VoicePlace};
 use super::next_look::NextLook;
 use super::words;
 use crate::avatar::{self, ProfileImages};
@@ -45,7 +46,8 @@ use crate::ui::way_back::{self, GoBack, back_to};
 
 pub(crate) const LIST_CONTEXT: &str = "Events";
 pub(crate) const PAGE_CONTEXT: &str = "EventsPage";
-const KEYS: &str = "Up and Down move through the list. Enter opens, G is Going, I is Interested.";
+const KEYS: &str = "Up and Down move through the list. Enter opens, G is Going, I is Interested, \
+                    J joins its voice channel once people gather.";
 
 actions!(
     yapp_events,
@@ -57,6 +59,7 @@ actions!(
         OpenEvent,
         ToggleGoing,
         ToggleInterested,
+        JoinVoice,
         BackToEvents
     ]
 );
@@ -80,7 +83,7 @@ pub(crate) struct Listed {
     /// "#general, Acme".
     pub(crate) place: String,
     /// The voice channel it's in, by name.
-    pub(crate) voice: Option<String>,
+    pub(crate) voice: Option<VoicePlace>,
 }
 
 /// The event open inside the page.
@@ -103,9 +106,11 @@ pub(crate) struct EventsPage {
     listed: Option<Vec<Listed>>,
     /// The events with an answer of yours on its way.
     busy: HashSet<MessageId>,
-    /// You may make one in the open channel.
+    /// You may make one, in some channel.
     may_make: bool,
     cursor: Option<MessageId>,
+    /// The one you just made, until it's in the list: the keys go there.
+    awaited: Option<MessageId>,
     inside: Option<Inside>,
     menu_open: bool,
     /// What was open is gone: the keys go to the list, if they were here.
@@ -144,6 +149,7 @@ impl EventsPage {
             busy: HashSet::new(),
             may_make: false,
             cursor: None,
+            awaited: None,
             inside: None,
             menu_open: false,
             lost: false,
@@ -172,6 +178,7 @@ impl EventsPage {
     ) {
         let was_at = self.cursor.and_then(|m| self.place_of(m));
         (self.listed, self.busy, self.may_make) = (listed, busy, may_make);
+        self.go_to_awaited();
         if self.cursor.is_none_or(|m| self.place_of(m).is_none()) {
             let last = self.all().len().checked_sub(1);
             let at = last.map(|last| was_at.unwrap_or(0).min(last));
@@ -185,6 +192,22 @@ impl EventsPage {
             None => {}
         }
         cx.notify();
+    }
+
+    /// Put the keys on the event of `message`, now or once it's in the list.
+    pub(crate) fn select(&mut self, message: MessageId, cx: &mut Context<Self>) {
+        self.awaited = Some(message);
+        self.go_to_awaited();
+        cx.notify();
+    }
+
+    fn go_to_awaited(&mut self) {
+        if let Some(message) = self.awaited
+            && let Some(at) = self.place_of(message)
+        {
+            (self.awaited, self.cursor) = (None, Some(message));
+            self.scroll.scroll_to_item(at);
+        }
     }
 
     /// What's drawn says something else by now: those that are over go.
@@ -203,7 +226,7 @@ impl EventsPage {
             return;
         };
         let event = self.all()[at].event.clone();
-        self.cursor = Some(message);
+        (self.awaited, self.cursor) = (None, Some(message));
         self.inside = Some(Inside {
             message,
             may_change: false,
@@ -310,7 +333,7 @@ impl EventsPage {
         };
         let at = self.cursor.and_then(|m| self.place_of(m)).unwrap_or(0);
         let at = to(at, last).min(last);
-        self.cursor = Some(self.all()[at].event.message_id);
+        (self.awaited, self.cursor) = (None, Some(self.all()[at].event.message_id));
         self.scroll.scroll_to_item(at);
         cx.notify();
     }
@@ -322,6 +345,18 @@ impl EventsPage {
         let event = self.all()[at].event.clone();
         let free = !self.busy.contains(&event.message_id);
         (free && card::answerable(&event, OffsetDateTime::now_utc())).then_some(event)
+    }
+
+    /// Join the voice channel of the event the keys are on, if there's a way in.
+    fn join(&mut self, cx: &mut Context<Self>) {
+        let Some(event) = self.at_keys() else {
+            return;
+        };
+        let at = self.place_of(event.message_id);
+        let voice = at.and_then(|at| self.all()[at].voice.as_ref());
+        if let Some(Door::Open(way)) = voice.map(|v| v.door) {
+            cx.emit(EventsAsk::Act(event, Act::Join(way.room)));
+        }
     }
 
     fn toggle_going(&mut self, cx: &mut Context<Self>) {
@@ -777,6 +812,12 @@ impl Render for EventsPage {
                 cx.listener(|this, _: &ToggleInterested, _, cx| match this.menu_open {
                     true => cx.propagate(),
                     false => this.toggle_interested(cx),
+                }),
+            )
+            .on_action(
+                cx.listener(|this, _: &JoinVoice, _, cx| match this.menu_open {
+                    true => cx.propagate(),
+                    false => this.join(cx),
                 }),
             )
             .on_action(cx.listener(|this, _: &BackToEvents, window, cx| {

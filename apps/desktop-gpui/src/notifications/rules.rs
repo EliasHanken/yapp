@@ -95,6 +95,8 @@ pub struct Notice {
     pub tag: Tag,
     pub title: String,
     pub body: String,
+    /// It offers Join: an event whose voice channel people gather in.
+    pub joins: bool,
 }
 
 /// What to do with the system's notifications.
@@ -182,6 +184,8 @@ pub struct DueEvent {
     pub at: Where,
     /// When it is, on your clock.
     pub when: String,
+    /// There's a way into its voice channel now.
+    pub joins: bool,
 }
 
 /// What a click on a notification asks for.
@@ -203,6 +207,11 @@ pub enum Click {
         channel: ChannelId,
         message: MessageId,
     },
+    /// Join the event's voice channel.
+    JoinEvent {
+        channel: ChannelId,
+        message: MessageId,
+    },
 }
 
 impl Click {
@@ -215,6 +224,8 @@ impl Click {
 /// The action ids of a call notification's buttons.
 pub const ANSWER: &str = "answer";
 pub const DECLINE: &str = "decline";
+/// And of an event's.
+pub const JOIN: &str = "join";
 
 /// `click` as it stands with the calls ringing you now: one for a call that has stopped
 /// ringing (an old notification left behind) at most opens its conversation, so it can
@@ -222,7 +233,9 @@ pub const DECLINE: &str = "decline";
 pub fn still_current(click: Click, ringing: &[RingId]) -> Option<Click> {
     let ringing_now = |id: RingId| ringing.contains(&id);
     match click {
-        Click::Open(_) | Click::Reminder { .. } | Click::Event { .. } => Some(click),
+        Click::Open(_) | Click::Reminder { .. } | Click::Event { .. } | Click::JoinEvent { .. } => {
+            Some(click)
+        }
         Click::ShowCall(id) | Click::Answer(id) if !ringing_now(id) => {
             Some(Click::Open(id.channel))
         }
@@ -253,6 +266,7 @@ fn of_your_seat(tag: Tag, line: String, body: &str, focused: bool) -> Option<Pos
             tag,
             title: line,
             body: body.into(),
+            joins: false,
         })
     })
 }
@@ -266,6 +280,9 @@ pub fn clicked(tag: &str, action: Option<&str>) -> Option<Click> {
         (Tag::Call(c), Some(DECLINE)) => Some(Click::Decline(c)),
         (Tag::Reminder { channel, message }, None) => Some(Click::Reminder { channel, message }),
         (Tag::Event { channel, message }, None) => Some(Click::Event { channel, message }),
+        (Tag::Event { channel, message }, Some(JOIN)) => {
+            Some(Click::JoinEvent { channel, message })
+        }
         _ => None,
     }
 }
@@ -355,6 +372,7 @@ impl Notices {
             tag: Tag::Message(place.channel),
             title: text::title(&a.sender, &place.at),
             body: text::body(&a.content, a.mentions_you, s.prefs.previews),
+            joins: false,
         })]
     }
 
@@ -377,6 +395,7 @@ impl Notices {
                 tag: Tag::Call(ring.id),
                 title,
                 body,
+                joins: false,
             }));
         }
         self.ringing = ringing;
@@ -410,6 +429,7 @@ impl Notices {
                 },
                 title,
                 body,
+                joins: false,
             }));
         }
         posts
@@ -435,6 +455,7 @@ impl Notices {
                 },
                 title,
                 body,
+                joins: e.joins,
             }));
         }
         posts
@@ -604,6 +625,7 @@ mod tests {
                 tag: Tag::Message(channel(7)),
                 title: "Bob".into(),
                 body: "lunch?".into(),
+                joins: false,
             })]
         );
     }
@@ -784,6 +806,7 @@ mod tests {
                 tag: Tag::Message(channel(7)),
                 title: "Bob".into(),
                 body: "d".into(),
+                joins: false,
             })],
             "same tag: it replaces the first"
         );
@@ -939,6 +962,7 @@ mod tests {
                 tag: Tag::Call(call(7, 1000)),
                 title: "Bob is calling you".into(),
                 body: "Voice call".into(),
+                joins: false,
             })]
         );
         assert_eq!(n.rings(&[ring(7)], &s), vec![], "still the same ring");
@@ -1172,6 +1196,7 @@ mod tests {
             name: "Board games".into(),
             at: general().at,
             when: "Fri 8 January, 20:00–23:00".into(),
+            joins: false,
         }
     }
 
@@ -1241,5 +1266,9 @@ mod tests {
         let click = clicked(&tag.encode(), None).unwrap();
         assert_eq!(click, Click::Event { channel, message });
         assert_eq!(still_current(click, &[]), Some(click));
+        let click = clicked(&tag.encode(), Some(JOIN)).unwrap();
+        assert_eq!(click, Click::JoinEvent { channel, message });
+        assert_eq!(still_current(click, &[]), Some(click));
+        assert!(click.brings_back());
     }
 }

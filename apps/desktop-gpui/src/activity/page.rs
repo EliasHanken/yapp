@@ -1,8 +1,8 @@
 //! The Activity page: what needs you, in one list you empty (New · Seen, not done · Also
-//! new). ↑ ↓ Home End move, Enter opens, E is done; the keys stay on the list, with the
-//! row they're on as its active descendant, so finishing one leaves you on the next. The
-//! list holds still while you're on it ([`Board`]): what's new waits behind a button in
-//! the header (↑ from the top row brings it in too).
+//! new). ↑ ↓ Home End move, Enter opens, E is done, J joins an event's voice channel; the
+//! keys stay on the list, with the row they're on as its active descendant, so finishing
+//! one leaves you on the next. The list holds still while you're on it ([`Board`]): what's
+//! new waits behind a button in the header (↑ from the top row brings it in too).
 //!
 //! The page decides nothing about messages: opening, finishing and putting back are the
 //! shell's ([`super`]), which tells it what came of them.
@@ -17,11 +17,15 @@ use gpui::{
     Window, actions, div, list, prelude::FluentBuilder as _, px,
 };
 use jiff::tz::TimeZone;
+use time::OffsetDateTime;
 use yapp_client_core::{ClientHandle, ConnectionState, Inbox, InboxAbout, InboxKey, InboxRow};
+use yapp_domain::ChannelId;
 
 use super::board::{Board, Change, Group, Line, Listed};
 use super::words::{Face, GONE};
 use crate::avatar::{self, ProfileImages};
+use crate::channel_events::joining::{WayIn, way_in};
+use crate::channel_events::next_look::NextLook;
 use crate::icons::{Icon, icon};
 use crate::keys;
 use crate::message_list::now_ms;
@@ -40,7 +44,8 @@ const HEADING_HEIGHT: f32 = 36.0;
 /// How far beyond the view rows are drawn.
 const OVERDRAW: f32 = 200.0;
 pub(crate) const LIST_CONTEXT: &str = "Activity";
-const KEYS: &str = "Up and Down move through the list. Enter opens, E is done.";
+const KEYS: &str = "Up and Down move through the list. Enter opens, E is done, J joins an \
+                    event's voice channel once people gather.";
 
 const CLEAR_OFFLINE: &str =
     "Clearing a reminder needs a connection. Try again once you're connected.";
@@ -60,6 +65,8 @@ pub(crate) enum ActivityEvent {
     Finish(Vec<InboxRow>),
     /// What's unread, one conversation at a time.
     CatchUp,
+    /// Join this voice channel, of an event people gather for.
+    Join(ChannelId),
     /// Say this, in a toast.
     Say(&'static str),
 }
@@ -84,6 +91,8 @@ pub(crate) struct ActivityPage {
     /// The pointer is on the list.
     pointed_at: bool,
     images: ProfileImages,
+    /// When people start or stop gathering for an event on a row.
+    next_look: NextLook,
 }
 
 impl ActivityPage {
@@ -106,6 +115,7 @@ impl ActivityPage {
             rows: cx.focus_handle().tab_stop(true),
             pointed_at: false,
             images: ProfileImages::default(),
+            next_look: NextLook::default(),
         };
         page.refresh(false, cx);
         page
@@ -261,6 +271,22 @@ impl ActivityPage {
             None => cx.emit(ActivityEvent::Say(GONE)),
         }
         cx.notify();
+    }
+
+    /// The way into the voice channel of the event `row` is about, while there is one.
+    fn way_in(&self, row: &InboxRow) -> Option<WayIn> {
+        match &row.about {
+            InboxAbout::Event { event, .. } => {
+                way_in(event, OffsetDateTime::now_utc(), &self.client)
+            }
+            _ => None,
+        }
+    }
+
+    fn join(&mut self, key: InboxKey, cx: &mut Context<Self>) {
+        if let Some(way) = self.board.row(key).and_then(|l| self.way_in(&l.row)) {
+            cx.emit(ActivityEvent::Join(way.room));
+        }
     }
 
     /// Finish the row `key`; the keys go to the next one.
@@ -489,9 +515,29 @@ impl ActivityPage {
                     this.finish(key, cx)
                 }))
         });
+        if let InboxAbout::Event { event, .. } = &listed.row.about {
+            let at = (OffsetDateTime::now_utc(), &self.tz);
+            (self.next_look).after(event, at, |_: &mut Self, cx| cx.notify(), cx);
+        }
+        let join = self.way_in(&listed.row).map(|way| {
+            let name = format!("{}: {}", way.word, listed.words.title);
+            button::secondary_button(("activity-join", ix), way.word, &t)
+                .flex_none()
+                // The list's own J does it.
+                .tab_stop(false)
+                .aria_label(SharedString::from(name))
+                .debug_selector(move || format!("activity-join-{ix}"))
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    // Not also a click on the row.
+                    cx.stop_propagation();
+                    window.focus(&this.rows, cx);
+                    this.join(key, cx)
+                }))
+        });
         let face = listed.words.face.clone();
         row.child(self.render_face(&face, cx))
             .child(words)
+            .children(join)
             .children(done)
             .into_any_element()
     }
@@ -664,12 +710,15 @@ impl Render for ActivityPage {
                     // Not an action: those don't tell a key held down from one pressed.
                     .on_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
                         let key = &ev.keystroke;
-                        if !keys::DONE.is(&key.key) || key.modifiers.modified() {
-                            return;
-                        }
+                        let does = match key.key.as_str() {
+                            _ if key.modifiers.modified() => return,
+                            k if keys::DONE.is(k) => Self::finish,
+                            k if keys::JOIN_EVENT.is(k) => Self::join,
+                            _ => return,
+                        };
                         cx.stop_propagation();
                         if let Some(key) = this.chosen(window).filter(|_| !ev.is_held) {
-                            this.finish(key, cx)
+                            does(this, key, cx)
                         }
                     }))
                     .flex_1()
