@@ -63,11 +63,15 @@
 //!   macOS device module. Windows and Linux weren't looked into; nothing like it is
 //!   reported there.
 //!
-//! Not tried with a real headset: tests never open a microphone or speakers, so that a
-//! restart in a live call ends the garbled sound is still to be heard on one. The logic
-//! runs against fakes below; that people's volumes stay on their voices is tested on
-//! libwebrtc's stand-in for a sound card (tests/playout_hook.rs); reading the outputs is
-//! run by hand (`core_audio::tests`).
+//! Heard on a real headset in a real call (macOS, 2026-12-23): the microphone moved to it
+//! and back, playout restarted at each of the three changes of shape, stereo at 44.1 kHz
+//! and mono at 16 kHz, none failed, and voices sounded right after. Not seen on one: that
+//! muting on its own microphone changes its profile too (libwebrtc's code says so), and a
+//! restart that fails.
+//!
+//! Tests never open a microphone or speakers. The logic runs against fakes below; that
+//! people's volumes stay on their voices is tested on libwebrtc's stand-in for a sound
+//! card (tests/playout_hook.rs); reading the outputs is run by hand (`core_audio::tests`).
 
 use std::collections::HashMap;
 use std::time::Duration;

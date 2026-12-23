@@ -453,6 +453,7 @@ whose address).
 | 10 | `feat(server): STUN for direct calls across the internet` (responder, limits, fuzzing, firewall row) | M |
 | — | Instant join tier 2 (warm room), only if slice 1 says so | M |
 | 11 | `perf(media): send nothing nobody hears` (see Saving when nobody's listening below; proposed 2026-12-21) | S–M |
+| 12 | `fix(media): a word said right after an unmute is heard whole` (see The start of a word below; proposed 2026-12-23) | S to find out |
 
 Order: measure first, then what everyone feels (ping, Bluetooth, buffers, join), then
 direct. 9 and 10 can swap.
@@ -637,6 +638,27 @@ person.
 
 **Open:** whether the 10-minute default suits game nights (people step away and come
 back). The setting covers it; the default can change after the soft launch.
+
+## The start of a word after an unmute (proposed 2026-12-23)
+
+A word of 200 ms said right on unmuting is heard for 116 ms (98 to 179, 120 unmutes, loopback,
+noise suppression off): about 80 ms of it are lost. It was so before the microphone's gate and is
+after it (docs/benchmarks/voice.md, "Muting and unmuting"). Push-to-talk pays it at every press, and
+"no" is over in 200 ms.
+
+**Where they go isn't known.** What to look at, none of it checked:
+
+- The listener's jitter buffer, which has had nothing for a while and may catch up by dropping what
+  it takes for late. Its counters (dropped and concealed samples) around each unmute would say so.
+- LiveKit, which passes nothing on until it has heard of the unmute, and starts the stream anew for
+  each listener then. Making that message late should then make the loss larger.
+- The sender: libwebrtc fades in, which is under 3 ms, so not this alone.
+
+**Beside it:** Strong starts afresh if the device stopped capturing while you were muted, and lets
+the first 200 ms of a held vowel out about 15 dB softer (offline). And what the device takes to
+start again isn't measured. The likely way out of both is to keep capturing while you're on
+push-to-talk, now that the gate is what keeps you silent. It costs the system's microphone light
+staying on, so that's a question for the founder.
 
 ## The founder's answers (2026-12-21)
 
