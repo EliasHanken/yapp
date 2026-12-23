@@ -29,6 +29,7 @@ use crate::authz::{self, readable_predicate};
 use crate::db;
 use crate::error::AppError;
 use crate::frames::frame_count;
+use crate::picture_notes;
 use crate::storage::PutLimits;
 
 /// How long an upload may wait to be sent before it is swept.
@@ -106,19 +107,27 @@ pub(crate) fn screen(path: &Path, size: u64) -> Screened {
     }
 }
 
-/// As [`screen`], for what must be an image: anything else is refused, saying `needed`.
+/// As [`screen`], for what must be an image: anything else is refused, saying `needed`. The
+/// image loses its hidden notes here, whichever app sent it.
 pub(crate) fn screen_image(
     path: &Path,
     size: u64,
     needed: &str,
 ) -> Result<(Screened, ImageInfo), AppError> {
-    let screened = screen(path, size);
-    match screened.image {
-        Some(image) => Ok((screened, image)),
-        None => Err(AppError::InvalidRequest(format!(
+    let mut screened = screen(path, size);
+    let Some(image) = screened.image else {
+        return Err(AppError::InvalidRequest(format!(
             "{needed} must be a PNG, JPEG, GIF or WebP image"
-        ))),
-    }
+        )));
+    };
+    let cleaned = picture_notes::take_out(path).map_err(|e| AppError::Internal(e.into()))?;
+    let cleaned = cleaned.map_err(|_| {
+        AppError::InvalidRequest(format!(
+            "{needed} must be a whole image: this one is damaged"
+        ))
+    })?;
+    screened.size = cleaned.unwrap_or(size);
+    Ok((screened, image))
 }
 
 /// What an upload is to be.

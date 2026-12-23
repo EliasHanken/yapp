@@ -14,12 +14,13 @@ use gpui::{
 use yapp_client_core::cache::Timeline;
 use yapp_client_core::commands::{OptionForm, PickedCommand, command_text};
 use yapp_client_core::composer::{Answer, Chip, Composer, Suggesting};
-use yapp_client_core::{SendOptions, TRYING_OUT};
+use yapp_client_core::{ClientError, SendOptions, StuckNotes, TRYING_OUT};
 use yapp_domain::{InstallationId, MessageBody, MessageId};
 
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
+use crate::confirm::{Confirmation, asks};
 use crate::draft_gif::DraftGif;
 use crate::icons::{Icon, icon};
 use crate::message_list::PENDING_GRACE_MS;
@@ -339,6 +340,19 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.submit_with(target, silent, StuckNotes::Refuse, window, cx);
+    }
+
+    /// [`Self::submit_in`]; `stuck` says what becomes of a picture whose hidden notes
+    /// can't be taken out.
+    fn submit_with(
+        &mut self,
+        target: ComposeTarget,
+        silent: bool,
+        stuck: StuckNotes,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let (Some(timeline), Some(composer)) = (self.timeline_of(target), self.composer(target))
         else {
             return;
@@ -363,7 +377,7 @@ impl Shell {
         }
         // In a forum, the channel's composer writes a new post (forum slice 1b).
         if target == ComposeTarget::Channel && self.forum.is_some() {
-            return self.submit_post(window, cx);
+            return self.submit_post(silent, stuck, window, cx);
         }
         let draft = composer.draft_text(cx);
         let Some(text) = self.command_or_message(target, &draft, window, cx) else {
@@ -397,7 +411,7 @@ impl Shell {
                     cx.notify();
                     return;
                 }
-                self.send_now(target, timeline, text, gif, silent, window, cx);
+                self.send_now(target, timeline, text, gif, silent, stuck, window, cx);
             }
         }
     }
@@ -482,6 +496,7 @@ impl Shell {
         text: String,
         gif: Option<DraftGif>,
         silent: bool,
+        stuck: StuckNotes,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -511,10 +526,7 @@ impl Shell {
         };
         let sent_gif = gif.clone();
         let job = self.rt.spawn(async move {
-            let mut uploaded = Vec::with_capacity(files.len());
-            for file in &files {
-                uploaded.push(client.upload_attachment(channel, file).await?);
-            }
+            let uploaded = client.upload_attachments(channel, &files, stuck).await?;
             match gif {
                 Some(gif) => {
                     let message = gif.message(&text, uploaded, options);
@@ -545,6 +557,11 @@ impl Shell {
                             s.show_answered_thread(target, goes, window, cx);
                         }
                     }
+                    Ok(Err(ClientError::NotesStay { names }))
+                        if s.composer_showing(timeline) == Some(target) =>
+                    {
+                        s.ask_to_send_with_notes(&names, target, silent, window, cx);
+                    }
                     Ok(Err(e)) => s.show_failure_in(at, "Not sent", &e, cx),
                     Err(e) => s.show_problem_in(at, format!("Not sent: {e}")),
                 }
@@ -552,6 +569,27 @@ impl Shell {
             });
         })
         .detach();
+    }
+
+    /// `target`'s draft has pictures called `names` whose hidden notes can't be taken out:
+    /// ask whether they may go as they are, and then send it.
+    pub(crate) fn ask_to_send_with_notes(
+        &mut self,
+        names: &[String],
+        target: ComposeTarget,
+        silent: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let timeline = self.timeline_of(target);
+        let ask = asks::send_with_notes(names);
+        let confirmation = Confirmation::new(ask, cx, move |s: &mut Self, window, cx| {
+            // The answer is about this draft, not another that took its place.
+            if s.timeline_of(target) == timeline {
+                s.submit_with(target, silent, StuckNotes::SendAsItIs, window, cx);
+            }
+        });
+        self.ask(confirmation, window, cx);
     }
 
     /// The draft just sent from `timeline` goes: its files, its GIF and the reply (each

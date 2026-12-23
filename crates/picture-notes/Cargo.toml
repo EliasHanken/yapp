@@ -1,0 +1,26 @@
+[package]
+name = "yapp-picture-notes"
+version = "0.0.1"
+description = "Takes the hidden notes (EXIF, XMP, IPTC, comments) out of JPEG, PNG, GIF and WebP pictures without encoding them again."
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+publish.workspace = true
+license = "Apache-2.0 OR MIT"
+
+[features]
+# Small made-up pictures with notes in them, for tests here and in the crates that use this.
+samples = []
+
+[dependencies]
+thiserror = "2"
+
+[dev-dependencies]
+yapp-picture-notes = { path = ".", features = ["samples"] }
+# Random and changed files from a fixed seed.
+fastrand = "2"
+# Another reader's word that a picture still shows, and how.
+image = { version = "0.25", default-features = false, features = ["gif", "jpeg", "png", "webp"] }
+
+[lints]
+workspace = true

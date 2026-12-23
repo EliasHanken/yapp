@@ -40,6 +40,7 @@ mod official_apps;
 mod onboarding;
 mod passkeys;
 mod peace;
+mod picture_notes;
 mod pictures;
 mod pins;
 mod polls;

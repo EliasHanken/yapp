@@ -33,6 +33,7 @@ use crate::downloaded;
 use crate::engine::{self, Shared, now_ms};
 use crate::error::{ClientError, Result, UploadKind, login_error};
 use crate::paths::{attachments_dir, cache_path, instance_dir};
+use crate::picture_notes::{StuckNotes, name_of, ready_to_send};
 use crate::reads::{self, PendingReads};
 use crate::recovery_codes::RecoveryCodes;
 use crate::server_address::is_this_computer;
@@ -1134,20 +1135,27 @@ impl ClientHandle {
         }
     }
 
-    /// Upload the file at `path` to send in `channel`. Needs a connection (uploads are
-    /// not queued). The file is kept here too, so showing it needs no download.
+    /// Upload the file at `path` to send in `channel`, a picture without its hidden notes.
+    /// Needs a connection (uploads are not queued). What was sent is kept here too, so
+    /// showing it needs no download.
     pub async fn upload_attachment(
         &self,
         channel: ChannelId,
         path: &Path,
     ) -> Result<AttachmentDto> {
-        let name = path
-            .file_name()
-            .map(|n| n.to_string_lossy().into_owned())
-            .unwrap_or_default();
+        self.upload_file(channel, path, StuckNotes::Refuse).await
+    }
+
+    pub(crate) async fn upload_file(
+        &self,
+        channel: ChannelId,
+        path: &Path,
+        stuck: StuckNotes,
+    ) -> Result<AttachmentDto> {
+        let name = name_of(path);
         // Before reading a file that's too large to send.
         self.check_upload_size(tokio::fs::metadata(path).await?.len())?;
-        let bytes = tokio::fs::read(path).await?;
+        let bytes = ready_to_send(&name, tokio::fs::read(path).await?, stuck).await?;
         self.upload_bytes(channel, Upload::File(&name), bytes).await
     }
 

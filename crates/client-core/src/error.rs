@@ -123,6 +123,10 @@ pub enum ClientError {
         what: UploadKind,
         max_bytes: Option<u64>,
     },
+    /// Pictures called `names` can carry hidden notes, and they can't be taken out: none
+    /// was sent.
+    #[error("the hidden notes in {} can't be taken out, such as where it was taken", names.join(", "))]
+    NotesStay { names: Vec<String> },
     #[error("keychain error: {0}")]
     Keychain(String),
     #[error("{0}")]

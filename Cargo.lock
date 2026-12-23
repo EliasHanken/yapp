@@ -11402,6 +11402,7 @@ dependencies = [
  "yapp-crash",
  "yapp-domain",
  "yapp-ogg-opus",
+ "yapp-picture-notes",
  "yapp-protocol",
  "yapp-server",
  "yapp-terminal",
@@ -11518,6 +11519,7 @@ dependencies = [
  "yapp-global-keys",
  "yapp-marks",
  "yapp-media-livekit",
+ "yapp-picture-notes",
  "yapp-protocol",
  "yapp-single-instance",
  "yapp-terminal",
@@ -11630,6 +11632,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "yapp-picture-notes"
+version = "0.0.1"
+dependencies = [
+ "fastrand",
+ "image",
+ "thiserror 2.0.21",
+ "yapp-picture-notes",
+]
+
+[[package]]
 name = "yapp-protocol"
 version = "0.0.1"
 dependencies = [
@@ -11691,6 +11703,7 @@ dependencies = [
  "yapp-domain",
  "yapp-official-bots",
  "yapp-ogg-opus",
+ "yapp-picture-notes",
  "yapp-protocol",
  "yapp-server",
  "zip",
