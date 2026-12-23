@@ -162,6 +162,8 @@ mod tests {
             may_start_rooms: false,
             everyone_moves: false,
             link_cards_off: false,
+            kept_out: Vec::new(),
+            tone: Default::default(),
             soundboard: false,
         }
     }

@@ -17,10 +17,11 @@ use yapp_protocol::http::{
     ListWorkspacesResponse, PostMessageRequest, SetActivityRequest, UserDto,
 };
 use yapp_protocol::version::{
-    APPS_DEV, CRASH_REPORTS, DM_REQUESTS, FORUM, FORWARD, FRIENDS, INBOX, LINK_CARDS, MCP,
-    MODERATION, MUTE_TIMED, OFFICIAL_APPS, PROFILE_EXTRAS, PROTOCOL_VERSION, READ_UNREAD,
-    REMINDERS, ROOMS, SOUNDBOARD, THREADS, THREADS_ALSO, THREADS_FOLLOW, TWO_FACTOR, VOICE_HOST,
-    VOICE_MESSAGES, VOICE_PING, WEBHOOKS, WELCOME, app_features,
+    APPS_DEV, CHANNEL_BANS, CRASH_REPORTS, DM_REQUESTS, FILES_AND_LINKS, FORUM, FORWARD, FRIENDS,
+    INBOX, LINK_CARDS, MCP, MODERATION, MUTE_TIMED, OFFICIAL_APPS, PROFILE_EXTRAS,
+    PROTOCOL_VERSION, READ_UNREAD, REMINDERS, ROOMS, SOUNDBOARD, THREADS, THREADS_ALSO,
+    THREADS_FOLLOW, TONE, TWO_FACTOR, VOICE_HOST, VOICE_MESSAGES, VOICE_PING, WAVES, WEBHOOKS,
+    WELCOME, app_features,
 };
 
 use crate::api::{Api, ApiError, Page};
@@ -77,7 +78,13 @@ pub(crate) struct Shared {
     pub(crate) welcome: crate::welcome::Welcome,
     /// Temporary voice rooms, and where you may make one.
     pub(crate) rooms: crate::rooms::Rooms,
+    /// How lively each workspace is.
+    pub(crate) tones: crate::tone::Tones,
+    /// Who waves at whom.
+    pub(crate) waves: crate::waves::Waves,
     pub(crate) link_cards: crate::link_cards::LinkCards,
+    /// The channels someone keeps you out of.
+    pub(crate) kept_out: crate::channel_bans::KeptOut,
     /// Your scheduled messages, as the server last said.
     pub(crate) scheduled: crate::scheduled::Scheduled,
     /// Your reminders, as the server last said.
@@ -112,6 +119,8 @@ pub(crate) struct Shared {
     pub(crate) server_reminders: std::sync::atomic::AtomicBool,
     /// Whether it mutes for a while (`mute.timed.v1`).
     pub(crate) server_timed_mute: std::sync::atomic::AtomicBool,
+    /// Whether it lists a channel's latest files and links (`files_and_links.v1`).
+    pub(crate) server_files_and_links: std::sync::atomic::AtomicBool,
     /// The server marks unread (`read.unread.v1`), as of the last `ready`.
     pub(crate) server_mark_unread: std::sync::atomic::AtomicBool,
     /// The server has forum channels (`forum.v1`).
@@ -298,7 +307,9 @@ impl Shared {
         }
         // Shown with the channels: `ChannelsChanged` below tells of it.
         self.rooms.take_directory(&dir);
+        self.tones.take_directory(&dir);
         self.link_cards.take_directory(&dir);
+        self.kept_out.take_directory(&dir);
         self.soundboard.take_directory(&dir);
         let ahead = self
             .cache
@@ -529,6 +540,10 @@ async fn handle_frame(sh: &Arc<Shared>, frame: ServerFrame, attempt: &mut u32) -
                 ready.features.iter().any(|f| f == MUTE_TIMED),
                 std::sync::atomic::Ordering::Relaxed,
             );
+            sh.server_files_and_links.store(
+                ready.features.iter().any(|f| f == FILES_AND_LINKS),
+                std::sync::atomic::Ordering::Relaxed,
+            );
             sh.server_mark_unread.store(
                 ready.features.iter().any(|f| f == READ_UNREAD),
                 std::sync::atomic::Ordering::Relaxed,
@@ -547,6 +562,11 @@ async fn handle_frame(sh: &Arc<Shared>, frame: ServerFrame, attempt: &mut u32) -
             crate::reports::reconnected(sh);
             let link_cards = ready.features.iter().any(|f| f == LINK_CARDS);
             sh.link_cards.connected(link_cards);
+            let channel_bans = ready.features.iter().any(|f| f == CHANNEL_BANS);
+            sh.kept_out.connected(channel_bans);
+            sh.tones.connected(ready.features.iter().any(|f| f == TONE));
+            sh.waves
+                .connected(ready.features.iter().any(|f| f == WAVES));
             sh.server_welcome.store(
                 ready.features.iter().any(|f| f == WELCOME),
                 std::sync::atomic::Ordering::Relaxed,
@@ -922,6 +942,7 @@ async fn handle_frame(sh: &Arc<Shared>, frame: ServerFrame, attempt: &mut u32) -
         }
         ServerFrame::DmRequestsChanged => crate::dm_requests::changed(sh),
         ServerFrame::FriendsChanged => crate::friends::changed(sh),
+        ServerFrame::FriendWaved { from } => crate::waves::came(sh, from),
         ServerFrame::RemindersChanged => {
             fetch_until_held(
                 sh,

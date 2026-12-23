@@ -278,7 +278,7 @@ impl Shell {
         };
         let replaced = target == ComposeTarget::Channel
             && (self.is_open(Layer::EnlargedShare, cx)
-                || self.thread_covers_the_chat(window)
+                || self.thread_covers_the_chat()
                 || self.render_blocked_note().is_some());
         window.is_visible()
             && !self.window_covered()

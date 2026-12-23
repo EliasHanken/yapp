@@ -25,11 +25,13 @@ use yapp_protocol::share::ShareKind;
 use crate::icons::{Icon, icon};
 use crate::share_video::Fit;
 use crate::shell::Shell;
+use crate::stage::TileSize;
 use crate::theme::Theme;
 use crate::ui::focus::reachable;
 use crate::ui::icon_button::icon_button;
 
-/// A share tile's width on the stage; it keeps a 16:9 shape.
+/// A share tile's width on the stage where there's room (`stage::TileSize`); it keeps a
+/// 16:9 shape.
 pub(crate) const SHARE_TILE_WIDTH: f32 = 256.0;
 
 /// A share in your call, as its tile on the stage.
@@ -396,7 +398,13 @@ impl Shell {
 
     /// A share on the stage: who shares, and Watch; once opened, its video, with
     /// Enlarge and Stop watching (Hide, for your own).
-    pub(crate) fn render_share_tile(&self, tile: ShareTile, cx: &mut Context<Self>) -> AnyElement {
+    pub(crate) fn render_share_tile(
+        &self,
+        tile: ShareTile,
+        size: TileSize,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let (width, height) = size.picture();
         let t = self.theme;
         let c = t.colors;
         let title = self.share_title(tile);
@@ -406,8 +414,9 @@ impl Shell {
             .role(Role::Button)
             .map(reachable)
             .relative()
-            .w(px(SHARE_TILE_WIDTH))
-            .h(px(SHARE_TILE_WIDTH * 9.0 / 16.0))
+            .debug_selector(|| "share-tile".into())
+            .w(px(width))
+            .h(px(height))
             .flex_none()
             .overflow_hidden()
             .rounded(px(t.radius.md))
@@ -429,20 +438,27 @@ impl Shell {
                         .items_center()
                         .justify_center()
                         .gap(Theme::space(2))
-                        .child(icon(Icon::Share, 28.0, c.muted))
-                        .child(
-                            div()
-                                .text_size(px(t.size.small))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(c.text)
-                                .child("Watch"),
-                        ),
+                        .child(icon(
+                            Icon::Share,
+                            if size.roomy() { 28.0 } else { 16.0 },
+                            c.muted,
+                        ))
+                        .when(size.roomy(), |d| {
+                            d.child(
+                                div()
+                                    .text_size(px(t.size.small))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(c.text)
+                                    .child("Watch"),
+                            )
+                        }),
                 ),
             true => frame
                 .aria_label(SharedString::from(format!("{title}, enlarge")))
                 .on_click(cx.listener(move |this, _, _, cx| this.enlarge_share(Some(user), cx)))
                 .child(self.render_share_video(tile, &title, cx))
-                .child(
+                // Small, a press on it enlarges it, and there it can be put away.
+                .children(size.roomy().then(|| {
                     div()
                         .absolute()
                         .top(Theme::space(1))
@@ -478,8 +494,8 @@ impl Shell {
                                     this.put_away(tile, cx)
                                 },
                             )),
-                        ),
-                ),
+                        )
+                })),
         };
         frame
             .child(
@@ -487,7 +503,7 @@ impl Shell {
                     .absolute()
                     .left(Theme::space(1))
                     .bottom(Theme::space(1))
-                    .max_w(px(SHARE_TILE_WIDTH - 16.0))
+                    .max_w(px(width - 8.0))
                     .px(Theme::space(2))
                     .py(px(2.0))
                     .rounded(px(t.radius.sm))

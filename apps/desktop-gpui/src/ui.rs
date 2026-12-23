@@ -10,7 +10,7 @@
 //! - [`check_box`]: the box of a choice that is on or off.
 //! - [`row`]: one entry in a list: an icon, a label, something at the end.
 //! - [`section_label`]: the small heading over a group of rows.
-//! - [`property_row`]: a key and its value, as in the Details panel.
+//! - [`property_row`]: a key and its value, as in a call's details.
 //! - [`menu`]: a list of actions that opens from a button or (later) a right click.
 //! - [`steady`]: a button that turns up under the pointer and must not be hit by accident.
 //! - [`toast`]: "Done. Undo" after a reversible action.

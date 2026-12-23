@@ -1149,6 +1149,15 @@ impl Api {
         Ok(r.messages)
     }
 
+    pub(crate) async fn files_and_links(
+        &self,
+        channel: ChannelId,
+    ) -> Result<Vec<MessageDto>, ApiError> {
+        let path = format!("/v1/channels/{channel}/files-and-links");
+        let r: yapp_protocol::http::FilesAndLinksResponse = self.get_json(&path).await?;
+        Ok(r.messages)
+    }
+
     pub(crate) async fn saved(&self) -> Result<Vec<MessageDto>, ApiError> {
         let r: yapp_protocol::http::SavedResponse = self.get_json("/v1/account/saved").await?;
         Ok(r.messages)

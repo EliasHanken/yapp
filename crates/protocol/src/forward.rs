@@ -1,7 +1,7 @@
 //! Forwarding a message (`forward.v1`, beta slice 9): a copy of its text, GIF and
 //! stickers, posted by you where you can post, marked as forwarded. The mark names the
 //! channel it came from only when everyone who can read the copy can read that channel
-//! too; it never carries a link, an id or who wrote the original.
+//! too (or would, were they not kept out of it); it never carries a link, an id or who wrote the original.
 
 use serde::{Deserialize, Serialize};
 use yapp_domain::{ChannelId, ClientMessageId, MessageId};
@@ -23,7 +23,8 @@ pub struct ForwardRequest {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ForwardedDto {
     /// The name of the channel it came from, as when it was forwarded: given only if
-    /// everyone who could read the copy then could read that channel too. Never for a
+    /// everyone who could read the copy then could read that channel too, or knew of it
+    /// as someone kept out of it. Never for a
     /// conversation.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub from: Option<String>,

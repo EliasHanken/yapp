@@ -21,7 +21,7 @@ mod unsent;
 mod view;
 mod writer;
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::ops::RangeInclusive;
 use std::path::Path;
 use std::sync::Arc;
@@ -1962,6 +1962,23 @@ impl Cache {
             Ok(stmt
                 .query_row([blob(message.as_uuid())], view::map_row)
                 .optional()?)
+        })
+    }
+
+    /// Which of `messages` were deleted, in one read.
+    pub fn deleted_among(&self, messages: &[MessageId]) -> Result<HashSet<MessageId>> {
+        if messages.is_empty() {
+            return Ok(HashSet::new());
+        }
+        let places = vec!["?"; messages.len()].join(",");
+        let sql = format!("SELECT id FROM messages WHERE deleted AND id IN ({places})");
+        self.inner.reads.with(|conn| {
+            let ids = messages.iter().map(|id| blob(id.as_uuid()));
+            let mut stmt = conn.prepare_cached(&sql)?;
+            let rows = stmt.query_map(rusqlite::params_from_iter(ids), |r| uuid_at(r, 0))?;
+            Ok(rows
+                .map(|id| id.map(MessageId::from_uuid))
+                .collect::<rusqlite::Result<_>>()?)
         })
     }
 

@@ -1,8 +1,9 @@
 -- The soundboard (docs/plans/2026-12-22-soundboard.md, slice 1): short sounds that belong
 -- to a workspace and that anyone who may speak in one of its voice rooms can play there.
 --
--- Before merging: custom roles (0077) will likely be in first. The audit list below must
--- then hold its actions too, or they can't be recorded any more.
+-- Before merging: whatever is in first (roles, passkeys) may take this number, and audit
+-- actions of its own. The list below must then hold those too, or they can't be recorded
+-- any more.
 
 -- Whether sounds can be played in a workspace's voice rooms; its owner or an admin changes
 -- it. Off, except in new workspaces from the templates that say otherwise.
@@ -24,7 +25,7 @@ CREATE TABLE sounds (
 CREATE INDEX sounds_by_workspace ON sounds (workspace_id, created_at);
 
 -- Adding, renaming and removing one and the switch are audited: the list from
--- 0070_link_cards.sql, plus four.
+-- 0075_channel_bans.sql, plus four.
 ALTER TABLE audit_log DROP CONSTRAINT audit_log_action_check;
 ALTER TABLE audit_log ADD CONSTRAINT audit_log_action_check CHECK (action IN (
     'member_removed', 'member_banned', 'member_unbanned', 'role_changed', 'message_deleted',
@@ -41,4 +42,5 @@ ALTER TABLE audit_log ADD CONSTRAINT audit_log_action_check CHECK (action IN (
     'voice_settings_changed',
     'room_settings_changed', 'room_ended',
     'link_cards_enabled', 'link_cards_disabled', 'link_cards_hidden',
+    'channel_ban_added', 'channel_ban_lifted',
     'sound_added', 'sound_renamed', 'sound_removed', 'soundboard_changed'));

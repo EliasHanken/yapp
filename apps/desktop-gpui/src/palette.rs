@@ -33,6 +33,7 @@ pub enum Command {
     AddFriend,
     Requests,
     Activity,
+    CatchUp,
     Mentions,
     Threads,
     Reminders,
@@ -65,7 +66,7 @@ pub enum Command {
 impl Command {
     /// All but the composer's own, whose list is the composer's
     /// (`composer::sources::builtins`).
-    const ALL: [Command; 41] = [
+    const ALL: [Command; 42] = [
         Command::Settings,
         Command::NewChannel,
         Command::NewConversation,
@@ -78,6 +79,7 @@ impl Command {
         Command::AddFriend,
         Command::Requests,
         Command::Activity,
+        Command::CatchUp,
         Command::Mentions,
         Command::Threads,
         Command::Reminders,
@@ -124,6 +126,7 @@ impl Command {
             Command::AddFriend => "Add a friend",
             Command::Requests => "Show message requests",
             Command::Activity => "Show Activity: what needs you",
+            Command::CatchUp => "Catch up, one conversation at a time",
             Command::Mentions => "Show your mentions",
             Command::Threads => "Show the threads you follow",
             Command::Reminders => "Show your reminders",
@@ -173,6 +176,7 @@ impl Command {
             Command::AddFriend => "new contact request username",
             Command::Requests => "strangers dm accept",
             Command::Activity => "inbox notifications unread catch up",
+            Command::CatchUp => "unread new read all next triage",
             Command::Mentions => "ping pinged tagged",
             Command::Threads => "replies following",
             Command::Reminders => "remind later todo",
@@ -229,6 +233,7 @@ impl Command {
             Command::AddFriend => Icon::AddFriend,
             Command::Requests => Icon::NewMessage,
             Command::Activity => Icon::Bell,
+            Command::CatchUp => Icon::Show,
             Command::Mentions => Icon::AtSign,
             Command::Threads => Icon::Thread,
             Command::Reminders => Icon::Pending,
@@ -377,6 +382,7 @@ mod tests {
                 Command::NewConversation,
                 Command::NewWorkspace,
                 Command::WhatsNew,
+                Command::CatchUp,
             ]
         );
         assert!(

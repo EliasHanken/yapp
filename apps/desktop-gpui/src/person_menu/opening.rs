@@ -7,10 +7,13 @@
 //! (`crate::friends::FriendAction`).
 
 use gpui::{AnyElement, ClipboardItem, Context, MouseDownEvent, Pixels, Point, Window};
+use yapp_client_core::friends::FriendState;
 use yapp_domain::{ChannelId, UserId};
 use yapp_protocol::http::UserDto;
 
-use super::{PersonAction, card_more_actions, everyday_actions, mention_text, person_menu};
+use super::{
+    PersonAction, card_more_actions, everyday_actions, mention_text, person_menu, with_call,
+};
 use crate::person_volume::volume_actions;
 use crate::profile_card::Opener;
 use crate::shell::Shell;
@@ -152,7 +155,8 @@ impl Shell {
         // Where the menu was, for the card View profile opens beside it.
         let at = self.person_menu.point();
         let target = self.person_menu.close(window, cx);
-        let (MenuEvent::Chose(action), Some(PersonMenuTarget { user, .. })) = (event, target)
+        let (MenuEvent::Chose(action), Some(PersonMenuTarget { user, place, .. })) =
+            (event, target)
         else {
             return;
         };
@@ -162,6 +166,7 @@ impl Shell {
                 self.open_profile_card(user, Opener::Author, at, window, cx)
             }
             PersonAction::Message => self.open_conversation_with(user.id, cx),
+            PersonAction::Call => self.call_person(user.id, cx),
             PersonAction::Mention => self.mention(&user, window, cx),
             PersonAction::CopyUsername => {
                 cx.write_to_clipboard(ClipboardItem::new_string(user.username))
@@ -172,6 +177,11 @@ impl Shell {
             PersonAction::MuteSounds => self.hear_sounds_of(user.id, false, cx),
             PersonAction::UnmuteSounds => self.hear_sounds_of(user.id, true, cx),
             PersonAction::Voice(action) => self.voice_chose(action, &user, window, cx),
+            PersonAction::KeepOut => {
+                if let Some((channel, name)) = self.keeps_out_of(user.id, place) {
+                    self.ask_to_keep_out(user, channel, name, window, cx);
+                }
+            }
             PersonAction::MuteForMe(mute) => {
                 let volume = self.client.person_volume(user.id).muted(mute);
                 self.client.set_person_volume(user.id, volume);
@@ -309,18 +319,25 @@ impl Shell {
             true => card_more_actions(me, user, blocked, can_mention, friend),
             false => everyday_actions(me, user, blocked, can_mention, friend),
         };
+        // The card has a button for it.
+        if friend == Some(FriendState::Friends) && !target.from_card && self.can_call() {
+            actions = with_call(actions);
+        }
         if self.offers_volume(target) {
             actions.extend(volume_actions(self.client.person_volume(user.id)));
         }
         actions.extend(self.sounds_action(user.id));
         let guest = self.guest(user.id);
         actions.extend(guest.iter().flat_map(voice_actions));
+        let keeps_out = self.keeps_out_of(user.id, target.place);
+        actions.extend(keeps_out.is_some().then_some(PersonAction::KeepOut));
+        let here = keeps_out.as_ref().map(|(_, name)| name.as_str());
         let name = crate::blocking::shown_name(user);
         let menu = match (target.page, guest) {
             (Page::MoveTo, Some(guest)) => move_page(name, self.rooms_for(user.id, guest.room)),
             (Page::MuteFor, Some(_)) => mute_page(name),
             // Also once they've left voice, whatever the page.
-            _ => person_menu(user, &actions),
+            _ => person_menu(user, &actions, here),
         };
         self.person_menu.render(
             menu,

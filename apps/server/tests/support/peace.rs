@@ -26,6 +26,24 @@ impl Ctx {
         self.srv = srv;
     }
 
+    /// Wait until a query waits for a row another holds.
+    pub async fn someone_waits(&self) {
+        for _ in 0..200 {
+            let waiting: i64 = sqlx::query_scalar(
+                "SELECT count(*) FROM pg_stat_activity \
+                 WHERE datname = current_database() AND wait_event_type = 'Lock'",
+            )
+            .fetch_one(&self.pool)
+            .await
+            .unwrap();
+            if waiting > 0 {
+                return;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        panic!("nothing waits for a row");
+    }
+
     /// A new user in `ws` with `role`, and their token.
     pub async fn joined(&self, name: &str, ws: WorkspaceId, role: &str) -> (UserId, String) {
         let id = insert_user(&self.pool, name, &hash_password(PW).unwrap()).await;

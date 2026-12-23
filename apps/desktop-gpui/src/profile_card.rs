@@ -29,7 +29,7 @@ use yapp_domain::Status;
 use yapp_protocol::http::UserDto;
 
 pub(crate) use model::{CardAction, CardExtras, Opener, here_since_chip, local_time_chip};
-pub(crate) use opening::ProfileCards;
+pub(crate) use opening::{ProfileCards, menu_point};
 
 use crate::avatar::{self, Paint};
 use crate::form::{self, FocusNextField, FocusPrevField};

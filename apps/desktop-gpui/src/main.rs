@@ -31,6 +31,7 @@ mod camera_choice;
 mod camera_dialog;
 mod camera_pane;
 mod camera_view;
+mod catch_up;
 mod catching_up;
 mod channel_editor;
 mod channel_gone;
@@ -76,6 +77,7 @@ mod friends;
 mod gallery;
 mod gif_images;
 mod gif_library;
+mod gif_play;
 mod gif_shelf;
 mod icons;
 mod id_set;
@@ -83,6 +85,7 @@ mod idle;
 mod image_viewer;
 mod image_zoom;
 mod invite_offer;
+mod keeping_out;
 mod leaving;
 mod lifecycle;
 mod link_card;
@@ -172,6 +175,7 @@ mod thread_follows;
 mod thread_panel;
 mod thread_summary;
 mod toasting;
+mod tone;
 mod typing;
 mod ui;
 mod ui_font;
@@ -297,6 +301,7 @@ fn main() {
         install_quick_capture(cx);
         activity::bind_keys(cx);
         quitting::listen(cx);
+        catch_up::bind_keys(cx);
         match bridge::data_dir() {
             Ok(dir) => updates::start(&handle, &dir, cx),
             Err(e) => log::warn!("updates are off: {e}"),

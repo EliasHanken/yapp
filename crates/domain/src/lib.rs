@@ -26,6 +26,7 @@ mod sound;
 mod sticker;
 mod template;
 mod text;
+mod tone;
 mod welcome;
 pub mod when;
 
@@ -85,6 +86,7 @@ pub use text::{
     MessageBody, NewPassword, PasswordError, Username, UsernameError, WorkspaceName,
     WorkspaceNameError, has_hidden_characters,
 };
+pub use tone::Tone;
 pub use welcome::{
     Description, MAX_DESCRIPTION_CHARS, MAX_DESCRIPTION_LINES, MAX_RULES_CHARS, MAX_RULES_LINES,
     MAX_SUGGESTED_CHANNELS, Rules, WelcomeTextError,

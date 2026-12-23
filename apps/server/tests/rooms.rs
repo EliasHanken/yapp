@@ -883,24 +883,6 @@ impl Ctx {
         };
         tokio::join!(holding, request).1
     }
-
-    /// Wait until a query waits for a row another holds.
-    async fn someone_waits(&self) {
-        for _ in 0..200 {
-            let waiting: i64 = sqlx::query_scalar(
-                "SELECT count(*) FROM pg_stat_activity \
-                 WHERE datname = current_database() AND wait_event_type = 'Lock'",
-            )
-            .fetch_one(&self.pool)
-            .await
-            .unwrap();
-            if waiting > 0 {
-                return;
-            }
-            tokio::time::sleep(Duration::from_millis(20)).await;
-        }
-        panic!("nothing waits for the room");
-    }
 }
 
 #[sqlx::test(migrations = "./migrations")]

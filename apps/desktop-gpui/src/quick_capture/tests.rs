@@ -85,6 +85,8 @@ fn belongs(
         everyone_moves: false,
         may_start_rooms: false,
         link_cards_off: false,
+        kept_out: Vec::new(),
+        tone: Default::default(),
         soundboard: false,
     };
     let cache = Cache::open(path).unwrap();

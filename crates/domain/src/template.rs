@@ -4,6 +4,7 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::Tone;
 use crate::model::ChannelMedium;
 
 /// Which template a workspace is made from. Apps send it only to servers with
@@ -48,6 +49,8 @@ pub struct Template {
     /// Every member may move people between voice rooms, not only moderators and up
     /// (`voice.host.v1`); the workspace can change it.
     pub everyone_moves: bool,
+    /// How lively it starts (`tone.v1`); the workspace can change it.
+    pub tone: Tone,
     /// Sounds can be played in its voice rooms (`soundboard.v1`); the workspace can change
     /// it.
     pub soundboard: bool,
@@ -95,6 +98,7 @@ const BLANK: Template = Template {
     channels: &[text("general", "")],
     rules: "",
     everyone_moves: false,
+    tone: Tone::Mixed,
     soundboard: false,
 };
 
@@ -110,6 +114,7 @@ const FRIENDS: Template = Template {
     ],
     rules: "",
     everyone_moves: true,
+    tone: Tone::Play,
     soundboard: true,
 };
 
@@ -133,6 +138,7 @@ const GAMING: Template = Template {
             No cheats, exploits for sale, or spam.\n\
             Moderators have the last word.",
     everyone_moves: true,
+    tone: Tone::Play,
     soundboard: true,
 };
 
@@ -152,6 +158,7 @@ const STUDY: Template = Template {
             Share notes you're allowed to share, and say where they're from.\n\
             Moderators have the last word.",
     everyone_moves: false,
+    tone: Tone::Mixed,
     soundboard: false,
 };
 
@@ -178,6 +185,7 @@ const OPEN_SOURCE: Template = Template {
             Bugs and features go to the issue tracker; here is for talking.\n\
             Moderators have the last word.",
     everyone_moves: false,
+    tone: Tone::Mixed,
     soundboard: false,
 };
 

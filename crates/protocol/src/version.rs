@@ -204,6 +204,23 @@ pub const LINK_CARDS: &str = "link_cards.v1";
 /// ignores the field and shows a file to save.
 pub const VOICE_MESSAGES: &str = "voice_messages.v1";
 
+/// Keeping someone out of one channel ([`crate::channel_bans`]): the routes under
+/// `/v1/channels/{id}/bans`, and `kept_out` on `WorkspaceDto`, which says where someone
+/// keeps you out. A server without it has no such routes; an app without it is answered
+/// as on an unknown route, and only sees that the channel is gone.
+pub const CHANNEL_BANS: &str = "channel.bans.v1";
+/// The latest files and links of a channel
+/// ([`crate::http::FilesAndLinksResponse`]). An app hides them from a server without it.
+pub const FILES_AND_LINKS: &str = "files_and_links.v1";
+
+/// A workspace's tone ([`crate::http::WorkspaceDto::tone`]) and its route
+/// ([`crate::http::SetToneRequest`]). An app offers the choice only on a server with it.
+pub const TONE: &str = "tone.v1";
+
+/// Waves between friends: `POST /v1/friends/{user_id}/wave` and the `friend.waved` frame
+/// ([`crate::friends`]). An app offers them only on a server with it; an older app ignores
+/// the frame.
+pub const WAVES: &str = "waves.v1";
 /// The soundboard (docs/plans/2026-12-22-soundboard.md, see [`crate::soundboard`]): a
 /// workspace's sounds, `POST /v1/voice/sound`, `soundboard` on `WorkspaceDto`, and the
 /// `voice.sound` and `sounds.changed` frames, which reach only connections that name this.
@@ -250,6 +267,10 @@ pub const FEATURES: &[&str] = &[
     LINK_CARDS,
     OFFICIAL_APPS,
     VOICE_MESSAGES,
+    CHANNEL_BANS,
+    FILES_AND_LINKS,
+    TONE,
+    WAVES,
     SOUNDBOARD,
 ];
 
