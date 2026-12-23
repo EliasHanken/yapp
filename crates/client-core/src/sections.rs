@@ -113,14 +113,24 @@ impl ClientHandle {
         self.shared.cache.unopened_since(workspace, since)
     }
 
+    /// A change was made: read the list again, for [`sections`](Self::sections) to have
+    /// it. If that fails the change stands all the same, so it's no failure of it, and
+    /// asking again would make it twice; a later reading brings it.
+    async fn read_changed_list(&self) {
+        if let Err(e) = self.refresh_workspaces().await {
+            tracing::warn!(error = %e, "reading the list after a change to it failed");
+        }
+    }
+
     /// Make a section in `workspace`, last (those who manage channels). In
-    /// [`sections`](Self::sections) when this returns, as every change below.
+    /// [`sections`](Self::sections) when this returns, as every change below, if the
+    /// list could be read again.
     pub async fn create_section(&self, workspace: WorkspaceId, name: &str) -> Result<SectionId> {
         self.need_sections()?;
         let body = checked(name)?;
         let path = format!("/v1/workspaces/{workspace}/sections");
         let made: SectionDto = self.shared.api.ask_json(Method::POST, &path, &body).await?;
-        self.refresh_workspaces().await?;
+        self.read_changed_list().await;
         Ok(made.id)
     }
 
@@ -130,7 +140,8 @@ impl ClientHandle {
         let body = checked(name)?;
         let path = format!("/v1/sections/{section}/name");
         self.shared.api.send_json(Method::PUT, &path, &body).await?;
-        self.refresh_workspaces().await
+        self.read_changed_list().await;
+        Ok(())
     }
 
     /// Delete `section` (those who manage channels). Its channels stay, in no section.
@@ -138,7 +149,8 @@ impl ClientHandle {
         self.need_sections()?;
         let path = format!("/v1/sections/{section}");
         self.shared.api.send(Method::DELETE, &path).await?;
-        self.refresh_workspaces().await
+        self.read_changed_list().await;
+        Ok(())
     }
 
     /// Move `section` right before `before`, or last (those who manage channels).
@@ -147,7 +159,8 @@ impl ClientHandle {
         let path = format!("/v1/sections/{section}/place");
         let body = PlaceSectionRequest { before };
         self.shared.api.send_json(Method::PUT, &path, &body).await?;
-        self.refresh_workspaces().await
+        self.read_changed_list().await;
+        Ok(())
     }
 
     /// Move `channel` to `section`, or to none, right before `before` there, or last
@@ -162,6 +175,7 @@ impl ClientHandle {
         let path = format!("/v1/channels/{channel}/place");
         let body = PlaceChannelRequest { section, before };
         self.shared.api.send_json(Method::PUT, &path, &body).await?;
-        self.refresh_workspaces().await
+        self.read_changed_list().await;
+        Ok(())
     }
 }

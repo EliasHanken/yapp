@@ -87,6 +87,42 @@ async fn sections_are_arranged_here_and_show_up_elsewhere(pool: PgPool) {
 }
 
 #[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn a_change_that_was_made_is_no_failure_if_the_list_cant_be_read_after_it(pool: PgPool) {
+    let env = Env::new(pool.clone()).await;
+    let alice = env.client("alice").await;
+    let (ws, general) = (env.s.ws_a, env.s.a_general);
+    online(&alice).await;
+    // The list needs this table; no change to a section does.
+    let rename = async |from: &str, to: &str| {
+        let sql = format!("ALTER TABLE {from} RENAME TO {to}");
+        sqlx::raw_sql(sqlx::AssertSqlSafe(sql))
+            .execute(&pool)
+            .await
+            .unwrap()
+    };
+    rename("read_states", "read_states_away").await;
+    let work = alice.create_section(ws, "Work").await.unwrap();
+    let fun = alice.create_section(ws, "Fun").await.unwrap();
+    let old = alice.create_section(ws, "Old").await.unwrap();
+    alice
+        .place_channel(general, Some(work), None)
+        .await
+        .unwrap();
+    alice.place_section(fun, Some(work)).await.unwrap();
+    alice.rename_section(work, "Projects").await.unwrap();
+    alice.delete_section(old).await.unwrap();
+    assert!(sections(&alice, ws).is_empty(), "not read again yet");
+
+    rename("read_states_away", "read_states").await;
+    alice.rename_section(fun, "Games").await.unwrap();
+    let expected = [
+        ("Games".to_owned(), Vec::new()),
+        ("Projects".to_owned(), vec!["general".to_owned()]),
+    ];
+    assert_eq!(sections(&alice, ws), expected, "each change once");
+}
+
+#[sqlx::test(migrations = "../../apps/server/migrations")]
 async fn quiet_is_off_until_you_turn_it_on_and_stays_here(pool: PgPool) {
     let env = Env::new(pool).await;
     let alice = env.client("alice").await;
