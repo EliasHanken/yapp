@@ -1,32 +1,76 @@
 //! When a sentence ends, as it reads after its words: "Painting the boat until 17:00".
 
-use time::{OffsetDateTime, PrimitiveDateTime, Time};
+use time::{Date, OffsetDateTime, PrimitiveDateTime, Time};
 
-use super::{end_of_today, short_month};
+use super::end_of_today;
 use crate::local_time;
 
 /// An end this near is a time alone even when it's after midnight.
 const SOON: time::Duration = time::Duration::hours(12);
 
-/// What follows a sentence that goes at `clear_at`, on this computer's clock: "until
-/// 17:00", "until midnight", or with the date when it's further off. Nothing when
-/// `text` ends by saying so itself, as people wrote it before the end showed.
-pub fn until_words(text: &str, clear_at: OffsetDateTime, now: OffsetDateTime) -> Option<String> {
-    let (at, now) = (
-        local_time::wall_clock(clear_at),
-        local_time::wall_clock(now),
-    );
-    (!says_its_end(text)).then(|| format!("until {}", moment(at, now)))
+/// What follows a sentence that goes at `clear_at`: " until 17:00", " until midnight", or
+/// with the date when it's further off. Nothing when `text` ends by saying so itself, as
+/// people wrote it before the end showed.
+///
+/// It's this computer's clock. Beside the clock of someone `elsewhere` it says so ("until
+/// 11:00 your time"), and an end they wrote themselves is theirs, so yours follows it.
+pub fn until_words(
+    text: &str,
+    clear_at: OffsetDateTime,
+    elsewhere: bool,
+    now: OffsetDateTime,
+) -> Option<String> {
+    let end = end(clear_at, now);
+    match (says_its_end(text), elsewhere) {
+        (false, false) => Some(format!(" until {end}")),
+        (false, true) => Some(format!(" until {end} your time")),
+        (true, true) => Some(format!(", {end} your time")),
+        (true, false) => None,
+    }
 }
 
-/// `at` in as few words as tell it apart from other times, seen from `now`.
+/// `clear_at` on this computer's clock: "17:00", "midnight", "midnight tomorrow", "24 Dec,
+/// 09:00" or "the end of 26 Dec".
+pub(super) fn end(clear_at: OffsetDateTime, now: OffsetDateTime) -> String {
+    moment(
+        local_time::wall_clock(clear_at),
+        local_time::wall_clock(now),
+    )
+}
+
+/// `at` in as few words as tell it apart from other times, seen from `now`. A midnight
+/// goes by the day it ends, as people say it: "25 Dec, 00:00" reads as the evening after.
 fn moment(at: PrimitiveDateTime, now: PrimitiveDateTime) -> String {
     let clock = format!("{:02}:{:02}", at.hour(), at.minute());
-    let day = format!("{} {}", at.day(), short_month(at.month()));
-    match at.time() == Time::MIDNIGHT {
-        true if at == end_of_today(now) => "midnight".to_owned(),
+    let day = |date: Date| format!("{} {}", date.day(), short_month(date.month()));
+    let tonight = end_of_today(now);
+    match at.date().previous_day() {
+        Some(ends) if at.time() == Time::MIDNIGHT && at > now => match at {
+            _ if at == tonight => "midnight".to_owned(),
+            _ if at == end_of_today(tonight) => "midnight tomorrow".to_owned(),
+            _ => format!("the end of {}", day(ends)),
+        },
         _ if at.date() == now.date() || at - now < SOON => clock,
-        _ => format!("{day}, {clock}"),
+        _ => format!("{}, {clock}", day(at.date())),
+    }
+}
+
+/// A month's first three letters ("Dec").
+fn short_month(month: time::Month) -> &'static str {
+    use time::Month::*;
+    match month {
+        January => "Jan",
+        February => "Feb",
+        March => "Mar",
+        April => "Apr",
+        May => "May",
+        June => "Jun",
+        July => "Jul",
+        August => "Aug",
+        September => "Sep",
+        October => "Oct",
+        November => "Nov",
+        December => "Dec",
     }
 }
 
@@ -56,7 +100,9 @@ mod tests {
         assert_eq!(read(datetime!(2026-12-24 0:00)), "midnight");
         assert_eq!(read(datetime!(2026-12-24 2:00)), "02:00", "tonight");
         assert_eq!(read(datetime!(2026-12-24 9:00)), "24 Dec, 09:00");
-        assert_eq!(read(datetime!(2026-12-25 0:00)), "25 Dec, 00:00");
+        assert_eq!(read(datetime!(2026-12-25 0:00)), "midnight tomorrow");
+        assert_eq!(read(datetime!(2026-12-26 0:00)), "the end of 25 Dec");
+        assert_eq!(read(datetime!(2027-01-01 0:00)), "the end of 31 Dec");
     }
 
     #[test]
@@ -84,8 +130,18 @@ mod tests {
     fn the_words_follow_the_sentence_only_where_theyre_missing() {
         let now = OffsetDateTime::now_utc();
         let at = now + time::Duration::hours(1);
-        let words = until_words("Lunch", at, now).expect("said");
-        assert!(words.starts_with("until "), "{words}");
-        assert_eq!(until_words("Lunch until 3", at, now), None);
+        let words = until_words("Lunch", at, false, now).expect("said");
+        assert!(words.starts_with(" until "), "{words}");
+        assert_eq!(until_words("Lunch until 3", at, false, now), None);
+    }
+
+    #[test]
+    fn beside_another_clock_the_end_says_its_yours() {
+        let now = OffsetDateTime::now_utc();
+        let at = now + time::Duration::hours(1);
+        let end = end(at, now);
+        let said = |text| until_words(text, at, true, now).expect("said");
+        assert_eq!(said("Lunch"), format!(" until {end} your time"));
+        assert_eq!(said("Lunch until 3"), format!(", {end} your time"));
     }
 }

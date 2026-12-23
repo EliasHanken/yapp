@@ -2,11 +2,14 @@
 //! ([`rendition`]). Decoding it also tells whether it's see-through: a logo on nothing is
 //! drawn whole on their colour, and a photo fills the banner and is cut at its edges.
 //!
-//! All of it happens once for each banner and display scale, off the UI thread. An
-//! animated banner stands still, on its first frame.
+//! All of it happens once for each banner and display scale, off the UI thread, and the
+//! last ones made are kept ([`Banners`]). An animated banner stands still, on its first
+//! frame.
 
+use std::collections::VecDeque;
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use gpui::{Context, RenderImage};
 use image::{Frame, RgbaImage};
@@ -23,6 +26,10 @@ const SEE_THROUGH_PERCENT: u64 = 2;
 const SOLID: u8 = 250;
 /// The largest side we make: a card's banner on the sharpest display.
 const MAX_SIDE: f32 = 2048.0;
+/// How many made banners are kept.
+const KEPT: usize = 30;
+/// How long one that couldn't be had is left alone.
+const TRY_AGAIN_AFTER: Duration = Duration::from_secs(60);
 
 /// Where a banner comes from.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -78,7 +85,57 @@ pub enum Fit {
     Filled,
 }
 
+/// A banner for the room it's made for.
+type Key = (BannerFile, Pixels);
+
+/// The banners asked for, the latest last.
+#[derive(Default)]
+pub(super) struct Banners(VecDeque<(Key, Made<Banner>)>);
+
+impl Banners {
+    fn get(&self, key: &Key) -> Option<&Made<Banner>> {
+        self.0.iter().find(|(k, _)| k == key).map(|(_, made)| made)
+    }
+
+    /// Keep `made` for `key`. With more than [`KEPT`] ready, the oldest goes: it's handed
+    /// back.
+    fn keep(&mut self, key: Key, made: Made<Banner>) -> Option<Banner> {
+        self.0.retain(|(k, _)| *k != key);
+        self.0.push_back((key, made));
+        let mut ready = (self.0.iter().enumerate())
+            .filter(|(_, (_, made))| matches!(made, Made::Ready(_)))
+            .map(|(ix, _)| ix);
+        let oldest = ready.next()?;
+        if ready.count() < KEPT {
+            return None;
+        }
+        self.0.remove(oldest)?.1.ready()
+    }
+
+    /// Forget the ones that failed long enough before `now`, so they're tried again when
+    /// next asked for.
+    fn forget_failed(&mut self, now: Instant) {
+        self.0.retain(|(_, made)| match made {
+            Made::Failed(at) => now.duration_since(*at) < TRY_AGAIN_AFTER,
+            Made::Loading | Made::Ready(_) => true,
+        });
+    }
+}
+
 impl ProfileImages {
+    /// A card opens at `now`: a banner that couldn't be had is tried again for it, at most
+    /// once a minute.
+    pub fn retry_banners(&mut self, now: Instant) {
+        self.banners.forget_failed(now);
+    }
+
+    /// How many banners couldn't be had, for tests.
+    #[cfg(test)]
+    pub(crate) fn failed_banners(&self) -> usize {
+        let failed = |made: &Made<Banner>| matches!(made, Made::Failed(_));
+        self.banners.0.iter().filter(|(_, m)| failed(m)).count()
+    }
+
     /// The banner made for `room` if it's ready; otherwise fetch it (once) and make it,
     /// and redraw the view (whose cache `slot` finds) when done.
     pub fn banner<V: 'static>(
@@ -95,19 +152,22 @@ impl ProfileImages {
         if let Some(made) = self.banners.get(&key) {
             return made.ready();
         }
-        self.banners.insert(key.clone(), Made::Loading);
+        self.banners.keep(key.clone(), Made::Loading);
         let job = rt.spawn(make(client.clone(), file, pixels));
         cx.spawn(async move |this, cx| {
-            let made = match job.await {
-                Ok(Some(banner)) => Made::Ready(banner),
-                Ok(None) => Made::Failed,
-                Err(e) => {
-                    log::warn!("making a banner: {e}");
-                    Made::Failed
-                }
-            };
+            let banner = job.await.unwrap_or_else(|e| {
+                log::warn!("making a banner: {e}");
+                None
+            });
             let _ = this.update(cx, |view, cx| {
-                slot(view).banners.insert(key, made);
+                let made = match banner {
+                    Some(banner) => Made::Ready(banner),
+                    None => Made::Failed(cx.background_executor().now()),
+                };
+                if let Some(oldest) = slot(view).banners.keep(key, made) {
+                    // Given back to GPUI, or the GPU keeps its copy.
+                    cx.drop_image(oldest.picture, None);
+                }
                 cx.notify();
             });
         })
@@ -327,6 +387,46 @@ mod tests {
         let (made, _) = fitted(&file(&strip, ImageFormat::Png), ROOM).unwrap();
         assert_eq!(made.dimensions(), ROOM.all);
         assert!(fitted(b"not a picture", ROOM).is_err());
+    }
+
+    fn key(name: usize) -> Key {
+        (BannerFile::Picked(name.to_string().into()), ROOM)
+    }
+
+    fn ready() -> Made<Banner> {
+        let picture = render_image(vec![Frame::new(RgbaImage::new(1, 1))]);
+        Made::Ready(Banner {
+            picture: Arc::new(picture),
+            fit: Fit::Filled,
+        })
+    }
+
+    #[test]
+    fn the_last_banners_are_kept_and_the_oldest_goes() {
+        let mut banners = Banners::default();
+        banners.keep(key(1000), Made::Loading);
+        for n in 0..KEPT {
+            assert!(banners.keep(key(n), ready()).is_none(), "{n}");
+        }
+        assert!(banners.keep(key(KEPT), ready()).is_some(), "one too many");
+        assert!(banners.get(&key(0)).is_none(), "the oldest");
+        assert!(banners.get(&key(1)).is_some());
+        assert!(banners.get(&key(1000)).is_some(), "still on its way");
+        assert!(banners.keep(key(1000), ready()).is_some());
+        assert!(banners.get(&key(1)).is_none());
+    }
+
+    #[test]
+    fn a_failed_banner_is_left_alone_for_a_minute() {
+        let start = Instant::now();
+        let mut banners = Banners::default();
+        banners.keep(key(1), Made::Failed(start));
+        banners.keep(key(2), ready());
+        banners.forget_failed(start + Duration::from_secs(59));
+        assert!(banners.get(&key(1)).is_some(), "tried a moment ago");
+        banners.forget_failed(start + Duration::from_secs(60));
+        assert!(banners.get(&key(1)).is_none(), "to be tried again");
+        assert!(banners.get(&key(2)).is_some());
     }
 
     #[test]

@@ -119,6 +119,9 @@ impl Shell {
             &t,
         );
         let pill = div()
+            .debug_selector(|| "user-bar".to_owned())
+            .relative()
+            .child(self.profile_card.watch_bar())
             .flex()
             .items_center()
             .gap(Theme::space(1))
@@ -202,7 +205,7 @@ impl Shell {
             Some(_) => Some(voice),
             None => crate::avatar::presence_ring(shown, &t),
         };
-        crate::avatar::ringed(picture, AVATAR.px(), ring, None).when_some(level, |d, level| {
+        crate::avatar::ringed(picture, AVATAR.px(), ring).when_some(level, |d, level| {
             d.shadow(vec![crate::voice::speaking_glow(level, voice)])
         })
     }
@@ -655,7 +658,7 @@ mod tests {
                 ring_label: "Online. Choose a status".into(),
                 interactive: true,
             };
-            let ringed = crate::avatar::ringed(picture, AVATAR.px(), Some(t.colors.success), None);
+            let ringed = crate::avatar::ringed(picture, AVATAR.px(), Some(t.colors.success));
             div()
                 .w(px(240.0))
                 .child(pill_face(face, ringed, |_, _, _| {}, |_, _, _| {}, &t))

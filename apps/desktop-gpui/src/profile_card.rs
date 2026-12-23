@@ -45,6 +45,7 @@ use crate::theme::Theme;
 use crate::ui::button::{ghost_button, ink_button, secondary_button};
 use crate::ui::focus::reachable;
 use crate::ui::icon_button::IconButton;
+use crate::ui::steady::Steady;
 
 /// How wide a card is.
 pub const WIDTH: f32 = 340.0;
@@ -82,6 +83,8 @@ pub struct CardContent {
     pub in_common_open: bool,
     /// The voice room they're in, while they're in one you can open.
     pub room: Option<Room>,
+    /// Since when its Join shows.
+    pub join: Steady,
     pub actions: Vec<CardAction>,
     /// What the Call button says ([`model::call_label`]).
     pub call_label: String,
@@ -113,6 +116,7 @@ pub fn card(content: CardContent, focus: &FocusHandle, on: OnAction, t: &Theme) 
     let (ahead, back) = (focus.clone(), focus.clone());
     div()
         .id("profile-card")
+        .debug_selector(|| "profile-card".to_owned())
         .key_context(form::KEY_CONTEXT)
         .track_focus(focus)
         .on_action(move |_: &FocusNextField, window, cx| {
@@ -147,7 +151,10 @@ pub fn card(content: CardContent, focus: &FocusHandle, on: OnAction, t: &Theme) 
                 .flex_col()
                 .gap(Theme::space(3))
                 .child(who(&content, t))
-                .children((content.room.clone()).map(|room| room::room_row(room, on.clone(), t)))
+                .children(
+                    (content.room.clone())
+                        .map(|room| room::room_row(room, content.join.clone(), on.clone(), t)),
+                )
                 .children(bio(&content.bio, t))
                 .children(roles(&content, on.clone(), t))
                 .children(facts::facts(&content, on.clone(), t))
@@ -200,6 +207,8 @@ fn roles(content: &CardContent, on: OnAction, t: &Theme) -> Option<Div> {
         ghost_button("card-set-roles", "Roles…", t)
             .aria_label(SharedString::from(format!("Set roles for {name}")))
             .aria_expanded(content.setting_roles.is_some())
+            // First in its line, its words start where the rest of the card's do.
+            .when(looks.is_empty(), |d| d.ml(-Theme::space(3) - px(1.0)))
             .debug_selector(|| format!("{:?}", CardAction::SetRoles))
             .on_click(move |click, window, cx| on(CardAction::SetRoles, click, window, cx))
     });
@@ -245,7 +254,7 @@ fn roles(content: &CardContent, on: OnAction, t: &Theme) -> Option<Div> {
 }
 
 /// The name a card goes by: the display name, or the username if there's none.
-fn shown_name(user: &UserDto) -> String {
+pub fn shown_name(user: &UserDto) -> String {
     match user.display_name.is_empty() {
         true => user.username.clone(),
         false => user.display_name.clone(),
@@ -268,7 +277,7 @@ fn picture(content: &CardContent, t: &Theme) -> Stateful<Div> {
         .role(Role::Image)
         .aria_label(SharedString::from(name))
         .flex_none()
-        .child(avatar::ringed(face, PICTURE, ring, None))
+        .child(avatar::ringed(face, PICTURE, ring))
 }
 
 /// The bio, if they wrote one; "Loading…" until it's here; why it isn't, if it failed.
@@ -348,6 +357,7 @@ fn buttons(content: &CardContent, on: OnAction, t: &Theme) -> Div {
             // Those of the room, the facts, the friend request and the roles, not buttons
             // in this row.
             CardAction::JoinVoice
+            | CardAction::GoToRoom
             | CardAction::ShowInCommon
             | CardAction::Friend(_)
             | CardAction::ExplainRole(_)
@@ -412,7 +422,13 @@ mod tests {
             serde_json::from_value(seat).expect("a seat")
         };
         let seats = [seat(person.id), seat(UserId::new()), seat(UserId::new())];
-        Room::new("lounge".into(), &seats, person.id, UserId::new())
+        Room::new(
+            "lounge".into(),
+            &seats,
+            person.id,
+            UserId::new(),
+            Some("Join"),
+        )
     }
 
     /// What a test card shows.
@@ -459,6 +475,7 @@ mod tests {
 
     struct Card {
         shown: Shown,
+        join: Steady,
         heard: Rc<RefCell<Vec<CardAction>>>,
         focus: FocusHandle,
     }
@@ -477,6 +494,7 @@ mod tests {
                 in_common: shown.in_common,
                 in_common_open: shown.in_common_open,
                 room: shown.room,
+                join: self.join.clone(),
                 actions: shown.actions,
                 call_label: "Call Alice".into(),
                 extras: shown.extras,
@@ -505,6 +523,7 @@ mod tests {
         let log = heard.clone();
         let (view, cx) = cx.add_window_view(move |_, cx| Card {
             shown,
+            join: Steady::default(),
             heard: log,
             focus: cx.focus_handle(),
         });
@@ -590,6 +609,10 @@ mod tests {
         let room = "In lounge. Sharing a screen, with 2 others";
         assert_eq!(tree.buttons_in(room), ["Join lounge"]);
         press(cx, CardAction::JoinVoice);
+        assert!(heard.borrow().is_empty(), "it has only just turned up");
+        cx.executor()
+            .advance_clock(std::time::Duration::from_secs(1));
+        press(cx, CardAction::JoinVoice);
         assert_eq!(*heard.borrow(), [CardAction::JoinVoice]);
     }
 
@@ -636,7 +659,7 @@ mod tests {
                 extras: CardExtras {
                     sentence: Some(Sentence {
                         text: "M".repeat(80),
-                        until: Some("until 24 Dec, 09:00".into()),
+                        end: Some(" until 24 Dec, 09:00".into()),
                     }),
                     ..here()
                 },
@@ -687,7 +710,7 @@ mod tests {
             extras: CardExtras {
                 sentence: Some(Sentence {
                     text: "🎨 Painting the boat".into(),
-                    until: Some("until 17:00".into()),
+                    end: Some(" until 17:00".into()),
                 }),
                 ..CardExtras::default()
             },
@@ -938,6 +961,10 @@ mod tests {
         };
         let (cx, heard) = draw(cx, shown);
         assert_eq!(button_names(cx)[0], "Set roles for Alice");
+        let edge = cx.debug_bounds("card-name").expect("drawn").left();
+        let button = cx.debug_bounds("SetRoles").expect("drawn").left();
+        let words = button + Theme::space(3) + px(1.0);
+        assert_eq!(words, edge, "in line with the rest");
         press(cx, CardAction::SetRoles);
         assert_eq!(*heard.borrow(), [CardAction::SetRoles]);
     }

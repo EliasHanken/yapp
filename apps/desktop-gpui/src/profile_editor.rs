@@ -14,6 +14,7 @@ mod changes;
 mod extras;
 
 use std::collections::HashMap;
+use std::path::PathBuf;
 
 use changes::{Changed, ImageChange, Shown, StatusChange};
 use gpui::{
@@ -467,7 +468,7 @@ impl ProfileEditor {
         let typed = self.status.read(cx).text().trim();
         let ends = changes::clear_at(self.status_end, self.saved_status.as_ref(), now);
         let shows = self.has_extras() && !typed.is_empty();
-        shows.then(|| Sentence::new(typed.to_owned(), ends, now))
+        shows.then(|| Sentence::new(typed.to_owned(), ends, false, now))
     }
 
     fn pick_colour(&mut self, colour: Option<ProfileColour>, cx: &mut Context<Self>) {
@@ -525,7 +526,7 @@ impl ProfileEditor {
         cx.notify();
     }
 
-    /// Ask for an image, then show it on the card, waiting for Save.
+    /// Ask for an image, then [try](Self::picked) it.
     fn pick_image(&mut self, which: ProfileImage, cx: &mut Context<Self>) {
         if self.busy {
             return;
@@ -543,8 +544,22 @@ impl ProfileEditor {
             let Some(path) = paths.into_iter().next() else {
                 return;
             };
-            let _ = this.update(cx, |this, cx| {
-                this.stage(which, Some(ImageChange::Set(path)), cx)
+            let _ = this.update(cx, |this, cx| this.picked(which, path, cx));
+        })
+        .detach();
+    }
+
+    /// Show the image at `path` on the card, waiting for Save, or say why it can't be.
+    fn picked(&mut self, which: ProfileImage, path: PathBuf, cx: &mut Context<Self>) {
+        let tried = self.rt.spawn(avatar::refusal(path.clone(), which));
+        cx.spawn(async move |this, cx| {
+            let refusal = tried.await.unwrap_or_else(|e| Some(e.to_string()));
+            let _ = this.update(cx, |this, cx| match refusal {
+                None => this.stage(which, Some(ImageChange::Set(path)), cx),
+                Some(why) => {
+                    this.result = Some(Err(why));
+                    cx.notify();
+                }
             });
         })
         .detach();
@@ -769,7 +784,7 @@ impl ProfileEditor {
             .hover(|s| s.opacity(0.9))
             .focus_visible(|s| s.border_color(c.focus_ring))
             .on_click(pick(ProfileImage::Avatar))
-            .child(avatar::ringed(face, PICTURE, ring, None))
+            .child(avatar::ringed(face, PICTURE, ring))
             .child(
                 div()
                     .absolute()
@@ -1219,6 +1234,51 @@ mod tests {
         });
         type_name(&view, cx, "Ada L.");
         assert!(has_label(cx, "You changed your banner and name"));
+    }
+
+    #[gpui::test]
+    fn a_picture_nobody_would_see_is_refused_where_its_picked(cx: &mut TestAppContext) {
+        use crate::avatar::rendition::tests::{png, png_claiming};
+        let (view, cx, rt) = editor(cx, false);
+        // The runtime is driven here, so let the profile it asked for fail first.
+        assert!(form::testing::run_jobs_until(&rt, cx, |cx| {
+            cx.update(|_, cx| matches!(view.read(cx).profile, Remote::Failed(_)))
+        }));
+        cx.update(|_, cx| view.update(cx, |e, cx| e.pretend_saved(saved(), cx)));
+        let dir = tempfile::tempdir().unwrap();
+        let file = |name: &str, bytes: Vec<u8>| {
+            let path = dir.path().join(name);
+            std::fs::write(&path, bytes).unwrap();
+            path
+        };
+        let small = png(&image::RgbaImage::new(30, 20));
+        let (small, large) = (
+            file("small", small),
+            file("large", png_claiming(6000, 6000)),
+        );
+        // Picks it, and waits until it's on the card or refused.
+        let pick = |cx: &mut VisualTestContext, which, path: &PathBuf| {
+            cx.update(|_, cx| view.update(cx, |e, cx| e.picked(which, path.clone(), cx)));
+            assert!(form::testing::run_jobs_until(&rt, cx, |cx| {
+                cx.update(|_, cx| {
+                    let e = view.read(cx);
+                    e.result.is_some() || e.changed(cx).any()
+                })
+            }));
+            cx.run_until_parked();
+            cx.update(|_, cx| view.read(cx).result.clone())
+        };
+        for which in [ProfileImage::Banner, ProfileImage::Avatar] {
+            let refused = pick(cx, which, &large).expect("an answer");
+            let why = refused.expect_err("refused");
+            assert!(why.contains("36 megapixels"), "{why}");
+            assert!(has_label(cx, &why), "in words on the page");
+            assert!(!has_label(cx, "Save"), "{which:?}: nothing to save");
+            cx.update(|_, cx| view.update(cx, |e, _| e.result = None));
+            assert_eq!(pick(cx, which, &small), None);
+            assert!(has_label(cx, "Save"), "{which:?}");
+            cx.update(|_, cx| view.update(cx, |e, cx| e.undo(cx)));
+        }
     }
 
     #[gpui::test]

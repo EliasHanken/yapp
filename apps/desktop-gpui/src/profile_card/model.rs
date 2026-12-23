@@ -5,6 +5,7 @@
 
 use gpui::{Anchor, Pixels, Point, point, px};
 use time::OffsetDateTime;
+use yapp_client_core::ClientError;
 use yapp_client_core::friends::FriendState;
 use yapp_domain::{ProfileColour, UserId};
 use yapp_protocol::http::ProfileDto;
@@ -21,8 +22,10 @@ pub enum CardAction {
     EditProfile,
     /// Open the one-to-one conversation with them, starting it if there is none.
     Message,
-    /// Open the voice room they're in, as its row in the sidebar does.
+    /// Join the voice room they're in, leaving the one you're in.
     JoinVoice,
+    /// Your own card: open the voice room you're in, as its row in the sidebar does.
+    GoToRoom,
     /// Start a call in that conversation (it rings them).
     Call,
     /// Their menu: the everyday actions the card has no button for.
@@ -89,23 +92,26 @@ pub struct CardExtras {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Sentence {
     pub text: String,
-    /// "until 17:00", when it ends and doesn't say so itself.
-    pub until: Option<String>,
+    /// What follows it when it ends: " until 17:00" ([`until_words`]).
+    pub end: Option<String>,
 }
 
 impl Sentence {
-    /// `text`, going at `clear_at` if it does, as it reads at `now`.
-    pub fn new(text: String, clear_at: Option<OffsetDateTime>, now: OffsetDateTime) -> Self {
-        let until = clear_at.and_then(|at| until_words(&text, at, now));
-        Sentence { text, until }
+    /// `text`, going at `clear_at` if it does, as it reads at `now`; beside the clock of
+    /// someone `elsewhere`, whose hours aren't yours.
+    pub fn new(
+        text: String,
+        clear_at: Option<OffsetDateTime>,
+        elsewhere: bool,
+        now: OffsetDateTime,
+    ) -> Self {
+        let end = clear_at.and_then(|at| until_words(&text, at, elsewhere, now));
+        Sentence { text, end }
     }
 
     /// All of it on one line: "Painting the boat until 17:00".
     pub fn line(&self) -> String {
-        match &self.until {
-            Some(until) => format!("{} {until}", self.text),
-            None => self.text.clone(),
-        }
+        format!("{}{}", self.text, self.end.as_deref().unwrap_or_default())
     }
 }
 
@@ -119,23 +125,25 @@ pub struct LocalTime {
 }
 
 /// The extras for `name`'s card at `now`: from their `profile` once it's here and their
-/// live `sentence`; nothing unless the server `has_feature`.
+/// live `sentence`; nothing unless the server `has_feature`. `mine` is your own offset
+/// from UTC, or `None` on your own card, which shows no clock.
 pub fn extras(
     has_feature: bool,
     name: &str,
     profile: Option<&ProfileDto>,
     sentence: Option<&StatusTextDto>,
+    mine: Option<i16>,
     now: OffsetDateTime,
 ) -> CardExtras {
     if !has_feature {
         return CardExtras::default();
     }
+    let theirs = profile.and_then(|p| p.utc_offset_minutes);
+    let elsewhere = mine.is_some() && theirs.is_some() && mine != theirs;
     CardExtras {
-        sentence: sentence.map(|s| Sentence::new(s.text.clone(), s.clear_at, now)),
+        sentence: sentence.map(|s| Sentence::new(s.text.clone(), s.clear_at, elsewhere, now)),
         colour: profile.and_then(|p| p.colour),
-        local_time: profile
-            .and_then(|p| p.utc_offset_minutes)
-            .map(|offset| local_time(name, offset, now)),
+        local_time: theirs.map(|offset| local_time(name, offset, now)),
     }
 }
 
@@ -149,6 +157,22 @@ pub fn local_time(name: &str, utc_offset_minutes: i16, now: OffsetDateTime) -> L
         name => format!("{clock} where {name} is"),
     };
     LocalTime { clock, said }
+}
+
+/// What a card knows of someone after `answer`, asked while it knew `before`. No answer
+/// leaves what's there, unless it's that there's nothing for you to see any more.
+pub fn answered(
+    before: &Fetched<ProfileDto>,
+    answer: Result<ProfileDto, ClientError>,
+) -> Fetched<ProfileDto> {
+    match (before, answer) {
+        (_, Ok(profile)) => Fetched::Ready(profile),
+        (Fetched::Ready(_), Err(e)) if !matches!(e, ClientError::NotFound) => {
+            log::warn!("fetching a profile again: {e}");
+            before.clone()
+        }
+        (_, Err(e)) => Fetched::Failed(e.to_string()),
+    }
 }
 
 /// How many workspaces you share, for the card.
@@ -217,7 +241,8 @@ pub fn in_common_line(names: &[String]) -> String {
 /// What opened a card, which decides where it floats.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Opener {
-    /// Your profile bar at the bottom of the sidebar: the card rises above it.
+    /// Your profile bar at the bottom of the sidebar: the card rises above it, wherever on
+    /// it you pressed.
     ProfileBar,
     /// A person in the Details panel at the window's right: the card sits to its left.
     DetailsPanel,
@@ -299,6 +324,7 @@ mod tests {
             CardAction::EditProfile,
             CardAction::Message,
             CardAction::JoinVoice,
+            CardAction::GoToRoom,
             CardAction::Call,
         ] {
             assert!(action.closes_card(), "{action:?} goes somewhere else");
@@ -361,7 +387,7 @@ mod tests {
     fn a_sentence_says_when_it_ends_once() {
         let now = OffsetDateTime::now_utc();
         let at = now + time::Duration::hours(2);
-        let ends = |text: &str, at| Sentence::new(text.to_owned(), at, now).line();
+        let ends = |text: &str, at| Sentence::new(text.to_owned(), at, false, now).line();
         assert_eq!(ends("Lunch", None), "Lunch");
         let lunch = ends("Lunch", Some(at));
         assert!(lunch.starts_with("Lunch until "), "{lunch}");
@@ -389,9 +415,9 @@ mod tests {
             text: "On a train".into(),
             clear_at: None,
         };
-        let on_a_train = Some(Sentence::new("On a train".into(), None, now));
+        let on_a_train = Some(Sentence::new("On a train".into(), None, false, now));
         assert_eq!(
-            extras(true, "Markus", Some(&p), Some(&sentence), now),
+            extras(true, "Markus", Some(&p), Some(&sentence), Some(60), now),
             CardExtras {
                 sentence: on_a_train.clone(),
                 colour: Some(ProfileColour::Teal),
@@ -399,25 +425,64 @@ mod tests {
             }
         );
         assert_eq!(
-            extras(false, "Markus", Some(&p), Some(&sentence), now),
+            extras(false, "Markus", Some(&p), Some(&sentence), Some(60), now),
             CardExtras::default(),
             "nothing extra without the feature"
         );
         let mut private = p.clone();
         private.utc_offset_minutes = None;
         assert_eq!(
-            extras(true, "Markus", Some(&private), None, now).local_time,
+            extras(true, "Markus", Some(&private), None, Some(60), now).local_time,
             None,
             "no clock unless they share their time"
         );
         assert_eq!(
-            extras(true, "Markus", None, Some(&sentence), now),
+            extras(true, "Markus", None, Some(&sentence), Some(60), now),
             CardExtras {
                 sentence: on_a_train,
                 ..CardExtras::default()
             },
             "the sentence shows before the profile arrives"
         );
+    }
+
+    #[test]
+    fn an_end_beside_their_clock_is_yours_when_the_clocks_differ() {
+        let now = OffsetDateTime::now_utc();
+        let p = profile();
+        let lunch = StatusTextDto {
+            text: "Lunch".into(),
+            clear_at: Some(now + time::Duration::hours(2)),
+        };
+        let line = |profile: Option<&ProfileDto>, mine| {
+            let shown = extras(true, "Markus", profile, Some(&lunch), mine, now);
+            shown.sentence.expect("a sentence").line()
+        };
+        assert!(line(Some(&p), Some(-300)).ends_with(" your time"));
+        assert!(!line(Some(&p), Some(60)).contains("your"), "the same clock");
+        assert!(!line(Some(&p), None).contains("your"), "your own card");
+        assert!(
+            !line(None, Some(-300)).contains("your"),
+            "no clock beside it"
+        );
+    }
+
+    #[test]
+    fn a_card_keeps_what_it_knows_when_no_answer_comes() {
+        let ready = Fetched::Ready(profile());
+        let offline = || Err(ClientError::Network("offline".into()));
+        let said = |before: &Fetched<ProfileDto>, answer| match answered(before, answer) {
+            Fetched::Ready(p) => p.bio,
+            Fetched::Failed(why) => why,
+            Fetched::Loading => "loading".into(),
+        };
+        assert_eq!(said(&ready, offline()), "", "as it was");
+        assert_eq!(said(&Fetched::Loading, offline()), "offline");
+        let mut newer = profile();
+        newer.bio = "New".into();
+        assert_eq!(said(&ready, Ok(newer)), "New");
+        let gone = said(&ready, Err(ClientError::NotFound));
+        assert!(gone.contains("no longer"), "{gone}");
     }
 
     #[test]

@@ -13,6 +13,7 @@ use super::{CardAction, OnAction};
 use crate::icons::{Icon, icon};
 use crate::theme::Theme;
 use crate::ui::button::secondary_button;
+use crate::ui::steady::Steady;
 
 /// A room, as `person`'s card tells `viewer` about it.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -26,15 +27,22 @@ pub struct Room {
 /// The way into a room.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Door {
-    /// To theirs, where you aren't.
-    Join,
+    /// Into theirs, by a button that says this ([`join_word`](crate::room_row::join_word)).
+    Join(&'static str),
     /// Back to your own.
     GoThere,
 }
 
 impl Room {
-    /// The room called `name` with these `seats` taken, one of them by `person`.
-    pub fn new(name: String, seats: &[VoiceStateDto], person: UserId, viewer: UserId) -> Self {
+    /// The room called `name` with these `seats` taken, one of them by `person`. `join` is
+    /// what Join says where `viewer` may.
+    pub fn new(
+        name: String,
+        seats: &[VoiceStateDto],
+        person: UserId,
+        viewer: UserId,
+        join: Option<&'static str>,
+    ) -> Self {
         let yours = person == viewer;
         let with_you = !yours && seats.iter().any(|seat| seat.user_id == viewer);
         let others = seats
@@ -45,10 +53,9 @@ impl Room {
         Room {
             name,
             detail: detail(theirs.and_then(sharing), company(with_you, others)),
-            door: match (yours, with_you) {
-                (true, _) => Some(Door::GoThere),
-                (false, true) => None,
-                (false, false) => Some(Door::Join),
+            door: match yours {
+                true => Some(Door::GoThere),
+                false => join.map(Door::Join),
             },
         }
     }
@@ -87,8 +94,9 @@ fn detail(sharing: Option<&str>, company: Option<String>) -> Option<String> {
     Some(format!("{}{rest}", first.to_uppercase()))
 }
 
-/// `room` on a soft green, with its button.
-pub fn room_row(room: Room, on: OnAction, t: &Theme) -> Stateful<Div> {
+/// `room` on a soft green, with its button. Join opens your microphone, and their room can
+/// turn up under the pointer, so a press on it counts only when it was meant (`steady`).
+pub fn room_row(room: Room, steady: Steady, on: OnAction, t: &Theme) -> Stateful<Div> {
     let c = t.colors;
     let place = format!("In {}", room.name);
     let said = match &room.detail {
@@ -96,19 +104,29 @@ pub fn room_row(room: Room, on: OnAction, t: &Theme) -> Stateful<Div> {
         None => place.clone(),
     };
     let button = room.door.map(|door| {
-        let (words, said) = match door {
-            Door::Join => ("Join", format!("Join {}", room.name)),
-            Door::GoThere => ("Go there", format!("Go to {}", room.name)),
+        let (words, action) = match door {
+            Door::Join(word) => (word, CardAction::JoinVoice),
+            Door::GoThere => ("Go there", CardAction::GoToRoom),
         };
-        secondary_button("card-join-voice", words, t)
+        let said = match words {
+            "Switch" => format!("Switch to {}", room.name),
+            "Go there" => format!("Go to {}", room.name),
+            _ => format!("Join {}", room.name),
+        };
+        steady
+            .watch(secondary_button("card-join-voice", words, t))
             .aria_label(SharedString::from(said))
             .flex_none()
             .px(px(10.0))
             .py(px(4.0))
             .bg(c.panel)
             .text_size(px(t.size.small))
-            .debug_selector(|| format!("{:?}", CardAction::JoinVoice))
-            .on_click(move |click, window, cx| on(CardAction::JoinVoice, click, window, cx))
+            .debug_selector(move || format!("{action:?}"))
+            .on_click(move |click, window, cx| {
+                if action != CardAction::JoinVoice || steady.meant(click) {
+                    on(action, click, window, cx);
+                }
+            })
     });
     let words = div()
         .flex_1()
@@ -159,7 +177,7 @@ mod tests {
     }
 
     fn room(seats: &[VoiceStateDto], person: UserId, viewer: UserId) -> Room {
-        Room::new("lobby".into(), seats, person, viewer)
+        Room::new("lobby".into(), seats, person, viewer, None)
     }
 
     #[test]
@@ -182,16 +200,23 @@ mod tests {
     }
 
     #[test]
-    fn a_room_youre_in_too_says_so_and_has_no_way_in() {
+    fn a_room_youre_in_too_says_so() {
         let (ida, me) = (UserId::new(), UserId::new());
         let mut seats = vec![seat(ida, None), seat(me, None)];
         let both = room(&seats, ida, me);
         assert_eq!(both.detail.as_deref(), Some("With you"));
-        assert_eq!(both.door, None);
         seats.push(seat(UserId::new(), None));
         let three = room(&seats, ida, me);
         assert_eq!(three.detail.as_deref(), Some("With you and 1 other"));
-        assert_eq!(room(&seats[..1], ida, me).door, Some(Door::Join));
+    }
+
+    #[test]
+    fn theres_a_way_in_where_you_may_join() {
+        let (ida, me) = (UserId::new(), UserId::new());
+        let seats = [seat(ida, None)];
+        let door = |join| Room::new("lobby".into(), &seats, ida, me, join).door;
+        assert_eq!(door(Some("Switch")), Some(Door::Join("Switch")));
+        assert_eq!(door(None), None, "you're in it");
     }
 
     #[test]

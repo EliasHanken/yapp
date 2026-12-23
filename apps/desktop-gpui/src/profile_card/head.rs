@@ -145,7 +145,7 @@ fn said(sentence: Sentence, t: &Theme) -> Stateful<Div> {
         color: Some(t.colors.muted),
         ..HighlightStyle::default()
     };
-    let end = (sentence.until.is_some()).then_some((sentence.text.len()..line.len(), quiet));
+    let end = (sentence.end.is_some()).then_some((sentence.text.len()..line.len(), quiet));
     label("card-sentence", line.clone())
         .debug_selector(|| "card-sentence".to_owned())
         .mt(px(7.0))

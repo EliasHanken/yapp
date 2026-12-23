@@ -215,13 +215,13 @@ pub(super) fn centre(picture: &RgbaImage, part: (u32, u32), size: (u32, u32)) ->
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use image::codecs::gif::GifEncoder;
     use image::{Delay, ImageEncoder as _, Rgba};
 
     use super::*;
 
-    fn png(picture: &RgbaImage) -> Vec<u8> {
+    pub(crate) fn png(picture: &RgbaImage) -> Vec<u8> {
         let mut bytes = Vec::new();
         image::codecs::png::PngEncoder::new(&mut bytes)
             .write_image(
@@ -336,7 +336,7 @@ mod tests {
 
     /// A PNG whose header claims `width`×`height` (its pixel data is a 1×1 picture's:
     /// nothing past the header may be decoded).
-    fn png_claiming(width: u32, height: u32) -> Vec<u8> {
+    pub(crate) fn png_claiming(width: u32, height: u32) -> Vec<u8> {
         let mut bytes = png(&RgbaImage::from_pixel(1, 1, Rgba([0, 0, 0, 255])));
         // Signature (8), IHDR length (4) and type (4), then width and height.
         bytes[16..20].copy_from_slice(&width.to_be_bytes());

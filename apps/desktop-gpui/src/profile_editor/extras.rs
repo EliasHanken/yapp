@@ -14,7 +14,7 @@ use super::ProfileEditor;
 use crate::avatar::{self, Paint};
 use crate::form;
 use crate::icons::{Icon, icon};
-use crate::profile_card::{LocalTime, local_time};
+use crate::profile_card::{LocalTime, local_time, shown_name};
 use crate::settings::find::Findable as _;
 use crate::status_sentence;
 use crate::theme::Theme;
@@ -30,12 +30,12 @@ impl ProfileEditor {
         if !self.has_extras() || !self.local_time.unwrap_or(self.saved_local_time) {
             return None;
         }
-        let name = match profile.user.display_name.is_empty() {
-            true => profile.user.username.as_str(),
-            false => profile.user.display_name.as_str(),
-        };
         let offset = yapp_client_core::profile_extras::device_utc_offset();
-        Some(local_time(name, offset.minutes(), now))
+        Some(local_time(
+            &shown_name(&profile.user),
+            offset.minutes(),
+            now,
+        ))
     }
 
     /// Beside the card: your status sentence and when it clears, your colour, and what
@@ -95,7 +95,7 @@ impl ProfileEditor {
             ))
             .children(
                 saved_end
-                    .map(|at| status_sentence::clears_note("profile-status-clears", at, now, &t)),
+                    .map(|at| status_sentence::stays_note("profile-status-stays", at, now, &t)),
             );
         let chosen = self.shown_colour(profile);
         let swatches = std::iter::once(None)

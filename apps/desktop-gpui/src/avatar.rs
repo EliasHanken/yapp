@@ -7,11 +7,11 @@
 
 use std::collections::HashMap;
 use std::sync::Arc;
+use std::time::Instant;
 
 use gpui::{
     AnyElement, Context, Div, FontWeight, Hsla, ImageSource, IntoElement, ObjectFit,
-    ParentElement as _, RenderImage, Styled as _, StyledImage as _, div, hsla, img,
-    prelude::FluentBuilder as _, px, white,
+    ParentElement as _, RenderImage, Styled as _, StyledImage as _, div, hsla, img, px, white,
 };
 use tokio::sync::Semaphore;
 use unicode_segmentation::UnicodeSegmentation as _;
@@ -23,9 +23,11 @@ use crate::theme::Theme;
 use crate::theme::contrast::{Need, legible_on};
 
 mod banner;
+mod picked;
 pub mod rendition;
 
 pub use banner::{Banner, BannerFile, BannerRoom, Fit};
+pub use picked::refusal;
 
 /// Pictures being shrunk at once: an original can be a big photo, so a screen full of
 /// new faces decodes two at a time instead of all together.
@@ -215,11 +217,10 @@ impl Ring {
     }
 }
 
-/// `picture` (`size` across) inside a presence ring of `ring`'s colour. The band between
-/// them is `behind` (the colour the picture should stand apart from, such as a card over
-/// a banner), or see-through with `None`. With no ring it keeps the same footprint, so
-/// nothing moves when a status becomes known.
-pub fn ringed(picture: AnyElement, size: f32, ring: Option<Hsla>, behind: Option<Hsla>) -> Div {
+/// `picture` (`size` across) inside a presence ring of `ring`'s colour, the band between
+/// them see-through. With no ring it keeps the same footprint, so nothing moves when a
+/// status becomes known.
+pub fn ringed(picture: AnyElement, size: f32, ring: Option<Hsla>) -> Div {
     let Ring { gap, width } = Ring::for_size(size);
     // The ring's corners run parallel to the picture's, keeping YAPP's rounded square.
     div()
@@ -228,7 +229,6 @@ pub fn ringed(picture: AnyElement, size: f32, ring: Option<Hsla>, behind: Option
         .border(px(width))
         .border_color(ring.unwrap_or(gpui::transparent_black()))
         .rounded(px(corner(size) + gap + width))
-        .when_some(behind.filter(|_| ring.is_some()), |d, behind| d.bg(behind))
         .child(picture)
 }
 
@@ -236,14 +236,15 @@ pub fn ringed(picture: AnyElement, size: f32, ring: Option<Hsla>, behind: Option
 enum Made<T> {
     Loading,
     Ready(T),
-    Failed,
+    /// It couldn't be, when it was last tried.
+    Failed(Instant),
 }
 
 impl<T: Clone> Made<T> {
     fn ready(&self) -> Option<T> {
         match self {
             Made::Ready(made) => Some(made.clone()),
-            Made::Loading | Made::Failed => None,
+            Made::Loading | Made::Failed(_) => None,
         }
     }
 }
@@ -253,7 +254,7 @@ impl<T: Clone> Made<T> {
 /// ([`set_scale`](Self::set_scale)), and asks it for images.
 pub struct ProfileImages {
     pictures: HashMap<(ProfileImageId, u32), Made<Arc<RenderImage>>>,
-    banners: HashMap<(BannerFile, banner::Pixels), Made<Banner>>,
+    banners: banner::Banners,
     scale: f32,
 }
 
@@ -261,7 +262,7 @@ impl Default for ProfileImages {
     fn default() -> Self {
         Self {
             pictures: HashMap::new(),
-            banners: HashMap::new(),
+            banners: banner::Banners::default(),
             scale: 1.0,
         }
     }
@@ -298,15 +299,15 @@ impl ProfileImages {
         self.pictures.insert(key, Made::Loading);
         let job = rt.spawn(make_picture(client.clone(), id, key.1));
         cx.spawn(async move |this, cx| {
-            let state = match job.await {
-                Ok(Some(image)) => Made::Ready(Arc::new(image)),
-                Ok(None) => Made::Failed,
-                Err(e) => {
-                    log::warn!("making a profile picture: {e}");
-                    Made::Failed
-                }
-            };
+            let image = job.await.unwrap_or_else(|e| {
+                log::warn!("making a profile picture: {e}");
+                None
+            });
             let _ = this.update(cx, |view, cx| {
+                let state = match image {
+                    Some(image) => Made::Ready(Arc::new(image)),
+                    None => Made::Failed(cx.background_executor().now()),
+                };
                 slot(view).pictures.insert(key, state);
                 cx.notify();
             });
