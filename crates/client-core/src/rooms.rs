@@ -9,7 +9,7 @@ use std::sync::Mutex;
 use std::sync::atomic::Ordering;
 
 use reqwest::Method;
-use yapp_domain::{ChannelId, WorkspaceId};
+use yapp_domain::{ChannelId, Power, WorkspaceId};
 use yapp_protocol::http::{ListWorkspacesResponse, RenameChannelRequest};
 use yapp_protocol::rooms::{
     RoomDto, RoomSettingsDto, StartRoomRequest, StartRoomResponse, UpdateRoomSettingsRequest,
@@ -88,7 +88,12 @@ impl ClientHandle {
 
     /// Whether `workspace` lets you make a room, whether or not you have one now.
     pub fn may_start_rooms(&self, workspace: WorkspaceId) -> bool {
-        self.server_has_rooms() && self.shared.rooms.lock().may_start.contains(&workspace)
+        // Trying out a role, it's known only of those who host rooms: whether every member
+        // may is for the server to say.
+        let trying = self.shared.api.trying_out().standing_in(workspace);
+        trying.is_none_or(|standing| standing.may(Power::EndRooms))
+            && self.server_has_rooms()
+            && self.shared.rooms.lock().may_start.contains(&workspace)
     }
 
     /// Make a voice room in `workspace` that ends once everyone has left, `private` to the

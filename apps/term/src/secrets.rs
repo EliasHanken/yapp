@@ -5,14 +5,14 @@
 //! Most shapes are known by how they begin, and are hidden from there on however short they
 //! still are. So while a key is typed or printed, viewers see that beginning (`ghp_`,
 //! `MY_TOKEN=`) and nothing after it. The exceptions, where a beginning alone means little:
-//! up to three characters after `ASIA`; after `://name:` up to five digits, which are mostly
+//! up to three characters after `ASIA`, nine after `npm_` and twelve after `hf_`; after `://name:` up to five digits, which are mostly
 //! a port, and what begins like a place to fill in, until an `@` comes; and a line that is
 //! one long word, until it is long.
 
 use std::ops::Range;
 
 /// How a token begins, and how many characters after that make it one.
-const TOKENS: [(&str, usize); 25] = [
+const TOKENS: [(&str, usize); 32] = [
     // GitHub
     ("ghp_", 1),
     ("gho_", 1),
@@ -38,6 +38,17 @@ const TOKENS: [(&str, usize); 25] = [
     ("rk_live_", 1),
     ("rk_test_", 1),
     ("whsec_", 1),
+    // Anthropic and OpenAI
+    ("sk-ant-", 1),
+    ("sk-proj-", 1),
+    ("sk-svcacct-", 1),
+    ("sk-admin-", 1),
+    // GitLab
+    ("glpat-", 1),
+    // npm and Hugging Face. Names begin so too, which are of shorter words:
+    // `npm_config_cache`, `hf_hub_download`
+    ("npm_", 10),
+    ("hf_", 13),
     // JWT: the beginning of any JSON object in base64
     ("eyJ", 1),
     // AWS
@@ -196,7 +207,7 @@ impl Part<'_> {
         let mut at = from;
         while at < text.len() {
             let hides = match text[at] {
-                'g' | 'x' | 's' | 'r' | 'w' | 'e' | 'A' => token(text, at),
+                'g' | 'x' | 's' | 'r' | 'w' | 'e' | 'n' | 'h' | 'A' => token(text, at),
                 '=' => self.value(at),
                 ':' => self.password(at).or_else(|| self.value(at)),
                 '-' => {
@@ -535,6 +546,7 @@ fn token(text: &[char], at: usize) -> Option<Range<usize>> {
     let body = at + begin.len();
     let is = |c: &char| match text[at] {
         'A' => c.is_ascii_uppercase() || c.is_ascii_digit(),
+        'n' | 'h' => c.is_ascii_alphanumeric(),
         _ => c.is_ascii_alphanumeric() || *c == '_' || *c == '-',
     };
     let has = text[body..].iter().take(*least).filter(|c| is(c)).count();
@@ -684,6 +696,17 @@ mod tests {
             ("sk~_live_a1 rk~_test_b2 whs~ec_c3", "# # #"),
             ("Bearer ey~J0.eyJ1.s-_g", "Bearer #"),
             ("id AK~IAQ", "id #"),
+            (
+                "Authorization: Bearer sk~-ant-api03-a_B",
+                "Authorization: Bearer #",
+            ),
+            ("sk~-proj-a1 sk~-svcacct-b2 sk~-admin-c3", "# # #"),
+            ("gl~pat-a1_B-2", "#"),
+            (
+                "//npm.example/:_auth=np~m_a1B2c3D4e5",
+                "//npm.example/:_auth=#",
+            ),
+            ("np~m_a1B2c3D4e5 h~f_aBcDeFgHiJkLm", "# #"),
             ("id AS~IAQWER", "id #"),
             ("$ MY_TOKEN=abc ls", "$ MY_TOKEN=# ls"),
             ("$ X_KEY='a b' ls", "$ X_KEY=# ls"),
@@ -832,6 +855,9 @@ mod tests {
             "task_test_one risk_live_two",
             "KeyJson and heyJude",
             "ASIAN MAKIAGE ASIA",
+            "npm_config_cache=/x npm_lifecycle_event npm_package_name=y",
+            "hf_hub_download(x) hf_transfer hf_tokenizer",
+            "risk-ant-hill task-proj-one sk-learn glpat- alone",
             "xoxo, x",
             "MY_TOKEN= ",
             "primary_key: true, password: String",

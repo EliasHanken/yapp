@@ -1,9 +1,9 @@
 //! Refuses to build against a libwebrtc that scripts/libwebrtc.sh didn't check.
 //!
 //! The `livekit` crate links the prebuilt libwebrtc in `LK_CUSTOM_WEBRTC`
-//! (.cargo/config.toml). When that folder is missing, its build script downloads the zip
-//! into it without checking a hash. scripts/libwebrtc.sh downloads it, checks it against
-//! scripts/libwebrtc.sha256 and leaves a `.sha256` stamp; without a stamp that matches the
+//! (.cargo/config.toml). Upstream's build script downloads a missing one without checking a
+//! hash; ours stops instead (third_party/README.md). scripts/libwebrtc.sh downloads it,
+//! checks it against scripts/libwebrtc.sha256 and leaves a `.sha256` stamp; without a stamp that matches the
 //! table, this fails the build, so nothing unchecked is ever linked into the app.
 //!
 //! It also looks for the Opus functions that voice messages call in there

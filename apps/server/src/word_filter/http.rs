@@ -5,7 +5,7 @@ use axum::Json;
 use axum::extract::rejection::JsonRejection;
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
-use yapp_domain::{Power, Role, UserId, WorkspaceId};
+use yapp_domain::{Power, WorkspaceId};
 use yapp_protocol::gateway::ServerFrame;
 use yapp_protocol::peace::{
     AddWordFilterRequest, FilterNoteRequest, HeldResponse, WordFilterEntryDto, WordFilterResponse,
@@ -17,6 +17,7 @@ use crate::auth::AuthedSession;
 use crate::error::AppError;
 use crate::http::{json_error, parse_id};
 use crate::hub::Audience;
+use crate::standing;
 
 /// `GET /v1/workspaces/{id}/word-filter`.
 pub async fn word_filter(
@@ -140,20 +141,14 @@ pub(crate) fn held_changed_soon(state: &AppState, channel: yapp_domain::ChannelI
 /// Tell those who work on held messages in `workspace` (on `moderation.v1`) that the
 /// list changed: ask again.
 pub(crate) async fn held_changed(state: &AppState, workspace: WorkspaceId) -> Result<(), AppError> {
-    let members: Vec<(uuid::Uuid, String)> =
-        sqlx::query_as("SELECT user_id, role FROM memberships WHERE workspace_id = $1")
-            .bind(workspace.as_uuid())
-            .fetch_all(&state.pool)
-            .await?;
+    let workers = standing::holders(&state.pool, workspace, Power::WorkReports).await?;
     let frame = ServerFrame::HeldChanged {
         workspace_id: workspace,
     };
-    for (user, role) in members {
-        if Role::parse(&role).is_some_and(|r| r.may(Power::WorkReports)) {
-            state
-                .hub
-                .send_to_user_as(UserId::from_uuid(user), &frame, Audience::Moderation);
-        }
+    for (user, _) in workers {
+        state
+            .hub
+            .send_to_user_as(user, &frame, Audience::Moderation);
     }
     Ok(())
 }

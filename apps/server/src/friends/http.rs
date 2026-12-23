@@ -20,7 +20,7 @@ use crate::error::AppError;
 use crate::features::ClientFeatures;
 use crate::http::{json_error, parse_id};
 
-fn require(features: ClientFeatures) -> Result<(), AppError> {
+pub(super) fn require(features: ClientFeatures) -> Result<(), AppError> {
     match features.friends {
         true => Ok(()),
         false => Err(AppError::UnknownEndpoint),

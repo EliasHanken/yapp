@@ -82,6 +82,26 @@ mod tests {
         (e.width, e.height)
     }
 
+    /// AV1 and VP9 are left out of the app on Windows and Linux for its size
+    /// (third_party/README.md). On macOS libwebrtc's own Objective-C classes name them, so
+    /// they stay.
+    #[test]
+    fn only_the_codecs_in_use_are_offered_to_receive() {
+        use livekit::webrtc::{MediaType, peer_connection_factory::PeerConnectionFactory};
+        let can_receive =
+            PeerConnectionFactory::default().get_rtp_receiver_capabilities(MediaType::Video);
+        let has = |codec: &str| {
+            can_receive
+                .codecs
+                .iter()
+                .any(|c| c.mime_type.eq_ignore_ascii_case(codec))
+        };
+        assert!(has("video/VP8"), "what the SDK falls back to");
+        for left_out in ["video/AV1", "video/VP9"] {
+            assert_eq!(has(left_out), cfg!(target_os = "macos"), "{left_out}");
+        }
+    }
+
     #[test]
     fn a_1080p_source_is_sent_as_it_is_at_up_to_60_fps() {
         let e = screen_encoding(1920, 1080);

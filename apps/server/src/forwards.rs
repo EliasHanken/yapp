@@ -2,7 +2,7 @@
 //! stickers, posted as the forwarder's own where they can post, marked as forwarded. It
 //! needs read access to the original and post access where it goes; anyone lacking
 //! either learns only `not_found`. The mark names the source channel only if everyone
-//! who can read the copy can read the source too, and keeps no link or id to it, so the
+//! who can read the copy may know of the source too, and keeps no link or id to it, so the
 //! copy shows its readers nothing they couldn't see anyway.
 
 use sqlx::PgConnection;
@@ -12,7 +12,7 @@ use yapp_protocol::forward::ForwardedDto;
 use yapp_protocol::http::GifDto;
 
 use crate::app::AppState;
-use crate::authz::{self, readable_predicate};
+use crate::authz::{self, belongs_predicate};
 use crate::chat::{self, Sent};
 use crate::error::AppError;
 use crate::messaging::Content;
@@ -58,7 +58,7 @@ pub async fn forward(
             ));
         }
         let named = match original.place.is_some() {
-            true => readers_can_all_read(&mut conn, to, from).await?,
+            true => all_know_of(&mut conn, to, from).await?,
             false => false,
         };
         (original, named)
@@ -108,11 +108,11 @@ async fn read(
     found.ok_or(AppError::NotFound)
 }
 
-/// Whether everyone who can read `to` now can read `from` too: then naming `from` on a
-/// copy in `to` tells them nothing new. A public channel's readers are its workspace's
-/// members; anywhere else, its own members (more than its readers, if anything, so
-/// this errs towards not naming).
-async fn readers_can_all_read(
+/// Whether everyone in `to` belongs in `from` too: then naming `from` on a copy in `to`
+/// tells them nothing new, not even someone kept out of `from`, who was told where. A
+/// public channel's people are its workspace's members; anywhere else, its own members
+/// (more than its readers, if anything, so this errs towards not naming).
+async fn all_know_of(
     conn: &mut PgConnection,
     to: ChannelId,
     from: ChannelId,
@@ -125,7 +125,7 @@ async fn readers_can_all_read(
            SELECT cm.user_id FROM channels t JOIN channel_members cm ON cm.channel_id = t.id \
            WHERE t.id = $1 AND t.kind <> 'public') \
          SELECT NOT EXISTS (SELECT 1 FROM readers r JOIN channels c ON c.id = $2 WHERE NOT ",
-        readable_predicate!("r.user_id"),
+        belongs_predicate!("r.user_id"),
         ")"
     );
     Ok(sqlx::query_scalar(SQL)

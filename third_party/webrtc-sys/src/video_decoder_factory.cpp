@@ -16,20 +16,13 @@
 
 #include "livekit/video_decoder_factory.h"
 
-#include <modules/video_coding/codecs/av1/av1_svc_config.h>
 #include "api/environment/environment.h"
-#include "api/video_codecs/av1_profile.h"
 #include "api/video_codecs/sdp_video_format.h"
 #include "livekit/objc_video_factory.h"
 #include "media/base/media_constants.h"
 #include "modules/video_coding/codecs/h264/include/h264.h"
 #include "modules/video_coding/codecs/vp8/include/vp8.h"
-#include "modules/video_coding/codecs/vp9/include/vp9.h"
 #include "rtc_base/logging.h"
-
-#if defined(RTC_DAV1D_IN_INTERNAL_DECODER_FACTORY)
-#include "modules/video_coding/codecs/av1/dav1d_decoder.h"  // nogncheck
-#endif
 
 #ifdef WEBRTC_ANDROID
 #include "livekit/android.h"
@@ -101,20 +94,14 @@ std::vector<webrtc::SdpVideoFormat> VideoDecoderFactory::GetSupportedFormats()
                    supported_formats.end());
   }
 
+  // YAPP: no VP9 or AV1 (video_encoder_factory.cpp says why).
   formats.push_back(webrtc::SdpVideoFormat(webrtc::kVp8CodecName));
-  for (const webrtc::SdpVideoFormat& format :
-       webrtc::SupportedVP9DecoderCodecs())
-    formats.push_back(format);
   if (internal_h264_decoder_works_) {
     for (const webrtc::SdpVideoFormat& h264_format :
          webrtc::SupportedH264DecoderCodecs()) {
       formats.push_back(h264_format);
     }
   }
-
-  formats.push_back(webrtc::SdpVideoFormat(
-      webrtc::SdpVideoFormat::AV1Profile0(),
-      webrtc::LibaomAv1EncoderSupportedScalabilityModes()));
   return formats;
 }
 
@@ -166,19 +153,9 @@ std::unique_ptr<webrtc::VideoDecoder> VideoDecoderFactory::Create(
 
   if (absl::EqualsIgnoreCase(format.name, webrtc::kVp8CodecName))
     return webrtc::CreateVp8Decoder(env);
-  if (absl::EqualsIgnoreCase(format.name, webrtc::kVp9CodecName))
-    return webrtc::VP9Decoder::Create();
   if (absl::EqualsIgnoreCase(format.name, webrtc::kH264CodecName) &&
       internal_h264_decoder_works_)
     return webrtc::H264Decoder::Create();
-
-
-#if defined(RTC_DAV1D_IN_INTERNAL_DECODER_FACTORY)
-  if (absl::EqualsIgnoreCase(format.name, webrtc::kAv1CodecName)) {
-    return webrtc::CreateDav1dDecoder();
-  }
-#endif
-
 
   RTC_LOG(LS_ERROR) << "No VideoDecoder found for " << format.name;
   return nullptr;

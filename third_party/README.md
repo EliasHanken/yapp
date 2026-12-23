@@ -53,7 +53,8 @@ webrtc-sys (C++ glue and its cxx bridges):
   outside a call (voice messages): an encoder and a decoder, mono, 48 kHz. It uses only
   libopus's public functions, and no libwebrtc code. Sizes are checked before and after
   each call, failures are thrown, and the state is owned by a `unique_ptr`.
-- `build.rs`, `lib.rs`: the new files.
+- `build.rs`, `lib.rs`: the new files. `build.rs` also stops when there's no libwebrtc,
+  where upstream downloads one without checking it.
 - The audio jitter buffer's tuning (Fast voice slice 4), **off unless
   `YAPP_VOICE_NETEQ_TUNING=1`** is set when the process makes its first factory (read
   once, there): `peer_connection_factory.cpp`'s `YappAudioFieldTrials` then answers
@@ -86,6 +87,14 @@ Nothing changes for code that doesn't use these: an empty slot, or a track witho
 playout processor, leaves audio as it is.
 The jitter buffer trial is the exception when switched on: it applies to every factory,
 so to all received audio.
+
+Left out for the app's size:
+- AV1 and VP9, in `src/video_encoder_factory.cpp` and `src/video_decoder_factory.cpp`.
+  The app sends H.264, and the SDK falls back to VP8. On Windows and Linux nothing else
+  names libaom, dav1d and libvpx's VP9 half, so the linker drops them, and nobody in a
+  call can hand those decoders anything. On macOS libwebrtc's Objective-C classes name
+  them and they stay. To send AV1 one day, take both changes back first, in a version
+  everyone has before anyone sends it.
 
 Fixes to upstream code, to offer to LiveKit each as its own PR:
 - `src/vaapi/h264_encoder_impl.cpp` and `src/nvidia/h264_encoder_impl.cpp` read the

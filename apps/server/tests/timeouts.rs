@@ -445,8 +445,10 @@ async fn a_timed_out_admin_manages_nothing(pool: PgPool) {
     };
     let workspace = |path: &str| format!("/v1/workspaces/{ws}{path}");
     let id = |v: &Value, at: &str| v.pointer(at).unwrap().as_str().unwrap().to_owned();
-    let invite = made(("POST", workspace("/invites"), Json(json!({})))).await;
-    let invite = id(&invite, "/invite/id");
+    // A join link is its maker's to end, so this one is Adam's own.
+    let invite = ("POST", workspace("/invites"), Json(json!({})));
+    let (_, invite) = send(&c, &admin, &invite).await;
+    let invite = id(&serde_json::from_str(&invite).unwrap(), "/invite/id");
     let emoji = id(&made(("PUT", workspace("/emoji/old"), Image)).await, "/id");
     let sticker = made(("POST", workspace("/stickers?name=Old"), Image)).await;
     let sticker = id(&sticker, "/id");

@@ -335,6 +335,7 @@ pub(crate) mod testing {
     //! walk (#177).
 
     use gpui::{FocusHandle, VisualTestContext};
+    use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
     use yapp_client_core::ClientHandle;
     use yapp_domain::UserId;
 
@@ -369,6 +370,65 @@ pub(crate) mod testing {
             .block_on(ClientHandle::open_offline(&path, UserId::new()))
             .expect("an offline client");
         (rt, client, dir)
+    }
+
+    /// What was asked of [`serve`].
+    pub(crate) struct Asked {
+        pub method: String,
+        pub path: String,
+        pub body: String,
+    }
+
+    impl Asked {
+        /// The request in `got`, once it's all there.
+        fn whole(got: &[u8]) -> Option<Asked> {
+            let text = std::str::from_utf8(got).ok()?;
+            let (head, body) = text.split_once("\r\n\r\n")?;
+            let length = (head.lines())
+                .filter_map(|l| l.split_once(':'))
+                .find(|(name, _)| name.eq_ignore_ascii_case("content-length"))
+                .map_or(0, |(_, n)| n.trim().parse().expect("a length"));
+            let mut words = head.split(' ').map(str::to_owned);
+            let (method, path) = (words.next()?, words.next()?);
+            (body.len() >= length).then(|| Asked {
+                method,
+                path,
+                body: body.to_owned(),
+            })
+        }
+    }
+
+    /// A server on this computer, for a client a test gives its address: every request to
+    /// `listener` gets the status and body `answer` comes to. None waits for another.
+    pub(crate) async fn serve<A>(
+        listener: tokio::net::TcpListener,
+        answer: impl Fn(Asked) -> A + Clone + Send + 'static,
+    ) where
+        A: Future<Output = (u16, String)> + Send + 'static,
+    {
+        while let Ok((mut socket, _)) = listener.accept().await {
+            let answer = answer.clone();
+            tokio::spawn(async move {
+                let mut got = Vec::new();
+                let asked = loop {
+                    let mut part = [0u8; 4096];
+                    let n = socket.read(&mut part).await.unwrap_or(0);
+                    got.extend_from_slice(&part[..n]);
+                    match Asked::whole(&got) {
+                        Some(asked) => break asked,
+                        None if n == 0 => return,
+                        None => {}
+                    }
+                };
+                let (status, body) = answer(asked).await;
+                let text = format!(
+                    "HTTP/1.1 {status} Told\r\ncontent-type: application/json\r\n\
+                     content-length: {}\r\nconnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = socket.write_all(text.as_bytes()).await;
+            });
+        }
     }
 
     /// Tab as the shell takes it, for a page tested without the shell around it.

@@ -883,24 +883,6 @@ impl Ctx {
         };
         tokio::join!(holding, request).1
     }
-
-    /// Wait until a query waits for a row another holds.
-    async fn someone_waits(&self) {
-        for _ in 0..200 {
-            let waiting: i64 = sqlx::query_scalar(
-                "SELECT count(*) FROM pg_stat_activity \
-                 WHERE datname = current_database() AND wait_event_type = 'Lock'",
-            )
-            .fetch_one(&self.pool)
-            .await
-            .unwrap();
-            if waiting > 0 {
-                return;
-            }
-            tokio::time::sleep(Duration::from_millis(20)).await;
-        }
-        panic!("nothing waits for the room");
-    }
 }
 
 #[sqlx::test(migrations = "./migrations")]
@@ -1178,6 +1160,7 @@ fn a_visit_between_two_looks_starts_the_wait_again() {
         blocks: Default::default(),
         wants_presence: false,
         wants_voice: true,
+        wants_terminals: false,
         wants_typing: false,
         wants_directory: false,
         wants_calls: false,
@@ -1194,6 +1177,7 @@ fn a_visit_between_two_looks_starts_the_wait_again() {
         wants_direct_calls: false,
         wants_inbox: false,
         wants_voice_host: false,
+        wants_passkeys: false,
     });
     let made = Instant::now();
     assert!(hub.empty_rooms(&[room], made, WAIT).is_empty());

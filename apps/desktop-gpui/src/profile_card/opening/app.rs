@@ -38,6 +38,8 @@ impl Shell {
             profile: Fetched::Loading,
             in_common: None,
             in_common_open: false,
+            explained: None,
+            setting_roles: None,
             focus,
             return_focus,
             app: Some(Box::new(app)),
@@ -63,7 +65,9 @@ impl Shell {
             server: self.client.server_host(),
             added: app_card::added_line(app.added_by.as_ref(), app.added_at, &self.tz),
             usable: app_card::usable_here(&app, self.commands_here().unwrap_or_default()),
-            can_manage: self.moderator_role().is_some_and(|r| r.manages_channels()),
+            can_manage: self
+                .standing_here()
+                .is_some_and(|me| me.may(yapp_domain::Power::ManageApps)),
             app,
         };
         let shell = cx.entity().downgrade();
