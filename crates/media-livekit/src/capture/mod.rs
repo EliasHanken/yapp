@@ -405,8 +405,9 @@ mod tests {
         );
     }
 
-    #[test]
-    fn our_own_windows_coming_into_a_share_later_are_said_once_each_way() {
+    /// A video source needs a runtime.
+    #[tokio::test]
+    async fn our_own_windows_coming_into_a_share_later_are_said_once_each_way() {
         let size = FrameSize {
             width: 640,
             height: 360,
