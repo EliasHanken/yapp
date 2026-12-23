@@ -134,6 +134,10 @@ impl CallSounds {
             .await
             .map_err(stopped)?
             .map_err(CallError::Sound)?;
+        // Stopped while it was read: it mustn't take the place of the one after it.
+        if sound.stop.is_stopped() {
+            return Ok(SoundRoute::Call);
+        }
         let length = even.length();
         let Some(number) = self.put(Sounding::new(even, sound.volume, sound.stop)) else {
             return Ok(SoundRoute::Speakers);

@@ -187,6 +187,11 @@ async fn a_calls_sound_is_in_its_mix_until_it_ends_is_stopped_or_the_call_is_ove
     sounds(&mix);
     assert!(!sounds(&mix), "stopped");
 
+    // One stopped before it was read leaves the next one playing.
+    play(&call, &to_play(1.0)).await;
+    play(&call, &sound).await;
+    assert!(sounds(&mix));
+
     // By the clock too, should nobody ask for the rest of it.
     assert_eq!(play(&call, &to_play(1.0)).await, SoundRoute::Call);
     tokio::time::sleep(Duration::from_secs(2)).await;
