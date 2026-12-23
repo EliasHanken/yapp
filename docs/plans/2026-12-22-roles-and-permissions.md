@@ -1116,8 +1116,13 @@ built-in ones. Changing someone's role answers which others went with it.
   own list of workspaces with that standing and without private channels, which no role
   opens. Every request that would change something is refused in one place before it leaves,
   except reading, leaving or muting a call you're really in, declining one, and signing out, so
-  something added later is refused too. Messages aren't kept to send afterwards. Settings
-  step aside with what isn't saved, a line under the header says what's going on, and Stop
+  something added later is refused too. What starts on this computer asks the same place
+  first, before anything is captured, recorded or put aside: sharing your screen, your
+  camera, joining a room, a voice message, quick capture, sending a picture, and Done in
+  Activity. Messages aren't kept to send afterwards; one you sent just before, still held for
+  Undo, waits and goes when you stop. Settings step aside with what isn't saved (the first
+  ones, if you try out another role from within), a line under the header says what's going
+  on, and Stop
   or Escape brings everything back. It doesn't show a channel they're in and you aren't: you
   can't see those either.
 - **Not yet**: what a role opens (there's nothing to open before slice 7), the

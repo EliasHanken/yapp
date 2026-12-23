@@ -166,6 +166,9 @@ pub enum ShareError {
     /// The share stopped before it started (the call ended, or you stopped it).
     #[error("the share stopped before it started")]
     Stopped,
+    /// You're trying out a role ([`crate::ClientHandle::try_out`]): nothing was captured.
+    #[error("{}", crate::trying_out::REFUSAL)]
+    TryingOut,
     /// Capturing or sending didn't work: the window is gone, permission is missing, or
     /// this app can't share on this platform.
     #[error("couldn't share: {0}")]

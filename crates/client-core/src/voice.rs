@@ -221,6 +221,7 @@ impl ClientHandle {
     }
 
     async fn join_voice_as(&self, channel: ChannelId, muted: bool) -> Result<(), ClientError> {
+        self.ensure_not_trying_out()?;
         // Joins, leaves and telling the server your choice go one at a time, in the
         // order asked: each is for the seat the one before left.
         let _turn = self.shared.voice.turn().lock().await;

@@ -1,6 +1,11 @@
 //! Trying out a role: the app as someone with only that role would have it, worked out here
 //! from what you can see yourself. Your list of workspaces and your powers in voice say
 //! what theirs would, and nothing you press goes to the server until you stop.
+//!
+//! What changes something at the server is refused where every request leaves
+//! (`api::Door`). What acts before it asks, or keeps something here to send later, says no
+//! at its start with [`ClientHandle::ensure_not_trying_out`]: capturing a screen, opening
+//! the camera or a microphone, sending again. So does the app for what only it does.
 
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
@@ -53,8 +58,10 @@ impl TryingOut {
 }
 
 /// What someone hears who tries to do something meanwhile.
+pub(crate) const REFUSAL: &str = "You're trying out a role, so nothing you press does anything";
+
 pub(crate) fn refusal() -> ClientError {
-    ClientError::Refused("You're trying out a role, so nothing you press does anything".into())
+    ClientError::Refused(REFUSAL.into())
 }
 
 /// Whether a request goes out all the same: what the app says by itself, and what ends or
@@ -91,8 +98,17 @@ impl ClientHandle {
         *self.shared.api.trying_out().lock() = Some((workspace, standing));
     }
 
+    /// Yours again. What you had sent or finished before, and was still waiting, goes now.
     pub fn stop_trying_out(&self) {
         *self.shared.api.trying_out().lock() = None;
+        self.shared.outbox_wake.notify_one();
+        self.shared.inbox.try_again();
+    }
+
+    /// Refuse, in words to show, while you try out a role: before anything is captured,
+    /// recorded or kept to send.
+    pub fn ensure_not_trying_out(&self) -> Result<()> {
+        self.shared.api.trying_out().ensure_not()
     }
 
     pub fn is_trying_out(&self) -> bool {

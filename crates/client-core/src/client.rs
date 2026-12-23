@@ -836,6 +836,13 @@ impl ClientHandle {
         Self::without_tasks(cache_path, user, nowhere)
     }
 
+    /// [`open_offline`](Self::open_offline), whose requests go to `origin`: for an app's
+    /// tests with a small server of their own.
+    #[cfg(feature = "testing")]
+    pub fn open_offline_at(cache_path: &Path, user: UserId, origin: Url) -> Result<ClientHandle> {
+        Self::without_tasks(cache_path, user, origin)
+    }
+
     /// A client for `origin` that nothing runs for: no gateway, outbox or other task.
     pub(crate) fn without_tasks(
         cache_path: &Path,
@@ -1474,7 +1481,7 @@ impl ClientHandle {
         draft: crate::cache::Draft,
     ) -> Result<ClientMessageId> {
         // It would only wait here, and go out once you stop.
-        self.shared.api.trying_out().ensure_not()?;
+        self.ensure_not_trying_out()?;
         let key = ClientMessageId::new();
         let (thread_root, also) = (draft.thread_root, draft.also_in_channel);
         self.shared
@@ -1601,6 +1608,7 @@ impl ClientHandle {
 
     /// Queue a failed message again.
     pub async fn retry(&self, local_id: i64) -> Result<()> {
+        self.ensure_not_trying_out()?;
         self.shared.cache.requeue(local_id, now_ms()).await?;
         self.shared.outbox_wake.notify_one();
         Ok(())
