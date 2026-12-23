@@ -63,8 +63,10 @@ Bluetooth headsets on a Mac and for call stats.
    [soundboard](plans/2026-12-22-soundboard.md) ([#489](https://github.com/EliasHanken/yapp/issues/489)),
    [direct calls](plans/2026-12-20-fast-voice.md) between two people ([#470](https://github.com/EliasHanken/yapp/issues/470)), calls that
    go on while the server restarts ([#466](https://github.com/EliasHanken/yapp/issues/466)),
-   [sharing a terminal](plans/2026-12-22-terminal-sharing.md) from Windows ([#493](https://github.com/EliasHanken/yapp/issues/493)), cleaner
-   edges around you on camera ([#510](https://github.com/EliasHanken/yapp/issues/510)), and three older changes: joining a call faster, the
+   [sharing a terminal](plans/2026-12-22-terminal-sharing.md) from Windows ([#493](https://github.com/EliasHanken/yapp/issues/493)), better
+   blur and backgrounds on camera, with clean edges around you ([#510](https://github.com/EliasHanken/yapp/issues/510)), the first
+   steps to a voice that sounds as good as the best ([#519](https://github.com/EliasHanken/yapp/issues/519)) and to only your own
+   voice, not the people talking around you ([#511](https://github.com/EliasHanken/yapp/issues/511)), and three older changes: joining a call faster, the
    delay on each tile, and a hint about Bluetooth.
 3. **Then:** YAPP stays with you on Windows after you close the window ([#515](https://github.com/EliasHanken/yapp/issues/515)), a bell on a
    voice room ([#516](https://github.com/EliasHanken/yapp/issues/516)), and videos that play in the chat ([#517](https://github.com/EliasHanken/yapp/issues/517)).
@@ -82,8 +84,8 @@ Bluetooth headsets on a Mac and for call stats.
 - the game box, where games run inside YAPP in a sandbox: its own milestone,
   [Play](https://github.com/EliasHanken/yapp/milestones) ([#514](https://github.com/EliasHanken/yapp/issues/514))
 
-**Being looked at:** only your own voice in a call, not the people talking around you
-([#511](https://github.com/EliasHanken/yapp/issues/511)). A plan comes first.
+**Being looked at:** what makes a voice sound best and keeps other voices out ([#519](https://github.com/EliasHanken/yapp/issues/519),
+[#511](https://github.com/EliasHanken/yapp/issues/511)). Measurements come first, then what to build.
 
 **The beta.** Friends use YAPP today. Before a first group of strangers may join, three
 things are left: measuring on the real server, rehearsing a restore from its backups, and the
