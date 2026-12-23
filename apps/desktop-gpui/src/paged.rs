@@ -15,8 +15,11 @@ use crate::form;
 use crate::icons::{Icon, icon};
 use crate::shell::MODAL_TOP;
 use crate::theme::Theme;
+use crate::ui::in_view::KeptInView;
 use crate::ui::section_label::section_label;
 
+#[cfg(test)]
+pub(crate) mod at_the_edge;
 pub(crate) mod find;
 mod finder;
 mod inner;
@@ -67,6 +70,7 @@ pub(crate) struct Frame<T> {
     pub tab: T,
     /// How far the page is scrolled.
     pub scroll: ScrollHandle,
+    kept_in_view: KeptInView,
     /// The page inside it, while there is one.
     pub inner: Inner,
     pub finder: Finder,
@@ -87,6 +91,7 @@ impl<T: Tab> Frame<T> {
         Frame {
             tab,
             scroll: ScrollHandle::default(),
+            kept_in_view: KeptInView::default(),
             inner: Inner::new(cx),
             finder: Finder::new(V::FIND, theme, window, cx),
             focus: cx.focus_handle(),
@@ -297,6 +302,7 @@ fn page<V: Paged>(
         )
         .child(
             div()
+                .on_children_prepainted(frame.kept_in_view.follow(scroll))
                 .id(SharedString::from(format!("{}-content", V::NAME)))
                 .flex_1()
                 .min_h_0()

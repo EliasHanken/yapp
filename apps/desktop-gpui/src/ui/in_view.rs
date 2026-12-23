@@ -2,12 +2,17 @@
 //! so in a window too low for a dialog the keys would go where you can't see. The dialog
 //! puts each of its parts in [`in_view`], and what scrolls ([`follow`]) brings the part the
 //! keys came into, or one that grew with them in it, into sight.
+//!
+//! A text input asks for the row its caret is in by itself, whenever that moves. A page that
+//! can get lower under what has the keys, as when a save bar comes, keeps it in sight with
+//! [`KeptInView`].
 
 use std::cell::RefCell;
+use std::rc::Rc;
 
 use gpui::{
-    AnyElement, App, Bounds, ElementId, FocusHandle, IntoElement, ParentElement as _, Pixels,
-    RenderOnce, ScrollHandle, Styled as _, Window, canvas, div, prelude::*, px,
+    AnyElement, App, Bounds, ElementId, FocusHandle, Global, IntoElement, ParentElement as _,
+    Pixels, Point, RenderOnce, ScrollHandle, Styled as _, Window, canvas, div, prelude::*, px,
 };
 
 /// How much is seen past the part.
@@ -45,6 +50,9 @@ impl Part {
             window.defer(cx, |window, _| window.refresh());
         }
         let inside = self.keys.contains_focused(window, cx);
+        if inside {
+            has_keys_at(bounds, window, cx);
+        }
         let shows = now.filter(|_| inside).map(|f| (f, bounds.size.height));
         if shows.is_some() && *self.shown.borrow() != shows {
             window.request_autoscroll(bounds);
@@ -101,6 +109,80 @@ pub(crate) fn follow_within(
             bring_into_view(part, &scroll, window, cx);
         } else {
             window.request_autoscroll(part);
+        }
+    }
+}
+
+/// Where what has the keys is, as it's drawn: its part or the row its caret is in.
+struct Place {
+    keys: FocusHandle,
+    at: Bounds<Pixels>,
+}
+
+impl Global for Place {}
+
+/// What has the keys in `window` is drawn `at`.
+pub(crate) fn has_keys_at(at: Bounds<Pixels>, window: &Window, cx: &mut App) {
+    if let Some(keys) = window.focused(cx) {
+        cx.set_global(Place { keys, at });
+    }
+}
+
+#[cfg(test)]
+pub(crate) fn place_with_keys(cx: &App) -> Option<Bounds<Pixels>> {
+    cx.try_global::<Place>().map(|place| place.at)
+}
+
+/// What a page keeps of its last draw.
+#[derive(Clone, Default)]
+pub(crate) struct KeptInView(Rc<RefCell<Drawn>>);
+
+#[derive(Default)]
+struct Drawn {
+    offset: Point<Pixels>,
+    /// What had the keys, if all of it was in sight.
+    in_sight: Option<FocusHandle>,
+}
+
+impl KeptInView {
+    /// [`follow`], for a page that can get lower or grow above what has the keys: as long
+    /// as that was in sight it stays so. Scrolled away from, it's left there until the keys
+    /// move or you write on.
+    pub(crate) fn follow(
+        &self,
+        scroll: &ScrollHandle,
+    ) -> impl Fn(Vec<Bounds<Pixels>>, &mut Window, &mut App) + 'static {
+        let (KeptInView(last), scroll) = (self.clone(), scroll.clone());
+        move |_, window, cx| {
+            let area = scroll.bounds();
+            // One beside the page, such as the field over the list, isn't the page's.
+            let on_page =
+                |at: &Bounds<Pixels>| at.left() >= area.left() && at.left() < area.right();
+            let asked = match window.take_autoscroll() {
+                Some(at) if !on_page(&at) => {
+                    window.request_autoscroll(at);
+                    None
+                }
+                asked => asked,
+            };
+            let place = (cx.try_global::<Place>())
+                .filter(|place| place.keys.is_focused(window) && on_page(&place.at))
+                .map(|place| (place.keys.clone(), place.at));
+            let seen = |at: Bounds<Pixels>| at.top() >= area.top() && at.bottom() <= area.bottom();
+            let mut last = last.borrow_mut();
+            let before = scroll.offset();
+            // Out of sight now without being scrolled: something came over or above it.
+            let kept = place.as_ref().filter(|(keys, at)| {
+                last.offset == before && last.in_sight.as_ref() == Some(keys) && !seen(*at)
+            });
+            if let Some(at) = asked.or(kept.map(|(_, at)| *at)) {
+                bring_into_view(at, &scroll, window, cx);
+            }
+            last.offset = scroll.offset();
+            let moved = last.offset - before;
+            last.in_sight = place
+                .filter(|(_, at)| seen(*at + moved))
+                .map(|(keys, _)| keys);
         }
     }
 }
