@@ -27,7 +27,7 @@ use tokio::io::AsyncWriteExt;
 use tokio::net::TcpStream;
 use tokio_tungstenite::tungstenite::Message;
 use voice::{VOICE_APP, state_where};
-use yapp_domain::{ChannelId, SessionId, TerminalId, UserId};
+use yapp_domain::{ChannelId, RoleId, SessionId, TerminalId, UserId};
 use yapp_protocol::gateway::ServerFrame;
 use yapp_protocol::http::ListSessionsResponse;
 use yapp_protocol::terminal::{MAX_TERMINALS, TerminalShareDto};
@@ -534,6 +534,7 @@ enum Gone {
     Disconnected,
     Moved,
     LosesTheRoom,
+    LosesTheRole,
     KeptOut,
     RemovedFromTheWorkspace,
     SignsOut,
@@ -541,7 +542,7 @@ enum Gone {
     TakesTheCallToAnotherDevice,
 }
 
-const EVERY_WAY: [Gone; 12] = [
+const EVERY_WAY: [Gone; 13] = [
     Gone::Leaves,
     Gone::JoinsAgain,
     Gone::GoesElsewhere,
@@ -549,6 +550,7 @@ const EVERY_WAY: [Gone; 12] = [
     Gone::Disconnected,
     Gone::Moved,
     Gone::LosesTheRoom,
+    Gone::LosesTheRole,
     Gone::KeptOut,
     Gone::SignsOut,
     Gone::LosesTheConnection,
@@ -587,6 +589,11 @@ impl Call {
                 let path = format!("/v1/channels/{room}/members/{bob}");
                 ok(self.ask(&self.alice, Method::DELETE, &path).await);
             }
+            Gone::LosesTheRole => {
+                let role = self.in_by_a_role(bob).await;
+                let path = format!("/v1/workspaces/{ws}/roles/{role}");
+                ok(self.ask(&self.alice, Method::DELETE, &path).await);
+            }
             Gone::KeptOut => {
                 let body = json!({ "minutes": 60, "reason": "" });
                 let path = format!("/v1/channels/{room}/bans/{bob}");
@@ -609,6 +616,28 @@ impl Call {
                 self.c.sit(&there.token, room).await;
             }
         }
+    }
+
+    /// `user` is in the room by a role, and no longer by name.
+    async fn in_by_a_role(&self, user: UserId) -> RoleId {
+        let role = RoleId::new();
+        sqlx::query(
+            "WITH made AS (INSERT INTO workspace_roles (id, workspace_id, name) \
+                 VALUES ($1, $2, 'Crew')), \
+             opens AS (INSERT INTO channel_roles (role_id, workspace_id, channel_id, use) \
+                 VALUES ($1, $2, $3, 'see')), \
+             given AS (INSERT INTO member_roles (role_id, workspace_id, user_id) \
+                 VALUES ($1, $2, $4)) \
+             DELETE FROM channel_members WHERE channel_id = $3 AND user_id = $4",
+        )
+        .bind(role.as_uuid())
+        .bind(self.c.s.ws_a.as_uuid())
+        .bind(self.room.as_uuid())
+        .bind(user.as_uuid())
+        .execute(&self.c.pool)
+        .await
+        .unwrap();
+        role
     }
 
     /// Bob is back in the room as before.

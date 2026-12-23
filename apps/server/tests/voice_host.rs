@@ -459,6 +459,7 @@ fn sit_a_guest(hub: &Hub, room: ChannelId) -> tokio::sync::mpsc::Receiver<Encode
         wants_voice_host: false,
         wants_terminals: false,
         wants_passkeys: false,
+        wants_events: false,
     });
     hub.join_voice(user, session, room, false, false).unwrap();
     rx

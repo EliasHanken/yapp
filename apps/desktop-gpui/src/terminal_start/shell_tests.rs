@@ -152,7 +152,8 @@ fn while_trying_out_a_role_nothing_is_opened_and_you_read_why(cx: &mut TestAppCo
     let mut call = in_call(cx, Some(how));
     (call.app).shell(|s, _, _| {
         let studio = s.workspaces[0].id;
-        s.client.try_out(studio, Standing::built_in(Role::Member));
+        s.client
+            .try_out(studio, Standing::built_in(Role::Member), Vec::new());
     });
     call.app.tab_to(LABEL);
     call.app.press("enter");

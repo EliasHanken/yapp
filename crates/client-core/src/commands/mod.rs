@@ -86,17 +86,30 @@ pub const GIF: BuiltinCommand = BuiltinCommand {
     in_threads: false,
 };
 
+/// `/event`: plan something in this channel (`events.v1`). Only where you may.
+pub const EVENT: BuiltinCommand = BuiltinCommand {
+    name: "event",
+    description: "Plan something here",
+    usage: "<name>",
+    in_threads: false,
+};
+
 /// The app's own commands.
 pub const BUILTIN_COMMANDS: &[BuiltinCommand] = &[POLL, GIF];
 
 /// Those that work in a thread's composer.
 pub const THREAD_COMMANDS: &[BuiltinCommand] = &[POLL];
 
-/// The app's own commands where you write: in a thread (`in_thread`) or not.
-pub fn builtin_commands(in_thread: bool) -> &'static [BuiltinCommand] {
-    match in_thread {
-        true => THREAD_COMMANDS,
-        false => BUILTIN_COMMANDS,
+/// The app's own commands where you may make an event.
+const COMMANDS_WITH_EVENTS: &[BuiltinCommand] = &[POLL, EVENT, GIF];
+
+/// The app's own commands where you write: in a thread (`in_thread`) or not, and with
+/// `/event` if you may make one there (`events`).
+pub fn builtin_commands(in_thread: bool, events: bool) -> &'static [BuiltinCommand] {
+    match (in_thread, events) {
+        (true, _) => THREAD_COMMANDS,
+        (false, true) => COMMANDS_WITH_EVENTS,
+        (false, false) => BUILTIN_COMMANDS,
     }
 }
 
@@ -685,10 +698,21 @@ mod tests {
 
     #[test]
     fn a_thread_offers_only_the_commands_that_work_there() {
-        let thread: Vec<&str> = builtin_commands(true).iter().map(|b| b.name).collect();
+        let thread: Vec<&str> = builtin_commands(true, true)
+            .iter()
+            .map(|b| b.name)
+            .collect();
         assert_eq!(thread, ["poll"]);
-        let channel: Vec<&str> = builtin_commands(false).iter().map(|b| b.name).collect();
+        let channel: Vec<&str> = builtin_commands(false, false)
+            .iter()
+            .map(|b| b.name)
+            .collect();
         assert_eq!(channel, ["poll", "gif"]);
+        let events: Vec<&str> = builtin_commands(false, true)
+            .iter()
+            .map(|b| b.name)
+            .collect();
+        assert_eq!(events, ["poll", "event", "gif"], "only where you may");
         for b in BUILTIN_COMMANDS {
             assert_eq!(THREAD_COMMANDS.contains(b), b.in_threads, "{}", b.name);
         }

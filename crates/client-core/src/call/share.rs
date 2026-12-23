@@ -172,6 +172,9 @@ pub enum ShareError {
     /// You're trying out a role ([`crate::ClientHandle::try_out`]): nothing was captured.
     #[error("{}", crate::trying_out::REFUSAL)]
     TryingOut,
+    /// Only some roles may share in this room: nothing was captured.
+    #[error("only some roles may share here")]
+    NotAllowed,
     /// Capturing or sending didn't work: the window is gone, permission is missing, or
     /// this app can't share on this platform.
     #[error("couldn't share: {0}")]

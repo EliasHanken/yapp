@@ -28,6 +28,7 @@ Right-click on the channel in the sidebar, or the channel name in the header.
 | | Pin to top of the sidebar | everyone | Your own order, only for you |
 | Copy | Copy link to the channel ✅ | everyone | A `yapp://channel/…` link; opening it in the app comes next |
 | Settings | Edit channel ✅ (name ✅, topic ✅) | admins | Opens the channel's details |
+| | Move… ✅ (up, down, to a section, to a new one) | admins, with `sections.v1` | Also by drag, and ⇧⌘↑ ⇧⌘↓ on the row |
 | Danger | Leave the channel ✅ | members of a private channel | |
 | | Delete the channel | admins | Asks; says how many messages go with it. Waits for the server to delete channels |
 
@@ -55,6 +56,7 @@ Right-click on the voice channel in the sidebar, or on its call bar.
 | | Mute the chat | everyone | The voice channel's text, not the call |
 | Copy | Copy link to the call ✅ | everyone | Opens the app and asks before joining (as invites do ✅); opening comes next |
 | Settings | Edit voice channel ✅ | admins | |
+| | Move… ✅ (up, down, to a section, to a new one) | admins, with `sections.v1` | Also by drag, and ⇧⌘↑ ⇧⌘↓ on the row |
 | Danger | Disconnect everyone | admins | Asks |
 | | Delete the voice channel | admins | Asks; disconnects anyone in it |
 
@@ -139,12 +141,23 @@ What you can change about a sent message: its text (✅ edit), its pin (✅) and
 | | Mute the workspace | everyone | to build |
 | | Invite people ✅ · Invite link ✅ | who may invite | ✅ |
 | | New channel ✅ · New voice channel | admins | ✅ text |
+| | New section ✅ | admins, with `sections.v1` | |
+| | Put quiet channels away ✅ | everyone | Yours, on this device: what you haven't opened for two weeks gathers under Quiet |
 | Settings | Workspace settings | admins | |
 | | Your notification settings here | everyone | |
 | Danger | Leave workspace ✅ | members | ✅ |
 | | Delete the workspace | the owner | asks twice |
 
 **Editable details:** name ✅ (at creation), icon, who may invite, who may create channels, sign-up allowed ✅, the moderation queue (#265), apps and bots ✅, the audit log.
+
+## Section of channels
+
+Right-click on its name in the sidebar, its ⋯, or the Menu key or ⇧F10 on it. Admins only; a click folds it, for anyone.
+
+| Group | Action | Who | Notes |
+|---|---|---|---|
+| Settings | Rename ✅ · Move up ✅ · Move down ✅ · New section ✅ | admins | Moving also by drag, and ⇧⌘↑ ⇧⌘↓ on its name |
+| Danger | Delete section ✅ | admins | Asks; its channels stay |
 
 ## Thread
 

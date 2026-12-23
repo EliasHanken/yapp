@@ -41,7 +41,13 @@ impl Level {
     /// sort out a room of moderators. What's done there is small, seen by all and easy to
     /// take back.
     pub fn reaches_in_voice(self, target: Option<Level>) -> bool {
-        target.is_none_or(|t| t == self || self.above(t))
+        !self.is_below(target)
+    }
+
+    /// Whether someone at `target` (`None`: not a member) stands above someone here. One a
+    /// newer server knows does, to be safe.
+    pub fn is_below(self, target: Option<Level>) -> bool {
+        target.is_some_and(|t| t != self && !self.above(t))
     }
 
     /// Strictly above `other`.
@@ -167,7 +173,7 @@ impl Standing {
     pub fn may_on(&self, power: Power, target: Option<Level>) -> bool {
         self.may(power)
             && (!power.acts_on_someone() || self.level.outranks(target))
-            && (!power.acts_in_voice() || self.level.reaches_in_voice(target))
+            && (!power.acts_on_equals() || self.level.reaches_in_voice(target))
     }
 
     /// Whether they have everything a role with `switches` turns on, as giving, taking or

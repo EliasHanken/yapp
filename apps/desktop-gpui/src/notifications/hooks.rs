@@ -1,15 +1,19 @@
 //! Where the shell meets its notifications: what arrived and what it sees now, handed
 //! to the rules, and what a click on a notification opens.
 
+use std::sync::Arc;
 use std::time::Instant;
 
 use gpui::Context;
 use yapp_client_core::cache::MessageView;
 use yapp_client_core::{ConnectionState, IncomingCall};
 use yapp_domain::{ChannelId, MessageId, Seq, Status};
+use yapp_protocol::channel_events::EventDto;
 use yapp_protocol::reminders::ReminderDto;
 
-use super::rules::{Arrival, Click, DueReminder, Place, Post, Ring, RingId, Situation, Tag};
+use super::rules::{
+    Arrival, Click, DueEvent, DueReminder, Place, Post, Ring, RingId, Situation, Tag,
+};
 use super::text::{Content, Where};
 use super::{deliver, rules};
 use crate::calls::person_name;
@@ -161,6 +165,41 @@ impl Shell {
         deliver(posts, &mut **cx);
     }
 
+    /// Events you answered start soon (`newly_due`, each told once on this device), or
+    /// their reminder is over anywhere (`cleared`).
+    pub(crate) fn notify_events(
+        &mut self,
+        newly_due: &[Arc<EventDto>],
+        cleared: &[MessageId],
+        cx: &mut Context<Self>,
+    ) {
+        if self.notifications.is_none() {
+            return;
+        }
+        let now = time::OffsetDateTime::now_utc();
+        let due: Vec<DueEvent> = (newly_due.iter())
+            .filter_map(|e| {
+                let date = e.dates.first()?;
+                // A channel the sidebar doesn't hold yet: it's told once, so now, and
+                // without where it is.
+                let at = (self.notice_place(e.channel_id)).map_or(Where::Direct, |p| p.at);
+                Some(DueEvent {
+                    channel: e.channel_id,
+                    message: e.message_id,
+                    name: e.name.clone(),
+                    at,
+                    when: crate::channel_events::words::when(date, e.minutes, now, &self.tz),
+                })
+            })
+            .collect();
+        let situation = self.notice_situation();
+        let Some(notices) = self.notifications.as_mut() else {
+            return;
+        };
+        let posts = notices.events(&due, cleared, &situation);
+        deliver(posts, &mut **cx);
+    }
+
     /// Someone moved you to the voice room `to`, as `line` says.
     pub(crate) fn notify_moved(&self, to: ChannelId, line: String, cx: &mut Context<Self>) {
         if self.notifications.is_some() {
@@ -226,6 +265,14 @@ impl Shell {
                     let at = self.client.reminder_on(message);
                     if let Some(seq) = at.and_then(|r| r.message.seq) {
                         self.reveal_remote(channel, message, seq, cx);
+                    }
+                }
+            }
+            Click::Event { channel, message } => {
+                if self.notice_place(channel).is_some() {
+                    self.select_channel(channel, cx);
+                    if let Some(event) = self.coming_event(message) {
+                        self.reveal_remote(channel, message, event.message_seq, cx);
                     }
                 }
             }
