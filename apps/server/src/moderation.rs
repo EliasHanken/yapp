@@ -75,6 +75,8 @@ pub(crate) fn action_name(action: AuditAction) -> &'static str {
         AuditAction::LinkCardsEnabled => "link_cards_enabled",
         AuditAction::LinkCardsDisabled => "link_cards_disabled",
         AuditAction::LinkCardsHidden => "link_cards_hidden",
+        AuditAction::ChannelBanAdded => "channel_ban_added",
+        AuditAction::ChannelBanLifted => "channel_ban_lifted",
         AuditAction::RoleCreated => "role_created",
         AuditAction::RoleEdited => "role_edited",
         AuditAction::RoleDeleted => "role_deleted",
@@ -488,7 +490,12 @@ pub async fn audit_log(
          AND ($6::uuid IS NULL OR l.target_user_id = $6) \
          AND ($7::timestamptz IS NULL OR l.created_at >= $7) \
          AND ($8::timestamptz IS NULL OR l.created_at <= $8) \
-         AND (($10 AND l.action NOT IN ('voice_moved', 'voice_disconnected')) \
+         AND (l.action NOT IN ('channel_ban_added', 'channel_ban_lifted') \
+           OR l.target_user_id IS DISTINCT FROM $9) \
+         AND (($10 AND l.action NOT IN ('voice_moved', 'voice_disconnected') \
+             AND EXISTS (SELECT 1 FROM channels c WHERE c.id = l.channel_id AND ",
+        crate::authz::kept_out_predicate!("$9"),
+        ") IS NOT TRUE) \
            OR (l.channel_id IS NULL AND l.action <> 'message_deleted') \
            OR EXISTS (SELECT 1 FROM channels c WHERE c.id = l.channel_id AND ",
         crate::authz::readable_predicate!("$9"),
@@ -510,7 +517,8 @@ pub async fn audit_log(
     // turns on, see an entry made in a channel only if they can read it; a deleted message's entry from before
     // entries kept their channel names it only in its text, so it stays hidden. Who was in
     // a voice room is for those who can read it, whatever they manage; a move, for those
-    // who can read both.
+    // who can read both. Nobody reads of a channel they're kept out of, nor, then or
+    // later, who kept them out or why.
     .bind(standing.level().is_at_least(Level::Admin))
     .fetch_all(&mut *conn)
     .await?;

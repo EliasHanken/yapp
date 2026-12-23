@@ -9,13 +9,18 @@
 //!   gateway. It keeps nothing on disk and reaches nothing but the server on this
 //!   machine; what a bot must remember goes in its storage on the server.
 
+mod game_night;
+mod kit;
 mod run;
 mod server;
+mod whos_in;
 
 #[cfg(feature = "probe")]
 pub mod probe;
 
+pub use game_night::GAME_NIGHT;
 pub use run::{Options, run};
+pub use whos_in::WHOS_IN;
 
 use yapp_bot::{Bot, Client};
 
@@ -29,9 +34,8 @@ pub struct OfficialBot {
     pub build: fn(Client) -> Bot,
 }
 
-/// The official bots this program carries. None yet: "Who's in?" is the first
-/// (the plan's slice 6), and until then nothing is registered or offered.
-pub const SHIPPED: &[OfficialBot] = &[];
+/// The official bots this program carries.
+pub const SHIPPED: &[OfficialBot] = &[WHOS_IN, GAME_NIGHT];
 
 #[cfg(test)]
 mod tests {

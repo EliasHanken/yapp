@@ -16,6 +16,7 @@ use std::time::Duration;
 
 use yapp_client_core::call::{CameraHold, CaptureEnd};
 
+pub use super::Permission as CameraPermission;
 use super::pattern::{Painting, StopOnDrop, paint};
 use super::{Capture, CaptureError, FrameSize, fit_within};
 pub use crate::camera::CameraIn;
@@ -29,16 +30,6 @@ pub struct CameraInfo {
     pub name: String,
     /// The one the system uses when nothing is picked.
     pub is_default: bool,
-}
-
-/// Whether this app may use the camera, as the OS says without asking.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum CameraPermission {
-    Granted,
-    /// Not asked yet: [`CameraSource::ask`] does (macOS), from the person's click only.
-    NotAsked,
-    /// Refused, in the system's settings.
-    Denied,
 }
 
 /// Opens cameras.

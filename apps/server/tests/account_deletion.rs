@@ -559,20 +559,24 @@ const KEPT: &[(&str, &str)] = &[
     ("stickers", "created_by"),
     ("invites", "created_by"),
     ("app_installations", "installed_by"),
+    ("app_installations", "token_holder"),
     ("apps", "developer_id"),
     ("app_installations", "bot_id"),
+    ("official_bots", "bot_id"),
     // A direct conversation keeps both its people, so the other keeps it.
     ("channel_members", "user_id"),
     ("account_deletions", "user_id"),
     // Keeping the peace (slice 5b): who acted, as with `workspace_bans.banned_by`.
     ("member_timeouts", "by_user"),
     ("voice_mutes", "by_user"),
+    ("channel_bans", "banned_by"),
     // Who gave a role: the holder keeps it. The account's own go with its membership.
     ("member_roles", "given_by"),
     ("word_filters", "created_by"),
     ("workspace_lockdowns", "started_by"),
     // Incoming webhooks: who made one, as with `invites.created_by`; its bot is no person.
     ("webhooks", "created_by"),
+    ("webhooks", "secrets_holder"),
     ("webhooks", "bot_id"),
 ];
 
@@ -597,6 +601,7 @@ const EMPTIED: &[(&str, &str)] = &[
     ("held_messages", "author_id"),
     ("member_timeouts", "user_id"),
     ("voice_mutes", "user_id"),
+    ("channel_bans", "user_id"),
     ("slow_mode_posts", "user_id"),
     ("account_exports", "user_id"),
     // Two-step sign-in's sealed secret.
@@ -688,6 +693,8 @@ async fn an_emptied_account_leaves_nothing_personal_in_any_table(pool: sqlx::PgP
          VALUES ($3, $1, now() + interval '1 day')",
         "INSERT INTO voice_mutes (workspace_id, user_id, until) \
          SELECT $3, $1, now() + interval '1 day' WHERE $2::uuid IS NOT NULL",
+        "INSERT INTO channel_bans (channel_id, user_id) \
+         SELECT $2, $1 WHERE $3::uuid IS NOT NULL",
         "INSERT INTO slow_mode_posts (channel_id, user_id, posted_at) VALUES ($2, $1, now())",
         "INSERT INTO temporary_rooms (channel_id, workspace_id, made_by) VALUES ($2, $3, $1)",
         "INSERT INTO app_developer_actions (developer_id, action) \

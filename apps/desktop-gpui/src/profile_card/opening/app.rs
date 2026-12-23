@@ -62,6 +62,7 @@ impl Shell {
         });
         let content = AppCardContent {
             picture,
+            server: self.client.server_host(),
             added: app_card::added_line(app.added_by.as_ref(), app.added_at, &self.tz),
             usable: app_card::usable_here(&app, self.commands_here().unwrap_or_default()),
             can_manage: self

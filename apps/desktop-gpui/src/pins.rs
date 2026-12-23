@@ -96,7 +96,7 @@ impl Shell {
             let _ = this.update(cx, |this, cx| {
                 let what = if on { "Not pinned" } else { "Not unpinned" };
                 match result {
-                    Ok(Ok(())) => return,
+                    Ok(Ok(())) => return this.look_again(cx),
                     Ok(Err(e)) => this.show_failure(Some(what), &e, cx),
                     Err(e) => this.show_problem(format!("{what}: {e}")),
                 }

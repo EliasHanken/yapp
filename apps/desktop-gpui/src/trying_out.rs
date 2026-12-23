@@ -178,6 +178,8 @@ mod tests {
                 may_start_rooms: true,
                 everyone_moves: false,
                 link_cards_off: false,
+                kept_out: Vec::new(),
+                tone: Default::default(),
                 standing: None,
             }],
             direct: vec![],

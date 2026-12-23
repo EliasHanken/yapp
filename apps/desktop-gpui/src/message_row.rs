@@ -41,6 +41,7 @@ use crate::profile_card::Opener;
 use crate::shell::Shell;
 use crate::theme::Theme;
 use crate::ui::focus::reachable;
+use crate::ui::pill;
 use crate::ui::tooltip::Tooltip;
 use crate::unread;
 
@@ -106,15 +107,13 @@ impl Shell {
             row.author.display_name.clone().into()
         };
         let collapsed = self.is_collapsed(&row);
-        let label = row_label(&row, &name, &time, collapsed);
+        let official = self.is_official(&row.author, cx);
+        let label = row_label(&row, &name, &time, collapsed, official);
         let being_edited = self.editing.as_ref().is_some_and(|e| e.is(row.id));
         let attachments = match (row.attachments.is_empty() || collapsed, being_edited) {
             (true, _) => None,
             (false, true) => Some(self.render_attachments_editing(&row.attachments, cx)),
-            (false, false) => Some(
-                self.render_attachments(&row.attachments, cx)
-                    .into_any_element(),
-            ),
+            (false, false) => Some(self.render_attachments(&row, pane, cx).into_any_element()),
         };
         let edit_box = being_edited.then(|| self.render_edit_box(cx));
         let gif = match (being_edited, &row.gif, collapsed) {
@@ -123,7 +122,7 @@ impl Shell {
             _ => None,
         };
         let reactions = (!collapsed)
-            .then(|| self.render_reactions(&row, cx))
+            .then(|| self.render_reactions(pane, &row, cx))
             .flatten();
         let quick_reactions = self.render_quick_reactions(&row, cx);
         let components = (!collapsed && !being_edited)
@@ -177,6 +176,7 @@ impl Shell {
         };
         let delivery = self.render_delivery(&state, local_id, cx);
         let text = div()
+            .debug_selector(move || format!("text-{ix}"))
             .text_size(px(t.size.body))
             .line_height(relative(1.45))
             .when(
@@ -283,12 +283,11 @@ impl Shell {
                         )
                     })
                     .hover(|s| s.bg(c.hover))
-                    .on_click(cx.listener(move |this, _, window, cx| {
+                    // The list takes the keys itself when the row is pressed, but not when
+                    // a button in it is: pressing In while you write leaves the caret be.
+                    .on_click(cx.listener(move |this, _, _, cx| {
                         this.highlighted = None;
                         this.clicked_row(pane);
-                        if let Some(rows) = this.rows_focus(pane).cloned() {
-                            window.focus(&rows, cx);
-                        }
                         cx.notify();
                     }))
                     .child(gutter)
@@ -299,7 +298,13 @@ impl Shell {
                             .flex()
                             .flex_col()
                             .when(layout.header, |d| {
-                                d.child(self.render_row_header(&row, name.clone(), &time, cx))
+                                d.child(self.render_row_header(
+                                    &row,
+                                    name.clone(),
+                                    &time,
+                                    official,
+                                    cx,
+                                ))
                             })
                             .when(collapsed, |d| d.child(self.render_collapsed(local_id, cx)))
                             .when_some(row.reply_to.as_ref().filter(|_| !collapsed), |d, quote| {
@@ -433,6 +438,7 @@ impl Shell {
         row: &MessageView,
         name: SharedString,
         time: &str,
+        official: bool,
         cx: &mut Context<Self>,
     ) -> Div {
         let t = self.theme;
@@ -458,7 +464,20 @@ impl Shell {
                     .hover(|s| s.underline())
                     .on_click(cx.listener(move |this, click, window, cx| {
                         cx.stop_propagation();
-                        this.toggle_profile_card(author.clone(), Opener::Author, click, window, cx)
+                        // What the badge means, and what the bot can do, is on its app card.
+                        let app = this.workspace_apps.of_bot(author.id).cloned();
+                        match app.filter(|_| official) {
+                            Some(app) => {
+                                this.toggle_app_card(app, Opener::Author, click, window, cx)
+                            }
+                            None => this.toggle_profile_card(
+                                author.clone(),
+                                Opener::Author,
+                                click,
+                                window,
+                                cx,
+                            ),
+                        }
                     }))
                     .on_mouse_down(
                         MouseButton::Right,
@@ -470,7 +489,7 @@ impl Shell {
                     .child(name),
             )
             .when(row.author.bot, |head| {
-                head.child(crate::ui::pill::bot_tag(&t))
+                head.child(pill::bot_tag(official, &t))
             })
             .child(
                 div()
@@ -570,7 +589,7 @@ impl Shell {
 }
 
 /// The name a person goes by here.
-fn shown_name(user: &yapp_protocol::http::UserDto) -> &str {
+pub(crate) fn shown_name(user: &yapp_protocol::http::UserDto) -> &str {
     match user.display_name.is_empty() {
         true => &user.username,
         false => &user.display_name,
@@ -579,9 +598,11 @@ fn shown_name(user: &yapp_protocol::http::UserDto) -> &str {
 
 /// What a screen reader says for a row: who (and that it's a bot: "Poll (bot), 14:02:
 /// …"), when, what (and its files or GIF).
-fn row_label(row: &MessageView, name: &str, time: &str, collapsed: bool) -> String {
-    let bot = if row.author.bot { " (bot)" } else { "" };
-    let name = format!("{name}{bot}");
+fn row_label(row: &MessageView, name: &str, time: &str, collapsed: bool, official: bool) -> String {
+    let name = match row.author.bot {
+        true => format!("{name} {}", pill::spoken(official)),
+        false => name.to_owned(),
+    };
     // Said for a bot's edits too, where "(edited)" isn't drawn.
     let time = match row.edited {
         true => format!("{time}, edited"),
@@ -590,10 +611,13 @@ fn row_label(row: &MessageView, name: &str, time: &str, collapsed: bool) -> Stri
     if collapsed {
         return format!("{name}, {time}: message from someone you blocked");
     }
-    let files = match row.attachments.len() {
-        0 => String::new(),
-        1 => " (1 file)".to_owned(),
-        n => format!(" ({n} files)"),
+    let files = match row.attachments.as_slice() {
+        [] => String::new(),
+        [file] => match file.voice {
+            Some(voice) => format!(" ({})", crate::voice_message::spoken(voice)),
+            None => " (1 file)".to_owned(),
+        },
+        files => format!(" ({} files)", files.len()),
     };
     let gif = match &row.gif {
         Some(g) if g.title.trim().is_empty() => " (GIF)".to_owned(),

@@ -29,7 +29,7 @@ use yapp_domain::Status;
 use yapp_protocol::http::UserDto;
 
 pub(crate) use model::{CardAction, CardExtras, Opener, here_since_chip, local_time_chip};
-pub(crate) use opening::ProfileCards;
+pub(crate) use opening::{ProfileCards, menu_point};
 
 use crate::avatar::{self, Paint};
 use crate::form::{self, FocusNextField, FocusPrevField};
@@ -90,6 +90,8 @@ pub struct CardContent {
     /// Where you stand as friends; `None` where friends aren't offered (your own card,
     /// an app's bot, someone you blocked, a server without them).
     pub friend: Option<FriendState>,
+    /// One of YAPP's own bots.
+    pub official: bool,
     /// Their roles in the open workspace, beyond what every member has.
     pub roles: Vec<RoleLook>,
     /// Which of `roles` is being explained.
@@ -340,7 +342,7 @@ fn plate(content: &CardContent, t: &Theme) -> Div {
                         .child(shown_name(&content.user)),
                 )
                 .when(content.user.bot, |row| {
-                    row.child(crate::ui::pill::bot_tag(t))
+                    row.child(crate::ui::pill::bot_tag(content.official, t))
                 }),
         )
         .child(status_line(
@@ -737,6 +739,7 @@ mod tests {
                 call_label: "Call Alice".into(),
                 extras: shown.extras,
                 friend: shown.friend,
+                official: false,
                 roles: shown.roles,
                 explained: shown.explained,
                 sets_roles: shown.sets_roles,

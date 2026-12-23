@@ -21,6 +21,7 @@ use crate::remote::Remote;
 use crate::report_sheet::REASONS;
 use crate::theme::Theme;
 use crate::ui::button;
+use crate::ui::problem::problem;
 
 /// Whether the sheet leads with Reports: only while some are open, since the red
 /// count on Members is what brought a moderator here. Loading, failed or empty, the
@@ -177,7 +178,7 @@ impl MembersPanel {
         let mut title = "Reports".to_owned();
         let body = match reports {
             Remote::Loading => div().text_color(c.muted).child("Loading…"),
-            Remote::Failed(e) => div().text_color(c.danger).child(e.clone()),
+            Remote::Failed(e) => div().child(problem(e.clone(), &t)),
             Remote::Loaded(list) if list.is_empty() => div()
                 .text_color(c.muted)
                 .child("Nothing to look at. Reported messages and people show up here."),

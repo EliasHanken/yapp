@@ -137,6 +137,8 @@ async fn fixture() -> Fx {
                 everyone_moves: false,
                 may_start_rooms: false,
                 link_cards_off: false,
+                kept_out: Vec::new(),
+                tone: Default::default(),
                 standing: None,
             }],
             vec![],
@@ -544,6 +546,7 @@ async fn migration_17_to_18_keeps_unsent_messages() {
              ALTER TABLE users DROP COLUMN bot;
              ALTER TABLE channels DROP COLUMN muted_until;
              DROP TABLE friends;
+             DROP TABLE voice_played;
              DROP TABLE inbox_items; DROP TABLE inbox_changes;
              ALTER TABLE messages DROP COLUMN thread_read_seq;
              ALTER TABLE messages DROP COLUMN link_cards;
@@ -836,6 +839,7 @@ async fn migration_18_to_19_keeps_queued_replies_and_summaries() {
              ALTER TABLE users DROP COLUMN bot;
              ALTER TABLE channels DROP COLUMN muted_until;
              DROP TABLE friends;
+             DROP TABLE voice_played;
              DROP TABLE inbox_items; DROP TABLE inbox_changes;
              ALTER TABLE messages DROP COLUMN thread_read_seq;
              ALTER TABLE messages DROP COLUMN link_cards;

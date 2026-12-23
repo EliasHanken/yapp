@@ -102,6 +102,7 @@ impl Shell {
             seat,
             linkable: self.client.channel_link(ch.id).is_some(),
             room: self.room_powers(ch.id),
+            kept_out: self.sees_kept_out(ch.id),
         })
     }
 
@@ -159,6 +160,7 @@ impl Shell {
             ChannelAction::InvitePeople => self.open_members_for(channel, true, window, cx),
             ChannelAction::CopyLink => self.copy_channel_link(channel, &facts, cx),
             ChannelAction::Edit => self.open_channel_editor_for(channel, false, window, cx),
+            ChannelAction::KeptOut => self.open_kept_out(channel, window, cx),
             ChannelAction::Leave => self.ask_to_leave(channel, &facts, window, cx),
             ChannelAction::EndRoom => self.ask_to_end_room(channel, window, cx),
             // Pages: handled above.
@@ -237,7 +239,8 @@ impl Shell {
     }
 
     /// Before each draw: a channel's menu whose channel has gone (left, or removed from
-    /// the lists) closes, and a closed menu still holding the keys gives them back.
+    /// the lists) closes, as does a person's whose row has, and a closed menu still
+    /// holding the keys gives them back.
     pub(crate) fn settle_menus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let gone = self
             .channel_menu
@@ -247,6 +250,9 @@ impl Shell {
             self.channel_menu.dismiss();
         }
         self.channel_menu.settle(window, cx);
+        if self.person_menu_lost_its_row() {
+            self.person_menu.dismiss();
+        }
         self.person_menu.settle(window, cx);
         self.settle_workspace_menu(window, cx);
     }

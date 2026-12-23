@@ -30,7 +30,6 @@ use yapp_protocol::profile::StatusTextDto;
 
 use crate::avatar::{self, Paint, ProfileImages, Ring, corner};
 use crate::errors;
-use crate::form;
 use crate::icons::{Icon, icon};
 use crate::remote::Remote;
 use crate::settings::SettingsTab;
@@ -42,6 +41,7 @@ use crate::theme::Theme;
 use crate::ui::button;
 use crate::ui::focus::reachable;
 use crate::ui::load_failed::{load_failed, retry_button};
+use crate::ui::problem::outcome;
 use crate::ui::save_bar::{SaveBarIds, save_bar};
 
 /// Escape was pressed in a field: the settings window closes.
@@ -307,8 +307,6 @@ impl ProfileEditor {
             subs.push(cx.subscribe(input, |_, _, _: &Cancel, cx| cx.emit(Dismiss)));
             subs.push(cx.subscribe(input, |this, _, _: &TextChanged, cx| this.edited(cx)));
         }
-        // Tab out of the bio to the next control, as from every other field (#118).
-        subs.push(form::tab_moves_on_from(&bio, window, cx));
         let mut editor = ProfileEditor {
             status,
             status_end: None,
@@ -985,13 +983,7 @@ impl Render for ProfileEditor {
         let card = self.render_card(&profile, window, cx);
         let extras = self.render_extras(&profile, window, cx);
         let removals = self.render_removals(&profile, cx);
-        let result = self.result.clone().map(|r| match r {
-            Ok(msg) => div().text_color(c.muted).child(msg),
-            Err(e) => div()
-                .text_color(c.danger)
-                .font_weight(FontWeight::MEDIUM)
-                .child(e),
-        });
+        let result = self.result.clone().map(|r| outcome(r, &t));
         let bar = match self.save_bar_pinned {
             true => None,
             false => self.save_bar(cx),
@@ -1034,6 +1026,7 @@ mod tests {
 
     use super::*;
     use crate::a11y_tree;
+    use crate::form;
 
     fn saved() -> ProfileDto {
         ProfileDto {

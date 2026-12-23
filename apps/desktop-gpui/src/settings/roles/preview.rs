@@ -17,7 +17,7 @@ const SOMEONE: &str = "Tom";
 
 /// What each switch adds to a person's menu, in the menu's order; whether it's drawn as
 /// something serious.
-const IN_MENU: [(Switch, Icon, &str, bool); 5] = [
+const IN_MENU: [(Switch, Icon, &str, bool); 6] = [
     (Switch::MovePeople, Icon::Forward, "Move to…", false),
     (Switch::MutePeople, Icon::Muted, "Mute for everyone", false),
     (
@@ -27,6 +27,7 @@ const IN_MENU: [(Switch, Icon, &str, bool); 5] = [
         false,
     ),
     (Switch::TimeOut, Icon::Limited, "Time out…", true),
+    (Switch::KeepOut, Icon::Ban, "Keep out of #general…", true),
     (Switch::RemovePeople, Icon::Block, "Remove or ban…", true),
 ];
 

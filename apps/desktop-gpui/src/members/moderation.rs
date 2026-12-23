@@ -19,6 +19,7 @@ use crate::message_list::moment_label;
 use crate::remote::Remote;
 use crate::segmented::{segment, segmented};
 use crate::theme::Theme;
+use crate::ui::problem::problem;
 
 /// Which kinds of the log are shown, by [`LOG_KINDS`]' index.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -33,6 +34,8 @@ pub const LOG_KINDS: [(&str, &[AuditAction]); 5] = [
             AuditAction::MemberBanned,
             AuditAction::MemberUnbanned,
             AuditAction::MemberRemoved,
+            AuditAction::ChannelBanAdded,
+            AuditAction::ChannelBanLifted,
         ],
     ),
     ("Deleted", &[AuditAction::MessageDeleted]),
@@ -51,8 +54,14 @@ pub const LOG_KINDS: [(&str, &[AuditAction]); 5] = [
 ];
 
 impl LogKinds {
-    pub fn actions(self) -> &'static [AuditAction] {
-        LOG_KINDS.get(self.0).map_or(&[], |(_, a)| a)
+    /// The actions to ask for. A server from before `channel_bans` would refuse to look
+    /// for one it doesn't know.
+    pub fn actions(self, channel_bans: bool) -> Vec<AuditAction> {
+        use AuditAction::{ChannelBanAdded, ChannelBanLifted};
+        let kinds = LOG_KINDS.get(self.0).map_or(&[][..], |(_, a)| a);
+        let known =
+            |a: &&AuditAction| channel_bans || !matches!(a, ChannelBanAdded | ChannelBanLifted);
+        kinds.iter().filter(known).copied().collect()
     }
 }
 
@@ -94,7 +103,7 @@ impl MembersPanel {
             kinds: self.log_kinds,
             before: None,
         };
-        let kinds = page.kinds.actions();
+        let kinds = page.kinds.actions(self.client.server_has_channel_bans());
         let job = self.rt.spawn(async move {
             (
                 match bans {
@@ -102,7 +111,7 @@ impl MembersPanel {
                     false => None,
                 },
                 match log {
-                    true => Some(client.audit_log(ws, None, kinds).await),
+                    true => Some(client.audit_log(ws, None, &kinds).await),
                     false => None,
                 },
                 match reports {
@@ -146,11 +155,11 @@ impl MembersPanel {
             kinds,
             before: None,
         };
-        let actions = kinds.actions();
+        let actions = kinds.actions(self.client.server_has_channel_bans());
         self.log = Some(Remote::Loading);
         let job = self
             .rt
-            .spawn(async move { client.audit_log(ws, None, actions).await });
+            .spawn(async move { client.audit_log(ws, None, &actions).await });
         self._tasks.push(cx.spawn(async move |this, cx| {
             let result = job.await;
             let _ = this.update(cx, |this, cx| {
@@ -227,10 +236,10 @@ impl MembersPanel {
             kinds: self.log_kinds,
             before: Some(before),
         };
-        let kinds = asked.kinds.actions();
+        let kinds = asked.kinds.actions(self.client.server_has_channel_bans());
         let job = self
             .rt
-            .spawn(async move { client.audit_log(ws, Some(before), kinds).await });
+            .spawn(async move { client.audit_log(ws, Some(before), &kinds).await });
         self._tasks.push(cx.spawn(async move |this, cx| {
             let page = job.await;
             let _ = this.update(cx, |this, cx| {
@@ -260,7 +269,7 @@ impl MembersPanel {
         let c = t.colors;
         let body = match bans {
             Remote::Loading => div().text_color(c.muted).child("Loading…"),
-            Remote::Failed(e) => div().text_color(c.danger).child(e.clone()),
+            Remote::Failed(e) => div().child(problem(e.clone(), &t)),
             Remote::Loaded(list) if list.is_empty() => {
                 div().text_color(c.muted).child("No one is banned.")
             }
@@ -286,6 +295,7 @@ impl MembersPanel {
                                     None,
                                     Some(self.client.status_of(id)),
                                     &self.images,
+                                    false,
                                     &t,
                                 )
                                 // Moderators see who's banned; lifting it is for admins.
@@ -316,7 +326,7 @@ impl MembersPanel {
         let c = t.colors;
         let body = match log {
             Remote::Loading => div().text_color(c.muted).child("Loading…"),
-            Remote::Failed(e) => div().text_color(c.danger).child(e.clone()),
+            Remote::Failed(e) => div().child(problem(e.clone(), &t)),
             Remote::Loaded(log) if log.entries.is_empty() => div()
                 .text_color(c.muted)
                 .child("Nothing yet. Removals, bans, role changes, deleted messages and join links show up here."),
@@ -377,6 +387,11 @@ pub fn describe(entry: &AuditEntryDto) -> String {
         AuditAction::MemberBanned if entry.detail.is_empty() => format!("{actor} banned {target}"),
         AuditAction::MemberBanned => format!("{actor} banned {target}: “{}”", entry.detail),
         AuditAction::MemberUnbanned => format!("{actor} lifted {target}'s ban"),
+        // The detail says where, for how long and why: "#general for 1 hour: spam".
+        AuditAction::ChannelBanAdded => format!("{actor} kept {target} out of {}", entry.detail),
+        AuditAction::ChannelBanLifted => {
+            format!("{actor} let {target} back into {}", entry.detail)
+        }
         AuditAction::TimedOut => format!("{actor} timed {target} out for {}", entry.detail),
         AuditAction::TimeoutLifted => format!("{actor} lifted {target}'s time-out"),
         AuditAction::SlowModeChanged => format!("{actor} set slow mode to {}", entry.detail),
@@ -556,6 +571,14 @@ mod tests {
             (
                 entry(MemberUnbanned, Some("Bob"), ""),
                 "Alice lifted Bob's ban",
+            ),
+            (
+                entry(ChannelBanAdded, Some("Bob"), "#general for 1 hour: spam"),
+                "Alice kept Bob out of #general for 1 hour: spam",
+            ),
+            (
+                entry(ChannelBanLifted, Some("Bob"), "#general"),
+                "Alice let Bob back into #general",
             ),
             (
                 entry(RoleChanged, Some("Bob"), "admin"),

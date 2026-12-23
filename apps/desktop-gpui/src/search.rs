@@ -318,6 +318,8 @@ pub struct SearchOverlay {
     in_composer: Vec<Builtin>,
     /// Where you were, last first.
     been: Vec<ChannelId>,
+    /// Something large is watched behind it.
+    watching: bool,
     /// Nothing is typed: the list is where you were and what's at hand.
     at_rest: bool,
     /// People you could message, once fetched.
@@ -384,6 +386,7 @@ impl SearchOverlay {
             workspace,
             in_composer: Vec::new(),
             been: Vec::new(),
+            watching: false,
             at_rest: false,
             people: Vec::new(),
             hits: Vec::new(),
@@ -403,6 +406,12 @@ impl SearchOverlay {
     /// Find the settings on these pages too.
     pub(crate) fn with_settings(mut self, pages: Vec<SettingsTab>) -> Self {
         self.settings_pages = pages;
+        self
+    }
+
+    /// Something large is `watching`, whose actions are offered too.
+    pub(crate) fn with_watching(mut self, watching: bool) -> Self {
+        self.watching = watching;
         self
     }
 
@@ -469,7 +478,10 @@ impl SearchOverlay {
         let since = since(&query);
         self.query_len = query.chars().count();
         // Asked each time: you may join or leave voice while the palette is open.
-        let here = Here::now(&self.client, self.workspace, &self.in_composer, cx);
+        let here = Here {
+            watching: self.watching,
+            ..Here::now(&self.client, self.workspace, &self.in_composer, cx)
+        };
         if query.is_empty() {
             self.error = None;
             self.rest(&here);

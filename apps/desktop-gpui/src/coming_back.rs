@@ -62,6 +62,7 @@ impl Shell {
     /// Show or hide the details panel, and keep it so.
     pub(crate) fn toggle_details(&mut self, cx: &mut Context<Self>) {
         self.left_at.details_open = !self.left_at.details_open;
+        self.going_on.forget();
         self.keep_left_at();
         cx.notify();
     }

@@ -22,7 +22,7 @@ use yapp_server::auth::hash_password;
 use yapp_server::testing::{add_member, insert_channel, insert_user};
 
 /// The powers of the built-in roles: owner, admin, moderator, member.
-const POWERS: [(Power, [bool; 4]); 21] = [
+const POWERS: [(Power, [bool; 4]); 22] = [
     (Power::ManageChannels, [true, true, false, false]),
     (Power::ManageSettings, [true, true, false, false]),
     (Power::ManageRoles, [true, false, false, false]),
@@ -44,6 +44,7 @@ const POWERS: [(Power, [bool; 4]); 21] = [
     (Power::DisconnectFromVoice, [true, true, true, false]),
     (Power::MuteInVoice, [true, true, true, false]),
     (Power::EndRooms, [true, true, true, false]),
+    (Power::BanFromChannel, [true, true, true, false]),
 ];
 
 const ROLES: [Role; 4] = [Role::Owner, Role::Admin, Role::Moderator, Role::Member];
@@ -61,6 +62,7 @@ enum Door {
     SetRoomSettings,
     SetVoiceSettings,
     SetLinkCards,
+    SetTone,
     SeeAiTools,
     SetAiTools,
     SetRole,
@@ -82,6 +84,9 @@ enum Door {
     TimeOut,
     LiftTimeOut,
     SeeTimeOuts,
+    KeepOut,
+    LetBackIn,
+    SeeKeptOut,
     SetSlowMode,
     LockDown,
     LiftLockdown,
@@ -99,7 +104,7 @@ enum Door {
 }
 
 /// Every door, the power it asks for, and what it answers someone who has it.
-const DOORS: [(Door, Power, StatusCode); 45] = {
+const DOORS: [(Door, Power, StatusCode); 49] = {
     use Door as D;
     use Power as P;
     const OK: StatusCode = StatusCode::OK;
@@ -117,6 +122,7 @@ const DOORS: [(Door, Power, StatusCode); 45] = {
         (D::SetRoomSettings, P::ManageSettings, OK),
         (D::SetVoiceSettings, P::ManageSettings, DONE),
         (D::SetLinkCards, P::ManageSettings, OK),
+        (D::SetTone, P::ManageSettings, DONE),
         (D::SeeAiTools, P::ManageSettings, OK),
         (D::SetAiTools, P::ManageSettings, OK),
         (D::SetRole, P::ManageRoles, DONE),
@@ -138,6 +144,9 @@ const DOORS: [(Door, Power, StatusCode); 45] = {
         (D::TimeOut, P::TimeOut, DONE),
         (D::LiftTimeOut, P::TimeOut, DONE),
         (D::SeeTimeOuts, P::TimeOut, OK),
+        (D::KeepOut, P::BanFromChannel, DONE),
+        (D::LetBackIn, P::BanFromChannel, DONE),
+        (D::SeeKeptOut, P::BanFromChannel, OK),
         (D::SetSlowMode, P::SetSlowMode, DONE),
         (D::LockDown, P::Lockdown, DONE),
         (D::LiftLockdown, P::Lockdown, DONE),
@@ -170,6 +179,7 @@ impl Door {
                 | SeeHeld
                 | ReadAudit
                 | SeeTimeOuts
+                | SeeKeptOut
                 | SeeWordFilter
                 | SeeWebhooks
         )
@@ -240,11 +250,13 @@ impl Ctx {
         ] {
             sqlx::query(sql).bind(ws).execute(&self.pool).await.unwrap();
         }
-        sqlx::query("DELETE FROM member_timeouts WHERE user_id = $1")
-            .bind(p.tim.as_uuid())
-            .execute(&self.pool)
-            .await
-            .unwrap();
+        for sql in [
+            "DELETE FROM member_timeouts WHERE user_id = $1",
+            "DELETE FROM channel_bans WHERE user_id = $1",
+        ] {
+            let q = sqlx::query(sql).bind(p.tim.as_uuid());
+            q.execute(&self.pool).await.unwrap();
+        }
         for sql in [
             "INSERT INTO memberships (workspace_id, user_id, role) VALUES ($1, $2, 'member') \
              ON CONFLICT DO NOTHING",
@@ -263,7 +275,10 @@ impl Ctx {
         self.http
             .request(method, self.url(&path))
             .bearer_auth(token)
-            .header("Yapp-Features", "rooms.v1, voice.host.v1, moderation.v1")
+            .header(
+                "Yapp-Features",
+                "rooms.v1, voice.host.v1, moderation.v1, channel.bans.v1",
+            )
             .json(&body)
             .send()
             .await
@@ -314,6 +329,7 @@ impl Ctx {
                 json!({ "everyone_moves": false }),
             ),
             SetLinkCards => (put, format!("{ws}/link-cards"), json!({ "enabled": true })),
+            SetTone => (put, format!("{ws}/tone"), json!({ "tone": "focus" })),
             SeeAiTools => (get, format!("{ws}/ai-tools"), none),
             SetAiTools => (put, format!("{ws}/ai-tools"), json!({ "enabled": false })),
             SetRole => (
@@ -346,6 +362,13 @@ impl Ctx {
             TimeOut => (put, format!("{ws}/timeouts/{tim}"), json!({ "minutes": 5 })),
             LiftTimeOut => (delete, format!("{ws}/timeouts/{tim}"), none),
             SeeTimeOuts => (get, format!("{ws}/timeouts"), none),
+            KeepOut => (
+                put,
+                format!("/v1/channels/{general}/bans/{tim}"),
+                json!({ "minutes": 5 }),
+            ),
+            LetBackIn => (delete, format!("/v1/channels/{general}/bans/{tim}"), none),
+            SeeKeptOut => (get, format!("/v1/channels/{general}/bans"), none),
             SetSlowMode => (
                 put,
                 format!("/v1/channels/{general}/slow-mode"),
@@ -547,6 +570,7 @@ async fn each_role_reaches_whom_it_did(pool: PgPool) {
             for (door, level_is_fine) in [
                 (Door::DeleteMessage, false),
                 (Door::TimeOut, false),
+                (Door::KeepOut, false),
                 (Door::Ban, false),
                 (Door::Remove, false),
                 (Door::Mute, true),

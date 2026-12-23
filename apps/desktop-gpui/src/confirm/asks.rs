@@ -109,8 +109,9 @@ pub fn block(name: &str) -> Ask {
         title: format!("Block {name}?"),
         detail: format!(
             "Neither of you can send direct messages to the other, a call between you ends, \
-             and {name}'s messages elsewhere are folded away for you. You can unblock them \
-             in Settings → Blocked."
+             and {name}'s messages elsewhere are folded away for you. In voice they're \
+             muted for you, but they can still hear you. You can unblock them in Settings → \
+             Blocked."
         ),
         action: "Block",
     }
@@ -151,6 +152,22 @@ pub fn uninstall_app(name: &str, workspace: &str) -> Ask {
                  Installing it again makes a new bot, approved again."
             .into(),
         action: "Uninstall",
+    }
+}
+
+/// Removing one of YAPP's own bots, `name` (its app's id `app`), from `workspace`.
+pub fn remove_official_app(name: &str, app: &str, workspace: &str) -> Ask {
+    let ends = match app {
+        "yapp.whos-in" => {
+            "Its open games end at once: nobody is reminded, and the buttons on their cards \
+             stop working."
+        }
+        _ => "What it kept is deleted.",
+    };
+    Ask {
+        title: format!("Remove {name} from {workspace}?"),
+        detail: format!("{ends} Its messages stay. You can add it again any time."),
+        action: "Remove",
     }
 }
 
@@ -358,6 +375,7 @@ mod tests {
                 .contains("#secret")
         );
         assert!(block("Markus").title.contains("Markus"));
+        assert!(block("Markus").detail.contains("still hear you"));
         assert!(leave_workspace("Gamers").title.contains("Gamers"));
         assert!(leave_channel("secret").title.contains("#secret"));
         assert!(revoke_invite(Some("Gamers"), 0, 1).title.contains("Gamers"));

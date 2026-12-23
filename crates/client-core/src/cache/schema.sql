@@ -216,6 +216,9 @@ CREATE TABLE reminder_notices (
     PRIMARY KEY (message_id, remind_at_ms)
 ) STRICT;
 
+-- The voice messages you've played on this device: nobody else is told.
+CREATE TABLE voice_played (attachment_id BLOB PRIMARY KEY) STRICT;
+
 -- This device's preferences for the account (M1.5), such as recently used emoji.
 CREATE TABLE prefs (key TEXT PRIMARY KEY, value TEXT NOT NULL) STRICT;
 

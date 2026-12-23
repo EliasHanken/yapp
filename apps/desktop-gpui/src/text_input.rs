@@ -8,7 +8,8 @@
 //! - Enter emits [`Submit`], Escape emits [`Cancel`], edits emit [`Changed`], moving the
 //!   caret or selection without editing emits [`CaretMoved`];
 //! - while a list is open over it ([`TextInput::set_list_open`]), ↑ ↓ Home End and Enter
-//!   are the list's: they emit [`Navigate`] instead (Tab always does, in multi-line);
+//!   are the list's: they emit [`Navigate`] instead (Tab always does, where the owner
+//!   [asked](TextInput::takes_tab) for it);
 //! - colors come from the YAPP theme;
 //! - message inputs can be [formatted](TextInput::formatted): bold, italic, code and
 //!   links show as they will look, markers dimmed, and ⌘B ⌘I ⌘E ⌘K toggle them on a
@@ -87,8 +88,8 @@ pub struct Cancel;
 pub struct Changed;
 /// The caret or selection moved without the text changing.
 pub struct CaretMoved;
-/// A key for the list open over the input (#142): Tab in a multi-line input (single-line
-/// ones leave Tab to their form), and ↑ ↓ Home End Enter while a list is open.
+/// A key for the list open over the input (#142): Tab in an input whose owner
+/// [asked](TextInput::takes_tab) (others leave it to their form), and ↑ ↓ Home End Enter while a list is open.
 pub struct Navigate(pub ListKey);
 /// Images or files were pasted into an input that [accepts files](TextInput::accepts_files).
 pub struct PastedFiles(pub Vec<PastedFile>);
@@ -168,7 +169,7 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("down", Down, Some(MULTILINE)),
         KeyBinding::new("shift-up", SelectUp, Some(MULTILINE)),
         KeyBinding::new("shift-down", SelectDown, Some(MULTILINE)),
-        KeyBinding::new("tab", Tab, Some(MULTILINE)),
+        KeyBinding::new("tab", Tab, Some("TextInput && multiline && takes_tab")),
         KeyBinding::new("shift-tab", BackTab, Some("TextInput && reports_start")),
     ]);
     bind_format_keys(cx);
@@ -240,6 +241,7 @@ pub struct TextInput {
     ghost: Option<SharedString>,
     /// ⌫ at the very start goes to the owner ([`BackspaceAtStart`]).
     reports_start: bool,
+    takes_tab: bool,
     /// A word added to its key context, so bindings can be for this kind of input only
     /// (`Composer`: a message composer, whose ⇧Tab goes to its message list).
     kind: Option<&'static str>,
@@ -619,6 +621,7 @@ impl TextInput {
             formatting: None,
             ghost: None,
             reports_start: false,
+            takes_tab: false,
             kind: None,
         }
     }
@@ -639,6 +642,13 @@ impl TextInput {
     pub fn multiline(mut self, max_rows: usize) -> Self {
         self.multiline = true;
         self.max_rows = max_rows.max(1);
+        self
+    }
+
+    /// Tab goes to the owner, as [`Navigate`], for its suggestions. In any other input it
+    /// goes on to the next control.
+    pub fn takes_tab(mut self) -> Self {
+        self.takes_tab = true;
         self
     }
 
@@ -1373,6 +1383,9 @@ impl TextInput {
         if self.reports_start {
             context.add("reports_start");
         }
+        if self.takes_tab {
+            context.add("takes_tab");
+        }
         if let Some(kind) = self.kind {
             context.add(kind);
         }
@@ -1773,6 +1786,7 @@ mod tests {
         let (input, cx) = show(cx, |cx| {
             TextInput::new("Message", colors(), cx)
                 .multiline(5)
+                .takes_tab()
                 .with_text("hi @al")
         });
         cx.update(|window, cx| window.focus(&input.focus_handle(cx), cx));

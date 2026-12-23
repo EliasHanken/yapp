@@ -3,20 +3,31 @@
 //! nothing real is opened then:
 //! - `1`: something like speech, for as long as it's open;
 //! - `silent`: nothing but silence, as from a microphone the system doesn't let us have;
-//! - `unplug`: speech, and it's pulled out after three seconds;
+//! - `unplug`: speech, and it's pulled out after three seconds, as the speakers are;
 //! - `none`: there's no microphone (and no speakers);
-//! - `stuck`: the microphone opens and never gives a sound, not even silence.
+//! - `stuck`: the microphone opens and never gives a sound, not even silence, and the
+//!   speakers never take one;
+//! - `hangs`: neither opens before twenty seconds have passed;
+//! - `asks`: the system hasn't asked about the microphone yet, and is told yes ten seconds
+//!   after it does;
+//! - `denied`: it has been told no.
 
+use std::cell::Cell;
 use std::f32::consts::TAU;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
+
+use yapp_media_livekit::capture::Permission;
 
 pub(super) const RATE: u32 = 48_000;
 /// 10 ms, as devices give and take sound.
 const BLOCK: usize = RATE as usize / 100;
 const BLOCK_TIME: Duration = Duration::from_millis(10);
 const UNPLUGGED_AFTER: Duration = Duration::from_secs(3);
+/// [`Pretend::Late`] opens once this is set. One test uses it.
+#[cfg(test)]
+pub(super) static MAY_OPEN: AtomicBool = AtomicBool::new(false);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Pretend {
@@ -25,25 +36,68 @@ pub(super) enum Pretend {
     Unplug,
     None,
     Stuck,
-    /// Speech at fifty times its speed, for what takes minutes.
+    /// Speech, and all but the last second of a whole recording is there from the start.
     #[cfg(test)]
-    Hurried,
+    NearlyFull,
+    /// Speakers at a tenth of the speed: what plays on them outlasts a slow machine's test.
+    #[cfg(test)]
+    Slow,
+    /// They hang in opening: for good in tests.
+    Hanging,
+    Asks,
+    Denied,
+    /// They finish opening when [`MAY_OPEN`] says so.
+    #[cfg(test)]
+    Late,
+    /// Opening them panics.
+    #[cfg(test)]
+    Panicking,
+    /// Speech, and soon a panic in the thread that records it.
+    #[cfg(test)]
+    PanickingLater,
+    /// A microphone that never finishes closing.
+    #[cfg(test)]
+    Unclosing,
+}
+
+/// How long `hangs` does.
+const HANGS_FOR: Duration = Duration::from_secs(20);
+/// How long `asks` waits for its answer.
+#[cfg(not(test))]
+const ANSWERED_AFTER: Duration = Duration::from_secs(10);
+
+thread_local! {
+    /// What the pretend system is told about the microphone, and when.
+    static ANSWER: Cell<Option<(Instant, bool)>> = const { Cell::new(None) };
 }
 
 #[cfg(test)]
 thread_local! {
-    static IN_THIS_TEST: std::cell::Cell<Pretend> = const { std::cell::Cell::new(Pretend::Speech) };
+    static IN_THIS_TEST: Cell<Pretend> = const { Cell::new(Pretend::Speech) };
+    static ASKED: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Answer the system's question in this test, which must have been asked.
+#[cfg(test)]
+pub(super) fn answer(yes: bool) {
+    assert!(ASKED.get(), "nobody asked");
+    ANSWER.set(Some((Instant::now(), yes)));
 }
 
 /// A pretend device at work, until it's dropped.
 pub(super) struct Running {
     stop: Arc<AtomicBool>,
     broken: Arc<AtomicBool>,
+    #[cfg(test)]
+    kind: Pretend,
 }
 
 impl Running {
     pub(super) fn is_broken(&self) -> bool {
-        self.broken.load(Ordering::Relaxed)
+        let broken = self.broken.load(Ordering::Relaxed);
+        #[cfg(test)]
+        assert!(!broken || self.kind != Pretend::PanickingLater, "asked for");
+        broken
     }
 }
 
@@ -58,6 +112,10 @@ impl Running {
 
 impl Drop for Running {
     fn drop(&mut self) {
+        #[cfg(test)]
+        if self.kind == Pretend::Unclosing {
+            hang();
+        }
         self.stop.store(true, Ordering::Relaxed);
     }
 }
@@ -87,7 +145,31 @@ impl Pretend {
             "unplug" => Some(Pretend::Unplug),
             "none" => Some(Pretend::None),
             "stuck" => Some(Pretend::Stuck),
+            "hangs" => Some(Pretend::Hanging),
+            "asks" => Some(Pretend::Asks),
+            "denied" => Some(Pretend::Denied),
             _ => Some(Pretend::Speech),
+        }
+    }
+
+    pub(super) fn permission(self) -> Permission {
+        match (self, ANSWER.get()) {
+            (Pretend::Denied, _) => Permission::Denied,
+            (Pretend::Asks, Some((at, yes))) if at <= Instant::now() => match yes {
+                true => Permission::Granted,
+                false => Permission::Denied,
+            },
+            (Pretend::Asks, _) => Permission::NotAsked,
+            _ => Permission::Granted,
+        }
+    }
+
+    pub(super) fn ask(self) {
+        #[cfg(test)]
+        ASKED.set(true);
+        #[cfg(not(test))]
+        if ANSWER.get().is_none() {
+            ANSWER.set(Some((Instant::now() + ANSWERED_AFTER, true)));
         }
     }
 
@@ -95,23 +177,18 @@ impl Pretend {
         self,
         mut heard: impl FnMut(&[f32], usize) + Send + 'static,
     ) -> Result<Running, String> {
-        let unplugged = (self == Pretend::Unplug).then_some(UNPLUGGED_AFTER);
         if self == Pretend::None {
             return Err("there's no microphone".into());
         }
-        let size = match self {
-            #[cfg(test)]
-            Pretend::Hurried => 50 * BLOCK,
-            _ => BLOCK,
-        };
+        self.before_it_opens();
         let mut at = 0;
-        run("yapp-pretend-mic", unplugged, move || {
+        self.run("yapp-pretend-mic", move || {
             let block: Vec<f32> = match self {
                 Pretend::Stuck => return,
-                Pretend::Silent => vec![0.0; size],
-                _ => (at..at + size).map(speech).collect(),
+                Pretend::Silent => vec![0.0; BLOCK],
+                _ => (at..at + BLOCK).map(speech).collect(),
             };
-            at += size;
+            at += BLOCK;
             heard(&block, 1);
         })
     }
@@ -123,41 +200,83 @@ impl Pretend {
         if self == Pretend::None {
             return Err("there are no speakers".into());
         }
-        run("yapp-pretend-speakers", None, move || {
-            fill(&mut [0.0; BLOCK * 2], 2);
+        self.before_it_opens();
+        #[cfg(test)]
+        let mut turn = 0;
+        self.run("yapp-pretend-speakers", move || {
+            #[cfg(test)]
+            if self == Pretend::Slow {
+                turn = (turn + 1) % 10;
+                if turn != 0 {
+                    return;
+                }
+            }
+            if self != Pretend::Stuck {
+                fill(&mut [0.0; BLOCK * 2], 2);
+            }
         })
+    }
+
+    fn before_it_opens(self) {
+        match self {
+            Pretend::Hanging if cfg!(test) => hang(),
+            Pretend::Hanging => std::thread::sleep(HANGS_FOR),
+            #[cfg(test)]
+            Pretend::Late => {
+                while !MAY_OPEN.load(Ordering::Relaxed) {
+                    std::thread::sleep(BLOCK_TIME);
+                }
+            }
+            #[cfg(test)]
+            Pretend::Panicking => panic!("asked for"),
+            _ => {}
+        }
+    }
+
+    fn broken_after(self) -> Option<Duration> {
+        match self {
+            Pretend::Unplug => Some(UNPLUGGED_AFTER),
+            #[cfg(test)]
+            Pretend::PanickingLater => Some(Duration::from_millis(300)),
+            _ => None,
+        }
+    }
+
+    /// Runs `block` every 10 ms, catching up when it's late, as a device does.
+    fn run(self, name: &str, mut block: impl FnMut() + Send + 'static) -> Result<Running, String> {
+        let running = Running {
+            stop: Arc::default(),
+            broken: Arc::default(),
+            #[cfg(test)]
+            kind: self,
+        };
+        let (stop, broken) = (running.stop.clone(), running.broken.clone());
+        let work = move || {
+            let start = Instant::now();
+            let mut done = Duration::ZERO;
+            while !stop.load(Ordering::Relaxed) {
+                if self.broken_after().is_some_and(|after| done >= after) {
+                    return broken.store(true, Ordering::Relaxed);
+                }
+                while done <= start.elapsed() {
+                    block();
+                    done += BLOCK_TIME;
+                }
+                std::thread::sleep(BLOCK_TIME);
+            }
+        };
+        (std::thread::Builder::new().name(name.into()))
+            .spawn(work)
+            .map_err(|e| e.to_string())?;
+        Ok(running)
     }
 }
 
-/// Runs `block` every 10 ms, catching up when it's late, as a device does.
-fn run(
-    name: &str,
-    broken_after: Option<Duration>,
-    mut block: impl FnMut() + Send + 'static,
-) -> Result<Running, String> {
-    let running = Running {
-        stop: Arc::default(),
-        broken: Arc::default(),
-    };
-    let (stop, broken) = (running.stop.clone(), running.broken.clone());
-    let work = move || {
-        let start = Instant::now();
-        let mut done = Duration::ZERO;
-        while !stop.load(Ordering::Relaxed) {
-            if broken_after.is_some_and(|after| done >= after) {
-                return broken.store(true, Ordering::Relaxed);
-            }
-            while done <= start.elapsed() {
-                block();
-                done += BLOCK_TIME;
-            }
-            std::thread::sleep(BLOCK_TIME);
-        }
-    };
-    (std::thread::Builder::new().name(name.into()))
-        .spawn(work)
-        .map_err(|e| e.to_string())?;
-    Ok(running)
+/// Never comes back.
+fn hang() -> ! {
+    loop {
+        std::thread::park();
+    }
 }
 
 /// Sample `at` of something like speech: a voice's overtones in syllables, and a breath

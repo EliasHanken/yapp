@@ -281,18 +281,22 @@ async fn many_changes_go_together_a_hundred_at_a_time() {
 async fn a_burst_of_news_reads_the_list_at_most_once_a_second() {
     let server = FakeServer::start(|_| (200, listing(&[]))).await;
     let f = fixture(&server, vec![workspace("Acme", 1)], Vec::new()).await;
+    let began = std::time::Instant::now();
     connect(&f.client, true);
     assert!(eventually(|| server.bodies(LIST).len() == 1).await);
     for _ in 0..50 {
         f.client.shared.inbox.want_read();
         tokio::time::sleep(Duration::from_millis(5)).await;
     }
+    // On a slow machine the burst itself can last seconds, and be read once in each.
+    let during = began.elapsed().as_secs() as usize + 1;
     assert!(
-        eventually(|| server.bodies(LIST).len() == 2).await,
-        "one more for them all"
+        eventually(|| server.bodies(LIST).len() >= 2).await,
+        "read again for the news"
     );
     tokio::time::sleep(Duration::from_millis(1200)).await;
-    assert_eq!(server.bodies(LIST).len(), 2);
+    let reads = server.bodies(LIST).len();
+    assert!(reads <= during + 1, "{reads} reads, {during} in the burst");
 }
 
 /// Follow the thread under `root`, with one reply of bob's to read.

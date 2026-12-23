@@ -42,7 +42,7 @@ pub(crate) fn listed(mut people: Vec<VoiceStateDto>) -> (Vec<VoiceStateDto>, usi
 }
 
 /// `names` as said in a sentence: "Jonas, Ida, Ola and 2 others".
-fn all_of(names: &[String]) -> String {
+pub(crate) fn all_of(names: &[String]) -> String {
     let named = match names.len() {
         n if n <= NAMED + 1 => n,
         _ => NAMED,
@@ -85,7 +85,7 @@ fn sharing(sharers: &[(String, Option<ShareKind>)]) -> Option<String> {
 
 /// What Join on the row says: short, as it's the room's own row. `mine` is the call
 /// you're in.
-fn join_word(room: ChannelId, mine: Option<ChannelId>) -> &'static str {
+pub(crate) fn join_word(room: ChannelId, mine: Option<ChannelId>) -> &'static str {
     match mine {
         Some(seat) if seat == room => "Join here",
         Some(_) => "Switch",
@@ -95,7 +95,7 @@ fn join_word(room: ChannelId, mine: Option<ChannelId>) -> &'static str {
 
 impl Shell {
     /// Whether `room` has people you could join from here: not one you're in already.
-    fn joinable(&self, room: ChannelId) -> bool {
+    pub(crate) fn joinable(&self, room: ChannelId) -> bool {
         !self.fixture
             && self.client.voice_here() != Some(room)
             && !self.client.voice_in(room).is_empty()
@@ -134,9 +134,9 @@ impl Shell {
             .opacity(0.0)
             .group_hover(ROOM, |s| s.opacity(1.0))
             .focus_visible(|s| s.opacity(1.0).border_color(t.colors.focus_ring))
-            .on_click(cx.listener(move |this, click, _, cx| {
+            .on_click(cx.listener(move |this, click, window, cx| {
                 cx.stop_propagation();
-                this.join_clicked(room, click, cx)
+                this.join_clicked(room, click, window, cx)
             }))
             // A screen reader presses the button it named, wherever the pointer is. GPUI
             // would make that a click before Join has shown, which only opens the room.
@@ -180,11 +180,19 @@ impl Shell {
 
     /// Join on `room`'s row was clicked. Pressed before it could be seen, the click was
     /// for the row, and opens the room as the rest of it does.
-    fn join_clicked(&mut self, room: ChannelId, click: &ClickEvent, cx: &mut Context<Self>) {
+    fn join_clicked(
+        &mut self,
+        room: ChannelId,
+        click: &ClickEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let steady = self.pointed_at(room).cloned().unwrap_or_default();
         match steady.meant(click) {
             true => self.join_voice(room, cx),
-            false => self.select_channel(room, cx),
+            false => self.go_and_write_unless_keyed(click, window, cx, |this, cx| {
+                this.select_channel(room, cx)
+            }),
         }
     }
 
@@ -214,7 +222,11 @@ impl Shell {
             .hover(|s| s.bg(t.colors.hover))
             .focus_visible(|s| s.border_color(t.colors.focus_ring))
             .child(format!("{more} more"))
-            .on_click(cx.listener(move |this, _, _, cx| this.select_channel(room, cx)))
+            .on_click(cx.listener(move |this, press, window, cx| {
+                this.go_and_write_unless_keyed(press, window, cx, |this, cx| {
+                    this.select_channel(room, cx)
+                })
+            }))
             .into_any_element()
     }
 

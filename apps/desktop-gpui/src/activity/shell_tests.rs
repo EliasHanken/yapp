@@ -210,6 +210,14 @@ impl Opened<'_> {
         });
     }
 
+    /// Wait until a toast shows: what you finished is stored first, however long it takes.
+    fn wait_for_toast(&mut self) {
+        let shell = self.shell.clone();
+        let shows =
+            |cx: &mut VisualTestContext| shell.read_with(cx, |s, _| s.toasts.showing().is_some());
+        assert!(run_jobs_until(&self.rt, self.cx, shows), "no toast");
+    }
+
     /// Let about a second pass, for what isn't to happen.
     fn wait(&mut self) {
         run_jobs(&self.rt, self.cx);
@@ -300,6 +308,7 @@ fn done_takes_the_red_count_along_and_undo_puts_both_back(cx: &mut TestAppContex
         "newest first, and the keys are on it"
     );
     o.press("down e");
+    o.wait_for_toast();
     assert_eq!(o.rows(), 2);
     assert!(o.on().ends_with("@offline one"), "the next one");
     assert_eq!(o.red(), 1);
@@ -397,6 +406,7 @@ fn what_the_server_refused_is_back_and_said(cx: &mut TestAppContext) {
     o.click("open-activity");
     o.press("e");
     assert_eq!(o.rows(), 2);
+    o.wait_for_toast();
     // As client-core does when the server says no.
     let (shell, client) = (o.shell.clone(), o.read(|s| s.client.clone()));
     let id = o.messages[2].id;

@@ -30,8 +30,6 @@ use crate::appearance;
 use crate::search::{SelectNext, SelectPrev};
 
 mod card;
-#[cfg(debug_assertions)]
-pub(crate) mod dev;
 #[cfg(target_os = "macos")]
 pub(crate) mod mac;
 mod notice;

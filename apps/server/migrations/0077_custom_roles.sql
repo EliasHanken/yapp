@@ -67,7 +67,7 @@ FROM workspaces w CROSS JOIN (VALUES
      '{member,moderator,admin,owner}'::text[]),
     ('moderator', 'Moderator', 'person_check',
      '{host_rooms,move_people,disconnect_people,mute_people,delete_messages,slow_down,'
-     'handle_reports,read_audit_log,time_out,remove_people}'::text[], true,
+     'handle_reports,read_audit_log,time_out,keep_out,remove_people}'::text[], true,
      '{moderator,admin,owner}'::text[]),
     ('admin', 'Admin', 'shield', '{}'::text[], true, '{admin,owner}'::text[])
 ) AS r (builtin, name, icon, switches, staff, held_by);
@@ -77,7 +77,7 @@ FROM workspaces w CROSS JOIN (VALUES
 -- doesn't start again on a database with a migration it doesn't know: going back to it
 -- means restoring the backup made before the update.
 
--- What's done with roles is audited: the list from 0070_link_cards.sql, plus five.
+-- What's done with roles is audited: the list from 0075_channel_bans.sql, plus five.
 ALTER TABLE audit_log DROP CONSTRAINT audit_log_action_check;
 ALTER TABLE audit_log ADD CONSTRAINT audit_log_action_check CHECK (action IN (
     'member_removed', 'member_banned', 'member_unbanned', 'role_changed', 'message_deleted',
@@ -94,4 +94,5 @@ ALTER TABLE audit_log ADD CONSTRAINT audit_log_action_check CHECK (action IN (
     'voice_settings_changed',
     'room_settings_changed', 'room_ended',
     'link_cards_enabled', 'link_cards_disabled', 'link_cards_hidden',
+    'channel_ban_added', 'channel_ban_lifted',
     'role_created', 'role_edited', 'role_deleted', 'role_given', 'role_taken'));

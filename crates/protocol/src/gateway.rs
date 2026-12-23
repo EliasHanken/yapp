@@ -132,8 +132,9 @@ pub enum ServerFrame {
     /// Someone started or kept typing in a channel you can read (`typing.v1`). Show it
     /// for a few seconds, or until their next message there arrives. Never about you.
     /// What you can read grew (a new channel or conversation, or you were added to one)
-    /// or your role changed (`directory.v1`): fetch your workspaces and channels again.
-    /// This connection already receives the new channels' messages.
+    /// or your role changed (`directory.v1`), or something else about your workspaces
+    /// did, such as their apps: fetch your workspaces and channels again, and who is in
+    /// them. This connection already receives the new channels' messages.
     #[serde(rename = "directory.changed")]
     DirectoryChanged,
     #[serde(rename = "typing.started")]
@@ -230,6 +231,11 @@ pub enum ServerFrame {
     /// devices that speak it, and never to tell you a request of yours was declined.
     #[serde(rename = "friends.changed")]
     FriendsChanged,
+    /// Your friend `from` waves at you (`waves.v1`). To your own devices, and not while
+    /// you set Do Not Disturb. It's for now only: a device that isn't connected never
+    /// hears of it.
+    #[serde(rename = "friend.waved")]
+    FriendWaved { from: UserId },
     /// What needs you changed (`inbox.v1`): a message came to need you, or one was
     /// finished, put back, or left, here or on another device. Read the list again
     /// (`GET /v1/inbox`), at most once a second. Sent only to your own devices that speak
@@ -475,6 +481,7 @@ const KNOWN_SERVER_FRAMES: &[&str] = &[
     "reminders.changed",
     "dm_requests.changed",
     "friends.changed",
+    "friend.waved",
     "inbox.changed",
     "account.export",
     "emoji.changed",

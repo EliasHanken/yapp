@@ -328,6 +328,8 @@ pub struct AppState {
     pub forum_post_limiter: Arc<LoginLimiter>,
     pub report_limiter: Arc<LoginLimiter>,
     pub friend_request_limiter: Arc<LoginLimiter>,
+    /// Waves that rest until they're answered, by who waved at whom.
+    pub wave_limiter: Arc<LoginLimiter>,
     /// Small changes per account ([`Config::changes`]).
     pub change_limiter: Arc<LoginLimiter>,
     pub voice_host_limiter: Arc<LoginLimiter>,
@@ -465,6 +467,7 @@ impl AppState {
                 config.friend_requests_per_user.0,
                 config.friend_requests_per_user.1,
             )),
+            wave_limiter: Arc::new(crate::friends::waves::limiter()),
             voice_host_limiter: Arc::new(LoginLimiter::new(
                 config.voice_hosting_per_user.0,
                 config.voice_hosting_per_user.1,
@@ -793,6 +796,7 @@ pub fn router(state: AppState) -> Router {
             post(crate::friends::http::decline),
         )
         .route("/v1/friends/{id}", delete(crate::friends::http::remove))
+        .route("/v1/friends/{id}/wave", post(crate::friends::waves::wave))
         .route(
             "/v1/account/friend-settings",
             get(crate::friends::http::settings).put(crate::friends::http::set_settings),
@@ -1041,6 +1045,10 @@ pub fn router(state: AppState) -> Router {
         )
         .route("/v1/channels/{id}/pins", get(http::list_pins))
         .route(
+            "/v1/channels/{id}/files-and-links",
+            get(http::list_files_and_links),
+        )
+        .route(
             "/v1/channels/{id}/topic",
             axum::routing::put(http::set_topic),
         )
@@ -1079,6 +1087,10 @@ pub fn router(state: AppState) -> Router {
             axum::routing::put(crate::voice::http::set_settings),
         )
         .route(
+            "/v1/workspaces/{id}/tone",
+            axum::routing::put(crate::tone::set_tone),
+        )
+        .route(
             "/v1/voice",
             axum::routing::patch(http::update_voice).delete(http::leave_voice),
         )
@@ -1103,6 +1115,15 @@ pub fn router(state: AppState) -> Router {
         .route(
             "/v1/account/direct-settings",
             get(crate::direct_calls::http::settings).put(crate::direct_calls::http::set_settings),
+        )
+        .route(
+            "/v1/channels/{id}/bans",
+            get(crate::channel_bans::http::list),
+        )
+        .route(
+            "/v1/channels/{id}/bans/{user_id}",
+            axum::routing::put(crate::channel_bans::http::keep_out)
+                .delete(crate::channel_bans::http::let_back_in),
         )
         .route(
             "/v1/channels/{id}/members/{user_id}",
@@ -1212,6 +1233,7 @@ fn bot_api(state: &AppState) -> Router<AppState> {
         .route("/v1/bot/me", get(apps::bot_me))
         .route("/v1/bot/gateway", get(crate::apps::gateway::upgrade))
         .route("/v1/bot/members", get(apps::bot_members))
+        .route("/v1/bot/channels/{id}/readers", post(apps::bot_readers))
         .route(
             "/v1/bot/channels/{id}/messages",
             get(apps::bot_history).post(apps::bot_post),
@@ -1363,6 +1385,7 @@ async fn spawn_inner(
     crate::media::spawn_follower(state.clone());
     crate::voice::rights::spawn_clock(state.clone());
     crate::rooms::spawn_keeper(state.clone());
+    crate::channel_bans::spawn_sweeper(state.clone());
     crate::apps::delivery::spawn(state.clone());
     crate::apps::app_log::spawn_sweeper(state.clone());
     crate::scheduled::spawn_sender(state.clone());

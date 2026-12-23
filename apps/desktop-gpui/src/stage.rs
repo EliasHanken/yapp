@@ -10,8 +10,8 @@
 
 use gpui::{
     AnyElement, AppContext as _, Context, CursorStyle, DragMoveEvent, FontWeight,
-    InteractiveElement as _, IntoElement, MouseButton, ParentElement as _, Render, Role,
-    SharedString, StatefulInteractiveElement as _, Styled as _, Window, div,
+    InteractiveElement as _, IntoElement, MouseButton, ParentElement as _, Pixels, Render, Role,
+    SharedString, Size, StatefulInteractiveElement as _, Styled as _, Window, container_query, div,
     prelude::FluentBuilder as _, px, relative,
 };
 use std::time::Instant;
@@ -21,14 +21,20 @@ use yapp_protocol::http::{UserDto, VoiceStateDto};
 
 use crate::calls::declined_line;
 use crate::shell::Shell;
+use crate::small_moves;
 use crate::theme::Theme;
-use crate::voice::{describe, speaking_ring};
+use crate::voice::speaking_ring;
 use crate::watching::ShareTile;
 
 mod ringing;
+#[cfg(test)]
+mod shell_tests;
+mod tile_size;
 
 use ringing::Ghost;
 pub(crate) use ringing::{RING_FOR, RingClock};
+use tile_size::Holds;
+pub(crate) use tile_size::TileSize;
 
 /// What the stage shows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -256,7 +262,7 @@ impl Shell {
                 )
                 .p(Theme::space(4))
                 .gap(Theme::space(3))
-                .child(self.render_stage_tiles(&people, shares, &ghosts, cx))
+                .child(self.render_stage_tiles(people.clone(), shares, ghosts, cx))
                 .children(declined.map(|line| div().flex().justify_center().child(line)))
                 .child(div().flex().justify_center().child(
                     self.render_call_controls(mode, channel, voice_room, people.is_empty(), cx),
@@ -267,9 +273,9 @@ impl Shell {
     }
 
     /// Someone on the stage, or a stand-in until their profile arrives.
-    fn stage_person(&self, state: &VoiceStateDto) -> UserDto {
-        self.client.known_user(state.user_id).unwrap_or(UserDto {
-            id: state.user_id,
+    pub(crate) fn person_in_call(&self, user: UserId) -> UserDto {
+        self.client.known_user(user).unwrap_or(UserDto {
+            id: user,
             username: String::new(),
             display_name: crate::calls::person_name(None),
             avatar: None,
@@ -294,43 +300,63 @@ impl Shell {
         Some(element.into_any_element())
     }
 
-    /// The tiles, centred and wrapping: shares first, then who's in the call, then who
-    /// isn't yet (`ghosts`). An empty room says so.
+    /// The tiles, centred and wrapping, as large as they all fit: shares first, then who's
+    /// in the call, then who isn't yet (`ghosts`). An empty room says so.
     fn render_stage_tiles(
         &mut self,
-        people: &[VoiceStateDto],
+        people: Vec<VoiceStateDto>,
         shares: Vec<ShareTile>,
-        ghosts: &[(UserId, Ghost)],
+        ghosts: Vec<(UserId, Ghost)>,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let t = self.theme;
-        let c = t.colors;
         if people.is_empty() {
             return div()
                 .flex_1()
                 .flex()
                 .items_center()
                 .justify_center()
-                .text_color(c.muted)
+                .text_color(self.theme.colors.muted)
                 .child("Nobody's here yet")
                 .into_any_element();
         }
-        let face = tile_face(people.len() + ghosts.len());
-        let mut tiles: Vec<AnyElement> = shares
-            .into_iter()
-            .map(|tile| self.render_share_tile(tile, cx))
-            .collect();
+        container_query(cx.processor(move |this, room, _, cx| {
+            this.stage_tiles_in(room, &people, &shares, &ghosts, cx)
+        }))
+        .flex_1()
+        .min_h_0()
+        .into_any_element()
+    }
+
+    fn stage_tiles_in(
+        &mut self,
+        room: Size<Pixels>,
+        people: &[VoiceStateDto],
+        shares: &[ShareTile],
+        ghosts: &[(UserId, Ghost)],
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let cameras = self.drawn_cameras();
+        let holds: Vec<Holds> = (shares.iter().map(|_| Holds::Picture))
+            .chain(people.iter().map(|p| match cameras.contains(&p.user_id) {
+                true => Holds::Picture,
+                false => Holds::Face,
+            }))
+            .chain(ghosts.iter().map(|_| Holds::Face))
+            .collect();
+        let face = tile_face(people.len() + ghosts.len());
+        let fitting = TileSize::fitting(room, &holds, face);
+        let size = fitting.unwrap_or(TileSize::smallest(face));
+        let mut tiles: Vec<AnyElement> = shares
+            .iter()
+            .map(|tile| self.render_share_tile(*tile, size, cx))
+            .collect();
         for state in people {
-            let person = self.stage_person(state);
+            let person = self.person_in_call(state.user_id);
             let level = self.speaking_level(state.user_id, cx);
             let caption = tile_caption(state, level.is_some());
-            let label = match level.is_some() {
-                true => format!("{}, speaking", describe(&person.display_name, state)),
-                false => describe(&person.display_name, state),
-            };
+            let label = self.describe_in_voice(&person.display_name, state, level.is_some());
             if cameras.contains(&state.user_id) {
-                tiles.push(self.render_camera_tile(person, state, level, label, cx));
+                tiles.push(self.render_camera_tile(person, state, level, label, size, cx));
                 continue;
             }
             let tile = Tile {
@@ -340,7 +366,12 @@ impl Shell {
                 label,
                 ghost: false,
             };
-            tiles.push(self.render_stage_tile(tile, face, cx));
+            let who = tile.person.id;
+            let tile = self.render_stage_tile(tile, size, cx);
+            tiles.push(match self.stepped_in.has(who) {
+                true => small_moves::stepping_in(tile, who),
+                false => tile,
+            });
         }
         for (user, ghost) in ghosts {
             let person = self.ghost_person(*user);
@@ -352,22 +383,26 @@ impl Shell {
                 label,
                 ghost: true,
             };
-            tiles.push(self.render_stage_tile(tile, face, cx));
+            tiles.push(self.render_stage_tile(tile, size, cx));
         }
         div()
             .id("stage-tiles")
+            .debug_selector(|| "stage-tiles".into())
             .role(Role::List)
             .aria_label("In the call")
-            .flex_1()
-            .min_h_0()
-            .overflow_y_scroll()
+            .size_full()
             .flex()
             .flex_wrap()
-            .content_center()
+            // A crowd that doesn't fit scrolls, from the top: centred, its first row would
+            // be out of reach.
+            .map(|d| match fitting {
+                Some(_) => d.content_center(),
+                None => d.content_start().overflow_y_scroll(),
+            })
             // A camera's tile is lower than a face's.
             .items_center()
             .justify_center()
-            .gap(Theme::space(3))
+            .gap(px(tile_size::GAP))
             .children(tiles)
             .into_any_element()
     }
@@ -389,7 +424,14 @@ impl Shell {
     /// A quiet tile: their face (ringed while they speak), their name, and a line of
     /// status; faded for someone who isn't in the call. A right-click opens their menu
     /// (#144).
-    fn render_stage_tile(&mut self, tile: Tile, face: f32, cx: &mut Context<Self>) -> AnyElement {
+    fn render_stage_tile(
+        &mut self,
+        tile: Tile,
+        size: TileSize,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let face = size.face();
+        let (width, height) = size.around_face();
         let t = self.theme;
         let c = t.colors;
         let picture = self.render_avatar(&tile.person, face, cx);
@@ -398,7 +440,12 @@ impl Shell {
             true => ring,
             false => c.line,
         };
+        // Only while they're in the call: until then there's nothing to hear.
+        let sign = (!tile.ghost)
+            .then(|| self.volume_sign("tile", tile.person.id, 13.0))
+            .flatten();
         let menu_for = tile.person.clone();
+        let who = tile.person.id;
         div()
             .id(SharedString::from(format!("stage-{}", tile.person.id)))
             .on_mouse_down(
@@ -410,13 +457,16 @@ impl Shell {
             )
             .role(Role::ListItem)
             .aria_label(SharedString::from(tile.label))
-            .w(px(face + 96.0))
-            .px(Theme::space(2))
-            .py(Theme::space(4))
+            .debug_selector(move || format!("tile-{who}"))
+            .flex_none()
+            .w(px(width))
+            .h(px(height))
+            .px(px(size.between_lines()))
+            .py(px(size.above_face()))
             .flex()
             .flex_col()
             .items_center()
-            .gap(Theme::space(2))
+            .gap(px(size.between_lines()))
             .rounded(px(t.radius.md))
             .bg(c.panel)
             .border_1()
@@ -427,14 +477,22 @@ impl Shell {
                 div()
                     .max_w_full()
                     .min_w_0()
-                    .truncate()
+                    .h(px(tile_size::NAME_LINE))
+                    .line_height(px(tile_size::NAME_LINE))
+                    .flex()
+                    .items_center()
+                    .gap(Theme::space(1))
                     .text_size(px(t.size.small))
                     .font_weight(FontWeight::SEMIBOLD)
-                    .child(tile.person.display_name),
+                    .child(div().min_w_0().truncate().child(tile.person.display_name))
+                    .children(sign),
             )
             .child(
                 div()
-                    .h(px(t.size.caption * 1.4))
+                    .max_w_full()
+                    .truncate()
+                    .h(px(tile_size::CAPTION_LINE))
+                    .line_height(px(tile_size::CAPTION_LINE))
                     .text_size(px(t.size.caption))
                     .text_color(c.muted)
                     .children(tile.caption),
@@ -443,7 +501,7 @@ impl Shell {
     }
 
     /// The folded stage: a row of small faces, each ringed while they speak.
-    fn render_stage_strip(
+    pub(crate) fn render_stage_strip(
         &mut self,
         people: &[VoiceStateDto],
         cx: &mut Context<Self>,
@@ -453,10 +511,11 @@ impl Shell {
         let faces: Vec<AnyElement> = people
             .iter()
             .map(|state| {
-                let person = self.stage_person(state);
+                let person = self.person_in_call(state.user_id);
                 let level = self.speaking_level(state.user_id, cx);
                 let ring = self.voice_ring(state.user_id);
                 let picture = self.render_avatar(&person, 28.0, cx);
+                let sign = self.volume_sign("strip", person.id, 12.0);
                 div()
                     .id(SharedString::from(format!("strip-{}", person.id)))
                     .on_mouse_down(
@@ -467,7 +526,11 @@ impl Shell {
                         }),
                     )
                     .m(px(3.0))
+                    .flex()
+                    .items_center()
+                    .gap(Theme::space(1))
                     .child(speaking_ring(picture, 28.0, level, ring))
+                    .children(sign)
                     .into_any_element()
             })
             .collect();

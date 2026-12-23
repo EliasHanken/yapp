@@ -1,5 +1,6 @@
 //! The public client API that UIs and the CLI use.
 
+use std::collections::HashSet;
 use std::net::IpAddr;
 use std::ops::RangeInclusive;
 use std::path::{Path, PathBuf};
@@ -271,6 +272,9 @@ pub enum ClientEvent {
     /// Your choice to make everyone equally loud changed (see
     /// [`ClientHandle::even_voices`]).
     EvenVoicesChanged,
+    /// How loud someone is for you changed, or whether you've muted them for yourself
+    /// (see [`ClientHandle::person_volume`]).
+    PersonVolumesChanged,
     /// Your own screen share started, stopped or changed (see
     /// [`ClientHandle::screen_share`]).
     ShareChanged,
@@ -342,6 +346,12 @@ pub enum ClientEvent {
     /// by the other person), or the lists were fetched on connecting. Read them with
     /// [`ClientHandle::friend_lists`].
     FriendsChanged,
+    /// The friend `from` waves at you. `answers`: it answers a wave of yours, so it wants
+    /// none back.
+    Waved {
+        from: UserId,
+        answers: bool,
+    },
     /// What needs you changed ([`ClientHandle::inbox`]): something came, was finished,
     /// put back, seen or taken away, on any of your devices.
     InboxChanged,
@@ -758,7 +768,10 @@ impl ClientHandle {
             peace: Default::default(),
             welcome: Default::default(),
             rooms: Default::default(),
+            tones: Default::default(),
+            waves: Default::default(),
             link_cards: Default::default(),
+            kept_out: Default::default(),
             scheduled: Default::default(),
             reminders: Default::default(),
             voice: Default::default(),
@@ -770,6 +783,7 @@ impl ClientHandle {
             server_threads: Default::default(),
             server_threads_also: Default::default(),
             server_timed_mute: Default::default(),
+            server_files_and_links: Default::default(),
             server_mark_unread: Default::default(),
             server_thread_follows: Default::default(),
             server_forward: Default::default(),
@@ -790,6 +804,7 @@ impl ClientHandle {
             server_camera: Default::default(),
             server_mcp: Default::default(),
             server_apps_dev: Default::default(),
+            server_official_apps: Default::default(),
             server_voice_messages: Default::default(),
             dm_requests: Default::default(),
             server_friends: Default::default(),
@@ -903,6 +918,16 @@ impl ClientHandle {
     /// The cached message with server id `id`.
     pub fn message(&self, id: MessageId) -> Result<Option<MessageView>> {
         self.shared.cache.message(id)
+    }
+
+    /// Which of `messages` were deleted, as this device knows.
+    pub fn deleted_among(&self, messages: &[MessageId]) -> Result<HashSet<MessageId>> {
+        self.shared.cache.deleted_among(messages)
+    }
+
+    /// The cached message at row `local_id`, sent or not.
+    pub fn message_at(&self, local_id: i64) -> Result<Option<MessageView>> {
+        self.shared.cache.message_at(local_id)
     }
 
     /// Whether the server has threads (`threads.v1`), as of the last connection; false
@@ -1160,11 +1185,25 @@ impl ClientHandle {
 
     /// A local copy of `file`, downloaded the first time and kept after that.
     pub async fn attachment_file(&self, file: &AttachmentDto) -> Result<PathBuf> {
+        let what = UploadKind::File;
+        self.attachment_file_within(file, what, None).await
+    }
+
+    /// [`Self::attachment_file`], refused as too large a `what` if it's longer than
+    /// `max_bytes`.
+    pub(crate) async fn attachment_file_within(
+        &self,
+        file: &AttachmentDto,
+        what: UploadKind,
+        max_bytes: Option<u64>,
+    ) -> Result<PathBuf> {
         let path = self.attachment_path(file);
         if tokio::fs::try_exists(&path).await? {
             return Ok(path);
         }
-        let bytes = self.shared.api.download_attachment(file.id).await?;
+        let api = &self.shared.api;
+        let bytes = (api.download_attachment(file.id, max_bytes).await?)
+            .ok_or(ClientError::FileTooLarge { what, max_bytes })?;
         self.keep_attachment(file, bytes).await
     }
 
@@ -1192,7 +1231,11 @@ impl ClientHandle {
     }
 
     /// Write `bytes` as `file`'s local copy, whole or not at all.
-    async fn keep_attachment(&self, file: &AttachmentDto, bytes: Vec<u8>) -> Result<PathBuf> {
+    pub(crate) async fn keep_attachment(
+        &self,
+        file: &AttachmentDto,
+        bytes: Vec<u8>,
+    ) -> Result<PathBuf> {
         let path = self.attachment_path(file);
         self.shared.kept_files.write(&path, bytes).await?;
         Ok(path)

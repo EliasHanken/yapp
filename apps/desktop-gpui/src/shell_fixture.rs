@@ -47,15 +47,18 @@ impl Opened<'_> {
 
     /// Tab to the control called `label`.
     pub fn tab_to(&mut self, label: &str) {
+        let mut passed = Vec::new();
         for _ in 0..80 {
             self.cx.simulate_keystrokes("tab");
             let tree = crate::a11y_tree::tree(self.cx);
             let mut on = (tree.nodes.iter()).filter(|n| Some(&n.key) == tree.focus.as_ref());
-            if on.any(|n| n.label.as_deref() == Some(label)) {
+            let on = on.next().and_then(|n| n.label.clone());
+            if on.as_deref() == Some(label) {
                 return;
             }
+            passed.extend(on);
         }
-        panic!("Tab never reached {label}");
+        panic!("Tab never reached {label}, only {passed:?}");
     }
 
     /// Run the shell's jobs until `done` says so; whether it did.
@@ -101,6 +104,7 @@ pub(crate) fn open(
         crate::ui::menu::bind_keys(cx);
         crate::message_row::bind_keys(cx);
         crate::tabbing::bind_keys(cx);
+        crate::catch_up::bind_keys(cx);
         crate::bind_keys(cx);
     });
     let (rt, client, dir) = offline_client_with(|cache| async move {
@@ -164,6 +168,8 @@ pub(crate) fn workspace(name: &str, role: Role, channels: &[&str]) -> WorkspaceD
         everyone_moves: false,
         may_start_rooms: false,
         link_cards_off: false,
+        kept_out: Vec::new(),
+        tone: Default::default(),
         standing: None,
     }
 }

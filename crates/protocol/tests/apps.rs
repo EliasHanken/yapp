@@ -70,6 +70,7 @@ fn installation() -> InstallationDto {
             error: Some("HTTP 500".into()),
         }),
         needs_newer_server: false,
+        official: false,
     }
 }
 
@@ -177,6 +178,7 @@ fn what_members_see_of_a_workspace_s_apps() {
                 scopes: vec!["commands".into(), "messages:write".into()],
                 official: false,
             }],
+            official_bots: vec![UserId::from_uuid(uid(0x15))],
         },
     );
     // Nothing optional is sent when it's empty.

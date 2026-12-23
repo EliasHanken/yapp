@@ -204,6 +204,24 @@ pub const LINK_CARDS: &str = "link_cards.v1";
 /// ignores the field and shows a file to save.
 pub const VOICE_MESSAGES: &str = "voice_messages.v1";
 
+/// Keeping someone out of one channel ([`crate::channel_bans`]): the routes under
+/// `/v1/channels/{id}/bans`, and `kept_out` on `WorkspaceDto`, which says where someone
+/// keeps you out. A server without it has no such routes; an app without it is answered
+/// as on an unknown route, and only sees that the channel is gone.
+pub const CHANNEL_BANS: &str = "channel.bans.v1";
+/// The latest files and links of a channel
+/// ([`crate::http::FilesAndLinksResponse`]). An app hides them from a server without it.
+pub const FILES_AND_LINKS: &str = "files_and_links.v1";
+
+/// A workspace's tone ([`crate::http::WorkspaceDto::tone`]) and its route
+/// ([`crate::http::SetToneRequest`]). An app offers the choice only on a server with it.
+pub const TONE: &str = "tone.v1";
+
+/// Waves between friends: `POST /v1/friends/{user_id}/wave` and the `friend.waved` frame
+/// ([`crate::friends`]). An app offers them only on a server with it; an older app ignores
+/// the frame.
+pub const WAVES: &str = "waves.v1";
+
 /// Custom roles ([`crate::roles`]): the routes there, `standing` in `WorkspaceDto`, and
 /// `roles` and `level` in `MemberDto`. A server without it has none of these, and the four
 /// built-in roles do what [`yapp_domain::Role::may`] says. An app without it is answered as
@@ -250,6 +268,10 @@ pub const FEATURES: &[&str] = &[
     LINK_CARDS,
     OFFICIAL_APPS,
     VOICE_MESSAGES,
+    CHANNEL_BANS,
+    FILES_AND_LINKS,
+    TONE,
+    WAVES,
     ROLES,
 ];
 
@@ -257,8 +279,7 @@ pub const FEATURES: &[&str] = &[
 /// yet, so it mustn't name them. `calls.direct.v1` leaves this list when the app can take
 /// a call off the relay (fast voice slice 7b); named before that, a server would offer
 /// direct calls, and relay the other side's addresses, to an app that never answers.
-/// `official_apps.v1` leaves it when the app shows From YAPP and the Official badge.
-pub const SERVER_ONLY_FEATURES: &[&str] = &[CALLS_DIRECT, OFFICIAL_APPS];
+pub const SERVER_ONLY_FEATURES: &[&str] = &[CALLS_DIRECT];
 
 /// What an app built from this tree tells a server it speaks, in `hello` and in
 /// `Yapp-Features`: [`FEATURES`] less [`SERVER_ONLY_FEATURES`], in the same order.

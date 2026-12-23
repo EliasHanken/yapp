@@ -5,7 +5,7 @@ use time::OffsetDateTime;
 use yapp_domain::{
     AttachmentId, ChannelId, ChannelKind, ChannelMedium, ClientMessageId, CustomEmojiId,
     CustomEmojiName, InviteId, MessageId, Presence, ProfileColour, ProfileImageId, ReactionEmoji,
-    RecoveryBatchId, Role, Seq, SessionId, StickerId, StickerName, UserId, WorkspaceId,
+    RecoveryBatchId, Role, Seq, SessionId, StickerId, StickerName, Tone, UserId, WorkspaceId,
 };
 
 use crate::profile::StatusTextDto;
@@ -533,6 +533,22 @@ pub struct WorkspaceDto {
     /// `roles.v1`; without it, go by `role`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub standing: Option<crate::roles::StandingDto>,
+    /// The channels here someone keeps you out of, which `channels` leaves out; only
+    /// those you could read otherwise. Only to apps with `channel.bans.v1`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub kept_out: Vec<crate::channel_bans::KeptOutDto>,
+    /// How lively it is here (`tone.v1`), unless someone chose their own. Older apps
+    /// ignore it.
+    #[serde(default, skip_serializing_if = "Tone::is_default")]
+    pub tone: Tone,
+}
+
+/// Body of `PUT /v1/workspaces/{id}/tone` (`tone.v1`), for its owner and admins.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SetToneRequest {
+    #[serde(deserialize_with = "crate::strict::known")]
+    pub tone: Tone,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1139,6 +1155,15 @@ pub struct PinsResponse {
     pub messages: Vec<MessageDto>,
 }
 
+/// `GET /v1/channels/{id}/files-and-links` (`files_and_links.v1`): the messages in the
+/// channel itself, not in its threads, that bring a file or a web address, newest first:
+/// at most 30, of its last 2000. A sticker isn't a file. Which of a message's words are
+/// links is for the app to say, as when it draws the message.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FilesAndLinksResponse {
+    pub messages: Vec<MessageDto>,
+}
+
 /// `GET /v1/account/saved`: your saved messages you can still read, newest saved first
 /// (at most 200). Save with `PUT /v1/channels/{id}/messages/{message_id}/saved`, unsave
 /// with `DELETE` there.
@@ -1382,6 +1407,10 @@ pub enum AuditAction {
     /// A moderator left only the links on someone's message; `target` is its author,
     /// `detail` the channel.
     LinkCardsHidden,
+    /// Kept `target` out of a channel: which, for how long and why.
+    ChannelBanAdded,
+    /// Let `target` back into a channel.
+    ChannelBanLifted,
     /// A custom role was made, changed or deleted, or a built-in one changed
     /// (`roles.v1`); `detail` is its name, and what changed.
     RoleCreated,
@@ -1503,6 +1532,8 @@ pub enum RateLimitKind {
     VoiceHost,
     /// Making and renaming temporary rooms (`rooms.v1`).
     Rooms,
+    /// Waving at a friend who hasn't answered your last wave yet (`waves.v1`).
+    Waves,
     /// Changing roles, and giving and taking them (`roles.v1`), all together.
     Roles,
     /// A kind a newer server knows.

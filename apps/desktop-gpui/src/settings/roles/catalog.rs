@@ -71,7 +71,12 @@ impl Category {
                 Switch::HandleReports,
                 Switch::ReadAuditLog,
             ],
-            Category::People => &[Switch::TimeOut, Switch::RemovePeople, Switch::LiftBans],
+            Category::People => &[
+                Switch::TimeOut,
+                Switch::KeepOut,
+                Switch::RemovePeople,
+                Switch::LiftBans,
+            ],
             Category::Running => &[
                 Switch::ManageChannels,
                 Switch::ManageApps,
@@ -123,6 +128,11 @@ pub(super) fn about(switch: Switch) -> About {
             Icon::Limited,
             "Time people out",
             Some("They can read, but not write or speak"),
+        ),
+        Switch::KeepOut => (
+            Icon::Ban,
+            "Keep people out of a channel",
+            Some("They stay in the workspace"),
         ),
         Switch::RemovePeople => (Icon::Block, "Remove and ban people", None),
         Switch::LiftBans => (Icon::Unblock, "Lift bans", None),

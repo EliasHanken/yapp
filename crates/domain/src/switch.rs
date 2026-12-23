@@ -29,6 +29,8 @@ pub enum Switch {
     ReadAuditLog,
     // People.
     TimeOut,
+    /// Keep people out of one channel, and let them back in.
+    KeepOut,
     /// Remove people and ban them.
     RemovePeople,
     LiftBans,
@@ -47,7 +49,7 @@ pub enum Switch {
 
 impl Switch {
     /// Every switch, in the order the app lists them.
-    pub const ALL: [Switch; 17] = [
+    pub const ALL: [Switch; 18] = [
         Switch::HostRooms,
         Switch::MovePeople,
         Switch::DisconnectPeople,
@@ -59,6 +61,7 @@ impl Switch {
         Switch::HandleReports,
         Switch::ReadAuditLog,
         Switch::TimeOut,
+        Switch::KeepOut,
         Switch::RemovePeople,
         Switch::LiftBans,
         Switch::ManageChannels,
@@ -78,6 +81,7 @@ impl Switch {
             Switch::MutePeople => "mute_people",
             Switch::DeleteMessages => "delete_messages",
             Switch::TimeOut => "time_out",
+            Switch::KeepOut => "keep_out",
             Switch::RemovePeople => "remove_people",
             Switch::LiftBans => "lift_bans",
             Switch::SlowDown => "slow_down",
@@ -102,6 +106,7 @@ impl Switch {
             Switch::MutePeople => "mute people for everyone",
             Switch::DeleteMessages => "delete others' messages",
             Switch::TimeOut => "time people out",
+            Switch::KeepOut => "keep people out of a channel",
             Switch::RemovePeople => "remove and ban people",
             Switch::LiftBans => "lift bans",
             Switch::SlowDown => "slow mode and lockdown",
@@ -130,6 +135,7 @@ impl Switch {
             Power::MuteInVoice => Switch::MutePeople,
             Power::DeleteOthersMessages => Switch::DeleteMessages,
             Power::TimeOut => Switch::TimeOut,
+            Power::BanFromChannel => Switch::KeepOut,
             Power::RemoveMember | Power::BanMember => Switch::RemovePeople,
             Power::LiftBan => Switch::LiftBans,
             Power::SetSlowMode | Power::Lockdown => Switch::SlowDown,
@@ -179,6 +185,7 @@ impl Switches {
         Switch::MutePeople,
         Switch::DeleteMessages,
         Switch::TimeOut,
+        Switch::KeepOut,
         Switch::RemovePeople,
         Switch::SlowDown,
         Switch::HandleReports,

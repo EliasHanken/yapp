@@ -30,7 +30,7 @@ pub(crate) enum Layer {
     /// The composer's Aa menu.
     FormatMenu,
     CallDetails,
-    /// A share or a camera filling the main area.
+    /// A share or a camera filling the main area, the messages out of sight.
     EnlargedShare,
     Edit,
     QuickReactions,
@@ -43,17 +43,22 @@ pub(crate) enum Layer {
     Command,
     DraftGif,
     Reply,
+    /// The same with the chat beside it (`watch_and_talk.rs`): what's being written there
+    /// goes first.
+    EnlargedBesideChat,
     Thread,
     Selection,
     Highlight,
     /// An answer only you see, above an empty composer: the newest goes.
     AnswerCard,
+    /// Catching up on what's unread (`catch_up.rs`).
+    CatchUp,
     /// A role being tried out: stopped, once nothing else is open.
     TryingOut,
 }
 
 impl Layer {
-    const TOP_FIRST: [Layer; 25] = [
+    const TOP_FIRST: [Layer; 27] = [
         Layer::Carried,
         Layer::Confirm,
         Layer::Panel,
@@ -74,10 +79,12 @@ impl Layer {
         Layer::Command,
         Layer::DraftGif,
         Layer::Reply,
+        Layer::EnlargedBesideChat,
         Layer::Thread,
         Layer::Selection,
         Layer::Highlight,
         Layer::AnswerCard,
+        Layer::CatchUp,
         Layer::TryingOut,
     ];
 
@@ -115,9 +122,13 @@ impl Shell {
     }
 
     /// Whether the open channel's messages are out of sight: behind any of those, under a
-    /// page, or with something enlarged in their place. Nothing there is read meanwhile.
+    /// page, or with something enlarged or a thread in their place. Nothing there is read
+    /// meanwhile.
     pub(crate) fn channel_covered(&self, cx: &gpui::App) -> bool {
-        self.window_covered() || self.page_open() || self.is_open(Layer::EnlargedShare, cx)
+        self.window_covered()
+            || self.page_open()
+            || self.thread_covers_the_chat()
+            || self.is_open(Layer::EnlargedShare, cx)
     }
 
     /// Give the keys back to what had them before a share or camera was enlarged, once
@@ -172,10 +183,7 @@ impl Shell {
             Layer::AddMenu => self.close_add_menu(window, cx),
             Layer::FormatMenu => self.close_format_menu(window, cx),
             Layer::CallDetails => self.call_details.close(),
-            Layer::EnlargedShare => {
-                self.enlarged_share = None;
-                self.enlarged_camera = None;
-            }
+            Layer::EnlargedShare | Layer::EnlargedBesideChat => self.close_large(cx),
             Layer::Edit => self.cancel_edit(window, cx),
             Layer::QuickReactions => self.reacting = None,
             Layer::Confirm => self.answered(crate::confirm::Answer::No, window, cx),
@@ -198,6 +206,7 @@ impl Shell {
             Layer::AnswerCard => {
                 self.dismiss_newest_card();
             }
+            Layer::CatchUp => self.leave_catch_up(window, cx),
             Layer::TryingOut => self.stop_trying_out(window, cx),
         }
         cx.notify();
@@ -284,6 +293,12 @@ mod tests {
             topmost(|l| open.contains(&l)),
             Some(Layer::EnlargedShare),
             "an enlarged share covers the messages being edited"
+        );
+        let open = [Layer::EnlargedBesideChat, Layer::Reply];
+        assert_eq!(
+            topmost(|l| open.contains(&l)),
+            Some(Layer::Reply),
+            "the chat beside it is in sight, so what's written there goes first"
         );
     }
 

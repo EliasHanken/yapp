@@ -261,7 +261,8 @@ pub enum InteractRequest {
         #[serde(default)]
         text: String,
         /// Its options' values (M3 slice 11). Empty for a command with options: the
-        /// server reads them from `text`, a word each.
+        /// server reads them from `text`, a word each (a time, and text before one, may be
+        /// several).
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         options: Vec<OptionInputDto>,
         /// The person's offset from UTC in minutes, for times such as "tomorrow 9:00".

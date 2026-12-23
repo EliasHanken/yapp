@@ -14,14 +14,17 @@ use crate::shell::Shell;
 impl Shell {
     /// Where you are, for the lists of actions; `in_composer` is what the composer offers.
     pub(crate) fn here(&self, in_composer: &[Builtin], cx: &App) -> Here {
-        Here::now(&self.client, self.workspace_and_standing(), in_composer, cx)
+        Here {
+            watching: self.watching_large(),
+            ..Here::now(&self.client, self.workspace_and_standing(), in_composer, cx)
+        }
     }
 
     /// What the composer you're writing in offers, while it's on screen and you may
     /// write there.
     pub(crate) fn composers_actions(&mut self, cx: &mut Context<Self>) -> Vec<Builtin> {
         let covered =
-            self.page_open() || self.gone.is_some() || self.enlarged_share_here().is_some();
+            self.page_open() || self.gone.is_some() || (self.watching_large() && !self.chat_beside);
         let target = self.writing_in();
         if covered || self.timeline_of(target).is_none() || self.composer_note(cx).is_some() {
             return Vec::new();

@@ -56,10 +56,13 @@ pub enum Power {
     /// End someone else's temporary voice room, and make one where only moderators may
     /// ([`crate::RoomMakers`], docs/plans/2026-12-22-temporary-rooms.md).
     EndRooms,
+    /// Keep someone out of one channel, for a while or until it's lifted, and let them
+    /// back in ("Keep people out of a channel").
+    BanFromChannel,
 }
 
 impl Power {
-    pub const ALL: [Power; 21] = [
+    pub const ALL: [Power; 22] = [
         Power::ManageChannels,
         Power::ManageSettings,
         Power::ManageRoles,
@@ -81,6 +84,7 @@ impl Power {
         Power::DisconnectFromVoice,
         Power::MuteInVoice,
         Power::EndRooms,
+        Power::BanFromChannel,
     ];
 
     /// Powers used on a person (or their message): only on someone the actor
@@ -88,7 +92,11 @@ impl Power {
     pub fn acts_on_someone(self) -> bool {
         matches!(
             self,
-            Power::DeleteOthersMessages | Power::RemoveMember | Power::BanMember | Power::TimeOut
+            Power::DeleteOthersMessages
+                | Power::RemoveMember
+                | Power::BanMember
+                | Power::TimeOut
+                | Power::BanFromChannel
         )
     }
 
@@ -124,6 +132,7 @@ impl Role {
                     | DisconnectFromVoice
                     | MuteInVoice
                     | EndRooms
+                    | BanFromChannel
             ),
             Role::Member | Role::Unknown => false,
         }
@@ -190,6 +199,7 @@ mod tests {
             DisconnectFromVoice,
             MuteInVoice,
             EndRooms,
+            BanFromChannel,
         ] {
             assert!(Role::Moderator.may(power), "{power:?}");
         }
@@ -242,6 +252,8 @@ mod tests {
         assert!(on(Admin, Some(Moderator)) && !on(Admin, Some(Admin)));
         assert!(on(Owner, Some(Admin)) && !on(Owner, Some(Owner)));
         assert!(!on(Member, Some(Member)) && !on(Member, None));
+        assert!(Moderator.may_on(Power::BanFromChannel, Some(Member)));
+        assert!(!Moderator.may_on(Power::BanFromChannel, Some(Moderator)));
         // An unknown target role counts as a member's.
         assert!(on(Moderator, Some(Unknown)));
         // In voice, someone level with you is fine.

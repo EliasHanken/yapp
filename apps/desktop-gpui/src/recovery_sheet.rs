@@ -16,6 +16,7 @@ use yapp_domain::RecoveryBatchId;
 use crate::errors;
 use crate::theme::Theme;
 use crate::ui::button;
+use crate::ui::problem::outcome;
 
 /// The sheet is done, and the codes are gone from here.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -233,13 +234,7 @@ impl Render for RecoverySheet {
                 .font_family(crate::rich_text::MONO)
                 .child(code.clone())
         });
-        let note = self.note.clone().map(|r| match r {
-            Ok(msg) => div().text_color(c.muted).child(msg),
-            Err(e) => div()
-                .text_color(c.danger)
-                .font_weight(FontWeight::MEDIUM)
-                .child(e),
-        });
+        let note = self.note.clone().map(|r| outcome(r, &t));
         div()
             .id("recovery-codes")
             .track_focus(&self.focus)

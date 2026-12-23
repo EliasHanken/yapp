@@ -87,7 +87,13 @@ pub(crate) fn settings_on(tab: SettingsTab) -> &'static [Setting] {
             "Signed-in devices",
             "sessions log out sign out computer phone",
         )],
-        SettingsTab::Appearance => &[("Theme", "dark light mode night system colours colors look")],
+        SettingsTab::Appearance => &[
+            ("Theme", "dark light mode night system colours colors look"),
+            (
+                "Tone",
+                "focus play mixed calm lively fun gif gifs autoplay animation stickers emoji",
+            ),
+        ],
         SettingsTab::Messages => &[(
             "Undo Send",
             "unsend delay wait take back seconds sending cancel",
@@ -260,22 +266,26 @@ impl Found {
     }
 }
 
-/// How well `query` fits: 0 when its words all begin words of `name`, 1 when they need
-/// `words` too, `None` when one is in neither.
+/// How well `query` fits: 0 when `name` begins with it, 1 when its words all begin words
+/// of `name`, 2 when they need `words` too, `None` when one is in neither.
 pub(crate) fn fit(query: &str, name: &str, words: &str) -> Option<u8> {
     let begins = |text: &str, typed: &str| {
         text.to_lowercase()
             .split(|c: char| !c.is_alphanumeric())
             .any(|word| word.starts_with(typed))
     };
+    let whole = query.trim().to_lowercase();
+    if !whole.is_empty() && name.to_lowercase().starts_with(&whole) {
+        return Some(0);
+    }
     let mut fit = None;
     for typed in query.to_lowercase().split(|c: char| !c.is_alphanumeric()) {
         if typed.is_empty() {
             continue;
         }
         let this = match (begins(name, typed), begins(words, typed)) {
-            (true, _) => 0,
-            (false, true) => 1,
+            (true, _) => 1,
+            (false, true) => 2,
             (false, false) => return None,
         };
         fit = fit.max(Some(this));

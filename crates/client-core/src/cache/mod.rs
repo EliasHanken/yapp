@@ -10,6 +10,7 @@ mod forums;
 mod friends;
 mod inbox;
 mod link_cards;
+mod played;
 mod polls;
 mod prefs;
 mod read;
@@ -20,7 +21,7 @@ mod unsent;
 mod view;
 mod writer;
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::ops::RangeInclusive;
 use std::path::Path;
 use std::sync::Arc;
@@ -70,6 +71,7 @@ const DEVICE_TABLES: &[&str] = &[
     "inbox_changes",
     "inbox_items",
     "prefs",
+    "voice_played",
 ];
 
 /// Whether the queued message `o` (its row `m`) is first in line: in its channel's queue
@@ -451,8 +453,28 @@ fn migrate_from(conn: &Connection, version: i64) -> Result<()> {
             Ok(())
         }
         34 => {
-            // v35 is the voice message player's, which brings its own step here.
-            conn.pragma_update(None, "user_version", 35)?;
+            // v35: the voice messages you've played here. And until now this app didn't
+            // know voice messages, so it kept them as plain files: channels that hold one
+            // are fetched again, as if new here. A row that can't be read is left alone:
+            // failing here would keep the app from starting.
+            let tx = conn.unchecked_transaction()?;
+            tx.execute_batch("CREATE TABLE voice_played (attachment_id BLOB PRIMARY KEY) STRICT;")?;
+            let plain: Vec<Vec<u8>> = tx
+                .prepare(
+                    "SELECT DISTINCT channel_id FROM messages, json_each(
+                         CASE WHEN json_valid(attachments) THEN attachments ELSE '[]' END
+                     ) AS file
+                     WHERE state = 'sent' AND CASE file.type WHEN 'object' THEN
+                         file.value ->> 'name' = ?1 AND file.value -> 'voice' IS NULL
+                     END",
+                )?
+                .query_map([yapp_protocol::voice_messages::FILE_NAME], |r| r.get(0))?
+                .collect::<rusqlite::Result<_>>()?;
+            for channel in &plain {
+                forget_history(&tx, channel)?;
+            }
+            tx.pragma_update(None, "user_version", 35)?;
+            tx.commit()?;
             Ok(())
         }
         33 => {
@@ -1954,6 +1976,32 @@ impl Cache {
             Ok(stmt
                 .query_row([blob(message.as_uuid())], view::map_row)
                 .optional()?)
+        })
+    }
+
+    /// Which of `messages` were deleted, in one read.
+    pub fn deleted_among(&self, messages: &[MessageId]) -> Result<HashSet<MessageId>> {
+        if messages.is_empty() {
+            return Ok(HashSet::new());
+        }
+        let places = vec!["?"; messages.len()].join(",");
+        let sql = format!("SELECT id FROM messages WHERE deleted AND id IN ({places})");
+        self.inner.reads.with(|conn| {
+            let ids = messages.iter().map(|id| blob(id.as_uuid()));
+            let mut stmt = conn.prepare_cached(&sql)?;
+            let rows = stmt.query_map(rusqlite::params_from_iter(ids), |r| uuid_at(r, 0))?;
+            Ok(rows
+                .map(|id| id.map(MessageId::from_uuid))
+                .collect::<rusqlite::Result<_>>()?)
+        })
+    }
+
+    /// The cached message at row `local_id`, sent or not.
+    pub fn message_at(&self, local_id: i64) -> Result<Option<MessageView>> {
+        self.inner.reads.with(|conn| {
+            let mut stmt =
+                conn.prepare_cached(&format!("{} WHERE m.local_id = ?1", view::SELECT_ROWS))?;
+            Ok(stmt.query_row([local_id], view::map_row).optional()?)
         })
     }
 

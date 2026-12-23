@@ -78,7 +78,7 @@ fn click_point(click: &ClickEvent) -> (Point<Pixels>, Option<Point<Pixels>>) {
 
 /// Where a menu a click asks for opens: at the press, or under the pressed button from
 /// the keyboard.
-fn menu_point(click: &ClickEvent) -> Point<Pixels> {
+pub(crate) fn menu_point(click: &ClickEvent) -> Point<Pixels> {
     match click {
         ClickEvent::Mouse(e) => e.down.position,
         ClickEvent::Touch(e) => e.position,
@@ -338,8 +338,7 @@ impl Shell {
             self.profile_images
                 .get(id, &self.client, &self.rt, cx, |s| &mut s.profile_images)
         });
-        let can_call =
-            !self.fixture && self.connection == yapp_client_core::ConnectionState::Online;
+        let can_call = self.can_call();
         let room = self.voice_room_of(latest.id);
         // Their room opens from the card unless you're in it already.
         let joinable = room
@@ -363,11 +362,13 @@ impl Shell {
         self.profile_card.minute_turns.follow(turns, cx);
         let friend = self.friend_state_for(&latest);
         let me = self.client.user_id();
+        let official = self.is_official(&latest, cx);
         let roles = (self.workspaces.get(self.ws_ix))
             .map(|w| self.member_roles.roles_of(w.id, latest.id).to_vec())
             .unwrap_or_default();
         let sets_roles = self.settable_on_card(latest.id).is_some();
         let content = CardContent {
+            official,
             extras,
             friend,
             status: self.client.status_of(latest.id),
@@ -399,7 +400,7 @@ impl Shell {
 
     /// The voice room `user` is in, by id and name: one of your workspaces' voice
     /// channels, while who is in voice is known.
-    fn voice_room_of(&self, user: yapp_domain::UserId) -> Option<(ChannelId, String)> {
+    pub(crate) fn voice_room_of(&self, user: yapp_domain::UserId) -> Option<(ChannelId, String)> {
         if !self.client.voice_known() {
             return None;
         }
@@ -451,9 +452,14 @@ impl Shell {
         }
     }
 
+    /// Whether calling someone is worth offering: connected, and not the offline fixture.
+    pub(crate) fn can_call(&self) -> bool {
+        !self.fixture && self.connection == yapp_client_core::ConnectionState::Online
+    }
+
     /// Open the one-to-one conversation with `user` (starting it if there is none) and
     /// start a call in it, which rings them.
-    fn call_person(&mut self, user: yapp_domain::UserId, cx: &mut Context<Self>) {
+    pub(crate) fn call_person(&mut self, user: yapp_domain::UserId, cx: &mut Context<Self>) {
         let client = self.client.clone();
         let job = self
             .rt

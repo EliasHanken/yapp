@@ -100,15 +100,6 @@ impl Shell {
         }
     }
 
-    /// `user`'s menu opens: if they're in voice, how high they stand now decides what's in
-    /// it.
-    pub(crate) fn look_again_in_voice(&mut self, user: UserId, cx: &mut Context<Self>) {
-        let room = self.client.voice_channel_of(user);
-        if let Some(workspace) = room.and_then(|room| self.workspace_of(room)) {
-            self.look_again_at(workspace, user, cx);
-        }
-    }
-
     /// Move `user` from the voice room `from` to `to`.
     pub(crate) fn move_person(
         &mut self,

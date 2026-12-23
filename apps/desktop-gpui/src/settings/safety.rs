@@ -100,7 +100,8 @@ impl SettingsPanel {
             .gap(Theme::space(4))
             .child(div().text_size(px(t.size.small)).text_color(c.muted).child(
                 "People you block can't message you one-to-one, and their messages in \
-                 channels stay collapsed. They aren't told.",
+                 channels stay collapsed. In voice they're muted for you, but they can still \
+                 hear you. They aren't told.",
             ))
             .child(div().text_size(px(t.size.small)).child(list))
     }
@@ -181,6 +182,7 @@ pub fn limit_name(kind: RateLimitKind) -> &'static str {
         RateLimitKind::FriendRequests => "friend request",
         RateLimitKind::VoiceHost => "voice hosting",
         RateLimitKind::Rooms => "voice room",
+        RateLimitKind::Waves => "wave",
         RateLimitKind::Roles => "role change",
         RateLimitKind::Unknown => "other",
     }
