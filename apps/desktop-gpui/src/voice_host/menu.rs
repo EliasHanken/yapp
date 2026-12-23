@@ -1,6 +1,7 @@
 //! What a person's menu offers for someone in voice: Move to…, Disconnect… and Mute for
 //! everyone…, or Unmute for everyone. Only what you may do with that person is there.
-//! Move to… and the mute open a page of their own in the same menu.
+//! Move to… and the mute open a page of their own in the same menu, with the way back at
+//! the top.
 
 use yapp_domain::ChannelId;
 use yapp_protocol::voice_host::VOICE_MUTE_MINUTES;
@@ -27,6 +28,8 @@ pub enum VoiceAction {
     /// Back to the menu's first page.
     Back,
 }
+
+const BACK: PersonAction = PersonAction::Voice(VoiceAction::Back);
 
 /// Which rows the menu shows.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -88,20 +91,14 @@ pub(crate) fn move_page(name: &str, rooms: Vec<RoomFor>) -> Menu<PersonAction> {
             None => row,
         }
     });
-    rows.fold(menu, Menu::item)
-        .separator()
-        .item(item(VoiceAction::Back))
+    rows.fold(menu, Menu::item).back(BACK)
 }
 
 /// How long to mute `name` for everyone.
 pub(crate) fn mute_page(name: &str) -> Menu<PersonAction> {
     let menu = Menu::new("person-menu", format!("Mute {name} for everyone"));
     let lengths = VOICE_MUTE_MINUTES.into_iter().map(VoiceAction::MuteFor);
-    lengths
-        .map(item)
-        .fold(menu, Menu::item)
-        .separator()
-        .item(item(VoiceAction::Back))
+    lengths.map(item).fold(menu, Menu::item).back(BACK)
 }
 
 #[cfg(test)]

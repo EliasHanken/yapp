@@ -5,6 +5,10 @@
 //! Enter chooses, Esc closes. A [`MenuSlider`] is set in place, with ← → while it's
 //! highlighted.
 //!
+//! Some items open a page of choices in the menu's place ([`MenuItem::submenu`]); → does
+//! too. That page starts with the way back ([`Menu::back`]), which ← and Esc take as well,
+//! and then the keys are on the item it was opened from.
+//!
 //! The owner keeps a [`MenuState`] (the highlight and focus) and builds the menu with
 //! each draw, so its items always show the current state. Focus the state when the menu
 //! opens. A press outside is the owner's to handle (`.on_mouse_down_out`), since only it
@@ -40,6 +44,9 @@ actions!(
 
 const KEY_CONTEXT: &str = "Menu";
 
+/// How many entries the way back takes, at the top of a page: its row, and the line.
+const BACK_ENTRIES: usize = 2;
+
 /// The narrowest a menu gets.
 const MIN_WIDTH: f32 = 200.0;
 
@@ -68,6 +75,8 @@ pub struct MenuState {
     focus: FocusHandle,
     /// Where it's scrolled to, in a window too low for all of it.
     scroll: ScrollHandle,
+    /// The entries that led to the page it shows, from its first page on.
+    trail: Vec<usize>,
 }
 
 impl MenuState {
@@ -76,6 +85,7 @@ impl MenuState {
             model: MenuModel::default(),
             focus: cx.focus_handle(),
             scroll: ScrollHandle::new(),
+            trail: Vec::new(),
         }
     }
 
@@ -89,9 +99,28 @@ impl MenuState {
     /// The menu opened: its keys work from now on, starting with nothing highlighted
     /// (and nothing drawn lit: the first Down lights the first entry).
     pub fn opened(&mut self, window: &mut Window, cx: &mut App) {
+        self.trail.clear();
+        self.turned_page(window, cx);
+    }
+
+    /// The open menu shows another page: its keys start again from the top.
+    pub fn turned_page(&mut self, window: &mut Window, cx: &mut App) {
         self.model.reset();
         self.scroll.set_offset(Point::default());
         window.focus(&self.focus, cx);
+    }
+
+    /// Whether the page it shows was opened from another, rather than by itself.
+    pub fn is_inside(&self) -> bool {
+        !self.trail.is_empty()
+    }
+
+    /// Back on the page before: the keys are on the entry that led from it. The menu does
+    /// this for its way back; an owner that goes back by itself calls it after
+    /// [`Self::turned_page`].
+    pub fn returned(&mut self) {
+        self.model.light(self.trail.pop());
+        self.show_highlighted();
     }
 
     /// Whether the menu's keys have focus.
@@ -106,7 +135,7 @@ pub enum MenuEvent<A> {
     /// An item was chosen: its action. Or a slider was moved: the owner keeps the menu
     /// open for those.
     Chose(A),
-    /// Escape: close without choosing.
+    /// Escape on its first page: close without choosing.
     Dismissed,
 }
 
@@ -186,7 +215,7 @@ impl<A> MenuItem<A> {
     }
 
     /// Opens a choice of options in the menu's place (Mute for…): a chevron at the end,
-    /// and told to screen readers as something that opens.
+    /// and told to screen readers as something that opens. → opens it too.
     pub fn submenu(mut self) -> Self {
         self.submenu = true;
         self
@@ -211,6 +240,8 @@ pub struct Menu<A> {
     id: SharedString,
     name: SharedString,
     entries: Vec<Entry<A>>,
+    /// The way back's action, on a page inside the menu; it's the first entry then.
+    back: Option<A>,
     width: f32,
 }
 
@@ -221,12 +252,23 @@ impl<A: Clone + 'static> Menu<A> {
             id: id.into(),
             name: name.into(),
             entries: Vec::new(),
+            back: None,
             width: MIN_WIDTH,
         }
     }
 
     pub fn item(mut self, item: MenuItem<A>) -> Self {
         self.entries.push(Entry::Item(item));
+        self
+    }
+
+    /// This is a page inside the menu: `action` leads back to the one before. It's at the
+    /// top, over a line, but the first Down passes it for the first choice.
+    pub fn back(mut self, action: A) -> Self {
+        let row = MenuItem::new(action.clone(), "Back").icon(Icon::Previous);
+        let top: [_; BACK_ENTRIES] = [Entry::Item(row), Entry::Separator];
+        self.entries.splice(0..0, top);
+        self.back = Some(action);
         self
     }
 
@@ -292,6 +334,43 @@ impl<A: Clone + 'static> Menu<A> {
                 _ => None,
             })
             .collect();
+        let opens: Rc<[bool]> = self
+            .entries
+            .iter()
+            .map(|e| matches!(e, Entry::Item(item) if item.submenu && item.enabled))
+            .collect();
+        let inside = self.back.is_some();
+        // Whether there was a page to go back to.
+        let go_back = {
+            let (on, back) = (on.clone(), self.back);
+            Rc::new(
+                move |this: &mut V, window: &mut Window, cx: &mut Context<V>| {
+                    let Some(back) = back.clone() else {
+                        return false;
+                    };
+                    on(this, MenuEvent::Chose(back), window, cx);
+                    slot(this).returned();
+                    cx.notify();
+                    true
+                },
+            )
+        };
+        // Entry `i` was pressed, or chosen by the keys.
+        let press = {
+            let (on, opens, go_back) = (on.clone(), opens.clone(), go_back.clone());
+            Rc::new(
+                move |this: &mut V, i: usize, window: &mut Window, cx: &mut Context<V>| {
+                    if inside && i == 0 {
+                        go_back(this, window, cx);
+                    } else if let Some(Some(action)) = actions.get(i) {
+                        if opens[i] {
+                            slot(this).trail.push(i);
+                        }
+                        on(this, MenuEvent::Chose(action.clone()), window, cx);
+                    }
+                },
+            )
+        };
         // Whether the keys are on a slider, which then goes to `to`.
         let slide = {
             let on = on.clone();
@@ -310,7 +389,11 @@ impl<A: Clone + 'static> Menu<A> {
         let step = |by: isize| {
             let choosable = choosable.clone();
             move |this: &mut V, cx: &mut Context<V>| {
-                slot(this).model.step(by, &choosable);
+                let model = &mut slot(this).model;
+                match model.highlighted() {
+                    None if by > 0 && inside => model.first_from(BACK_ENTRIES, &choosable),
+                    _ => model.step(by, &choosable),
+                }
                 slot(this).show_highlighted();
                 cx.notify();
             }
@@ -367,12 +450,8 @@ impl<A: Clone + 'static> Menu<A> {
                 Entry::Item(item) => {
                     let lit = highlighted == Some(i);
                     let on_click = {
-                        let (on, actions) = (on.clone(), actions.clone());
-                        cx.listener(move |this, _, window, cx| {
-                            if let Some(Some(action)) = actions.get(i) {
-                                on(this, MenuEvent::Chose(action.clone()), window, cx);
-                            }
-                        })
+                        let press = press.clone();
+                        cx.listener(move |this, _, window, cx| press(this, i, window, cx))
                     };
                     let on_hover = cx.listener(over(i));
                     let id = SharedString::from(format!("{}-{i}", self.id));
@@ -390,15 +469,29 @@ impl<A: Clone + 'static> Menu<A> {
             })
             .collect();
         let choose = {
-            let (on, choosable) = (on.clone(), choosable.clone());
+            let (press, choosable) = (press.clone(), choosable.clone());
             cx.listener(move |this, _: &Choose, window, cx| {
-                let chosen = slot(this).model.choose(&choosable);
-                if let Some(Some(action)) = chosen.and_then(|i| actions.get(i)) {
-                    on(this, MenuEvent::Chose(action.clone()), window, cx);
+                if let Some(i) = slot(this).model.choose(&choosable) {
+                    press(this, i, window, cx);
                 }
             })
         };
-        let less = slide.clone();
+        let less = {
+            let (slide, go_back) = (slide.clone(), go_back.clone());
+            cx.listener(move |this, _: &Less, window, cx| {
+                if !slide(this, Move::Less, window, cx) {
+                    go_back(this, window, cx);
+                }
+            })
+        };
+        let more = cx.listener(move |this, _: &More, window, cx| {
+            if slide(this, Move::More, window, cx) {
+                return;
+            }
+            if let Some(i) = slot(this).model.choose(&opens) {
+                press(this, i, window, cx);
+            }
+        });
         div()
             .id(self.id)
             .key_context(KEY_CONTEXT)
@@ -410,15 +503,13 @@ impl<A: Clone + 'static> Menu<A> {
             .on_action(cx.listener(move |this, _: &Up, _, cx| up(this, cx)))
             .on_action(cx.listener(move |this, _: &First, window, cx| first(this, window, cx)))
             .on_action(cx.listener(move |this, _: &Last, window, cx| last(this, window, cx)))
-            .on_action(cx.listener(move |this, _: &Less, window, cx| {
-                less(this, Move::Less, window, cx);
-            }))
-            .on_action(cx.listener(move |this, _: &More, window, cx| {
-                slide(this, Move::More, window, cx);
-            }))
+            .on_action(less)
+            .on_action(more)
             .on_action(choose)
             .on_action(cx.listener(move |this, _: &Dismiss, window, cx| {
-                on(this, MenuEvent::Dismissed, window, cx)
+                if !go_back(this, window, cx) {
+                    on(this, MenuEvent::Dismissed, window, cx)
+                }
             }))
             .w(px(self.width))
             .p(Theme::space(1))
@@ -709,6 +800,112 @@ mod tests {
         assert_eq!(lit(cx).as_deref(), Some("Copy text"));
         cx.simulate_keystrokes("down enter");
         assert_eq!(*heard.borrow(), [MenuEvent::Chose("delete")]);
+    }
+
+    /// A menu whose Mute opens a page of choices, with a page inside that.
+    struct Pages {
+        keys: MenuState,
+        page: usize,
+        heard: Heard,
+    }
+
+    impl Render for Pages {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let t = Theme::load(false);
+            let menu = Menu::new("pages", format!("Page {}", self.page));
+            let menu = match self.page {
+                0 => menu
+                    .item(MenuItem::new("copy", "Copy"))
+                    .item(MenuItem::new("mute", "Mute").submenu()),
+                1 => menu
+                    .item(MenuItem::new("hour", "An hour"))
+                    .item(MenuItem::new("longer", "Longer").submenu())
+                    .back("back"),
+                _ => menu
+                    .item(MenuItem::new("never", "Never").enabled(false))
+                    .back("back"),
+            };
+            menu.build(
+                &self.keys,
+                |this: &mut Self| &mut this.keys,
+                |this, event, window, cx| {
+                    match event {
+                        MenuEvent::Chose("mute" | "longer") => this.page += 1,
+                        MenuEvent::Chose("back") => this.page -= 1,
+                        event => return this.heard.borrow_mut().push(event),
+                    }
+                    this.keys.turned_page(window, cx);
+                    cx.notify();
+                },
+                &t,
+                cx,
+            )
+        }
+    }
+
+    /// [`Pages`] open, and what was chosen in it.
+    fn pages(cx: &mut TestAppContext) -> (&mut VisualTestContext, Heard) {
+        cx.update(bind_keys);
+        let heard = Heard::default();
+        let log = heard.clone();
+        let (view, cx) = cx.add_window_view(move |_, cx| Pages {
+            keys: MenuState::new(cx),
+            page: 0,
+            heard: log,
+        });
+        cx.update(|window, cx| view.update(cx, |v, cx| v.keys.opened(window, cx)));
+        cx.run_until_parked();
+        (cx, heard)
+    }
+
+    /// The menu's name, and the item the keys are on.
+    fn at(cx: &mut VisualTestContext) -> (String, Option<String>) {
+        let tree = a11y_tree::tree(cx);
+        let lit = tree.active.clone();
+        let lit = lit.and_then(|key| tree.nodes.iter().find(|n| n.key == key)?.label.clone());
+        (tree.one("Menu").label.clone().expect("a name"), lit)
+    }
+
+    #[gpui::test]
+    fn a_page_starts_with_the_way_back_and_the_keys_with_the_first_choice(cx: &mut TestAppContext) {
+        let (cx, heard) = pages(cx);
+        cx.simulate_keystrokes("end enter");
+        let tree = a11y_tree::tree(cx);
+        let items = tree.with_role("MenuItem").into_iter();
+        let items: Vec<_> = items.filter_map(|i| i.label.clone()).collect();
+        assert_eq!(items, ["Back", "An hour", "Longer"]);
+        assert_eq!(at(cx), ("Page 1".into(), None));
+        cx.simulate_keystrokes("down enter");
+        assert_eq!(*heard.borrow(), [MenuEvent::Chose("hour")]);
+        cx.simulate_keystrokes("up");
+        assert_eq!(at(cx).1.as_deref(), Some("Back"));
+    }
+
+    #[gpui::test]
+    fn right_opens_a_page_and_left_escape_or_back_return_to_what_opened_it(
+        cx: &mut TestAppContext,
+    ) {
+        let (cx, heard) = pages(cx);
+        // Copy opens nothing, and there's nowhere to go back to.
+        cx.simulate_keystrokes("down right left");
+        assert_eq!(at(cx), ("Page 0".into(), Some("Copy".into())));
+        cx.simulate_keystrokes("down");
+        for back in ["left", "escape", "home enter"] {
+            cx.simulate_keystrokes("right");
+            assert_eq!(at(cx).0, "Page 1", "{back}");
+            cx.simulate_keystrokes(back);
+            assert_eq!(at(cx), ("Page 0".into(), Some("Mute".into())), "{back}");
+        }
+        // And from a page inside that one, a step at a time.
+        cx.simulate_keystrokes("right end right");
+        assert_eq!(at(cx).0, "Page 2");
+        cx.simulate_keystrokes("down");
+        assert_eq!(at(cx).1.as_deref(), Some("Back"), "nothing else to be on");
+        cx.simulate_keystrokes("escape");
+        assert_eq!(at(cx), ("Page 1".into(), Some("Longer".into())));
+        assert!(heard.borrow().is_empty());
+        cx.simulate_keystrokes("escape escape");
+        assert_eq!(*heard.borrow(), [MenuEvent::Dismissed]);
     }
 
     #[gpui::test]

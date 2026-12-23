@@ -9,7 +9,7 @@ Founder, 2026-12-18: "write down right click actions and editable details like f
 1. **One menu, three ways in.** Right-click, the row's ⋯ button and the keyboard (the Menu key or ⇧F10 on the focused row) open the same menu. Nothing is only in the right-click menu.
 2. **Same order everywhere.** Open or go first, then the everyday actions, then copy, then settings, then the dangerous ones last, in red, after a line.
 3. **Only what you may do.** A member doesn't see admin actions; there's no greyed-out row. If an action is off for a reason you can fix (the server is too old, you're offline), it shows with that reason in words.
-4. **Short.** At most about ten rows. A second level only for a choice of options (Mute for…, Notify about…), never for more actions.
+4. **Short.** At most about ten rows. A second level only for a choice of options (Mute for…, Notify about…), never for more actions. It starts with Back, which ← and Escape do too, and then the keys are on the row it was opened from.
 5. **Each row says its key.** If an action has a shortcut, the menu shows it on the right, so the menu teaches the keys.
 6. **Dangerous means asked.** Delete, Remove, Ban and Leave ask first with what will happen and whether it can be undone. Things that can be undone don't ask; they show Undo in a toast.
 7. **Screen readers.** The menu is a menu with menu items; the row it came from keeps focus when it closes.

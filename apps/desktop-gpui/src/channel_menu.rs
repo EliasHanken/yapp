@@ -7,7 +7,7 @@
 //! Rows follow the design's order: open or go first, then the everyday actions, then
 //! copy and settings, then what can't be undone, in red, after a line. Only what you may
 //! do is listed. Mute and Notify about open a choice in the menu's place, as the Send ▾
-//! menu's pages do; Back or Escape returns. A server without `mute.timed.v1` offers Mute
+//! menu's pages do, with the way back at the top. A server without `mute.timed.v1` offers Mute
 //! as plain on and off.
 //!
 //! Deleting a channel isn't offered: the server has no way to delete one yet. A temporary
@@ -241,19 +241,17 @@ pub(crate) fn channel_actions(f: &ChannelFacts) -> Vec<ChannelAction> {
     rows
 }
 
-/// The rows of `page`, in order.
+/// The rows of `page`, in order; the way back from it is [`channel_menu`]'s.
 pub(crate) fn page_actions(page: Page, f: &ChannelFacts) -> Vec<ChannelAction> {
     match page {
         Page::Main => channel_actions(f),
         Page::MuteFor => MuteFor::ALL
             .into_iter()
             .map(ChannelAction::MuteFor)
-            .chain([ChannelAction::Back])
             .collect(),
         Page::NotifyAbout => vec![
             ChannelAction::Notify(Notify::WithCount),
             ChannelAction::Notify(Notify::Mentions),
-            ChannelAction::Back,
         ],
         Page::Move => move_actions(f.arrange.as_ref()),
     }
@@ -272,7 +270,6 @@ fn move_actions(arrange: Option<&Arrange>) -> Vec<ChannelAction> {
         rows.extend(a.sections.iter().map(|(id, _)| MoveTo(Some(*id))));
         rows.push(MoveToNew);
     }
-    rows.push(Back);
     rows
 }
 
@@ -296,18 +293,17 @@ enum Group {
     /// more lines than rows.
     CopyAndSettings,
     Danger,
-    Back,
 }
 
 fn group(action: ChannelAction) -> Group {
     use ChannelAction::*;
     match action {
-        MarkRead | JoinVoice | JoinMuted | LeaveVoice => Group::Open,
+        // Back is no row of a page's own: the menu puts it over all of them.
+        Back | MarkRead | JoinVoice | JoinMuted | LeaveVoice => Group::Open,
         Mute | MuteFor(_) | Unmute | NotifyAbout | Notify(_) | InvitePeople => Group::Everyday,
         MoveUp | MoveDown => Group::Everyday,
         CopyLink | Edit | KeptOut | Move | MoveTo(_) | MoveToNew => Group::CopyAndSettings,
         Leave | EndRoom => Group::Danger,
-        Back => Group::Back,
     }
 }
 
@@ -334,7 +330,10 @@ pub(crate) fn channel_menu(
         last = Some(g);
         menu = menu.item(item(action, f, now));
     }
-    menu
+    match page {
+        Page::Main => menu,
+        _ => menu.back(ChannelAction::Back),
+    }
 }
 
 fn item(
@@ -490,12 +489,11 @@ mod tests {
                 MoveTo(None),
                 MoveTo(Some(work)),
                 MoveTo(Some(fun)),
-                MoveToNew,
-                Back
+                MoveToNew
             ]
         );
         f.arrange.as_mut().unwrap().sections.clear();
-        assert_eq!(page_actions(Page::Move, &f), [MoveDown, MoveToNew, Back]);
+        assert_eq!(page_actions(Page::Move, &f), [MoveDown, MoveToNew]);
     }
 
     #[test]
@@ -586,8 +584,7 @@ mod tests {
                 MuteFor(super::MuteFor::Hour),
                 MuteFor(super::MuteFor::EightHours),
                 MuteFor(super::MuteFor::Day),
-                MuteFor(super::MuteFor::Unmuted),
-                Back
+                MuteFor(super::MuteFor::Unmuted)
             ]
         );
         let older = ChannelFacts {
@@ -610,8 +607,7 @@ mod tests {
             page_actions(Page::NotifyAbout, &f),
             [
                 Notify(super::Notify::WithCount),
-                Notify(super::Notify::Mentions),
-                Back
+                Notify(super::Notify::Mentions)
             ]
         );
         assert_eq!(opens(Back, &f), Some(Page::Main));
@@ -732,11 +728,11 @@ mod tests {
         assert_eq!(
             items(cx),
             [
+                "Back",
                 "For 1 hour",
                 "For 8 hours",
                 "For a day",
-                "Until I turn it back on",
-                "Back"
+                "Until I turn it back on"
             ]
         );
     }
@@ -748,7 +744,7 @@ mod tests {
         let (cx, _) = shown(cx, Page::NotifyAbout, f);
         assert_eq!(
             items(cx),
-            ["Mentions and unread count", "Mentions only", "Back"]
+            ["Back", "Mentions and unread count", "Mentions only"]
         );
     }
 

@@ -1,7 +1,8 @@
 //! The Send ▾ menu (#165): send silently, send later (the quick times or "Pick a
 //! time…"), and your scheduled messages, to change or cancel. One menu with pages: the
 //! chevron beside Send opens it on its first page, ⌘J's "Send later" on the times, and
-//! the composer's "Scheduled (n)" on the list. Which items each page has is
+//! the composer's "Scheduled (n)" on the list. A page opened from another starts with the
+//! way back to it. Which items each page has is
 //! [`entries`] (plain data, tested); this view draws them with the menu kit and does
 //! what's chosen (`scheduling`).
 
@@ -32,6 +33,16 @@ pub(crate) enum SendPage {
     Scheduled,
     /// One of them: change it or cancel it.
     One(ScheduledMessageId),
+}
+
+impl SendPage {
+    /// The page it's opened from inside the menu.
+    fn before(self) -> SendPage {
+        match self {
+            SendPage::Main | SendPage::Later | SendPage::Scheduled => SendPage::Main,
+            SendPage::One(_) => SendPage::Scheduled,
+        }
+    }
 }
 
 /// What an item does.
@@ -119,7 +130,7 @@ pub(crate) fn entries(
                         SendAction::Show(SendPage::Scheduled),
                         format!("Scheduled ({})", scheduled.len()),
                     )
-                    .glyph(Icon::Disclose),
+                    .glyph(Icon::Message),
                 );
             }
             items
@@ -164,7 +175,6 @@ pub(crate) fn entries(
                 danger: true,
                 ..Entry::new(SendAction::Cancel(id), remove).glyph(Icon::Close)
             });
-            items.push(Entry::new(SendAction::Show(SendPage::Scheduled), "Back"));
             items
         }
     }
@@ -213,7 +223,7 @@ impl Shell {
         match action {
             SendAction::Show(page) => {
                 self.send_page = page;
-                self.send_menu_keys.opened(window, cx);
+                self.send_menu_keys.turned_page(window, cx);
                 cx.notify();
                 return;
             }
@@ -235,6 +245,9 @@ impl Shell {
             }
             SendAction::Cancel(id) => {
                 self.send_page = SendPage::Scheduled;
+                // On the one that takes its place in the list.
+                self.send_menu_keys.turned_page(window, cx);
+                self.send_menu_keys.returned();
                 self.cancel_scheduled(id, cx);
             }
         }
@@ -370,10 +383,17 @@ impl Shell {
                 if e.danger {
                     item = item.danger();
                 }
+                if matches!(e.action, SendAction::Show(_)) {
+                    item = item.submenu();
+                }
                 menu.item(item)
             });
         let menu = match empty {
             true => menu.note("Nothing scheduled.", t.colors.muted),
+            false => menu,
+        };
+        let menu = match self.send_menu_keys.is_inside() {
+            true => menu.back(SendAction::Show(self.send_page.before())),
             false => menu,
         };
         let built = menu
@@ -404,6 +424,9 @@ impl Shell {
         ))
     }
 }
+
+#[cfg(test)]
+mod shell_tests;
 
 #[cfg(test)]
 mod tests {
@@ -494,12 +517,9 @@ mod tests {
         let all = [waiting(1, None), waiting(2, Some("gone"))];
         assert_eq!(
             labels(&page(SendPage::One(id(1)), false, &all)),
-            ["Change…", "Cancel sending", "Back"]
+            ["Change…", "Cancel sending"]
         );
-        assert_eq!(
-            labels(&page(SendPage::One(id(2)), false, &all)),
-            ["Remove", "Back"]
-        );
+        assert_eq!(labels(&page(SendPage::One(id(2)), false, &all)), ["Remove"]);
         assert!(
             page(SendPage::One(id(3)), false, &all).is_empty(),
             "sent meanwhile"

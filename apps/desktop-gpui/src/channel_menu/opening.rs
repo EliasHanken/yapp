@@ -125,8 +125,6 @@ impl Shell {
             return;
         };
         let action = match action {
-            // Escape on a page of choices goes back to the first; on the first, closes.
-            MenuEvent::Dismissed if target.page != Page::Main => ChannelAction::Back,
             MenuEvent::Dismissed => {
                 self.channel_menu.close(window, cx);
                 return;

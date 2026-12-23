@@ -40,6 +40,21 @@ impl MenuModel {
         self.highlighted = choosable.iter().position(|&c| c);
     }
 
+    /// The first entry that can be chosen from entry `from` on; the first of all if
+    /// there's none.
+    pub fn first_from(&mut self, from: usize, choosable: &[bool]) {
+        let later = (from..choosable.len()).find(|&i| choosable[i]);
+        match later {
+            Some(i) => self.highlighted = Some(i),
+            None => self.first(choosable),
+        }
+    }
+
+    /// Light entry `index`, or none.
+    pub fn light(&mut self, index: Option<usize>) {
+        self.highlighted = index;
+    }
+
     /// End: the last entry that can be chosen.
     pub fn last(&mut self, choosable: &[bool]) {
         self.highlighted = choosable.iter().rposition(|&c| c);
@@ -108,6 +123,15 @@ mod tests {
         assert_eq!(m.highlighted(), Some(2));
         m.first(&[false, true, true, false]);
         assert_eq!(m.highlighted(), Some(1));
+    }
+
+    #[test]
+    fn the_first_from_an_entry_on_is_the_first_of_all_when_none_follows() {
+        let mut m = MenuModel::default();
+        m.first_from(2, &MENU);
+        assert_eq!(m.highlighted(), Some(2));
+        m.first_from(2, &[true, false, false]);
+        assert_eq!(m.highlighted(), Some(0));
     }
 
     #[test]

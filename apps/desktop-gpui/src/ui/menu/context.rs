@@ -197,7 +197,7 @@ impl<T: PartialEq + 'static> ContextMenu<T> {
     /// The menu shows other rows (another page): the keys start again from the top.
     pub fn turned_page(&mut self, window: &mut Window, cx: &mut App) {
         if self.toggle.is_open() {
-            self.keys.opened(window, cx);
+            self.keys.turned_page(window, cx);
         }
     }
 
