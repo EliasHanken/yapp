@@ -100,6 +100,42 @@ async fn someone_you_mute_for_yourself_goes_dark_at_once_and_stays_dark(pool: Pg
     assert!(eventually(T, || async { alice.is_speaking(b) }).await);
 }
 
+/// The engine tells of who speaks only as that changes: nothing new comes of someone who
+/// spoke all along.
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn someone_you_hear_again_shows_as_speaking_if_they_are(pool: PgPool) {
+    let (env, _) = env_with_media(pool).await;
+    let engine = Arc::new(FakeEngine::default());
+    let (alice, _) = in_a_call(&env, &engine).await;
+    let (a, b) = (env.s.alice, env.s.bob);
+    let says = |speaks: bool| {
+        let bob = HeardSpeaker {
+            identity: b.to_string(),
+            level: 0.25,
+        };
+        CallEvent::Speakers(speaks.then_some(bob).into_iter().collect())
+    };
+    let usual = PersonVolume::default();
+    alice.set_person_volume(b, usual.muted(true));
+    engine.report(0, says(true));
+    engine.report(0, CallEvent::YouSpeaking(Some(0.5)));
+    assert!(eventually(T, || async { alice.is_speaking(a) }).await);
+    assert!(!alice.is_speaking(b), "muted for you");
+    alice.set_person_volume(b, usual);
+    assert!(eventually(T, || async { alice.is_speaking(b) }).await);
+
+    // Who stopped meanwhile doesn't.
+    alice.set_person_volume(b, usual.muted(true));
+    assert!(eventually(T, || async { !alice.is_speaking(b) }).await);
+    engine.report(0, says(false));
+    engine.report(0, CallEvent::YouSpeaking(None));
+    assert!(eventually(T, || async { !alice.is_speaking(a) }).await);
+    alice.set_person_volume(b, usual);
+    let told = || last_told(&engine, 0) == Some(usual);
+    assert!(eventually(T, || async { told() }).await);
+    assert!(!settles(|| alice.is_speaking(b)).await);
+}
+
 #[sqlx::test(migrations = "../../apps/server/migrations")]
 async fn signing_out_forgets_how_loud_people_were(pool: PgPool) {
     let (env, _) = env_with_media(pool).await;
