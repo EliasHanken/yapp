@@ -6,7 +6,7 @@
 
 use serde::{Deserialize, Serialize};
 use time::OffsetDateTime;
-use yapp_domain::{AppId, InstallationId, WorkspaceId};
+use yapp_domain::{AppId, InstallationId, UserId, WorkspaceId};
 
 use crate::http::{Redacted, UserDto};
 
@@ -148,6 +148,10 @@ pub struct InstallationDto {
     /// until the server is updated. It can still be switched off and removed.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub needs_newer_server: bool,
+    /// It comes with YAPP and runs on this server ([`crate::official`]): there's no token
+    /// to make for its bot.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub official: bool,
 }
 
 /// One try at sending a bot an event, by webhook or over its gateway.
@@ -228,6 +232,10 @@ pub struct AppCommandDto {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WorkspaceAppsResponse {
     pub apps: Vec<WorkspaceAppDto>,
+    /// The bots of YAPP's own apps here, newest first: those switched off or removed too,
+    /// whose messages stay.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub official_bots: Vec<UserId>,
 }
 
 /// `POST /v1/installations/{id}/token`: a new token for the bot; the old one stops

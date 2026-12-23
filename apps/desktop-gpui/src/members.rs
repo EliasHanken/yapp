@@ -36,7 +36,9 @@ use crate::status;
 use crate::theme::Theme;
 use crate::ui::button;
 use crate::ui::icon_button::{IconButton, danger_icon_button, icon_button};
+use crate::ui::problem::{outcome, problem};
 use crate::ui::section_label::section_label;
+use crate::workspace_apps::WorkspaceApps;
 
 /// Said when the channel a link was to open in is gone.
 const LANDING_GONE: &str =
@@ -129,6 +131,8 @@ pub struct MembersPanel {
     busy: bool,
     error: Option<String>,
     images: ProfileImages,
+    /// Which of the bots are YAPP's own.
+    apps: WorkspaceApps,
     focus: FocusHandle,
     /// The person menu (#144): whose it is, where it opened, its highlight and keys.
     person_menu: crate::ui::menu::ContextMenu<MemberDto>,
@@ -236,6 +240,7 @@ impl MembersPanel {
             busy: false,
             error: None,
             images: ProfileImages::default(),
+            apps: WorkspaceApps::default(),
             focus: cx.focus_handle(),
             person_menu: crate::ui::menu::ContextMenu::new(cx),
             _tasks: Vec::new(),
@@ -295,6 +300,12 @@ impl MembersPanel {
         let owner = self.target.my_role == Role::Owner;
         if manages {
             self.refresh_landing_choices(cx);
+        }
+        if client.server_has_official_apps() {
+            self.apps.forget();
+            let (rt, client) = (self.rt.clone(), client.clone());
+            self.apps
+                .get(workspace, &client, &rt, cx, |panel| &mut panel.apps);
         }
         let job = self.rt.spawn(async move {
             let members = client.members(workspace).await;
@@ -507,7 +518,7 @@ impl MembersPanel {
         let now_s = now_ms() / 1000;
         let list = match invites {
             Remote::Loading => div().text_color(c.muted).child("Loading…"),
-            Remote::Failed(e) => div().text_color(c.danger).child(e.clone()),
+            Remote::Failed(e) => div().child(problem(e.clone(), &t)),
             Remote::Loaded(list) if list.is_empty() => {
                 div().text_color(c.muted).child("No open links.")
             }
@@ -557,13 +568,7 @@ impl MembersPanel {
                 div().flex().flex_col().gap(Theme::space(2)).children(rows)
             }
         };
-        let note = self.invite_note.clone().map(|r| match r {
-            Ok(msg) => div().text_color(c.muted).child(msg),
-            Err(e) => div()
-                .text_color(c.danger)
-                .font_weight(FontWeight::MEDIUM)
-                .child(e),
-        });
+        let note = self.invite_note.clone().map(|r| outcome(r, &t));
         Some(
             section("Invite people".into(), &t)
                 .when(self.invite_form.offers_sign_up(), |d| {
@@ -608,7 +613,7 @@ impl MembersPanel {
         let c = t.colors;
         let body = match &self.members {
             Remote::Loading => div().text_color(c.muted).child("Loading…"),
-            Remote::Failed(e) => div().text_color(c.danger).child(e.clone()),
+            Remote::Failed(e) => div().child(problem(e.clone(), &t)),
             Remote::Loaded(list) => {
                 let rows: Vec<_> = people_and_apps(list)
                     .0
@@ -659,33 +664,41 @@ impl MembersPanel {
         let (for_click, for_button, for_keys) = (m.clone(), m.clone(), m.clone());
         let label = format!("Actions for {}", shown_name(&m.user));
         let shown = (!m.user.bot).then(|| self.client.status_of(id));
-        person_row(&m.user, role_badge(m.role), shown, &self.images, &t)
-            .on_mouse_down(
-                MouseButton::Right,
-                cx.listener(move |this, press, window, cx| {
-                    this.person_right_clicked(&for_click, press, window, cx)
-                }),
-            )
-            // The Menu key or ⇧F10 while the row's ⋯ button has the keys.
-            .on_action(
-                cx.listener(move |this, _: &crate::ui::menu::ShowMenu, window, cx| {
-                    this.person_keyed(&for_keys, window, cx)
-                }),
-            )
-            .child(
-                div()
-                    .relative()
-                    .flex_none()
-                    .child(
-                        IconButton::new(("member-more", i), Icon::More, label)
-                            .build(&t)
-                            .on_click(cx.listener(move |this, click, window, cx| {
-                                this.person_button_clicked(&for_button, click, window, cx)
-                            })),
-                    )
-                    .children(self.render_person_menu(id, cx)),
-            )
-            .into_any_element()
+        let official = self.apps.official(id);
+        person_row(
+            &m.user,
+            role_badge(m.role),
+            shown,
+            &self.images,
+            official,
+            &t,
+        )
+        .on_mouse_down(
+            MouseButton::Right,
+            cx.listener(move |this, press, window, cx| {
+                this.person_right_clicked(&for_click, press, window, cx)
+            }),
+        )
+        // The Menu key or ⇧F10 while the row's ⋯ button has the keys.
+        .on_action(
+            cx.listener(move |this, _: &crate::ui::menu::ShowMenu, window, cx| {
+                this.person_keyed(&for_keys, window, cx)
+            }),
+        )
+        .child(
+            div()
+                .relative()
+                .flex_none()
+                .child(
+                    IconButton::new(("member-more", i), Icon::More, label)
+                        .build(&t)
+                        .on_click(cx.listener(move |this, click, window, cx| {
+                            this.person_button_clicked(&for_button, click, window, cx)
+                        })),
+                )
+                .children(self.render_person_menu(id, cx)),
+        )
+        .into_any_element()
     }
 
     fn render_channel(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
@@ -699,7 +712,7 @@ impl MembersPanel {
             || room.is_some_and(|r| r.made_by == Some(self.me));
         let body = match in_channel {
             Remote::Loading => div().text_color(c.muted).child("Loading…"),
-            Remote::Failed(e) => div().text_color(c.danger).child(e.clone()),
+            Remote::Failed(e) => div().child(problem(e.clone(), &t)),
             Remote::Loaded(list) => {
                 let rows: Vec<_> = list
                     .iter()
@@ -712,16 +725,23 @@ impl MembersPanel {
                             (Icon::RemovePerson, "Remove from the channel")
                         };
                         let (user, name) = (u.clone(), name.clone());
-                        person_row(u, None, Some(self.client.status_of(u.id)), &self.images, &t)
-                            .when(me || manages, |d| {
-                                d.child(
-                                    danger_icon_button(("channel-remove", i), glyph, label, &t)
-                                        .on_click(cx.listener(move |this, _, _, cx| {
-                                            this.remove_from_channel((channel, &name), &user, cx)
-                                        })),
-                                )
-                            })
-                            .into_any_element()
+                        person_row(
+                            u,
+                            None,
+                            Some(self.client.status_of(u.id)),
+                            &self.images,
+                            false,
+                            &t,
+                        )
+                        .when(me || manages, |d| {
+                            d.child(
+                                danger_icon_button(("channel-remove", i), glyph, label, &t)
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.remove_from_channel((channel, &name), &user, cx)
+                                    })),
+                            )
+                        })
+                        .into_any_element()
                     })
                     .collect();
                 div().flex().flex_col().gap(Theme::space(2)).children(rows)
@@ -741,13 +761,20 @@ impl MembersPanel {
             .enumerate()
             .map(|(i, u)| {
                 let id = u.id;
-                person_row(u, None, Some(self.client.status_of(u.id)), &self.images, &t)
-                    .child(
-                        form::link(("channel-add", i), "Add", c.accent_text, &t).on_click(
-                            cx.listener(move |this, _, _, cx| this.add_to_channel(channel, id, cx)),
-                        ),
-                    )
-                    .into_any_element()
+                person_row(
+                    u,
+                    None,
+                    Some(self.client.status_of(u.id)),
+                    &self.images,
+                    false,
+                    &t,
+                )
+                .child(
+                    form::link(("channel-add", i), "Add", c.accent_text, &t).on_click(
+                        cx.listener(move |this, _, _, cx| this.add_to_channel(channel, id, cx)),
+                    ),
+                )
+                .into_any_element()
             })
             .collect();
         Some(section(format!("People in #{name}"), &t).child(body).when(
@@ -850,13 +877,14 @@ fn section(title: String, t: &Theme) -> gpui::Div {
         .child(section_label(title, t))
 }
 
-/// A person or bot, with an optional badge and their status if they have one; actions
-/// are added as further children.
+/// A person or bot (`official`: one of YAPP's own), with an optional badge and their
+/// status if they have one; actions are added as further children.
 fn person_row(
     user: &UserDto,
     badge: Option<&'static str>,
     shown: Option<Status>,
     images: &ProfileImages,
+    official: bool,
     t: &Theme,
 ) -> gpui::Div {
     let c = t.colors;
@@ -879,7 +907,7 @@ fn person_row(
                     .font_weight(FontWeight::MEDIUM)
                     .child(user.display_name.clone()),
             )
-            .when(user.bot, |d| d.child(crate::ui::pill::bot_tag(t)))
+            .when(user.bot, |d| d.child(crate::ui::pill::bot_tag(official, t)))
             .child(
                 div()
                     .text_color(c.muted)
@@ -1073,14 +1101,7 @@ impl Render for MembersPanel {
                 &t,
             ))
             .when_some(self.error.clone(), |d, e| {
-                d.child(
-                    div()
-                        .id("members-error")
-                        .role(AriaRole::Alert)
-                        .text_color(c.danger)
-                        .font_weight(FontWeight::MEDIUM)
-                        .child(e),
-                )
+                d.child(problem(e, &t).font_weight(FontWeight::MEDIUM))
             })
             .children(form::with_dividers(self.sections(cx), &t))
     }

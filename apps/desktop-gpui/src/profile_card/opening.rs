@@ -343,7 +343,9 @@ impl Shell {
         self.profile_card.minute_turns.follow(turns, cx);
         let friend = self.friend_state_for(&latest);
         let me = self.client.user_id();
+        let official = self.is_official(&latest, cx);
         let content = CardContent {
+            official,
             extras,
             friend,
             status: self.client.status_of(latest.id),

@@ -23,6 +23,7 @@ use crate::theme::Theme;
 use crate::ui::button;
 use crate::ui::focus::reachable;
 use crate::ui::icon_button::icon_button;
+use crate::ui::problem::{not_yet, problem};
 
 /// What the dialog creates.
 #[derive(Clone)]
@@ -309,7 +310,7 @@ impl Render for NewItemDialog {
                     c.muted,
                 ))
                 .child(name.trim_start_matches('#').to_owned()),
-            Err(why) => div().text_color(c.danger).child(why),
+            Err(why) => div().child(not_yet(why, &t)),
         });
         form::trap_focus(div().id("new-item"), &self.focus)
             .role(Role::Dialog)
@@ -424,14 +425,7 @@ impl Render for NewItemDialog {
                 )
             })
             .when_some(self.error.clone(), |d, e| {
-                d.child(
-                    div()
-                        .id("new-item-error")
-                        .role(Role::Alert)
-                        .text_color(c.danger)
-                        .font_weight(FontWeight::MEDIUM)
-                        .child(e),
-                )
+                d.child(problem(e, &t).font_weight(FontWeight::MEDIUM))
             })
             .child(
                 div()

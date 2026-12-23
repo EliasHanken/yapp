@@ -21,6 +21,7 @@ use crate::status;
 use crate::theme::Theme;
 use crate::ui::avatar::{self, AvatarSize};
 use crate::ui::focus::reachable;
+use crate::ui::problem::problem;
 use crate::ui::property_row::{property_list, property_row};
 use crate::ui::section_label::section_label;
 use crate::voice;
@@ -207,7 +208,7 @@ impl Shell {
                         .flex_col()
                         .gap(Theme::space(2))
                         .child(section_label("Members", &t))
-                        .child(div().text_color(c.danger).child(why))
+                        .child(problem(why, &t))
                         .into_any_element(),
                     Remote::Loaded(list) => self.render_people(list, cx),
                 });

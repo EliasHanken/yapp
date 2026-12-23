@@ -1,7 +1,6 @@
 //! The microphone and speakers for the test, through cpal: outside a call nothing else
 //! has them open (a call's own come from LiveKit's device module, which offers no way
-//! to listen without joining a room). Streams stay on the thread that opened them:
-//! cpal's can't move between threads on every platform.
+//! to listen without joining a room).
 //!
 //! The callbacks run on the system's audio thread: they never lock or allocate. Each
 //! converts to `f32` through a buffer made when the stream is, a block at a time.
@@ -60,6 +59,36 @@ pub struct Picked {
     pub as_asked: bool,
 }
 
+/// What to say when the system doesn't let the app use the microphone on `os`
+/// (`std::env::consts::OS`), and where that is changed: as [`crate::camera::denied`].
+pub fn denied(os: &str) -> &'static str {
+    match os {
+        "macos" => {
+            "YAPP may not use your microphone. Allow it in System Settings › Privacy & \
+             Security › Microphone."
+        }
+        "windows" => {
+            "Windows doesn't let desktop apps use your microphone. Turn it on in Settings › \
+             Privacy & security › Microphone."
+        }
+        _ => "YAPP may not use your microphone. Allow it in your system's privacy settings.",
+    }
+}
+
+/// Why the microphone didn't open.
+fn no_input(e: &cpal::Error) -> String {
+    match is_refusal(e.kind(), &e.to_string()) {
+        true => denied(std::env::consts::OS).to_owned(),
+        false => e.to_string(),
+    }
+}
+
+/// Whether the system's privacy settings are why. On Windows cpal knows no kind for it,
+/// and has only what the system said: `E_ACCESSDENIED`, by its number.
+fn is_refusal(kind: cpal::ErrorKind, said: &str) -> bool {
+    kind == cpal::ErrorKind::PermissionDenied || said.contains("(os error -2147024891)")
+}
+
 /// The rate both sides of the test run at when they can: the rate the noise suppressors
 /// work at, and one rate for both, so nothing has to be converted.
 const PREFERRED_RATE: u32 = 48_000;
@@ -81,7 +110,7 @@ pub fn input(name: Option<&str>) -> Result<Picked, String> {
     let device = named
         .or_else(|| host.default_input_device())
         .ok_or("there's no microphone")?;
-    let default = device.default_input_config().map_err(|e| e.to_string())?;
+    let default = device.default_input_config().map_err(|e| no_input(&e))?;
     let config = match device.supported_input_configs() {
         Ok(ranges) => prefer_48k(default, ranges),
         Err(_) => default,
@@ -161,7 +190,7 @@ impl Picked {
             self.format,
             build_input(&self.device, &self.config, &broken, heard)
         )?;
-        stream.play().map_err(|e| e.to_string())?;
+        stream.play().map_err(|e| no_input(&e))?;
         Ok(Stream {
             _stream: stream,
             broken,
@@ -216,7 +245,7 @@ where
             move |e: cpal::Error| fail(&broken, &e),
             None,
         )
-        .map_err(|e| e.to_string())
+        .map_err(|e| no_input(&e))
 }
 
 fn build_output<T>(
@@ -260,6 +289,24 @@ fn fail(broken: &AtomicBool, e: &cpal::Error) {
     if !passing {
         log::warn!("mic test: stream failed: {e}");
         broken.store(true, Ordering::Relaxed);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_no_from_the_system_is_told_from_other_failures() {
+        use cpal::ErrorKind::{BackendError, DeviceBusy, PermissionDenied};
+        assert!(is_refusal(PermissionDenied, "unauthorized"));
+        // In whatever language Windows speaks.
+        assert!(is_refusal(
+            BackendError,
+            "Ingen tilgang. (os error -2147024891)"
+        ));
+        assert!(!is_refusal(BackendError, "The parameter is incorrect."));
+        assert!(!is_refusal(DeviceBusy, "busy"));
     }
 }
 

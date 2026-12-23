@@ -20,6 +20,7 @@ mod direct;
 mod friends;
 mod rooms;
 mod sounds;
+mod turns;
 mod typing;
 mod voice;
 

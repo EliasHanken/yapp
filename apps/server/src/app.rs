@@ -1222,6 +1222,7 @@ fn bot_api(state: &AppState) -> Router<AppState> {
         .route("/v1/bot/me", get(apps::bot_me))
         .route("/v1/bot/gateway", get(crate::apps::gateway::upgrade))
         .route("/v1/bot/members", get(apps::bot_members))
+        .route("/v1/bot/channels/{id}/readers", post(apps::bot_readers))
         .route(
             "/v1/bot/channels/{id}/messages",
             get(apps::bot_history).post(apps::bot_post),

@@ -39,7 +39,7 @@ macro_rules! installations_where {
     ($where:literal) => {
         concat!(
             "SELECT i.id, i.app_id, i.workspace_id, i.enabled, i.created_at, ",
-            "a.killed_at IS NOT NULL AS killed, a.paused_at IS NOT NULL AS paused, ",
+            "a.killed_at IS NOT NULL AS killed, a.paused_at IS NOT NULL AS paused, a.official, ",
             "v.version, v.manifest, v.scopes, ",
             "l.version AS latest_version, l.scopes AS latest_scopes, l.id <> v.id AS pending, ",
             "u.id AS bot_id, u.username AS bot_username, u.display_name AS bot_display_name, ",
@@ -152,6 +152,11 @@ pub async fn install(
         ));
     }
     let token = if official {
+        sqlx::query("INSERT INTO official_bots (bot_id, workspace_id) VALUES ($1, $2)")
+            .bind(bot.as_uuid())
+            .bind(workspace.as_uuid())
+            .execute(&mut *tx)
+            .await?;
         String::new()
     } else {
         set_token(&mut tx, id).await?
@@ -419,7 +424,7 @@ pub async fn set_enabled(
     actor: UserId,
     installation: InstallationId,
     enabled: bool,
-) -> Result<InstallationDto, AppError> {
+) -> Result<(InstallationDto, bool), AppError> {
     let mut tx = pool.begin().await?;
     let row = managed(&mut tx, actor, installation).await?;
     let changed =
@@ -428,8 +433,9 @@ pub async fn set_enabled(
             .bind(enabled)
             .execute(&mut *tx)
             .await?
-            .rows_affected();
-    if changed > 0 {
+            .rows_affected()
+            > 0;
+    if changed {
         let action = if enabled {
             AuditAction::AppEnabled
         } else {
@@ -444,7 +450,7 @@ pub async fn set_enabled(
         moderation::record(&mut tx, workspace, actor, action, Some(bot), &name).await?;
     }
     tx.commit().await?;
-    installation_dto(pool, installation).await
+    Ok((installation_dto(pool, installation).await?, changed))
 }
 
 /// Replace `installation`'s bot token. The old one stops working at once. Whatever the
@@ -487,7 +493,7 @@ pub async fn uninstall(
     pool: &PgPool,
     actor: UserId,
     installation: InstallationId,
-) -> Result<UserId, AppError> {
+) -> Result<(WorkspaceId, UserId), AppError> {
     let mut tx = pool.begin().await?;
     let row = managed(&mut tx, actor, installation).await?;
     let (workspace, bot) = (
@@ -511,7 +517,7 @@ pub async fn uninstall(
     )
     .await?;
     tx.commit().await?;
-    Ok(bot)
+    Ok((workspace, bot))
 }
 
 /// The installations in `workspace`, for `actor`, an owner or admin.
@@ -552,6 +558,7 @@ struct InstallationRow {
     created_at: OffsetDateTime,
     killed: bool,
     paused: bool,
+    official: bool,
     version: String,
     manifest: String,
     scopes: Vec<String>,
@@ -595,6 +602,7 @@ impl InstallationRow {
                 error: self.last_delivery_error,
             }),
             needs_newer_server: needs_newer_server(&self.manifest),
+            official: self.official,
         })
     }
 }

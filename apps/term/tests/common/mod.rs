@@ -17,7 +17,7 @@ use alacritty_terminal::vte::ansi::Processor;
 use rustix::event::{PollFd, PollFlags, poll};
 use yapp_terminal::local::{Listener, Tell, Terminal, Told};
 use yapp_terminal::wire::Row;
-use yapp_terminal::{Took, View};
+use yapp_terminal::{State, Took, View};
 
 pub const COLS: u16 = 80;
 pub const ROWS: u16 = 24;
@@ -358,6 +358,22 @@ impl App {
         until("a late viewer has the screen", || {
             self.packets.lock().unwrap()[told..].iter().any(|p| p.0)
         });
+    }
+
+    /// Waits until a pause or a stop told after packet `from` was said twice: by the app's
+    /// end of the channel at once, and by `yapp-term` when it gets there. Then nothing more
+    /// is on its way.
+    pub fn hushed(&self, from: usize, state: State) {
+        let word = match state {
+            State::Paused => r#""paused""#,
+            State::Ended => r#""ended""#,
+            State::Live => panic!("nothing was hushed"),
+        };
+        until("both said so", || {
+            self.received(from).matches(word).count() == 2
+        });
+        assert_eq!(self.view.lock().unwrap().state(), state);
+        assert_eq!(self.rows().concat(), "", "{state:?}");
     }
 
     pub fn told(&self) -> usize {

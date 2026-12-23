@@ -25,12 +25,13 @@ const KEY: &str = "test-key";
 const SECRET: &str = "test-secret-that-is-long-enough-for-hs256";
 
 /// The fake LiveKit's rooms (room → identities connected), who of them publishes a
-/// camera, what it lets people do where that's told, each change of it, and each removal
+/// camera, their further tracks, what it lets people do where that's told, each change of it, and each removal
 /// it was asked for: (room, identity, bearer token).
 #[derive(Clone, Default)]
 struct Fake {
     rooms: Arc<Mutex<HashMap<String, Vec<String>>>>,
     cameras: Arc<Mutex<Vec<String>>>,
+    tracks: Arc<Mutex<HashMap<String, Vec<Value>>>>,
     permissions: Arc<Mutex<HashMap<String, Value>>>,
     updates: Arc<Mutex<Vec<(Value, String)>>>,
     removals: Arc<Mutex<Vec<(String, String, String)>>>,
@@ -65,11 +66,13 @@ async fn fake_livekit() -> (String, Fake) {
                         .into_iter()
                         .flatten()
                         .map(|i| {
-                            // Protobuf's JSON leaves a field at its default out: source 0.
-                            let mut tracks = vec![json!({ "source": "MICROPHONE" }), json!({})];
+                            // Protobuf's JSON leaves a field at its default out: type AUDIO.
+                            let mut tracks = vec![json!({ "source": "MICROPHONE" })];
                             if cameras.contains(i) {
-                                tracks.push(json!({ "source": "CAMERA" }));
+                                tracks.push(json!({ "type": "VIDEO", "source": "CAMERA" }));
                             }
+                            let more = fake.tracks.lock().unwrap().get(i).cloned();
+                            tracks.extend(more.unwrap_or_default());
                             let mut person = json!({ "sid": format!("PA_{i}"), "identity": i, "tracks": tracks });
                             if let Some(may) = fake.permissions.lock().unwrap().get(i) {
                                 person["permission"] = may.clone();
@@ -287,6 +290,38 @@ async fn occupants_are_everyone_in_every_room_with_their_cameras() {
 }
 
 #[tokio::test]
+async fn a_track_that_isnt_what_its_source_says_is_none_of_ours() {
+    use MediaSource::{Camera, Microphone, ScreenShare, ScreenShareAudio, Unknown};
+    let (api, fake) = fake_livekit().await;
+    let there = ("r1".to_owned(), vec!["a".to_owned()]);
+    fake.rooms.lock().unwrap().extend([there]);
+    let cases = [
+        (json!({ "source": "MICROPHONE" }), Microphone),
+        (json!({ "source": "SCREEN_SHARE_AUDIO" }), ScreenShareAudio),
+        (
+            json!({ "type": "VIDEO", "source": "SCREEN_SHARE" }),
+            ScreenShare,
+        ),
+        (json!({ "type": "VIDEO", "source": "CAMERA" }), Camera),
+        (json!({ "source": "CAMERA" }), Unknown),
+        (json!({ "source": "SCREEN_SHARE" }), Unknown),
+        (json!({ "type": "VIDEO", "source": "MICROPHONE" }), Unknown),
+        (
+            json!({ "type": "VIDEO", "source": "SCREEN_SHARE_AUDIO" }),
+            Unknown,
+        ),
+        (json!({ "source": "SOMETHING_NEW" }), Unknown),
+        (json!({}), Unknown),
+    ];
+    for (track, expected) in cases {
+        let its = ("a".to_owned(), vec![track.clone()]);
+        fake.tracks.lock().unwrap().extend([its]);
+        let seen = livekit(&api).occupants().await.unwrap();
+        assert_eq!(seen[0].sends, [Microphone, expected], "{track}");
+    }
+}
+
+#[tokio::test]
 async fn what_someone_may_publish_is_read_as_livekit_writes_it() {
     use MediaSource::{Camera, Microphone, ScreenShare, ScreenShareAudio};
     let (api, fake) = fake_livekit().await;
@@ -380,11 +415,11 @@ async fn evicting_asks_the_room_service_as_admin_of_that_room() {
         .expect("someone already out is not an error");
 
     let removals = fake.removals.lock().unwrap().clone();
-    assert_eq!(removals.len(), 2);
-    assert_eq!(
-        (removals[0].0.as_str(), removals[0].1.as_str()),
-        ("r1", "a")
-    );
+    // Each asks once more if it took into the next second.
+    assert!((2..=4).contains(&removals.len()), "{}", removals.len());
+    for (room, identity, _) in &removals {
+        assert_eq!((room.as_str(), identity.as_str()), ("r1", "a"));
+    }
     let claims = verified_claims(removals[0].2.strip_prefix("Bearer ").unwrap());
     assert_eq!(claims["iss"], KEY);
     assert_eq!(claims["video"]["roomAdmin"], true);

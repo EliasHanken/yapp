@@ -615,6 +615,21 @@ minute.
 with the same exemptions as a message. A command can't wait for a moderator, so a word
 that would hold a message refuses it, with the workspace's own note.
 
+**A bot can ask who is still there**: `POST /v1/bot/channels/{id}/readers` with up to 100
+people's ids answers those of them who can read the channel now (`commands`; counts as a
+read). A bot that keeps who pressed its buttons isn't told when one of them leaves the
+workspace or loses the channel, and would go on counting and naming them. It names nobody
+new: the bot must have the ids, can read the channel itself, and learns neither why someone
+is missing nor whether they exist. `members:read` would have told it everyone in the
+workspace instead. An event for leaving is the better answer once a bot needs to know at
+once; "Who's in?" looks every two minutes and before each message.
+
+**Text before a time takes every word up to it.** `/whosin Rocket League 21:00 5` gave
+"Rocket" to the text option and "League" to the time. A text option followed by a time now
+takes the words before the time that ends the line; the app's pills and the server read a
+line the same way. A number alone is unsure: it's the time where one is required ("bins
+9", as before), else the number option behind it ("Valorant 5" is five people), else text.
+
 ### 10. Official apps, and the key that runs them
 
 YAPP's own bots come with the server's program and run beside it as `yapp-server bots`: the
@@ -628,6 +643,10 @@ use the SDK, the bot API and the bot gateway as every bot does.
   app that already had such an id stays its developer's and never becomes official.
 - **Known by `official`** on the member-readable app list, never by a name. Official names
   are still refused, with their lookalikes, to other developers' apps and to webhooks.
+  The app draws **Official**, with a tick, for the authors that list names, and says which
+  server it runs on; anything it can't tell is a Bot. The list also names the official
+  bots that were switched off or removed (migration 0074): what they wrote stays theirs. Its admins see `official` on the
+  installation too, and there no token to make.
 - **Installed as any app**, by an admin who approves its scopes, but nobody gets a token:
   the answer's `token` is empty and rotating is refused.
 

@@ -21,6 +21,7 @@ use yapp_protocol::http::{UserDto, VoiceStateDto};
 
 use crate::calls::declined_line;
 use crate::shell::Shell;
+use crate::small_moves;
 use crate::theme::Theme;
 use crate::voice::{describe, speaking_ring};
 use crate::watching::ShareTile;
@@ -267,9 +268,9 @@ impl Shell {
     }
 
     /// Someone on the stage, or a stand-in until their profile arrives.
-    fn stage_person(&self, state: &VoiceStateDto) -> UserDto {
-        self.client.known_user(state.user_id).unwrap_or(UserDto {
-            id: state.user_id,
+    pub(crate) fn person_in_call(&self, user: UserId) -> UserDto {
+        self.client.known_user(user).unwrap_or(UserDto {
+            id: user,
             username: String::new(),
             display_name: crate::calls::person_name(None),
             avatar: None,
@@ -322,7 +323,7 @@ impl Shell {
             .collect();
         let cameras = self.drawn_cameras();
         for state in people {
-            let person = self.stage_person(state);
+            let person = self.person_in_call(state.user_id);
             let level = self.speaking_level(state.user_id, cx);
             let caption = tile_caption(state, level.is_some());
             let label = match level.is_some() {
@@ -340,7 +341,12 @@ impl Shell {
                 label,
                 ghost: false,
             };
-            tiles.push(self.render_stage_tile(tile, face, cx));
+            let who = tile.person.id;
+            let tile = self.render_stage_tile(tile, face, cx);
+            tiles.push(match self.stepped_in.has(who) {
+                true => small_moves::stepping_in(tile, who),
+                false => tile,
+            });
         }
         for (user, ghost) in ghosts {
             let person = self.ghost_person(*user);
@@ -443,7 +449,7 @@ impl Shell {
     }
 
     /// The folded stage: a row of small faces, each ringed while they speak.
-    fn render_stage_strip(
+    pub(crate) fn render_stage_strip(
         &mut self,
         people: &[VoiceStateDto],
         cx: &mut Context<Self>,
@@ -453,7 +459,7 @@ impl Shell {
         let faces: Vec<AnyElement> = people
             .iter()
             .map(|state| {
-                let person = self.stage_person(state);
+                let person = self.person_in_call(state.user_id);
                 let level = self.speaking_level(state.user_id, cx);
                 let ring = self.voice_ring(state.user_id);
                 let picture = self.render_avatar(&person, 28.0, cx);

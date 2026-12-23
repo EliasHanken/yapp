@@ -83,7 +83,7 @@ playout processor, leaves audio as it is.
 The jitter buffer trial is the exception when switched on: it applies to every factory,
 so to all received audio.
 
-A fix to upstream code, to offer to LiveKit as its own PR:
+Fixes to upstream code, to offer to LiveKit each as its own PR:
 - `src/vaapi/h264_encoder_impl.cpp` and `src/nvidia/h264_encoder_impl.cpp` read the
   remote SDP's `profile-level-id` with `parameters.at(...)`, which throws (and, uncaught,
   crashes the app) when a peer's SDP leaves it out. Both now use
@@ -92,6 +92,12 @@ A fix to upstream code, to offer to LiveKit as its own PR:
   CUDA): not compiled on macOS, so not built here; CI's Linux job compiles the VA-API
   one when libva is installed. No other encoder or decoder in the crate uses `.at()` on
   SDP parameters.
+- `src/audio_track.cpp`: a queued `NativeAudioSource` (a call without devices sends from
+  one; the app's microphone doesn't) freed its buffer before it stopped the thread that
+  empties it every 10 ms. Let go at the wrong moment, that thread wrote into freed
+  memory. `~InternalSource` now stops the queue first
+  (`crates/media-livekit/tests/audio_source.rs`). Reported upstream, open on 2026-12-22:
+  [livekit/rust-sdks#1862](https://github.com/livekit/rust-sdks/issues/1862).
 
 ### Offering it upstream
 
