@@ -3,7 +3,7 @@
 
 use std::sync::{Arc, Mutex};
 
-use gpui::{Entity, TestAppContext, VisualTestContext};
+use gpui::{Entity, TestAppContext, VisualTestContext, px};
 use tokio::net::TcpListener;
 use yapp_domain::Role;
 use yapp_protocol::channel_access::{LimitedTo, SetChannelAccessRequest};
@@ -346,7 +346,8 @@ impl Shown<'_> {
     /// The page closed and opened again, as Edit channel makes it anew each time.
     fn opened_again(&mut self, was: Option<Entity<AccessPage>>) -> Entity<AccessPage> {
         drop(was);
-        self.cx.run_until_parked();
+        // What's dropped goes at the end of an update.
+        self.cx.update(|_, _| {});
         let made = self.page.read_with(self.cx, |p, _| {
             (p.rt.clone(), p.client.clone(), p.theme, p.target.clone())
         });
