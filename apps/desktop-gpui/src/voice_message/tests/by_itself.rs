@@ -101,7 +101,7 @@ fn a_microphone_that_is_stuck_isnt_opened_again(cx: &mut TestAppContext) {
     let mut o = open(cx, true);
     Pretend::Hanging.in_this_test();
     o.update(|s, window, cx| s.toggle_voice_message(window, cx));
-    o.update(|s, _, cx| s.stop_voice_message(cx));
+    // Not stopped: that could come before it even begins to open, and then nothing hangs.
     o.wait_until("its end", |o| o.now() == Now::Nothing);
     Pretend::Speech.in_this_test();
     o.update(|s, window, cx| s.toggle_voice_message(window, cx));
