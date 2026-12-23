@@ -28,6 +28,29 @@ scripts/sandbox.sh reset         # stop, and delete its database and data
 - On macOS the app runs from `target/debug/YAPP Dev.app` (`scripts/dev-app.sh`), so it's a
   real app to macOS: Claude's tools can find it, and you can grant it permissions.
 
+### On Windows, without building
+
+GitHub can build a branch for you, so the PC only downloads and runs it. Starting a build
+takes write access to the repository.
+
+1. On GitHub: **Actions → windows-test-build → Run workflow**, and pick the branch. It has
+   to have `.github/workflows/windows-test-build.yml`; if it's older, merge `main` into it
+   first.
+2. When the run is done, download `yapp-windows-<commit>` from the bottom of its page, and
+   unzip it into `target/windows-build` in your clone. Or with [gh](https://cli.github.com):
+   `gh run download <run id> -n yapp-windows-<commit> -D target/windows-build`.
+3. Check out the same branch, start the database as in [development.md](development.md), and
+   in Git Bash:
+
+```sh
+export YAPP_SANDBOX_BIN=target/windows-build
+scripts/sandbox.sh up
+```
+
+The programs run with your rights and aren't signed, so read the change first, as you would
+before building it yourself. GitHub deletes the download after three days; run it again if
+you need it later. **Settings → About** says which commit you're looking at.
+
 ## Letting Claude test it (macOS)
 
 **Once:**
