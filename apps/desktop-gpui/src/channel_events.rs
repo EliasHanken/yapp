@@ -9,11 +9,12 @@
 //! On a server without events none of it shows, and an event's message is its text.
 
 mod card;
-mod day_grid;
 mod form;
+mod next_look;
 mod page;
 #[cfg(test)]
 mod shell_tests;
+mod start_time;
 #[cfg(test)]
 pub(crate) mod testing;
 pub(crate) mod words;
@@ -38,6 +39,7 @@ use yapp_protocol::channel_events::EventDto;
 
 use self::card::{Act, Around, CARD_WIDTH, OnAct};
 use self::form::{EventForm, EventFormEvent, Subject};
+use self::next_look::NextLook;
 use self::page::{EventsAsk, EventsPage, Listed};
 use crate::composer::ComposeTarget;
 use crate::confirm::{Confirmation, asks};
@@ -51,7 +53,7 @@ use crate::ui::menu::{self, MenuEvent, MenuState};
 use crate::ui::row::Row;
 
 pub(crate) fn bind_keys(cx: &mut App) {
-    day_grid::bind_keys(cx);
+    crate::ui::day_grid::bind_keys(cx);
     page::bind_keys(cx);
 }
 
@@ -63,6 +65,8 @@ pub(crate) struct Events {
     /// The card whose ⋯ menu is open.
     menu: Option<MessageId>,
     menu_keys: MenuState,
+    /// When a card in the channel says something else, by the time.
+    next_look: NextLook,
 }
 
 impl Events {
@@ -72,6 +76,7 @@ impl Events {
             asking: HashSet::new(),
             menu: None,
             menu_keys: MenuState::new(cx),
+            next_look: NextLook::default(),
         }
     }
 }
@@ -378,7 +383,8 @@ impl Shell {
                 let ask = asks::cancel_event(&event.name);
                 let sure = Confirmation::new(ask, cx, move |this: &mut Self, _, cx| {
                     this.ask_server(event.clone(), Act::Cancel, cx)
-                });
+                })
+                .or_not("Keep it");
                 self.ask(sure, window, cx);
             }
             Act::Delete => {
@@ -399,11 +405,11 @@ impl Shell {
     fn ask_server(&mut self, event: Arc<EventDto>, act: Act, cx: &mut Context<Self>) {
         let message = event.message_id;
         if self.client.connection() != ConnectionState::Online {
-            return self.show_toast(
-                "You’re offline. Answer again once you’re connected.",
-                None,
-                cx,
-            );
+            let again = match act {
+                Act::Cancel => "You’re offline. Cancel it again once you’re connected.",
+                _ => "You’re offline. Answer again once you’re connected.",
+            };
+            return self.show_toast(again, None, cx);
         }
         if !self.events.asking.insert(message) {
             return;
@@ -472,6 +478,8 @@ impl Shell {
         let event = self.client.event_shown(row.event.as_ref()?);
         let t = self.theme;
         let now = OffsetDateTime::now_utc();
+        let at = (now, &self.tz);
+        (self.events.next_look).after(&event, at, |_: &mut Shell, cx| cx.notify(), cx);
         let more = self.render_event_menu(row, &event, now, cx);
         let act: OnAct = {
             let (shell, about) = (cx.entity().downgrade(), event.clone());
@@ -538,7 +546,7 @@ impl Shell {
             }));
         let menu = open.then(|| {
             let about = event.clone();
-            let built = card::menu(event, change, delete, now)
+            let built = card::menu(event, change, delete, now, &t)
                 .build(
                     &self.events.menu_keys,
                     |this: &mut Self| &mut this.events.menu_keys,

@@ -10,9 +10,9 @@ use std::time::Instant;
 use gpui::{
     AnyElement, AnyView, App, AppContext as _, ClipboardItem, Context, Entity, EventEmitter,
     ExternalPaths, FocusHandle, Focusable, FontWeight, InteractiveElement, IntoElement,
-    MouseButton, ParentElement, Pixels, Render, Role, SharedString, StatefulInteractiveElement,
-    StyleRefinement, Styled, Subscription, Task, Window, actions, div, list,
-    prelude::FluentBuilder, px,
+    MouseButton, ParentElement, Pixels, Render, Role, ScrollHandle, SharedString,
+    StatefulInteractiveElement, StyleRefinement, Styled, Subscription, Task, Window, actions, div,
+    list, prelude::FluentBuilder, px,
 };
 use jiff::tz::TimeZone;
 use tokio::sync::broadcast::error::RecvError;
@@ -53,6 +53,7 @@ use crate::ui::avatar::{self, AvatarSize};
 use crate::ui::empty_state::empty_state;
 use crate::ui::focus::reachable;
 use crate::ui::icon_button::{IconButton, icon_button};
+use crate::ui::in_view;
 use crate::ui::menu::ShowMenu;
 use crate::ui::pill;
 use crate::ui::row::Row;
@@ -122,6 +123,8 @@ pub(crate) enum ModalKind {
 pub(crate) struct Modal {
     kind: ModalKind,
     view: AnyView,
+    /// Where it's scrolled to, in a window too low for all of it.
+    scroll: ScrollHandle,
     _sub: Subscription,
 }
 
@@ -996,7 +999,7 @@ impl Shell {
             // going Do Not Disturb silences a ring.
             Some(ClientEvent::PresenceChanged) => self.sounds.status_changed(&self.client),
             // Whose messages are hidden is read while rendering. An open card shows less, or
-            // more, of someone, and an open Events page is given what to show.
+            // more, of someone; an open Events page is given what to show.
             Some(ClientEvent::BlocksChanged) => {
                 self.card_may_have_changed(None, cx);
                 self.mind_what_is_heard(cx);
@@ -1144,8 +1147,9 @@ impl Shell {
                     self.follow_connection(cx);
                     self.follows_changed(cx);
                     self.activity_changed(cx);
-                    self.card_may_have_changed(None, cx);
+=======
                     self.events_changed(cx);
+                    self.card_may_have_changed(None, cx);
                 }
                 // Who can read a channel may have changed with it, and roles.
                 self.channel_members.forget();
@@ -1585,6 +1589,7 @@ impl Shell {
         self.modal = Some(Modal {
             kind,
             view: view.into(),
+            scroll: ScrollHandle::new(),
             _sub: sub,
         });
         cx.notify();
@@ -3374,13 +3379,19 @@ impl Render for Shell {
         root.when_some(self.modal.as_ref(), |d, modal| {
             d.child(
                 div()
+                    .on_children_prepainted(in_view::follow(&modal.scroll))
                     .id("modal-scrim")
                     .absolute()
                     .inset_0()
                     .bg(c.scrim)
                     .flex()
                     .justify_center()
+                    .items_start()
                     .pt(px(MODAL_TOP))
+                    .pb(Theme::space(5))
+                    // In a low window the whole dialog scrolls, and follows the keys.
+                    .overflow_y_scroll()
+                    .track_scroll(&modal.scroll)
                     .occlude()
                     .on_mouse_down(
                         MouseButton::Left,

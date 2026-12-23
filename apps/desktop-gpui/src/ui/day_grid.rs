@@ -53,13 +53,13 @@ pub(crate) fn bind_keys(cx: &mut App) {
 
 /// What came of it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum GridEvent {
+pub(crate) enum GridEvent {
     Picked(Date),
     /// Escape: nothing was picked.
     PutAway,
 }
 
-pub(super) struct DayGrid {
+pub(crate) struct DayGrid {
     theme: Theme,
     today: Date,
     /// The day the keys are on; its month is the one shown.
@@ -104,7 +104,7 @@ fn weeks(date: Date) -> Vec<[Date; 7]> {
 }
 
 impl DayGrid {
-    pub(super) fn new(theme: Theme, today: Date, at: Date, cx: &mut Context<Self>) -> Self {
+    pub(crate) fn new(theme: Theme, today: Date, at: Date, cx: &mut Context<Self>) -> Self {
         DayGrid {
             theme,
             today,

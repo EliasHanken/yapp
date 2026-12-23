@@ -655,6 +655,9 @@ async fn a_new_name_keeps_whos_going_and_a_new_time_asks_again(pool: PgPool) {
         assert_eq!(news.len(), 1);
         assert_eq!(news[0].kind, InboxKind::EventMoved);
         assert_eq!(news[0].event_at, Some(moved.dates[0].starts_at));
+        // Their plan, which it stays though they block whoever made it.
+        let told = news[0].message.event.as_ref().unwrap();
+        assert_eq!(told.mine, c.event(token).await.mine);
     }
     assert!(c.activity(&alice).await.is_empty(), "they did it");
 }

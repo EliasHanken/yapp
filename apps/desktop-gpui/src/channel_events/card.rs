@@ -75,6 +75,7 @@ pub(super) fn menu(
     may_change: bool,
     may_delete: bool,
     now: OffsetDateTime,
+    t: &Theme,
 ) -> Menu<Act> {
     let mut menu = Menu::new(
         format!("event-menu-{}", event.message_id),
@@ -85,6 +86,7 @@ pub(super) fn menu(
     let coming = |m: &&MyEventDto| m.interested || !m.going.is_empty();
     let mut divide = false;
     if let Some(mine) = event.mine.as_ref().filter(coming).filter(|_| open) {
+        menu = menu.note("Remind me", t.colors.muted);
         for remind in RemindBefore::ALL {
             menu = menu.item(
                 MenuItem::new(Act::Remind(remind), words::remind_choice(remind))

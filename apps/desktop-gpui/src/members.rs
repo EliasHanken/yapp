@@ -57,6 +57,7 @@ mod person;
 mod reports;
 mod roles_of;
 mod room_settings;
+mod saved_on_press;
 pub(crate) mod standing;
 mod welcome_editor;
 

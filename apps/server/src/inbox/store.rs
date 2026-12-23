@@ -1,14 +1,18 @@
 //! Inboxes in the database, always by owner: an item is found only with its owner's id,
 //! so nobody else can read or change it, or learn it exists.
 
+use std::collections::HashMap;
+
 use serde::Serialize;
 use sqlx::{PgConnection, PgPool};
 use time::OffsetDateTime;
 use uuid::Uuid;
 use yapp_domain::{MessageId, UserId};
+use yapp_protocol::http::MessageDto;
 use yapp_protocol::inbox::{InboxItemDto, InboxKind, InboxResponse, MAX_INBOX_PAGE};
 
 use super::{OPEN_DAYS, PUT_BACK_DAYS};
+use crate::channel_events;
 use crate::error::AppError;
 use crate::features::ClientFeatures;
 use crate::messaging;
@@ -16,8 +20,7 @@ use crate::messaging;
 /// What the owner `$1` may see now of their items `i` (with `msg`, its message, and `c`,
 /// its channel): only where they can read the message, it's still there, and they didn't
 /// block its author. News of an event they had answered (which has an `event_at`) needs
-/// only the first: it says it's off without a word of the message, and they'd turn up to
-/// nothing. Someone who blocked *them* hides nothing: a gap would tell.
+/// only the first: it's their own plan, and they'd turn up to nothing. Someone who blocked *them* hides nothing: a gap would tell.
 macro_rules! visible {
     () => {
         concat!(
@@ -173,7 +176,11 @@ pub async fn list(
         cursor.encode(list)
     });
     let ids: Vec<Uuid> = held.iter().map(|h| h.message_id).collect();
-    let mut messages = messaging::by_ids(&mut conn, &ids).await?;
+    let messages = messaging::by_ids(&mut conn, &ids).await?;
+    // A copy of each, with what its event is to them: whether it's a plan of theirs.
+    let mut theirs: Vec<MessageDto> = messages.into_values().collect();
+    channel_events::attach_mine(&mut conn, owner, &mut theirs).await?;
+    let mut messages: HashMap<_, _> = theirs.into_iter().map(|m| (m.id, m)).collect();
     let items = held
         .into_iter()
         .filter_map(|h| {

@@ -1,13 +1,13 @@
 //! Events inside the shell: the card on a message, its menu, the dialog, the page and the
 //! ways to them, for an offline client that holds an event.
 
-use gpui::{Focusable as _, Modifiers, TestAppContext};
+use gpui::{Focusable as _, Modifiers, ScrollDelta, ScrollEvent, TestAppContext, point, px, size};
 use time::{Duration, OffsetDateTime};
 use yapp_client_core::ClientEvent;
 use yapp_domain::{ChannelId, ChannelMedium, ChannelUse, Role, WorkspaceId};
 use yapp_protocol::channel_access::{ChannelAccessDto, LimitDto};
 use yapp_protocol::channel_events::{EventDto, MyEventDto};
-use yapp_protocol::http::{MessageDto, UserDto};
+use yapp_protocol::http::{MessageDto, ReplyRef, UserDto};
 
 use super::testing::an_event;
 use crate::a11y_tree;
@@ -27,6 +27,7 @@ fn acme(cx: &mut TestAppContext, may: bool) -> Fx<'_> {
     cx.update(|cx| {
         super::bind_keys(cx);
         crate::dropdown::bind_keys(cx);
+        crate::form::bind_keys(cx);
     });
     let acme = workspace("Acme", Role::Member, &["general"]);
     let (ws, general) = (acme.id, acme.channels[0].id);
@@ -134,6 +135,7 @@ fn your_own_is_changed_and_cancelled_from_its_menu(cx: &mut TestAppContext) {
     f.o.cx.run_until_parked();
     let asked = f.o.shell(|s, _, _| s.confirming.is_some());
     assert!(asked, "cancelling asks first");
+    assert!(f.has("Button", "Keep it") && !f.has("Button", "Cancel"));
     f.o.cx.simulate_keystrokes("escape");
     f.o.cx.run_until_parked();
     f.click(more);
@@ -167,6 +169,45 @@ fn one_by_someone_you_blocked_is_folded_and_leaves_an_open_page_at_once(cx: &mut
     f.o.cx.simulate_keystrokes("enter");
     f.o.cx.run_until_parked();
     assert!(f.has("Heading", "Board games"), "and it's back in the list");
+}
+
+/// A reply to an event, whose maker you block and unblock.
+#[gpui::test]
+fn a_reply_doesnt_quote_an_event_thats_hidden(cx: &mut TestAppContext) {
+    let mut f = acme(cx, true);
+    let event = f.comes("Board games", 48, false);
+    let reply = MessageDto {
+        reply_to: Some(ReplyRef {
+            id: event.message_id,
+            seq: Some(event.message_seq),
+            thread_seq: None,
+        }),
+        ..message(f.general, 2, &person("Bo"), "count me in")
+    };
+    let cache = f.o.cache.clone();
+    f.o.rt.block_on(cache.apply_messages(vec![reply])).unwrap();
+    f.o.shell(|s, _, cx| {
+        s.refresh_list();
+        cx.notify();
+    });
+    let quotes = |f: &mut Fx<'_>, what: &str| {
+        f.has("Link", &format!("Go to the message this answers: {what}"))
+    };
+    assert!(quotes(&mut f, "Event: in one line"));
+    f.block(&event, true);
+    assert!(!quotes(&mut f, "Event: in one line"));
+    assert!(quotes(&mut f, "Message from someone you blocked"));
+    let mut plan = event.clone();
+    plan.mine = Some(MyEventDto {
+        interested: true,
+        ..MyEventDto::default()
+    });
+    let ws = f.ws;
+    f.o.shell(|s, _, cx| {
+        s.client.pretend_events(Some(vec![plan]), &[ws]);
+        cx.notify();
+    });
+    assert!(quotes(&mut f, "Event: in one line"), "one you answered");
 }
 
 #[gpui::test]
@@ -235,6 +276,53 @@ fn one_is_offered_only_where_you_may_make_it(cx: &mut TestAppContext) {
     assert!(!f.o.shell(|s, _, _| s.may_make_event_in(ComposeTarget::Thread)));
     f.o.shell(|s, window, cx| s.new_event(ComposeTarget::Channel, window, cx));
     assert!(f.has("Dialog", "New event"));
+}
+
+/// As low as the window gets, with the month open.
+#[gpui::test]
+fn in_a_low_window_all_of_the_dialog_is_reached(cx: &mut TestAppContext) {
+    let mut f = acme(cx, true);
+    f.o.cx.simulate_resize(size(px(720.0), px(400.0)));
+    f.o.shell(|s, window, cx| s.new_event(ComposeTarget::Channel, window, cx));
+    f.o.cx.run_until_parked();
+    let seen = |f: &mut Fx<'_>, what: &'static str| {
+        let bounds = f.o.cx.debug_bounds(what).unwrap();
+        bounds.top() >= px(0.0) && bounds.bottom() <= px(400.0)
+    };
+    f.o.cx.simulate_keystrokes("tab");
+    f.click("event-month".into());
+    assert!(seen(&mut f, "day-grid"), "it opens in sight");
+    assert!(!seen(&mut f, "event-form-save"));
+    let wheel = |f: &mut Fx<'_>, by: f32| {
+        f.o.cx.simulate_event(ScrollEvent {
+            position: point(px(360.0), px(200.0)),
+            delta: ScrollDelta::Pixels(point(px(0.0), px(by))),
+            ..ScrollEvent::default()
+        });
+        f.o.cx.run_until_parked();
+    };
+    wheel(&mut f, -2000.0);
+    assert!(seen(&mut f, "event-form-save"), "by the wheel");
+    wheel(&mut f, 2000.0);
+    assert!(!seen(&mut f, "event-form-save"));
+    let on = |f: &mut Fx<'_>| {
+        let tree = a11y_tree::tree(f.o.cx);
+        let key = tree.focus.clone();
+        let node = tree.nodes.iter().find(|n| Some(&n.key) == key.as_ref());
+        node.and_then(|n| n.label.clone()).unwrap_or_default()
+    };
+    let mut steps = 0;
+    while on(&mut f) != "Create event" {
+        f.o.cx.simulate_keystrokes("tab");
+        f.o.cx.run_until_parked();
+        steps += 1;
+        assert!(steps < 12, "Tab never gets there");
+    }
+    assert!(seen(&mut f, "event-form-save"), "by Tab");
+    f.o.cx.simulate_keystrokes("tab tab");
+    f.o.cx.run_until_parked();
+    assert_eq!(on(&mut f), "Name");
+    assert!(!seen(&mut f, "event-form-save"), "and back up");
 }
 
 #[gpui::test]

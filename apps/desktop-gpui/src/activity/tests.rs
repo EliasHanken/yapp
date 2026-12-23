@@ -404,8 +404,10 @@ fn news_of_an_event_has_its_time_and_nobodys_face() {
     let at = OffsetDateTime::now_utc() + time::Duration::days(3);
     let tz = jiff::tz::TimeZone::system();
     let when = crate::channel_events::words::moment(at, OffsetDateTime::now_utc(), &tz);
-    let news = |kind, body: &str, deleted| {
-        let mut m = message(&person("Mira"), body);
+    let news = |kind, name: &str, deleted| {
+        let mut m = message(&person("Mira"), "Event: its line");
+        let event = crate::channel_events::testing::an_event(name, at);
+        m.event = (!name.is_empty()).then(|| Box::new(event));
         m.deleted = deleted;
         let mut item = item(m, kind);
         item.event_at = Some(at);
@@ -414,13 +416,21 @@ fn news_of_an_event_has_its_time_and_nobodys_face() {
     let moved = news(InboxKind::EventMoved, "Board games", false);
     assert_eq!(
         said(&moved),
-        format!("An event moved to {when} in # design, Acme. Board games")
+        format!(
+            "Board games moved to {when} in # design, Acme. Open it to say whether you’re still coming"
+        )
     );
     assert_eq!(Words::of(&moved).face, Face::Icon(Icon::Calendar));
     let off = said(&news(InboxKind::EventCancelled, "Board games", false));
+    assert_eq!(
+        off,
+        format!("Board games is cancelled in # design, Acme. It was {when}")
+    );
+    // By someone you blocked, and not your plan any more.
+    let nameless = said(&news(InboxKind::EventCancelled, "", false));
     assert!(
-        off.starts_with(&format!("An event on {when} is cancelled")),
-        "{off}"
+        nameless.starts_with("An event is cancelled in"),
+        "{nameless}"
     );
     // Someone took it away: not a word of it, nor who made it.
     let gone = said(&news(InboxKind::EventRemoved, "", true));

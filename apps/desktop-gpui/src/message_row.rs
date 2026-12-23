@@ -360,7 +360,7 @@ impl Shell {
     /// you answered is yours too, and isn't.
     pub(crate) fn is_collapsed(&self, row: &MessageView) -> bool {
         let hidden = match &row.event {
-            Some(held) => self.client.event_is_hidden(&self.client.event_shown(held)),
+            Some(held) => self.client.event_is_hidden(held),
             None => self.client.is_blocked(row.author.id),
         };
         hidden && !self.shown_anyway.contains(&row.local_id)

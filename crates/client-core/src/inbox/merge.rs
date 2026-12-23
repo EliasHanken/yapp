@@ -127,7 +127,7 @@ impl Sources {
             let item = self.items.get(&event.message_id);
             Some(InboxRow {
                 about: InboxAbout::Event {
-                    event: blocked::told(event, self.blocked.contains(&event.made_by.id)),
+                    event: event.clone(),
                     item: item
                         .filter(|i| self.shown_item(i))
                         .map(|i| self.told_item(i)),
@@ -140,9 +140,10 @@ impl Sources {
     }
 
     /// `item` to show in a row: news of an event without the words of whoever made it, if
-    /// you blocked them.
+    /// you blocked them and it isn't your plan ([`blocked::hidden`]).
     fn told_item(&self, item: &Arc<InboxItemDto>) -> Arc<InboxItemDto> {
-        if item.event_at.is_none() || !self.blocked.contains(&item.message.author.id) {
+        let plan = (item.message.event.as_deref()).is_some_and(|e| !blocked::hidden(e, true));
+        if item.event_at.is_none() || plan || !self.blocked.contains(&item.message.author.id) {
             return item.clone();
         }
         let mut told = InboxItemDto::clone(item);
@@ -625,6 +626,7 @@ mod tests {
                 deleted: false,
                 files: 0,
                 gif: false,
+                event: None,
             }),
         });
         f.s.roots.insert(root, Arc::new(quoting));
@@ -634,7 +636,7 @@ mod tests {
     }
 
     #[test]
-    fn your_plans_are_told_of_without_the_words_of_a_maker_you_blocked() {
+    fn your_plans_keep_their_names_though_you_blocked_their_maker() {
         use crate::channel_events::testing::an_event;
         use yapp_protocol::channel_events::{EventReminderDto, MyEventDto};
         let mut f = fixture();
@@ -648,11 +650,19 @@ mod tests {
             }),
             ..MyEventDto::default()
         });
+        let plan = coming.mine.clone();
         f.s.events.push(Arc::new(coming));
-        let mut news = item(message(f.channel, &f.bob, 1));
-        news.message.body = "Chess, tomorrow".into();
-        (news.kind, news.event_at) = (InboxKind::EventMoved, Some(at(70)));
-        let news = f.add(news);
+        let mut news = |name: &str, seq, mine| {
+            let mut news = item(message(f.channel, &f.bob, seq));
+            news.message.body = name.into();
+            let mut event = an_event(name, 2);
+            event.mine = mine;
+            news.message.event = Some(Box::new(event));
+            (news.kind, news.event_at) = (InboxKind::EventMoved, Some(at(70)));
+            f.add(news)
+        };
+        news("Chess", 1, plan);
+        let other = news("Darts", 2, Some(MyEventDto::default()));
         let said = |inbox: &Inbox| {
             let of = |row: &InboxRow| match &row.about {
                 InboxAbout::Event { event, .. } => event.name.clone(),
@@ -663,10 +673,10 @@ mod tests {
             said.sort();
             said
         };
-        assert_eq!(said(&f.merged()), ["Board games", "Chess, tomorrow"]);
+        assert_eq!(said(&f.merged()), ["Board games", "Chess", "Darts"]);
         f.s.blocked.insert(f.bob.id);
-        assert_eq!(said(&f.merged()), ["", ""]);
-        assert!(f.merged().new.iter().any(|row| row.key() == news));
+        assert_eq!(said(&f.merged()), ["", "Board games", "Chess"]);
+        assert!(f.merged().new.iter().any(|row| row.key() == other));
     }
 
     #[test]

@@ -72,8 +72,8 @@ struct Known {
 
 /// What a new workspace list means for the events held.
 struct Taken {
-    /// What was held, if some went with their channel.
-    before: Option<Vec<Arc<EventDto>>>,
+    /// Those that went, with their channel.
+    gone: Vec<Arc<EventDto>>,
     /// There's a channel that wasn't there, whose events aren't known.
     new_channel: bool,
 }
@@ -108,14 +108,13 @@ impl ChannelEvents {
         let channels: HashSet<ChannelId> = (dir.workspaces.iter())
             .flat_map(|w| w.channels.iter().map(|c| c.id))
             .collect();
-        let held = self.held.all();
         let gone = self.held.only_in(|channel| channels.contains(&channel));
         let may_make = dir.workspaces.iter().filter(|w| w.may_make_events);
         let mut known = self.known();
         known.may_make = may_make.map(|w| w.id).collect();
         let before = std::mem::replace(&mut known.channels, channels);
         Taken {
-            before: gone.then_some(held),
+            gone,
             new_channel: !known.channels.is_subset(&before),
         }
     }
@@ -137,14 +136,16 @@ fn reminder_key(event: &EventDto) -> Option<(MessageId, i64)> {
 
 /// The messages of the events among `before` you were reminded of and aren't in `now`.
 fn no_longer_due(before: &[Arc<EventDto>], now: &[Arc<EventDto>]) -> Vec<MessageId> {
-    let due = |events: &[Arc<EventDto>]| -> HashSet<MessageId> {
-        let keys = events.iter().filter_map(|e| reminder_key(e));
-        keys.map(|(message, _)| message).collect()
-    };
-    let now = due(now);
-    (due(before).into_iter())
-        .filter(|m| !now.contains(m))
-        .collect()
+    let mut over = reminded_of(before);
+    let now = reminded_of(now);
+    over.retain(|m| !now.contains(m));
+    over
+}
+
+/// The messages of those of `gone` you were reminded of: their notifications go too.
+fn reminded_of(gone: &[Arc<EventDto>]) -> Vec<MessageId> {
+    let keys = gone.iter().filter_map(|e| reminder_key(e));
+    keys.map(|(message, _)| message).collect()
 }
 
 /// Connected to a server that has events, or (not `has`) that has none.
@@ -200,11 +201,9 @@ pub(crate) async fn run(sh: Arc<Shared>) {
 pub(crate) fn message_came(sh: &Shared, message: &MessageDto) {
     match &message.event {
         _ if message.deleted => {
-            let reminded = (sh.channel_events.held.of_message(message.id))
-                .is_some_and(|e| reminder_key(&e).is_some());
-            if sh.channel_events.held.message_gone(message.id) {
-                let cleared = reminded.then_some(message.id).into_iter().collect();
-                sh.events_changed(Vec::new(), cleared);
+            let gone = sh.channel_events.held.message_gone(message.id);
+            if !gone.is_empty() {
+                sh.events_changed(Vec::new(), reminded_of(&gone));
             }
         }
         Some(event) => took(sh, event, message.rev),
@@ -224,7 +223,11 @@ pub(crate) async fn changed(sh: &Shared, change: EventChange) -> Result<()> {
 
 fn took(sh: &Shared, event: &EventDto, rev: u64) {
     let now = OffsetDateTime::now_utc();
-    match sh.channel_events.held.take(event, rev, now) {
+    show(sh, sh.channel_events.held.take(event, rev, now));
+}
+
+fn show(sh: &Shared, then: Then) {
+    match then {
         Then::Nothing => {}
         Then::Show => sh.events_changed(Vec::new(), Vec::new()),
         Then::Read => {
@@ -239,9 +242,8 @@ impl Shared {
     /// isn't known here, so the list is read again.
     pub(crate) fn take_events_directory(&self, dir: &ListWorkspacesResponse) {
         let taken = self.channel_events.take_directory(dir);
-        if let Some(before) = taken.before {
-            let now = self.channel_events.held.all();
-            self.events_changed(Vec::new(), no_longer_due(&before, &now));
+        if !taken.gone.is_empty() {
+            self.events_changed(Vec::new(), reminded_of(&taken.gone));
         }
         if taken.new_channel && self.channel_events.on.load(Ordering::Relaxed) {
             read_again(self);
@@ -309,14 +311,15 @@ impl ClientHandle {
         let events = &self.shared.channel_events;
         (events.ready.load(Ordering::Acquire)).then(|| {
             let mut coming = events.held.coming(OffsetDateTime::now_utc());
-            coming.retain(|e| !self.event_is_hidden(e));
+            coming.retain(|e| !blocked::hidden(e, self.is_blocked(e.made_by.id)));
             coming
         })
     }
 
-    /// Whether `event` is hidden from you: you blocked whoever made it, and never answered.
-    pub fn event_is_hidden(&self, event: &EventDto) -> bool {
-        blocked::hidden(event, self.is_blocked(event.made_by.id))
+    /// Whether `held` (a message's event as the cache or the server has it) is hidden from
+    /// you: you blocked whoever made it, and never answered.
+    pub fn event_is_hidden(&self, held: &EventDto) -> bool {
+        self.is_blocked(held.made_by.id) && blocked::hidden(&self.event_shown(held), true)
     }
 
     /// `held` (a message's event as the cache has it) as it should show: what's coming is
@@ -361,7 +364,8 @@ impl ClientHandle {
         Ok(id)
     }
 
-    /// Make `event` what `new` says. Refused if it changed since `event` was read.
+    /// Make `event` what `new` says. Refused if it changed since `event` was read; what it
+    /// is now is then known ([`Self::changed_since`]).
     pub async fn change_event(&self, event: &EventDto, new: EventInput) -> Result<()> {
         self.need_events()?;
         let body = ChangeEventRequest {
@@ -369,8 +373,22 @@ impl ClientHandle {
             event: new,
         };
         let path = path_of(event);
-        let changed = self.shared.api.ask_json(Method::PUT, &path, &body).await?;
-        self.apply_change(changed).await
+        let asked = self.shared.api.ask_json(Method::PUT, &path, &body).await;
+        let asked = asked.map_err(ClientError::from);
+        if matches!(asked, Err(ClientError::Refused(_)))
+            && self.event_shown(event).version == event.version
+            && let Err(e) = self.shared.refresh_events().await
+        {
+            tracing::debug!(error = %e, "reading an event that changed failed");
+        }
+        self.apply_change(asked?).await
+    }
+
+    /// What `event` is now, if it was changed since: a change to it is refused, and has to
+    /// go on from there. `None` also if there's nothing to change any more.
+    pub fn changed_since(&self, event: &EventDto) -> Option<Arc<EventDto>> {
+        let now = self.event_shown(event);
+        (now.version > event.version && !now.cancelled).then_some(now)
     }
 
     /// Cancel `event`: it stays on its card, and whoever answered is told.
@@ -422,10 +440,11 @@ impl ClientHandle {
         self.need_events()?;
         let path = format!("{}/{what}", path_of(event));
         let answer: EventResponse = self.shared.api.ask_json(Method::PUT, &path, body).await?;
-        took(&self.shared, &answer.event, answer.rev);
+        let (now, held) = (OffsetDateTime::now_utc(), &self.shared.channel_events.held);
+        show(&self.shared, held.answered(&answer.event, answer.rev, now));
         let (message, channel) = (answer.event.message_id, answer.event.channel_id);
         let cache = &self.shared.cache;
-        if cache.apply_event(message, answer.rev, answer.event).await? {
+        if (cache.apply_event_answer(message, answer.rev, answer.event)).await? {
             self.shared.messages_changed(channel);
         }
         Ok(())

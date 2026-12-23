@@ -8,14 +8,14 @@ use gpui::{
     InteractiveElement as _, IntoElement, ParentElement as _, Render, Role, SharedString,
     StatefulInteractiveElement as _, Styled as _, Subscription, Task, Window, div, px,
 };
+use jiff::Timestamp;
 use jiff::tz::TimeZone;
-use time::{Date, PrimitiveDateTime, Time};
+use time::Time;
 use yapp_client_core::ClientHandle;
-use yapp_client_core::scheduled::when::parse_when;
-use yapp_domain::{ChannelId, ClientMessageId, EventName, EventText, ZoneName};
-use yapp_protocol::channel_events::{EventDto, EventInput, EventTimeDto};
+use yapp_domain::{ChannelId, ClientMessageId, EventName, EventText};
+use yapp_protocol::channel_events::{EventDto, EventInput};
 
-use super::day_grid::{DayGrid, GridEvent};
+use super::start_time::{Starts, in_full, start_of, written};
 use super::words;
 use crate::dropdown::{Dropdown, DropdownOption, Picked};
 use crate::errors;
@@ -25,14 +25,19 @@ use crate::shell::input_colors;
 use crate::text_input::{Cancel, Changed, Submit, TextInput};
 use crate::theme::Theme;
 use crate::ui::button;
+use crate::ui::day_grid::{DayGrid, GridEvent};
 use crate::ui::icon_button::icon_button;
+use crate::ui::in_view::in_view;
 use crate::ui::problem::{not_yet, problem};
 
 /// How long a new one is.
 const USUAL_MINUTES: u32 = 120;
 /// The hour a day picked before any time was typed starts at.
 const EVENING: Time = time::macros::time!(20:00);
-const NO_ZONE: &str = "Etc/UTC";
+
+/// Said of a voice channel of the event's that you can't pick, instead of "None".
+const UNSEEN_VOICE: &str = "One you can’t see";
+const UNLISTED_VOICE: &str = "One that isn’t in your sidebar";
 
 /// What the dialog is for.
 pub(crate) enum Subject {
@@ -52,12 +57,12 @@ pub(crate) struct EventForm {
     subject: Subject,
     /// In which channel it is, by name.
     place: String,
-    /// The time zone the time is written in.
-    zone: String,
     /// The same for every try, so one whose answer got lost isn't made twice.
     key: ClientMessageId,
     name: Entity<TextInput>,
     when: Entity<TextInput>,
+    /// What's in `when`, as it was read when it was written.
+    starts: Starts,
     text: Entity<TextInput>,
     month: Option<(Entity<DayGrid>, Subscription)>,
     length: Entity<Dropdown>,
@@ -65,6 +70,9 @@ pub(crate) struct EventForm {
     voice: Entity<Dropdown>,
     voice_channels: Vec<(ChannelId, String)>,
     in_voice: Option<ChannelId>,
+    /// It was changed elsewhere since the dialog opened: what's new, with what was
+    /// written here kept.
+    changed_meanwhile: Option<String>,
     /// Something was asked for: what's missing is said from then on.
     tried: bool,
     error: Option<String>,
@@ -76,43 +84,13 @@ pub(crate) struct EventForm {
 
 impl EventEmitter<EventFormEvent> for EventForm {}
 
-/// Now, on the clock of `zone`.
-fn now_in(zone: &str) -> PrimitiveDateTime {
-    let tz = TimeZone::get(zone).unwrap_or(TimeZone::UTC);
-    let now = jiff::Zoned::now().with_time_zone(tz).datetime();
-    let written = format!(
-        "{:04}-{:02}-{:02} {:02}:{:02}",
-        now.year(),
-        now.month(),
-        now.day(),
-        now.hour(),
-        now.minute()
-    );
-    let format = time::macros::format_description!("[year]-[month]-[day] [hour]:[minute]");
-    PrimitiveDateTime::parse(&written, format).unwrap_or(PrimitiveDateTime::MIN)
+fn own_zone() -> Option<String> {
+    TimeZone::system().iana_name().map(str::to_owned)
 }
 
-/// `at` as typed into the field: "8 January 2027 20:00".
-fn typed(day: Date, clock: Time) -> String {
-    format!(
-        "{} {} {} {:02}:{:02}",
-        day.day(),
-        day.month(),
-        day.year(),
-        clock.hour(),
-        clock.minute()
-    )
-}
-
-/// What the typed time was read as: "Fri 8 January 2027, 20:00".
-fn read_as(at: PrimitiveDateTime) -> String {
-    let weekday = &at.weekday().to_string()[..3];
-    let (day, month, year) = (at.day(), at.month(), at.year());
-    format!(
-        "{weekday} {day} {month} {year}, {:02}:{:02}",
-        at.hour(),
-        at.minute()
-    )
+/// Which voice channel `event` is in, if you can see it.
+fn voice_of(event: &EventDto) -> Option<ChannelId> {
+    event.mine.as_ref()?.voice_channel
 }
 
 impl EventForm {
@@ -124,23 +102,23 @@ impl EventForm {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let own_zone = || TimeZone::system().iana_name().map(str::to_owned);
-        let (name, when, about, zone, minutes, in_voice) = match &subject {
+        let own = own_zone();
+        let (name, when, about, starts, minutes, in_voice) = match &subject {
             Subject::New { name, .. } => (
                 name.clone(),
                 String::new(),
                 String::new(),
-                own_zone().unwrap_or_else(|| NO_ZONE.to_owned()),
+                Starts::of_new(own.as_deref()),
                 USUAL_MINUTES,
                 None,
             ),
             Subject::Change(e) => (
                 e.name.clone(),
-                typed(e.starts.day, e.starts.clock),
+                written(start_of(e)),
                 e.text.clone(),
-                e.starts.zone.clone(),
+                Starts::of(e, own.as_deref()),
                 e.minutes,
-                e.mine.as_ref().and_then(|m| m.voice_channel),
+                voice_of(e),
             ),
         };
         let colors = input_colors(&theme);
@@ -172,6 +150,10 @@ impl EventForm {
                 cx.notify();
             }));
         }
+        // Read as it's written: a while later, "20:00" would be another day's.
+        subs.push(cx.subscribe(&when, |this, when, _: &Changed, cx| {
+            this.starts.read(when.read(cx).text(), Timestamp::now());
+        }));
         let length = cx.new(|cx| Dropdown::new("event-length", "How long", theme, cx));
         let voice = cx.new(|cx| Dropdown::new("event-voice", "Voice channel", theme, cx));
         subs.push(cx.subscribe(&length, move |this, _, Picked(ix), cx| {
@@ -192,10 +174,10 @@ impl EventForm {
             client,
             subject,
             place,
-            zone,
             key: ClientMessageId::new(),
             name,
             when,
+            starts,
             text,
             month: None,
             length,
@@ -203,6 +185,7 @@ impl EventForm {
             voice,
             voice_channels,
             in_voice,
+            changed_meanwhile: None,
             tried: false,
             error: None,
             busy: false,
@@ -226,12 +209,21 @@ impl EventForm {
             .map(|m| DropdownOption::new(words::length(m)));
         self.length
             .update(cx, |d, cx| d.set_options(labels.collect(), at, cx));
+        // Sent as none, one you can't see stays the event's.
+        let unseen = matches!(&self.subject,
+            Subject::Change(e) if e.in_voice && voice_of(e).is_none());
+        if let Some(id) = self.in_voice
+            && self.voice_channels.iter().all(|(c, _)| *c != id)
+        {
+            self.voice_channels.push((id, UNLISTED_VOICE.to_owned()));
+        }
+        let none = if unseen { UNSEEN_VOICE } else { "None" };
         let channels = self.voice_channels.iter();
         let at = self
             .in_voice
             .and_then(|id| self.voice_channels.iter().position(|(c, _)| *c == id))
             .map_or(0, |ix| ix + 1);
-        let labels = std::iter::once(DropdownOption::new("None"))
+        let labels = std::iter::once(DropdownOption::new(none))
             .chain(channels.map(|(_, name)| DropdownOption::new(name.clone())))
             .collect();
         self.voice
@@ -239,32 +231,17 @@ impl EventForm {
         cx.notify();
     }
 
-    /// When it starts, or what's missing.
-    fn starts(&self, cx: &App) -> Result<PrimitiveDateTime, String> {
-        let text = self.when.read(cx).text().trim().to_owned();
-        // A change that leaves the time alone keeps it, also one that has begun.
-        if let Subject::Change(e) = &self.subject
-            && text == typed(e.starts.day, e.starts.clock)
-        {
-            return Ok(PrimitiveDateTime::new(e.starts.day, e.starts.clock));
-        }
-        parse_when(&text, now_in(&self.zone)).map_err(|e| errors::sentence(&e.to_string()))
-    }
-
     /// The event as filled in, or what's in the way.
-    fn filled_in(&self, cx: &App) -> Result<EventInput, String> {
+    fn filled_in(&self, now: Timestamp, cx: &App) -> Result<EventInput, String> {
         let says = |e: yapp_domain::EventError| errors::sentence(&e.to_string());
         let name = EventName::parse(self.name.read(cx).text()).map_err(says)?;
         let text = EventText::parse(self.text.read(cx).text()).map_err(says)?;
-        let at = self.starts(cx)?;
+        let at = self.starts.at(now);
+        let at = at.map_err(|e| errors::sentence(&e.to_string()))?;
         Ok(EventInput {
             name: name.as_str().to_owned(),
             text: text.as_str().to_owned(),
-            starts: EventTimeDto {
-                day: at.date(),
-                clock: at.time(),
-                zone: self.zone.clone(),
-            },
+            starts: self.starts.to_send(at),
             minutes: self.minutes,
             voice_channel: self.in_voice,
         })
@@ -275,34 +252,38 @@ impl EventForm {
             return;
         }
         self.tried = true;
-        let Ok(input) = self.filled_in(cx) else {
+        let Ok(input) = self.filled_in(Timestamp::now(), cx) else {
             return cx.notify();
         };
         let (client, key) = (self.client.clone(), self.key);
         let job = match &self.subject {
             Subject::New { channel, .. } => {
                 let channel = *channel;
-                self.rt
-                    .spawn(async move { client.make_event(channel, key, input).await.map(drop) })
+                self.rt.spawn(async move {
+                    let made = client.make_event(channel, key, input).await;
+                    made.map(drop).map_err(|e| (e, None))
+                })
             }
             Subject::Change(event) => {
                 let event = event.clone();
-                self.rt
-                    .spawn(async move { client.change_event(&event, input).await })
+                self.rt.spawn(async move {
+                    let changed = client.change_event(&event, input).await;
+                    changed.map_err(|e| (e, client.changed_since(&event)))
+                })
             }
         };
         self.busy = true;
         self.error = None;
+        self.changed_meanwhile = None;
         self._task = Some(cx.spawn(async move |this, cx| {
-            let result = match job.await {
-                Ok(r) => r.map_err(|e| errors::user_message(&e, "the server")),
-                Err(e) => Err(e.to_string()),
-            };
+            let result = job.await;
             let _ = this.update(cx, |this, cx| {
                 this.busy = false;
                 match result {
-                    Ok(()) => cx.emit(EventFormEvent::Saved),
-                    Err(e) => this.error = Some(e),
+                    Ok(Ok(())) => cx.emit(EventFormEvent::Saved),
+                    Ok(Err((_, Some(newer)))) => this.take_newer(&newer, cx),
+                    Ok(Err((e, None))) => this.error = Some(errors::user_message(&e, "the server")),
+                    Err(e) => this.error = Some(e.to_string()),
                 }
                 cx.notify();
             });
@@ -310,19 +291,66 @@ impl EventForm {
         cx.notify();
     }
 
+    /// The event was changed meanwhile, to `newer`: go on from that. What was written here
+    /// stays, what was left alone becomes the new, and it says what's new.
+    fn take_newer(&mut self, newer: &EventDto, cx: &mut Context<Self>) {
+        let Subject::Change(old) = &self.subject else {
+            return;
+        };
+        let mut news = Vec::new();
+        if newer.name != old.name {
+            news.push(format!("it’s called “{}”", newer.name));
+            follow(&self.name, &old.name, &newer.name, cx);
+        }
+        let (was, is) = (start_of(old), start_of(newer));
+        if (was, &old.starts.zone) != (is, &newer.starts.zone) {
+            news.push(format!("it starts {}", in_full(is)));
+            if follow(&self.when, &written(was), &written(is), cx) {
+                self.starts = Starts::of(newer, own_zone().as_deref());
+            }
+        }
+        if newer.minutes != old.minutes {
+            news.push(format!("it takes {}", words::length(newer.minutes)));
+            if self.minutes == old.minutes {
+                self.minutes = newer.minutes;
+            }
+        }
+        if (newer.in_voice, voice_of(newer)) != (old.in_voice, voice_of(old)) {
+            news.push("its voice channel has changed".to_owned());
+            if self.in_voice == voice_of(old) {
+                self.in_voice = voice_of(newer);
+            }
+        }
+        if newer.text != old.text {
+            news.push("what it’s about has changed".to_owned());
+            follow(&self.text, &old.text, &newer.text, cx);
+        }
+        let news = match news.split_last() {
+            None => String::new(),
+            Some((one, [])) => format!(": {one}"),
+            Some((last, rest)) => format!(": {} and {last}", rest.join(", ")),
+        };
+        self.changed_meanwhile = Some(format!(
+            "Someone changed this event meanwhile{news}. What you wrote is still here: save \
+             again to use it."
+        ));
+        self.subject = Subject::Change(Box::new(newer.clone()));
+        self.show_choices(cx);
+    }
+
     /// Show the month, with the keys in it, or put it away and give them back.
     fn toggle_month(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.month.is_some() {
             return self.close_month(window, cx);
         }
-        let today = now_in(&self.zone).date();
-        let at = self.starts(cx).map_or(today, |at| at.date());
+        let today = self.starts.today(Timestamp::now());
+        let at = self.starts.last_read().map_or(today, |at| at.date());
         let theme = self.theme;
         let grid = cx.new(|cx| DayGrid::new(theme, today, at, cx));
         let sub = cx.subscribe_in(&grid, window, |this, _, came, window, cx| {
             if let GridEvent::Picked(day) = came {
-                let clock = this.starts(cx).map_or(EVENING, |at| at.time());
-                let text = typed(*day, clock);
+                let clock = this.starts.last_read().map_or(EVENING, |at| at.time());
+                let text = written(day.with_time(clock));
                 this.when.update(cx, |input, cx| input.set_text(text, cx));
             }
             this.close_month(window, cx);
@@ -341,25 +369,30 @@ impl EventForm {
     /// Under the time: what it was read as and on whose clock, or how to say it.
     fn render_reading(&self, cx: &App) -> gpui::AnyElement {
         let (t, c) = (self.theme, self.theme.colors);
-        let place = ZoneName::parse(&self.zone).map_or_else(|_| "UTC".into(), |z| z.place());
-        let own = TimeZone::system().iana_name() == Some(self.zone.as_str());
-        let clock = match own {
-            true => format!("your time ({place})"),
-            false => format!("{place} time, as it was made"),
-        };
         let empty = self.when.read(cx).text().trim().is_empty();
-        match self.starts(cx) {
+        match self.starts.at(Timestamp::now()) {
             Ok(at) => div()
                 .text_color(c.soft)
-                .child(format!("{}, {clock}", read_as(at)))
+                .child(self.starts.said(at))
                 .into_any_element(),
-            Err(why) if !empty || self.tried => not_yet(why, &t).into_any_element(),
+            Err(why) if !empty || self.tried => {
+                not_yet(errors::sentence(&why.to_string()), &t).into_any_element()
+            }
             Err(_) => div()
                 .text_color(c.muted)
-                .child(format!("A day and a time, in {clock}"))
+                .child(format!("A day and a time, in {}", self.starts.whose()))
                 .into_any_element(),
         }
     }
+}
+
+/// Make `input` say `now` if it still says `was`; whether it did.
+fn follow(input: &Entity<TextInput>, was: &str, now: &str, cx: &mut App) -> bool {
+    let untouched = input.read(cx).text().trim() == was.trim();
+    if untouched {
+        input.update(cx, |input, cx| input.set_text(now.to_owned(), cx));
+    }
+    untouched
 }
 
 impl Focusable for EventForm {
@@ -383,9 +416,10 @@ impl Render for EventForm {
             }
             Subject::Change(_) => "Everyone who answered is told of a new time.".to_owned(),
         };
-        let filled_in = self.filled_in(cx);
+        let now = Timestamp::now();
+        let filled_in = self.filled_in(now, cx);
         // The time says its own under its field.
-        let missing = (self.tried && self.starts(cx).is_ok())
+        let missing = (self.tried && self.starts.at(now).is_ok())
             .then(|| filled_in.as_ref().err().cloned())
             .flatten();
         let ready = !self.busy && filled_in.is_ok();
@@ -405,8 +439,9 @@ impl Render for EventForm {
                 .child(div().font_weight(FontWeight::MEDIUM).child(label))
                 .child(picker.clone())
         };
-        let voices =
-            (!self.voice_channels.is_empty()).then(|| labelled("Voice channel", &self.voice));
+        let in_one = matches!(&self.subject, Subject::Change(e) if e.in_voice);
+        let voices = (in_one || !self.voice_channels.is_empty())
+            .then(|| labelled("Voice channel", &self.voice));
         form::trap_focus(div().id("event-form"), &self.focus)
             .role(Role::Dialog)
             .aria_label(title)
@@ -422,16 +457,23 @@ impl Render for EventForm {
             .bg(c.bg)
             .text_color(c.text)
             .text_size(px(t.size.small))
-            .child(form::dialog_header(
-                title,
-                Some(subtitle.into()),
-                icon_button("event-form-close", Icon::Close, "Close (Esc)", &t)
-                    .focusable()
-                    .on_click(cx.listener(|_, _, _, cx| cx.emit(EventFormEvent::Dismiss))),
-                &t,
+            .child(in_view(
+                "event-form-top",
+                form::dialog_header(
+                    title,
+                    Some(subtitle.into()),
+                    icon_button("event-form-close", Icon::Close, "Close (Esc)", &t)
+                        .focusable()
+                        .on_click(cx.listener(|_, _, _, cx| cx.emit(EventFormEvent::Dismiss))),
+                    &t,
+                ),
             ))
-            .child(form::field("Name", &self.name, &t, window, cx))
-            .child(
+            .child(in_view(
+                "event-form-name",
+                form::field("Name", &self.name, &t, window, cx),
+            ))
+            .child(in_view(
+                "event-form-starts",
                 div()
                     .flex()
                     .flex_col()
@@ -439,20 +481,28 @@ impl Render for EventForm {
                     .child(form::field_ending(
                         "Starts", &self.when, pick, &t, window, cx,
                     ))
-                    .child(self.render_reading(cx))
-                    .children(self.month.as_ref().map(|(grid, _)| grid.clone())),
+                    .child(self.render_reading(cx)),
+            ))
+            .children(
+                (self.month.as_ref()).map(|(grid, _)| in_view("event-form-month", grid.clone())),
             )
-            .child(
+            .child(in_view(
+                "event-form-choices",
                 div()
                     .flex()
                     .gap(Theme::space(3))
                     .child(labelled("How long", &self.length))
                     .children(voices),
-            )
-            .child(form::field("About (optional)", &self.text, &t, window, cx))
+            ))
+            .child(in_view(
+                "event-form-about",
+                form::field("About (optional)", &self.text, &t, window, cx),
+            ))
             .children(missing.map(|why| not_yet(why, &t)))
+            .children(self.changed_meanwhile.clone().map(|why| not_yet(why, &t)))
             .children(self.error.clone().map(|e| problem(e, &t)))
-            .child(
+            .child(in_view(
+                "event-form-end",
                 div()
                     .flex()
                     .items_center()
@@ -467,14 +517,14 @@ impl Render for EventForm {
                             .debug_selector(|| "event-form-save".into())
                             .on_click(cx.listener(|this, _, _, cx| this.save(cx))),
                     ),
-            )
+            ))
     }
 }
 
 #[cfg(test)]
 mod tests {
     use gpui::{TestAppContext, VisualTestContext};
-    use time::macros::{datetime, time};
+    use time::macros::{date, datetime, time};
 
     use super::super::testing::an_event;
     use super::*;
@@ -492,7 +542,7 @@ mod tests {
             form::bind_keys(cx);
             crate::text_input::bind_keys(cx);
             crate::dropdown::bind_keys(cx);
-            super::super::day_grid::bind_keys(cx);
+            crate::ui::day_grid::bind_keys(cx);
         });
         let (rt, client, dir) = offline_client();
         let handle = rt.handle().clone();
@@ -519,7 +569,9 @@ mod tests {
         cx.simulate_input("Board games");
         cx.simulate_keystrokes("tab");
         cx.simulate_input("31 December 2099 19:30");
-        let filled = view.read_with(cx, |f, cx| f.filled_in(cx)).unwrap();
+        let filled = view
+            .read_with(cx, |f, cx| f.filled_in(Timestamp::now(), cx))
+            .unwrap();
         assert_eq!(filled.name, "Board games");
         assert_eq!(filled.starts.day, time::macros::date!(2099 - 12 - 31));
         assert_eq!(filled.starts.clock, time!(19:30));
@@ -529,7 +581,9 @@ mod tests {
         view.update_in(cx, |f, window, cx| f.toggle_month(window, cx));
         cx.run_until_parked();
         cx.simulate_keystrokes("right enter");
-        let filled = view.read_with(cx, |f, cx| f.filled_in(cx)).unwrap();
+        let filled = view
+            .read_with(cx, |f, cx| f.filled_in(Timestamp::now(), cx))
+            .unwrap();
         assert_eq!(filled.starts.day, time::macros::date!(2100 - 01 - 01));
         assert_eq!(filled.starts.clock, time!(19:30));
         let when = view.read_with(cx, |f, cx| f.when.focus_handle(cx));
@@ -572,18 +626,90 @@ mod tests {
         let mut event = an_event("Games", datetime!(2020-01-08 19:00 UTC));
         event.starts.zone = "Asia/Tokyo".into();
         let (view, cx, _kept) = open(cx, Subject::Change(Box::new(event.clone())));
-        let filled = view.read_with(cx, |f, cx| f.filled_in(cx)).unwrap();
+        let filled = view
+            .read_with(cx, |f, cx| f.filled_in(Timestamp::now(), cx))
+            .unwrap();
         assert_eq!(filled.starts, event.starts, "though it has passed");
     }
 
-    #[test]
-    fn whats_typed_is_said_back() {
-        assert_eq!(
-            read_as(datetime!(2027-01-08 20:00)),
-            "Fri 8 January 2027, 20:00"
-        );
-        let now = datetime!(2026-12-23 12:00);
-        let back = parse_when(&typed(now.date(), time!(20:00)), now);
-        assert_eq!(back, Ok(datetime!(2026-12-23 20:00)));
+    #[gpui::test]
+    fn a_time_gone_by_since_it_was_written_isnt_saved_as_tomorrows(cx: &mut TestAppContext) {
+        let (view, cx, _kept) = open(cx, a_new_one());
+        cx.simulate_input("Board games");
+        view.update(cx, |f, cx| {
+            f.when.update(cx, |input, cx| input.set_text("20:00", cx));
+        });
+        let two_days_ago = Timestamp::now() - jiff::SignedDuration::from_hours(48);
+        view.update(cx, |f, cx| {
+            f.starts.read("20:00", two_days_ago);
+            f.save(cx);
+            assert!(!f.busy, "nothing is sent");
+        });
+        cx.run_until_parked();
+        let tree = crate::a11y_tree::tree(cx);
+        let said = |n: &crate::a11y_tree::A11yNode| {
+            (n.label.as_deref()).is_some_and(|l| l.contains("That time has passed"))
+        };
+        assert!(tree.nodes.iter().any(said));
+    }
+
+    /// Changed by someone else while the dialog is open: a new name and a new time.
+    #[gpui::test]
+    fn one_changed_meanwhile_goes_on_from_there_with_what_was_written(cx: &mut TestAppContext) {
+        let old = an_event("Games", datetime!(2099-01-08 19:00 UTC));
+        let (view, cx, _kept) = open(cx, Subject::Change(Box::new(old.clone())));
+        cx.simulate_input(" and snacks");
+        let mut newer = old.clone();
+        newer.version += 1;
+        newer.name = "Film".into();
+        newer.starts.day = date!(2099 - 02 - 01);
+        newer.minutes = 180;
+        view.update(cx, |f, cx| f.take_newer(&newer, cx));
+        cx.run_until_parked();
+        view.read_with(cx, |f, cx| {
+            let filled = f.filled_in(Timestamp::now(), cx).unwrap();
+            assert_eq!(filled.name, "Games and snacks", "what was written stays");
+            assert_eq!((filled.starts, filled.minutes), (newer.starts.clone(), 180));
+            let Subject::Change(now) = &f.subject else {
+                panic!("still a change");
+            };
+            assert_eq!(now.version, newer.version, "so saving isn't refused again");
+            assert_eq!(
+                f.changed_meanwhile.as_deref(),
+                Some(
+                    "Someone changed this event meanwhile: it’s called “Film”, it starts Sun 1 \
+                     February 2099, 19:00 and it takes 3 h. What you wrote is still here: save \
+                     again to use it."
+                )
+            );
+        });
+    }
+
+    #[gpui::test]
+    fn a_voice_channel_you_cant_pick_is_said_and_kept(cx: &mut TestAppContext) {
+        let mut event = an_event("Games", datetime!(2099-01-08 19:00 UTC));
+        event.in_voice = true;
+        let (view, cx, _kept) = open(cx, Subject::Change(Box::new(event.clone())));
+        let picker = |cx: &mut VisualTestContext, says: &str| {
+            let tree = crate::a11y_tree::tree(cx);
+            let said = |n: &crate::a11y_tree::A11yNode| {
+                [&n.label, &n.value]
+                    .iter()
+                    .any(|t| t.as_deref().is_some_and(|t| t.contains(says)))
+            };
+            tree.nodes.iter().any(said)
+        };
+        assert!(picker(cx, UNSEEN_VOICE), "the server keeps it");
+        let elsewhere = ChannelId::new();
+        event.mine = Some(yapp_protocol::channel_events::MyEventDto {
+            voice_channel: Some(elsewhere),
+            ..Default::default()
+        });
+        event.version += 1;
+        view.update(cx, |f, cx| f.take_newer(&event, cx));
+        cx.run_until_parked();
+        assert!(picker(cx, UNLISTED_VOICE));
+        let filled = view.read_with(cx, |f, cx| f.filled_in(Timestamp::now(), cx));
+        assert_eq!(filled.unwrap().voice_channel, Some(elsewhere));
     }
 }

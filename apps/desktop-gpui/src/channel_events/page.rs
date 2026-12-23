@@ -1,7 +1,8 @@
 //! The Events page: what's coming in every channel you read, the soonest first. ↑ ↓ Home
 //! End move, Enter opens one, G says you're going (or takes it back), I that you're
-//! interested. An open event is a page inside this one ("‹ Events › Board games"), with
-//! everyone who's going; Escape, the back key and its first half lead back to the row.
+//! interested, also in the one that's open. An open event is a page
+//! inside this one ("‹ Events › Board games"), with everyone who's going; Escape, the back
+//! key and its first half lead back to the row.
 //!
 //! The page decides nothing: what's pressed goes to the shell ([`super`]).
 
@@ -11,7 +12,7 @@ use std::sync::Arc;
 
 use gpui::{
     AnyElement, App, Context, EventEmitter, FocusHandle, Focusable, FontWeight,
-    InteractiveElement as _, IntoElement, KeyBinding, MouseButton, MouseDownEvent,
+    InteractiveElement as _, IntoElement, KeyBinding, KeyDownEvent, MouseButton, MouseDownEvent,
     NavigationDirection, ParentElement as _, Render, Role, ScrollHandle, SharedString,
     StatefulInteractiveElement as _, Styled as _, Task, Window, actions, div,
     prelude::FluentBuilder as _, px,
@@ -19,11 +20,13 @@ use gpui::{
 use jiff::tz::TimeZone;
 use time::OffsetDateTime;
 use yapp_client_core::ClientHandle;
+use yapp_client_core::channel_events::is_over;
 use yapp_domain::MessageId;
-use yapp_protocol::channel_events::{EventDay, EventDto};
+use yapp_protocol::channel_events::{EventDateDto, EventDay, EventDto};
 use yapp_protocol::http::UserDto;
 
 use super::card::{self, Act, Around, OnAct};
+use super::next_look::NextLook;
 use super::words;
 use crate::avatar::{self, ProfileImages};
 use crate::back_key;
@@ -52,9 +55,6 @@ actions!(
         PreviousEvent,
         FirstEvent,
         LastEvent,
-        OpenEvent,
-        ToggleGoing,
-        ToggleInterested,
         BackToEvents
     ]
 );
@@ -66,9 +66,6 @@ pub(crate) fn bind_keys(cx: &mut App) {
         KeyBinding::new("up", PreviousEvent, list),
         KeyBinding::new("home", FirstEvent, list),
         KeyBinding::new("end", LastEvent, list),
-        KeyBinding::new("enter", OpenEvent, list),
-        KeyBinding::new("g", ToggleGoing, list),
-        KeyBinding::new("i", ToggleInterested, list),
         KeyBinding::new("escape", BackToEvents, page),
     ]);
     back_key::bind(BackToEvents, PAGE_CONTEXT, cx);
@@ -100,9 +97,10 @@ pub(crate) struct Listed {
 struct Inside {
     message: MessageId,
     may_change: bool,
-    /// Everyone going, and the revision of who that was asked for.
+    /// Everyone going.
     people: Remote<Vec<UserDto>>,
-    asked_for: (u32, u32),
+    /// The date as it was when they were asked for; `None` if they weren't, or in vain.
+    asked_for: Option<EventDateDto>,
     _task: Option<Task<()>>,
 }
 
@@ -128,6 +126,7 @@ pub(crate) struct EventsPage {
     back: FocusHandle,
     scroll: ScrollHandle,
     images: ProfileImages,
+    next_look: NextLook,
 }
 
 impl Focusable for EventsPage {
@@ -164,6 +163,7 @@ impl EventsPage {
             back: cx.focus_handle().tab_stop(true),
             scroll: ScrollHandle::new(),
             images: ProfileImages::default(),
+            next_look: NextLook::default(),
         }
     }
 
@@ -197,6 +197,16 @@ impl EventsPage {
         cx.notify();
     }
 
+    /// What's drawn says something else by now: those that are over go.
+    fn time_passed(&mut self, cx: &mut Context<Self>) {
+        let now = OffsetDateTime::now_utc();
+        let left = self.listed.as_ref().map(|all| {
+            let left = all.iter().filter(|l| !is_over(&l.event, now));
+            left.cloned().collect()
+        });
+        self.show(left, self.busy.clone(), self.may_make, cx);
+    }
+
     /// Open the one of `message`, as from its reminder.
     pub(crate) fn open(&mut self, message: MessageId, window: &mut Window, cx: &mut Context<Self>) {
         let Some(at) = self.place_of(message) else {
@@ -208,7 +218,7 @@ impl EventsPage {
             message,
             may_change: false,
             people: Remote::Loading,
-            asked_for: (0, 0),
+            asked_for: None,
             _task: None,
         });
         self.menu_open = false;
@@ -266,7 +276,7 @@ impl EventsPage {
         let Some(date) = event.dates.first() else {
             return;
         };
-        let (wanted, day) = ((event.version, date.going_count), EventDay(date.day));
+        let (wanted, day) = (date.clone(), EventDay(date.day));
         // Whoever is going fits on the card's own list: no need to ask.
         let named = date.going.len() == usize::try_from(date.going_count).unwrap_or(usize::MAX);
         let going = date.going.clone();
@@ -275,13 +285,13 @@ impl EventsPage {
         };
         if named {
             inside.people = Remote::Loaded(going);
-            inside._task = None;
+            (inside.asked_for, inside._task) = (None, None);
             return;
         }
-        if inside.asked_for == wanted {
+        if inside.asked_for.as_ref() == Some(&wanted) {
             return;
         }
-        inside.asked_for = wanted;
+        inside.asked_for = Some(wanted);
         let client = self.client.clone();
         let job = self
             .rt
@@ -294,6 +304,9 @@ impl EventsPage {
             };
             let _ = this.update(cx, |this, cx| {
                 if let Some(inside) = this.inside.as_mut() {
+                    if matches!(people, Remote::Failed(_)) {
+                        inside.asked_for = None;
+                    }
                     inside.people = people;
                     cx.notify();
                 }
@@ -312,16 +325,17 @@ impl EventsPage {
         cx.notify();
     }
 
-    /// The event the keys are on, while you may answer it.
-    fn at_cursor(&self) -> Option<Arc<EventDto>> {
-        let at = self.place_of(self.cursor?)?;
+    /// The event that's open, or the one the keys are on, while you may answer it.
+    fn at_keys(&self) -> Option<Arc<EventDto>> {
+        let open = self.inside.as_ref().map(|i| i.message);
+        let at = self.place_of(open.or(self.cursor)?)?;
         let event = self.all()[at].event.clone();
         let free = !self.busy.contains(&event.message_id);
         (free && card::answerable(&event, OffsetDateTime::now_utc())).then_some(event)
     }
 
     fn toggle_going(&mut self, cx: &mut Context<Self>) {
-        if let Some(event) = self.at_cursor()
+        if let Some(event) = self.at_keys()
             && let Some(act) = card::going_act(&event)
         {
             cx.emit(EventsAsk::Act(event, act));
@@ -329,7 +343,7 @@ impl EventsPage {
     }
 
     fn toggle_interested(&mut self, cx: &mut Context<Self>) {
-        if let Some(event) = self.at_cursor() {
+        if let Some(event) = self.at_keys() {
             let act = card::interested_act(&event);
             cx.emit(EventsAsk::Act(event, act));
         }
@@ -424,7 +438,7 @@ impl EventsPage {
             under.push(format!("{going} going"));
         }
         div()
-            .id(("event-row", ix))
+            .id(SharedString::from(format!("event-row-{message}")))
             .debug_selector(move || format!("event-row-{ix}"))
             .role(Role::ListItem)
             .aria_label(SharedString::from(format!(
@@ -541,13 +555,16 @@ impl EventsPage {
             }))
             .on_action(cx.listener(|this, _: &FirstEvent, _, cx| this.step(|_, _| 0, cx)))
             .on_action(cx.listener(|this, _: &LastEvent, _, cx| this.step(|_, last| last, cx)))
-            .on_action(cx.listener(|this, _: &OpenEvent, window, cx| {
-                if let Some(message) = this.cursor {
-                    this.open(message, window, cx)
+            .on_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
+                let key = &ev.keystroke;
+                if key.key == "enter"
+                    && !key.modifiers.modified()
+                    && let Some(message) = this.cursor
+                {
+                    this.open(message, window, cx);
+                    cx.stop_propagation();
                 }
             }))
-            .on_action(cx.listener(|this, _: &ToggleGoing, _, cx| this.toggle_going(cx)))
-            .on_action(cx.listener(|this, _: &ToggleInterested, _, cx| this.toggle_interested(cx)))
             .child(body)
             .into_any_element()
     }
@@ -576,7 +593,7 @@ impl EventsPage {
             }));
         let open = self.menu_open.then(|| {
             let about = event.clone();
-            let built = card::menu(event, may, false, now)
+            let built = card::menu(event, may, false, now, &t)
                 .build(
                     &self.menu_keys,
                     |this: &mut Self| &mut this.menu_keys,
@@ -741,6 +758,14 @@ impl Render for EventsPage {
         let inside = (self.inside.as_ref())
             .and_then(|i| self.place_of(i.message))
             .map(|at| self.all()[at].clone());
+        let drawn = match &inside {
+            Some(listed) => std::slice::from_ref(listed),
+            None => self.all(),
+        };
+        let at = (OffsetDateTime::now_utc(), &self.tz);
+        for listed in drawn {
+            (self.next_look).after(&listed.event, at, Self::time_passed, cx);
+        }
         let header = self.render_header(inside.as_ref(), cx);
         let body = match &inside {
             Some(listed) => self.render_inside(listed, cx),
@@ -757,6 +782,27 @@ impl Render for EventsPage {
             .bg(c.bg)
             .text_color(c.text)
             .text_size(px(t.size.body))
+            // A press is one press however long it's held: it neither answers again nor
+            // goes on in what it opened.
+            .capture_key_down(cx.listener(|_, ev: &KeyDownEvent, window, cx| {
+                let presses = matches!(ev.keystroke.key.as_str(), "enter" | "space" | "g" | "i");
+                if ev.is_held && presses && !ev.keystroke.modifiers.modified() {
+                    window.prevent_default();
+                    cx.stop_propagation();
+                }
+            }))
+            // Not actions: those don't tell a key held down from one pressed.
+            .on_key_down(cx.listener(|this, ev: &KeyDownEvent, _, cx| {
+                if ev.keystroke.modifiers.modified() || this.menu_open {
+                    return;
+                }
+                match ev.keystroke.key.as_str() {
+                    "g" => this.toggle_going(cx),
+                    "i" => this.toggle_interested(cx),
+                    _ => return,
+                }
+                cx.stop_propagation();
+            }))
             .on_action(cx.listener(|this, _: &BackToEvents, window, cx| {
                 if !this.go_back(window, cx) {
                     cx.propagate();
@@ -777,13 +823,13 @@ impl Render for EventsPage {
 
 #[cfg(test)]
 mod tests {
-    use gpui::{Entity, TestAppContext, VisualTestContext};
+    use gpui::{Entity, KeyUpEvent, Keystroke, Modifiers, TestAppContext, VisualTestContext};
     use time::Duration;
 
     use super::super::testing::{an_event, person};
     use super::*;
     use crate::a11y_tree;
-    use crate::form::testing::offline_client;
+    use crate::form::testing::{offline_client, run_jobs_until};
 
     struct Fx<'a> {
         page: Entity<EventsPage>,
@@ -853,9 +899,16 @@ mod tests {
         let tree = a11y_tree::tree(f.cx);
         assert!(tree.has("Button", "Back to Events") && tree.has("Heading", "Film"));
         assert!(tree.has("Button", "Going, Film"), "it says whose");
-        // Letters are the list's alone.
-        f.cx.simulate_keystrokes("g");
-        assert_eq!(f.asked.borrow().len(), 2);
+        hold(f.cx, "g");
+        hold(f.cx, "i");
+        assert_eq!(
+            f.asked.borrow()[2..],
+            [
+                ("Film".to_owned(), Act::Going(day, true)),
+                ("Film".to_owned(), Act::Interested(true))
+            ],
+            "it's answered inside too, once a press"
+        );
         f.cx.simulate_keystrokes("escape");
         assert!(a11y_tree::tree(f.cx).has("Heading", "Events"));
         f.cx.simulate_keystrokes("home enter");
@@ -891,6 +944,30 @@ mod tests {
     }
 
     #[gpui::test]
+    fn it_looks_again_when_the_time_changes_what_it_says(cx: &mut TestAppContext) {
+        let f = open(cx, Vec::new());
+        assert!(!f.page.read_with(f.cx, |p, _| p.next_look.waits()));
+        let over = {
+            let at = OffsetDateTime::now_utc() - Duration::minutes(60) + Duration::seconds(1);
+            Listed {
+                event: Arc::new(an_event("Games", at)),
+                ..listed("Games", 0)
+            }
+        };
+        f.page.update_in(f.cx, |p, _, cx| {
+            p.show(Some(vec![over]), HashSet::new(), true, cx);
+        });
+        f.cx.run_until_parked();
+        assert!(f.page.read_with(f.cx, |p, _| p.next_look.waits()));
+        // The timer's clock is the test's, the event's is the computer's.
+        std::thread::sleep(std::time::Duration::from_millis(1100));
+        (f.cx.executor()).advance_clock(std::time::Duration::from_secs(2));
+        f.cx.run_until_parked();
+        assert!(f.page.read_with(f.cx, |p, _| p.all().is_empty()), "over");
+        assert!(!f.page.read_with(f.cx, |p, _| p.next_look.waits()));
+    }
+
+    #[gpui::test]
     fn everyone_going_is_named(cx: &mut TestAppContext) {
         let mut one = listed("Games", 3);
         let event = Arc::make_mut(&mut one.event);
@@ -899,5 +976,115 @@ mod tests {
         let f = open(cx, vec![one]);
         f.cx.simulate_keystrokes("enter");
         assert!(a11y_tree::tree(f.cx).has("List", "Going: Bo, Cy"));
+    }
+
+    /// `key` goes down, repeats a few times as a key held does, and comes up.
+    fn hold(cx: &mut VisualTestContext, key: &'static str) {
+        let keystroke = Keystroke::parse(key).unwrap();
+        for is_held in [false, true, true, true] {
+            cx.simulate_event(KeyDownEvent {
+                keystroke: keystroke.clone(),
+                is_held,
+                prefer_character_input: false,
+            });
+        }
+        cx.simulate_event(KeyUpEvent { keystroke });
+        cx.run_until_parked();
+    }
+
+    #[gpui::test]
+    fn an_answer_key_held_down_answers_once(cx: &mut TestAppContext) {
+        let f = open(cx, vec![listed("Games", 3)]);
+        hold(f.cx, "g");
+        assert_eq!(f.asked.borrow().len(), 1);
+        hold(f.cx, "i");
+        assert_eq!(f.asked.borrow().len(), 2);
+    }
+
+    #[gpui::test]
+    fn enter_held_down_opens_one_and_leaves_it_open(cx: &mut TestAppContext) {
+        let f = open(cx, vec![listed("Games", 3)]);
+        hold(f.cx, "enter");
+        assert!(a11y_tree::tree(f.cx).has("Heading", "Games"), "still open");
+        // Pressed anew, it's the button the keys are on.
+        hold(f.cx, "enter");
+        assert!(a11y_tree::tree(f.cx).has("Heading", "Events"), "once");
+    }
+
+    #[gpui::test]
+    fn a_press_opens_the_one_it_began_on_or_none(cx: &mut TestAppContext) {
+        let (games, film) = (listed("Games", 3), listed("Film", 1));
+        let f = open(cx, vec![games.clone()]);
+        let at = f.cx.debug_bounds("event-row-0").unwrap().center();
+        f.cx.simulate_mouse_down(at, MouseButton::Left, Modifiers::none());
+        // Another comes before it, under the pointer.
+        f.page.update_in(f.cx, |p, _, cx| {
+            p.show(Some(vec![film, games]), HashSet::new(), true, cx);
+        });
+        f.cx.run_until_parked();
+        f.cx.simulate_mouse_up(at, MouseButton::Left, Modifiers::none());
+        f.cx.run_until_parked();
+        assert!(!a11y_tree::tree(f.cx).has("Heading", "Film"));
+    }
+
+    /// Games with nine going, of whom `named` are said by name.
+    fn crowd(games: &Listed, count: u32, named: &[UserDto]) -> Vec<Listed> {
+        let mut games = games.clone();
+        let date = &mut Arc::make_mut(&mut games.event).dates[0];
+        (date.going_count, date.going) = (count, named.to_vec());
+        vec![games]
+    }
+
+    impl Fx<'_> {
+        fn show(&mut self, all: Vec<Listed>) {
+            self.page.update_in(self.cx, |p, _, cx| {
+                p.show(Some(all), HashSet::new(), true, cx);
+            });
+        }
+
+        /// Whether everyone going is being asked for; that question is dropped.
+        fn asks_who(&mut self) -> bool {
+            self.page.update_in(self.cx, |p, _, _| {
+                p.inside.as_mut().unwrap()._task.take().is_some()
+            })
+        }
+    }
+
+    #[gpui::test]
+    fn whos_going_is_asked_again_when_its_others(cx: &mut TestAppContext) {
+        let games = listed("Games", 3);
+        let (bo, cy) = (person("Bo"), person("Cy"));
+        let nine = crowd(&games, 9, std::slice::from_ref(&bo));
+        let mut f = open(cx, nine.clone());
+        f.cx.simulate_keystrokes("enter");
+        assert!(f.asks_who());
+        f.show(nine.clone());
+        assert!(!f.asks_who(), "nothing new");
+        f.show(crowd(&games, 9, std::slice::from_ref(&cy)));
+        assert!(f.asks_who(), "as many, but others");
+        f.show(nine.clone());
+        assert!(f.asks_who());
+        // For a while they all fit by name.
+        f.show(crowd(&games, 1, &[bo]));
+        assert!(!f.asks_who());
+        f.show(nine);
+        assert!(f.asks_who(), "what's shown is the few");
+    }
+
+    #[gpui::test]
+    fn whos_going_is_asked_again_after_it_failed(cx: &mut TestAppContext) {
+        let nine = crowd(&listed("Games", 3), 9, &[person("Bo")]);
+        let mut f = open(cx, nine.clone());
+        f.cx.simulate_keystrokes("enter");
+        let (page, rt) = (f.page.clone(), &f._kept.0);
+        let failed = run_jobs_until(rt, f.cx, |cx| {
+            page.read_with(cx, |p, _| {
+                matches!(p.inside.as_ref().unwrap().people, Remote::Failed(_))
+            })
+        });
+        assert!(failed, "nobody's there to say");
+        f.asks_who();
+        f.show(nine);
+        assert!(f.asks_who());
     }
 }

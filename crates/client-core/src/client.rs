@@ -1679,7 +1679,7 @@ impl ClientHandle {
     }
 
     /// Cached messages matching `query`: words, with `from:` and `in:` filters (see
-    /// [`crate::ParsedQuery`]).
+    /// [`crate::ParsedQuery`]). Not events that are [hidden](Self::event_is_hidden).
     pub fn search(&self, query: &str, limit: usize) -> Result<Vec<SearchHit>> {
         self.search_since(query, None, limit)
     }
@@ -1699,7 +1699,9 @@ impl ClientHandle {
             channel: parsed.channel.as_deref(),
             since_ms,
         };
-        self.shared.cache.search_filtered(&query, limit)
+        let mut hits = self.shared.cache.search_filtered(&query, limit)?;
+        hits.retain(|h| h.event.as_ref().is_none_or(|e| !self.event_is_hidden(e)));
+        Ok(hits)
     }
 
     pub fn events(&self) -> broadcast::Receiver<ClientEvent> {

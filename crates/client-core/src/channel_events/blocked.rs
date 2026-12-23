@@ -2,9 +2,9 @@
 //!
 //! - You haven't answered: it's hidden. It isn't in the list of what's coming, and its card
 //!   is folded in the channel as any message of theirs.
-//! - You had answered: your plans don't vanish with whoever made them. It stays in the list
-//!   and on its card, and what tells you of it (a reminder, Activity) does so without its
-//!   maker's words: its name and its text.
+//! - You had answered: your plans don't vanish with whoever made them. It's shown in full
+//!   in the list, on its card and in Activity. Only a notification, which others may see
+//!   and which comes unasked, leaves out its maker's words: its name and its text.
 
 use std::sync::Arc;
 
@@ -26,7 +26,7 @@ pub(crate) fn hidden(event: &EventDto, blocked: bool) -> bool {
     blocked && !answered(event)
 }
 
-/// `event`, one you answered, as it's told of: without a name (empty) and without its text
+/// `event`, one you answered, as a notification tells of it: without a name (empty) and without its text
 /// if you `blocked` its maker.
 pub(crate) fn told(event: &Arc<EventDto>, blocked: bool) -> Arc<EventDto> {
     match blocked {

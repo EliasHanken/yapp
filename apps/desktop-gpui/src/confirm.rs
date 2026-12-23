@@ -51,7 +51,12 @@ pub struct Confirmation {
     pub on_yes: OnYes,
     /// Another way out: its button, and what it runs.
     pub other: Option<(&'static str, OnYes)>,
+    /// What the button that does nothing says.
+    pub no: &'static str,
 }
+
+/// What it says unless the action is itself to cancel something.
+const CANCEL: &str = "Cancel";
 
 impl Confirmation {
     /// Ask, and on yes run `yes` on the view `cx` belongs to (if it's still open).
@@ -64,7 +69,15 @@ impl Confirmation {
             ask,
             on_yes: on_view(cx, yes),
             other: None,
+            no: CANCEL,
         }
+    }
+
+    /// Say `no` on the button that does nothing, where "Cancel" could be taken for the
+    /// action.
+    pub fn or_not(mut self, no: &'static str) -> Self {
+        self.no = no;
+        self
     }
 
     /// Offer `label` too, which runs `other`: something that can be undone.
@@ -108,6 +121,7 @@ pub struct ConfirmDialog {
     focus: FocusHandle,
     /// The other way out's button, if there is one.
     other: Option<&'static str>,
+    no: &'static str,
     /// Cancel's own handle: Enter on it means No, not the action.
     cancel: FocusHandle,
     /// The action's: with another way out, Enter means the action only there.
@@ -126,6 +140,7 @@ impl ConfirmDialog {
             theme,
             focus: cx.focus_handle(),
             other: None,
+            no: CANCEL,
             cancel: cx.focus_handle().tab_stop(true),
             action: cx.focus_handle().tab_stop(true),
         }
@@ -134,6 +149,12 @@ impl ConfirmDialog {
     /// With `other` as another way out.
     pub fn or(mut self, other: Option<&'static str>) -> Self {
         self.other = other;
+        self
+    }
+
+    /// With `no` on the button that does nothing.
+    pub fn or_not(mut self, no: &'static str) -> Self {
+        self.no = no;
         self
     }
 
@@ -194,7 +215,7 @@ impl Render for ConfirmDialog {
                     .justify_end()
                     .gap(Theme::space(2))
                     .child(
-                        button::secondary_button("confirm-no", "Cancel", &t)
+                        button::secondary_button("confirm-no", self.no, &t)
                             .track_focus(&self.cancel)
                             .on_click(cx.listener(|_, _, _, cx| cx.emit(Answer::No))),
                     )

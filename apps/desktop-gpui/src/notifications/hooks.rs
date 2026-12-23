@@ -180,11 +180,14 @@ impl Shell {
         let due: Vec<DueEvent> = (newly_due.iter())
             .filter_map(|e| {
                 let date = e.dates.first()?;
+                // A channel the sidebar doesn't hold yet: it's told once, so now, and
+                // without where it is.
+                let at = (self.notice_place(e.channel_id)).map_or(Where::Direct, |p| p.at);
                 Some(DueEvent {
                     channel: e.channel_id,
                     message: e.message_id,
                     name: e.name.clone(),
-                    at: self.notice_place(e.channel_id)?.at,
+                    at,
                     when: crate::channel_events::words::when(date, e.minutes, now, &self.tz),
                 })
             })
