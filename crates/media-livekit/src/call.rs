@@ -27,6 +27,7 @@ use yapp_client_core::call::{
 use crate::camera::CameraSender;
 use crate::devices::{self, IfGone, devices_error};
 use crate::even::{EvenVoices, is_voice};
+use crate::gate::{Gate, Gated};
 use crate::headless::{self, Hear, SAMPLE_RATE};
 use crate::meter;
 use crate::noise::{CallNoise, CaptureNoise, Chain, SetChain};
@@ -118,6 +119,7 @@ impl LiveKitCall {
         voices.set_on(controls.even_voices);
         // For the log line once connected: where a join's time goes on this device.
         let started = Instant::now();
+        let gate = Gate::default();
         let (source, devices, headless, control, hook) = match audio {
             Audio::Devices => {
                 // Opening the devices blocks (and may wait on a permission prompt): not on
@@ -126,9 +128,10 @@ impl LiveKitCall {
                     .await
                     .map_err(|e| CallError::Devices(format!("opening them stopped: {e}")))??;
                 // Our processor goes after echo cancellation in what the device module
-                // captures, with gain control after it (libwebrtc's is before).
+                // captures, with gain control after it (libwebrtc's is before), and the gate
+                // last.
                 let (processor, control) = CaptureNoise::new(true);
-                let hook = Hook::install(processor);
+                let hook = Hook::install(Gated::new(processor, gate.clone()));
                 (
                     devices.platform.rtc_source(),
                     Some(devices),
@@ -150,7 +153,7 @@ impl LiveKitCall {
                 (
                     RtcAudioSource::Native(source.clone()),
                     None,
-                    Some((source, headless, processor)),
+                    Some((source, headless, Gated::new(processor, gate.clone()))),
                     control,
                     None,
                 )
@@ -159,7 +162,7 @@ impl LiveKitCall {
         let devices_opened = devices.is_some().then(|| started.elapsed());
         let track = LocalAudioTrack::create_audio_track("microphone", source);
         // Muted before it is published, so a muted join never sends a sound.
-        let microphone = Microphone::new(track.clone(), controls.send);
+        let microphone = Microphone::new(track.clone(), gate, controls.send);
         let set_chain: SetChain = if devices.is_some() {
             let microphone = microphone.clone();
             Box::new(move |chain| microphone.set_chain(chain))
@@ -739,7 +742,7 @@ struct Hook {
 static INSTALLED: Mutex<u64> = Mutex::new(0);
 
 impl Hook {
-    fn install(processor: CaptureNoise) -> Hook {
+    fn install(processor: Gated) -> Hook {
         let slot = LkRuntime::instance().pc_factory().capture_post_processor();
         let mut installed = INSTALLED.lock().unwrap_or_else(|p| p.into_inner());
         *installed += 1;
@@ -801,9 +804,13 @@ mod fresh_start_tests;
 #[cfg(test)]
 mod microphone_tests;
 #[cfg(test)]
+mod mute_tests;
+#[cfg(test)]
 mod receiving_tests;
 #[cfg(test)]
 mod reconnect_tests;
+#[cfg(test)]
+mod relay;
 #[cfg(test)]
 mod voices_tests;
 

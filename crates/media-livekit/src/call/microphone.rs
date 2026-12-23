@@ -30,6 +30,7 @@ use yapp_client_core::call::{CallEvent, CallEvents, MicrophoneState};
 
 use super::fresh_start::{FreshStarts, Next};
 use super::{microphone_publish_options, set_chain};
+use crate::gate::Gate;
 use crate::noise::Chain;
 use crate::reception::{self, Numbers, Reception, Unanswered};
 use crate::taking_out::take_out;
@@ -75,6 +76,8 @@ pub(super) struct Microphone {
 /// The track that is your microphone now, and how it is to be.
 struct Now {
     track: LocalAudioTrack,
+    /// What the sound goes through before any track of it: open only while it sends.
+    gate: Gate,
     /// Whether it should send, as last applied.
     sending: bool,
     /// Libwebrtc's part of the noise suppression, once it was set.
@@ -83,6 +86,10 @@ struct Now {
 
 impl Now {
     fn carry_out(&self) {
+        // First, so what's said from here on isn't sent even if the server hears of the
+        // mute late. Shut only while it isn't to send, which is when a silent microphone
+        // isn't looked after either: it's never taken for one that's stuck.
+        self.gate.set_open(self.sending);
         if self.sending {
             self.track.unmute();
         } else {
@@ -109,11 +116,12 @@ fn close(track: &LocalAudioTrack) {
 }
 
 impl Microphone {
-    /// `track`, muted from here on unless it's to `send`.
-    pub(super) fn new(track: LocalAudioTrack, send: bool) -> Self {
+    /// `track`, whose sound comes through `gate`, muted from here on unless it's to `send`.
+    pub(super) fn new(track: LocalAudioTrack, gate: Gate, send: bool) -> Self {
         let microphone = Microphone {
             now: Arc::new(Mutex::new(Now {
                 track,
+                gate,
                 sending: send,
                 chain: None,
             })),
@@ -569,7 +577,7 @@ mod tests {
             1000,
         ));
         let track = LocalAudioTrack::create_audio_track("microphone", source);
-        Microphone::new(track, send)
+        Microphone::new(track, Gate::default(), send)
     }
 
     /// Whichever comes first, the unmute or the look that ends without having seen it send.
