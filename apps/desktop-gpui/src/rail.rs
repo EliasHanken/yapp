@@ -1,0 +1,330 @@
+//! The rail: your workspaces' icons down the window's left edge, and a button for a new
+//! one. The open one has a ring around it, and what's unread or mentions you sits on an
+//! icon's corner.
+
+use gpui::{
+    App, Context, Div, FocusHandle, InteractiveElement as _, IntoElement, MouseButton,
+    ParentElement as _, Role, ScrollHandle, SharedString, StatefulInteractiveElement as _,
+    Styled as _, Window, div, prelude::FluentBuilder as _, px,
+};
+
+use crate::icons::Icon;
+use crate::keys;
+use crate::new_item::NewItem;
+use crate::shell::Shell;
+use crate::theme::Theme;
+use crate::ui::focus::reachable;
+use crate::ui::icon_button::icon_button;
+use crate::ui::menu::ShowMenu;
+use crate::ui::pill;
+use crate::ui::tooltip::Tooltip;
+use crate::unread::{self, Attention};
+use crate::workspace_icon::{WorkspaceIcon, corner};
+use crate::workspace_menu::{Hangs, MenuFor};
+
+/// Room around an icon for its ring: a gap, then the ring.
+const RING: f32 = 2.0;
+const GAP: f32 = 2.0;
+
+/// Where the rail is scrolled to, and its icons' keys.
+#[derive(Default)]
+pub(crate) struct Rail {
+    scroll: ScrollHandle,
+    /// Each icon's, then the button's for a new workspace.
+    keys: Vec<FocusHandle>,
+    /// What was last brought into view.
+    shown: Option<usize>,
+}
+
+impl Rail {
+    /// Before each draw: bring the icon that has the keys into view, or else the open one,
+    /// once that's another. Until then the rail stays where it was scrolled.
+    fn settle(&mut self, icons: usize, open: usize, window: &Window, cx: &mut App) {
+        (self.keys).resize_with(icons + 1, || cx.focus_handle().tab_stop(true));
+        let keyed = self.keys.iter().position(|k| k.is_focused(window));
+        let show = Some(keyed.unwrap_or(open));
+        if self.shown != show {
+            self.shown = show;
+            self.scroll.scroll_to_item(show.unwrap_or_default());
+        }
+    }
+}
+
+/// What a workspace's icon says to a screen reader.
+fn spoken(name: &str, attention: &Attention) -> SharedString {
+    match attention {
+        Attention::None => format!("Workspace {name}"),
+        Attention::Unread => format!("Workspace {name}, unread"),
+        Attention::Mentions(m) => {
+            let count = m.trim_start_matches('@');
+            format!("Workspace {name}, {count} mentioning you")
+        }
+    }
+    .into()
+}
+
+/// The mark on an icon's corner: a dot for unread, or how many mention you.
+fn mark(attention: Attention, t: &Theme) -> Option<Div> {
+    let c = t.colors;
+    let mark = match attention {
+        Attention::None => return None,
+        Attention::Unread => div().size(px(10.0)).rounded_full().bg(c.text),
+        Attention::Mentions(m) => pill::count(m, pill::Count::Mentions, t),
+    };
+    Some(mark.border_2().border_color(c.rail))
+}
+
+impl Shell {
+    pub(crate) fn render_rail(
+        &mut self,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let t = self.theme;
+        let c = t.colors;
+        self.rail
+            .settle(self.workspaces.len(), self.ws_ix, window, cx);
+        let icons: Vec<_> = (0..self.workspaces.len())
+            .map(|i| self.render_rail_icon(i, cx))
+            .collect();
+        div()
+            .id("rail")
+            .role(Role::Navigation)
+            .aria_label("Workspaces")
+            .flex_none()
+            .w(px(t.layout.rail_width))
+            .h_full()
+            .bg(c.rail)
+            .border_r_1()
+            .border_color(c.line)
+            .flex()
+            .flex_col()
+            .items_center()
+            .py(Theme::space(1))
+            .overflow_y_scroll()
+            .track_scroll(&self.rail.scroll)
+            .children(icons)
+            .when(!self.fixture, |d| {
+                d.child(
+                    icon_button("new-workspace", Icon::Add, "New workspace", &t)
+                        .debug_selector(|| "new-workspace".into())
+                        .track_focus(&self.rail.keys[self.workspaces.len()])
+                        .flex_none()
+                        .my(px(RING + GAP))
+                        .size(px(t.layout.rail_tile))
+                        .rounded(px(corner(t.layout.rail_tile)))
+                        .border_color(c.line)
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.open_new_item(NewItem::Workspace, window, cx)
+                        })),
+                )
+            })
+    }
+
+    /// The icon of the workspace at `i`, with its ring, its mark and its menu.
+    fn render_rail_icon(&self, i: usize, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let t = self.theme;
+        let c = t.colors;
+        let ws = &self.workspaces[i];
+        let attention = unread::workspace_attention(&ws.channels, self.counts_on_tiles());
+        let menu_for = MenuFor {
+            workspace: ws.id,
+            from: Hangs::Rail,
+        };
+        let size = t.layout.rail_tile;
+        let around = RING + GAP;
+        div()
+            .id(("ws", i))
+            .debug_selector(move || format!("ws-{i}"))
+            .role(Role::Button)
+            .aria_label(spoken(&ws.name, &attention))
+            .track_focus(&self.rail.keys[i])
+            .map(reachable)
+            .relative()
+            .flex_none()
+            .p(px(GAP))
+            .border_2()
+            .rounded(px(corner(size) + around))
+            .border_color(match i == self.ws_ix {
+                true => c.text,
+                false => gpui::transparent_black(),
+            })
+            .focus_visible(|s| s.border_color(c.focus_ring))
+            .cursor_pointer()
+            .tooltip(Tooltip::with_keys(
+                ws.name.clone(),
+                keys::WORKSPACE.keys.get(i).copied(),
+                t,
+            ))
+            .on_click(cx.listener(move |this, press, window, cx| {
+                this.go_and_write_unless_keyed(press, window, cx, |this, cx| {
+                    this.switch_workspace(i, cx)
+                })
+            }))
+            .when(!self.fixture, |d| {
+                d.on_mouse_down(
+                    MouseButton::Right,
+                    cx.listener(move |this, press, window, cx| {
+                        this.workspace_menu
+                            .right_clicked(menu_for, press, window, cx);
+                        cx.notify();
+                    }),
+                )
+                .on_action(cx.listener(move |this, _: &ShowMenu, window, cx| {
+                    this.workspace_menu.keyed(menu_for, window, cx);
+                    cx.notify();
+                }))
+                .children(self.render_workspace_menu(ws, Hangs::Rail, cx))
+            })
+            .child(WorkspaceIcon::made_up(ws.id, &ws.name).render(size))
+            .children(
+                mark(attention, &t)
+                    .map(|m| div().absolute().top(px(-1.0)).right(px(-1.0)).child(m)),
+            )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use gpui::{Modifiers, MouseButton, TestAppContext, px, size};
+    use yapp_domain::Role;
+
+    use crate::a11y_tree;
+    use crate::new_item::{NewItem, NewItemDialog};
+    use crate::shell::ModalKind;
+    use crate::shell_fixture::{Opened, message, open, person, workspace};
+
+    fn menu(o: &mut Opened<'_>) -> Option<String> {
+        let tree = a11y_tree::tree(o.cx);
+        let menus = tree.with_role("Menu");
+        menus.first().and_then(|m| m.label.clone())
+    }
+
+    fn rows(o: &mut Opened<'_>) -> Vec<String> {
+        let tree = a11y_tree::tree(o.cx);
+        let rows = tree.with_role("MenuItem").into_iter();
+        rows.filter_map(|n| n.label.clone()).collect()
+    }
+
+    fn right_click(o: &mut Opened<'_>, tile: &'static str) {
+        let at = o.cx.debug_bounds(tile).expect("drawn").center();
+        o.cx.simulate_mouse_down(at, MouseButton::Right, Modifiers::none());
+        o.cx.run_until_parked();
+    }
+
+    #[gpui::test]
+    fn a_right_click_opens_that_workspaces_menu_and_acts_there(cx: &mut TestAppContext) {
+        let home = workspace("Home", Role::Owner, &["general"]);
+        let work = workspace("Work", Role::Member, &["general"]);
+        let there = work.channels[0].id;
+        let hello = message(there, 1, &person("Mira"), "hello");
+        let mut o = open(cx, vec![home, work], vec![hello]);
+        right_click(&mut o, "ws-1");
+        assert_eq!(menu(&mut o).as_deref(), Some("Work"));
+        assert_eq!(rows(&mut o)[..2], ["Catch up", "Mark all as read"]);
+        assert!(rows(&mut o).contains(&"Leave workspace".to_owned()));
+
+        o.cx.simulate_keystrokes("home down enter");
+        assert!(
+            o.until(move |s| s.client.unread(there).unwrap() == 0),
+            "marked read, though another workspace is open"
+        );
+        assert_eq!(o.shell(|s, _, _| s.ws_ix), 0, "you stay where you were");
+    }
+
+    #[gpui::test]
+    fn the_keys_open_it_from_an_icon_and_come_back_there(cx: &mut TestAppContext) {
+        let both = ["Home", "Work"].map(|name| workspace(name, Role::Member, &["general"]));
+        let mut o = open(cx, both.into(), vec![]);
+        o.tab_to("Workspace Work");
+        o.cx.simulate_keystrokes("shift-f10");
+        assert_eq!(menu(&mut o).as_deref(), Some("Work"));
+        o.cx.simulate_keystrokes("escape");
+        assert_eq!(menu(&mut o), None);
+        let tree = a11y_tree::tree(o.cx);
+        let on = tree
+            .nodes
+            .iter()
+            .find(|n| Some(&n.key) == tree.focus.as_ref());
+        assert_eq!(on.and_then(|n| n.label.as_deref()), Some("Workspace Work"));
+    }
+
+    #[gpui::test]
+    fn something_new_there_is_made_there(cx: &mut TestAppContext) {
+        let both = ["Home", "Work"].map(|name| workspace(name, Role::Admin, &["general"]));
+        let mut o = open(cx, both.into(), vec![]);
+        right_click(&mut o, "ws-1");
+        assert_eq!(rows(&mut o)[..2], ["Invite people", "New channel"]);
+        o.cx.simulate_keystrokes("home down enter");
+        let dialog = o.shell(|s, _, _| s.modal_view::<NewItemDialog>(ModalKind::NewItem));
+        let item = dialog
+            .expect("open")
+            .read_with(o.cx, |d, _| d.item().clone());
+        assert!(
+            matches!(&item, NewItem::Channel { workspace_name, .. } if workspace_name == "Work"),
+            "in the workspace the menu was opened on"
+        );
+    }
+
+    #[gpui::test]
+    fn an_invite_to_another_workspace_doesnt_land_in_the_open_channel(cx: &mut TestAppContext) {
+        let both = ["Home", "Work"].map(|name| workspace(name, Role::Admin, &["general"]));
+        let open_channel = both[0].channels[0].id;
+        let mut o = open(cx, both.into(), vec![]);
+        o.shell(|s, _, cx| s.select_channel(open_channel, cx));
+        assert_eq!(o.shell(|s, _, _| s.landing_in(0)), Some(open_channel));
+        assert_eq!(o.shell(|s, _, _| s.landing_in(1)), None);
+    }
+
+    #[gpui::test]
+    fn in_a_low_window_the_open_icon_and_the_one_with_the_keys_stay_in_view(
+        cx: &mut TestAppContext,
+    ) {
+        let many: Vec<_> = (1..=14)
+            .map(|n| workspace(&format!("Place {n}"), Role::Member, &["general"]))
+            .collect();
+        let mut o = open(cx, many, vec![]);
+        o.cx.simulate_resize(size(px(700.0), px(400.0)));
+        o.cx.run_until_parked();
+        let in_view = |o: &mut Opened<'_>, tile| {
+            let at = o.cx.debug_bounds(tile).expect("drawn");
+            at.top() >= px(0.0) && at.bottom() <= px(400.0)
+        };
+        assert!(!in_view(&mut o, "ws-13"), "the test needs too many");
+        o.shell(|s, _, cx| {
+            s.switch_workspace(13, cx);
+            cx.notify();
+        });
+        assert!(in_view(&mut o, "ws-13"), "the open one");
+
+        o.tab_to("Workspace Place 1");
+        assert!(in_view(&mut o, "ws-0"), "the one with the keys");
+        o.tab_to("New workspace");
+        assert!(
+            in_view(&mut o, "new-workspace"),
+            "and the button after them"
+        );
+    }
+
+    #[gpui::test]
+    fn a_wheel_over_the_rail_is_left_alone(cx: &mut TestAppContext) {
+        let many: Vec<_> = (1..=14)
+            .map(|n| workspace(&format!("Place {n}"), Role::Member, &["general"]))
+            .collect();
+        let mut o = open(cx, many, vec![]);
+        o.cx.simulate_resize(size(px(700.0), px(400.0)));
+        o.cx.run_until_parked();
+        let first = o.cx.debug_bounds("ws-0").expect("drawn");
+        o.cx.simulate_event(gpui::ScrollEvent {
+            position: first.center(),
+            delta: gpui::ScrollDelta::Pixels(gpui::point(px(0.0), px(-120.0))),
+            ..Default::default()
+        });
+        o.shell(|_, _, cx| cx.notify());
+        let now = o.cx.debug_bounds("ws-0").expect("drawn");
+        assert!(
+            now.top() < first.top(),
+            "it scrolled, and a new draw keeps it there"
+        );
+    }
+}
