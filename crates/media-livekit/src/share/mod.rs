@@ -1,7 +1,7 @@
 //! Screen sharing in a LiveKit call (M2b slice 2): your share published as a
 //! `screen_share` track ([`Sharer`]), and others' received only while watched
-//! ([`watch`]), with their sound ([`sound`]). Yours is sent without sound, but for a drawn
-//! one ([`own_sound`]).
+//! ([`watch`]), with their sound ([`sound`]). Yours is sent without, unless you turn it on for
+//! that share ([`own_sound`]).
 //!
 //! How a share is encoded, and why: [`encoding`].
 
@@ -74,13 +74,13 @@ impl Sharer {
     pub(crate) fn new(screens: Arc<dyn ScreenSource>, events: CallEvents) -> Self {
         Sharer {
             screens,
+            sent: SentShare {
+                picture: Sent::new(TrackSource::Screenshare),
+                sound: OwnSound::new(events.clone()),
+            },
             events,
             now: Arc::default(),
             shares: Arc::default(),
-            sent: SentShare {
-                picture: Sent::new(TrackSource::Screenshare),
-                sound: OwnSound::default(),
-            },
             preview: Preview::default(),
         }
     }
@@ -158,6 +158,14 @@ impl Sharer {
         }
     }
 
+    /// Send the sound of the share that is on too, or stop that. The picture goes on.
+    pub(crate) fn share_sound(&self, room: Arc<Room>, on: bool) {
+        match on {
+            true => self.sent.sound.turn_on(room),
+            false => self.sent.sound.turn_off(room),
+        }
+    }
+
     /// Stop capturing at once, without telling the room (it is closing).
     pub(crate) fn drop_share(&self) {
         self.shares.fetch_add(1, Ordering::SeqCst);
@@ -194,6 +202,7 @@ async fn publish(
     let sound = opened.sound();
     let started = ShareStarted {
         shows_this_app: opened.shows_this_app(),
+        sound: sound.as_ref().map(|sound| sound.of.clone()),
     };
     let encoding = screen_encoding(size.width, size.height);
     let resolution = VideoResolution {
@@ -234,9 +243,7 @@ async fn publish(
         max_bitrate = encoding.max_bitrate,
         "sharing"
     );
-    if let Some(say) = sound {
-        sent.sound.start(room, say);
-    }
+    sent.sound.offer(sound.map(|sound| sound.source));
     let published = Published {
         _capture: capture,
         #[cfg(target_os = "macos")]

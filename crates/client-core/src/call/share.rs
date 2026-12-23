@@ -33,6 +33,7 @@ use yapp_domain::UserId;
 use yapp_protocol::http::VoiceStateDto;
 use yapp_protocol::share::ShareKind;
 
+use super::SoundOf;
 use crate::engine::Shared;
 
 /// How long an engine waits for the person in the system's picker before giving up.
@@ -91,8 +92,8 @@ pub enum SharePicking {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ShareSupport {
     pub picking: SharePicking,
-    /// Whether the sound of what is shared can go with it. Not yet on any platform
-    /// (M2b decision 4).
+    /// Whether the sound of what is shared can go with it, when the person turns it on. Not
+    /// yet in any release (M2b decision 4).
     pub system_audio: bool,
     /// Whether the app can close the system's picker ([`SharePicking::System`]) when a
     /// share is called off while it is open. macOS's can't be: the person picks or
@@ -210,12 +211,15 @@ pub struct PreviewSize {
 }
 
 /// A share that started.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ShareStarted {
     /// What it captures includes this app's own windows: a whole screen where they
     /// can't be left out, or a window of this app. Drawn in the app, it would show
     /// itself, smaller and smaller.
     pub shows_this_app: bool,
+    /// What its sound would be of, if it can go with it. It doesn't until it's asked for
+    /// ([`super::Call::share_sound`]).
+    pub sound: Option<SoundOf>,
 }
 
 /// One picture of a share.

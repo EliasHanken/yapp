@@ -90,10 +90,24 @@ impl Sent {
     /// Take the track out of `room`, now and if it's still on its way in.
     pub(crate) async fn unpublish(&self, room: &Room) {
         // First, so that one coming back after the look below is seen by `republished`.
+        self.forget();
+        self.tidy(room).await;
+    }
+
+    /// No track is to be in the room from now on. One that is goes with
+    /// [`tidy`](Self::tidy).
+    pub(crate) fn forget(&self) {
         self.set(None);
+    }
+
+    /// Take out of `room` what isn't to be in it.
+    pub(crate) async fn tidy(&self, room: &Room) {
         let publications = room.local_participant().track_publications();
         for publication in publications.values().filter(|p| p.source() == self.source) {
-            take_out(&room.local_participant(), &publication.sid()).await;
+            let track = publication.track().map(|track| id_of(&track));
+            if !track.is_some_and(|track| self.is_expected(&track)) {
+                take_out(&room.local_participant(), &publication.sid()).await;
+            }
         }
     }
 
@@ -120,6 +134,11 @@ impl Sent {
             publications.values().any(|p| p.source() == self.source)
         };
         to_be_there && !there() && room.connection_state() == ConnectionState::Connected
+    }
+
+    /// Whether the track is in the room, as far as the SDK said.
+    pub(crate) fn is_in(&self) -> bool {
+        self.lock().as_ref().is_some_and(|t| t.published)
     }
 
     /// Whether a track is to be in the room, there already or on its way.

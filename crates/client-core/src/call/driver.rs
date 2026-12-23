@@ -30,9 +30,9 @@ use super::{
     BoxFuture, Call, CallCommand, CallControls, CallEngine, CallError, CallEvent, CallEvents,
     CallQuiet, CallState, CameraStop, DeviceKind, DeviceSelection, HeardSpeaker, MediaPass,
     MicrophoneState, NoiseSuppressionState, PICK_WAIT, PreviewSize, ScreenShare, SelfView,
-    ShareError, ShareFrames, ShareStarted, ShareStop, ShareTarget, ShareVolume, Speaker, delay,
-    devices, effects, even_voices, microphone, noise, person_volume, share, share_volume, stats,
-    terminals,
+    ShareError, ShareFrames, ShareSoundState, ShareStarted, ShareStop, ShareTarget, ShareVolume,
+    Speaker, delay, devices, effects, even_voices, microphone, noise, person_volume, share,
+    share_volume, stats, terminals,
 };
 use crate::api::ApiError;
 use crate::client::ClientEvent;
@@ -483,6 +483,7 @@ impl Driver {
                             tracing::info!(?end, "the share ended by itself");
                             self.stop_share(end.into());
                         }
+                        Some(CallEvent::ShareSound(state)) => set_share_sound(&self.sh, state),
                         Some(CallEvent::CameraEffect(fallback)) => {
                             // From the camera up or coming up; a late word from one
                             // turned off is no news.
@@ -534,6 +535,7 @@ impl Driver {
                 self.stop_share(ShareStop::You);
                 let _ = reply.send(());
             }
+            CallCommand::ShareSound(on) => self.send_share_sound(on),
             // Followed once this returns.
             CallCommand::Follow => {}
             CallCommand::BringMicrophoneBack => {
@@ -625,6 +627,24 @@ impl Driver {
             LiveShare::On(_) => {}
         }
         close_share(&self.sh, live.call.stop_sharing(), why, || {});
+    }
+
+    /// Send the sound of your share too, or stop that, if there is one with a sound.
+    fn send_share_sound(&mut self, on: bool) {
+        let Some(live) = &self.live else {
+            return;
+        };
+        if self.sh.calls.own_share_sound().is_none() {
+            return;
+        }
+        set_share_sound(
+            &self.sh,
+            match on {
+                true => ShareSoundState::Starting,
+                false => ShareSoundState::Off,
+            },
+        );
+        live.call.share_sound(on);
     }
 
     /// Receive the shares you watch, and no others: forget those no longer there to
@@ -782,6 +802,13 @@ async fn sleep_until(at: Option<Instant>) {
 /// Your share is `share`, which isn't on.
 fn set_share(sh: &Shared, share: ScreenShare) {
     if sh.calls.set_share(share, ShareStarted::default()) {
+        let _ = sh.events.send(ClientEvent::ShareChanged);
+    }
+}
+
+/// The sound of your share is `state`, if you have a share with one.
+fn set_share_sound(sh: &Shared, state: ShareSoundState) {
+    if sh.calls.set_own_share_sound(state) {
         let _ = sh.events.send(ClientEvent::ShareChanged);
     }
 }
