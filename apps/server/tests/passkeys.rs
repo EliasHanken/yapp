@@ -53,6 +53,12 @@ fn hand_back() -> Value {
     json!({ "challenge": B64.encode(Sha256::digest(SECRET)), "port": PORT })
 }
 
+/// What stands between `before` and `after` in `html`.
+fn between(html: &str, before: &str, after: &str) -> String {
+    let from = html.split_once(before).expect(before).1;
+    from.split_once(after).expect(after).0.to_owned()
+}
+
 /// What the page asks the browser for: its `data-options`.
 fn options(html: &str) -> Value {
     let from = html.split_once("data-options=\"").expect("options").1;
@@ -79,9 +85,12 @@ fn moved_to(origin: &str) -> Config {
     }
 }
 
-/// A page the app started: whose address it's on, its path, and what it asks for.
+/// A page the app started: whose address it's on, which server it says it is, to the app
+/// and to the person, its path, and what it asks for.
 struct Page {
     origin: String,
+    server: String,
+    host: String,
     path: String,
     options: Value,
 }
@@ -130,10 +139,13 @@ impl Ctx {
         let at = reqwest::Url::parse(&page.url).unwrap();
         let html = self.http.get(self.url(at.path())).send().await.unwrap();
         assert_eq!(html.status(), StatusCode::OK);
+        let html = html.text().await.unwrap();
         Page {
             origin: at.origin().ascii_serialization(),
+            server: between(&html, "name=\"server\" value=\"", "\""),
+            host: between(&html, "Server: <strong>", "</strong>"),
             path: at.path().to_owned(),
-            options: options(&html.text().await.unwrap()),
+            options: options(&html),
         }
     }
 
@@ -1061,10 +1073,14 @@ async fn an_app_on_the_old_name_gets_its_pages_on_the_new_one(pool: PgPool) {
     let bob = c.login("bob").await;
     let adding = c.open(c.start_adding(&bob, PW, None).await).await;
     assert_eq!(adding.origin, NEW);
+    // From the settings, whatever the request called it: the app checks it.
+    assert_eq!(adding.server, NEW);
+    assert_eq!(adding.host, "yapp.example.dev");
     assert_eq!(adding.options["rp"]["id"], "yapp.example.dev");
     let (mut key, _) = c.add(&bob).await;
     let page = c.sign_in_page().await;
     assert_eq!(page.origin, NEW);
+    assert_eq!((&*page.server, &*page.host), (NEW, "yapp.example.dev"));
     assert_eq!(page.options["rpId"], "yapp.example.dev");
     assert_eq!(c.sign_in_with(&mut key).await.status(), StatusCode::OK);
 

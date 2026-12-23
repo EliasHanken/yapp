@@ -3,8 +3,8 @@
 //! as it is, and is where any failure leads back to.
 
 use gpui::{
-    App, Context, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _, Role,
-    StatefulInteractiveElement as _, Styled as _, Window, div, px,
+    App, Context, Focusable as _, FontWeight, InteractiveElement as _, IntoElement,
+    ParentElement as _, Role, StatefulInteractiveElement as _, Styled as _, Window, div, px,
 };
 use tokio::task::JoinHandle;
 use yapp_client_core::passkeys::PasskeySignIn;
@@ -17,6 +17,8 @@ use crate::theme::Theme;
 use crate::ui::button;
 
 pub(super) const TITLE: &str = "Sign in with a passkey";
+/// Puts the address passkeys work at, which the line above it names, in the form.
+const USE_ADDRESS: &str = "Use that address";
 
 type Finishing = JoinHandle<Result<ClientHandle, ClientError>>;
 
@@ -64,6 +66,7 @@ impl SignIn {
         };
         self.busy = true;
         self.error = None;
+        self.passkeys_elsewhere = None;
         let start = self.rt.spawn(ClientHandle::start_passkey_sign_in(config));
         self._task = Some(cx.spawn_in(window, async move |this, cx| {
             let started = joined(start.await);
@@ -74,7 +77,7 @@ impl SignIn {
                     Ok(_) if this.mode != Mode::SignIn => None,
                     Ok(signing_in) => Some(this.wait_for_passkey(signing_in, window, cx)),
                     Err(e) => {
-                        this.fail(errors::user_message(&e, &server), cx);
+                        this.passkey_not_started(e, server.clone(), cx);
                         None
                     }
                 }
@@ -91,6 +94,43 @@ impl SignIn {
             });
         }));
         cx.notify();
+    }
+
+    /// `server` gave no page to open. If its passkeys work at another address of its, that
+    /// one is offered.
+    fn passkey_not_started(&mut self, e: ClientError, server: String, cx: &mut Context<Self>) {
+        let why = errors::user_message(&e, &server);
+        if let ClientError::PasskeysElsewhere(at) = e {
+            self.passkeys_elsewhere = Some((server, at));
+        }
+        self.fail(why, cx);
+    }
+
+    /// Put the address passkeys work at in the server's field. Going on is up to the
+    /// person: it's only what the other address said.
+    fn use_passkeys_address(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((_, at)) = self.passkeys_elsewhere.take() else {
+            return;
+        };
+        self.error = None;
+        let address = at.origin().ascii_serialization();
+        self.server.update(cx, |s, cx| s.set_text(address, cx));
+        window.focus(&self.server.focus_handle(cx), cx);
+        self.ask_for_passkeys(cx);
+        cx.notify();
+    }
+
+    /// Under what went wrong, while the server's field still has what it's about.
+    pub(super) fn render_passkeys_elsewhere(
+        &self,
+        cx: &mut Context<Self>,
+    ) -> Option<impl IntoElement> {
+        let (asked, _) = self.passkeys_elsewhere.as_ref()?;
+        let shown = self.mode == Mode::SignIn && *asked == self.server_typed(cx);
+        shown.then(|| {
+            button::secondary_button("use-passkeys-address", USE_ADDRESS, &self.theme)
+                .on_click(cx.listener(|this, _, window, cx| this.use_passkeys_address(window, cx)))
+        })
     }
 
     fn wait_for_passkey(

@@ -47,6 +47,11 @@ pub fn size_text(bytes: u64) -> String {
     format!("{value:.1} TB")
 }
 
+/// Only where `address` is: scheme, host and port.
+fn bare(address: &url::Url) -> String {
+    address.origin().ascii_serialization()
+}
+
 /// Errors from the client core.
 #[derive(Debug, thiserror::Error)]
 pub enum ClientError {
@@ -133,6 +138,10 @@ pub enum ClientError {
     /// The server understood the request and won't do it; the reason is for people.
     #[error("{0}")]
     Refused(String),
+    /// The server's passkeys work at this address of its, and the app is connected to it
+    /// by another one. The server said so: show it as text, and connect only when asked.
+    #[error("passkeys here work at {}; sign in there to use them", bare(.0))]
+    PasskeysElsewhere(url::Url),
     #[error("server error: {0}")]
     Server(String),
 }

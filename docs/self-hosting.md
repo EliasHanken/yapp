@@ -159,6 +159,10 @@ the login limit for all, and a network one person signed in from would count as 
   without passkeys. Pick the parent only if everything under it is yours; if another site lives
   there, name the server's whole address. Keep the page's
   address out of your proxy's log, as for invites: it's under `/passkeys/`.
+  An app adds and uses passkeys only when it's connected through `YAPP_PUBLIC_ORIGIN` itself; by
+  another name of the server it says where to sign in. To try them on one computer, use the same
+  name on both sides, since `localhost` and `127.0.0.1` are two: `--public-origin
+  http://localhost:7171 --passkey-domain localhost`, and `http://localhost:7171` in the app.
 
 For `tailscale serve` in front of a server on 127.0.0.1:7171 (the address is the one
 `tailscale serve status` shows):
@@ -351,7 +355,9 @@ sudo sh -c 'set -a; . /etc/yapp/yapp.env; yapp-server admin two-factor-off <user
 
 Someone who lost a device can remove its passkey themselves, and using a recovery code
 removes them all. If they can do neither, `yapp-server admin passkeys-off <username>`, run
-the same way, removes every passkey of theirs.
+the same way, removes every passkey of theirs. Either way, devices that are signed in stay
+signed in, also those a passkey signed in: they sign out the ones they don't know in
+Settings › Devices.
 
 ## 7. Backups
 

@@ -11,7 +11,9 @@ use webauthn_rs::{Webauthn, WebauthnBuilder};
 pub struct Site {
     pub(super) webauthn: Webauthn,
     domain: String,
+    /// The server's public address, as an origin.
     origin: String,
+    host: String,
 }
 
 impl Site {
@@ -38,10 +40,15 @@ impl Site {
             .map_err(|_| {
                 anyhow::anyhow!("{domain:?} must be the name in {origin}, or a parent of it")
             })?;
+        let host = url.host_str().unwrap_or(domain);
         Ok(Site {
             webauthn,
             domain: domain.to_owned(),
-            origin: origin.to_owned(),
+            origin: url.origin().ascii_serialization(),
+            host: match url.port() {
+                Some(port) => format!("{host}:{port}"),
+                None => host.to_owned(),
+            },
         })
     }
 
@@ -70,8 +77,14 @@ impl Site {
         &self.domain
     }
 
+    /// Where its pages are, and what they tell the app they're from.
     pub(super) fn origin(&self) -> &str {
         &self.origin
+    }
+
+    /// The same as people read it: the host, and the port if it isn't the usual one.
+    pub(super) fn host(&self) -> &str {
+        &self.host
     }
 }
 
@@ -106,6 +119,21 @@ mod tests {
         assert!(Site::new("example.org", Some("http://chat.example.org")).is_err());
         assert!(Site::new("127.0.0.1", Some("https://127.0.0.1")).is_err());
         assert!(Site::new("localhost", Some("http://localhost:7171")).is_ok());
+    }
+
+    #[test]
+    fn its_address_is_written_one_way() {
+        for written in [
+            "https://chat.example.org",
+            "https://Chat.Example.org:443/",
+            " https://chat.example.org ",
+        ] {
+            let site = Site::new("example.org", Some(written)).unwrap();
+            assert_eq!(site.origin(), "https://chat.example.org", "{written}");
+            assert_eq!(site.host(), "chat.example.org");
+        }
+        let local = Site::new("localhost", Some("http://localhost:7171")).unwrap();
+        assert_eq!(local.host(), "localhost:7171");
     }
 
     #[test]

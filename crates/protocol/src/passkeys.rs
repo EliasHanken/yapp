@@ -4,10 +4,19 @@
 //!
 //! The app makes a random secret and keeps it, listens on a free port of `127.0.0.1`, and
 //! starts a page with [`HandBack`]: the secret's SHA-256 and the port. It opens the page's
-//! address in the browser. When the passkey was accepted, the page posts a form with one
-//! field, `code`, to `http://127.0.0.1:<port>`[`HAND_BACK_PATH`]. The app finishes with
-//! that code and its secret ([`FinishPasskeyRequest`]). A page works once, for
+//! address in the browser. When the passkey was accepted, the page posts a form with two
+//! fields to `http://127.0.0.1:<port>`[`HAND_BACK_PATH`]: `code`, and `server`, the address
+//! of the server that made the page. If that's the server the app is connected to, it
+//! finishes with the code and its secret ([`FinishPasskeyRequest`]); a code from any other,
+//! or with no `server`, is dropped and goes nowhere. A page works once, for
 //! [`PAGE_SECONDS`]; a code once, for [`CODE_SECONDS`].
+//!
+//! `server` is the server's public address from its own settings, never what a request
+//! called it, written as the URL standard writes an origin: scheme, lower-case host, and
+//! the port unless it's the scheme's usual one. The app compares it with its own server's
+//! address as an origin, so `https://Chat.example.org:443/` is the same and
+//! `http://127.0.0.1:7171` isn't `http://localhost:7171`. So passkeys work only in an app
+//! connected through that address, not through another name of the same server.
 //!
 //! Signing in (no session):
 //! - `GET /v1/sign-in` ([`SignInOptions`]) says whether to offer it. An older server

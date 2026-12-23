@@ -162,3 +162,42 @@ fn a_failure_is_said_beside_the_password(cx: &mut TestAppContext) {
     assert!(a11y_tree::tree(p.cx).has("PasswordInput", "Password"));
     drop(waiting);
 }
+
+/// The server's old name: the address its passkeys work at is one press away, and that
+/// press signs nobody in.
+#[gpui::test]
+fn passkeys_at_another_address_are_offered_there(cx: &mut TestAppContext) {
+    let mut p = page(cx);
+    // Nothing listens there either.
+    let elsewhere = || ClientError::PasskeysElsewhere("http://localhost:9".parse().unwrap());
+    let offered = |p: &mut Page| p.buttons().contains(&USE_ADDRESS.to_owned());
+    p.on(|f, _, cx| f.passkey_not_started(elsewhere(), SERVER.into(), cx));
+    let said = "Passkeys here work at localhost:9. Sign in there to use them.";
+    assert!(a11y_tree::tree(p.cx).has("Alert", said));
+    assert!(offered(&mut p));
+
+    // Another server typed meanwhile: it isn't about that one.
+    let type_server = |p: &mut Page, text: &'static str| {
+        p.on(|f, _, cx| f.server.update(cx, |s, cx| s.set_text(text, cx)))
+    };
+    type_server(&mut p, "https://other.example.com");
+    assert!(!offered(&mut p));
+    type_server(&mut p, SERVER);
+    assert!(offered(&mut p));
+
+    p.on(|f, window, cx| {
+        f.use_passkeys_address(window, cx);
+        // Its answer isn't waited for here.
+        f._asking = None;
+    });
+    p.on(|f, _, cx| {
+        assert_eq!(f.server_typed(cx), "http://localhost:9");
+        assert!(f.mode == Mode::SignIn && !f.busy && f.in_browser.is_none());
+        assert_eq!(f.error, None);
+    });
+    assert!(!offered(&mut p));
+
+    // Any other failure offers nothing.
+    p.on(|f, _, cx| f.passkey_not_started(ClientError::NotFound, SERVER.into(), cx));
+    assert!(!offered(&mut p));
+}

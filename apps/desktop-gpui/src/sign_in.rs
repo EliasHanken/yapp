@@ -107,6 +107,9 @@ pub struct SignIn {
     codes: Option<(Entity<RecoverySheet>, ClientHandle, Subscription)>,
     /// The server that said passkeys can sign in there, as its field had it.
     passkeys_at: Option<String>,
+    /// The server passkeys were asked of, as its field had it, and the address it said
+    /// they work at instead.
+    passkeys_elsewhere: Option<(String, Url)>,
     /// The passkey page being waited for (`Mode::Passkey`).
     in_browser: Option<InBrowser>,
     /// How far joining with an invite is (`Mode::Register`).
@@ -231,6 +234,7 @@ impl SignIn {
             code,
             codes: None,
             passkeys_at: None,
+            passkeys_elsewhere: None,
             in_browser: None,
             joining: Joining::default(),
             server_open: false,
@@ -344,6 +348,7 @@ impl SignIn {
         // A typed code or new password isn't kept for another form.
         self.recovery_code.update(cx, |i, cx| i.clear(window, cx));
         self.error = None;
+        self.passkeys_elsewhere = None;
         self.notice = None;
         let first = (self.first_field()).map_or(self.focus.clone(), |f| f.focus_handle(cx));
         window.focus(&first, cx);
@@ -508,6 +513,7 @@ impl SignIn {
         };
         self.busy = true;
         self.error = None;
+        self.passkeys_elsewhere = None;
         let step = self.mode.step();
         self._task = Some(cx.spawn_in(window, async move |this, cx| {
             let result = match job.await {
@@ -717,6 +723,7 @@ impl Render for SignIn {
                 .when_some(self.error.clone(), |d, e| {
                     d.child(problem(e, &t).font_weight(FontWeight::MEDIUM))
                 })
+                .children(self.render_passkeys_elsewhere(cx))
                 .child(
                     button::primary_button("sign-in-button", button, !self.busy, &t)
                         .on_click(cx.listener(|this, _, window, cx| this.submit(window, cx))),

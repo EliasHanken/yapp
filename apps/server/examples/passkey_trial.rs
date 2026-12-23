@@ -263,6 +263,8 @@ async fn listen() -> anyhow::Result<(Value, String, mpsc::Receiver<String>)> {
 #[derive(Deserialize)]
 struct Handed {
     code: String,
+    /// Whose page it is, as it says.
+    server: String,
 }
 
 async fn handed(
@@ -273,8 +275,9 @@ async fn handed(
 ) -> Html<&'static str> {
     let from = headers.get("origin").and_then(|v| v.to_str().ok());
     println!(
-        "handed back to {uri}, from {}",
-        from.unwrap_or("nowhere named")
+        "handed back to {uri}, from {}, by {}",
+        from.unwrap_or("nowhere named"),
+        form.server
     );
     let _ = tx.try_send(form.code);
     Html("<!DOCTYPE html><title>YAPP</title><p>Done. You can go back to YAPP.")

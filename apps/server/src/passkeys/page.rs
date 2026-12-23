@@ -14,6 +14,7 @@ use base64::Engine as _;
 use sha2::Digest as _;
 use yapp_protocol::passkeys::HAND_BACK_PATH;
 
+use super::Site;
 use super::pages::View;
 use crate::invite_page::escape;
 
@@ -36,32 +37,37 @@ fn hash(text: &str) -> String {
     base64::engine::general_purpose::STANDARD.encode(sha2::Sha256::digest(text))
 }
 
-/// The page `view`, for as long as it lasts.
-pub(super) fn show(view: &View) -> Response {
+/// The page `view` of `site`, for as long as it lasts. It says which server it is, to the
+/// person and to the app: from the settings, never from the request.
+pub(super) fn show(view: &View, site: &Site) -> Response {
     let (kind, title, words) = match &view.adding_for {
         Some(username) => (
             "add",
             format!("Add a passkey for {} to YAPP", escape(username)),
-            "Continue only if you just pressed the button in YAPP. Your browser asks for \
-             your fingerprint, face, PIN or security key.",
+            "Continue only if you just pressed the button in YAPP and this is your server. \
+             Your browser asks for your fingerprint, face, PIN or security key.",
         ),
         None => (
             "sign-in",
             "Sign in to YAPP on this computer".to_owned(),
-            "Continue only if you just pressed the button in YAPP.",
+            "Continue only if you just pressed the button in YAPP and this is your server.",
         ),
     };
     let main = format!(
-        "<main data-kind=\"{kind}\" data-options=\"{options}\"><h1>{title}</h1><p>{words}</p>\
+        "<main data-kind=\"{kind}\" data-options=\"{options}\"><h1>{title}</h1>\
+         <p>Server: <strong>{host}</strong></p><p>{words}</p>\
          <button id=\"go\" hidden>Continue</button>\
          <p id=\"say\" role=\"status\"></p>\
          <noscript><p>This page needs JavaScript to reach your passkey. You can sign in \
          with your password in YAPP.</p></noscript>\
          <form id=\"back\" method=\"post\" action=\"http://127.0.0.1:{port}{HAND_BACK_PATH}\">\
+         <input type=\"hidden\" name=\"server\" value=\"{server}\">\
          <input type=\"hidden\" name=\"code\"></form></main>\
          <script>{SCRIPT}</script>",
         options = escape(&view.options),
         port = view.port,
+        host = escape(site.host()),
+        server = escape(site.origin()),
     );
     let csp = format!(
         "default-src 'none'; style-src 'sha256-{}'; script-src 'sha256-{}'; \

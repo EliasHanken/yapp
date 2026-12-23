@@ -267,8 +267,9 @@ pub async fn show(
     if let Err(wait) = limit_address(&state, &client) {
         return page::too_many(wait.0);
     }
-    match state.passkey_pages.view(&name) {
-        Some(view) => page::show(&view),
+    let site = state.config.passkeys.as_ref();
+    match site.zip(state.passkey_pages.view(&name)) {
+        Some((site, view)) => page::show(&view, site),
         None => page::gone(),
     }
 }

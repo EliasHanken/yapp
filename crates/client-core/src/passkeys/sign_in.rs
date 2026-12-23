@@ -61,7 +61,7 @@ impl ClientHandle {
     pub async fn start_passkey_sign_in(config: ClientConfig) -> Result<PasskeySignIn> {
         check_origin(&config.server_origin)?;
         let http = http_client(&config)?;
-        let listener = Listener::open().await?;
+        let listener = Listener::open(&config.server_origin).await?;
         let made: PasskeyPageResponse = api::post(
             &http.client,
             &config.server_origin,
@@ -70,7 +70,7 @@ impl ClientHandle {
         )
         .await?;
         Ok(PasskeySignIn {
-            page: PasskeyPage::new(made, listener)?,
+            page: PasskeyPage::new(made, &config.server_origin, listener)?,
             config,
             http,
         })

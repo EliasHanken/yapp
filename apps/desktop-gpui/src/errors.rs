@@ -47,6 +47,10 @@ pub fn user_message(e: &ClientError, server: &str) -> String {
         ClientError::ServerOutdated => {
             "The server doesn't support this yet. Is it running the latest version?".into()
         }
+        ClientError::PasskeysElsewhere(at) => format!(
+            "Passkeys here work at {}. Sign in there to use them.",
+            crate::root::host_of(at)
+        ),
         other => sentence(&other.to_string()),
     }
 }
@@ -134,6 +138,10 @@ mod tests {
                 "Couldn't verify the certificate of http://127.0.0.1:7171, so YAPP didn't \
                  connect. If you run this server, check its certificate is valid for this \
                  address.",
+            ),
+            (
+                ClientError::PasskeysElsewhere("https://chat.example.org".parse().unwrap()),
+                "Passkeys here work at chat.example.org. Sign in there to use them.",
             ),
             (
                 ClientError::UnsupportedOrigin("a server address starts with https://".into()),

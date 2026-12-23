@@ -27,6 +27,7 @@ use std::time::Duration;
 use reqwest::Method;
 use time::OffsetDateTime;
 use tokio::time::Instant;
+use url::Url;
 use yapp_domain::{DisplayName, DisplayNameError, PasskeyId};
 use yapp_protocol::http::ErrorCode;
 use yapp_protocol::passkeys::{
@@ -178,11 +179,11 @@ pub struct PasskeyPage {
 }
 
 impl PasskeyPage {
-    /// The page the server made for `listener`.
-    fn new(made: PasskeyPageResponse, listener: Listener) -> Result<PasskeyPage> {
+    /// The page `server` made for `listener`.
+    fn new(made: PasskeyPageResponse, server: &Url, listener: Listener) -> Result<PasskeyPage> {
         let lasts = Duration::from_secs(made.expires_in_s.min(PAGE_SECONDS));
         Ok(PasskeyPage {
-            address: listener.way_to(page_to_open(made.url)?),
+            address: listener.way_to(page_to_open(made.url, server)?),
             listener,
             until: Instant::now() + lasts + GRACE,
         })
@@ -203,8 +204,10 @@ impl std::fmt::Debug for PasskeyPage {
 
 /// `address` if it's one to open for a passkey: https, or this computer's own. Browsers
 /// give passkeys to nothing else, and a server mustn't have the app open what it likes.
-fn page_to_open(address: String) -> Result<String> {
-    let opens = url::Url::parse(&address).is_ok_and(|url| {
+/// Nor is it opened at another address than `server`'s, where its code would be dropped
+/// ([`hand_back`]): the person hears where to go before their passkey is asked for.
+fn page_to_open(address: String, server: &Url) -> Result<String> {
+    let opens = |url: &Url| {
         let local = match url.host() {
             Some(url::Host::Domain(name)) => name == "localhost",
             Some(url::Host::Ipv4(ip)) => ip.is_loopback(),
@@ -213,12 +216,17 @@ fn page_to_open(address: String) -> Result<String> {
         };
         let plain = url.username().is_empty() && url.password().is_none();
         plain && (url.scheme() == "https" || (url.scheme() == "http" && local))
-    });
-    match opens {
-        true => Ok(address),
-        false => Err(ClientError::Server(
+    };
+    match Url::parse(&address).ok().filter(opens) {
+        None => Err(ClientError::Server(
             "it gave an address that can't be opened".into(),
         )),
+        Some(url) if url.origin() != server.origin() => Err(ClientError::PasskeysElsewhere(
+            // Only where: the rest is the page's secret.
+            url.join("/")
+                .map_err(|e| ClientError::Server(e.to_string()))?,
+        )),
+        Some(_) => Ok(address),
     }
 }
 
@@ -296,7 +304,8 @@ impl ClientHandle {
     ) -> Result<PasskeyPage> {
         self.need_passkeys()?;
         let code = code.map(crate::two_factor::checked_code).transpose()?;
-        let listener = Listener::open().await?;
+        let server = self.shared.api.base();
+        let listener = Listener::open(server).await?;
         let req = AddPasskeyRequest {
             password: password.to_owned(),
             code,
@@ -308,7 +317,7 @@ impl ClientHandle {
             .ask_json(Method::POST, "/v1/account/passkeys/pages", &req)
             .await
             .map_err(refusal)?;
-        PasskeyPage::new(made, listener)
+        PasskeyPage::new(made, server, listener)
     }
 
     /// Wait for the page to hand back, and add the passkey. Dropping this stops waiting.
@@ -403,8 +412,10 @@ mod tests {
             "http://localhost:7411/passkeys/abc",
             "http://127.0.0.1:7411/passkeys/abc",
         ] {
-            assert_eq!(page_to_open(opens.into()).unwrap(), opens);
+            let server = Url::parse(opens).unwrap().join("/").unwrap();
+            assert_eq!(page_to_open(opens.into(), &server).unwrap(), opens);
         }
+        let server = Url::parse("https://chat.example.org").unwrap();
         for not in [
             "http://chat.example.org/passkeys/abc",
             "file:///etc/hosts",
@@ -413,8 +424,25 @@ mod tests {
             "/passkeys/abc",
             "",
         ] {
-            assert!(page_to_open(not.into()).is_err(), "{not}");
+            let e = page_to_open(not.into(), &server).unwrap_err();
+            assert!(matches!(e, ClientError::Server(_)), "{not}: {e:?}");
         }
+    }
+
+    #[test]
+    fn a_page_at_another_address_isnt_opened_and_says_where() {
+        let old = Url::parse("https://old.example.org").unwrap();
+        let page = "https://chat.example.org/passkeys/abc?a#b";
+        let e = page_to_open(page.into(), &old).unwrap_err();
+        let said = "passkeys here work at https://chat.example.org; sign in there to use them";
+        assert_eq!(e.to_string(), said);
+        let ClientError::PasskeysElsewhere(at) = e else {
+            panic!("{e:?}");
+        };
+        assert_eq!(at.as_str(), "https://chat.example.org/", "not the page");
+        let local = "http://localhost:7171/passkeys/abc";
+        let here = Url::parse("http://127.0.0.1:7171").unwrap();
+        assert!(page_to_open(local.into(), &here).is_err());
     }
 
     #[test]

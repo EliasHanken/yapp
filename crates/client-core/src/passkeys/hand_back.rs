@@ -8,6 +8,10 @@
 //! secret its page was started with. So every code is tried, a refused one ends nothing,
 //! and the browser is told what came of it.
 //!
+//! A code is worth something only to the server that gave it, so it goes to no other: the
+//! page says whose it is, and one that isn't the server's this app is connected to, or
+//! doesn't say, is dropped here.
+//!
 //! Where opening an address puts it on a command line that other people on the computer
 //! can read (Linux), the page's own address isn't opened: whoever has it could answer in
 //! the person's place. A [`Door`] here is, which sends on only the person's own programs.
@@ -25,6 +29,7 @@ use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{Semaphore, mpsc, oneshot};
 use tokio::task::AbortHandle;
 use tokio::time::{Instant, timeout, timeout_at};
+use url::Url;
 use yapp_protocol::http::ErrorCode;
 use yapp_protocol::passkeys::{FinishPasskeyRequest, HAND_BACK_PATH, HandBack};
 
@@ -41,6 +46,9 @@ const PATIENCE: Duration = Duration::from_secs(10);
 const MAX_REQUEST: usize = 64 * 1024;
 /// The longest code tried; the server's are 43 characters.
 const MAX_CODE: usize = 128;
+
+/// The longest address a page may say it's from: a full-length name, and room.
+const MAX_SERVER: usize = 300;
 
 /// What waiting too long says.
 const TOO_LATE: &str = "Nothing came back from your browser in time. Try again.";
@@ -59,6 +67,8 @@ struct Door {
 
 /// Listening for one page. Dropped, it stops.
 pub(super) struct Listener {
+    /// The server the page is asked of: the only one a code goes to.
+    server: url::Origin,
     /// Never sent before a code came, and never logged.
     secret: String,
     port: u16,
@@ -67,9 +77,17 @@ pub(super) struct Listener {
     accepting: AbortHandle,
 }
 
-/// A code that came, and where to say whether it worked.
-struct Handed {
+/// What a page hands back.
+#[derive(Debug, PartialEq, Eq)]
+struct Form {
     code: String,
+    /// The server that gave the code, as its page has it.
+    server: String,
+}
+
+/// A form that came, and where to say whether its code worked.
+struct Handed {
+    form: Form,
     worked: oneshot::Sender<bool>,
 }
 
@@ -80,14 +98,15 @@ impl Drop for Listener {
 }
 
 impl Listener {
-    /// Listen on a free port of 127.0.0.1, with a new secret.
-    pub(super) async fn open() -> Result<Listener> {
+    /// Listen on a free port of 127.0.0.1 for a page of `server`'s, with a new secret.
+    pub(super) async fn open(server: &Url) -> Result<Listener> {
         let socket = TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).await?;
         let port = socket.local_addr()?.port();
         let (codes, handed) = mpsc::channel(1);
         let door = Arc::new(OnceLock::new());
         let accepting = tokio::spawn(accept(socket, codes, door.clone())).abort_handle();
         Ok(Listener {
+            server: server.origin(),
             secret: new_secret()?,
             port,
             codes: handed,
@@ -120,8 +139,8 @@ impl Listener {
         format!("http://127.0.0.1:{}{DOOR_PATH}", self.port)
     }
 
-    /// Try each code that comes with `finish`, until one works, something else goes
-    /// wrong, or `until`.
+    /// Try each code of this server's that comes with `finish`, until one works,
+    /// something else goes wrong, or `until`.
     pub(super) async fn finish_with<T, F>(
         mut self,
         until: Instant,
@@ -134,8 +153,13 @@ impl Listener {
             let Ok(Some(handed)) = timeout_at(until, self.codes.recv()).await else {
                 return Err(ClientError::Refused(TOO_LATE.into()));
             };
+            if !names(&handed.form.server, &self.server) {
+                tracing::debug!("a passkey code of another server's, dropped");
+                let _ = handed.worked.send(false);
+                continue;
+            }
             let done = finish(FinishPasskeyRequest {
-                code: handed.code,
+                code: handed.form.code,
                 secret: self.secret.clone(),
             })
             .await;
@@ -151,6 +175,19 @@ impl Listener {
         }
         Err(ClientError::Refused(TOO_MANY.into()))
     }
+}
+
+/// Whether `address` is `server`'s: only an address, and the same scheme, host and port
+/// however they're written.
+fn names(address: &str, server: &url::Origin) -> bool {
+    Url::parse(address).is_ok_and(|url| {
+        let bare = url.username().is_empty()
+            && url.password().is_none()
+            && url.path() == "/"
+            && url.query().is_none()
+            && url.fragment().is_none();
+        bare && url.origin() == *server
+    })
 }
 
 /// 32 bytes from the system's random source, as text.
@@ -211,7 +248,7 @@ async fn hear(
             ),
             None => nothing,
         },
-        Request::Code(code) => match worked(code, &codes).await {
+        Request::HandBack(form) => match worked(form, &codes).await {
             true => ("200 OK", "Done. You can go back to YAPP."),
             false => (
                 "400 Bad Request",
@@ -225,10 +262,10 @@ async fn hear(
     stream.shutdown().await
 }
 
-/// Pass `code` on and wait for what came of it. Nobody waiting any more is a no.
-async fn worked(code: String, codes: &mpsc::Sender<Handed>) -> bool {
+/// Pass `form` on and wait for what came of it. Nobody waiting any more is a no.
+async fn worked(form: Form, codes: &mpsc::Sender<Handed>) -> bool {
     let (worked, said) = oneshot::channel();
-    codes.send(Handed { code, worked }).await.is_ok() && said.await.unwrap_or(false)
+    codes.send(Handed { form, worked }).await.is_ok() && said.await.unwrap_or(false)
 }
 
 /// To `page`, an address that was parsed: nothing in it ends a header.
@@ -257,8 +294,8 @@ fn answer(status: &str, words: &str) -> String {
 /// What a request here is.
 #[derive(Debug, PartialEq, Eq)]
 enum Request {
-    /// A page handing back this code.
-    Code(String),
+    /// A page handing back.
+    HandBack(Form),
     /// The way to the page.
     Door,
     /// Some other address or method, such as a browser asking for an icon.
@@ -300,16 +337,36 @@ fn parse(read: &[u8]) -> Option<Request> {
         return Some(Request::Broken);
     };
     let form = read[end + 4..].get(..length)?;
-    let code = url::form_urlencoded::parse(form)
-        .find(|(name, _)| name == "code")
-        .map(|(_, code)| code.into_owned())
-        .filter(|code| (1..=MAX_CODE).contains(&code.len()));
-    Some(code.map_or(Request::Broken, Request::Code))
+    let field = |wanted: &str, longest: usize| {
+        url::form_urlencoded::parse(form)
+            .find(|(name, _)| name == wanted)
+            .map(|(_, value)| value.into_owned())
+            .filter(|value| (1..=longest).contains(&value.len()))
+    };
+    let form = field("code", MAX_CODE).zip(field("server", MAX_SERVER));
+    Some(form.map_or(Request::Broken, |(code, server)| {
+        Request::HandBack(Form { code, server })
+    }))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const SERVER: &str = "https://chat.example.org";
+
+    async fn open() -> Listener {
+        Listener::open(&Url::parse(SERVER).unwrap()).await.unwrap()
+    }
+
+    /// Post `body` to `port` as a page does. The answer.
+    async fn post(port: u16, body: &str) -> String {
+        let mut to = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+        to.write_all(form(body).as_bytes()).await.unwrap();
+        let mut said = String::new();
+        to.read_to_string(&mut said).await.unwrap();
+        said
+    }
 
     fn form(body: &str) -> String {
         format!(
@@ -321,11 +378,15 @@ mod tests {
 
     #[test]
     fn a_pages_form_is_read_once_all_of_it_came() {
-        let whole = form("code=a-b_c");
+        let whole = form("server=https%3A%2F%2Fchat.example.org&code=a-b_c");
         for some in 0..whole.len() {
             assert_eq!(parse(&whole.as_bytes()[..some]), None, "{some}");
         }
-        assert_eq!(parse(whole.as_bytes()), Some(Request::Code("a-b_c".into())));
+        let read = Form {
+            code: "a-b_c".into(),
+            server: "https://chat.example.org".into(),
+        };
+        assert_eq!(parse(whole.as_bytes()), Some(Request::HandBack(read)));
     }
 
     #[test]
@@ -333,9 +394,13 @@ mod tests {
         let long = "x".repeat(MAX_CODE + 1);
         for broken in [
             form(""),
-            form("code="),
+            form("code=&server=a"),
+            form("code=a"),
+            form("code=a&server="),
+            form("server=a"),
             form("other=1"),
-            form(&format!("code={long}")),
+            form(&format!("server=a&code={long}")),
+            form(&format!("code=a&server={}", "x".repeat(MAX_SERVER + 1))),
             "POST /passkey HTTP/1.1\r\n\r\ncode=a".into(),
             "POST /passkey HTTP/1.1\r\nContent-Length: 99999999\r\n\r\n".into(),
         ] {
@@ -354,6 +419,43 @@ mod tests {
             );
         }
         assert_eq!(parse(b"POST \xff\r\n\r\n"), Some(Request::Broken));
+    }
+
+    #[test]
+    fn a_page_is_the_servers_however_its_address_is_written() {
+        let at = |address: &str| Url::parse(address).unwrap().origin();
+        let server = at("https://chat.example.org");
+        for same in [
+            "https://chat.example.org",
+            "https://chat.example.org/",
+            "https://Chat.Example.ORG:443",
+        ] {
+            assert!(names(same, &server), "{same}");
+            assert!(names("https://chat.example.org", &at(same)), "{same}");
+        }
+        for other in [
+            "http://chat.example.org",
+            "https://chat.example.org:8443",
+            "https://example.org",
+            "https://chat.example.org.",
+            "https://chat.example.org.example.com",
+            "https://chat.example.org@example.com",
+            "https://me@chat.example.org",
+            "https://chat.example.org/other",
+            "https://chat.example.org?a",
+            "https://chat.example.org#a",
+            "chat.example.org",
+            "null",
+            "",
+        ] {
+            assert!(!names(other, &server), "{other}");
+        }
+        assert!(!names(
+            "http://localhost:7171",
+            &at("http://127.0.0.1:7171")
+        ));
+        let nowhere = "data:text/plain,a";
+        assert!(!names(nowhere, &at(nowhere)));
     }
 
     #[test]
@@ -381,7 +483,7 @@ mod tests {
             (true, (|_, _| true) as fn(SocketAddr, SocketAddr) -> bool),
             (false, |_, _| false),
         ] {
-            let listener = Listener::open().await.unwrap();
+            let listener = open().await;
             let port = listener.port;
             let door = format!("http://127.0.0.1:{port}/open");
             assert!(ask(&door).await.starts_with("HTTP/1.1 404"), "none yet");
@@ -405,7 +507,7 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn waiting_ends_by_itself() {
-        let listener = Listener::open().await.unwrap();
+        let listener = open().await;
         let until = Instant::now() + Duration::from_secs(300);
         let e = listener
             .finish_with(until, |_| async { Ok::<(), _>(()) })
@@ -417,14 +519,11 @@ mod tests {
 
     #[tokio::test]
     async fn strays_are_tried_only_so_often() {
-        let listener = Listener::open().await.unwrap();
+        let listener = open().await;
         let port = listener.port;
         let strays = tokio::spawn(async move {
             for _ in 0..TRIES {
-                let mut to = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
-                to.write_all(form("code=stray").as_bytes()).await.unwrap();
-                let mut said = String::new();
-                to.read_to_string(&mut said).await.unwrap();
+                let said = post(port, &format!("code=stray&server={SERVER}")).await;
                 assert!(said.starts_with("HTTP/1.1 400"), "{said}");
                 assert!(said.contains("didn't work"));
             }
@@ -436,5 +535,26 @@ mod tests {
             .unwrap_err();
         assert_eq!(e.to_string(), TOO_MANY);
         strays.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_code_goes_only_to_the_server_that_gave_it() {
+        let listener = open().await;
+        let port = listener.port;
+        let pages = tokio::spawn(async move {
+            for from in ["https://other.example.org", "http://chat.example.org"] {
+                let said = post(port, &format!("code=other&server={from}")).await;
+                assert!(said.contains("didn't work"), "{said}");
+            }
+            assert!(post(port, "code=other").await.contains("isn't from"));
+            post(port, &format!("code=ours&server={SERVER}/")).await
+        });
+        let until = Instant::now() + Duration::from_secs(60);
+        let sent = listener
+            .finish_with(until, |req| async move { Ok(req.code) })
+            .await
+            .unwrap();
+        assert_eq!(sent, "ours", "the first one that was sent on");
+        assert!(pages.await.unwrap().contains("go back to YAPP"));
     }
 }

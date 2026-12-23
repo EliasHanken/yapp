@@ -440,7 +440,9 @@ the server moves from `chat.example.org` to `chat.example.com`.
    still work.
 4. **[Lead]** From outside: `curl -sI https://chat.example.com/healthz` and the same on
    the old name both answer `200`. With passkeys on, `curl -s https://chat.example.com/v1/sign-in`
-   says `{"passkeys":true}`, and on the old name too. Then try an old invite link, a call from an app on the old
+   says `{"passkeys":true}`, and on the old name too. An app
+   on the old name still says where passkeys work: people sign in at the new name to add and
+   use them. Then try an old invite link, a call from an app on the old
    name, and its update check.
 5. **[Founder]** Keep publishing updates for the apps people have now **with the old
    address** (`YAPP_UPDATE_SOURCE=https://chat.example.org/desktop/`, into
