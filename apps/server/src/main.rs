@@ -12,7 +12,7 @@ use yapp_server::apps::developers::AppRegistration;
 use yapp_server::apps::official::OfficialBots;
 use yapp_server::client_addr::{PerAddressIpv6, TrustedProxies};
 use yapp_server::seed::{self, SeedOutcome};
-use yapp_server::{config, db, invites};
+use yapp_server::{config, db, invites, picture_notes};
 
 #[derive(Parser)]
 #[command(name = "yapp-server", version, about = "YAPP application server")]
@@ -296,6 +296,18 @@ enum AdminCommand {
     /// their password. Devices already signed in stay so, with a passkey too: Settings ›
     /// Devices in the app signs them out.
     PasskeysOff { username: String },
+    /// Take the hidden notes (place, time, camera) out of the profile pictures and banners
+    /// stored before the server did so itself. Needed once; safe to stop and run again. A
+    /// cleaned picture gets a new id, which apps hear of when they next connect: run it
+    /// just before a restart, as the server's own user (docs/self-hosting.md).
+    CleanPictures {
+        /// The server's own --data-dir.
+        #[arg(long, env = "YAPP_DATA_DIR", default_value = "yapp-data")]
+        data_dir: PathBuf,
+        /// Only count the pictures that have notes; change nothing.
+        #[arg(long)]
+        look_only: bool,
+    },
     /// Create an invite and print its link.
     Invite {
         /// Workspace that people who use the invite join: its id, or its name if no
@@ -554,6 +566,37 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
             match outcome {
                 SeedOutcome::Seeded => println!("seeded"),
                 SeedOutcome::AlreadySeeded => println!("already seeded"),
+            }
+            Ok(())
+        }
+        Command::Admin {
+            command:
+                AdminCommand::CleanPictures {
+                    data_dir,
+                    look_only,
+                },
+        } => {
+            let objects = data_dir.join("objects");
+            anyhow::ensure!(
+                objects.is_dir(),
+                "{} isn't there: is this the server's data folder?",
+                objects.display()
+            );
+            anyhow::ensure!(
+                look_only || picture_notes::are_ours(&objects)?,
+                "run this as the user the server runs as, who owns {}",
+                objects.display()
+            );
+            let pool = db::connect(&url, 2).await?;
+            let store = yapp_server::storage::ObjectStore::local(objects);
+            let tally = picture_notes::clean_stored(&pool, &store, look_only).await?;
+            let what = if look_only { "have notes" } else { "cleaned" };
+            println!("{} {what}, {} had none", tally.cleaned, tally.clean);
+            if tally.gone > 0 {
+                println!("{} changed by their owners meanwhile", tally.gone);
+            }
+            for (id, why) in &tally.left {
+                println!("left as it is: {id} ({why})");
             }
             Ok(())
         }

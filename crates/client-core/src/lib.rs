@@ -50,6 +50,7 @@ mod notification_prefs;
 pub mod passkeys;
 pub mod paths;
 mod peace;
+mod picture_notes;
 mod pictures;
 pub mod polls;
 mod presence;
@@ -102,6 +103,7 @@ pub use inbox::{Inbox, InboxAbout, InboxKey, InboxPlace, InboxPlaceKind, InboxRo
 pub use input_sensitivity::{InputSensitivity, THRESHOLD_MAX_DB, THRESHOLD_MIN_DB};
 pub use left_at::LeftAt;
 pub use notification_prefs::NotificationPrefs;
+pub use picture_notes::StuckNotes;
 pub use pictures::{Picture, PictureHold, PictureSent, PictureTo};
 pub use profiles::ProfileImage;
 pub use recovery_codes::RecoveryCodes;

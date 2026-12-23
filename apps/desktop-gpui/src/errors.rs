@@ -44,6 +44,11 @@ pub fn user_message(e: &ClientError, server: &str) -> String {
         ClientError::NameTaken => "A channel with that name already exists.".into(),
         ClientError::NotFound => "That's gone, or you're no longer a member.".into(),
         ClientError::InvalidName(why) | ClientError::Refused(why) => sentence(why),
+        ClientError::NotesStay { names } => format!(
+            "YAPP couldn't take the hidden notes, such as where it was taken, out of {}, so it \
+             wasn't sent. Save it as a new JPEG or PNG and try that.",
+            names.join(", ")
+        ),
         ClientError::ServerOutdated => {
             "The server doesn't support this yet. Is it running the latest version?".into()
         }
