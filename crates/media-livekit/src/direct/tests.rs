@@ -657,6 +657,26 @@ async fn anything_but_a_beat_ends_the_connection() {
     call.end();
 }
 
+/// While the room connects again nobody can be begun with, so whatever they send then is
+/// refused: that mustn't cost the connection that works.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_try_that_is_refused_leaves_the_connection_there_is() {
+    let mut call = Call::connected().await;
+    call.bob.listen(TRY, true);
+    call.plays(Way::Direct).await;
+    call.bob.reconnecting();
+    let another = DirectTry(2);
+    let refused = call.bob.answer(another, "ada", "anything".into()).await;
+    assert!(refused.is_err());
+    assert!(call.bob.offer(another, "ada").await.is_err());
+    call.plays(Way::Direct).await;
+    while let Ok(news) = call.bob_news.try_recv() {
+        let over = matches!(news, CallEvent::Direct(_, DirectNews::Over));
+        assert!(!over, "it goes on");
+    }
+    call.end();
+}
+
 /// An answer that names a codec nobody offered would have us send it: uncompressed sound,
 /// also while muted.
 #[tokio::test(flavor = "multi_thread")]
@@ -678,4 +698,80 @@ async fn an_answer_with_a_codec_nobody_offered_is_refused() {
         assert!(call.ada.accept(TRY, answer).await.is_err(), "{codec}");
     }
     call.end();
+}
+
+/// The app says nobody hears you then, which has to be true.
+#[tokio::test(flavor = "multi_thread")]
+async fn while_your_microphone_is_out_of_the_room_you_arent_heard_directly() {
+    let call = Call::connected().await;
+    call.bob.listen(TRY, true);
+    call.plays(Way::Direct).await;
+    call.ada.in_the_room(false);
+    call.is_silent().await;
+    // Unmuting doesn't change that.
+    call.ada.send(false);
+    call.ada.send(true);
+    call.is_silent().await;
+    call.ada.in_the_room(true);
+    call.plays(Way::Direct).await;
+    call.end();
+}
+
+/// The room's events may still come in as the call ends.
+#[tokio::test(flavor = "multi_thread")]
+async fn once_the_call_is_over_nothing_begins_any_more() {
+    let call = Call::connected().await;
+    call.ada.stop();
+    call.ada.may_speak(true);
+    call.ada.in_the_room(true);
+    call.ada.send(true);
+    assert!(!call.ada.sends());
+    assert!(call.ada.offer(DirectTry(2), "bob").await.is_err());
+    call.end();
+}
+
+/// Whoever was removed, or left, gets nothing more of you, not even for the moment a
+/// connection that ends is kept.
+#[tokio::test(flavor = "multi_thread")]
+async fn who_left_gets_no_more_of_your_voice() {
+    // Closed just before, or not.
+    for closed in [false, true] {
+        let call = Call::connected().await;
+        let path = call.ada.lock().current.as_ref().unwrap().path.clone();
+        assert!(path.ours().is_enabled());
+        if closed {
+            call.ada.close();
+        }
+        call.ada.left("bob");
+        assert!(!path.ours().is_enabled(), "closed before: {closed}");
+        call.ada.send(true);
+        assert!(!path.ours().is_enabled(), "closed before: {closed}");
+        drop(path);
+        call.end();
+    }
+}
+
+static CHAINS_SET: AtomicU8 = AtomicU8::new(0);
+
+/// A track gets processing of its own as the connection takes its description, and that
+/// goes for the microphone as a whole: it's set right then, and not once all addresses
+/// are found, which can take two seconds.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_noise_settings_hold_from_the_start_of_a_try() {
+    let microphone = NativeAudioSource::new(AudioSourceOptions::default(), SAMPLE_RATE, 1, 100);
+    let (mut beside, _news) = beside(&microphone);
+    beside.set_chain = Some(|_, _| {
+        CHAINS_SET.fetch_add(1, Ordering::SeqCst);
+    });
+    let ada = Direct::new(beside);
+    ada.joined("bob");
+    ada.set_chain(Chain {
+        webrtc_noise_suppression: false,
+        webrtc_gain_control: false,
+        ml: false,
+    });
+    ada.offer(TRY, "bob").await.unwrap();
+    let set = CHAINS_SET.load(Ordering::SeqCst);
+    assert_eq!(set, 3, "as it's made, described, and done");
+    ada.stop();
 }

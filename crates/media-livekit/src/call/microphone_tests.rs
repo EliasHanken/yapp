@@ -205,6 +205,22 @@ async fn a_microphone_a_reconnect_lost_comes_back_by_itself() {
     heard.over().await;
 }
 
+/// Nobody hears you then, says the app: nor does who is connected directly.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_lost_microphone_isnt_sent_directly_either() {
+    let Some(mut heard) = heard().await else {
+        return;
+    };
+    let direct = heard.you.call.direct.clone();
+    assert!(direct.sends());
+    heard.reconnect_without_it().await;
+    heard.said_until(MicrophoneState::GettingBack).await;
+    assert!(!direct.sends(), "while it's brought back");
+    heard.said_until(MicrophoneState::InTheCall).await;
+    assert!(direct.sends(), "back");
+    heard.over().await;
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_muted_microphone_a_reconnect_lost_comes_back_muted() {
     let Some(mut heard) = heard().await else {

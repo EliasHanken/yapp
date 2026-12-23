@@ -161,8 +161,6 @@ impl LiveKitCall {
         };
         let devices_opened = devices.is_some().then(|| started.elapsed());
         let track = LocalAudioTrack::create_audio_track("microphone", source);
-        // Muted before it is published, so a muted join never sends a sound.
-        let microphone = Microphone::new(track.clone(), controls.send);
         let own_volumes = Arc::new(OwnVolumes::new(controls.deafened));
         // Headless: libwebrtc processes nothing; there is nothing to set.
         let set_track_chain = devices.is_some().then_some(set_chain as SetTrackChain);
@@ -178,6 +176,13 @@ impl LiveKitCall {
         direct.send(controls.send);
         direct.deafen(controls.deafened);
         direct.may_speak(pass.microphone);
+        direct.in_the_room(pass.microphone);
+        // Muted before it is published, so a muted join never sends a sound.
+        let microphone = {
+            let direct = direct.clone();
+            let in_the_room = Arc::new(move |there| direct.in_the_room(there));
+            Microphone::new(track.clone(), controls.send, in_the_room)
+        };
         let set_chain: SetChain = if devices.is_some() {
             let (microphone, direct) = (microphone.clone(), direct.clone());
             Box::new(move |chain| {
@@ -297,14 +302,15 @@ impl LiveKitCall {
     }
 
     fn stop_tasks(&self) {
+        // First: they'd still tell it what happens in the room.
+        self.follower.abort();
+        self.keeper.abort();
         self.direct.stop();
         self.sharer.drop_share();
         if let Some(camera) = &self.camera {
             camera.drop_camera();
         }
         self.watchers.clear();
-        self.follower.abort();
-        self.keeper.abort();
         self.meter.abort();
         self.noise_watch.abort();
         for task in [&self.mouth, &self.watcher].into_iter().flatten() {

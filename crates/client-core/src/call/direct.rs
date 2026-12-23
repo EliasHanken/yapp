@@ -58,7 +58,9 @@ pub enum DirectNews {
 /// go back to, playing silently.
 pub trait DirectWay: Send + Sync {
     /// Begin `the_try` with `identity`, the media server's name for the other person, in
-    /// place of any before it, and give back what to send them. It holds this device's
+    /// place of any before it, and give back what to send them. The one before ends then,
+    /// with no news of its own: from here on there's only news of this one. If this one
+    /// can't begin, the one before goes on as it was. It holds this device's
     /// network addresses: only for someone who may have them. Waits a while for someone who
     /// isn't in the room yet. Dropped before it's done, it comes to nothing once
     /// [`DirectWay::close`] is called.

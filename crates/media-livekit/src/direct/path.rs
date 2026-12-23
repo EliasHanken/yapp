@@ -157,8 +157,9 @@ impl Path {
         })
     }
 
-    /// What to send them, to begin.
-    pub(super) async fn offer(&self) -> Result<String, CallError> {
+    /// What to send them, to begin. `described` is called once this side's part stands, and
+    /// its addresses are still to be found.
+    pub(super) async fn offer(&self, described: impl FnOnce()) -> Result<String, CallError> {
         // Not the default, which would make it send only.
         let both_ways = OfferOptions {
             offer_to_receive_audio: None,
@@ -167,7 +168,7 @@ impl Path {
         };
         let offer = (self.peer.create_offer(both_ways).await)
             .map_err(|_| failed("it couldn't make an offer"))?;
-        self.describe(offer).await
+        self.describe(offer, described).await
     }
 
     /// What to send back for `offer`, whose addresses count towards `theirs`.
@@ -175,11 +176,12 @@ impl Path {
         &self,
         offer: &str,
         theirs: &Mutex<Addresses>,
+        described: impl FnOnce(),
     ) -> Result<String, CallError> {
         self.take(offer, SdpType::Offer, theirs).await?;
         let answer = (self.peer.create_answer(AnswerOptions::default()).await)
             .map_err(|_| failed("it couldn't answer"))?;
-        let answer = self.describe(answer).await?;
+        let answer = self.describe(answer, described).await?;
         self.limit_bitrate();
         Ok(answer)
     }
@@ -211,12 +213,17 @@ impl Path {
     }
 
     /// Finds this device's addresses, and says it all in one.
-    async fn describe(&self, description: SessionDescription) -> Result<String, CallError> {
+    async fn describe(
+        &self,
+        description: SessionDescription,
+        described: impl FnOnce(),
+    ) -> Result<String, CallError> {
         let text = description.to_string();
         let found = lock(&self.found).take();
         let mut found = found.ok_or_else(|| failed("it's described already"))?;
         (self.peer.set_local_description(description).await)
             .map_err(|_| failed("it doesn't take its own description"))?;
+        described();
         let mut candidates = Vec::new();
         let all = async {
             while let Some(Some(candidate)) = found.recv().await {

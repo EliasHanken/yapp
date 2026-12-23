@@ -601,6 +601,18 @@ and when to look again:
    reconnects it can't say who is, so a new try is refused then. *Weak spot:* client-core
    has to try again afterwards.
 
+9. **A try that can't begin leaves the connection there is as it was**; one that begins ends
+   the one before without news of its own. *Weak spot:* client-core still closes the one it
+   has when the other side offers anew, as they have given up theirs by then.
+10. **You close, and your voice goes on for 100 ms**, so they can change to the relay's copy
+    without a gap; someone who left or was removed gets silence at once. *Weak spot:* a
+    block closes too, so it has those 100 ms; the relay's copy goes to them until the server
+    has ended the call, which is no sooner.
+11. **What they send is held to a shape line by line**, stricter than libwebrtc's parser, so
+    it has nothing of theirs to log. *Weak spot:* a later libwebrtc that writes a line
+    differently is refused, and that call stays on the relay; the tests with a real
+    description show it when it's updated.
+
 **What slice 7b must know:** the engine never goes direct by itself. It says
 `DirectNews::Works`, `Quiet` (back on the relay already) or `Over`; client-core decides
 when to `listen`, and how long to wait after a `Quiet`.

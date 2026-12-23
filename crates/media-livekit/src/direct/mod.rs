@@ -121,6 +121,10 @@ struct State {
     deafened: bool,
     /// The media server lets you speak.
     may_speak: bool,
+    /// Your microphone is in its room.
+    in_the_room: bool,
+    /// The call is over.
+    stopped: bool,
     /// The room is connecting again: who isn't in it now may still be.
     reconnecting: bool,
     /// How often it did.
@@ -131,8 +135,8 @@ struct State {
     /// device's addresses.
     present: HashSet<String>,
     current: Option<Live>,
-    /// Each connection that still sends, the ones that are ending too.
-    sending_on: Vec<Weak<Path>>,
+    /// Each connection that still sends, the ones that are ending too, and to whom.
+    sending_on: Vec<(String, Weak<Path>)>,
 }
 
 /// Someone who is in the call, or was.
@@ -179,6 +183,8 @@ impl Direct {
                 sending: false,
                 deafened: false,
                 may_speak: true,
+                in_the_room: true,
+                stopped: false,
                 reconnecting: false,
                 outages: 0,
                 chain: None,
@@ -194,12 +200,30 @@ impl Direct {
     pub(crate) fn send(&self, send: bool) {
         let mut state = self.lock();
         state.sending = send;
-        let send = send && state.may_speak;
+        self.carry_out_sending(&mut state);
+    }
+
+    fn carry_out_sending(&self, state: &mut State) {
+        let send = state.sends();
         state.each_sending(|path| path.send(send));
         if send {
             // Unmuting may put libwebrtc's own processing back to what a track began with.
-            self.carry_out_chain(&mut state);
+            self.carry_out_chain(state);
         }
+    }
+
+    /// Your microphone is in the media server's room, or out of it: then the app says that
+    /// nobody hears you, and nobody does.
+    pub(crate) fn in_the_room(&self, there: bool) {
+        let mut state = self.lock();
+        state.in_the_room = there;
+        self.carry_out_sending(&mut state);
+    }
+
+    /// Whether your voice goes out directly, if there is a connection.
+    #[cfg(test)]
+    pub(crate) fn sends(&self) -> bool {
+        self.lock().sends()
     }
 
     /// Plays what comes directly, or not.
@@ -350,31 +374,33 @@ impl Direct {
     pub(crate) fn may_speak(&self, may: bool) {
         let mut state = self.lock();
         state.may_speak = may;
+        self.carry_out_sending(&mut state);
         if !may {
-            state.each_sending(|path| path.send(false));
             self.over(&mut state);
         }
     }
 
-    /// The call is over, and this with it, without a wait.
+    /// The call is over, and this with it, for good and without a wait.
     pub(crate) fn stop(&self) {
         let mut state = self.lock();
-        state.may_speak = false;
+        state.stopped = true;
+        self.carry_out_sending(&mut state);
         if let Some(live) = state.current.take() {
             live.watch.abort();
             live.path.say_leaving();
         }
     }
 
-    /// Makes `the_try`'s connection with `identity`, in place of any before it.
+    /// Makes `the_try`'s connection with `identity`, in place of any before it. If it can't,
+    /// the one before stays as it is.
     fn begin(
         &self,
         the_try: DirectTry,
         identity: &str,
     ) -> Result<(Arc<Path>, Arc<Mutex<Addresses>>), CallError> {
         let mut state = self.lock();
-        if let Some(before) = state.current.take() {
-            before.end();
+        if state.stopped {
+            return Err(CallError::Direct("the call is over".into()));
         }
         if !state.may_speak {
             return Err(CallError::Direct("you may not speak here".into()));
@@ -382,7 +408,7 @@ impl Direct {
         if !state.has(identity) {
             return Err(not_here());
         }
-        let deafened = state.deafened;
+        let (deafened, sends) = (state.deafened, state.sends());
         let person = state.people.entry(identity.to_owned()).or_default();
         // Not heard until their microphone is in the room.
         person.hush(deafened);
@@ -396,9 +422,13 @@ impl Direct {
             let hear = route.ear(Way::Direct, unless_silent(audible, hear));
             (identity.to_owned(), hear)
         });
-        let path = Path::new(self.0.call.source.clone(), state.sending, gate, ear)?;
+        let path = Path::new(self.0.call.source.clone(), sends, gate, ear)?;
         let path = Arc::new(path);
-        state.sending_on.push(Arc::downgrade(&path));
+        if let Some(before) = state.current.take() {
+            before.end();
+        }
+        let sending_to = (identity.to_owned(), Arc::downgrade(&path));
+        state.sending_on.push(sending_to);
         self.carry_out_chain(&mut state);
         let watch = tokio::spawn(self.clone().watch(the_try, path.clone(), route.clone()));
         state.current = Some(Live {
@@ -410,6 +440,11 @@ impl Direct {
             watch,
         });
         Ok((path, addresses))
+    }
+
+    /// The microphone's track is only now part of a connection, with processing of its own.
+    fn described(&self) {
+        self.carry_out_chain(&mut self.lock());
     }
 
     /// Passes on how a step of `the_try` went. One that failed ends it, and one that was
@@ -425,7 +460,7 @@ impl Direct {
             false => Err(not_here()),
         };
         match &step {
-            // The track is only now part of the connection, with processing of its own.
+            // Their part may have changed it again.
             Ok(_) => self.carry_out_chain(&mut state),
             Err(_) => state.current.take().into_iter().for_each(Live::end),
         }
@@ -516,8 +551,10 @@ impl Direct {
         }
     }
 
-    /// Ends the current connection if it's with `identity`.
+    /// Ends the current connection if it's with `identity`. They may have been removed: no
+    /// connection sends them your voice from here on, one that is ending already included.
     fn over_with(&self, state: &mut State, identity: &str) {
+        state.silence(identity);
         if state
             .current
             .as_ref()
@@ -549,7 +586,7 @@ impl DirectWay for Direct {
         Box::pin(async move {
             direct.arrival(&identity).await;
             let (path, _) = direct.begin(the_try, &identity)?;
-            let offer = path.offer().await;
+            let offer = path.offer(|| direct.described()).await;
             direct.stepped(the_try, offer)
         })
     }
@@ -564,7 +601,8 @@ impl DirectWay for Direct {
         Box::pin(async move {
             direct.arrival(&identity).await;
             let (path, addresses) = direct.begin(the_try, &identity)?;
-            let answer = path.answer(&offer, &addresses).await;
+            let described = || direct.described();
+            let answer = path.answer(&offer, &addresses, described).await;
             direct.stepped(the_try, answer)
         })
     }
@@ -645,13 +683,30 @@ impl State {
         !self.reconnecting && self.present.contains(identity)
     }
 
+    /// Whether your voice goes out.
+    fn sends(&self) -> bool {
+        self.sending && self.may_speak && self.in_the_room && !self.stopped
+    }
+
+    /// Nothing of you goes to `identity` any more, for good.
+    fn silence(&mut self, identity: &str) {
+        self.sending_on.retain(|(to, path)| {
+            if to == identity
+                && let Some(path) = path.upgrade()
+            {
+                path.send(false);
+            }
+            to != identity
+        });
+    }
+
     /// The connection, if it's still that of `the_try`.
     fn live(&mut self, the_try: DirectTry) -> Option<&mut Live> {
         self.current.as_mut().filter(|live| live.the_try == the_try)
     }
 
     fn each_sending(&mut self, f: impl Fn(&Path)) {
-        self.sending_on.retain(|path| {
+        self.sending_on.retain(|(_, path)| {
             let path = path.upgrade();
             path.iter().for_each(|path| f(path));
             path.is_some()

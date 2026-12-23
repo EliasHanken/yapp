@@ -54,6 +54,9 @@ const UNTIL_GONE: Duration = Duration::from_secs(1);
 /// The wait before looking again at one that should send and doesn't.
 const AGAIN: Duration = Duration::from_secs(5);
 
+/// Is told that your microphone is in the room, or out of it.
+pub(super) type InTheRoom = Arc<dyn Fn(bool) + Send + Sync>;
+
 /// Cheap to clone.
 #[derive(Clone)]
 pub(super) struct Microphone {
@@ -62,6 +65,7 @@ pub(super) struct Microphone {
     now: Arc<Mutex<Now>>,
     /// How often the right to speak was taken away: a track published meanwhile is dead.
     silenced: Arc<AtomicU64>,
+    in_the_room: InTheRoom,
     /// Asks [`Microphone::keep`] to look whether it's still in the room.
     look: Arc<Notify>,
     /// It sent nothing when it was looked at, muted as a rule: whether the server receives
@@ -110,7 +114,7 @@ fn close(track: &LocalAudioTrack) {
 
 impl Microphone {
     /// `track`, muted from here on unless it's to `send`.
-    pub(super) fn new(track: LocalAudioTrack, send: bool) -> Self {
+    pub(super) fn new(track: LocalAudioTrack, send: bool, in_the_room: InTheRoom) -> Self {
         let microphone = Microphone {
             now: Arc::new(Mutex::new(Now {
                 track,
@@ -118,6 +122,7 @@ impl Microphone {
                 chain: None,
             })),
             silenced: Arc::default(),
+            in_the_room,
             look: Arc::default(),
             unseen: Arc::default(),
             unanswered: Arc::default(),
@@ -177,12 +182,18 @@ impl Microphone {
         self.look();
     }
 
+    /// Tells the app how it stands, and first whoever sends it another way.
+    fn say(&self, events: &CallEvents, state: MicrophoneState) {
+        (self.in_the_room)(state == MicrophoneState::InTheCall);
+        events.send(CallEvent::Microphone(state));
+    }
+
     /// A reconnect is over: say so if it left the microphone out of `room`, and have it
     /// brought back.
     pub(super) fn reconnected(&self, room: &Room, events: &CallEvents) {
         if self.standing(room) == Standing::Missing {
             tracing::warn!("the microphone isn't in the room after a reconnect");
-            events.send(CallEvent::Microphone(MicrophoneState::GettingBack));
+            self.say(events, MicrophoneState::GettingBack);
         }
         self.count_anew();
         self.look();
@@ -197,7 +208,7 @@ impl Microphone {
             // Before looking what's published: `publish` looks at this after publishing,
             // so one of the two finds the track.
             self.silenced.fetch_add(1, Ordering::SeqCst);
-            self.take_out(room, |_| true).await;
+            self.take_all_out(room).await;
         }
         self.look();
     }
@@ -219,7 +230,7 @@ impl Microphone {
             || self.is_unseen(),
             || self.stands(&room),
             || self.publish(&room),
-            |state| events.send(CallEvent::Microphone(state)),
+            |state| self.say(&events, state),
         )
         .await
     }
@@ -256,7 +267,7 @@ impl Microphone {
             }
             Reception::NotReceived => {
                 tracing::warn!("the media server doesn't receive the microphone");
-                self.take_out(room, |_| true).await;
+                self.take_all_out(room).await;
                 tokio::time::sleep(UNTIL_GONE).await;
             }
             Reception::NotSent => return self.without_a_line(room, &session).await,
@@ -281,7 +292,7 @@ impl Microphone {
             Next::WaitForUnmute => {}
             Next::PublishAgain | Next::GiveUp => {
                 tracing::warn!("the microphone isn't sent");
-                self.take_out(room, |_| true).await;
+                self.take_all_out(room).await;
             }
             Next::Reconnect(pause) => {
                 tokio::time::sleep(pause).await;
@@ -294,6 +305,12 @@ impl Microphone {
             }
         }
         self.standing(room)
+    }
+
+    /// Nobody in `room` hears you from here on, until it's published again.
+    async fn take_all_out(&self, room: &Room) {
+        (self.in_the_room)(false);
+        self.take_out(room, |_| true).await;
     }
 
     /// Take the microphones out of `room` whose track's id is `which`.
@@ -569,7 +586,25 @@ mod tests {
             1000,
         ));
         let track = LocalAudioTrack::create_audio_track("microphone", source);
-        Microphone::new(track, send)
+        Microphone::new(track, send, Arc::new(|_| {}))
+    }
+
+    /// Whatever the app says of the microphone, whoever sends it another way is told first.
+    #[tokio::test]
+    async fn what_is_said_of_the_microphone_is_told_beside_the_room() {
+        use MicrophoneState::{GettingBack, InTheCall, Lost, NotAllowed};
+        let told = Arc::new(Mutex::new(Vec::new()));
+        let (events, mut said) = CallEvents::channel();
+        let mut microphone = microphone(true);
+        microphone.in_the_room = {
+            let told = told.clone();
+            Arc::new(move |there| told.lock().unwrap().push(there))
+        };
+        for state in [GettingBack, InTheCall, GettingBack, Lost, NotAllowed] {
+            microphone.say(&events, state);
+            assert!(matches!(said.try_recv(), Ok(CallEvent::Microphone(s)) if s == state));
+            assert_eq!(told.lock().unwrap().pop(), Some(state == InTheCall));
+        }
     }
 
     /// Whichever comes first, the unmute or the look that ends without having seen it send.
