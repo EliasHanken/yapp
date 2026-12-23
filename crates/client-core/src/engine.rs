@@ -85,6 +85,7 @@ pub(crate) struct Shared {
     pub(crate) link_cards: crate::link_cards::LinkCards,
     /// The channels someone keeps you out of.
     pub(crate) kept_out: crate::channel_bans::KeptOut,
+    pub(crate) access: crate::channel_access::Access,
     pub(crate) sections: crate::sections::ServerSections,
     /// Your scheduled messages, as the server last said.
     pub(crate) scheduled: crate::scheduled::Scheduled,
@@ -313,6 +314,7 @@ impl Shared {
         self.tones.take_directory(&dir);
         self.link_cards.take_directory(&dir);
         self.kept_out.take_directory(&dir);
+        self.access.take_directory(&dir);
         let ahead = self
             .cache
             .upsert_directory(dir.workspaces, dir.direct)
@@ -570,6 +572,7 @@ async fn handle_frame(sh: &Arc<Shared>, frame: ServerFrame, attempt: &mut u32) -
             sh.waves
                 .connected(ready.features.iter().any(|f| f == WAVES));
             sh.sections.connected(&ready.features);
+            sh.access.connected(&ready.features);
             sh.server_welcome.store(
                 ready.features.iter().any(|f| f == WELCOME),
                 std::sync::atomic::Ordering::Relaxed,

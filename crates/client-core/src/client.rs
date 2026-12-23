@@ -794,6 +794,7 @@ impl ClientHandle {
             waves: Default::default(),
             link_cards: Default::default(),
             kept_out: Default::default(),
+            access: Default::default(),
             sections: Default::default(),
             scheduled: Default::default(),
             reminders: Default::default(),
@@ -925,7 +926,8 @@ impl ClientHandle {
     pub fn workspaces(&self) -> Result<Vec<WorkspaceView>> {
         let me = &self.shared.user;
         let mut all = self.shared.cache.workspaces(me.id, &me.username)?;
-        self.shared.api.trying_out().show_in(&mut all);
+        let access = &self.shared.access;
+        self.shared.api.trying_out().show_in(&mut all, access);
         Ok(all)
     }
 

@@ -45,7 +45,7 @@ async fn you_see_what_they_would_and_nothing_you_do_counts(pool: PgPool) {
 
     let helper = Switches::of(&[Switch::TimeOut]);
     let helper = Standing::said(Role::Member, Level::Staff, helper);
-    alice.try_out(ws, helper);
+    alice.try_out(ws, helper, Vec::new());
     assert_eq!(standing(&alice), helper);
     assert!(
         !alice.may_start_rooms(ws),
@@ -104,7 +104,7 @@ async fn what_was_held_for_undo_waits_until_you_stop(pool: PgPool) {
     };
     let queued = alice.send_with(env.s.a_general, "before", Vec::new(), options);
     let key = queued.await.unwrap().message;
-    alice.try_out(env.s.ws_a, Standing::built_in(Role::Member));
+    alice.try_out(env.s.ws_a, Standing::built_in(Role::Member), Vec::new());
     tokio::time::sleep(Duration::from_secs(6)).await;
     let state = || alice.sent_message(key).unwrap().unwrap().state;
     assert_eq!(state(), DeliveryState::Pending);

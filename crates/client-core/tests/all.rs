@@ -12,6 +12,7 @@ mod backlog;
 mod cache;
 mod calls;
 mod camera;
+mod channel_access;
 mod channel_bans;
 mod crash_reports;
 mod custom_emoji;

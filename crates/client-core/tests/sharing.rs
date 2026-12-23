@@ -411,7 +411,7 @@ async fn while_trying_out_a_role_nothing_is_captured_and_no_room_joined(pool: Pg
     let other = other.await.unwrap();
     join(&alice, lounge).await;
 
-    alice.try_out(ws, Standing::built_in(Role::Member));
+    alice.try_out(ws, Standing::built_in(Role::Member), Vec::new());
     let refused = alice.share_screen(WINDOW).await;
     let why = refused.expect_err("refused").to_string();
     assert!(why.contains("trying out"), "{why}");
