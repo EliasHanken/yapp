@@ -20,23 +20,20 @@ repository to the internet.
 irm https://raw.githubusercontent.com/EliasHanken/yapp/main/install.ps1 | iex
 ```
 
-**Linux** (from version 0.0.3; 0.0.2 opens no window there):
+**Mac** (Apple silicon, from version 0.0.4) **and Linux** (from version 0.0.3):
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/EliasHanken/yapp/main/install.sh | sh
 ```
 
-**macOS:** no download yet; [build it](#quick-start) for now.
-
 Then sign in with a server address and an invite from someone on that server. Both lines
 install for your user only, without an administrator, and check the download's SHA-256. The
-builds for Windows aren't signed yet. You can read the scripts first
+Mac app is signed and checked by Apple; the builds for Windows aren't signed yet. You can read the scripts first
 ([install.ps1](install.ps1), [install.sh](install.sh)), or take a file from
 [the releases](https://github.com/EliasHanken/yapp/releases).
 
 **To update,** run the same line again. YAPP also looks for updates by itself every six
 hours and offers **Restart to update** in Settings › About, where you can check by hand too.
-No version has been sent that way yet: 0.0.3 will be the first.
 
 ## What works today
 
