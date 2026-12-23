@@ -315,7 +315,7 @@ mod tests {
         o.cx.simulate_resize(size(px(700.0), px(400.0)));
         o.cx.run_until_parked();
         let first = o.cx.debug_bounds("ws-0").expect("drawn");
-        o.cx.simulate_event(gpui::ScrollWheelEvent {
+        o.cx.simulate_event(gpui::ScrollEvent {
             position: first.center(),
             delta: gpui::ScrollDelta::Pixels(gpui::point(px(0.0), px(-120.0))),
             ..Default::default()

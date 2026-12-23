@@ -51,7 +51,7 @@ pub fn initials(name: &str) -> String {
 }
 
 /// A number from `id`, the same on every device and spread evenly over what has one.
-pub fn spread(id: &uuid::Uuid) -> u64 {
+pub fn spread(id: uuid::Uuid) -> u64 {
     // FNV-1a over the id's bytes: ids are time-ordered, so their leading bytes are
     // similar for what was made together; hashing spreads them.
     (id.as_bytes().iter()).fold(0xcbf2_9ce4_8422_2325_u64, |h, b| {
