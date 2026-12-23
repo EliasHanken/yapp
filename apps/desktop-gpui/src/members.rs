@@ -109,6 +109,8 @@ pub struct MembersPanel {
     target: MembersTarget,
     members: Remote<Vec<MemberDto>>,
     channel_members: Option<Remote<Vec<UserDto>>>,
+    /// Counts the times they were asked for, so an older answer never replaces a newer one.
+    channel_asks: u64,
     /// The workspace's roles, on a server that has custom ones.
     roles: Vec<RoleDto>,
     /// Each one's roles as their row shows them, worked out as they arrive.
@@ -212,6 +214,7 @@ impl MembersPanel {
             me: client.user_id(),
             client,
             channel_members: target.private_channel.as_ref().map(|_| Remote::Loading),
+            channel_asks: 0,
             invites: None,
             invite_note: None,
             invite_form: {
@@ -255,10 +258,34 @@ impl MembersPanel {
     /// there now, and yours to do.
     pub fn channels_changed(&mut self, cx: &mut Context<Self>) {
         self.follow_standing(cx);
+        self.refresh_channel_members(cx);
         if self.target.standing.may(Power::ManageInvites) {
             self.refresh_landing_choices(cx);
             cx.notify();
         }
+    }
+
+    /// Who is in the private channel may have changed: ask again, with those from before
+    /// shown until then.
+    fn refresh_channel_members(&mut self, cx: &mut Context<Self>) {
+        let Some((channel, _)) = self.target.private_channel else {
+            return;
+        };
+        self.channel_asks += 1;
+        let this_ask = self.channel_asks;
+        let client = self.client.clone();
+        let job = self
+            .rt
+            .spawn(async move { client.channel_members(channel).await });
+        self._tasks.push(cx.spawn(async move |this, cx| {
+            let people = Remote::from_result(job.await);
+            let _ = this.update(cx, |this, cx| {
+                if this_ask == this.channel_asks && people.loaded().is_some() {
+                    this.channel_members = Some(people);
+                    cx.notify();
+                }
+            });
+        }));
     }
 
     /// The landing picker's options, from the channels held here. If the picked channel
@@ -300,6 +327,8 @@ impl MembersPanel {
         let client = self.client.clone();
         let workspace = self.target.workspace;
         let channel = self.target.private_channel.as_ref().map(|(id, _)| *id);
+        self.channel_asks += 1;
+        let this_ask = self.channel_asks;
         let (invites, emoji) = (
             self.target.standing.may(Power::ManageInvites),
             self.target.standing.may(Power::ManageEmoji),
@@ -353,7 +382,9 @@ impl MembersPanel {
                 match result {
                     Ok((members, roles, in_channel, invites, emoji, sign_up)) => {
                         this.people_arrived(Remote::from_result(Ok(members)), roles, cx);
-                        this.channel_members = in_channel.map(|r| Remote::from_result(Ok(r)));
+                        if this_ask == this.channel_asks {
+                            this.channel_members = in_channel.map(|r| Remote::from_result(Ok(r)));
+                        }
                         this.invite_form.set_allowed(sign_up);
                         standing::fill(&mut this.invites, invites);
                         standing::fill(&mut this.emoji, emoji);

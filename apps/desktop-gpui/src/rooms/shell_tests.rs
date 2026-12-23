@@ -449,6 +449,34 @@ fn a_channel_you_were_taken_out_of_says_that(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn a_channel_you_get_back_opens_again(cx: &mut TestAppContext) {
+    let (mut o, list) = Opened::at(cx, |_| {
+        two_workspaces(|ws| channel(ws, "plans", ChannelKind::Private))
+    });
+    let plans = Some(list.workspaces[1].channels[1].id);
+    o.listed(&without_the_last(list.clone()));
+    assert_eq!(o.channel(), None);
+    assert!(o.says("You're no longer in #plans"));
+    o.listed(&list);
+    assert_eq!(o.channel(), plans);
+    assert!(!o.says("You're no longer in #plans"));
+}
+
+/// What you hadn't sent is only on that page, so it stays, and says how it is now.
+#[gpui::test]
+fn a_channel_you_get_back_keeps_what_you_hadnt_sent(cx: &mut TestAppContext) {
+    let (mut o, list) = Opened::at(cx, |_| {
+        two_workspaces(|ws| channel(ws, "plans", ChannelKind::Private))
+    });
+    o.cx.simulate_input("half a plan");
+    o.listed(&without_the_last(list.clone()));
+    o.listed(&list);
+    assert!(o.says("half a plan"));
+    assert!(o.says("You're in #plans again"));
+    assert!(!o.says("You're no longer in #plans"));
+}
+
+#[gpui::test]
 fn both_message_boxes_of_a_room_say_its_messages_go(cx: &mut TestAppContext) {
     use crate::composer::ComposeTarget::{Channel, Thread};
     let (o, list) = Opened::at(cx, |_| {
