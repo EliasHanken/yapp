@@ -128,15 +128,49 @@ fn a_letter_in_the_grid_goes_on_searching(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn tab_goes_round_in_the_picker_and_stops_once_at_the_grid(cx: &mut TestAppContext) {
+fn tab_goes_round_in_the_picker_with_one_stop_for_each_row_and_the_grid(cx: &mut TestAppContext) {
     let mut o = picking_gifs(cx);
-    let round = walk(&mut o, &["tab"; 12]);
-    for stop in ["Trending", "Favorites", "Recent", "Cat", "All", "GIFs"] {
-        let times = round.iter().filter(|l| *l == stop).count();
-        assert!(times >= 1, "{stop} in {round:?}");
-    }
-    assert!(!round.iter().any(|l| l == "Dog"), "one stop: {round:?}");
+    let mut round = walk(&mut o, &["tab"; 4]);
+    assert_eq!(walk(&mut o, &["tab"; 4]), round, "and round again");
+    round.sort();
+    assert_eq!(round, ["Cat", "GIFs", "Search Tests", "Trending"]);
     assert!(o.shell(|s, _, _| s.modal_is(ModalKind::Emoji)));
+}
+
+/// Tab to `name`, which one of the rows is on.
+fn tab_to(o: &mut Opened<'_>, name: &str) {
+    let on_it = (0..8).any(|_| walk(o, &["tab"]) == [name]);
+    assert!(on_it, "Tab reaches {name}");
+}
+
+#[gpui::test]
+fn arrows_turn_to_the_next_kind_and_stay_on_the_kinds(cx: &mut TestAppContext) {
+    let mut o = picking_gifs(cx);
+    tab_to(&mut o, "GIFs");
+    assert_eq!(
+        walk(&mut o, &["left", "left", "home", "left", "end", "right"]),
+        ["Stickers", "Emoji", "All", "All", "GIFs", "GIFs"]
+    );
+    walk(&mut o, &["left"]);
+    assert!(a11y_tree::tree(o.cx).has("Dialog", "Stickers"), "it shows");
+}
+
+#[gpui::test]
+fn arrows_go_through_the_gifs_sections_and_the_emojis_categories(cx: &mut TestAppContext) {
+    let mut o = picking_gifs(cx);
+    tab_to(&mut o, "Trending");
+    assert_eq!(walk(&mut o, &["right", "end"]), ["Favorites", "Recent"]);
+
+    let mut o = picking(cx, Kind::Emoji);
+    let first = super::group_name(super::Group::SmileysAndEmotion);
+    tab_to(&mut o, first);
+    let below = walk(&mut o, &["right", "down"]);
+    assert_eq!(below[0], super::group_name(super::Group::PeopleAndBody));
+    let people = super::emoji::in_group(super::Group::PeopleAndBody);
+    let names: Vec<&str> = people.map(|e| e.name()).collect();
+    assert_eq!(names.first(), Some(&below[1].as_str()), "down to them");
+    tab_to(&mut o, "Skin tone: default");
+    assert_ne!(walk(&mut o, &["right"]), ["Skin tone: default"]);
 }
 
 #[gpui::test]

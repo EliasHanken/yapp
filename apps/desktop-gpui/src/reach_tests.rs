@@ -398,16 +398,20 @@ openings! {
 }
 
 /// What the arrows go to from Tab's first `stops` stops, where a list or a box over one has
-/// the keys: a few steps, to see that they go from row to row.
+/// the keys: a few steps, to see that they go from row to row. In a row of choices sideways:
+/// down would leave it for what's below.
 fn by_arrows(cx: &mut VisualTestContext, stops: usize) -> Vec<String> {
     let mut names = Vec::new();
     for _ in 0..stops {
         cx.simulate_keystrokes("tab");
-        let role = focused(&a11y_tree::tree(cx)).map(|n| n.role.clone());
-        if !role.is_some_and(|r| r.ends_with("Input") || is_list(&r)) {
-            continue;
-        }
-        for key in ["down", "down", "right", "up"] {
+        let stop = a11y_tree::tree(cx);
+        let role = focused(&stop).map(|n| n.role.clone());
+        let keys: &[&str] = match role.as_deref() {
+            Some("RadioGroup" | "TabList") => &["right", "left"],
+            Some(r) if r.ends_with("Input") || is_list(r) => &["down", "down", "right", "up"],
+            _ => continue,
+        };
+        for key in keys {
             cx.simulate_keystrokes(key);
             let tree = a11y_tree::tree(cx);
             let on = [tree.active.as_ref(), tree.focus.as_ref()];
@@ -419,12 +423,20 @@ fn by_arrows(cx: &mut VisualTestContext, stops: usize) -> Vec<String> {
                     .filter_map(|n| n.label.clone()),
             );
         }
+        // From a box they went into its list: back, or what's between is passed over.
+        for _ in 0..stops {
+            if a11y_tree::tree(cx).focus == stop.focus {
+                break;
+            }
+            cx.simulate_keystrokes("tab");
+        }
     }
     names
 }
 
+/// Whether arrows go through what's in it: a list, or a row of choices.
 fn is_list(role: &str) -> bool {
-    ["Grid", "List", "ListBox"].contains(&role)
+    ["Grid", "List", "ListBox", "RadioGroup", "TabList"].contains(&role)
 }
 
 /// What's in `node` that can be pressed.

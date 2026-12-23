@@ -46,5 +46,6 @@ pub mod section_label;
 pub mod shortcut;
 pub mod steady;
 pub mod switch;
+pub mod tabs;
 pub mod toast;
 pub mod tooltip;

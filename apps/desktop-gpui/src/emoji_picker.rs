@@ -29,8 +29,9 @@ use crate::shell::{ModalKind, Shell};
 use crate::sticker_shelves::{StickerEvent, StickerShelves};
 use crate::text_input::{Cancel, Changed, Submit, TextInput};
 use crate::theme::Theme;
-use crate::ui::focus::{keeps_focus, reachable};
+use crate::ui::focus::keeps_focus;
 use crate::ui::grid::Grid;
+use crate::ui::tabs::Tabs;
 
 pub(crate) use keyboard::{ClosePicker, IntoGrid, PICKER_CONTEXT, PickKind};
 
@@ -112,6 +113,10 @@ pub struct EmojiPicker {
     /// GIFs, when picking for the composer.
     gifs: Option<Entity<GifShelf>>,
     kind: Kind,
+    kinds: Tabs,
+    /// The emoji's categories.
+    shelves: Tabs,
+    tones: Tabs,
     /// The emoji shown.
     grid: Grid,
     /// What the emoji, and the stickers under them, scroll in.
@@ -239,6 +244,9 @@ impl EmojiPicker {
             },
             stickers,
             gifs,
+            kinds: Tabs::new(cx),
+            shelves: Tabs::new(cx),
+            tones: Tabs::new(cx),
             grid: Grid::new(scroll.clone(), cx),
             scroll,
             focus: cx.focus_handle(),
@@ -328,7 +336,13 @@ impl EmojiPicker {
         }
     }
 
-    fn render_tabs(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    fn show_shelf(&mut self, shelf: Shelf, cx: &mut Context<Self>) {
+        self.shelf = shelf;
+        self.grid.begin();
+        cx.notify();
+    }
+
+    fn render_tabs(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let t = self.theme;
         let c = t.colors;
         let text = |s: &str| div().child(s.to_owned()).into_any_element();
@@ -344,19 +358,16 @@ impl EmojiPicker {
             let face = emoji::in_group(g).next().map_or("?", |e| e.as_str());
             (Shelf::Group(g), text(face), group_name(g))
         });
-        let tabs = recent
+        let tabs: Vec<_> = recent.into_iter().chain(workspace).chain(groups).collect();
+        let shelves: Vec<Shelf> = tabs.iter().map(|(shelf, ..)| *shelf).collect();
+        let tabs = tabs
             .into_iter()
-            .chain(workspace)
-            .chain(groups)
             .enumerate()
             .map(|(i, (shelf, face, name))| {
                 let active = self.shelf == shelf;
-                div()
-                    .id(("emoji-tab", i))
-                    .role(Role::Tab)
-                    .aria_label(name)
-                    .aria_selected(active)
-                    .map(reachable)
+                let tab = div().id(("emoji-tab", i)).role(Role::Tab).aria_label(name);
+                self.shelves
+                    .choice(tab, active, window, &t)
                     .size(px(30.0))
                     .flex()
                     .items_center()
@@ -366,17 +377,17 @@ impl EmojiPicker {
                     .cursor_pointer()
                     .when(active, |d| d.bg(c.hover))
                     .hover(|s| s.bg(c.hover))
-                    .focus_visible(|s| s.border_1().border_color(c.focus_ring))
                     .child(face)
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.shelf = shelf;
-                        this.grid.begin();
-                        cx.notify();
-                    }))
+                    .on_click(cx.listener(move |this, _, _, cx| this.show_shelf(shelf, cx)))
             });
-        div()
-            .id("emoji-tabs")
-            .role(Role::TabList)
+        let at = shelves.iter().position(|s| *s == self.shelf).unwrap_or(0);
+        let row = div().id("emoji-tabs").role(Role::TabList);
+        let count = shelves.len();
+        let picker = cx.weak_entity();
+        self.shelves
+            .row(row, at, count, window, move |i, _, cx| {
+                let _ = picker.update(cx, |this, cx| this.show_shelf(shelves[i], cx));
+            })
             .aria_label("Categories")
             .flex()
             .gap(px(2.0))
@@ -388,26 +399,24 @@ impl EmojiPicker {
     }
 
     /// The All, Emoji, Stickers and GIFs tabs (those it has something for).
-    fn render_kinds(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    fn render_kinds(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let t = self.theme;
         let c = t.colors;
-        let tabs = [
+        let mut kinds = vec![
             (Kind::All, "All"),
             (Kind::Emoji, "Emoji"),
             (Kind::Stickers, "Stickers"),
             (Kind::Gifs, "GIFs"),
-        ]
-        .into_iter()
-        .filter(|(kind, _)| self.offers(*kind))
-        .enumerate()
-        .map(|(i, (kind, name))| {
+        ];
+        kinds.retain(|(kind, _)| self.offers(*kind));
+        let tabs = kinds.iter().enumerate().map(|(i, &(kind, name))| {
             let active = self.kind == kind;
-            div()
+            let tab = div()
                 .id(("picker-kind", i))
                 .role(Role::Tab)
-                .aria_label(name)
-                .aria_selected(active)
-                .map(reachable)
+                .aria_label(name);
+            self.kinds
+                .choice(tab, active, window, &t)
                 .px(Theme::space(2))
                 .py(px(2.0))
                 .rounded(px(t.radius.sm))
@@ -417,14 +426,20 @@ impl EmojiPicker {
                 .when(active, |d| d.bg(c.hover))
                 .cursor_pointer()
                 .hover(|s| s.bg(c.hover))
-                .focus_visible(|s| s.border_1().border_color(c.focus_ring))
                 .child(name)
                 // GIFs have their own search box: typing goes where the tab is.
                 .on_click(cx.listener(move |this, _, window, cx| this.show_kind(kind, window, cx)))
         });
-        div()
-            .id("picker-kinds")
-            .role(Role::TabList)
+        let tabs: Vec<_> = tabs.collect();
+        let at = kinds.iter().position(|(kind, _)| *kind == self.kind);
+        let row = div().id("picker-kinds").role(Role::TabList);
+        let count = kinds.len();
+        let picker = cx.weak_entity();
+        self.kinds
+            // The keys stay here, to go on to the next.
+            .row(row, at.unwrap_or(0), count, window, move |i, _, cx| {
+                let _ = picker.update(cx, |this, cx| this.turn_to(kinds[i].0, cx));
+            })
             .aria_label("Kind")
             .flex()
             .gap(px(2.0))
@@ -435,18 +450,18 @@ impl EmojiPicker {
             .children(tabs)
     }
 
-    fn render_tones(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    fn render_tones(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let t = self.theme;
         let c = t.colors;
         let hand = emoji::get("✋").expect("in the table");
         let choices = TONES.iter().enumerate().map(|(i, (tone, name))| {
             let (tone, active) = (*tone, self.tone == *tone);
-            div()
+            let choice = div()
                 .id(("emoji-tone", i))
                 .role(Role::RadioButton)
-                .aria_label(SharedString::from(format!("Skin tone: {name}")))
-                .aria_selected(active)
-                .map(reachable)
+                .aria_label(SharedString::from(format!("Skin tone: {name}")));
+            self.tones
+                .choice(choice, active, window, &t)
                 .size(px(26.0))
                 .flex()
                 .items_center()
@@ -460,13 +475,22 @@ impl EmojiPicker {
                 })
                 .cursor_pointer()
                 .hover(|s| s.bg(c.hover))
-                .focus_visible(|s| s.border_color(c.focus_ring))
                 .child(emoji::in_tone(hand, tone).as_str())
                 .on_click(cx.listener(move |this, _, _, cx| this.set_tone(tone, cx)))
         });
-        div()
-            .id("emoji-tones")
-            .role(Role::RadioGroup)
+        let at = TONES.iter().position(|(tone, _)| *tone == self.tone);
+        let row = div().id("emoji-tones").role(Role::RadioGroup);
+        let picker = cx.weak_entity();
+        self.tones
+            .row(
+                row,
+                at.unwrap_or(0),
+                TONES.len(),
+                window,
+                move |i, _, cx| {
+                    let _ = picker.update(cx, |this, cx| this.set_tone(TONES[i].0, cx));
+                },
+            )
             .aria_label("Skin tone")
             .flex()
             .items_center()
@@ -527,7 +551,8 @@ impl Render for EmojiPicker {
         let t = self.theme;
         let c = t.colors;
         let searching = self.searching(cx);
-        let kinds = (self.stickers.is_some() || self.gifs.is_some()).then(|| self.render_kinds(cx));
+        let kinds =
+            (self.stickers.is_some() || self.gifs.is_some()).then(|| self.render_kinds(window, cx));
         if let (Kind::Gifs, Some(gifs)) = (self.kind, self.gifs.clone()) {
             return self
                 .frame(cx)
@@ -546,8 +571,8 @@ impl Render for EmojiPicker {
             (false, Shelf::Workspace) => "This workspace".to_owned(),
             (false, Shelf::Group(g)) => group_name(g).to_owned(),
         };
-        let tabs = (emoji && !searching).then(|| self.render_tabs(cx));
-        let tones = (emoji && offers_tones(&shown)).then(|| self.render_tones(cx));
+        let tabs = (emoji && !searching).then(|| self.render_tabs(window, cx));
+        let tones = (emoji && offers_tones(&shown)).then(|| self.render_tones(window, cx));
         let tone = self.tone;
         let cells = shown.into_iter().enumerate().map(|(i, cell)| {
             let face = match &cell {

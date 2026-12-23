@@ -29,6 +29,7 @@ use crate::text_input::{Cancel, Changed, Submit, TextInput};
 use crate::theme::Theme;
 use crate::ui::focus::reachable;
 use crate::ui::grid::Grid;
+use crate::ui::tabs::Tabs;
 
 pub(crate) use keyboard::{SendGif, StarGif};
 
@@ -101,6 +102,7 @@ pub struct GifShelf {
     scroll: ScrollHandle,
     /// The GIFs shown.
     grid: Grid,
+    sections: Tabs,
     /// The page being fetched, and the pause before a search; replacing either cancels
     /// the older one, so a slow answer can't overwrite a newer one.
     load: Option<Task<()>>,
@@ -152,6 +154,7 @@ impl GifShelf {
             fetched: Remote::Loading,
             loading_more: false,
             grid: Grid::new(scroll.clone(), cx),
+            sections: Tabs::new(cx),
             scroll,
             load: None,
             wait: None,
@@ -359,24 +362,22 @@ impl GifShelf {
         self.grid.cell(i, cell, window, &t).into_any_element()
     }
 
-    fn render_sections(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    fn render_sections(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let t = self.theme;
         let c = t.colors;
-        let tabs = [
+        const SECTIONS: [(Section, &str); 3] = [
             (Section::Trending, "Trending"),
             (Section::Favorites, "Favorites"),
             (Section::Recent, "Recent"),
-        ]
-        .into_iter()
-        .enumerate()
-        .map(|(i, (section, name))| {
+        ];
+        let tabs = SECTIONS.iter().enumerate().map(|(i, &(section, name))| {
             let active = self.section == section;
-            div()
+            let tab = div()
                 .id(("gif-section", i))
                 .role(Role::Tab)
-                .aria_label(name)
-                .aria_selected(active)
-                .map(reachable)
+                .aria_label(name);
+            self.sections
+                .choice(tab, active, window, &t)
                 .px(Theme::space(2))
                 .py(px(2.0))
                 .rounded(px(t.radius.sm))
@@ -386,13 +387,23 @@ impl GifShelf {
                 .when(active, |d| d.bg(c.hover))
                 .cursor_pointer()
                 .hover(|s| s.bg(c.hover))
-                .focus_visible(|s| s.border_1().border_color(c.focus_ring))
                 .child(name)
                 .on_click(cx.listener(move |this, _, _, cx| this.show(section, cx)))
         });
-        div()
-            .id("gif-sections")
-            .role(Role::TabList)
+        let tabs: Vec<_> = tabs.collect();
+        let at = SECTIONS.iter().position(|(s, _)| *s == self.section);
+        let row = div().id("gif-sections").role(Role::TabList);
+        let shelf = cx.weak_entity();
+        self.sections
+            .row(
+                row,
+                at.unwrap_or(0),
+                SECTIONS.len(),
+                window,
+                move |i, _, cx| {
+                    let _ = shelf.update(cx, |this, cx| this.show(SECTIONS[i].0, cx));
+                },
+            )
             .aria_label("GIFs")
             .flex()
             .gap(px(2.0))
@@ -513,7 +524,7 @@ impl Render for GifShelf {
             Remote::Loaded(Some(f)) => Some(f.provider.clone()),
             _ => None,
         };
-        let sections = (!self.searching()).then(|| self.render_sections(cx));
+        let sections = (!self.searching()).then(|| self.render_sections(window, cx));
         let grid = self.grid.frame(
             div()
                 .id("gif-grid")
