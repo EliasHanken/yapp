@@ -9,6 +9,7 @@
 //! who is banned and the moderation log (`moderation`). Apps' bots are listed apart, after the people, with no status
 //! and no role or remove buttons: an app is managed in Settings → Apps.
 
+use std::collections::HashMap;
 use std::future::Future;
 
 use gpui::{
@@ -34,7 +35,7 @@ use crate::icons::Icon;
 use crate::message_list::now_ms;
 use crate::person_roles::{PersonRoles, lowered_line};
 use crate::remote::Remote;
-use crate::role_look::{self, held};
+use crate::role_look::{self, RoleLook, held};
 use crate::status;
 use crate::theme::Theme;
 use crate::ui::button;
@@ -55,6 +56,7 @@ mod person;
 mod reports;
 mod roles_of;
 mod room_settings;
+pub(crate) mod standing;
 mod welcome_editor;
 
 /// Whose members the panel shows.
@@ -107,6 +109,8 @@ pub struct MembersPanel {
     channel_members: Option<Remote<Vec<UserDto>>>,
     /// The workspace's roles, on a server that has custom ones.
     roles: Vec<RoleDto>,
+    /// Each one's roles as their row shows them, worked out as they arrive.
+    looks: HashMap<UserId, Vec<RoleLook>>,
     /// Whose roles are being set, in a card of its own.
     roles_of: Option<gpui::Entity<PersonRoles>>,
     /// Open join links, for those who invite people.
@@ -197,33 +201,15 @@ impl MembersPanel {
             },
         )
         .detach();
-        let works_reports =
-            target.standing.may(Power::WorkReports) && client.server_has_moderation();
-        let peace = peace::PeaceState::new(
-            peace::PeacePowers::of(target.standing, client.server_has_moderation()),
-            colors,
-            cx,
-        );
+        let peace = peace::PeaceState::new(colors, cx);
         let welcome = client.server_has_welcome();
-        let welcome_editor = (welcome && target.standing.may(Power::ManageSettings)).then(|| {
-            let (rt, client, ws) = (rt.clone(), client.clone(), target.workspace);
-            cx.new(|cx| welcome_editor::WelcomeEditor::new(rt, client, theme, ws, cx))
-        });
-        let sets_rooms = client.server_has_rooms() && target.standing.may(Power::ManageSettings);
-        let room_settings = sets_rooms.then(|| {
-            let (rt, client, ws) = (rt.clone(), client.clone(), target.workspace);
-            cx.new(|cx| room_settings::RoomSettings::new(rt, client, theme, ws, cx))
-        });
         let mut panel = MembersPanel {
             theme,
             rt,
             me: client.user_id(),
             client,
             channel_members: target.private_channel.as_ref().map(|_| Remote::Loading),
-            invites: target
-                .standing
-                .may(Power::ManageInvites)
-                .then_some(Remote::Loading),
+            invites: None,
             invite_note: None,
             invite_form: {
                 let mut form = invite_form::InviteForm::new(target.standing.level());
@@ -232,29 +218,21 @@ impl MembersPanel {
             },
             landing_picker,
             landing_choices: Vec::new(),
-            bans: target
-                .standing
-                .may(Power::BanMember)
-                .then_some(Remote::Loading),
-            log: target
-                .standing
-                .may(Power::ReadAudit)
-                .then_some(Remote::Loading),
+            bans: None,
+            log: None,
             log_kinds: moderation::LogKinds::default(),
-            reports: works_reports.then_some(Remote::Loading),
+            reports: None,
             peace,
-            emoji: target
-                .standing
-                .may(Power::ManageEmoji)
-                .then_some(Remote::Loading),
+            emoji: None,
             emoji_name,
             welcome,
-            welcome_editor,
-            room_settings,
+            welcome_editor: None,
+            room_settings: None,
             tz: TimeZone::system(),
             target,
             members: Remote::Loading,
             roles: Vec::new(),
+            looks: HashMap::new(),
             roles_of: None,
             busy: false,
             error: None,
@@ -264,12 +242,15 @@ impl MembersPanel {
             person_menu: crate::ui::menu::ContextMenu::new(cx),
             _tasks: Vec::new(),
         };
+        panel.offer_what_you_may(cx);
         panel.load(cx);
         panel
     }
 
-    /// Channels were added, renamed or removed: offer what's there now.
+    /// Channels were added, renamed or removed, or where you stand changed: offer what's
+    /// there now, and yours to do.
     pub fn channels_changed(&mut self, cx: &mut Context<Self>) {
+        self.follow_standing(cx);
         if self.target.standing.may(Power::ManageInvites) {
             self.refresh_landing_choices(cx);
             cx.notify();
@@ -367,13 +348,11 @@ impl MembersPanel {
             let _ = this.update(cx, |this, cx| {
                 match result {
                     Ok((members, roles, in_channel, invites, emoji, sign_up)) => {
-                        this.roles = roles;
-                        this.members = Remote::from_result(Ok(members));
-                        this.refresh_roles_of(cx);
+                        this.people_arrived(Remote::from_result(Ok(members)), roles, cx);
                         this.channel_members = in_channel.map(|r| Remote::from_result(Ok(r)));
                         this.invite_form.set_allowed(sign_up);
-                        this.invites = invites.map(|r| Remote::from_result(Ok(r)));
-                        this.emoji = emoji.map(|r| Remote::from_result(Ok(r)));
+                        standing::fill(&mut this.invites, invites);
+                        standing::fill(&mut this.emoji, emoji);
                     }
                     Err(e) => this.members = Remote::Failed(e.to_string()),
                 }
@@ -382,6 +361,18 @@ impl MembersPanel {
         }));
         self.load_moderation(cx);
         self.load_peace(cx);
+    }
+
+    fn people_arrived(
+        &mut self,
+        members: Remote<Vec<MemberDto>>,
+        roles: Vec<RoleDto>,
+        cx: &mut Context<Self>,
+    ) {
+        let people = members.loaded().into_iter().flatten();
+        self.looks = people.map(|m| (m.user.id, held(m, &roles))).collect();
+        (self.members, self.roles) = (members, roles);
+        self.refresh_roles_of(cx);
     }
 
     /// Run a change on the server, then reload or report having left.
@@ -543,16 +534,17 @@ impl MembersPanel {
         }));
     }
 
-    /// Whether you may end `link`: your own, or one of someone below you.
-    fn may_end(&self, link: &InviteDto) -> bool {
-        let Some(maker) = link.created_by.as_ref().map(|u| u.id) else {
+    /// Whether you may undo what `maker` made here: yours, or that of someone below you or
+    /// whose account is gone.
+    fn may_undo(&self, maker: Option<UserId>) -> bool {
+        let Some(maker) = maker else {
             return true;
         };
         let Remote::Loaded(members) = &self.members else {
             return maker == self.me;
         };
         let level = (members.iter().find(|m| m.user.id == maker)).map(|m| m.stands_at());
-        may_end_link(self.target.standing, maker == self.me, level)
+        may_undo(self.target.standing, maker == self.me, level)
     }
 
     fn revoke_link(&mut self, invite: &InviteDto, cx: &mut Context<Self>) {
@@ -618,12 +610,19 @@ impl MembersPanel {
                                     .child(div().font_weight(FontWeight::MEDIUM).child(kind))
                                     .child(div().text_color(c.muted).child(detail)),
                             )
-                            .children(self.may_end(inv).then(|| {
-                                danger_icon_button(("revoke-link", i), Icon::Delete, "Revoke", &t)
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        this.revoke_link(&invite, cx)
-                                    }))
-                            }))
+                            .children(self.may_undo(inv.created_by.as_ref().map(|u| u.id)).then(
+                                || {
+                                    danger_icon_button(
+                                        ("revoke-link", i),
+                                        Icon::Delete,
+                                        "Revoke",
+                                        &t,
+                                    )
+                                    .on_click(cx.listener(
+                                        move |this, _, _, cx| this.revoke_link(&invite, cx),
+                                    ))
+                                },
+                            ))
                             .into_any_element()
                     })
                     .collect();
@@ -727,7 +726,8 @@ impl MembersPanel {
         let label = format!("Actions for {}", shown_name(&m.user));
         let shown = (!m.user.bot).then(|| self.client.status_of(id));
         let official = self.apps.official(id);
-        let roles = role_look::tags(("member-roles", i), &held(m, &self.roles), ROW_ROLES, &t);
+        let looks = self.looks.get(&id).map_or(&[][..], Vec::as_slice);
+        let roles = role_look::tags(("member-roles", i), looks, ROW_ROLES, &t);
         let roles = roles.map(IntoElement::into_any_element);
         let row = person_row(&m.user, roles, shown, &self.images, official, &t)
             .on_mouse_down(
@@ -904,9 +904,9 @@ pub fn actions_for(
     }
 }
 
-/// Whether you may end a join link: yours, or one made by someone below you (at `maker`;
+/// Whether what someone made is yours to undo: `mine`, or by someone below you (at `maker`;
 /// `None` if they left).
-fn may_end_link(standing: Standing, mine: bool, maker: Option<Level>) -> bool {
+fn may_undo(standing: Standing, mine: bool, maker: Option<Level>) -> bool {
     mine || standing.level().outranks(maker)
 }
 
@@ -1372,11 +1372,11 @@ mod tests {
     #[test]
     fn a_join_link_is_its_makers_and_of_those_above_them_to_end() {
         let admin = Standing::built_in(Role::Admin);
-        assert!(may_end_link(admin, true, Some(Level::Admin)));
-        assert!(may_end_link(admin, false, Some(Level::Staff)));
-        assert!(may_end_link(admin, false, None), "they left");
-        assert!(!may_end_link(admin, false, Some(Level::Owner)));
-        assert!(!may_end_link(admin, false, Some(Level::Admin)));
+        assert!(may_undo(admin, true, Some(Level::Admin)));
+        assert!(may_undo(admin, false, Some(Level::Staff)));
+        assert!(may_undo(admin, false, None), "they left");
+        assert!(!may_undo(admin, false, Some(Level::Owner)));
+        assert!(!may_undo(admin, false, Some(Level::Admin)));
     }
 
     /// Beta slice 5a: each acts only on those below them; only the owner gives roles.

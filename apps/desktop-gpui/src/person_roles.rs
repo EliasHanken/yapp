@@ -3,6 +3,8 @@
 //! [`yapp_client_core::role_rules`]'s to say; the lines about it are here, for the Roles
 //! page too.
 
+use std::collections::HashMap;
+
 use gpui::{
     Context, Div, EventEmitter, FontWeight, InteractiveElement as _, IntoElement,
     ParentElement as _, Render, Role as AriaRole, SharedString, Stateful,
@@ -77,6 +79,18 @@ fn named(roles: &[WentRoleDto]) -> String {
     listed(&names)
 }
 
+/// `person` has the role `id` now (`held`), or no longer has it nor those that `went`:
+/// shown at once, before the list comes again.
+pub(crate) fn now_holds(person: &mut MemberDto, id: RoleId, held: bool, went: &[WentRoleDto]) {
+    let stays = |r: &RoleId| *r != id && went.iter().all(|w| w.id != *r);
+    for roles in [&mut person.roles, &mut person.given_by_you] {
+        roles.retain(stays);
+        if held {
+            roles.push(id);
+        }
+    }
+}
+
 /// "Bob can still time people out, through Bouncer."
 fn still_line(who: &str, role: &StillRoleDto) -> String {
     let words: Vec<&str> = role.switches.iter().copied().map(Switch::words).collect();
@@ -129,8 +143,9 @@ pub(crate) struct PersonRoles {
     note: Option<Result<String, String>>,
     /// Roles they gave themselves that still do what the one just taken did.
     still: Vec<StillRoleDto>,
-    /// A change is under way: others wait for it.
-    changing: Option<Task<()>>,
+    /// What's under way, by role: whether they're to have it.
+    changing: HashMap<RoleId, bool>,
+    _tasks: Vec<Task<()>>,
 }
 
 impl PersonRoles {
@@ -152,7 +167,8 @@ impl PersonRoles {
             roles,
             note: None,
             still: Vec::new(),
-            changing: None,
+            changing: HashMap::new(),
+            _tasks: Vec::new(),
         }
     }
 
@@ -165,30 +181,36 @@ impl PersonRoles {
         cx.notify();
     }
 
-    /// The person and the roles as the server has them by now.
+    /// The person and the roles as the server has them by now, and where you stand.
     pub(crate) fn refresh(
         &mut self,
+        standing: Standing,
         member: MemberDto,
         roles: Vec<RoleDto>,
         cx: &mut Context<Self>,
     ) {
-        (self.member, self.roles) = (member, roles);
+        (self.standing, self.member, self.roles) = (standing, member, roles);
         cx.notify();
     }
 
     fn set_held(&mut self, id: RoleId, held: bool, cx: &mut Context<Self>) {
-        let role = self.roles.iter().find(|r| r.id == id);
-        let (Some(role), None) = (role, &self.changing) else {
+        let Some(role) = self.roles.iter().find(|r| r.id == id) else {
             return;
         };
+        if self.changing.contains_key(&id) {
+            return;
+        }
         let (name, user) = (role.name.clone(), self.user());
-        (self.note, self.still) = (None, Vec::new());
+        if self.changing.is_empty() {
+            (self.note, self.still) = (None, Vec::new());
+        }
+        self.changing.insert(id, held);
         let (client, ws) = (self.client.clone(), self.workspace);
         let job = (self.rt).spawn(async move { client.set_role_held(ws, user, id, held).await });
-        self.changing = Some(cx.spawn(async move |this, cx| {
+        self._tasks.push(cx.spawn(async move |this, cx| {
             let result = job.await;
             let _ = this.update(cx, |this, cx| {
-                this.changing = None;
+                this.changing.remove(&id);
                 match result {
                     Ok(Ok(said)) => this.has_changed((id, &name), held, said, cx),
                     Ok(Err(e)) => this.note = Some(Err(errors::user_message(&e, "the server"))),
@@ -209,18 +231,16 @@ impl PersonRoles {
         cx: &mut Context<Self>,
     ) {
         let who = shown_name(&self.member.user).to_owned();
-        let stays = |r: &RoleId| *r != id && said.went.iter().all(|w| w.id != *r);
-        for roles in [&mut self.member.roles, &mut self.member.given_by_you] {
-            roles.retain(stays);
-            if held {
-                roles.push(id);
-            }
+        now_holds(&mut self.member, id, held, &said.went);
+        // What went wrong with another one stays until the next press.
+        if !matches!(self.note, Some(Err(_))) {
+            self.note = Some(Ok(match held {
+                true => format!("{who} has {name} now."),
+                false => taken_line(&who, name, &said.went),
+            }));
         }
-        self.note = Some(Ok(match held {
-            true => format!("{who} has {name} now."),
-            false => taken_line(&who, name, &said.went),
-        }));
-        self.still = said.still;
+        self.still.retain(|role| role.id != id);
+        self.still.extend(said.still);
         cx.emit(PersonRolesEvent::Changed);
     }
 
@@ -234,8 +254,12 @@ impl PersonRoles {
 
     fn row(&self, role: &RoleDto, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let t = self.theme;
-        let has = self.member.roles.contains(&role.id);
-        let (id, may) = (role.id, self.may(role, has));
+        let id = role.id;
+        let has = self.member.roles.contains(&id);
+        // While it's under way the switch is where it was put, and waits there.
+        let going = self.changing.get(&id).copied();
+        let may = going.is_none() && self.may(role, has);
+        let has = going.unwrap_or(has);
         switch_row(
             SharedString::from(format!("role-of-{id}")),
             tile(glyph(role.icon).0, role.colour, 24.0, &t),
@@ -255,7 +279,7 @@ impl PersonRoles {
         let row = |still: &StillRoleDto| {
             let id = still.id;
             let role = self.roles.iter().find(|r| r.id == id);
-            let may = role.is_some_and(|r| self.may(r, true));
+            let may = role.is_some_and(|r| self.may(r, true)) && !self.changing.contains_key(&id);
             let take = may.then(|| cx.listener(move |this, _, _, cx| this.set_held(id, false, cx)));
             still_row(who, still, take, &self.theme)
         };
@@ -406,6 +430,47 @@ mod tests {
         assert_eq!(switches.len(), 2, "not the built-in ones: {switches:?}");
         assert!(switches[0].0.starts_with("Timer") && switches[0].1);
         assert!(switches[1].0.starts_with("Guard") && !switches[1].1);
+    }
+
+    /// Neither waits for the other, and nothing is dropped without a word.
+    #[gpui::test]
+    fn two_switches_are_turned_at_once(cx: &mut TestAppContext) {
+        let (timer, mover) = (
+            a_role("Timer", &[Switch::TimeOut]),
+            a_role("Mover", &[Switch::MovePeople]),
+        );
+        let ids = [timer.id, mover.id];
+        let mut shown = shown(cx, a_member("Tom", Role::Member, &[]), vec![timer, mover]);
+        shown.roles.update(shown.cx, |r, cx| {
+            for id in ids {
+                r.set_held(id, true, cx);
+            }
+            assert_eq!(r.changing.len(), 2);
+        });
+        assert!(
+            shown.all("Switch").iter().all(|(_, pressed)| !pressed),
+            "each waits where it was put"
+        );
+        shown.roles.update(shown.cx, |r, cx| {
+            r.changing.clear();
+            r.note = Some(Err("The server didn't answer.".into()));
+            r.has_changed((ids[1], "Mover"), true, RolesWentResponse::default(), cx);
+            cx.notify();
+        });
+        assert_eq!(shown.all("Alert").len(), 1, "what went wrong stays");
+    }
+
+    /// The list of workspaces came again: you manage roles no more.
+    #[gpui::test]
+    fn the_switches_follow_where_you_stand(cx: &mut TestAppContext) {
+        let timer = a_role("Timer", &[Switch::TimeOut]);
+        let tom = a_member("Tom", Role::Member, &[]);
+        let mut shown = shown(cx, tom.clone(), vec![timer.clone()]);
+        assert!(shown.all("Switch")[0].1);
+        shown.roles.update(shown.cx, |r, cx| {
+            r.refresh(Standing::built_in(Role::Member), tom, vec![timer], cx);
+        });
+        assert!(!shown.all("Switch")[0].1);
     }
 
     #[gpui::test]

@@ -29,6 +29,12 @@ impl InviteForm {
         }
     }
 
+    /// Where you stand now.
+    pub(super) fn set_level(&mut self, level: Level) {
+        self.owner = level == Level::Owner;
+        self.sign_up &= self.offers_sign_up();
+    }
+
     /// What the server said; a sign-up switch left on goes off once it's no longer offered.
     pub(super) fn set_allowed(&mut self, allowed: bool) {
         self.allowed = allowed;
@@ -141,6 +147,15 @@ mod tests {
         assert!(form.request().creates_accounts);
         form.set_allowed(false);
         assert!(!form.request().creates_accounts);
+    }
+
+    #[test]
+    fn a_sign_up_switch_left_on_goes_off_when_you_no_longer_own_the_place() {
+        let mut form = InviteForm::new(Level::Owner);
+        form.set_allowed(true);
+        form.toggle_sign_up();
+        form.set_level(Level::Admin);
+        assert!(!form.offers_sign_up() && !form.request().creates_accounts);
     }
 
     #[test]

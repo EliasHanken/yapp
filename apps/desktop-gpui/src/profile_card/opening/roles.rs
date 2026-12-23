@@ -82,7 +82,10 @@ impl Shell {
         };
         match self.settable_on_card(user) {
             Some(now) => {
-                setting.update(cx, |setting, cx| setting.refresh(now.member, now.roles, cx));
+                let standing = now.place.1;
+                setting.update(cx, |setting, cx| {
+                    setting.refresh(standing, now.member, now.roles, cx);
+                });
             }
             None => {
                 if let Some(card) = self.profile_card.open.as_mut() {

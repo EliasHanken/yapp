@@ -16,7 +16,7 @@ use yapp_domain::{HeldMessageId, Power, Standing, UserId, WordFilterEntryId, Wor
 use yapp_protocol::http::{MemberDto, UserDto};
 use yapp_protocol::peace::{FilterAction, HeldForReviewDto, TimeoutDto, WordFilterResponse};
 
-use super::{After, MembersPanel, section};
+use super::{After, MembersPanel, section, standing};
 use crate::blocking::shown_name;
 use crate::confirm::asks;
 use crate::form;
@@ -44,11 +44,11 @@ pub(super) type HeldHere = (HeldForReviewDto, String);
 /// What the panel knows and is typing for keeping the peace.
 pub(super) struct PeaceState {
     /// Who is timed out now, for those who time people out.
-    timeouts: Option<Remote<Vec<TimeoutDto>>>,
+    pub(super) timeouts: Option<Remote<Vec<TimeoutDto>>>,
     /// Messages held for review, for those who work reports.
-    held: Option<Remote<Vec<HeldHere>>>,
+    pub(super) held: Option<Remote<Vec<HeldHere>>>,
     /// The word filter, for the owner and admins.
-    filter: Option<Remote<WordFilterResponse>>,
+    pub(super) filter: Option<Remote<WordFilterResponse>>,
     /// The word or prefix to add, and what it does.
     filter_word: Entity<TextInput>,
     filter_action: FilterAction,
@@ -92,8 +92,8 @@ pub fn filter_line(pattern: &str, action: FilterAction) -> String {
 }
 
 impl PeaceState {
+    /// With no section yet: which there are is for where you stand to say.
     pub(super) fn new(
-        powers: PeacePowers,
         colors: crate::text_input::InputColors,
         cx: &mut Context<MembersPanel>,
     ) -> PeaceState {
@@ -101,9 +101,9 @@ impl PeaceState {
             cx.new(|cx| TextInput::new(placeholder, colors, cx))
         };
         PeaceState {
-            timeouts: powers.time_out.then_some(Remote::Loading),
-            held: powers.held.then_some(Remote::Loading),
-            filter: powers.filter.then_some(Remote::Loading),
+            timeouts: None,
+            held: None,
+            filter: None,
             filter_word: input("A word, or a prefix ending in *", cx),
             filter_action: FilterAction::Block,
             filter_note: input("This message has words this workspace doesn't allow", cx),
@@ -173,19 +173,13 @@ impl MembersPanel {
                 match result {
                     Ok((timeouts, held, filter)) => {
                         let p = &mut this.peace;
-                        if let Some(r) = timeouts {
-                            p.timeouts = Some(Remote::from_result(Ok(r)));
+                        if let Some(Ok(f)) = &filter {
+                            let note = f.note.clone();
+                            p.filter_note.update(cx, |i, cx| i.set_text(&note, cx));
                         }
-                        if let Some(r) = held {
-                            p.held = Some(Remote::from_result(Ok(r)));
-                        }
-                        if let Some(r) = filter {
-                            if let Ok(f) = &r {
-                                let note = f.note.clone();
-                                p.filter_note.update(cx, |i, cx| i.set_text(&note, cx));
-                            }
-                            p.filter = Some(Remote::from_result(Ok(r)));
-                        }
+                        standing::fill(&mut p.timeouts, timeouts);
+                        standing::fill(&mut p.held, held);
+                        standing::fill(&mut p.filter, filter);
                     }
                     Err(e) => this.error = Some(e.to_string()),
                 }

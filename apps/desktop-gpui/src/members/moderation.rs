@@ -10,7 +10,7 @@ use yapp_domain::{Power, UserId};
 use yapp_protocol::http::{AuditAction, AuditEntryDto, AuditLogResponse, UserDto};
 use yapp_protocol::rooms::A_PRIVATE_ROOM;
 
-use super::{After, MembersPanel, person_row, section};
+use super::{After, MembersPanel, person_row, section, standing};
 use crate::blocking::shown_name;
 use crate::confirm::asks;
 use crate::errors;
@@ -125,17 +125,11 @@ impl MembersPanel {
             let _ = this.update(cx, |this, cx| {
                 match result {
                     Ok((bans, log, reports)) => {
-                        if let Some(r) = bans {
-                            this.bans = Some(Remote::from_result(Ok(r)));
+                        standing::fill(&mut this.bans, bans);
+                        if page.fits(this.log_kinds, this.log.as_ref()) {
+                            standing::fill(&mut this.log, log);
                         }
-                        if let Some(r) = log
-                            && page.fits(this.log_kinds, this.log.as_ref())
-                        {
-                            this.log = Some(Remote::from_result(Ok(r)));
-                        }
-                        if let Some(r) = reports {
-                            this.reports = Some(Remote::from_result(Ok(r)));
-                        }
+                        standing::fill(&mut this.reports, reports);
                     }
                     Err(e) => this.error = Some(e.to_string()),
                 }
