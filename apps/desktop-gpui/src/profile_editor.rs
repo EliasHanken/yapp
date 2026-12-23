@@ -1,4 +1,4 @@
-//! The Profile tab of Settings: your profile card, drawn large, is the editor
+//! The Profile tab of Settings: your profile card, as others see it, is the editor
 //! (docs/plans/2026-12-19-identity-and-settings.md). Click the banner or the picture to
 //! pick a new one, and type the name and bio in place; Remove picture and Remove banner
 //! sit under the card. On a server with profile extras (`profile_extras.v1`), beside the
@@ -28,14 +28,15 @@ use yapp_domain::{ProfileColour, ProfileImageId, UserId};
 use yapp_protocol::http::{ProfileDto, UserDto};
 use yapp_protocol::profile::StatusTextDto;
 
-use crate::avatar::{self, Paint, ProfileImages, Ring, corner};
+use crate::avatar::{self, BannerFile, Paint, ProfileImages, Ring, corner};
 use crate::errors;
 use crate::icons::{Icon, icon};
+use crate::profile_card::{self, BANNER_ROOM, PICTURE, Under};
 use crate::remote::Remote;
 use crate::settings::SettingsTab;
 use crate::settings::find::{Findable as _, available};
 use crate::shell::input_colors;
-use crate::status_sentence::{self, StatusEnd};
+use crate::status_sentence::{self, EndTimer, Ending, Plan, Sentence, StatusEnd};
 use crate::text_input::{Cancel, Changed as TextChanged, Submit, TextInput};
 use crate::theme::Theme;
 use crate::ui::button;
@@ -80,7 +81,7 @@ struct Draft {
     picture: Option<ImageChange>,
     banner: Option<ImageChange>,
     status: String,
-    status_end: Option<StatusEnd>,
+    status_end: Ending,
     colour: Option<Option<ProfileColour>>,
     local_time: Option<bool>,
     /// The picture and banner saved when the draft was kept, so a change that has
@@ -96,7 +97,7 @@ impl Draft {
             picture: None,
             banner: None,
             status: String::new(),
-            status_end: None,
+            status_end: Ending::default(),
             colour: None,
             local_time: None,
             base: (None, None),
@@ -125,12 +126,6 @@ impl Drafts {
     }
 }
 
-/// The card's width: larger than the card others see, as it's the editor.
-const CARD_WIDTH: f32 = 420.0;
-const PICTURE: f32 = 76.0;
-const BANNER_HEIGHT: f32 = 176.0;
-/// How far the picture and plate sit in from the banner's edges.
-const INSET: f32 = 18.0;
 /// The banner's group, so Change banner shows while the pointer is over it.
 const BANNER_GROUP: &str = "profile-banner";
 
@@ -155,8 +150,10 @@ pub struct ProfileEditor {
     result: Option<Result<String, String>>,
     /// Your status sentence as typed.
     status: Entity<TextInput>,
-    /// When it clears, if chosen (`None`: as the saved one does).
-    status_end: Option<StatusEnd>,
+    /// When it goes: as its words say, as picked, or as the saved one does.
+    status_end: Ending,
+    /// Redraws what's said of that when it changes.
+    end_changes: EndTimer,
     /// Your sentence as saved.
     saved_status: Option<StatusTextDto>,
     /// A colour picked, waiting for Save (`Some(None)`: back to the app's own).
@@ -186,7 +183,7 @@ struct Saved {
 /// time, each only if changed.
 #[derive(Default)]
 struct ExtrasEdits {
-    status: Option<(StatusChange, Option<time::OffsetDateTime>)>,
+    status: Option<StatusChange>,
     colour: Option<Option<ProfileColour>>,
     local_time: Option<bool>,
 }
@@ -238,10 +235,10 @@ async fn save_all(
             }
         }
     }
-    if let Some((change, clear_at)) = extras.status {
+    if let Some(change) = extras.status {
         let done = match change {
             StatusChange::Clear => client.clear_status_text().await,
-            StatusChange::Set { text, .. } => client.set_status_text(&text, clear_at).await,
+            StatusChange::Set { text, clear_at } => client.set_status_text(&text, clear_at).await,
         };
         match done {
             Ok(profile) => (saved.profile, saved.status) = (Some(profile), true),
@@ -309,7 +306,8 @@ impl ProfileEditor {
         }
         let mut editor = ProfileEditor {
             status,
-            status_end: None,
+            status_end: Ending::default(),
+            end_changes: EndTimer::default(),
             saved_status: None,
             colour: None,
             local_time: None,
@@ -431,7 +429,7 @@ impl ProfileEditor {
     /// What changed since the saved profile, by part.
     fn changed(&self, cx: &App) -> Changed {
         let edits = self.edits(cx);
-        let extras = self.extras_edits(cx, time::OffsetDateTime::now_utc());
+        let extras = self.extras_edits(cx);
         Changed {
             picture: self.picture.is_some(),
             banner: self.banner.is_some(),
@@ -443,18 +441,17 @@ impl ProfileEditor {
         }
     }
 
-    /// The status, colour and local time Save would send at `now`; none without the
-    /// feature or before the profile has loaded.
-    fn extras_edits(&self, cx: &App, now: time::OffsetDateTime) -> ExtrasEdits {
+    /// The status, colour and local time Save would send; none without the feature or
+    /// before the profile has loaded.
+    fn extras_edits(&self, cx: &App) -> ExtrasEdits {
         let Remote::Loaded(current) = &self.profile else {
             return ExtrasEdits::default();
         };
         if !self.has_extras() {
             return ExtrasEdits::default();
         }
-        let saved = self.saved_status.as_ref();
-        let status = changes::status_change(saved, self.status.read(cx).text(), self.status_end)
-            .map(|change| (change, changes::clear_at(self.status_end, saved, now)));
+        let planned = self.planned_status(cx);
+        let status = changes::status_change(self.saved_status.as_ref(), planned);
         ExtrasEdits {
             status,
             colour: changes::changed_to(current.colour, self.colour),
@@ -467,10 +464,18 @@ impl ProfileEditor {
         self.colour.unwrap_or(profile.colour)
     }
 
-    /// The sentence the card shows: as typed, else none.
-    fn shown_sentence(&self, cx: &App) -> Option<String> {
-        let typed = self.status.read(cx).text().trim();
-        (self.has_extras() && !typed.is_empty()).then(|| typed.to_owned())
+    /// The sentence the card shows at `now`: as typed, with the end it would have, else
+    /// none.
+    fn shown_sentence(&self, cx: &App, now: time::OffsetDateTime) -> Option<Sentence> {
+        let Plan { text, clear_at, .. } = self.planned_status(cx);
+        let shows = self.has_extras() && !text.is_empty();
+        shows.then(|| Sentence::new(text, clear_at, false, now))
+    }
+
+    /// The status Save would set.
+    fn planned_status(&self, cx: &App) -> Plan {
+        let (typed, saved) = (self.status.read(cx).text(), self.saved_status.as_ref());
+        status_sentence::plan(typed, &self.status_end, saved)
     }
 
     fn pick_colour(&mut self, colour: Option<ProfileColour>, cx: &mut Context<Self>) {
@@ -486,8 +491,12 @@ impl ProfileEditor {
         if self.busy {
             return;
         }
-        self.status_end = Some(end);
         self.result = None;
+        let (saved, now) = (self.saved_status.as_ref(), time::OffsetDateTime::now_utc());
+        let typed = self.status.read(cx).text();
+        if let Some(instead) = self.status_end.pick(end, typed, saved, now) {
+            self.status.update(cx, |i, cx| i.set_text(instead, cx));
+        }
         self.edited(cx);
     }
 
@@ -508,12 +517,15 @@ impl ProfileEditor {
             return;
         };
         let me = current.user.id;
+        let (saved, now) = (self.saved_status.as_ref(), time::OffsetDateTime::now_utc());
+        self.status_end
+            .follow(self.status.read(cx).text(), saved, now);
         let unsaved = self.changed(cx).any();
         let draft = Draft {
             picture: self.picture.clone(),
             banner: self.banner.clone(),
             status: self.status.read(cx).text().to_owned(),
-            status_end: self.status_end,
+            status_end: self.status_end.clone(),
             colour: self.colour,
             local_time: self.local_time,
             base: (current.user.avatar, current.banner),
@@ -528,7 +540,7 @@ impl ProfileEditor {
         cx.notify();
     }
 
-    /// Ask for an image, then show it on the card, waiting for Save.
+    /// Ask for an image, then [try](Self::picked) it.
     fn pick_image(&mut self, which: ProfileImage, cx: &mut Context<Self>) {
         if self.busy {
             return;
@@ -546,8 +558,22 @@ impl ProfileEditor {
             let Some(path) = paths.into_iter().next() else {
                 return;
             };
-            let _ = this.update(cx, |this, cx| {
-                this.stage(which, Some(ImageChange::Set(path)), cx)
+            let _ = this.update(cx, |this, cx| this.picked(which, path, cx));
+        })
+        .detach();
+    }
+
+    /// Show the image at `path` on the card, waiting for Save, or say why it can't be.
+    fn picked(&mut self, which: ProfileImage, path: PathBuf, cx: &mut Context<Self>) {
+        let tried = self.rt.spawn(avatar::refusal(path.clone(), which));
+        cx.spawn(async move |this, cx| {
+            let refusal = tried.await.unwrap_or_else(|e| Some(e.to_string()));
+            let _ = this.update(cx, |this, cx| match refusal {
+                None => this.stage(which, Some(ImageChange::Set(path)), cx),
+                Some(why) => {
+                    this.result = Some(Err(why));
+                    cx.notify();
+                }
             });
         })
         .detach();
@@ -588,7 +614,7 @@ impl ProfileEditor {
         let p = p.clone();
         self.picture = None;
         self.banner = None;
-        self.status_end = None;
+        self.status_end = Ending::default();
         self.colour = None;
         self.local_time = None;
         self.result = None;
@@ -601,6 +627,14 @@ impl ProfileEditor {
         if self.busy || !self.changed(cx).any() {
             return;
         }
+        let extras = self.extras_edits(cx);
+        if let Some(StatusChange::Set { clear_at, .. }) = &extras.status
+            && clear_at.is_some_and(|at| at <= time::OffsetDateTime::now_utc())
+        {
+            // The line under the status says when, and what to do.
+            self.result = Some(Err("Not saved: your status's end has passed.".into()));
+            return cx.notify();
+        }
         self.busy = true;
         self.result = None;
         let job = self.rt.spawn(save_all(
@@ -608,7 +642,7 @@ impl ProfileEditor {
             self.edits(cx),
             self.picture.clone(),
             self.banner.clone(),
-            self.extras_edits(cx, time::OffsetDateTime::now_utc()),
+            extras,
         ));
         self._tasks.push(cx.spawn(async move |this, cx| {
             let outcome = job.await;
@@ -636,7 +670,7 @@ impl ProfileEditor {
             self.banner = None;
         }
         if saved.status {
-            self.status_end = None;
+            self.status_end = Ending::default();
         }
         if saved.colour {
             self.colour = None;
@@ -648,12 +682,24 @@ impl ProfileEditor {
             let p = p.clone();
             self.remember_extras(&p);
         }
+        if saved.status {
+            self.leave_the_end_out(cx);
+        }
         self.result = Some(match saved.error {
             None => Ok("Saved".into()),
             Some(e) => Err(errors::user_message(&e, "the server")),
         });
         // The fields keep what's typed: saved, it's no longer a change.
         self.edited(cx);
+    }
+
+    /// The status was saved without the end its words said: the field shows it as saved.
+    fn leave_the_end_out(&mut self, cx: &mut Context<Self>) {
+        let saved = self.saved_status.as_ref();
+        let without = status_sentence::without_end(self.status.read(cx).text(), saved);
+        if let Some(text) = without.filter(|text| saved.is_some_and(|s| s.text == *text)) {
+            self.status.update(cx, |i, cx| i.set_text(text, cx));
+        }
     }
 
     /// Draw in `theme` from now on.
@@ -666,32 +712,22 @@ impl ProfileEditor {
         cx.notify();
     }
 
-    /// The banner as it'll be saved: a picked file, the saved image (fetched if
-    /// needed) or your colour's band.
-    fn render_backdrop(&mut self, profile: &ProfileDto, cx: &mut Context<Self>) -> Div {
-        let fill = |path: PathBuf| {
-            div()
-                .absolute()
-                .top_0()
-                .left_0()
-                .size_full()
-                .child(img(path).size_full().object_fit(ObjectFit::Cover))
+    /// The banner as it'll be saved: a picked file, the saved one (fetched if needed) or
+    /// your colour's band.
+    fn render_banner(&mut self, profile: &ProfileDto, cx: &mut Context<Self>) -> Div {
+        let file = match changes::shown(profile.banner, self.banner.as_ref()) {
+            Shown::Picked(path) => Some(BannerFile::Picked(path)),
+            Shown::Saved(id) => Some(BannerFile::Saved(id)),
+            Shown::Nothing => None,
         };
+        let made = file.and_then(|file| {
+            self.images
+                .banner(file, BANNER_ROOM, &self.client, &self.rt, cx, |e| {
+                    &mut e.images
+                })
+        });
         let paint = Paint::of(profile.user.id, self.shown_colour(profile));
-        let band = || crate::profile_card::band(paint, BANNER_HEIGHT);
-        match changes::shown(profile.banner, self.banner.as_ref()) {
-            Shown::Picked(path) => fill(path),
-            Shown::Saved(id) => {
-                match self
-                    .images
-                    .get(id, &self.client, &self.rt, cx, |e| &mut e.images)
-                {
-                    Some(path) => fill(path),
-                    None => band(),
-                }
-            }
-            Shown::Nothing => band(),
-        }
+        profile_card::banner(made.as_ref(), paint, &self.theme)
     }
 
     /// The picture as it'll be saved: a picked file, the saved picture or your initials.
@@ -734,13 +770,12 @@ impl ProfileEditor {
     ) -> AnyElement {
         let t = self.theme;
         let c = t.colors;
-        let backdrop = self.render_backdrop(profile, cx);
+        let banner = self.render_banner(profile, cx);
         let colour = self.shown_colour(profile);
         let face = self.render_face(&profile.user, colour, cx);
         let status = self.client.my_status();
         let ring = avatar::presence_ring(status, &t);
         let reach = Ring::for_size(PICTURE).reach();
-        let top = px(t.radius.xl - 1.0);
         let pick = |which| cx.listener(move |this: &mut Self, _, _, cx| this.pick_image(which, cx));
         let change_banner = div()
             .id("change-banner")
@@ -761,9 +796,10 @@ impl ProfileEditor {
             .text_size(px(t.size.small))
             .font_weight(FontWeight::MEDIUM)
             .cursor_pointer()
-            // Shown while the pointer is over the banner, and whenever it has the keys.
+            // Shown while the pointer is over the banner or it, and whenever it has the keys.
             .opacity(0.0)
             .group_hover(BANNER_GROUP, |s| s.opacity(1.0))
+            .hover(|s| s.opacity(1.0))
             .focus_visible(|s| s.opacity(1.0).border_color(c.focus_ring))
             .on_click(pick(ProfileImage::Banner))
             .child("Change banner");
@@ -782,7 +818,7 @@ impl ProfileEditor {
             .hover(|s| s.opacity(0.9))
             .focus_visible(|s| s.border_color(c.focus_ring))
             .on_click(pick(ProfileImage::Avatar))
-            .child(avatar::ringed(face, PICTURE, ring, Some(c.panel)))
+            .child(avatar::ringed(face, PICTURE, ring))
             .child(
                 div()
                     .absolute()
@@ -798,68 +834,21 @@ impl ProfileEditor {
             );
         let name_focused = self.name.focus_handle(cx).is_focused(window);
         let bio_focused = self.bio.focus_handle(cx).is_focused(window);
-        let plate = div()
-            .occlude()
-            .flex_1()
-            .min_w_0()
-            .px(Theme::space(3))
-            .py(Theme::space(2))
-            .rounded(px(t.radius.lg))
-            .bg(c.panel.opacity(0.9))
-            .flex()
-            .flex_col()
-            .gap(px(2.0))
-            .child(
-                in_place(self.name.clone(), name_focused, &t)
-                    .text_size(px(t.size.title))
-                    .font_weight(FontWeight::SEMIBOLD),
-            )
-            .child(match self.has_extras() {
-                true => crate::profile_card::status_line(
-                    "editor-status-line",
-                    &profile.user.username,
-                    status_sentence::shown(self.shown_sentence(cx).as_deref(), status),
-                    status,
-                    &t,
-                )
-                .into_any_element(),
-                false => div()
-                    .text_size(px(t.size.small))
-                    .text_color(c.muted)
-                    .truncate()
-                    .child(format!("@{}", profile.user.username))
-                    .into_any_element(),
-            });
-        let banner = div()
-            .relative()
-            .group(BANNER_GROUP)
-            .flex_none()
-            .h(px(BANNER_HEIGHT))
-            .w_full()
-            .rounded_t(top)
-            .overflow_hidden()
-            .child(
-                backdrop
-                    .id("banner-backdrop")
-                    .cursor_pointer()
-                    .on_click(pick(ProfileImage::Banner)),
-            )
-            .child(change_banner)
-            .child(
-                div()
-                    .absolute()
-                    .left(px(INSET))
-                    .right(px(INSET))
-                    .bottom(px(INSET))
-                    .flex()
-                    .items_end()
-                    .gap(Theme::space(3))
-                    .child(change_picture)
-                    .child(plate),
-            );
+        let name = in_place(self.name.clone(), name_focused, &t)
+            .text_size(px(profile_card::name_size(self.name.read(cx).text())))
+            .font_weight(FontWeight::SEMIBOLD)
+            .into_any_element();
+        let now = time::OffsetDateTime::now_utc();
+        let under = Under {
+            username: profile.user.username.clone(),
+            bot: None,
+            status,
+            local_time: self.shown_local_time(profile, now),
+            sentence: self.shown_sentence(cx, now),
+        };
+        let head = profile_card::head(name, under, change_picture.into_any_element(), &t);
         div()
-            .w_full()
-            .max_w(px(CARD_WIDTH))
+            .w(px(profile_card::WIDTH))
             .rounded(px(t.radius.xl))
             .border_1()
             .border_color(c.line)
@@ -868,17 +857,24 @@ impl ProfileEditor {
             .overflow_hidden()
             .flex()
             .flex_col()
-            .child(banner)
+            .text_color(c.text)
+            .text_size(px(t.size.body))
+            .child(
+                banner
+                    .id("banner")
+                    .group(BANNER_GROUP)
+                    .cursor_pointer()
+                    .on_click(pick(ProfileImage::Banner))
+                    .child(change_banner),
+            )
             .child(
                 div()
-                    .p(px(INSET))
+                    .p(Theme::space(4))
                     .flex()
                     .flex_col()
                     .gap(Theme::space(3))
-                    .text_size(px(t.size.body))
-                    .text_color(c.soft)
-                    .child(in_place(self.bio.clone(), bio_focused, &t))
-                    .children(self.render_chips(profile)),
+                    .child(head)
+                    .child(in_place(self.bio.clone(), bio_focused, &t).text_color(c.soft)),
             )
             .into_any_element()
     }
@@ -980,6 +976,9 @@ impl Render for ProfileEditor {
             }
             Remote::Loaded(p) => p.clone(),
         };
+        let changes = (self.has_extras().then(|| self.planned_status(cx)))
+            .and_then(|planned| planned.says_until(time::OffsetDateTime::now_utc()));
+        self.end_changes.follow(changes, cx);
         let card = self.render_card(&profile, window, cx);
         let extras = self.render_extras(&profile, window, cx);
         let removals = self.render_removals(&profile, cx);
@@ -1003,14 +1002,7 @@ impl Render for ProfileEditor {
                     .flex_wrap()
                     .items_start()
                     .gap(Theme::space(6))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w(px(300.0))
-                            .max_w(px(CARD_WIDTH))
-                            .findable("Your card")
-                            .child(card),
-                    )
+                    .child(div().flex_none().findable("Your card").child(card))
                     .children(extras),
             )
             .children(removals)
@@ -1051,10 +1043,7 @@ mod tests {
         &mut VisualTestContext,
         tokio::runtime::Runtime,
     ) {
-        cx.update(|cx| {
-            form::bind_keys(cx);
-            crate::text_input::bind_keys(cx);
-        });
+        cx.update(crate::keys::bind_keys);
         let rt = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
@@ -1114,7 +1103,7 @@ mod tests {
     #[gpui::test]
     fn without_the_feature_the_page_is_as_before(cx: &mut TestAppContext) {
         let (_view, cx, _rt) = editor(cx, false);
-        for absent in ["None, chosen", "Teal", "What you're up to", "Clear it"] {
+        for absent in ["None, chosen", "Teal", "What you're up to", "When it goes"] {
             assert!(!has_label(cx, absent), "{absent}");
         }
         let tree = a11y_tree::tree(cx);
@@ -1173,14 +1162,12 @@ mod tests {
     #[gpui::test]
     fn a_typed_status_shows_on_the_card_and_waits_for_save(cx: &mut TestAppContext) {
         let (view, cx, _rt) = with_extras(cx, false);
-        assert!(has_label(cx, "@ada · Offline"), "the word, with none set");
-        type_status(&view, cx, "Focusing until 17:00");
-        assert!(
-            has_label(cx, "@ada · Focusing until 17:00"),
-            "on the card at once"
-        );
+        assert!(cx.debug_bounds("card-sentence").is_none(), "none set");
+        type_status(&view, cx, "Focusing");
+        assert!(has_label(cx, "Focusing"), "on the card at once");
+        assert!(has_label(cx, "Offline"), "beside the word");
         assert!(has_label(cx, "You changed your status"));
-        assert!(has_label(cx, "20/80"));
+        assert!(has_label(cx, "8/80"));
         type_status(&view, cx, "");
         assert!(!has_label(cx, "Save"), "emptied again: nothing to save");
     }
@@ -1188,14 +1175,143 @@ mod tests {
     #[gpui::test]
     fn an_end_alone_is_no_change_without_a_sentence(cx: &mut TestAppContext) {
         let (view, cx, _rt) = with_extras(cx, false);
-        assert_eq!(
-            a11y_tree::tree(cx).labelled("In 1 hour").role,
-            "RadioButton"
-        );
-        click_labelled(cx, "status-end-1");
+        assert_eq!(a11y_tree::tree(cx).labelled("1 hour").role, "RadioButton");
+        click_labelled(cx, "status-end-2");
         assert!(!has_label(cx, "Save"));
         type_status(&view, cx, "Lunch");
         assert!(has_label(cx, "You changed your status"));
+    }
+
+    #[gpui::test]
+    fn the_card_shows_when_the_status_would_end(cx: &mut TestAppContext) {
+        let (view, cx, _rt) = with_extras(cx, false);
+        type_status(&view, cx, "Lunch");
+        click_labelled(cx, "status-end-3");
+        assert!(has_label(cx, "Lunch until midnight"));
+        assert!(has_label(cx, "Goes at midnight."));
+    }
+
+    #[gpui::test]
+    fn an_end_in_the_words_is_read_here_too(cx: &mut TestAppContext) {
+        let (view, cx, _rt) = with_extras(cx, false);
+        let planned =
+            |cx: &mut VisualTestContext| cx.update(|_, cx| view.read(cx).planned_status(cx));
+        type_status(&view, cx, "Lunch until midnight");
+        let read = planned(cx);
+        assert!(read.text == "Lunch" && read.clear_at.is_some());
+        assert!(has_label(cx, "Lunch until midnight"), "on the card");
+        assert!(has_label(cx, "Goes at midnight, read from your words."));
+        assert!(has_label(cx, "5/80"), "what's saved is counted");
+        click_labelled(cx, "status-end-0");
+        let kept = planned(cx);
+        assert_eq!(
+            (kept.text.as_str(), kept.clear_at),
+            ("Lunch until midnight", None)
+        );
+        click_labelled(cx, "status-end-2");
+        cx.update(|_, cx| assert_eq!(view.read(cx).status.read(cx).text(), "Lunch"));
+    }
+
+    #[gpui::test]
+    fn a_saved_status_is_shown_without_the_end_that_was_read(cx: &mut TestAppContext) {
+        let (view, cx, _rt) = with_extras(cx, false);
+        type_status(&view, cx, "Lunch until midnight");
+        cx.update(|_, cx| {
+            view.update(cx, |e, cx| {
+                let mut profile = e.profile.loaded().expect("loaded").clone();
+                let Plan { text, clear_at, .. } = e.planned_status(cx);
+                profile.status_text = Some(StatusTextDto { text, clear_at });
+                let saved = Saved {
+                    profile: Some(profile),
+                    status: true,
+                    ..Saved::default()
+                };
+                e.saved(saved, cx)
+            })
+        });
+        cx.run_until_parked();
+        cx.update(|_, cx| assert_eq!(view.read(cx).status.read(cx).text(), "Lunch"));
+        assert!(!has_label(cx, "You changed your status"));
+    }
+
+    /// Settings with "Lunch until midnight" typed, and that end behind you.
+    fn too_late(
+        cx: &mut TestAppContext,
+    ) -> (
+        Entity<ProfileEditor>,
+        &mut VisualTestContext,
+        tokio::runtime::Runtime,
+    ) {
+        let (view, cx, rt) = with_extras(cx, false);
+        type_status(&view, cx, "Lunch until midnight");
+        cx.update(|_, cx| {
+            view.update(cx, |e, cx| {
+                let passed = time::OffsetDateTime::now_utc() - time::Duration::minutes(1);
+                e.status_end.pretend_at(passed);
+                e.edited(cx);
+            })
+        });
+        cx.run_until_parked();
+        (view, cx, rt)
+    }
+
+    #[gpui::test]
+    fn an_end_that_has_passed_isnt_saved_as_tomorrows(cx: &mut TestAppContext) {
+        let (view, cx, _rt) = too_late(cx);
+        let tree = a11y_tree::tree(cx);
+        let said = |start: &str| {
+            let labels = tree.nodes.iter().filter_map(|n| n.label.as_deref());
+            labels.filter(|l| l.starts_with(start)).count()
+        };
+        assert_eq!(said("Its end passed "), 1);
+        assert_eq!(said("Goes "), 0);
+        cx.update(|window, cx| view.update(cx, |e, cx| e.save(window, cx)));
+        cx.run_until_parked();
+        cx.update(|_, cx| {
+            let e = view.read(cx);
+            assert!(!e.busy, "nothing is sent");
+            let why = e.result.clone().and_then(Result::err);
+            assert_eq!(
+                why.as_deref(),
+                Some("Not saved: your status's end has passed.")
+            );
+        });
+        type_status(&view, cx, "Long lunch until midnight");
+        cx.update(|_, cx| {
+            let plan = view.read(cx).planned_status(cx);
+            assert!(
+                !plan.has_ended(time::OffsetDateTime::now_utc()),
+                "new words"
+            );
+        });
+    }
+
+    #[gpui::test]
+    fn a_draft_opened_again_has_the_end_it_had(cx: &mut TestAppContext) {
+        let (view, cx, _rt) = too_late(cx);
+        cx.update(|_, cx| {
+            view.update(cx, |e, cx| {
+                let saved = e.profile.loaded().expect("loaded").clone();
+                e.status_end = Ending::default();
+                e.pretend_saved(saved, cx);
+            })
+        });
+        cx.run_until_parked();
+        cx.update(|_, cx| {
+            let plan = view.read(cx).planned_status(cx);
+            assert_eq!(plan.text, "Lunch");
+            assert!(plan.has_ended(time::OffsetDateTime::now_utc()));
+        });
+    }
+
+    #[gpui::test]
+    fn the_card_is_the_one_others_see(cx: &mut TestAppContext) {
+        let (_view, cx, _rt) = editor(cx, true);
+        let banner = cx.debug_bounds("banner-drawn").expect("their band");
+        let (width, height) = (profile_card::WIDTH - 2.0, BANNER_ROOM.height);
+        assert_eq!(banner.size, gpui::size(px(width), px(height)));
+        let picture = a11y_tree::tree(cx);
+        assert_eq!(picture.labelled("Change picture").role, "Button");
     }
 
     fn type_name(view: &Entity<ProfileEditor>, cx: &mut VisualTestContext, name: &str) {
@@ -1263,6 +1379,51 @@ mod tests {
         });
         type_name(&view, cx, "Ada L.");
         assert!(has_label(cx, "You changed your banner and name"));
+    }
+
+    #[gpui::test]
+    fn a_picture_nobody_would_see_is_refused_where_its_picked(cx: &mut TestAppContext) {
+        use crate::avatar::rendition::tests::{png, png_claiming};
+        let (view, cx, rt) = editor(cx, false);
+        // The runtime is driven here, so let the profile it asked for fail first.
+        assert!(form::testing::run_jobs_until(&rt, cx, |cx| {
+            cx.update(|_, cx| matches!(view.read(cx).profile, Remote::Failed(_)))
+        }));
+        cx.update(|_, cx| view.update(cx, |e, cx| e.pretend_saved(saved(), cx)));
+        let dir = tempfile::tempdir().unwrap();
+        let file = |name: &str, bytes: Vec<u8>| {
+            let path = dir.path().join(name);
+            std::fs::write(&path, bytes).unwrap();
+            path
+        };
+        let small = png(&image::RgbaImage::new(30, 20));
+        let (small, large) = (
+            file("small", small),
+            file("large", png_claiming(6000, 6000)),
+        );
+        // Picks it, and waits until it's on the card or refused.
+        let pick = |cx: &mut VisualTestContext, which, path: &PathBuf| {
+            cx.update(|_, cx| view.update(cx, |e, cx| e.picked(which, path.clone(), cx)));
+            assert!(form::testing::run_jobs_until(&rt, cx, |cx| {
+                cx.update(|_, cx| {
+                    let e = view.read(cx);
+                    e.result.is_some() || e.changed(cx).any()
+                })
+            }));
+            cx.run_until_parked();
+            cx.update(|_, cx| view.read(cx).result.clone())
+        };
+        for which in [ProfileImage::Banner, ProfileImage::Avatar] {
+            let refused = pick(cx, which, &large).expect("an answer");
+            let why = refused.expect_err("refused");
+            assert!(why.contains("36 megapixels"), "{why}");
+            assert!(has_label(cx, &why), "in words on the page");
+            assert!(!has_label(cx, "Save"), "{which:?}: nothing to save");
+            cx.update(|_, cx| view.update(cx, |e, _| e.result = None));
+            assert_eq!(pick(cx, which, &small), None);
+            assert!(has_label(cx, "Save"), "{which:?}");
+            cx.update(|_, cx| view.update(cx, |e, cx| e.undo(cx)));
+        }
     }
 
     #[gpui::test]

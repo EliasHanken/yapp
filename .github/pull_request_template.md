@@ -20,5 +20,6 @@ section when nothing visible changed. -->
 
 - [ ] `scripts/check.sh` passes locally
 - [ ] Tests written first, and they fail without the change
-- [ ] Docs, ADRs or plans updated where this changes them
+- [ ] Docs, ADRs or plans updated where this changes them; a line in `whats-new/` if people will
+      notice it; its line in `docs/roadmap.md` moved if it was under Now
 - [ ] No secrets, tokens or personal data in code, logs or fixtures

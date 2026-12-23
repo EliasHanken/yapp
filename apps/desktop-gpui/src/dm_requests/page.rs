@@ -849,7 +849,7 @@ mod tests {
         cx: &mut TestAppContext,
         (rt, client, dir): (tokio::runtime::Runtime, ClientHandle, tempfile::TempDir),
     ) -> Opened<'_> {
-        cx.update(crate::ui::menu::bind_keys);
+        cx.update(crate::keys::bind_keys);
         let handle = rt.handle().clone();
         let (mut me, mira) = (person("Me"), person("Mira"));
         me.id = client.user_id();

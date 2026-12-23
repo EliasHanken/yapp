@@ -30,6 +30,10 @@
 //! Everyone equally loud (`even`): each person's voice evened out as it is played, before
 //! it is mixed with the others'.
 //!
+//! Playout (`playout`): on macOS, started again when an output's channel count or
+//! sample rate changes under a call (a Bluetooth headset moving between its music and
+//! call profiles), which libwebrtc's device module mostly doesn't follow by itself.
+//!
 //! "Test my mic" ([`monitor`]): the microphone through a call's own noise suppression
 //! chain, played back live, outside a call.
 //!
@@ -40,11 +44,13 @@
 //! settings in docs/self-hosting.md), and you from your microphone's level, read here
 //! every 100 ms ([`meter`]), which lights your ring within about 0.15 s.
 //!
-//! Muting keeps the track published. libwebrtc (LiveKit's fork) then also stops capturing
-//! once every track it sends is muted, which should turn the OS's "microphone in use"
-//! indicator off while muted, at the cost of restarting capture on unmute. Not yet seen on
-//! a real Mac. Why not unpublish instead, and per-person volume (not in the SDK): see
-//! "Microphone indicator" and "Per-person volume" in docs/research/livekit-spike.md.
+//! Muting shuts a [`gate`] first, so from then on the microphone's sound is silence on
+//! this device, before the media server hears of it. It keeps the track published.
+//! libwebrtc (LiveKit's fork) then also stops capturing once every track it sends is
+//! muted, which should turn the OS's "microphone in use" indicator off while muted, at
+//! the cost of restarting capture on unmute. Not yet seen on a real Mac. Why not
+//! unpublish instead, and per-person volume (not in the SDK): see "Microphone indicator"
+//! and "Per-person volume" in docs/research/livekit-spike.md.
 //!
 //! Screen sharing (M2b slice 2): your share captured by a [`capture::ScreenSource`]
 //! (ScreenCaptureKit on macOS, the SDK's capturer elsewhere; generated frames for
@@ -70,12 +76,14 @@ pub mod capture;
 pub mod clips;
 mod devices;
 mod even;
+mod gate;
 mod headless;
 mod meter;
 pub mod neteq;
 mod noise;
 mod own_volumes;
 mod packets;
+mod playout;
 mod receiving;
 mod reception;
 mod rights;

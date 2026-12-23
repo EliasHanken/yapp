@@ -329,10 +329,7 @@ mod tests {
 
     #[gpui::test]
     fn tab_goes_on_from_the_note(cx: &mut gpui::TestAppContext) {
-        cx.update(|cx| {
-            form::bind_keys(cx);
-            crate::text_input::bind_keys(cx);
-        });
+        cx.update(crate::keys::bind_keys);
         let (rt, client, _dir) = form::testing::offline_client();
         let subject = ReportSubject::FriendRequest {
             user: UserId::new(),

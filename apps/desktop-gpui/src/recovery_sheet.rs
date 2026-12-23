@@ -14,6 +14,7 @@ use yapp_client_core::{ClientError, ClientHandle, RecoveryCodes};
 use yapp_domain::RecoveryBatchId;
 
 use crate::errors;
+use crate::form;
 use crate::theme::Theme;
 use crate::ui::button;
 use crate::ui::problem::outcome;
@@ -237,7 +238,12 @@ impl Render for RecoverySheet {
         let note = self.note.clone().map(|r| outcome(r, &t));
         div()
             .id("recovery-codes")
-            .track_focus(&self.focus)
+            // Alone on the screen when it offers "Later"; in Settings, Tab is the page's.
+            // No Escape: a slip would lose the codes.
+            .map(|d| match self.later {
+                true => form::trap_focus(d, &self.focus),
+                false => d.track_focus(&self.focus),
+            })
             .role(Role::Group)
             .aria_label("Your recovery codes")
             .flex()

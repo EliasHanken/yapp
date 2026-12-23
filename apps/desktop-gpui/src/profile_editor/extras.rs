@@ -1,6 +1,6 @@
 //! Settings › Profile beside the card, on a server with profile extras
-//! (`profile_extras.v1`): your status sentence and when it clears, your colour, and
-//! whether your card shows your local time; and the chips the card shows from them.
+//! (`profile_extras.v1`): your status sentence and when it goes, your colour, and
+//! whether your card shows your local time.
 
 use gpui::{
     Context, Div, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _, Role,
@@ -14,39 +14,31 @@ use super::ProfileEditor;
 use crate::avatar::{self, Paint};
 use crate::form;
 use crate::icons::{Icon, icon};
+use crate::profile_card::{LocalTime, local_time, shown_name};
 use crate::settings::find::Findable as _;
 use crate::status_sentence;
 use crate::theme::Theme;
 use crate::ui::focus::reachable;
 
 impl ProfileEditor {
-    /// The local-time and here-since chips as others will see them.
-    pub(super) fn render_chips(&self, profile: &ProfileDto) -> Option<Div> {
-        if !self.has_extras() {
+    /// The time where you are at `now`, as others will see it on your card.
+    pub(super) fn shown_local_time(
+        &self,
+        profile: &ProfileDto,
+        now: time::OffsetDateTime,
+    ) -> Option<LocalTime> {
+        if !self.has_extras() || !self.local_time.unwrap_or(self.saved_local_time) {
             return None;
         }
-        let t = self.theme;
-        let now = time::OffsetDateTime::now_utc();
-        let name = match profile.user.display_name.is_empty() {
-            true => profile.user.username.as_str(),
-            false => profile.user.display_name.as_str(),
-        };
-        let local_time = self.local_time.unwrap_or(self.saved_local_time).then(|| {
-            let offset = yapp_client_core::profile_extras::device_utc_offset();
-            crate::profile_card::local_time_chip(name, offset.minutes(), now)
-        });
-        let here_since = profile.here_since.map(crate::profile_card::here_since_chip);
-        let chips: Vec<_> = [
-            ("editor-local-time", local_time),
-            ("editor-here-since", here_since),
-        ]
-        .into_iter()
-        .filter_map(|(id, text)| text.map(|text| crate::profile_card::fact_chip(id, text, &t)))
-        .collect();
-        (!chips.is_empty()).then(|| div().flex().flex_wrap().gap(px(6.0)).children(chips))
+        let offset = yapp_client_core::profile_extras::device_utc_offset();
+        Some(local_time(
+            &shown_name(&profile.user),
+            offset.minutes(),
+            now,
+        ))
     }
 
-    /// Beside the card: your status sentence and when it clears, your colour, and what
+    /// Beside the card: your status sentence and when it goes, your colour, and what
     /// your card shows.
     pub(super) fn render_extras(
         &self,
@@ -65,13 +57,9 @@ impl ProfileEditor {
                 .font_weight(FontWeight::SEMIBOLD)
                 .child(text)
         };
-        let typed = self.status.read(cx).text().to_owned();
-        let saved_end = self
-            .saved_status
-            .as_ref()
-            .and_then(|s| s.clear_at)
-            .filter(|_| self.status_end.is_none() && !typed.trim().is_empty());
         let now = time::OffsetDateTime::now_utc();
+        let planned = self.planned_status(cx);
+        let marked = planned.marked(now);
         let status = div()
             .id("profile-status")
             .role(Role::Group)
@@ -90,21 +78,22 @@ impl ProfileEditor {
             ))
             .child(status_sentence::counter_label(
                 "profile-status-counter",
-                &typed,
+                &planned.text,
                 &t,
             ))
-            .child(div().font_weight(FontWeight::MEDIUM).child("Clear it"))
-            .child(status_sentence::end_strip(
+            .child(status_sentence::ends(
                 "status-end",
-                self.status_end,
+                &marked,
                 &t,
                 cx,
                 Self::choose_status_end,
             ))
-            .children(
-                saved_end
-                    .map(|at| status_sentence::clears_note("profile-status-clears", at, now, &t)),
-            );
+            .child(status_sentence::end_note(
+                "profile-status-goes",
+                &planned,
+                now,
+                &t,
+            ));
         let chosen = self.shown_colour(profile);
         let swatches = std::iter::once(None)
             .chain(ProfileColour::ALL.into_iter().map(Some))

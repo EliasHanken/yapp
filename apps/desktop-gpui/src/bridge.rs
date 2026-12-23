@@ -12,9 +12,8 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use url::Url;
 use uuid::Uuid;
-use yapp_client_core::{ClientConfig, ClientHandle, TokenStore};
+use yapp_client_core::{ClientConfig, ClientHandle, TokenStore, server_address};
 use yapp_domain::UserId;
 use yapp_media_livekit::LiveKitEngine;
 
@@ -41,7 +40,7 @@ pub fn source_from_env() -> Result<Source, String> {
         });
     }
     let server = std::env::var("YAPP_SERVER").unwrap_or_else(|_| "http://127.0.0.1:7171".into());
-    let server = Url::parse(&server).map_err(|e| format!("YAPP_SERVER: {e}"))?;
+    let server = server_address::read(&server).map_err(|e| format!("YAPP_SERVER: {e}"))?;
     let mut config = ClientConfig::new(server, data_dir()?);
     config.client_name = "YAPP desktop".into();
     config.token_store = token_store();
@@ -174,6 +173,8 @@ pub fn instance_folder(config: &ClientConfig) -> PathBuf {
 
 #[cfg(test)]
 mod tests {
+    use url::Url;
+
     use super::*;
 
     fn config(server: &str) -> ClientConfig {

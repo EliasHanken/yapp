@@ -410,6 +410,11 @@ pub enum CallEvent {
     /// the system's default moved): all of them now. Client-core switches the call if
     /// that changes what it should use.
     DevicesChanged(AudioDeviceLists),
+    /// The engine restarted a device by itself (its format changed under the call), and
+    /// that failed: why, in words the app can show. `Ok` only after an `Err`, once the
+    /// device works again. Client-core shows it ([`DeviceChoice::restart_failed`]); the
+    /// call stays up.
+    DeviceRestarted(DeviceKind, Result<(), String>),
     /// What suppresses noise in the call now: the preset asked for, or a lighter one the
     /// engine fell back to, and why (`fallback`; `None` while the preset runs).
     NoiseSuppression {
@@ -571,6 +576,8 @@ struct CallsInner {
     devices: Option<AudioDeviceLists>,
     /// Why the call couldn't switch the microphone, and the speakers.
     switch_failed: [Option<String>; 2],
+    /// Why the engine couldn't restart the microphone, and the speakers.
+    restart_failed: [Option<String>; 2],
     /// How the call is doing; `None` without one.
     stats: Option<CallStats>,
     /// Your noise suppression choice once read or set; `None` until then.
@@ -650,6 +657,17 @@ impl Calls {
 
     pub(crate) fn switch_failed(&self, kind: DeviceKind) -> Option<String> {
         self.lock().switch_failed[kind as usize].clone()
+    }
+
+    /// Returns whether it changed.
+    pub(crate) fn set_restart_failed(&self, kind: DeviceKind, why: Option<String>) -> bool {
+        let mut inner = self.lock();
+        let slot = &mut inner.restart_failed[kind as usize];
+        std::mem::replace(slot, why.clone()) != why
+    }
+
+    pub(crate) fn restart_failed(&self, kind: DeviceKind) -> Option<String> {
+        self.lock().restart_failed[kind as usize].clone()
     }
 
     /// Returns whether they changed.
