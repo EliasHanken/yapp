@@ -82,6 +82,7 @@ pub use microphone::MicrophoneState;
 pub use noise::{NoiseFallback, NoiseSuppression, NoiseSuppressionState};
 use person_volume::Choices;
 pub use person_volume::PersonVolume;
+pub(crate) use person_volume::heard_at;
 #[cfg(feature = "testing")]
 pub use pretend::PretendCall;
 pub use quiet::{CallQuiet, QuietCall};

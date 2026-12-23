@@ -204,6 +204,13 @@ async fn what_you_dont_want_to_hear_stops_and_the_next_doesnt_start(pool: PgPool
     p.alice.hear_sounds_of(bob, true).unwrap();
 
     let playing = p.hears_the_horn().await;
+    let usual = p.alice.person_volume(bob);
+    p.alice.set_person_volume(bob, usual.muted(true));
+    assert!(stops(&playing).await, "bob's muted altogether");
+    p.doesnt_hear_the_horn("bob's muted altogether").await;
+    p.alice.set_person_volume(bob, usual);
+
+    let playing = p.hears_the_horn().await;
     p.alice.set_self_deaf(true).await.unwrap();
     assert!(stops(&playing).await, "deafened");
     p.doesnt_hear_the_horn("deafened").await;

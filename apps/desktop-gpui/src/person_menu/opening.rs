@@ -239,7 +239,9 @@ impl Shell {
         }
         let here = client.voice_here();
         let with_you = here.is_some() && client.voice_channel_of(user) == here;
-        with_you.then_some(PersonAction::MuteSounds)
+        // Muted for you, nothing of them is heard anyway.
+        let heard = !client.person_volume(user).is_silent();
+        (with_you && heard).then_some(PersonAction::MuteSounds)
     }
 
     fn hear_sounds_of(&mut self, user: UserId, hear: bool, cx: &mut Context<Self>) {

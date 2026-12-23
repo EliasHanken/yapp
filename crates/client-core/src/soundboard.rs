@@ -258,6 +258,8 @@ fn wanted(sh: &Shared, prefs: &SoundboardPrefs, room: ChannelId, by: UserId) -> 
     sh.voice.here() == Some(room)
         && !crate::call::deafened(sh)
         && prefs.plays(by)
+        // Whoever you muted for yourself is unheard altogether.
+        && !crate::call::heard_at(sh, by).is_silent()
         // The server doesn't tell us of theirs; this is for one blocked just now.
         && !sh.blocks.contains(by)
 }
