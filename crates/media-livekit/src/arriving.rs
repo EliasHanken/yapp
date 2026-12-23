@@ -11,7 +11,7 @@
 //! happens meanwhile, nobody stays silent whom you didn't mute (`room_tests`).
 
 use std::collections::HashMap;
-use std::sync::{Arc, OnceLock};
+use std::sync::OnceLock;
 use std::time::Duration;
 
 use livekit::prelude::*;
@@ -188,7 +188,7 @@ impl Watch {
 /// it.
 #[cfg(test)]
 pub(crate) mod witness {
-    use std::sync::Mutex;
+    use std::sync::{Arc, Mutex};
 
     use livekit::webrtc::native::playout_processing::PlayoutProcessor;
 
