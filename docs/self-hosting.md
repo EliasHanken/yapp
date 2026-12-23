@@ -1,8 +1,9 @@
 # Self-hosting a YAPP server
 
 One machine runs the server and Postgres. People connect with the desktop app over
-HTTPS. This guide is for Linux with systemd. It hasn't yet been followed end to end on
-a fresh host; that run is part of the M1 wrap-up. Report anything that doesn't match.
+HTTPS. This guide is for Linux with systemd. **Nobody has followed it from start to end on a
+fresh machine yet**; please open an issue about anything that doesn't match. YAPP is pre-alpha:
+don't run it where a security flaw would hurt anyone ([SECURITY.md](../SECURITY.md)).
 
 ## What you need
 
@@ -10,7 +11,10 @@ a fresh host; that run is part of the M1 wrap-up. Report anything that doesn't m
   (`chat.example.org` below).
 - Postgres 16 or newer on the same machine (development and tests use 18).
 - A TLS certificate for the domain. Let's Encrypt works; see below.
-- Rust 1.100 or newer to build the server. There are no prebuilt releases yet.
+- Rust 1.100 or newer to build the server. The [releases](https://github.com/EliasHanken/yapp/releases)
+  named "Server" hold a ready-made `yapp-server` for Linux (x86-64 and ARM). They're made for
+  our own server's [scripts](../deployment/hetzner/README.md) and haven't been tried with this
+  guide.
 
 ## 1. Build
 
@@ -173,15 +177,13 @@ yapp-server serve --bind 127.0.0.1:7171 \
   --public-origin https://<machine>.<tailnet>.ts.net
 ```
 
-### Voice audio (optional, early)
+### Voice audio (optional)
 
 Voice channels work without this: people see who is in them. Audio comes from a separate
 media server (LiveKit, ADR-0009). The app server hands out passes into voice rooms and
-removes people from rooms when they leave or lose access, and the desktop app connects
-audio when you join (M2a slice 3a). So far that is tested with synthetic audio between
-two clients and a LiveKit on one machine, not yet with microphones across a real
-network; device choice and per-person volume aren't in the app yet. To configure it, add
-to `/etc/yapp/yapp.env`:
+removes people from rooms when they leave or lose access, and the app connects to it for
+sound, cameras and screen shares. We develop and test with LiveKit 1.14. To configure it, add to
+`/etc/yapp/yapp.env`:
 
 ```sh
 YAPP_MEDIA_URL=wss://media.example.org        # where clients will connect

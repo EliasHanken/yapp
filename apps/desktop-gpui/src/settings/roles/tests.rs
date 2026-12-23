@@ -11,12 +11,33 @@ use yapp_protocol::http::MemberDto;
 use yapp_protocol::roles::{BuiltInRole, RoleDto, StillRoleDto};
 
 use super::catalog::Category;
-use super::{Open, RolesPage, view};
+use super::{Open, RolesPage, starting, view};
 use crate::a11y_tree::{self, A11yTree};
 use crate::role_look::tests::{a_member, a_role, built_ins};
 use crate::theme::Theme;
 
 mod going_on;
+
+impl RolesPage {
+    /// For the tests of what's around the page.
+    pub(in crate::settings) fn pretend_loaded(
+        &mut self,
+        roles: Vec<RoleDto>,
+        cx: &mut gpui::Context<Self>,
+    ) {
+        self.arrived(roles, Vec::new(), cx);
+        cx.notify();
+    }
+
+    pub(in crate::settings) fn pretend_open_first(&mut self, cx: &mut gpui::Context<Self>) {
+        let first = self.roles().first().expect("a role").id;
+        self.open_a_role(Open::Role(first), cx);
+    }
+
+    pub(in crate::settings) fn name_field(&self, cx: &gpui::App) -> gpui::FocusHandle {
+        gpui::Focusable::focus_handle(self.name.read(cx), cx)
+    }
+}
 
 struct Shown<'a> {
     page: Entity<RolesPage>,
@@ -316,13 +337,10 @@ fn someone_who_manages_roles_is_offered_only_what_they_have(cx: &mut TestAppCont
 #[gpui::test]
 fn a_new_role_starts_from_what_its_for(cx: &mut TestAppContext) {
     let mut page = shown(cx, admin());
-    page.update(|p, cx| {
-        p.starting = true;
-        cx.notify();
-    });
+    page.update(|p, cx| p.show_starting(cx));
     let buttons = labels(&page.tree(), "Button");
     for start in [
-        "Group. ",
+        "From scratch. ",
         "Game host. ",
         "Event host. ",
         "Helper. ",
@@ -565,6 +583,65 @@ fn the_arrows_go_through_the_roles_and_into_one_and_back(cx: &mut TestAppContext
     page.press("left");
     assert_eq!(page.is_open(), Some(helper));
     assert_eq!(page.press("down"), None, "no row takes the keys");
+}
+
+/// The keys are in the page, on this.
+fn focus(page: &mut Shown, which: impl FnOnce(&RolesPage) -> gpui::FocusHandle) {
+    let handle = page.page.read_with(page.cx, |p, _| which(p));
+    page.cx.update(|window, cx| window.focus(&handle, cx));
+    page.cx.run_until_parked();
+}
+
+fn has_keys(page: &mut Shown, which: impl FnOnce(&RolesPage) -> gpui::FocusHandle) -> bool {
+    let handle = page.page.read_with(page.cx, |p, _| which(p));
+    page.cx.update(|window, _| handle.is_focused(window))
+}
+
+#[gpui::test]
+fn back_from_the_starting_points_the_keys_are_on_new_role(cx: &mut TestAppContext) {
+    let mut page = shown(cx, admin());
+    page.update(|p, cx| p.show_starting(cx));
+    assert!(has_keys(&mut page, |p| p.focus.clone()));
+    page.update(|p, cx| p.go_back(cx));
+    assert!(
+        page.page
+            .read_with(page.cx, |p, _| p.inner_page().is_none())
+    );
+    assert!(has_keys(&mut page, |p| p.new_role.clone()));
+}
+
+#[gpui::test]
+fn a_role_someone_else_deletes_while_its_open_leads_to_the_list_which_says_so(
+    cx: &mut TestAppContext,
+) {
+    let mut page = shown(cx, admin());
+    let helper = page.helper;
+    let delete = |page: &mut Shown| {
+        page.update(|p, cx| {
+            let (mut roles, people) = (p.roles().to_vec(), p.people().to_vec());
+            roles.retain(|r| r.id != helper);
+            p.arrived(roles, people, cx);
+        });
+    };
+    let bring_back = page.page.read_with(page.cx, |p, _| p.roles().to_vec());
+
+    // Typing the role's name: the keys stay on the page.
+    page.open(Open::Role(helper));
+    let name = page.page.read_with(page.cx, |p, cx| p.name_field(cx));
+    focus(&mut page, |_| name);
+    delete(&mut page);
+    assert_eq!(page.is_open(), None);
+    assert!(page.tree().has("Status", "Helper was deleted."));
+    assert!(has_keys(&mut page, |p| p.focus.clone()));
+
+    // Typing somewhere else: they stay there.
+    page.update(|p, cx| p.arrived(bring_back, Vec::new(), cx));
+    page.open(Open::Role(helper));
+    let elsewhere = page.cx.update(|_, cx| cx.focus_handle());
+    focus(&mut page, |_| elsewhere.clone());
+    delete(&mut page);
+    page.tree();
+    assert!(has_keys(&mut page, |_| elsewhere));
 }
 
 #[gpui::test]

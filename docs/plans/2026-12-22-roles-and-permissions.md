@@ -193,7 +193,7 @@ sees the role, and nothing ties the role to where it started.
 
 | Starting point | What it says | Switches |
 |---|---|---|
-| **A group** | No extra powers. Use it to choose who sees a channel or posts there. | none |
+| **From scratch** | Nothing turned on. Name it and choose what it may do, or leave it as a name for people who belong together. | none |
 | **Game host** | Starts and ends temporary rooms, and moves people between voice rooms. | Host rooms, Move |
 | **Event host** | Invites people, and runs voice: moves, mutes and disconnects. | Invite, Host rooms, Move, Disconnect, Mute |
 | **Helper** | Handles reports, deletes messages and gives time-outs. Can't remove or ban anyone. | Reports, Delete messages, Time out |
@@ -201,7 +201,9 @@ sees the role, and nothing ties the role to where it started.
 | **A copy of…** | The same switches as a role you have already. | that role's |
 
 - Shown as tiles, each with an icon.
-- "A group" comes first: a raid team or a class needs no powers, and it's the safest.
+- "From scratch" comes first, called "New role" until you name it: a raid team or a class
+  needs no powers, and it's the safest. (It was "Group" at first, and nobody saw that it
+  was the way to make one yourself.)
 - A copy takes the switches only, not the people or the channels, and says so. A copy of
   Admin leaves out what only the owner can do.
 - One with a switch you don't have yourself isn't offered: you couldn't give it.
@@ -1158,8 +1160,10 @@ built-in ones. Changing someone's role answers which others went with it.
 
 **As built, slice 9, the first part** (the Roles page, giving, icon and colour in the lists):
 
-- **One role at a time**, with "All roles" back to the list: the Settings window is too
-  narrow for the two side by side. ↑ ↓ go through the list, → opens a role and ← goes back
+- **One role at a time**: the Settings window is too narrow for the two side by side. The
+  header says where you are ("‹ Roles › Moderator") and leads back to the list, and so do
+  ⌘[ (⌘Ø on a Norwegian Mac; Alt+← on Windows and Linux), a mouse's back button and the
+  page's tab. The starting points are a page like that too. ↑ ↓ go through the list, → opens a role and ← goes back
   to it; ⌘S (Ctrl+S) saves, here and on the Profile page. A new role's name has the keys.
 - **What you changed is kept** for each role while Settings is open, not after it's closed.
   Only the differences are kept: when someone else changes the role meanwhile, yours are on

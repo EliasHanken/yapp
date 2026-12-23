@@ -1,61 +1,62 @@
-//! A person's profile card (#145), "A · Scene" (docs/plans/2026-12-19-identity-and-settings.md):
-//! their banner fills the top, with their picture in it wearing a presence ring and
-//! their name on a frosted plate beside it; then what they're doing now (in voice), their
-//! bio, the workspaces you share, where you stand as friends (a quiet line with its one
-//! action: "Friends", "Asked to be your friend · Accept", "Friend request sent ·
-//! Cancel"), and Edit profile on your own card or Message, Join voice, Add friend, Call
-//! and More on someone else's. It floats beside what opened it: your profile bar, a
-//! person in the Details panel, or a mention in a message.
+//! A person's profile card (#145), "A. The person"
+//! (docs/plans/2026-12-19-identity-and-settings.md): who is this, before anything else.
+//! Their banner with nothing on it; their name, status and picture (`head`); the voice
+//! room they're in (`room`); their bio and roles; what's between you (`facts`); and
+//! Message, Add friend, Call and More, or Edit profile on your own card. It floats beside
+//! what opened it: your profile bar, a person in the Details panel, or a mention in a
+//! message.
 //!
 //! [`card`] draws it from a [`CardContent`] and reports its buttons through a callback,
 //! so it can be drawn and tested without the shell; `opening` is the shell's side
 //! (opening, fetching, closing, focus).
 
+mod banner;
+mod facts;
+mod head;
 mod model;
 mod opening;
+mod room;
 
-use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
 
 use gpui::{
-    App, ClickEvent, Div, Entity, FocusHandle, FontWeight, InteractiveElement as _,
-    IntoElement as _, ObjectFit, ParentElement as _, RenderImage, Role, SharedString, Stateful,
-    StatefulInteractiveElement as _, Styled as _, StyledImage as _, Window, div, img,
-    prelude::FluentBuilder as _, px,
+    App, ClickEvent, Div, Entity, FocusHandle, InteractiveElement as _, IntoElement as _,
+    ParentElement as _, RenderImage, Role, SharedString, Stateful, StatefulInteractiveElement as _,
+    Styled as _, Window, div, prelude::FluentBuilder as _, px,
 };
 use yapp_client_core::friends::FriendState;
 use yapp_domain::Status;
 use yapp_protocol::http::UserDto;
 
-pub(crate) use model::{CardAction, CardExtras, Opener, here_since_chip, local_time_chip};
+pub(crate) use banner::{ROOM as BANNER_ROOM, banner};
+pub(crate) use head::{Under, head, name_size};
+pub(crate) use model::{CardAction, CardExtras, LocalTime, Opener, Sentence, local_time};
 pub(crate) use opening::{ProfileCards, menu_point};
+pub(crate) use room::Room;
 
-use crate::avatar::{self, Paint};
+use crate::avatar::{self, Banner, Paint};
 use crate::form::{self, FocusNextField, FocusPrevField};
 use crate::friends::FriendAction;
 use crate::icons::{Icon, icon};
 use crate::person_roles::PersonRoles;
 use crate::role_look::{self, RoleLook};
-use crate::status;
-use crate::status_sentence;
 use crate::theme::Theme;
 use crate::ui::button::{ghost_button, ink_button, secondary_button};
 use crate::ui::focus::reachable;
 use crate::ui::icon_button::IconButton;
-use crate::ui::tooltip::Tooltip;
+use crate::ui::steady::Steady;
 
 /// How wide a card is.
 pub const WIDTH: f32 = 340.0;
 /// The picture's size on the card.
-pub const PICTURE: f32 = 64.0;
-const BANNER_HEIGHT: f32 = 150.0;
+pub const PICTURE: f32 = 72.0;
 /// Roles shown on a card before the rest is counted.
 const MAX_ROLES: usize = 6;
 /// How tall the switches for someone's roles may get on their card before they scroll.
 const SETTING_ROLES_HEIGHT: f32 = 280.0;
-/// How far the picture and plate sit in from the banner's edges.
-const INSET: f32 = 16.0;
+/// How large the icon buttons beside Message are: as tall as it is.
+const ICON_BUTTON: f32 = 32.0;
 
 /// Something on the card fetched after it opens.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -72,24 +73,28 @@ pub struct CardContent {
     pub status: Status,
     /// Their picture made at [`PICTURE`], once it's here.
     pub picture: Option<Arc<RenderImage>>,
-    /// Their banner's local copy, once it's here.
-    pub banner: Option<PathBuf>,
+    /// Their banner made for [`BANNER_ROOM`], once it's here.
+    pub banner: Option<Banner>,
     /// Their bio ("" when they wrote none).
     pub bio: Fetched<String>,
     /// The workspaces you're both in, by name; none on your own card.
     pub in_common: Option<Fetched<Vec<String>>>,
-    /// Whether the workspaces-in-common chip is open, listing them.
+    /// Whether the workspaces you share are named.
     pub in_common_open: bool,
-    /// What they're doing now ([`model::now_line`]), under the banner.
-    pub now: Option<String>,
+    /// The voice room they're in, while they're in one you can open.
+    pub room: Option<Room>,
+    /// Since when its Join shows.
+    pub join: Steady,
     pub actions: Vec<CardAction>,
     /// What the Call button says ([`model::call_label`]).
     pub call_label: String,
-    /// Their sentence, colour, local time and here since, on a server with them.
+    /// Their sentence, colour and local time, on a server with them.
     pub extras: CardExtras,
     /// Where you stand as friends; `None` where friends aren't offered (your own card,
     /// an app's bot, someone you blocked, a server without them).
     pub friend: Option<FriendState>,
+    /// This is your card.
+    pub yours: bool,
     /// One of YAPP's own bots.
     pub official: bool,
     /// Their roles in the open workspace, beyond what every member has.
@@ -111,6 +116,7 @@ pub fn card(content: CardContent, focus: &FocusHandle, on: OnAction, t: &Theme) 
     let (ahead, back) = (focus.clone(), focus.clone());
     div()
         .id("profile-card")
+        .debug_selector(|| "profile-card".to_owned())
         .key_context(form::KEY_CONTEXT)
         .track_focus(focus)
         .on_action(move |_: &FocusNextField, window, cx| {
@@ -132,7 +138,11 @@ pub fn card(content: CardContent, focus: &FocusHandle, on: OnAction, t: &Theme) 
         .overflow_hidden()
         .flex()
         .flex_col()
-        .child(scene(&content, t))
+        .child(banner(
+            content.banner.as_ref(),
+            Paint::of(content.user.id, content.extras.colour),
+            t,
+        ))
         .child(
             div()
                 .flex_none()
@@ -140,13 +150,31 @@ pub fn card(content: CardContent, focus: &FocusHandle, on: OnAction, t: &Theme) 
                 .flex()
                 .flex_col()
                 .gap(Theme::space(3))
-                .children(content.now.clone().map(|now| now_line(now, t)))
-                .children(roles(&content, on.clone(), t))
+                .child(who(&content, t))
+                .children(
+                    (content.room.clone())
+                        .map(|room| room::room_row(room, content.join.clone(), on.clone(), t)),
+                )
                 .children(bio(&content.bio, t))
-                .children(chips(&content, on.clone(), t))
-                .children(friend_line(&content, on.clone(), t))
+                .children(roles(&content, on.clone(), t))
+                .children(facts::facts(&content, on.clone(), t))
+                .children(facts::friend_request(&content, on.clone(), t))
+                .children(content.yours.then(|| div().h(px(1.0)).bg(c.line)))
                 .child(buttons(&content, on, t)),
         )
+}
+
+/// Who it is. Your own card leaves your clock out: you know what time it is.
+fn who(content: &CardContent, t: &Theme) -> Div {
+    let under = Under {
+        username: content.user.username.clone(),
+        bot: content.user.bot.then_some(content.official),
+        status: content.status,
+        local_time: (content.extras.local_time.clone()).filter(|_| !content.yours),
+        sentence: content.extras.sentence.clone(),
+    };
+    let name = head::name(shown_name(&content.user), t).into_any_element();
+    head(name, under, picture(content, t).into_any_element(), t)
 }
 
 /// Their roles, each a button that says what it lets them do; then Roles… for whoever may
@@ -179,6 +207,8 @@ fn roles(content: &CardContent, on: OnAction, t: &Theme) -> Option<Div> {
         ghost_button("card-set-roles", "Roles…", t)
             .aria_label(SharedString::from(format!("Set roles for {name}")))
             .aria_expanded(content.setting_roles.is_some())
+            // First in its line, its words start where the rest of the card's do.
+            .when(looks.is_empty(), |d| d.ml(-Theme::space(3) - px(1.0)))
             .debug_selector(|| format!("{:?}", CardAction::SetRoles))
             .on_click(move |click, window, cx| on(CardAction::SetRoles, click, window, cx))
     });
@@ -224,76 +254,11 @@ fn roles(content: &CardContent, on: OnAction, t: &Theme) -> Option<Div> {
 }
 
 /// The name a card goes by: the display name, or the username if there's none.
-fn shown_name(user: &UserDto) -> String {
+pub fn shown_name(user: &UserDto) -> String {
     match user.display_name.is_empty() {
         true => user.username.clone(),
         false => user.display_name.clone(),
     }
-}
-
-/// The banner, with their picture and the plate bearing their name in it.
-fn scene(content: &CardContent, t: &Theme) -> Div {
-    let top = px(t.radius.xl - 1.0);
-    let backdrop = match content.banner.clone() {
-        Some(path) => div().absolute().top_0().left_0().size_full().child(
-            img(path)
-                .size_full()
-                .rounded_t(top)
-                .object_fit(ObjectFit::Cover),
-        ),
-        None => band(
-            Paint::of(content.user.id, content.extras.colour),
-            BANNER_HEIGHT,
-        ),
-    };
-    div()
-        .relative()
-        .flex_none()
-        .h(px(BANNER_HEIGHT))
-        .w_full()
-        .rounded_t(top)
-        .overflow_hidden()
-        .child(backdrop)
-        .child(
-            div()
-                .absolute()
-                .left(px(INSET))
-                .right(px(INSET))
-                .bottom(px(INSET))
-                .flex()
-                .items_end()
-                .gap(Theme::space(3))
-                .child(picture(content, t))
-                .child(plate(content, t)),
-        )
-}
-
-/// A band of someone's colour (`paint`) for a banner `height` tall, with a quiet drawn
-/// scene (a sun over two hills) so a card without a banner image never looks empty.
-pub fn band(paint: Paint, height: f32) -> Div {
-    let disc = |size: f32, color| div().absolute().size(px(size)).rounded_full().bg(color);
-    div()
-        .absolute()
-        .top_0()
-        .left_0()
-        .size_full()
-        .bg(paint.shade(0.45, 0.62, 1.0))
-        .overflow_hidden()
-        .child(
-            disc(height * 0.3, paint.shade(0.7, 0.86, 0.9))
-                .top(px(height * 0.14))
-                .right(px(height * 0.36)),
-        )
-        .child(
-            disc(height * 1.9, paint.shade(0.42, 0.52, 1.0))
-                .top(px(height * 0.5))
-                .left(px(-height * 0.5)),
-        )
-        .child(
-            disc(height * 2.2, paint.shade(0.42, 0.44, 1.0))
-                .top(px(height * 0.66))
-                .right(px(-height * 0.7)),
-        )
 }
 
 /// Their picture in its presence ring, named with their status for a screen reader.
@@ -308,129 +273,11 @@ fn picture(content: &CardContent, t: &Theme) -> Stateful<Div> {
     let ring = avatar::presence_ring(content.status, t);
     div()
         .id("card-picture")
+        .debug_selector(|| "card-picture".to_owned())
         .role(Role::Image)
         .aria_label(SharedString::from(name))
         .flex_none()
-        .child(avatar::ringed(face, PICTURE, ring, Some(t.colors.panel)))
-}
-
-/// The frosted plate on the banner: their name (with a Bot tag for an app's bot), then
-/// @username and their status sentence, or else their status as a word, in its colour.
-fn plate(content: &CardContent, t: &Theme) -> Div {
-    let c = t.colors;
-    let shown = status_sentence::shown(content.extras.sentence.as_deref(), content.status);
-    div()
-        .flex_1()
-        .min_w_0()
-        .px(Theme::space(3))
-        .py(Theme::space(2))
-        .rounded(px(t.radius.lg))
-        .bg(c.panel.opacity(0.9))
-        .flex()
-        .flex_col()
-        .gap(px(2.0))
-        .child(
-            div()
-                .flex()
-                .items_center()
-                .gap(Theme::space(2))
-                .child(
-                    div()
-                        .min_w_0()
-                        .text_size(px(t.size.title))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .truncate()
-                        .child(shown_name(&content.user)),
-                )
-                .when(content.user.bot, |row| {
-                    row.child(crate::ui::pill::bot_tag(content.official, t))
-                }),
-        )
-        .child(status_line(
-            "card-status-line",
-            &content.user.username,
-            shown,
-            content.status,
-            t,
-        ))
-}
-
-/// Under a name on a card: "@username · <sentence or status word>", the second part in
-/// `status`'s colour. A long sentence gives way before the username does; when it takes
-/// the word's place, hovering it says the word, so the status never rests on colour.
-pub fn status_line(
-    id: &'static str,
-    username: &str,
-    shown: String,
-    status: Status,
-    t: &Theme,
-) -> Stateful<Div> {
-    let handle = format!("@{username}");
-    let word = status::label(status);
-    let color = status::color(status, t);
-    let sentence = shown != word;
-    div()
-        .id(id)
-        .role(Role::Label)
-        .aria_label(SharedString::from(format!("{handle} · {shown}")))
-        .when(sentence, |d| {
-            d.tooltip(Tooltip::builder(format!("{word} · {shown}"), *t))
-        })
-        .flex()
-        .items_center()
-        .gap(px(4.0))
-        .min_w_0()
-        .text_size(px(t.size.small))
-        .text_color(t.colors.muted)
-        .map(|line| match sentence {
-            // A sentence gives way first; the username keeps a fair share.
-            true => line
-                .child(div().flex_none().max_w(px(140.0)).truncate().child(handle))
-                .child(div().flex_none().child("·"))
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .truncate()
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(color)
-                        .child(shown),
-                ),
-            // The short word always shows whole.
-            false => line
-                .child(div().min_w_0().truncate().child(handle))
-                .child(div().flex_none().child("·"))
-                .child(
-                    div()
-                        .flex_none()
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(color)
-                        .child(shown),
-                ),
-        })
-}
-
-/// What they're doing now ("In voice · lounge"), on a soft green.
-fn now_line(now: String, t: &Theme) -> Div {
-    let c = t.colors;
-    div()
-        .debug_selector(|| "now-line".to_owned())
-        .flex()
-        .items_center()
-        .gap(Theme::space(2))
-        .px(Theme::space(3))
-        .py(Theme::space(2))
-        .rounded(px(t.radius.lg))
-        .bg(c.success.opacity(0.12))
-        .child(icon(Icon::Voice, t.layout.icon, c.success))
-        .child(
-            div()
-                .flex_1()
-                .min_w_0()
-                .truncate()
-                .font_weight(FontWeight::MEDIUM)
-                .child(now),
-        )
+        .child(avatar::ringed(face, PICTURE, ring))
 }
 
 /// The bio, if they wrote one; "Loading…" until it's here; why it isn't, if it failed.
@@ -455,170 +302,32 @@ fn bio(bio: &Fetched<String>, t: &Theme) -> Option<Div> {
     }
 }
 
-/// The chips under the bio: their local time and here since (from a server with them),
-/// then the workspaces you share, which opens to name them.
-fn chips(content: &CardContent, on: OnAction, t: &Theme) -> Option<Div> {
-    let extras = &content.extras;
-    let about = [
-        ("card-local-time", extras.local_time.clone()),
-        ("card-here-since", extras.here_since.clone()),
-    ]
-    .into_iter()
-    .filter_map(|(id, text)| text.map(|text| fact_chip(id, text, t).into_any_element()));
-    let (common, opened) = match in_common(content, on, t) {
-        Some((chip, opened)) => (Some(chip), opened),
-        None => (None, None),
-    };
-    let row: Vec<_> = about.chain(common).collect();
-    if row.is_empty() {
-        return None;
-    }
-    Some(
-        div()
-            .flex()
-            .flex_col()
-            .gap(Theme::space(2))
-            .child(div().flex().flex_wrap().gap(px(6.0)).children(row))
-            .children(opened),
-    )
-}
-
-/// A chip's look.
-fn chip_base(t: &Theme) -> Div {
-    let c = t.colors;
-    div()
-        .flex_none()
-        .px(px(10.0))
-        .py(px(3.0))
-        .rounded_full()
-        .border_1()
-        .border_color(gpui::transparent_black())
-        .bg(c.hover)
-        .text_size(px(t.size.small))
-        .text_color(c.soft)
-}
-
-/// A chip that says something about them ("Here since Dec 2026"), read as it says.
-pub fn fact_chip(id: &'static str, text: String, t: &Theme) -> Stateful<Div> {
-    chip_base(t)
-        // A long name ("14:32 where …") shortens with an ellipsis rather than running
-        // off the card; its name keeps the whole text.
-        .flex_shrink(1.0)
-        .min_w_0()
-        .max_w_full()
-        .truncate()
-        .id(id)
-        .role(Role::Label)
-        .aria_label(SharedString::from(text.clone()))
-        .child(text)
-}
-
-/// The workspaces-in-common chip, and the names it opens to: once they're known, a
-/// button that opens to name them all (its tooltip names the first few); its name says
-/// them all for a screen reader.
-fn in_common(
-    content: &CardContent,
-    on: OnAction,
-    t: &Theme,
-) -> Option<(gpui::AnyElement, Option<Div>)> {
-    let c = t.colors;
-    let shared = content.in_common.as_ref()?;
-    let label = model::in_common_chip(shared);
-    let chip = chip_base(t).child(label.clone());
-    let names = match shared {
-        Fetched::Ready(names) if !names.is_empty() => Some(names),
-        _ => None,
-    };
-    let chip = match names {
-        Some(names) => chip
-            .id("card-in-common")
-            .role(Role::Button)
-            .aria_label(SharedString::from(format!(
-                "{label}: {}",
-                model::every_name(names)
-            )))
-            .map(reachable)
-            .cursor_pointer()
-            .hover(|s| s.bg(c.selected).text_color(c.text))
-            .focus_visible(|s| s.border_color(c.focus_ring))
-            .tooltip(Tooltip::builder(model::in_common_line(names), *t))
-            .debug_selector(|| format!("{:?}", CardAction::ShowInCommon))
-            .on_click(move |click, window, cx| on(CardAction::ShowInCommon, click, window, cx))
-            .into_any_element(),
-        None => chip.into_any_element(),
-    };
-    let opened = names.filter(|_| content.in_common_open).map(|names| {
-        div()
-            .debug_selector(|| "in-common-names".to_owned())
-            .whitespace_normal()
-            .text_size(px(t.size.small))
-            .text_color(c.soft)
-            .child(model::every_name(names))
-    });
-    Some((chip, opened))
-}
-
-/// Where you stand as friends, quietly, with the one thing to do about it: "Friends"
-/// (ending it is in More), "Asked to be your friend" with Accept (Decline is in More),
-/// "Friend request sent" with Cancel. Nothing while neither has asked: Add friend is
-/// a button beside Message.
-fn friend_line(content: &CardContent, on: OnAction, t: &Theme) -> Option<Stateful<Div>> {
-    let c = t.colors;
-    let state = content.friend?;
-    let name = shown_name(&content.user);
-    let (glyph, words, spoken) = match state {
-        FriendState::None => return None,
-        FriendState::Friends => (
-            Icon::Members,
-            "Friends".to_owned(),
-            format!("You and {name} are friends"),
-        ),
-        FriendState::AsksYou => (
-            Icon::AddFriend,
-            "Asked to be your friend".to_owned(),
-            format!("{name} asked to be your friend"),
-        ),
-        FriendState::Asked(_) => (
-            Icon::Pending,
-            "Friend request sent".to_owned(),
-            format!("You asked {name} to be friends"),
-        ),
-    };
-    let button = FriendAction::on_card(state).map(|action| {
-        let id = SharedString::from(format!("card-friend-{action:?}").to_lowercase());
-        let button = match action {
-            FriendAction::Accept => secondary_button(id, "Accept", t),
-            _ => ghost_button(id, "Cancel request", t),
-        };
-        let card_action = CardAction::Friend(action);
-        button
-            .aria_label(SharedString::from(action.spoken(&name)))
-            .debug_selector(move || format!("{card_action:?}"))
-            .on_click(move |click, window, cx| on(card_action, click, window, cx))
-    });
-    Some(
-        div()
-            .id("card-friend-line")
-            .role(Role::Group)
-            .aria_label(SharedString::from(spoken))
-            .flex()
-            .items_center()
-            .gap(Theme::space(2))
-            .min_h(px(28.0))
-            .text_size(px(t.size.small))
-            .text_color(c.muted)
-            .child(icon(glyph, 14.0, c.muted))
-            .child(div().flex_1().min_w_0().truncate().child(words))
-            .children(button),
-    )
-}
-
-/// Edit profile across your own card; on someone else's, Message across it, then Join
-/// voice (while they're in a room), Add friend (while neither has asked), Call and More.
+/// The last row: on your own card whether people see your local time, with Edit profile;
+/// on someone else's Message across it, then Add friend (while neither has asked), Call
+/// and More.
 fn buttons(content: &CardContent, on: OnAction, t: &Theme) -> Div {
     let name = shown_name(&content.user);
-    let framed = |b: Stateful<Div>| b.border_1().border_color(t.colors.line);
-    let row = div().flex().items_center().gap(Theme::space(2));
+    let square = |glyph: IconButton| {
+        glyph
+            .build(t)
+            .size(px(ICON_BUTTON))
+            .border_color(t.colors.line)
+    };
+    let shares_time = content.yours && content.extras.local_time.is_some();
+    let note = shares_time.then(|| {
+        div()
+            .flex_1()
+            .min_w_0()
+            .truncate()
+            .text_size(px(t.size.small))
+            .text_color(t.colors.muted)
+            .child("People see your local time")
+    });
+    let row = div()
+        .flex()
+        .items_center()
+        .gap(Theme::space(2))
+        .children(note);
     content.actions.iter().fold(row, |row, action| {
         let on = on.clone();
         let action = *action;
@@ -626,29 +335,30 @@ fn buttons(content: &CardContent, on: OnAction, t: &Theme) -> Div {
             on(action, click, window, cx)
         };
         let button = match action {
-            CardAction::EditProfile => {
-                secondary_button("card-edit-profile", "Edit profile", t).flex_1()
-            }
+            CardAction::EditProfile => edit_profile(t).when(!shares_time, |b| b.flex_1()),
             CardAction::Message => ink_button("card-message", "Message", t)
                 .aria_label(SharedString::from(format!("Message {name}")))
                 .flex_1(),
-            CardAction::JoinVoice => secondary_button("card-join-voice", "Join voice", t),
-            CardAction::Call => framed(
-                IconButton::new("card-call", Icon::Call, content.call_label.clone()).build(t),
-            ),
-            CardAction::More => framed(
-                IconButton::new("card-more", Icon::More, format!("More for {name}")).build(t),
-            ),
-            CardAction::Friend(FriendAction::Add) => framed(
-                IconButton::new(
-                    "card-add-friend",
-                    Icon::AddFriend,
-                    FriendAction::Add.spoken(&name),
-                )
-                .build(t),
-            ),
-            // The chip's, the friend line's and the roles' own, not buttons in this row.
-            CardAction::ShowInCommon
+            CardAction::Call => square(IconButton::new(
+                "card-call",
+                Icon::Call,
+                content.call_label.clone(),
+            )),
+            CardAction::More => square(IconButton::new(
+                "card-more",
+                Icon::More,
+                format!("More for {name}"),
+            )),
+            CardAction::Friend(FriendAction::Add) => square(IconButton::new(
+                "card-add-friend",
+                Icon::AddFriend,
+                FriendAction::Add.spoken(&name),
+            )),
+            // Those of the room, the facts, the friend request and the roles, not buttons
+            // in this row.
+            CardAction::JoinVoice
+            | CardAction::GoToRoom
+            | CardAction::ShowInCommon
             | CardAction::Friend(_)
             | CardAction::ExplainRole(_)
             | CardAction::SetRoles => return row,
@@ -661,6 +371,17 @@ fn buttons(content: &CardContent, on: OnAction, t: &Theme) -> Div {
     })
 }
 
+fn edit_profile(t: &Theme) -> Stateful<Div> {
+    secondary_button("card-edit-profile", "Edit profile", t)
+        .py(px(4.0))
+        .text_size(px(t.size.small))
+        // The pencil comes before the words.
+        .flex_row_reverse()
+        .items_center()
+        .gap(px(7.0))
+        .child(icon(Icon::Edit, 13.0, t.colors.soft))
+}
+
 #[cfg(test)]
 mod tests {
     use std::cell::RefCell;
@@ -670,6 +391,7 @@ mod tests {
 
     use super::*;
     use crate::a11y_tree;
+    use crate::avatar::Fit;
 
     fn alice() -> UserDto {
         UserDto {
@@ -681,6 +403,34 @@ mod tests {
         }
     }
 
+    fn a_banner(fit: Fit) -> Banner {
+        let pixel = image::Frame::new(image::RgbaImage::new(1, 1));
+        Banner {
+            picture: Arc::new(RenderImage::new(vec![pixel])),
+            fit,
+        }
+    }
+
+    /// A room they share a screen in, with two others.
+    fn lounge(person: &UserDto) -> Room {
+        let seat = |user: UserId| {
+            let seat = serde_json::json!({
+                "user_id": user,
+                "channel_id": yapp_domain::ChannelId::new(),
+                "sharing": { "kind": "screen", "since": "2026-12-23T14:00:00Z" },
+            });
+            serde_json::from_value(seat).expect("a seat")
+        };
+        let seats = [seat(person.id), seat(UserId::new()), seat(UserId::new())];
+        Room::new(
+            "lounge".into(),
+            &seats,
+            person.id,
+            UserId::new(),
+            Some("Join"),
+        )
+    }
+
     /// What a test card shows.
     #[derive(Clone)]
     struct Shown {
@@ -688,7 +438,11 @@ mod tests {
         bio: Fetched<String>,
         in_common: Option<Fetched<Vec<String>>>,
         in_common_open: bool,
-        now: Option<String>,
+        room: Option<Room>,
+        banner: Option<Fit>,
+        user: UserDto,
+        status: Status,
+        yours: bool,
         extras: CardExtras,
         friend: Option<FriendState>,
         roles: Vec<RoleLook>,
@@ -704,7 +458,11 @@ mod tests {
                 bio: Fetched::Ready("Builds things.".into()),
                 in_common: Some(Fetched::Ready(vec!["Dev".into(), "Games".into()])),
                 in_common_open: false,
-                now: None,
+                room: None,
+                banner: None,
+                user: alice(),
+                status: Status::Idle,
+                yours: false,
                 extras: CardExtras::default(),
                 friend: None,
                 roles: Vec::new(),
@@ -717,7 +475,7 @@ mod tests {
 
     struct Card {
         shown: Shown,
-        user: UserDto,
+        join: Steady,
         heard: Rc<RefCell<Vec<CardAction>>>,
         focus: FocusHandle,
     }
@@ -728,18 +486,20 @@ mod tests {
             let heard = self.heard.clone();
             let shown = self.shown.clone();
             let content = CardContent {
-                user: self.user.clone(),
-                status: Status::Idle,
+                user: shown.user,
+                status: shown.status,
                 picture: None,
-                banner: None,
+                banner: shown.banner.map(a_banner),
                 bio: shown.bio,
                 in_common: shown.in_common,
                 in_common_open: shown.in_common_open,
-                now: shown.now,
+                room: shown.room,
+                join: self.join.clone(),
                 actions: shown.actions,
                 call_label: "Call Alice".into(),
                 extras: shown.extras,
                 friend: shown.friend,
+                yours: shown.yours,
                 official: false,
                 roles: shown.roles,
                 explained: shown.explained,
@@ -763,7 +523,7 @@ mod tests {
         let log = heard.clone();
         let (view, cx) = cx.add_window_view(move |_, cx| Card {
             shown,
-            user: alice(),
+            join: Steady::default(),
             heard: log,
             focus: cx.focus_handle(),
         });
@@ -797,7 +557,7 @@ mod tests {
         assert_eq!(
             button_names(cx),
             [
-                "2 workspaces in common: Dev and Games",
+                "2 workspaces shared: Dev and Games",
                 "Message Alice",
                 "Call Alice",
                 "More for Alice"
@@ -811,10 +571,23 @@ mod tests {
             actions: vec![CardAction::EditProfile],
             bio: Fetched::Ready(String::new()),
             in_common: None,
+            yours: true,
+            extras: here(),
             ..Shown::default()
         };
         let (cx, _) = draw(cx, shown);
         assert_eq!(button_names(cx), ["Edit profile"]);
+        let labels = labels(cx);
+        assert!(!labels.iter().any(|l| l.contains("where Alice is")));
+    }
+
+    /// The extras of someone who shares their local time.
+    fn here() -> CardExtras {
+        let now = time::macros::datetime!(2026-12-23 13:32 UTC);
+        CardExtras {
+            local_time: Some(local_time("Alice", 60, now)),
+            ..CardExtras::default()
+        }
     }
 
     #[gpui::test]
@@ -825,26 +598,92 @@ mod tests {
     }
 
     #[gpui::test]
-    fn the_now_line_and_join_voice_show_while_they_are_in_voice(cx: &mut TestAppContext) {
+    fn their_voice_room_says_whats_going_on_and_lets_you_in(cx: &mut TestAppContext) {
+        let shown = Shown::default();
         let shown = Shown {
-            actions: vec![
-                CardAction::Message,
-                CardAction::JoinVoice,
-                CardAction::Call,
-                CardAction::More,
-            ],
-            now: Some("In voice · lounge".into()),
-            ..Shown::default()
+            room: Some(lounge(&shown.user)),
+            ..shown
         };
-        let (cx, _) = draw(cx, shown);
-        assert!(cx.debug_bounds("now-line").is_some());
-        assert!(button_names(cx).contains(&"Join voice".to_owned()));
+        let (cx, heard) = draw(cx, shown);
+        let tree = a11y_tree::tree(cx);
+        let room = "In lounge. Sharing a screen, with 2 others";
+        assert_eq!(tree.buttons_in(room), ["Join lounge"]);
+        press(cx, CardAction::JoinVoice);
+        assert!(heard.borrow().is_empty(), "it has only just turned up");
+        cx.executor()
+            .advance_clock(std::time::Duration::from_secs(1));
+        press(cx, CardAction::JoinVoice);
+        assert_eq!(*heard.borrow(), [CardAction::JoinVoice]);
     }
 
     #[gpui::test]
-    fn there_is_no_now_line_out_of_voice(cx: &mut TestAppContext) {
+    fn out_of_voice_there_is_no_room(cx: &mut TestAppContext) {
         let (cx, _) = draw(cx, Shown::default());
-        assert!(cx.debug_bounds("now-line").is_none());
+        assert!(cx.debug_bounds("card-room").is_none());
+    }
+
+    #[gpui::test]
+    fn nothing_lies_on_the_banner(cx: &mut TestAppContext) {
+        let (cx, _) = draw(cx, Shown::default());
+        let banner = cx.debug_bounds("banner-drawn").expect("drawn");
+        assert_eq!(banner.size.height, px(124.0));
+        for part in ["card-picture", "card-name"] {
+            let part = cx.debug_bounds(part).expect(part);
+            assert!(part.top() >= banner.bottom(), "{part:?} under {banner:?}");
+        }
+    }
+
+    #[gpui::test]
+    fn a_see_through_banner_stands_whole_and_a_photo_fills(cx: &mut TestAppContext) {
+        for (fit, drawn) in [(Fit::Whole, "banner-whole"), (Fit::Filled, "banner-filled")] {
+            let shown = Shown {
+                banner: Some(fit),
+                ..Shown::default()
+            };
+            let (cx, _) = draw(cx, shown);
+            assert!(cx.debug_bounds(drawn).is_some(), "{drawn}");
+            assert!(cx.debug_bounds("banner-drawn").is_none());
+        }
+    }
+
+    #[gpui::test]
+    fn a_long_name_many_roles_and_a_long_sentence_stay_on_the_card(cx: &mut TestAppContext) {
+        let look = two_roles().remove(1);
+        let mut user = alice();
+        user.username = "a".repeat(32);
+        for name in ["W".repeat(64), "Bartholomew Featherstone-Lindqvist".into()] {
+            user.display_name = name;
+            let shown = Shown {
+                user: user.clone(),
+                status: Status::DoNotDisturb,
+                extras: CardExtras {
+                    sentence: Some(Sentence {
+                        text: "M".repeat(80),
+                        end: Some(" until 24 Dec, 09:00".into()),
+                    }),
+                    ..here()
+                },
+                roles: vec![look.clone(); 12],
+                sets_roles: true,
+                friend: Some(FriendState::Friends),
+                ..Shown::default()
+            };
+            let (cx, _) = draw(cx, shown);
+            let card = cx.debug_bounds("banner-drawn").expect("drawn");
+            for part in [
+                "card-name",
+                "card-picture",
+                "card-sentence",
+                "SetRoles",
+                "More",
+            ] {
+                let part = cx.debug_bounds(part).expect(part);
+                assert!(part.right() <= card.right() - px(15.0), "{part:?}");
+                assert!(part.left() >= card.left() + px(15.0), "{part:?}");
+            }
+            let name = cx.debug_bounds("card-name").expect("drawn").size.height;
+            assert!(name <= px(48.0), "two lines at most: {name:?}");
+        }
     }
 
     fn labels(cx: &mut gpui::VisualTestContext) -> Vec<String> {
@@ -853,17 +692,26 @@ mod tests {
     }
 
     #[gpui::test]
-    fn the_plate_says_their_status_word_without_a_sentence(cx: &mut TestAppContext) {
-        let (cx, _) = draw(cx, Shown::default());
+    fn a_card_says_their_name_status_and_time(cx: &mut TestAppContext) {
+        let shown = Shown {
+            extras: here(),
+            ..Shown::default()
+        };
+        let (cx, _) = draw(cx, shown);
         let tree = a11y_tree::tree(cx);
-        assert_eq!(tree.labelled("@alice · Idle").role, "Label");
+        for said in ["@alice", "Idle", "14:32 where Alice is"] {
+            assert_eq!(tree.labelled(said).role, "Label", "{said}");
+        }
     }
 
     #[gpui::test]
-    fn the_plate_says_their_sentence_in_place_of_the_word(cx: &mut TestAppContext) {
+    fn their_sentence_and_its_end_come_beside_the_word(cx: &mut TestAppContext) {
         let shown = Shown {
             extras: CardExtras {
-                sentence: Some("Focusing until 17:00".into()),
+                sentence: Some(Sentence {
+                    text: "🎨 Painting the boat".into(),
+                    end: Some(" until 17:00".into()),
+                }),
                 ..CardExtras::default()
             },
             dark: true,
@@ -871,44 +719,32 @@ mod tests {
         };
         let (cx, _) = draw(cx, shown);
         let tree = a11y_tree::tree(cx);
-        tree.labelled("@alice · Focusing until 17:00");
-        assert_eq!(
-            tree.labelled("Alice, Idle").role,
-            "Image",
-            "the word is still said with the picture"
-        );
+        tree.labelled("🎨 Painting the boat until 17:00");
+        tree.labelled("Idle");
     }
 
     #[gpui::test]
-    fn local_time_and_here_since_show_as_chips(cx: &mut TestAppContext) {
+    fn without_extras_the_card_says_nothing_of_them(cx: &mut TestAppContext) {
+        let (cx, _) = draw(cx, Shown::default());
+        assert!(cx.debug_bounds("card-sentence").is_none());
+        let labels = labels(cx);
+        assert!(!labels.iter().any(|l| l.contains(" where ")), "{labels:?}");
+    }
+
+    #[gpui::test]
+    fn a_bot_is_never_taken_for_a_person(cx: &mut TestAppContext) {
+        let mut user = alice();
+        user.bot = true;
         let shown = Shown {
-            extras: CardExtras {
-                local_time: Some("14:32 where Alice is".into()),
-                here_since: Some("Here since Dec 2026".into()),
-                ..CardExtras::default()
-            },
+            user,
             ..Shown::default()
         };
         let (cx, _) = draw(cx, shown);
-        let tree = a11y_tree::tree(cx);
-        tree.labelled("14:32 where Alice is");
-        tree.labelled("Here since Dec 2026");
+        assert!(cx.debug_bounds("card-bot").is_some());
     }
 
     #[gpui::test]
-    fn without_extras_the_card_shows_no_chips_of_them(cx: &mut TestAppContext) {
-        let (cx, _) = draw(cx, Shown::default());
-        let labels = labels(cx);
-        assert!(
-            !labels
-                .iter()
-                .any(|l| l.contains(" where ") || l.starts_with("Here since")),
-            "{labels:?}"
-        );
-    }
-
-    #[gpui::test]
-    fn pressing_the_in_common_chip_asks_to_name_the_workspaces(cx: &mut TestAppContext) {
+    fn pressing_the_workspaces_you_share_asks_to_name_them(cx: &mut TestAppContext) {
         let (cx, heard) = draw(cx, Shown::default());
         assert!(cx.debug_bounds("in-common-names").is_none(), "closed");
         let chip = cx.debug_bounds("ShowInCommon").expect("drawn");
@@ -917,7 +753,7 @@ mod tests {
     }
 
     #[gpui::test]
-    fn the_open_chip_names_every_workspace(cx: &mut TestAppContext) {
+    fn asked_for_the_workspaces_are_named(cx: &mut TestAppContext) {
         let open = Shown {
             in_common_open: true,
             dark: true,
@@ -930,22 +766,14 @@ mod tests {
     #[gpui::test]
     fn pressing_a_button_reports_what_it_does(cx: &mut TestAppContext) {
         let shown = Shown {
-            actions: vec![
-                CardAction::Message,
-                CardAction::JoinVoice,
-                CardAction::Call,
-                CardAction::More,
-            ],
             bio: Fetched::Loading,
             in_common: Some(Fetched::Loading),
-            now: Some("In voice · lounge".into()),
             ..Shown::default()
         };
         let (cx, heard) = draw(cx, shown);
         for (selector, action) in [
             ("Call", CardAction::Call),
             ("Message", CardAction::Message),
-            ("JoinVoice", CardAction::JoinVoice),
             ("More", CardAction::More),
         ] {
             let bounds = cx.debug_bounds(selector).expect("drawn");
@@ -977,7 +805,7 @@ mod tests {
     /// model gives for it.
     fn friends_card(friend: FriendState) -> Shown {
         Shown {
-            actions: model::actions(UserId::new(), UserId::new(), true, false, Some(friend)),
+            actions: model::actions(UserId::new(), UserId::new(), true, Some(friend)),
             friend: Some(friend),
             ..Shown::default()
         }
@@ -989,7 +817,7 @@ mod tests {
         assert_eq!(
             button_names(cx),
             [
-                "2 workspaces in common: Dev and Games",
+                "2 workspaces shared: Dev and Games",
                 "Message Alice",
                 "Add Alice as a friend",
                 "Call Alice",
@@ -1006,10 +834,10 @@ mod tests {
     }
 
     #[gpui::test]
-    fn a_friend_shows_as_a_quiet_line_with_nothing_to_press(cx: &mut TestAppContext) {
+    fn a_friend_is_a_fact_with_nothing_to_press(cx: &mut TestAppContext) {
         let (cx, _) = draw(cx, friends_card(FriendState::Friends));
         let tree = a11y_tree::tree(cx);
-        assert_eq!(tree.labelled("You and Alice are friends").role, "Group");
+        assert_eq!(tree.labelled("You and Alice are friends").role, "Label");
         let names = button_names(cx);
         assert!(
             !names.iter().any(|n| n.contains("friend")),
@@ -1075,7 +903,7 @@ mod tests {
         assert_eq!(
             seen,
             [
-                "2 workspaces in common: Dev and Games",
+                "2 workspaces shared: Dev and Games",
                 "Accept Alice's friend request",
                 "Message Alice",
                 "Call Alice",
@@ -1133,6 +961,10 @@ mod tests {
         };
         let (cx, heard) = draw(cx, shown);
         assert_eq!(button_names(cx)[0], "Set roles for Alice");
+        let edge = cx.debug_bounds("card-name").expect("drawn").left();
+        let button = cx.debug_bounds("SetRoles").expect("drawn").left();
+        let words = button + Theme::space(3) + px(1.0);
+        assert_eq!(words, edge, "in line with the rest");
         press(cx, CardAction::SetRoles);
         assert_eq!(*heard.borrow(), [CardAction::SetRoles]);
     }

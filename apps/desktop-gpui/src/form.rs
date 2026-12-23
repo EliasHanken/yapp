@@ -282,7 +282,7 @@ pub fn choice_card(
 }
 
 /// How far an icon button's glyph sits inside its box.
-const ICON_INSET: f32 = (crate::theme::LAYOUT.icon_button - crate::theme::LAYOUT.icon) / 2.0;
+pub const ICON_INSET: f32 = (crate::theme::LAYOUT.icon_button - crate::theme::LAYOUT.icon) / 2.0;
 
 /// A dialog's top: its title with its close button (made by the caller, with its click
 /// handler) on the right, and an optional line under them across the full width. The

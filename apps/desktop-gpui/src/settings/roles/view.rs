@@ -26,7 +26,7 @@ use crate::role_look::{self, COLOURS, RoleLook, glyph, tile};
 use crate::settings::ai_tools::notice_line;
 use crate::settings::{choice_card, helper_text};
 use crate::theme::Theme;
-use crate::ui::button::{danger_button, ghost_button, primary_button, secondary_button};
+use crate::ui::button::{danger_button, primary_button, secondary_button};
 use crate::ui::card_parts::{framed, group, person_pill, small_button};
 use crate::ui::focus::reachable;
 use crate::ui::load_failed::{load_failed, retry_button};
@@ -48,8 +48,11 @@ impl Render for RolesPage {
                     .on_click(cx.listener(|this, _, _, cx| this.reload(cx)));
                 load_failed(why.clone(), retry, &t).into_any_element()
             }
+            (Remote::Loaded(_), None) if self.starting => {
+                self.render_starting(cx).into_any_element()
+            }
             (Remote::Loaded(_), None) => self.render_list(&worked, cx).into_any_element(),
-            (Remote::Loaded(_), Some(Open::Owner)) => self.render_owner(cx).into_any_element(),
+            (Remote::Loaded(_), Some(Open::Owner)) => self.render_owner().into_any_element(),
             (Remote::Loaded(_), Some(Open::Role(_))) => match (self.open_role(), &worked.role) {
                 (Some(role), Some(known)) => self.render_role(role, known, cx).into_any_element(),
                 _ => self.render_list(&worked, cx).into_any_element(),
@@ -65,7 +68,7 @@ impl Render for RolesPage {
             .on_action(cx.listener(|this, _: &OpenRole, window, cx| {
                 this.open_row_with_keys(window, cx);
             }))
-            .on_action(cx.listener(|this, _: &AllRoles, _, cx| this.close_role(cx)))
+            .on_action(cx.listener(|this, _: &AllRoles, _, cx| this.go_back(cx)))
             .flex()
             .flex_col()
             .gap(Theme::space(4))
@@ -113,20 +116,13 @@ impl RolesPage {
                 &t,
             ))
             .children(notice_line("roles-notice", self.notice_here(), &t))
-            .child(match self.starting {
-                true => self.render_starting(cx).into_any_element(),
-                false => div()
-                    .flex()
-                    .child(
-                        primary_button("role-new", "New role", !making, &t).on_click(cx.listener(
-                            |this, _, _, cx| {
-                                this.starting = true;
-                                cx.notify();
-                            },
-                        )),
-                    )
-                    .into_any_element(),
-            })
+            .child(
+                div().flex().child(
+                    primary_button("role-new", "New role", !making, &t)
+                        .track_focus(&self.new_role)
+                        .on_click(cx.listener(|this, _, _, cx| this.show_starting(cx))),
+                ),
+            )
             .child(group("Your own", &t).children(own_rows).children(none_yet))
             .child(
                 group("Built in", &t)
@@ -230,6 +226,7 @@ impl RolesPage {
                 "A starting point. You can change everything after.",
                 &t,
             ))
+            .children(notice_line("roles-notice", self.notice_here(), &t))
             .child(
                 div()
                     .flex()
@@ -237,34 +234,18 @@ impl RolesPage {
                     .gap(Theme::space(2))
                     .children(tiles),
             )
-            .child(div().flex().justify_end().child(
-                secondary_button("role-start-cancel", "Cancel", &t).on_click(cx.listener(
-                    |this, _, _, cx| {
-                        this.starting = false;
-                        cx.notify();
-                    },
-                )),
-            ))
     }
 }
 
 // ---- one role ------------------------------------------------------------------------
 
 impl RolesPage {
-    fn back(&self, cx: &mut Context<Self>) -> Div {
-        div().flex().child(
-            ghost_button("roles-back", "All roles", &self.theme)
-                .on_click(cx.listener(|this, _, _, cx| this.close_role(cx))),
-        )
-    }
-
     /// The owner's role: it can do everything, and is on the page to say so.
-    fn render_owner(&self, cx: &mut Context<Self>) -> Div {
+    fn render_owner(&self) -> Div {
         let t = self.theme;
         let look = RoleLook::owner();
         let owner = (self.people().iter()).find(|m| m.role == yapp_domain::Role::Owner);
         page()
-            .child(self.back(cx))
             .child(
                 div()
                     .flex()
@@ -289,7 +270,6 @@ impl RolesPage {
         let everyone = role.built_in == Some(BuiltInRole::Everyone);
         let fixed = role.built_in == Some(BuiltInRole::Admin);
         page()
-            .child(self.back(cx))
             .child(self.render_head(role, &draft, known, cx))
             .children(notice_line("roles-notice", self.notice_here(), &t))
             .children(self.render_still(cx))

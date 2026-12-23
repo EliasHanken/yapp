@@ -98,6 +98,8 @@ impl SettingsPanel {
     /// Open `found`'s page with it in view, marked for a moment.
     pub(crate) fn show_found(&mut self, found: Found, cx: &mut Context<Self>) {
         self.select_tab(found.tab, cx);
+        // It's on the page itself, not on one left open inside it.
+        self.go_back(cx);
         if found.name == find::SENSITIVITY {
             self.voice.show_advanced();
         }
