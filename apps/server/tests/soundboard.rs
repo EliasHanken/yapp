@@ -228,7 +228,7 @@ async fn a_workspaces_sounds_are_kept_by_those_who_keep_its_emoji(pool: PgPool) 
 
     // Members read them; outsiders learn nothing.
     let list: SoundListResponse = c.sounds(&bob, ws).await.json().await.unwrap();
-    assert_eq!(list.sounds, [horn.clone()]);
+    assert_eq!(list.sounds, std::slice::from_ref(&horn));
     let file = c.sound_file(&bob, horn.id).await;
     assert_eq!(file.headers()["content-type"], "application/octet-stream");
     assert_eq!(file.headers()["x-content-type-options"], "nosniff");
