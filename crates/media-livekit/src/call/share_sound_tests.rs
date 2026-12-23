@@ -17,7 +17,7 @@ use yapp_server::media::livekit::LiveKit;
 
 use super::reconnect_tests::{T, Turn, livekit, pass, turn};
 use super::*;
-use crate::arriving::witness::{Witness, loudest};
+use crate::arriving::witness::{Witness, comes_without_a_word, loudest};
 use crate::capture::{
     Capture, CaptureError, FrameOut, FrameSize, OpenSource, ScreenSource, TestScreens,
 };
@@ -754,10 +754,7 @@ async fn a_sound_that_comes_without_a_word_is_heard_soon() {
     };
     heard.open();
     heard.comes_to_hear(SHARE, 100.0).await;
-    let sound = heard.sound().unwrap();
-    sound.set_subscribed(false);
-    sound.set_subscribed(true);
-    tokio::time::sleep(ON_ITS_WAY).await;
+    comes_without_a_word(&heard.sound().unwrap()).await;
     let (from, before) = (Instant::now(), heard.witness.frames().len());
     while heard.witness.frames().len() < before + 20 {
         assert!(from.elapsed() < Duration::from_secs(5), "not heard again");
