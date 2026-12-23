@@ -297,6 +297,13 @@ profile on each press. If that proves bad, the fix is keeping capture running wh
 seat is on push-to-talk, which needs the SDK to expose `IsStopOnMuteModeEnabled` (a small
 upstream change), not unpublishing.
 
+**Since 23 December the microphone goes silent on this device first**
+(`crates/media-livekit/src/gate.rs`). Muting the track lets the 10 ms after it out nearly whole,
+and LiveKit drops them only if it knows of the mute by then: with that message 0.3 s late, others
+heard 9 ms of what was said after the mute (8 to 9), in 31 of 60 mutes. With the gate shut first, in
+none of 60 (`call/mute_tests.rs`, a made-up microphone). Unmuting costs what it did
+(docs/benchmarks/voice.md, "Muting and unmuting").
+
 ## 10. Per-person volume (slice 3b)
 
 **libwebrtc has it, the SDK doesn't expose it, and it keeps echo cancellation intact.**
