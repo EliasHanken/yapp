@@ -34,6 +34,7 @@ use crate::theme::Theme;
 use crate::ui::button::{danger_button, primary_button, secondary_button};
 use crate::ui::focus::reachable;
 use crate::ui::icon_button::icon_button;
+use crate::ui::problem::alert;
 use crate::ui::steady::Steady;
 use crate::watching::SHARE_TILE_WIDTH;
 
@@ -298,15 +299,14 @@ impl Shell {
                 false => self.terminals.share.watch(button),
             }
         });
-        let bar = div()
-            .id("your-terminal")
+        let bar = match strip.asks {
+            true => alert(strip.title),
+            false => (div().id("your-terminal"))
+                .role(Role::Region)
+                .aria_label(strip.title),
+        };
+        let bar = bar
             .debug_selector(|| "your-terminal".to_owned())
-            .role(if strip.asks {
-                Role::Alert
-            } else {
-                Role::Region
-            })
-            .aria_label(strip.title)
             .when_some(strip.detail, |d, detail| d.aria_description(detail))
             .flex_none()
             .flex()
