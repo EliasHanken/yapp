@@ -327,8 +327,7 @@ impl SignIn {
         )
     }
 
-    /// Over the place's name: that it's an invitation. Under it: whose word the name is. At
-    /// the two-step code: which server it goes to.
+    /// Over the place's name: that it's an invitation. Under it: whose word the name is.
     pub(super) fn render_place_title(
         &self,
         title: SharedString,
@@ -359,15 +358,12 @@ impl SignIn {
             .when(place.is_some(), |d| {
                 d.child(self.render_server_line("on ", cx))
             })
-            .when_some(self.code_for.as_ref(), |d, server| {
-                d.child(said("code-server", format!("on {}", host_of(server)), &t))
-            })
             .into_any_element()
     }
 }
 
 /// A quiet line that says `words`, read out as they change.
-fn said(id: &'static str, words: String, t: &Theme) -> gpui::Stateful<gpui::Div> {
+pub(super) fn said(id: &'static str, words: String, t: &Theme) -> gpui::Stateful<gpui::Div> {
     div()
         .id(id)
         .role(Role::Status)

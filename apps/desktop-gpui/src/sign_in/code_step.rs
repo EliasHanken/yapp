@@ -14,8 +14,10 @@ use yapp_client_core::ClientError;
 use yapp_client_core::two_factor;
 
 use super::SignIn;
+use super::joining::said;
 use crate::errors;
 use crate::keys;
+use crate::root::host_of;
 use crate::shell::Shell;
 use crate::theme::Theme;
 use crate::ui::way_back::{self, back_to};
@@ -82,12 +84,13 @@ pub(super) fn complete(typed: &str) -> Option<String> {
 }
 
 impl SignIn {
-    /// The top of the step: the way back to the password, and what this is.
+    /// The top of the step: the way back to the password, what this is, and which server
+    /// the code goes to.
     pub(super) fn render_code_title(&self, cx: &mut Context<Self>) -> AnyElement {
         let t = self.theme;
         let key = keys::BACK_SIGNING_IN.here(cx);
         let back = cx.listener(|this, _, window, cx| this.back_to_password(window, cx));
-        div()
+        let path = div()
             .flex()
             .items_center()
             .gap(Theme::space(1))
@@ -103,7 +106,15 @@ impl SignIn {
                     .truncate()
                     .font_weight(FontWeight::SEMIBOLD)
                     .child(TITLE),
-            )
+            );
+        let server = self.code_for.as_ref();
+        let server = server.map(|s| said("code-server", format!("on {}", host_of(s)), &t));
+        div()
+            .flex()
+            .flex_col()
+            .gap(Theme::space(1))
+            .child(path)
+            .children(server)
             .into_any_element()
     }
 }
