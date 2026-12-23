@@ -304,6 +304,17 @@ impl Shell {
         }
     }
 
+    /// Take away a line about something that failed: it's being tried again. A line about a
+    /// look for images that still runs stays.
+    pub(crate) fn forget_image_failure(&mut self, cx: &mut Context<Self>) {
+        if let Some(viewer) = &mut self.image_viewer
+            && matches!(viewer.note, Some(Note::Failed(_)))
+        {
+            viewer.note = None;
+            cx.notify();
+        }
+    }
+
     /// Say that `e` happened where the person looks: under the image while the viewer is
     /// open (it covers the composer), or else under the composer. `what` says what didn't
     /// happen ("Not saved").
@@ -475,6 +486,7 @@ impl Shell {
                     icon_button("viewer-retry", Icon::Retry, "Try again", &t).on_click(
                         cx.listener(move |this, _, window, cx| {
                             this.local_files.remove(&id);
+                            this.forget_image_failure(cx);
                             this.keys_to_viewer(window, cx);
                             cx.notify();
                         }),

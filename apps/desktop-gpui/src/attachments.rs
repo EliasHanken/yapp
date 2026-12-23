@@ -445,6 +445,7 @@ impl Shell {
             } else {
                 dest
             };
+            let _ = this.update(cx, |s, cx| s.forget_image_failure(cx));
             let job = rt.spawn(async move { client.save_attachment(&file, dest).await });
             let result = job.await;
             let _ = this.update(cx, |s, cx| {

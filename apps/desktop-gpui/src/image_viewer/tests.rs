@@ -1,8 +1,10 @@
 //! Stepping past the rows on screen, and what the viewer says when something fails.
 
+use std::path::Path;
+
 use gpui::TestAppContext;
 use yapp_domain::Role;
-use yapp_protocol::http::{MessageDto, UserDto, WorkspaceDto};
+use yapp_protocol::http::{AttachmentDto, MessageDto, UserDto, WorkspaceDto};
 
 use crate::a11y_tree;
 use crate::gallery::testing::image;
@@ -120,26 +122,69 @@ fn stepping_back_without_the_server_says_so_in_the_viewer(cx: &mut TestAppContex
     assert!(can_go_back(&mut o), "to try again");
 }
 
+/// Save `file` in `folder`, as Download does.
+fn save(o: &mut Opened<'_>, file: &AttachmentDto, folder: &Path) {
+    let file = file.clone();
+    o.shell(|s, _, cx| s.save_file(file, cx));
+    o.cx.simulate_new_path_selection(|_| Some(folder.join("1.png")));
+}
+
+/// Wait until the viewer says something (`said`), or nothing.
+fn note_is(o: &mut Opened<'_>, said: bool) -> bool {
+    o.until(|s| (s.image_viewer.as_ref()).is_some_and(|v| v.note.is_some() == said))
+}
+
 /// Its caption is all you see: the line under the composer is behind the viewer.
 #[gpui::test]
 fn a_download_that_fails_says_so_where_you_see_it(cx: &mut TestAppContext) {
     let mira = person("Mira");
     let (home, messages) = general(1..=1, &[1], |_| mira.clone());
     let file = messages[0].attachments[0].clone();
+    let folder = tempfile::tempdir().unwrap();
     let mut o = open(cx, vec![home], messages.clone());
-    let save = |o: &mut Opened<'_>| {
-        let file = file.clone();
-        o.shell(|s, _, cx| s.save_file(file, cx));
-        o.cx.simulate_new_path_selection(|dir| Some(dir.join("1.png")));
-    };
     view_newest(&mut o, &messages);
-    save(&mut o);
-    assert!(o.until(|s| s.image_viewer.as_ref().is_some_and(|v| v.note.is_some())));
+    save(&mut o, &file, folder.path());
+    assert!(note_is(&mut o, true));
     let line = failure(&mut o).expect("a line about it");
     assert!(line.starts_with("Not saved"), "{line}");
     o.shell(|s, _, _| assert_eq!(s.composer_notice, None, "said once"));
 
     o.shell(|s, window, cx| s.close_image_viewer(window, cx));
-    save(&mut o);
+    save(&mut o, &file, folder.path());
     assert!(o.until(|s| s.composer_notice.is_some()), "without a viewer");
+}
+
+/// The line is about the try before.
+#[gpui::test]
+fn trying_the_image_again_takes_the_failure_away(cx: &mut TestAppContext) {
+    let mira = person("Mira");
+    let (home, messages) = general(1..=1, &[1], |_| mira.clone());
+    let file = messages[0].attachments[0].clone();
+    let folder = tempfile::tempdir().unwrap();
+    let mut o = open(cx, vec![home], messages.clone());
+    view_newest(&mut o, &messages);
+    save(&mut o, &file, folder.path());
+    assert!(note_is(&mut o, true));
+    o.tab_to("Try again");
+    o.press("enter");
+    assert_eq!(failure(&mut o), None);
+}
+
+#[gpui::test]
+fn a_download_that_works_takes_the_failure_away(cx: &mut TestAppContext) {
+    let mira = person("Mira");
+    let (home, messages) = general(1..=1, &[1], |_| mira.clone());
+    let file = messages[0].attachments[0].clone();
+    let folder = tempfile::tempdir().unwrap();
+    let mut o = open(cx, vec![home], messages.clone());
+    view_newest(&mut o, &messages);
+    save(&mut o, &file, folder.path());
+    assert!(note_is(&mut o, true));
+    let client = o.shell(|s, _, _| s.client.clone());
+    let kept = client.pretend_downloaded(&file, b"an image".to_vec());
+    o.rt.block_on(kept).expect("a copy held");
+    save(&mut o, &file, folder.path());
+    let saved = folder.path().join("1.png");
+    assert!(o.until(|_| saved.exists()));
+    assert!(note_is(&mut o, false), "it's saved now");
 }
