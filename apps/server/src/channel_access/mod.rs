@@ -5,7 +5,7 @@
 //! - a private channel is opened to a role by someone who reads it, and such a role is given
 //!   only by someone who does ([`reach`]), so running a workspace is still no way in;
 //! - whoever closes a channel stays in it, and nobody changes it so that they no longer see
-//!   it themselves;
+//!   it themselves, or so that someone above them doesn't;
 //! - a channel opens to everyone only if nothing was written since it was closed: what
 //!   people wrote among themselves stays with them;
 //! - one change at a time in a workspace, on the version its maker saw.
@@ -19,8 +19,8 @@ use std::time::Instant;
 use sqlx::{FromRow, PgConnection, PgPool};
 use uuid::Uuid;
 use yapp_domain::{
-    ChannelId, ChannelKind, ChannelMedium, ChannelUse, MAX_ROLES_PER_USE, Power, RoleId, UserId,
-    WorkspaceId,
+    ChannelId, ChannelKind, ChannelMedium, ChannelUse, Level, MAX_ROLES_PER_USE, Power, RoleId,
+    UserId, WorkspaceId,
 };
 use yapp_protocol::channel_access::{
     ChannelAccessDto, ChannelAccessResponse, LimitDto, LimitedTo, NamedRoleDto,
@@ -39,6 +39,9 @@ use crate::{channel_bans, rooms, standing};
 /// How `channel_roles` spells that a role sees the channel. No [`ChannelUse`]: those are for
 /// who sees it already.
 const SEE: &str = "see";
+
+/// How many of those a change would shut out are named; the rest are counted.
+const NAMED_AT_MOST: usize = 3;
 
 /// A channel's access as stored.
 #[derive(FromRow)]
@@ -101,7 +104,7 @@ async fn set(
 ) -> Result<(ChannelAccessResponse, Option<Done>), AppError> {
     let mut tx = pool.begin().await?;
     let workspace = workspace_of(&mut tx, actor, channel).await?;
-    standing::take_turn(&mut tx, actor, workspace, Power::ManageChannels).await?;
+    let standing = standing::take_turn(&mut tx, actor, workspace, Power::ManageChannels).await?;
     // Nobody writes in it meanwhile: whether something was decides if it may be opened.
     sqlx::query("SELECT 1 FROM channels WHERE id = $1 FOR UPDATE")
         .bind(channel.as_uuid())
@@ -153,19 +156,20 @@ async fn set(
         ));
     }
     let after = readers(&mut tx, channel).await?;
+    let gained = after.difference(&before).copied().collect();
+    let lost: Vec<UserId> = before.difference(&after).copied().collect();
+    ensure_none_above(&mut tx, workspace, standing.level(), &lost).await?;
     let access = response(&mut tx, channel).await?;
     let detail = in_words(&mut tx, channel, &access).await?;
-    let changed = AuditAction::ChannelAccessChanged;
+    let changed = match now.everyone() && !req.everyone {
+        true => AuditAction::ChannelClosed,
+        false => AuditAction::ChannelAccessChanged,
+    };
     record_in_channel(&mut tx, workspace, actor, changed, None, &detail, channel).await?;
     tx.commit().await?;
-    let people = |users: Vec<&UserId>| users.into_iter().copied().collect::<Vec<_>>();
     let done = Done {
-        moved: Moved::in_one(
-            channel,
-            people(after.difference(&before).collect()),
-            people(before.difference(&after).collect()),
-        ),
-        stayed: people(after.intersection(&before).collect()),
+        moved: Moved::in_one(channel, gained, lost),
+        stayed: after.intersection(&before).copied().collect(),
     };
     Ok((access, Some(done)))
 }
@@ -273,6 +277,46 @@ async fn ensure_may_be_added(
             "a moderator is keeping them out of this channel",
         )),
         false => Ok(()),
+    }
+}
+
+/// None of those `losing` the channel stands above `level`, whoever takes it from them: they
+/// are to be let in, or do it themselves. Says who; whoever asks reads the channel as they do.
+async fn ensure_none_above(
+    tx: &mut PgConnection,
+    workspace: WorkspaceId,
+    level: Level,
+    losing: &[UserId],
+) -> Result<(), AppError> {
+    let standings = standing::those_in(&mut *tx, workspace, Some(losing)).await?;
+    let above = standings
+        .into_iter()
+        .filter(|(_, who)| level.is_below(Some(who.level())))
+        .map(|(person, _)| person.as_uuid());
+    let above: Vec<Uuid> = above.collect();
+    if above.is_empty() {
+        return Ok(());
+    }
+    let mut names: Vec<String> = sqlx::query_scalar(
+        "SELECT display_name FROM users WHERE id = ANY($1) ORDER BY lower(username) LIMIT $2",
+    )
+    .bind(&above)
+    .bind(NAMED_AT_MOST as i64)
+    .fetch_all(tx)
+    .await?;
+    let more = above.len() - names.len();
+    if more > 0 {
+        names.push(format!("{more} more"));
+    }
+    Err(AppError::ShutsOut(and(&names)))
+}
+
+/// "Ann", "Ann and Bo", "Ann, Bo and Cy".
+fn and(names: &[String]) -> String {
+    match names {
+        [] => String::new(),
+        [one] => one.clone(),
+        [first @ .., last] => format!("{} and {last}", first.join(", ")),
     }
 }
 
@@ -584,4 +628,17 @@ pub(crate) async fn of_channels_of(
         }
     }
     Ok(access)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn names_read_as_a_sentence() {
+        let names = ["Ann", "Bo", "2 more"].map(str::to_owned);
+        assert_eq!(and(&names[..1]), "Ann");
+        assert_eq!(and(&names[..2]), "Ann and Bo");
+        assert_eq!(and(&names), "Ann, Bo and 2 more");
+    }
 }

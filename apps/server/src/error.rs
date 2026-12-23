@@ -88,6 +88,13 @@ pub enum AppError {
     /// It was done already, such as closing a report that's closed (beta slice 5a).
     #[error("{0}")]
     Conflict(&'static str),
+    /// Closing a channel this way would take it from these people, who stand above whoever
+    /// asks (`channel.access.v1`). All of them read it, as whoever asks does.
+    #[error(
+        "{0} would lose this channel, and you can't take it from someone above you: \
+             add them by name, or list a role they have"
+    )]
+    ShutsOut(String),
     /// Timed out in this workspace until then (beta slice 5b).
     #[error("you're timed out here until {0}")]
     TimedOut(time::OffsetDateTime),
@@ -224,7 +231,7 @@ impl AppError {
             AppError::InteractionExpired => ErrorCode::InteractionExpired,
             AppError::PollClosed => ErrorCode::PollClosed,
             AppError::PollLocked => ErrorCode::PollLocked,
-            AppError::Conflict(_) => ErrorCode::Conflict,
+            AppError::Conflict(_) | AppError::ShutsOut(_) => ErrorCode::Conflict,
             AppError::TimedOut(_) => ErrorCode::TimedOut,
             AppError::VoiceMuted(_) => ErrorCode::VoiceMuted,
             AppError::Filtered(_) | AppError::Held(_) => ErrorCode::Filtered,
@@ -291,6 +298,7 @@ impl AppError {
             AppError::PollClosed
             | AppError::PollLocked
             | AppError::Conflict(_)
+            | AppError::ShutsOut(_)
             | AppError::AlreadyFriends
             | AppError::TooManyRequestsOut
             | AppError::FriendsFull(_)

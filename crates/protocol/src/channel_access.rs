@@ -5,8 +5,9 @@
 //!   channels, of one they can read.
 //! - `PUT /v1/channels/{id}/access` ([`SetChannelAccessRequest`]): `200` with what holds
 //!   then. `conflict` when someone else changed it since the version you say you started
-//!   from, when you'd no longer see the channel yourself, and when it can't be opened to
-//!   everyone (any more). It counts against the limit `roles`.
+//!   from, when you'd no longer see the channel yourself, when someone above you wouldn't
+//!   (the message says who), and when it can't be opened to everyone (any more). It counts
+//!   against the limit `roles`.
 //!
 //! A channel is seen by everyone in its workspace (`public`), or only by the people added to
 //! it and the roles listed (`private`). Someone who doesn't see it is answered as for an
@@ -18,7 +19,9 @@
 //!
 //! People are added and removed one at a time, as before
 //! (`PUT` and `DELETE /v1/channels/{id}/members/{user}`). Taking out someone who sees it by a
-//! role is a `conflict`: take the role.
+//! role is a `conflict`: take the role. If they were added by name too, that's gone all the
+//! same, and the message says so. Also a `conflict`: taking out someone above you, and adding
+//! yourself, unless you manage channels.
 //!
 //! Giving someone a role that lets them into a private channel is for those who can read that
 //! channel; others are answered `conflict`.

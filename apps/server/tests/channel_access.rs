@@ -152,6 +152,12 @@ impl Ctx {
     }
 }
 
+/// What a refusal says.
+async fn said(r: Response) -> String {
+    let body: Value = r.json().await.unwrap();
+    body["error"]["message"].as_str().unwrap().to_owned()
+}
+
 /// The next message to come, or none in a moment.
 async fn hears(ws: &mut Ws) -> Option<MessageId> {
     let end = tokio::time::Instant::now() + Duration::from_millis(400);
@@ -253,7 +259,7 @@ async fn a_channel_closed_to_a_role_is_that_roles_alone(pool: PgPool) {
     let log = c.audit(alice, c.s.ws_a).await;
     let said = "#general: seen by Raid team, 2 people added";
     assert!(
-        log.contains(&(AuditAction::ChannelAccessChanged, said.into())),
+        log.contains(&(AuditAction::ChannelClosed, said.into())),
         "{log:?}"
     );
 }
@@ -431,10 +437,6 @@ async fn running_the_workspace_is_no_way_in(pool: PgPool) {
     let den = insert_channel(&c.pool, c.s.ws_a, "den", "private").await;
     add_channel_member(&c.pool, den, ann).await;
     let moderator = c.built_in(alice, BuiltInRole::Moderator).await;
-    c.set_access(&anns, den, closed_to(&[raids, moderator]))
-        .await;
-    // Moderator is held by whoever stands above one too, so the owner sees it by that.
-    assert!(c.reads(alice, den).await);
     c.set_access(&anns, den, closed_to(&[raids])).await;
     assert!(!c.reads(alice, den).await);
     assert_eq!(c.access(alice, den).await.status(), GONE);
@@ -464,8 +466,10 @@ async fn running_the_workspace_is_no_way_in(pool: PgPool) {
     // Taking it opens nothing.
     assert_eq!(c.take(alice, crew.bob_id, raids).await, StatusCode::OK);
 
-    // Moderator again, and an owner who is kept out: making one would let them in.
+    // Moderator now, and an owner who is kept out: making one would let them in.
+    // Moderator is held by whoever stands above one too, so the owner sees it by that.
     c.set_access(&anns, den, closed_to(&[moderator])).await;
+    assert!(c.reads(alice, den).await);
     sqlx::query("INSERT INTO channel_bans (channel_id, user_id) VALUES ($1, $2)")
         .bind(den.as_uuid())
         .bind(c.s.alice.as_uuid())
@@ -880,7 +884,7 @@ async fn a_forward_names_its_channel_only_where_a_role_lets_nobody_new_in(pool: 
 async fn a_channel_opens_again_only_if_nothing_was_said_behind_the_door(pool: PgPool) {
     let crew = Crew::new(pool).await;
     let (c, alice, bob, here) = (&crew.c, &crew.alice, &crew.bob, crew.c.s.a_general);
-    let root = c.says(alice, here, json!({ "body": "before" })).await;
+    c.says(alice, here, json!({ "body": "before" })).await;
     let everyone = || json!({ "everyone": true });
     assert!(c.set_access(alice, here, closed_to(&[])).await.may_open);
     let mut app = c.gateway_with(bob, OLDER).await;
@@ -891,21 +895,91 @@ async fn a_channel_opens_again_only_if_nothing_was_said_behind_the_door(pool: Pg
     let back = c.says(alice, here, json!({ "body": "hello again" })).await;
     assert_eq!(hears(&mut app).await, Some(back.id));
 
-    // One word in a thread is enough.
-    c.set_access(alice, here, closed_to(&[])).await;
-    c.says(
-        alice,
-        here,
-        json!({ "body": "between us", "thread_root": root.id }),
-    )
-    .await;
-    let r = c.try_access(alice, here, everyone()).await;
-    assert_eq!(r.status(), CONFLICT);
-    let now: ChannelAccessResponse = c.access(alice, here).await.json().await.unwrap();
-    assert!(!now.may_open && !c.reads(bob, here).await);
+    // Whatever was done behind the door is enough: a message moves the channel on in one way,
+    // a reply, an edit and a reaction in another.
+    let at = |ch: ChannelId, m: MessageId| format!("/v1/channels/{ch}/messages/{m}");
+    for what in ["a message", "a reply", "an edit", "a reaction"] {
+        let room = insert_channel(&c.pool, c.s.ws_a, &what.replace(' ', "-"), "public").await;
+        let root = c.says(alice, room, json!({ "body": "before" })).await.id;
+        assert!(c.set_access(alice, room, closed_to(&[])).await.may_open);
+        let r = match what {
+            "a message" => c.say(alice, room, "between us").await,
+            "a reply" => {
+                let reply = json!({ "client_message_id": ClientMessageId::new(),
+                                    "body": "between us", "thread_root": root });
+                let path = format!("/v1/channels/{room}/messages");
+                c.ask(alice, Method::POST, &path, &reply).await
+            }
+            "an edit" => {
+                let edit = json!({ "body": "before, and more" });
+                c.ask(alice, Method::PATCH, &at(room, root), &edit).await
+            }
+            _ => {
+                let path = format!("{}/reactions/%F0%9F%91%8D", at(room, root));
+                c.ask(alice, Method::PUT, &path, &json!({})).await
+            }
+        };
+        assert!(r.status().is_success(), "{what}: {}", r.status());
+        let r = c.try_access(alice, room, everyone()).await;
+        assert_eq!(r.status(), CONFLICT, "{what}");
+        let now: ChannelAccessResponse = c.access(alice, room).await.json().await.unwrap();
+        assert!(!now.may_open && !c.reads(bob, room).await, "{what}");
+    }
     // One that was always private never opens.
     let r = c.try_access(alice, c.s.a_private, everyone()).await;
     assert_eq!(r.status(), CONFLICT);
+}
+
+/// Both looked at the same version: one of them has to look again.
+#[sqlx::test(migrations = "./migrations")]
+async fn of_two_changes_at_the_same_time_one_counts(pool: PgPool) {
+    let crew = Crew::new(pool).await;
+    let (c, alice, here) = (&crew.c, &crew.alice, crew.c.s.a_general);
+    let (_, anns) = c.joined("ann", c.s.ws_a, "admin").await;
+    let mut tx = c.pool.begin().await.unwrap();
+    sqlx::query("SELECT 1 FROM channels WHERE id = $1 FOR UPDATE")
+        .bind(here.as_uuid())
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    let both_wait = async {
+        c.so_many_wait(2).await;
+        tx.commit().await.unwrap();
+    };
+    let (post, commands) = (ChannelUse::Post, ChannelUse::Commands);
+    let (_, one, other) = tokio::join!(
+        both_wait,
+        c.try_access(alice, here, only(post, &[])),
+        c.try_access(&anns, here, only(commands, &[]))
+    );
+    let mut answers = [one.status(), other.status()];
+    answers.sort();
+    assert_eq!(answers, [StatusCode::OK, CONFLICT]);
+    let now: ChannelAccessResponse = c.access(alice, here).await.json().await.unwrap();
+    assert_eq!((now.version, now.limits.len()), (2, 1));
+}
+
+/// A message on its way when the channel is to be opened was written behind the door.
+#[sqlx::test(migrations = "./migrations")]
+async fn a_message_on_its_way_keeps_a_channel_closed(pool: PgPool) {
+    let crew = Crew::new(pool).await;
+    let (c, alice, bob, here) = (&crew.c, &crew.alice, &crew.bob, crew.c.s.a_general);
+    c.set_access(alice, here, closed_to(&[])).await;
+    // As posting does it: the channel's next number, then the rest.
+    let mut tx = c.pool.begin().await.unwrap();
+    sqlx::query("UPDATE channels SET last_seq = last_seq + 1 WHERE id = $1")
+        .bind(here.as_uuid())
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    let sent = async {
+        c.someone_waits().await;
+        tx.commit().await.unwrap();
+    };
+    let everyone = json!({ "everyone": true });
+    let (_, r) = tokio::join!(sent, c.try_access(alice, here, everyone));
+    assert_eq!(r.status(), CONFLICT);
+    assert!(!c.reads(bob, here).await);
 }
 
 #[sqlx::test(migrations = "./migrations")]
@@ -1022,23 +1096,178 @@ async fn who_may_change_it_and_to_what(pool: PgPool) {
     assert!(!old.to_string().contains("Raid team"), "{old}");
 }
 
-/// Someone who sees it by a role is in it for as long as they have that role.
+/// Someone who sees it by a role is in it for as long as they have that role: taking them
+/// out by name ends what was by name, and says that the role still lets them in.
 #[sqlx::test(migrations = "./migrations")]
 async fn someone_in_by_a_role_isnt_removed_or_leaves_by_name(pool: PgPool) {
     let crew = Crew::new(pool).await;
     let (c, alice, bob) = (&crew.c, &crew.alice, &crew.bob);
     let plans = crew.plans().await;
-    crew.bob_gets(crew.raids).await;
-    add_channel_member(&c.pool, plans, crew.bob_id).await;
     let path = format!("/v1/channels/{plans}/members/{}", crew.bob_id);
-    for token in [alice, bob] {
-        let r = c.ask(token, Method::DELETE, &path, &json!({})).await;
-        assert_eq!(r.status(), CONFLICT);
+    for (token, whose) in [(alice, "a role of theirs"), (bob, "a role of yours")] {
+        crew.bob_gets(crew.raids).await;
+        add_channel_member(&c.pool, plans, crew.bob_id).await;
+        // The second time there's nothing by name left to take away.
+        for by_name_too in [true, false] {
+            let r = c.ask(token, Method::DELETE, &path, &json!({})).await;
+            assert_eq!(r.status(), CONFLICT);
+            let said = said(r).await;
+            assert!(said.contains(whose), "{said}");
+            assert_eq!(said.contains("by name"), by_name_too, "{said}");
+            assert!(c.reads(bob, plans).await);
+        }
+        assert_eq!(c.take(alice, crew.bob_id, crew.raids).await, StatusCode::OK);
+        assert!(!c.reads(bob, plans).await, "nothing by name outlasts it");
     }
+}
+
+/// Or it would be a way to keep what a role gives when the role is taken.
+#[sqlx::test(migrations = "./migrations")]
+async fn someone_in_by_a_role_doesnt_add_themselves_by_name(pool: PgPool) {
+    let crew = Crew::new(pool).await;
+    let (c, alice, bob) = (&crew.c, &crew.alice, &crew.bob);
+    let plans = crew.plans().await;
+    crew.bob_gets(crew.raids).await;
+    let path = format!("/v1/channels/{plans}/members/{}", crew.bob_id);
+    let r = c.ask(bob, Method::PUT, &path, &json!({})).await;
+    assert_eq!(r.status(), CONFLICT);
     assert_eq!(c.take(alice, crew.bob_id, crew.raids).await, StatusCode::OK);
-    assert!(c.reads(bob, plans).await, "added by name too");
-    let r = c.ask(alice, Method::DELETE, &path, &json!({})).await;
-    assert!(r.status().is_success() && !c.reads(bob, plans).await);
+    assert!(!c.reads(bob, plans).await);
+    // Whoever manages channels could as well add themselves on its page.
+    let manager = c.role(alice, "Channels", &[Switch::ManageChannels]).await;
+    crew.bob_gets(manager).await;
+    crew.bob_gets(crew.raids).await;
+    let r = c.ask(bob, Method::PUT, &path, &json!({})).await;
+    assert_eq!(r.status(), DONE);
+    assert_eq!(c.take(alice, crew.bob_id, crew.raids).await, StatusCode::OK);
+    assert!(c.reads(bob, plans).await);
+}
+
+/// Bob reads the channel when he asks to add Kim, and no longer when it's his turn.
+#[sqlx::test(migrations = "./migrations")]
+async fn someone_it_closed_to_meanwhile_adds_nobody(pool: PgPool) {
+    let crew = Crew::new(pool).await;
+    let (c, here) = (&crew.c, crew.c.s.a_general);
+    let (kim, kims) = c.joined("kim", c.s.ws_a, "member").await;
+    let mut tx = c.pool.begin().await.unwrap();
+    sqlx::query("UPDATE channels SET kind = 'private' WHERE id = $1")
+        .bind(here.as_uuid())
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    // As the page has it: nobody else changes the row until it's done.
+    sqlx::query("SELECT 1 FROM channels WHERE id = $1 FOR UPDATE")
+        .bind(here.as_uuid())
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    let closed = async {
+        c.someone_waits().await;
+        tx.commit().await.unwrap();
+    };
+    let (path, nothing) = (format!("/v1/channels/{here}/members/{kim}"), json!({}));
+    let (_, r) = tokio::join!(closed, c.ask(&crew.bob, Method::PUT, &path, &nothing));
+    assert_eq!(r.status(), GONE);
+    assert!(!c.reads(&kims, here).await);
+}
+
+/// Managing channels is no way to put the owner and the admins out of one, in one step or
+/// in two.
+#[sqlx::test(migrations = "./migrations")]
+async fn nobody_is_shut_out_by_someone_below_them(pool: PgPool) {
+    let crew = Crew::new(pool).await;
+    let (c, alice, bob, here) = (&crew.c, &crew.alice, &crew.bob, crew.c.s.a_general);
+    let (ann, anns) = c.joined("ann", c.s.ws_a, "admin").await;
+    let (kim, kims) = c.joined("kim", c.s.ws_a, "member").await;
+    let manager = c.role(alice, "Channels", &[Switch::ManageChannels]).await;
+    crew.bob_gets(manager).await;
+    let closed = |add: &[UserId]| json!({ "everyone": false, "add": add });
+    let logged = c.audit(alice, c.s.ws_a).await.len();
+    for (add, named, not_named) in [
+        (vec![], vec!["ann", "alice"], "kim"),
+        (vec![c.s.alice], vec!["ann"], "alice"),
+    ] {
+        let r = c.try_access(bob, here, closed(&add)).await;
+        assert_eq!(r.status(), CONFLICT);
+        let said = said(r).await.to_lowercase();
+        assert!(named.iter().all(|n| said.contains(n)), "{said}");
+        assert!(!said.contains(not_named), "{said}");
+        assert!(said.contains("by name") && said.contains("role"), "{said}");
+    }
+    assert!(c.reads(&kims, here).await && c.reads(&anns, here).await);
+    assert_eq!(c.audit(alice, c.s.ws_a).await.len(), logged);
+
+    // Listing their role lets them in as well as naming them does.
+    let admin = c.built_in(alice, BuiltInRole::Admin).await;
+    c.set_access(bob, here, closed_to(&[admin])).await;
+    assert!(c.reads(&anns, here).await && !c.reads(&kims, here).await);
+    let r = c.try_access(bob, here, closed_to(&[])).await;
+    assert_eq!(r.status(), CONFLICT, "nor once it's private");
+    c.set_access(bob, here, closed(&[c.s.alice, ann, kim]))
+        .await;
+    let take_out = async |token: &str, who: UserId| {
+        let path = format!("/v1/channels/{here}/members/{who}");
+        c.ask(token, Method::DELETE, &path, &json!({})).await
+    };
+    for above in [ann, c.s.alice] {
+        let r = take_out(bob, above).await;
+        assert_eq!(r.status(), CONFLICT);
+        let said = said(r).await;
+        assert!(said.contains("above you"), "{said}");
+    }
+    assert_eq!(take_out(bob, kim).await.status(), DONE);
+    // An admin is held by the owner alone.
+    assert_eq!(take_out(&anns, c.s.alice).await.status(), CONFLICT);
+    assert_eq!(take_out(alice, ann).await.status(), DONE);
+}
+
+/// They knew the channel until then; of what's done in it since they read nothing.
+#[sqlx::test(migrations = "./migrations")]
+async fn admins_read_that_a_channel_closed_and_nothing_after(pool: PgPool) {
+    let crew = Crew::new(pool).await;
+    let (c, alice, here, ws) = (&crew.c, &crew.alice, crew.c.s.a_general, crew.c.s.ws_a);
+    let (_, anns) = c.joined("ann", ws, "admin").await;
+    let (_, abes) = c.joined("abe", ws, "admin").await;
+    let (banned, banneds) = c.joined("banned", ws, "admin").await;
+    let (_, miras) = c.joined("mira", ws, "moderator").await;
+    let path = format!("/v1/channels/{here}/bans/{banned}");
+    let body = json!({ "reason": "" });
+    assert_eq!(c.ask(alice, Method::PUT, &path, &body).await.status(), DONE);
+    let before = c.audit(&abes, ws).await.len();
+
+    let close = json!({ "everyone": false, "add": [c.s.alice] });
+    c.set_access(&anns, here, close).await;
+    let closed = (
+        AuditAction::ChannelClosed,
+        "#general: seen by 2 people added".to_owned(),
+    );
+    let (_, lates) = c.joined("late", ws, "admin").await;
+    let name = json!({ "name": "secret-plans" });
+    let path = format!("/v1/channels/{here}/name");
+    let r = c.ask(&anns, Method::PUT, &path, &name).await;
+    assert!(r.status().is_success(), "{}", r.status());
+    c.set_access(&anns, here, closed_to(&[crew.raids])).await;
+
+    let abe_reads = c.audit(&abes, ws).await;
+    assert_eq!(abe_reads.len(), before + 1, "{abe_reads:?}");
+    assert_eq!(abe_reads[0], closed);
+    for (who, token) in [
+        ("a moderator", &miras),
+        ("an admin kept out of it", &banneds),
+        ("an admin who came later", &lates),
+    ] {
+        let log = c.audit(token, ws).await;
+        assert!(!log.contains(&closed), "{who}: {log:?}");
+        assert!(
+            !format!("{log:?}").contains("secret-plans"),
+            "{who}: {log:?}"
+        );
+    }
+    // Those in it read all of it.
+    let log = c.audit(alice, ws).await;
+    let changed = "#secret-plans: seen by Raid team, 2 people added";
+    let changed = (AuditAction::ChannelAccessChanged, changed.to_owned());
+    assert!(log.contains(&closed) && log.contains(&changed), "{log:?}");
 }
 
 /// Who may read a channel is asked one way for one person and another for all of them: both

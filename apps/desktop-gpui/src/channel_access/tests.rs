@@ -15,12 +15,18 @@ use crate::a11y_tree::{self, A11yTree};
 use crate::form::testing::{Asked, run_jobs_until, serve};
 use crate::role_look::tests::{a_member, a_role, built_ins};
 
+/// What the server says when a change would take the channel from someone above you.
+const SHUTS_OUT: &str = "Ada would lose this channel, and you can't take it from someone \
+    above you: add them by name, or list a role they have";
+
 /// What the server has, and was asked for.
 struct Place {
     access: ChannelAccessResponse,
     roles: Vec<RoleDto>,
     people: Vec<MemberDto>,
     changes: Vec<(String, String)>,
+    /// Someone above you, who has to stay.
+    stays: Option<UserId>,
 }
 
 impl Place {
@@ -46,6 +52,13 @@ impl Place {
         if set.from != self.access.version {
             let said = r#"{"error":{"code":"conflict","message":"it was changed meanwhile"}}"#;
             return (409, said.to_owned());
+        }
+        if self
+            .stays
+            .is_some_and(|who| !set.everyone && !set.add.contains(&who))
+        {
+            let said = format!(r#"{{"error":{{"code":"conflict","message":"{SHUTS_OUT}"}}}}"#);
+            return (409, said);
         }
         self.access.version += 1;
         (self.access.everyone, self.access.roles) = (set.everyone, set.roles);
@@ -96,6 +109,7 @@ fn shown(cx: &mut TestAppContext, medium: ChannelMedium) -> Shown<'_> {
         roles,
         people,
         changes: Vec::new(),
+        stays: None,
     }));
     let at = place.clone();
     let answer = move |asked: Asked| {
@@ -276,6 +290,43 @@ fn a_private_channel_takes_people_at_once(cx: &mut TestAppContext) {
     assert!(method == "PUT" && path.ends_with(&format!("/members/{per}")));
     assert!(page.page.read_with(page.cx, |p, _| p.draft.is_none()));
     assert!(!page.tree().has("Button", "Save"));
+}
+
+/// The server says who has to stay, and what's chosen is still there to do it.
+#[gpui::test]
+fn a_change_that_shuts_out_someone_above_you_says_so_and_stays_to_be_fixed(
+    cx: &mut TestAppContext,
+) {
+    let mut page = shown(cx, ChannelMedium::Text);
+    let ada = a_member("Ada", Role::Owner, &[]);
+    let (who, host) = (ada.user.id, page.role("Host"));
+    {
+        let mut place = page.place.lock().unwrap();
+        place.people.push(ada);
+        place.stays = Some(who);
+    }
+    page.update(|p, cx| p.reload(cx));
+    page.until(|p| p.here.loaded().is_some_and(|h| h.people.len() == 3));
+    page.update(|p, cx| {
+        p.change(|d| d.set_everyone(false), cx);
+        p.change(|d| d.flip(None, host), cx);
+        p.save(cx);
+    });
+    let asked = page.page.read_with(page.cx, |p, _| p.reloads);
+    page.until(|p| !p.saving && p.reloads > asked);
+    let said = format!("{SHUTS_OUT}.");
+    let tree = page.tree();
+    assert!(tree.has("Alert", &said), "{:?}", labels(&tree, "Alert"));
+    assert!(tree.has("Button", "Save"), "what was chosen is kept");
+    assert!(page.place.lock().unwrap().access.everyone);
+
+    page.update(|p, cx| {
+        p.add(who, cx);
+        p.save(cx);
+    });
+    page.until(|p| !p.saving && p.draft.is_none());
+    assert!(!page.place.lock().unwrap().access.everyone);
+    assert!(!page.tree().has("Alert", &said));
 }
 
 #[gpui::test]

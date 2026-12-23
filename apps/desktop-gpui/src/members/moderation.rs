@@ -467,6 +467,7 @@ pub fn describe(entry: &AuditEntryDto) -> String {
         AuditAction::ChannelAccessChanged => {
             format!("{actor} changed who can use {}", entry.detail)
         }
+        AuditAction::ChannelClosed => format!("{actor} closed {}", entry.detail),
         AuditAction::RoleChanged => {
             let role = match entry.detail.as_str() {
                 "admin" => "an admin",
@@ -634,6 +635,14 @@ mod tests {
             (
                 entry(ChannelMoved, None, "#design to Work"),
                 "Alice moved #design to Work",
+            ),
+            (
+                entry(ChannelAccessChanged, None, "#design: seen by everyone"),
+                "Alice changed who can use #design: seen by everyone",
+            ),
+            (
+                entry(ChannelClosed, None, "#design: seen by 1 person added"),
+                "Alice closed #design: seen by 1 person added",
             ),
             (entry(InviteCreated, None, ""), "Alice made a join link"),
             (

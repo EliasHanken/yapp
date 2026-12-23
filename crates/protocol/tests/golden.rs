@@ -4466,6 +4466,7 @@ fn golden_channel_access() {
         "audit_action_channel_access",
         &AuditAction::ChannelAccessChanged,
     );
+    check("audit_action_channel_closed", &AuditAction::ChannelClosed);
     let open = r#"{ "from": 1, "everyone": true, "who": "all" }"#;
     assert!(serde_json::from_str::<SetChannelAccessRequest>(open).is_err());
 }

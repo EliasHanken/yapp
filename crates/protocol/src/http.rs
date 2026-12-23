@@ -1458,6 +1458,9 @@ pub enum AuditAction {
     /// Who can see a channel, or use it, changed (`channel.access.v1`); `detail` is its name
     /// and what holds now. Only those who can read it see it.
     ChannelAccessChanged,
+    /// The same for a change that closed a channel everyone saw. The owner and admins see
+    /// it too, if they knew the channel until then.
+    ChannelClosed,
     /// Recorded by a newer server.
     #[serde(other)]
     Unknown,

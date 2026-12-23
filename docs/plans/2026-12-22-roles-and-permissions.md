@@ -743,6 +743,7 @@ would be shown to all.
 | Two admins at once | A change names the version it was made on | Neither undoes the other unseen | One of them has to look again | |
 | "Everyone" on a closed channel's list | Refused | It would be a public channel with a lock on it | | |
 | A temporary room | Has no such page | It's its maker's, and ends when empty | A host can't limit who speaks there | Someone asks |
+| Shutting out the owner or an admin | Refused to someone below them, with their names | It showed nowhere, and nobody above could take it back | Closing a channel takes adding them first | People close channels often and always add the same |
 | Locking yourself out | Refused: add yourself by name first | Somebody can always change it back | Leaving still can leave a channel without anyone, as today | |
 | Its own capability, `channel.access.v1` | Yes | Apps from 0.0.4 know `roles.v1` and not this | One more name | |
 | "Why can or can't they?" | Not in this slice | The page and the line in the composer say who may | Asking about someone else waits | After guests |
@@ -1067,6 +1068,18 @@ concretely, and it needs only today's four roles. The audit runs after 2, 5, 6 a
   `those_who!`, which also answers "would they, if they weren't kept out" for a forward's name.
 - **One table for both**: `channel_roles` has a row per role and use, "see" among them, so a
   deleted role leaves every list by its key, and `channels.limited` keeps the limit standing.
+- **Nobody shuts out someone above them.** A change that would take the channel from the
+  owner or an admin is refused to someone who only manages channels, and says who to add or
+  which kind of role to list. Taking them out by name afterwards is refused too, or it would
+  be the same in two steps. Admins may do it to each other, not to the owner.
+- **The owner and admins read that a channel closed** ("Kim closed #plans: seen by …"), if
+  they were in the workspace then. What's changed in it afterwards they don't.
+- **Being in by a role and by name** are kept apart: you don't add yourself by name, and
+  taking someone out by name counts also while a role still lets them in.
+- **Disconnecting someone** takes seeing the room, not being let into its calls. Moving takes
+  joining both, as before.
+- **Where you can't post** (a limit or a time-out) the app offers no edit, takes no dropped
+  files, and says why in place of the composer, in a thread too.
 - **A closed channel opens again** only while its last message, edit and reaction are those it
   was closed with. Otherwise it stays private.
 - **The app** keeps what's limited in memory only, so nothing is held back before the first
