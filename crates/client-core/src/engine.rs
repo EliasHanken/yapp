@@ -1010,6 +1010,8 @@ async fn handle_frame(sh: &Arc<Shared>, frame: ServerFrame, attempt: &mut u32) -
         // (`SERVER_ONLY_FEATURES`, until fast voice slice 7b), so a server never sends
         // these; one that did is ignored, and the call stays on the relay.
         ServerFrame::CallDirect { .. } | ServerFrame::CallSignal { .. } => {}
+        // Events (`events.v1`): likewise, until the app shows them (slice E5).
+        ServerFrame::EventChanged(_) | ServerFrame::EventsChanged => {}
         ServerFrame::PasskeysChanged => crate::passkeys::changed(sh),
         ServerFrame::InboxChanged => sh.inbox.want_read(),
         // Before the seat's own word: until the app has said who moved you, your
