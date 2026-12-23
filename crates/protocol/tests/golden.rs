@@ -4401,7 +4401,7 @@ fn golden_channel_events() {
             }),
         }),
     };
-    check("event_with_mine", &event);
+    check("channel_event_with_mine", &event);
     check(
         "frame_event_changed",
         &ServerFrame::EventChanged(Box::new(EventChange {
@@ -4413,7 +4413,7 @@ fn golden_channel_events() {
     );
     check("frame_events_changed", &ServerFrame::EventsChanged);
     check(
-        "event_settings",
+        "channel_event_settings",
         &EventSettingsDto {
             who: EventMakers::Moderators,
         },

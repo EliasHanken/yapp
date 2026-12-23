@@ -88,9 +88,12 @@ ALTER TABLE workspaces
         CHECK (event_makers IN ('everyone', 'moderators'));
 
 -- Changing and cancelling others' events is a switch of its own; moderators start with it,
--- as they do in a new workspace.
-UPDATE workspace_roles SET switches = array_append(switches, 'manage_events'),
-                           version = version + 1
+-- as they do in a new workspace, at its place in the domain's order.
+UPDATE workspace_roles SET version = version + 1, switches = ARRAY(
+    SELECT s FROM unnest(array_append(switches, 'manage_events')) WITH ORDINALITY AS t (s, n)
+    ORDER BY s NOT IN ('host_rooms', 'move_people', 'disconnect_people', 'mute_people',
+                       'invite_people', 'add_emoji'),
+             s <> 'manage_events', n)
 WHERE builtin = 'moderator' AND NOT 'manage_events' = ANY (switches);
 
 -- What became of an event someone had answered. `event_at` is when it starts now, or
