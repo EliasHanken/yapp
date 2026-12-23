@@ -67,8 +67,10 @@ fn trickle(mut from: mpsc::UnboundedReceiver<IceCandidate>, to: PeerConnection) 
 
 /// Connects two peers, the first sending a tone for each of `tones`; gives back the
 /// tracks as the second receives them, in order, and the peers to keep them going.
-async fn received(tones: &[f64]) -> (Vec<RtcAudioTrack>, [PeerConnection; 2]) {
-    let factory = PeerConnectionFactory::default();
+async fn received(
+    factory: &PeerConnectionFactory,
+    tones: &[f64],
+) -> (Vec<RtcAudioTrack>, [PeerConnection; 2]) {
     let peer = || {
         let peer = factory
             .create_peer_connection(RtcConfiguration::default())
@@ -146,7 +148,8 @@ static TURN: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 #[tokio::test(flavor = "multi_thread")]
 async fn each_tracks_processor_gets_that_tracks_audio_until_cleared() {
     let _turn = TURN.lock().await;
-    let (tracks, peers) = received(&[440.0, 880.0, 660.0]).await;
+    let factory = PeerConnectionFactory::default();
+    let (tracks, peers) = received(&factory, &[440.0, 880.0, 660.0]).await;
     let seen: Vec<_> = (0..2).map(|_| Arc::new(Mutex::new(Vec::new()))).collect();
     // The third track has no processor: nobody else's gets its audio.
     for (track, seen) in tracks.iter().zip(&seen) {
@@ -187,7 +190,8 @@ async fn each_tracks_processor_gets_that_tracks_audio_until_cleared() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_track_without_a_processor_is_silent_while_that_is_held() {
     let _turn = TURN.lock().await;
-    let (tracks, peers) = received(&[440.0, 880.0]).await;
+    let factory = PeerConnectionFactory::default();
+    let (tracks, peers) = received(&factory, &[440.0, 880.0]).await;
     let seen: Vec<Arc<Mutex<Vec<i16>>>> = tracks.iter().map(|_| Arc::default()).collect();
     let over = |n: usize| {
         let processor = Silence(Arc::clone(&seen[n]));
@@ -220,6 +224,38 @@ async fn a_track_without_a_processor_is_silent_while_that_is_held() {
     let silenced = OnlyProcessed::silenced();
     another_second_of(&seen[0]).await;
     assert_eq!(OnlyProcessed::silenced(), silenced, "not held any more");
+    for peer in peers {
+        peer.close();
+    }
+}
+
+/// What a call does when its speakers changed format (src/playout.rs), here on the stand-in
+/// for a sound card: someone's volume, and that you muted them, mustn't come off with it,
+/// and nothing of them is played without.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_tracks_processor_stays_on_it_when_playout_starts_again() {
+    let _turn = TURN.lock().await;
+    let factory = PeerConnectionFactory::default();
+    let (tracks, peers) = received(&factory, &[440.0]).await;
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    tracks[0].set_playout_processor(Box::new(Silence(seen.clone())));
+    a_second_of(&seen).await;
+    let _held = OnlyProcessed::new();
+    let silenced = OnlyProcessed::silenced();
+
+    assert!(factory.stop_playout());
+    // A mix under way may still end.
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    seen.lock().unwrap().clear();
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(seen.lock().unwrap().is_empty(), "nothing is played");
+    assert!(factory.init_playout() && factory.start_playout());
+    let share = tone_share(&a_second_of(&seen).await, 440.0);
+    assert!(
+        share > 0.9,
+        "the same voice, through the same processor: {share}"
+    );
+    assert_eq!(OnlyProcessed::silenced(), silenced, "each frame through it");
     for peer in peers {
         peer.close();
     }

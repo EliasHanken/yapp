@@ -285,7 +285,7 @@ mod tests {
     use super::*;
     use crate::a11y_tree;
     use crate::theme::Theme;
-    use crate::ui::menu::{self, MenuEvent, MenuState};
+    use crate::ui::menu::{MenuEvent, MenuState};
 
     fn member(role: Role) -> MemberDto {
         MemberDto {
@@ -680,7 +680,7 @@ mod tests {
         cx: &mut TestAppContext,
         friend: Option<FriendState>,
     ) -> (&mut VisualTestContext, Heard) {
-        cx.update(menu::bind_keys);
+        cx.update(crate::keys::bind_keys);
         let heard = Heard::default();
         let log = heard.clone();
         let (view, cx) = cx.add_window_view(move |_, cx| Person {

@@ -382,7 +382,8 @@ impl SettingsPanel {
         // reads afresh each time; the dropdown redraws only when its options change.
         self.sync_dropdown(dropdown, present, choice, cx);
         let note = devices::note(&device_rows(present, choice));
-        let failed = choice.switch_failed.clone();
+        // A switch that failed, and a restart the engine couldn't do: each has its say.
+        let failed = [choice.switch_failed.clone(), choice.restart_failed.clone()];
         div()
             .findable(label)
             .flex()
@@ -396,7 +397,7 @@ impl SettingsPanel {
                     .text_color(t.colors.warning)
                     .child(n)
             }))
-            .children(failed.map(|why| {
+            .children(failed.into_iter().flatten().map(|why| {
                 problem(why, &t)
                     .pl(LABEL_WIDTH + Theme::space(3))
                     .text_size(px(t.size.caption))
@@ -591,7 +592,7 @@ mod tests {
         );
     }
 
-    use gpui::{FocusHandle, KeyBinding, Render, TestAppContext, Window};
+    use gpui::{FocusHandle, Render, TestAppContext, Window};
 
     use crate::shell::CloseTopmost;
 
@@ -630,7 +631,7 @@ mod tests {
     fn escape_while_choosing_the_key_cancels_it_and_a_second_escape_closes(
         cx: &mut TestAppContext,
     ) {
-        cx.update(|cx| cx.bind_keys([KeyBinding::new("escape", CloseTopmost, Some("Shell"))]));
+        cx.update(crate::keys::bind_keys);
         let (host, cx) = cx.add_window_view(|_, cx| Host {
             capturing: true,
             closed: 0,
@@ -653,7 +654,7 @@ mod tests {
 
     #[gpui::test]
     fn the_next_key_while_choosing_is_taken_as_the_key(cx: &mut TestAppContext) {
-        cx.update(|cx| cx.bind_keys([KeyBinding::new("escape", CloseTopmost, Some("Shell"))]));
+        cx.update(crate::keys::bind_keys);
         let (host, cx) = cx.add_window_view(|_, cx| Host {
             capturing: true,
             closed: 0,

@@ -1,11 +1,11 @@
-//! Running the actions that aren't a page or panel of their own: your status, the theme,
+//! Running the actions that aren't a page or panel of their own: the theme,
 //! sharing, inviting and signing out, from either palette.
 
 use gpui::{App, Context, Window};
 use yapp_client_core::Appearance;
 use yapp_client_core::call::CallState;
 use yapp_client_core::composer::sources::Builtin;
-use yapp_domain::{Presence, Standing, WorkspaceId};
+use yapp_domain::{Standing, WorkspaceId};
 
 use super::Here;
 use crate::confirm::{Confirmation, asks};
@@ -35,15 +35,6 @@ impl Shell {
     /// The workspace on screen, and where you stand there.
     pub(crate) fn workspace_and_standing(&self) -> Option<(WorkspaceId, Standing)> {
         self.workspaces.get(self.ws_ix).map(|w| (w.id, w.standing))
-    }
-
-    /// Set your status, saying so if it didn't take: no menu is open to say it.
-    pub(crate) fn set_presence(&mut self, presence: Presence, cx: &mut Context<Self>) {
-        let client = self.client.clone();
-        let job = self
-            .rt
-            .spawn(async move { client.set_presence(presence).await });
-        self.say_if_it_fails("Your status didn't change", job, cx);
     }
 
     /// Change the look now, and keep it for this device.

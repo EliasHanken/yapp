@@ -107,7 +107,7 @@ impl SettingsPanel {
                 .id(SharedString::from(format!("sound-volume-{volume}")))
                 .role(Role::RadioButton)
                 .aria_label(SharedString::from(format!("Volume: {label}")))
-                .aria_selected(selected)
+                .aria_toggled(selected.into())
                 .when(prefs.on, |d| d.focusable())
                 .tab_stop(prefs.on)
                 .px(Theme::space(3))

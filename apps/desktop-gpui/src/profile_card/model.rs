@@ -1,26 +1,33 @@
 //! What a profile card offers and says, decided without GPUI: the actions for whose
-//! card it is, the "now" line, the workspaces you share, where the card floats from
-//! what opened it, and the open-or-close rule for the button that opened it.
+//! card it is, what it says of their status and clock, the workspaces you share, where the
+//! card floats from what opened it, and the open-or-close rule for the button that opened
+//! it. What it says of their voice room is in `room`.
 
 use gpui::{Anchor, Pixels, Point, point, px};
 use time::OffsetDateTime;
+use yapp_client_core::ClientError;
 use yapp_client_core::friends::FriendState;
-use yapp_domain::{ProfileColour, UserId};
+use yapp_domain::{Presence, ProfileColour, UserId};
 use yapp_protocol::http::ProfileDto;
 use yapp_protocol::profile::StatusTextDto;
 
 use super::Fetched;
 use crate::friends::FriendAction;
+use crate::status_sentence::Sentence;
 
 /// What a card's buttons do.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CardAction {
     /// Your own card: open the Profile tab of Settings.
     EditProfile,
+    /// Your own card: be shown like this from now on.
+    ShowAs(Presence),
     /// Open the one-to-one conversation with them, starting it if there is none.
     Message,
-    /// Open the voice room they're in, as its row in the sidebar does.
+    /// Join the voice room they're in, leaving the one you're in.
     JoinVoice,
+    /// Your own card: open the voice room you're in, as its row in the sidebar does.
+    GoToRoom,
     /// Start a call in that conversation (it rings them).
     Call,
     /// Their menu: the everyday actions the card has no button for.
@@ -43,6 +50,7 @@ impl CardAction {
         !matches!(
             self,
             CardAction::More
+                | CardAction::ShowAs(_)
                 | CardAction::ShowInCommon
                 | CardAction::Friend(_)
                 | CardAction::ExplainRole(_)
@@ -51,23 +59,21 @@ impl CardAction {
     }
 }
 
-/// The buttons on `person`'s card, seen by `viewer`. Calls are offered only when
-/// `can_call` (connected, not the offline fixture); Join voice only when they're in a
-/// voice room you can open and aren't in (`joinable`); Add friend beside them when
+/// The buttons at the end of `person`'s card, seen by `viewer`. Calls are offered only
+/// when `can_call` (connected, not the offline fixture); Add friend beside them when
 /// you aren't friends and neither has asked (`friend`, `None` where friends aren't
-/// offered). The card's friend line has the other states' action.
+/// offered). The card's friend line has the other states' action, and their voice room
+/// its own Join.
 pub fn actions(
     viewer: UserId,
     person: UserId,
     can_call: bool,
-    joinable: bool,
     friend: Option<FriendState>,
 ) -> Vec<CardAction> {
     if viewer == person {
         return vec![CardAction::EditProfile];
     }
     let mut actions = vec![CardAction::Message];
-    actions.extend(joinable.then_some(CardAction::JoinVoice));
     let add = friend == Some(FriendState::None);
     actions.extend(add.then_some(CardAction::Friend(FriendAction::Add)));
     actions.extend(can_call.then_some(CardAction::Call));
@@ -75,80 +81,90 @@ pub fn actions(
     actions
 }
 
-/// The line under the banner saying what they're doing now: "In voice · lounge" while
-/// they're in the voice room named `room`, nothing otherwise.
-pub fn now_line(room: Option<&str>) -> Option<String> {
-    room.map(|room| format!("In voice · {room}"))
-}
-
 /// What a card shows from a server with profile extras (`profile_extras.v1`): their
-/// status sentence (in place of the status word), their colour, and the local-time and
-/// here-since chips, worded. All empty on a server without them.
+/// status sentence, their colour, and the time where they are. All empty on a server
+/// without them.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct CardExtras {
-    pub sentence: Option<String>,
+    pub sentence: Option<Sentence>,
     pub colour: Option<ProfileColour>,
-    pub local_time: Option<String>,
-    pub here_since: Option<String>,
+    pub local_time: Option<LocalTime>,
+}
+
+/// The time where someone is.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LocalTime {
+    /// "14:32".
+    pub clock: String,
+    /// "14:32 where Markus is".
+    pub said: String,
 }
 
 /// The extras for `name`'s card at `now`: from their `profile` once it's here and their
-/// live `sentence`; nothing unless the server `has_feature`.
+/// live `sentence`; nothing unless the server `has_feature`. `mine` is your own offset
+/// from UTC, or `None` on your own card, which shows no clock.
 pub fn extras(
     has_feature: bool,
     name: &str,
     profile: Option<&ProfileDto>,
     sentence: Option<&StatusTextDto>,
+    mine: Option<i16>,
     now: OffsetDateTime,
 ) -> CardExtras {
     if !has_feature {
         return CardExtras::default();
     }
+    let theirs = profile.and_then(|p| p.utc_offset_minutes);
+    let elsewhere = mine.is_some() && theirs.is_some() && mine != theirs;
     CardExtras {
-        sentence: sentence.map(|s| s.text.clone()),
+        sentence: sentence.map(|s| Sentence::new(s.text.clone(), s.clear_at, elsewhere, now)),
         colour: profile.and_then(|p| p.colour),
-        local_time: profile
-            .and_then(|p| p.utc_offset_minutes)
-            .map(|offset| local_time_chip(name, offset, now)),
-        here_since: profile.and_then(|p| p.here_since).map(here_since_chip),
+        local_time: theirs.map(|offset| local_time(name, offset, now)),
     }
 }
 
-/// The local-time chip: the time on their clock now, `utc_offset_minutes` from UTC,
-/// and whose it is ("14:32 where Markus is"), in words that don't guess anyone's gender.
-pub fn local_time_chip(name: &str, utc_offset_minutes: i16, now: OffsetDateTime) -> String {
+/// The time on `name`'s clock now, `utc_offset_minutes` from UTC, and whose it is, in
+/// words that don't guess anyone's gender.
+pub fn local_time(name: &str, utc_offset_minutes: i16, now: OffsetDateTime) -> LocalTime {
     let theirs = yapp_client_core::profile_extras::local_time_for(utc_offset_minutes, now);
     let clock = format!("{:02}:{:02}", theirs.hour(), theirs.minute());
-    match name.trim() {
+    let said = match name.trim() {
         "" => format!("{clock} where they are"),
         name => format!("{clock} where {name} is"),
+    };
+    LocalTime { clock, said }
+}
+
+/// What a card knows of someone after `answer`, asked while it knew `before`. No answer
+/// leaves what's there, unless it's that there's nothing for you to see any more.
+pub fn answered(
+    before: &Fetched<ProfileDto>,
+    answer: Result<ProfileDto, ClientError>,
+) -> Fetched<ProfileDto> {
+    match (before, answer) {
+        (_, Ok(profile)) => Fetched::Ready(profile),
+        (Fetched::Ready(_), Err(e)) if !matches!(e, ClientError::NotFound) => {
+            log::warn!("fetching a profile again: {e}");
+            before.clone()
+        }
+        (_, Err(e)) => Fetched::Failed(e.to_string()),
     }
 }
 
-/// The here-since chip: the month and year their account was made ("Here since Dec
-/// 2026").
-pub fn here_since_chip(since: OffsetDateTime) -> String {
-    format!(
-        "Here since {} {}",
-        crate::status_sentence::short_month(since.month()),
-        since.year()
-    )
-}
-
-/// What the workspaces-in-common chip says.
-pub fn in_common_chip(shared: &Fetched<Vec<String>>) -> String {
+/// How many workspaces you share, for the card.
+pub fn in_common_count(shared: &Fetched<Vec<String>>) -> String {
     match shared {
         Fetched::Loading => "Checking workspaces…".to_owned(),
         Fetched::Failed(_) => "Couldn't check workspaces".to_owned(),
         Fetched::Ready(names) => match names.len() {
-            0 => "No workspaces in common".to_owned(),
-            1 => "1 workspace in common".to_owned(),
-            n => format!("{n} workspaces in common"),
+            0 => "No workspaces shared".to_owned(),
+            1 => "1 workspace shared".to_owned(),
+            n => format!("{n} workspaces shared"),
         },
     }
 }
 
-/// Every shared workspace by name, for a screen reader and the opened chip:
+/// Every shared workspace by name, for a screen reader and the opened list:
 /// "Dev", "Dev and Games", "Dev, Games and Home".
 pub fn every_name(names: &[String]) -> String {
     match names.split_last() {
@@ -180,7 +196,7 @@ pub fn in_common(workspaces: impl IntoIterator<Item = (String, bool)>) -> Vec<St
 /// How many workspace names are spelled out before "and N more".
 const NAMED: usize = 3;
 
-/// The shared workspaces in a short line, for the chip's tooltip: "None", "Dev", "Dev and Games",
+/// The shared workspaces in a short line, for a tooltip: "None", "Dev", "Dev and Games",
 /// "Dev, Games and Home", "Dev, Games, Home and 2 more".
 pub fn in_common_line(names: &[String]) -> String {
     match names {
@@ -201,7 +217,8 @@ pub fn in_common_line(names: &[String]) -> String {
 /// What opened a card, which decides where it floats.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Opener {
-    /// Your profile bar at the bottom of the sidebar: the card rises above it.
+    /// Your profile bar at the bottom of the sidebar: the card rises above it, wherever on
+    /// it you pressed.
     ProfileBar,
     /// A person in the Details panel at the window's right: the card sits to its left.
     DetailsPanel,
@@ -277,12 +294,14 @@ mod tests {
             "its menu opens over the card"
         );
         assert!(!CardAction::ShowInCommon.closes_card());
+        assert!(!CardAction::ShowAs(Presence::Idle).closes_card());
         assert!(!CardAction::ExplainRole(0).closes_card());
         assert!(!CardAction::SetRoles.closes_card());
         for action in [
             CardAction::EditProfile,
             CardAction::Message,
             CardAction::JoinVoice,
+            CardAction::GoToRoom,
             CardAction::Call,
         ] {
             assert!(action.closes_card(), "{action:?} goes somewhere else");
@@ -294,33 +313,19 @@ mod tests {
     #[test]
     fn your_own_card_offers_edit_profile_only() {
         let me = UserId::new();
-        assert_eq!(actions(me, me, true, true, None), [CardAction::EditProfile]);
+        assert_eq!(actions(me, me, true, None), [CardAction::EditProfile]);
     }
 
     #[test]
     fn someone_elses_card_offers_message_call_when_calls_work_and_more() {
         let (me, them) = (UserId::new(), UserId::new());
         assert_eq!(
-            actions(me, them, true, false, None),
+            actions(me, them, true, None),
             [CardAction::Message, CardAction::Call, CardAction::More]
         );
         assert_eq!(
-            actions(me, them, false, false, None),
+            actions(me, them, false, None),
             [CardAction::Message, CardAction::More]
-        );
-    }
-
-    #[test]
-    fn join_voice_comes_with_message_while_they_are_in_a_room_you_can_open() {
-        let (me, them) = (UserId::new(), UserId::new());
-        assert_eq!(
-            actions(me, them, true, true, None),
-            [
-                CardAction::Message,
-                CardAction::JoinVoice,
-                CardAction::Call,
-                CardAction::More
-            ]
         );
     }
 
@@ -329,41 +334,41 @@ mod tests {
         let (me, them) = (UserId::new(), UserId::new());
         let add = CardAction::Friend(FriendAction::Add);
         assert_eq!(
-            actions(me, them, true, false, Some(FriendState::None)),
+            actions(me, them, true, Some(FriendState::None)),
             [CardAction::Message, add, CardAction::Call, CardAction::More]
         );
         let asked = FriendState::Asked(yapp_domain::FriendRequestId::new());
         for state in [FriendState::Friends, FriendState::AsksYou, asked] {
             assert!(
-                !actions(me, them, true, false, Some(state)).contains(&add),
+                !actions(me, them, true, Some(state)).contains(&add),
                 "{state:?}: the friend line has its action"
             );
         }
-        assert!(!actions(me, me, true, false, Some(FriendState::None)).contains(&add));
+        assert!(!actions(me, me, true, Some(FriendState::None)).contains(&add));
         assert!(!add.closes_card(), "the card stays and follows the change");
     }
 
     #[test]
-    fn the_now_line_shows_only_while_they_are_in_voice() {
-        assert_eq!(
-            now_line(Some("lounge")).as_deref(),
-            Some("In voice · lounge")
-        );
-        assert_eq!(now_line(None), None);
+    fn the_time_where_they_are_says_whose_it_is() {
+        use time::macros::datetime;
+        let now = datetime!(2026-12-19 13:32 UTC);
+        let said = |name, offset| local_time(name, offset, now).said;
+        assert_eq!(local_time("Markus", 60, now).clock, "14:32");
+        assert_eq!(said("Markus", 60), "14:32 where Markus is");
+        assert_eq!(said("Ana", -210), "10:02 where Ana is");
+        assert_eq!(said("Kai", 645), "00:17 where Kai is", "past midnight");
+        assert_eq!(said("  ", 0), "13:32 where they are");
     }
 
     #[test]
-    fn the_local_time_chip_says_their_time_and_whose() {
-        use time::macros::datetime;
-        let now = datetime!(2026-12-19 13:32 UTC);
-        assert_eq!(local_time_chip("Markus", 60, now), "14:32 where Markus is");
-        assert_eq!(local_time_chip("Ana", -210, now), "10:02 where Ana is");
-        assert_eq!(
-            local_time_chip("Kai", 600, now),
-            "23:32 where Kai is",
-            "past midnight would read 00:xx"
-        );
-        assert_eq!(local_time_chip("  ", 0, now), "13:32 where they are");
+    fn a_sentence_says_when_it_ends_once() {
+        let now = OffsetDateTime::now_utc();
+        let at = now + time::Duration::hours(2);
+        let ends = |text: &str, at| Sentence::new(text.to_owned(), at, false, now).line();
+        assert_eq!(ends("Lunch", None), "Lunch");
+        let lunch = ends("Lunch", Some(at));
+        assert!(lunch.starts_with("Lunch until "), "{lunch}");
+        assert_eq!(ends("Lunch until 5", Some(at)), "Lunch until 5");
     }
 
     fn profile() -> ProfileDto {
@@ -375,7 +380,6 @@ mod tests {
             bot: false,
         });
         p.utc_offset_minutes = Some(60);
-        p.here_since = Some(time::macros::datetime!(2026-12-01 0:00 UTC));
         p.colour = Some(ProfileColour::Teal);
         p
     }
@@ -388,31 +392,31 @@ mod tests {
             text: "On a train".into(),
             clear_at: None,
         };
+        let on_a_train = Some(Sentence::new("On a train".into(), None, false, now));
         assert_eq!(
-            extras(true, "Markus", Some(&p), Some(&sentence), now),
+            extras(true, "Markus", Some(&p), Some(&sentence), Some(60), now),
             CardExtras {
-                sentence: Some("On a train".into()),
+                sentence: on_a_train.clone(),
                 colour: Some(ProfileColour::Teal),
-                local_time: Some("14:32 where Markus is".into()),
-                here_since: Some("Here since Dec 2026".into()),
+                local_time: Some(local_time("Markus", 60, now)),
             }
         );
         assert_eq!(
-            extras(false, "Markus", Some(&p), Some(&sentence), now),
+            extras(false, "Markus", Some(&p), Some(&sentence), Some(60), now),
             CardExtras::default(),
             "nothing extra without the feature"
         );
         let mut private = p.clone();
         private.utc_offset_minutes = None;
         assert_eq!(
-            extras(true, "Markus", Some(&private), None, now).local_time,
+            extras(true, "Markus", Some(&private), None, Some(60), now).local_time,
             None,
-            "no chip unless they share their time"
+            "no clock unless they share their time"
         );
         assert_eq!(
-            extras(true, "Markus", None, Some(&sentence), now),
+            extras(true, "Markus", None, Some(&sentence), Some(60), now),
             CardExtras {
-                sentence: Some("On a train".into()),
+                sentence: on_a_train,
                 ..CardExtras::default()
             },
             "the sentence shows before the profile arrives"
@@ -420,28 +424,54 @@ mod tests {
     }
 
     #[test]
-    fn here_since_says_the_month_and_year() {
-        use time::macros::datetime;
-        assert_eq!(
-            here_since_chip(datetime!(2026-12-01 0:00 UTC)),
-            "Here since Dec 2026"
-        );
-        assert_eq!(
-            here_since_chip(datetime!(2025-03-14 0:00 UTC)),
-            "Here since Mar 2025"
+    fn an_end_beside_their_clock_is_yours_when_the_clocks_differ() {
+        let now = OffsetDateTime::now_utc();
+        let p = profile();
+        let lunch = StatusTextDto {
+            text: "Lunch".into(),
+            clear_at: Some(now + time::Duration::hours(2)),
+        };
+        let line = |profile: Option<&ProfileDto>, mine| {
+            let shown = extras(true, "Markus", profile, Some(&lunch), mine, now);
+            shown.sentence.expect("a sentence").line()
+        };
+        assert!(line(Some(&p), Some(-300)).ends_with(" your time"));
+        assert!(!line(Some(&p), Some(60)).contains("your"), "the same clock");
+        assert!(!line(Some(&p), None).contains("your"), "your own card");
+        assert!(
+            !line(None, Some(-300)).contains("your"),
+            "no clock beside it"
         );
     }
 
     #[test]
-    fn the_in_common_chip_counts_the_workspaces() {
+    fn a_card_keeps_what_it_knows_when_no_answer_comes() {
+        let ready = Fetched::Ready(profile());
+        let offline = || Err(ClientError::Network("offline".into()));
+        let said = |before: &Fetched<ProfileDto>, answer| match answered(before, answer) {
+            Fetched::Ready(p) => p.bio,
+            Fetched::Failed(why) => why,
+            Fetched::Loading => "loading".into(),
+        };
+        assert_eq!(said(&ready, offline()), "", "as it was");
+        assert_eq!(said(&Fetched::Loading, offline()), "offline");
+        let mut newer = profile();
+        newer.bio = "New".into();
+        assert_eq!(said(&ready, Ok(newer)), "New");
+        let gone = said(&ready, Err(ClientError::NotFound));
+        assert!(gone.contains("no longer"), "{gone}");
+    }
+
+    #[test]
+    fn the_workspaces_you_share_are_counted() {
         let names = |n: &[&str]| n.iter().map(|s| s.to_string()).collect::<Vec<_>>();
-        let chip = |n: &[&str]| in_common_chip(&Fetched::Ready(names(n)));
-        assert_eq!(chip(&[]), "No workspaces in common");
-        assert_eq!(chip(&["Dev"]), "1 workspace in common");
-        assert_eq!(chip(&["Dev", "Games"]), "2 workspaces in common");
-        assert_eq!(in_common_chip(&Fetched::Loading), "Checking workspaces…");
+        let count = |n: &[&str]| in_common_count(&Fetched::Ready(names(n)));
+        assert_eq!(count(&[]), "No workspaces shared");
+        assert_eq!(count(&["Dev"]), "1 workspace shared");
+        assert_eq!(count(&["Dev", "Games"]), "2 workspaces shared");
+        assert_eq!(in_common_count(&Fetched::Loading), "Checking workspaces…");
         assert_eq!(
-            in_common_chip(&Fetched::Failed("offline".into())),
+            in_common_count(&Fetched::Failed("offline".into())),
             "Couldn't check workspaces"
         );
     }

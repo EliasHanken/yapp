@@ -88,7 +88,7 @@ mod tests {
     /// to set theirs.
     #[gpui::test]
     fn the_menu_has_roles_only_when_theyre_yours_to_set(cx: &mut gpui::TestAppContext) {
-        cx.update(crate::text_input::bind_keys);
+        cx.update(crate::keys::bind_keys);
         let (rt, client, _dir) = crate::form::testing::offline_client();
         let kim = a_member("Kim", Role::Member, &[]);
         let target = super::super::MembersTarget {
@@ -128,7 +128,7 @@ mod tests {
     /// The panel of a moderator, with Kim, who has Host.
     #[gpui::test]
     fn someones_roles_are_in_their_row_and_set_in_a_card_under_it(cx: &mut gpui::TestAppContext) {
-        cx.update(crate::text_input::bind_keys);
+        cx.update(crate::keys::bind_keys);
         let (rt, client, _dir) = crate::form::testing::offline_client();
         client.pretend_roles();
         let host = a_role("Host", &[Switch::MovePeople]);

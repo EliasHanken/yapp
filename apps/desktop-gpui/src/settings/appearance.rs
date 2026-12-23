@@ -224,7 +224,7 @@ impl SettingsPanel {
                 .id(SharedString::from(format!("appearance-{label}")))
                 .role(Role::RadioButton)
                 .aria_label(label)
-                .aria_selected(chosen)
+                .aria_toggled(chosen.into())
                 .map(reachable)
                 .flex_1()
                 .min_w_0()

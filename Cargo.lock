@@ -11483,7 +11483,7 @@ dependencies = [
 
 [[package]]
 name = "yapp-gpui"
-version = "0.0.3"
+version = "0.0.4"
 dependencies = [
  "cpal",
  "dirs 7.0.0",
@@ -11570,6 +11570,8 @@ dependencies = [
  "objc2 0.6.5",
  "objc2-app-kit 0.3.2",
  "objc2-av-foundation",
+ "objc2-core-audio",
+ "objc2-core-audio-types",
  "objc2-core-foundation",
  "objc2-core-graphics",
  "objc2-core-media",
@@ -11641,7 +11643,7 @@ dependencies = [
 
 [[package]]
 name = "yapp-server"
-version = "0.0.2"
+version = "0.0.5"
 dependencies = [
  "anyhow",
  "argon2",

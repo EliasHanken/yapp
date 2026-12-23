@@ -549,6 +549,7 @@ impl Shell {
                             div()
                                 .id("undo-remove")
                                 .role(Role::Button)
+                                .aria_label("Undo: keep the files")
                                 .map(reachable)
                                 .text_color(c.accent_text)
                                 .cursor_pointer()
@@ -610,7 +611,8 @@ impl Shell {
                     .border_color(c.line)
                     .bg(c.hover)
             })
-            .cursor_pointer();
+            .cursor_pointer()
+            .focus_visible(|s| s.border_2().border_color(c.focus_ring));
         let opened = file.clone();
         match (self.local_file(file, cx), self.local_files.get(&id)) {
             // Clickable frames are buttons, so assistive technology can find and press them.
@@ -626,6 +628,7 @@ impl Shell {
                 let frame = frame
                     .role(Role::Button)
                     .aria_label(format!("Open {}", file.name))
+                    .map(reachable)
                     .on_click(cx.listener(move |this, _, window, cx| {
                         // The row under it would take the keys back for the list.
                         cx.stop_propagation();
@@ -643,6 +646,7 @@ impl Shell {
             (None, Some(LocalFile::Failed)) => frame
                 .role(Role::Button)
                 .aria_label(format!("Couldn't load {}. Try again", file.name))
+                .map(reachable)
                 .flex()
                 .items_center()
                 .justify_center()
