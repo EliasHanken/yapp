@@ -7,7 +7,7 @@
 //!   feeds (`trackIdentifier` is that track's id). Jitter as RTP reports it; loss,
 //!   bitrate and the jitter buffer's delay (`jitterBufferDelay` over
 //!   `jitterBufferEmittedCount`) from how the totals moved since the last sample.
-//! - The path: always the media server's (a LiveKit room has no other).
+//! - The path: the media server's, or a direct connection's beside it: [`direct`].
 //! - What you send: the `outbound-rtp` audio streams' bytes, and their codec.
 //! - Screen shares' video, sent and received: [`share`].
 //!
@@ -16,6 +16,7 @@
 //! to consent checks, RTCP round trips, packets received), and rates need a sample
 //! before.
 
+pub(crate) mod direct;
 pub(crate) mod share;
 
 use std::collections::HashMap;
@@ -139,8 +140,10 @@ pub(crate) fn measure(
     let all: Vec<&RtcStats> = lists.iter().flat_map(|list| list.iter()).collect();
     let (share_sent, shares, video) = share::measure(&all, owners, &before.video, elapsed);
     totals.video = video;
+    let to_server = lists.iter().find_map(|list| round_trip(list));
     let measured = MeasuredStats {
-        round_trip: lists.iter().find_map(|list| round_trip(list)),
+        round_trip: to_server,
+        server_round_trip: to_server,
         path: Some(CallPath::Relay),
         sent_bitrate,
         received: everyone.reception(),

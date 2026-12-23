@@ -544,7 +544,7 @@ and when to look again:
     the changing app's own to act on), and doesn't tie signals to one call's id (a late
     signal from an earlier call in the same conversation is the app's to drop).
 
-**What slice 7b must do because of this slice:**
+**What slice 7b must do because of this slice** (done: "Slice 7b notes"):
 
 - (a) Send or handle a `call.direct` "withdrawn" value when a setting flips to "never"
   or a friends-only friendship ends during a call. Today the server only refuses the
@@ -604,6 +604,54 @@ and when to look again:
 **What slice 7b must know:** the engine never goes direct by itself. It says
 `DirectNews::Works`, `Quiet` (back on the relay already) or `Over`; client-core decides
 when to `listen`, and how long to wait after a `Quiet`.
+
+### Slice 7b notes
+
+A call between two people goes direct by itself, and comes back
+(`crates/client-core/src/call/direct/`, `call/driver/direct.rs`). `course.rs` decides, from
+what happened and the time alone, so each order of events is a unit test; the driver
+carries it out.
+
+**How it goes:** the server offers it once both are in the call. The lower user id makes
+the offer. Once the connection works it's listened to after a second. If it breaks, the
+engine is back on the server's copy by itself; the next try, or the next time it's listened
+to, waits 5 s, then twice as long each time up to 5 minutes, and from 5 s again once it has
+held for a minute. The same covers a microphone that was replaced in the room, which ends
+the connection for a moment.
+
+**Decided here:**
+
+1. **A signal is `{"v": 1, "id": …, "kind": "offer" | "answer", "sdp": …}`.** The id names
+   one try. *Why:* a late or repeated signal must not count. *Weak spot:* an offer first
+   delivered in a later call with the same person is answered; it heals by itself.
+2. **Your setting is read from the server for each try**, not kept in the app. *Why:* it may
+   have changed on another device. *Weak spot:* one more request before a call goes direct.
+3. **What you take back ends here first.** "Never", "friends only", a block and an ended
+   friendship close this end before the server is told, and nothing is made or sent until it
+   has answered. *Weak spot:* blocking someone else holds a try under way back for a few
+   seconds; and where the new state still allows it (friends only, with a friend), it's
+   direct again after 5 s.
+4. **The server withdraws only what it offered**, and says so to both seats. An offer lives
+   with the two seats, so it goes with them. *Weak spot:* it's looked at after a change of
+   setting or an ended friendship; a deleted last message or a new message request only
+   stops the next signal. *Revisit* if "already talk" gets a record of its own.
+5. **10 seconds without the room.** While the room reconnects the direct connection may be
+   the only way to be heard, but nobody can tell this device of a removal, a block or a mute.
+   The server ends a lost device's call after 30 s; most reconnects take a few. After 10 s
+   it ends, and it's silent until the room is back. *Revisit* with numbers from real
+   networks.
+6. **A try waits up to 10 s for someone who has a seat but isn't in the room yet**, instead of
+   failing and waiting its turn. Most calls would otherwise go direct 5 s late.
+7. **Deafened, their voice still arrives directly and nothing of it is played** (7a's
+   decision 5 stands): stopping it takes a renegotiation.
+8. **Others are told your round trip to the server**, also while you hear someone directly,
+   since each hears you their own way. Your own tile shows the way you hear.
+9. **Call details has a row "Connection"**: "Through the server", "Direct, on the same
+   network" or "Direct". It's about what you hear; the other person may hear you the other
+   way.
+
+A ban from a workspace doesn't end a call in a conversation, direct or not: a conversation is
+in no workspace. A removed account does.
 
 ## Open questions for the founder
 

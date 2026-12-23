@@ -21,6 +21,7 @@ use yapp_domain::{ChannelId, UserId};
 use yapp_protocol::share::{MediaSource, StartShareRequest};
 
 mod camera;
+mod direct;
 
 use super::announce::{Announcer, Answer, Claim, Outcome, Refusal};
 use super::camera::{RecentSpeakers, TileSize};
@@ -163,6 +164,7 @@ pub(crate) async fn run(
     engine: Arc<dyn CallEngine>,
     commands: mpsc::UnboundedReceiver<CallCommand>,
 ) {
+    let direct = direct::GoingDirect::new(sh.user.id);
     let mut driver = Driver {
         wake: sh.events.subscribe(),
         sh,
@@ -176,6 +178,7 @@ pub(crate) async fn run(
         camera_announcer: Announcer::default(),
         camera_announcing: None,
         recent: RecentSpeakers::default(),
+        direct,
     };
     loop {
         if driver.follow_seat().await == Next::Stop {
@@ -210,6 +213,8 @@ struct Driver {
     camera_announcing: Option<BoxFuture<'static, Answer>>,
     /// Who spoke last, for which cameras come first.
     recent: RecentSpeakers,
+    /// The connection straight to the other person's device.
+    direct: direct::GoingDirect,
 }
 
 #[derive(PartialEq, Eq)]
@@ -231,6 +236,7 @@ impl Driver {
             self.follow_cameras();
             self.follow_camera_preview();
             self.announce_camera();
+            self.follow_direct();
         }
         next
     }
@@ -247,6 +253,7 @@ impl Driver {
                 self.retry.reset();
             }
             if self.live.as_ref().is_some_and(|l| Some(l.room) != want) {
+                self.direct.call_over();
                 hang_up(sh, self.live.take(), ShareStop::Left).await;
                 self.retry.reset();
             }
@@ -373,6 +380,10 @@ impl Driver {
                     Ok(_) => {}
                     Err(broadcast::error::RecvError::Closed) => return Next::Stop,
                 },
+                turn = self.direct.next() => {
+                    self.direct_turn(turn);
+                    return Next::Continue;
+                },
                 from_call = from_call(self.live.as_mut()) => {
                     let event = match from_call {
                         FromCall::Event(event) => event,
@@ -487,8 +498,7 @@ impl Driver {
                             tracing::info!(?end, "the camera ended by itself");
                             self.stop_camera(end.into());
                         }
-                        // Nothing asks for one yet (fast voice slice 7b).
-                        Some(CallEvent::Direct(..)) => {}
+                        Some(CallEvent::Direct(of, news)) => self.direct_news(of, news),
                         Some(CallEvent::Ended(why)) => {
                             tracing::info!(?why, "the call ended; connecting again if still seated");
                             self.call_ended().await;
@@ -511,6 +521,7 @@ impl Driver {
     /// A share in it is over: it isn't started again by itself.
     async fn call_ended(&mut self) {
         camera::end(&self.sh, self.live.as_mut(), CameraStop::CallLost);
+        self.direct.call_over();
         hang_up(&self.sh, self.live.take(), ShareStop::CallLost).await;
         set_state(&self.sh, CallState::Reconnecting);
         self.retry.back_off();
@@ -530,6 +541,7 @@ impl Driver {
                     live.call.bring_microphone_back();
                 }
             }
+            CallCommand::Direct(word) => self.direct_word(word),
             CallCommand::CameraOn(ask, reply) => self.start_camera(ask, reply),
             CallCommand::CameraOff(reply) => {
                 self.stop_camera(CameraStop::You);

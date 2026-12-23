@@ -1,0 +1,346 @@
+//! Each order things can happen in, with no clock but the one told.
+
+use super::*;
+
+/// The one who makes the offers, having the lower id, and the other.
+fn two() -> (UserId, UserId) {
+    let id = |n: u128| UserId::from_uuid(uuid::Uuid::from_u128(n));
+    (id(1), id(2))
+}
+
+fn room(n: u128) -> ChannelId {
+    ChannelId::from_uuid(uuid::Uuid::from_u128(0x100 + n))
+}
+
+fn call(them: UserId) -> Situation {
+    Situation {
+        room: Some(room(1)),
+        them: Some(them),
+        up: true,
+    }
+}
+
+/// `me` in a call with `them` that is up and was offered a direct connection.
+fn offered(me: UserId, them: UserId, now: Instant) -> (Course, Vec<Do>) {
+    let mut course = Course::new(me);
+    assert_eq!(course.follow(call(them), now), []);
+    let acts = course.offered(room(1), now);
+    (course, acts)
+}
+
+fn answer(id: SignalId) -> Signal {
+    Signal::new(id, SignalKind::Answer, "answer".into())
+}
+
+fn offer(n: u64) -> Signal {
+    Signal::new(SignalId::of(n), SignalKind::Offer, format!("offer {n}"))
+}
+
+/// The try and id of the only thing to do: an offer.
+fn the_offer(acts: Vec<Do>) -> (DirectTry, SignalId) {
+    match acts.as_slice() {
+        [Do::Offer(the_try, id, _)] => (*the_try, *id),
+        other => panic!("not one offer: {other:?}"),
+    }
+}
+
+/// Whoever offers, up to listening directly.
+fn listening(now: Instant) -> (Course, DirectTry, Instant) {
+    let (me, them) = two();
+    let (mut course, acts) = offered(me, them, now);
+    let (the_try, id) = the_offer(acts);
+    course.signal(room(1), them, answer(id), now);
+    course.news(the_try, DirectNews::Works, now);
+    let at = now + LISTEN_AFTER;
+    assert_eq!(course.due(at), [Do::Listen(the_try)]);
+    (course, the_try, at)
+}
+
+const MOMENT: Duration = Duration::from_millis(1);
+
+#[test]
+fn the_lower_id_offers_the_other_answers_and_both_listen_once_it_works() {
+    let now = Instant::now();
+    let (low, high) = two();
+    let (mut a, acts) = offered(low, high, now);
+    let (a_try, id) = the_offer(acts);
+    let (mut b, acts) = offered(high, low, now);
+    assert_eq!(acts, [], "the other one waits for it");
+
+    let sent = Signal::new(id, SignalKind::Offer, "offer".into());
+    let pair = Pair {
+        room: room(1),
+        them: low,
+    };
+    let b_try = DirectTry(1);
+    assert_eq!(
+        b.signal(room(1), low, sent, now),
+        [Do::Answer(b_try, id, pair, "offer".into())]
+    );
+    assert_eq!(
+        a.signal(room(1), high, answer(id), now),
+        [Do::Accept(a_try, "answer".into())]
+    );
+    for (course, the_try) in [(&mut a, a_try), (&mut b, b_try)] {
+        assert_eq!(course.news(the_try, DirectNews::Works, now), []);
+        assert_eq!(course.due(now + LISTEN_AFTER - MOMENT), [], "not at once");
+        assert_eq!(course.wake_at(), Some(now + LISTEN_AFTER));
+        assert_eq!(course.due(now + LISTEN_AFTER), [Do::Listen(the_try)]);
+        assert_eq!(course.wake_at(), None, "said once");
+        assert_eq!(course.due(now + LISTEN_AFTER * 2), []);
+    }
+}
+
+#[test]
+fn nothing_happens_unless_the_server_offered_it() {
+    let now = Instant::now();
+    let (low, high) = two();
+    let mut a = Course::new(low);
+    assert_eq!(a.follow(call(high), now), []);
+    assert_eq!(a.wake_at(), None);
+    // Their offer alone isn't the server's word.
+    let mut b = Course::new(high);
+    b.follow(call(low), now);
+    assert_eq!(b.signal(room(1), low, offer(1), now), []);
+    assert!(matches!(b.offered(room(1), now)[..], [Do::Answer(..)]));
+    // Offered for another conversation's call: nothing here.
+    let mut c = Course::new(low);
+    c.follow(call(high), now);
+    assert_eq!(c.offered(room(2), now), []);
+}
+
+#[test]
+fn an_offer_that_comes_before_the_call_is_up_is_answered_once_it_is() {
+    let now = Instant::now();
+    let (low, high) = two();
+    let mut b = Course::new(high);
+    let connecting = Situation {
+        up: false,
+        ..call(low)
+    };
+    b.follow(connecting, now);
+    b.offered(room(1), now);
+    assert_eq!(b.signal(room(1), low, offer(1), now), []);
+    assert_eq!(
+        b.signal(room(1), low, offer(2), now),
+        [],
+        "the latest counts"
+    );
+    let acts = b.follow(call(low), now);
+    assert!(
+        matches!(&acts[..], [Do::Answer(_, _, _, sdp)] if sdp == "offer 2"),
+        "{acts:?}"
+    );
+}
+
+#[test]
+fn withdrawn_between_offer_and_answer_ends_it_and_the_answer_comes_to_nothing() {
+    let now = Instant::now();
+    let (low, high) = two();
+    let (mut a, acts) = offered(low, high, now);
+    let (the_try, id) = the_offer(acts);
+    assert_eq!(a.withdrawn(room(2)), [], "another call's");
+    assert_eq!(a.withdrawn(room(1)), [Do::Close]);
+    assert_eq!(a.signal(room(1), high, answer(id), now), []);
+    assert_eq!(a.news(the_try, DirectNews::Works, now), []);
+    assert_eq!(a.wake_at(), None, "not tried again by itself");
+
+    // For the one who answers: before their offer comes, and after.
+    let (mut b, _) = offered(high, low, now);
+    b.withdrawn(room(1));
+    assert_eq!(b.signal(room(1), low, offer(1), now), []);
+    let (mut b, _) = offered(high, low, now);
+    b.signal(room(1), low, offer(1), now);
+    assert_eq!(b.withdrawn(room(1)), [Do::Close]);
+}
+
+#[test]
+fn called_off_while_connecting_it_ends_at_once_and_is_tried_again_after_a_wait() {
+    let now = Instant::now();
+    let (low, high) = two();
+    let (mut a, acts) = offered(low, high, now);
+    let (_, id) = the_offer(acts);
+    assert_eq!(a.call_off(now), [Do::Close]);
+    assert_eq!(a.signal(room(1), high, answer(id), now), [], "too late");
+    assert_eq!(a.wake_at(), Some(now + FIRST_WAIT));
+    let (the_try, _) = the_offer(a.due(now + FIRST_WAIT));
+    // It wasn't allowed: that was the last try.
+    let later = now + FIRST_WAIT;
+    assert_eq!(a.failed(the_try, Unmade::NotAllowed, later), [Do::Close]);
+    assert_eq!(a.wake_at(), None);
+
+    // The other one drops the offer that came, too, and waits for a new one.
+    let mut b = Course::new(high);
+    b.follow(call(low), now);
+    b.signal(room(1), low, offer(1), now);
+    b.call_off(now);
+    assert_eq!(b.offered(room(1), now), []);
+}
+
+#[test]
+fn the_call_ending_mid_setup_leaves_nothing_of_it() {
+    let now = Instant::now();
+    let (low, high) = two();
+    let (mut a, acts) = offered(low, high, now);
+    let (the_try, id) = the_offer(acts);
+    let left = Situation {
+        room: None,
+        them: None,
+        up: false,
+    };
+    assert_eq!(a.follow(left, now), [Do::Close]);
+    assert_eq!(a.failed(the_try, Unmade::Failed, now), []);
+    // In a new call with the same person, the answer from the last one is no answer.
+    a.follow(call(high), now);
+    assert_eq!(a.wake_at(), None, "not offered in this call");
+    let (_, new) = the_offer(a.offered(room(1), now));
+    assert_ne!(new, id);
+    assert_eq!(a.signal(room(1), high, answer(id), now), []);
+    assert_eq!(a.signal(room(1), high, answer(new), now).len(), 1);
+}
+
+#[test]
+fn a_call_that_dropped_and_came_back_starts_again() {
+    let now = Instant::now();
+    let (mut a, _, at) = listening(now);
+    a.call_over();
+    assert_eq!(a.wake_at(), None);
+    the_offer(a.follow(call(two().1), at));
+}
+
+#[test]
+fn a_third_person_ends_it_and_it_stays_ended_when_they_leave() {
+    let now = Instant::now();
+    let (mut a, _, at) = listening(now);
+    let three = Situation {
+        them: None,
+        ..call(two().1)
+    };
+    assert_eq!(a.follow(three, at), [Do::Close]);
+    assert_eq!(a.follow(call(two().1), at), [], "until it's offered again");
+    the_offer(a.offered(room(1), at));
+}
+
+#[test]
+fn someone_else_in_their_place_gets_nothing_of_it() {
+    let now = Instant::now();
+    let (low, high) = two();
+    let third = UserId::from_uuid(uuid::Uuid::from_u128(3));
+    let (mut a, acts) = offered(low, high, now);
+    let (_, id) = the_offer(acts);
+    assert_eq!(a.signal(room(1), third, answer(id), now), []);
+    assert_eq!(
+        a.signal(room(2), high, answer(id), now),
+        [],
+        "another call's"
+    );
+    let (mut b, _) = offered(high, low, now);
+    let zero = UserId::from_uuid(uuid::Uuid::from_u128(0));
+    assert_eq!(b.signal(room(1), zero, offer(1), now), []);
+}
+
+#[test]
+fn an_offer_is_taken_once_and_an_answer_once() {
+    let now = Instant::now();
+    let (low, high) = two();
+    let (mut b, _) = offered(high, low, now);
+    assert_eq!(b.signal(room(1), low, offer(1), now).len(), 1);
+    assert_eq!(b.signal(room(1), low, offer(1), now), [], "replayed");
+    let acts = b.signal(room(1), low, offer(2), now);
+    assert!(matches!(acts[..], [Do::Close, Do::Answer(..)]), "{acts:?}");
+    // Nor in a later call with them.
+    b.follow(
+        Situation {
+            room: None,
+            them: None,
+            up: false,
+        },
+        now,
+    );
+    b.follow(call(low), now);
+    b.offered(room(1), now);
+    assert_eq!(b.signal(room(1), low, offer(1), now), []);
+    assert_eq!(b.signal(room(1), low, offer(2), now), []);
+
+    let (mut a, acts) = offered(low, high, now);
+    let (_, id) = the_offer(acts);
+    assert_eq!(a.signal(room(1), high, answer(id), now).len(), 1);
+    assert_eq!(a.signal(room(1), high, answer(id), now), [], "replayed");
+}
+
+#[test]
+fn the_wrong_side_can_neither_offer_nor_answer() {
+    let now = Instant::now();
+    let (low, high) = two();
+    let (mut a, _) = offered(low, high, now);
+    assert_eq!(a.signal(room(1), high, offer(1), now), []);
+    let (mut b, _) = offered(high, low, now);
+    b.signal(room(1), low, offer(1), now);
+    assert_eq!(b.signal(room(1), low, answer(SignalId::of(1)), now), []);
+}
+
+#[test]
+fn a_path_that_goes_quiet_is_listened_to_again_after_longer_each_time() {
+    let now = Instant::now();
+    let (mut a, the_try, mut at) = listening(now);
+    for wait in [FIRST_WAIT, FIRST_WAIT * 2, FIRST_WAIT * 4] {
+        assert_eq!(a.news(the_try, DirectNews::Quiet, at), []);
+        assert_eq!(a.wake_at(), None, "the engine went back by itself");
+        a.news(the_try, DirectNews::Works, at);
+        assert_eq!(a.wake_at(), Some(at + wait));
+        at += wait;
+        assert_eq!(a.due(at), [Do::Listen(the_try)]);
+    }
+    // It held for a while: the waits start over.
+    at += HOLDS;
+    a.news(the_try, DirectNews::Quiet, at);
+    a.news(the_try, DirectNews::Works, at);
+    assert_eq!(a.wake_at(), Some(at + FIRST_WAIT));
+}
+
+/// As when a replaced microphone takes the voice out of the room for a moment.
+#[test]
+fn a_connection_that_is_over_is_made_again_after_longer_each_time() {
+    let now = Instant::now();
+    let (mut a, mut the_try, mut at) = listening(now);
+    for wait in [FIRST_WAIT, FIRST_WAIT * 2, FIRST_WAIT * 4] {
+        assert_eq!(a.news(the_try, DirectNews::Over, at), [], "it's gone");
+        assert_eq!(a.due(at + wait - MOMENT), []);
+        at += wait;
+        let (next, id) = the_offer(a.due(at));
+        assert_ne!(next, the_try);
+        assert_eq!(a.news(the_try, DirectNews::Works, at), [], "the last one's");
+        the_try = next;
+        a.signal(room(1), two().1, answer(id), at);
+        a.news(the_try, DirectNews::Works, at);
+        at += LISTEN_AFTER;
+        assert_eq!(a.due(at), [Do::Listen(the_try)]);
+    }
+    // Quiet and then over is one setback, not two.
+    at += HOLDS;
+    a.news(the_try, DirectNews::Quiet, at);
+    a.news(the_try, DirectNews::Over, at);
+    assert_eq!(a.wake_at(), Some(at + FIRST_WAIT));
+}
+
+#[test]
+fn an_offer_nobody_answers_is_given_up_and_made_again() {
+    let now = Instant::now();
+    let (low, high) = two();
+    let (mut a, _) = offered(low, high, now);
+    assert_eq!(a.due(now + TRY_FOR), [Do::Close]);
+    assert_eq!(a.wake_at(), Some(now + TRY_FOR + FIRST_WAIT));
+    // The one who answers makes none of its own.
+    let (mut b, _) = offered(high, low, now);
+    b.signal(room(1), low, offer(1), now);
+    assert_eq!(b.due(now + TRY_FOR), [Do::Close]);
+    assert_eq!(b.wake_at(), None);
+}
+
+#[test]
+fn the_waits_have_an_end() {
+    assert_eq!(wait_after(1), FIRST_WAIT);
+    assert_eq!(wait_after(2), FIRST_WAIT * 2);
+    assert_eq!(wait_after(30), LONGEST_WAIT);
+    assert_eq!(wait_after(u32::MAX), LONGEST_WAIT);
+}

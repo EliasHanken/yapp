@@ -1,6 +1,6 @@
 //! The call details panel over the voice bar's connection bars (#169): how the call is
-//! doing as key and value (quality, round trip, packet loss, jitter, codec, noise
-//! suppression, devices), and Copy report for the full report a bug needs.
+//! doing as key and value (quality, which way it goes, round trip, packet loss, jitter,
+//! codec, noise suppression, devices), and Copy report for the full report a bug needs.
 //!
 //! The rows are read from the call report (`ClientHandle::call_report`), so what the
 //! panel shows and what gets copied can't disagree; [`rows`] picks and words them.
@@ -18,8 +18,9 @@ use crate::ui::button::ghost_button;
 use crate::ui::property_row::{property_list, property_row};
 
 /// The report's lines the panel shows, in order, and what each is called there.
-const SHOWN: [(&str, &str); 7] = [
+const SHOWN: [(&str, &str); 8] = [
     ("Quality", "Quality"),
+    ("Path", "Connection"),
     ("Round trip", "Round trip"),
     ("Packet loss", "Packet loss"),
     ("Jitter", "Jitter"),
@@ -165,6 +166,7 @@ System: macos aarch64
 Media engine: LiveKit
 Call: Connected
 Quality: Good
+Path: direct, on the same network
 Round trip: 42 ms
 Jitter: 3 ms
 Packet loss: 0.0%
@@ -187,6 +189,7 @@ Deafened: no
             keys,
             [
                 "Quality",
+                "Connection",
                 "Round trip",
                 "Packet loss",
                 "Jitter",
@@ -197,9 +200,10 @@ Deafened: no
             ]
         );
         assert_eq!(rows[0].1, "Good");
-        assert_eq!(rows[4].1, "Opus");
-        assert_eq!(rows[5].1, "Strong");
-        assert_eq!(rows[6].1, "System default (MacBook Pro Microphone)");
+        assert_eq!(rows[1].1, "Direct, on the same network");
+        assert_eq!(rows[5].1, "Opus");
+        assert_eq!(rows[6].1, "Strong");
+        assert_eq!(rows[7].1, "System default (MacBook Pro Microphone)");
     }
 
     #[test]

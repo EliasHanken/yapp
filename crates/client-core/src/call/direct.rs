@@ -5,9 +5,34 @@
 //!
 //! This is the engine's side of it, [`DirectWay`]: it makes the connection, and changes
 //! what is heard without a gap. Whether to connect at all, and with whom, isn't its to
-//! decide.
+//! decide: [`course`] says when, with what the two apps tell each other ([`signal`]) and
+//! what you allow ([`choice`]), and the driver carries it out (`driver/direct.rs`).
+
+mod choice;
+pub(super) mod course;
+pub(crate) mod signal;
+
+use yapp_domain::{ChannelId, UserId};
+use yapp_protocol::direct_calls::DirectOffer;
+
+pub(super) use choice::{CallingOff, Leave};
+use signal::Signal;
 
 use super::{BoxFuture, CallError};
+
+/// What the driver hears about direct connections, besides from the engine.
+pub(crate) enum DirectWord {
+    /// The server says whether that conversation's call may go direct.
+    Said(ChannelId, DirectOffer),
+    /// `from` sent this in that conversation's call.
+    Signal {
+        room: ChannelId,
+        from: UserId,
+        signal: Signal,
+    },
+    /// End the one with them (`None`: whoever it's with) now.
+    CallOff(Option<UserId>),
+}
 
 /// One try at a direct connection, counted within a call by client-core.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -34,7 +59,9 @@ pub enum DirectNews {
 pub trait DirectWay: Send + Sync {
     /// Begin `the_try` with `identity`, the media server's name for the other person, in
     /// place of any before it, and give back what to send them. It holds this device's
-    /// network addresses: only for someone who may have them.
+    /// network addresses: only for someone who may have them. Waits a while for someone who
+    /// isn't in the room yet. Dropped before it's done, it comes to nothing once
+    /// [`DirectWay::close`] is called.
     fn offer(
         &self,
         the_try: DirectTry,

@@ -26,7 +26,7 @@ use yapp_client_core::call::{
 
 use crate::camera::CameraSender;
 use crate::devices::{self, IfGone, devices_error};
-use crate::direct::{self, Beside, Direct, Present, SetTrackChain};
+use crate::direct::{self, Beside, Direct, Patience, Present, SetTrackChain};
 use crate::even::{EvenVoices, is_voice};
 use crate::headless::{self, Hear, SAMPLE_RATE};
 use crate::meter;
@@ -173,6 +173,7 @@ impl LiveKitCall {
             hear: headless.as_ref().and_then(|(_, h, _)| h.hear.clone()),
             set_chain: set_track_chain,
             events: events.clone(),
+            patience: Patience::default(),
         });
         direct.send(controls.send);
         direct.deafen(controls.deafened);
@@ -381,6 +382,7 @@ impl Call for LiveKitCall {
     fn stats(&self) -> BoxFuture<'static, Result<MeasuredStats, CallError>> {
         let (room, totals) = (self.room.clone(), self.totals.clone());
         let watchers = self.watchers.clone();
+        let direct = self.direct.measure();
         // Only once the model has run in this call.
         let noise_frames =
             Some(self.noise.frames())
@@ -392,7 +394,7 @@ impl Call for LiveKitCall {
                     stood_in: f.stood_in,
                 });
         Box::pin(async move {
-            let owners = owners(&room, &watchers);
+            let mut owners = owners(&room, &watchers);
             let camera_owners = camera_owners(&room);
             let session = room
                 .get_stats()
@@ -400,13 +402,21 @@ impl Call for LiveKitCall {
                 .map_err(|e| CallError::Stats(e.to_string()))?;
             // Your camera's video isn't your share's: left out, as others' are (`owners`).
             let sent = without_camera(&room, session.publisher_stats);
-            let lists = [sent.as_slice(), session.subscriber_stats.as_slice()];
+            let mut lists = vec![sent, session.subscriber_stats];
+            let direct = match direct {
+                Some(direct) => stats::direct::add(direct.read().await, &mut lists, &mut owners),
+                None => None,
+            };
+            let lists: Vec<_> = lists.iter().map(Vec::as_slice).collect();
             let mut totals = totals.lock().unwrap_or_else(|p| p.into_inner());
             let at = Instant::now();
             let (cameras, camera_totals) = stats::cameras(&lists, &camera_owners, &totals, at);
             let (mut measured, mut now) = stats::measure(&lists, &owners, &totals, at);
             now.set_cameras(camera_totals);
             *totals = now;
+            if let Some(direct) = direct {
+                direct.correct(&mut measured);
+            }
             measured.cameras = cameras;
             measured.noise_frames = noise_frames;
             Ok(measured)

@@ -246,10 +246,9 @@ pub const FEATURES: &[&str] = &[
 ];
 
 /// Features of [`FEATURES`] that only the server has so far: the app can't do its part
-/// yet, so it mustn't name them. `calls.direct.v1` leaves this list when the app can take
-/// a call off the relay (fast voice slice 7b); named before that, a server would offer
-/// direct calls, and relay the other side's addresses, to an app that never answers.
-pub const SERVER_ONLY_FEATURES: &[&str] = &[CALLS_DIRECT];
+/// yet, so it mustn't name them. None now (`calls.direct.v1` was here until the app could
+/// take a call off the relay).
+pub const SERVER_ONLY_FEATURES: &[&str] = &[];
 
 /// What an app built from this tree tells a server it speaks, in `hello` and in
 /// `Yapp-Features`: [`FEATURES`] less [`SERVER_ONLY_FEATURES`], in the same order.

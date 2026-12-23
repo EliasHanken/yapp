@@ -43,8 +43,8 @@ const LEAVING: &[u8] = b"-";
 pub(super) struct Path {
     peer: PeerConnection,
     ours: LocalAudioTrack,
-    /// Held for the gate on it, which goes with it.
-    _theirs: RtcAudioTrack,
+    /// Held for the gate on it, too, which goes with it.
+    theirs: RtcAudioTrack,
     /// Headless only: hands what they say to the call's `hear`.
     ear: Option<JoinHandle<()>>,
     beats: DataChannel,
@@ -140,7 +140,7 @@ impl Path {
         Ok(Path {
             peer,
             ours,
-            _theirs: theirs,
+            theirs,
             ear,
             beats,
             heard,
@@ -271,9 +271,13 @@ impl Path {
         has_strangers(self.peer.get_stats().await, announced)
     }
 
-    #[cfg(test)]
     pub(super) async fn stats(&self) -> Vec<RtcStats> {
         self.peer.get_stats().await.unwrap_or_default()
+    }
+
+    /// Their voice's track, by the name the numbers have for it.
+    pub(super) fn their_track(&self) -> String {
+        self.theirs.id()
     }
 }
 

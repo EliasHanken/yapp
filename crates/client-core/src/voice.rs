@@ -10,6 +10,7 @@ use yapp_domain::{ChannelId, UserId};
 use yapp_protocol::http::{JoinVoiceRequest, MediaGrantDto, UpdateVoiceRequest, VoiceStateDto};
 use yapp_protocol::share::{ShareKind, StartShareRequest};
 
+use crate::call::DirectWord;
 use crate::client::{ClientEvent, ClientHandle, ConnectionState};
 use crate::engine::Shared;
 use crate::error::ClientError;
@@ -257,6 +258,11 @@ impl ClientHandle {
         );
         expire_echoes_later(&self.shared);
         self.voice_changed();
+        // Once it's known who else is in it.
+        if let Some(direct) = joined.direct {
+            let calls = &self.shared.calls;
+            calls.direct_word(DirectWord::Said(channel, direct));
+        }
         Ok(())
     }
 

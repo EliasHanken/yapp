@@ -148,7 +148,10 @@ impl ClientHandle {
     /// Block `user`: a one-to-one conversation with them takes no new messages either
     /// way, and your app hides their messages elsewhere and mutes them for you in calls
     /// ([`Self::person_volume`]). Only you know, and they still hear you.
+    ///
+    /// A direct connection with them ends at once, before the server is told.
     pub async fn block(&self, user: UserId) -> Result<(), ClientError> {
+        let _off = self.shared.call_off_direct(Some(user));
         self.shared.api.set_block(user, true).await?;
         self.shared.set_blocked(user, true);
         // A block ends a friendship and takes requests both ways off the lists: read

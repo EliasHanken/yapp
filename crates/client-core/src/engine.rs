@@ -25,6 +25,7 @@ use yapp_protocol::version::{
 
 use crate::api::{Api, ApiError, Page};
 use crate::cache::{AppliedDelta, Cache, OutboxItem, Timeline};
+use crate::call::{DirectWord, Signal};
 use crate::client::{ClientEvent, ConnectionState};
 use crate::directory::DirectoryError;
 use crate::error::ClientError;
@@ -963,10 +964,22 @@ async fn handle_frame(sh: &Arc<Shared>, frame: ServerFrame, attempt: &mut u32) -
             crate::voice::learn_unknown(sh, [user_id]);
             crate::declines::declined(sh, channel_id, user_id);
         }
-        // Direct calls (`calls.direct.v1`): this app doesn't name the feature yet
-        // (`SERVER_ONLY_FEATURES`, until fast voice slice 7b), so a server never sends
-        // these; one that did is ignored, and the call stays on the relay.
-        ServerFrame::CallDirect { .. } | ServerFrame::CallSignal { .. } => {}
+        ServerFrame::CallDirect { channel_id, direct } => {
+            sh.calls.direct_word(DirectWord::Said(channel_id, direct));
+        }
+        ServerFrame::CallSignal {
+            channel_id,
+            from,
+            signal,
+        } => match Signal::read(&signal) {
+            Some(signal) => sh.calls.direct_word(DirectWord::Signal {
+                room: channel_id,
+                from,
+                signal,
+            }),
+            // Not what it says: it's from the other person, and may name addresses.
+            None => tracing::debug!("a direct call's signal this app doesn't read; ignored"),
+        },
         ServerFrame::InboxChanged => sh.inbox.want_read(),
         // Before the seat's own word: until the app has said who moved you, your
         // microphone stays closed.

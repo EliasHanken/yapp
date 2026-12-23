@@ -35,6 +35,8 @@ use std::time::{Duration, Instant};
 use livekit::prelude::{LocalAudioTrack, RtcAudioSource};
 use livekit::webrtc::audio_track::RtcAudioTrack;
 use livekit::webrtc::native::playout_processing::PlayoutProcessor;
+use livekit::webrtc::stats::RtcStats;
+use tokio::sync::Notify;
 use tokio::task::JoinHandle;
 use tokio::time::MissedTickBehavior;
 use yapp_client_core::call::{
@@ -62,6 +64,28 @@ const LEAVING: Duration = Duration::from_millis(100);
 /// How often it's checked that nothing but their voice comes.
 const STRANGERS: Duration = Duration::from_secs(1);
 
+/// How long some things may take.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Patience {
+    /// How long a direct connection goes on while the room is connecting again. Nobody can
+    /// tell this device then that someone was removed, blocked or muted. Most reconnects
+    /// take a few seconds; the server waits 30 before it ends the call of a device that's
+    /// gone, and this is well within that.
+    without_room: Duration,
+    /// How long a try waits for someone who isn't in the room yet: they took their seat, and
+    /// are still connecting.
+    for_them: Duration,
+}
+
+impl Default for Patience {
+    fn default() -> Patience {
+        Patience {
+            without_room: Duration::from_secs(10),
+            for_them: Duration::from_secs(10),
+        }
+    }
+}
+
 /// Sets libwebrtc's part of the noise suppression on a microphone track.
 pub(crate) type SetTrackChain = fn(&LocalAudioTrack, Chain);
 
@@ -81,10 +105,13 @@ pub(crate) struct Beside {
     /// Devices only.
     pub(crate) set_chain: Option<SetTrackChain>,
     pub(crate) events: CallEvents,
+    pub(crate) patience: Patience,
 }
 
 struct Inner {
     call: Beside,
+    /// Someone came into the room, or it's back.
+    arrived: Notify,
     /// libwebrtc is called with this held, so its callbacks never take it.
     state: Mutex<State>,
 }
@@ -96,6 +123,8 @@ struct State {
     may_speak: bool,
     /// The room is connecting again: who isn't in it now may still be.
     reconnecting: bool,
+    /// How often it did.
+    outages: u64,
     chain: Option<Chain>,
     people: HashMap<String, Person>,
     /// Who is in the room, with a microphone or without: nobody else may learn this
@@ -145,11 +174,13 @@ impl Direct {
     pub(crate) fn new(call: Beside) -> Direct {
         Direct(Arc::new(Inner {
             call,
+            arrived: Notify::new(),
             state: Mutex::new(State {
                 sending: false,
                 deafened: false,
                 may_speak: true,
                 reconnecting: false,
+                outages: 0,
                 chain: None,
                 people: HashMap::new(),
                 present: HashSet::new(),
@@ -228,15 +259,55 @@ impl Direct {
         self.over_with(&mut state, identity);
     }
 
-    /// The room is connecting again. A direct connection goes on: it may be the only way
-    /// they are heard meanwhile.
+    /// The room is connecting again. A direct connection goes on for a while
+    /// ([`Patience::without_room`]): it may be the only way they are heard meanwhile.
     pub(crate) fn reconnecting(&self) {
-        self.lock().reconnecting = true;
+        let outage = {
+            let mut state = self.lock();
+            state.reconnecting = true;
+            state.outages += 1;
+            state.outages
+        };
+        let direct = self.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(direct.0.call.patience.without_room).await;
+            let mut state = direct.lock();
+            if state.reconnecting && state.outages == outage {
+                direct.over(&mut state);
+            }
+        });
     }
 
     /// `identity` is in the room now.
     pub(crate) fn joined(&self, identity: &str) {
         self.lock().present.insert(identity.to_owned());
+        self.0.arrived.notify_waiters();
+    }
+
+    /// Waits until `identity` is in the room, for as long as a try does. Whether they are is
+    /// for [`Direct::begin`] to say.
+    async fn arrival(&self, identity: &str) {
+        let here = async {
+            loop {
+                let arrived = self.0.arrived.notified();
+                if self.lock().has(identity) {
+                    return;
+                }
+                arrived.await;
+            }
+        };
+        let _ = tokio::time::timeout(self.0.call.patience.for_them, here).await;
+    }
+
+    /// What the direct connection there is can be measured by.
+    pub(crate) fn measure(&self) -> Option<Measure> {
+        let state = self.lock();
+        let live = state.current.as_ref()?;
+        Some(Measure {
+            path: live.path.clone(),
+            route: live.route.clone(),
+            identity: live.identity.clone(),
+        })
     }
 
     /// `identity` left the room, whether or not their microphone was in it. As with
@@ -269,6 +340,7 @@ impl Direct {
             .chain(away)
             .collect();
         drop(state);
+        self.0.arrived.notify_waiters();
         for identity in gone {
             self.gone(&identity);
         }
@@ -475,6 +547,7 @@ impl DirectWay for Direct {
     ) -> BoxFuture<'static, Result<String, CallError>> {
         let (direct, identity) = (self.clone(), identity.to_owned());
         Box::pin(async move {
+            direct.arrival(&identity).await;
             let (path, _) = direct.begin(the_try, &identity)?;
             let offer = path.offer().await;
             direct.stepped(the_try, offer)
@@ -489,6 +562,7 @@ impl DirectWay for Direct {
     ) -> BoxFuture<'static, Result<String, CallError>> {
         let (direct, identity) = (self.clone(), identity.to_owned());
         Box::pin(async move {
+            direct.arrival(&identity).await;
             let (path, addresses) = direct.begin(the_try, &identity)?;
             let answer = path.answer(&offer, &addresses).await;
             direct.stepped(the_try, answer)
@@ -533,6 +607,34 @@ impl DirectWay for Direct {
     fn close(&self) {
         if let Some(live) = self.lock().current.take() {
             live.end();
+        }
+    }
+}
+
+/// A direct connection, to be measured.
+pub(crate) struct Measure {
+    path: Arc<Path>,
+    route: Arc<Route>,
+    identity: String,
+}
+
+/// Its numbers, as libwebrtc has them.
+pub(crate) struct Measured {
+    pub(crate) stats: Vec<RtcStats>,
+    /// Who it's with, and their voice's track.
+    pub(crate) identity: String,
+    pub(crate) track: String,
+    /// They're heard by it now.
+    pub(crate) heard: bool,
+}
+
+impl Measure {
+    pub(crate) async fn read(self) -> Measured {
+        Measured {
+            stats: self.path.stats().await,
+            track: self.path.their_track(),
+            heard: self.route.hears() == Way::Direct,
+            identity: self.identity,
         }
     }
 }

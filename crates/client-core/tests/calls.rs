@@ -9,9 +9,11 @@
 //! The media server is outside our control, so both ends of it are fakes behind their
 //! ports: [`FakeMediaServer`] on the server (it mints passes), [`FakeEngine`] in the app
 //! (it records what client-core asks of the call). crates/media-livekit's tests run the
-//! same flow against a real LiveKit. Being moved and hosting others is `calls/hosted.rs`.
+//! same flow against a real LiveKit. Being moved and hosting others is `calls/hosted.rs`, and
+//! going direct `calls/direct.rs`.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
+mod direct;
 mod hosted;
 mod person_volume;
 #[path = "support/mod.rs"]
@@ -29,9 +31,9 @@ use url::Url;
 use yapp_client_core::call::{
     AudioDevice, AudioDeviceId, AudioDeviceLists, BoxFuture, Call, CallControls, CallEnd,
     CallEngine, CallError, CallEvent, CallEvents, CallPath, CallQuality, CallQuiet, CallState,
-    CallStats, ChosenDevice, Connected, DeviceKind, DeviceSelection, HeardSpeaker, MeasuredPerson,
-    MeasuredStats, MediaPass, MicrophoneState, NoiseFrames, PersonDelay, PersonStats, PersonVolume,
-    Reception, Speaker, VoiceDelays,
+    CallStats, ChosenDevice, Connected, DeviceKind, DeviceSelection, DirectWay, HeardSpeaker,
+    MeasuredPerson, MeasuredStats, MediaPass, MicrophoneState, NoiseFrames, PersonDelay,
+    PersonStats, PersonVolume, Reception, Speaker, VoiceDelays,
 };
 use yapp_client_core::{
     ClientConfig, ClientError, ClientEvent, ClientHandle, ConnectionState, NoiseFallback,
@@ -103,6 +105,8 @@ struct Placed {
     brought_back: u32,
     /// How loud it was told to play each person, in order.
     volumes: Vec<(String, PersonVolume)>,
+    /// What it was asked of direct connections, in order.
+    direct: Vec<direct::Asked>,
     events: CallEvents,
 }
 
@@ -135,6 +139,8 @@ struct FakeEngine {
     switches_finish: Arc<Notify>,
     /// What calls measure; see [`Stats`].
     stats: Arc<Stats>,
+    /// While set, offers and answers for a direct connection aren't ready.
+    slow_direct: Arc<AtomicBool>,
 }
 
 /// What the fake's calls measure, and how often they were asked.
@@ -221,6 +227,7 @@ impl CallEngine for FakeEngine {
                 hung_up: false,
                 brought_back: 0,
                 volumes: Vec::new(),
+                direct: Vec::new(),
                 events,
             });
             let call: Box<dyn Call> = Box::new(FakeCall {
@@ -231,6 +238,7 @@ impl CallEngine for FakeEngine {
                 slow_switches: self.slow_switches.clone(),
                 switches_finish: self.switches_finish.clone(),
                 stats: self.stats.clone(),
+                slow_direct: self.slow_direct.clone(),
             });
             Ok(Connected {
                 call,
@@ -249,9 +257,14 @@ struct FakeCall {
     slow_switches: Arc<AtomicBool>,
     switches_finish: Arc<Notify>,
     stats: Arc<Stats>,
+    slow_direct: Arc<AtomicBool>,
 }
 
 impl Call for FakeCall {
+    fn direct(&self) -> Option<Arc<dyn DirectWay>> {
+        Some(Arc::new(direct::FakeDirect::of(self)))
+    }
+
     fn apply(&self, controls: CallControls) {
         self.calls.lock().unwrap()[self.index]
             .controls
@@ -1957,6 +1970,7 @@ fn going_well(bob: yapp_domain::UserId) -> MeasuredStats {
     };
     MeasuredStats {
         round_trip: Some(ms(40)),
+        server_round_trip: Some(ms(40)),
         sent_bitrate: Some(31_000),
         received: Reception {
             bitrate: Some(40_000),
@@ -2037,6 +2051,7 @@ async fn how_a_call_is_doing_is_sampled_and_announced_when_it_changes(pool: PgPo
         stats,
         CallStats {
             round_trip: Some(ms(40)),
+            server_round_trip: Some(ms(40)),
             sent_bitrate: Some(31_000),
             received: mine.received,
             codec: Some("opus".into()),
@@ -2150,6 +2165,7 @@ async fn a_call_report_says_how_it_goes_and_names_no_one(pool: PgPool) {
     for said in [
         "Call: Connected",
         "Quality: Good",
+        "Path: not measured",
         "Round trip: 40 ms",
         "Jitter: 4 ms",
         "Packet loss: 0.2%",
@@ -2425,6 +2441,7 @@ async fn env_with_pings(pool: PgPool, batch: Duration) -> Env {
 fn relayed(round_trip: u64, heard: yapp_domain::UserId, buffer: Option<u64>) -> MeasuredStats {
     MeasuredStats {
         round_trip: Some(ms(round_trip)),
+        server_round_trip: Some(ms(round_trip)),
         path: Some(CallPath::Relay),
         people: vec![MeasuredPerson {
             identity: heard.to_string(),

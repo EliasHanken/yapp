@@ -159,6 +159,12 @@ impl Shared {
     /// After a change of yours succeeded, read the lists so they're current when it
     /// returns. A failed read doesn't undo the change: it's logged, and the server's
     /// `friends.changed` brings the lists soon anyway.
+    /// Whether you're friends with `user`, from the list held.
+    pub(crate) fn is_friend(&self, user: UserId) -> bool {
+        let lists = self.friends.lock();
+        lists.friends.iter().any(|f| f.user.id == user)
+    }
+
     async fn friends_after_change(&self) {
         if let Err(e) = self.refresh_friends().await {
             tracing::debug!(error = %e, "reading friends after a change failed");
@@ -261,10 +267,11 @@ impl ClientHandle {
 
     /// Where you stand with `user`, from the lists held.
     pub fn friend_state(&self, user: UserId) -> FriendState {
+        if self.shared.is_friend(user) {
+            return FriendState::Friends;
+        }
         let lists = self.shared.friends.lock();
-        if lists.friends.iter().any(|f| f.user.id == user) {
-            FriendState::Friends
-        } else if lists.incoming.iter().any(|r| r.user.id == user) {
+        if lists.incoming.iter().any(|r| r.user.id == user) {
             FriendState::AsksYou
         } else if let Some(r) = lists.outgoing.iter().find(|r| r.user_id == Some(user)) {
             FriendState::Asked(r.id)
@@ -340,9 +347,11 @@ impl ClientHandle {
     }
 
     /// Stop being friends with `user`. You stop seeing each other's status unless you
-    /// share a workspace or a conversation.
+    /// share a workspace or a conversation. A direct connection with them ends at once,
+    /// before the server is told; if you two may still have one, it's made again soon.
     pub async fn remove_friend(&self, user: UserId) -> Result<()> {
         self.need_friends()?;
+        let _off = self.shared.call_off_direct(Some(user));
         let path = format!("/v1/friends/{user}");
         self.shared.api.send(reqwest::Method::DELETE, &path).await?;
         self.shared.friends_after_change().await;

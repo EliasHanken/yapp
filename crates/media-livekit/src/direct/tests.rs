@@ -26,6 +26,8 @@ const T: Duration = Duration::from_secs(20);
 /// Louder than this is the tone, which is at 8000: not noise, nor the start of a fade.
 const LOUD: u16 = 1_000;
 const TRY: DirectTry = DirectTry(1);
+const WITHOUT_ROOM: Duration = Duration::from_secs(2);
+const FOR_THEM: Duration = Duration::from_millis(500);
 /// In a change both ways are heard for so many rounds of the mixer at most: one fades in,
 /// and the other out, in the same round or, if it was asked first, in the next.
 const OVERLAP: usize = 2;
@@ -108,6 +110,10 @@ fn side(source: &NativeAudioSource) -> (Direct, mpsc::UnboundedReceiver<CallEven
         hear: None,
         set_chain: None,
         events,
+        patience: Patience {
+            without_room: WITHOUT_ROOM,
+            for_them: FOR_THEM,
+        },
     });
     direct.send(true);
     (direct, news)
@@ -384,6 +390,59 @@ async fn deafened_or_silenced_nothing_comes_or_goes_directly() {
     call.is_silent().await;
     let refused = call.ada.offer(DirectTry(2), "bob").await;
     assert!(refused.is_err(), "{refused:?}");
+    call.end();
+}
+
+/// Nobody can tell this device then that someone was removed, blocked or muted.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_room_that_stays_away_ends_the_direct_way() {
+    let mut call = Call::connected().await;
+    call.bob.listen(TRY, true);
+    call.plays(Way::Direct).await;
+    // Away and back in time: that one is over with.
+    call.bob.reconnecting();
+    call.bob.reconnected(&[Present {
+        identity: "ada".into(),
+        microphone: true,
+    }]);
+    tokio::time::sleep(WITHOUT_ROOM / 2).await;
+    call.ada_track.mute();
+    call.bob.reconnecting();
+    tokio::time::sleep(WITHOUT_ROOM * 3 / 4).await;
+    call.plays(Way::Direct).await;
+    assert_eq!(news(&mut call.bob_news).await, DirectNews::Over);
+    call.is_silent().await;
+    call.end();
+}
+
+/// Who takes a seat in the call is only in the room a moment later.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_try_waits_a_moment_for_someone_still_on_their_way() {
+    let call = Call::new().await;
+    call.ada.left("bob");
+    let later = async {
+        tokio::time::sleep(FOR_THEM / 5).await;
+        call.ada.joined("bob");
+    };
+    let (offered, ()) = tokio::join!(call.ada.offer(TRY, "bob"), later);
+    assert!(offered.is_ok(), "{offered:?}");
+    call.end();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn it_measures_the_way_that_is_heard() {
+    let call = Call::connected().await;
+    let measured = async || call.bob.measure().unwrap().read().await;
+    assert!(!measured().await.heard);
+    call.bob.listen(TRY, true);
+    call.plays(Way::Direct).await;
+    let now = measured().await;
+    assert!(now.heard);
+    assert_eq!(now.identity, "ada");
+    let of_ada = |s: &RtcStats| matches!(s, RtcStats::InboundRtp(i) if i.inbound.track_identifier == now.track);
+    assert!(now.stats.iter().any(of_ada), "her voice is among them");
+    call.bob.close();
+    assert!(call.bob.measure().is_none());
     call.end();
 }
 

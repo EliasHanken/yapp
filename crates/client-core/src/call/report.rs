@@ -14,7 +14,7 @@ use std::time::Duration;
 use yapp_protocol::http::MediaEngine;
 
 use super::devices::{self, AudioDevice, AudioDevices, DeviceChoice};
-use super::{CallState, CallStats, NoiseFrames, Reception};
+use super::{CallPath, CallState, CallStats, NoiseFrames, Reception};
 use crate::client::ClientHandle;
 use crate::voice;
 
@@ -73,6 +73,7 @@ fn render(facts: &Facts) -> String {
                 .quality()
                 .map_or_else(|| NOT_MEASURED.to_owned(), |q| format!("{q:?}"));
             line("Quality", &quality);
+            line("Path", path(stats.path));
             line("Round trip", &duration(stats.round_trip));
             line("Jitter", &duration(stats.received.jitter));
             line("Packet loss", &loss(stats.received.loss));
@@ -102,6 +103,18 @@ fn render(facts: &Facts) -> String {
 }
 
 const NOT_MEASURED: &str = "not measured";
+
+/// Which way what you hear comes. Never an address: this gets pasted into bug reports.
+fn path(path: Option<CallPath>) -> &'static str {
+    match path {
+        Some(CallPath::Relay) => "through the server",
+        Some(CallPath::Direct { same_network: true }) => "direct, on the same network",
+        Some(CallPath::Direct {
+            same_network: false,
+        }) => "direct",
+        None => NOT_MEASURED,
+    }
+}
 
 fn duration(value: Option<Duration>) -> String {
     match value {

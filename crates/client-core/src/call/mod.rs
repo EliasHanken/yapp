@@ -74,6 +74,7 @@ pub use devices::{
     DeviceKind, DeviceSelection, find_device,
 };
 pub use direct::{DirectNews, DirectTry, DirectWay};
+pub(crate) use direct::{DirectWord, signal::Signal};
 pub(crate) use driver::run;
 pub use effects::{
     BACKGROUND_SIZE, BackgroundPicture, BlurStrength, BuiltinBackground, CameraEffect,
@@ -511,6 +512,8 @@ pub(crate) struct Calls {
     pub(crate) delays: delay::Delays,
     /// Whether the app keeps the call quiet on this device for now.
     pub(crate) quiet: quiet::Quiet,
+    /// What direct connections wait for.
+    calling_off: direct::CallingOff,
 }
 
 /// What the app asks of the driver.
@@ -523,6 +526,7 @@ pub(crate) enum CallCommand {
     CameraOn(CameraAsk, oneshot::Sender<Result<(), CameraError>>),
     CameraOff(oneshot::Sender<()>),
     BringMicrophoneBack,
+    Direct(DirectWord),
 }
 
 #[derive(Debug, Default)]
@@ -696,6 +700,11 @@ impl Calls {
         self.commands
             .get()
             .is_some_and(|commands| commands.send(command).is_ok())
+    }
+
+    /// Tell the driver, if there is one.
+    pub(crate) fn direct_word(&self, word: DirectWord) {
+        self.command(CallCommand::Direct(word));
     }
 
     /// Returns whether it changed. `started` says what a share that is on captures.

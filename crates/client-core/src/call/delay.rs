@@ -145,7 +145,9 @@ pub(super) fn sampled(sh: &Arc<Shared>, reporter: &mut Reporter) {
         }
     }
     let connected = sh.calls.lock().state == CallState::Connected;
-    let round_trip = stats.and_then(|s| s.round_trip).filter(|_| connected);
+    let round_trip = stats
+        .and_then(|s| s.server_round_trip)
+        .filter(|_| connected);
     let server_has = sh
         .server_voice_ping
         .load(std::sync::atomic::Ordering::Relaxed);
