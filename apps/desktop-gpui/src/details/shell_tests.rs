@@ -1,14 +1,17 @@
 //! The panel in the window: what it says of the open channel, and that it keeps still.
 
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use gpui::{Modifiers, TestAppContext};
-use yapp_client_core::ClientEvent;
+use gpui::{AppContext as _, Modifiers, TestAppContext, VisualTestContext};
 use yapp_client_core::files_and_links::{Brought, Find, links};
-use yapp_domain::{ChannelMedium, Role as WorkspaceRole, UserId};
-use yapp_protocol::http::{MessageDto, VoiceStateDto};
+use yapp_client_core::{ClientEvent, ClientHandle};
+use yapp_domain::{ChannelId, ChannelMedium, Role as WorkspaceRole, UserId};
+use yapp_protocol::http::{ListChannelMembersResponse, MessageDto, VoiceStateDto};
 
+use super::ChannelMembers;
 use crate::a11y_tree;
+use crate::form::testing::{Asked, run_jobs_until, serve};
 use crate::room_row::tests::asked;
 use crate::shell_fixture::{Opened, message, open, person, workspace};
 
@@ -184,4 +187,49 @@ fn a_room_that_comes_alive_isnt_joined_by_accident(cx: &mut TestAppContext) {
     o.cx.run_until_parked();
     o.cx.simulate_click(join, Modifiers::none());
     assert_eq!(asked(&mut o), [(lounge, false)]);
+}
+
+/// The panel's list of people, on its own.
+struct List(ChannelMembers);
+
+/// Who may read a channel changed: those from before show until the new list is here.
+#[gpui::test]
+fn people_are_asked_for_again_with_the_old_ones_shown(cx: &mut TestAppContext) {
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let origin = format!("http://{}", listener.local_addr().unwrap());
+    let there = Arc::new(Mutex::new(vec![person("Alice"), person("Bob")]));
+    let at = there.clone();
+    let answer = move |_: Asked| {
+        let members = at.lock().unwrap().clone();
+        let said = serde_json::to_string(&ListChannelMembersResponse { members }).unwrap();
+        async move { (200, said) }
+    };
+    let within = rt.enter();
+    let listener = tokio::net::TcpListener::from_std(listener).unwrap();
+    drop(within);
+    rt.spawn(serve(listener, answer));
+    let dir = tempfile::tempdir().unwrap();
+    let cache = dir.path().join("c.sqlite3");
+    let client = ClientHandle::open_offline_at(&cache, UserId::new(), origin.parse().unwrap());
+    let (client, handle, channel) = (client.unwrap(), rt.handle().clone(), ChannelId::new());
+    let cx = cx.add_empty_window();
+    let list = cx.new(|_| List(ChannelMembers::default()));
+    let names = |cx: &mut VisualTestContext| -> Vec<String> {
+        list.update(cx, |list, cx| {
+            let people = list.0.get(channel, &client, &handle, cx, |l| &mut l.0);
+            let people = people.loaded().into_iter().flatten();
+            people.map(|p| p.display_name.clone()).collect()
+        })
+    };
+    assert!(names(cx).is_empty());
+    assert!(run_jobs_until(&rt, cx, |cx| names(cx) == ["Alice", "Bob"]));
+    there.lock().unwrap().pop();
+    list.update(cx, |list, _| list.0.may_be_old());
+    assert_eq!(names(cx), ["Alice", "Bob"], "until the answer is here");
+    assert!(run_jobs_until(&rt, cx, |cx| names(cx) == ["Alice"]));
 }

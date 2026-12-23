@@ -18,7 +18,9 @@ use sqlx::PgConnection;
 use time::OffsetDateTime;
 use uuid::Uuid;
 use yapp_app_manifest::Scope;
-use yapp_domain::{ChannelId, ClientMessageId, InteractionId, MessageBody, MessageId, UserId};
+use yapp_domain::{
+    ChannelId, ChannelUse, ClientMessageId, InteractionId, MessageBody, MessageId, UserId,
+};
 use yapp_protocol::bot::{BotMemberDto, BotMessageDto};
 use yapp_protocol::gateway::ServerFrame;
 use yapp_protocol::http::{MessageDto, RateLimitKind, UserDto};
@@ -51,7 +53,14 @@ pub async fn commands(
     if !authz::can_read(&mut conn, person, channel).await? {
         return Err(AppError::NotFound);
     }
+    let may = authz::uses(&mut conn, person, channel).await?;
+    if !may.is_some_and(|may| may.has(ChannelUse::Commands)) {
+        return Ok(CommandsResponse {
+            commands: Vec::new(),
+        });
+    }
     let reachable = commands::reachable(&mut conn, channel, Scope::Commands).await?;
+    let reachable = commands::that_may_answer(&mut conn, channel, reachable).await?;
     Ok(CommandsResponse {
         commands: commands::commands_of(&reachable),
     })
@@ -66,8 +75,12 @@ pub async fn interact(
 ) -> Result<InteractResponse, AppError> {
     state.limit(RateLimitKind::Interactions, person.id)?;
     let mut tx = state.pool.begin().await?;
-    if !authz::can_post(&mut tx, person.id, channel).await? {
-        return Err(AppError::NotFound);
+    // A button or a widget is there for whoever sees it; a command is something said.
+    match &req {
+        InteractRequest::Command { .. } => {
+            authz::ensure_may_use(&mut tx, person.id, channel, ChannelUse::Commands).await?;
+        }
+        _ => authz::ensure_can_read(&mut tx, person.id, channel).await?,
     }
     crate::peace::ensure_may_act(&mut tx, person.id, channel).await?;
     let (target, action, scope) = match req {
@@ -83,9 +96,10 @@ pub async fn interact(
                 .map(MessageBody::into_string)
                 .unwrap_or_default();
             let target =
-                commands::reachable_one(&mut tx, channel, Scope::Commands, installation_id)
-                    .await?
-                    .ok_or(AppError::NotFound)?;
+                commands::reachable_one(&mut tx, channel, Scope::Commands, installation_id).await?;
+            let target = target.into_iter().collect();
+            let mut answers = commands::that_may_answer(&mut tx, channel, target).await?;
+            let target = answers.pop().ok_or(AppError::NotFound)?;
             let command = (target.manifest.commands().iter())
                 .find(|c| c.name == name)
                 .ok_or(AppError::NotFound)?;
@@ -264,13 +278,14 @@ pub async fn answer(
     let person = UserId::from_uuid(pending.user_id);
     {
         let mut conn = state.pool.acquire().await?;
-        let allowed = match &reply {
-            Reply::InChannel { .. } => authz::can_post(&mut conn, bot.user.id, channel).await?,
-            Reply::OnlyTo(_) => authz::can_read(&mut conn, person, channel).await?,
-            Reply::Acknowledge => true,
-        };
-        if !allowed {
-            return Err(AppError::NotFound);
+        match &reply {
+            Reply::InChannel { .. } => {
+                authz::ensure_can_post(&mut conn, bot.user.id, channel).await?;
+            }
+            Reply::OnlyTo(_) if !authz::can_read(&mut conn, person, channel).await? => {
+                return Err(AppError::NotFound);
+            }
+            Reply::OnlyTo(_) | Reply::Acknowledge => {}
         }
     }
     let claimed: Option<bool> = sqlx::query_scalar(
@@ -422,6 +437,7 @@ fn ephemeral(
         thread: None,
         components: Vec::new(),
         poll: None,
+        event: None,
         silent: false,
         link_cards: None,
     }

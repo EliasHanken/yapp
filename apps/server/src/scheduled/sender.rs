@@ -24,7 +24,7 @@ pub const SEND_EVERY: Duration = Duration::from_secs(1);
 /// The most sent in one round; the rest wait for the next.
 const BATCH: i64 = 100;
 
-/// Send due messages, and bring due reminders, until shutdown.
+/// Send due messages, bring due reminders and tell of events that start, until shutdown.
 pub fn spawn_sender(state: AppState) {
     tokio::spawn(async move {
         let mut every = tokio::time::interval(state.config.scheduled_every);
@@ -40,6 +40,10 @@ pub fn spawn_sender(state: AppState) {
             // Reminders ride on the same clock (beta slice 9).
             if let Err(e) = crate::reminders::bring_due(&state).await {
                 tracing::warn!(error = %e, "bringing reminders due failed");
+            }
+            // And so do events' reminders.
+            if let Err(e) = crate::channel_events::tell_due(&state).await {
+                tracing::warn!(error = %e, "telling of events failed");
             }
         }
     });
@@ -180,6 +184,7 @@ async fn post(tx: &mut PgConnection, row: &Row) -> Result<Attempt, AppError> {
 fn refusal(e: &AppError) -> Option<String> {
     match e {
         AppError::NotFound => Some("You can no longer post there.".into()),
+        AppError::LimitedHere(_) => Some("Only some roles may post there now.".into()),
         AppError::Forbidden => Some("You can't send messages to this person now.".into()),
         AppError::InvalidRequest(why) => Some(format!("It couldn't be sent: {why}.")),
         AppError::TimedOut(_) => Some("You were timed out here when it was due.".into()),

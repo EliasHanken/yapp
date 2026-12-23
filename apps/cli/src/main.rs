@@ -405,6 +405,7 @@ async fn run(cli: Cli) -> Result<ExitCode> {
                         | ClientEvent::CameraFrame { .. }
                         | ClientEvent::ScheduledChanged { .. }
                         | ClientEvent::RemindersChanged { .. }
+                        | ClientEvent::EventsChanged { .. }
                         | ClientEvent::DmRequestsChanged
                         | ClientEvent::FriendsChanged
                         | ClientEvent::Waved { .. }
@@ -745,6 +746,7 @@ mod tests {
             thread_seq: None,
             thread: None,
             poll: None,
+            event: None,
             silent: false,
             deleted: false,
             forwarded: None,

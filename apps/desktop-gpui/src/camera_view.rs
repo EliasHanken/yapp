@@ -11,7 +11,7 @@ use gpui::{
     StatefulInteractiveElement as _, Styled as _, Window, div, prelude::FluentBuilder as _, px,
 };
 use yapp_client_core::call::{CallState, CameraError, CameraView, YourCamera};
-use yapp_domain::UserId;
+use yapp_domain::{ChannelUse, UserId};
 use yapp_protocol::http::{UserDto, VoiceStateDto};
 
 use crate::camera::{
@@ -263,7 +263,8 @@ impl Shell {
         camera_button(
             camera_shown(),
             self.client.camera_available(),
-            self.client.call_state() == CallState::Connected,
+            self.client.call_state() == CallState::Connected
+                && self.client.may_here(ChannelUse::Camera),
             &self.client.camera(),
         )
     }

@@ -3,11 +3,11 @@
 
 use super::{Key, Place, Sheet};
 use crate::shell::{self, CloseTopmost};
-use crate::ui::{grid, menu, tabs};
+use crate::ui::{day_grid, grid, menu, tabs};
 use crate::{
-    activity, call_controls, catch_up, catching_up, composer_palette, confirm, dropdown,
-    emoji_picker, form, gif_shelf, message_row, quick_capture, search, settings, tabbing,
-    terminal_screen, text_input, voice_message, watch_and_talk,
+    activity, call_controls, catch_up, catching_up, channel_events, channel_sections,
+    composer_palette, confirm, dropdown, emoji_picker, form, gif_shelf, message_row, quick_capture,
+    search, settings, tabbing, terminal_screen, text_input, voice_message, watch_and_talk,
 };
 
 /// Every key there is, by group.
@@ -74,6 +74,12 @@ pub const UNDO: Key = Key::new(&["mod-z"], "Undo what you just did", SHELL, || {
 pub const BACK_TO_ACTIVITY: Key = Key::new(BACK, "Back to Activity", SHELL, || {
     Box::new(shell::BackToActivity)
 });
+pub const BACK_TO_EVENTS: Key = Key::new(
+    BACK,
+    "Back to what's coming, in Events",
+    channel_events::PAGE_CONTEXT,
+    || Box::new(channel_events::BackToEvents),
+);
 pub const BACK_IN_SETTINGS: Key = Key::new(
     BACK,
     "Back to the page before, in Settings",
@@ -86,6 +92,7 @@ const ANYWHERE: &[Key] = &[
     ACTIONS,
     SETTINGS,
     BACK_TO_ACTIVITY,
+    BACK_TO_EVENTS,
     BACK_IN_SETTINGS,
     DETAILS,
     UNDO,
@@ -116,6 +123,23 @@ pub const MARK_READ: Key = Key::new(
 )
 .on_sheet(Sheet::Channels, 4);
 
+const fn on_arranged(
+    keys: &'static [&'static str],
+    does: &'static str,
+    action: super::Does,
+) -> Key {
+    Key::new(keys, does, channel_sections::ARRANGED, action).goes_on()
+}
+
+pub const MOVE_UP: Key = on_arranged(&["mod-shift-up"], "Move the channel or section up", || {
+    Box::new(channel_sections::MoveUp)
+});
+pub const MOVE_DOWN: Key = on_arranged(
+    &["mod-shift-down"],
+    "Move the channel or section down",
+    || Box::new(channel_sections::MoveDown),
+);
+
 const CHANNELS: &[Key] = &[
     Key::new(&["alt-up"], "Channel above", SHELL, || {
         Box::new(shell::PrevChannel)
@@ -143,6 +167,8 @@ const CHANNELS: &[Key] = &[
         || Box::new(shell::LastPlace),
     )
     .on_sheet(Sheet::Channels, 3),
+    MOVE_UP,
+    MOVE_DOWN,
 ];
 
 // On a message.
@@ -338,7 +364,7 @@ pub const ONLY_PICTURE: Key = Key::new(&["mod-shift-f"], "Only the picture", SHE
 
 const IN_A_CALL: &[Key] = &[MUTE, DEAFEN, ONLY_PICTURE];
 
-// Reading: Activity, Catch up, pictures and shared terminals.
+// Reading: Activity, Events, Catch up, pictures and shared terminals.
 
 pub const DONE: Key = Key::heard(&["e"], "Done with it, in Activity");
 
@@ -364,6 +390,18 @@ const fn in_terminal(
 
 const READING: &[Key] = &[
     DONE,
+    Key::new(
+        &["g"],
+        "Going, or not, in Events",
+        channel_events::PAGE_CONTEXT,
+        || Box::new(channel_events::ToggleGoing),
+    ),
+    Key::new(
+        &["i"],
+        "Interested, or not, in Events",
+        channel_events::PAGE_CONTEXT,
+        || Box::new(channel_events::ToggleInterested),
+    ),
     CATCH_UP_DONE,
     CATCH_UP_REPLY,
     CATCH_UP_LATER,
@@ -545,6 +583,15 @@ const fn in_activity(
     Key::new(keys, does, activity::LIST_CONTEXT, action)
 }
 
+const fn in_events(keys: &'static [&'static str], does: &'static str, action: super::Does) -> Key {
+    Key::new(keys, does, channel_events::LIST_CONTEXT, action)
+}
+
+/// A month to pick a day in.
+const fn in_month(keys: &'static [&'static str], does: &'static str, action: super::Does) -> Key {
+    Key::new(keys, does, day_grid::KEY_CONTEXT, action)
+}
+
 const fn in_roles(keys: &'static [&'static str], does: &'static str, action: super::Does) -> Key {
     Key::new(keys, does, settings::ROLES_CONTEXT, action)
 }
@@ -617,6 +664,60 @@ const USUAL_IN_LISTS: &[Key] = &[
     in_activity(&["home"], "The first", || Box::new(activity::TopRow)).goes_on(),
     in_activity(&["end"], "The last", || Box::new(activity::BottomRow)).goes_on(),
     in_activity(&["enter"], "Open it", || Box::new(activity::OpenRow)),
+    in_events(&["up"], "Up", || Box::new(channel_events::PreviousEvent)).goes_on(),
+    in_events(&["down"], "Down", || Box::new(channel_events::NextEvent)).goes_on(),
+    in_events(&["home"], "The first", || {
+        Box::new(channel_events::FirstEvent)
+    })
+    .goes_on(),
+    in_events(&["end"], "The last", || Box::new(channel_events::LastEvent)).goes_on(),
+    in_events(&["enter"], "Open it", || {
+        Box::new(channel_events::OpenEvent)
+    }),
+    Key::new(
+        &["escape"],
+        "Back to the list",
+        channel_events::PAGE_CONTEXT,
+        || Box::new(channel_events::BackToEvents),
+    ),
+    in_month(&["left"], "The day before", || {
+        Box::new(day_grid::DayBefore)
+    })
+    .goes_on(),
+    in_month(&["right"], "The day after", || Box::new(day_grid::DayAfter)).goes_on(),
+    in_month(&["up"], "The week before", || {
+        Box::new(day_grid::WeekBefore)
+    })
+    .goes_on(),
+    in_month(&["down"], "The week after", || {
+        Box::new(day_grid::WeekAfter)
+    })
+    .goes_on(),
+    in_month(&["pageup"], "The month before", || {
+        Box::new(day_grid::MonthBefore)
+    })
+    .goes_on(),
+    in_month(&["pagedown"], "The month after", || {
+        Box::new(day_grid::MonthAfter)
+    })
+    .goes_on(),
+    in_month(&["home"], "The start of the week", || {
+        Box::new(day_grid::WeekStart)
+    })
+    .goes_on(),
+    in_month(&["end"], "The end of the week", || {
+        Box::new(day_grid::WeekEnd)
+    })
+    .goes_on(),
+    in_month(&["enter", "space"], "Pick the day", || {
+        Box::new(day_grid::PickDay)
+    }),
+    Key::new(
+        &["escape"],
+        "Put the month away",
+        day_grid::MONTH_CONTEXT,
+        || Box::new(day_grid::PutAway),
+    ),
     on_message(&["up"], "Up", || Box::new(message_row::RowUp)).goes_on(),
     on_message(&["down"], "Down", || Box::new(message_row::RowDown)).goes_on(),
     on_message(&["home"], "The first", || Box::new(message_row::FirstRow)).goes_on(),

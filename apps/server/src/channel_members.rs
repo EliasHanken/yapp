@@ -1,8 +1,11 @@
 //! Who is in a private channel (M1 slice 4c). Anyone in a private channel may add people
 //! from its workspace; the owner and admins (when in the channel) may remove them, and so
 //! may a temporary room's maker ([`crate::rooms`]); anyone may leave. While timed out you
-//! may only leave. Public channels include the whole workspace, and a direct-message
-//! conversation's people are fixed (another set of people is another conversation).
+//! may only leave. Someone who sees it by a role ([`crate::channel_access`]) is in it as long
+//! as they have that role: they don't add themselves by name, and being taken out by name
+//! doesn't end it. Nobody takes out someone above them. Public channels include the whole
+//! workspace, and a direct-message conversation's people are fixed (another set of people is
+//! another conversation).
 
 use sqlx::{PgConnection, PgPool};
 use uuid::Uuid;
@@ -47,7 +50,8 @@ pub async fn list(
 }
 
 /// Add `target` (a member of the channel's workspace) to the private `channel`. Adding
-/// someone already in it changes nothing. Returns the user whose view changed.
+/// someone already in it changes nothing. Yourself only if you manage channels: anyone else
+/// in it by a role would keep it when the role goes. Returns the user whose view changed.
 pub async fn add(
     pool: &PgPool,
     actor: UserId,
@@ -57,7 +61,13 @@ pub async fn add(
     let mut tx = pool.begin().await?;
     let workspace = private_channel(&mut tx, actor, channel).await?;
     // Being in the channel is enough, but not while timed out.
-    Standing::of(&mut tx, actor, workspace).await?.may_act()?;
+    let standing = Standing::of(&mut tx, actor, workspace).await?;
+    standing.may_act()?;
+    if target == actor && !standing.who().may(Power::ManageChannels) {
+        return Err(AppError::Conflict(
+            "you're in this channel already: someone else has to add you by name",
+        ));
+    }
     rooms::ensure_may_add(&mut tx, actor, channel, target).await?;
     // Share-lock the target's workspace membership until commit, so a concurrent removal
     // from the workspace either waits and then deletes this row too, or wins and makes
@@ -89,7 +99,8 @@ pub async fn add(
     Ok(target)
 }
 
-/// Remove `target` from the private `channel`, or leave it when `target` is `actor`.
+/// Remove `target` from the private `channel`, or leave it when `target` is `actor`. Someone
+/// a role still lets in stays, no longer by name too: the refusal says so.
 pub async fn remove(
     pool: &PgPool,
     actor: UserId,
@@ -102,7 +113,15 @@ pub async fn remove(
         match rooms::is_theirs(&mut tx, actor, channel).await? {
             true => Standing::of(&mut tx, actor, workspace).await?.may_act()?,
             false => {
-                standing::ensure_may(&mut tx, actor, workspace, Power::ManageChannels).await?;
+                let power = Power::ManageChannels;
+                let standing = standing::ensure_may(&mut tx, actor, workspace, power).await?;
+                // Or closing a channel to someone above you would take two steps, not none.
+                let level = standing::level_of(&mut tx, target, workspace).await?;
+                if standing.level().is_below(level) {
+                    return Err(AppError::Conflict(
+                        "they stand above you: someone as high as they are has to take them out",
+                    ));
+                }
             }
         }
     }
@@ -111,15 +130,32 @@ pub async fn remove(
         .bind(target.as_uuid())
         .execute(&mut *tx)
         .await?;
-    if done.rows_affected() == 0 {
+    let was_added = done.rows_affected() > 0;
+    // Only someone kept in: whoever else isn't there is as unknown as a wrong id.
+    if authz::can_read(&mut tx, target, channel).await? {
+        tx.commit().await?;
+        return Err(AppError::Conflict(match (target == actor, was_added) {
+            (true, false) => "a role of yours opens this channel: put it down to leave",
+            (true, true) => {
+                "you're no longer in it by name, but a role of yours opens this channel: put it \
+                 down to leave"
+            }
+            (false, false) => "a role of theirs opens this channel: take it from them instead",
+            (false, true) => {
+                "they're no longer in it by name, but a role of theirs opens this channel: take \
+                 it from them too"
+            }
+        }));
+    }
+    if !was_added {
         return Err(AppError::NotFound);
     }
     tx.commit().await?;
     Ok(target)
 }
 
-/// The workspace of `channel`, if it is a private channel `actor` is in; it stays until
-/// the transaction ends.
+/// The workspace of `channel`, if it is a private channel `actor` is in; it stays, and stays
+/// as open as it is, until the transaction ends.
 async fn private_channel(
     conn: &mut PgConnection,
     actor: UserId,
@@ -131,10 +167,14 @@ async fn private_channel(
     let found: Option<(Option<Uuid>, String)> =
         sqlx::query_as("SELECT workspace_id, kind FROM channels WHERE id = $1 FOR KEY SHARE")
             .bind(channel.as_uuid())
-            .fetch_optional(conn)
+            .fetch_optional(&mut *conn)
             .await?;
     // A temporary room may have ended since.
     let (workspace, kind) = found.ok_or(AppError::NotFound)?;
+    // Or the channel closed to them, while this waited for it.
+    if !authz::can_read(conn, actor, channel).await? {
+        return Err(AppError::NotFound);
+    }
     match (kind.as_str(), workspace) {
         ("private", Some(ws)) => Ok(WorkspaceId::from_uuid(ws)),
         ("public", _) => Err(AppError::InvalidRequest(

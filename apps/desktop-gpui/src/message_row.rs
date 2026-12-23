@@ -140,8 +140,11 @@ impl Shell {
         let link_cards = (!collapsed && !being_edited)
             .then(|| self.render_link_cards(&row, cx))
             .flatten();
-        // A poll's question is its card's heading.
-        let has_poll = poll.is_some();
+        let event = (!collapsed && !being_edited)
+            .then(|| self.render_event(&row, cx))
+            .flatten();
+        // A poll's question is its card's heading, and an event's name its.
+        let has_card = poll.is_some() || event.is_some();
         // A root's summary line, or under a reply also sent here, the way to its thread.
         let thread_summary = (in_channel && !collapsed)
             .then(|| {
@@ -183,7 +186,7 @@ impl Shell {
             .text_size(px(t.size.body))
             .line_height(relative(1.45))
             .when(
-                row.body.is_empty() || being_edited || collapsed || has_poll,
+                row.body.is_empty() || being_edited || collapsed || has_card,
                 |d| d.hidden(),
             )
             .children(rich_body)
@@ -334,6 +337,7 @@ impl Shell {
                             .children(components)
                             .children(answers)
                             .children(poll)
+                            .children(event)
                             .children(link_cards)
                             .children(reactions)
                             .children(quick_reactions)
@@ -366,9 +370,14 @@ impl Shell {
         }
     }
 
-    /// Someone you blocked: their message stays folded until you ask to see it.
+    /// Someone you blocked: their message stays folded until you ask to see it. An event
+    /// you answered is yours too, and isn't.
     pub(crate) fn is_collapsed(&self, row: &MessageView) -> bool {
-        self.client.is_blocked(row.author.id) && !self.shown_anyway.contains(&row.local_id)
+        let hidden = match &row.event {
+            Some(held) => self.client.event_is_hidden(held),
+            None => self.client.is_blocked(row.author.id),
+        };
+        hidden && !self.shown_anyway.contains(&row.local_id)
     }
 
     /// What `row` offers in `pane` (the hover bar, More and the keys alike).
@@ -387,7 +396,7 @@ impl Shell {
                 && !collapsed
                 && !self.fixture
                 && crate::thread_summary::can_start_thread(row, self.client.server_has_threads()),
-            edit: can_edit(row, me),
+            edit: can_edit(row, me, self.may_change_words()),
             delete: self.may_delete(row),
             // Yours or one you may delete, as the server has it.
             only_links: !collapsed

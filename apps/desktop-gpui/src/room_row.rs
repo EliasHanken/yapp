@@ -10,7 +10,7 @@ use gpui::{
     StatefulInteractiveElement as _, Styled as _, Subscription, WeakEntity, Window, div,
     prelude::FluentBuilder as _, px,
 };
-use yapp_domain::{ChannelId, UserId};
+use yapp_domain::{ChannelId, ChannelUse, UserId};
 use yapp_protocol::http::VoiceStateDto;
 use yapp_protocol::share::ShareKind;
 
@@ -93,12 +93,21 @@ pub(crate) fn join_word(room: ChannelId, mine: Option<ChannelId>) -> &'static st
     }
 }
 
+/// Said where Join would be in a room you see and may not join.
+pub(crate) const ONLY_SOME_JOIN: &str = "Only some roles may join here";
+
 impl Shell {
-    /// Whether `room` has people you could join from here: not one you're in already.
-    pub(crate) fn joinable(&self, room: ChannelId) -> bool {
+    /// Whether `room` has people in it and you aren't one of them here.
+    pub(crate) fn goes_on_without_you(&self, room: ChannelId) -> bool {
         !self.fixture
             && self.client.voice_here() != Some(room)
             && !self.client.voice_in(room).is_empty()
+    }
+
+    /// Whether `room` has people you could join from here: not one you're in already, nor
+    /// one only others may join.
+    pub(crate) fn joinable(&self, room: ChannelId) -> bool {
+        self.goes_on_without_you(room) && self.client.may_use(room, ChannelUse::Join)
     }
 
     pub(crate) fn name_in_call(&self, user: UserId) -> String {
@@ -245,7 +254,7 @@ impl Shell {
 
     /// Whether resting on `room` shows its card.
     pub(crate) fn has_room_card(&self, room: ChannelId) -> bool {
-        self.joinable(room)
+        self.goes_on_without_you(room)
     }
 
     /// Whether something is open that a card would cover, as one is drawn over
@@ -268,8 +277,10 @@ impl Shell {
             || self.channel_menu.target().is_some()
             || self.person_menu.target().is_some()
             || self.workspace_menu.target().is_some()
+            || self.channel_list.menu_open()
             || self.row_menu.is_some()
             || self.poll_menu.is_some()
+            || self.event_menu_open()
             || !self.client.incoming_calls().is_empty()
     }
 
@@ -288,7 +299,7 @@ impl Shell {
 /// pointer is on either.
 pub(crate) const ROOM: &str = "voice-room";
 
-/// Who's in a room and what they share, with Join and Join muted.
+/// Who's in a room and what they share, with Join and Join muted if you may.
 struct RoomCard {
     shell: WeakEntity<Shell>,
     room: ChannelId,
@@ -339,7 +350,7 @@ impl Render for RoomCard {
         let shell = shell.read(cx);
         self.closed |= shell.card_would_cover(cx);
         // Or they left, or you joined, while it was open.
-        if self.closed || !shell.joinable(room) {
+        if self.closed || !shell.goes_on_without_you(room) {
             return div().into_any_element();
         }
         let people = shell.client.voice_in(room);
@@ -353,6 +364,7 @@ impl Render for RoomCard {
             .collect();
         let title = shell.call_name(room);
         let line = |text: String| div().text_size(px(t.size.small)).child(text);
+        let may_join = shell.joinable(room);
         let join = primary_button("card-join", word, true, &t)
             .debug_selector(|| "card-join".to_owned())
             .on_click(cx.listener(|this, click, _, cx| this.clicked(false, click, cx)));
@@ -385,13 +397,14 @@ impl Render for RoomCard {
             )
             .child(line(who(&names)))
             .children(sharing(&sharers).map(line))
-            .child(
-                div()
+            .child(match may_join {
+                true => div()
                     .flex()
                     .gap(Theme::space(2))
                     .child(self.join.watch(join))
                     .child(self.join_muted.watch(join_muted)),
-            )
+                false => line(ONLY_SOME_JOIN.to_owned()).text_color(t.colors.muted),
+            })
             .into_any_element()
     }
 }

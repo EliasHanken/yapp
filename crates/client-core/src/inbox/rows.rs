@@ -4,6 +4,7 @@ use std::sync::Arc;
 
 use time::OffsetDateTime;
 use yapp_domain::{ChannelId, MessageId, Seq, UserId, WorkspaceId};
+use yapp_protocol::channel_events::EventDto;
 use yapp_protocol::http::UserDto;
 use yapp_protocol::inbox::InboxItemDto;
 use yapp_protocol::reminders::ReminderDto;
@@ -55,10 +56,13 @@ pub struct InboxRow {
 }
 
 impl InboxRow {
-    /// Whether Done fails without a connection, changing nothing: clearing a reminder
-    /// does.
+    /// Whether Done fails without a connection, changing nothing: clearing a reminder, of a
+    /// message or an event, does.
     pub fn done_needs_connection(&self) -> bool {
-        matches!(self.about, InboxAbout::Reminder { .. })
+        matches!(
+            self.about,
+            InboxAbout::Reminder { .. } | InboxAbout::Event { .. }
+        )
     }
 
     /// Which row it is, the same while it's in the list: keep the selection by it.
@@ -66,6 +70,7 @@ impl InboxRow {
         match &self.about {
             InboxAbout::Message(item) => InboxKey::Message(item.message.id),
             InboxAbout::Reminder { reminder, .. } => InboxKey::Message(reminder.message.id),
+            InboxAbout::Event { event, .. } => InboxKey::Event(event.message_id),
             InboxAbout::Conversation { channel, .. } => InboxKey::Conversation(*channel),
             InboxAbout::MessageRequest { channel, .. } => InboxKey::MessageRequest(*channel),
             InboxAbout::FriendRequest { from } => InboxKey::FriendRequest(from.id),
@@ -82,6 +87,8 @@ pub enum InboxKey {
     /// A message: a mention, a reply or a due reminder. One row, however many of these
     /// it is.
     Message(MessageId),
+    /// An event about to start, or on: the one this message shows.
+    Event(MessageId),
     Conversation(ChannelId),
     MessageRequest(ChannelId),
     FriendRequest(UserId),
@@ -106,11 +113,18 @@ pub enum InboxUndo {
 /// What a row is about.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum InboxAbout {
-    /// Someone mentioned you or replied to you (`item.kind`).
+    /// Someone mentioned you or replied to you, or an event you had answered moved or is
+    /// off (`item.kind`).
     Message(Arc<InboxItemDto>),
     /// A reminder came due; `item` if its message also mentions you or replies to you.
     Reminder {
         reminder: Arc<ReminderDto>,
+        item: Option<Arc<InboxItemDto>>,
+    },
+    /// An event you answered starts soon, or is on; `item` if there's news of it too. Its
+    /// name is empty if you blocked whoever made it.
+    Event {
+        event: Arc<EventDto>,
         item: Option<Arc<InboxItemDto>>,
     },
     /// Unread messages in a one-to-one conversation.
