@@ -140,6 +140,8 @@ async fn server(pool: PgPool, lk: &LiveKitEnv) -> Ctx {
     let config = Config {
         media: Some(Arc::new(livekit.unwrap())),
         media_reconcile: Duration::from_secs(3),
+        // Nobody is in a call from before: the checks begin at once.
+        voice_reclaim: Duration::ZERO,
         ..Config::default()
     };
     Ctx::with_config(pool, config).await
