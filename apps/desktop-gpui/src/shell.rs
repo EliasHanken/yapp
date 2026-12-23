@@ -925,7 +925,11 @@ impl Shell {
     pub(crate) fn on_event(&mut self, ev: Option<ClientEvent>, cx: &mut Context<Self>) {
         match ev {
             // Keeping the peace (beta slice 5b): drawn from the client on each render.
-            Some(ClientEvent::PeaceChanged { .. }) => cx.notify(),
+            // An open Events page is given whether you may make one.
+            Some(ClientEvent::PeaceChanged { .. }) => {
+                self.show_events(cx);
+                cx.notify();
+            }
             Some(ClientEvent::LockdownSuggested {
                 workspace_id,
                 joins,

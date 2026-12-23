@@ -39,6 +39,7 @@ use yapp_protocol::channel_events::EventDto;
 use self::card::{Act, Around, CARD_WIDTH, OnAct};
 pub(crate) use self::form::EventForm;
 use self::form::{EventFormEvent, Place, Subject};
+use self::joining::way_in;
 use self::next_look::NextLook;
 pub(crate) use self::page::{
     BackToEvents, FirstEvent, JoinVoice, LIST_CONTEXT, LastEvent, NextEvent, OpenEvent,
@@ -55,6 +56,7 @@ use crate::theme::Theme;
 use crate::ui::icon_button::IconButton;
 use crate::ui::menu::{self, MenuEvent, MenuState};
 use crate::ui::row::Row;
+use crate::voice::prose_name;
 
 /// Where events stand in the shell.
 pub(crate) struct Events {
@@ -167,8 +169,8 @@ impl Shell {
             Some((w, channel))
         })?;
         Some(Listed {
-            place: format!("#{}, {}", channel.name, workspace.name),
-            voice: self.voice_place_of(&event),
+            place: format!("{}, {}", prose_name(channel), workspace.name),
+            voice: self.event_room_of(&event),
             event,
         })
     }
@@ -284,11 +286,12 @@ impl Shell {
 
     /// `channel` as the dialog shows it.
     fn place_of_event(&self, workspace: &WorkspaceView, channel: &ChannelSummary) -> Place {
-        let name = format!("#{}", channel.name);
+        let name = prose_name(channel);
         let voice = (workspace.channels.iter())
             .filter(|c| c.medium == ChannelMedium::Voice && self.client.room(c.id).is_none());
         Place {
             channel: channel.id,
+            sign: (channel.medium == ChannelMedium::Voice).then_some(Icon::Voice),
             full_name: match self.workspaces.len() {
                 1 => name.clone(),
                 _ => format!("{name}, {}", workspace.name),
@@ -421,7 +424,12 @@ impl Shell {
                     self.delete_row(&row, window, cx);
                 }
             }
-            Act::Join(room) => self.join_voice(room, cx),
+            Act::Join(room) => {
+                let (event, now) = (self.client.event_shown(&event), OffsetDateTime::now_utc());
+                if way_in(&event, now, &self.client).is_some_and(|way| way.room == room) {
+                    self.join_voice(room, cx);
+                }
+            }
             Act::ShowInChannel => {
                 self.select_channel(channel, cx);
                 self.focus_composer(window, cx);
@@ -522,7 +530,7 @@ impl Shell {
             t,
             tz: &self.tz,
             now,
-            voice: self.voice_place_of(&event),
+            voice: (self.event_room_of(&event)).map(|v| v.at(&event, now, &self.client)),
             busy: self.events.asking.contains(&event.message_id),
             named: true,
         };

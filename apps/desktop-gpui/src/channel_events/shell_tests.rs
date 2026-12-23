@@ -10,6 +10,7 @@ use yapp_domain::{ChannelId, ChannelMedium, ChannelUse, Role, WorkspaceId};
 use yapp_protocol::channel_events::{EventDto, EventReminderDto, MyEventDto};
 use yapp_protocol::http::{MessageDto, ReplyRef, UserDto};
 
+use super::card::Act;
 use super::form::{EventForm, EventFormEvent};
 use super::joining::Door;
 use super::testing::an_event;
@@ -67,10 +68,14 @@ impl Fx<'_> {
 
     /// One by Ada in the lounge that starts in `minutes`, which you're reminded of.
     fn gathers(&mut self, minutes: i64) -> EventDto {
+        self.gathers_in(Duration::minutes(minutes))
+    }
+
+    fn gathers_in(&mut self, left: Duration) -> EventDto {
         let now = OffsetDateTime::now_utc();
-        let mut event = an_event("Games", now + Duration::minutes(minutes));
+        let mut event = an_event("Games", now + left);
         event.in_voice = true;
-        event.message_seq = seq(minutes);
+        event.message_seq = seq(left.whole_minutes());
         event.mine = Some(MyEventDto {
             interested: true,
             voice_channel: Some(self.lounge),
@@ -81,6 +86,13 @@ impl Fx<'_> {
             ..MyEventDto::default()
         });
         self.arrives(event)
+    }
+
+    /// Long enough for a button that just came to have been seen.
+    fn seen(&mut self) {
+        let long = std::time::Duration::from_millis(500);
+        self.o.cx.executor().advance_clock(long);
+        self.o.cx.run_until_parked();
     }
 
     /// Where you were asked to be put in voice.
@@ -141,6 +153,15 @@ impl Fx<'_> {
 
     fn has(&mut self, role: &str, label: &str) -> bool {
         a11y_tree::tree(self.o.cx).has(role, label)
+    }
+}
+
+/// The button that said `said` on the notification of `event`.
+fn join_said(said: &'static str, event: &EventDto) -> Click {
+    Click::JoinEvent {
+        channel: event.channel_id,
+        message: event.message_id,
+        said,
     }
 }
 
@@ -370,7 +391,7 @@ fn from_the_page_you_pick_its_channel_the_last_open_one_first(cx: &mut TestAppCo
     let all = [
         "#ideas, Acme",
         "#general, Acme",
-        "#lounge, Acme",
+        "lounge, Acme",
         "#games, Club",
     ];
     assert_eq!(offered, all);
@@ -530,12 +551,16 @@ fn an_event_says_so_when_you_cant_join_its_room(cx: &mut TestAppContext) {
             mine.voice_channel = Some(studio.id);
         }
         s.workspaces[0].channels.push(studio.clone());
-        let before = s.voice_place_of(&event);
+        let place = |s: &mut Shell| {
+            let now = OffsetDateTime::now_utc();
+            s.event_room_of(&event).unwrap().at(&event, now, &s.client)
+        };
+        let before = place(s);
         let access = not_for_you(ChannelUse::Join);
         s.client.pretend_access(ws, studio.id, access);
-        [before, s.voice_place_of(&event)]
+        [before, place(s)]
     });
-    let place = place.map(|place| place.unwrap().name);
+    let place = place.map(|place| place.name);
     assert_eq!(place, ["Studio", "Studio, which only some roles may join"]);
 }
 
@@ -561,7 +586,11 @@ fn its_voice_channel_is_a_press_away_once_people_gather(cx: &mut TestAppContext)
     assert!(!f.has("Button", "Join lounge, Games"), "an hour before");
     let event = f.gathers(5);
     assert!(f.has("Button", "Join lounge, Games"));
-    f.click(format!("event-join-{}", event.message_id));
+    let join = format!("event-join-{}", event.message_id);
+    f.click(join.clone());
+    assert!(f.joined().is_empty(), "it only just turned up there");
+    f.seen();
+    f.click(join);
     assert_eq!(f.joined(), [f.lounge]);
     let lounge = f.lounge;
     room_row::tests::joined(&mut f.o, lounge);
@@ -585,15 +614,14 @@ fn one_whose_voice_channel_you_may_not_join_offers_no_way_in(cx: &mut TestAppCon
         "nor by its key, on a page open since"
     );
     f.o.shell(|s, _, cx| {
-        let click = Click::JoinEvent {
-            channel: event.channel_id,
-            message: event.message_id,
-        };
-        s.notification_clicked(click, cx);
+        s.notification_clicked(join_said("Join", &event), cx);
     });
     assert!(!f.has("Button", "Join lounge, Games"));
     assert!(f.joined().is_empty(), "nor from its notification");
-    let said = f.o.shell(|s, _, _| s.voice_place_of(&event).unwrap());
+    let said = f.o.shell(|s, _, _| {
+        let now = OffsetDateTime::now_utc();
+        s.event_room_of(&event).unwrap().at(&event, now, &s.client)
+    });
     assert_eq!((said.name.as_str(), said.door), ("lounge", Door::OnlySome));
     f.o.shell(|s, _, cx| {
         s.close_events();
@@ -608,12 +636,124 @@ fn one_whose_voice_channel_you_may_not_join_offers_no_way_in(cx: &mut TestAppCon
 fn one_in_a_voice_channel_you_cant_see_offers_no_way_in(cx: &mut TestAppContext) {
     let mut f = acme(cx, true);
     f.lounge = ChannelId::new();
-    f.gathers(5);
+    let event = f.gathers(5);
     assert!(f.has("Button", "Going, Games"), "its card is there");
     let tree = a11y_tree::tree(f.o.cx);
     let mut buttons = tree.with_role("Button").into_iter();
     let joins = |label: &str| label.starts_with("Join ") && label.ends_with(", Games");
     assert!(!buttons.any(|b| b.label.as_deref().is_some_and(joins)));
+    let click = join_said("Join", &event);
+    f.o.shell(|s, _, cx| s.notification_clicked(click, cx));
+    assert!(f.joined().is_empty(), "nor from its notification");
+}
+
+/// Its page is open from before people gather until they do.
+#[gpui::test]
+fn join_comes_to_an_open_page_when_its_time(cx: &mut TestAppContext) {
+    let mut f = acme(cx, true);
+    let left = Duration::minutes(11) + Duration::milliseconds(1500);
+    let event = f.gathers_in(left);
+    f.o.shell(|s, window, cx| s.open_events(window, cx));
+    f.o.cx.simulate_keystrokes("enter");
+    f.o.cx.run_until_parked();
+    let shown = f.has("Button", "Join lounge, Games");
+    let time = event.dates[0].starts_at - Duration::minutes(11);
+    let wait = time - OffsetDateTime::now_utc();
+    assert!(!shown || wait.is_negative(), "too early");
+    // The timer's clock is the test's, the event's is the computer's.
+    let wait: std::time::Duration = wait.try_into().unwrap_or_default();
+    std::thread::sleep(wait + std::time::Duration::from_millis(100));
+    (f.o.cx.executor()).advance_clock(std::time::Duration::from_secs(3));
+    f.o.cx.run_until_parked();
+    assert!(f.has("Button", "Join lounge, Games"));
+    f.o.cx.simulate_keystrokes("j");
+    assert_eq!(f.joined(), [f.lounge]);
+    f.o.cx.simulate_keystrokes("escape");
+    f.o.cx.run_until_parked();
+    assert!(f.has("Button", "Join lounge, Games"), "on its row too");
+}
+
+/// Activity is open while an event starts.
+#[gpui::test]
+fn a_row_in_activity_says_so_once_its_event_is_on(cx: &mut TestAppContext) {
+    let mut f = acme(cx, true);
+    let event = f.gathers_in(Duration::milliseconds(1500));
+    let client = f.o.shell(|s, _, _| s.client.clone());
+    f.o.rt
+        .block_on(client.pretend_inbox(Some(Vec::new())))
+        .unwrap();
+    f.o.shell(|s, window, cx| {
+        s.on_event(Some(ClientEvent::InboxChanged), cx);
+        s.open_activity(window, cx);
+    });
+    f.o.cx.run_until_parked();
+    let soon = f.has("Button", "Join: Coming up: Games");
+    let left = event.dates[0].starts_at - OffsetDateTime::now_utc();
+    assert!(soon || left.is_negative());
+    let wait: std::time::Duration = left.try_into().unwrap_or_default();
+    std::thread::sleep(wait + std::time::Duration::from_millis(50));
+    (f.o.cx.executor()).advance_clock(std::time::Duration::from_secs(3));
+    f.o.cx.run_until_parked();
+    assert!(f.has("Button", "Join: On now: Games"));
+}
+
+/// You're in a call elsewhere: joining takes you out of it, so it's said first.
+#[gpui::test]
+fn a_press_that_said_join_takes_nobody_out_of_a_call(cx: &mut TestAppContext) {
+    let mut f = acme(cx, true);
+    let event = f.gathers(5);
+    let elsewhere = f.general;
+    room_row::tests::joined(&mut f.o, elsewhere);
+    let press = |f: &mut Fx<'_>, said| {
+        let click = join_said(said, &event);
+        f.o.shell(|s, _, cx| s.notification_clicked(click, cx));
+        f.joined()
+    };
+    assert!(press(&mut f, "Join").is_empty(), "from before the call");
+    assert_eq!(press(&mut f, "Switch"), [f.lounge]);
+    f.o.shell(|s, window, cx| s.open_events(window, cx));
+    f.o.cx.run_until_parked();
+    assert!(f.has("Button", "Switch lounge, Games"), "what J does");
+    f.seen();
+    f.click("event-row-join-0".into());
+    assert_eq!(f.joined(), [f.lounge]);
+    assert!(!f.has("Heading", "Games"), "it's no press on the row");
+}
+
+/// The button was drawn before the door closed.
+#[gpui::test]
+fn the_way_in_is_asked_for_again_at_the_press(cx: &mut TestAppContext) {
+    let mut f = acme(cx, true);
+    let event = f.gathers(5);
+    let (ws, lounge, other) = (f.ws, f.lounge, f.general);
+    let press = |f: &mut Fx<'_>, room| {
+        let event = std::sync::Arc::new(event.clone());
+        f.o.shell(|s, window, cx| s.event_asks(event, Act::Join(room), window, cx));
+        f.joined()
+    };
+    assert_eq!(press(&mut f, lounge), [lounge]);
+    assert!(press(&mut f, other).is_empty(), "it isn't in there");
+    f.o.shell(|s, _, _| {
+        let access = not_for_you(ChannelUse::Join);
+        s.client.pretend_access(ws, lounge, access)
+    });
+    assert!(press(&mut f, lounge).is_empty());
+}
+
+#[gpui::test]
+fn new_event_leaves_an_open_page_with_a_timeout(cx: &mut TestAppContext) {
+    let mut f = acme(cx, true);
+    f.o.shell(|s, window, cx| s.open_events(window, cx));
+    assert!(f.has("Button", "New event"));
+    let (ws, channels) = (f.ws, [f.general, f.lounge]);
+    f.o.shell(|s, _, cx| {
+        for channel in channels {
+            s.client.pretend_timed_out(ws, channel);
+        }
+        s.on_event(Some(ClientEvent::PeaceChanged { workspace_id: ws }), cx);
+    });
+    f.o.cx.run_until_parked();
+    assert!(!f.has("Button", "New event"));
 }
 
 #[gpui::test]
@@ -643,6 +783,7 @@ fn j_joins_from_the_page_and_from_activity_once_a_press(cx: &mut TestAppContext)
     assert!(f.has("Button", "Join: Coming up: Games"));
     f.o.cx.simulate_keystrokes("home");
     assert_eq!(hold(&mut f), [f.lounge], "from Activity");
+    f.seen();
     f.click("activity-join-1".into());
     assert_eq!(f.joined(), [f.lounge], "and with the mouse");
 }
@@ -651,10 +792,7 @@ fn j_joins_from_the_page_and_from_activity_once_a_press(cx: &mut TestAppContext)
 fn join_on_a_notification_goes_to_voice_or_to_whats_become_of_it(cx: &mut TestAppContext) {
     let mut f = acme(cx, true);
     let press = |f: &mut Fx<'_>, event: &EventDto| {
-        let click = Click::JoinEvent {
-            channel: event.channel_id,
-            message: event.message_id,
-        };
+        let click = join_said("Join", event);
         f.o.shell(|s, _, cx| s.notification_clicked(click, cx));
         f.joined()
     };

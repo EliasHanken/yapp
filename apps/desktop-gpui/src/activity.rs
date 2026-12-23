@@ -463,7 +463,6 @@ impl Shell {
         )
     }
 
-    /// Redraw the page in `theme`.
     /// What its rows offer may have changed without the rows changing.
     pub(crate) fn redraw_activity(&self, cx: &mut Context<Self>) {
         if let Some(page) = self.activity_page() {
@@ -471,6 +470,7 @@ impl Shell {
         }
     }
 
+    /// Redraw the page in `theme`.
     pub(crate) fn retheme_activity(&self, cx: &mut Context<Self>) {
         if let Some(open) = &self.activity.open {
             let theme = self.theme;

@@ -8,6 +8,7 @@ use std::time::{Duration, Instant};
 
 use gpui::{Pixels, Point, SharedString};
 
+use crate::icons::Icon;
 use crate::popover::PopoverToggle;
 
 /// Letters typed within this of each other make one search ("mac" for "MacBook").
@@ -17,6 +18,8 @@ const TYPE_AHEAD: Duration = Duration::from_secs(1);
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DropdownOption {
     pub label: SharedString,
+    /// Drawn before the label.
+    pub sign: Option<Icon>,
     /// A second line under the label, such as why it can't be picked now.
     pub detail: Option<SharedString>,
     /// An option that can't be picked is shown, but skipped by the keys.
@@ -27,6 +30,7 @@ impl DropdownOption {
     pub fn new(label: impl Into<SharedString>) -> Self {
         DropdownOption {
             label: label.into(),
+            sign: None,
             detail: None,
             enabled: true,
         }
