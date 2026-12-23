@@ -837,7 +837,7 @@ async fn a_forward_names_its_channel_only_where_a_role_lets_nobody_new_in(pool: 
         let path = format!("/v1/channels/{to}/forwards");
         let r = c.ask(alice, Method::POST, &path, &body).await;
         assert!(r.status().is_success(), "{:?}", r.text().await);
-        r.text().await.unwrap().contains(&plans.to_string())
+        r.text().await.unwrap().contains("plans")
     };
     assert!(forwarded(notes).await, "alice alone reads both");
     // Someone sees the notes by a role that doesn't open the plans.
@@ -1030,7 +1030,7 @@ async fn the_list_of_readers_and_each_ones_own_answer_agree(pool: PgPool) {
     for (name, role) in [("ann", "admin"), ("mira", "moderator"), ("kim", "member")] {
         people.push(c.joined(name, c.s.ws_a, role).await);
     }
-    people.push((c.s.carol, c.login("carol").await));
+    let stranger = c.login("carol").await;
     assert_eq!(c.give(alice, people[4].0, crew.raids).await, DONE);
     crew.bob_gets(crew.raids).await;
     let ban = format!("/v1/channels/{plans}/bans/{}", crew.bob_id);
@@ -1052,5 +1052,6 @@ async fn the_list_of_readers_and_each_ones_own_answer_agree(pool: PgPool) {
             let listed = c.mine(token, channel).await.is_some();
             assert_eq!(listed, c.reads(token, channel).await, "{id}");
         }
+        assert!(!c.reads(&stranger, channel).await);
     }
 }
