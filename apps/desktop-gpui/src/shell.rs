@@ -977,7 +977,8 @@ impl Shell {
             // Summary lines' dots and the Threads count are read while rendering.
             Some(ClientEvent::ThreadFollowsChanged) => self.follows_changed(cx),
             // Names and pictures on messages come from the cache: re-read what's shown.
-            Some(ClientEvent::UserChanged { .. }) => {
+            Some(ClientEvent::UserChanged { user_id }) => {
+                self.card_may_have_changed(Some(user_id), cx);
                 self.channel_members.forget();
                 self.workspace_apps.forget();
                 self.refresh_list();
@@ -985,8 +986,12 @@ impl Shell {
             // Statuses are read while rendering (the open panel redraws with us); yours
             // going Do Not Disturb silences a ring.
             Some(ClientEvent::PresenceChanged) => self.sounds.status_changed(&self.client),
-            // Whose messages are hidden is read while rendering.
-            Some(ClientEvent::BlocksChanged) => self.mind_what_is_heard(cx),
+            // Whose messages are hidden is read while rendering. An open card shows less, or
+            // more, of someone.
+            Some(ClientEvent::BlocksChanged) => {
+                self.card_may_have_changed(None, cx);
+                self.mind_what_is_heard(cx);
+            }
             // The Members button's count is read while rendering; an open Members
             // panel fetches its reports again.
             Some(ClientEvent::ReportsChanged { workspace_id }) => {
@@ -1125,6 +1130,7 @@ impl Shell {
                     self.follow_connection(cx);
                     self.follows_changed(cx);
                     self.activity_changed(cx);
+                    self.card_may_have_changed(None, cx);
                 }
                 // Who can read a channel may have changed with it, and roles.
                 self.channel_members.forget();
