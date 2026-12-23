@@ -288,3 +288,66 @@ fn letting_back_in_that_fails_says_so(cx: &mut TestAppContext) {
     assert_eq!(o.toast(), "Bob can read #plans again");
     assert!(a11y_tree::tree(o.cx).has("Button", "Undo"));
 }
+
+/// Up through the open menu to `label`, then Return.
+fn choose_by_key(o: &mut Opened<'_>, label: &str) {
+    let tree = a11y_tree::tree(o.cx);
+    let items = tree.with_role("MenuItem");
+    let at = (items.iter()).position(|n| n.label.as_deref() == Some(label));
+    let ups = items.len() - at.unwrap_or_else(|| panic!("no {label}"));
+    for _ in 0..ups {
+        o.cx.simulate_keystrokes("up");
+    }
+    o.cx.simulate_keystrokes("enter");
+    o.cx.run_until_parked();
+}
+
+/// By keyboard nothing is pressed beside the card, which closes it for the mouse: what
+/// opens from its More menu closes it all the same, and gives the keys to the message box.
+#[gpui::test]
+fn what_opens_from_a_cards_menu_by_keyboard_closes_the_card(cx: &mut TestAppContext) {
+    cx.update(crate::ui::menu::bind_keys);
+    let (mut o, list) = in_plans(cx);
+    let plans = list.workspaces[1].channels[1].id;
+    let bob = above_bob(&mut o, &list, Role::Moderator, true);
+    let shell = o.shell.clone();
+    let cases = [
+        ("Keep out of #plans…", "Dialog", "Keep Bob out of #plans"),
+        (
+            "Change how long…",
+            "Dialog",
+            "How long Bob is kept out of #plans",
+        ),
+        ("Block", "AlertDialog", "Block Bob?"),
+    ];
+    for (label, role, title) in cases {
+        let bans = match label {
+            "Change how long…" => vec![known::tests::a_ban(&bob, None)],
+            _ => Vec::new(),
+        };
+        (o.cx).update(|window, cx| {
+            shell.update(cx, |s, cx| {
+                s.focus_composer(window, cx);
+                let (author, at) = (crate::profile_card::Opener::Author, Default::default());
+                s.open_profile_card(bob.clone(), author, at, window, cx);
+                s.open_card_more(bob.clone(), at, window, cx);
+                let number = s.kept_out_here.ask(plans);
+                s.kept_out_here.arrived(number, bans);
+                let levels = &[(bob.id, Level::Member)];
+                s.member_roles
+                    .arrived_for_tests(list.workspaces[1].id, levels);
+            })
+        });
+        o.cx.run_until_parked();
+        choose_by_key(&mut o, label);
+        let card = (o.cx).update(|_, cx| shell.read(cx).profile_card.is_open());
+        assert!(!card, "{label}: the card is still open");
+        let tree = a11y_tree::tree(o.cx);
+        assert_eq!(tree.one(role).label.as_deref(), Some(title));
+        assert!(!o.writing());
+        o.cx.simulate_keystrokes("escape");
+        o.cx.run_until_parked();
+        assert!(!o.says(title), "{label}: Escape closes it");
+        assert!(o.writing(), "{label}: the keys go to the message box");
+    }
+}

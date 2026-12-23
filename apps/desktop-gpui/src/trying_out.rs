@@ -4,6 +4,7 @@
 //! ([`yapp_client_core::ClientHandle::try_out`]).
 
 use gpui::{AnyElement, Context, StatefulInteractiveElement as _, Window};
+use yapp_client_core::TRYING_OUT;
 use yapp_domain::{ChannelId, Standing, WorkspaceId};
 
 use crate::composer::ComposeTarget;
@@ -61,8 +62,7 @@ impl Shell {
             return;
         };
         self.client.stop_trying_out();
-        self.drop_problem_in(ComposeTarget::Channel);
-        self.drop_problem_in(ComposeTarget::Thread);
+        self.forget_refusals();
         self.reload_workspaces();
         if let Some(channel) = tried.channel
             && self.channel != Some(channel)
@@ -88,7 +88,19 @@ impl Shell {
         if gone {
             self.trying_out = None;
             self.client.stop_trying_out();
+            self.forget_refusals();
             self.reload_workspaces();
+        }
+    }
+
+    /// It's over: what was said of things refused meanwhile goes, under the message boxes
+    /// and at the top. What else is said at the top stays.
+    fn forget_refusals(&mut self) {
+        self.drop_problem_in(ComposeTarget::Channel);
+        self.drop_problem_in(ComposeTarget::Thread);
+        let share = &mut self.your_share.note;
+        for note in [share, &mut self.your_camera.note, &mut self.terminals.note] {
+            note.take_if(|said| said.contains(TRYING_OUT));
         }
     }
 
@@ -134,6 +146,7 @@ mod tests {
     use std::rc::Rc;
 
     use gpui::{Entity, TestAppContext, VisualTestContext};
+    use yapp_client_core::call::{CameraError, ShareError};
     use yapp_domain::{ChannelKind, ChannelMedium, PasskeyId, Role, Seq};
     use yapp_protocol::http::{ChannelDto, ListWorkspacesResponse, WorkspaceDto};
     use yapp_protocol::passkeys::PasskeyDto;
@@ -306,6 +319,36 @@ mod tests {
         });
         opened.cx.run_until_parked();
         assert_eq!(now(&mut opened).1, None);
+    }
+
+    /// What was refused meanwhile is said at the top until it's over; what else is said
+    /// there stays.
+    #[gpui::test]
+    fn what_was_refused_is_forgotten_when_its_over(cx: &mut TestAppContext) {
+        let mut opened = opened(cx);
+        let shell = opened.shell.clone();
+        let mut notes = |refused: bool| {
+            opened.try_a_helper();
+            opened.cx.update(|window, cx| {
+                shell.update(cx, |s, cx| {
+                    let (share, camera) = match refused {
+                        true => (ShareError::TryingOut, CameraError::TryingOut),
+                        false => (ShareError::Busy, CameraError::Busy),
+                    };
+                    s.your_share.note = crate::share::start_error(&share);
+                    s.your_camera.note = crate::camera::start_error(&camera);
+                    match refused {
+                        true => assert!(s.no_terminal_while_trying_out()),
+                        false => s.terminals.note = Some("Couldn't open a terminal.".into()),
+                    }
+                    s.stop_trying_out(window, cx);
+                    let (share, camera) = (&s.your_share.note, &s.your_camera.note);
+                    [share, camera, &s.terminals.note].map(Option::is_some)
+                })
+            })
+        };
+        assert_eq!(notes(true), [false; 3]);
+        assert_eq!(notes(false), [true; 3]);
     }
 
     /// From one opened during it, with its own unsaved changes.

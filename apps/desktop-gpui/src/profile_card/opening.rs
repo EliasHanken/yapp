@@ -225,6 +225,19 @@ impl Shell {
         cx.notify();
     }
 
+    /// A question or a dialog opens over the window: the card closes, as a press beside it
+    /// would have done, and keys that were in it go back to where you were.
+    pub(crate) fn card_gives_way(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(card) = self.profile_card.take() else {
+            return;
+        };
+        self.profile_card.reopen.closed();
+        if card.focus.contains_focused(window, cx) {
+            self.focus_where_you_were(window, cx);
+        }
+        cx.notify();
+    }
+
     fn fetch_profile(&mut self, user: UserDto, cx: &mut Context<Self>) {
         let client = self.client.clone();
         let job = self.rt.spawn(async move { client.profile(user.id).await });

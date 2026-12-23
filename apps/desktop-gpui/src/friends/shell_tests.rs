@@ -5,7 +5,7 @@
 
 use std::rc::Rc;
 
-use gpui::{Entity, TestAppContext, VisualTestContext};
+use gpui::{Entity, Focusable as _, TestAppContext, VisualTestContext};
 use yapp_domain::ChannelId;
 
 use super::tests::{incoming, lists, person};
@@ -242,6 +242,33 @@ fn a_friends_card_says_so_and_its_more_menu_offers_remove(cx: &mut TestAppContex
         .filter_map(|n| n.label.clone())
         .collect();
     assert!(items.contains(&"Remove friend".to_owned()), "{items:?}");
+}
+
+/// From the card's More menu by keyboard: the question takes the card's place, and the
+/// keys go to the message box, not back to a card that's gone.
+#[gpui::test]
+fn asking_to_remove_a_friend_closes_their_card(cx: &mut TestAppContext) {
+    let mut o = open(cx);
+    let mira = mira(&mut o);
+    let shell = o.shell.clone();
+    o.cx.update(|window, cx| {
+        shell.update(cx, |s, cx| {
+            s.channel = Some(ChannelId::new());
+            let (author, at) = (crate::profile_card::Opener::Author, Default::default());
+            s.open_profile_card(mira.clone(), author, at, window, cx);
+            s.friend_action(FriendAction::Remove, mira, window, cx)
+        })
+    });
+    o.cx.run_until_parked();
+    let tree = a11y_tree::tree(o.cx);
+    tree.labelled("Remove Mira as a friend?");
+    assert!(!o.cx.update(|_, cx| shell.read(cx).profile_card.is_open()));
+    o.cx.simulate_keystrokes("escape");
+    let writing = o.cx.update(|window, cx| {
+        let input = shell.read(cx).composer.input.clone();
+        input.focus_handle(cx).is_focused(window)
+    });
+    assert!(writing);
 }
 
 #[gpui::test]

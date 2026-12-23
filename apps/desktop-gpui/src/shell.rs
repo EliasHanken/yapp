@@ -1528,12 +1528,16 @@ impl Shell {
         {
             self.keep_add_friend_answer(dialog, cx);
         }
-        // Back to the page you were on, or the composer you were writing in.
+        self.focus_where_you_were(window, cx);
+        self.mark_seen_if_watching(cx);
+        cx.notify();
+    }
+
+    /// The keys go back to the page you were on, or the composer you were writing in.
+    pub(crate) fn focus_where_you_were(&self, window: &mut Window, cx: &mut Context<Self>) {
         if !self.focus_page(window, cx) {
             self.focus_composer_of(self.writing_in, window, cx);
         }
-        self.mark_seen_if_watching(cx);
-        cx.notify();
     }
 
     /// Take the open modal away without closing it, for [`Self::bring_modal_back`].
@@ -1548,6 +1552,7 @@ impl Shell {
         cx: &mut Context<Self>,
     ) {
         self.modal = Some(modal);
+        self.card_gives_way(window, cx);
         if let Some(run) = self.run_panel() {
             run.update(cx, |run, cx| run.came_back(window, cx));
         }
@@ -1563,6 +1568,7 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.card_gives_way(window, cx);
         window.focus(&view.focus_handle(cx), cx);
         self.modal = Some(Modal {
             kind,
