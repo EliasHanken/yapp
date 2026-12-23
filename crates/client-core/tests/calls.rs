@@ -551,6 +551,12 @@ async fn mute_deafen_and_push_to_talk_act_on_the_call_without_reconnecting(pool:
     alice.set_self_mute(false).await.unwrap();
     assert!(eventually(T, now(OPEN)).await);
 
+    alice.set_self_mute(true).await.unwrap();
+    alice.set_self_deaf(true).await.unwrap();
+    assert!(eventually(T, now(deaf)).await);
+    alice.unmute_and_undeafen().await.unwrap();
+    assert!(eventually(T, now(OPEN)).await, "both back at once");
+
     alice.set_voice_input(VoiceInput::PushToTalk).await.unwrap();
     assert!(
         eventually(T, now(MUTED)).await,

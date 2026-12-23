@@ -27,6 +27,7 @@ use crate::theme::Theme;
 use crate::tone;
 use crate::ui::focus::reachable;
 use crate::ui::icon_button::IconButton;
+use crate::ui::look::Look;
 use crate::ui::menu::{self, Menu, MenuEvent, MenuItem};
 
 /// The widest a poll card gets, so its bars read as a chart.
@@ -384,7 +385,7 @@ impl Shell {
                     Icon::More,
                     "Poll options",
                 )
-                .toggled(open)
+                .look(Look::open(open))
                 .build(&t)
                 .on_click(cx.listener(move |this, _, window, cx| {
                     this.poll_menu = match this.poll_menu {

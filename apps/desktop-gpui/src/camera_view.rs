@@ -14,9 +14,10 @@ use yapp_client_core::call::{CallState, CameraError, CameraView, YourCamera};
 use yapp_domain::{ChannelUse, UserId};
 use yapp_protocol::http::{UserDto, VoiceStateDto};
 
+use crate::call_button;
 use crate::camera::{
-    CameraAction, CameraButton, bar_camera_button, camera_button, camera_name, camera_shown,
-    camera_view, draws_camera, previews_first, start_error,
+    CameraAction, camera_button, camera_name, camera_shown, camera_view, draws_camera,
+    previews_first, start_error,
 };
 use crate::camera_dialog::{CameraDialog, CameraDialogEvent};
 use crate::icons::{Icon, icon};
@@ -26,7 +27,7 @@ use crate::shell::{ModalKind, Shell};
 use crate::stage::TileSize;
 use crate::theme::Theme;
 use crate::ui::focus::reachable;
-use crate::ui::icon_button::{IconButton, icon_button};
+use crate::ui::icon_button::icon_button;
 use crate::voice::mute_mark;
 use crate::watching::{Drawn, your_preview};
 
@@ -259,9 +260,11 @@ impl Shell {
         self.stop_camera(cx);
     }
 
-    fn stage_camera_button(&self) -> Option<CameraButton> {
+    /// What pressing the camera button does now, where there is one (see
+    /// [`camera_button`]): `shown` is whether this app offers a camera at all.
+    pub(crate) fn camera_action(&self, shown: bool) -> Option<CameraAction> {
         camera_button(
-            camera_shown(),
+            shown,
             self.client.camera_available(),
             self.client.call_state() == CallState::Connected
                 && self.client.may_here(ChannelUse::Camera),
@@ -269,16 +272,18 @@ impl Shell {
         )
     }
 
-    /// The stage's camera button, where there is one (see [`camera_button`]).
+    /// The camera button for `id`'s place, where there is one.
+    fn camera_button_in(&self, id: &'static str, cx: &mut Context<Self>) -> Option<Stateful<Div>> {
+        let action = self.camera_action(camera_shown())?;
+        let button = call_button::camera(&self.client.camera()).build(id, None, &self.theme);
+        Some(button.on_click(
+            cx.listener(move |this, _, window, cx| this.press_camera(action, window, cx)),
+        ))
+    }
+
+    /// The stage's camera button.
     pub(crate) fn render_camera_button(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let button = self.stage_camera_button()?;
-        let action = button.action;
-        let element = IconButton::new("stage-camera", button.icon, button.label)
-            .toggled(button.pressed)
-            .build(&self.theme)
-            .on_click(
-                cx.listener(move |this, _, window, cx| this.press_camera(action, window, cx)),
-            );
+        let button = self.camera_button_in("stage-camera", cx)?;
         let more = self.camera_offered().then(|| {
             icon_button(
                 "stage-camera-more",
@@ -292,24 +297,16 @@ impl Shell {
             div()
                 .flex()
                 .items_center()
-                .child(element)
+                .child(button)
                 .children(more)
                 .into_any_element(),
         )
     }
 
     /// On the voice bar throughout your call, wherever you are in the app: turns your
-    /// camera on and off (see [`bar_camera_button`]).
+    /// camera on and off.
     pub(crate) fn render_voice_bar_camera(&self, cx: &mut Context<Self>) -> Option<Stateful<Div>> {
-        let (action, icon, label) =
-            bar_camera_button(self.stage_camera_button(), &self.client.camera())?;
-        Some(
-            IconButton::new("voice-bar-camera", icon, label)
-                .build(&self.theme)
-                .on_click(
-                    cx.listener(move |this, _, window, cx| this.press_camera(action, window, cx)),
-                ),
-        )
+        self.camera_button_in("voice-bar-camera", cx)
     }
 
     /// Why your camera stopped or couldn't start, at the top of the main area until you
@@ -366,6 +363,10 @@ impl Shell {
                 .into_any_element(),
         };
         let mark = mute_mark(state);
+        let mark_ink = match user == self.client.user_id() {
+            true => c.danger,
+            false => c.muted,
+        };
         let [menu_for, for_keys] = [person.clone(), person.clone()];
         let tile = div()
             .id(SharedString::from(format!("camera-{user}")))
@@ -409,7 +410,7 @@ impl Shell {
                     .text_size(px(t.size.caption))
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(c.text)
-                    .children(mark.map(|m| icon(m, 12.0, c.muted)))
+                    .children(mark.map(|m| icon(m, 12.0, mark_ink)))
                     .children(self.volume_sign("camera", user, 12.0))
                     .child(div().min_w_0().truncate().child(person.display_name)),
             );

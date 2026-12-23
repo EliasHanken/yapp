@@ -39,6 +39,7 @@ use crate::ui::avatar::AvatarSize;
 use crate::ui::button;
 use crate::ui::empty_state::empty_state;
 use crate::ui::icon_button::IconButton;
+use crate::ui::look::Look;
 use crate::ui::menu::{MenuEvent, MenuState};
 use crate::ui::pill;
 use crate::ui::problem::problem;
@@ -601,7 +602,7 @@ impl EventsPage {
         }
         let t = self.theme;
         let button = IconButton::new("event-inside-more", Icon::More, "Event options")
-            .toggled(self.menu_open)
+            .look(Look::open(self.menu_open))
             .build(&t)
             .debug_selector(|| "event-inside-more".to_owned())
             .on_click(cx.listener(|this, _, window, cx| {

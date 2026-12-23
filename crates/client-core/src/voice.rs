@@ -308,6 +308,19 @@ impl ClientHandle {
         self.change_choice(|c| VoiceChoice { self_deaf, ..c }).await
     }
 
+    /// Hear the call and be heard again, both in one: neither comes back alone. Refused
+    /// like unmuting, with the reason, while [`Self::microphone_held_back`].
+    pub async fn unmute_and_undeafen(&self) -> Result<(), ClientError> {
+        if let Some(why) = self.microphone_held_back() {
+            return Err(why.refusal());
+        }
+        self.change_choice(|_| VoiceChoice {
+            self_mute: false,
+            self_deaf: false,
+        })
+        .await
+    }
+
     /// Change your choice (the latest one made), and tell the server if you hold a
     /// seat. Going quieter (muting, deafening) acts on the call at once and stays even
     /// if the server can't be told ([`Self::voice_out_of_step`] says so); going louder

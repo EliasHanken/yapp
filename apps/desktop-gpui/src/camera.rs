@@ -15,7 +15,6 @@ use yapp_client_core::call::{
 use yapp_domain::UserId;
 use yapp_protocol::http::VoiceStateDto;
 
-use crate::icons::Icon;
 use crate::lifecycle::PutAway;
 use crate::watching::SHARE_TILE_WIDTH;
 
@@ -63,78 +62,22 @@ pub(crate) enum CameraAction {
     TurnOff,
 }
 
-/// The stage's camera button. Like mute and deafen it keeps its name, its icon is crossed
-/// out while people don't see you, and it's pressed while the camera is on.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct CameraButton {
-    pub action: CameraAction,
-    pub icon: Icon,
-    pub pressed: bool,
-    pub label: &'static str,
-}
-
-/// The camera button, if there is one: in builds that show it (`shown`), where this app
-/// and server carry a camera (`available`), and while the call is `connected` or there
-/// is a camera to turn off.
+/// What pressing the camera button does, if there is one (how it looks:
+/// `call_button.rs`): in builds that show it (`shown`), where this app and server carry a
+/// camera (`available`) and while the call is `connected`. A camera that isn't off can be
+/// turned off whatever the rest is.
 pub(crate) fn camera_button(
     shown: bool,
     available: bool,
     connected: bool,
     camera: &YourCamera,
-) -> Option<CameraButton> {
-    if !(shown && available) {
-        return None;
-    }
-    let (action, icon, pressed, label) = match camera {
-        YourCamera::On => (CameraAction::TurnOff, Icon::Camera, true, "Camera"),
-        YourCamera::Starting => (
-            CameraAction::TurnOff,
-            Icon::Camera,
-            true,
-            "Camera (starting…)",
-        ),
-        // Others don't see you any more, but its light may still be on.
-        YourCamera::Stopping => (
-            CameraAction::TurnOff,
-            Icon::CameraOff,
-            false,
-            "Camera (turning off…)",
-        ),
-        YourCamera::Off | YourCamera::Stopped(_) if connected => {
-            (CameraAction::TurnOn, Icon::CameraOff, false, "Camera")
-        }
-        YourCamera::Off | YourCamera::Stopped(_) => return None,
-    };
-    Some(CameraButton {
-        action,
-        icon,
-        pressed,
-        label,
-    })
-}
-
-/// The voice bar's camera button, there throughout your call so that it's found again where
-/// it was left: what it does, its icon and its name. `stage` is the stage's button. A camera
-/// that isn't off can be turned off here even while the stage has none.
-pub(crate) fn bar_camera_button(
-    stage: Option<CameraButton>,
-    camera: &YourCamera,
-) -> Option<(CameraAction, Icon, &'static str)> {
-    let (action, icon, label) = match camera {
-        YourCamera::On | YourCamera::Starting => {
-            (CameraAction::TurnOff, Icon::Camera, "Turn off camera")
-        }
-        YourCamera::Stopping => (
-            CameraAction::TurnOff,
-            Icon::CameraOff,
-            "Your camera is turning off…",
-        ),
+) -> Option<CameraAction> {
+    match camera {
+        YourCamera::On | YourCamera::Starting | YourCamera::Stopping => Some(CameraAction::TurnOff),
         YourCamera::Off | YourCamera::Stopped(_) => {
-            stage?;
-            (CameraAction::TurnOn, Icon::CameraOff, "Turn on camera")
+            (shown && available && connected).then_some(CameraAction::TurnOn)
         }
-    };
-    Some((action, icon, label))
+    }
 }
 
 /// What to tell you when your camera went from `before` to `now`: why it stopped, or why
@@ -355,80 +298,36 @@ mod tests {
     }
 
     #[test]
-    fn the_button_turns_the_camera_on_and_off_and_keeps_its_name() {
-        let off = camera_button(true, true, true, &YourCamera::Off).expect("a button");
+    fn the_button_turns_the_camera_on_and_off() {
+        let does = |camera: &YourCamera| camera_button(true, true, true, camera);
+        assert_eq!(does(&YourCamera::Off), Some(CameraAction::TurnOn));
+        assert_eq!(does(&ON), Some(CameraAction::TurnOff));
         assert_eq!(
-            off,
-            CameraButton {
-                action: CameraAction::TurnOn,
-                icon: Icon::CameraOff,
-                pressed: false,
-                label: "Camera",
-            }
-        );
-        let on = camera_button(true, true, true, &ON).expect("a button");
-        assert_eq!(
-            (on.action, on.icon, on.pressed, on.label),
-            (CameraAction::TurnOff, Icon::Camera, true, "Camera")
-        );
-        let starting = camera_button(true, true, true, &YourCamera::Starting).expect("a button");
-        assert_eq!(
-            (starting.action, starting.pressed, starting.label),
-            (CameraAction::TurnOff, true, "Camera (starting…)"),
+            does(&YourCamera::Starting),
+            Some(CameraAction::TurnOff),
             "pressing it again calls it off"
         );
-        let stopped = YourCamera::Stopped(CameraStop::Full);
         assert_eq!(
-            camera_button(true, true, true, &stopped).map(|b| b.action),
+            does(&YourCamera::Stopped(CameraStop::Full)),
             Some(CameraAction::TurnOn),
             "stopped is off"
         );
     }
 
     #[test]
-    fn the_voice_bars_button_stays_when_the_camera_goes_off() {
-        let bar = |connected, camera: &YourCamera| {
-            bar_camera_button(camera_button(true, true, connected, camera), camera)
-        };
-        let off = Some((CameraAction::TurnOn, Icon::CameraOff, "Turn on camera"));
-        assert_eq!(bar(true, &YourCamera::Off), off);
-        assert_eq!(bar(true, &YourCamera::Stopped(CameraStop::You)), off);
-        assert_eq!(
-            bar(true, &ON),
-            Some((CameraAction::TurnOff, Icon::Camera, "Turn off camera"))
-        );
-        assert_eq!(
-            bar(true, &YourCamera::Stopping).map(|b| b.1),
-            Some(Icon::CameraOff),
-            "others don't see you any more"
-        );
-        assert_eq!(bar(false, &YourCamera::Off), None, "not connected yet");
-        assert_eq!(
-            bar_camera_button(None, &ON).map(|b| b.0),
-            Some(CameraAction::TurnOff),
-            "a camera that's on can always be turned off"
-        );
-    }
-
-    #[test]
     fn the_button_shows_only_where_a_camera_can_go() {
+        let off = |shown, available, connected| {
+            camera_button(shown, available, connected, &YourCamera::Off)
+        };
+        assert_eq!(off(false, true, true), None, "not in this build");
         assert_eq!(
-            camera_button(false, true, true, &YourCamera::Off),
-            None,
-            "not in this build"
-        );
-        assert_eq!(
-            camera_button(true, false, true, &YourCamera::Off),
+            off(true, false, true),
             None,
             "this server or app can't carry one"
         );
+        assert_eq!(off(true, true, false), None, "not connected yet");
         assert_eq!(
-            camera_button(true, true, false, &YourCamera::Off),
-            None,
-            "not connected yet"
-        );
-        assert_eq!(
-            camera_button(true, true, false, &ON).map(|b| b.action),
+            camera_button(false, false, false, &ON),
             Some(CameraAction::TurnOff),
             "a camera that's on can always be turned off"
         );
@@ -502,9 +401,6 @@ mod tests {
 
     #[test]
     fn a_camera_is_said_to_be_off_only_once_its_closed() {
-        let stopping = camera_button(true, true, false, &YourCamera::Stopping).expect("a button");
-        assert_eq!(stopping.label, "Camera (turning off…)");
-
         let mut yours = YourCameraNote::default();
         yours.changed(ON);
         yours.put_away(PutAway::ScreenLocked, ON);

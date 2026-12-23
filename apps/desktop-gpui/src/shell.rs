@@ -55,6 +55,7 @@ use crate::ui::empty_state::empty_state;
 use crate::ui::focus::reachable;
 use crate::ui::icon_button::{IconButton, icon_button};
 use crate::ui::in_view;
+use crate::ui::look::Look;
 use crate::ui::menu::ShowMenu;
 use crate::ui::pill;
 use crate::ui::row::Row;
@@ -3095,7 +3096,7 @@ impl Shell {
                         d.child(
                             IconButton::new("toggle-details", Icon::Details, "Details panel")
                                 .shortcut(crate::keys::DETAILS.shown())
-                                .toggled(self.left_at.details_open)
+                                .look(Look::open(self.left_at.details_open))
                                 .build(&t)
                                 .on_click(cx.listener(|this, _, _, cx| this.toggle_details(cx))),
                         )

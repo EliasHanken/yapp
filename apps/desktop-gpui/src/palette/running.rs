@@ -69,12 +69,12 @@ impl Shell {
 
     /// Share your screen or stop, as the call's own button would now.
     pub(crate) fn share_or_stop(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let button = crate::share::share_button(
+        let action = crate::share::share_button(
             self.client.call_state() == CallState::Connected,
             &self.client.screen_share(),
             &self.client.share_support().picking,
         );
-        if let Some((action, _)) = button {
+        if let Some(action) = action {
             self.press_share(action, window, cx);
         }
     }

@@ -53,6 +53,7 @@ use crate::search::Target;
 use crate::shell::{ModalKind, Shell};
 use crate::theme::Theme;
 use crate::ui::icon_button::IconButton;
+use crate::ui::look::Look;
 use crate::ui::menu::{self, MenuEvent, MenuState};
 use crate::ui::row::Row;
 
@@ -563,7 +564,7 @@ impl Shell {
         let id = SharedString::from(format!("event-more-{message}"));
         let selector = id.to_string();
         let button = IconButton::new(id, Icon::More, "Event options")
-            .toggled(open)
+            .look(Look::open(open))
             .build(&t)
             .aria_label(name)
             .debug_selector(move || selector)
