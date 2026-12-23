@@ -137,6 +137,9 @@ impl ShareSounds {
     ) {
         sharer.play(deafened);
         let heard = sharer.heard(deafened);
+        if heard && !was_heard {
+            ask(room, identity);
+        }
         if heard {
             receive(room, identity, true);
         }
@@ -209,6 +212,16 @@ impl ShareSounds {
 
 fn sounds_of(room: &Room, identity: &str) -> Vec<RemoteTrackPublication> {
     tracks_of(room, identity, TrackSource::ScreenshareAudio)
+}
+
+/// Asks for the sound of the shares of `identity`, now that it's to be heard. Also for one
+/// asked for before that never came, as with the picture ([`super::watch`]).
+fn ask(room: &Room, identity: &str) {
+    for sound in sounds_of(room, identity) {
+        if !sound.is_subscribed() {
+            sound.set_subscribed(true);
+        }
+    }
 }
 
 /// Has the sound of the shares of `identity` received, or paused.

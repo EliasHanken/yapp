@@ -318,6 +318,38 @@ impl Heard {
         ear
     }
 
+    /// Before our volume is on it, a sound would play as loud as it was sent. `outside` gets
+    /// each frame of 10 ms just before our volume is on that same frame: one played without
+    /// comes a frame earlier.
+    fn had_your_volume_from_the_start(&self, outside: &Ear) {
+        let Some(came) = outside.first_loud() else {
+            return;
+        };
+        let on = self.shares.began().expect("your volume on what came");
+        let late = on.saturating_duration_since(came);
+        assert!(late < Duration::from_millis(5), "{late:?} too late");
+    }
+
+    /// Asks for the sound of ada's share so that it never comes. The SDK sends each change
+    /// in a task of its own: of two made together on one thread the later mostly goes first,
+    /// so the server's last word is "no" while the SDK takes it as asked for.
+    async fn asks_in_vain(&self) {
+        for _ in 0..40 {
+            let sound = self.sound().unwrap();
+            tokio::spawn(async move {
+                sound.set_subscribed(false);
+                sound.set_subscribed(true);
+            })
+            .await
+            .unwrap();
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            if !self.sound().unwrap().is_subscribed() {
+                return;
+            }
+        }
+        panic!("it came each time");
+    }
+
     /// Nothing of a share is heard, and nothing of it sent to you.
     async fn nothing_comes(&self, when: &str) {
         tokio::time::sleep(LAST_PACKETS).await;
@@ -358,10 +390,21 @@ async fn a_shares_sound_is_heard_only_while_you_have_it_open() {
             heard.close();
             heard.nothing_comes("after it was closed").await;
         }
-        // Closed again before it came.
+        heard.ends().await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_share_closed_before_its_sound_came_is_never_heard() {
+    for _ in 0..3 {
+        let Some(heard) = Heard::in_a_call(true, false).await else {
+            return;
+        };
+        let outside = heard.outside();
         heard.open();
         heard.close();
         heard.nothing_comes("opened and closed at once").await;
+        heard.had_your_volume_from_the_start(&outside);
         heard.ends().await;
     }
 }
@@ -647,8 +690,6 @@ async fn a_share_turned_all_the_way_down_isnt_even_asked_for() {
     heard.ends().await;
 }
 
-/// Before that it would play as loud as it was sent. The stream gets each frame of 10 ms
-/// just before our volume is on that same frame: one played without comes a frame earlier.
 #[tokio::test(flavor = "multi_thread")]
 async fn your_volume_is_on_a_sound_before_any_of_it_arrives() {
     for _ in 0..5 {
@@ -660,12 +701,22 @@ async fn your_volume_is_on_a_sound_before_any_of_it_arrives() {
         heard.you.set_share_volume(ada, ShareVolume::new(10));
         heard.you.watch(ada, ShareFrames::new(|_| {}));
         heard.comes_to_hear(SHARE, 10.0).await;
-        let (on, came) = (heard.shares.began(), outside.first_loud());
-        let (on, came) = (on.unwrap(), came.unwrap());
-        let late = on.saturating_duration_since(came);
-        assert!(late < Duration::from_millis(5), "{late:?} too late");
+        assert!(outside.first_loud().is_some(), "it came");
+        heard.had_your_volume_from_the_start(&outside);
         heard.ends().await;
     }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_sound_that_never_came_is_asked_for_again_as_you_open_the_share() {
+    let Some(heard) = Heard::in_a_call(true, false).await else {
+        return;
+    };
+    heard.asks_in_vain().await;
+    assert!(heard.sound().unwrap().is_desired(), "taken as asked for");
+    heard.open();
+    heard.comes_to_hear(SHARE, 100.0).await;
+    heard.ends().await;
 }
 
 /// The SDK tells the media server of each change in a task of its own: of two close
