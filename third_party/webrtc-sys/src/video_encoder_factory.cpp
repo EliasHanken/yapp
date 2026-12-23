@@ -41,14 +41,10 @@
 #include "rtc_base/synchronization/mutex.h"
 #include "rust/cxx.h"
 
-#if defined(RTC_USE_LIBAOM_AV1_ENCODER)
-#include "api/video_codecs/video_encoder_factory_template_libaom_av1_adapter.h"
-#endif
 #if defined(WEBRTC_USE_H264)
 #include "api/video_codecs/video_encoder_factory_template_open_h264_adapter.h"
 #endif
 #include "api/video_codecs/video_encoder_factory_template_libvpx_vp8_adapter.h"
-#include "api/video_codecs/video_encoder_factory_template_libvpx_vp9_adapter.h"
 
 #ifdef WEBRTC_ANDROID
 #include "livekit/android.h"
@@ -292,15 +288,15 @@ void AddVaapiFactory(
 
 }  // namespace
 
+// YAPP: no AV1 or VP9 here, nor in video_decoder_factory.cpp. The app sends H.264, and
+// VP8 is what the SDK falls back to; naming the others links their encoders in.
 using Factory = webrtc::VideoEncoderFactoryTemplate<
-    webrtc::LibvpxVp8EncoderTemplateAdapter,
 #if defined(WEBRTC_USE_H264)
-    webrtc::OpenH264EncoderTemplateAdapter,
+    webrtc::LibvpxVp8EncoderTemplateAdapter,
+    webrtc::OpenH264EncoderTemplateAdapter>;
+#else
+    webrtc::LibvpxVp8EncoderTemplateAdapter>;
 #endif
-#if defined(RTC_USE_LIBAOM_AV1_ENCODER)
-    webrtc::LibaomAv1EncoderTemplateAdapter,
-#endif
-    webrtc::LibvpxVp9EncoderTemplateAdapter>;
 
 rust::Vec<VideoEncoderBackend> video_encoder_backend_list() {
   rust::Vec<VideoEncoderBackend> backends;

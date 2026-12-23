@@ -379,6 +379,27 @@ async fn adopting_a_latest_page_does_not_create_holes_below_it() {
 }
 
 #[tokio::test]
+async fn a_message_waits_its_turn_while_another_program_writes() {
+    let f = fixture().await;
+    let path = f._dir.path().join("c.sqlite3");
+    let (writing, started) = std::sync::mpsc::channel();
+    let other = std::thread::spawn(move || {
+        let conn = rusqlite::Connection::open(path).unwrap();
+        conn.execute_batch("BEGIN IMMEDIATE").unwrap();
+        writing.send(()).unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        conn.execute_batch("COMMIT").unwrap();
+    });
+    started.recv().unwrap();
+    let body = MessageBody::parse("hello").unwrap();
+    let queued = (f.cache)
+        .enqueue_send(f.x, ClientMessageId::new(), body, f.me.clone(), 10)
+        .await;
+    other.join().unwrap();
+    queued.expect("queued once the other was done");
+}
+
+#[tokio::test]
 async fn outbox_fifo_per_channel() {
     let f = fixture().await;
     let body = |s: &str| MessageBody::parse(s).unwrap();
