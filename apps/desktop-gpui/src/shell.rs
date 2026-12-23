@@ -2116,6 +2116,7 @@ impl Shell {
             }
             RunEvent::Report(subject) => self.open_report(subject.clone(), window, cx),
             RunEvent::OpenWelcome => self.open_welcome(window, cx),
+            RunEvent::Call(user) => self.call_person(user, cx),
             // The answer is a toast, which the page would cover.
             RunEvent::Friend(action, user) => self.friend_action(*action, user.clone(), window, cx),
             RunEvent::EditChannel(channel) => {

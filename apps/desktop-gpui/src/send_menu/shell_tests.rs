@@ -1,4 +1,4 @@
-//! The Send ▾ menu in the shell: its pages, and the ways back from them.
+//! The Send ▾ menu in the shell: its submenus, and the ways back from them.
 
 use gpui::{Focusable as _, MouseButton, NavigationDirection, TestAppContext};
 use time::macros::datetime;
@@ -51,38 +51,55 @@ fn rows(o: &mut Opened<'_>) -> (Vec<String>, Option<String>) {
     (rows.filter_map(|n| n.label.clone()).collect(), on)
 }
 
-fn page(o: &mut Opened<'_>) -> Option<SendPage> {
-    o.shell(|s, _, _| s.send_menu.is_open().then_some(s.send_page))
+/// The menus on screen, by name.
+fn menus(o: &mut Opened<'_>) -> Vec<String> {
+    let tree = a11y_tree::tree(o.cx);
+    let mut names: Vec<_> = (tree.with_role("Menu").iter())
+        .filter_map(|menu| menu.label.clone())
+        .collect();
+    names.sort();
+    names
 }
 
+/// The items of the menu called `menu`.
+fn items_in(o: &mut Opened<'_>, menu: &str) -> Vec<String> {
+    let tree = a11y_tree::tree(o.cx);
+    let items = tree.children_of(tree.labelled(menu)).into_iter();
+    let items = items.filter(|n| n.role == "MenuItem");
+    items.filter_map(|item| item.label.clone()).collect()
+}
+
+const FIRST: &str = "Send options";
+const LIST: &str = "Scheduled messages";
+
 #[gpui::test]
-fn each_page_leads_back_to_the_one_it_was_opened_from(cx: &mut TestAppContext) {
+fn each_submenu_leads_back_to_the_item_it_was_opened_from(cx: &mut TestAppContext) {
     let mut o = waiting(cx);
     open_on(&mut o, SendPage::Main);
-    assert_eq!(
-        rows(&mut o).0,
-        ["Send silently", "Send later…", "Scheduled (2)"]
-    );
+    let first = ["Send silently", "Send later…", "Scheduled (2)"];
+    assert_eq!(items_in(&mut o, FIRST), first);
     o.cx.simulate_keystrokes("down down right");
-    assert_eq!(page(&mut o), Some(SendPage::Later));
-    assert_eq!(rows(&mut o).0[0], "Back");
+    assert_eq!(menus(&mut o), ["Send later", FIRST]);
     o.cx.simulate_keystrokes("left");
     assert_eq!(rows(&mut o).1.as_deref(), Some("Send later…"));
 
-    o.cx.simulate_keystrokes("down enter down down enter");
-    assert!(matches!(page(&mut o), Some(SendPage::One(_))));
-    assert_eq!(rows(&mut o).0, ["Back", "Change…", "Cancel sending"]);
+    o.cx.simulate_keystrokes("down enter down enter");
+    let one = menus(&mut o)
+        .into_iter()
+        .find(|name| name.starts_with("lunch"));
+    let one = one.expect("the second of them");
+    assert_eq!(items_in(&mut o, &one), ["Change…", "Cancel sending"]);
     o.cx.simulate_keystrokes("escape");
-    assert_eq!(page(&mut o), Some(SendPage::Scheduled));
-    let (listed, on) = rows(&mut o);
-    assert_eq!(on.as_ref(), Some(&listed[2]), "the second of them");
+    assert_eq!(menus(&mut o), [LIST, FIRST]);
+    let listed = items_in(&mut o, LIST);
+    assert_eq!(rows(&mut o).1.as_ref(), Some(&listed[1]));
     o.cx.simulate_keystrokes("escape escape");
-    assert_eq!(page(&mut o), None);
+    assert!(menus(&mut o).is_empty());
 }
 
-/// Each page of it, with the keys: ↓ comes by every row, and what's chosen is what's lit.
+/// Each menu of it, with the keys: ↓ comes by every row, and what's chosen is what's lit.
 #[gpui::test]
-fn every_page_can_be_walked(cx: &mut TestAppContext) {
+fn every_menu_can_be_walked(cx: &mut TestAppContext) {
     let mut o = waiting(cx);
     let one = o.shell(|s, _, _| s.client.scheduled()[0].id);
     for show in [
@@ -103,27 +120,28 @@ fn every_page_can_be_walked(cx: &mut TestAppContext) {
         assert_eq!(came_by, listed, "{show:?}");
         assert!(!listed.is_empty());
         o.cx.simulate_keystrokes("escape");
-        assert_eq!(page(&mut o), None);
+        assert!(menus(&mut o).is_empty());
     }
 }
 
 #[gpui::test]
-fn a_page_opened_by_itself_has_nowhere_to_go_back_to(cx: &mut TestAppContext) {
+fn one_opened_by_itself_has_nowhere_to_go_back_to(cx: &mut TestAppContext) {
     let mut o = waiting(cx);
-    // Not even once it was left on a page inside.
+    // Not even once it was left with a submenu open.
     open_on(&mut o, SendPage::Main);
     o.cx.simulate_keystrokes("down down right");
     open_on(&mut o, SendPage::Later);
-    assert_eq!(page(&mut o), None, "pressed again, its button closes it");
+    assert_eq!(menus(&mut o), ["Send later"]);
+    open_on(&mut o, SendPage::Later);
+    assert!(
+        menus(&mut o).is_empty(),
+        "pressed again, its button closes it"
+    );
     for by_itself in [SendPage::Later, SendPage::Scheduled] {
         open_on(&mut o, by_itself);
-        let (rows, _) = rows(&mut o);
-        assert!(
-            !rows.is_empty() && !rows.contains(&"Back".into()),
-            "{rows:?}"
-        );
+        assert_eq!(menus(&mut o).len(), 1);
         o.cx.simulate_keystrokes("escape");
-        assert_eq!(page(&mut o), None);
+        assert!(menus(&mut o).is_empty());
     }
 }
 
@@ -133,7 +151,7 @@ fn after_cancelling_one_the_keys_are_on_its_place_in_the_list(cx: &mut TestAppCo
     open_on(&mut o, SendPage::Scheduled);
     let (listed, _) = rows(&mut o);
     o.cx.simulate_keystrokes("down enter end enter");
-    assert_eq!(page(&mut o), Some(SendPage::Scheduled));
+    assert_eq!(menus(&mut o), [LIST]);
     assert_eq!(rows(&mut o).1.as_ref(), Some(&listed[0]));
 }
 
@@ -146,26 +164,24 @@ fn sent_the_first(o: &mut Opened<'_>) {
     o.run_jobs();
 }
 
-fn menu_name(o: &mut Opened<'_>) -> String {
-    let tree = a11y_tree::tree(o.cx);
-    tree.one("Menu").label.clone().expect("a name")
-}
-
 #[gpui::test]
 fn a_message_sent_meanwhile_never_puts_you_on_another(cx: &mut TestAppContext) {
     let mut o = waiting_to_send(&["standup", "lunch", "dinner"], cx);
     let lunch = o.shell(|s, _, _| s.client.scheduled()[1].id);
+    let about = |o: &mut Opened<'_>| {
+        let mut names = menus(o).into_iter();
+        names
+            .find(|name| name != LIST)
+            .map(|name| name[..5].to_owned())
+    };
     open_on(&mut o, SendPage::Scheduled);
     o.cx.simulate_keystrokes("down down");
     sent_the_first(&mut o);
     o.cx.simulate_keystrokes("enter");
-    assert_eq!(page(&mut o), Some(SendPage::One(lunch)));
-    // Its page says which it is.
-    assert!(menu_name(&mut o).starts_with("lunch · "));
-    // Now that one goes out: nothing here is about another.
+    assert_eq!(about(&mut o).as_deref(), Some("lunch"));
+    // Now that one goes out: nothing is open about another.
     sent_the_first(&mut o);
-    assert!(menu_name(&mut o).starts_with("Already sent"));
-    assert_eq!(rows(&mut o).0, ["Back"]);
+    assert_eq!(menus(&mut o), [LIST]);
     o.shell(|s, window, cx| s.send_chose(SendAction::Cancel(lunch), window, cx));
     assert!(o.until(|s| s.toasts.showing().is_some()));
     let said = o.shell(|s, _, _| s.toasts.showing().map(|(text, _)| text.to_string()));
@@ -196,9 +212,9 @@ fn the_back_key_is_the_open_menus_first(cx: &mut TestAppContext) {
             false => o.cx.simulate_keystrokes("cmd-["),
         };
         back(&mut o);
-        assert_eq!(page(&mut o), Some(SendPage::Main), "mouse: {mouse}");
+        assert_eq!(menus(&mut o), [FIRST], "mouse: {mouse}");
         back(&mut o);
-        assert_eq!(page(&mut o), None);
+        assert!(menus(&mut o).is_empty());
         assert!(o.shell(|s, _, _| !s.activity_open()), "mouse: {mouse}");
         back(&mut o);
         assert!(o.shell(|s, _, _| s.activity_open()));
@@ -224,7 +240,7 @@ fn going_somewhere_else_closes_the_menus(cx: &mut TestAppContext) {
         });
         open_on(&mut o, SendPage::Main);
         o.shell(go);
-        assert_eq!(page(&mut o), None);
+        assert!(menus(&mut o).is_empty());
         o.shell(|s, _, cx| s.select_channel(general, cx));
         o.shell(|s, window, cx| s.channel_keyed(general, window, cx));
         assert!(o.shell(|s, _, _| s.channel_menu.target().is_some()));

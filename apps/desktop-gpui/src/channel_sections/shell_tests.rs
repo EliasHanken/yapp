@@ -233,24 +233,16 @@ fn the_keyboard_moves_a_channel_and_a_section(cx: &mut TestAppContext) {
     // To another section from its menu: Move is the last row there.
     o.tab_to("Channel random");
     o.cx.simulate_keystrokes("shift-f10 end enter");
-    let menu: Vec<_> = a11y_tree::tree(o.cx)
-        .nodes
-        .iter()
-        .filter(|n| n.role.starts_with("MenuItem"))
-        .filter_map(|n| n.label.clone())
-        .collect();
-    assert_eq!(menu.len(), 6, "{menu:?}");
-    for (row, says) in menu.iter().zip([
-        "Back",
-        "Up",
-        "In no section",
-        "Work",
-        "Empty",
-        "New section",
-    ]) {
+    let tree = a11y_tree::tree(o.cx);
+    let choices = tree.children_of(tree.labelled("Move #random"));
+    let choices = (choices.iter()).filter(|n| n.role.starts_with("MenuItem"));
+    let menu: Vec<_> = choices.filter_map(|n| n.label.clone()).collect();
+    let there = ["Up", "In no section", "Work", "Empty", "New section"];
+    assert_eq!(menu.len(), there.len(), "{menu:?}");
+    for (row, says) in menu.iter().zip(there) {
         assert!(row.starts_with(says), "{row}");
     }
-    o.cx.simulate_keystrokes("down down down enter");
+    o.cx.simulate_keystrokes("down down enter");
     let to_work = Asked::Channel(random, Some(home.work), None);
     assert_eq!(asked(&mut o), [to_work]);
 }

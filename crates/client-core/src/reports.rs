@@ -98,6 +98,13 @@ impl ClientHandle {
         self.shared.server_moderation.load(Ordering::Relaxed)
     }
 
+    /// Pretend the last connection said whether the server has moderation, for an app's
+    /// tests with an offline client.
+    #[cfg(feature = "testing")]
+    pub fn pretend_server_has_moderation(&self, has: bool) {
+        self.shared.server_moderation.store(has, Ordering::Relaxed);
+    }
+
     /// How many report groups wait for you in `workspace`, as last told.
     pub fn open_reports(&self, workspace: WorkspaceId) -> u32 {
         self.shared.open_reports.get(workspace)

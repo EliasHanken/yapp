@@ -1,13 +1,12 @@
 //! The Send ▾ menu (#165): send silently, send later (the quick times or "Pick a
-//! time…"), and your scheduled messages, to change or cancel. One menu with pages: the
-//! chevron beside Send opens it on its first page, ⌘J's "Send later" on the times, and
-//! the composer's "Scheduled (n)" on the list. A page opened from another starts with the
-//! way back to it. Which items each page has is
+//! time…"), and your scheduled messages, to change or cancel. The chevron beside Send opens
+//! it with the times and the list as submenus; ⌘J's "Send later" opens the times by
+//! themselves, and the composer's "Scheduled (n)" the list. Which items each has is
 //! [`entries`] (plain data, tested); this view draws them with the menu kit and does
 //! what's chosen (`scheduling`).
 
 use gpui::{
-    Anchor, AnyElement, ClickEvent, Context, InteractiveElement as _, IntoElement, MouseDownEvent,
+    Anchor, AnyElement, ClickEvent, Context, InteractiveElement as _, IntoElement,
     ParentElement as _, Role, SharedString, StatefulInteractiveElement as _, Styled as _, Window,
     div, point, prelude::FluentBuilder as _, px,
 };
@@ -24,7 +23,7 @@ use crate::theme::Theme;
 use crate::ui::menu::{self, Menu, MenuEvent, MenuItem, MenuState};
 use crate::ui::tooltip::Tooltip;
 
-/// Which page of the menu shows.
+/// One of its menus: what it opens on, or a submenu.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(crate) enum SendPage {
     #[default]
@@ -37,21 +36,11 @@ pub(crate) enum SendPage {
     One(ScheduledMessageId),
 }
 
-impl SendPage {
-    /// The page it's opened from inside the menu.
-    fn before(self) -> SendPage {
-        match self {
-            SendPage::Main | SendPage::Later | SendPage::Scheduled => SendPage::Main,
-            SendPage::One(_) => SendPage::Scheduled,
-        }
-    }
-}
-
 /// What an item does.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum SendAction {
     Silently,
-    /// Go to a page.
+    /// It has a submenu.
     Show(SendPage),
     /// Send it at this wall-clock time.
     At(PrimitiveDateTime),
@@ -60,7 +49,7 @@ pub(crate) enum SendAction {
     Cancel(ScheduledMessageId),
 }
 
-/// One item of a page.
+/// One item of a menu.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Entry {
     pub action: SendAction,
@@ -105,7 +94,7 @@ pub(crate) struct Seen<'a> {
     pub place: &'a dyn Fn(&ScheduledMessageDto) -> String,
 }
 
-/// The items on `page`. `has_text`: there's a draft to send.
+/// The items of `page`. `has_text`: there's a draft to send.
 pub(crate) fn entries(
     page: SendPage,
     has_text: bool,
@@ -198,6 +187,49 @@ fn title(page: SendPage, scheduled: &[ScheduledMessageDto], seen: &Seen<'_>) -> 
     }
 }
 
+/// The menu of `page`, with those its items open.
+fn page_menu(
+    page: SendPage,
+    has_text: bool,
+    scheduled: &[ScheduledMessageDto],
+    seen: &Seen<'_>,
+    t: &Theme,
+) -> Menu<SendAction> {
+    let title = title(page, scheduled, seen);
+    let id = match page {
+        SendPage::Main => "send-menu",
+        SendPage::Later => "send-later",
+        SendPage::Scheduled => "send-scheduled",
+        SendPage::One(_) => "send-one",
+    };
+    let items = entries(page, has_text, scheduled, seen);
+    let menu = Menu::new(id, title.clone()).width(match page {
+        SendPage::One(_) | SendPage::Later => 240.0,
+        SendPage::Main | SendPage::Scheduled => 300.0,
+    });
+    let menu = match page {
+        SendPage::One(_) => menu.note(title, t.colors.muted),
+        SendPage::Scheduled if items.is_empty() => menu.note("Nothing scheduled.", t.colors.muted),
+        _ => menu,
+    };
+    items.into_iter().fold(menu, |menu, e| {
+        let mut item = MenuItem::new(e.action, e.label);
+        if let Some(detail) = e.detail {
+            item = item.detail(detail);
+        }
+        if let Some(glyph) = e.glyph {
+            item = item.icon(glyph);
+        }
+        if e.danger {
+            item = item.danger();
+        }
+        if let SendAction::Show(page) = e.action {
+            item = item.submenu(page_menu(page, has_text, scheduled, seen, t));
+        }
+        menu.item(item)
+    })
+}
+
 /// The start of a message, on one line.
 fn snippet(body: &str) -> String {
     const MAX: usize = 60;
@@ -237,13 +269,6 @@ impl Shell {
         cx.notify();
     }
 
-    /// Show `page` of the open menu.
-    fn turn_send_menu(&mut self, page: SendPage, window: &mut Window, cx: &mut Context<Self>) {
-        self.send_page = page;
-        self.send_menu_keys.turned_page(window, cx);
-        cx.notify();
-    }
-
     /// The Send, + and Aa menus were closed from somewhere else, with the keys still in them:
     /// they go to the message box, as when the menus close themselves.
     pub(crate) fn settle_composer_menus(&self, window: &mut Window, cx: &mut Context<Self>) {
@@ -259,7 +284,8 @@ impl Shell {
 
     fn send_chose(&mut self, action: SendAction, window: &mut Window, cx: &mut Context<Self>) {
         match action {
-            SendAction::Show(page) => self.turn_send_menu(page, window, cx),
+            // A submenu opened: there's nothing to do.
+            SendAction::Show(_) => {}
             SendAction::Silently => {
                 self.close_send_menu(window, cx);
                 self.submit_as(true, window, cx);
@@ -277,9 +303,8 @@ impl Shell {
                 self.change_scheduled(id, cx);
             }
             SendAction::Cancel(id) => {
-                self.turn_send_menu(SendPage::Scheduled, window, cx);
-                // On the one that takes its place in the list.
-                self.send_menu_keys.returned();
+                // Back on the list, on the one that takes its place.
+                self.send_menu_keys.step_back();
                 self.cancel_scheduled(id, cx);
             }
         }
@@ -395,57 +420,26 @@ impl Shell {
             wall_clock: &crate::local_time::wall_clock,
             place: &place,
         };
-        let items = entries(self.send_page, has_text, &scheduled, &seen);
-        let title = title(self.send_page, &scheduled, &seen);
-        let menu = Menu::new("send-menu", title.clone()).width(300.0);
-        let menu = match self.send_page {
-            SendPage::One(_) => menu.note(title, t.colors.muted),
-            SendPage::Scheduled if items.is_empty() => {
-                menu.note("Nothing scheduled.", t.colors.muted)
-            }
-            _ => menu,
-        };
-        let menu = items.into_iter().fold(menu, |menu, e| {
-            let mut item = MenuItem::new(e.action, e.label);
-            if let Some(detail) = e.detail {
-                item = item.detail(detail);
-            }
-            if let Some(glyph) = e.glyph {
-                item = item.icon(glyph);
-            }
-            if e.danger {
-                item = item.danger();
-            }
-            if matches!(e.action, SendAction::Show(_)) {
-                item = item.submenu();
-            }
-            menu.item(item)
-        });
-        let menu = match self.send_menu_keys.is_inside() {
-            true => menu.back(),
-            false => menu,
-        };
-        let built = menu
-            .build(
-                &self.send_menu_keys,
-                |this: &mut Self| &mut this.send_menu_keys,
-                |this, event, window, cx| match event {
-                    MenuEvent::Chose(action) => this.send_chose(action, window, cx),
-                    MenuEvent::Back => this.turn_send_menu(this.send_page.before(), window, cx),
-                    MenuEvent::Dismissed => this.close_send_menu(window, cx),
-                },
-                &t,
-                cx,
-            )
-            .on_mouse_down_out(cx.listener(|this, press: &MouseDownEvent, window, cx| {
-                this.send_menu.pressed_outside(press.position);
-                cx.defer_in(window, |this, window, cx| {
-                    if this.send_menu_keys.has_focus(window) {
-                        this.focus_composer(window, cx);
-                    }
-                });
-                cx.notify();
-            }));
+        let built = page_menu(self.send_page, has_text, &scheduled, &seen, &t).build(
+            &self.send_menu_keys,
+            |this: &mut Self| &mut this.send_menu_keys,
+            |this, event, window, cx| match event {
+                MenuEvent::Chose(action) => this.send_chose(action, window, cx),
+                MenuEvent::Opened(_) => {}
+                MenuEvent::Dismissed => this.close_send_menu(window, cx),
+                MenuEvent::PressedOutside(at) => {
+                    this.send_menu.pressed_outside(at);
+                    cx.defer_in(window, |this, window, cx| {
+                        if this.send_menu_keys.has_focus(window) {
+                            this.focus_composer(window, cx);
+                        }
+                    });
+                    cx.notify();
+                }
+            },
+            &t,
+            cx,
+        );
         div().absolute().top_0().right_0().child(menu::floating(
             built,
             Anchor::BottomRight,

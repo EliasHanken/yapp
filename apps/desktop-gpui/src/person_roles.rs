@@ -74,7 +74,7 @@ pub(crate) fn taken_line(who: &str, name: &str, went: &[WentRoleDto]) -> String 
     }
 }
 
-fn named(roles: &[WentRoleDto]) -> String {
+pub(crate) fn named(roles: &[WentRoleDto]) -> String {
     let names: Vec<&str> = roles.iter().map(|r| r.name.as_str()).collect();
     listed(&names)
 }

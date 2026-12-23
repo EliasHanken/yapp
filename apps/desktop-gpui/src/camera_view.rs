@@ -366,8 +366,8 @@ impl Shell {
                 .into_any_element(),
         };
         let mark = mute_mark(state);
-        let menu_for = person.clone();
-        div()
+        let [menu_for, for_keys] = [person.clone(), person.clone()];
+        let tile = div()
             .id(SharedString::from(format!("camera-{user}")))
             .role(Role::Button)
             .aria_label(SharedString::from(format!("{label}, enlarge")))
@@ -412,7 +412,8 @@ impl Shell {
                     .children(mark.map(|m| icon(m, 12.0, c.muted)))
                     .children(self.volume_sign("camera", user, 12.0))
                     .child(div().min_w_0().truncate().child(person.display_name)),
-            )
+            );
+        self.face_with_menu_key(tile, &for_keys, cx)
             .into_any_element()
     }
 
