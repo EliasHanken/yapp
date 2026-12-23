@@ -103,7 +103,7 @@ pub use error::{ClientError, UploadKind, size_text};
 pub use inbox::{Inbox, InboxAbout, InboxKey, InboxPlace, InboxPlaceKind, InboxRow, InboxUndo};
 pub use input_sensitivity::{InputSensitivity, THRESHOLD_MAX_DB, THRESHOLD_MIN_DB};
 pub use left_at::LeftAt;
-pub use look::LookPlace;
+pub use look::{LookPlace, OwnLook};
 pub use notification_prefs::NotificationPrefs;
 pub use picture_notes::StuckNotes;
 pub use pictures::{Picture, PictureHold, PictureSent, PictureTo};

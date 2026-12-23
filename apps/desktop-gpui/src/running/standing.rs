@@ -27,9 +27,14 @@ impl RunPanel {
     pub(super) fn follow_standing(&mut self, cx: &mut Context<Self>) {
         let all = self.client.workspaces().unwrap_or_default();
         let here = all.iter().find(|w| w.id == self.target.workspace);
-        let Some(now) = here.map(|w| w.standing) else {
+        let Some(here) = here else {
             return;
         };
+        let now = here.standing;
+        self.target.workspace_name = here.name.clone();
+        if let Some(page) = &self.setup.look {
+            page.update(cx, |page, cx| page.follow(&here.name, now, cx));
+        }
         if now == self.target.standing {
             return;
         }

@@ -104,7 +104,7 @@ pub(crate) fn with_suggested_extension(chosen: PathBuf, suggested: &str) -> Path
 /// arrives as uncompressed BMP; it and the other formats that aren't web formats are
 /// re-encoded as PNG. Data that can't be decoded is kept as it came, so the paste
 /// still goes through, as a file.
-fn web_ready(image: &Image) -> (ImageFormat, Cow<'_, [u8]>) {
+pub(crate) fn web_ready(image: &Image) -> (ImageFormat, Cow<'_, [u8]>) {
     let decode_as = match image.format {
         ImageFormat::Bmp => image::ImageFormat::Bmp,
         ImageFormat::Tiff => image::ImageFormat::Tiff,

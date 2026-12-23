@@ -54,6 +54,7 @@ mod emoji;
 mod event_settings;
 mod github;
 mod invite_form;
+pub(crate) mod look;
 mod moderation;
 pub(crate) mod pages;
 mod peace;
@@ -335,6 +336,9 @@ impl RunPanel {
         self.follow_standing(cx);
         self.connected(cx);
         if let Some(page) = &self.setup.roles {
+            page.update(cx, |page, cx| page.reload(cx));
+        }
+        if let Some(page) = &self.setup.look {
             page.update(cx, |page, cx| page.reload(cx));
         }
     }

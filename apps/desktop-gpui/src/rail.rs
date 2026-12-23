@@ -7,6 +7,7 @@ use gpui::{
     ParentElement as _, Role, ScrollHandle, SharedString, StatefulInteractiveElement as _,
     Styled as _, Window, div, prelude::FluentBuilder as _, px,
 };
+use yapp_client_core::cache::WorkspaceView;
 
 use crate::icons::Icon;
 use crate::keys;
@@ -19,7 +20,7 @@ use crate::ui::menu::ShowMenu;
 use crate::ui::pill;
 use crate::ui::tooltip::Tooltip;
 use crate::unread::{self, Attention};
-use crate::workspace_icon::{WorkspaceIcon, corner};
+use crate::workspace_icon::{WorkspaceIcon, corner, picture_of};
 use crate::workspace_menu::{Hangs, MenuFor};
 
 /// Room around an icon for its ring: a gap, then the ring.
@@ -84,6 +85,7 @@ impl Shell {
         let c = t.colors;
         self.rail
             .settle(self.workspaces.len(), self.ws_ix, window, cx);
+        self.fetch_icons(cx);
         let icons: Vec<_> = (0..self.workspaces.len())
             .map(|i| self.render_rail_icon(i, cx))
             .collect();
@@ -119,6 +121,29 @@ impl Shell {
                         })),
                 )
             })
+    }
+
+    /// Start fetching the pictures on icons, so they show.
+    fn fetch_icons(&mut self, cx: &mut Context<Self>) {
+        let size = self.theme.layout.rail_tile;
+        let looks = self
+            .workspaces
+            .iter()
+            .map(|w| self.client.look_for_you(w.id));
+        let pictures: Vec<_> = looks.filter_map(|look| picture_of(&look)).collect();
+        for id in pictures {
+            self.profile_images
+                .picture(id, size, &self.client, &self.rt, cx, |s| {
+                    &mut s.profile_images
+                });
+        }
+    }
+
+    /// `ws`'s icon as you see it, to draw at `size`.
+    fn workspace_icon(&self, ws: &WorkspaceView, size: f32) -> WorkspaceIcon {
+        let look = self.client.look_for_you(ws.id);
+        let picture = picture_of(&look).and_then(|id| self.profile_images.ready_picture(id, size));
+        WorkspaceIcon::of(ws.id, &ws.name, &look, picture)
     }
 
     /// The icon of the workspace at `i`, with its ring, its mark and its menu.
@@ -176,7 +201,7 @@ impl Shell {
                 }))
                 .children(self.render_workspace_menu(ws, Hangs::Rail, cx))
             })
-            .child(WorkspaceIcon::made_up(ws.id, &ws.name).render(size))
+            .child(self.workspace_icon(ws, size).render(size))
             .children(
                 mark(attention, &t)
                     .map(|m| div().absolute().top(px(-1.0)).right(px(-1.0)).child(m)),

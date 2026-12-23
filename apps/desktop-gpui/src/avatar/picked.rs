@@ -33,7 +33,7 @@ pub async fn refusal(path: PathBuf, which: ProfileImage) -> Option<String> {
 }
 
 /// What's wrong with a picture and what to do about it.
-fn in_words(e: &RenditionError) -> String {
+pub(super) fn in_words(e: &RenditionError) -> String {
     const MEGA: u64 = 1_000_000;
     let most = MAX_SOURCE_PIXELS / MEGA;
     match e {

@@ -1,0 +1,520 @@
+//! How the Look page is drawn: what it will look like on top, then the icon, the colour and
+//! the name, and the looks to go back to.
+
+use gpui::{
+    AnyElement, Context, Div, ExternalPaths, FontWeight, InteractiveElement as _, IntoElement,
+    ParentElement as _, Render, Role, SharedString, Stateful, StatefulInteractiveElement as _,
+    Styled as _, Window, div, prelude::FluentBuilder as _, px,
+};
+use yapp_domain::{IconShape, MAX_ICON_LETTERS, ProfileColour};
+use yapp_protocol::look::LookPageDto;
+
+use super::draft::Shows;
+use super::{KEY_CONTEXT, LookPage, PastePicture};
+use crate::avatar::{Paint, colour_name, initials};
+use crate::blocking::shown_name;
+use crate::form;
+use crate::paged::find::Findable as _;
+use crate::remote::Remote;
+use crate::role_look::{COLOURS, listed};
+use crate::running::pages::{LOOK_COLOUR, LOOK_ICON, LOOK_NAME};
+use crate::segmented::{segment, segmented};
+use crate::settings::ai_tools::day;
+use crate::settings::helper_text;
+use crate::theme::Theme;
+use crate::ui::button::secondary_button;
+use crate::ui::focus::reachable;
+use crate::ui::problem::{not_yet, outcome, problem};
+use crate::ui::save_bar::{SaveBarIds, save_bar};
+use crate::ui::tooltip::Tooltip;
+use crate::workspace_icon::{Mark, WorkspaceIcon};
+
+/// In a window lower than this, the drawing gives way to the icon alone.
+const LOW: f32 = 560.0;
+
+/// The icon in the drawing's rail, on an invite, on the welcome page; and each shape to pick.
+const IN_RAIL: f32 = 36.0;
+const ON_INVITE: f32 = 40.0;
+const ON_WELCOME: f32 = 24.0;
+const SHAPE: f32 = 32.0;
+
+impl Render for LookPage {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let t = self.theme;
+        self.images.set_scale(window.scale_factor());
+        let name = self.new_name(cx);
+        let first = initials(&name);
+        self.letters
+            .update(cx, |input, cx| input.set_placeholder(first, cx));
+        let icon = self.icon(&name, cx);
+        let locked = self.is_locked();
+        let look: Vec<AnyElement> = match &self.saved {
+            _ if !self.may.look => Vec::new(),
+            Remote::Loading => vec![helper_text("Loading…", &t).into_any_element()],
+            Remote::Failed(why) => vec![problem(why.clone(), &t).into_any_element()],
+            Remote::Loaded(_) if locked => vec![
+                not_yet(
+                    "The server's admins took this workspace's icon and banner away. Nobody here \
+                     can choose new ones until they allow it.",
+                    &t,
+                )
+                .into_any_element(),
+            ],
+            Remote::Loaded(page) => {
+                let page = page.clone();
+                vec![
+                    self.render_icon(&icon, window, cx).into_any_element(),
+                    self.render_colours(&icon, cx).into_any_element(),
+                    self.render_ways_back(&page, cx).into_any_element(),
+                ]
+            }
+        };
+        let rename = self
+            .may
+            .name
+            .then(|| form::field("Name", &self.name, &t, window, cx).into_any_element());
+        let low = f32::from(window.viewport_size().height) < LOW;
+        let mut parts = look;
+        // The name goes before the ways back, as it's changed with Save too.
+        let at = parts.len().min(2);
+        let named = rename.map(|field| div().findable(LOOK_NAME).child(field).into_any_element());
+        parts.splice(at..at, named);
+        div()
+            .id("look-page")
+            .key_context(KEY_CONTEXT)
+            .track_focus(&self.focus)
+            .on_action(cx.listener(|this, _: &PastePicture, _, cx| this.paste_picture(cx)))
+            .on_drop(cx.listener(|this, paths: &ExternalPaths, _, cx| this.dropped(paths, cx)))
+            .flex()
+            .flex_col()
+            .gap(Theme::space(5))
+            .text_size(px(t.size.small))
+            .child(match low {
+                true => self.render_small(&icon, &name),
+                false => self.render_drawing(&icon, &name),
+            })
+            .children(parts)
+            .when_some(self.note.clone(), |d, note| d.child(outcome(note, &t)))
+    }
+}
+
+impl LookPage {
+    /// The icon as it's being changed.
+    fn icon(&mut self, name: &str, cx: &mut Context<Self>) -> WorkspaceIcon {
+        let kept = self.draft.kept_picture().and_then(|id| {
+            let (client, rt) = (self.client.clone(), self.rt.clone());
+            (self.images).picture(id, ON_INVITE, &client, &rt, cx, |page| &mut page.images)
+        });
+        self.draft.icon(self.workspace, name, kept)
+    }
+
+    // ---- how it will look ----------------------------------------------------------------
+
+    /// The rail and the top of the channel list, an invite, and the welcome page.
+    fn render_drawing(&self, icon: &WorkspaceIcon, name: &str) -> Stateful<Div> {
+        let t = self.theme;
+        let c = t.colors;
+        let called = |size: f32| {
+            div()
+                .min_w_0()
+                .truncate()
+                .text_size(px(size))
+                .font_weight(FontWeight::SEMIBOLD)
+                .child(name.to_owned())
+        };
+        let line = |width: f32| div().h(px(8.0)).w(px(width)).rounded_full().bg(c.line);
+        let window = div()
+            .flex_1()
+            .min_w(px(200.0))
+            .h(px(136.0))
+            .flex()
+            .rounded(px(t.radius.md))
+            .border_1()
+            .border_color(c.line)
+            .overflow_hidden()
+            .child(
+                div()
+                    .h_full()
+                    .px(Theme::space(2))
+                    .py(Theme::space(3))
+                    .bg(c.rail)
+                    .border_r_1()
+                    .border_color(c.line)
+                    .child(
+                        div()
+                            .p(px(2.0))
+                            .border_2()
+                            .border_color(c.text)
+                            .rounded(px(crate::workspace_icon::corner(IN_RAIL) + 4.0))
+                            .child(icon.render(IN_RAIL)),
+                    ),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .p(Theme::space(3))
+                    .bg(c.sidebar)
+                    .flex()
+                    .flex_col()
+                    .gap(Theme::space(3))
+                    .child(called(t.size.body))
+                    .children([88.0, 64.0, 104.0].map(line)),
+            );
+        let card = |title: &'static str, inside: Div| {
+            div()
+                .flex()
+                .flex_col()
+                .gap(Theme::space(1))
+                .child(
+                    div()
+                        .text_size(px(t.size.caption))
+                        .text_color(c.muted)
+                        .child(title),
+                )
+                .child(
+                    inside
+                        .flex()
+                        .items_center()
+                        .gap(Theme::space(2))
+                        .p(Theme::space(2))
+                        .rounded(px(t.radius.md))
+                        .border_1()
+                        .border_color(c.line)
+                        .bg(c.panel),
+                )
+        };
+        let elsewhere = div()
+            .flex_1()
+            .min_w(px(180.0))
+            .flex()
+            .flex_col()
+            .gap(Theme::space(2))
+            .child(card(
+                "In an invite",
+                div()
+                    .child(icon.render(ON_INVITE))
+                    .child(called(t.size.body)),
+            ))
+            .child(card(
+                "On the welcome page",
+                div()
+                    .child(icon.render(ON_WELCOME))
+                    .child(called(t.size.small)),
+            ));
+        self.drawn("look-drawing", icon, name)
+            .flex()
+            .flex_wrap()
+            .gap(Theme::space(4))
+            .child(window)
+            .child(elsewhere)
+    }
+
+    /// The icon and the name in one line.
+    fn render_small(&self, icon: &WorkspaceIcon, name: &str) -> Stateful<Div> {
+        self.drawn("look-drawing-small", icon, name)
+            .flex()
+            .items_center()
+            .gap(Theme::space(3))
+            .child(icon.render(IN_RAIL))
+            .child(
+                div()
+                    .min_w_0()
+                    .truncate()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(name.to_owned()),
+            )
+    }
+
+    /// A drawing, which says in words what's on it.
+    fn drawn(&self, id: &'static str, icon: &WorkspaceIcon, name: &str) -> Stateful<Div> {
+        let on = match &icon.mark {
+            Mark::Letters(letters) => format!("the letters {letters}"),
+            Mark::Emoji(emoji) => {
+                let name = emojis::get(emoji).map_or(emoji.as_str(), |e| e.name());
+                format!("the emoji {name}")
+            }
+            Mark::Picture(_) => "a picture".to_owned(),
+        };
+        let colour = colour_name(icon.colour).to_lowercase();
+        div()
+            .id(id)
+            .debug_selector(move || id.to_owned())
+            .role(Role::Image)
+            .aria_label(SharedString::from(format!(
+                "How {name} will look: {on} on {colour}"
+            )))
+    }
+
+    // ---- the icon ------------------------------------------------------------------------
+
+    fn render_icon(
+        &self,
+        icon: &WorkspaceIcon,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let t = self.theme;
+        let kinds = Shows::ALL.map(|shows| {
+            let id = SharedString::from(format!("look-{}", shows.label().to_lowercase()));
+            segment(id, shows.label(), self.draft.shows == shows, &t)
+                .on_click(cx.listener(move |this, _, _, cx| this.show(shows, cx)))
+        });
+        let chosen = match self.draft.shows {
+            Shows::Letters => self.render_letters(icon, window, cx),
+            Shows::Emoji => self.render_emoji(cx),
+            Shows::Picture => self.render_picture(cx),
+        };
+        part(LOOK_ICON, &t)
+            .child(segmented("look-icon", "What's on it", &t).children(kinds))
+            .child(chosen)
+    }
+
+    fn render_letters(
+        &self,
+        icon: &WorkspaceIcon,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let t = self.theme;
+        let shapes = IconShape::ALL.map(|shape| {
+            let one = WorkspaceIcon {
+                shape,
+                ..icon.clone()
+            };
+            let word = shape.as_str();
+            choice(
+                format!("look-shape-{word}"),
+                word.to_owned(),
+                icon.shape == shape,
+                crate::workspace_icon::corner(SHAPE) + 4.0,
+                &t,
+            )
+            .on_click(cx.listener(move |this, _, _, cx| this.pick_shape(shape, cx)))
+            .child(one.render(SHAPE))
+        });
+        column()
+            .child(
+                div()
+                    .flex()
+                    .items_end()
+                    .gap(Theme::space(2))
+                    .child(div().w(px(160.0)).child(form::field(
+                        "Letters",
+                        &self.letters,
+                        &t,
+                        window,
+                        cx,
+                    )))
+                    .child(
+                        secondary_button("look-shuffle", "Shuffle", &t)
+                            .on_click(cx.listener(|this, _, _, cx| this.shuffle(cx))),
+                    ),
+            )
+            .children(self.letters_problem().map(|why| not_yet(why, &t)))
+            .child(helper_text(
+                format!("Up to {MAX_ICON_LETTERS}. Leave it empty for the first of the name."),
+                &t,
+            ))
+            .child(
+                wrapped()
+                    .id("look-shapes")
+                    .role(Role::RadioGroup)
+                    .aria_label("Shape")
+                    .children(shapes),
+            )
+    }
+
+    fn render_emoji(&self, cx: &mut Context<Self>) -> Div {
+        let t = self.theme;
+        let label = match (&self.picker, &self.draft.emoji) {
+            (Some(_), _) => "Close the emoji",
+            (None, Some(_)) => "Pick another emoji…",
+            (None, None) => "Pick an emoji…",
+        };
+        let open = self.picker.as_ref().map(|(picker, _)| picker.clone());
+        column()
+            .child(
+                div().flex().child(
+                    secondary_button("look-emoji-pick", label, &t)
+                        .track_focus(&self.emoji_button)
+                        .aria_expanded(open.is_some())
+                        .on_click(cx.listener(|this, _, window, cx| this.toggle_emoji(window, cx))),
+                ),
+            )
+            .children(open)
+    }
+
+    fn render_picture(&self, cx: &mut Context<Self>) -> Div {
+        let t = self.theme;
+        let choose = match (self.cutting, &self.draft.picture) {
+            (true, _) => "Getting it ready…",
+            (false, Some(_)) => "Choose another…",
+            (false, None) => "Choose a picture…",
+        };
+        column()
+            .child(
+                wrapped()
+                    .child(
+                        secondary_button("look-picture-choose", choose, &t)
+                            .on_click(cx.listener(|this, _, _, cx| this.choose_picture(cx))),
+                    )
+                    .child(
+                        secondary_button("look-picture-paste", "Paste", &t)
+                            .on_click(cx.listener(|this, _, _, cx| this.paste_picture(cx))),
+                    ),
+            )
+            .child(helper_text(
+                "Or drop one on this page. PNG, JPEG, GIF or WebP, up to 20 MB. The middle is \
+                 kept, standing still, and nothing about where or when it was taken goes along.",
+                &t,
+            ))
+    }
+
+    // ---- the colour ----------------------------------------------------------------------
+
+    fn render_colours(&self, icon: &WorkspaceIcon, cx: &mut Context<Self>) -> Stateful<Div> {
+        let t = self.theme;
+        let colours = COLOURS.map(|colour| {
+            swatch("look-colour", colour, icon.colour == colour, &t)
+                .on_click(cx.listener(move |this, _, _, cx| this.pick_colour(colour, cx)))
+        });
+        part(LOOK_COLOUR, &t).child(
+            wrapped()
+                .id("look-colours")
+                .role(Role::RadioGroup)
+                .aria_label("Which colour")
+                .children(colours),
+        )
+    }
+
+    // ---- the looks to go back to ---------------------------------------------------------
+
+    fn render_ways_back(&self, page: &LookPageDto, cx: &mut Context<Self>) -> Div {
+        let t = self.theme;
+        let who = page.changed_by.as_ref().zip(page.changed_at);
+        let changed = who.map(|(who, at)| {
+            let line = format!("{} changed it on {}.", shown_name(who), day(&self.tz, at));
+            helper_text(line, &t)
+        });
+        // Changes that aren't saved would be lost.
+        let back = page.last.as_ref().filter(|_| self.unsaved(cx).is_empty());
+        let until = back.map(|last| {
+            let until = day(&self.tz, last.until);
+            helper_text(
+                format!("The look before this one is kept until {until}."),
+                &t,
+            )
+        });
+        let back = back.map(|_| {
+            secondary_button("look-put-back", "Put back the last look", &t)
+                .on_click(cx.listener(|this, _, _, cx| this.put_back(cx)))
+        });
+        let nobodys = self.draft.look(None);
+        let made_up = nobodys.colour.is_none()
+            && nobodys.shape.is_none()
+            && nobodys.icon == yapp_protocol::look::IconDto::Name
+            && self.draft.to_send().is_none();
+        let make_up = (!made_up).then(|| {
+            secondary_button("look-make-up", "Use the made-up one", &t)
+                .on_click(cx.listener(|this, _, _, cx| this.make_up(cx)))
+        });
+        column()
+            .children(changed)
+            .children(until)
+            .child(wrapped().children(back).children(make_up))
+    }
+
+    /// The bar for what isn't saved, for the window around it to pin at the bottom.
+    pub(crate) fn save_bar(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let changes = self.unsaved(cx);
+        if changes.is_empty() {
+            return None;
+        }
+        let summary = match self.busy {
+            true => "Saving…".to_owned(),
+            false => format!("You changed {}.", listed(&changes)),
+        };
+        let ids = SaveBarIds {
+            undo: "look-undo",
+            save: "look-save",
+        };
+        let undo = cx.listener(|this, _, window, cx| {
+            this.undo(cx);
+            window.focus(&this.focus, cx);
+        });
+        let save = cx.listener(|this, _, window, cx| {
+            this.save(cx);
+            window.focus(&this.focus, cx);
+        });
+        Some(save_bar(ids, summary, self.busy, undo, save, &self.theme).into_any_element())
+    }
+
+    pub(crate) fn save_by_key(&mut self, cx: &mut Context<Self>) {
+        self.save(cx);
+    }
+}
+
+// ---- small parts -----------------------------------------------------------------------
+
+fn column() -> Div {
+    div().flex().flex_col().gap(Theme::space(2))
+}
+
+fn wrapped() -> Div {
+    div().flex().flex_wrap().items_center().gap(px(6.0))
+}
+
+/// A part of the page called `name`, which searching the pages finds.
+fn part(name: &'static str, t: &Theme) -> Stateful<Div> {
+    let part = column().id(name).role(Role::Group).aria_label(name);
+    part.findable(name).child(
+        div()
+            .text_size(px(t.size.small))
+            .font_weight(FontWeight::MEDIUM)
+            .child(name),
+    )
+}
+
+/// One of a few to choose from, with a ring round the chosen one.
+fn choice(id: String, name: String, chosen: bool, round: f32, t: &Theme) -> Stateful<Div> {
+    let c = t.colors;
+    let selector = id.clone();
+    div()
+        .id(SharedString::from(id))
+        .debug_selector(move || selector.clone())
+        .role(Role::RadioButton)
+        .aria_label(SharedString::from(name.clone()))
+        .aria_toggled(chosen.into())
+        .map(reachable)
+        .tooltip(Tooltip::builder(name, *t))
+        .flex_none()
+        .p(px(2.0))
+        .rounded(px(round))
+        .border_2()
+        .border_color(match chosen {
+            true => c.text,
+            false => gpui::transparent_black(),
+        })
+        .cursor_pointer()
+        .focus_visible(|s| s.border_color(c.focus_ring))
+}
+
+/// A colour to choose.
+pub(crate) fn swatch(
+    of: &'static str,
+    colour: ProfileColour,
+    chosen: bool,
+    t: &Theme,
+) -> Stateful<Div> {
+    const SIZE: f32 = 24.0;
+    let name = colour_name(colour);
+    let fill = Paint::chosen(Some(colour)).map(Paint::fill);
+    let id = format!("{of}-{}", name.to_lowercase());
+    choice(id, name.to_owned(), chosen, SIZE / 2.0 + 4.0, t).child(
+        div()
+            .size(px(SIZE))
+            .rounded_full()
+            .bg(fill.unwrap_or(t.colors.muted)),
+    )
+}

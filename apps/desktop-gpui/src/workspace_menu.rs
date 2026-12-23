@@ -1,5 +1,6 @@
 //! A workspace's menu: the open one's from its name over the sidebar (a click, Enter, a
-//! right-click or ⇧F10), any of them from its icon in the rail (a right-click or ⇧F10). Which rows it has, by your role, is plain data ([`actions`]).
+//! right-click or ⇧F10), any of them from its icon in the rail (a right-click or ⇧F10).
+//! Which rows it has, by your role, is plain data ([`actions`]).
 //! Everything in it can also be done elsewhere; this is where people look for it.
 
 use gpui::prelude::FluentBuilder as _;
@@ -13,6 +14,7 @@ use yapp_domain::{ChannelId, ChannelKind, ChannelMedium, Level, Power, Standing,
 
 use crate::confirm::{Confirmation, asks};
 use crate::icons::{Icon, icon};
+use crate::report_sheet::ReportSubject;
 use crate::running::{RunPage, pages};
 use crate::shell::Shell;
 use crate::theme::Theme;
@@ -32,6 +34,10 @@ pub(crate) enum Action {
     Run,
     Members,
     Welcome,
+    /// Its icon, its colour and its name.
+    ChangeLook,
+    /// Tell the server's admins how it looks.
+    ReportLook,
     /// Gather the channels you haven't opened for a while, or put them back.
     Quiet,
     /// Leave it (asks first).
@@ -65,6 +71,8 @@ struct Facts {
     reports: u32,
     /// The server has welcome pages.
     welcome: bool,
+    /// The server lets a workspace choose how it looks.
+    looks: bool,
     /// You may arrange its channels in sections, on a server that has them.
     sections: bool,
     /// Quiet is on.
@@ -87,14 +95,23 @@ fn actions(f: &Facts) -> Vec<Vec<Action>> {
         f.unread.then_some(vec![CatchUp, MarkRead]),
         (!making.is_empty()).then_some(making),
         Some(
-            [(f.runs, Run), (true, Members), (f.welcome, Welcome)]
-                .into_iter()
-                .filter_map(|(there, action)| there.then_some(action))
-                .collect(),
+            [
+                (f.runs, Run),
+                (true, Members),
+                (f.welcome, Welcome),
+                (f.looks && may(Power::ChangeLook), ChangeLook),
+            ]
+            .into_iter()
+            .filter_map(|(there, action)| there.then_some(action))
+            .collect(),
         ),
         Some(vec![Quiet]),
-        // An owner has to hand the workspace over first, which YAPP can't do yet.
-        (f.standing.level() != Level::Owner).then_some(vec![Leave]),
+        // An owner has to hand the workspace over first, which YAPP can't do yet, and
+        // changes its look instead of reporting it.
+        (f.standing.level() != Level::Owner).then(|| match f.looks {
+            true => vec![ReportLook, Leave],
+            false => vec![Leave],
+        }),
     ];
     groups.into_iter().flatten().collect()
 }
@@ -124,6 +141,8 @@ fn item(action: Action, name: &str, f: &Facts) -> MenuItem<Action> {
         Action::Run => (Icon::Settings, run.as_str()),
         Action::Members => (Icon::Members, "Members"),
         Action::Welcome => (Icon::Info, "Welcome page and rules"),
+        Action::ChangeLook => (Icon::Appearance, "Change the look…"),
+        Action::ReportLook => (Icon::Report, "Report how it looks…"),
         Action::Leave => (Icon::SignOut, "Leave workspace"),
     };
     let item = MenuItem::new(action, label.to_owned()).icon(glyph);
@@ -146,6 +165,7 @@ impl Shell {
             runs: pages::helps_run(ws.standing, &self.client),
             reports: self.client.open_reports(ws.id),
             welcome: self.client.server_has_welcome(),
+            looks: self.client.server_has_looks(),
             // They're made where you see them.
             sections: self.may_arrange_here() && self.is_open_workspace(ws.id),
             quiet: self.channel_list.quiet(),
@@ -285,6 +305,17 @@ impl Shell {
                 self.open_run(ix, RunPage::People, window, cx);
             }
             Action::Welcome => self.open_welcome_in(ix, window, cx),
+            Action::ChangeLook => {
+                self.open_run(ix, RunPage::Look, window, cx);
+            }
+            Action::ReportLook => {
+                let ws = &self.workspaces[ix];
+                let subject = ReportSubject::Look {
+                    workspace: ws.id,
+                    name: ws.name.clone(),
+                };
+                self.open_report(subject, window, cx)
+            }
             Action::Leave => self.ask_to_leave_workspace(self.workspaces[ix].id, ix, window, cx),
         }
     }
@@ -371,6 +402,7 @@ mod tests {
             runs: role != Role::Member,
             reports: 0,
             welcome: true,
+            looks: false,
             sections: false,
             quiet: false,
         }
@@ -406,6 +438,22 @@ mod tests {
             actions(&f).concat().contains(&NewSection)
         };
         assert!(sections(Role::Admin), "on a server that has them");
+    }
+
+    #[test]
+    fn the_look_is_changed_by_those_who_may_and_reported_by_the_others() {
+        let rows = |role| {
+            let f = Facts {
+                looks: true,
+                ..facts(role)
+            };
+            actions(&f).concat()
+        };
+        assert!(rows(Role::Owner).contains(&ChangeLook));
+        assert!(!rows(Role::Owner).contains(&ReportLook));
+        assert!(rows(Role::Admin).contains(&ChangeLook));
+        assert!(!rows(Role::Member).contains(&ChangeLook));
+        assert_eq!(rows(Role::Member)[3..], [ReportLook, Leave]);
     }
 
     #[test]

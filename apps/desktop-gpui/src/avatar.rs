@@ -16,17 +16,19 @@ use gpui::{
 use tokio::sync::Semaphore;
 use unicode_segmentation::UnicodeSegmentation as _;
 use yapp_client_core::ClientHandle;
-use yapp_domain::{ProfileColour, ProfileImageId, Status, UserId};
+use yapp_domain::{LookPictureId, ProfileColour, ProfileImageId, Status, UserId};
 use yapp_protocol::http::UserDto;
 
 use crate::theme::Theme;
 use crate::theme::contrast::{Need, legible_on};
 
 mod banner;
+mod cut;
 mod picked;
 pub mod rendition;
 
 pub use banner::{Banner, BannerFile, BannerRoom, Fit};
+pub use cut::{Cut, CutFor, cut, cut_file};
 pub use picked::refusal;
 
 /// Pictures being shrunk at once: an original can be a big photo, so a screen full of
@@ -232,6 +234,25 @@ pub fn ringed(picture: AnyElement, size: f32, ring: Option<Hsla>) -> Div {
         .child(picture)
 }
 
+/// A small picture on the server: a person's, or the one on a workspace's icon.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum PictureId {
+    Person(ProfileImageId),
+    Workspace(LookPictureId),
+}
+
+impl From<ProfileImageId> for PictureId {
+    fn from(id: ProfileImageId) -> Self {
+        PictureId::Person(id)
+    }
+}
+
+impl From<LookPictureId> for PictureId {
+    fn from(id: LookPictureId) -> Self {
+        PictureId::Workspace(id)
+    }
+}
+
 /// A picture or banner made for one size.
 enum Made<T> {
     Loading,
@@ -249,11 +270,11 @@ impl<T: Clone> Made<T> {
     }
 }
 
-/// Profile pictures and banners, fetched once each and made at the size they're drawn on
+/// Profile pictures and banners, and the pictures on workspaces' icons, fetched once each and made at the size they're drawn on
 /// this display. A view keeps one, tells it the display's scale as it renders
 /// ([`set_scale`](Self::set_scale)), and asks it for images.
 pub struct ProfileImages {
-    pictures: HashMap<(ProfileImageId, u32), Made<Arc<RenderImage>>>,
+    pictures: HashMap<(PictureId, u32), Made<Arc<RenderImage>>>,
     banners: banner::Banners,
     scale: f32,
 }
@@ -277,27 +298,33 @@ impl ProfileImages {
 
     /// The picture made for `size` points if it's ready (never starts one: for
     /// rendering code whose view called [`picture`](Self::picture) earlier).
-    pub fn ready_picture(&self, id: ProfileImageId, size: f32) -> Option<Arc<RenderImage>> {
-        self.pictures.get(&(id, self.side(size)))?.ready()
+    pub fn ready_picture(&self, id: impl Into<PictureId>, size: f32) -> Option<Arc<RenderImage>> {
+        self.pictures.get(&(id.into(), self.side(size)))?.ready()
+    }
+
+    /// Ask again for the pictures that couldn't be had, when they're next drawn: there's a
+    /// connection now.
+    pub fn retry_pictures(&mut self) {
+        (self.pictures).retain(|_, made| !matches!(made, Made::Failed(_)));
     }
 
     /// The picture made for `size` points if it's ready; otherwise fetch the original
     /// (once) and make it, and redraw the view (whose cache `slot` finds) when done.
     pub fn picture<V: 'static>(
         &mut self,
-        id: ProfileImageId,
+        id: impl Into<PictureId>,
         size: f32,
         client: &ClientHandle,
         rt: &tokio::runtime::Handle,
         cx: &mut Context<V>,
         slot: fn(&mut V) -> &mut ProfileImages,
     ) -> Option<Arc<RenderImage>> {
-        let key = (id, self.side(size));
+        let key = (id.into(), self.side(size));
         if let Some(made) = self.pictures.get(&key) {
             return made.ready();
         }
         self.pictures.insert(key, Made::Loading);
-        let job = rt.spawn(make_picture(client.clone(), id, key.1));
+        let job = rt.spawn(make_picture(client.clone(), key.0, key.1));
         cx.spawn(async move |this, cx| {
             let image = job.await.unwrap_or_else(|e| {
                 log::warn!("making a profile picture: {e}");
@@ -323,11 +350,13 @@ impl ProfileImages {
 
 /// Fetch picture `id` (kept on disk after the first time) and make it `side` pixels
 /// across, off the UI thread. `None` (logged) if it can't be had.
-async fn make_picture(client: ClientHandle, id: ProfileImageId, side: u32) -> Option<RenderImage> {
-    let path = client
-        .profile_image_file(id)
-        .await
-        .inspect_err(|e| log::warn!("fetching a profile picture: {e}"))
+async fn make_picture(client: ClientHandle, id: PictureId, side: u32) -> Option<RenderImage> {
+    let file = match id {
+        PictureId::Person(id) => client.profile_image_file(id).await,
+        PictureId::Workspace(id) => client.look_picture_file(id).await,
+    };
+    let path = file
+        .inspect_err(|e| log::warn!("fetching a picture: {e}"))
         .ok()?;
     // Held while decoding; the semaphore is never closed.
     let _turn = DECODES.acquire().await.ok()?;

@@ -1,4 +1,4 @@
-//! The pages of a workspace that are views of their own: its roles, apps, webhooks, AI
+//! The pages of a workspace that are views of their own: its roles, look, apps, webhooks, AI
 //! tools and GitHub cards. Each is there while it's yours to manage.
 
 use gpui::{AnyElement, AppContext as _, Context, Entity, IntoElement as _, Window};
@@ -9,6 +9,7 @@ use yapp_protocol::http::MemberDto;
 
 use super::apps::{AppsEvent, AppsPage};
 use super::github::GitHubPage;
+use super::look::LookPage;
 use super::pages::RunPage;
 use super::roles::{RolesEvent, RolesPage};
 use super::webhooks::{WebhooksEvent, WebhooksPage};
@@ -19,6 +20,7 @@ use crate::theme::Theme;
 #[derive(Default)]
 pub(super) struct Setup {
     pub(super) roles: Option<Entity<RolesPage>>,
+    pub(super) look: Option<Entity<LookPage>>,
     pub(super) apps: Option<Entity<AppsPage>>,
     pub(super) webhooks: Option<Entity<WebhooksPage>>,
     /// In the list once the server has something to show
@@ -54,6 +56,13 @@ impl RunPanel {
                 RolesEvent::Opened => this.frame.inner.opened(),
             })
             .detach();
+            page
+        });
+        keep(&mut self.setup.look, is_yours(RunPage::Look), || {
+            let page =
+                cx.new(|cx| LookPage::new(rt.clone(), client.clone(), theme, ws.clone(), me, cx));
+            // The save bar under the page follows what's changed on it.
+            cx.observe(&page, |_, _, cx| cx.notify()).detach();
             page
         });
         keep(&mut self.setup.apps, is_yours(RunPage::Apps), || {
@@ -138,6 +147,7 @@ impl RunPanel {
         }
         match page {
             RunPage::Roles => (setup.roles.iter()).for_each(|p| p.update(cx, |p, cx| p.reload(cx))),
+            RunPage::Look => (setup.look.iter()).for_each(|p| p.update(cx, |p, cx| p.reload(cx))),
             RunPage::Apps => (setup.apps.iter()).for_each(|p| p.update(cx, |p, cx| p.reload(cx))),
             RunPage::Webhooks => {
                 (setup.webhooks.iter()).for_each(|p| p.update(cx, |p, cx| p.reload(cx)))
@@ -164,6 +174,7 @@ impl RunPanel {
         let setup = &self.setup;
         match page {
             RunPage::Roles => setup.roles.clone().map(|p| p.into_any_element()),
+            RunPage::Look => setup.look.clone().map(|p| p.into_any_element()),
             RunPage::Apps => setup.apps.clone().map(|p| p.into_any_element()),
             RunPage::Webhooks => setup.webhooks.clone().map(|p| p.into_any_element()),
             RunPage::AiTools => setup.ai_tools.clone().map(|p| p.into_any_element()),
@@ -174,22 +185,40 @@ impl RunPanel {
 
     /// The save bar of the page on screen, if it has one.
     pub(super) fn save_bar(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let page = self.setup.roles.as_ref();
-        let page = page.filter(|_| self.frame.tab == RunPage::Roles)?;
-        let bar = page.update(cx, |page, cx| page.save_bar(cx));
-        bar.map(|bar| bar.into_any_element())
+        match self.frame.tab {
+            RunPage::Roles => (self.setup.roles.as_ref()?).update(cx, |page, cx| page.save_bar(cx)),
+            RunPage::Look => (self.setup.look.as_ref()?).update(cx, |page, cx| page.save_bar(cx)),
+            _ => None,
+        }
     }
 
     /// ⌘S: what that save bar would do.
     pub(super) fn save_page(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let (RunPage::Roles, Some(page)) = (self.frame.tab, &self.setup.roles) {
-            page.update(cx, |page, cx| page.save_by_key(window, cx));
+        match (self.frame.tab, &self.setup) {
+            (
+                RunPage::Roles,
+                Setup {
+                    roles: Some(page), ..
+                },
+            ) => {
+                page.update(cx, |page, cx| page.save_by_key(window, cx));
+            }
+            (
+                RunPage::Look,
+                Setup {
+                    look: Some(page), ..
+                },
+            ) => {
+                page.update(cx, |page, cx| page.save_by_key(cx));
+            }
+            _ => {}
         }
     }
 
     pub(super) fn retheme_setup(&self, theme: Theme, cx: &mut Context<Self>) {
         let setup = &self.setup;
         (setup.roles.iter()).for_each(|p| p.update(cx, |p, cx| p.set_theme(theme, cx)));
+        (setup.look.iter()).for_each(|p| p.update(cx, |p, cx| p.set_theme(theme, cx)));
         (setup.apps.iter()).for_each(|p| p.update(cx, |p, cx| p.set_theme(theme, cx)));
         (setup.webhooks.iter()).for_each(|p| p.update(cx, |p, cx| p.set_theme(theme, cx)));
         (setup.ai_tools.iter()).for_each(|p| p.update(cx, |p, cx| p.set_theme(theme, cx)));

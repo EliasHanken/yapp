@@ -23,6 +23,7 @@ impl ClientHandle {
             has.store(true, Ordering::Relaxed);
         }
         shared.link_cards.connected(true);
+        shared.looks.connected(true);
         self.pretend_hosting(workspace, me, false);
         self.pretend_tone(workspace, Tone::Mixed);
         self.pretend_events(Some(Vec::new()), &[workspace]);
