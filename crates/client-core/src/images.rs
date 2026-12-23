@@ -1,9 +1,10 @@
 //! Stepping from image to image through a channel or a thread (#147), as the desktop's
-//! image viewer does: the images held here first, then history loaded back from the
-//! server until there's one.
+//! image viewer does: the images held here first, then history loaded from the server
+//! until there's one.
 
 use yapp_domain::Seq;
 
+use crate::api::Page;
 use crate::cache::{MessageView, Timeline};
 use crate::client::ClientHandle;
 use crate::error::{ClientError, Result};
@@ -30,8 +31,9 @@ pub struct MoreImages {
 impl ClientHandle {
     /// The nearest messages in `timeline` with an image, `toward` older or newer ones
     /// than the message at `from` (`None`: one still being sent, which comes after them
-    /// all), without those `shown` says no to. With none held, older history is loaded
-    /// until there's one, at most `pages` pages of it: 0 looks only at what's here.
+    /// all), without those `shown` says no to. With none held, the history that's missing
+    /// there is loaded until there's one, at most `pages` pages of it: 0 looks only at
+    /// what's here.
     pub async fn more_images(
         &self,
         timeline: Timeline,
@@ -47,14 +49,14 @@ impl ClientHandle {
         };
         let mut pages_left = pages;
         loop {
-            // Older rows may be held beyond a stretch that isn't (an earlier visit's):
-            // only as far as that, or the images missing there would be passed over.
+            // Rows may be held beyond a stretch that isn't (an earlier visit's, or since
+            // one): only as far as that, or the images missing there would be passed over.
             let gap = match toward {
                 Toward::Older => self.older_start(timeline)?,
-                Toward::Newer => None,
+                Toward::Newer => self.newer_end(timeline, from)?,
             };
-            let down_to = gap.filter(|start| *start <= from);
-            let mut rows = cache.rows_with_images(timeline, toward, from, down_to, AT_ONCE)?;
+            let until = gap.filter(|edge| toward == Toward::Newer || *edge <= from);
+            let mut rows = cache.rows_with_images(timeline, toward, from, until, AT_ONCE)?;
             let farthest = match toward {
                 Toward::Older => rows.first(),
                 Toward::Newer => rows.last(),
@@ -74,14 +76,12 @@ impl ClientHandle {
                 return Ok(MoreImages { rows, end });
             }
             pages_left -= 1;
-            // None down to there: what's loaded next is before it.
-            from = down_to.unwrap_or(from);
-            match timeline {
-                Timeline::Channel(channel) => self.load_older(channel).await?,
-                Timeline::Thread { channel, root } => {
-                    self.load_older_in_thread(channel, root).await?
-                }
-            };
+            // None as far as there: what's loaded next is beyond it.
+            from = until.unwrap_or(from);
+            match (toward, gap) {
+                (Toward::Newer, Some(end)) => self.load_after(timeline, end).await?,
+                _ => self.load_before(timeline).await?,
+            }
         }
     }
 
@@ -91,5 +91,40 @@ impl ClientHandle {
             Timeline::Channel(channel) => self.shared.cache.older_cursor(channel),
             Timeline::Thread { root, .. } => self.shared.cache.thread_older_cursor(root),
         }
+    }
+
+    /// Where what's held of `timeline` from `from` on ends, if more is held after a gap.
+    fn newer_end(&self, timeline: Timeline, from: Seq) -> Result<Option<Seq>> {
+        match self.older_start(timeline)? {
+            Some(newest_stretch) if newest_stretch > from => {
+                self.shared.cache.stretch_end(timeline, from)
+            }
+            _ => Ok(None),
+        }
+    }
+
+    /// Load the page of history before the newest stretch held.
+    async fn load_before(&self, timeline: Timeline) -> Result<()> {
+        match timeline {
+            Timeline::Channel(channel) => self.load_older(channel).await?,
+            Timeline::Thread { channel, root } => self.load_older_in_thread(channel, root).await?,
+        };
+        Ok(())
+    }
+
+    /// Load the page of history after `end`.
+    async fn load_after(&self, timeline: Timeline, end: Seq) -> Result<()> {
+        let sh = &self.shared;
+        match timeline {
+            Timeline::Channel(channel) => {
+                let page = sh.api.history(channel, Page::After(end)).await?;
+                sh.cache.apply_messages(page.messages).await?;
+                sh.messages_changed(channel);
+            }
+            Timeline::Thread { channel, root } => {
+                crate::threads::load_after(sh, channel, root, end).await?
+            }
+        }
+        Ok(())
     }
 }

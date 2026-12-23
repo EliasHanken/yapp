@@ -122,6 +122,22 @@ fn stepping_back_without_the_server_says_so_in_the_viewer(cx: &mut TestAppContex
     assert!(can_go_back(&mut o), "to try again");
 }
 
+/// Messages 6 to 100 aren't held, and the server can't be reached.
+#[gpui::test]
+fn stepping_on_doesnt_pass_over_messages_that_arent_here(cx: &mut TestAppContext) {
+    let mira = person("Mira");
+    let (home, mut messages) = general(1..=300, &[5, 300], |_| mira.clone());
+    messages.retain(|m| !(6..=100).contains(&m.seq.expect("sent").get()));
+    let mut o = open(cx, vec![home], messages.clone());
+    // As if you had scrolled up there.
+    o.shell(|s, _, _| s.list.as_mut().and_then(|l| l.row(4)));
+    view_newest(&mut o, &messages[..5]);
+    step(&mut o, "right");
+    assert!(shows(&mut o, "5.png"), "not the one after the gap");
+    let line = failure(&mut o).expect("a line about it");
+    assert!(line.starts_with("Couldn't look for newer images"), "{line}");
+}
+
 /// Save `file` in `folder`, as Download does.
 fn save(o: &mut Opened<'_>, file: &AttachmentDto, folder: &Path) {
     let file = file.clone();

@@ -1,6 +1,6 @@
 //! Stepping on from the images the viewer has (#147): near either end it looks for more
-//! among the messages held here, and when you step past the oldest of those, it loads
-//! older history until there's an image, a stretch at a time.
+//! among the messages held here, and when you step past the last of those, it loads
+//! the history that isn't until there's an image, a stretch at a time.
 
 use gpui::{Context, Task, Window};
 use yapp_client_core::cache::{MessageView, Timeline};
@@ -13,7 +13,7 @@ use crate::errors;
 use crate::image_zoom::Zoom;
 use crate::shell::Shell;
 
-/// How much history one step past the oldest image loads at most, in pages of 100
+/// How much history one step past the last image held loads at most, in pages of 100
 /// messages: a channel without images isn't downloaded whole by one press.
 const PAGES_A_STEP: usize = 10;
 
@@ -42,7 +42,7 @@ enum Known {
         /// Dropped with the viewer, so a late answer changes nothing.
         _look: Task<()>,
     },
-    /// There's none held, but older history isn't all here.
+    /// There's none held, but history isn't all here that way.
     NoneHeld,
     /// The viewer has the last one.
     End,
@@ -148,7 +148,7 @@ impl Shell {
     }
 
     /// Look for more images where the viewer is about to run out: among the messages
-    /// held here, and in older history once a step waits for it.
+    /// held here, and in history that isn't once a step waits for it.
     pub(super) fn look_further(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         for toward in [Toward::Older, Toward::Newer] {
             let Some(viewer) = &mut self.image_viewer else {

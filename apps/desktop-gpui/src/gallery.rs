@@ -59,7 +59,7 @@ impl Gallery {
         moved
     }
 
-    /// How many images there are `older or newer than the shown one.
+    /// How many images there are `toward` older or newer than the shown one.
     pub fn left(&self, toward: Toward) -> usize {
         match toward {
             Toward::Older => self.at,

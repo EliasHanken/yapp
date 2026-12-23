@@ -9,7 +9,7 @@
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::time::{Duration, Instant};
 
-use yapp_domain::{ChannelId, MessageId};
+use yapp_domain::{ChannelId, MessageId, Seq};
 use yapp_protocol::http::{MessageDto, ThreadPageResponse};
 
 use crate::api::{PAGE_LIMIT, Page};
@@ -218,6 +218,19 @@ pub(crate) async fn load_older(sh: &Shared, channel: ChannelId, root: MessageId)
     let delta = sh.cache.apply_messages(with_root(page)).await?;
     sh.applied(&delta);
     Ok(n)
+}
+
+/// Fetch the page of replies after `end` in the thread under `root`.
+pub(crate) async fn load_after(
+    sh: &Shared,
+    channel: ChannelId,
+    root: MessageId,
+    end: Seq,
+) -> Result<()> {
+    let page = sh.api.thread_page(channel, root, Page::After(end)).await?;
+    let delta = sh.cache.apply_messages(with_root(page)).await?;
+    sh.applied(&delta);
+    Ok(())
 }
 
 /// A page's replies, and its root last: the root carries the thread's summary.

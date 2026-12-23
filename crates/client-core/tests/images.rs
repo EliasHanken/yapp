@@ -217,6 +217,33 @@ async fn a_threads_images_are_its_own() {
     assert_eq!(names(&rows(Timeline::Channel(ch))), ["root.png"]);
 }
 
+#[tokio::test]
+async fn a_stretch_held_ends_before_the_first_message_that_isnt() {
+    let (_dir, cache, ch) = cache().await;
+    let root = message(ch, 1, vec![]);
+    let replies = [1, 2, 5].map(|n| MessageDto {
+        seq: None,
+        thread_root: Some(root.id),
+        thread_seq: Some(seq(n)),
+        ..message(ch, n, vec![])
+    });
+    let mut deleted = message(ch, 3, vec![]);
+    deleted.deleted = true;
+    let mut messages = vec![root.clone(), message(ch, 2, vec![]), deleted];
+    messages.extend([message(ch, 7, vec![]), message(ch, 8, vec![])]);
+    messages.extend(replies);
+    cache.apply_messages(messages).await.unwrap();
+    let thread = Timeline::Thread {
+        channel: ch,
+        root: root.id,
+    };
+    let end = |timeline, from| cache.stretch_end(timeline, seq(from)).unwrap();
+    let channel = Timeline::Channel(ch);
+    assert_eq!(end(channel, 1), Some(seq(3)), "a deleted one is held");
+    assert_eq!(end(channel, 7), Some(seq(8)));
+    assert_eq!(end(thread, 1), Some(seq(2)));
+}
+
 async fn online(c: &ClientHandle) {
     assert!(eventually(T, || async { c.connection() == ConnectionState::Online }).await);
 }
@@ -316,6 +343,20 @@ async fn looking_back_stops_after_the_pages_asked_for_and_goes_on_from_there(poo
     assert_eq!(names(&found.rows), ["cat.png"]);
 }
 
+/// Bob, holding the newest page of `#general` and its first message, not those between.
+async fn bob_with_newest_and_first(env: &Env, alice: &ClientHandle) -> ClientHandle {
+    let ch = env.s.a_general;
+    let first = {
+        let view = alice.open_channel(ch).unwrap();
+        view.rows(0..1).unwrap().remove(0)
+    };
+    let bob = bob_with_newest(env).await;
+    let mut old = message(ch, first.seq.unwrap().get(), first.attachments.clone());
+    old.id = first.id.unwrap();
+    (bob.cache_for_tests().apply_messages(vec![old]).await).unwrap();
+    bob
+}
+
 /// Held rows can lie beyond a stretch that isn't here (an older visit's): stepping to
 /// them would pass over the images in between.
 #[sqlx::test(migrations = "../../apps/server/migrations")]
@@ -326,20 +367,40 @@ async fn an_image_across_a_gap_waits_for_those_in_the_gap(pool: PgPool) {
     send_image(&env, &alice, "first.png").await;
     send_image(&env, &alice, "in the gap.png").await;
     chatter(&env, 150).await;
-    let ch = env.s.a_general;
-    let first = {
-        let view = alice.open_channel(ch).unwrap();
-        view.rows(0..1).unwrap().remove(0)
-    };
-    let bob = bob_with_newest(&env).await;
-    let mut old = message(ch, first.seq.unwrap().get(), first.attachments.clone());
-    old.id = first.id.unwrap();
-    (bob.cache_for_tests().apply_messages(vec![old]).await).unwrap();
+    let bob = bob_with_newest_and_first(&env, &alice).await;
 
     let held = older(&env, &bob, seq(152), 0).await;
     assert!(held.rows.is_empty() && !held.end);
     let found = older(&env, &bob, seq(152), 5).await;
     assert_eq!(names(&found.rows), ["first.png", "in the gap.png"]);
+}
+
+/// The other way too: from before the gap, the images in it are the next ones.
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn going_newer_across_a_gap_stops_at_the_images_in_it(pool: PgPool) {
+    let env = Env::new(pool).await;
+    let alice = env.client("alice").await;
+    online(&alice).await;
+    send_image(&env, &alice, "first.png").await;
+    send_image(&env, &alice, "in the gap.png").await;
+    chatter(&env, 250).await;
+    send_image(&env, &alice, "last.png").await;
+    let bob = bob_with_newest_and_first(&env, &alice).await;
+    let here = Timeline::Channel(env.s.a_general);
+    let newer = async |from, pages| {
+        let looked = bob.more_images(here, Toward::Newer, Some(seq(from)), pages, |_| true);
+        looked.await.unwrap()
+    };
+
+    let held = newer(1, 0).await;
+    assert!(held.rows.is_empty(), "not the ones across it");
+    assert!(!held.end, "and it says there may be more");
+    let found = newer(1, 5).await;
+    assert_eq!(names(&found.rows), ["in the gap.png"]);
+    assert!(!found.end, "the gap isn't all here yet");
+    let found = newer(2, 5).await;
+    assert_eq!(names(&found.rows), ["last.png"]);
+    assert!(found.end);
 }
 
 #[sqlx::test(migrations = "../../apps/server/migrations")]
