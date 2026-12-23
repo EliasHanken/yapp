@@ -10,6 +10,8 @@ use crate::form::testing::offline_client;
 use crate::paged::find::testing::{Drawn, unlisted};
 use crate::shell_fixture::{Opened, open, workspace};
 
+mod inside;
+
 /// Someone with only `switches`.
 fn only(switches: &[Switch]) -> Standing {
     Standing::said(Role::Member, Level::Staff, Switches::of(switches))

@@ -1307,6 +1307,18 @@ impl Paged for RunPanel {
         cx.emit(RunEvent::Dismiss);
     }
 
+    fn inner_page(&self, cx: &App) -> Option<SharedString> {
+        let roles = self.setup.roles.as_ref();
+        let roles = roles.filter(|_| self.frame.tab == RunPage::Roles);
+        roles?.read(cx).inner_page()
+    }
+
+    fn leave_inner_page(&mut self, cx: &mut Context<Self>) {
+        if let Some(roles) = &self.setup.roles {
+            roles.update(cx, |page, cx| page.go_back(cx));
+        }
+    }
+
     fn name_of(&self, tab: RunPage) -> SharedString {
         match self.waiting(tab) {
             0 => tab.label().into(),

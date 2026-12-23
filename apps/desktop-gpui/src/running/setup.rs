@@ -51,7 +51,7 @@ impl RunPanel {
             cx.subscribe(&page, |this, _, event, cx| match event {
                 RolesEvent::Confirm(c) => cx.emit(RunEvent::Confirm(c.clone())),
                 RolesEvent::TryOut(trial) => cx.emit(RunEvent::TryOut(trial.clone())),
-                RolesEvent::Turned => this.frame.scroll.set_offset(Default::default()),
+                RolesEvent::Opened => this.frame.inner.opened(),
             })
             .detach();
             page

@@ -392,16 +392,15 @@ impl SettingsPanel {
             cx.new(|cx| developer::DeveloperPage::new(rt.clone(), client.clone(), theme, cx))
         });
         if let Some(developer) = &developer {
-            subs.push(
-                cx.subscribe(
-                    developer,
-                    |_, _, event: &developer::DeveloperEvent, cx| match event {
-                        developer::DeveloperEvent::Confirm(c) => {
-                            cx.emit(SettingsEvent::Confirm(c.clone()))
-                        }
-                    },
-                ),
-            );
+            subs.push(cx.subscribe(
+                developer,
+                |this, _, event: &developer::DeveloperEvent, cx| match event {
+                    developer::DeveloperEvent::Confirm(c) => {
+                        cx.emit(SettingsEvent::Confirm(c.clone()))
+                    }
+                    developer::DeveloperEvent::Opened => this.frame.inner.opened(),
+                },
+            ));
         }
         // Made for everyone, and shown once the server says there's something to show:
         // without `mcp.v1` your tokens can still be listed and revoked (and an admin can
@@ -848,6 +847,7 @@ impl SettingsPanel {
                             div()
                                 .id(("session", i))
                                 .role(Role::Button)
+                                .aria_label(format!("Sign out {}", session_title(s)))
                                 .focusable()
                                 .tab_stop(true)
                                 .text_size(px(t.size.small))
@@ -907,6 +907,7 @@ impl SettingsPanel {
                             inv.max_uses,
                             self.local_time(inv.expires_at.unix_timestamp())
                         );
+                        let revoke = format!("Revoke the invite to {place}, {detail}");
                         div()
                             .flex()
                             .items_center()
@@ -928,6 +929,7 @@ impl SettingsPanel {
                                 div()
                                     .id(("revoke-invite", i))
                                     .role(Role::Button)
+                                    .aria_label(revoke)
                                     .focusable()
                                     .tab_stop(true)
                                     .text_size(px(t.size.small))
@@ -1187,6 +1189,7 @@ impl SettingsPanel {
                 div()
                     .id("settings-sign-out")
                     .role(Role::Button)
+                    .aria_label("Sign out")
                     .focusable()
                     .tab_stop(true)
                     .px(Theme::space(2))
@@ -1245,6 +1248,18 @@ impl Paged for SettingsPanel {
 
     fn dismiss(cx: &mut Context<Self>) {
         cx.emit(SettingsEvent::Dismiss);
+    }
+
+    fn inner_page(&self, cx: &App) -> Option<SharedString> {
+        let developer = self.developer.as_ref();
+        let developer = developer.filter(|_| self.frame.tab == SettingsTab::Developer);
+        developer?.read(cx).inner_page()
+    }
+
+    fn leave_inner_page(&mut self, cx: &mut Context<Self>) {
+        if let Some(developer) = &self.developer {
+            developer.update(cx, |page, cx| page.go_back(cx));
+        }
     }
 
     fn unfold(&mut self, found: find::Found, _: &mut Context<Self>) {
@@ -2077,6 +2092,34 @@ mod tests {
             !has_label(cx, "Copy webhook secret"),
             "gone after a tab switch"
         );
+    }
+
+    #[gpui::test]
+    fn the_header_leads_back_from_an_app_to_your_apps(cx: &mut TestAppContext) {
+        let (view, cx, rt, client) = panel(cx, SettingsTab::Profile);
+        let handle = rt.handle().clone();
+        view.update(cx, |p, cx| {
+            p.developer = Some(cx.new(|cx| {
+                let mut d = developer::DeveloperPage::new(handle, client, Theme::load(false), cx);
+                developer::show_a_secret(&mut d, cx);
+                d
+            }));
+            p.select_tab(SettingsTab::Developer, cx);
+        });
+        cx.run_until_parked();
+        let tree = a11y_tree::tree(cx);
+        assert!(tree.has("Heading", "Dice"));
+        let buttons = tree.with_role("Button");
+        assert!(buttons.iter().all(|b| b.label.is_some()), "{buttons:?}");
+        let back = cx.debug_bounds("settings-back").expect("the way back");
+        cx.simulate_click(back.center(), Default::default());
+        cx.run_until_parked();
+        assert!(view.read_with(cx, |p, cx| p.inner_page(cx)).is_none());
+        assert!(!has_label(cx, "Copy webhook secret"), "forgotten");
+        // Elsewhere there's nothing to go back to.
+        view.update(cx, |p, cx| p.select_tab(SettingsTab::Profile, cx));
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("settings-back").is_none());
     }
 
     #[gpui::test]

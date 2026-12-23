@@ -14,16 +14,19 @@ use crate::form;
 use crate::icons::{Icon, icon};
 use crate::shell::MODAL_TOP;
 use crate::theme::Theme;
-use crate::ui::icon_button::icon_button;
 use crate::ui::section_label::section_label;
 
 pub(crate) mod find;
 mod finder;
+mod inner;
 
-use find::{Findable as _, Found, Setting};
+use find::{Found, Setting};
 pub(crate) use finder::Finder;
 #[cfg(test)]
 pub(crate) use finder::matches;
+#[cfg(test)]
+pub(crate) use inner::GoBack;
+pub(crate) use inner::Inner;
 
 actions!(
     paged,
@@ -35,7 +38,7 @@ actions!(
     ]
 );
 
-const KEY_CONTEXT: &str = "Paged";
+pub(crate) const KEY_CONTEXT: &str = "Paged";
 
 const WIDTH: f32 = 720.0;
 const HEIGHT: f32 = 560.0;
@@ -43,6 +46,7 @@ const LIST_WIDTH: f32 = 168.0;
 
 pub(crate) fn bind_keys(cx: &mut App) {
     finder::bind_keys(cx);
+    inner::bind_keys(cx);
     cx.bind_keys([
         KeyBinding::new("cmd-s", SaveChanges, Some(KEY_CONTEXT)),
         KeyBinding::new("ctrl-s", SaveChanges, Some(KEY_CONTEXT)),
@@ -75,6 +79,8 @@ pub(crate) struct Frame<T> {
     pub tab: T,
     /// How far the page is scrolled.
     pub scroll: ScrollHandle,
+    /// The page inside it, while there is one.
+    pub inner: Inner,
     pub finder: Finder,
     /// The window itself.
     pub focus: FocusHandle,
@@ -93,6 +99,7 @@ impl<T: Tab> Frame<T> {
         Frame {
             tab,
             scroll: ScrollHandle::default(),
+            inner: Inner::new(cx),
             finder: Finder::new(V::FIND, theme, window, cx),
             focus: cx.focus_handle(),
             page: cx.focus_handle(),
@@ -103,6 +110,7 @@ impl<T: Tab> Frame<T> {
     pub(crate) fn turn_to(&mut self, tab: T) {
         self.tab = tab;
         self.scroll.set_offset(Default::default());
+        self.inner.opened();
     }
 }
 
@@ -137,21 +145,42 @@ pub(crate) trait Paged: Focusable + Render {
         None
     }
 
+    /// The name of the page open inside the one on screen, if any ([`inner`]).
+    fn inner_page(&self, _cx: &App) -> Option<SharedString> {
+        None
+    }
+    /// Leave that one for the page it's inside.
+    fn leave_inner_page(&mut self, _cx: &mut Context<Self>) {}
+
+    /// Back to the page the open one is inside, if it's inside one.
+    fn go_back(&mut self, cx: &mut Context<Self>) {
+        if self.inner_page(cx).is_some() {
+            self.leave_inner_page(cx);
+            cx.notify();
+        }
+    }
+
     /// The pages in the list now.
     fn pages(&self, cx: &App) -> Vec<Self::Tab> {
         let groups = self.menu(cx).into_iter();
         groups.flat_map(|group| group.tabs).collect()
     }
 
-    /// A page picked in the list: nothing is being shown any more.
+    /// A page picked in the list: nothing is being shown any more. The open one's own entry
+    /// leads back from the page inside it.
     fn go_to(&mut self, tab: Self::Tab, cx: &mut Context<Self>) {
         find::forget(cx);
+        if tab == self.frame().tab {
+            self.go_back(cx);
+        }
         self.select_tab(tab, cx);
     }
 
     /// Open `found`'s page with it in view, marked for a moment.
     fn show_found(&mut self, found: Found<Self::Tab>, cx: &mut Context<Self>) {
         self.select_tab(found.tab, cx);
+        // It's on the page itself, not on one left open inside it.
+        self.go_back(cx);
         self.unfold(found, cx);
         let colour = self.theme().colors.accent;
         find::seek(found.name, self.frame().scroll.clone(), colour, cx);
@@ -176,9 +205,10 @@ pub(crate) struct Shown {
 pub(crate) fn window<V: Paged>(
     view: &V,
     shown: Shown,
-    window: &Window,
+    window: &mut Window,
     cx: &mut Context<V>,
 ) -> Stateful<gpui::Div> {
+    inner::keep_keys(view, window, cx);
     let t = view.theme();
     let c = t.colors;
     let frame = view.frame();
@@ -188,7 +218,7 @@ pub(crate) fn window<V: Paged>(
         let field = this.frame().finder.input.focus_handle(cx);
         window.focus(&field, cx);
     });
-    form::trap_focus(div().id(V::NAME), &frame.focus)
+    inner::goes_back(form::trap_focus(div().id(V::NAME), &frame.focus), cx)
         .key_context(format!("{KEY_CONTEXT} {}", form::KEY_CONTEXT).as_str())
         .on_action(find)
         .role(Role::Dialog)
@@ -215,38 +245,39 @@ fn page<V: Paged>(
     footer: Option<AnyElement>,
     cx: &mut Context<V>,
 ) -> gpui::Div {
-    let t = view.theme();
-    let (frame, tab) = (view.frame(), view.frame().tab);
-    let close = icon_button(
-        SharedString::from(format!("{}-close", V::NAME)),
-        Icon::Close,
-        "Close (Esc)",
-        &t,
-    )
-    .focusable()
-    .on_click(cx.listener(|_, _, _, cx| V::dismiss(cx)));
+    let frame = view.frame();
+    let scroll = match view.inner_page(cx) {
+        Some(_) => &frame.inner.scroll,
+        None => &frame.scroll,
+    };
     div()
+        .track_focus(&frame.page)
         .flex_1()
         .min_w_0()
         .h_full()
         .flex()
         .flex_col()
+        // Over the page, not in it: Back and Close stay in view.
+        .child(
+            div()
+                .flex_none()
+                .px(Theme::space(5))
+                .pt(Theme::space(5))
+                .pb(Theme::space(3))
+                .child(inner::header(view, cx)),
+        )
         .child(
             div()
                 .id(SharedString::from(format!("{}-content", V::NAME)))
-                .track_focus(&frame.page)
                 .flex_1()
                 .min_h_0()
                 .overflow_y_scroll()
-                .track_scroll(&frame.scroll)
-                .p(Theme::space(5))
+                .track_scroll(scroll)
+                .px(Theme::space(5))
+                .pt(Theme::space(2))
+                .pb(Theme::space(5))
                 .flex()
                 .flex_col()
-                .gap(Theme::space(5))
-                .child(
-                    form::dialog_header(tab.label(), Some(tab.description().into()), close, &t)
-                        .findable(tab.label()),
-                )
                 .child(content),
         )
         .children(footer.map(|footer| {

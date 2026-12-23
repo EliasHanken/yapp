@@ -10,7 +10,8 @@ use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 use gpui::{
-    AppContext as _, Context, Entity, EventEmitter, FocusHandle, Global, Subscription, Task, Window,
+    AppContext as _, Context, Entity, EventEmitter, FocusHandle, Global, SharedString,
+    Subscription, Task, Window,
 };
 use yapp_client_core::{ClientError, ClientHandle, role_rules};
 use yapp_domain::{
@@ -27,6 +28,7 @@ use crate::confirm::{Confirmation, asks};
 use crate::errors;
 use crate::person_roles::{now_holds, taken_line};
 use crate::remote::Remote;
+use crate::role_look::RoleLook;
 use crate::shell::input_colors;
 use crate::text_input::{Changed, TextInput};
 use crate::theme::Theme;
@@ -63,8 +65,8 @@ pub(crate) enum RolesEvent {
     Confirm(Confirmation),
     /// See the app as someone with only this role would.
     TryOut(Trial),
-    /// Another role, or the list, is on the page: it starts at its top.
-    Turned,
+    /// A page inside this one opened: it starts at its top.
+    Opened,
 }
 
 impl EventEmitter<RolesEvent> for RolesPage {}
@@ -133,6 +135,8 @@ pub(crate) struct RolesPage {
     focus: FocusHandle,
     /// Each role in the list.
     rows: HashMap<Open, FocusHandle>,
+    /// The button that makes a new role.
+    new_role: FocusHandle,
     keys_to: Option<Keys>,
     /// What's under way. Each has an answer of its own, so none waits for another.
     doing: Vec<Doing>,
@@ -202,6 +206,7 @@ impl RolesPage {
             still: Vec::new(),
             focus: cx.focus_handle(),
             rows: HashMap::new(),
+            new_role: cx.focus_handle().tab_stop(true),
             keys_to: None,
             doing: Vec::new(),
             reloads: 0,
@@ -280,13 +285,18 @@ impl RolesPage {
         self.drafts = (roles.iter())
             .filter_map(|r| Some((r.id, self.drafts.get(&r.id)?.left_for(r)?)))
             .collect();
+        let open = self.open_role().map(|r| r.name.clone());
         let gone = |id: RoleId| roles.iter().all(|r| r.id != id);
-        let open_is_gone = matches!(self.open, Some(Open::Role(id)) if gone(id));
+        let open_is_gone = self.on_page().is_some_and(gone);
         self.here = Remote::Loaded(Here { roles, people });
         self.changes += 1;
         self.keep_rows(cx);
         if open_is_gone {
             self.show_list(cx);
+            self.keys_to = Some(Keys::Stay);
+            if let Some(name) = open {
+                self.say(None, Ok(format!("{name} was deleted.")));
+            }
         }
         self.show_name(cx);
     }
@@ -339,7 +349,36 @@ impl RolesPage {
         };
         self.show_name(cx);
         self.keys_to = Some(Keys::Page);
-        cx.emit(RolesEvent::Turned);
+        cx.emit(RolesEvent::Opened);
+        cx.notify();
+    }
+
+    /// The page inside this one: a role, or the starting points for a new one.
+    pub(super) fn inner_page(&self) -> Option<SharedString> {
+        match self.open {
+            Some(Open::Owner) => Some(RoleLook::owner().name),
+            Some(Open::Role(_)) => self.open_role().map(|r| r.name.clone().into()),
+            None => self.starting.then(|| "New role".into()),
+        }
+    }
+
+    pub(super) fn go_back(&mut self, cx: &mut Context<Self>) {
+        match self.open {
+            Some(_) => self.close_role(cx),
+            None if self.starting => {
+                self.keys_to = Some(Keys::NewRole);
+                self.show_list(cx);
+            }
+            None => {}
+        }
+    }
+
+    /// The starting points for a new role.
+    fn show_starting(&mut self, cx: &mut Context<Self>) {
+        self.leave_notice();
+        (self.open, self.starting) = (None, true);
+        self.keys_to = Some(Keys::Page);
+        cx.emit(RolesEvent::Opened);
         cx.notify();
     }
 
@@ -353,8 +392,7 @@ impl RolesPage {
 
     fn show_list(&mut self, cx: &mut Context<Self>) {
         self.leave_notice();
-        self.open = None;
-        cx.emit(RolesEvent::Turned);
+        (self.open, self.starting) = (None, false);
         cx.notify();
     }
 
@@ -610,7 +648,7 @@ impl RolesPage {
 
     fn make(&mut self, request: CreateRoleRequest, cx: &mut Context<Self>) {
         let (client, workspace) = (self.client.clone(), self.workspace);
-        let from = self.open;
+        let from = (self.open, self.starting);
         self.act(
             Doing::Making,
             async move { client.create_role(workspace, &request).await },
@@ -621,7 +659,7 @@ impl RolesPage {
                 }
                 this.keep_rows(cx);
                 // Unless you went on to something else: it's in the list.
-                if this.open == from {
+                if (this.open, this.starting) == from {
                     this.open_a_role(Open::Role(id), cx);
                     this.keys_to = Some(Keys::Name);
                 }
