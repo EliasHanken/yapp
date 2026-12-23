@@ -33,6 +33,8 @@ use yapp_domain::UserId;
 use yapp_protocol::http::VoiceStateDto;
 use yapp_protocol::share::ShareKind;
 
+use crate::engine::Shared;
+
 /// How long an engine waits for the person in the system's picker before giving up.
 /// client-core waits this and the time a start takes, so a late choice still starts.
 pub const PICK_WAIT: Duration = Duration::from_secs(175);
@@ -336,17 +338,32 @@ impl FrameSlots {
 pub(crate) type Watching = HashMap<UserId, Option<OffsetDateTime>>;
 
 /// Of the shares you asked to watch, those still there to watch: the sharer is in your
-/// call's `room` (everyone in it) and sharing the same share. The rest are forgotten, so a
-/// share that ends isn't received again when its sharer shares next, not even if you
-/// weren't told of the end (you were offline); you open that one yourself.
-pub(crate) fn still_watchable(wanted: &Watching, room: &[VoiceStateDto], me: UserId) -> Watching {
+/// call's `room` (everyone in it), sharing the same share, and not someone you `blocked`, as
+/// with cameras. The rest are forgotten, so a share that ends isn't received again when its
+/// sharer shares next, not even if you weren't told of the end (you were offline), nor one
+/// of someone you unblock; you open that one yourself.
+pub(crate) fn still_watchable(
+    wanted: &Watching,
+    room: &[VoiceStateDto],
+    me: UserId,
+    blocked: impl Fn(UserId) -> bool,
+) -> Watching {
     let still = |seat: &VoiceStateDto| {
         let since = seat.sharing?.since;
         let opened = wanted.get(&seat.user_id).copied()?;
-        let same = seat.user_id != me && opened.is_none_or(|opened| opened == since);
-        same.then_some((seat.user_id, Some(since)))
+        let same = opened.is_none_or(|opened| opened == since);
+        let theirs = seat.user_id != me && !blocked(seat.user_id);
+        (same && theirs).then_some((seat.user_id, Some(since)))
     };
     room.iter().filter_map(still).collect()
+}
+
+/// Whom you've blocked changed: their shares close. Before
+/// [`ClientEvent::BlocksChanged`](crate::client::ClientEvent::BlocksChanged), so that an app
+/// drawing itself again sees them closed; a call that is up looks again then too.
+pub(crate) fn blocks_changed(sh: &Shared) {
+    sh.calls
+        .update_watching(|watching| watching.retain(|user, _| !sh.blocks.contains(*user)));
 }
 
 #[cfg(test)]
@@ -437,12 +454,14 @@ mod tests {
             camera: false,
             muted_by_staff: false,
         };
+        let nobody = |_| false;
         let on = Some(OffsetDateTime::UNIX_EPOCH);
         let wanted = Watching::from([(ada, on), (bob, on), (cy, on), (me, on)]);
         let watchable = still_watchable(
             &wanted,
             &[seat(me, true), seat(ada, true), seat(bob, false)],
             me,
+            nobody,
         );
         assert_eq!(
             watchable,
@@ -451,8 +470,10 @@ mod tests {
         );
 
         let earlier = Some(OffsetDateTime::UNIX_EPOCH - Duration::from_secs(60));
-        let of_ada =
-            |opened| still_watchable(&Watching::from([(ada, opened)]), &[seat(ada, true)], me);
+        let of_ada = |opened| {
+            let wanted = Watching::from([(ada, opened)]);
+            still_watchable(&wanted, &[seat(ada, true)], me, nobody)
+        };
         assert!(
             of_ada(earlier).is_empty(),
             "ada's next share isn't the one you opened"
@@ -461,6 +482,11 @@ mod tests {
             of_ada(None),
             Watching::from([(ada, on)]),
             "opened before that was known"
+        );
+        let blocked = |user| user == ada;
+        assert!(
+            still_watchable(&wanted, &[seat(ada, true)], me, blocked).is_empty(),
+            "you blocked ada"
         );
     }
 }

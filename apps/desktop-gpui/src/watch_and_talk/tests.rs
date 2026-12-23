@@ -69,6 +69,36 @@ fn you_can_write_while_you_watch(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn blocking_whose_share_you_watch_closes_it_and_offers_no_other_look(cx: &mut TestAppContext) {
+    let mut o = watching(cx, 1200.0);
+    let block = |s: &mut Shell, cx: &mut Context<Shell>| {
+        let seats = s.client.voice_in(s.channel.expect("lounge"));
+        let ada = seats.iter().find(|seat| seat.sharing.is_some());
+        s.client.pretend_blocked(ada.expect("shares").user_id);
+        s.on_event(Some(yapp_client_core::ClientEvent::BlocksChanged), cx);
+        cx.notify();
+    };
+    o.shell(|s, _, cx| block(s, cx));
+    o.cx.run_until_parked();
+    assert!(!o.shell(|s, _, _| s.watching_large()));
+    let tree = a11y_tree::tree(o.cx);
+    let of_the_share = |n: &&a11y_tree::A11yNode| {
+        let label = n.label.as_deref().unwrap_or_default();
+        label.contains("'s screen, ")
+    };
+    let shares: Vec<_> = tree.nodes.iter().filter(of_the_share).collect();
+    assert_eq!(shares.len(), 1, "{shares:?}");
+    assert_eq!(shares[0].role, "Group", "nothing to press");
+    assert!(
+        shares[0]
+            .label
+            .as_deref()
+            .unwrap_or_default()
+            .ends_with("blocked")
+    );
+}
+
+#[gpui::test]
 fn a_narrow_window_has_the_last_message_which_opens_the_chat(cx: &mut TestAppContext) {
     let mut o = watching(cx, 720.0);
     assert!(shows(&mut o, "last-message") && shows(&mut o, "call-strip"));

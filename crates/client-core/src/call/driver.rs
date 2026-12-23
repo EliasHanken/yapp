@@ -625,7 +625,8 @@ impl Driver {
         let room = sh.voice.here().map(|room| sh.voice.in_channel(room));
         let room = room.as_deref().unwrap_or(&[]);
         let watchable = sh.calls.update_watching(|watching| {
-            *watching = share::still_watchable(watching, room, sh.user.id);
+            let blocked = |user| sh.blocks.contains(user);
+            *watching = share::still_watchable(watching, room, sh.user.id, blocked);
             watching.clone()
         });
         let Some(live) = self.live.as_mut() else {

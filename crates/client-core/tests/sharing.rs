@@ -735,6 +735,37 @@ async fn a_share_begun_while_you_were_offline_isnt_the_one_you_opened(pool: PgPo
 }
 
 #[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn blocking_someone_closes_their_share_and_unblocking_leaves_it_to_you(pool: PgPool) {
+    let env = env(pool).await;
+    let (on_alice, on_bob) = (
+        Arc::new(FakeEngine::default()),
+        Arc::new(FakeEngine::default()),
+    );
+    let alice = device(&env, env.origin(), "alice", "alice", &on_alice).await;
+    let bob = device(&env, env.origin(), "bob", "bob", &on_bob).await;
+    let a = env.s.alice;
+    let lounge = voice_channel(&env, &alice).await;
+    join(&alice, lounge).await;
+    join(&bob, lounge).await;
+    alice.share_screen(WINDOW).await.unwrap();
+    assert!(shows(&bob, lounge, a, Some(ShareKind::Window)).await);
+    bob.watch_share(a);
+    assert!(eventually(T, || async { on_bob.watches(0, a) }).await);
+
+    bob.block(a).await.unwrap();
+    assert!(bob.watched_shares().is_empty(), "as the app hears of it");
+    assert!(eventually(T, || async { !on_bob.watches(0, a) }).await);
+    bob.watch_share(a);
+    assert!(bob.watched_shares().is_empty(), "not while they're blocked");
+
+    bob.unblock(a).await.unwrap();
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(!on_bob.watches(0, a), "it waits for you to open it");
+    bob.watch_share(a);
+    assert!(eventually(T, || async { on_bob.watches(0, a) }).await);
+}
+
+#[sqlx::test(migrations = "../../apps/server/migrations")]
 async fn how_loud_someones_shares_play_is_yours_to_say_and_kept_on_this_device(pool: PgPool) {
     let env = env(pool).await;
     let (on_alice, on_bob) = (

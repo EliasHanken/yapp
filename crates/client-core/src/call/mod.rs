@@ -41,7 +41,7 @@ pub(crate) mod person_volume;
 mod pretend;
 mod quiet;
 mod report;
-mod share;
+pub(crate) mod share;
 mod share_volume;
 mod speaking;
 mod stats;
@@ -877,9 +877,13 @@ impl ClientHandle {
     /// Receive the share `user` has on now in your call. Watched shares send their frames
     /// ([`Self::share_frame`]) and are heard ([`Self::share_volume`]); others aren't
     /// received at all. Forgotten when the share ends or they leave your call: their next
-    /// one is another share, to open anew.
+    /// one is another share, to open anew. Someone you've blocked isn't watched: blocking
+    /// them closes it, and unblocking them doesn't open it again.
     pub fn watch_share(&self, user: UserId) {
         let sh = &self.shared;
+        if sh.blocks.contains(user) {
+            return;
+        }
         let shown = sh.voice.here().and_then(|room| {
             let people = sh.voice.in_channel(room);
             people.into_iter().find(|seat| seat.user_id == user)

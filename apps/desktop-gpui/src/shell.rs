@@ -957,7 +957,11 @@ impl Shell {
             // going Do Not Disturb silences a ring.
             Some(ClientEvent::PresenceChanged) => self.sounds.status_changed(&self.client),
             // Whose messages are hidden is read while rendering.
-            Some(ClientEvent::BlocksChanged) => self.mind_what_is_heard(cx),
+            Some(ClientEvent::BlocksChanged) => {
+                // A share of theirs you had open has closed.
+                self.forget_unwatched_videos(cx);
+                self.mind_what_is_heard(cx);
+            }
             // The Members button's count is read while rendering; an open Members
             // panel fetches its reports again.
             Some(ClientEvent::ReportsChanged { workspace_id }) => {
