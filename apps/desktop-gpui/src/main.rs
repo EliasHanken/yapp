@@ -130,6 +130,7 @@ mod profile_editor;
 mod push_to_talk;
 mod quick_capture;
 mod quitting;
+mod rail;
 #[cfg(test)]
 mod reach_tests;
 mod reactions;
@@ -207,6 +208,7 @@ mod welcome;
 mod welcome_page;
 mod whats_new;
 mod workspace_apps;
+mod workspace_icon;
 mod workspace_menu;
 
 use gpui::{App, AppContext as _, WindowBounds, WindowOptions, px, size};
