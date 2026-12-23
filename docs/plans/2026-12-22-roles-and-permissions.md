@@ -1071,7 +1071,9 @@ concretely, and it needs only today's four roles. The audit runs after 2, 5, 6 a
   was closed with. Otherwise it stays private.
 - **The app** keeps what's limited in memory only, so nothing is held back before the first
   connection: the server refuses it then.
-- **"Why can or can't they?"** and asking for a card per person are left for after guests.
+- **"Why can or can't they?"** waits until after guests.
+- **A renamed or deleted role** keeps its old name on a channel in others' apps until their
+  list is next fetched. What it lets someone do counts at once.
 
 **As built, slice 6** (server only; the app doesn't name `roles.v1` until slice 8):
 
