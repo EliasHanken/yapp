@@ -89,7 +89,7 @@ impl WebhooksPage {
     }
 
     fn render_shown(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
-        let shown = self.shown.as_ref()?;
+        let shown = &self.shown.as_ref()?.new;
         let t = self.theme;
         let c = t.colors;
         let title = format!("URL for {}", shown.webhook.name);
