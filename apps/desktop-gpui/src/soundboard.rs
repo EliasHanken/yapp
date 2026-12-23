@@ -147,18 +147,18 @@ impl Shell {
         self.put_panel_away(window, cx);
     }
 
+    /// The keys go back at once, before the press that closes it reaches what it's on: that
+    /// takes them if it can, and a menu it opens remembers where they were.
     fn put_panel_away(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(open) = self.soundboard.panel.take() else {
+        let Some(open) = &self.soundboard.panel else {
             return;
         };
-        cx.defer_in(window, move |this, window, cx| {
-            if open.view.read(cx).has_keys(window, cx) {
-                match &open.keys_before {
-                    Some(before) => window.focus(before, cx),
-                    None => this.focus_composer(window, cx),
-                }
-            }
-        });
+        if open.view.read(cx).has_keys(window, cx)
+            && let Some(before) = self.keys_to_give_back(window, cx)
+        {
+            window.focus(&before, cx);
+        }
+        self.soundboard.panel = None;
         cx.notify();
     }
 

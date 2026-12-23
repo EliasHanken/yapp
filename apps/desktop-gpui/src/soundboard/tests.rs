@@ -1,7 +1,9 @@
 //! The call's sounds in the shell, on an offline client told what the server would have
 //! said.
 
-use gpui::{Focusable as _, KeyDownEvent, Keystroke, Modifiers, TestAppContext, px, size};
+use gpui::{
+    Focusable as _, KeyDownEvent, Keystroke, Modifiers, MouseButton, TestAppContext, px, size,
+};
 use yapp_client_core::{ConnectionState, HeldBack, KnownSounds};
 use yapp_domain::{ChannelId, ChannelMedium, Role, SoundId, SoundName, UserId};
 use yapp_protocol::http::VoiceStateDto;
@@ -212,6 +214,40 @@ fn a_click_plays_one_and_a_click_on_the_button_or_elsewhere_closes(cx: &mut Test
     let messages = gpui::point(px(5.0), px(5.0));
     c.o.cx.simulate_click(messages, Modifiers::none());
     assert!(!c.is_open());
+}
+
+/// The menu opened by the press that closes the panel remembers what had the keys.
+#[gpui::test]
+fn after_a_right_click_elsewhere_and_its_menu_you_can_type(cx: &mut TestAppContext) {
+    let mut c = in_a_call(cx);
+    c.keys("cmd-shift-s");
+    assert!(c.is_open());
+    let kim = format!("tile-{}", c.kim).leak();
+    let kim = c.o.cx.debug_bounds(kim).expect("drawn").center();
+    let (right, none) = (MouseButton::Right, Modifiers::none());
+    c.o.cx.simulate_mouse_down(kim, right, none);
+    c.o.cx.simulate_mouse_up(kim, right, none);
+    c.o.cx.run_until_parked();
+    assert!(!c.is_open());
+    assert!(!c.labels("Menu").is_empty(), "Kim's");
+    c.keys("escape");
+    assert!(c.labels("Menu").is_empty());
+    assert!(c.writing());
+}
+
+/// Not back to what had them before the panel.
+#[gpui::test]
+fn a_click_elsewhere_puts_the_keys_where_it_went(cx: &mut TestAppContext) {
+    let mut c = in_a_call(cx);
+    c.o.tab_to("Sounds");
+    c.keys("cmd-shift-s");
+    assert!(c.is_open() && !c.writing());
+    let message_box = c.o.cx.debug_bounds("composer-box").expect("drawn");
+    let text = message_box.center();
+    c.o.cx.simulate_click(text, Modifiers::none());
+    c.o.cx.run_until_parked();
+    assert!(!c.is_open());
+    assert!(c.writing());
 }
 
 #[gpui::test]

@@ -76,7 +76,8 @@ Between two people with a **block**, neither hears the other's sounds.
   or record one with the voice-message recorder. The app makes the Opus file. We'll read Ogg Opus
   and WAV ourselves; **nothing in the tree reads MP3** (question 1).
 - **Who may add:** those who may add emoji (`Power::ManageEmoji`: owner and admins today;
-  "Add emoji and stickers" in the roles plan). Whoever added a sound can delete it.
+  "Add emoji and stickers" in the roles plan). Whoever added a sound can delete it while
+  they may add them.
   *As built on custom roles:* the switch reads "Add emoji, stickers and sounds", and as with
   those it changes your own and those of people below you; whoever manages the workspace, any.
   Someone who may not add them any more can't delete theirs either.
@@ -114,8 +115,8 @@ routes):
   sounds stay, and can be added and tidied up before it's turned on.
 - A sound may be 64 KB, a little over the 40 of 5 seconds at 64 kbit/s, as a short one can go
   over its rate. Its emoji is a standard one: a custom one could be removed under it.
-- Whoever added a sound can remove it as long as they're in the workspace, but not rename it
-  once they may not add any more: a name is something new for everyone to read.
+- Whoever added a sound can rename and remove it as long as they may add them; once they've
+  lost that right, they can do neither (see "Who may add" above).
 - "One at a time" holds until the sound playing is over, by the length the server read. Leaving
   and coming back doesn't start a room's minute over.
 - A press counts for 10 seconds even when it's refused, or trying would be free. Only having had
@@ -168,6 +169,8 @@ routes):
   or blocked. A screen reader reads it with the person, and never speaks up by itself.
 - Not built: announcing each sound to screen readers for those who want it. It needs a
   setting of its own.
+- Known gap: on Linux with X11 the toolkit never says that a key is held, so an Enter held too
+  long on "Play a sound to your call" in ⌘K can play a sound. The server's limits still hold.
 
 **To walk on screen,** in both themes and in the narrowest window (560 points):
 1. In a voice room with sounds on: ⌘⇧S, type part of a name, Enter. The name shows beside you
