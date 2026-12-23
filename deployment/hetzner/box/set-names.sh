@@ -70,9 +70,10 @@ served() { # KEY: the names Caddy has for it now, the main one first
     [ -f "$caddy_dir/site.env" ] || return 0
     sed -n "s/^$1=//p" "$caddy_dir/site.env" | tr -d ','
 }
-setting() { # KEY: its value in yapp.env
+setting() { # KEY: its value in yapp.env, without the quotes systemd takes off
     [ -f "$env_file" ] || return 0
-    sed -n "s/^$1=//p" "$env_file" | tail -n 1
+    sed -n "s/^$1=//p" "$env_file" | tail -n 1 |
+        sed -e 's/[[:space:]]*$//' -e 's/^"\(.*\)"$/\1/' -e "s/^'\(.*\)'\$/\1/"
 }
 # KEY MAIN OLD: the main name, then every other one served now or named in OLD.
 names_for() {

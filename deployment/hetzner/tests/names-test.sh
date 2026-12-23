@@ -108,6 +108,20 @@ expect "passkeys of a parent of both names: stay" "https://talk.example.org exam
     "$(env_of YAPP_PUBLIC_ORIGIN) $(env_of YAPP_PASSKEY_DOMAIN)"
 expect_lacks "passkeys that stay: nothing to add again" "add their passkey again" "$out"
 
+# Quotes around a value are systemd's to take off, so they're no part of a name.
+for quoted in '"example.org"' "'example.org'" '"example.org" '; do
+    fresh; echo "YAPP_PASSKEY_DOMAIN=$quoted" >> "$YAPP_ENV_FILE"
+    sed 's|^YAPP_PUBLIC_ORIGIN=.*|YAPP_PUBLIC_ORIGIN="https://chat.example.org"|' "$YAPP_ENV_FILE" > "$scratch/e" && cat "$scratch/e" > "$YAPP_ENV_FILE"
+    conf "${one[@]}"; run --check
+    expect "check: passkeys of $quoted fit" "0|" "$status|$out"
+    echo talk.example.org >> "$ANSWERING"; conf YAPP_DOMAIN=talk.example.org MEDIA_DOMAIN=media.example.org; run
+    expect "passkeys of $quoted: stay where they fit" "0 https://talk.example.org $quoted" \
+        "$status $(env_of YAPP_PUBLIC_ORIGIN) $(env_of YAPP_PASSKEY_DOMAIN)"
+    conf "${new[@]}"; run
+    expect "passkeys of $quoted: move where they don't" "0 chat.example.com" "$status $(env_of YAPP_PASSKEY_DOMAIN)"
+    expect_has "passkeys of $quoted: named without quotes" "before to example.org:" "$out"
+done
+
 # Going back puts back the domain that stood there, so the first passkeys work again.
 with_passkeys example.org; run
 expect_has "passkeys: says what they belonged to" "before to example.org" "$out"
