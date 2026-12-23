@@ -9,7 +9,7 @@
 //! you're looking elsewhere.
 
 use gpui::{
-    AnyElement, AppContext as _, Context, CursorStyle, DragMoveEvent, FontWeight,
+    AnyElement, AppContext as _, Context, CursorStyle, Div, DragMoveEvent, FontWeight,
     InteractiveElement as _, IntoElement, MouseButton, ParentElement as _, Pixels, Render, Role,
     SharedString, Size, StatefulInteractiveElement as _, Styled as _, Window, container_query, div,
     prelude::FluentBuilder as _, px, relative,
@@ -34,6 +34,8 @@ mod tile_size;
 use ringing::Ghost;
 pub(crate) use ringing::{RING_FOR, RingClock};
 use tile_size::Holds;
+#[cfg(test)]
+pub(crate) use tile_size::SMALLEST_TERMINAL;
 pub(crate) use tile_size::TileSize;
 
 /// What the stage shows.
@@ -110,7 +112,7 @@ pub(crate) fn tile_caption(state: &VoiceStateDto, speaking: bool) -> Option<&'st
     match (
         state.self_deaf,
         state.self_mute,
-        state.sharing.is_some(),
+        state.sharing.is_some() || state.terminal.is_some(),
         speaking,
     ) {
         (true, ..) => Some("Deafened"),
@@ -131,6 +133,29 @@ pub(crate) fn tile_face(count: usize) -> f32 {
         5..=9 => 56.0,
         _ => 44.0,
     }
+}
+
+/// Who and what has a tile, in the order they stand.
+struct StageTiles {
+    shares: Vec<ShareTile>,
+    terminals: Vec<UserId>,
+    people: Vec<VoiceStateDto>,
+    ghosts: Vec<(UserId, Ghost)>,
+    /// All of them, by what's in their tile.
+    holds: Vec<Holds>,
+}
+
+/// `tiles` in rows, as many in each as its width has room for.
+fn tile_rows<T: IntoElement>(tiles: impl IntoIterator<Item = T>) -> Div {
+    div()
+        .w_full()
+        .flex()
+        .flex_wrap()
+        // A camera's tile is lower than a face's.
+        .items_center()
+        .justify_center()
+        .gap(px(tile_size::GAP))
+        .children(tiles)
 }
 
 impl Shell {
@@ -156,6 +181,10 @@ impl Shell {
         // Others' shares are watched from inside the call only.
         let shares = match mode {
             StageMode::Live => self.share_tiles_in(&people),
+            StageMode::Preview => Vec::new(),
+        };
+        let terminals = match mode {
+            StageMode::Live => self.terminal_tiles_in(&people),
             StageMode::Preview => Vec::new(),
         };
         let t = self.theme;
@@ -222,7 +251,13 @@ impl Shell {
                         f32::from(window.viewport_size().height),
                     ))),
                     // A share of the window, so short windows keep room for the messages.
-                    None => stage.h(relative(0.38)).min_h(px(STAGE_MIN)),
+                    None if terminals.is_empty() => stage.h(relative(0.38)).min_h(px(STAGE_MIN)),
+                    // More where the tiles take it (`render_stage_tiles`), as far as it
+                    // could be dragged.
+                    None => {
+                        let most = stage_height(f32::MAX, f32::from(window.viewport_size().height));
+                        stage.min_h(relative(0.38)).max_h(px(most))
+                    }
                 }
                 .relative()
                 // Drag its bottom edge to resize it; the height is kept for the next call.
@@ -262,7 +297,7 @@ impl Shell {
                 )
                 .p(Theme::space(4))
                 .gap(Theme::space(3))
-                .child(self.render_stage_tiles(people.clone(), shares, ghosts, cx))
+                .child(self.render_stage_tiles(people.clone(), shares, terminals, ghosts, cx))
                 .children(declined.map(|line| div().flex().justify_center().child(line)))
                 .child(div().flex().justify_center().child(
                     self.render_call_controls(mode, channel, voice_room, people.is_empty(), cx),
@@ -300,12 +335,13 @@ impl Shell {
         Some(element.into_any_element())
     }
 
-    /// The tiles, centred and wrapping, as large as they all fit: shares first, then who's
-    /// in the call, then who isn't yet (`ghosts`). An empty room says so.
+    /// The tiles, centred and wrapping, as large as they all fit: shares first, then
+    /// terminals, then who's in the call, then who isn't yet (`ghosts`). An empty room says so.
     fn render_stage_tiles(
         &mut self,
         people: Vec<VoiceStateDto>,
         shares: Vec<ShareTile>,
+        terminals: Vec<UserId>,
         ghosts: Vec<(UserId, Ghost)>,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -319,38 +355,64 @@ impl Shell {
                 .child("Nobody's here yet")
                 .into_any_element();
         }
-        container_query(cx.processor(move |this, room, _, cx| {
-            this.stage_tiles_in(room, &people, &shares, &ghosts, cx)
-        }))
-        .flex_1()
-        .min_h_0()
-        .into_any_element()
-    }
-
-    fn stage_tiles_in(
-        &mut self,
-        room: Size<Pixels>,
-        people: &[VoiceStateDto],
-        shares: &[ShareTile],
-        ghosts: &[(UserId, Ghost)],
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
         let cameras = self.drawn_cameras();
         let holds: Vec<Holds> = (shares.iter().map(|_| Holds::Picture))
+            .chain(terminals.iter().map(|_| Holds::Terminal))
             .chain(people.iter().map(|p| match cameras.contains(&p.user_id) {
                 true => Holds::Picture,
                 false => Holds::Face,
             }))
             .chain(ghosts.iter().map(|_| Holds::Face))
             .collect();
-        let face = tile_face(people.len() + ghosts.len());
-        let fitting = TileSize::fitting(room, &holds, face);
+        // Words don't get smaller as well as a picture does. With a terminal, the stage
+        // takes the height at which every tile is as large as it gets, up to its limit.
+        let taking_room = (!terminals.is_empty()).then(|| {
+            let size = TileSize::largest(tile_face(people.len() + ghosts.len()));
+            tile_rows(holds.iter().map(|holds| {
+                let (width, height) = size.around(*holds);
+                div().flex_none().w(px(width)).h(px(height))
+            }))
+        });
+        let tiles = StageTiles {
+            shares,
+            terminals,
+            people,
+            ghosts,
+            holds,
+        };
+        div()
+            .relative()
+            .flex_1()
+            .min_h_0()
+            .children(taking_room)
+            .child(
+                container_query(
+                    cx.processor(move |this, room, _, cx| this.stage_tiles_in(room, &tiles, cx)),
+                )
+                .absolute()
+                .inset_0(),
+            )
+            .into_any_element()
+    }
+
+    fn stage_tiles_in(
+        &mut self,
+        room: Size<Pixels>,
+        on: &StageTiles,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let cameras = self.drawn_cameras();
+        let face = tile_face(on.people.len() + on.ghosts.len());
+        let fitting = TileSize::fitting(room, &on.holds, face);
         let size = fitting.unwrap_or(TileSize::smallest(face));
+        let shares = on.shares.iter();
         let mut tiles: Vec<AnyElement> = shares
-            .iter()
             .map(|tile| self.render_share_tile(*tile, size, cx))
             .collect();
-        for state in people {
+        for user in &on.terminals {
+            tiles.push(self.render_terminal_tile(*user, size, cx));
+        }
+        for state in &on.people {
             let person = self.person_in_call(state.user_id);
             let level = self.speaking_level(state.user_id, cx);
             let caption = tile_caption(state, level.is_some());
@@ -373,7 +435,7 @@ impl Shell {
                 false => tile,
             });
         }
-        for (user, ghost) in ghosts {
+        for (user, ghost) in &on.ghosts {
             let person = self.ghost_person(*user);
             let label = format!("{}, {}", person.display_name, ghost.line());
             let tile = Tile {
@@ -391,19 +453,13 @@ impl Shell {
             .role(Role::List)
             .aria_label("In the call")
             .size_full()
-            .flex()
-            .flex_wrap()
             // A crowd that doesn't fit scrolls, from the top: centred, its first row would
             // be out of reach.
             .map(|d| match fitting {
-                Some(_) => d.content_center(),
-                None => d.content_start().overflow_y_scroll(),
+                Some(_) => d.flex().flex_col().justify_center(),
+                None => d.overflow_y_scroll(),
             })
-            // A camera's tile is lower than a face's.
-            .items_center()
-            .justify_center()
-            .gap(px(tile_size::GAP))
-            .children(tiles)
+            .child(tile_rows(tiles))
             .into_any_element()
     }
 
@@ -570,6 +626,7 @@ mod tests {
             }),
             camera: false,
             muted_by_staff: false,
+            terminal: None,
         }
     }
 

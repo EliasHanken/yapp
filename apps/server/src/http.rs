@@ -182,6 +182,7 @@ pub async fn login(
         recovery_codes: None,
         deletion_cancelled: cancelled && features.account,
         two_factor_turned_off: false,
+        passkeys_removed: false,
     }))
 }
 
@@ -278,16 +279,20 @@ pub async fn change_password(
             limit: None,
         })?;
     to_the_end(async move {
-        let revoked = auth::change_password(
+        let changed = auth::change_password(
             &state.pool,
             session.user.id,
             session.session_id,
+            &req.keep_passkeys,
             &req.current_password,
             &new,
         )
         .await?;
-        for id in revoked {
+        for id in changed.ended {
             state.hub.revoke_session(id);
+        }
+        if changed.passkeys_removed {
+            crate::passkeys::http::changed(&state, session.user.id);
         }
         Ok(StatusCode::NO_CONTENT)
     })
@@ -565,6 +570,7 @@ pub async fn register(
         recovery_codes: registered.recovery_codes.map(codes_response),
         deletion_cancelled: false,
         two_factor_turned_off: false,
+        passkeys_removed: false,
     }))
 }
 
@@ -634,6 +640,7 @@ pub async fn recover(
             recovery_codes: None,
             deletion_cancelled: cancelled && features.account,
             two_factor_turned_off: recovered.two_factor_turned_off && features.two_factor,
+            passkeys_removed: recovered.passkeys_removed && features.passkeys,
         }))
     })
     .await

@@ -42,8 +42,10 @@ pub(crate) mod find;
 mod finder;
 mod friend_requests;
 mod github;
+mod in_view;
 mod messages;
 mod notifications;
+mod passkeys;
 pub(crate) mod privacy;
 mod recovery;
 pub(crate) mod roles;
@@ -56,6 +58,7 @@ mod voice;
 mod webhooks;
 mod your_data;
 
+pub(crate) use ai_tools::day;
 use find::Findable as _;
 pub(crate) use voice::devices::device_to_open;
 
@@ -316,6 +319,8 @@ pub struct SettingsPanel {
     changing: bool,
     /// Two-step sign-in: whether it's on, and turning it on or off.
     two_factor: two_factor::TwoFactorSection,
+    /// Your passkeys, and which ones a password change keeps.
+    passkeys: Entity<passkeys::PasskeysSection>,
     /// Recovery codes: how many are left, and making new ones.
     recovery: recovery::RecoveryCodesState,
     /// Exporting your data.
@@ -600,6 +605,19 @@ impl SettingsPanel {
             window,
             |this, _, _: &Changed, window, cx| this.two_factor_code_changed(window, cx),
         ));
+        let page_scroll = gpui::ScrollHandle::default();
+        let passkeys = cx.new(|cx| {
+            let page = page_scroll.clone();
+            passkeys::PasskeysSection::new(rt.clone(), client.clone(), page, theme, window, cx)
+        });
+        subs.push(cx.subscribe(
+            &passkeys,
+            |_, _, event: &passkeys::PasskeysEvent, cx| match event {
+                passkeys::PasskeysEvent::Dismiss => cx.emit(SettingsEvent::Dismiss),
+            },
+        ));
+        // The password change lists them too.
+        subs.push(cx.observe(&passkeys, |_, _, cx| cx.notify()));
         let delete_account = delete_account::DeleteSection::new(&theme, cx);
         for input in [&delete_account.username, &delete_account.password] {
             subs.push(
@@ -638,6 +656,7 @@ impl SettingsPanel {
             password_result: None,
             changing: false,
             two_factor,
+            passkeys,
             recovery,
             your_data,
             delete_account,
@@ -650,7 +669,7 @@ impl SettingsPanel {
             undo_send_result: None,
             privacy: privacy::PrivacyPage::new(),
             tab: SettingsTab::Profile,
-            page_scroll: Default::default(),
+            page_scroll,
             finder,
             profile,
             developer,
@@ -702,6 +721,7 @@ impl SettingsPanel {
             input.update(cx, |i, cx| i.set_colors(colors, cx));
         }
         self.profile.update(cx, |p, cx| p.set_theme(theme, cx));
+        self.passkeys.update(cx, |p, cx| p.set_theme(theme, cx));
         self.voice.set_theme(theme, cx);
         self.video.update(cx, |p, cx| p.set_theme(theme, cx));
         if let Some(developer) = &self.developer {
@@ -907,11 +927,21 @@ impl SettingsPanel {
             cx.notify();
             return;
         }
+        let keep_passkeys = match self.passkeys.read(cx).kept() {
+            Ok(keep) => keep,
+            Err(why) => {
+                self.password_result = Some(Err(why.into()));
+                cx.notify();
+                return;
+            }
+        };
         self.changing = true;
         self.password_result = None;
         let client = self.client.clone();
         let job = self.rt.spawn(async move {
-            client.change_password(&current, &new).await?;
+            client
+                .change_password(&current, &new, keep_passkeys)
+                .await?;
             // The server ended the codes the old password could have made.
             Ok(client.recovery_codes_needed().await)
         });
@@ -1211,6 +1241,7 @@ impl SettingsPanel {
                 window,
                 cx,
             ))
+            .children(self.passkeys.read(cx).keep_list(cx))
             .children(result)
             .child(
                 div().flex().child(
@@ -1597,6 +1628,10 @@ impl Render for SettingsPanel {
                 .gap(Theme::space(4))
                 .child(self.render_password(window, cx))
                 .children(self.render_two_factor(window, cx))
+                .children(
+                    find::available(&self.client, SettingsTab::Account, "Passkeys")
+                        .then(|| self.passkeys.clone()),
+                )
                 .child(self.render_recovery(window, cx))
                 .child(self.render_your_data(window, cx))
                 .child(self.render_delete_account(window, cx))
@@ -2104,6 +2139,7 @@ mod tests {
     ) {
         client.pretend_server_has(has.friends, has.dm_requests);
         client.pretend_server_has_two_factor(has.two_factor);
+        client.pretend_passkeys(has.passkeys, Some(Vec::new()));
         client.pretend_server_has_profile_extras(has.profile_extras);
         client.pretend_audio_devices(has.devices());
         has.pretend_camera(client, cx);
@@ -2115,6 +2151,7 @@ mod tests {
         cx.update(|_, cx| {
             view.update(cx, |p, cx| {
                 p.two_factor.pretend_off();
+                p.passkeys.update(cx, |p, cx| p.pretend_read(cx));
                 p.profile.update(cx, |e, cx| e.pretend_saved(me, cx));
                 p.privacy.requests_from = (has.friends)
                     .then_some(Remote::Loaded(yapp_domain::FriendRequestsFrom::Everyone));

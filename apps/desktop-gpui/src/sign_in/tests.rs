@@ -53,6 +53,8 @@ fn open(cx: &mut TestAppContext, answer: fn(&str) -> (u16, String)) -> Screen<'_
     let handle = rt.handle().clone();
     let (_, cx) =
         cx.add_window_view(|window, cx| SignIn::new(handle, config, None, None, window, cx));
+    // Only a window in front hears of a field being left.
+    cx.update(|window, _| window.activate_window());
     let mut screen = Screen {
         cx,
         rt,
@@ -137,6 +139,14 @@ fn board_games(path: &str) -> (u16, String) {
             409,
             r#"{"error":{"code":"username_taken","message":"taken"}}"#.into(),
         ),
+    }
+}
+
+/// A server people can sign in to with a passkey.
+fn with_passkeys(path: &str) -> (u16, String) {
+    match path {
+        "/v1/sign-in" => (200, r#"{"passkeys":true}"#.into()),
+        _ => board_games(path),
     }
 }
 
@@ -299,4 +309,34 @@ fn signing_in_asks_what_it_asked(cx: &mut TestAppContext) {
     let mut s = open(cx, board_games);
     s.press("Already have an account? Sign in");
     assert_eq!(s.fields(), ["Server", "Username", "Password"]);
+}
+
+/// An invite's server shown in its field is asked no more than on its line.
+#[gpui::test]
+fn a_changed_server_is_asked_nothing_while_joining(cx: &mut TestAppContext) {
+    let mut s = open(cx, with_passkeys);
+    let link = format!("http://{}/i/yapp_i_abcdefghijkl", s.host);
+    s.cx.simulate_input(&link);
+    s.press("Change the server");
+    assert_eq!(s.fields(), [LINK, "Server"]);
+    s.cx.simulate_keystrokes("tab");
+    run_jobs(&s.rt, s.cx);
+    assert_eq!(s.paths(), Vec::<String>::new());
+}
+
+#[gpui::test]
+fn a_passkey_is_offered_once_the_server_field_is_left(cx: &mut TestAppContext) {
+    const OFFER: &str = "Sign in with a passkey";
+    let mut s = open(cx, with_passkeys);
+    s.press("Already have an account? Sign in");
+    let server = format!("http://{}", s.host);
+    s.cx.simulate_keystrokes("cmd-a");
+    s.cx.simulate_input(&server);
+    run_jobs(&s.rt, s.cx);
+    assert_eq!(s.paths(), Vec::<String>::new(), "not of half an address");
+    s.cx.simulate_keystrokes("tab");
+    assert!(s.until_it_says(OFFER));
+    assert_eq!(s.paths(), ["/v1/sign-in"]);
+    s.press("Have an invite? Create an account");
+    assert!(!s.says(OFFER), "joining has its own way in");
 }

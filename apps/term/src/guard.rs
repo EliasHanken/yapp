@@ -21,6 +21,8 @@ use crate::shell::MARK;
 pub const INSIDE: &str = "--inside";
 /// The last byte `inside` leaves when it ended as it should.
 pub const AS_IT_SHOULD: u8 = 0;
+/// The byte it leaves once the window's title was changed ([`crate::title`]).
+pub const TITLED: u8 = 1;
 
 /// After a program was cut off: leave the full-screen mode it may have been in and turn off
 /// what else it may have turned on (a drawing it hadn't finished, mouse, paste marks, focus
@@ -96,7 +98,11 @@ fn guard(command: &[OsString]) -> std::io::Result<ExitCode> {
     let as_it_should = words.last() == Some(&AS_IT_SHOULD);
     if !as_it_should {
         let _ = crate::io::write(rustix::stdio::stdout(), RESET);
+        if words.contains(&TITLED) {
+            let _ = crate::io::write(rustix::stdio::stdout(), crate::title::RESET);
+        }
     }
+    words.retain(|b| *b != TITLED);
     let _ = tcsetattr(terminal, OptionalActions::Now, &before);
     let words = String::from_utf8_lossy(&words);
     let words = words.trim_end_matches(char::from(AS_IT_SHOULD));

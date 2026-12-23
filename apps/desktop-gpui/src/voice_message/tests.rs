@@ -134,12 +134,24 @@ impl Opened<'_> {
         let start = Instant::now();
         while !done(self) {
             // Far longer than any of it takes, for a busy machine.
-            assert!(start.elapsed() < Duration::from_secs(120), "never: {what}");
+            if start.elapsed() >= Duration::from_secs(120) {
+                panic!("never: {what}. {}", self.as_it_is());
+            }
             self.rt
                 .block_on(async { tokio::time::sleep(Duration::from_millis(10)).await });
             self.cx.executor().advance_clock(TICK);
             self.cx.run_until_parked();
         }
+    }
+
+    /// What there is now, for a test that gives up to say.
+    fn as_it_is(&mut self) -> String {
+        let (now, length) = (self.now(), self.length());
+        let (ending, problem, toast) = (self.is_ending(), self.problem(), self.toast());
+        format!(
+            "It's {now:?}, {length:?} recorded, ending: {ending}, problem: {problem:?}, \
+             toast: {toast:?}"
+        )
     }
 
     /// How much has been recorded so far; zero when nothing is being.

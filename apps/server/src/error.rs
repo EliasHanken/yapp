@@ -151,6 +151,10 @@ pub enum AppError {
     /// A bot keeps as much as one installation may ([`crate::apps::storage`]).
     #[error("this bot keeps as much as it may: 500 keys, 1 MB in all. Delete some first")]
     StorageFull,
+    /// A passkey or its page's hand-back that isn't accepted (`passkeys.v1`), whatever the
+    /// reason: `401` when signing in, `400` when adding one.
+    #[error("that passkey didn't work: start again")]
+    PasskeyRefused { signing_in: bool },
     #[error(transparent)]
     Internal(#[from] anyhow::Error),
 }
@@ -232,6 +236,7 @@ impl AppError {
             AppError::CamerasFull(_) => ErrorCode::CamerasFull,
             AppError::StorageFull => ErrorCode::StorageFull,
             AppError::YouBlockedThem => ErrorCode::YouBlockedThem,
+            AppError::PasskeyRefused { .. } => ErrorCode::PasskeyRefused,
             AppError::Internal(_) => ErrorCode::Internal,
         }
     }
@@ -258,8 +263,10 @@ impl AppError {
             AppError::InvalidRecovery | AppError::TwoFactorRequired { .. } => {
                 StatusCode::UNAUTHORIZED
             }
-            AppError::InvalidTwoFactor { signing_in: true } => StatusCode::UNAUTHORIZED,
-            AppError::InvalidTwoFactor { signing_in: false } => StatusCode::BAD_REQUEST,
+            AppError::InvalidTwoFactor { signing_in: true }
+            | AppError::PasskeyRefused { signing_in: true } => StatusCode::UNAUTHORIZED,
+            AppError::InvalidTwoFactor { signing_in: false }
+            | AppError::PasskeyRefused { signing_in: false } => StatusCode::BAD_REQUEST,
             AppError::SignUpOff => StatusCode::FORBIDDEN,
             AppError::UsernameTaken | AppError::NameTaken | AppError::RoleNameTaken => {
                 StatusCode::CONFLICT

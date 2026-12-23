@@ -284,6 +284,32 @@ pub(crate) async fn register(
     check(resp).await?.json().await.map_err(transport)
 }
 
+/// `GET path`, with no session.
+pub(crate) async fn get<T: DeserializeOwned>(
+    http: &reqwest::Client,
+    base: &Url,
+    path: &str,
+) -> Result<T, ApiError> {
+    let resp = http.get(join(base, path)).send().await.map_err(transport)?;
+    check(resp).await?.json().await.map_err(transport)
+}
+
+/// `POST path` with `req`, with no session.
+pub(crate) async fn post<T: DeserializeOwned>(
+    http: &reqwest::Client,
+    base: &Url,
+    path: &str,
+    req: &impl Serialize,
+) -> Result<T, ApiError> {
+    let resp = http
+        .post(join(base, path))
+        .json(req)
+        .send()
+        .await
+        .map_err(transport)?;
+    check(resp).await?.json().await.map_err(transport)
+}
+
 /// `POST /v1/invites/preview`, with no session.
 pub(crate) async fn preview_invite(
     http: &reqwest::Client,
@@ -857,6 +883,42 @@ impl Api {
 
     pub(crate) async fn stop_share(&self) -> Result<(), ApiError> {
         self.send(Method::DELETE, "/v1/voice/share").await
+    }
+
+    /// You share a terminal in the call this device holds (`terminal.v1`). Not on Windows
+    /// yet: `yapp-term` isn't there.
+    #[cfg(unix)]
+    pub(crate) async fn share_terminal(
+        &self,
+    ) -> Result<yapp_protocol::terminal::TerminalShareDto, ApiError> {
+        let resp = self.request(Method::PUT, "/v1/voice/terminal").await?;
+        resp.json().await.map_err(transport)
+    }
+
+    /// You go on with your share `id`, on a new connection to the call. Never begins one.
+    #[cfg(unix)]
+    pub(crate) async fn go_on_with_terminal(
+        &self,
+        id: yapp_domain::TerminalId,
+    ) -> Result<(), ApiError> {
+        let path = format!("/v1/voice/terminal/shares/{id}");
+        self.send(Method::PUT, &path).await
+    }
+
+    #[cfg(unix)]
+    pub(crate) async fn stop_terminal(&self) -> Result<(), ApiError> {
+        self.send(Method::DELETE, "/v1/voice/terminal").await
+    }
+
+    /// You watch `user`'s terminal, or need a fresh screen of it.
+    pub(crate) async fn watch_terminal(&self, user: UserId) -> Result<(), ApiError> {
+        let path = format!("/v1/voice/terminal/{user}/watch");
+        self.send(Method::PUT, &path).await
+    }
+
+    pub(crate) async fn unwatch_terminal(&self, user: UserId) -> Result<(), ApiError> {
+        let path = format!("/v1/voice/terminal/{user}/watch");
+        self.send(Method::DELETE, &path).await
     }
 
     /// Your camera is on, in the call this device holds (`camera.v1`).
@@ -1460,7 +1522,12 @@ impl Api {
         Ok(())
     }
 
-    pub(crate) async fn change_password(&self, current: &str, new: &str) -> Result<(), ApiError> {
+    pub(crate) async fn change_password(
+        &self,
+        current: &str,
+        new: &str,
+        keep_passkeys: Vec<yapp_domain::PasskeyId>,
+    ) -> Result<(), ApiError> {
         let resp = self
             .http
             .change(Method::POST, join(&self.base, "/v1/account/password"))?
@@ -1468,6 +1535,7 @@ impl Api {
             .json(&ChangePasswordRequest {
                 current_password: current.to_owned(),
                 new_password: new.to_owned(),
+                keep_passkeys,
             })
             .send()
             .await

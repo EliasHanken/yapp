@@ -82,6 +82,7 @@ mod scheduled;
 mod search;
 mod slow_mode;
 mod stickers;
+mod terminal;
 mod thread_follows;
 mod threads;
 mod timeouts;

@@ -14,7 +14,7 @@ pub mod sealed;
 pub mod totp;
 
 use anyhow::Context as _;
-use sqlx::{PgConnection, PgPool};
+use sqlx::{PgConnection, PgExecutor, PgPool};
 use time::OffsetDateTime;
 use uuid::Uuid;
 use yapp_domain::{UserId, Username};
@@ -80,11 +80,14 @@ fn step_value(step: u64) -> anyhow::Result<i64> {
 }
 
 /// When it was turned on for `user`; `None` while it's off (a setup not finished is off).
-pub async fn status(pool: &PgPool, user: UserId) -> Result<Option<OffsetDateTime>, AppError> {
+pub async fn status(
+    db: impl PgExecutor<'_>,
+    user: UserId,
+) -> Result<Option<OffsetDateTime>, AppError> {
     let enabled_at: Option<Option<OffsetDateTime>> =
         sqlx::query_scalar("SELECT enabled_at FROM two_factor WHERE user_id = $1")
             .bind(user.as_uuid())
-            .fetch_optional(pool)
+            .fetch_optional(db)
             .await?;
     Ok(enabled_at.flatten())
 }

@@ -154,7 +154,9 @@ impl Player {
 
     /// Decode as far ahead as there's room for. Call it every 50 ms or so.
     pub fn decode_ahead(&mut self) {
-        while self.queue.slots() >= self.part.len() {
+        // Only the room there is by now: the speakers make more as it goes on, and a slow
+        // computer would never be done.
+        for _ in 0..self.queue.slots() / self.part.len() {
             self.fill_ready();
             if self.ready.is_empty() {
                 return;
