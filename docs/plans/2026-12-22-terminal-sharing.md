@@ -457,7 +457,8 @@ and history are.
   that ended by itself leaves its last screen. This is `Terminal::next` in
   `yapp_terminal::local`: it returns the blank screen first, then nothing old.
 - **Hiding things that look like keys**, on by default, in the helper before anything is
-  sent: private key blocks, well-known token shapes (AWS, GitHub, Slack, Stripe, JWT),
+  sent: private key blocks, well-known token shapes (AWS, GitHub, GitLab, Slack,
+  Stripe, Anthropic, OpenAI, npm, Hugging Face, JWT),
   passwords in addresses (up to the last `@` of the word), a line that is one long word of
   mixed base64, and the values of names like `MY_TOKEN`, `aws_secret_access_key`,
   `SecretAccessKey`, `client-secret` or `password`, as shells, ini, JSON and YAML write them.
@@ -471,7 +472,8 @@ and history are.
   once its first row has scrolled off, and an editor does when it scrolls sideways.
 - **What viewers see before a key is known.** Most shapes are known by their beginning, so
   while a key is typed they see that (`ghp_`, `MY_TOKEN=`) and then `•••• hidden` from the
-  next letter on. Later than that: after `ASIA` three letters; after `://name:` five digits,
+  next letter on. Later than that: after `ASIA` three letters, after
+  `npm_` nine and after `hf_` twelve, as names begin so too; after `://name:` five digits,
   which are mostly a port, or everything up to the `@` if the password begins with `$`, `{`,
   `*` or `/` or the name has an `@`; a line of base64 up to its 40th character; a private key
   of which only the end is printed, line by line until its last line.
