@@ -63,14 +63,17 @@ pub(super) const ANSWER_TIMEOUT: Duration = Duration::from_secs(10);
 pub struct ScreenCaptureKit;
 
 /// What sharing is here: the system's picker, on a macOS `recent_enough` for our
-/// capture (14.4, for this process's own windows without permission).
-fn support(recent_enough: bool) -> ShareSupport {
+/// capture (14.4, for this process's own windows without permission). `leaves_app_out`:
+/// on one that lets us take those out of a display picked there (15.2,
+/// [`leaving_us_out`]).
+fn support(recent_enough: bool, leaves_app_out: bool) -> ShareSupport {
     match recent_enough {
         true => ShareSupport {
             picking: SharePicking::System,
             system_audio: false,
             // `SCContentSharingPicker` has no way to dismiss it (see `Waiting`).
             picker_closes: false,
+            leaves_app_out,
         },
         false => ShareSupport::unavailable("Sharing needs macOS 14.4 or later."),
     }
@@ -87,7 +90,7 @@ pub(super) fn at_least(major: isize, minor: isize) -> bool {
 
 impl ScreenSource for ScreenCaptureKit {
     fn support(&self) -> ShareSupport {
-        support(at_least(14, 4))
+        support(at_least(14, 4), at_least(15, 2))
     }
 
     fn open(
@@ -870,14 +873,17 @@ mod tests {
 
     #[test]
     fn on_a_recent_macos_the_system_picks_and_on_an_older_one_it_says_why() {
-        assert_eq!(support(true).picking, SharePicking::System);
-        assert!(!support(true).system_audio, "not yet (M2b decision 4)");
+        let recent = support(true, true);
+        assert_eq!(recent.picking, SharePicking::System);
+        assert!(!recent.system_audio, "not yet (M2b decision 4)");
         assert!(
-            !support(true).picker_closes,
+            !recent.picker_closes,
             "macOS gives no way to close its picker"
         );
+        assert!(recent.leaves_app_out);
+        assert!(!support(true, false).leaves_app_out, "before macOS 15.2");
         assert_eq!(
-            support(false).picking,
+            support(false, false).picking,
             SharePicking::Unavailable("Sharing needs macOS 14.4 or later.".into())
         );
     }
