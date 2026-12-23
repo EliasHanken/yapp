@@ -1,6 +1,6 @@
 [package]
 name = "yapp-server"
-version = "0.0.2"
+version = "0.0.5"
 description = "YAPP application server: HTTP API, realtime gateway, auth and persistence."
 edition.workspace = true
 rust-version.workspace = true
