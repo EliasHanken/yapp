@@ -148,6 +148,31 @@ impl ClientHandle {
         self.shared.calls.terminals.watching.read(user, read)
     }
 
+    /// Whether a terminal of yours could be shared in your call now: the call is up, the
+    /// server knows of terminals, you may share here, and none asks or is shared yet. The
+    /// server has the last word; this is so the app offers it only where it would work.
+    pub fn may_start_terminal(&self) -> bool {
+        let sh = &self.shared;
+        cfg!(unix)
+            && here(sh).is_some()
+            && self.call_state() == super::CallState::Connected
+            && sh
+                .server_terminal
+                .load(std::sync::atomic::Ordering::Relaxed)
+            && !(self.microphone_held_back()).is_some_and(|held| held.holds_back_all())
+            && matches!(
+                self.your_terminal(),
+                YourTerminal::Off | YourTerminal::Stopped(_)
+            )
+    }
+
+    /// Pretend the last connection said whether the server knows of terminals, as `ready`
+    /// would, for an app's tests with an offline client.
+    #[cfg(feature = "testing")]
+    pub fn pretend_server_has_terminals(&self, has: bool) {
+        (self.shared.server_terminal).store(has, std::sync::atomic::Ordering::Relaxed);
+    }
+
     /// Your own terminal in the call ([`ClientEvent::TerminalChanged`]).
     pub fn your_terminal(&self) -> YourTerminal {
         #[cfg(unix)]

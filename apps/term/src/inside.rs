@@ -351,10 +351,14 @@ fn find_app() -> Result<App, Stop> {
     }
 }
 
-/// The app's data folder, found the way the app finds it.
+/// The app's data folder: of the app that opened this, else found the way the app finds it.
 fn data_dir() -> Option<PathBuf> {
     if let Some(dir) = std::env::var_os("YAPP_DATA_DIR") {
         return Some(dir.into());
+    }
+    let opened_by = std::env::current_exe().ok();
+    if let Some(dir) = opened_by.and_then(|me| yapp_terminal::opened::take_word(&me)) {
+        return Some(dir);
     }
     let home = std::env::var_os("HOME")
         .map(PathBuf::from)

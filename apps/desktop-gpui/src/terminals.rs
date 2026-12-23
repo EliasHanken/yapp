@@ -169,8 +169,9 @@ fn sharers(people: &[VoiceStateDto], me: UserId) -> Vec<UserId> {
 pub(crate) struct Terminals {
     /// Yours as last seen, to tell what changed.
     yours: YourTerminal,
-    /// Why yours isn't shared any more, until you close it or share again.
-    note: Option<String>,
+    /// Why yours isn't shared any more or couldn't be started, until you close it or share
+    /// again.
+    pub(crate) note: Option<String>,
     /// Why you're about to read that it isn't, once it has ended ([`put_away_note`]).
     put_away: Option<&'static str>,
     /// The strip's Share, which comes up by itself.

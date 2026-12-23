@@ -117,10 +117,11 @@ None of those pages describes a "suggest, and the owner runs it" mode.
 
 ## Using it
 
-1. In a call: **Share › Terminal**. The dialog shows one line to copy. After slice 9,
-   **Open a shared terminal** does it for you.
-2. In your terminal: `yapp-term`. It keeps the folder and environment you're in. To share
-   something already open in tmux: `yapp-term -- tmux attach -t work`.
+1. In a call: **Share a terminal**, beside **Share your screen** (or in ⌘J). On macOS a new
+   window of your own terminal opens with `yapp-term` in it. On Linux a dialog has the line
+   to run, with **Copy**. Windows has no `yapp-term` yet, so no button: people there watch.
+2. Or in a terminal you have open: `yapp-term`. It keeps the folder and environment you're
+   in. To share something already open in tmux: `yapp-term -- tmux attach -t work`.
 3. YAPP asks: "Share this terminal with the 3 people in Game night?", with **Share** and
    Cancel. Nothing is sent before that yes.
 4. `exit`, closing the window, **Stop sharing**, or leaving the call ends the share. After
@@ -327,14 +328,41 @@ in the call see it live, and Stop ends it everywhere.
 - **After Stop** the shell goes on, private. To share it again you leave it and run
   `yapp-term` once more, as a shared shell can't hold another.
 
+- **Share a terminal** (`apps/desktop-gpui/src/terminal_start.rs`) is a button in the call's
+  controls and an action in ⌘J. It only gets `yapp-term` going; the question comes as ever.
+  It isn't there when the server doesn't know `terminal.v1`, while you may not share in this
+  room (timed out, in a lockdown, before agreeing to the rules), or while one of yours asks or
+  is shared. A microphone that a moderator muted doesn't take it away.
+  - **macOS** opens the `yapp-term` beside the app's own binary, as a double click in Finder
+    would, so it comes up in the program chosen for that. No script and no permission.
+  - **Linux** shows the line: the path beside `yapp`, or `YAPP.AppImage yapp-term`, quoted for
+    a shell. The dialog closes by itself when `yapp-term` asks.
+  - If `yapp-term` isn't beside the app, or the system won't open it, a line says so.
+  - An app with a data folder of its own (`YAPP_DATA_DIR`, as YAPP Dev is often run) first
+    leaves word for the helper, which gets nothing of the app's environment
+    (`crates/terminal/src/opened.rs`).
 - **In the download**: beside the app's binary in the Mac app, beside `yapp` in the Linux
   archive, and `YAPP.AppImage yapp-term` for the AppImage. Not for Windows.
 
-**Not yet**, in the order it seems worth doing: a place in the app that tells about
-`yapp-term` and how to start it; **Pause** and **Hide last lines**; copying; **Share again** without
-leaving the shell; your own tile; taking a watcher off; Actual size, and half the area beside
-a screen share; **Read new lines**; the switch and words in Settings; "these rows moved" for
-scrolling in vim.
+**To walk on macOS** (a call on a server with `terminal.v1`; light and dark, and a window
+560 px wide):
+
+1. **Share a terminal** is beside **Share your screen**, in reach of Tab, and VoiceOver reads
+   "Share a terminal, button". Nothing in the row is cut off.
+2. Press it. A new terminal window opens with the shell, and YAPP asks. Nobody sees it yet.
+3. The button is gone while YAPP asks and while you share, and back after **Don't share** and
+   after **Stop sharing**.
+4. ⌘J, "terminal": the same action, only while the button is there.
+5. YAPP Dev with a `YAPP_DATA_DIR` of its own, another YAPP open: YAPP Dev asks.
+6. Take `yapp-term` out of YAPP Dev's bundle and press it: a line says that it's missing.
+
+**To walk on Linux** (archive and AppImage): the button opens the dialog; the copied line runs
+in a terminal; the dialog closes when YAPP asks.
+
+**Not yet**, in the order it seems worth doing: **Pause** and **Hide last lines**; copying;
+**Share again** without leaving the shell; your own tile; taking a watcher off; Actual size,
+and half the area beside a screen share; **Read new lines**; the switch and words in
+Settings; "these rows moved" for scrolling in vim.
 
 **Fork 11: how it asks.** *A. A strip that takes no keys (chosen).* Weak spot: with YAPP behind
 other windows nothing shows but the line `yapp-term` prints. *B. The usual dialog.* It can't be
@@ -352,6 +380,16 @@ removed would go on watching. Look again with **Share again**.
 has no way to send text to a terminal, which T87 rests on. Weak spot: it doesn't say which
 room. *B. The room's name.* Others choose it, so it would have to be cleaned, and the promise
 would be weaker for little. Look again if people share in several rooms.
+
+**Fork 15: where it starts from.** *A. A button of its own beside the screen's (chosen).* On
+macOS the screen's button opens the system's picker at once, so there is no menu to add to.
+Weak spot: one more icon in the row. *B. One Share button with a menu.* A press more for the
+screen, which most people share. Look again when a third thing can be shared.
+
+**Fork 16: how a `yapp-term` the app opened finds an app with its own data folder.** *A. Word
+left in the person's temporary folder, read once (chosen).* Weak spot: two such apps opening
+one within the same second can mix them up. *B. A script that sets the variable.* That is a
+line for a shell made from a path.
 
 ## Suggest
 
@@ -701,7 +739,7 @@ Each a squash PR with the usual audit; 1, 6, 7 and 8 get the two-step sign-in le
 | — | **First version ships here, on macOS and Linux.** Nothing goes to people before 5 | |
 | 7 | `docs(adr): live typing` with its threat row, the key exchange written down and reviewed | S |
 | 8 | `feat: live typing` (grant, two words, strip, stop key, log), walked between two computers | L |
-| 9 | `feat(term): Windows` (ConPTY, PowerShell) and **Open a shared terminal**. Can go before 7 | M |
+| 9 | `feat(term): Windows` (ConPTY, PowerShell) and **Share a terminal** there. Can go before 7 | M |
 
 **Musts for slices 1 to 4, or Hide doesn't hold:**
 

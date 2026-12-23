@@ -67,6 +67,15 @@ impl Ctx {
             .unwrap()
     }
 
+    /// The time of the reminders on `messages` has come. Set for later and moved here, they
+    /// come due only once a test has seen what comes before, however slow the machine.
+    async fn time_comes(&self, messages: &[MessageId]) {
+        let messages: Vec<_> = messages.iter().map(|m| m.as_uuid()).collect();
+        let set = "UPDATE message_reminders SET remind_at = now() WHERE message_id = ANY($1)";
+        let moved = sqlx::query(set).bind(messages).execute(&self.pool).await;
+        assert!(moved.unwrap().rows_affected() > 0);
+    }
+
     async fn clear(&self, token: &str, ch: ChannelId, message: MessageId) -> reqwest::Response {
         self.http
             .delete(self.url(&format!("/v1/channels/{ch}/messages/{message}/reminder")))
@@ -127,7 +136,7 @@ async fn a_reminder_is_its_owners_alone_and_comes_due_once(pool: PgPool) {
     let mut bob_ws = c.gateway_with(&bob, FEATURES).await;
 
     let r = c
-        .remind(&alice, ch, m.id, json!({"remind_at": in_ms(600)}))
+        .remind(&alice, ch, m.id, json!({"remind_at": in_ms(60_000)}))
         .await;
     assert_eq!(r.status(), StatusCode::OK);
     let set: ReminderDto = r.json().await.unwrap();
@@ -147,6 +156,7 @@ async fn a_reminder_is_its_owners_alone_and_comes_due_once(pool: PgPool) {
     assert_eq!(c.reminders(&alice).await.len(), 1);
 
     // At its time it comes due, told once to Alice's devices that speak reminders.
+    c.time_comes(&[m.id]).await;
     next_matching(&mut alice_ws, "reminders.changed", changed).await;
     let due = c.reminders(&alice).await;
     assert_eq!(due.len(), 1);
@@ -222,7 +232,7 @@ async fn only_if_nobody_replies_reminds_only_after_silence(pool: PgPool) {
     let c = Ctx::with_config(pool, quick()).await;
     let (alice, bob) = (c.login("alice").await, c.login("bob").await);
     let ch = c.s.a_general;
-    let only = || json!({"remind_at": in_ms(800), "only_if_no_reply": true});
+    let only = || json!({"remind_at": in_ms(60_000), "only_if_no_reply": true});
 
     // Bob writes in the channel after it: dropped.
     let answered = c.say(&alice, ch, json!({"body": "can you review?"})).await;
@@ -236,7 +246,7 @@ async fn only_if_nobody_replies_reminds_only_after_silence(pool: PgPool) {
     let silent = c.say(&alice, ch, json!({"body": "anyone?"})).await;
     c.remind(&alice, ch, silent.id, only()).await;
     let plain = c.say(&alice, ch, json!({"body": "lunch?"})).await;
-    c.remind(&alice, ch, plain.id, json!({"remind_at": in_ms(800)}))
+    c.remind(&alice, ch, plain.id, json!({"remind_at": in_ms(60_000)}))
         .await;
     c.say(&alice, ch, json!({"body": "hello?"})).await;
     c.say(
@@ -249,6 +259,8 @@ async fn only_if_nobody_replies_reminds_only_after_silence(pool: PgPool) {
         .await;
     assert_eq!(c.reminders(&alice).await.len(), 4, "all waiting");
 
+    c.time_comes(&[answered.id, threaded.id, silent.id, plain.id])
+        .await;
     eventually(3, || async {
         let now = c.reminders(&alice).await;
         now.len() == 2 && now.iter().all(|r| r.due_since.is_some())
@@ -274,7 +286,7 @@ async fn a_reminder_on_a_message_you_lose_access_to_never_reveals_it(pool: PgPoo
         .await;
     assert_eq!(r.status(), StatusCode::OK);
     let soon = c.say(&alice, ch, json!({"body": "the other plan"})).await;
-    c.remind(&bob, ch, soon.id, json!({"remind_at": in_ms(1500)}))
+    c.remind(&bob, ch, soon.id, json!({"remind_at": in_ms(60_000)}))
         .await;
     let deleted = c.say(&alice, ch, json!({"body": "oops"})).await;
     c.remind(&bob, ch, deleted.id, json!({"remind_at": in_ms(60_000)}))
@@ -300,6 +312,7 @@ async fn a_reminder_on_a_message_you_lose_access_to_never_reveals_it(pool: PgPoo
         .unwrap();
     assert!(c.reminders(&bob).await.is_empty());
     let mut bob_ws = c.gateway_with(&bob, FEATURES).await;
+    c.time_comes(&[soon.id]).await;
     // ...and at its time the due one is dropped, not brought due: told as a change
     // that carries nothing, and gone for good even if he came back.
     next_matching(&mut bob_ws, "reminders.changed", changed).await;
