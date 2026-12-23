@@ -132,6 +132,10 @@ impl RunPanel {
         if let (RunPage::AiTools, Some(ai_tools)) = (left, &setup.ai_tools) {
             ai_tools.update(cx, |p, _| p.left());
         }
+        // A secret made there isn't kept behind another page.
+        if left == RunPage::Apps && page != left {
+            (setup.apps.iter()).for_each(|p| p.update(cx, |p, cx| p.forget_handover(cx)));
+        }
         match page {
             RunPage::Roles => (setup.roles.iter()).for_each(|p| p.update(cx, |p, cx| p.reload(cx))),
             RunPage::Apps => (setup.apps.iter()).for_each(|p| p.update(cx, |p, cx| p.reload(cx))),

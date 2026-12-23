@@ -10,6 +10,7 @@ use gpui::{
     prelude::FluentBuilder as _, px,
 };
 
+use crate::confirm::{Confirmation, asks};
 use crate::form;
 use crate::icons::{Icon, icon};
 use crate::shell::MODAL_TOP;
@@ -139,14 +140,39 @@ pub(crate) trait Paged: Focusable + Render {
     /// Leave that one for the page it's inside.
     fn leave_inner_page(&mut self, _cx: &mut Context<Self>) {}
 
-    /// Go away from what's on screen, as `go` does: at once, or if something there would be
-    /// lost by it, once you've said so.
+    /// Whether a secret is on screen that hasn't been copied: it's lost by leaving.
+    fn has_uncopied(&self, _cx: &App) -> bool {
+        false
+    }
+    /// It is to be lost.
+    fn forget_uncopied(&mut self, _cx: &mut Context<Self>) {}
+    /// Have the shell ask this.
+    fn ask(confirmation: Confirmation, cx: &mut Context<Self>);
+
+    /// Go away from what's on screen, as `go` does: at once, or once you've said so if a
+    /// secret there would be lost by it.
     fn leave(
         &mut self,
         cx: &mut Context<Self>,
         go: impl Fn(&mut Self, &mut Context<Self>) + 'static,
     ) {
-        go(self, cx);
+        if !self.has_uncopied(cx) {
+            return go(self, cx);
+        }
+        let ask = Confirmation::new(asks::leave_uncopied(), cx, move |this: &mut Self, _, cx| {
+            this.forget_uncopied(cx);
+            go(this, cx);
+        });
+        Self::ask(ask.or_stay("Stay"), cx);
+    }
+
+    /// Whether closing was put off to ask about that; it closes on yes.
+    fn asks_before_closing(&mut self, cx: &mut Context<Self>) -> bool {
+        let asks = self.has_uncopied(cx);
+        if asks {
+            self.leave(cx, |_, cx| Self::dismiss(cx));
+        }
+        asks
     }
 
     /// Back to the page the open one is inside, if it's inside one.

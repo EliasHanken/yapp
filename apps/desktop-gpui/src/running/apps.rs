@@ -453,7 +453,12 @@ impl AppsPage {
         }
     }
 
-    fn forget_handover(&mut self, cx: &mut Context<Self>) {
+    /// Whether a secret is on screen that would be lost by leaving: it hasn't been copied.
+    pub(super) fn has_uncopied(&self) -> bool {
+        self.handover.as_ref().is_some_and(|h| !h.is_copied())
+    }
+
+    pub(super) fn forget_handover(&mut self, cx: &mut Context<Self>) {
         self.handover = None;
         self.notice = None;
         cx.notify();

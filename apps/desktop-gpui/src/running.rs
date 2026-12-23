@@ -1314,6 +1314,22 @@ impl Paged for RunPanel {
         }
     }
 
+    fn has_uncopied(&self, cx: &App) -> bool {
+        let apps = self.setup.apps.as_ref();
+        let apps = apps.filter(|_| self.frame.tab == RunPage::Apps);
+        apps.is_some_and(|page| page.read(cx).has_uncopied())
+    }
+
+    fn forget_uncopied(&mut self, cx: &mut Context<Self>) {
+        if let Some(apps) = &self.setup.apps {
+            apps.update(cx, |page, cx| page.forget_handover(cx));
+        }
+    }
+
+    fn ask(confirmation: Confirmation, cx: &mut Context<Self>) {
+        cx.emit(RunEvent::Confirm(confirmation));
+    }
+
     fn name_of(&self, tab: RunPage) -> SharedString {
         match self.waiting(tab) {
             0 => tab.label().into(),

@@ -1544,10 +1544,18 @@ impl Shell {
 
     /// You close the open modal: at once, unless it asks about something first.
     pub(crate) fn leave_modal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let settings = self.settings_panel();
-        if !settings.is_some_and(|panel| panel.update(cx, |p, cx| p.asks_before_closing(cx))) {
+        if !self.modal_asks(cx) {
             self.close_modal(window, cx);
         }
+    }
+
+    /// Whether the open modal asks about something before it goes. It closes on yes.
+    pub(crate) fn modal_asks(&self, cx: &mut Context<Self>) -> bool {
+        if let Some(settings) = self.settings_panel() {
+            return settings.update(cx, |p, cx| p.asks_before_closing(cx));
+        }
+        let run = self.run_panel();
+        run.is_some_and(|run| run.update(cx, |p, cx| p.asks_before_closing(cx)))
     }
 
     pub(crate) fn close_modal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1671,7 +1679,9 @@ impl Shell {
         if self.modal_is(ModalKind::Settings) || self.fixture {
             return self.leave_modal(window, cx);
         }
-        self.show_settings(window, cx);
+        if !self.modal_asks(cx) {
+            self.show_settings(window, cx);
+        }
     }
 
     /// The Apps page, on the app whose bot is `bot`.
@@ -2057,7 +2067,7 @@ impl Shell {
                     RunEvent::Confirm(confirmation) => this.ask(confirmation.clone(), window, cx),
                     RunEvent::TryOut(trial) => this.try_out(trial.clone(), window, cx),
                     RunEvent::AppsChanged => this.apps_changed(cx),
-                    RunEvent::Dismiss => this.close_modal(window, cx),
+                    RunEvent::Dismiss => this.leave_modal(window, cx),
                     // The rest have a place of their own, which it gives way to.
                     other => {
                         this.close_modal(window, cx);
@@ -2107,6 +2117,9 @@ impl Shell {
     pub(crate) fn toggle_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.modal_is(ModalKind::Search) {
             return self.close_modal(window, cx);
+        }
+        if self.modal_asks(cx) {
+            return;
         }
         let client = self.client.clone();
         let channels = self.channel_entries();

@@ -1125,20 +1125,6 @@ impl SettingsPanel {
         cx.notify();
     }
 
-    /// Whether a secret is on screen that hasn't been copied: leaving asks first.
-    fn has_uncopied(&self, cx: &App) -> bool {
-        (self.developer.as_ref()).is_some_and(|page| page.read(cx).has_uncopied())
-    }
-
-    /// Whether closing was put off to ask about that; it closes on yes.
-    pub(crate) fn asks_before_closing(&mut self, cx: &mut Context<Self>) -> bool {
-        let asks = self.has_uncopied(cx);
-        if asks {
-            self.leave(cx, |_, cx| cx.emit(SettingsEvent::Dismiss));
-        }
-        asks
-    }
-
     /// Load `tab`'s page again if its last load failed (#117), from its Try again or on
     /// opening the tab. A page that is loading or loaded is left alone.
     fn retry_if_failed(&mut self, tab: SettingsTab, cx: &mut Context<Self>) {
@@ -1272,21 +1258,18 @@ impl Paged for SettingsPanel {
         }
     }
 
-    fn leave(
-        &mut self,
-        cx: &mut Context<Self>,
-        go: impl Fn(&mut Self, &mut Context<Self>) + 'static,
-    ) {
-        if !self.has_uncopied(cx) {
-            return go(self, cx);
+    fn has_uncopied(&self, cx: &App) -> bool {
+        (self.developer.as_ref()).is_some_and(|page| page.read(cx).has_uncopied())
+    }
+
+    fn forget_uncopied(&mut self, cx: &mut Context<Self>) {
+        if let Some(developer) = &self.developer {
+            developer.update(cx, |page, cx| page.forget_handover(cx));
         }
-        let ask = Confirmation::new(asks::leave_uncopied(), cx, move |this: &mut Self, _, cx| {
-            if let Some(developer) = &this.developer {
-                developer.update(cx, |page, cx| page.forget_handover(cx));
-            }
-            go(this, cx);
-        });
-        cx.emit(SettingsEvent::Confirm(ask.or_stay("Stay")));
+    }
+
+    fn ask(confirmation: Confirmation, cx: &mut Context<Self>) {
+        cx.emit(SettingsEvent::Confirm(confirmation));
     }
 
     fn unfold(&mut self, found: find::Found, _: &mut Context<Self>) {
@@ -2234,7 +2217,7 @@ mod tests {
     #[gpui::test]
     fn closing_settings_on_a_secret_you_havent_copied_asks_too(cx: &mut TestAppContext) {
         let mut o = crate::shell_fixture::open(cx, vec![], vec![]);
-        for close in ["escape", "cmd-,"] {
+        for close in ["escape", "cmd-,", "cmd-k"] {
             o.shell(|s, window, cx| s.toggle_settings(window, cx));
             o.shell(|s, _, cx| {
                 let panel = s.settings_panel().expect("open");

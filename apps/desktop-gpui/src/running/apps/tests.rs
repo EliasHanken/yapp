@@ -10,6 +10,7 @@ use yapp_protocol::http::UserDto;
 use yapp_protocol::official::OfficialAppsResponse;
 
 use super::AppsPage;
+use super::handover::Handover;
 use super::review::Review;
 use crate::a11y_tree;
 use crate::remote::Remote;
@@ -49,6 +50,17 @@ pub(super) fn poll() -> InstallationDto {
 }
 
 impl AppsPage {
+    /// Poll has a new token, as if the server had made it.
+    pub(in crate::running) fn pretend_new_token(&mut self, cx: &mut Context<Self>) {
+        self.handover = Some(Handover::new("Poll".into(), Some("yapp_b_x".into()), None));
+        cx.notify();
+    }
+
+    /// It was copied.
+    pub(in crate::running) fn pretend_copied(&mut self, cx: &mut Context<Self>) {
+        self.copy_token(cx);
+    }
+
     /// One app is installed, as if the server had said so.
     pub(in crate::running) fn pretend_installed(&mut self, cx: &mut Context<Self>) {
         self.installations = Remote::Loaded(vec![poll()]);

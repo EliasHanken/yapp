@@ -11,6 +11,7 @@ use crate::paged::find::testing::{Drawn, unlisted};
 use crate::shell_fixture::{Opened, open, workspace};
 
 mod inside;
+mod secrets;
 mod walk;
 
 /// Someone with only `switches`.
