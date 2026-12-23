@@ -101,6 +101,9 @@ Fixes to upstream code, to offer to LiveKit each as its own PR:
   CUDA): not compiled on macOS, so not built here; CI's Linux job compiles the VA-API
   one when libva is installed. No other encoder or decoder in the crate uses `.at()` on
   SDP parameters.
+- `src/objc_video_frame_buffer.mm`: an autorelease pool around handing over a frame's
+  `CVPixelBuffer`. Without it each frame a thread of ours looked at stayed held until
+  that thread ended, and after 16,384 of them a watched share froze on macOS.
 - `src/audio_track.cpp`: a queued `NativeAudioSource` (a call without devices sends from
   one; the app's microphone doesn't) freed its buffer before it stopped the thread that
   empties it every 10 ms. Let go at the wrong moment, that thread wrote into freed
