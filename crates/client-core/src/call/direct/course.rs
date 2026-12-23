@@ -8,8 +8,8 @@
 //! - Once the connection works it's listened to after a moment ([`LISTEN_AFTER`]). The
 //!   engine goes back to the media server's copy by itself, and says so.
 //! - After a setback the next try, or the next time it's listened to, waits
-//!   ([`FIRST_WAIT`]), twice as long each time: a network that comes and goes mustn't
-//!   change what you hear every few seconds.
+//!   ([`FIRST_WAIT`]), twice as long each time: neither a network that comes and goes nor
+//!   the other side offering anew may change what you hear every few seconds.
 //! - It ends at once when the offer is withdrawn, the other person leaves, someone else
 //!   comes in, or you call it off ([`Course::call_off`]).
 
@@ -239,9 +239,12 @@ impl Course {
                 ) => {}
             DirectNews::Works => {
                 let wait = match self.now {
-                    // Back after it went quiet.
-                    Stage::Made { .. } => wait_after(self.setbacks),
-                    _ => LISTEN_AFTER,
+                    // A new one, of the first try, or of one this side waited for.
+                    Stage::Trying { .. } if self.setbacks == 0 || self.makes_offers() => {
+                        LISTEN_AFTER
+                    }
+                    // Back after it went quiet, or made anew when they wanted.
+                    _ => wait_after(self.setbacks),
                 };
                 self.now = Stage::Made {
                     the_try: of,
@@ -325,6 +328,10 @@ impl Course {
         self.me < pair.them
     }
 
+    fn makes_offers(&self) -> bool {
+        self.with.is_some_and(|pair| self.offers(pair))
+    }
+
     /// Make an offer if that's this side's to do, or take the one that came early.
     fn begin(&mut self, now: Instant) -> Vec<Do> {
         let Some(pair) = self.may() else {
@@ -349,6 +356,9 @@ impl Course {
         self.taken.push_back(signal.id);
         if self.taken.len() > REMEMBERED {
             self.taken.pop_front();
+        }
+        if self.current().is_some() {
+            self.count_setback(now);
         }
         let mut acts = self.close();
         let the_try = self.start(signal.id, false, now);

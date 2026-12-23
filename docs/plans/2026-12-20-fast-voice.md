@@ -629,7 +629,7 @@ the offer. Once the connection works it's listened to after a second. If it brea
 engine is back on the server's copy by itself; the next try, or the next time it's listened
 to, waits 5 s, then twice as long each time up to 5 minutes, and from 5 s again once it has
 held for a minute. The same covers a microphone that was replaced in the room, which ends
-the connection for a moment.
+the connection for a moment, and someone who keeps offering anew.
 
 **Decided here:**
 

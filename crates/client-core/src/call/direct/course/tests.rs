@@ -323,6 +323,33 @@ fn a_connection_that_is_over_is_made_again_after_longer_each_time() {
     assert_eq!(a.wake_at(), Some(at + FIRST_WAIT));
 }
 
+/// They could change what you hear every other second that way, on purpose or not.
+#[test]
+fn who_offers_again_and_again_is_listened_to_after_longer_each_time() {
+    let mut at = Instant::now();
+    let (low, high) = two();
+    let (mut b, _) = offered(high, low, at);
+    let mut offers = 0;
+    let mut works_in = |b: &mut Course, at: Instant| {
+        offers += 1;
+        let acts = b.signal(room(1), low, offer(offers), at);
+        let Some(Do::Answer(the_try, ..)) = acts.last() else {
+            panic!("answered: {acts:?}");
+        };
+        b.news(*the_try, DirectNews::Works, at);
+        b.wake_at().unwrap() - at
+    };
+    for wait in [LISTEN_AFTER, FIRST_WAIT, FIRST_WAIT * 2, FIRST_WAIT * 4] {
+        assert_eq!(works_in(&mut b, at), wait);
+        at += Duration::from_secs(2);
+    }
+    // One that holds makes good for those before it.
+    at += FIRST_WAIT * 4;
+    assert!(matches!(b.due(at)[..], [Do::Listen(_)]));
+    at += HOLDS;
+    assert_eq!(works_in(&mut b, at), FIRST_WAIT);
+}
+
 #[test]
 fn an_offer_nobody_answers_is_given_up_and_made_again() {
     let now = Instant::now();
