@@ -226,8 +226,9 @@ pub struct Shell {
     /// Around the channel's composer and the thread's: whether the keys are inside.
     pub(crate) composer_focus: FocusHandle,
     pub(crate) thread_composer_focus: FocusHandle,
-    /// The open workspace's menu, from its name (`workspace_menu.rs`).
-    pub(crate) workspace_menu: crate::ui::menu::ContextMenu<WorkspaceId>,
+    /// A workspace's menu, from its name or its icon (`workspace_menu.rs`).
+    pub(crate) workspace_menu: crate::ui::menu::ContextMenu<crate::workspace_menu::MenuFor>,
+    pub(crate) rail: crate::rail::Rail,
     /// A channel's menu (right-click menus, slice 1): which channel, where, what page.
     pub(crate) channel_menu:
         crate::ui::menu::ContextMenu<crate::channel_menu::opening::ChannelMenuTarget>,
@@ -639,6 +640,7 @@ impl Shell {
             composer_focus: cx.focus_handle(),
             thread_composer_focus: cx.focus_handle(),
             workspace_menu: crate::ui::menu::ContextMenu::new(cx),
+            rail: Default::default(),
             channel_menu: crate::ui::menu::ContextMenu::new(cx),
             channel_list,
             mute_end_watch: None,
@@ -1916,7 +1918,7 @@ impl Shell {
         }
     }
 
-    fn new_channel_in(
+    pub(crate) fn new_channel_in(
         &mut self,
         workspace: WorkspaceId,
         window: &mut Window,
@@ -2288,7 +2290,7 @@ impl Shell {
             Command::Pins => self.open_pins(window, cx),
             Command::EditChannel => self.open_channel_editor(false, window, cx),
             Command::ToggleMuted => self.toggle_muted(cx),
-            Command::MarkWorkspaceRead => self.mark_workspace_read(cx),
+            Command::MarkWorkspaceRead => self.mark_workspace_read(self.ws_ix, cx),
             Command::ToggleMute => self.toggle_microphone(cx),
             Command::ToggleDeafen => self.toggle_deafen(cx),
             Command::LeaveVoice => self.leave_call(cx),
@@ -2437,101 +2439,6 @@ impl Shell {
             .iter()
             .find(|w| w.channels.iter().any(|c| c.id == channel))
             .map(|w| w.standing)
-    }
-
-    pub(crate) fn render_rail(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let t = self.theme;
-        let c = t.colors;
-        div()
-            .id("rail")
-            .role(Role::Navigation)
-            .aria_label("Workspaces")
-            .flex_none()
-            .w(px(t.layout.rail_width))
-            .h_full()
-            .bg(c.rail)
-            .border_r_1()
-            .border_color(c.line)
-            .flex()
-            .flex_col()
-            .items_center()
-            .gap(Theme::space(2))
-            .pt(Theme::space(2))
-            .children(self.workspaces.iter().enumerate().map(|(i, w)| {
-                let active = i == self.ws_ix;
-                let initials: String = w
-                    .name
-                    .split_whitespace()
-                    .filter_map(|p| p.chars().next())
-                    .take(2)
-                    .collect();
-                let attention = unread::workspace_attention(&w.channels, self.counts_on_tiles());
-                let aria = match &attention {
-                    unread::Attention::None => format!("Workspace {}", w.name),
-                    unread::Attention::Unread => format!("Workspace {}, unread", w.name),
-                    unread::Attention::Mentions(m) => {
-                        format!(
-                            "Workspace {}, {} mentioning you",
-                            w.name,
-                            m.trim_start_matches('@')
-                        )
-                    }
-                };
-                let tile = div()
-                    .id(("ws", i))
-                    .role(Role::Button)
-                    .aria_label(SharedString::from(aria))
-                    .map(reachable)
-                    .size(px(t.layout.rail_tile))
-                    .rounded(px(t.radius.md))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .text_size(px(t.size.small))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .bg(if active { c.bg } else { c.hover })
-                    .border_2()
-                    .border_color(if active { c.accent } else { c.rail })
-                    .focus_visible(|s| s.border_color(c.focus_ring))
-                    .cursor_pointer()
-                    .on_click(cx.listener(move |this, press, window, cx| {
-                        this.go_and_write_unless_keyed(press, window, cx, |this, cx| {
-                            this.switch_workspace(i, cx)
-                        })
-                    }))
-                    .child(initials);
-                // Unread: a dot on the tile's corner; mentions: their count there instead.
-                let marker = match attention {
-                    unread::Attention::None => None,
-                    unread::Attention::Unread => Some(
-                        div()
-                            .size(px(10.0))
-                            .rounded_full()
-                            .border_2()
-                            .border_color(c.rail)
-                            .bg(c.text),
-                    ),
-                    unread::Attention::Mentions(m) => Some(
-                        pill::count(m, pill::Count::Mentions, &t)
-                            .border_2()
-                            .border_color(c.rail),
-                    ),
-                };
-                div().relative().child(tile).children(
-                    marker.map(|m| div().absolute().top(px(-3.0)).right(px(-3.0)).child(m)),
-                )
-            }))
-            .when(!self.fixture, |d| {
-                d.child(
-                    icon_button("new-workspace", Icon::Add, "New workspace", &t)
-                        .size(px(t.layout.rail_tile))
-                        .rounded(px(t.radius.md))
-                        .border_color(c.line)
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            this.open_new_item(NewItem::Workspace, window, cx)
-                        })),
-                )
-            })
     }
 
     pub(crate) fn render_sidebar(

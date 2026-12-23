@@ -31,7 +31,10 @@ pub(crate) struct Sections {
 impl Sections {
     pub(crate) fn new(cx: &mut Context<Shell>) -> Self {
         Sections {
-            rail: Section::new(|shell, _, cx| shell.render_rail(cx).into_any_element(), cx),
+            rail: Section::new(
+                |shell, window, cx| shell.render_rail(window, cx).into_any_element(),
+                cx,
+            ),
             sidebar: Section::new(
                 |shell, window, cx| shell.render_sidebar(window, cx).into_any_element(),
                 cx,

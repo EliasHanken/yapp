@@ -92,6 +92,16 @@ pub const BACK_SIGNING_IN: Key = Key::new(
     || Box::new(GoBack),
 );
 
+/// Its nth key opens the nth workspace.
+pub const WORKSPACE: Key = Key::each(
+    &[
+        "mod-1", "mod-2", "mod-3", "mod-4", "mod-5", "mod-6", "mod-7", "mod-8", "mod-9",
+    ],
+    "Workspace 1 to 9",
+    SHELL,
+    |index| Box::new(shell::SwitchWorkspace { index }),
+);
+
 const ANYWHERE: &[Key] = &[
     SEARCH,
     ACTIONS,
@@ -113,14 +123,7 @@ const ANYWHERE: &[Key] = &[
         paged::KEY_CONTEXT,
         || Box::new(paged::FindOnPages),
     ),
-    Key::each(
-        &[
-            "mod-1", "mod-2", "mod-3", "mod-4", "mod-5", "mod-6", "mod-7", "mod-8", "mod-9",
-        ],
-        "Workspace 1 to 9",
-        SHELL,
-        |index| Box::new(shell::SwitchWorkspace { index }),
-    ),
+    WORKSPACE,
     Key::anywhere(&["cmd-q"], "Quit YAPP", || Box::new(shell::Quit)),
 ];
 
