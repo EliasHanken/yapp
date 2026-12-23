@@ -5,14 +5,14 @@ use gpui::TestAppContext;
 use yapp_domain::{
     ChannelId, ChannelMedium, Level, Role, RoleId, Standing, Switch, Switches, UserId,
 };
-use yapp_protocol::http::{MemberDto, UserDto, VoiceStateDto, WorkspaceDto};
+use yapp_protocol::http::{MemberDto, ThreadDto, UserDto, VoiceStateDto, WorkspaceDto};
 
 use super::MenuPlace;
 use crate::a11y_tree;
 use crate::composer::ComposeTarget;
 use crate::role_look::tests::a_member;
 use crate::shell::{ModalKind, Shell};
-use crate::shell_fixture::{Opened, message, open, person, workspace};
+use crate::shell_fixture::{Opened, message, open, person, seq, workspace};
 
 const MODERATION: [&str; 3] = ["Time out…", "Remove from the workspace", "Ban"];
 
@@ -209,6 +209,86 @@ fn a_face_on_the_folded_stage_opens_the_menu_by_keyboard(cx: &mut TestAppContext
     o.cx.simulate_keystrokes("shift-f10");
     assert_eq!(menu(&mut o).expect("a menu").0, "Mira");
     assert!(on_the_stage(&mut o));
+}
+
+/// What a menu hangs from can go while it's open: then the menu goes, for good.
+#[gpui::test]
+fn the_menu_of_someone_who_leaves_the_call_closes(cx: &mut TestAppContext) {
+    let mut o = beside_a_call(cx);
+    tab_to_the_stage(&mut o);
+    o.cx.simulate_keystrokes("shift-f10");
+    assert!(on_the_stage(&mut o));
+    let seats = o.shell(|s, _, cx| {
+        let there = s.client.voice_in(s.channel.expect("the lounge"));
+        s.client.pretend_voice(Vec::new());
+        cx.notify();
+        there
+    });
+    assert_eq!(menu(&mut o), None);
+    o.shell(|s, _, cx| {
+        s.client.pretend_voice(seats);
+        cx.notify();
+    });
+    assert_eq!(menu(&mut o), None, "it isn't back when they are");
+}
+
+/// Mira's newest message is deleted, `replies` in its thread keeping its row.
+fn her_newest_is_deleted(o: &mut Opened<'_>, home: &WorkspaceDto, mira: &UserDto, replies: u32) {
+    let general = home.channels[0].id;
+    let newest = |s: &mut Shell| s.list.as_mut().and_then(|l| l.row(1));
+    let id = o.shell(|s, _, _| newest(s).and_then(|row| row.id));
+    let id = id.expect("the message");
+    let mut gone = message(general, 2, mira, "");
+    (gone.id, gone.deleted, gone.rev) = (id, true, 1);
+    gone.thread = (replies > 0).then(|| ThreadDto {
+        root_id: id,
+        channel_id: general,
+        last_seq: seq(replies.into()),
+        reply_count: replies,
+        last_reply_at: gone.created_at,
+        repliers: Vec::new(),
+        rev: 1,
+    });
+    let cache = o.cache.clone();
+    (o.rt.block_on(cache.apply_messages(vec![gone]))).expect("deleted");
+    o.shell(|s, _, cx| {
+        s.refresh_list();
+        cx.notify();
+    });
+}
+
+#[gpui::test]
+fn the_author_menu_of_a_message_that_is_deleted_closes(cx: &mut TestAppContext) {
+    for replies in [0, 2] {
+        let (mut o, home, mira) = with_mira(cx, Role::Member);
+        open_author_menu(&mut o);
+        her_newest_is_deleted(&mut o, &home, &mira, replies);
+        assert_eq!(menu(&mut o), None, "{replies} replies");
+        assert!(o.shell(|s, _, _| s.person_menu.target().is_none()));
+        assert_eq!(focused(&mut o).as_deref(), Some("Messages"));
+    }
+}
+
+#[gpui::test]
+fn the_author_menu_of_a_thread_that_closes_does_too(cx: &mut TestAppContext) {
+    let (mut o, ..) = with_mira(cx, Role::Member);
+    let open_it = |o: &mut Opened<'_>| {
+        o.shell(|s, window, cx| {
+            let first = s.list.as_mut().and_then(|l| l.row(0));
+            s.open_thread(&first.expect("a message"), window, cx);
+        })
+    };
+    open_it(&mut o);
+    o.shell(|s, window, cx| {
+        let root = s.thread.as_ref().and_then(|t| t.root_row.clone());
+        let author = root.expect("the root").author;
+        s.author_keyed(author, MenuPlace::ThreadAuthor, window, cx);
+    });
+    assert!(menu(&mut o).is_some());
+    o.shell(|s, _, cx| s.leave_thread(cx));
+    assert_eq!(menu(&mut o), None);
+    open_it(&mut o);
+    assert_eq!(menu(&mut o), None, "nor with the next one");
 }
 
 #[gpui::test]

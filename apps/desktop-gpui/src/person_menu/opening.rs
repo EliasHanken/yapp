@@ -304,17 +304,17 @@ impl Shell {
         self.focus_composer_of(target, window, cx);
     }
 
-    /// Whether the open menu hangs from a sidebar row that has gone: they left voice or
-    /// this workspace's rooms, or the conversation did.
-    pub(crate) fn person_menu_lost_its_row(&self) -> bool {
+    /// Whether what the open menu hangs from has gone: they left voice or this workspace's
+    /// rooms, the conversation did, or the message was deleted or its thread closed.
+    pub(crate) fn person_menu_lost_its_row(&mut self) -> bool {
         match self.person_menu.target().map(|target| target.place) {
-            None
-            | Some(
-                MenuPlace::Window
-                | MenuPlace::Author(..)
-                | MenuPlace::ThreadAuthor
-                | MenuPlace::Stage(_),
-            ) => false,
+            None | Some(MenuPlace::Window) => false,
+            Some(MenuPlace::Author(pane, local_id)) => !self.names_author_of(pane, local_id),
+            Some(MenuPlace::ThreadAuthor) => {
+                let root = self.thread.as_ref().and_then(|t| t.root_row.as_ref());
+                root.is_none_or(|root| root.deleted)
+            }
+            Some(MenuPlace::Stage(user)) => !self.is_on_stage(user),
             Some(MenuPlace::Conversation(id)) => !self.directs.iter().any(|d| d.id == id),
             Some(MenuPlace::VoiceList(user)) => {
                 let room = self.client.voice_channel_of(user);
@@ -323,6 +323,17 @@ impl Shell {
                 !rooms.any(|c| Some(c.id) == room)
             }
         }
+    }
+
+    /// Whether `pane` still has the message `local_id`, and says who wrote it: a deleted one
+    /// kept for its thread doesn't.
+    fn names_author_of(&mut self, pane: ComposeTarget, local_id: i64) -> bool {
+        let Some(list) = self.list_of(pane) else {
+            return false;
+        };
+        let at = list.view.position_of(local_id).ok().flatten();
+        at.and_then(|ix| list.row(ix))
+            .is_some_and(|row| !row.deleted)
     }
 
     /// Whether `target`'s menu has how loud they are for you: for anyone else in voice,

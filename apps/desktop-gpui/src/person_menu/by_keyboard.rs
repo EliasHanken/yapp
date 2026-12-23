@@ -39,7 +39,7 @@ impl Shell {
     }
 
     /// The keys asked for the menu of `user`, a message's author.
-    fn author_keyed(
+    pub(super) fn author_keyed(
         &mut self,
         user: UserDto,
         place: MenuPlace,

@@ -206,22 +206,7 @@ impl Shell {
             .bg(c.sidebar)
             .border_b_1()
             .border_color(c.line);
-        // A conversation's call shows who isn't in it yet, to those in it; a voice room
-        // rings nobody.
-        let ghosts = match (mode, self.current_direct()) {
-            (StageMode::Live, Some(direct)) if !voice_room => {
-                let others: Vec<UserId> = direct.others.iter().map(|u| u.id).collect();
-                let in_call: Vec<UserId> = people.iter().map(|p| p.user_id).collect();
-                let rung_for = self.ring_clock.rung_for(channel, Instant::now());
-                ringing::ghosts(
-                    &others,
-                    &in_call,
-                    &self.client.declined_in(channel),
-                    rung_for,
-                )
-            }
-            _ => Vec::new(),
-        };
+        let ghosts = self.ghosts_in(channel, &people);
         // An empty room has nothing to show large: it's a strip with Join.
         let folded = self.stage_folded == Some(channel) || people.is_empty();
         // Who declined, in words, where their tiles don't say it.
@@ -305,6 +290,34 @@ impl Shell {
             }
         };
         Some(element.into_any_element())
+    }
+
+    /// Who isn't in the call in `channel` yet, beside `people` who are: a conversation's
+    /// shows them to those in it; a voice room rings nobody.
+    fn ghosts_in(&self, channel: ChannelId, people: &[VoiceStateDto]) -> Vec<(UserId, Ghost)> {
+        let Some(direct) = self.current_direct() else {
+            return Vec::new();
+        };
+        if self.client.voice_here() != Some(channel) {
+            return Vec::new();
+        }
+        let others: Vec<UserId> = direct.others.iter().map(|u| u.id).collect();
+        let in_call: Vec<UserId> = people.iter().map(|p| p.user_id).collect();
+        let rung_for = self.ring_clock.rung_for(channel, Instant::now());
+        let declined = self.client.declined_in(channel);
+        ringing::ghosts(&others, &in_call, &declined, rung_for)
+    }
+
+    /// Whether `user` has a face on the open channel's stage.
+    pub(crate) fn is_on_stage(&self, user: UserId) -> bool {
+        let Some(channel) = self.channel else {
+            return false;
+        };
+        let people = self.client.voice_in(channel);
+        // The folded one has only those in the call.
+        let unfolded = !people.is_empty() && self.stage_folded != Some(channel);
+        people.iter().any(|p| p.user_id == user)
+            || unfolded && (self.ghosts_in(channel, &people).iter()).any(|(who, _)| *who == user)
     }
 
     /// Someone on the stage, or a stand-in until their profile arrives.
