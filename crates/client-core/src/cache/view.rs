@@ -142,6 +142,14 @@ impl Timeline {
             Timeline::Thread { root, .. } => Some(root),
         }
     }
+
+    /// Where the server placed `row` in this timeline; `None` for one still being sent.
+    pub fn place_of(&self, row: &MessageView) -> Option<Seq> {
+        match self {
+            Timeline::Channel(_) => row.seq,
+            Timeline::Thread { .. } => row.thread_seq,
+        }
+    }
 }
 
 /// The queries a view runs, for its kind of timeline. `?1` is the channel's id or the
