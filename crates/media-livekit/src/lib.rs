@@ -30,6 +30,10 @@
 //! Everyone equally loud (`even`): each person's voice evened out as it is played, before
 //! it is mixed with the others'.
 //!
+//! Playout (`playout`): on macOS, started again when an output's channel count or
+//! sample rate changes under a call (a Bluetooth headset moving between its music and
+//! call profiles), which libwebrtc's device module mostly doesn't follow by itself.
+//!
 //! "Test my mic" ([`monitor`]): the microphone through a call's own noise suppression
 //! chain, played back live, outside a call.
 //!
@@ -78,6 +82,7 @@ pub mod neteq;
 mod noise;
 mod own_volumes;
 mod packets;
+mod playout;
 mod receiving;
 mod reception;
 mod sent;

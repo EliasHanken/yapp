@@ -33,6 +33,7 @@ use crate::meter;
 use crate::noise::{CallNoise, CaptureNoise, Chain, SetChain};
 use crate::own_volumes::OwnVolumes;
 use crate::packets::{self, Packets};
+use crate::playout::{self, DeviceSpeakers, Follower};
 use crate::sent::Sent;
 use crate::share::Sharer;
 use crate::share::watch::{Watchers, ask_again, hear_everyone};
@@ -73,6 +74,9 @@ pub(crate) struct LiveKitCall {
     devices: Option<PlatformAudio>,
     /// Devices only: notices microphones and speakers plugged in or out.
     watcher: Option<JoinHandle<()>>,
+    /// Devices on macOS only: starts playout again when an output changes shape under
+    /// the call ([`crate::playout`]).
+    playout: Option<JoinHandle<()>>,
     /// Noise suppression ([`crate::noise`]): the preset, carried out, and a watch on it.
     noise: CallNoise,
     noise_watch: JoinHandle<()>,
@@ -101,6 +105,9 @@ struct Opened {
     /// The devices there were then.
     listed: AudioDeviceLists,
     at_start: DevicesAtStart,
+    /// Knows the outputs' shapes as they were then, before the call plays anything
+    /// (macOS only).
+    playout: Option<Follower<DeviceSpeakers>>,
 }
 
 impl LiveKitCall {
@@ -121,7 +128,7 @@ impl LiveKitCall {
         // For the log line once connected: where a join's time goes on this device.
         let started = Instant::now();
         let gate = Gate::default();
-        let (source, devices, headless, control, hook) = match audio {
+        let (source, mut devices, headless, control, hook) = match audio {
             Audio::Devices => {
                 // Opening the devices blocks (and may wait on a permission prompt): not on
                 // an async worker.
@@ -226,6 +233,10 @@ impl LiveKitCall {
                 events.clone(),
             )
         });
+        let playout = devices
+            .as_mut()
+            .and_then(|opened| opened.playout.take())
+            .map(|follower| playout::watch(follower, events.clone()));
         let measured = microphone.0.clone();
         let meter = meter::watch(move || measured.track(), events.clone());
         let keeper = tokio::spawn(microphone.0.clone().keep(room.clone(), events.clone()));
@@ -268,6 +279,7 @@ impl LiveKitCall {
             ears,
             devices: platform,
             watcher,
+            playout,
             noise,
             noise_watch,
             hook,
@@ -286,8 +298,8 @@ impl LiveKitCall {
         self.keeper.abort();
         self.meter.abort();
         self.noise_watch.abort();
-        if let Some(watcher) = &self.watcher {
-            watcher.abort();
+        for task in [&self.watcher, &self.playout].into_iter().flatten() {
+            task.abort();
         }
         for ear in self
             .ears
@@ -798,10 +810,12 @@ fn open_devices(selection: &DeviceSelection) -> Result<Opened, CallError> {
     let select = |kind| devices::select(&devices, kind, selection.of(kind), IfGone::UseDefault);
     let at_start = (select(DeviceKind::Input), select(DeviceKind::Output));
     let listed = devices::list_with(&devices);
+    let playout = DeviceSpeakers::new(devices.clone()).map(Follower::new);
     Ok(Opened {
         platform: devices,
         listed,
         at_start,
+        playout,
     })
 }
 

@@ -125,6 +125,13 @@ pub struct DeviceChoice {
     /// known ahead: with LiveKit on Windows, going back to the system default after
     /// picking a device takes a restart of the app ([`super::CallError::RestartNeeded`]).
     pub switch_failed: Option<String>,
+    /// The engine had to restart the device by itself (its format changed under the
+    /// call) and couldn't, so nothing is heard or sent on it: why, in words the app can
+    /// show ([`super::CallEvent::DeviceRestarted`]). The engine keeps trying; cleared
+    /// when it could, or the call ends. Apart from `switch_failed`: a switch that works
+    /// doesn't mean the device runs again, and a restart that works doesn't make a
+    /// failed switch good.
+    pub restart_failed: Option<String>,
 }
 
 /// The microphones and speakers last seen, and your picks: what a settings page and the
@@ -269,6 +276,7 @@ pub(crate) fn audio_devices(sh: &Shared) -> AudioDevices {
             using: using.map(|d| d.id),
             missing,
             switch_failed: sh.calls.switch_failed(kind),
+            restart_failed: sh.calls.restart_failed(kind),
         }
     };
     let (input, output) = (choice(DeviceKind::Input), choice(DeviceKind::Output));
