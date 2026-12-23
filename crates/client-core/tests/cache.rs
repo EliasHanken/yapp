@@ -911,6 +911,8 @@ async fn a_v16_cache_gains_the_live_rows_index() {
              ALTER TABLE messages DROP COLUMN thread_read_seq;
              ALTER TABLE messages DROP COLUMN link_cards;
              ALTER TABLE messages DROP COLUMN link_cards_rev;
+             ALTER TABLE messages DROP COLUMN event;
+             ALTER TABLE messages DROP COLUMN event_rev;
              ALTER TABLE workspaces DROP COLUMN standing;
              PRAGMA user_version = 16;",
         )
@@ -1018,7 +1020,7 @@ async fn pre_release_v1_cache_is_rebuilt_not_trusted() {
         .unwrap()
         .query_row("PRAGMA user_version", [], |r| r.get(0))
         .unwrap();
-    assert_eq!(version, 36);
+    assert_eq!(version, 37);
     assert!(cache.workspaces(UserId::new(), "me").unwrap().is_empty());
     assert!(cache.search("stale", 10).unwrap().is_empty());
 }
@@ -1173,6 +1175,8 @@ async fn a_v2_cache_upgrades_to_the_latest_keeping_unsent_messages() {
              ALTER TABLE messages DROP COLUMN thread_read_seq;
              ALTER TABLE messages DROP COLUMN link_cards;
              ALTER TABLE messages DROP COLUMN link_cards_rev;
+             ALTER TABLE messages DROP COLUMN event;
+             ALTER TABLE messages DROP COLUMN event_rev;
              ALTER TABLE workspaces DROP COLUMN standing;
              ALTER TABLE users DROP COLUMN bot;
              ALTER TABLE users DROP COLUMN avatar_id;
@@ -1499,6 +1503,8 @@ async fn a_channel_whose_components_were_lost_is_fetched_again() {
             "ALTER TABLE messages DROP COLUMN link_cards;
              ALTER TABLE messages DROP COLUMN link_cards_rev;
              DROP TABLE voice_played;
+             ALTER TABLE messages DROP COLUMN event;
+             ALTER TABLE messages DROP COLUMN event_rev;
              ALTER TABLE workspaces DROP COLUMN standing;
              PRAGMA user_version = 32;",
         )
@@ -1829,6 +1835,8 @@ async fn older_news_of_a_link_card_never_replaces_newer() {
 
 /// Takes a cache back to v34.
 const BEFORE_VOICE_PLAYED: &str = "
+    ALTER TABLE messages DROP COLUMN event;
+    ALTER TABLE messages DROP COLUMN event_rev;
     ALTER TABLE workspaces DROP COLUMN standing;
     DROP TABLE voice_played;
     PRAGMA user_version = 34;";
@@ -1954,7 +1962,9 @@ async fn where_you_stand_is_kept_and_an_older_cache_goes_by_the_role() {
 
     let c = rusqlite::Connection::open(&path).unwrap();
     c.execute_batch(
-        "ALTER TABLE workspaces DROP COLUMN standing;
+        "ALTER TABLE messages DROP COLUMN event;
+         ALTER TABLE messages DROP COLUMN event_rev;
+         ALTER TABLE workspaces DROP COLUMN standing;
          PRAGMA user_version = 35;",
     )
     .unwrap();
@@ -1967,7 +1977,9 @@ async fn where_you_stand_is_kept_and_an_older_cache_goes_by_the_role() {
     // is brought up to date nor after.
     let c = rusqlite::Connection::open(&path).unwrap();
     c.execute_batch(
-        "ALTER TABLE workspaces DROP COLUMN standing;
+        "ALTER TABLE messages DROP COLUMN event;
+         ALTER TABLE messages DROP COLUMN event_rev;
+         ALTER TABLE workspaces DROP COLUMN standing;
          UPDATE workspaces SET role = 'emperor';
          PRAGMA user_version = 35;",
     )

@@ -14,6 +14,7 @@ pub mod call;
 mod capture_prefs;
 pub mod cards;
 mod channel_bans;
+pub mod channel_events;
 mod client;
 pub mod commands;
 pub mod composer;

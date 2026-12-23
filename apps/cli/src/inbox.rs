@@ -157,7 +157,7 @@ fn shown(line: &Line) -> String {
 
 fn id_of(key: InboxKey) -> Option<String> {
     match key {
-        InboxKey::Message(id) | InboxKey::Thread(id) => Some(id.to_string()),
+        InboxKey::Message(id) | InboxKey::Event(id) | InboxKey::Thread(id) => Some(id.to_string()),
         InboxKey::Conversation(id) => Some(id.to_string()),
         InboxKey::Reports(id) => Some(id.to_string()),
         InboxKey::MessageRequest(_) | InboxKey::FriendRequest(_) | InboxKey::Requests => None,
@@ -182,6 +182,10 @@ fn line(row: &InboxRow) -> Line {
             let m = &reminder.message;
             let title = format!("Reminder due: {}", name(&m.author));
             ("reminder", title, Some(&m.body))
+        }
+        InboxAbout::Event { event, .. } => {
+            let title = format!("Coming up: {}", event.name);
+            ("event", title, None)
         }
         InboxAbout::Conversation {
             with,

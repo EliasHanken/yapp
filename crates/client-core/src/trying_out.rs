@@ -160,6 +160,20 @@ mod tests {
             (Method::POST, "/v1/account/passkeys/01900000/remove"),
             (Method::DELETE, "/v1/workspaces/01900000"),
             (Method::POST, "/v1/channels/01900000/messages"),
+            (Method::POST, "/v1/channels/01900000/events"),
+            (Method::PUT, "/v1/channels/01900000/events/01900000"),
+            (
+                Method::PUT,
+                "/v1/channels/01900000/events/01900000/interest",
+            ),
+            (
+                Method::PUT,
+                "/v1/channels/01900000/events/01900000/going/2027-01-08",
+            ),
+            (
+                Method::DELETE,
+                "/v1/channels/01900000/events/01900000/reminder",
+            ),
             (Method::DELETE, "/v1/channels/01900000/call/decline"),
             (Method::PUT, "/v1/channels/01900000/unread"),
             (Method::DELETE, "/v1/sessions/01900000"),

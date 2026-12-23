@@ -3,6 +3,7 @@
 //! One writer thread applies every mutation; reads use a small pool of read-only
 //! connections so a UI can fetch a viewport window inside a frame budget.
 
+mod channel_events;
 mod codec;
 mod drafts;
 mod follows;
@@ -39,6 +40,7 @@ use yapp_protocol::http::{
 use yapp_protocol::interactions::ComponentDto;
 
 use crate::error::{ClientError, Result};
+pub(crate) use channel_events::with_mine as event_with_mine;
 use codec::{blob, opt_uuid_at, unix_ms, uuid_at};
 pub use follows::{FollowedThread, ThreadFollow};
 pub use forums::PostView;
@@ -49,7 +51,7 @@ pub use view::{DeliveryState, MessageView, Quote, Quoted, ThreadSummary, Timelin
 
 /// v1 (unreleased, commit c823be9) made client_message_id globally unique; v2 makes it
 /// unique per author. Pre-release versions are rebuilt from the server, not migrated.
-const SCHEMA_VERSION: i64 = 36;
+const SCHEMA_VERSION: i64 = 37;
 
 /// Every table that holds this account's data on this device, children first:
 /// [`Cache::delete_all`] empties them all, so a logout whose file removal fails leaves
@@ -438,6 +440,18 @@ fn migrate_from(conn: &Connection, version: i64) -> Result<()> {
         0 => {
             conn.execute_batch(include_str!("schema.sql"))?;
             conn.pragma_update(None, "user_version", SCHEMA_VERSION)?;
+            Ok(())
+        }
+        36 => {
+            // v37: events in channels (`events.v1`). Messages held from before show an
+            // event as text until they're fetched again.
+            conn.execute_batch(
+                "BEGIN;
+                 ALTER TABLE messages ADD COLUMN event TEXT;
+                 ALTER TABLE messages ADD COLUMN event_rev INTEGER NOT NULL DEFAULT 0;
+                 PRAGMA user_version = 37;
+                 COMMIT;",
+            )?;
             Ok(())
         }
         35 => {
@@ -2555,8 +2569,9 @@ fn apply_in_tx(tx: &Transaction<'_>, messages: &[MessageDto]) -> Result<AppliedD
                 None => 0,
             };
             let polled = polls::take(tx, &id, m.poll.as_ref(), m.rev)?;
+            let eventful = channel_events::take(tx, &id, m.event.as_deref(), m.rev)?;
             let carded = link_cards::take(tx, &id, cards, m.rev)?;
-            if changed == 1 || reacted == 1 || polled || carded {
+            if changed == 1 || reacted == 1 || polled || eventful || carded {
                 changed_in(&mut revised);
             }
             continue;
@@ -2610,6 +2625,7 @@ fn apply_in_tx(tx: &Transaction<'_>, messages: &[MessageDto]) -> Result<AppliedD
                 ],
             )?;
             polls::take(tx, &id, m.poll.as_ref(), m.rev)?;
+            channel_events::take(tx, &id, m.event.as_deref(), m.rev)?;
             link_cards::take(tx, &id, cards, m.rev)?;
         } else {
             let n = tx.execute(
@@ -2652,6 +2668,7 @@ fn apply_in_tx(tx: &Transaction<'_>, messages: &[MessageDto]) -> Result<AppliedD
                 continue;
             }
             polls::take(tx, &id, m.poll.as_ref(), m.rev)?;
+            channel_events::take(tx, &id, m.event.as_deref(), m.rev)?;
             link_cards::take(tx, &id, cards, m.rev)?;
             delta.inserted += 1;
         }
