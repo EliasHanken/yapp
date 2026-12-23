@@ -25,7 +25,7 @@ use crate::theme::Theme;
 use crate::ui::card_parts::{framed, group, person_pill, small_button};
 use crate::ui::focus::reachable;
 use crate::ui::icon_button::icon_button;
-use crate::ui::in_view::{follow, in_view};
+use crate::ui::in_view::{follow_within, in_view};
 use crate::ui::load_failed::{load_failed, retry_button};
 use crate::ui::save_bar::{SaveBarIds, save_bar};
 use crate::ui::way_back::{self, GoBack, back_to};
@@ -105,12 +105,12 @@ impl Render for AccessPage {
             .text_color(c.text)
             .text_size(px(t.size.small))
             .on_action(cx.listener(|_, _: &GoBack, _, cx| cx.emit(AccessEvent::Back)))
-            .child(self.render_header(title, cx))
+            .child(in_view("access-top", self.render_header(title, cx)))
             .children(notice_line("access-notice", self.notice.clone(), &t))
             .child(in_view(
                 "access-cards-part",
                 div()
-                    .on_children_prepainted(follow(&self.scroll))
+                    .on_children_prepainted(follow_within(&self.scroll))
                     .id("access-cards")
                     .flex()
                     .flex_col()
