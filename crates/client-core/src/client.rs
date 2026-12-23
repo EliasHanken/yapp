@@ -1,7 +1,6 @@
 //! The public client API that UIs and the CLI use.
 
 use std::collections::HashSet;
-use std::net::IpAddr;
 use std::ops::RangeInclusive;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -11,7 +10,7 @@ use time::OffsetDateTime;
 use tokio::sync::{Notify, broadcast, watch};
 use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
-use url::{Host, Url};
+use url::Url;
 use yapp_domain::{
     AttachmentId, BodyError, ChannelId, ChannelKind, ChannelMedium, ChannelName, ClientMessageId,
     DisplayName, InviteId, MAX_ATTACHMENTS_PER_MESSAGE, MessageBody, MessageId, NewPassword,
@@ -36,6 +35,7 @@ use crate::error::{ClientError, Result, UploadKind, login_error};
 use crate::paths::{attachments_dir, cache_path, instance_dir};
 use crate::reads::{self, PendingReads};
 use crate::recovery_codes::RecoveryCodes;
+use crate::server_address::is_this_computer;
 use crate::session::{SavedSession, SessionStorage, TokenStore};
 
 /// How to reach a server and where to keep local data.
@@ -433,15 +433,9 @@ pub struct ClientHandle {
 /// HTTPS to any server; plain HTTP only to this computer, since a bearer token must
 /// never cross a network in cleartext.
 pub(crate) fn check_origin(origin: &Url) -> Result<()> {
-    let loopback = match origin.host() {
-        Some(Host::Ipv4(a)) => IpAddr::V4(a).is_loopback(),
-        Some(Host::Ipv6(a)) => IpAddr::V6(a).is_loopback(),
-        Some(Host::Domain(d)) => d.eq_ignore_ascii_case("localhost"),
-        None => false,
-    };
     match origin.scheme() {
         "https" if origin.host().is_some() => Ok(()),
-        "http" if loopback => Ok(()),
+        "http" if is_this_computer(origin) => Ok(()),
         "http" => Err(ClientError::UnsupportedOrigin(
             "use https:// (plain http:// works only for a server on this computer)".into(),
         )),

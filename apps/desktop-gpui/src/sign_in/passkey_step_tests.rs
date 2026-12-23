@@ -11,6 +11,10 @@ use crate::a11y_tree;
 
 const SERVER: &str = "https://chat.example.org";
 
+fn server() -> Url {
+    SERVER.parse().unwrap()
+}
+
 struct Page<'a> {
     form: Entity<SignIn>,
     cx: &'a mut VisualTestContext,
@@ -92,7 +96,7 @@ fn the_button_is_there_only_for_the_server_that_said_yes(cx: &mut TestAppContext
     let offered = |p: &mut Page| p.buttons().contains(&TITLE.to_owned());
     assert!(!offered(&mut p), "it wasn't asked yet");
     p.on(|f, _, cx| {
-        f.passkeys_at = Some(SERVER.into());
+        f.passkeys_at = Some(server());
         cx.notify();
     });
     assert!(offered(&mut p));
@@ -132,7 +136,7 @@ fn cancelling_stops_the_wait_and_brings_the_password_back(cx: &mut TestAppContex
 fn tab_reaches_every_button(cx: &mut TestAppContext) {
     let mut p = page(cx);
     p.on(|f, _, cx| {
-        f.passkeys_at = Some(SERVER.into());
+        f.passkeys_at = Some(server());
         cx.notify();
     });
     let form = p.tabbed();
@@ -171,7 +175,7 @@ fn passkeys_at_another_address_are_offered_there(cx: &mut TestAppContext) {
     // Nothing listens there either.
     let elsewhere = || ClientError::PasskeysElsewhere("http://localhost:9".parse().unwrap());
     let offered = |p: &mut Page| p.buttons().contains(&USE_ADDRESS.to_owned());
-    p.on(|f, _, cx| f.passkey_not_started(elsewhere(), SERVER.into(), cx));
+    p.on(|f, _, cx| f.passkey_not_started(elsewhere(), server(), cx));
     let said = "Passkeys here work at localhost:9. Sign in there to use them.";
     assert!(a11y_tree::tree(p.cx).has("Alert", said));
     assert!(offered(&mut p));
@@ -191,13 +195,13 @@ fn passkeys_at_another_address_are_offered_there(cx: &mut TestAppContext) {
         f._asking = None;
     });
     p.on(|f, _, cx| {
-        assert_eq!(f.server_typed(cx), "http://localhost:9");
+        assert_eq!(f.server.read(cx).text(), "http://localhost:9");
         assert!(f.mode == Mode::SignIn && !f.busy && f.in_browser.is_none());
         assert_eq!(f.error, None);
     });
     assert!(!offered(&mut p));
 
     // Any other failure offers nothing.
-    p.on(|f, _, cx| f.passkey_not_started(ClientError::NotFound, SERVER.into(), cx));
+    p.on(|f, _, cx| f.passkey_not_started(ClientError::NotFound, server(), cx));
     assert!(!offered(&mut p));
 }
