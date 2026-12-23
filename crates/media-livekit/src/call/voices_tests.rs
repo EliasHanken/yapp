@@ -14,7 +14,7 @@ use yapp_server::media::livekit::LiveKit;
 
 use super::reconnect_tests::{T, Turn, livekit, pass, placed_in, turn};
 use super::*;
-use crate::arriving::witness::Witness;
+use crate::arriving::witness::{Witness, comes_without_a_word};
 use crate::noise::CaptureNoise;
 use crate::{Headless, Pace};
 
@@ -301,9 +301,7 @@ async fn a_voice_that_comes_without_a_word_is_heard_soon() {
         return;
     };
     heard.is_heard().await;
-    let voice = heard.voice().unwrap();
-    voice.set_subscribed(false);
-    voice.set_subscribed(true);
+    comes_without_a_word(&heard.voice().unwrap()).await;
     let after = heard.is_heard().await;
     println!("heard again after {after:?}");
     assert!(after < Duration::from_secs(5), "after {after:?}");
