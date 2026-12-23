@@ -37,7 +37,7 @@ use crate::paged::Paged as _;
 use crate::palette::Command;
 use crate::people::conversation_name;
 use crate::person_menu::MenuPlace;
-use crate::running::{RunEvent, RunPanel, RunTarget};
+use crate::running::{RunEvent, RunPage, RunPanel, RunTarget};
 use crate::search::{ChannelEntry, EntryKind, SearchEvent, SearchOverlay, Target};
 use crate::sections::place;
 use crate::selectable_text::SelectEvent;
@@ -191,7 +191,7 @@ pub struct Shell {
     /// The composer's Aa (formatting) menu and its keys.
     pub(crate) format_menu: crate::popover::PopoverToggle,
     pub(crate) format_menu_keys: crate::ui::menu::MenuState,
-    /// The menu for a person right-clicked outside the members panel (#144) and its
+    /// The menu for a person right-clicked outside the People page (#144) and its
     /// keys.
     pub(crate) person_menu: crate::ui::menu::ContextMenu<crate::person_menu::PersonMenuTarget>,
     /// Channels a first hello is on its way to (`first_moves`).
@@ -907,12 +907,9 @@ impl Shell {
         self._tasks.push(task);
     }
 
-    /// The Members panel, if it is open.
+    /// The page that runs a workspace, while it's open.
     pub(crate) fn run_panel(&self) -> Option<Entity<RunPanel>> {
-        self.modal
-            .as_ref()
-            .filter(|m| m.kind == ModalKind::Run)
-            .and_then(|m| m.view.clone().downcast::<RunPanel>().ok())
+        self.modal_view(ModalKind::Run)
     }
 
     /// `None`: events were dropped; refresh everything.
@@ -927,10 +924,10 @@ impl Shell {
                 self.lockdown_suggested_in(workspace_id, joins);
                 cx.notify();
             }
-            // An open Members panel fetches the held messages again.
+            // Held fetches them again, if it's there.
             Some(ClientEvent::HeldChanged { workspace_id }) => {
-                if let Some(members) = self.run_panel() {
-                    members.update(cx, |p, cx| p.held_changed(workspace_id, cx));
+                if let Some(run) = self.run_panel() {
+                    run.update(cx, |p, cx| p.held_changed(workspace_id, cx));
                 }
                 cx.notify();
             }
@@ -993,11 +990,11 @@ impl Shell {
             Some(ClientEvent::PresenceChanged) => self.sounds.status_changed(&self.client),
             // Whose messages are hidden is read while rendering.
             Some(ClientEvent::BlocksChanged) => self.mind_what_is_heard(cx),
-            // The Members button's count is read while rendering; an open Members
-            // panel fetches its reports again.
+            // The Members button's count is read while rendering; Reports fetches them
+            // again, if it's there.
             Some(ClientEvent::ReportsChanged { workspace_id }) => {
-                if let Some(members) = self.run_panel() {
-                    members.update(cx, |p, cx| p.reports_changed(workspace_id, cx));
+                if let Some(run) = self.run_panel() {
+                    run.update(cx, |p, cx| p.reports_changed(workspace_id, cx));
                 }
                 cx.notify();
             }
@@ -1199,11 +1196,8 @@ impl Shell {
             }
         }
         self.open_landing(cx);
-        if let Some(members) = self.run_panel() {
-            members.update(cx, |p, cx| p.channels_changed(cx));
-        }
-        if let Some(settings) = self.settings_panel() {
-            settings.update(cx, |s, cx| s.follow_standing(cx));
+        if let Some(run) = self.run_panel() {
+            run.update(cx, |p, cx| p.channels_changed(cx));
         }
         self.refresh_card_roles(cx);
     }
@@ -1551,8 +1545,8 @@ impl Shell {
         cx: &mut Context<Self>,
     ) {
         self.modal = Some(modal);
-        if let Some(settings) = self.settings_panel() {
-            settings.update(cx, |settings, cx| settings.came_back(window, cx));
+        if let Some(run) = self.run_panel() {
+            run.update(cx, |run, cx| run.came_back(window, cx));
         }
         cx.notify();
     }
@@ -1576,7 +1570,8 @@ impl Shell {
     }
 
     /// Take the theme again: the system's appearance or the one chosen here changed.
-    /// The open Settings follow at once (a choice there is made with it open); other
+    /// The open Settings follow at once (a choice there is made with it open), and so does
+    /// the page that runs a workspace, where much may be typed and not saved; other
     /// dialogs take the new theme when they next open.
     fn retheme(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let theme = crate::appearance::theme(window, cx);
@@ -1590,6 +1585,9 @@ impl Shell {
         }
         if let Some(settings) = self.settings_panel() {
             settings.update(cx, |s, cx| s.set_theme(theme, cx));
+        }
+        if let Some(run) = self.run_panel() {
+            run.update(cx, |r, cx| r.set_theme(theme, cx));
         }
         self.retheme_requests(cx);
         self.retheme_friends(cx);
@@ -1631,7 +1629,7 @@ impl Shell {
         self.show_settings(window, cx);
     }
 
-    /// Settings → This workspace → Apps, on the app whose bot is `bot`.
+    /// The Apps page, on the app whose bot is `bot`.
     pub(crate) fn open_app_settings(
         &mut self,
         bot: yapp_domain::UserId,
@@ -1641,8 +1639,9 @@ impl Shell {
         if self.fixture {
             return;
         }
-        let panel = self.show_settings(window, cx);
-        panel.update(cx, |p, cx| p.show_app(bot, cx));
+        if let Some(panel) = self.open_run(self.ws_ix, RunPage::Apps, window, cx) {
+            panel.update(cx, |p, cx| p.show_app(bot, cx));
+        }
     }
 
     /// The settings, open where `found` is, marked for a moment.
@@ -1667,9 +1666,7 @@ impl Shell {
         let (rt, client, theme) = (self.rt.clone(), self.client.clone(), self.theme);
         let open = self.workspaces.get(self.ws_ix);
         let workspace = open.map(|w| (w.id, w.name.clone()));
-        let standing = open.map(|w| w.standing);
-        let panel =
-            cx.new(|cx| SettingsPanel::new(rt, client, theme, workspace, standing, window, cx));
+        let panel = cx.new(|cx| SettingsPanel::new(rt, client, theme, workspace, window, cx));
         let sub = cx.subscribe_in(
             &panel,
             window,
@@ -1680,7 +1677,6 @@ impl Shell {
                 SettingsEvent::RestartToUpdate => {
                     this.before_quitting(window, cx, |this, cx| this.restart_to_update(cx))
                 }
-                SettingsEvent::TryOut(trial) => this.try_out(trial.clone(), window, cx),
                 SettingsEvent::WhatsNew => {
                     this.close_modal(window, cx);
                     this.open_whats_new(window, cx);
@@ -1692,7 +1688,6 @@ impl Shell {
                 }
                 SettingsEvent::AccountDeletionRefused => this.stayed(cx),
                 SettingsEvent::PreviewSound(sound) => this.sounds.preview(*sound, &this.client),
-                SettingsEvent::AppsChanged => this.apps_changed(cx),
             },
         );
         self.open_modal(ModalKind::Settings, panel.clone(), sub, window, cx);
@@ -1834,7 +1829,18 @@ impl Shell {
     }
 
     pub(crate) fn new_channel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(w) = self.workspaces.get(self.ws_ix) {
+        if let Some(workspace) = self.workspaces.get(self.ws_ix).map(|w| w.id) {
+            self.new_channel_in(workspace, window, cx);
+        }
+    }
+
+    fn new_channel_in(
+        &mut self,
+        workspace: WorkspaceId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(w) = self.workspaces.iter().find(|w| w.id == workspace) {
             let item = NewItem::Channel {
                 workspace: w.id,
                 workspace_name: w.name.clone(),
@@ -1864,7 +1870,7 @@ impl Shell {
                     }
                     NewDirectEvent::AddFriend => this.add_friend(window, cx),
                     NewDirectEvent::InvitePeople => {
-                        this.open_members_with(this.ws_ix, None, None, window, cx)
+                        this.open_run(this.ws_ix, RunPage::Invites, window, cx);
                     }
                 }
             },
@@ -1879,16 +1885,27 @@ impl Shell {
             .map_or(0, |w| self.client.open_reports(w.id))
     }
 
-    fn open_members(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        match self.current_channel().map(|ch| ch.id) {
-            Some(channel) => self.open_members_for(channel, false, window, cx),
-            None => self.open_members_with(self.ws_ix, None, None, window, cx),
+    /// Members brings a moderator to Reports while some wait: the red count on it is what
+    /// they came for.
+    fn members_page(&self, ws: usize) -> RunPage {
+        let waiting = (self.workspaces.get(ws)).map_or(0, |w| self.client.open_reports(w.id));
+        match waiting {
+            0 => RunPage::People,
+            _ => RunPage::Reports,
         }
     }
 
-    /// The members panel for `channel`'s workspace: its people, and a private channel's
-    /// too. `invite`: from "Invite people", so a public text channel is the one the next
-    /// invite link opens in.
+    fn open_members(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        match self.current_channel().map(|ch| ch.id) {
+            Some(channel) => self.open_members_for(channel, false, window, cx),
+            None => {
+                self.open_run(self.ws_ix, self.members_page(self.ws_ix), window, cx);
+            }
+        }
+    }
+
+    /// The people of `channel`'s workspace, and a private channel's too. `invite`: from
+    /// "Invite people", so a public text channel is the one the next invite link opens in.
     pub(crate) fn open_members_for(
         &mut self,
         channel: ChannelId,
@@ -1904,66 +1921,104 @@ impl Shell {
         let Some((ws, ch)) = found else {
             return;
         };
-        let private_channel = (ch.kind == ChannelKind::Private).then(|| (ch.id, ch.name.clone()));
+        let private = ch.kind == ChannelKind::Private;
+        let private_channel = private.then(|| (ch.id, ch.name.clone()));
         let landing =
             (invite && ch.kind == ChannelKind::Public && ch.medium == ChannelMedium::Text)
                 .then_some(ch.id);
-        self.open_members_with(ws, private_channel, landing, window, cx);
+        let page = match (invite, private) {
+            (true, false) => RunPage::Invites,
+            // Those here already are added to it, on People.
+            (true, true) => RunPage::People,
+            (false, _) => self.members_page(ws),
+        };
+        self.open_run_with(ws, page, private_channel, landing, window, cx);
     }
 
-    pub(crate) fn open_members_with(
+    /// The page that runs the workspace at `ws`, on `page`.
+    pub(crate) fn open_run(
         &mut self,
         ws: usize,
+        page: RunPage,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<Entity<RunPanel>> {
+        self.open_run_with(ws, page, None, None, window, cx)
+    }
+
+    /// The open workspace's own page where `found` is, marked for a moment.
+    fn open_running(
+        &mut self,
+        found: crate::paged::find::Found<RunPage>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(panel) = self.open_run(self.ws_ix, found.tab, window, cx) {
+            panel.update(cx, |p, cx| p.show_found(found, cx));
+        }
+    }
+
+    pub(crate) fn open_run_with(
+        &mut self,
+        ws: usize,
+        page: RunPage,
         private_channel: Option<(ChannelId, String)>,
         landing: Option<ChannelId>,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) {
-        let Some(w) = self.workspaces.get(ws) else {
-            return;
-        };
+    ) -> Option<Entity<RunPanel>> {
+        let w = self.workspaces.get(ws)?;
         let target = RunTarget {
             workspace: w.id,
             workspace_name: w.name.clone(),
             standing: w.standing,
             private_channel,
             landing,
+            page,
         };
         let (rt, client, theme) = (self.rt.clone(), self.client.clone(), self.theme);
-        let panel = cx.new(|cx| RunPanel::new(rt, client, theme, target, cx));
+        let panel = cx.new(|cx| RunPanel::new(rt, client, theme, target, window, cx));
         let sub =
             cx.subscribe_in(
                 &panel,
                 window,
                 |this, _, event: &RunEvent, window, cx| match event {
                     RunEvent::Confirm(confirmation) => this.ask(confirmation.clone(), window, cx),
+                    RunEvent::TryOut(trial) => this.try_out(trial.clone(), window, cx),
+                    RunEvent::AppsChanged => this.apps_changed(cx),
                     RunEvent::Dismiss => this.close_modal(window, cx),
-                    RunEvent::Left => {
+                    // The rest have a place of their own, which it gives way to.
+                    other => {
                         this.close_modal(window, cx);
-                        this.channels_changed(cx);
-                    }
-                    RunEvent::OpenDirect(channel) => {
-                        this.close_modal(window, cx);
-                        this.reload_workspaces();
-                        this.select_channel(*channel, cx);
-                    }
-                    RunEvent::Report(subject) => {
-                        this.close_modal(window, cx);
-                        this.open_report(subject.clone(), window, cx);
-                    }
-                    RunEvent::OpenWelcome => {
-                        this.close_modal(window, cx);
-                        this.open_welcome(window, cx);
-                    }
-                    // As Message and Report do, the panel gives way: the answer is a toast,
-                    // which it would cover.
-                    RunEvent::Friend(action, user) => {
-                        this.close_modal(window, cx);
-                        this.friend_action(*action, user.clone(), window, cx);
+                        this.run_leads_to(other, window, cx);
                     }
                 },
             );
-        self.open_modal(ModalKind::Run, panel, sub, window, cx);
+        self.open_modal(ModalKind::Run, panel.clone(), sub, window, cx);
+        Some(panel)
+    }
+
+    /// Where something chosen on the page that runs a workspace leads.
+    fn run_leads_to(&mut self, event: &RunEvent, window: &mut Window, cx: &mut Context<Self>) {
+        match event {
+            RunEvent::Left => self.channels_changed(cx),
+            RunEvent::OpenDirect(channel) => {
+                self.reload_workspaces();
+                self.select_channel(*channel, cx);
+            }
+            RunEvent::Report(subject) => self.open_report(subject.clone(), window, cx),
+            RunEvent::OpenWelcome => self.open_welcome(window, cx),
+            // The answer is a toast, which the page would cover.
+            RunEvent::Friend(action, user) => self.friend_action(*action, user.clone(), window, cx),
+            RunEvent::EditChannel(channel) => {
+                self.open_channel_editor_for(*channel, false, window, cx)
+            }
+            RunEvent::NewChannel(workspace) => self.new_channel_in(*workspace, window, cx),
+            RunEvent::Confirm(_)
+            | RunEvent::TryOut(_)
+            | RunEvent::AppsChanged
+            | RunEvent::Dismiss => {}
+        }
     }
 
     pub(crate) fn toggle_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1975,13 +2030,14 @@ impl Shell {
         let theme = self.theme;
         let rt = self.rt.clone();
         let standing = self.workspaces.get(self.ws_ix).map(|w| w.standing);
-        let pages = crate::settings::find::known_pages(&client, standing);
+        let pages = crate::settings::find::known_pages(&client);
         let workspace = self.workspace_and_standing();
         let (been, in_composer) = (self.been(), self.composers_actions(cx));
         let watching = self.watching_large();
         let overlay = cx.new(|cx| {
             SearchOverlay::new(client, rt, channels, workspace, theme, window, cx)
                 .with_settings(pages)
+                .with_running(standing)
                 .with_watching(watching)
                 .with_actions_and_places(in_composer, been, cx)
         });
@@ -2004,6 +2060,7 @@ impl Shell {
                 SearchEvent::OpenPerson(user) => this.open_conversation_with(*user, cx),
                 SearchEvent::Run(command) => this.run_command(*command, window, cx),
                 SearchEvent::OpenSetting(found) => this.open_setting(*found, window, cx),
+                SearchEvent::OpenRunning(found) => this.open_running(*found, window, cx),
                 SearchEvent::Dismiss => {}
             }
         });

@@ -1,7 +1,8 @@
-//! Settings → This workspace → Apps (M3 slice 8), for the workspace's owner and admins:
-//! YAPP's own bots, added with one click ([`from_yapp`]); the apps installed here with their scopes, status and last delivery; installing one
-//! from a manifest they pick or paste, after reviewing its scopes; disabling, enabling,
-//! uninstalling, approving an upgrade and making a new bot token.
+//! The Apps page (M3 slice 8), for those who manage a workspace's apps: YAPP's own bots,
+//! added with one click ([`from_yapp`]); the apps installed here with their scopes, status
+//! and last delivery; installing one from a manifest they pick or paste, after reviewing
+//! its scopes; disabling, enabling, uninstalling, approving an upgrade and making a new bot
+//! token.
 //!
 //! Only instance admins register apps (ADR-0016): for an app the server doesn't have,
 //! an instance admin's approval registers it first; anyone else is told to ask one.
@@ -22,18 +23,18 @@ use crate::remote::Remote;
 use crate::theme::Theme;
 
 mod from_yapp;
-pub(super) mod handover;
-pub(super) mod review;
-pub(super) mod status;
+pub(crate) mod handover;
+pub(crate) mod review;
+pub(crate) mod status;
 #[cfg(test)]
 mod tests;
 mod view;
 
 use handover::Handover;
 use review::{Review, Target};
-pub(super) use view::{card, handover_box, review_card, scope_list};
+pub(crate) use view::{card, handover_box, review_card, scope_list};
 
-/// What the page asks of the settings panel around it.
+/// What the page asks of the page around it.
 pub enum AppsEvent {
     /// Ask this before doing it.
     Confirm(Confirmation),
@@ -65,7 +66,7 @@ pub struct AppsPage {
     busy: bool,
     /// Counts fetches, so an older answer never replaces a newer one.
     reloads: u64,
-    /// The app (by its bot) an app card's Manage in Settings opened the page on.
+    /// The app (by its bot) an app card's Manage app opened the page on.
     pointed: Option<UserId>,
     _tasks: Vec<Task<()>>,
 }

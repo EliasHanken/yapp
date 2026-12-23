@@ -1,6 +1,6 @@
 //! How the Roles page looks: the list of roles and the starting points for a new one, and
 //! one role with its name and look, its preview, its cards and who has it. Built from the
-//! kit (`crate::ui`) and the parts Settings' other pages use.
+//! kit (`crate::ui`) and the parts Settings' pages use.
 
 use gpui::{
     AnyElement, Context, Div, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _,
@@ -733,7 +733,7 @@ impl RolesPage {
             }))
     }
 
-    /// The save bar while the open role is changed, for Settings to pin under the page.
+    /// The save bar while the open role is changed, for the page around it to pin at the bottom.
     pub(crate) fn save_bar(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let id = self.on_page()?;
         let changes = self.drafts.get(&id)?.count();

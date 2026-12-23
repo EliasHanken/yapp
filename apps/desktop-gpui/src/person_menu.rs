@@ -113,12 +113,12 @@ pub fn person_actions(
     actions
 }
 
-/// What `viewer` may do with `user` from their name or picture outside the members
-/// panel, in menu order: View profile, Message, Mention (where there's a composer to
+/// What `viewer` may do with `user` from their name or picture outside the People
+/// page, in menu order: View profile, Message, Mention (where there's a composer to
 /// put it in, `can_mention`), Copy username, the friend actions for where you stand
 /// (`friend`, `None` where friends aren't offered), then Block or Unblock (`blocked`
 /// says which). Your own name offers View profile and Copy username. The moderation
-/// actions stay in the members panel, all but Keep out of the channel
+/// actions stay on the People page, all but Keep out of the channel
 /// (`crate::keeping_out`), which is about where you are.
 pub fn everyday_actions(
     viewer: UserId,
@@ -579,11 +579,7 @@ mod tests {
                 true,
                 Some(state),
             );
-            assert_eq!(
-                friend_labels(&panel),
-                want,
-                "{state:?} in the members panel"
-            );
+            assert_eq!(friend_labels(&panel), want, "{state:?} on the People page");
         }
         // Before Block, after Copy username.
         assert_eq!(

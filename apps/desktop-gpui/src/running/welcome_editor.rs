@@ -1,4 +1,4 @@
-//! The members panel's welcome page editor (beta slice 6), for owners and admins: what
+//! The Welcome page's editor (beta slice 6), for those who manage the workspace: what
 //! the workspace is, its rules and the channels it suggests. Changed rules are a new
 //! version that everyone else agrees to again, so saving them asks first, in place:
 //! "Save and ask again".
@@ -95,6 +95,15 @@ impl WelcomeEditor {
         };
         editor.load(cx);
         editor
+    }
+
+    pub(super) fn set_theme(&mut self, theme: Theme, cx: &mut Context<Self>) {
+        self.theme = theme;
+        let colors = crate::shell::input_colors(&theme);
+        for input in [&self.description, &self.rules] {
+            input.update(cx, |i, cx| i.set_colors(colors, cx));
+        }
+        cx.notify();
     }
 
     fn load(&mut self, cx: &mut Context<Self>) {

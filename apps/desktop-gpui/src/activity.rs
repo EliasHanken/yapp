@@ -280,7 +280,7 @@ impl Shell {
         cx: &mut Context<Self>,
     ) {
         if let Some(ws) = self.workspaces.iter().position(|w| w.id == workspace) {
-            self.open_members_with(ws, None, None, window, cx);
+            self.open_run(ws, crate::running::RunPage::Reports, window, cx);
         }
     }
 

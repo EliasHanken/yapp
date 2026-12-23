@@ -442,7 +442,7 @@ fn a_friend_action_from_the_run_panel_closes_it_so_its_answer_shows(cx: &mut Tes
     o.cx.run_until_parked();
     let panel =
         o.cx.update(|_, cx| o.shell.read(cx).run_panel())
-            .expect("the members panel");
+            .expect("the page of who's here");
     let zed = person("Zed");
     o.cx.update(|_, cx| {
         panel.update(cx, |_, cx| {

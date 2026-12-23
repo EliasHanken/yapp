@@ -553,7 +553,7 @@ fn each_token_shows_what_it_reads_and_last_use_and_revoking_asks_first(cx: &mut 
     assert_eq!(asked, ["Revoke “Claude”?", "Revoke all your AI tokens?"]);
 }
 
-// ---- Settings › This workspace › AI tools ------------------------------------------------
+// ---- The workspace's own AI tools page ---------------------------------------------------
 
 struct Admin<'a> {
     view: Entity<WorkspaceAiToolsPage>,

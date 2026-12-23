@@ -1,4 +1,4 @@
-//! The members panel's custom emoji (M1.5 slice 3), for the owner and admins: the
+//! The workspace's custom emoji (M1.5 slice 3), for the owner and admins: the
 //! workspace's emoji with their images, adding one from an image file under a name you
 //! type (or the file's), and deleting one once you've said yes.
 
@@ -11,7 +11,7 @@ use gpui::{
 use yapp_domain::{CustomEmojiId, Power};
 use yapp_protocol::http::CustomEmojiDto;
 
-use super::{After, RunPanel, section};
+use super::{After, RunPanel};
 use crate::confirm::asks;
 use crate::icons::Icon;
 use crate::remote::Remote;
@@ -137,7 +137,6 @@ impl RunPanel {
                 .flex()
                 .flex_col()
                 .gap(Theme::space(3))
-                .child(section("Custom emoji".into(), &t))
                 .child(body)
                 .when(!full, |d| {
                     d.child(
@@ -230,10 +229,12 @@ mod tests {
             standing: Standing::new(Role::Member, Switches::NONE, adds),
             private_channel: None,
             landing: None,
+            page: crate::running::RunPage::Emoji,
         };
         let handle = rt.handle().clone();
-        let (view, cx) = cx
-            .add_window_view(|_, cx| RunPanel::new(handle, client, Theme::load(false), target, cx));
+        let (view, cx) = cx.add_window_view(|window, cx| {
+            RunPanel::new(handle, client, Theme::load(false), target, window, cx)
+        });
         for (standing, deletes) in [(None, 1), (Some(Standing::built_in(Role::Owner)), 2)] {
             view.update(cx, |p, cx| {
                 p._tasks.clear();

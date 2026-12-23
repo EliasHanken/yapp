@@ -181,7 +181,7 @@ fn the_tone_is_offered_to_those_who_manage_the_workspace(cx: &mut TestAppContext
         let ws = home.id;
         let mut o = open(cx, vec![home], vec![]);
         set(&mut o, ws, Tone::Play);
-        o.shell(|s, window, cx| s.open_members_with(0, None, None, window, cx));
+        o.shell(|s, window, cx| s.open_run(0, crate::running::RunPage::Welcome, window, cx));
         assert_eq!(shows(&mut o, "RadioGroup", "Tone"), offered, "{switch:?}");
     }
 }

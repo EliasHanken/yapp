@@ -297,8 +297,8 @@ fn adding_or_removing_an_app_looks_for_the_open_channels_commands(cx: &mut TestA
     use crate::composer::ComposeTarget::Channel;
     let acme = crate::shell_fixture::workspace("Acme", yapp_domain::Role::Owner, &["general"]);
     let mut o = crate::shell_fixture::open(cx, vec![acme], vec![]);
-    o.shell(|s, window, cx| s.toggle_settings(window, cx));
-    let settings = o.shell(|s, _, _| s.settings_panel()).expect("Settings");
+    let run = o.shell(|s, window, cx| s.open_run(0, crate::running::RunPage::Apps, window, cx));
+    let run = run.expect("the page that runs it");
     let changes: [fn(&mut AppsPage, &mut Context<AppsPage>); 2] = [
         |p, cx| p.uninstall(yapp_domain::InstallationId::new(), "Poll".into(), cx),
         |p, cx| {
@@ -312,7 +312,7 @@ fn adding_or_removing_an_app_looks_for_the_open_channels_commands(cx: &mut TestA
     for change in changes {
         assert!(o.until(|s| !s.looking_for_commands(Channel)));
         o.shell(|_, _, cx| {
-            let apps = settings.read(cx).apps.clone().expect("the Apps page");
+            let apps = run.read(cx).setup.apps.clone().expect("the Apps page");
             apps.update(cx, change);
         });
         assert!(o.until(|s| s.looking_for_commands(Channel)));

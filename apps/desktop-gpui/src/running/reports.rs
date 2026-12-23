@@ -1,4 +1,4 @@
-//! The members panel's Reports (beta slice 5a): for those who work them, the open
+//! The Reports page (beta slice 5a): for those who work them, the open
 //! reports shown to them, one group per message or person, with what the message said
 //! when it was first reported and who reported it why. Each group is resolved at once:
 //! dismissed, or its message deleted, or its person removed or banned (those three ask
@@ -13,7 +13,7 @@ use yapp_protocol::reports::{
     ReportEntryDto, ReportGroupDto, ReportReason, ReportSnapshotDto, ResolveAction,
 };
 
-use super::{RunPanel, section};
+use super::RunPanel;
 use crate::blocking::shown_name;
 use crate::confirm::{Ask, asks};
 use crate::member_roles::LevelHere;
@@ -22,13 +22,6 @@ use crate::report_sheet::REASONS;
 use crate::theme::Theme;
 use crate::ui::button;
 use crate::ui::problem::problem;
-
-/// Whether the sheet leads with Reports: only while some are open, since the red
-/// count on Members is what brought a moderator here. Loading, failed or empty, the
-/// section keeps its quiet place after the workspace's settings.
-pub(super) fn reports_go_first(reports: Option<&Remote<Vec<ReportGroupDto>>>) -> bool {
-    matches!(reports, Some(Remote::Loaded(list)) if !list.is_empty())
-}
 
 /// What resolving one group may do, for someone who stands at `me`: `them` is how high the
 /// reported person stands here. Closing it at all needs being above them, as the server
@@ -175,7 +168,6 @@ impl RunPanel {
         let reports = self.reports.as_ref()?;
         let t = self.theme;
         let c = t.colors;
-        let mut title = "Reports".to_owned();
         let body = match reports {
             Remote::Loading => div().text_color(c.muted).child("Loading…"),
             Remote::Failed(e) => div().child(problem(e.clone(), &t)),
@@ -183,7 +175,6 @@ impl RunPanel {
                 .text_color(c.muted)
                 .child("Nothing to look at. Reported messages and people show up here."),
             Remote::Loaded(list) => {
-                title = format!("Reports ({})", list.len());
                 let groups: Vec<_> = list
                     .iter()
                     .enumerate()
@@ -196,7 +187,7 @@ impl RunPanel {
                     .children(groups)
             }
         };
-        Some(section(title, &t).child(body))
+        Some(body)
     }
 
     fn render_group(
@@ -358,19 +349,6 @@ mod tests {
         assert_eq!(say(&[bob.id]), "Bob");
         assert_eq!(say(&[stranger, bob.id]), "Bob, 1 not in this workspace");
         assert_eq!(say(&[stranger]), "1 not in this workspace");
-    }
-
-    #[test]
-    fn the_sheet_leads_with_reports_only_while_some_are_open() {
-        let open = Remote::Loaded(vec![message_group(false)]);
-        assert!(reports_go_first(Some(&open)));
-        assert!(!reports_go_first(Some(&Remote::Loaded(Vec::new()))));
-        assert!(!reports_go_first(Some(&Remote::Loading)));
-        assert!(!reports_go_first(Some(&Remote::Failed("offline".into()))));
-        assert!(
-            !reports_go_first(None),
-            "nor for those who don't work reports"
-        );
     }
 
     #[test]

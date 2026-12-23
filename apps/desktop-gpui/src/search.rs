@@ -38,6 +38,9 @@ use crate::ui::shortcut;
 
 use crate::errors;
 
+use crate::paged::Tab as _;
+use crate::paged::find::Found as FoundOn;
+use crate::running::{RunPage, pages};
 use crate::settings::SettingsTab;
 use crate::settings::find::{self, Found};
 use crate::text_input::{Cancel, Changed, Submit, TextInput};
@@ -172,6 +175,8 @@ enum Hit {
     Command(Command),
     /// A setting, or a page of them.
     Setting(Found),
+    /// A page that runs the open workspace, or what's on one.
+    Running(FoundOn<RunPage>),
     Person(UserDto),
     /// What the filter being typed can be completed with; listed alone.
     Choice(Choice),
@@ -196,6 +201,7 @@ enum Group {
     /// Before you type: what fits right now.
     AtHand,
     Actions,
+    Running,
     Settings,
     Messages,
 }
@@ -210,6 +216,7 @@ impl Group {
             Group::Channels => "Channels",
             Group::Messages => "Messages",
             Group::Actions => "Actions",
+            Group::Running => "This workspace",
             Group::Settings => "Settings",
         }
     }
@@ -236,6 +243,7 @@ impl Hit {
             Hit::Message { .. } => Group::Messages,
             Hit::Command(_) => Group::Actions,
             Hit::Setting(_) => Group::Settings,
+            Hit::Running(_) => Group::Running,
         }
     }
 
@@ -245,7 +253,7 @@ impl Hit {
             Hit::Person(p) | Hit::Message { author: p, .. } => Some(p),
             Hit::Choice(choice) => choice.person.as_ref(),
             Hit::Channel(c) => c.other_person(),
-            Hit::Command(_) | Hit::Setting(_) => None,
+            Hit::Command(_) | Hit::Setting(_) | Hit::Running(_) => None,
         }
     }
 }
@@ -283,6 +291,7 @@ pub enum SearchEvent {
     OpenPerson(UserId),
     Run(Command),
     OpenSetting(Found),
+    OpenRunning(FoundOn<RunPage>),
     Dismiss,
 }
 
@@ -312,6 +321,8 @@ pub struct SearchOverlay {
     channels: Vec<ChannelEntry>,
     /// The settings pages you have; what's on them is found too.
     settings_pages: Vec<SettingsTab>,
+    /// Where you stand in the open workspace, whose own pages are found too.
+    standing: Option<Standing>,
     /// The workspace on screen, where an action works, and what you are there.
     workspace: Option<(WorkspaceId, Standing)>,
     /// What the composer you were writing in offers.
@@ -383,6 +394,7 @@ impl SearchOverlay {
             images: ProfileImages::default(),
             channels,
             settings_pages: Vec::new(),
+            standing: None,
             workspace,
             in_composer: Vec::new(),
             been: Vec::new(),
@@ -406,6 +418,12 @@ impl SearchOverlay {
     /// Find the settings on these pages too.
     pub(crate) fn with_settings(mut self, pages: Vec<SettingsTab>) -> Self {
         self.settings_pages = pages;
+        self
+    }
+
+    /// Find what runs the open workspace too, where you stand at `me`.
+    pub(crate) fn with_running(mut self, me: Option<Standing>) -> Self {
+        self.standing = me;
         self
     }
 
@@ -505,6 +523,13 @@ impl SearchOverlay {
             find::offered(&self.client, tab, name, cx)
         });
         hits.extend(settings.into_iter().take(MAX_SETTINGS).map(Hit::Setting));
+        if let Some(me) = self.standing {
+            let pages = pages::pages_for(me, &self.client);
+            let running = crate::paged::find::matching(&query, &pages, |page, name| {
+                pages::goes_by_itself(page, name) && page.has(name, me, &self.client)
+            });
+            hits.extend(running.into_iter().take(MAX_SETTINGS).map(Hit::Running));
+        }
         hits.extend(
             palette::people(&query, &self.people, me)
                 .into_iter()
@@ -690,6 +715,7 @@ impl SearchOverlay {
             Hit::Choice(_) => return,
             Hit::Command(command) => SearchEvent::Run(*command),
             Hit::Setting(found) => SearchEvent::OpenSetting(*found),
+            Hit::Running(found) => SearchEvent::OpenRunning(*found),
             Hit::Person(person) => SearchEvent::OpenPerson(person.id),
             Hit::Message {
                 channel, target, ..
@@ -785,6 +811,7 @@ impl SearchOverlay {
         let shown = match hit {
             Hit::Command(command) => command.icon(),
             Hit::Setting(found) => found.tab.icon(),
+            Hit::Running(found) => found.tab.icon(),
             Hit::Choice(choice) => choice.icon,
             Hit::Channel(ch) => ch.icon(),
             Hit::Person(_) | Hit::Message { .. } => Icon::Profile,
@@ -815,6 +842,7 @@ impl SearchOverlay {
             ),
             Hit::Command(command) => (command.label().into(), command.keys().map(shortcut::label)),
             Hit::Setting(found) => (found.name.into(), found.page().map(str::to_owned)),
+            Hit::Running(found) => (found.name.into(), found.page().map(str::to_owned)),
             Hit::Choice(choice) => (choice.label.clone().into(), choice.detail.clone()),
             Hit::Message {
                 author,
@@ -1395,6 +1423,7 @@ mod tests {
                 Hit::Channel(c) => c.label.clone(),
                 Hit::Command(c) => c.label().to_owned(),
                 Hit::Setting(found) => found.name.to_owned(),
+                Hit::Running(found) => found.name.to_owned(),
                 Hit::Person(p) => p.username.clone(),
                 Hit::Choice(c) => c.value.clone(),
                 Hit::Message { text, .. } => text.clone(),
@@ -1489,33 +1518,42 @@ mod tests {
     }
 
     #[gpui::test]
-    fn someone_who_cant_manage_webhooks_isnt_offered_them(cx: &mut gpui::TestAppContext) {
+    fn what_runs_the_place_is_found_by_those_it_is_for(cx: &mut gpui::TestAppContext) {
         use crate::shell_fixture::{open, workspace};
-        let as_a = |role| Some(Standing::before_roles(role));
-        let home = workspace("Home", yapp_domain::Role::Member, &["general"]);
-        let mut o = open(cx, vec![home], Vec::new());
-        o.shell(|s, _, _| {
-            let pages = find::known_pages(&s.client, as_a(yapp_domain::Role::Member));
-            assert!(!pages.contains(&SettingsTab::Apps) && !pages.contains(&SettingsTab::Webhooks));
-            let pages = find::known_pages(&s.client, as_a(yapp_domain::Role::Owner));
-            assert!(pages.contains(&SettingsTab::Apps));
-        });
-    }
-
-    #[gpui::test]
-    fn the_roles_page_is_found_by_whoever_manages_them(cx: &mut gpui::TestAppContext) {
-        use crate::shell_fixture::{open, workspace};
-        let home = workspace("Home", yapp_domain::Role::Member, &["general"]);
-        let mut o = open(cx, vec![home], Vec::new());
-        o.shell(|s, _, _| {
-            let found = |s: &crate::shell::Shell, role| {
-                let standing = Some(yapp_domain::Standing::built_in(role));
-                find::known_pages(&s.client, standing).contains(&SettingsTab::Roles)
-            };
-            assert!(!found(s, yapp_domain::Role::Admin), "a server without them");
-            s.client.pretend_roles();
-            assert!(found(s, yapp_domain::Role::Admin));
-            assert!(!found(s, yapp_domain::Role::Member));
-        });
+        use yapp_domain::Role;
+        let found = |cx: &mut gpui::TestAppContext, role, has_all: bool, typed: &str| {
+            let mut o = open(cx, vec![workspace("Home", role, &["general"])], Vec::new());
+            o.shell(|s, window, cx| {
+                let (id, me) = (s.workspaces[0].id, s.workspaces[0].standing);
+                if has_all {
+                    s.client.pretend_all_to_run(id, me);
+                }
+                s.toggle_search(window, cx)
+            });
+            o.cx.simulate_input(typed);
+            o.cx.run_until_parked();
+            let tree = crate::a11y_tree::tree(o.cx);
+            let labels = tree.nodes.iter().filter_map(|n| n.label.clone());
+            let ours = ["Bans", "Webhooks", "Roles", "Word filter, Held"];
+            let labels: Vec<_> = labels.filter(|l| ours.contains(&l.as_str())).collect();
+            o.press("enter");
+            o.cx.run_until_parked();
+            (labels, o.shell(|s, _, _| s.run_panel().is_some()))
+        };
+        let (owner, member) = (Role::Owner, Role::Member);
+        assert_eq!(
+            found(cx, owner, true, "banned"),
+            (vec!["Bans".into()], true)
+        );
+        assert_eq!(found(cx, member, true, "banned"), (vec![], false));
+        assert_eq!(found(cx, owner, false, "webhooks").0, Vec::<String>::new());
+        assert_eq!(
+            found(cx, owner, true, "webhooks"),
+            (vec!["Webhooks".into()], true)
+        );
+        assert_eq!(
+            found(cx, owner, true, "swear"),
+            (vec!["Word filter, Held".into()], true)
+        );
     }
 }

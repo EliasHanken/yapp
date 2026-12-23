@@ -173,7 +173,7 @@ impl Command {
             Command::NewWorkspace => "create server community add",
             Command::JoinWorkspace => "server community code",
             Command::InvitePeople => "add link friends members",
-            Command::Members => "people roles ban kick reports moderation",
+            Command::Members => "people who here message block remove kick ban",
             Command::WelcomePage => "guidelines info",
             Command::Friends => "contacts people buddies online",
             Command::AddFriend => "new contact request username",

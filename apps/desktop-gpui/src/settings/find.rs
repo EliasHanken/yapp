@@ -7,7 +7,6 @@
 
 use gpui::App;
 use yapp_client_core::ClientHandle;
-use yapp_domain::{Power, Standing};
 
 use super::SettingsTab;
 use crate::paged::Tab;
@@ -29,28 +28,10 @@ pub(super) const QUICK_CAPTURE: &str = "Send part of your screen";
 
 /// The settings pages there are for you before Settings opens and asks the server, for
 /// ⌘K. The rest (invites, rate limits, AI tools) are found once it's open.
-pub(crate) fn known_pages(client: &ClientHandle, standing: Option<Standing>) -> Vec<SettingsTab> {
-    let mut workspace = Vec::new();
-    let may = |power| standing.is_some_and(|me| me.may(power));
-    if may(Power::ManageRoles) && client.server_has_roles() {
-        workspace.push(SettingsTab::Roles);
-    }
-    if may(Power::ManageApps) {
-        workspace.push(SettingsTab::Apps);
-    }
-    if may(Power::ManageWebhooks) && client.server_has_webhooks() {
-        workspace.push(SettingsTab::Webhooks);
-    }
-    SettingsTab::groups(
-        false,
-        false,
-        client.server_has_apps_dev(),
-        crate::camera::camera_shown(),
-        workspace,
-    )
-    .into_iter()
-    .flat_map(|group| group.tabs)
-    .collect()
+pub(crate) fn known_pages(client: &ClientHandle) -> Vec<SettingsTab> {
+    let camera = crate::camera::camera_shown();
+    let groups = SettingsTab::groups(false, false, client.server_has_apps_dev(), camera);
+    groups.into_iter().flat_map(|group| group.tabs).collect()
 }
 
 /// The settings on `tab`'s page. Empty where the page is one thing, found by its name.
@@ -175,11 +156,6 @@ pub(crate) fn settings_on(tab: SettingsTab) -> &'static [Setting] {
         SettingsTab::Blocked
         | SettingsTab::AiTools
         | SettingsTab::Developer
-        | SettingsTab::Roles
-        | SettingsTab::Apps
-        | SettingsTab::Webhooks
-        | SettingsTab::GitHub
-        | SettingsTab::WorkspaceAiTools
         | SettingsTab::Invites
         | SettingsTab::RateLimits => &[],
     }
@@ -230,11 +206,6 @@ fn page_words(tab: SettingsTab) -> &'static str {
         SettingsTab::Sounds => "audio",
         SettingsTab::Notifications => "alerts",
         SettingsTab::Privacy => "safety",
-        SettingsTab::Roles => "permissions admin moderator rights groups people who can",
-        SettingsTab::Apps => "bots integrations",
-        SettingsTab::Webhooks => "integration github url post",
-        SettingsTab::GitHub => "link cards preview pull request issue pr run",
-        SettingsTab::WorkspaceAiTools => "mcp tokens claude members agent workspace",
         SettingsTab::Invites => "invite link code join people",
         SettingsTab::RateLimits => "spam slow limit blocked requests",
         SettingsTab::About => "version help",

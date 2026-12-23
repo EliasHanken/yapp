@@ -1,5 +1,5 @@
-//! "Try it out": the app as someone with only one role would have it, from Settings › Roles.
-//! Settings are put aside meanwhile, unsaved changes and all, and a line under the header
+//! "Try it out": the app as someone with only one role would have it, from the Roles page.
+//! What's open is put aside meanwhile, unsaved changes and all, and a line under the header
 //! says what's going on, with Stop. What's hidden and refused is client-core's to decide
 //! ([`yapp_client_core::ClientHandle::try_out`]).
 
@@ -22,7 +22,7 @@ pub(crate) struct Trial {
 /// What's going on while a role is tried out, and what comes back after.
 pub(crate) struct TryingOut {
     trial: Trial,
-    settings: Option<Modal>,
+    aside: Option<Modal>,
     channel: Option<ChannelId>,
 }
 
@@ -38,12 +38,12 @@ impl Shell {
     pub(crate) fn try_out(&mut self, trial: Trial, window: &mut Window, cx: &mut Context<Self>) {
         self.client.try_out(trial.workspace, trial.standing);
         let (aside, here) = (self.put_modal_aside(), self.channel);
-        let (settings, channel) = match self.trying_out.take() {
-            Some(first) => (first.settings, first.channel),
+        let (aside, channel) = match self.trying_out.take() {
+            Some(first) => (first.aside, first.channel),
             None => (aside, here),
         };
         self.trying_out = Some(TryingOut {
-            settings,
+            aside,
             channel,
             trial,
         });
@@ -54,7 +54,7 @@ impl Shell {
         cx.notify();
     }
 
-    /// Everything as it was, Settings too.
+    /// Everything as it was, what was open too.
     pub(crate) fn stop_trying_out(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(tried) = self.trying_out.take() else {
             return;
@@ -68,15 +68,15 @@ impl Shell {
             self.select_channel(channel, cx);
         }
         self.load_levels(cx);
-        if let Some(settings) = tried.settings {
-            self.bring_modal_back(settings, window, cx);
+        if let Some(aside) = tried.aside {
+            self.bring_modal_back(aside, window, cx);
         }
         self.ask_about_added_passkey(window, cx);
         cx.notify();
     }
 
     /// The lists came again: without the workspace it's tried out in, that's over, and the
-    /// Settings that were about it are gone.
+    /// page that was about it is gone.
     pub(crate) fn trying_out_ends_with_its_workspace(&mut self) {
         let gone = self.trying_out.as_ref().is_some_and(|tried| {
             let there = tried.trial.workspace;
@@ -165,7 +165,7 @@ mod tests {
         _dir: tempfile::TempDir,
     }
 
-    /// The owner of a workspace in its private channel, with Settings open.
+    /// The owner of a workspace in its private channel, with the page that runs it open.
     fn opened(cx: &mut TestAppContext) -> Opened<'_> {
         cx.update(|cx| {
             crate::form::bind_keys(cx);
@@ -204,7 +204,7 @@ mod tests {
             shell.update(cx, |s, cx| {
                 s.channels_changed(cx);
                 s.select_channel(private, cx);
-                s.toggle_settings(window, cx);
+                s.open_run(0, crate::running::RunPage::Roles, window, cx);
             })
         });
         cx.run_until_parked();
@@ -244,55 +244,61 @@ mod tests {
             self.cx.run_until_parked();
         }
 
-        /// The open channel, whether Settings are, and whether the line about it shows.
+        /// The open channel, whether that page is, and whether the line about it shows.
         fn shows(&mut self) -> (Option<ChannelId>, bool, bool) {
             let banner = a11y_tree::tree(self.cx).has("Region", "Trying out a role");
             let shell = self
                 .shell
-                .read_with(self.cx, |s, _| (s.channel, s.modal_is(ModalKind::Settings)));
+                .read_with(self.cx, |s, _| (s.channel, s.modal_is(ModalKind::Run)));
             (shell.0, shell.1, banner)
         }
     }
 
     #[gpui::test]
-    fn settings_step_aside_and_come_back_as_they_were(cx: &mut TestAppContext) {
+    fn the_open_page_steps_aside_and_comes_back_as_it_was(cx: &mut TestAppContext) {
         let mut opened = opened(cx);
         let private = opened.private;
-        let settings = opened.shell.read_with(opened.cx, |s, _| s.settings_panel());
+        let page = opened.shell.read_with(opened.cx, |s, _| s.run_panel());
         opened.try_a_helper();
-        let (channel, settings_open, banner) = opened.shows();
+        let (channel, page_open, banner) = opened.shows();
         assert!(channel.is_some() && channel != Some(private));
-        assert!(!settings_open && banner);
+        assert!(!page_open && banner);
         // Escape closes what's on top first, then stops it.
         opened.cx.update(|window, cx| {
             let shell = opened.shell.clone();
-            shell.update(cx, |s, cx| s.toggle_settings(window, cx));
+            shell.update(cx, |s, cx| {
+                s.open_run(0, crate::running::RunPage::Roles, window, cx)
+                    .is_some()
+            });
         });
         opened.escape();
-        assert!(opened.shows().2, "only the other Settings closed");
+        assert!(opened.shows().2, "only the other page closed");
         opened.escape();
         assert_eq!(opened.shows(), (Some(private), true, false));
-        let back = opened.shell.read_with(opened.cx, |s, _| s.settings_panel());
-        assert_eq!(back, settings, "the same, with what wasn't saved");
+        let back = opened.shell.read_with(opened.cx, |s, _| s.run_panel());
+        assert_eq!(back, page, "the same, with what wasn't saved");
     }
 
-    /// From Settings opened during it, with their own unsaved changes.
+    /// From one opened during it, with its own unsaved changes.
     #[gpui::test]
-    fn another_role_tried_out_from_within_brings_the_first_settings_back(cx: &mut TestAppContext) {
+    fn another_role_tried_out_from_within_brings_the_first_page_back(cx: &mut TestAppContext) {
         let mut opened = opened(cx);
         let private = opened.private;
-        let settings = opened.shell.read_with(opened.cx, |s, _| s.settings_panel());
+        let page = opened.shell.read_with(opened.cx, |s, _| s.run_panel());
         opened.try_a_helper();
         opened.cx.update(|window, cx| {
             let shell = opened.shell.clone();
-            shell.update(cx, |s, cx| s.toggle_settings(window, cx));
+            shell.update(cx, |s, cx| {
+                s.open_run(0, crate::running::RunPage::Roles, window, cx)
+                    .is_some()
+            });
         });
         opened.try_a_helper();
-        assert!(!opened.shows().1, "these step aside too");
+        assert!(!opened.shows().1, "this steps aside too");
         opened.escape();
         assert_eq!(opened.shows(), (Some(private), true, false));
-        let back = opened.shell.read_with(opened.cx, |s, _| s.settings_panel());
-        assert_eq!(back, settings, "the first, with what wasn't saved");
+        let back = opened.shell.read_with(opened.cx, |s, _| s.run_panel());
+        assert_eq!(back, page, "the first, with what wasn't saved");
     }
 
     /// Delete on others' messages waits for how high their authors stand: what the role may

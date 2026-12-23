@@ -58,7 +58,7 @@ still open channels one by one to be sure.
 | **Threads** | Follows and read marks on the server (`thread_follows.rs`) | Row **goes**: new replies show here; "All threads you follow" opens today's list |
 | **Requests** row | Friend and message requests (`dm_requests.rs`) | Row **goes**, the page **stays**: you read a request there before accepting |
 | **Friends** | People, and who's online | **Stays**: it's about people, not tasks |
-| **Reports** | The Members panel, with a count per workspace (`client.open_reports`) | **Stays** as the place to act; Activity has one row per workspace that opens it |
+| **Reports** | The Reports page (Run … in the workspace's menu), with a count per workspace (`client.open_reports`) | **Stays** as the place to act; Activity has one row per workspace that opens it |
 | **Notifications** | Direct messages, mentions, calls, due reminders (`notifications/rules.rs`) | **Stay, unchanged**: they tap your shoulder; Activity is what's left afterwards |
 | **Read marks, unread counts** | One mark per channel and thread | **Stay**: they decide what counts as seen |
 

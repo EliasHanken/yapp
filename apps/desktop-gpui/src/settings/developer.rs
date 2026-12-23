@@ -1,7 +1,7 @@
 //! Settings › You › Developer (docs/plans/2026-12-20-connect.md, part 2): the apps you
 //! made. A list, then each app's own page: its status with Pause and Resume, private or
 //! shared, what it may do, the workspaces it's in (with Send test event, and Add to a
-//! workspace through the same scope review as Settings › Apps), its delivery log with
+//! workspace through the same scope review as the workspace's Apps page), its delivery log with
 //! Errors only and older pages, and a new webhook secret with the old one's overlap.
 //!
 //! Shown only when the server has `apps.dev.v1`. Secrets (a new webhook secret, a bot
@@ -18,12 +18,12 @@ use yapp_protocol::apps::{
     AppDto, AppLogEntryDto, AppLogResponse, DeveloperInstallationDto, WebhookSecretResponse,
 };
 
-use super::apps::handover::Handover;
-use super::apps::review::Review;
 use crate::confirm::{Confirmation, asks};
 use crate::dropdown::{Dropdown, DropdownOption, Picked};
 use crate::errors;
 use crate::remote::Remote;
+use crate::running::apps::handover::Handover;
+use crate::running::apps::review::Review;
 use crate::theme::Theme;
 
 #[cfg(test)]
@@ -631,7 +631,7 @@ impl DeveloperPage {
             Ok((bot, _)) => {
                 let said = format!(
                     "{bot} was added to {place} after you left its page, so its token \
-                     isn't shown. Make a new one in that workspace's Settings › Apps."
+                     isn't shown. Make a new one on that workspace's Apps page."
                 );
                 self.notice = Some((Said::Top, Err(said)));
             }

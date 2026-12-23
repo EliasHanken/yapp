@@ -1,4 +1,4 @@
-//! The members panel's part in keeping the peace (beta slice 5b), each for those whose
+//! Keeping the peace (beta slice 5b), each for those whose
 //! role allows it on a server that has it:
 //! - **Time out…** from a person's menu: how long (5 min to a week) and why, here;
 //! - **Keep the peace:** the lockdown (Lock down, asked first; or Lift) and who is timed
@@ -16,7 +16,8 @@ use yapp_domain::{HeldMessageId, Power, Standing, UserId, WordFilterEntryId, Wor
 use yapp_protocol::http::{MemberDto, UserDto};
 use yapp_protocol::peace::{FilterAction, HeldForReviewDto, TimeoutDto, WordFilterResponse};
 
-use super::{After, RunPanel, section, standing};
+use super::pages::{PEACE, WORD_FILTER};
+use super::{After, RunPanel, card, standing};
 use crate::blocking::shown_name;
 use crate::confirm::asks;
 use crate::form;
@@ -29,6 +30,7 @@ use crate::theme::Theme;
 use crate::ui::button;
 use crate::ui::icon_button::danger_icon_button;
 use crate::ui::problem::problem;
+use crate::ui::section_label::section_label;
 
 /// How long a time-out lasts, in minutes, with its label.
 pub const TIME_OUT_FOR: [(u32, &str); 4] = [
@@ -109,6 +111,18 @@ impl PeaceState {
             filter_note: input("This message has words this workspace doesn't allow", cx),
             timing_out: None,
             timeout_reason: input("Why (optional; they don't see it)", cx),
+        }
+    }
+}
+
+impl PeaceState {
+    pub(super) fn set_colors(
+        &self,
+        colors: crate::text_input::InputColors,
+        cx: &mut Context<RunPanel>,
+    ) {
+        for input in [&self.filter_word, &self.filter_note, &self.timeout_reason] {
+            input.update(cx, |i, cx| i.set_colors(colors, cx));
         }
     }
 }
@@ -195,7 +209,7 @@ impl RunPanel {
         }
     }
 
-    /// Time out… was chosen for `user`: ask how long and why, at the top of the panel.
+    /// Time out… was chosen for `user`: ask how long and why, under their row.
     pub(super) fn start_time_out(&mut self, user: UserDto, cx: &mut Context<Self>) {
         self.peace.timing_out = Some((user, TIME_OUT_FOR[1].0));
         self.peace
@@ -323,9 +337,15 @@ impl RunPanel {
         );
     }
 
-    /// The time-out being set up: how long, why, and Time out or Cancel.
-    pub(super) fn render_time_out(&self, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
-        let (user, minutes) = self.peace.timing_out.as_ref()?;
+    /// The time-out being set up, under the row of `whom` it's for: how long, why, and Time
+    /// out or Cancel.
+    pub(super) fn render_time_out(
+        &self,
+        whom: UserId,
+        cx: &mut Context<Self>,
+    ) -> Option<gpui::AnyElement> {
+        let timing_out = self.peace.timing_out.as_ref();
+        let (user, minutes) = timing_out.filter(|(user, _)| user.id == whom)?;
         let t = self.theme;
         let c = t.colors;
         let chosen = *minutes;
@@ -343,7 +363,8 @@ impl RunPanel {
             }),
         );
         Some(
-            section(format!("Time out {}", shown_name(user)), &t)
+            crate::settings::choice_card(&t)
+                .child(section_label(format!("Time out {}", shown_name(user)), &t))
                 .child(div().text_color(c.muted).child(
                     "They can still read, but can't post, react, vote or start conversations \
                      until it ends.",
@@ -451,7 +472,7 @@ impl RunPanel {
                 ),
             });
         Some(
-            section("Keep the peace".into(), &t)
+            card(PEACE, &t)
                 .children(lockdown)
                 .children(timeouts)
                 .into_any_element(),
@@ -518,11 +539,7 @@ impl RunPanel {
                     }),
                 ),
             };
-        Some(
-            section("Held for review".into(), &t)
-                .child(body)
-                .into_any_element(),
-        )
+        Some(div().child(body).into_any_element())
     }
 
     /// The word filter: its words, adding one, and the note.
@@ -581,7 +598,7 @@ impl RunPanel {
             }),
         );
         Some(
-            section("Word filter".into(), &t)
+            card(WORD_FILTER, &t)
                 .child(body)
                 .child(
                     div()
@@ -674,10 +691,13 @@ mod tests {
             standing: Standing::built_in(Role::Moderator),
             private_channel: None,
             landing: None,
+            page: crate::running::RunPage::Held,
         };
+        client.pretend_all_to_run(target.workspace, target.standing);
         let handle = rt.handle().clone();
-        let (view, cx) = cx
-            .add_window_view(|_, cx| RunPanel::new(handle, client, Theme::load(false), target, cx));
+        let (view, cx) = cx.add_window_view(|window, cx| {
+            RunPanel::new(handle, client, Theme::load(false), target, window, cx)
+        });
         let [tom, mo, gone] = [
             a_member("Tom", Role::Member, &[]),
             a_member("Mo", Role::Moderator, &[]),

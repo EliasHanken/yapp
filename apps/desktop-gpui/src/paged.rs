@@ -128,6 +128,10 @@ pub(crate) trait Paged: Focusable + Render {
 
     /// What `found` is under, on its page, unfolds.
     fn unfold(&mut self, _found: Found<Self::Tab>, _cx: &mut Context<Self>) {}
+    /// How a screen reader says `tab` in the list.
+    fn name_of(&self, tab: Self::Tab) -> SharedString {
+        tab.label().into()
+    }
     /// What the list says beside `tab`, if anything.
     fn beside(&self, _tab: Self::Tab, _cx: &App) -> Option<AnyElement> {
         None
@@ -350,7 +354,7 @@ fn entry<V: Paged>(view: &V, tab: V::Tab, cx: &mut Context<V>) -> Stateful<gpui:
         // By its name in code: two may share a label ("AI tools").
         .id(SharedString::from(format!("{}-tab-{tab:?}", V::NAME)))
         .role(Role::Tab)
-        .aria_label(tab.label())
+        .aria_label(view.name_of(tab))
         .aria_selected(selected)
         .focusable()
         .tab_stop(true)

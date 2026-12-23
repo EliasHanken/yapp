@@ -1,4 +1,4 @@
-//! "Voice rooms" in the members panel (docs/plans/2026-12-22-temporary-rooms.md): who may
+//! "Voice rooms" on the Channels page (docs/plans/2026-12-22-temporary-rooms.md): who may
 //! make a temporary voice room in this workspace, and how many may be open at once, for
 //! those who manage its settings. A choice is saved when it's pressed.
 
@@ -10,7 +10,8 @@ use yapp_client_core::ClientHandle;
 use yapp_domain::{RoomMakers, WorkspaceId};
 use yapp_protocol::rooms::RoomSettingsDto;
 
-use super::section;
+use super::card;
+use super::pages::VOICE_ROOMS;
 use crate::errors;
 use crate::remote::Remote;
 use crate::segmented::{segment, segmented};
@@ -77,6 +78,11 @@ impl RoomSettings {
             error: None,
             _task: Some(task),
         }
+    }
+
+    pub(super) fn set_theme(&mut self, theme: Theme, cx: &mut Context<Self>) {
+        self.theme = theme;
+        cx.notify();
     }
 
     /// Save what `change` makes of the settings, unless that's what they are.
@@ -153,7 +159,7 @@ impl Render for RoomSettings {
                 self.render_choices(&now, cx)
             }
         };
-        section("Voice rooms".into(), &t)
+        card(VOICE_ROOMS, &t)
             .child(body)
             .child(
                 div()

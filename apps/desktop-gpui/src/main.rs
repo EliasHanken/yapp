@@ -306,6 +306,7 @@ fn main() {
         confirm::bind_keys(cx);
         paged::bind_keys(cx);
         settings::bind_keys(cx);
+        running::bind_keys(cx);
         ui::menu::bind_keys(cx);
         call_controls::bind_keys(cx);
         message_row::bind_keys(cx);

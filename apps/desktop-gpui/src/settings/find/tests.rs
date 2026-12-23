@@ -271,14 +271,14 @@ fn a_name_comes_before_other_words_and_nothing_typed_finds_nothing() {
 #[test]
 fn only_pages_you_have_are_searched() {
     let tabs = [SettingsTab::Voice, SettingsTab::About];
-    assert!(matching("webhook", &tabs, |_, _| true).is_empty());
-    assert!(!found("webhook").is_empty());
+    assert!(matching("undo", &tabs, |_, _| true).is_empty());
+    assert!(!found("undo").is_empty());
 }
 
 #[test]
 fn a_page_itself_isnt_said_to_be_on_a_page() {
     let page = |query: &str| found(query)[0].page();
-    assert_eq!(page("webhooks"), None);
+    assert_eq!(page("sounds"), None);
     assert_eq!(page("undo"), Some("Messages"));
 }
 

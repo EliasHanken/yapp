@@ -107,6 +107,8 @@ pub(crate) fn open(
         crate::catch_up::bind_keys(cx);
         crate::channel_sections::bind_keys(cx);
         crate::terminal_screen::bind_keys(cx);
+        crate::paged::bind_keys(cx);
+        crate::running::bind_keys(cx);
         crate::bind_keys(cx);
     });
     let (rt, client, dir) = offline_client_with(|cache| async move {

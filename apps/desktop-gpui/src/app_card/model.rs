@@ -13,7 +13,7 @@ use yapp_protocol::interactions::CommandDto;
 pub enum AppCardAction {
     /// Start typing this command (its name) in the channel's composer.
     UseCommand(String),
-    /// Open Settings → This workspace → Apps (owners and admins).
+    /// Open the Apps page (owners and admins).
     Manage,
 }
 

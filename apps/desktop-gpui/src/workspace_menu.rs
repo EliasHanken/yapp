@@ -13,6 +13,7 @@ use yapp_domain::{ChannelKind, ChannelMedium, Level, Power, Standing, WorkspaceI
 
 use crate::confirm::{Confirmation, asks};
 use crate::icons::{Icon, icon};
+use crate::running::{RunPage, pages};
 use crate::shell::Shell;
 use crate::theme::Theme;
 use crate::ui::focus::reachable;
@@ -27,6 +28,8 @@ pub(crate) enum Action {
     InvitePeople,
     NewChannel,
     NewSection,
+    /// The page that runs it, for those who help with that.
+    Run,
     Members,
     Welcome,
     /// Gather the channels you haven't opened for a while, or put them back.
@@ -41,6 +44,8 @@ struct Facts {
     standing: Standing,
     /// Something in one of its channels is unread.
     unread: bool,
+    /// More is yours to run here than what every member may do.
+    runs: bool,
     /// Reports waiting for a moderator; none unless you're one.
     reports: u32,
     /// The server has welcome pages.
@@ -66,10 +71,12 @@ fn actions(f: &Facts) -> Vec<Vec<Action>> {
     let groups = [
         f.unread.then_some(vec![CatchUp, MarkRead]),
         (!making.is_empty()).then_some(making),
-        Some(match f.welcome {
-            true => vec![Members, Welcome],
-            false => vec![Members],
-        }),
+        Some(
+            [(f.runs, Run), (true, Members), (f.welcome, Welcome)]
+                .into_iter()
+                .filter_map(|(there, action)| there.then_some(action))
+                .collect(),
+        ),
         Some(vec![Quiet]),
         // An owner has to hand the workspace over first, which YAPP can't do yet.
         (f.standing.level() != Level::Owner).then_some(vec![Leave]),
@@ -84,13 +91,14 @@ fn menu(name: &str, f: &Facts) -> Menu<Action> {
             menu = menu.separator();
         }
         for action in group {
-            menu = menu.item(item(action, f));
+            menu = menu.item(item(action, name, f));
         }
     }
     menu
 }
 
-fn item(action: Action, f: &Facts) -> MenuItem<Action> {
+fn item(action: Action, name: &str, f: &Facts) -> MenuItem<Action> {
+    let run = format!("Run {name}…");
     let (glyph, label) = match action {
         Action::CatchUp => (Icon::Show, "Catch up"),
         Action::MarkRead => (Icon::Check, "Mark all as read"),
@@ -98,14 +106,15 @@ fn item(action: Action, f: &Facts) -> MenuItem<Action> {
         Action::NewChannel => (Icon::Add, "New channel"),
         Action::NewSection => (Icon::Add, "New section"),
         Action::Quiet => (Icon::Hide, "Put quiet channels away"),
+        Action::Run => (Icon::Settings, run.as_str()),
         Action::Members => (Icon::Members, "Members"),
         Action::Welcome => (Icon::Info, "Welcome page and rules"),
         Action::Leave => (Icon::SignOut, "Leave workspace"),
     };
-    let item = MenuItem::new(action, label).icon(glyph);
+    let item = MenuItem::new(action, label.to_owned()).icon(glyph);
     match (action, f.reports) {
-        (Action::Members, 1) => item.detail("1 report waiting"),
-        (Action::Members, n) if n > 1 => item.detail(format!("{n} reports waiting")),
+        (Action::Run, 1) => item.detail("1 report waiting"),
+        (Action::Run, n) if n > 1 => item.detail(format!("{n} reports waiting")),
         (Action::Leave, _) => item.danger(),
         (Action::Quiet, _) => item
             .checked(f.quiet)
@@ -119,6 +128,7 @@ impl Shell {
         Facts {
             standing: ws.standing,
             unread: ws.channels.iter().any(|c| c.unread > 0),
+            runs: pages::helps_run(ws.standing, &self.client),
             reports: self.client.open_reports(ws.id),
             welcome: self.client.server_has_welcome(),
             sections: self.may_arrange_here(),
@@ -208,6 +218,17 @@ impl Shell {
         let Some(ix) = self.workspaces.iter().position(|w| w.id == id) else {
             return;
         };
+        self.do_in_workspace(ix, action, window, cx);
+    }
+
+    /// Do `action` in the workspace at `ix`.
+    pub(crate) fn do_in_workspace(
+        &mut self,
+        ix: usize,
+        action: Action,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         match action {
             Action::CatchUp => self.catch_up(window, cx),
             Action::MarkRead => self.mark_workspace_read(cx),
@@ -215,9 +236,17 @@ impl Shell {
             Action::NewChannel => self.new_channel(window, cx),
             Action::NewSection => self.new_section(None, window, cx),
             Action::Quiet => self.toggle_quiet(cx),
-            Action::Members => self.open_members_with(ix, None, None, window, cx),
+            Action::Run => {
+                let pages = pages::pages_for(self.workspaces[ix].standing, &self.client);
+                if let Some(first) = pages.first() {
+                    self.open_run(ix, *first, window, cx);
+                }
+            }
+            Action::Members => {
+                self.open_run(ix, RunPage::People, window, cx);
+            }
             Action::Welcome => self.open_welcome(window, cx),
-            Action::Leave => self.ask_to_leave_workspace(id, ix, window, cx),
+            Action::Leave => self.ask_to_leave_workspace(self.workspaces[ix].id, ix, window, cx),
         }
     }
 
@@ -227,7 +256,7 @@ impl Shell {
         let landing = (self.current_channel())
             .filter(|ch| ch.kind == ChannelKind::Public && ch.medium == ChannelMedium::Text);
         let landing = landing.map(|ch| ch.id);
-        self.open_members_with(ix, None, landing, window, cx);
+        self.open_run_with(ix, RunPage::Invites, None, landing, window, cx);
     }
 
     /// Leave workspace `id` (at `ix`), once you've said yes.
@@ -287,6 +316,7 @@ mod tests {
         Facts {
             standing: Standing::before_roles(role),
             unread: false,
+            runs: role != Role::Member,
             reports: 0,
             welcome: true,
             sections: false,
@@ -298,14 +328,22 @@ mod tests {
     fn everyone_gets_only_what_they_may_do() {
         let rows = |role| actions(&facts(role)).concat();
         assert_eq!(rows(Role::Member), [Members, Welcome, Quiet, Leave]);
-        assert_eq!(rows(Role::Moderator), [Members, Welcome, Quiet, Leave]);
+        assert_eq!(rows(Role::Moderator), [Run, Members, Welcome, Quiet, Leave]);
         assert_eq!(
             rows(Role::Admin),
-            [InvitePeople, NewChannel, Members, Welcome, Quiet, Leave]
+            [
+                InvitePeople,
+                NewChannel,
+                Run,
+                Members,
+                Welcome,
+                Quiet,
+                Leave
+            ]
         );
         assert_eq!(
             rows(Role::Owner),
-            [InvitePeople, NewChannel, Members, Welcome, Quiet],
+            [InvitePeople, NewChannel, Run, Members, Welcome, Quiet],
             "an owner can't leave"
         );
         let sections = |role| {

@@ -363,7 +363,7 @@ fn a_role_that_still_does_the_same_can_be_taken_too(cx: &mut TestAppContext) {
     assert!(buttons.iter().any(|b| b == "Take Helper from Kim too"));
 }
 
-/// The page with its save bar under it, as Settings shows them.
+/// The page with its save bar under it, as the page around it shows them.
 struct WithBar(Entity<RolesPage>);
 
 impl gpui::Render for WithBar {
@@ -521,8 +521,8 @@ fn a_new_roles_name_has_the_keys_to_type_over(cx: &mut TestAppContext) {
     assert_eq!(draft, "Host");
 }
 
-/// For the tests of Settings: a role on `page` with something to save.
-pub(in crate::settings) fn change_a_role(page: &mut RolesPage, cx: &mut gpui::Context<RolesPage>) {
+/// For the tests of the page around it: a role on `page` with something to save.
+pub(in crate::running) fn change_a_role(page: &mut RolesPage, cx: &mut gpui::Context<RolesPage>) {
     let role = a_role("Helper", &[Switch::TimeOut]);
     let id = role.id;
     page.arrived(vec![role], Vec::new(), cx);
@@ -530,7 +530,7 @@ pub(in crate::settings) fn change_a_role(page: &mut RolesPage, cx: &mut gpui::Co
     page.flip(Switch::MovePeople, cx);
 }
 
-pub(in crate::settings) fn is_saving(page: &RolesPage) -> bool {
+pub(in crate::running) fn is_saving(page: &RolesPage) -> bool {
     !page.doing.is_empty()
 }
 

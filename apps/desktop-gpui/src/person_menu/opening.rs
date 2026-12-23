@@ -2,7 +2,7 @@
 //! or picture, in the channel or a thread), a one-to-one conversation in the sidebar,
 //! someone in a voice list or on a call's stage, or a friend on the Friends page opens it at the pointer; the Menu key or ⇧F10 on the conversation's
 //! sidebar row opens it under the row. It's the shared `ui::menu::ContextMenu`, as the
-//! members panel's and a channel's are. It runs the everyday actions; Block asks first,
+//! People page's and a channel's are. It runs the everyday actions; Block asks first,
 //! as the conversation's Block button does, and so does Remove friend
 //! (`crate::friends::FriendAction`).
 
@@ -205,7 +205,7 @@ impl Shell {
             }
             // Handled above.
             PersonAction::Volume(_) => {}
-            // Only the members panel offers these: it knows each person's role and
+            // Only the People page offers these: it knows each person's role and
             // workspace.
             PersonAction::Report
             | PersonAction::SetRole(_)

@@ -1,4 +1,4 @@
-//! "Roles for Kim" in the members panel, under the person's row ([`PersonRoles`]).
+//! "Roles for Kim" on the People page, under the person's row ([`PersonRoles`]).
 
 use gpui::{AppContext as _, Context, Entity};
 use yapp_domain::UserId;
@@ -97,10 +97,12 @@ mod tests {
             standing: Standing::built_in(Role::Admin),
             private_channel: None,
             landing: None,
+            page: crate::running::RunPage::People,
         };
         let (handle, known) = (rt.handle().clone(), client.clone());
-        let (view, cx) = cx
-            .add_window_view(|_, cx| RunPanel::new(handle, client, Theme::load(false), target, cx));
+        let (view, cx) = cx.add_window_view(|window, cx| {
+            RunPanel::new(handle, client, Theme::load(false), target, window, cx)
+        });
         cx.update(|window, cx| {
             view.update(cx, |p, cx| {
                 p._tasks.clear();
@@ -141,10 +143,12 @@ mod tests {
             standing: Standing::built_in(Role::Moderator),
             private_channel: None,
             landing: None,
+            page: crate::running::RunPage::People,
         };
         let handle = rt.handle().clone();
-        let (view, cx) = cx
-            .add_window_view(|_, cx| RunPanel::new(handle, client, Theme::load(false), target, cx));
+        let (view, cx) = cx.add_window_view(|window, cx| {
+            RunPanel::new(handle, client, Theme::load(false), target, window, cx)
+        });
         // Without asking the (absent) server.
         view.update(cx, |p, cx| {
             p._tasks.clear();

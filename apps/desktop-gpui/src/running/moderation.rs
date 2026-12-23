@@ -1,4 +1,4 @@
-//! The members panel's moderation (M1 slice 9): banning and blocking, and for those
+//! Moderation (M1 slice 9): banning and blocking, and for those
 //! whose role allows (beta slice 5a), the people banned from the workspace and the log
 //! of what moderators did, which can show one kind of thing at a time.
 
@@ -10,7 +10,7 @@ use yapp_domain::{Power, UserId};
 use yapp_protocol::http::{AuditAction, AuditEntryDto, AuditLogResponse, UserDto};
 use yapp_protocol::rooms::A_PRIVATE_ROOM;
 
-use super::{After, RunPanel, person_row, section, standing};
+use super::{After, RunPanel, person_row, standing};
 use crate::blocking::shown_name;
 use crate::confirm::asks;
 use crate::errors;
@@ -311,7 +311,7 @@ impl RunPanel {
                 div().flex().flex_col().gap(Theme::space(2)).children(rows)
             }
         };
-        Some(section("Banned".into(), &t).child(body))
+        Some(body)
     }
 
     pub(super) fn render_log(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
@@ -364,7 +364,10 @@ impl RunPanel {
             ))
         });
         Some(
-            section("Moderation log".into(), &t)
+            div()
+                .flex()
+                .flex_col()
+                .gap(Theme::space(3))
                 .children(kinds)
                 .child(div().font_weight(FontWeight::NORMAL).child(body)),
         )

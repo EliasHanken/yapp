@@ -286,7 +286,7 @@ impl AppsPage {
 /// will be able to do (what an upgrade adds marked New), a note, and the approve and
 /// Cancel buttons, which call `approve` and `cancel` on the page `V`. `prefix` keeps its
 /// controls' ids apart from another page's.
-pub(in crate::settings) fn review_card<V: 'static>(
+pub(crate) fn review_card<V: 'static>(
     review: &Review,
     busy: bool,
     prefix: &'static str,
@@ -345,7 +345,7 @@ pub(in crate::settings) fn review_card<V: 'static>(
 
 /// What `scopes` let an app do, a line each in plain words, those in `new` marked New;
 /// a line saying so when there are none.
-pub(in crate::settings) fn scope_list(scopes: &[String], new: &[String], t: &Theme) -> Div {
+pub(crate) fn scope_list(scopes: &[String], new: &[String], t: &Theme) -> Div {
     let c = t.colors;
     div()
         .flex()
@@ -372,7 +372,7 @@ pub(in crate::settings) fn scope_list(scopes: &[String], new: &[String], t: &The
 /// The secrets just made, to copy and never drawn: Copy token and Copy webhook secret
 /// (whichever `h` holds) and Done, calling `copy_token`, `copy_secret` and `done` on the
 /// page `V`. `prefix` keeps its controls' ids apart from another page's.
-pub(in crate::settings) fn handover_box<V: 'static>(
+pub(crate) fn handover_box<V: 'static>(
     h: &Handover,
     prefix: &'static str,
     t: &Theme,
@@ -427,7 +427,7 @@ pub(in crate::settings) fn handover_box<V: 'static>(
 }
 
 /// A framed block for one thing: an app, a review, a token.
-pub(in crate::settings) fn card(t: &Theme) -> Div {
+pub(crate) fn card(t: &Theme) -> Div {
     div()
         .flex()
         .flex_col()

@@ -1,13 +1,11 @@
-//! The members panel: who is in a workspace (and in the open private channel), with the
-//! actions your role allows: the owner sets roles, the owner and admins remove or ban
-//! people, anyone but the owner may leave, and anyone may block anyone else. These live
-//! in each person's menu (right-click the row, or its ⋯ button; `person`). Removing,
-//! banning, blocking, leaving, revoking a link and deleting an emoji ask first, in the
-//! confirm dialog the shell shows (#143). The owner and admins also make invite
-//! links that existing accounts use to join, naming the channel they open in; the owner,
-//! where the server allows it, links that also make accounts (`invite_form`). They see
-//! who is banned and the moderation log (`moderation`). Apps' bots are listed apart, after the people, with no status
-//! and no role or remove buttons: an app is managed in Settings → Apps.
+//! The page that runs a workspace: a list on the left, as Settings has, with what your
+//! switches open there and nothing else ([`pages`]). Someone with none has the people
+//! here, and what's anyone's to do with them.
+//!
+//! What a person's menu offers is in `person`: right-click their row, or its ⋯ button.
+//! Removing, banning, blocking, leaving, revoking a link and deleting an emoji ask first,
+//! in the confirm dialog the shell shows (#143). Apps' bots are listed apart, after the
+//! people, with no status and no role or remove buttons: an app is managed on Apps.
 
 use std::collections::HashMap;
 use std::future::Future;
@@ -15,8 +13,8 @@ use std::future::Future;
 use gpui::{
     App, AppContext as _, ClipboardItem, Context, Div, EventEmitter, FocusHandle, Focusable,
     FontWeight, InteractiveElement, IntoElement, MouseButton, ParentElement, Render,
-    Role as AriaRole, Stateful, StatefulInteractiveElement as _, Styled, Task, Window, div,
-    prelude::FluentBuilder, px,
+    Role as AriaRole, SharedString, Stateful, StatefulInteractiveElement as _, Styled, Task,
+    Window, div, prelude::FluentBuilder, px,
 };
 use jiff::tz::TimeZone;
 use yapp_client_core::{ClientError, ClientHandle};
@@ -33,13 +31,14 @@ use crate::errors;
 use crate::form;
 use crate::icons::Icon;
 use crate::message_list::now_ms;
+use crate::paged::{self, Frame, Paged, SaveChanges, Shown, Tab as _, TabGroup};
 use crate::person_roles::{PersonRoles, lowered_line};
 use crate::remote::Remote;
 use crate::role_look::{self, RoleLook, held};
 use crate::status;
 use crate::theme::Theme;
 use crate::ui::button;
-use crate::ui::icon_button::{IconButton, danger_icon_button, icon_button};
+use crate::ui::icon_button::{IconButton, danger_icon_button};
 use crate::ui::problem::{outcome, problem};
 use crate::ui::section_label::section_label;
 use crate::workspace_apps::WorkspaceApps;
@@ -48,18 +47,34 @@ use crate::workspace_apps::WorkspaceApps;
 const LANDING_GONE: &str =
     "The channel the link was to open in is gone. Pick another, or leave the app's default.";
 
+pub(crate) mod apps;
+mod channels;
 mod emoji;
+mod github;
 mod invite_form;
 mod moderation;
+pub(crate) mod pages;
 mod peace;
 mod person;
 mod reports;
+pub(crate) mod roles;
 mod roles_of;
 mod room_settings;
+mod setup;
 pub(crate) mod standing;
+#[cfg(test)]
+mod tests;
+mod webhooks;
 mod welcome_editor;
 
-/// Whose members the panel shows.
+pub(crate) use pages::RunPage;
+
+/// The keys of its own pages; those of the window are [`crate::paged`]'s.
+pub(crate) fn bind_keys(cx: &mut App) {
+    roles::keys::bind_keys(cx);
+}
+
+/// Which workspace, and where in it to begin.
 #[derive(Clone)]
 pub struct RunTarget {
     pub workspace: WorkspaceId,
@@ -71,6 +86,8 @@ pub struct RunTarget {
     /// The channel the next invite link opens in, picked already ("Invite people" in a
     /// channel's menu); a public text channel.
     pub landing: Option<ChannelId>,
+    /// The page to begin on; People if it isn't yours to see.
+    pub page: RunPage,
 }
 
 pub enum RunEvent {
@@ -87,6 +104,14 @@ pub enum RunEvent {
     OpenWelcome,
     /// Do this about a friendship with them (from a person's menu).
     Friend(crate::friends::FriendAction, yapp_protocol::http::UserDto),
+    /// See the app as someone with only this role would (Roles).
+    TryOut(crate::trying_out::Trial),
+    /// An app was added to the workspace, removed or changed (Apps).
+    AppsChanged,
+    /// Open the editor of this channel.
+    EditChannel(ChannelId),
+    /// Make a channel here.
+    NewChannel(WorkspaceId),
 }
 
 impl EventEmitter<RunEvent> for RunPanel {}
@@ -100,6 +125,8 @@ enum After {
 }
 
 pub struct RunPanel {
+    /// The window: which page is shown, and the field that finds one.
+    frame: Frame<RunPage>,
     theme: Theme,
     rt: tokio::runtime::Handle,
     client: ClientHandle,
@@ -135,18 +162,18 @@ pub struct RunPanel {
     emoji: Option<Remote<Vec<emoji::Listed>>>,
     /// The name for the next emoji added.
     emoji_name: gpui::Entity<crate::text_input::TextInput>,
-    /// Whether the server has welcome pages, and their editor for owners and admins.
-    welcome: bool,
+    /// The welcome page's editor, for those who manage the workspace.
     welcome_editor: Option<gpui::Entity<welcome_editor::WelcomeEditor>>,
     /// Who may make temporary voice rooms, for owners and admins.
     room_settings: Option<gpui::Entity<room_settings::RoomSettings>>,
+    /// The pages that are views of their own.
+    setup: setup::Setup,
     tz: TimeZone,
     busy: bool,
     error: Option<String>,
     images: ProfileImages,
     /// Which of the bots are YAPP's own.
     apps: WorkspaceApps,
-    focus: FocusHandle,
     /// The person menu (#144): whose it is, where it opened, its highlight and keys.
     person_menu: crate::ui::menu::ContextMenu<MemberDto>,
     _tasks: Vec<Task<()>>,
@@ -183,6 +210,7 @@ impl RunPanel {
         client: ClientHandle,
         theme: Theme,
         target: RunTarget,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
         let colors = crate::shell::input_colors(&theme);
@@ -202,8 +230,8 @@ impl RunPanel {
         )
         .detach();
         let peace = peace::PeaceState::new(colors, cx);
-        let welcome = client.server_has_welcome();
         let mut panel = RunPanel {
+            frame: Frame::new::<Self>(RunPage::People, &theme, window, cx),
             theme,
             rt,
             me: client.user_id(),
@@ -225,9 +253,9 @@ impl RunPanel {
             peace,
             emoji: None,
             emoji_name,
-            welcome,
             welcome_editor: None,
             room_settings: None,
+            setup: setup::Setup::default(),
             tz: TimeZone::system(),
             target,
             members: Remote::Loading,
@@ -238,13 +266,59 @@ impl RunPanel {
             error: None,
             images: ProfileImages::default(),
             apps: WorkspaceApps::default(),
-            focus: cx.focus_handle(),
             person_menu: crate::ui::menu::ContextMenu::new(cx),
             _tasks: Vec::new(),
         };
         panel.offer_what_you_may(cx);
         panel.load(cx);
+        let first = panel.target.page;
+        if panel.offers(first, cx) {
+            panel.select_tab(first, cx);
+        }
         panel
+    }
+
+    /// Draw in `theme` from now on: the appearance changed while it's open.
+    pub fn set_theme(&mut self, theme: Theme, cx: &mut Context<Self>) {
+        self.theme = theme;
+        let colors = crate::shell::input_colors(&theme);
+        self.frame.finder.set_theme(&theme, cx);
+        self.emoji_name.update(cx, |i, cx| i.set_colors(colors, cx));
+        self.landing_picker
+            .update(cx, |d, cx| d.set_theme(theme, cx));
+        self.peace.set_colors(colors, cx);
+        if let Some(editor) = &self.welcome_editor {
+            editor.update(cx, |e, cx| e.set_theme(theme, cx));
+        }
+        if let Some(rooms) = &self.room_settings {
+            rooms.update(cx, |r, cx| r.set_theme(theme, cx));
+        }
+        if let Some(roles) = &self.roles_of {
+            roles.update(cx, |r, cx| r.set_theme(theme, cx));
+        }
+        self.retheme_setup(theme, cx);
+        cx.notify();
+    }
+
+    /// Connected: only now is it known what the server has, and what changed meanwhile.
+    pub fn connected(&mut self, cx: &mut Context<Self>) {
+        self.offer_what_you_may(cx);
+        self.load(cx);
+        cx.notify();
+    }
+
+    /// Shown again after being put aside, as it was left.
+    pub fn came_back(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        window.focus(&self.frame.page, cx);
+        self.channels_changed(cx);
+        if let Some(page) = &self.setup.roles {
+            page.update(cx, |page, cx| page.reload(cx));
+        }
+    }
+
+    /// Whether what's called `name` ([`pages`]) is here for you.
+    fn has(&self, name: &str) -> bool {
+        self.frame.tab.has(name, self.target.standing, &self.client)
     }
 
     /// Channels were added, renamed or removed, or where you stand changed: offer what's
@@ -631,7 +705,10 @@ impl RunPanel {
         };
         let note = self.invite_note.clone().map(|r| outcome(r, &t));
         Some(
-            section("Invite people".into(), &t)
+            div()
+                .flex()
+                .flex_col()
+                .gap(Theme::space(3))
                 .when(self.invite_form.offers_sign_up(), |d| {
                     d.child(self.sign_up_switch(cx))
                 })
@@ -718,7 +795,7 @@ impl RunPanel {
     }
 
     /// One member's row with what you may do to them; an app's bot has no status (bots
-    /// aren't online or away) and is managed in Settings → Apps.
+    /// aren't online or away) and is managed on Apps.
     fn member_row(&self, i: usize, m: &MemberDto, cx: &mut Context<Self>) -> gpui::AnyElement {
         let t = self.theme;
         let id = m.user.id;
@@ -760,6 +837,7 @@ impl RunPanel {
             .flex_col()
             .gap(Theme::space(2))
             .child(row)
+            .children(self.render_time_out(id, cx))
             .children(self.render_roles_of(id, cx))
             .into_any_element()
     }
@@ -879,7 +957,7 @@ pub fn actions_for(
     member: &MemberDto,
     moderation: bool,
 ) -> MemberActions {
-    // An app's bot is installed and uninstalled in Settings → Apps, never promoted.
+    // An app's bot is installed and uninstalled on Apps, never promoted.
     if member.user.id == viewer || member.user.bot {
         return MemberActions::default();
     }
@@ -933,6 +1011,11 @@ type Placed<'a> = Vec<(usize, &'a MemberDto)>;
 /// `list` as people, then apps' bots.
 pub fn people_and_apps(list: &[MemberDto]) -> (Placed<'_>, Placed<'_>) {
     list.iter().enumerate().partition(|(_, m)| !m.user.bot)
+}
+
+/// A titled card on a page, which typing `title` finds.
+fn card(title: &'static str, t: &Theme) -> Stateful<Div> {
+    crate::settings::section(t, title)
 }
 
 fn section(title: String, t: &Theme) -> gpui::Div {
@@ -1032,41 +1115,12 @@ fn check_row(
 }
 
 impl RunPanel {
-    /// "Voice": whether everyone here may move people between the voice rooms, for the
-    /// owner and admins.
-    fn render_voice(&self, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
-        let ws = self.target.workspace;
-        let mine = self.target.standing.may(yapp_domain::Power::ManageSettings);
-        if !mine || !self.client.server_has_voice_host() {
-            return None;
-        }
-        let on = self.client.everyone_moves(ws);
-        let row = check_row(
-            "everyone-moves",
-            "Everyone can move people",
-            "Between voice rooms, by dragging or from someone's menu, but nobody above them. Moderators always can.",
-            on,
-            &self.theme,
-        );
-        let flip = cx.listener(move |this, _, _, cx| {
-            let client = this.client.clone();
-            let job = async move { client.set_everyone_moves(ws, !on).await };
-            this.act(job, After::Stay, cx);
-        });
-        Some(
-            section("Voice".to_owned(), &self.theme)
-                .child(row.on_click(flip))
-                .into_any_element(),
-        )
-    }
-
     /// "Tone": how lively it is here, for those who manage the workspace.
     fn render_tone(&self, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
-        let ws = self.target.workspace;
-        let mine = self.target.standing.may(yapp_domain::Power::ManageSettings);
-        if !mine || !self.client.server_has_tones() {
+        if !self.has(pages::TONE) {
             return None;
         }
+        let ws = self.target.workspace;
         let t = self.theme;
         let now = self.client.workspace_tone(ws);
         let choices = crate::tone::segments("workspace-tone-choice", Some(now), &t);
@@ -1079,7 +1133,7 @@ impl RunPanel {
         });
         let strip = crate::segmented::segmented("workspace-tone", "Tone", &t).children(choices);
         Some(
-            section("Tone".to_owned(), &t)
+            card(pages::TONE, &t)
                 .child(strip)
                 .child(crate::tone::what_it_does(now, &t))
                 .child(
@@ -1092,53 +1146,62 @@ impl RunPanel {
         )
     }
 
-    /// The sheet's sections in order; Reports leads while some are open
-    /// ([`reports::reports_go_first`]).
-    fn sections(&self, cx: &mut Context<Self>) -> Vec<gpui::AnyElement> {
-        let reports = self.render_reports(cx).map(IntoElement::into_any_element);
-        let (reports_first, reports_later) = if reports::reports_go_first(self.reports.as_ref()) {
-            (reports, None)
-        } else {
-            (None, reports)
+    /// What `page` holds, in order.
+    fn sections(&self, page: RunPage, cx: &mut Context<Self>) -> Vec<gpui::AnyElement> {
+        let sections = match page {
+            RunPage::Reports => vec![self.render_reports(cx).map(IntoElement::into_any_element)],
+            RunPage::Held => vec![self.render_held(cx), self.render_word_filter(cx)],
+            RunPage::People => vec![
+                self.render_keep_the_peace(cx),
+                self.render_channel(cx).map(IntoElement::into_any_element),
+                Some(self.render_workspace(cx).into_any_element()),
+                self.render_workspace_apps(cx)
+                    .map(IntoElement::into_any_element),
+            ],
+            RunPage::Channels => vec![
+                self.render_channels(cx),
+                self.render_voice(cx),
+                (self.room_settings.clone()).map(IntoElement::into_any_element),
+            ],
+            RunPage::Invites => vec![self.render_invites(cx).map(IntoElement::into_any_element)],
+            RunPage::Welcome => vec![self.render_welcome(cx), self.render_tone(cx)],
+            RunPage::Emoji => vec![self.render_emoji(cx).map(IntoElement::into_any_element)],
+            RunPage::Bans => vec![self.render_bans(cx).map(IntoElement::into_any_element)],
+            RunPage::Log => vec![self.render_log(cx).map(IntoElement::into_any_element)],
+            RunPage::Roles
+            | RunPage::Apps
+            | RunPage::Webhooks
+            | RunPage::AiTools
+            | RunPage::GitHub => vec![self.setup_page(page)],
         };
-        [
-            self.render_time_out(cx),
-            reports_first,
-            self.render_held(cx),
-            self.render_keep_the_peace(cx),
-            self.render_channel(cx).map(IntoElement::into_any_element),
-            Some(self.render_workspace(cx).into_any_element()),
-            self.render_workspace_apps(cx)
-                .map(IntoElement::into_any_element),
-            self.render_invites(cx).map(IntoElement::into_any_element),
-            self.render_emoji(cx).map(IntoElement::into_any_element),
-            self.render_word_filter(cx),
-            self.render_welcome(cx),
-            self.render_tone(cx),
-            self.render_voice(cx),
-            self.room_settings
-                .clone()
-                .map(IntoElement::into_any_element),
-            reports_later,
-            self.render_bans(cx).map(IntoElement::into_any_element),
-            self.render_log(cx).map(IntoElement::into_any_element),
-        ]
-        .into_iter()
-        .flatten()
-        .collect()
+        sections.into_iter().flatten().collect()
+    }
+
+    /// How many wait on `page`; none on those where nothing does.
+    fn waiting(&self, page: RunPage) -> usize {
+        match page {
+            RunPage::Reports => match &self.reports {
+                Some(Remote::Loaded(list)) => list.len(),
+                _ => self.client.open_reports(self.target.workspace) as usize,
+            },
+            RunPage::Held => (self.peace.held.as_ref())
+                .and_then(Remote::loaded)
+                .map_or(0, Vec::len),
+            _ => 0,
+        }
     }
 }
 
 impl RunPanel {
-    /// "Welcome page": a way to it for everyone, and its editor for owners and admins
-    /// (beta slice 6).
+    /// "Welcome page": a way to it, and its editor (beta slice 6). Someone who doesn't
+    /// manage the workspace opens it from the workspace's menu.
     fn render_welcome(&self, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
-        if !self.welcome {
+        if !self.has(pages::WELCOME_PAGE) {
             return None;
         }
         let t = self.theme;
         Some(
-            section("Welcome page".to_owned(), &t)
+            card(pages::WELCOME_PAGE, &t)
                 .child(
                     div().flex().child(
                         button::secondary_button("open-welcome", "Show the welcome page", &t)
@@ -1152,8 +1215,74 @@ impl RunPanel {
 }
 
 impl Focusable for RunPanel {
+    /// The page: Tab goes to the first thing on it, and Shift+Tab to the list.
     fn focus_handle(&self, _: &App) -> FocusHandle {
-        self.focus.clone()
+        self.frame.page.clone()
+    }
+}
+
+impl Paged for RunPanel {
+    type Tab = RunPage;
+    const NAME: &'static str = "run";
+    const FIND: &'static str = "Find a page";
+    const NONE_FOUND: &'static str = "Nothing by that name here.";
+
+    fn frame(&self) -> &Frame<RunPage> {
+        &self.frame
+    }
+
+    fn frame_mut(&mut self) -> &mut Frame<RunPage> {
+        &mut self.frame
+    }
+
+    fn theme(&self) -> Theme {
+        self.theme
+    }
+
+    fn menu(&self, cx: &App) -> Vec<TabGroup<RunPage>> {
+        pages::groups(|page| self.offers(page, cx))
+    }
+
+    fn is_there(&self, tab: RunPage, name: &str, _: &App) -> bool {
+        tab.has(name, self.target.standing, &self.client)
+    }
+
+    fn select_tab(&mut self, tab: RunPage, cx: &mut Context<Self>) {
+        let left = std::mem::replace(&mut self.frame.tab, tab);
+        if left != tab {
+            self.frame.turn_to(tab);
+            self.error = None;
+        }
+        self.setup_turned(left, tab, cx);
+        cx.notify();
+    }
+
+    fn dismiss(cx: &mut Context<Self>) {
+        cx.emit(RunEvent::Dismiss);
+    }
+
+    fn name_of(&self, tab: RunPage) -> SharedString {
+        match self.waiting(tab) {
+            0 => tab.label().into(),
+            n => format!("{}, {n} waiting", tab.label()).into(),
+        }
+    }
+
+    fn beside(&self, tab: RunPage, _: &App) -> Option<gpui::AnyElement> {
+        let waiting = u32::try_from(self.waiting(tab)).unwrap_or(u32::MAX);
+        let t = &self.theme;
+        crate::unread::badge(waiting).map(|n| {
+            div()
+                .ml_auto()
+                .px(px(5.0))
+                .rounded_full()
+                .bg(t.colors.danger)
+                .text_color(t.colors.bg)
+                .text_size(px(10.0))
+                .font_weight(FontWeight::SEMIBOLD)
+                .child(n)
+                .into_any_element()
+        })
     }
 }
 
@@ -1161,302 +1290,35 @@ impl Render for RunPanel {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.images.set_scale(window.scale_factor());
         self.fetch_pictures(cx);
+        // Where you stand changed, and the page went with it.
+        if !self.offers(self.frame.tab, cx) {
+            self.select_tab(RunPage::People, cx);
+        }
         let t = self.theme;
-        let c = t.colors;
-        form::trap_focus(div().id("members"), &self.focus)
-            .role(AriaRole::Dialog)
-            .aria_label("Members")
-            .w(px(480.0))
-            .max_h(px(620.0))
-            .overflow_y_scroll()
-            .p(Theme::space(5))
+        let page = div()
             .flex()
             .flex_col()
             .gap(Theme::space(5))
-            .rounded(px(t.radius.md))
-            .border_1()
-            .border_color(c.line)
-            .bg(c.bg)
-            .text_color(c.text)
-            .text_size(px(t.size.small))
-            .child(crate::form::dialog_header(
-                "Members",
-                None,
-                icon_button("members-close", Icon::Close, "Close (Esc)", &t)
-                    .on_click(cx.listener(|_, _, _, cx| cx.emit(RunEvent::Dismiss))),
-                &t,
-            ))
-            .when_some(self.error.clone(), |d, e| {
-                d.child(problem(e, &t).font_weight(FontWeight::MEDIUM))
-            })
-            .children(form::with_dividers(self.sections(cx), &t))
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::form::testing::{distinct, offline_client, tab_stops};
-    use gpui::TestAppContext;
-    use yapp_protocol::http::UserDto;
-
-    /// Whether the panel offers "Everyone can move people" to someone who is `role`, on a
-    /// server that has it or not.
-    fn offers_the_voice_switch(cx: &mut TestAppContext, role: Role, server_has: bool) -> bool {
-        let (rt, client, _dir) = offline_client();
-        let target = RunTarget {
-            workspace: WorkspaceId::new(),
-            workspace_name: "Gamers".into(),
-            standing: Standing::before_roles(role),
-            private_channel: None,
-            landing: None,
-        };
-        if server_has {
-            client.pretend_hosting(target.workspace, target.standing, true);
-        }
-        let handle = rt.handle().clone();
-        let (_, cx) = cx
-            .add_window_view(|_, cx| RunPanel::new(handle, client, Theme::load(true), target, cx));
-        let tree = crate::a11y_tree::tree(cx);
-        let switch = (tree.with_role("CheckBox").into_iter())
-            .find(|n| (n.label.as_deref()).is_some_and(|l| l.starts_with("Everyone can move")));
-        if let Some(switch) = switch {
-            assert_eq!(
-                switch.toggled.as_deref(),
-                Some("True"),
-                "as the server said"
-            );
-        }
-        switch.is_some()
-    }
-
-    #[gpui::test]
-    fn who_may_move_people_is_for_the_owner_and_admins_to_say(cx: &mut TestAppContext) {
-        assert!(offers_the_voice_switch(cx, Role::Owner, true));
-        assert!(offers_the_voice_switch(cx, Role::Admin, true));
-        assert!(!offers_the_voice_switch(cx, Role::Moderator, true));
-        assert!(
-            !offers_the_voice_switch(cx, Role::Owner, false),
-            "an older server"
-        );
-    }
-
-    #[gpui::test]
-    fn tab_walks_the_members_dialog_and_wraps_inside_it(cx: &mut TestAppContext) {
-        cx.update(|cx| {
-            form::bind_keys(cx);
-            crate::text_input::bind_keys(cx);
+            .children(self.sections(self.frame.tab, cx));
+        // Under the page, so it's seen from wherever on it the button was.
+        let failed = (self.error.clone()).map(|why| {
+            problem(why, &t)
+                .font_weight(FontWeight::MEDIUM)
+                .into_any_element()
         });
-        let (rt, client, _dir) = offline_client();
-        let target = RunTarget {
-            workspace: WorkspaceId::new(),
-            workspace_name: "Gamers".into(),
-            standing: Standing::before_roles(Role::Member),
-            private_channel: None,
-            landing: None,
+        let name = format!("Run {}", self.target.workspace_name);
+        let name = match pages::helps_run(self.target.standing, &self.client) {
+            true => name,
+            false => self.target.workspace_name.clone(),
         };
-        let handle = rt.handle().clone();
-        let (view, cx) = cx
-            .add_window_view(|_, cx| RunPanel::new(handle, client, Theme::load(true), target, cx));
-        // Two members, without asking the (absent) server.
-        view.update(cx, |p, cx| {
-            p._tasks.clear();
-            p.members = Remote::Loaded(vec![member(Role::Owner), member(Role::Member)]);
-            cx.notify();
-        });
-        // Opened as the shell opens it: the dialog itself has focus.
-        let dialog = view.read_with(cx, |p, _| p.focus.clone());
-        cx.update(|window, cx| window.focus(&dialog, cx));
-        cx.run_until_parked();
-
-        let stops = tab_stops(cx, &dialog, 6);
-        assert!(!stops.contains(&dialog), "every Tab lands on a control");
-        let reached = distinct(&stops);
-        assert!(reached >= 2, "Tab reaches more than one control");
-        assert_eq!(
-            stops[reached], stops[0],
-            "and wraps round inside the dialog"
-        );
-    }
-
-    fn member(role: Role) -> MemberDto {
-        MemberDto {
-            user: UserDto {
-                id: UserId::new(),
-                username: "x".into(),
-                display_name: "X".into(),
-                avatar: None,
-                bot: false,
-            },
-            role,
-            roles: Vec::new(),
-            level: None,
-            given_by_you: Vec::new(),
-        }
-    }
-
-    #[test]
-    fn the_owner_gives_any_role_and_removes_everyone_else() {
-        let me = UserId::new();
-        let m = actions_for(
-            me,
-            Standing::before_roles(Role::Owner),
-            &member(Role::Member),
-            true,
-        );
-        assert_eq!(
-            m,
-            MemberActions {
-                roles: vec![Role::Admin, Role::Moderator],
-                remove: true,
-                ban: true,
-            }
-        );
-        let a = actions_for(
-            me,
-            Standing::before_roles(Role::Owner),
-            &member(Role::Admin),
-            true,
-        );
-        assert_eq!(a.roles, [Role::Moderator, Role::Member]);
-        let md = actions_for(
-            me,
-            Standing::before_roles(Role::Owner),
-            &member(Role::Moderator),
-            true,
-        );
-        assert_eq!(md.roles, [Role::Admin, Role::Member]);
-        let mut myself = member(Role::Owner);
-        myself.user.id = me;
-        assert_eq!(
-            actions_for(me, Standing::before_roles(Role::Owner), &myself, true),
-            MemberActions::default()
-        );
-    }
-
-    /// Beta slice 5a: a server without moderators isn't offered one.
-    #[test]
-    fn no_moderator_role_on_a_server_without_moderation() {
-        let m = actions_for(
-            UserId::new(),
-            Standing::before_roles(Role::Owner),
-            &member(Role::Member),
-            false,
-        );
-        assert_eq!(m.roles, [Role::Admin]);
-    }
-
-    /// With custom roles an admin gives the built-in ones below their own; someone who
-    /// manages roles without being one gives none of them.
-    #[test]
-    fn an_admin_gives_the_roles_below_their_own() {
-        let on = |standing, theirs| actions_for(UserId::new(), standing, &member(theirs), true);
-        let admin = Standing::built_in(Role::Admin);
-        assert_eq!(on(admin, Role::Member).roles, [Role::Moderator]);
-        assert_eq!(on(admin, Role::Moderator).roles, [Role::Member]);
-        assert!(on(admin, Role::Admin).roles.is_empty());
-        let has = yapp_domain::Switches::of(&[yapp_domain::Switch::ManageRoles]);
-        let manager = Standing::said(Role::Member, Level::Staff, has);
-        assert!(on(manager, Role::Member).roles.is_empty());
-        // Nor instead of a role this app doesn't know.
-        let mut newer = member(Role::Unknown);
-        newer.level = Some(Level::Member);
-        let done = actions_for(UserId::new(), manager, &newer, true);
-        assert!(done.roles.is_empty());
-    }
-
-    #[test]
-    fn a_join_link_is_its_makers_and_of_those_above_them_to_end() {
-        let admin = Standing::built_in(Role::Admin);
-        assert!(may_undo(admin, true, Some(Level::Admin)));
-        assert!(may_undo(admin, false, Some(Level::Staff)));
-        assert!(may_undo(admin, false, None), "they left");
-        assert!(!may_undo(admin, false, Some(Level::Owner)));
-        assert!(!may_undo(admin, false, Some(Level::Admin)));
-    }
-
-    /// Beta slice 5a: each acts only on those below them; only the owner gives roles.
-    #[test]
-    fn admins_and_moderators_act_on_those_below_them() {
-        let me = UserId::new();
-        let on =
-            |mine, theirs| actions_for(me, Standing::before_roles(mine), &member(theirs), true);
-        let acts = MemberActions {
-            roles: Vec::new(),
-            remove: true,
-            ban: true,
+        let shown = Shown {
+            name: name.clone().into(),
+            heading: Some(name.into()),
+            page: page.into_any_element(),
+            footer: failed.or_else(|| self.save_bar(cx)),
+            foot: None,
         };
-        assert_eq!(on(Role::Admin, Role::Member), acts);
-        assert_eq!(on(Role::Admin, Role::Moderator), acts);
-        assert_eq!(on(Role::Admin, Role::Admin), MemberActions::default());
-        assert_eq!(on(Role::Moderator, Role::Member), acts);
-        assert_eq!(
-            on(Role::Moderator, Role::Moderator),
-            MemberActions::default()
-        );
-        assert_eq!(on(Role::Moderator, Role::Admin), MemberActions::default());
-        assert_eq!(on(Role::Member, Role::Member), MemberActions::default());
-    }
-
-    #[test]
-    fn an_app_s_bot_is_managed_in_settings_not_here() {
-        let mut bot = member(Role::Member);
-        bot.user.bot = true;
-        assert_eq!(
-            actions_for(
-                UserId::new(),
-                Standing::before_roles(Role::Owner),
-                &bot,
-                true
-            ),
-            MemberActions::default()
-        );
-    }
-
-    #[test]
-    fn people_and_apps_are_listed_apart_in_their_order() {
-        let mut list = vec![
-            member(Role::Owner),
-            member(Role::Member),
-            member(Role::Admin),
-        ];
-        list[1].user.bot = true;
-        let (people, apps) = people_and_apps(&list);
-        let ix = |v: &[(usize, &MemberDto)]| v.iter().map(|(i, _)| *i).collect::<Vec<_>>();
-        assert_eq!(ix(&people), [0, 2]);
-        assert_eq!(ix(&apps), [1]);
-    }
-
-    #[test]
-    fn invite_expiry_reads_naturally() {
-        assert_eq!(expires_label(7 * 86_400), "expires in 7 days");
-        assert_eq!(expires_label(86_400 + 5), "expires in 1 day");
-        assert_eq!(expires_label(5 * 3_600 + 10), "expires in 5 hours");
-        assert_eq!(expires_label(3_600), "expires in 1 hour");
-        assert_eq!(expires_label(59 * 60), "expires in under an hour");
-        assert_eq!(expires_label(-5), "expired");
-    }
-
-    /// A choice in a box as narrow as the sheet can get.
-    struct Narrow;
-
-    impl gpui::Render for Narrow {
-        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-            let words = "Between voice rooms, by dragging or from someone's menu.";
-            div().flex().flex_col().w(px(240.0)).child(check_row(
-                "choice",
-                "Everyone can move people",
-                words,
-                true,
-                &Theme::load(true),
-            ))
-        }
-    }
-
-    #[gpui::test]
-    fn a_choices_words_wrap_instead_of_running_out(cx: &mut gpui::TestAppContext) {
-        let (_, cx) = cx.add_window_view(|_, _| Narrow);
-        let words = cx.debug_bounds("check-row-words").expect("drawn");
-        assert!(words.right() <= px(240.0), "{words:?}");
+        paged::window(self, shown, window, cx)
+            .on_action(cx.listener(|this, _: &SaveChanges, window, cx| this.save_page(window, cx)))
     }
 }

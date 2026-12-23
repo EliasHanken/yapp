@@ -61,7 +61,7 @@ mod tests {
 
     #[test]
     fn an_app_for_a_newer_server_says_so_unless_off() {
-        let mut app = crate::settings::apps::tests::poll();
+        let mut app = crate::running::apps::tests::poll();
         app.needs_newer_server = true;
         assert_eq!(State::of(&app), State::NeedsNewerServer);
         assert_eq!(

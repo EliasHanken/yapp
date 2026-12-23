@@ -3,7 +3,7 @@
 //! Where rules wait for you, it ends with "I agree to the rules of …", a real button that
 //! says what it agrees to; the composer stays closed until then, and in a call there you
 //! listen without being heard. The sheet opens by itself once per run when you open a
-//! workspace whose rules wait for you, and from the members panel and the palette at any
+//! workspace whose rules wait for you, and from the workspace's menu and the palette at any
 //! time. Everything in it is plain text: no links,
 //! mentions or formatting.
 
@@ -393,7 +393,7 @@ impl Shell {
             .is_some_and(|ws| self.client.rules_pending(ws))
     }
 
-    /// The welcome page of the open workspace (members panel, palette, composer).
+    /// The welcome page of the open workspace (its menu, the Welcome page, the palette, the composer).
     pub(crate) fn open_welcome(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some((ws, name)) = self.open_workspace() {
             self.open_welcome_of(ws, name, window, cx);

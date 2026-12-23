@@ -1,4 +1,4 @@
-//! The members panel's person menu (#144): right-click a member's row, press its ⋯
+//! The People page's person menu (#144): right-click a member's row, press its ⋯
 //! button, or the Menu key or ⇧F10 on it, for what you can do with them
 //! (`crate::person_menu`, drawn by the shared `ui::menu::ContextMenu`). Blocking,
 //! removing and banning still ask first, in the confirm dialog; friendship actions go

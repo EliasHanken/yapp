@@ -1,0 +1,175 @@
+//! The pages of a workspace that are views of their own: its roles, apps, webhooks, AI
+//! tools and GitHub cards. Each is there while it's yours to manage.
+
+use gpui::{AnyElement, AppContext as _, Context, Entity, IntoElement as _, Window};
+
+use super::apps::{AppsEvent, AppsPage};
+use super::github::GitHubPage;
+use super::pages::RunPage;
+use super::roles::{RolesEvent, RolesPage};
+use super::webhooks::{WebhooksEvent, WebhooksPage};
+use super::{RunEvent, RunPanel};
+use crate::settings::ai_tools::workspace::{WorkspaceAiToolsEvent, WorkspaceAiToolsPage};
+use crate::theme::Theme;
+
+#[derive(Default)]
+pub(super) struct Setup {
+    pub(super) roles: Option<Entity<RolesPage>>,
+    pub(super) apps: Option<Entity<AppsPage>>,
+    pub(super) webhooks: Option<Entity<WebhooksPage>>,
+    /// In the list once the server has something to show
+    /// ([`WorkspaceAiToolsPage::offered`]).
+    pub(super) ai_tools: Option<Entity<WorkspaceAiToolsPage>>,
+    pub(super) github: Option<Entity<GitHubPage>>,
+}
+
+/// Have `page` if you `may`: one that's there already stays, with what isn't saved.
+pub(super) fn keep<V>(page: &mut Option<Entity<V>>, may: bool, make: impl FnOnce() -> Entity<V>) {
+    match (may, &page) {
+        (false, _) => *page = None,
+        (true, None) => *page = Some(make()),
+        (true, Some(_)) => {}
+    }
+}
+
+impl RunPanel {
+    /// Have the pages where you stand opens, and no others.
+    pub(super) fn offer_setup(&mut self, cx: &mut Context<Self>) {
+        let (rt, client, theme) = (self.rt.clone(), self.client.clone(), self.theme);
+        let (me, id) = (self.target.standing, self.target.workspace);
+        let ws = (id, self.target.workspace_name.clone());
+        let is_yours = |page: RunPage| page.is_for(me, &client);
+
+        keep(&mut self.setup.roles, is_yours(RunPage::Roles), || {
+            let page = cx.new(|cx| RolesPage::new(rt.clone(), client.clone(), theme, id, me, cx));
+            // The save bar under the page follows what's changed on it.
+            cx.observe(&page, |_, _, cx| cx.notify()).detach();
+            cx.subscribe(&page, |this, _, event, cx| match event {
+                RolesEvent::Confirm(c) => cx.emit(RunEvent::Confirm(c.clone())),
+                RolesEvent::TryOut(trial) => cx.emit(RunEvent::TryOut(trial.clone())),
+                RolesEvent::Turned => this.frame.scroll.set_offset(Default::default()),
+            })
+            .detach();
+            page
+        });
+        keep(&mut self.setup.apps, is_yours(RunPage::Apps), || {
+            let page = cx.new(|_| AppsPage::new(rt.clone(), client.clone(), theme, ws.clone()));
+            cx.subscribe(&page, |_, _, event, cx| match event {
+                AppsEvent::Confirm(c) => cx.emit(RunEvent::Confirm(c.clone())),
+                AppsEvent::Changed => cx.emit(RunEvent::AppsChanged),
+            })
+            .detach();
+            page
+        });
+        keep(
+            &mut self.setup.webhooks,
+            is_yours(RunPage::Webhooks),
+            || {
+                let page = cx
+                    .new(|cx| WebhooksPage::new(rt.clone(), client.clone(), theme, ws.clone(), cx));
+                cx.subscribe(&page, |_, _, event, cx| match event {
+                    WebhooksEvent::Confirm(c) => cx.emit(RunEvent::Confirm(c.clone())),
+                })
+                .detach();
+                page
+            },
+        );
+        // Asked for whatever the server says it has: one that stopped offering AI tools
+        // still lists the tokens there are, to turn off and revoke.
+        let manages = crate::settings::ai_tools::workspace::manages(Some(me));
+        let had = self.setup.ai_tools.is_some();
+        keep(&mut self.setup.ai_tools, manages, || {
+            let page = cx
+                .new(|_| WorkspaceAiToolsPage::new(rt.clone(), client.clone(), theme, ws.clone()));
+            // The list follows once the page knows there's something to show.
+            cx.observe(&page, |_, _, cx| cx.notify()).detach();
+            cx.subscribe(&page, |_, _, event, cx| match event {
+                WorkspaceAiToolsEvent::Confirm(c) => cx.emit(RunEvent::Confirm(c.clone())),
+            })
+            .detach();
+            page
+        });
+        if let (false, Some(page)) = (had, &self.setup.ai_tools) {
+            page.update(cx, |p, cx| p.reload(cx));
+        }
+        keep(&mut self.setup.github, is_yours(RunPage::GitHub), || {
+            cx.new(|_| GitHubPage::new(rt, client.clone(), theme, ws))
+        });
+    }
+
+    /// Whether `page` is in the list now, as you stand here.
+    pub(super) fn offers(&self, page: RunPage, cx: &gpui::App) -> bool {
+        match page {
+            RunPage::AiTools => {
+                (self.setup.ai_tools.as_ref()).is_some_and(|page| page.read(cx).offered())
+            }
+            page => page.is_for(self.target.standing, &self.client),
+        }
+    }
+
+    /// `page` comes on screen in place of `left`.
+    pub(super) fn setup_turned(&mut self, left: RunPage, page: RunPage, cx: &mut Context<Self>) {
+        let setup = &self.setup;
+        if let (RunPage::AiTools, Some(ai_tools)) = (left, &setup.ai_tools) {
+            ai_tools.update(cx, |p, _| p.left());
+        }
+        match page {
+            RunPage::Roles => (setup.roles.iter()).for_each(|p| p.update(cx, |p, cx| p.reload(cx))),
+            RunPage::Apps => (setup.apps.iter()).for_each(|p| p.update(cx, |p, cx| p.reload(cx))),
+            RunPage::Webhooks => {
+                (setup.webhooks.iter()).for_each(|p| p.update(cx, |p, cx| p.reload(cx)))
+            }
+            RunPage::AiTools => {
+                (setup.ai_tools.iter()).for_each(|p| p.update(cx, |p, cx| p.reload(cx)))
+            }
+            _ => {}
+        }
+    }
+
+    /// The Apps page, on the app whose bot is `bot`. Nothing changes for someone who
+    /// doesn't manage apps here.
+    pub(crate) fn show_app(&mut self, bot: yapp_domain::UserId, cx: &mut Context<Self>) {
+        let Some(apps) = self.setup.apps.clone() else {
+            return;
+        };
+        apps.update(cx, |a, cx| a.point_at(bot, cx));
+        crate::paged::Paged::select_tab(self, RunPage::Apps, cx);
+    }
+
+    /// The view that is all of `page`, if one is.
+    pub(super) fn setup_page(&self, page: RunPage) -> Option<AnyElement> {
+        let setup = &self.setup;
+        match page {
+            RunPage::Roles => setup.roles.clone().map(|p| p.into_any_element()),
+            RunPage::Apps => setup.apps.clone().map(|p| p.into_any_element()),
+            RunPage::Webhooks => setup.webhooks.clone().map(|p| p.into_any_element()),
+            RunPage::AiTools => setup.ai_tools.clone().map(|p| p.into_any_element()),
+            RunPage::GitHub => setup.github.clone().map(|p| p.into_any_element()),
+            _ => None,
+        }
+    }
+
+    /// The save bar of the page on screen, if it has one.
+    pub(super) fn save_bar(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let page = self.setup.roles.as_ref();
+        let page = page.filter(|_| self.frame.tab == RunPage::Roles)?;
+        let bar = page.update(cx, |page, cx| page.save_bar(cx));
+        bar.map(|bar| bar.into_any_element())
+    }
+
+    /// ⌘S: what that save bar would do.
+    pub(super) fn save_page(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let (RunPage::Roles, Some(page)) = (self.frame.tab, &self.setup.roles) {
+            page.update(cx, |page, cx| page.save_by_key(window, cx));
+        }
+    }
+
+    pub(super) fn retheme_setup(&self, theme: Theme, cx: &mut Context<Self>) {
+        let setup = &self.setup;
+        (setup.roles.iter()).for_each(|p| p.update(cx, |p, cx| p.set_theme(theme, cx)));
+        (setup.apps.iter()).for_each(|p| p.update(cx, |p, cx| p.set_theme(theme, cx)));
+        (setup.webhooks.iter()).for_each(|p| p.update(cx, |p, cx| p.set_theme(theme, cx)));
+        (setup.ai_tools.iter()).for_each(|p| p.update(cx, |p, cx| p.set_theme(theme, cx)));
+        (setup.github.iter()).for_each(|p| p.update(cx, |p, cx| p.set_theme(theme, cx)));
+    }
+}

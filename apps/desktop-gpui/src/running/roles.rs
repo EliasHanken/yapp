@@ -1,5 +1,5 @@
-//! Settings › This workspace › Roles (`roles.v1`, docs/plans/2026-12-22-roles-and-permissions.md),
-//! for those who manage them: the roles of the workspace, and one of them open, with its
+//! The Roles page (`roles.v1`, docs/plans/2026-12-22-roles-and-permissions.md), for those
+//! who manage them: the roles of the workspace, and one of them open, with its
 //! name and look, what it turns on in five cards that fold, a preview of the menu it gives,
 //! and who has it. What a role is and does waits for Save; giving it counts at once.
 //!
@@ -192,11 +192,6 @@ impl RolesPage {
             _subs: subs,
             _tasks: Vec::new(),
         }
-    }
-
-    /// The server has custom roles: the tab shows only then.
-    pub(super) fn offered(&self) -> bool {
-        self.client.server_has_roles()
     }
 
     pub(crate) fn set_theme(&mut self, theme: Theme, cx: &mut Context<Self>) {

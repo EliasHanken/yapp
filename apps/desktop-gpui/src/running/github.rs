@@ -1,4 +1,4 @@
-//! Settings › This workspace › GitHub, for its owner and admins: whether links to GitHub
+//! The GitHub page, for those who manage the workspace: whether links to GitHub
 //! get cards here, and in plain words what that means for whom. Which channels hear of a
 //! repository's news will be here too, once the server can connect to one.
 
@@ -7,10 +7,10 @@ use gpui::{
     StatefulInteractiveElement as _, Styled as _, Window, div, px,
 };
 use yapp_client_core::ClientHandle;
-use yapp_domain::{Power, Standing, WorkspaceId};
+use yapp_domain::WorkspaceId;
 
-use super::ai_tools::notice_line;
 use crate::errors;
+use crate::settings::ai_tools::notice_line;
 use crate::settings::helper_text;
 use crate::theme::Theme;
 use crate::ui::check_box::check_row;
@@ -24,20 +24,12 @@ pub const WHAT_IT_DOES: &str = "A link to a public pull request, issue or workfl
 pub const THE_LIMIT: &str = "GitHub answers this server about 60 times an hour. After that, \
     new links stay plain links until the next hour, and cards keep the time they're from.";
 
-/// Whether this person may switch the workspace's cards: owners and admins. The server
-/// checks again.
-pub fn manages(standing: Option<Standing>) -> bool {
-    standing.is_some_and(|me| me.may(Power::ManageSettings))
-}
-
 pub struct GitHubPage {
     theme: Theme,
     rt: tokio::runtime::Handle,
     client: ClientHandle,
     workspace: WorkspaceId,
     workspace_name: String,
-    /// The server has cards (`link_cards.v1`): the tab shows only then.
-    pub(super) offered: bool,
     /// Why the last change failed.
     failed: Option<String>,
     /// A change is under way: another waits for it.
@@ -54,7 +46,6 @@ impl GitHubPage {
         GitHubPage {
             theme,
             rt,
-            offered: client.server_has_link_cards(),
             client,
             workspace,
             workspace_name,
@@ -65,12 +56,6 @@ impl GitHubPage {
 
     pub fn set_theme(&mut self, theme: Theme, cx: &mut Context<Self>) {
         self.theme = theme;
-        cx.notify();
-    }
-
-    /// The server just said what it has.
-    pub fn connected(&mut self, cx: &mut Context<Self>) {
-        self.offered = self.client.server_has_link_cards();
         cx.notify();
     }
 

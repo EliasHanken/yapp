@@ -724,10 +724,10 @@ Game host never sees it; a Helper sees Reports, Held and People.
   Welcome · Emoji · Bans · Log
 ```
 
-Slice 9 builds the page with People, Roles and Channels. Moving the rest out of the Members
-panel, and the calmer report card from idea 16, is its own PR after it, so that neither
-waits for the other. Every page and setting is findable by typing (idea 14), also in ⌘K:
-"who can post", "moderator", "raid team".
+Slice 9 built Roles, in Settings; 9b builds the page, moves everything out of the Members
+panel and Roles out of Settings, and brings the calmer report card from idea 16. Every page
+and setting is findable by typing (idea 14), also in ⌘K: "who can post", "moderator", "raid
+team".
 
 ### Roles
 
@@ -1012,7 +1012,7 @@ concretely, and it needs only today's four roles. The audit runs after 2, 5, 6 a
 | 7b | `feat(server): who can use an app, and channel sections` (`installation_roles`, commands and buttons, `channel_sections` and order) | M |
 | 8 | `feat(client-core): standing and roles`, and moving the app's checks to it | S–M |
 | 9 | `feat(desktop): the Roles page` (with the Run page around it, People, starting points, giving), then `feat(desktop): who can see and use this channel, and why`, then `feat(desktop): sections`, walked on screen | M + M + M |
-| 9b | `feat(desktop): the rest of the Members panel moves to the Run page`, with the calmer report | M |
+| ✅ 9b | `feat(desktop): the rest of the Members panel moves to the Run page`, with the calmer report | M |
 | 9c | `feat: mention a role` (server, core and app: who's notified, its own limit, large roles after the message, edits, Activity, the composer's list, the switch on the role's page), with a threat row | M |
 | 10 | `feat: guests` (fork 7) | S–M |
 | 11 | `feat: templates bring roles` | S |
@@ -1132,8 +1132,68 @@ built-in ones. Changing someone's role answers which others went with it.
   on the list, when it failed). The same thing pressed twice is done once. A role opened
   since stays open. When where you stand changes, the page, the card and the Members panel
   follow, and keep what isn't saved.
-- **Not yet**: what a role opens (there's nothing to open before slice 7), the
-  page around it (People, Channels), and "why can or can't they?".
+- **Not yet**: what a role opens (there's nothing to open before slice 7), and "why can or
+  can't they?".
+
+**As built, slice 9b** (the Run page):
+
+- **The window is Settings' own**: a list, a field that finds things by typing, a page with a
+  title, and ⌘S and ⌘F. Both windows are drawn by one piece of code (`paged.rs`), so they
+  can't drift apart. Neither is ever larger than the app's window.
+- **Each entry asks for what's behind it** (`running/pages.rs`), and the page before it draws
+  a card. Someone with no switches has People, and Invites if everyone may invite; for them
+  the page is called by the workspace's name, since there's nothing to run.
+- **It begins on the page**, so Tab goes to the first thing on it and Shift+Tab to the list.
+- **Where you stand can change while it's open**: the entries follow at once, a page that's
+  still yours keeps what isn't saved, and one that isn't gives way to People.
+- **The workspace's pages left Settings** (Roles, Apps, Webhooks, AI tools, GitHub), so
+  Settings is about you, this device and the server.
+
+What the Members panel and those pages in Settings could do, and where it is now:
+
+| Before | Now |
+|---|---|
+| Reports: dismiss, delete the message, remove, ban | **Reports** |
+| Held for review: release, delete; the word filter | **Held** |
+| Keep the peace: lockdown, who's timed out, lift | **People**, the first card |
+| Time someone out: how long and why, at the top of the panel | **People**, under their row |
+| A private channel's people: add, remove, leave | **People**, when opened from that channel |
+| Someone's menu: message, mention, friends, roles, time out, remove, ban, block, report | **People**, on their row or its ⋯ |
+| Roles for someone | **People**, under their row |
+| The apps' bots | **People**, after the people |
+| Leave workspace | **People**, and the workspace's menu |
+| Invites: may people sign up, where it opens, copy a link, revoke | **Invites** |
+| Everyone can move people; who may start temporary rooms | **Channels** |
+| (new) every channel you see, each with its editor, and New channel | **Channels** |
+| Custom emoji: add, delete | **Emoji** |
+| Show the welcome page, for everyone | the workspace's menu and ⌘K, as before |
+| Edit the welcome page | **Welcome** |
+| Tone here | **Welcome** |
+| Bans: lift | **Bans** |
+| The log, by kind | **Log** |
+| Settings › Roles, Apps, Webhooks, AI tools, GitHub | **Roles**, **Apps**, **Webhooks**, **AI tools**, **GitHub** |
+
+And what opened the Members panel:
+
+| From | Opens |
+|---|---|
+| Members over the channel, and in ⌘K | **Reports** while some wait (the red count is theirs), else **People** |
+| Members in the workspace's menu | **People** |
+| (new) Run … in the workspace's menu, for those who run something | the first page you have |
+| Invite people: workspace menu, channel menu, ⌘K, a new message to nobody, first moves | **Invites**, or **People** for a private channel, where they're added |
+| Reports in Activity | **Reports** |
+| Manage app on an app's card (was "Manage in Settings") | **Apps**, on that app |
+| ⌘K, by the name of a page or of what's on it | that page, with it marked |
+
+Choices made on the way:
+
+| What | Why | What's weak about it | Look again |
+|---|---|---|---|
+| Webhooks, AI tools and GitHub are entries of their own, beside those in the sketch | They were pages already, and are looked for by name | An owner has 14 entries | when one more is wanted |
+| Entries come in three groups without titles | Order says enough: people, what's connected, the place itself | a title would help a screen reader | with the next walk by ear |
+| Held is there for those who only edit the word filter too | the words are what holds messages | they see a page named for messages they can't review | if someone asks |
+| Bans needs "Remove people", as the server's list of them does | nobody sees an entry they can't use | someone with only "Lift bans" has no list to lift them from | when the server lets them read it |
+| Temporary rooms aren't on Channels | their maker runs them, and they end by themselves | someone looks for one there | if someone asks |
 
 Slices 1–5 give moving, channel bans and mutes to every workspace. 6–9 are one feature and
 should land close together: 6 and 7 without 9 can be used only through the API.

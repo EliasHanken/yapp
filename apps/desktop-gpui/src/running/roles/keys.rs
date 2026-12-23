@@ -9,7 +9,7 @@ actions!(roles_page, [PreviousRole, NextRole, OpenRole, AllRoles]);
 
 pub(super) const KEY_CONTEXT: &str = "Roles";
 
-pub(in crate::settings) fn bind_keys(cx: &mut App) {
+pub(in crate::running) fn bind_keys(cx: &mut App) {
     let context = Some(KEY_CONTEXT);
     cx.bind_keys([
         KeyBinding::new("up", PreviousRole, context),

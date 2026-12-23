@@ -1,10 +1,11 @@
-//! Which sections the panel has, by where you stand in the workspace: as it opens, and
+//! What's on the pages, by where you stand in the workspace: as it opens, and
 //! when that changes while it's open.
 
 use gpui::{AppContext as _, Context};
 use yapp_client_core::ClientError;
 use yapp_domain::Power;
 
+use super::setup::keep;
 use super::{RunPanel, peace, room_settings, welcome_editor};
 use crate::remote::Remote;
 
@@ -33,6 +34,9 @@ impl RunPanel {
             return;
         }
         self.target.standing = now;
+        if let Some(page) = &self.setup.roles {
+            page.update(cx, |page, cx| page.follow_standing(cx));
+        }
         self.invite_form.set_level(now.level());
         self.offer_what_you_may(cx);
         self.load(cx);
@@ -55,20 +59,17 @@ impl RunPanel {
 
         let (theme, ws) = (self.theme, self.target.workspace);
         let settings = may(Power::ManageSettings);
-        if !(settings && self.welcome) {
-            self.welcome_editor = None;
-        } else if self.welcome_editor.is_none() {
-            let (rt, client) = (self.rt.clone(), self.client.clone());
-            let editor = cx.new(|cx| welcome_editor::WelcomeEditor::new(rt, client, theme, ws, cx));
-            self.welcome_editor = Some(editor);
-        }
-        if !(settings && self.client.server_has_rooms()) {
-            self.room_settings = None;
-        } else if self.room_settings.is_none() {
-            let (rt, client) = (self.rt.clone(), self.client.clone());
-            let page = cx.new(|cx| room_settings::RoomSettings::new(rt, client, theme, ws, cx));
-            self.room_settings = Some(page);
-        }
+        let (rt, client) = (self.rt.clone(), self.client.clone());
+        let welcome = settings && client.server_has_welcome();
+        keep(&mut self.welcome_editor, welcome, || {
+            let (rt, client) = (rt.clone(), client.clone());
+            cx.new(|cx| welcome_editor::WelcomeEditor::new(rt, client, theme, ws, cx))
+        });
+        let rooms = settings && client.server_has_rooms();
+        keep(&mut self.room_settings, rooms, || {
+            cx.new(|cx| room_settings::RoomSettings::new(rt, client, theme, ws, cx))
+        });
+        self.offer_setup(cx);
     }
 }
 
@@ -117,10 +118,12 @@ pub(crate) mod tests {
             standing: Standing::before_roles(Role::Member),
             private_channel: None,
             landing: None,
+            page: crate::running::RunPage::People,
         };
         let (handle, shown) = (rt.handle().clone(), client.clone());
-        let (panel, cx) = cx
-            .add_window_view(|_, cx| RunPanel::new(handle, shown, Theme::load(false), target, cx));
+        let (panel, cx) = cx.add_window_view(|window, cx| {
+            RunPanel::new(handle, shown, Theme::load(false), target, window, cx)
+        });
         let sections = |p: &RunPanel, _: &gpui::App| {
             let there = [p.invites.is_some(), p.emoji.is_some()];
             (there, [p.bans.is_some(), p.log.is_some()])

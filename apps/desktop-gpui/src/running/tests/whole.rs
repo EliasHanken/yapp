@@ -1,0 +1,390 @@
+//! The page as people have it: which entries by which switch, by keyboard, in a narrow
+//! window, from the places that open it, and while where they stand changes.
+
+use gpui::{Entity, TestAppContext, VisualTestContext, size};
+use yapp_domain::{Switch, Switches};
+
+use super::*;
+use crate::a11y_tree::{self, A11yNode};
+use crate::form::testing::offline_client;
+use crate::paged::find::testing::{Drawn, unlisted};
+use crate::shell_fixture::{Opened, open, workspace};
+
+/// Someone with only `switches`.
+fn only(switches: &[Switch]) -> Standing {
+    Standing::said(Role::Member, Level::Staff, Switches::of(switches))
+}
+
+/// A page kept open over an offline client whose server has everything.
+struct Page<'a> {
+    view: Entity<RunPanel>,
+    cx: &'a mut VisualTestContext,
+    client: ClientHandle,
+    workspace: WorkspaceId,
+    _kept: (tokio::runtime::Runtime, tempfile::TempDir),
+}
+
+fn page(cx: &mut TestAppContext, me: Standing, first: RunPage) -> Page<'_> {
+    page_on(cx, me, first, true)
+}
+
+/// [`page`], on a server that `has_all` there is, or is an older one.
+fn page_on(cx: &mut TestAppContext, me: Standing, first: RunPage, has_all: bool) -> Page<'_> {
+    cx.update(|cx| {
+        form::bind_keys(cx);
+        crate::text_input::bind_keys(cx);
+        crate::paged::bind_keys(cx);
+        bind_keys(cx);
+    });
+    let (rt, client, dir) = offline_client();
+    let workspace = WorkspaceId::new();
+    if has_all {
+        client.pretend_all_to_run(workspace, me);
+    }
+    let target = RunTarget {
+        workspace,
+        workspace_name: "Gamers".into(),
+        standing: me,
+        private_channel: None,
+        landing: None,
+        page: first,
+    };
+    let (handle, theirs) = (rt.handle().clone(), client.clone());
+    let (view, cx) = cx.add_window_view(|window, cx| {
+        let page = RunPanel::new(handle, theirs, Theme::load(true), target, window, cx);
+        // As the shell opens it.
+        window.focus(&page.focus_handle(cx), cx);
+        page
+    });
+    cx.run_until_parked();
+    Page {
+        view,
+        cx,
+        client,
+        workspace,
+        _kept: (rt, dir),
+    }
+}
+
+impl Page<'_> {
+    /// The list, as a screen reader says it.
+    fn entries(&mut self) -> Vec<String> {
+        let tree = a11y_tree::tree(self.cx);
+        let tabs = tree.with_role("Tab").into_iter();
+        tabs.filter_map(|n| n.label.clone()).collect()
+    }
+
+    fn on(&mut self) -> RunPage {
+        self.view.read_with(self.cx, |p, _| p.frame.tab)
+    }
+
+    fn focused(&mut self) -> Option<A11yNode> {
+        let tree = a11y_tree::tree(self.cx);
+        let on = (tree.nodes.iter()).find(|n| Some(&n.key) == tree.focus.as_ref());
+        on.cloned()
+    }
+}
+
+#[test]
+fn each_switch_opens_its_pages_and_no_others() {
+    use RunPage::*;
+    let (_rt, client, _dir) = offline_client();
+    let pages = |me, client: &ClientHandle| pages::pages_for(me, client);
+    let owner = Standing::built_in(Role::Owner);
+    let old: Vec<_> = vec![People, Channels, Invites, Apps, Emoji, Bans, Log];
+    assert_eq!(pages(owner, &client), old, "an older server");
+
+    client.pretend_all_to_run(WorkspaceId::new(), owner);
+    assert_eq!(pages(owner, &client), RunPage::GROUPS.concat());
+    assert_eq!(pages(only(&[]), &client), [People]);
+    for switch in Switch::ALL {
+        let theirs: &[RunPage] = match switch {
+            Switch::InvitePeople => &[People, Invites],
+            Switch::AddEmoji => &[People, Emoji],
+            Switch::HandleReports => &[Reports, Held, People],
+            Switch::ReadAuditLog => &[People, Log],
+            Switch::RemovePeople => &[People, Bans],
+            Switch::ManageChannels => &[People, Channels],
+            Switch::ManageApps => &[People, Apps, Webhooks],
+            Switch::ManageWorkspace => &[Held, People, Channels, AiTools, GitHub, Welcome],
+            Switch::ManageRoles => &[People, Roles],
+            // On People, from someone's menu or in Keep the peace, or not here at all.
+            _ => &[People],
+        };
+        assert_eq!(pages(only(&[switch]), &client), theirs, "{switch:?}");
+        let more = theirs.iter().any(|p| !matches!(p, People | Invites));
+        assert_eq!(
+            pages::helps_run(only(&[switch]), &client),
+            more,
+            "{switch:?}"
+        );
+    }
+}
+
+#[gpui::test]
+fn the_list_has_what_is_yours_and_says_how_many_wait(cx: &mut TestAppContext) {
+    let mut p = page(cx, only(&[Switch::HandleReports]), RunPage::Reports);
+    assert_eq!(p.entries(), ["Reports", "Held", "People"]);
+    p.client.pretend_open_reports(p.workspace, 2);
+    p.view.update(p.cx, |p, cx| {
+        p.reports = Some(Remote::Loading);
+        cx.notify();
+    });
+    assert_eq!(p.entries(), ["Reports, 2 waiting", "Held", "People"]);
+}
+
+#[gpui::test]
+fn a_page_that_is_not_yours_opens_on_people(cx: &mut TestAppContext) {
+    let mut p = page(cx, only(&[]), RunPage::Roles);
+    assert_eq!(p.on(), RunPage::People);
+    let tree = a11y_tree::tree(p.cx);
+    assert!(tree.has("Dialog", "Gamers"), "nothing for them to run");
+}
+
+/// Whatever there is to choose is listed, so typing finds it; what's listed is there.
+#[gpui::test]
+fn all_that_is_on_the_pages_is_found(cx: &mut TestAppContext) {
+    let mut p = page(cx, Standing::built_in(Role::Owner), RunPage::Reports);
+    for tab in RunPage::GROUPS.concat() {
+        p.cx.update(|_, cx| cx.set_global(Drawn::default()));
+        p.view.update(p.cx, |p, cx| p.select_tab(tab, cx));
+        p.cx.run_until_parked();
+        assert_eq!(p.on(), tab);
+        let listed: Vec<_> = tab.settings().iter().map(|(name, _)| *name).collect();
+        let drawn = p.cx.update(|_, cx| cx.global::<Drawn>().0.clone());
+        for name in &listed {
+            assert!(drawn.contains(name), "{name} isn't on {tab:?}");
+        }
+        // The page's own things: these are all it is for.
+        let itself = matches!(
+            tab,
+            RunPage::Invites | RunPage::Log | RunPage::Webhooks | RunPage::GitHub | RunPage::Roles
+        );
+        let tree = a11y_tree::tree(p.cx);
+        if !itself {
+            assert_eq!(
+                unlisted(&tree, &listed, &[]),
+                Vec::<String>::new(),
+                "{tab:?}"
+            );
+        }
+    }
+}
+
+#[gpui::test]
+fn it_is_worked_from_the_keyboard(cx: &mut TestAppContext) {
+    let mut p = page(cx, Standing::built_in(Role::Owner), RunPage::Invites);
+    p.cx.simulate_keystrokes("tab tab");
+    let first = p.focused().expect("something has the keys");
+    assert_ne!(first.role, "Tab", "the page's own, not the list: {first:?}");
+    p.cx.simulate_keystrokes("cmd-f");
+    p.cx.simulate_input("forbidden words");
+    p.cx.simulate_keystrokes("enter");
+    p.cx.run_until_parked();
+    assert_eq!(p.on(), RunPage::Held);
+    p.cx.simulate_keystrokes("cmd-f");
+    p.cx.simulate_input("nothing like it");
+    p.cx.run_until_parked();
+    assert_eq!(p.entries(), Vec::<String>::new());
+}
+
+#[gpui::test]
+fn cmd_s_saves_the_role_being_changed(cx: &mut TestAppContext) {
+    let p = page(cx, Standing::built_in(Role::Owner), RunPage::Roles);
+    let roles = p.view.read_with(p.cx, |p, _| p.setup.roles.clone());
+    let roles = roles.expect("theirs");
+    p.cx.simulate_keystrokes("cmd-s");
+    let saving =
+        |cx: &mut VisualTestContext| roles.read_with(cx, |r, _| roles::tests::is_saving(r));
+    assert!(!saving(p.cx), "nothing to save");
+    roles.update(p.cx, roles::tests::change_a_role);
+    p.cx.run_until_parked();
+    p.cx.simulate_keystrokes("cmd-s");
+    assert!(saving(p.cx));
+}
+
+#[gpui::test]
+fn all_of_it_is_in_the_narrowest_window(cx: &mut TestAppContext) {
+    let p = page(cx, Standing::built_in(Role::Owner), RunPage::Reports);
+    let room = size(px(crate::NARROWEST_WINDOW), px(560.0));
+    p.cx.simulate_resize(room);
+    for tab in RunPage::GROUPS.concat() {
+        p.view.update(p.cx, |p, cx| p.select_tab(tab, cx));
+        p.cx.run_until_parked();
+        let drawn = p.cx.debug_bounds("run").expect("drawn");
+        assert!(drawn.size.width < room.width, "{tab:?}: {drawn:?}");
+        if let Some(words) = p.cx.debug_bounds("check-row-words") {
+            assert!(words.right() < drawn.right(), "{tab:?}: {words:?}");
+        }
+    }
+}
+
+/// Its page is made there too, to list and revoke whatever tokens exist.
+#[gpui::test]
+fn ai_tools_wait_for_the_server_to_have_something_to_show(cx: &mut TestAppContext) {
+    let owner = Standing::built_in(Role::Owner);
+    let mut p = page_on(cx, owner, RunPage::AiTools, false);
+    assert!(p.view.read_with(p.cx, |p, _| p.setup.ai_tools.is_some()));
+    assert!(!p.entries().contains(&"AI tools".into()));
+    assert_eq!(p.on(), RunPage::People);
+}
+
+#[gpui::test]
+fn the_ai_tools_page_says_what_it_allows(cx: &mut TestAppContext) {
+    use crate::settings::ai_tools::workspace::WHAT_IT_ALLOWS;
+    let mut p = page(cx, Standing::built_in(Role::Owner), RunPage::AiTools);
+    assert!(p.entries().contains(&"AI tools".into()));
+    let tree = a11y_tree::tree(p.cx);
+    let says = |n: &A11yNode| n.label.as_deref() == Some(WHAT_IT_ALLOWS);
+    assert!(tree.nodes.iter().any(says));
+}
+
+#[gpui::test]
+fn the_github_page_says_who_asks_github_and_turns_its_cards_off(cx: &mut TestAppContext) {
+    let p = page(cx, Standing::built_in(Role::Owner), RunPage::GitHub);
+    let tree = a11y_tree::tree(p.cx);
+    for said in [github::WHAT_IT_DOES, github::THE_LIMIT] {
+        let says = |n: &A11yNode| n.label.as_deref() == Some(said);
+        assert!(tree.nodes.iter().any(says), "{said}");
+    }
+    let switch = tree.labelled("Show cards for GitHub links in Gamers");
+    assert!(switch.accepts("Click"));
+}
+
+/// The shell in a workspace of yours whose server has everything.
+fn shell(cx: &mut TestAppContext, role: Role) -> Opened<'_> {
+    let mut o = open(
+        cx,
+        vec![workspace("Gamers", role, &["general"])],
+        Vec::new(),
+    );
+    o.shell(|s, _, cx| {
+        let (id, me) = (s.workspaces[0].id, s.workspaces[0].standing);
+        s.client.pretend_all_to_run(id, me);
+        s.select_channel(s.workspaces[0].channels[0].id, cx);
+    });
+    o
+}
+
+fn opened_on(o: &mut Opened<'_>) -> Option<RunPage> {
+    o.shell(|s, _, cx| s.run_panel().map(|p| p.read(cx).frame.tab))
+}
+
+#[gpui::test]
+fn what_opened_the_members_panel_opens_the_page_for_it(cx: &mut TestAppContext) {
+    use crate::palette::Command;
+    use crate::workspace_menu::Action;
+    let mut o = shell(cx, Role::Owner);
+    let general = o.shell(|s, _, _| s.workspaces[0].channels[0].id);
+    let id = o.shell(|s, _, _| s.workspaces[0].id);
+    type Way<'a> = (&'a str, RunPage, Box<dyn Fn(&mut Opened<'_>)>);
+    let command = |c: Command| -> Box<dyn Fn(&mut Opened<'_>)> {
+        Box::new(move |o| o.shell(|s, window, cx| s.run_command(c, window, cx)))
+    };
+    let menu = |a: Action| -> Box<dyn Fn(&mut Opened<'_>)> {
+        Box::new(move |o| o.shell(|s, window, cx| s.do_in_workspace(0, a, window, cx)))
+    };
+    let ways: Vec<Way<'_>> = vec![
+        ("Members", RunPage::People, command(Command::Members)),
+        ("Invite", RunPage::Invites, command(Command::InvitePeople)),
+        ("the menu's Members", RunPage::People, menu(Action::Members)),
+        (
+            "the menu's Invite",
+            RunPage::Invites,
+            menu(Action::InvitePeople),
+        ),
+        ("the menu's Run", RunPage::Reports, menu(Action::Run)),
+        (
+            "a channel's Invite people",
+            RunPage::Invites,
+            Box::new(move |o| {
+                o.shell(|s, window, cx| s.open_members_for(general, true, window, cx))
+            }),
+        ),
+        (
+            "an app's card",
+            RunPage::Apps,
+            Box::new(|o| o.shell(|s, window, cx| s.open_app_settings(UserId::new(), window, cx))),
+        ),
+    ];
+    for (way, page, go) in ways {
+        go(&mut o);
+        assert_eq!(opened_on(&mut o), Some(page), "{way}");
+        o.shell(|s, window, cx| s.close_modal(window, cx));
+        assert_eq!(opened_on(&mut o), None, "{way}");
+    }
+    // While reports wait, Members leads to them: the red count on it is theirs.
+    o.shell(|s, _, _| s.client.pretend_open_reports(id, 1));
+    o.shell(|s, window, cx| s.run_command(Command::Members, window, cx));
+    assert_eq!(opened_on(&mut o), Some(RunPage::Reports));
+}
+
+/// The page they're on goes when it's no longer theirs; one still theirs stays, with what
+/// isn't saved.
+#[gpui::test]
+fn the_pages_follow_where_you_stand(cx: &mut TestAppContext) {
+    let mut o = shell(cx, Role::Owner);
+    let panel = o.shell(|s, window, cx| s.open_run(0, RunPage::Roles, window, cx));
+    let panel = panel.expect("open");
+    let webhooks = |o: &mut Opened<'_>| {
+        let page = panel.read_with(o.cx, |p, _| p.setup.webhooks.clone());
+        page.map(|p| p.entity_id())
+    };
+    let kept = webhooks(&mut o);
+    assert!(kept.is_some());
+    for (role, on, theirs) in [
+        (Role::Admin, RunPage::Roles, true),
+        (Role::Moderator, RunPage::People, false),
+    ] {
+        let mut list = standing::tests::listed(o.shell(|s, _, _| s.workspaces[0].id), role);
+        let now = Standing::built_in(role);
+        let has = Switch::ALL.into_iter().filter(|s| now.switches().has(*s));
+        list.workspaces[0].standing = Some(yapp_protocol::roles::StandingDto {
+            level: now.level(),
+            switches: has.collect(),
+            roles: Vec::new(),
+        });
+        let client = o.shell(|s, _, _| s.client.clone());
+        o.rt.block_on(client.list_for_tests(list)).unwrap();
+        o.shell(|s, _, cx| s.channels_changed(cx));
+        assert_eq!(opened_on(&mut o), Some(on), "{role:?}");
+        assert_eq!(webhooks(&mut o), kept.filter(|_| theirs), "{role:?}");
+    }
+}
+
+#[gpui::test]
+fn trying_out_a_role_shows_only_its_pages(cx: &mut TestAppContext) {
+    let mut o = shell(cx, Role::Owner);
+    o.shell(|s, window, cx| {
+        s.open_run(0, RunPage::Roles, window, cx);
+        let trial = crate::trying_out::Trial {
+            workspace: s.workspaces[0].id,
+            standing: only(&[Switch::ReadAuditLog]),
+            who: "a Clerk".into(),
+        };
+        s.try_out(trial, window, cx);
+    });
+    let panel = o.shell(|s, window, cx| s.open_run(0, RunPage::Roles, window, cx));
+    let panel = panel.expect("open");
+    assert_eq!(opened_on(&mut o), Some(RunPage::People));
+    let tree = a11y_tree::tree(o.cx);
+    let tabs = tree.with_role("Tab").into_iter();
+    let tabs: Vec<_> = tabs.filter_map(|n| n.label.clone()).collect();
+    assert_eq!(tabs, ["People", "Log"]);
+    // What's pressed says so, as everywhere while it's tried out.
+    panel.update(o.cx, |p, cx| {
+        p.busy = false;
+        let (client, ws) = (p.client.clone(), p.target.workspace);
+        let job = async move { client.remove_member(ws, UserId::new()).await };
+        p.act(job, After::Stay, cx);
+    });
+    let said = crate::form::testing::run_jobs_until(&o.rt, o.cx, |cx| {
+        panel.read_with(cx, |p, _| p.error.is_some())
+    });
+    assert!(said);
+    let why = panel.read_with(o.cx, |p, _| p.error.clone()).unwrap();
+    assert!(why.contains("trying out"), "{why}");
+    // And back on the page it was started from.
+    o.shell(|s, window, cx| s.stop_trying_out(window, cx));
+    assert_eq!(opened_on(&mut o), Some(RunPage::Roles));
+}

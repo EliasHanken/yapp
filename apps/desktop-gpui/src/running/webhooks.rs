@@ -1,11 +1,11 @@
-//! Settings → This workspace → Webhooks (docs/plans/2026-12-19-webhooks.md), for the
-//! workspace's owner and admins: a secret URL per webhook that GitHub, CI or a script
+//! The Webhooks page (docs/plans/2026-12-19-webhooks.md), for those who manage a
+//! workspace's apps: a secret URL per webhook that GitHub, CI or a script
 //! posts to, each posting into one channel as its own bot. New webhook (a name and a
 //! channel) shows its URL and GitHub secret once, to copy; the list says where each
 //! posts and when it was last used, and offers New URL and Delete.
 //!
 //! The secrets live only in [`WebhooksPage::shown`] while the box is open: never drawn,
-//! only copied, and dropped on Done or when Settings closes. The server checks every
+//! only copied, and dropped on Done or when the page closes. The server checks every
 //! step again; what the page offers is only a convenience.
 
 use gpui::{AppContext as _, ClipboardItem, Context, Entity, EventEmitter, Subscription, Task};
