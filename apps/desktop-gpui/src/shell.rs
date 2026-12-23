@@ -1042,6 +1042,7 @@ impl Shell {
             // that ended isn't watched any more: its last picture goes.
             Some(ClientEvent::VoiceChanged) => {
                 (self.last_call).observe(self.client.voice_here(), Instant::now());
+                self.tell_if_shut_out(cx);
                 self.observe_sounds(cx);
                 self.tell_of_move(cx);
                 self.load_roles_in_voice(cx);
@@ -1178,6 +1179,7 @@ impl Shell {
                 }
             }
         }
+        self.refusals_follow_the_call();
         cx.notify();
     }
 
@@ -1205,6 +1207,7 @@ impl Shell {
         self.views.retain(|id, _| known.contains(id));
         self.notice_gone(&before, |ch| known.contains(&ch), cx);
         self.reopen_if_back(|ch| known.contains(&ch), cx);
+        self.tell_if_shut_out(cx);
         if self.channel.is_some() {
             self.refresh_list();
         } else if self.gone.is_none()

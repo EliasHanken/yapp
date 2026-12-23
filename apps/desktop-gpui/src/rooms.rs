@@ -87,6 +87,7 @@ impl Shell {
         let (open, private) = start_buttons(&self.theme);
         Some(
             div()
+                .debug_selector(|| "start-room".into())
                 .flex()
                 .items_center()
                 .child(div().flex_1().min_w_0().child(open.on_click(
