@@ -123,7 +123,7 @@ fn held_back_by_a_moderator_the_microphone_is_off_and_says_who(cx: &mut TestAppC
 
 #[gpui::test]
 fn a_camera_that_is_on_says_so_in_both_bars(cx: &mut TestAppContext) {
-    let mut o = in_call(cx, YourCamera::On);
+    let o = in_call(cx, YourCamera::On);
     let tree = tree(o.cx);
     for part in [BAR, VOICE_BAR] {
         assert_eq!(on(&tree, part, "Camera"), Some(true), "{part}");

@@ -231,6 +231,7 @@ mod tests {
             Token::EdgeFocus,
             Token::Lift,
             Token::AccentPill,
+            Token::DangerPill,
             Token::MentionMe,
             Token::Selection,
             Token::FocusGlow,

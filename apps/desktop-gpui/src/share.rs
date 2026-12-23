@@ -419,7 +419,7 @@ mod tests {
             "nothing to share into until the call is connected"
         );
         assert_eq!(
-            share_button(false, &ScreenShare::On(WINDOW), &SharePicking::System).map(|b| b.0),
+            share_button(false, &ScreenShare::On(WINDOW), &SharePicking::System),
             Some(ShareAction::Stop),
             "a share can always be stopped"
         );
