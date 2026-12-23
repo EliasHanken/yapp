@@ -756,7 +756,10 @@ async fn a_role_that_keeps_people_out_reaches_only_those_below(pool: PgPool) {
     for (who, role) in [(kim, host), (eve, helper)] {
         assert!(c.give(&alice, who, role).await.is_success());
     }
-    assert_eq!(try_on(&bob, kim).await, StatusCode::FORBIDDEN, "without it");
+    // Without it, asking doesn't tell who is in the workspace either.
+    for on in [kim, c.s.carol, c.s.bob] {
+        assert_eq!(try_on(&bob, on).await, StatusCode::FORBIDDEN, "without it");
+    }
 
     assert!(c.give(&alice, c.s.bob, door).await.is_success());
     for on in [eve, max, ann, c.s.alice] {
