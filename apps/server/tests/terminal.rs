@@ -18,7 +18,7 @@ use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use futures_util::StreamExt;
-use media::{ALL, FakeMedia, eventually};
+use media::{ALL, Asked, FakeMedia, eventually};
 use reqwest::{Method, Response, StatusCode};
 use serde_json::{Value, json};
 use sqlx::PgPool;
@@ -232,6 +232,18 @@ impl Call {
         eventually(|| self.may_send_data(person) != Some(true)).await
     }
 
+    /// How often the media server was told what `person` may send.
+    fn told(&self, person: &Person) -> usize {
+        let asked = self.media.asked_about(person.id, self.room);
+        let told = asked.iter().filter(|a| matches!(a, Asked::Restrict(..)));
+        told.count()
+    }
+
+    /// It was told at least `times`.
+    async fn told_about(&self, person: &Person, times: usize) -> bool {
+        eventually(|| self.told(person) >= times).await
+    }
+
     async fn block(&self, who: &Person, whom: &Person, on: bool) {
         let path = format!("/v1/account/blocks/{}", whom.id);
         let method = if on { Method::PUT } else { Method::DELETE };
@@ -392,11 +404,17 @@ async fn nothing_is_shared_unless_the_media_server_says_she_may_send(pool: PgPoo
 #[sqlx::test(migrations = "./migrations")]
 async fn a_yes_that_arrives_after_the_stop_doesnt_stay(pool: PgPool) {
     let call = Call::start(pool).await;
-    call.media.next_takes_ms.store(400, Ordering::SeqCst);
+    call.media.change.hold_next();
     let sharing = call.ask(&call.alice, Method::PUT, TERMINAL);
     let stopping = async {
-        tokio::time::sleep(Duration::from_millis(150)).await;
+        call.media.change.reached().await;
+        let told = call.told(&call.alice);
         call.stop(&call.alice).await;
+        assert!(
+            call.told_about(&call.alice, told + 1).await,
+            "the stop arrives"
+        );
+        call.media.change.let_go();
     };
     let (r, ()) = tokio::join!(sharing, stopping);
     assert_eq!(r.status(), StatusCode::NOT_FOUND, "stopped meanwhile");
@@ -411,8 +429,7 @@ async fn a_yes_that_arrives_after_the_stop_doesnt_stay(pool: PgPool) {
 #[sqlx::test(migrations = "./migrations")]
 async fn a_request_given_up_on_leaves_no_right_to_send(pool: PgPool) {
     let call = Call::start(pool).await;
-    let after = &call.media.next_answers_after_ms;
-    after.store(60_000, Ordering::SeqCst);
+    call.media.answer.hold_next();
     let mut app = TcpStream::connect(call.c.srv.addr).await.unwrap();
     let ask = format!(
         "PUT {TERMINAL} HTTP/1.1\r\nhost: yapp\r\n{FEATURES_HEADER}: terminal.v1\r\n\
@@ -461,10 +478,10 @@ async fn a_share_ends_when_confirming_it_again_is_refused(pool: PgPool) {
 #[sqlx::test(migrations = "./migrations")]
 async fn a_late_failure_doesnt_end_what_a_later_request_got(pool: PgPool) {
     let call = Call::start(pool).await;
-    call.media.next_takes_ms.store(60_000, Ordering::SeqCst);
+    call.media.change.hold_next();
     let slow = call.ask(&call.alice, Method::PUT, TERMINAL);
     let again = async {
-        tokio::time::sleep(QUIET).await;
+        call.media.change.reached().await;
         call.share(&call.alice).await
     };
     let (slow, share) = tokio::join!(slow, again);
@@ -481,10 +498,9 @@ async fn leaving_and_coming_back_at_once_keeps_no_right_to_send(pool: PgPool) {
     let call = Call::start(pool).await;
     // What follows of bob's waits behind this.
     call.share(&call.bob).await;
-    let after = &call.media.next_answers_after_ms;
-    after.store(1500, Ordering::SeqCst);
+    call.media.answer.hold_next();
     call.stop(&call.bob).await;
-    assert!(eventually(|| after.load(Ordering::SeqCst) == 0).await);
+    call.media.answer.reached().await;
     call.share(&call.bob).await;
 
     let r = call.ask(&call.bob, Method::DELETE, "/v1/voice").await;
@@ -497,8 +513,10 @@ async fn leaving_and_coming_back_at_once_keeps_no_right_to_send(pool: PgPool) {
         .unwrap();
     let back = call.c.sit(&call.bob.token, call.room);
     let read = async {
-        tokio::time::sleep(Duration::from_secs(2)).await;
-        assert!(call.c.seat(call.room, call.bob.id).is_some());
+        assert!(eventually(|| call.c.seat(call.room, call.bob.id).is_some()).await);
+        call.media.answer.let_go();
+        // Time for what waited to be carried out before that is read.
+        tokio::time::sleep(QUIET).await;
         held.rollback().await.unwrap();
     };
     tokio::join!(back, read);
@@ -879,13 +897,13 @@ async fn four_terminals_count_from_the_moment_theyre_asked_for(pool: PgPool) {
     for person in [&call.alice, &call.mira, &call.bob] {
         call.share(person).await;
     }
-    call.media
-        .next_answers_after_ms
-        .store(1000, Ordering::SeqCst);
+    call.media.answer.hold_next();
     let fourth = call.ask(&call.kim, Method::PUT, TERMINAL);
     let fifth = async {
-        tokio::time::sleep(QUIET).await;
-        call.ask(&max, Method::PUT, TERMINAL).await.status()
+        call.media.answer.reached().await;
+        let fifth = call.ask(&max, Method::PUT, TERMINAL).await.status();
+        call.media.answer.let_go();
+        fifth
     };
     let (fourth, fifth) = tokio::join!(fourth, fifth);
     assert_eq!(
@@ -996,15 +1014,16 @@ async fn stopping_just_before_a_check_of_the_rooms_takes_nobody_out(pool: PgPool
     let mut suspects = Suspects::default();
     for _ in 0..3 {
         call.share(&call.bob).await;
-        call.media.next_takes_ms.store(500, Ordering::SeqCst);
-        let check = async {
-            tokio::time::sleep(Duration::from_millis(200)).await;
-            assert_eq!(call.shown(&call.bob), None, "he stopped");
-            assert_eq!(call.may_send_data(&call.bob), Some(true), "not heard yet");
-            call.check(&mut suspects).await;
-            assert_eq!(call.may_send_data(&call.bob), Some(false), "he's in it");
-        };
-        tokio::join!(call.stop(&call.bob), check);
+        call.media.change.hold_next();
+        call.stop(&call.bob).await;
+        call.media.change.reached().await;
+        assert_eq!(call.shown(&call.bob), None, "he stopped");
+        assert_eq!(call.may_send_data(&call.bob), Some(true), "not heard yet");
+        call.check(&mut suspects).await;
+        assert_eq!(call.may_send_data(&call.bob), Some(false), "he's in it");
+        let told = call.told(&call.bob);
+        call.media.change.let_go();
+        assert!(call.told_about(&call.bob, told + 1).await, "it arrives");
         call.check(&mut suspects).await;
         assert_eq!(call.may_send_data(&call.bob), Some(false), "he's in it");
     }
@@ -1016,13 +1035,15 @@ async fn stopping_just_before_a_check_of_the_rooms_takes_nobody_out(pool: PgPool
 async fn stopping_during_a_check_of_the_rooms_takes_nobody_out(pool: PgPool) {
     let call = Call::start(pool).await;
     let mut suspects = Suspects::default();
-    call.media.lists_after_ms.store(500, Ordering::SeqCst);
     for _ in 0..3 {
         call.share(&call.bob).await;
+        call.media.list.hold_next();
         let check = call.check(&mut suspects);
         let stop = async {
-            tokio::time::sleep(Duration::from_millis(200)).await;
+            call.media.list.reached().await;
             call.stop(&call.bob).await;
+            assert!(call.sends_nothing(&call.bob).await);
+            call.media.list.let_go();
         };
         tokio::join!(check, stop);
         assert_eq!(call.may_send_data(&call.bob), Some(false), "he's in it");

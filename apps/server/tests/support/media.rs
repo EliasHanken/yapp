@@ -4,10 +4,11 @@
 #![allow(dead_code)]
 
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use tokio::sync::watch;
 use yapp_domain::{ChannelId, UserId};
 use yapp_protocol::http::{MediaEngine, MediaGrantDto};
 use yapp_protocol::share::MediaSource;
@@ -31,6 +32,53 @@ pub enum Asked {
     Evict(Occupant),
 }
 
+/// Where the media server stops until the test lets it go on, so that what happens
+/// meanwhile doesn't depend on how fast the machine is.
+#[derive(Debug, Default)]
+pub struct Gate(watch::Sender<Held>);
+
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+enum Held {
+    #[default]
+    Nothing,
+    /// The next one that comes by.
+    Next,
+    /// One is waiting here. Others pass.
+    One,
+}
+
+impl Gate {
+    pub fn hold_next(&self) {
+        self.0.send_replace(Held::Next);
+    }
+
+    /// The one to be held is here.
+    pub async fn reached(&self) {
+        let mut held = self.0.subscribe();
+        let here = held.wait_for(|held| *held == Held::One);
+        let here = tokio::time::timeout(Duration::from_secs(20), here).await;
+        assert!(here.is_ok(), "nothing came by to be held");
+    }
+
+    pub fn let_go(&self) {
+        self.0.send_replace(Held::Nothing);
+    }
+
+    async fn pass(&self) {
+        let mine = |held: &mut Held| {
+            let next = *held == Held::Next;
+            if next {
+                *held = Held::One;
+            }
+            next
+        };
+        if self.0.send_if_modified(mine) {
+            let mut held = self.0.subscribe();
+            let _ = held.wait_for(|held| *held != Held::One).await;
+        }
+    }
+}
+
 #[derive(Debug, Default)]
 struct Rooms {
     /// Passes given out and not voided, by their token.
@@ -47,13 +95,12 @@ pub struct FakeMedia {
     pub broken: AtomicBool,
     /// It never answers a request.
     pub silent: AtomicBool,
-    /// The next change to what someone may send takes this many milliseconds to arrive.
-    pub next_takes_ms: AtomicU64,
-    /// The next change to what someone may send is made, and it's this many milliseconds
-    /// until the answer.
-    pub next_answers_after_ms: AtomicU64,
-    /// Who is in its rooms was so this many milliseconds before each answer to that.
-    pub lists_after_ms: AtomicU64,
+    /// Before a change to what someone may send arrives.
+    pub change: Gate,
+    /// Once such a change is made, before the answer.
+    pub answer: Gate,
+    /// Once it looked who is in its rooms, before the answer.
+    pub list: Gate,
 }
 
 impl FakeMedia {
@@ -160,8 +207,7 @@ impl MediaBackend for FakeMedia {
                 sends: Vec::new(),
             };
             let present = self.rooms().present.iter().map(present).collect();
-            let after = self.lists_after_ms.load(Ordering::SeqCst);
-            tokio::time::sleep(Duration::from_millis(after)).await;
+            self.list.pass().await;
             Ok(present)
         })
     }
@@ -173,8 +219,7 @@ impl MediaBackend for FakeMedia {
     ) -> BoxFuture<'a, anyhow::Result<Option<Connection>>> {
         Box::pin(async move {
             self.answers().await?;
-            let takes = self.next_takes_ms.swap(0, Ordering::SeqCst);
-            tokio::time::sleep(Duration::from_millis(takes)).await;
+            self.change.pass().await;
             let connection = {
                 let mut rooms = self.rooms();
                 let asked = Asked::Restrict(who.clone(), may.sources.clone());
@@ -184,8 +229,7 @@ impl MediaBackend for FakeMedia {
                     connection.clone()
                 })
             };
-            let after = self.next_answers_after_ms.swap(0, Ordering::SeqCst);
-            tokio::time::sleep(Duration::from_millis(after)).await;
+            self.answer.pass().await;
             Ok(connection)
         })
     }
@@ -204,9 +248,9 @@ impl MediaBackend for FakeMedia {
     }
 }
 
-/// Whether `check` comes true within two seconds.
+/// Whether `check` comes true within ten seconds: far longer than it takes.
 pub async fn eventually(mut check: impl FnMut() -> bool) -> bool {
-    for _ in 0..200 {
+    for _ in 0..1000 {
         if check() {
             return true;
         }
