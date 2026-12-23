@@ -53,6 +53,7 @@ mod rooms;
 mod saved;
 mod scheduled;
 mod search;
+mod sections;
 mod sharing;
 mod stickers;
 mod threads;

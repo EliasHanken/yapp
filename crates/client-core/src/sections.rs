@@ -1,0 +1,167 @@
+//! Channels in sections from the client (`sections.v1`,
+//! docs/plans/2026-12-22-channel-sections.md): the sections of a workspace as the server
+//! listed them for you, arranging them (those who manage channels), and what's only yours
+//! and only here: which you folded, and Quiet, the channels you haven't opened for a
+//! while. The server decides who may arrange, and is never told of folding or Quiet.
+
+use std::sync::atomic::{AtomicBool, Ordering};
+
+use reqwest::Method;
+use serde::{Deserialize, Serialize};
+use yapp_domain::{ChannelId, SectionId, SectionName, WorkspaceId};
+use yapp_protocol::sections::{
+    PlaceChannelRequest, PlaceSectionRequest, SectionDto, SectionNameRequest,
+};
+use yapp_protocol::version::SECTIONS;
+
+use crate::cache::SectionView;
+use crate::client::ClientHandle;
+use crate::engine::now_ms;
+use crate::error::{ClientError, Result};
+
+/// How long after you last opened a channel it's quiet, in days.
+pub const QUIET_AFTER_DAYS: i64 = 14;
+
+const KEY: &str = "channel_list";
+
+/// Whether the server has sections, as of the last connection.
+#[derive(Default)]
+pub(crate) struct ServerSections(AtomicBool);
+
+impl ServerSections {
+    /// Connected to a server with `features`.
+    pub(crate) fn connected(&self, features: &[String]) {
+        let has = features.iter().any(|f| f == SECTIONS);
+        self.0.store(has, Ordering::Relaxed);
+    }
+}
+
+/// How you like the channel list on this device.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ChannelListPrefs {
+    /// Gather the channels you haven't opened for a while under Quiet. Off until you turn
+    /// it on.
+    pub quiet: bool,
+    /// Quiet is open; it's folded otherwise.
+    pub quiet_open: bool,
+}
+
+fn checked(name: &str) -> Result<SectionNameRequest> {
+    let name = SectionName::parse(name).map_err(|e| ClientError::InvalidName(e.to_string()))?;
+    Ok(SectionNameRequest {
+        name: name.as_str().to_owned(),
+    })
+}
+
+impl ClientHandle {
+    /// Whether the server has sections (`sections.v1`), as of the last connection: offer
+    /// to arrange channels only then; false until connected once.
+    pub fn server_has_sections(&self) -> bool {
+        self.shared.sections.0.load(Ordering::Relaxed)
+    }
+
+    /// Act as if the server had them, to test what's offered then.
+    #[cfg(feature = "testing")]
+    pub fn pretend_server_has_sections_for_tests(&self) {
+        self.shared.sections.0.store(true, Ordering::Relaxed);
+    }
+
+    /// Asked of a server without them, nothing is sent.
+    fn need_sections(&self) -> Result<()> {
+        match self.server_has_sections() {
+            true => Ok(()),
+            false => Err(ClientError::ServerOutdated),
+        }
+    }
+
+    /// `workspace`'s sections, in order; the channels in none of them come first. Those
+    /// held here also while offline.
+    pub fn sections(&self, workspace: WorkspaceId) -> Result<Vec<SectionView>> {
+        self.shared.cache.sections(workspace)
+    }
+
+    /// Fold `section` on this device, or open it.
+    pub fn fold_section(&self, section: SectionId, folded: bool) -> Result<()> {
+        self.shared.cache.queue_fold(section, folded)
+    }
+
+    /// How you like the channel list on this device.
+    pub fn channel_list_prefs(&self) -> ChannelListPrefs {
+        let stored = self.shared.cache.pref(KEY).ok().flatten();
+        stored
+            .and_then(|json| serde_json::from_str(&json).ok())
+            .unwrap_or_default()
+    }
+
+    /// Keep `prefs`, without waiting for it to be written.
+    pub fn set_channel_list_prefs(&self, prefs: ChannelListPrefs) -> Result<()> {
+        let json =
+            serde_json::to_string(&prefs).map_err(|e| ClientError::Corrupt(e.to_string()))?;
+        self.shared.cache.queue_pref(KEY, &json)
+    }
+
+    /// You have `channel` open now, or are leaving it: it isn't quiet.
+    pub fn note_opened(&self, channel: ChannelId) -> Result<()> {
+        self.shared.cache.queue_opened(channel, now_ms())
+    }
+
+    /// The channels of `workspace` you haven't opened for [`QUIET_AFTER_DAYS`], in order.
+    /// Never a voice channel.
+    pub fn quiet_channels(&self, workspace: WorkspaceId) -> Result<Vec<ChannelId>> {
+        let since = now_ms() - QUIET_AFTER_DAYS * 24 * 60 * 60 * 1000;
+        self.shared.cache.unopened_since(workspace, since)
+    }
+
+    /// Make a section in `workspace`, last (those who manage channels). In
+    /// [`sections`](Self::sections) when this returns, as every change below.
+    pub async fn create_section(&self, workspace: WorkspaceId, name: &str) -> Result<SectionId> {
+        self.need_sections()?;
+        let body = checked(name)?;
+        let path = format!("/v1/workspaces/{workspace}/sections");
+        let made: SectionDto = self.shared.api.ask_json(Method::POST, &path, &body).await?;
+        self.refresh_workspaces().await?;
+        Ok(made.id)
+    }
+
+    /// Rename `section` (those who manage channels).
+    pub async fn rename_section(&self, section: SectionId, name: &str) -> Result<()> {
+        self.need_sections()?;
+        let body = checked(name)?;
+        let path = format!("/v1/sections/{section}/name");
+        self.shared.api.send_json(Method::PUT, &path, &body).await?;
+        self.refresh_workspaces().await
+    }
+
+    /// Delete `section` (those who manage channels). Its channels stay, in no section.
+    pub async fn delete_section(&self, section: SectionId) -> Result<()> {
+        self.need_sections()?;
+        let path = format!("/v1/sections/{section}");
+        self.shared.api.send(Method::DELETE, &path).await?;
+        self.refresh_workspaces().await
+    }
+
+    /// Move `section` right before `before`, or last (those who manage channels).
+    pub async fn place_section(&self, section: SectionId, before: Option<SectionId>) -> Result<()> {
+        self.need_sections()?;
+        let path = format!("/v1/sections/{section}/place");
+        let body = PlaceSectionRequest { before };
+        self.shared.api.send_json(Method::PUT, &path, &body).await?;
+        self.refresh_workspaces().await
+    }
+
+    /// Move `channel` to `section`, or to none, right before `before` there, or last
+    /// (those who manage channels).
+    pub async fn place_channel(
+        &self,
+        channel: ChannelId,
+        section: Option<SectionId>,
+        before: Option<ChannelId>,
+    ) -> Result<()> {
+        self.need_sections()?;
+        let path = format!("/v1/channels/{channel}/place");
+        let body = PlaceChannelRequest { section, before };
+        self.shared.api.send_json(Method::PUT, &path, &body).await?;
+        self.refresh_workspaces().await
+    }
+}

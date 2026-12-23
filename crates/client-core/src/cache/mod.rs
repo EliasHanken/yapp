@@ -15,6 +15,7 @@ mod prefs;
 mod read;
 mod read_state;
 mod reminders;
+mod sections;
 mod threads;
 mod unsent;
 mod view;
@@ -43,12 +44,13 @@ pub use follows::{FollowedThread, ThreadFollow};
 pub use forums::PostView;
 pub(crate) use inbox::{ChannelPlace, ThreadNews, UnreadNews};
 pub use polls::PollChanged;
+pub use sections::SectionView;
 pub use unsent::{Unsent, UnsentMessage};
 pub use view::{DeliveryState, MessageView, Quote, Quoted, ThreadSummary, Timeline, TimelineView};
 
 /// v1 (unreleased, commit c823be9) made client_message_id globally unique; v2 makes it
 /// unique per author. Pre-release versions are rebuilt from the server, not migrated.
-const SCHEMA_VERSION: i64 = 34;
+const SCHEMA_VERSION: i64 = 37;
 
 /// Every table that holds this account's data on this device, children first:
 /// [`Cache::delete_all`] empties them all, so a logout whose file removal fails leaves
@@ -62,6 +64,9 @@ const DEVICE_TABLES: &[&str] = &[
     "forum_posts",
     "threads",
     "direct_members",
+    "section_channels",
+    "channel_sections",
+    "channel_opened",
     "messages",
     "channels",
     "workspaces",
@@ -435,6 +440,15 @@ fn migrate_from(conn: &Connection, version: i64) -> Result<()> {
         0 => {
             conn.execute_batch(include_str!("schema.sql"))?;
             conn.pragma_update(None, "user_version", SCHEMA_VERSION)?;
+            Ok(())
+        }
+        // v35 and v36 are other branches'; whoever merges them puts them in between.
+        34 => {
+            // v37: channels in sections, and when each was last opened here.
+            let tx = conn.unchecked_transaction()?;
+            sections::add_tables(&tx)?;
+            tx.pragma_update(None, "user_version", 37)?;
+            tx.commit()?;
             Ok(())
         }
         33 => {
@@ -2286,6 +2300,7 @@ fn upsert_workspaces_in_tx(
             )?;
             note_read_ahead(tx, ch.id, ch.last_read_seq, &mut ahead)?;
         }
+        sections::take(tx, ws, crate::engine::now_ms())?;
     }
     for (dpos, d) in directs.iter().enumerate() {
         keep_ch.insert(blob(d.id.as_uuid()));

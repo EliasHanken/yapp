@@ -78,6 +78,7 @@ pub(crate) struct Shared {
     /// Temporary voice rooms, and where you may make one.
     pub(crate) rooms: crate::rooms::Rooms,
     pub(crate) link_cards: crate::link_cards::LinkCards,
+    pub(crate) sections: crate::sections::ServerSections,
     /// Your scheduled messages, as the server last said.
     pub(crate) scheduled: crate::scheduled::Scheduled,
     /// Your reminders, as the server last said.
@@ -542,6 +543,7 @@ async fn handle_frame(sh: &Arc<Shared>, frame: ServerFrame, attempt: &mut u32) -
             crate::reports::reconnected(sh);
             let link_cards = ready.features.iter().any(|f| f == LINK_CARDS);
             sh.link_cards.connected(link_cards);
+            sh.sections.connected(&ready.features);
             sh.server_welcome.store(
                 ready.features.iter().any(|f| f == WELCOME),
                 std::sync::atomic::Ordering::Relaxed,
