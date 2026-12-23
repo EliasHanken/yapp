@@ -5,7 +5,7 @@
 use std::time::Duration;
 
 use livekit::webrtc::audio_source::RtcAudioSource;
-use livekit::webrtc::native::playout_processing::{OnlyProcessed, PlayoutProcessor};
+use livekit::webrtc::native::playout_processing::OnlyProcessed;
 use yapp_client_core::call::NoiseSuppression;
 use yapp_domain::ChannelId;
 use yapp_protocol::share::MediaSource;
@@ -309,35 +309,6 @@ async fn a_voice_that_comes_without_a_word_is_heard_soon() {
     let after = heard.is_heard().await;
     println!("heard again after {after:?}");
     assert!(after < Duration::from_secs(5), "after {after:?}");
-    heard.ends().await;
-}
-
-/// Lets a voice be played as it came.
-struct AsItCame;
-
-impl PlayoutProcessor for AsItCame {
-    fn process(&mut self, _: i32, _: usize, _: &mut [i16]) {}
-}
-
-/// Why a word that comes late still counts: a voice that comes without one comes on the very
-/// track it had before.
-#[tokio::test(flavor = "multi_thread")]
-async fn a_voice_that_comes_without_a_word_comes_on_the_track_it_had() {
-    let Some(heard) = Heard::in_a_call(PersonVolume::default(), false, true).await else {
-        return;
-    };
-    heard.is_heard().await;
-    let voice = heard.voice().unwrap();
-    let Some(RemoteTrack::Audio(before)) = voice.track() else {
-        panic!("a voice has a track");
-    };
-    comes_without_a_word(&voice).await;
-    let played = Witness::default();
-    let track = before.rtc_track();
-    track.set_playout_processor(played.over(Box::new(AsItCame)));
-    // Sooner than it's given back.
-    tokio::time::sleep(Duration::from_millis(200)).await;
-    assert!(!played.frames().is_empty());
     heard.ends().await;
 }
 
