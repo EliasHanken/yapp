@@ -3,6 +3,8 @@
 use std::io::BufRead as _;
 use std::net::SocketAddr;
 use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use anyhow::Context as _;
 use clap::{Parser, Subcommand, ValueEnum};
@@ -589,7 +591,16 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
             );
             let pool = db::connect(&url, 2).await?;
             let store = yapp_server::storage::ObjectStore::local(objects);
-            let tally = picture_notes::clean_stored(&pool, &store, look_only).await?;
+            let stop = Arc::new(AtomicBool::new(false));
+            let asked = stop.clone();
+            tokio::spawn(async move {
+                if tokio::signal::ctrl_c().await.is_ok() {
+                    println!("stopping after this picture");
+                    asked.store(true, Ordering::Relaxed);
+                }
+            });
+            let stop = || stop.load(Ordering::Relaxed);
+            let tally = picture_notes::clean_stored(&pool, &store, look_only, stop).await?;
             let what = if look_only { "have notes" } else { "cleaned" };
             println!("{} {what}, {} had none", tally.cleaned, tally.clean);
             if tally.gone > 0 {
@@ -598,6 +609,22 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
             for (id, why) in &tally.left {
                 println!("left as it is: {id} ({why})");
             }
+            match tally.finished {
+                0 => {}
+                n if look_only => println!("{n} begun earlier, to be finished"),
+                n => println!("{n} begun earlier, finished now"),
+            }
+            for (file, why) in &tally.undeleted {
+                println!("couldn't delete the old file {file} ({why})");
+            }
+            if tally.stopped {
+                println!("stopped: run it again for the rest");
+            }
+            anyhow::ensure!(
+                tally.undeleted.is_empty(),
+                "{} old files are still there: run it again to delete them",
+                tally.undeleted.len()
+            );
             Ok(())
         }
         Command::Admin {

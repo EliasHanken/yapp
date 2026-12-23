@@ -372,8 +372,10 @@ sudo sh -c 'set -a; . /etc/yapp/yapp.env; runuser -u yapp -- yapp-server admin c
 sudo sh -c 'set -a; . /etc/yapp/yapp.env; runuser -u yapp -- yapp-server admin clean-pictures'
 ```
 
-The first only counts them. You can stop the second at any time and run it again; if the
-disk is full, everyone keeps the picture they had. Cleaned pictures get a new id, which
+The first only counts them. You can stop the second with Ctrl-C: it finishes the picture at
+hand. If it's cut off or the disk is full, everyone keeps the picture they had. Run it
+again for the rest: it also deletes the old files that an earlier run left, and names those
+it can't delete. Cleaned pictures get a new id, which
 apps hear of when they next connect, so run it just before you restart the server. Backups
 made earlier still hold the old files.
 
