@@ -895,6 +895,17 @@ async fn a_change_that_ends_nothing_says_nothing(pool: PgPool) {
     c.set_direct(&bob, "friends").await;
     nothing_direct(&mut alice_ws, "they're friends").await;
 
+    // Offered to the seat she had before, but not to this one: they're no friends any more.
+    c.friends_no_more().await;
+    c.leave(&alice).await;
+    assert_eq!(c.join(&alice, dm).await, None);
+    c.set_direct(&bob, "never").await;
+    nothing_direct(&mut alice_ws, "she was offered nothing in this seat").await;
+    c.set_direct(&bob, "talk").await;
+    c.leave(&bob).await;
+    assert_eq!(c.join(&bob, dm).await, Some(DirectOffer::Offered));
+    offered(&mut alice_ws, dm, "they talk").await;
+
     // Offered in a call that is over: that offer went with it.
     c.leave(&alice).await;
     c.leave(&bob).await;

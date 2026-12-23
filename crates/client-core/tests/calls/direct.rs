@@ -184,6 +184,12 @@ impl Two {
         }
     }
 
+    /// How many signals the one who makes the offers sent, those the server refused included.
+    fn sent_by_low(&self) -> usize {
+        let signals = yapp_protocol::http::RateLimitKind::CallSignals;
+        self.env.state.counted(signals, self.low.id)
+    }
+
     /// Both hear each other directly.
     async fn directly(&self) {
         self.join(0).await;
@@ -275,6 +281,22 @@ async fn a_choice_changed_between_offer_and_answer_keeps_the_answer_here(pool: P
     assert!(!two.low.asked(0).iter().any(accepted), "no answer came");
 }
 
+/// The server's word is enough: the offer isn't even sent for it to refuse.
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn withdrawn_by_the_other_side_the_offer_being_made_isnt_sent(pool: PgPool) {
+    let two = Two::new(pool).await;
+    two.low.slow(true);
+    two.join(0).await;
+    let offering = || async { two.low.offers_made(0) == 1 };
+    assert!(eventually(T, offering).await);
+    let never = DirectConnections::Never;
+    two.high.app.set_direct_connections(never).await.unwrap();
+    two.low.closes(0).await;
+    two.low.slow(false);
+    tokio::time::sleep(ms(300)).await;
+    assert_eq!(two.sent_by_low(), 0);
+}
+
 /// As when it was changed on another device and the server's word of it got lost: this app
 /// reads your choice each time, before its engine looks for an address.
 #[sqlx::test(migrations = "../../apps/server/migrations")]
@@ -313,7 +335,7 @@ async fn a_block_while_connecting_ends_it_before_the_server_answers(pool: PgPool
     assert!(!blocking.is_finished(), "the server hasn't answered");
     two.low.slow(false);
     tokio::time::sleep(ms(300)).await;
-    assert_eq!(two.high.asked(0), [], "the offer never left");
+    assert_eq!(two.sent_by_low(), 0, "the offer never left");
     two.low.proxy.set_holding_downstream(false);
     blocking.await.unwrap().unwrap();
     // The block ended the call for both, as it does any.
@@ -331,7 +353,7 @@ async fn a_call_that_ends_mid_setup_sends_nothing_and_the_next_starts_afresh(poo
     assert!(state_becomes(&two.low.app, CallState::Idle).await);
     two.low.slow(false);
     tokio::time::sleep(ms(300)).await;
-    assert_eq!(two.high.asked(0), [], "the offer never left");
+    assert_eq!(two.sent_by_low(), 0, "the offer never left");
 
     two.low.app.join_voice(two.room).await.unwrap();
     let offered = [
