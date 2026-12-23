@@ -291,6 +291,27 @@ pub(crate) fn microphone_line(
     Some(CallLine::new("Others can't hear you", detail, tone))
 }
 
+/// Why nobody hears you though you're in the call, whatever your mute, as a sentence for the
+/// microphone's button. `None` while your microphone is there, and while the call is on its
+/// way, which the button leaves to the voice bar.
+pub(crate) fn no_microphone(call: CallState, microphone: MicrophoneState) -> Option<&'static str> {
+    match (call, microphone) {
+        (CallState::NoDevices, _) => Some("Your microphone is unavailable."),
+        (CallState::Unavailable, _) => Some("This server has no voice service."),
+        (CallState::Connected, MicrophoneState::GettingBack) => {
+            Some("Your microphone is coming back.")
+        }
+        (CallState::Connected, MicrophoneState::Lost) => {
+            Some("Your microphone dropped out of the call.")
+        }
+        (CallState::Connected, MicrophoneState::NotAllowed) => {
+            Some("You can't speak here right now.")
+        }
+        (CallState::Connected, MicrophoneState::InTheCall)
+        | (CallState::Idle | CallState::Connecting | CallState::Reconnecting, _) => None,
+    }
+}
+
 /// A channel named in running text: `#name` for a text channel, the bare name for a
 /// voice channel, whose speaker icon stands in for the hash everywhere else.
 pub(crate) fn prose_name(ch: &ChannelSummary) -> String {

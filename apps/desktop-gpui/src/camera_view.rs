@@ -28,7 +28,6 @@ use crate::stage::TileSize;
 use crate::theme::Theme;
 use crate::ui::focus::reachable;
 use crate::ui::icon_button::icon_button;
-use crate::voice::mute_mark;
 use crate::watching::{Drawn, your_preview};
 
 #[cfg(test)]
@@ -362,7 +361,7 @@ impl Shell {
                 .child(self.render_avatar(&person, WAITING_FACE.min(height * 0.5), cx))
                 .into_any_element(),
         };
-        let mark = mute_mark(state);
+        let mark = self.mark_in_call(state);
         let mark_ink = match user == self.client.user_id() {
             true => c.danger,
             false => c.muted,

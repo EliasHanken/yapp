@@ -3,7 +3,6 @@
 
 use gpui::{App, Context, Window};
 use yapp_client_core::Appearance;
-use yapp_client_core::call::CallState;
 use yapp_client_core::composer::sources::Builtin;
 use yapp_domain::{Standing, WorkspaceId};
 
@@ -69,12 +68,7 @@ impl Shell {
 
     /// Share your screen or stop, as the call's own button would now.
     pub(crate) fn share_or_stop(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let action = crate::share::share_button(
-            self.client.call_state() == CallState::Connected,
-            &self.client.screen_share(),
-            &self.client.share_support().picking,
-        );
-        if let Some(action) = action {
+        if let Some(action) = crate::share::share_action(&self.client) {
             self.press_share(action, window, cx);
         }
     }

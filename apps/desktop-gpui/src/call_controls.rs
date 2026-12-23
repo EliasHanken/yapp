@@ -5,21 +5,21 @@
 
 use gpui::{
     AnyElement, Context, Div, InteractiveElement as _, IntoElement as _, ParentElement as _, Role,
-    Stateful, StatefulInteractiveElement as _, Styled as _, actions, div,
+    SharedString, Stateful, StatefulInteractiveElement as _, Styled as _, actions, div,
     prelude::FluentBuilder as _, px,
 };
-use yapp_client_core::call::CallState;
 use yapp_domain::{ChannelId, ChannelUse};
+use yapp_protocol::http::VoiceStateDto;
 
-use crate::call_button;
+use crate::call_button::{self, CallButton, MicrophonePress, Unheard, press_microphone};
 use crate::icons::Icon;
-use crate::share::share_button;
+use crate::share::share_action;
 use crate::shell::Shell;
 use crate::stage::{StageMode, join_label};
 use crate::theme::Theme;
 use crate::ui::button::{danger_button, primary_button};
 use crate::ui::icon_button::IconButton;
-use crate::voice::microphone_line;
+use crate::voice::{mute_mark, no_microphone};
 
 actions!(
     yapp_call,
@@ -38,26 +38,26 @@ impl Shell {
             return;
         };
         let client = self.client.clone();
-        // Deafened, nobody hears you either: a press then gives you both back, and doesn't
-        // change a mute you can't see.
         let choice = client.voice_choice();
-        let mute = !(choice.self_mute || choice.self_deaf);
-        if !mute && let Some(held) = client.microphone_held_back() {
-            let line = match crate::voice_host::held_back(held) {
-                Some((why, how_long)) => format!("{why}. {how_long}"),
-                None => (self.rules_before_speaking(call))
-                    .unwrap_or_else(|| "Unmuting won't work for now.".into()),
-            };
-            self.show_toast(line, None, cx);
-            return;
-        }
-        if let Some(later) = self.unmuted_for_later().filter(|_| !mute) {
-            self.show_toast(later, None, cx);
+        let press = press_microphone(choice, self.unheard_because().is_some());
+        let says = match press {
+            MicrophonePress::Nothing => Some(self.why_still_muted(call)),
+            MicrophonePress::Unmute | MicrophonePress::UnmuteAndHear => {
+                self.unmuted_for_later().map(Into::into)
+            }
+            MicrophonePress::Mute | MicrophonePress::HearMuted => None,
+        };
+        if let Some(says) = says {
+            self.show_toast(says, None, cx);
         }
         let job = async move {
-            match choice.self_deaf {
-                true => client.unmute_and_undeafen().await,
-                false => client.set_self_mute(mute).await,
+            match press {
+                MicrophonePress::Mute => client.set_self_mute(true).await,
+                MicrophonePress::Unmute => client.set_self_mute(false).await,
+                // Both back, whatever your mute was: you can't see it while deafened.
+                MicrophonePress::UnmuteAndHear => client.unmute_and_undeafen().await,
+                MicrophonePress::HearMuted => client.undeafen_muted().await,
+                MicrophonePress::Nothing => Ok(()),
             }
         };
         self.voice_job(job, cx)
@@ -80,18 +80,55 @@ impl Shell {
         self.voice_job(async move { client.leave_voice().await }, cx)
     }
 
-    /// What keeps you unheard in the call on this device besides your own mute, in words.
-    fn unheard_because(&self) -> Option<String> {
+    /// What a press on your microphone is told while it can't unmute you in `call`.
+    fn why_still_muted(&self, call: ChannelId) -> SharedString {
+        let Some(held) = self.client.microphone_held_back() else {
+            return self.microphone_button().hint;
+        };
+        match crate::voice_host::held_back(held) {
+            Some((why, how_long)) => format!("{why}. {how_long}").into(),
+            None => (self.rules_before_speaking(call))
+                .unwrap_or_else(|| "Unmuting won't work for now.".into())
+                .into(),
+        }
+    }
+
+    /// What keeps you unheard in the call on this device besides your own mute and deafen.
+    pub(crate) fn unheard_because(&self) -> Option<Unheard> {
         self.client.voice_here()?;
         if let Some(held) = self.client.microphone_held_back() {
-            return Some(match crate::voice_host::held_back(held) {
+            let why = match crate::voice_host::held_back(held) {
                 Some((why, how_long)) => format!("{why}. {how_long}"),
-                None => "You can't speak here yet".to_owned(),
+                None => "You can't speak here yet.".to_owned(),
+            };
+            return Some(Unheard {
+                why,
+                mutes_you: true,
             });
         }
-        let microphone = self.client.microphone_state();
-        let line = microphone_line(true, self.client.call_state(), microphone)?;
-        Some(line.detail.unwrap_or(line.heading))
+        let why = no_microphone(self.client.call_state(), self.client.microphone_state())?;
+        Some(Unheard {
+            why: why.to_owned(),
+            mutes_you: false,
+        })
+    }
+
+    /// The mark on someone's tile: deafened or muted. On yours also when nobody hears you for
+    /// another reason, as on your microphone's button.
+    pub(crate) fn mark_in_call(&self, state: &VoiceStateDto) -> Option<Icon> {
+        let yours = state.user_id == self.client.user_id();
+        let unheard = || (yours && self.unheard_because().is_some()).then_some(Icon::Muted);
+        mute_mark(state).or_else(unheard)
+    }
+
+    fn microphone_button(&self) -> CallButton {
+        call_button::microphone(self.client.voice_choice(), self.unheard_because().as_ref())
+    }
+
+    fn headphones_button(&self) -> CallButton {
+        let choice = self.client.voice_choice();
+        let heard = !choice.self_mute && self.unheard_because().is_none();
+        call_button::headphones(choice.self_deaf, heard)
     }
 
     /// The mute and deafen buttons, with their shortcuts, for the dock and the voice bar
@@ -102,12 +139,11 @@ impl Shell {
         cx: &mut Context<Self>,
     ) -> [Stateful<Div>; 2] {
         let t = self.theme;
-        let choice = self.client.voice_choice();
         [
-            call_button::microphone(choice, self.unheard_because())
+            self.microphone_button()
                 .build((place, 0usize), Some(crate::keys::MUTE.shown()), &t)
                 .on_click(cx.listener(|this, _, _, cx| this.toggle_microphone(cx))),
-            call_button::headphones(choice.self_deaf)
+            self.headphones_button()
                 .build((place, 1usize), Some(crate::keys::DEAFEN.shown()), &t)
                 .on_click(cx.listener(|this, _, _, cx| this.toggle_deafen(cx))),
         ]
@@ -119,14 +155,8 @@ impl Shell {
         id: &'static str,
         cx: &mut Context<Self>,
     ) -> Option<Stateful<Div>> {
-        let share = self.client.screen_share();
-        let action = share_button(
-            self.client.call_state() == CallState::Connected
-                && self.client.may_here(ChannelUse::Share),
-            &share,
-            &self.client.share_support().picking,
-        )?;
-        let button = call_button::screen(&share).build(id, None, &self.theme);
+        let action = share_action(&self.client)?;
+        let button = call_button::screen(&self.client.screen_share()).build(id, None, &self.theme);
         Some(
             button.on_click(
                 cx.listener(move |this, _, window, cx| this.press_share(action, window, cx)),

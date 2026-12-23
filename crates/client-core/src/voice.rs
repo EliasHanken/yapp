@@ -321,6 +321,16 @@ impl ClientHandle {
         .await
     }
 
+    /// Hear the call again with your microphone muted, both in one, for when nobody would
+    /// hear you anyway: it then takes a press of its own to be heard.
+    pub async fn undeafen_muted(&self) -> Result<(), ClientError> {
+        self.change_choice(|_| VoiceChoice {
+            self_mute: true,
+            self_deaf: false,
+        })
+        .await
+    }
+
     /// Change your choice (the latest one made), and tell the server if you hold a
     /// seat. Going quieter (muting, deafening) acts on the call at once and stays even
     /// if the server can't be told ([`Self::voice_out_of_step`] says so); going louder
