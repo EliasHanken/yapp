@@ -12,8 +12,8 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
-use yapp_domain::{ChannelId, SoundId, UserId, WorkspaceId};
-use yapp_protocol::http::{ChannelMedium, ListWorkspacesResponse};
+use yapp_domain::{ChannelId, ChannelMedium, SoundId, UserId, WorkspaceId};
+use yapp_protocol::http::ListWorkspacesResponse;
 use yapp_protocol::soundboard::{MAX_BYTES, PlaySoundRequest, SoundDto};
 
 use crate::call::{SoundToPlay, StopSound};
