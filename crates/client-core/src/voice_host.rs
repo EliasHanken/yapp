@@ -42,6 +42,11 @@ impl HeldBack {
         })
     }
 
+    /// Whether it holds back what else you'd share too, and not your microphone alone.
+    pub(crate) fn holds_back_all(&self) -> bool {
+        self.by != HeldBackBy::Mute
+    }
+
     /// What unmuting says meanwhile.
     pub(crate) fn refusal(&self) -> ClientError {
         let why = match self.by {

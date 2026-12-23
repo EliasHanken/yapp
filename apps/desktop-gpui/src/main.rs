@@ -169,6 +169,7 @@ mod tabbing;
 mod terminal_door;
 mod terminal_grid;
 mod terminal_screen;
+mod terminal_start;
 mod terminals;
 mod text_input;
 mod text_layout;
@@ -319,6 +320,7 @@ fn main() {
         if let bridge::Source::Live { config } = &source {
             terminal_door::open(config.data_dir.clone(), cx);
         }
+        terminal_start::install(cx);
         let (display_id, bounds) = lifecycle::placement(size(px(1200.0), px(800.0)), cx);
         let opening = cx.open_window(
             WindowOptions {

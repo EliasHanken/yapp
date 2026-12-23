@@ -104,6 +104,7 @@ pub(crate) enum ModalKind {
     Pins,
     ChannelEditor,
     SharePicker,
+    StartTerminal,
     Camera,
     Forward,
     Report,
@@ -1018,6 +1019,7 @@ impl Shell {
                 self.forget_unwatched_videos(cx);
                 self.forget_unwatched_terminals();
                 self.camera_dialog_follows_call(cx);
+                self.terminal_dialog_follows_call(cx);
             }
             Some(ClientEvent::VoiceDisconnected { by, channel_id }) => {
                 self.tell_of_disconnect(by, channel_id, cx);
@@ -1077,6 +1079,7 @@ impl Shell {
             // Who watches is read while rendering; one that stopped by itself says why.
             Some(ClientEvent::TerminalChanged) => {
                 self.your_terminal_changed();
+                self.terminal_dialog_follows_call(cx);
                 // About's "Restart to update" waits for it to end.
                 self.redraw_modal(cx);
             }
@@ -1140,6 +1143,7 @@ impl Shell {
                     self.your_camera.changed(self.client.camera());
                     self.your_terminal_changed();
                     self.camera_dialog_follows_call(cx);
+                    self.terminal_dialog_follows_call(cx);
                     self.forget_unwatched_videos(cx);
                     self.forget_unwatched_terminals();
                 }
@@ -2075,6 +2079,7 @@ impl Shell {
             Command::Reminders => self.open_reminders(window, cx),
             Command::Details => self.toggle_details(cx),
             Command::ShareScreen | Command::StopSharing => self.share_or_stop(window, cx),
+            Command::ShareTerminal => self.start_terminal(window, cx),
             Command::Status(presence) => self.set_presence(presence, cx),
             Command::StatusSentence => self.open_status_editor(window, cx),
             Command::Theme(choice) => self.set_theme_to(choice, cx),
