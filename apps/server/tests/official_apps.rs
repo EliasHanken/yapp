@@ -893,8 +893,7 @@ async fn a_game_night_goes_on_through_a_restart_and_pings_nobody(pool: PgPool) {
     assert_eq!(mark(&c, won).await, duel);
 
     let month = "'s scores in this channel: 1 person so far.";
-    c.interact(&alice, &command("scores")).await;
-    c.until(async || {
+    c.interact_until_there(&alice, &command("scores"), async || {
         let page = c.page().await;
         page.iter().any(|(_, b)| b.ends_with(month)).then_some(())
     })
@@ -940,12 +939,23 @@ impl Ctx {
     /// The same, again each time the bot was too late (it isn't back yet), until a message
     /// starts with `text`.
     async fn interact_until(&self, token: &str, body: &Value, text: &str) -> MessageId {
+        self.interact_until_there(token, body, async || self.said(text).await)
+            .await
+    }
+
+    /// The same, until `look` finds something.
+    async fn interact_until_there<T>(
+        &self,
+        token: &str,
+        body: &Value,
+        look: impl AsyncFn() -> Option<T>,
+    ) -> T {
         for _ in 0..8 {
             self.interact(token, body).await;
             // What the bot has to answer, and a card's turn after it.
             for _ in 0..40 {
                 tokio::time::sleep(Duration::from_millis(150)).await;
-                if let Some(found) = self.said(text).await {
+                if let Some(found) = look().await {
                     return found;
                 }
             }
