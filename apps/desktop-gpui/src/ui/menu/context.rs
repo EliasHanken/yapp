@@ -65,6 +65,8 @@ pub struct ContextMenu<T> {
     /// Where a menu from the button or the keys was last drawn (under its row's right
     /// end), for what an action opens beside it.
     drawn_at: Rc<Cell<Option<Point<Pixels>>>>,
+    /// Drawn since [`Self::to_be_drawn`].
+    drawn: Rc<Cell<bool>>,
 }
 
 impl<T: PartialEq + 'static> ContextMenu<T> {
@@ -74,6 +76,7 @@ impl<T: PartialEq + 'static> ContextMenu<T> {
             toggle: PopoverToggle::default(),
             keys: MenuState::new(cx),
             drawn_at: Rc::default(),
+            drawn: Rc::default(),
         }
     }
 
@@ -184,6 +187,7 @@ impl<T: PartialEq + 'static> ContextMenu<T> {
         window: &mut Window,
         cx: &mut App,
     ) {
+        self.drawn.set(true);
         self.open = Some(Open {
             target,
             from,
@@ -216,6 +220,24 @@ impl<T: PartialEq + 'static> ContextMenu<T> {
             Some(focus) => window.focus(&focus, cx),
             None => window.blur(cx),
         }
+    }
+
+    /// Call before a draw: whether it's open, so to be in that draw
+    /// ([`Self::close_unseen`]).
+    pub fn to_be_drawn(&self) -> bool {
+        self.drawn.set(false);
+        self.toggle.is_open()
+    }
+
+    /// Call after that draw: an open menu that wasn't in it (its row scrolled out of
+    /// sight) closes, or it would keep the keys unseen. Whether it did.
+    pub fn close_unseen(&mut self, window: &mut Window, cx: &mut App) -> bool {
+        let unseen = self.toggle.is_open() && !self.drawn.get();
+        if unseen {
+            self.dismiss();
+            self.settle(window, cx);
+        }
+        unseen
     }
 
     /// Close it, giving the keys back where they were if it was showing; what it was
@@ -290,7 +312,7 @@ impl<T: PartialEq + 'static> ContextMenu<T> {
             Opener::Pointer(at) => (Anchor::TopLeft, point(px(0.0), px(0.0)), Some(at)),
             Opener::Button | Opener::Keys => (under, point(px(0.0), px(4.0)), None),
         };
-        let drawn_at = self.drawn_at.clone();
+        let (drawn_at, drawn) = (self.drawn_at.clone(), self.drawn.clone());
         Some(
             match edge {
                 Edge::Left => div().left_0(),
@@ -299,7 +321,10 @@ impl<T: PartialEq + 'static> ContextMenu<T> {
             .absolute()
             .top_full()
             .child(canvas(
-                move |bounds, _, _| drawn_at.set(Some(bounds.origin)),
+                move |bounds, _, _| {
+                    drawn_at.set(Some(bounds.origin));
+                    drawn.set(true);
+                },
                 |_, _, _, _| {},
             ))
             .child(floating(built, anchor, offset, at))
