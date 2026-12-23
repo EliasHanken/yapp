@@ -528,6 +528,50 @@ async fn whoever_may_speak_there_now_may_play(pool: PgPool) {
 }
 
 #[sqlx::test(migrations = "./migrations")]
+async fn whoever_is_kept_out_of_the_room_neither_plays_nor_hears_there(pool: PgPool) {
+    let mut p = Party::with(pool, often()).await;
+    let c = &p.c;
+    let bob = c.s.bob;
+    c.plays(&p.bob, p.horn.id).await;
+    assert_eq!(told(&mut p.bobs).await, (p.lounge, bob, p.horn.id));
+    assert_eq!(told(&mut p.alices).await, (p.lounge, bob, p.horn.id));
+    its_over().await;
+
+    let ban = c
+        .http
+        .put(c.url(&format!("/v1/channels/{}/bans/{bob}", p.lounge)))
+        .header("yapp-features", "channel.bans.v1")
+        .bearer_auth(&p.alice)
+        .json(&json!({ "reason": "noise" }));
+    assert_eq!(ban.send().await.unwrap().status(), StatusCode::NO_CONTENT);
+    let r = c.play(&p.bob, p.horn.id).await;
+    assert_eq!(r.status(), StatusCode::NOT_FOUND);
+    c.plays(&p.alice, p.horn.id).await;
+    assert_eq!(
+        told(&mut p.alices).await.1,
+        c.s.alice,
+        "not bob's before it"
+    );
+    not_told(&mut p.bobs, "bob is kept out").await;
+}
+
+/// The ban as it is a moment before the call hears of it: stored, and bob still seated.
+#[sqlx::test(migrations = "./migrations")]
+async fn a_press_goes_by_the_ban_and_not_by_the_seat(pool: PgPool) {
+    let mut p = Party::with(pool, often()).await;
+    let c = &p.c;
+    sqlx::query("INSERT INTO channel_bans (channel_id, user_id, reason) VALUES ($1, $2, '')")
+        .bind(p.lounge.as_uuid())
+        .bind(c.s.bob.as_uuid())
+        .execute(&c.pool)
+        .await
+        .unwrap();
+    let r = c.play(&p.bob, p.horn.id).await;
+    assert_eq!(r.status(), StatusCode::NOT_FOUND);
+    not_told(&mut p.alices, "bob is kept out").await;
+}
+
+#[sqlx::test(migrations = "./migrations")]
 async fn a_block_keeps_sounds_apart_both_ways(pool: PgPool) {
     let mut p = Party::with(pool, often()).await;
     let c = &p.c;

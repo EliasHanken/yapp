@@ -253,9 +253,11 @@ pub(crate) fn played(sh: &Arc<Shared>, room: ChannelId, by: UserId, sound: Sound
     });
 }
 
-/// Whether you want to hear what `by` plays in `room`, and are there to.
+/// Whether you want to hear what `by` plays in `room`, and you both are there.
 fn wanted(sh: &Shared, prefs: &SoundboardPrefs, room: ChannelId, by: UserId) -> bool {
     sh.voice.here() == Some(room)
+        // Whoever left, or was put out or kept out, isn't heard there any more.
+        && !sh.voice.elsewhere(by, room)
         && !crate::call::deafened(sh)
         && prefs.plays(by)
         // Whoever you muted for yourself is unheard altogether.

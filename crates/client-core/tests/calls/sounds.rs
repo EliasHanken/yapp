@@ -229,6 +229,11 @@ async fn what_you_dont_want_to_hear_stops_and_the_next_doesnt_start(pool: PgPool
     p.alice.unblock(bob).await.unwrap();
 
     let playing = p.hears_the_horn().await;
+    p.bob.leave_voice().await.unwrap();
+    assert!(stops(&playing).await, "bob left");
+    p.bob.join_voice(p.lounge).await.unwrap();
+
+    let playing = p.hears_the_horn().await;
     p.alice.leave_voice().await.unwrap();
     assert!(stops(&playing).await, "you left");
     p.doesnt_hear_the_horn("you left").await;
