@@ -263,8 +263,8 @@ impl Shell {
         can_delete(row, self.client.user_id(), self.standing_here(), author)
     }
 
-    /// Fetch the roles in `channel`'s workspace, if you may delete others' messages
-    /// there and they aren't here already.
+    /// Fetch the roles in `channel`'s workspace, if you may delete others' messages there
+    /// or change their events, and they aren't here already.
     pub(crate) fn load_member_roles(&mut self, channel: ChannelId, cx: &mut Context<Self>) {
         let Some(workspace) = self
             .workspaces
@@ -274,7 +274,7 @@ impl Shell {
             return;
         };
         let (ws, standing) = (workspace.id, workspace.standing);
-        if standing.may(Power::DeleteOthersMessages)
+        if (standing.may(Power::DeleteOthersMessages) || standing.may(Power::ManageEvents))
             && !self.fixture
             && let Some(ask) = self.member_roles.ask_all(ws)
         {
@@ -346,6 +346,7 @@ impl Shell {
             let _ = this.update(cx, |this, cx| {
                 if this.member_roles.arrived(&ask, answer) {
                     this.refresh_card_roles(cx);
+                    this.tell_whats_allowed(cx);
                     cx.notify();
                 }
             });

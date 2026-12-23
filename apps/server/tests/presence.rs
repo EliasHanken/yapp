@@ -228,6 +228,7 @@ fn an_older_status_never_replaces_a_newer_one() {
             wants_voice_host: false,
             wants_terminals: false,
             wants_passkeys: false,
+            wants_events: false,
         });
         rx
     };

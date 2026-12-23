@@ -14,6 +14,7 @@ mod calls;
 mod camera;
 mod channel_access;
 mod channel_bans;
+mod channel_events;
 mod crash_reports;
 mod custom_emoji;
 mod developer;

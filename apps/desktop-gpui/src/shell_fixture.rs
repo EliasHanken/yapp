@@ -170,6 +170,7 @@ pub(crate) fn workspace(name: &str, role: Role, channels: &[&str]) -> WorkspaceD
         rules_pending: false,
         everyone_moves: false,
         may_start_rooms: false,
+        may_make_events: false,
         link_cards_off: false,
         kept_out: Vec::new(),
         tone: Default::default(),
@@ -207,6 +208,7 @@ pub(crate) fn message(channel: ChannelId, n: i64, author: &UserDto, body: &str) 
         thread_seq: None,
         thread: None,
         poll: None,
+        event: None,
         silent: false,
         link_cards: None,
     }

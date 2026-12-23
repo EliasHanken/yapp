@@ -193,6 +193,12 @@ impl From<PutError> for AppError {
     }
 }
 
+impl From<yapp_domain::EventError> for AppError {
+    fn from(e: yapp_domain::EventError) -> Self {
+        AppError::InvalidRequest(e.to_string())
+    }
+}
+
 impl From<sqlx::Error> for AppError {
     fn from(e: sqlx::Error) -> Self {
         AppError::Internal(e.into())

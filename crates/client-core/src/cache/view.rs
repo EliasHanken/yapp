@@ -27,7 +27,7 @@ macro_rules! select_rows {
          q.attachments, m.channel_id, m.gif, q.gif IS NOT NULL, m.call, \
          m.thread_root, m.thread_seq, t.reply_count, t.last_reply_at_ms, t.repliers, \
          m.components, m.poll, m.silent, coalesce(u.bot, 0), coalesce(qu.bot, 0), m.deleted, \
-         m.forwarded, m.link_cards \
+         m.forwarded, m.link_cards, m.event \
          FROM messages m \
          LEFT JOIN users u ON u.id = m.author_id \
          LEFT JOIN messages q ON q.id = m.reply_to \
@@ -86,6 +86,9 @@ pub struct MessageView {
     /// A poll (#161), as held: its question is `body`. Show it through
     /// `ClientHandle::poll_shown`, which adds a vote of yours on its way.
     pub poll: Option<yapp_protocol::polls::PollDto>,
+    /// An event (`events.v1`), as held. Show it through `ClientHandle::event_shown`,
+    /// which knows more of what's coming.
+    pub event: Option<yapp_protocol::channel_events::EventDto>,
     /// The cards of its links, in their order, where the server has them and the
     /// workspace lets them show (`ClientHandle::link_cards_show_in`).
     pub link_cards: Vec<yapp_protocol::link_cards::LinkCardDto>,
@@ -297,6 +300,7 @@ pub(super) fn map_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<MessageView> {
         thread: map_thread(r)?,
         components: super::components_from(r.get(33)?),
         poll: super::polls::poll_from(r.get(34)?),
+        event: super::channel_events::event_from(r.get(41)?),
         silent: r.get(35)?,
         deleted: r.get(38)?,
         forwarded: super::forwarded_from(r.get(39)?),

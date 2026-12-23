@@ -17,11 +17,11 @@ use yapp_protocol::http::{
     ListWorkspacesResponse, PostMessageRequest, SetActivityRequest, UserDto,
 };
 use yapp_protocol::version::{
-    APPS_DEV, CHANNEL_BANS, CRASH_REPORTS, DM_REQUESTS, FILES_AND_LINKS, FORUM, FORWARD, FRIENDS,
-    INBOX, LINK_CARDS, MCP, MODERATION, MUTE_TIMED, OFFICIAL_APPS, PASSKEYS, PROFILE_EXTRAS,
-    PROTOCOL_VERSION, READ_UNREAD, REMINDERS, ROLES, ROOMS, TERMINAL, THREADS, THREADS_ALSO,
-    THREADS_FOLLOW, TONE, TWO_FACTOR, VOICE_HOST, VOICE_MESSAGES, VOICE_PING, WAVES, WEBHOOKS,
-    WELCOME, app_features,
+    APPS_DEV, CHANNEL_BANS, CRASH_REPORTS, DM_REQUESTS, EVENTS, FILES_AND_LINKS, FORUM, FORWARD,
+    FRIENDS, INBOX, LINK_CARDS, MCP, MODERATION, MUTE_TIMED, OFFICIAL_APPS, PASSKEYS,
+    PROFILE_EXTRAS, PROTOCOL_VERSION, READ_UNREAD, REMINDERS, ROLES, ROOMS, TERMINAL, THREADS,
+    THREADS_ALSO, THREADS_FOLLOW, TONE, TWO_FACTOR, VOICE_HOST, VOICE_MESSAGES, VOICE_PING, WAVES,
+    WEBHOOKS, WELCOME, app_features,
 };
 
 use crate::api::{Api, ApiError, Page};
@@ -198,6 +198,8 @@ pub(crate) struct Shared {
     pub(crate) interactions: crate::interactions::Interactions,
     /// Your votes on their way (#161), shown before the server answers.
     pub(crate) polls: crate::polls::Pending,
+    /// What's coming in the channels you read.
+    pub(crate) channel_events: crate::channel_events::ChannelEvents,
     /// Keeps an older workspace list from replacing a newer one.
     pub(crate) directory_order: crate::directory::FetchOrder,
     pub(crate) backlog: crate::backlog::Backlog,
@@ -315,6 +317,7 @@ impl Shared {
         self.link_cards.take_directory(&dir);
         self.kept_out.take_directory(&dir);
         self.access.take_directory(&dir);
+        self.take_events_directory(&dir);
         let ahead = self
             .cache
             .upsert_directory(dir.workspaces, dir.direct)
@@ -711,6 +714,8 @@ async fn handle_frame(sh: &Arc<Shared>, frame: ServerFrame, attempt: &mut u32) -
             } else {
                 sh.forget_reminders();
             }
+            // Nor did what's coming, or your answers to it.
+            crate::channel_events::connected(sh, ready.features.iter().any(|f| f == EVENTS));
             // Scheduled messages changed meanwhile weren't heard: fetch them.
             let scheduled_sh = sh.clone();
             tokio::spawn(async move {
@@ -733,6 +738,7 @@ async fn handle_frame(sh: &Arc<Shared>, frame: ServerFrame, attempt: &mut u32) -
         | ServerFrame::ThreadReply { message }
         | ServerFrame::ThreadReplyUpdated { message } => {
             sh.reminded_message_changed(&message);
+            crate::channel_events::message_came(sh, &message);
             if let Some(channel) = sh
                 .interactions
                 .outdated(message.id, std::time::Instant::now())
@@ -1015,6 +1021,13 @@ async fn handle_frame(sh: &Arc<Shared>, frame: ServerFrame, attempt: &mut u32) -
         // (`SERVER_ONLY_FEATURES`, until fast voice slice 7b), so a server never sends
         // these; one that did is ignored, and the call stays on the relay.
         ServerFrame::CallDirect { .. } | ServerFrame::CallSignal { .. } => {}
+        ServerFrame::EventChanged(change) => {
+            if let Err(e) = crate::channel_events::changed(sh, *change).await {
+                tracing::warn!(error = %e, "storing who's going to an event failed");
+                return Some(Outcome::Retry);
+            }
+        }
+        ServerFrame::EventsChanged => crate::channel_events::read_again(sh),
         ServerFrame::PasskeysChanged => crate::passkeys::changed(sh),
         ServerFrame::InboxChanged => sh.inbox.want_read(),
         // Before the seat's own word: until the app has said who moved you, your

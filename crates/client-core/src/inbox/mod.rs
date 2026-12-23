@@ -290,7 +290,7 @@ impl ClientHandle {
     }
 
     /// Finish the row `key` in the way its kind is finished: a mention or reply is done,
-    /// a due reminder cleared, a conversation or thread read, a reports row hidden on
+    /// a due reminder cleared, an event's put away, a conversation or thread read, a reports row hidden on
     /// this device until a new report comes. Clearing a reminder needs a connection
     /// ([`InboxRow::done_needs_connection`]); the rest works offline. Requests are
     /// answered, not finished: they're refused here. The list shows it when this returns.
@@ -313,6 +313,14 @@ impl ClientHandle {
                 let message = &reminder.message;
                 self.clear_reminder(message.channel_id, message.id).await?;
                 self.shared.look_at_inbox(Look::reminders());
+                if let Some(item) = item {
+                    self.set_inbox_done(&[item.message.id], true).await?;
+                }
+                Ok(None)
+            }
+            InboxAbout::Event { event, item } => {
+                self.put_event_reminder_away(event).await?;
+                self.shared.look_at_inbox(Look::events());
                 if let Some(item) = item {
                     self.set_inbox_done(&[item.message.id], true).await?;
                 }

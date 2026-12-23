@@ -242,14 +242,16 @@ async fn sections_are_held_as_last_listed_and_stay_folded() {
     cache.upsert_directory(vec![], vec![]).await.unwrap();
 }
 
-/// From before roles (35), and from before sections (36), which keeps where you stand.
+/// From before roles (35), and from before sections (37), which keeps where you stand.
 #[tokio::test]
 async fn an_older_cache_gains_sections_and_knows_when_you_were_last_there() {
     let before_sections = "DROP TABLE section_channels; DROP TABLE channel_sections;
-         DROP TABLE channel_opened; PRAGMA user_version = 36;";
-    let before_roles = "ALTER TABLE workspaces DROP COLUMN standing; PRAGMA user_version = 35;";
+         DROP TABLE channel_opened; PRAGMA user_version = 37;";
+    let before_roles = "ALTER TABLE messages DROP COLUMN event;
+         ALTER TABLE messages DROP COLUMN event_rev;
+         ALTER TABLE workspaces DROP COLUMN standing; PRAGMA user_version = 35;";
     for (version, older) in [
-        (36, before_sections.to_owned()),
+        (37, before_sections.to_owned()),
         (35, format!("{before_sections} {before_roles}")),
     ] {
         let mut held = Held::new();
@@ -271,7 +273,7 @@ async fn an_older_cache_gains_sections_and_knows_when_you_were_last_there() {
             let me = cache.workspaces(UserId::new(), "me").unwrap()[0].standing;
             me.may(Power::ManageChannels)
         };
-        assert_eq!(arranges(&cache), version == 36, "from {version}");
+        assert_eq!(arranges(&cache), version == 37, "from {version}");
         let opened: i64 = rusqlite::Connection::open(&path)
             .unwrap()
             .query_row("SELECT count(*) FROM channel_opened", [], |r| r.get(0))

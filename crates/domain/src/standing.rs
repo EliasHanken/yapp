@@ -173,7 +173,7 @@ impl Standing {
     pub fn may_on(&self, power: Power, target: Option<Level>) -> bool {
         self.may(power)
             && (!power.acts_on_someone() || self.level.outranks(target))
-            && (!power.acts_in_voice() || self.level.reaches_in_voice(target))
+            && (!power.acts_on_equals() || self.level.reaches_in_voice(target))
     }
 
     /// Whether they have everything a role with `switches` turns on, as giving, taking or

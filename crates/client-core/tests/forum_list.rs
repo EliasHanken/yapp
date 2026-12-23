@@ -66,6 +66,7 @@ fn post(forum: ChannelId, n: i64, author: &UserDto, title: &str) -> MessageDto {
         thread_seq: None,
         thread: None,
         poll: None,
+        event: None,
         silent: false,
         forwarded: None,
         link_cards: None,
@@ -117,6 +118,7 @@ async fn fixture() -> Fx {
                     access: Default::default(),
                 }],
                 may_start_rooms: false,
+                may_make_events: false,
                 link_cards_off: false,
                 kept_out: Vec::new(),
                 tone: Default::default(),
@@ -303,6 +305,8 @@ async fn migration_29_to_30_keeps_unsent_messages() {
              DROP TABLE forum_posts;
              ALTER TABLE messages DROP COLUMN post_title;
              DROP TABLE voice_played;
+             ALTER TABLE messages DROP COLUMN event;
+             ALTER TABLE messages DROP COLUMN event_rev;
              ALTER TABLE workspaces DROP COLUMN standing;
              DROP TABLE section_channels;
              DROP TABLE channel_sections;

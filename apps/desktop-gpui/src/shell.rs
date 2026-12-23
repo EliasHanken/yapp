@@ -115,6 +115,7 @@ pub(crate) enum ModalKind {
     KeepOut,
     KeptOut,
     SectionName,
+    EventForm,
 }
 
 /// A panel over the chat (search, account). Clicking outside or Escape closes it.
@@ -253,6 +254,8 @@ pub struct Shell {
     pub(crate) friends: Option<crate::friends::OpenFriends>,
     /// What needs you: its number, and the page over the main area (see `activity.rs`).
     pub(crate) activity: crate::activity::Activity,
+    /// What's coming: the page, and what the cards need (see `channel_events.rs`).
+    pub(crate) events: crate::channel_events::Events,
     /// Your friends and friend requests, as client-core last held them.
     pub(crate) friend_lists: yapp_protocol::friends::FriendsResponse,
     /// Whether friends show at all (see `friends::shown`).
@@ -645,6 +648,7 @@ impl Shell {
             requests: None,
             friends: None,
             activity: Default::default(),
+            events: crate::channel_events::Events::new(cx),
             friend_lists: crate::friends::no_lists(),
             friends_shown: false,
             friend_acting: HashSet::new(),
@@ -992,10 +996,11 @@ impl Shell {
             // going Do Not Disturb silences a ring.
             Some(ClientEvent::PresenceChanged) => self.sounds.status_changed(&self.client),
             // Whose messages are hidden is read while rendering. An open card shows less, or
-            // more, of someone.
+            // more, of someone, and an open Events page is given what to show.
             Some(ClientEvent::BlocksChanged) => {
                 self.card_may_have_changed(None, cx);
                 self.mind_what_is_heard(cx);
+                self.show_events(cx);
             }
             // The Members button's count is read while rendering; an open Members
             // panel fetches its reports again.
@@ -1010,6 +1015,10 @@ impl Shell {
             }
             Some(ClientEvent::RemindersChanged { newly_due, cleared }) => {
                 self.reminders_changed(&newly_due, &cleared, cx)
+            }
+            Some(ClientEvent::EventsChanged { newly_due, cleared }) => {
+                self.notify_events(&newly_due, &cleared, cx);
+                self.events_changed(cx)
             }
             // Settings › Account listens for it itself, while it's open.
             Some(ClientEvent::ExportChanged(_)) => {}
@@ -1136,6 +1145,7 @@ impl Shell {
                     self.follows_changed(cx);
                     self.activity_changed(cx);
                     self.card_may_have_changed(None, cx);
+                    self.events_changed(cx);
                 }
                 // Who can read a channel may have changed with it, and roles.
                 self.channel_members.forget();
@@ -1599,6 +1609,7 @@ impl Shell {
         self.retheme_requests(cx);
         self.retheme_friends(cx);
         self.retheme_activity(cx);
+        self.retheme_events(cx);
         self.retheme_terminals(cx);
         cx.notify();
     }
@@ -2119,6 +2130,7 @@ impl Shell {
             Command::Members => self.open_members(window, cx),
             Command::WelcomePage => self.open_welcome(window, cx),
             Command::Activity => self.open_activity(window, cx),
+            Command::Events => self.open_events(window, cx),
             Command::CatchUp => self.catch_up(window, cx),
             Command::Mentions => self.open_mentions(window, cx),
             Command::Saved => self.open_saved(window, cx),
@@ -2648,6 +2660,9 @@ impl Shell {
                     place("open-saved", Icon::Save, "Saved messages", "Saved messages")
                         .on_click(cx.listener(|this, _, window, cx| this.open_saved(window, cx))),
                 )
+            })
+            .when(self.offers_events(), |d| {
+                d.child(self.render_events_place(cx))
             })
             .when(self.offers_follows(), |d| {
                 let unread = self.followed.threads_with_unread();
@@ -3290,6 +3305,10 @@ impl Render for Shell {
                             .map(|d| {
                                 if let Some(page) = self.activity_page() {
                                     d.children(banner).child(page.clone())
+                                } else if let Some(page) = self.events_page() {
+                                    d.children(banner)
+                                        .children(self.render_back_bar(cx))
+                                        .child(page.clone())
                                 } else if let Some(end) = self.render_caught_up(cx) {
                                     d.children(banner).child(end)
                                 } else if let Some(open) = &self.requests {

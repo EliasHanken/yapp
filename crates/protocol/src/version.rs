@@ -197,6 +197,14 @@ pub const TERMINAL: &str = "terminal.v1";
 /// ([`crate::apps::BotSelfDto::features`]).
 pub const MESSAGE_CARDS: &str = "message_cards.v1";
 
+/// Events in channels ([`crate::channel_events`]): the routes under
+/// `/v1/channels/{id}/events`, `GET /v1/events`, `/v1/workspaces/{id}/event-settings`,
+/// `event` on messages, `may_make_events` on workspaces, the `event.changed` and
+/// `events.changed` frames, and three kinds of Activity. A server without it has none of
+/// these; an app without it is answered as on an unknown route, and shows an event's
+/// message as its text.
+pub const EVENTS: &str = "events.v1";
+
 /// Link cards ([`crate::link_cards`]): `link_cards` on `MessageDto`, the
 /// `link_card.changed` frame, and `link_cards_off` on `WorkspaceDto`. Listed only while
 /// the server makes them (an operator may run it with `--no-link-cards`); an app hides
@@ -302,6 +310,7 @@ pub const FEATURES: &[&str] = &[
     TERMINAL,
     PASSKEYS,
     ROLES,
+    EVENTS,
     SECTIONS,
     CHANNEL_ACCESS,
 ];

@@ -61,6 +61,7 @@ fn message() -> MessageDto {
         thread_seq: None,
         thread: None,
         poll: None,
+        event: None,
         silent: false,
         link_cards: None,
     }
@@ -180,6 +181,7 @@ fn golden_workspaces() {
                 rules_pending: false,
                 everyone_moves: false,
                 may_start_rooms: false,
+                may_make_events: false,
                 link_cards_off: false,
                 kept_out: Vec::new(),
                 tone: Default::default(),
@@ -809,6 +811,7 @@ fn workspace_management_types() {
                 rules_pending: false,
                 everyone_moves: false,
                 may_start_rooms: false,
+                may_make_events: false,
                 link_cards_off: false,
                 kept_out: Vec::new(),
                 tone: Default::default(),
@@ -830,6 +833,7 @@ fn workspace_management_types() {
             rules_pending: false,
             everyone_moves: false,
             may_start_rooms: false,
+            may_make_events: false,
             link_cards_off: false,
             kept_out: Vec::new(),
             tone: Default::default(),
@@ -2486,6 +2490,7 @@ fn poll_types() {
         &MessageDto {
             body: "Lunch on Friday?".into(),
             poll: Some(poll(Some(vec![pizza]))),
+            event: None,
             ..message()
         },
     );
@@ -2564,6 +2569,7 @@ fn an_app_from_before_polls_reads_the_question_as_text() {
         message: MessageDto {
             body: "Lunch on Friday?".into(),
             poll: Some(poll(None)),
+            event: None,
             ..message()
         },
     };
@@ -2822,6 +2828,7 @@ fn golden_inbox() {
         message: message(),
         kind: InboxKind::Mention,
         since: datetime!(2026-12-13 10:24:00 UTC),
+        event_at: None,
         seen: false,
         done_at: None,
     };
@@ -2958,6 +2965,7 @@ fn keep_the_peace_types() {
             rules_pending: false,
             everyone_moves: false,
             may_start_rooms: false,
+            may_make_events: false,
             link_cards_off: false,
             kept_out: Vec::new(),
             tone: Default::default(),
@@ -3172,6 +3180,7 @@ fn golden_welcome() {
             rules_pending: true,
             everyone_moves: false,
             may_start_rooms: false,
+            may_make_events: false,
             link_cards_off: false,
             kept_out: Vec::new(),
             tone: Default::default(),
@@ -4469,4 +4478,140 @@ fn golden_channel_access() {
     check("audit_action_channel_closed", &AuditAction::ChannelClosed);
     let open = r#"{ "from": 1, "everyone": true, "who": "all" }"#;
     assert!(serde_json::from_str::<SetChannelAccessRequest>(open).is_err());
+}
+
+#[test]
+fn golden_channel_events() {
+    use time::macros::{date, time};
+    use yapp_domain::{ChannelEventId, EventMakers, RemindBefore};
+    use yapp_protocol::channel_events::{
+        ChangeEventRequest, EventChange, EventDateDto, EventDay, EventDto, EventInput,
+        EventReminderDto, EventSettingsDto, EventTimeDto, GoingRequest, InterestRequest,
+        MyEventDto, NewEvent, UpdateEventSettingsRequest,
+    };
+    use yapp_protocol::inbox::InboxKind;
+
+    let starts = EventTimeDto {
+        day: date!(2027 - 01 - 08),
+        clock: time!(20:00),
+        zone: "Europe/London".into(),
+    };
+    let input = EventInput {
+        name: "Board games".into(),
+        text: "Bring snacks".into(),
+        starts: starts.clone(),
+        minutes: 120,
+        voice_channel: Some(ChannelId::from_uuid(uid(5))),
+    };
+    check(
+        "new_event",
+        &NewEvent {
+            client_message_id: ClientMessageId::from_uuid(uid(4)),
+            event: input.clone(),
+        },
+    );
+    check(
+        "change_event_request",
+        &ChangeEventRequest {
+            version: 3,
+            event: EventInput {
+                text: String::new(),
+                voice_channel: None,
+                ..input
+            },
+        },
+    );
+    let starts_at = datetime!(2027-01-08 20:00:00 UTC);
+    let event = EventDto {
+        id: ChannelEventId::from_uuid(uid(7)),
+        channel_id: ChannelId::from_uuid(uid(2)),
+        message_id: MessageId::from_uuid(uid(3)),
+        message_seq: Seq::try_from(12).unwrap(),
+        made_by: user(),
+        name: "Board games".into(),
+        text: "Bring snacks".into(),
+        starts,
+        minutes: 120,
+        in_voice: true,
+        cancelled: false,
+        dates: vec![EventDateDto {
+            day: date!(2027 - 01 - 08),
+            starts_at,
+            going_count: 1,
+            going: vec![user()],
+        }],
+        version: 3,
+        mine: Some(MyEventDto {
+            interested: true,
+            remind: RemindBefore::Hour,
+            going: vec![EventDay(date!(2027 - 01 - 08))],
+            asked_again: vec![EventDay(date!(2027 - 01 - 15))],
+            voice_channel: Some(ChannelId::from_uuid(uid(5))),
+            reminder: Some(EventReminderDto {
+                starts_at,
+                since: datetime!(2027-01-08 19:00:00 UTC),
+            }),
+        }),
+    };
+    check("channel_event_with_mine", &event);
+    check(
+        "frame_event_changed",
+        &ServerFrame::EventChanged(Box::new(EventChange {
+            channel_id: event.channel_id,
+            message_id: event.message_id,
+            rev: 9,
+            event: event.shared(),
+        })),
+    );
+    check("frame_events_changed", &ServerFrame::EventsChanged);
+    check(
+        "channel_event_settings",
+        &EventSettingsDto {
+            who: EventMakers::Moderators,
+        },
+    );
+    check(
+        "audit_actions_events",
+        &[
+            AuditAction::EventSettingsChanged,
+            AuditAction::EventChanged,
+            AuditAction::EventCancelled,
+        ],
+    );
+    check(
+        "inbox_kinds_events",
+        &[
+            InboxKind::EventMoved,
+            InboxKind::EventCancelled,
+            InboxKind::EventRemoved,
+        ],
+    );
+
+    // Asking is strict: a choice this server doesn't know isn't taken for another.
+    let interest = |remind: &str| {
+        serde_json::from_value::<InterestRequest>(
+            serde_json::json!({ "interested": true, "remind": remind }),
+        )
+    };
+    assert_eq!(interest("day").unwrap().remind, RemindBefore::Day);
+    assert!(interest("fortnight").is_err());
+    let going = GoingRequest {
+        going: true,
+        starts_at,
+    };
+    check("going_request", &going);
+    let left_out: InterestRequest = serde_json::from_str(r#"{"interested":false}"#).unwrap();
+    assert_eq!(left_out.remind, RemindBefore::TenMinutes);
+    assert!(serde_json::from_str::<GoingRequest>(r#"{"going":true,"day":"x"}"#).is_err());
+    assert!(serde_json::from_str::<UpdateEventSettingsRequest>(r#"{"who":"robots"}"#).is_err());
+    for clock in ["24:00", "8pm", "20:00:30"] {
+        let written = serde_json::json!({ "day": "2027-01-08", "clock": clock, "zone": "UTC" });
+        assert!(
+            serde_json::from_value::<EventTimeDto>(written).is_err(),
+            "{clock}"
+        );
+    }
+    assert_eq!(EventDay::parse("2027-02-30"), None);
+    let day = EventDay::parse("2027-01-08").unwrap();
+    assert_eq!(day.to_string(), "2027-01-08");
 }

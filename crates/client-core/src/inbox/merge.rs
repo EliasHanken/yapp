@@ -5,6 +5,7 @@ use std::sync::Arc;
 
 use time::OffsetDateTime;
 use yapp_domain::{ChannelId, MessageId, Seq, UserId, WorkspaceId};
+use yapp_protocol::channel_events::EventDto;
 use yapp_protocol::dm_requests::DmRequestDto;
 use yapp_protocol::friends::IncomingFriendRequestDto;
 use yapp_protocol::http::MessageDto;
@@ -13,6 +14,7 @@ use yapp_protocol::reminders::ReminderDto;
 
 use super::rows::{Inbox, InboxAbout, InboxPlace, InboxRow};
 use crate::cache::{DirectView, MessageView, ThreadNews, UnreadNews};
+use crate::channel_events::{blocked, is_over};
 
 /// Requests shown one by one; more are one row.
 const MAX_REQUEST_ROWS: usize = 3;
@@ -40,6 +42,8 @@ pub(super) struct Sources {
     /// The messages `threads` are under, as far as they're held.
     pub(super) roots: HashMap<MessageId, Arc<MessageView>>,
     pub(super) reminders: Vec<Arc<ReminderDto>>,
+    /// The events you were reminded of.
+    pub(super) events: Vec<Arc<EventDto>>,
     pub(super) message_requests: Vec<DmRequestDto>,
     pub(super) friend_requests: Vec<IncomingFriendRequestDto>,
     /// Workspaces with reports waiting for you that you didn't hide.
@@ -66,7 +70,13 @@ impl Conversation {
 /// reminder still waiting is away until that comes due.
 pub(super) fn merge(s: &Sources, reading_finishes: bool, now: OffsetDateTime) -> Inbox {
     let mut inbox = Inbox::default();
-    let reminded: HashSet<MessageId> = s.reminders.iter().map(|r| r.message.id).collect();
+    let mut reminded: HashSet<MessageId> = s.reminders.iter().map(|r| r.message.id).collect();
+    for row in s.event_rows(now) {
+        if let InboxAbout::Event { event, .. } = &row.about {
+            reminded.insert(event.message_id);
+        }
+        inbox.new.push(row);
+    }
     for item in s.items.values() {
         if !reminded.contains(&item.message.id) {
             s.item_row(item, reading_finishes, &mut inbox);
@@ -91,7 +101,13 @@ pub(super) fn merge(s: &Sources, reading_finishes: bool, now: OffsetDateTime) ->
 
 impl Sources {
     fn shown_item(&self, item: &InboxItemDto) -> bool {
-        item.kind != InboxKind::Unknown && self.shown_message(&item.message)
+        match item.kind {
+            InboxKind::Unknown => false,
+            // What became of an event you answered is told whoever made it, and once it's
+            // gone.
+            _ if item.event_at.is_some() => self.places.contains_key(&item.message.channel_id),
+            _ => self.shown_message(&item.message),
+        }
     }
 
     /// Whether a row may be about `m`: it's there, where you can read it, and not by
@@ -100,6 +116,39 @@ impl Sources {
         !m.deleted
             && !self.blocked.contains(&m.author.id)
             && self.places.contains_key(&m.channel_id)
+    }
+
+    /// The events about to start, or on. Whoever made one, you said you're coming.
+    fn event_rows(&self, now: OffsetDateTime) -> impl Iterator<Item = InboxRow> {
+        let on = move |e: &&Arc<EventDto>| !is_over(e, now);
+        (self.events.iter()).filter(on).filter_map(|event| {
+            let reminder = event.mine.as_ref()?.reminder?;
+            let place = self.places.get(&event.channel_id)?;
+            let item = self.items.get(&event.message_id);
+            Some(InboxRow {
+                about: InboxAbout::Event {
+                    event: blocked::told(event, self.blocked.contains(&event.made_by.id)),
+                    item: item
+                        .filter(|i| self.shown_item(i))
+                        .map(|i| self.told_item(i)),
+                },
+                place: Some(place.clone()),
+                at: Some(reminder.since),
+                count: 1,
+            })
+        })
+    }
+
+    /// `item` to show in a row: news of an event without the words of whoever made it, if
+    /// you blocked them.
+    fn told_item(&self, item: &Arc<InboxItemDto>) -> Arc<InboxItemDto> {
+        if item.event_at.is_none() || !self.blocked.contains(&item.message.author.id) {
+            return item.clone();
+        }
+        let mut told = InboxItemDto::clone(item);
+        told.message.body.clear();
+        told.message.event = None;
+        Arc::new(told)
     }
 
     /// `m` to show in a row, without the words of anyone you blocked: none of it if
@@ -122,7 +171,11 @@ impl Sources {
     /// Whether you've read up to `item`, here or on another device. In a channel this
     /// device's mark decides, as it may have moved back; the server's word is for a
     /// thread it knows no mark of.
+    /// News of an event came after its message, so having read that says nothing.
     pub(super) fn seen(&self, item: &InboxItemDto) -> bool {
+        if item.event_at.is_some() {
+            return false;
+        }
         let m = &item.message;
         let in_channel = (m.seq).is_some_and(|seq| {
             (self.channels_read.get(&m.channel_id)).is_some_and(|read| seq <= *read)
@@ -138,7 +191,7 @@ impl Sources {
             return;
         }
         let row = |count| InboxRow {
-            about: InboxAbout::Message(item.clone()),
+            about: InboxAbout::Message(self.told_item(item)),
             place: self.places.get(&item.message.channel_id).cloned(),
             at: Some(item.since),
             count,
@@ -432,6 +485,7 @@ mod tests {
             thread: None,
             components: Vec::new(),
             poll: None,
+            event: None,
             silent: false,
             deleted: false,
             forwarded: None,
@@ -577,6 +631,42 @@ mod tests {
         let shown = words(&f.merged()).unwrap();
         assert_eq!(shown.body, "Release plan");
         assert_eq!(shown.reply_to.as_ref().unwrap().held, None);
+    }
+
+    #[test]
+    fn your_plans_are_told_of_without_the_words_of_a_maker_you_blocked() {
+        use crate::channel_events::testing::an_event;
+        use yapp_protocol::channel_events::{EventReminderDto, MyEventDto};
+        let mut f = fixture();
+        let mut coming = an_event("Board games", 1);
+        (coming.channel_id, coming.made_by) = (f.channel, f.bob.clone());
+        coming.mine = Some(MyEventDto {
+            interested: true,
+            reminder: Some(EventReminderDto {
+                starts_at: coming.dates[0].starts_at,
+                since: at(60),
+            }),
+            ..MyEventDto::default()
+        });
+        f.s.events.push(Arc::new(coming));
+        let mut news = item(message(f.channel, &f.bob, 1));
+        news.message.body = "Chess, tomorrow".into();
+        (news.kind, news.event_at) = (InboxKind::EventMoved, Some(at(70)));
+        let news = f.add(news);
+        let said = |inbox: &Inbox| {
+            let of = |row: &InboxRow| match &row.about {
+                InboxAbout::Event { event, .. } => event.name.clone(),
+                InboxAbout::Message(item) => item.message.body.clone(),
+                other => panic!("{other:?}"),
+            };
+            let mut said: Vec<String> = inbox.new.iter().map(of).collect();
+            said.sort();
+            said
+        };
+        assert_eq!(said(&f.merged()), ["Board games", "Chess, tomorrow"]);
+        f.s.blocked.insert(f.bob.id);
+        assert_eq!(said(&f.merged()), ["", ""]);
+        assert!(f.merged().new.iter().any(|row| row.key() == news));
     }
 
     #[test]

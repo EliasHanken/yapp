@@ -36,6 +36,7 @@ mod catch_up;
 mod catching_up;
 mod channel_access;
 mod channel_editor;
+mod channel_events;
 mod channel_gone;
 mod channel_menu;
 mod channel_sections;
@@ -315,6 +316,7 @@ fn main() {
         quick_capture::bind_keys(cx);
         install_quick_capture(cx);
         activity::bind_keys(cx);
+        channel_events::bind_keys(cx);
         quitting::listen(cx);
         catch_up::bind_keys(cx);
         match bridge::data_dir() {

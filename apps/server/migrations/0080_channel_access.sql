@@ -31,7 +31,7 @@ CREATE TABLE channel_roles (
 CREATE INDEX channel_roles_role ON channel_roles (role_id);
 
 -- Changing it is audited, closing a channel under its own name: the list from
--- 0079_channel_sections.sql, plus two.
+-- 0079_channel_events.sql, plus two.
 ALTER TABLE audit_log DROP CONSTRAINT audit_log_action_check;
 ALTER TABLE audit_log ADD CONSTRAINT audit_log_action_check CHECK (action IN (
     'member_removed', 'member_banned', 'member_unbanned', 'role_changed', 'message_deleted',
@@ -50,5 +50,5 @@ ALTER TABLE audit_log ADD CONSTRAINT audit_log_action_check CHECK (action IN (
     'link_cards_enabled', 'link_cards_disabled', 'link_cards_hidden',
     'channel_ban_added', 'channel_ban_lifted',
     'role_created', 'role_edited', 'role_deleted', 'role_given', 'role_taken',
-    'section_created', 'section_renamed', 'section_deleted', 'channel_moved',
+    'event_settings_changed', 'event_changed', 'event_cancelled',
     'channel_access_changed', 'channel_closed'));

@@ -452,6 +452,16 @@ pub fn describe(entry: &AuditEntryDto) -> String {
         AuditAction::RoomSettingsChanged => {
             format!("{actor} set who makes voice rooms: {}", entry.detail)
         }
+        AuditAction::EventSettingsChanged => {
+            format!("{actor} set who makes events: {}", entry.detail)
+        }
+        // Events: the detail is where, never what they're called.
+        AuditAction::EventChanged => {
+            format!("{actor} changed an event by {target} in {}", entry.detail)
+        }
+        AuditAction::EventCancelled => {
+            format!("{actor} cancelled an event by {target} in {}", entry.detail)
+        }
         AuditAction::RoomEnded if entry.detail == A_PRIVATE_ROOM => {
             format!("{actor} ended {target}'s private voice room")
         }

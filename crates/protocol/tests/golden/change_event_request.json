@@ -1,0 +1,12 @@
+{
+  "version": 3,
+  "event": {
+    "name": "Board games",
+    "starts": {
+      "day": "2027-01-08",
+      "clock": "20:00",
+      "zone": "Europe/London"
+    },
+    "minutes": 120
+  }
+}

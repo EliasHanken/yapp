@@ -21,7 +21,7 @@ CREATE TABLE channel_places (
 CREATE INDEX channel_places_section ON channel_places (section_id);
 
 -- Sections and moving a channel between them are audited: the list from
--- 0077_custom_roles.sql, plus four.
+-- 0080_channel_access.sql, plus four.
 ALTER TABLE audit_log DROP CONSTRAINT audit_log_action_check;
 ALTER TABLE audit_log ADD CONSTRAINT audit_log_action_check CHECK (action IN (
     'member_removed', 'member_banned', 'member_unbanned', 'role_changed', 'message_deleted',
@@ -40,4 +40,6 @@ ALTER TABLE audit_log ADD CONSTRAINT audit_log_action_check CHECK (action IN (
     'link_cards_enabled', 'link_cards_disabled', 'link_cards_hidden',
     'channel_ban_added', 'channel_ban_lifted',
     'role_created', 'role_edited', 'role_deleted', 'role_given', 'role_taken',
+    'event_settings_changed', 'event_changed', 'event_cancelled',
+    'channel_access_changed', 'channel_closed',
     'section_created', 'section_renamed', 'section_deleted', 'channel_moved'));

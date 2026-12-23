@@ -67,6 +67,7 @@ fn msg(ch: ChannelId, n: i64, author: &UserDto, body: &str) -> MessageDto {
         thread_seq: None,
         thread: None,
         poll: None,
+        event: None,
         silent: false,
         link_cards: None,
     }
@@ -108,6 +109,7 @@ async fn fixture_in(dir: tempfile::TempDir) -> Fx {
                 rules_pending: false,
                 everyone_moves: false,
                 may_start_rooms: false,
+                may_make_events: false,
                 link_cards_off: false,
                 kept_out: Vec::new(),
                 tone: Default::default(),
@@ -688,6 +690,7 @@ async fn upsert_removing_channel_purges_its_messages() {
                 rules_pending: false,
                 everyone_moves: false,
                 may_start_rooms: false,
+                may_make_events: false,
                 link_cards_off: false,
                 kept_out: Vec::new(),
                 tone: Default::default(),
@@ -742,6 +745,7 @@ async fn a_mute_whose_time_has_passed_reads_as_none() {
                 everyone_moves: false,
                 channels: vec![chan(f.x, "x", Some(later)), chan(f.y, "y", Some(past))],
                 may_start_rooms: false,
+                may_make_events: false,
                 link_cards_off: false,
                 kept_out: Vec::new(),
                 tone: Default::default(),
@@ -913,6 +917,8 @@ async fn a_v16_cache_gains_the_live_rows_index() {
              ALTER TABLE messages DROP COLUMN thread_read_seq;
              ALTER TABLE messages DROP COLUMN link_cards;
              ALTER TABLE messages DROP COLUMN link_cards_rev;
+             ALTER TABLE messages DROP COLUMN event;
+             ALTER TABLE messages DROP COLUMN event_rev;
              ALTER TABLE workspaces DROP COLUMN standing;
              DROP TABLE section_channels;
              DROP TABLE channel_sections;
@@ -1023,7 +1029,7 @@ async fn pre_release_v1_cache_is_rebuilt_not_trusted() {
         .unwrap()
         .query_row("PRAGMA user_version", [], |r| r.get(0))
         .unwrap();
-    assert_eq!(version, 37);
+    assert_eq!(version, 38);
     assert!(cache.workspaces(UserId::new(), "me").unwrap().is_empty());
     assert!(cache.search("stale", 10).unwrap().is_empty());
 }
@@ -1178,6 +1184,8 @@ async fn a_v2_cache_upgrades_to_the_latest_keeping_unsent_messages() {
              ALTER TABLE messages DROP COLUMN thread_read_seq;
              ALTER TABLE messages DROP COLUMN link_cards;
              ALTER TABLE messages DROP COLUMN link_cards_rev;
+             ALTER TABLE messages DROP COLUMN event;
+             ALTER TABLE messages DROP COLUMN event_rev;
              ALTER TABLE workspaces DROP COLUMN standing;
              ALTER TABLE users DROP COLUMN bot;
              ALTER TABLE users DROP COLUMN avatar_id;
@@ -1510,6 +1518,8 @@ async fn a_channel_whose_components_were_lost_is_fetched_again() {
              DROP TABLE channel_sections;
              DROP TABLE channel_opened;
              DROP TABLE voice_played;
+             ALTER TABLE messages DROP COLUMN event;
+             ALTER TABLE messages DROP COLUMN event_rev;
              ALTER TABLE workspaces DROP COLUMN standing;
              PRAGMA user_version = 32;",
         )
@@ -1604,6 +1614,7 @@ async fn a_draft_is_kept_per_channel_until_cleared_or_the_channel_goes() {
         rules_pending: false,
         everyone_moves: false,
         may_start_rooms: false,
+        may_make_events: false,
         link_cards_off: false,
         kept_out: Vec::new(),
         tone: Default::default(),
@@ -1667,6 +1678,7 @@ async fn a_poll_keeps_your_picks_and_its_newest_counts() {
     };
     let m = MessageDto {
         poll: Some(poll([0, 0], None)),
+        event: None,
         ..msg(f.x, 1, &f.me, "Lunch?")
     };
     f.cache.apply_messages(vec![m.clone()]).await.unwrap();
@@ -1723,6 +1735,7 @@ async fn a_poll_keeps_your_picks_and_its_newest_counts() {
         body: "Lunch at 1?".into(),
         rev: 5,
         poll: Some(poll([1, 1], None)),
+        event: None,
         ..m.clone()
     };
     f.cache.apply_messages(vec![edited]).await.unwrap();
@@ -1733,6 +1746,7 @@ async fn a_poll_keeps_your_picks_and_its_newest_counts() {
         deleted: true,
         rev: 6,
         poll: None,
+        event: None,
         ..m
     };
     f.cache.apply_messages(vec![deleted]).await.unwrap();
@@ -1838,6 +1852,8 @@ async fn older_news_of_a_link_card_never_replaces_newer() {
 
 /// Takes a cache back to v34.
 const BEFORE_VOICE_PLAYED: &str = "
+    ALTER TABLE messages DROP COLUMN event;
+    ALTER TABLE messages DROP COLUMN event_rev;
     ALTER TABLE workspaces DROP COLUMN standing;
     DROP TABLE section_channels;
     DROP TABLE channel_sections;
@@ -1943,6 +1959,7 @@ async fn where_you_stand_is_kept_and_an_older_cache_goes_by_the_role() {
         rules_pending: false,
         everyone_moves: false,
         may_start_rooms: false,
+        may_make_events: false,
         link_cards_off: false,
         sections: Vec::new(),
         kept_out: Vec::new(),
@@ -1966,7 +1983,9 @@ async fn where_you_stand_is_kept_and_an_older_cache_goes_by_the_role() {
 
     let c = rusqlite::Connection::open(&path).unwrap();
     c.execute_batch(
-        "ALTER TABLE workspaces DROP COLUMN standing;
+        "ALTER TABLE messages DROP COLUMN event;
+         ALTER TABLE messages DROP COLUMN event_rev;
+         ALTER TABLE workspaces DROP COLUMN standing;
          DROP TABLE section_channels; DROP TABLE channel_sections; DROP TABLE channel_opened;
          PRAGMA user_version = 35;",
     )
@@ -1980,7 +1999,9 @@ async fn where_you_stand_is_kept_and_an_older_cache_goes_by_the_role() {
     // is brought up to date nor after.
     let c = rusqlite::Connection::open(&path).unwrap();
     c.execute_batch(
-        "ALTER TABLE workspaces DROP COLUMN standing;
+        "ALTER TABLE messages DROP COLUMN event;
+         ALTER TABLE messages DROP COLUMN event_rev;
+         ALTER TABLE workspaces DROP COLUMN standing;
          UPDATE workspaces SET role = 'emperor';
          DROP TABLE section_channels; DROP TABLE channel_sections; DROP TABLE channel_opened;
          PRAGMA user_version = 35;",

@@ -97,6 +97,10 @@ CREATE TABLE messages (
     -- the revision it's from: versioned apart from the text, as reactions are.
     poll              TEXT,
     poll_rev          INTEGER NOT NULL DEFAULT 0,
+    -- Its event (`events.v1`) as you see it (JSON, the protocol's EventDto with what's
+    -- yours), and the revision it's from, versioned as a poll is.
+    event             TEXT,
+    event_rev         INTEGER NOT NULL DEFAULT 0,
     -- The cards of its links (JSON, a list of the protocol's LinkCardDto; NULL: none),
     -- and the revision they're from, versioned as a poll is.
     link_cards        TEXT,

@@ -16,9 +16,8 @@ use crate::back_key;
 use crate::form;
 use crate::icons::{Icon, icon};
 use crate::theme::Theme;
-use crate::ui::focus::reachable;
+use crate::ui::back_button;
 use crate::ui::icon_button::icon_button;
-use crate::ui::tooltip::Tooltip;
 
 actions!(settings, [GoBack]);
 
@@ -111,33 +110,9 @@ impl SettingsPanel {
     }
 }
 
-/// "‹ Roles": back to the page called `to`, as `key` does. Its arrow lines up with the page's left edge.
+/// "‹ Roles": its arrow lines up with the page's left edge.
 fn back_button(to: &'static str, key: &str, keys: &FocusHandle, t: &Theme) -> Stateful<Div> {
-    let c = t.colors;
-    div()
-        .id("settings-back")
-        .role(Role::Button)
-        .aria_label(SharedString::from(format!("Back to {to}")))
-        .map(reachable)
-        .track_focus(keys)
-        .debug_selector(|| "settings-back".into())
-        .tooltip(Tooltip::with_keys("Back", Some(key), *t))
-        .flex_none()
-        .h(px(t.layout.icon_button))
-        .ml(px(-form::ICON_INSET))
-        .px(px(form::ICON_INSET - 1.0))
-        .flex()
-        .items_center()
-        .gap(Theme::space(1))
-        .rounded(px(t.radius.sm))
-        .border_1()
-        .border_color(gpui::transparent_black())
-        .text_color(c.soft)
-        .hover(|s| s.bg(c.hover).text_color(c.text))
-        .focus_visible(|s| s.border_color(c.focus_ring))
-        .cursor_pointer()
-        .child(icon(Icon::Previous, t.layout.icon, c.soft))
-        .child(to)
+    back_button::back_button("settings-back", to, key, keys, t).ml(px(-form::ICON_INSET))
 }
 
 #[cfg(test)]

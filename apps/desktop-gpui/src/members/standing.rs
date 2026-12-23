@@ -5,7 +5,7 @@ use gpui::{AppContext as _, Context};
 use yapp_client_core::ClientError;
 use yapp_domain::Power;
 
-use super::{MembersPanel, peace, room_settings, welcome_editor};
+use super::{MembersPanel, event_settings, peace, room_settings, welcome_editor};
 use crate::remote::Remote;
 
 /// Have `section` if you `may`: one that's there already keeps what it shows.
@@ -69,6 +69,13 @@ impl MembersPanel {
             let page = cx.new(|cx| room_settings::RoomSettings::new(rt, client, theme, ws, cx));
             self.room_settings = Some(page);
         }
+        if !(settings && self.client.server_has_events()) {
+            self.event_settings = None;
+        } else if self.event_settings.is_none() {
+            let (rt, client) = (self.rt.clone(), self.client.clone());
+            let page = cx.new(|cx| event_settings::EventSettings::new(rt, client, theme, ws, cx));
+            self.event_settings = Some(page);
+        }
     }
 }
 
@@ -95,6 +102,7 @@ pub(crate) mod tests {
                 timed_out_until: None,
                 rules_pending: false,
                 may_start_rooms: true,
+                may_make_events: false,
                 everyone_moves: false,
                 link_cards_off: false,
                 kept_out: Vec::new(),

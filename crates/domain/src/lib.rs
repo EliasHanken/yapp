@@ -2,6 +2,7 @@
 //!
 //! This crate has no IO, UI or database dependencies (see docs/architecture.md).
 
+mod channel_event;
 mod channel_use;
 mod code_block;
 pub mod command_option;
@@ -35,6 +36,11 @@ mod tone;
 mod welcome;
 pub mod when;
 
+pub use channel_event::{
+    EventError, EventMakers, EventMinutes, EventName, EventText, EventTime, MAX_EVENT_MINUTES,
+    MAX_EVENT_NAME_CHARS, MAX_EVENT_TEXT_CHARS, MAX_EVENTS_PER_PERSON, MAX_EVENTS_PER_WORKSPACE,
+    MIN_EVENT_MINUTES, RemindBefore, ZoneName,
+};
 pub use channel_use::{ChannelUse, ChannelUses, MAX_ROLES_PER_USE};
 pub use code_block::{CodeBlock, code_blocks};
 pub use custom_emoji::{
@@ -49,10 +55,10 @@ pub use friends::{
     FriendRequestsFrom, MAX_FRIENDS, MAX_INCOMING_FRIEND_REQUESTS, MAX_OUTGOING_FRIEND_REQUESTS,
 };
 pub use ids::{
-    AccessTokenId, AppId, AttachmentId, ChannelId, ClientMessageId, CustomEmojiId, DeliveryId,
-    FriendRequestId, HeldMessageId, IdParseError, InstallationId, InteractionId, InviteId,
-    MessageId, PasskeyId, PollOptionId, ProfileImageId, RecoveryBatchId, ReportId, RoleId,
-    ScheduledMessageId, SectionId, SessionId, StickerId, TerminalId, UserId, WebhookId,
+    AccessTokenId, AppId, AttachmentId, ChannelEventId, ChannelId, ClientMessageId, CustomEmojiId,
+    DeliveryId, FriendRequestId, HeldMessageId, IdParseError, InstallationId, InteractionId,
+    InviteId, MessageId, PasskeyId, PollOptionId, ProfileImageId, RecoveryBatchId, ReportId,
+    RoleId, ScheduledMessageId, SectionId, SessionId, StickerId, TerminalId, UserId, WebhookId,
     WordFilterEntryId, WorkspaceId,
 };
 pub use known::Known;

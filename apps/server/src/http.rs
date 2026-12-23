@@ -1287,6 +1287,7 @@ pub async fn edit_message(
     let mut conn = state.pool.acquire().await?;
     reactions::attach(&mut conn, session.user.id, &mut answer).await?;
     crate::polls::attach_mine(&mut conn, session.user.id, &mut answer).await?;
+    crate::channel_events::attach_mine(&mut conn, session.user.id, &mut answer).await?;
     let [message] = answer;
     Ok(Json(message))
 }

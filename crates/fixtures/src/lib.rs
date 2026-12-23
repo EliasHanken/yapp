@@ -469,6 +469,7 @@ pub fn generate(spec: &FixtureSpec) -> FixtureData {
                     thread_seq: None,
                     thread: None,
                     poll: None,
+                    event: None,
                     link_cards: None,
                 });
             }
@@ -499,6 +500,7 @@ pub fn generate(spec: &FixtureSpec) -> FixtureData {
             rules_pending: false,
             everyone_moves: false,
             may_start_rooms: false,
+            may_make_events: false,
             link_cards_off: false,
             kept_out: Vec::new(),
             tone: Default::default(),
@@ -583,6 +585,7 @@ fn add_threads(
                 thread_seq: Some(Seq::try_from(thread_seq).unwrap_or(Seq::ZERO)),
                 thread: None,
                 poll: None,
+                event: None,
                 link_cards: None,
             });
             repliers.retain(|u| u.id != author.id);
