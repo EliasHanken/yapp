@@ -6,13 +6,13 @@
 use sqlx::{FromRow, PgConnection};
 use uuid::Uuid;
 use yapp_app_manifest::Manifest;
-use yapp_domain::{AppId, ChannelId, InstallationId, WorkspaceId};
+use yapp_domain::{AppId, ChannelId, ChannelUse, ChannelUses, InstallationId, WorkspaceId};
 use yapp_protocol::http::UserDto;
 use yapp_protocol::interactions::{CommandDto, CommandOptionDto};
 
 use crate::apps::outbox::Interacted;
 use crate::apps::registry;
-use crate::authz::readable_predicate;
+use crate::authz::{self, readable_predicate};
 use crate::error::AppError;
 use crate::profiles::user_dto;
 
@@ -107,6 +107,20 @@ pub async fn reachable_one(
         .fetch_optional(conn)
         .await?;
     row.map(Row::into_reachable).transpose()
+}
+
+/// Those of `reachable` whose bot may post in `channel`: where it can't answer, its commands
+/// aren't offered.
+pub async fn that_may_answer(
+    conn: &mut PgConnection,
+    channel: ChannelId,
+    reachable: Vec<Reachable>,
+) -> Result<Vec<Reachable>, AppError> {
+    let bots: Vec<_> = reachable.iter().map(|r| (r.bot.id, channel)).collect();
+    let uses = authz::uses_of_each(conn, &bots).await?;
+    let may_post = |uses: &Option<ChannelUses>| uses.is_some_and(|u| u.has(ChannelUse::Post));
+    let each = reachable.into_iter().zip(uses);
+    Ok(each.filter(|(_, u)| may_post(u)).map(|(r, _)| r).collect())
 }
 
 /// The commands people may use in `channel`, by bot name then as each app lists them.

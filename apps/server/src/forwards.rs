@@ -49,9 +49,7 @@ pub async fn forward(
     let (original, named) = {
         let mut conn = state.pool.acquire().await?;
         let original = read(&mut conn, user, from, message).await?;
-        if !authz::can_post(&mut conn, user, to).await? {
-            return Err(AppError::NotFound);
-        }
+        authz::ensure_can_post(&mut conn, user, to).await?;
         if original.call_record || original.poll || original.files.iter().any(|f| !f.sticker) {
             return Err(AppError::InvalidRequest(
                 "only text, GIFs and stickers can be forwarded".into(),
@@ -109,23 +107,18 @@ async fn read(
 }
 
 /// Whether everyone in `to` belongs in `from` too: then naming `from` on a copy in `to`
-/// tells them nothing new, not even someone kept out of `from`, who was told where. A
-/// public channel's people are its workspace's members; anywhere else, its own members
-/// (more than its readers, if anything, so this errs towards not naming).
+/// tells them nothing new, not even someone kept out of `from`, who was told where.
 async fn all_know_of(
     conn: &mut PgConnection,
     to: ChannelId,
     from: ChannelId,
 ) -> Result<bool, AppError> {
     const SQL: &str = concat!(
-        "WITH readers AS ( \
-           SELECT m.user_id FROM channels t JOIN memberships m ON m.workspace_id = t.workspace_id \
-           WHERE t.id = $1 AND t.kind = 'public' \
-           UNION \
-           SELECT cm.user_id FROM channels t JOIN channel_members cm ON cm.channel_id = t.id \
-           WHERE t.id = $1 AND t.kind <> 'public') \
-         SELECT NOT EXISTS (SELECT 1 FROM readers r JOIN channels c ON c.id = $2 WHERE NOT ",
-        belongs_predicate!("r.user_id"),
+        "SELECT NOT EXISTS (SELECT 1 FROM (",
+        authz::those_who!("$1", belongs_predicate!("r.user_id")),
+        " UNION SELECT waiting.user_id FROM channel_members waiting WHERE waiting.channel_id = $1) \
+         there JOIN channels c ON c.id = $2 WHERE NOT ",
+        belongs_predicate!("there.user_id"),
         ")"
     );
     Ok(sqlx::query_scalar(SQL)

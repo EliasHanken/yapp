@@ -370,6 +370,7 @@ async fn an_export_holds_your_data(pool: sqlx::PgPool) {
         "apps.json",
         "ai_tokens.json",
         "passkeys.json",
+        "events.json",
         "files.json",
         "README.md",
     ] {

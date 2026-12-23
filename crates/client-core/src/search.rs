@@ -132,8 +132,20 @@ impl ClientHandle {
     /// Messages matching every word of `query` (each as a word or its start), newest
     /// first; `before` pages back from a hit. `from:` and `in:` in it narrow `scope` (a
     /// name you don't know, or no words, finds nothing). `in:` means every channel of
-    /// that name you have in `scope`. Needs a connection.
+    /// that name you have in `scope`. Events that are [hidden](Self::event_is_hidden) are
+    /// left out, so a page may be short. Needs a connection.
     pub async fn search_messages(
+        &self,
+        query: &str,
+        scope: SearchScope,
+        before: Option<MessageId>,
+    ) -> Result<SearchResponse, ClientError> {
+        let mut found = self.search_server(query, scope, before).await?;
+        (found.messages).retain(|m| m.event.as_ref().is_none_or(|e| !self.event_is_hidden(e)));
+        Ok(found)
+    }
+
+    async fn search_server(
         &self,
         query: &str,
         scope: SearchScope,

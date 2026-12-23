@@ -28,6 +28,8 @@ struct Known {
     /// Every room listed since the app started, those that ended too.
     seen: HashSet<ChannelId>,
     may_start: HashSet<WorkspaceId>,
+    /// Where every member may.
+    everyone_starts: HashSet<WorkspaceId>,
 }
 
 impl Rooms {
@@ -44,10 +46,12 @@ impl Rooms {
             .filter_map(|c| Some((c.id, (c.workspace_id, c.room?))))
             .collect::<HashMap<_, _>>();
         let may_start = dir.workspaces.iter().filter(|w| w.may_start_rooms);
+        let everyone = (dir.workspaces.iter()).filter(|w| w.everyone_starts_rooms);
         let mut known = self.lock();
         known.seen.extend(open.keys());
         known.open = open;
         known.may_start = may_start.map(|w| w.id).collect();
+        known.everyone_starts = everyone.map(|w| w.id).collect();
     }
 }
 
@@ -88,12 +92,20 @@ impl ClientHandle {
 
     /// Whether `workspace` lets you make a room, whether or not you have one now.
     pub fn may_start_rooms(&self, workspace: WorkspaceId) -> bool {
-        // Trying out a role, it's known only of those who host rooms: whether every member
-        // may is for the server to say.
         let trying = self.shared.api.trying_out().standing_in(workspace);
-        trying.is_none_or(|standing| standing.may(Power::EndRooms))
-            && self.server_has_rooms()
-            && self.shared.rooms.lock().may_start.contains(&workspace)
+        let known = self.shared.rooms.lock();
+        // Trying out a role, those who host rooms may where you may, and anyone where
+        // everyone may.
+        let holds = trying.is_none_or(|standing| standing.may(Power::EndRooms));
+        self.server_has_rooms()
+            && (holds && known.may_start.contains(&workspace)
+                || trying.is_some() && known.everyone_starts.contains(&workspace))
+    }
+
+    /// As if the server had them, for tests of apps built on this.
+    #[cfg(feature = "testing")]
+    pub fn pretend_server_has_rooms(&self) {
+        self.shared.server_rooms.store(true, Ordering::Relaxed);
     }
 
     /// Make a voice room in `workspace` that ends once everyone has left, `private` to the

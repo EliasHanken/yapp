@@ -193,28 +193,50 @@ impl Shell {
         self.client.timed_out_in(self.channel?)
     }
 
+    /// Whether you may post where you are, and so change what you wrote there: you aren't
+    /// timed out, and it isn't only for roles you don't have.
+    pub(crate) fn may_change_words(&self) -> bool {
+        self.channel.is_some_and(|here| self.client.may_post(here))
+    }
+
+    /// Whether the open channel's composer and its thread's are there, and not a line that
+    /// says why you can't write ([`Self::composer_note`]).
+    pub(crate) fn may_write_here(&self) -> bool {
+        self.render_blocked_note().is_none() && !self.rules_wait_here() && self.may_change_words()
+    }
+
     /// In place of the composer while you're timed out where it writes.
     pub(crate) fn render_timed_out_note(&self) -> Option<AnyElement> {
         let until = self.timed_out_here()?;
         let ms = until.unix_timestamp() * 1000;
         let clock = crate::message_list::time_label(ms, &jiff::tz::TimeZone::system());
         let says = timed_out_text(&clock);
+        Some(self.composer_line("timed-out-note", says))
+    }
+
+    /// In place of the composer where only some roles post, and none of yours.
+    pub(crate) fn render_only_others_post_note(&self) -> Option<AnyElement> {
+        let access = self.client.access_in(self.channel?);
+        let says = crate::channel_access::words::only_others_post(&access)?;
+        Some(self.composer_line("only-others-post-note", says))
+    }
+
+    /// A quiet line where the composer would be.
+    fn composer_line(&self, id: &'static str, says: String) -> AnyElement {
         let t = self.theme;
-        Some(
-            div()
-                .id("timed-out-note")
-                .role(Role::Status)
-                .aria_label(says.clone())
-                .flex_none()
-                .px(Theme::space(4))
-                .py(Theme::space(3))
-                .border_t_1()
-                .border_color(t.colors.line)
-                .text_size(px(t.size.small))
-                .text_color(t.colors.muted)
-                .child(says)
-                .into_any_element(),
-        )
+        div()
+            .id(id)
+            .role(Role::Status)
+            .aria_label(says.clone())
+            .flex_none()
+            .px(Theme::space(4))
+            .py(Theme::space(3))
+            .border_t_1()
+            .border_color(t.colors.line)
+            .text_size(px(t.size.small))
+            .text_color(t.colors.muted)
+            .child(says)
+            .into_any_element()
     }
 
     /// How long until you may send in `channel` again under slow mode.
@@ -288,8 +310,14 @@ impl Shell {
 mod tests {
     use gpui::{Context, IntoElement, Render, TestAppContext, Window};
 
+    use yapp_domain::{ChannelUse, Role};
+    use yapp_protocol::channel_access::{ChannelAccessDto, LimitDto};
+    use yapp_protocol::http::UserDto;
+
     use super::*;
     use crate::a11y_tree;
+    use crate::composer::ComposeTarget;
+    use crate::shell_fixture::{Opened, message, open, person, workspace};
 
     #[test]
     fn the_composer_counts_down_in_text() {
@@ -345,6 +373,104 @@ mod tests {
                 &t,
             ))
         }
+    }
+
+    /// The shell in a channel with your own message in it, and its thread open beside it.
+    fn with_your_message(cx: &mut TestAppContext) -> Opened<'_> {
+        let here = workspace("Acme", Role::Member, &["general"]);
+        let (id, channel) = (here.id, here.channels[0].id);
+        let mut o = open(cx, vec![here], Vec::new());
+        let you = o.shell(|s, _, _| s.client.user_id());
+        let you = UserDto {
+            id: you,
+            ..person("You")
+        };
+        let mine = message(channel, 1, &you, "mine");
+        let cache = o.cache.clone();
+        let kept = o.rt.block_on(cache.apply_messages(vec![mine]));
+        kept.expect("the message kept");
+        o.shell(|s, window, cx| {
+            assert_eq!(s.workspaces[0].id, id);
+            s.client.pretend_server_has_threads(true);
+            s.select_channel(channel, cx);
+            let row = s
+                .list
+                .as_mut()
+                .and_then(|l| l.row(0))
+                .expect("your message");
+            s.open_thread(&row, window, cx);
+        });
+        o
+    }
+
+    /// Whether `row_actions` offers an edit, how many files each composer has after one was
+    /// dropped on it, and the lines in place of the two composers.
+    fn what_you_may(o: &mut Opened<'_>) -> (bool, [usize; 2], Vec<String>) {
+        let file = tempfile::NamedTempFile::new().expect("a file");
+        let edit = o.shell(|s, _, _| {
+            let row = s
+                .list
+                .as_mut()
+                .and_then(|l| l.row(0))
+                .expect("your message");
+            s.row_actions_for(ComposeTarget::Channel, &row).edit
+        });
+        let files = [ComposeTarget::Channel, ComposeTarget::Thread].map(|at| {
+            let path = file.path().to_owned();
+            o.shell(|s, _, cx| {
+                s.add_files(at, [path], cx);
+                let composer = s.composer_mut(at).expect("a composer");
+                composer.model().attachments().len()
+            })
+        });
+        let tree = a11y_tree::tree(o.cx);
+        let lines = tree.with_role("Status").into_iter();
+        let lines = lines.filter_map(|n| n.label.clone());
+        let lines = lines.filter(|l| l.contains("post here") || l.contains("timed out"));
+        (edit, files, lines.collect())
+    }
+
+    #[gpui::test]
+    fn where_you_may_write_you_edit_and_attach(cx: &mut TestAppContext) {
+        let mut o = with_your_message(cx);
+        assert_eq!(what_you_may(&mut o), (true, [1, 1], Vec::new()));
+    }
+
+    /// Nothing is offered that the server would refuse, and a file dropped there doesn't wait
+    /// in a composer nobody sees.
+    #[gpui::test]
+    fn where_only_others_post_you_neither_edit_nor_attach(cx: &mut TestAppContext) {
+        let mut o = with_your_message(cx);
+        o.shell(|s, _, cx| {
+            let (here, channel) = (s.workspaces[0].id, s.channel.expect("a channel"));
+            let post = LimitDto {
+                what: ChannelUse::Post,
+                roles: Vec::new(),
+                you_may: false,
+            };
+            let access = ChannelAccessDto {
+                opened_by: Vec::new(),
+                limits: vec![post],
+            };
+            s.client.pretend_access(here, channel, access);
+            cx.notify();
+        });
+        let (edit, files, lines) = what_you_may(&mut o);
+        assert_eq!((edit, files), (false, [0, 0]));
+        assert_eq!(lines.len(), 2, "in the channel and the thread: {lines:?}");
+    }
+
+    #[gpui::test]
+    fn timed_out_you_neither_edit_nor_attach(cx: &mut TestAppContext) {
+        let mut o = with_your_message(cx);
+        o.shell(|s, _, cx| {
+            let (here, channel) = (s.workspaces[0].id, s.channel.expect("a channel"));
+            s.client.pretend_timed_out(here, channel);
+            cx.notify();
+        });
+        let (edit, files, lines) = what_you_may(&mut o);
+        assert_eq!((edit, files), (false, [0, 0]));
+        assert_eq!(lines.len(), 2, "in the channel and the thread: {lines:?}");
     }
 
     #[gpui::test]

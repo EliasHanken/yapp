@@ -25,14 +25,14 @@ use crate::remote::Remote;
 use crate::role_look::{self, COLOURS, RoleLook, glyph, tile};
 use crate::settings::ai_tools::notice_line;
 use crate::settings::{choice_card, helper_text};
-use crate::text_input::TextInput;
 use crate::theme::Theme;
 use crate::ui::button::{danger_button, primary_button, secondary_button};
+use crate::ui::card_parts::{framed, group, person_pill, small_button};
 use crate::ui::focus::reachable;
 use crate::ui::load_failed::{load_failed, retry_button};
 use crate::ui::save_bar::{SaveBarIds, save_bar};
-use crate::ui::section_label::section_label;
 use crate::ui::switch::switch_row;
+use crate::voice::{channel_icon, needs_lock};
 
 const TILE: f32 = 28.0;
 const BIG_TILE: f32 = 44.0;
@@ -285,6 +285,7 @@ impl RolesPage {
             .children(why_not(known).map(|why| helper_text(why, &t)))
             .child(self.render_find(cx))
             .children(self.render_permissions(role, &draft, known, cx))
+            .children(self.render_channels(role))
             .children((!everyone).then(|| self.render_holders(role, known, cx)))
             .child(self.render_doing(role, known, cx))
     }
@@ -603,6 +604,58 @@ impl RolesPage {
         rows.collect()
     }
 
+    /// The channels the role is listed for. That's changed in each channel, by whoever may
+    /// manage it.
+    fn render_channels(&self, role: &RoleDto) -> Option<Stateful<Div>> {
+        let t = self.theme;
+        let channels = self.channels_of(role.id);
+        if channels.is_empty() && !role.opens_unseen {
+            return None;
+        }
+        let rows: Vec<_> = (channels.into_iter())
+            .map(|(channel, gets)| {
+                let name = &channel.name;
+                let lock =
+                    needs_lock(channel).then(|| icon(Icon::PrivateChannel, 12.0, t.colors.muted));
+                div()
+                    .id(SharedString::from(format!("role-channel-{name}")))
+                    .role(Role::ListItem)
+                    .aria_label(SharedString::from(format!("{name}. {gets}")))
+                    .flex()
+                    .items_center()
+                    .gap(Theme::space(2))
+                    .child(icon(channel_icon(channel), 14.0, t.colors.muted))
+                    .child(div().min_w_0().truncate().child(name.clone()))
+                    .children(lock)
+                    .child(helper_text(gets, &t))
+            })
+            .collect();
+        let unseen = role.opens_unseen.then(|| {
+            helper_text(
+                "It also opens a private channel you aren't in, so someone in there has to \
+                 give this role.",
+                &t,
+            )
+        });
+        let list = div()
+            .id("role-channels")
+            .role(Role::List)
+            .aria_label("Channels it opens")
+            .flex()
+            .flex_col()
+            .gap(px(6.0))
+            .children(rows);
+        Some(
+            group("Channels", &t)
+                .child(list)
+                .children(unseen)
+                .child(helper_text(
+                    "Changed in the channel itself: Edit channel, Who can see and use it.",
+                    &t,
+                )),
+        )
+    }
+
     // ---- who has it ----------------------------------------------------------------------
 
     fn render_holders(
@@ -800,62 +853,9 @@ fn more(people: &First, says: impl Fn(usize) -> String) -> Option<String> {
     (more > 0).then(|| says(more))
 }
 
-/// A titled card, named for a screen reader.
-fn group(title: &'static str, t: &Theme) -> Stateful<Div> {
-    choice_card(t)
-        .id(title)
-        .role(Role::Group)
-        .aria_label(title)
-        .child(section_label(title, t))
-}
-
 fn heading(name: SharedString, t: &Theme) -> Div {
     div()
         .text_size(px(t.size.body))
         .font_weight(FontWeight::SEMIBOLD)
         .child(name)
-}
-
-/// A field in a frame, as the finder over the settings menu has.
-fn framed(input: gpui::Entity<TextInput>, t: &Theme) -> Div {
-    div()
-        .px(Theme::space(2))
-        .py(px(4.0))
-        .rounded(px(t.radius.md))
-        .border_1()
-        .border_color(t.colors.line)
-        .bg(t.colors.bg)
-        .child(input)
-}
-
-fn small_button(id: String, label: String, t: &Theme) -> Stateful<Div> {
-    let c = t.colors;
-    div()
-        .id(SharedString::from(id))
-        .role(Role::Button)
-        .aria_label(SharedString::from(label))
-        .map(reachable)
-        .flex()
-        .items_center()
-        .gap(px(4.0))
-        .p(px(2.0))
-        .rounded(px(t.radius.sm))
-        .cursor_pointer()
-        .hover(|s| s.bg(c.hover))
-        .focus_visible(|s| s.bg(c.hover))
-}
-
-/// Someone who has the role, with the button that takes it from them.
-fn person_pill(who: String, take: Option<Stateful<Div>>, t: &Theme) -> Div {
-    let c = t.colors;
-    div()
-        .flex()
-        .items_center()
-        .gap(px(4.0))
-        .px(px(8.0))
-        .py(px(3.0))
-        .rounded(px(t.radius.sm))
-        .bg(c.hover)
-        .child(who)
-        .children(take)
 }

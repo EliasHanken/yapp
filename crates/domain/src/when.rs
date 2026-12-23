@@ -76,17 +76,18 @@ pub enum WhenError {
 /// - `tomorrow 9:00`, `today 17:00`;
 /// - `tonight` (20:00), `tonight at 9` (21:00), `tonight at 1` (01:00, after midnight);
 /// - a weekday, `fri 14:30` or `friday` (the next one, 09:00 if no time);
-/// - a date, `2026-12-24 10:00` or `24.12. 10:00` / `24.12.2026 10:00`;
+/// - a date, `2026-12-24 10:00`, `24.12. 10:00` / `24.12.2026 10:00`, or `24 Dec 10:00` /
+///   `Fri 8 January 2027, 10:00`;
 /// - `in 30 min`, `in 2 h`, `in 3 days`.
 pub fn parse_when(text: &str, now: PrimitiveDateTime) -> Result<PrimitiveDateTime, WhenError> {
-    let text = text.trim().to_lowercase();
+    let text = text.to_lowercase().replace(',', " ");
     let words: Vec<&str> = text.split_whitespace().collect();
     let at = match words.as_slice() {
         [] => return Err(WhenError::Unclear),
         ["in", rest @ ..] => in_from(rest, now)?,
         ["tonight", rest @ ..] => tonight(rest, now)?,
-        [day, rest @ ..] if day_of(day, now).is_some() => {
-            let date = day_of(day, now).ok_or(WhenError::Unclear)?;
+        words if day_first(words, now).is_some() => {
+            let (date, rest) = day_first(words, now).ok_or(WhenError::Unclear)?;
             date.with_time(time_of(rest)?.unwrap_or(MORNING))
         }
         ["at", one] | [one] => {
@@ -177,6 +178,85 @@ fn tonight(rest: &[&str], now: PrimitiveDateTime) -> Result<PrimitiveDateTime, W
     Ok(day.ok_or(WhenError::Unclear)?.with_time(time))
 }
 
+/// The day `words` start with, and the words after it.
+fn day_first<'a, 'w>(
+    words: &'a [&'w str],
+    now: PrimitiveDateTime,
+) -> Option<(Date, &'a [&'w str])> {
+    let named = |words| named_date(words, now.date());
+    if let Some(found) = named(words) {
+        return Some(found);
+    }
+    let (first, rest) = words.split_first()?;
+    let day = day_of(first, now)?;
+    match (weekday_of(first), named(rest)) {
+        // "Fri 8 January": the date says which Friday, if it is one.
+        (Some(weekday), Some((date, rest))) => (date.weekday() == weekday).then_some((date, rest)),
+        _ => Some((day, rest)),
+    }
+}
+
+/// `24 dec`, `dec 24`, `24. december 2026` or `24th dec` at the start of `words` (this
+/// year's, or next year's once passed), and the words after it.
+fn named_date<'a, 'w>(words: &'a [&'w str], today: Date) -> Option<(Date, &'a [&'w str])> {
+    let [first, second, rest @ ..] = words else {
+        return None;
+    };
+    let (day, month) = match (month_of(first), month_of(second)) {
+        (None, Some(month)) => (day_number(first)?, month),
+        (Some(month), None) => (day_number(second)?, month),
+        _ => return None,
+    };
+    let year = (rest.first()).filter(|word| word.len() == 4 && word.parse::<u16>().is_ok());
+    match year {
+        Some(year) => {
+            let date = Date::from_calendar_date(year.parse().ok()?, month, day).ok()?;
+            Some((date, &rest[1..]))
+        }
+        None => Some((this_or_next_year(day, month, today)?, rest)),
+    }
+}
+
+/// The day of a month: `24`, `24.` or `24th`.
+fn day_number(word: &str) -> Option<u8> {
+    let digits = word.trim_end_matches(|c: char| c == '.' || c.is_ascii_alphabetic());
+    let ending = &word[digits.len()..];
+    let fits = matches!(ending, "" | "." | "st" | "nd" | "rd" | "th");
+    fits.then(|| digits.parse().ok()).flatten()
+}
+
+fn month_of(word: &str) -> Option<time::Month> {
+    const MONTHS: [&str; 12] = [
+        "january",
+        "february",
+        "march",
+        "april",
+        "may",
+        "june",
+        "july",
+        "august",
+        "september",
+        "october",
+        "november",
+        "december",
+    ];
+    let word = word.trim_end_matches('.');
+    if word.len() < 3 {
+        return None;
+    }
+    let at = MONTHS.iter().position(|name| name.starts_with(word))?;
+    time::Month::try_from(u8::try_from(at + 1).ok()?).ok()
+}
+
+/// That day this year, or next year's once it has passed.
+fn this_or_next_year(day: u8, month: time::Month, today: Date) -> Option<Date> {
+    let of = |year| Date::from_calendar_date(year, month, day).ok();
+    match of(today.year()) {
+        Some(this) if this >= today => Some(this),
+        _ => of(today.year() + 1),
+    }
+}
+
 /// A day word: today, tomorrow, a weekday (the next one, never today), or a date.
 fn day_of(word: &str, now: PrimitiveDateTime) -> Option<Date> {
     let today = now.date();
@@ -226,13 +306,7 @@ fn date_of(word: &str, today: Date) -> Option<Date> {
     let day = u8::try_from(number(d)?).ok()?;
     match y {
         Some(year) => Date::from_calendar_date(year, month, day).ok(),
-        None => {
-            let this = Date::from_calendar_date(today.year(), month, day).ok()?;
-            match this < today {
-                true => Date::from_calendar_date(today.year() + 1, month, day).ok(),
-                false => Some(this),
-            }
-        }
+        None => this_or_next_year(day, month, today),
     }
 }
 
@@ -374,6 +448,34 @@ mod tests {
         assert_eq!(read("in 30 min"), Ok(datetime!(2026-12-16 14:40)));
         assert_eq!(read("in 2h"), Ok(datetime!(2026-12-16 16:10)));
         assert_eq!(read("in 3 days"), Ok(datetime!(2026-12-19 14:10)));
+    }
+
+    #[test]
+    fn a_date_is_read_with_its_month_in_words() {
+        let eve = Ok(datetime!(2026-12-24 20:00));
+        for text in [
+            "24 Dec 20:00",
+            "dec 24 20:00",
+            "24. december 2026 at 20:00",
+            "24th dec 8pm",
+            "Thu 24 December, 20:00",
+        ] {
+            assert_eq!(parse_when(text, NOW), eve, "{text}");
+        }
+        assert_eq!(parse_when("24 dec", NOW), Ok(datetime!(2026-12-24 9:00)));
+        assert_eq!(
+            parse_when("8 jan 20:00", NOW),
+            Ok(datetime!(2027-01-08 20:00)),
+            "the next one, next year"
+        );
+        assert_eq!(
+            parse_when("29 feb 2028", NOW),
+            Ok(datetime!(2028-02-29 9:00))
+        );
+        for text in ["fri 24 dec 20:00", "31 june", "24 de", "24x dec", "dec"] {
+            assert_eq!(parse_when(text, NOW), Err(WhenError::Unclear), "{text}");
+        }
+        assert_eq!(parse_when("24 dec 2025", NOW), Err(WhenError::Past));
     }
 
     #[test]

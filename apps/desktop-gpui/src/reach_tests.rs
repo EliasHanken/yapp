@@ -425,6 +425,18 @@ openings! {
     },
     WhatsNew => |s, window, cx| s.open_whats_new(window, cx),
     Welcome => |s, window, cx| s.open_welcome(window, cx),
+    SectionName => |s, window, cx| {
+        s.client.pretend_server_has_sections_for_tests();
+        s.new_section(None, window, cx)
+    },
+    // With the month it can pick a day in.
+    EventForm => |s, window, cx| {
+        let home = s.workspaces[0].id;
+        s.client.pretend_events(Some(Vec::new()), &[home]);
+        s.new_event(crate::composer::ComposeTarget::Channel, window, cx);
+        let form = s.modal_view::<crate::channel_events::EventForm>(ModalKind::EventForm);
+        form.expect("open").update(cx, |f, cx| f.toggle_month(window, cx))
+    },
     KeepOut => |s, window, cx| {
         let channel = s.channel.expect("open");
         s.ask_to_keep_out(person("Mira"), channel, "general".into(), window, cx)
