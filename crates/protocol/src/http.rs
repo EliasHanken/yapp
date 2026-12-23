@@ -677,13 +677,21 @@ pub struct ListPeopleResponse {
 
 /// `POST /v1/workspaces`: the caller becomes its owner; it starts with `#general`, or
 /// with what `template` brings (beta slice 6). Send `template` only to servers with
-/// `welcome.v1`: older ones refuse the field.
+/// `welcome.v1`, and `look` only to those with `look.v1`: older ones refuse the field.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct CreateWorkspaceRequest {
     pub name: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub template: Option<yapp_domain::WorkspaceTemplate>,
+    /// How it looks from the start; left out, it's made up. It can't have pictures: those are
+    /// sent to a workspace that exists.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::strict::some_known"
+    )]
+    pub look: Option<crate::look::LookDto>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

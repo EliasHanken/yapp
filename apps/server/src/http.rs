@@ -805,7 +805,7 @@ pub async fn create_workspace(
     state.limit_change(session.user.id)?;
     let me = session.user.id;
     let template = req.template.unwrap_or_default().template();
-    let id = workspaces::create_workspace(&state.pool, me, &name, template).await?;
+    let id = workspaces::create_workspace(&state.pool, me, &name, template, req.look).await?;
     state.access_changed(&[me]).await;
     // A new workspace may make no sign-up links until an instance admin allows it.
     let workspace = messaging::list_workspaces(&state.pool, me, messaging::Listing::default())

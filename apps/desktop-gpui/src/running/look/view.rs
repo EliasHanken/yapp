@@ -23,10 +23,9 @@ use crate::settings::ai_tools::day;
 use crate::settings::helper_text;
 use crate::theme::Theme;
 use crate::ui::button::secondary_button;
-use crate::ui::focus::reachable;
+use crate::ui::choice::choice;
 use crate::ui::problem::{not_yet, outcome, problem};
 use crate::ui::save_bar::{SaveBarIds, save_bar};
-use crate::ui::tooltip::Tooltip;
 use crate::workspace_icon::{Mark, WorkspaceIcon};
 
 /// In a window lower than this, the drawing gives way to the icon alone.
@@ -476,37 +475,8 @@ fn part(name: &'static str, t: &Theme) -> Stateful<Div> {
     )
 }
 
-/// One of a few to choose from, with a ring round the chosen one.
-fn choice(id: String, name: String, chosen: bool, round: f32, t: &Theme) -> Stateful<Div> {
-    let c = t.colors;
-    let selector = id.clone();
-    div()
-        .id(SharedString::from(id))
-        .debug_selector(move || selector.clone())
-        .role(Role::RadioButton)
-        .aria_label(SharedString::from(name.clone()))
-        .aria_toggled(chosen.into())
-        .map(reachable)
-        .tooltip(Tooltip::builder(name, *t))
-        .flex_none()
-        .p(px(2.0))
-        .rounded(px(round))
-        .border_2()
-        .border_color(match chosen {
-            true => c.text,
-            false => gpui::transparent_black(),
-        })
-        .cursor_pointer()
-        .focus_visible(|s| s.border_color(c.focus_ring))
-}
-
 /// A colour to choose.
-pub(crate) fn swatch(
-    of: &'static str,
-    colour: ProfileColour,
-    chosen: bool,
-    t: &Theme,
-) -> Stateful<Div> {
+fn swatch(of: &'static str, colour: ProfileColour, chosen: bool, t: &Theme) -> Stateful<Div> {
     const SIZE: f32 = 24.0;
     let name = colour_name(colour);
     let fill = Paint::chosen(Some(colour)).map(Paint::fill);

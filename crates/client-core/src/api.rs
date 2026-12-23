@@ -945,6 +945,7 @@ impl Api {
         let req = CreateWorkspaceRequest {
             name: name.into(),
             template: None,
+            look: None,
         };
         let resp = self.send_json(Method::POST, "/v1/workspaces", &req).await?;
         let body: CreateWorkspaceResponse = resp.json().await.map_err(transport)?;

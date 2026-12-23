@@ -253,6 +253,27 @@ async fn change(
     Ok(Changed { page, unused })
 }
 
+/// Give `workspace`, which `owner` is making in `tx`, the look it starts with.
+pub(crate) async fn begin_with(
+    tx: &mut PgConnection,
+    workspace: WorkspaceId,
+    owner: UserId,
+    look: LookDto,
+) -> Result<(), AppError> {
+    let look = checked(look)?;
+    let picture = matches!(look.icon, IconDto::Picture { .. })
+        || matches!(look.banner, BannerDto::Picture { .. });
+    if picture {
+        return Err(AppError::InvalidRequest(
+            "a new workspace has no pictures yet: send them once it's made".into(),
+        ));
+    }
+    match look.is_made_up() {
+        true => Ok(()),
+        false => insert(tx, owner, workspace, &look).await,
+    }
+}
+
 /// Make `new` the look of `workspace` and the one it had the last one. Returns the pictures
 /// of the look that was the last one until now.
 async fn replace(
@@ -279,6 +300,18 @@ async fn replace(
             .execute(&mut *tx)
             .await?;
     }
+    insert(tx, actor, workspace, new).await?;
+    let (icon, banner) = dropped.unwrap_or_default();
+    Ok(icon.into_iter().chain(banner).collect())
+}
+
+/// Store `new` as the look `workspace` has now; it has none.
+async fn insert(
+    tx: &mut PgConnection,
+    actor: UserId,
+    workspace: WorkspaceId,
+    new: &LookDto,
+) -> Result<(), AppError> {
     let (icon, text, icon_picture) = match &new.icon {
         IconDto::Letters { letters } => ("letters", Some(letters), None),
         IconDto::Emoji { emoji } => ("emoji", Some(emoji), None),
@@ -306,8 +339,7 @@ async fn replace(
     .bind(actor.as_uuid())
     .execute(tx)
     .await?;
-    let (icon, banner) = dropped.unwrap_or_default();
-    Ok(icon.into_iter().chain(banner).collect())
+    Ok(())
 }
 
 /// Count the change and write it down.

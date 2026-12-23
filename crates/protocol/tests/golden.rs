@@ -798,6 +798,7 @@ fn workspace_management_types() {
         &CreateWorkspaceRequest {
             name: "Board Games".into(),
             template: None,
+            look: None,
         },
     );
     check(
@@ -3152,6 +3153,7 @@ fn golden_welcome() {
         &CreateWorkspaceRequest {
             name: "Open Sauce".into(),
             template: Some(yapp_domain::WorkspaceTemplate::OpenSource),
+            look: None,
         },
     );
     check(
@@ -4453,6 +4455,17 @@ fn golden_look() {
         ..LookDto::default()
     };
     check("look_with_pictures", &pictures);
+    check(
+        "create_workspace_with_look_request",
+        &yapp_protocol::http::CreateWorkspaceRequest {
+            name: "Board Games".into(),
+            template: Some(yapp_domain::WorkspaceTemplate::Friends),
+            look: Some(LookDto {
+                banner: BannerDto::None,
+                ..emoji.clone()
+            }),
+        },
+    );
     check("look_with_an_emoji", &emoji);
     check("look_with_letters", &letters);
     check("look_made_up", &LookDto::default());

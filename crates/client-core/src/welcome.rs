@@ -11,6 +11,7 @@ use yapp_domain::{ChannelId, WorkspaceId, WorkspaceName, WorkspaceTemplate};
 use yapp_protocol::http::{
     CreateWorkspaceRequest, CreateWorkspaceResponse, ListWorkspacesResponse,
 };
+use yapp_protocol::look::LookDto;
 use yapp_protocol::welcome::{AcceptRulesRequest, SetWelcomeRequest, WelcomeDto};
 
 use crate::api::transport;
@@ -117,19 +118,23 @@ impl ClientHandle {
         Ok(())
     }
 
-    /// Create a workspace you own from `template`. Only on servers with `welcome.v1`
+    /// Create a workspace you own from `template`, which looks like `look` if that's given:
+    /// only on a server that has looks ([`Self::server_has_looks`]), and without pictures,
+    /// which are sent to a workspace that exists. Only on servers with `welcome.v1`
     /// ([`Self::server_has_welcome`]); others refuse the template. It is in
     /// [`workspaces`](Self::workspaces) when this returns.
     pub async fn create_workspace_from(
         &self,
         name: &str,
         template: WorkspaceTemplate,
+        look: Option<LookDto>,
     ) -> Result<WorkspaceId, ClientError> {
         let name =
             WorkspaceName::parse(name).map_err(|e| ClientError::InvalidName(e.to_string()))?;
         let body = CreateWorkspaceRequest {
             name: name.as_str().to_owned(),
             template: Some(template),
+            look,
         };
         let resp = self
             .shared

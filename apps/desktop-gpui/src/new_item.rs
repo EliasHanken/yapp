@@ -25,6 +25,13 @@ use crate::ui::focus::reachable;
 use crate::ui::icon_button::icon_button;
 use crate::ui::problem::{not_yet, problem};
 
+mod icons;
+
+use icons::Icons;
+
+/// A name for a workspace, as an example.
+const EXAMPLE: &str = "Board game club";
+
 /// What the dialog creates.
 #[derive(Clone)]
 pub enum NewItem {
@@ -62,6 +69,8 @@ pub struct NewItemDialog {
     medium: ChannelMedium,
     /// What a new workspace starts with.
     template: WorkspaceTemplate,
+    /// The icon it starts with.
+    icons: Icons,
     error: Option<String>,
     busy: bool,
     focus: FocusHandle,
@@ -84,7 +93,7 @@ impl NewItemDialog {
         cx: &mut Context<Self>,
     ) -> Self {
         let placeholder = match item {
-            NewItem::Workspace => "Board game club",
+            NewItem::Workspace => EXAMPLE,
             NewItem::Join => "https://chat.example.org/i/yapp_i_…",
             NewItem::Channel { .. } => "game-night",
         };
@@ -110,6 +119,7 @@ impl NewItemDialog {
             private: false,
             medium: ChannelMedium::Text,
             template: WorkspaceTemplate::Blank,
+            icons: Icons::new(),
             error: None,
             busy: false,
             focus: cx.focus_handle(),
@@ -138,10 +148,11 @@ impl NewItemDialog {
         };
         let medium = self.medium;
         let template = self.template;
+        let look = self.has_icons().then(|| self.icons.chosen());
         let job = match self.item.clone() {
             NewItem::Workspace => self.rt.spawn(async move {
                 let made = match client.server_has_welcome() {
-                    true => client.create_workspace_from(&name, template).await,
+                    true => client.create_workspace_from(&name, template, look).await,
                     false => client.create_workspace(&name).await,
                 };
                 made.map(|workspace| NewItemEvent::OpenWorkspace {
@@ -182,6 +193,11 @@ impl NewItemDialog {
             });
         }));
         cx.notify();
+    }
+
+    /// Whether it gets an icon here: a new workspace, on a server that has looks.
+    fn has_icons(&self) -> bool {
+        matches!(self.item, NewItem::Workspace) && self.client.server_has_looks()
     }
 
     /// For channels: the name as it will be saved, or why it can't be.
@@ -338,8 +354,22 @@ impl Render for NewItemDialog {
                     .on_click(cx.listener(|_, _, _, cx| cx.emit(NewItemEvent::Dismiss))),
                 &t,
             ))
-            .child(form::field(field_label, &self.name, &t, window, cx))
+            .child(
+                div()
+                    .flex()
+                    .items_end()
+                    .gap(Theme::space(3))
+                    .children(self.has_icons().then(|| self.render_chosen_icon(cx)))
+                    .child(div().flex_1().min_w_0().child(form::field(
+                        field_label,
+                        &self.name,
+                        &t,
+                        window,
+                        cx,
+                    ))),
+            )
             .children(preview)
+            .children(self.has_icons().then(|| self.render_icons(cx)))
             .children(self.render_templates(cx))
             .when_some(audience, |d, workspace_name| {
                 let choose = |private: bool| {
@@ -472,8 +502,10 @@ impl Render for NewItemDialog {
 mod tests {
     use gpui::{TestAppContext, VisualTestContext};
     use yapp_domain::WorkspaceId;
+    use yapp_protocol::look::{IconDto, LookDto};
 
     use super::*;
+    use crate::a11y_tree;
     use crate::form::testing::{distinct, offline_client, tab_stops};
 
     fn open(
@@ -523,5 +555,62 @@ mod tests {
         // Join instead, Cancel, Create, Close, then the name again.
         let stops = walk(&view, cx, 5);
         assert_eq!(distinct(&stops), 5);
+        let tree = a11y_tree::tree(cx);
+        assert!(
+            tree.with_role("RadioButton").is_empty(),
+            "no icon to choose on a server without looks"
+        );
+    }
+
+    #[gpui::test]
+    fn an_icon_is_chosen_with_the_keys_and_stays_while_you_type(cx: &mut TestAppContext) {
+        let (view, cx, _keep) = open(NewItem::Workspace, cx);
+        view.update_in(cx, |dialog, _, cx| {
+            (dialog.client).pretend_look(WorkspaceId::new(), LookDto::default());
+            cx.notify();
+        });
+        cx.simulate_input("Night Owls");
+        let chosen = |cx: &mut VisualTestContext| -> Vec<String> {
+            let tree = a11y_tree::tree(cx);
+            let icons = tree.with_role("Image").into_iter();
+            icons.filter_map(|n| n.label.clone()).collect()
+        };
+        assert!(!chosen(cx)[0].contains("owl"));
+        // Past the three made-up ones and any emoji before it.
+        let owl = |cx: &mut VisualTestContext| {
+            let tree = a11y_tree::tree(cx);
+            let on = tree
+                .nodes
+                .iter()
+                .find(|n| Some(&n.key) == tree.focus.as_ref());
+            on.and_then(|n| n.label.clone())
+                .is_some_and(|label| label.starts_with("owl on"))
+        };
+        for _ in 0..8 {
+            if owl(cx) {
+                break;
+            }
+            cx.simulate_keystrokes("tab");
+        }
+        assert!(owl(cx), "Tab comes to the owl");
+        cx.simulate_keystrokes("enter");
+        let keystroke = gpui::Keystroke::parse("enter").expect("a key");
+        cx.simulate_event(gpui::KeyUpEvent { keystroke });
+        assert!(
+            chosen(cx)[0].starts_with("Its icon: owl on"),
+            "{:?}",
+            chosen(cx)
+        );
+        let name = view.read_with(cx, |d, _| d.name.clone());
+        name.update(cx, |name, cx| name.set_text("Night", cx));
+        cx.run_until_parked();
+        assert!(chosen(cx)[0].starts_with("Its icon: owl on"));
+        let look = view.read_with(cx, |d, _| d.icons.chosen());
+        assert_eq!(
+            look.icon,
+            IconDto::Emoji {
+                emoji: "🦉".into()
+            }
+        );
     }
 }

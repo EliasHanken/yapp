@@ -17,7 +17,9 @@ use yapp_domain::{
 };
 use yapp_picture_notes::samples::{PLACE, png_chunk};
 use yapp_protocol::gateway::ServerFrame;
-use yapp_protocol::http::{AuditAction, AuditLogResponse, ListWorkspacesResponse, WorkspaceDto};
+use yapp_protocol::http::{
+    AuditAction, AuditLogResponse, CreateWorkspaceResponse, ListWorkspacesResponse, WorkspaceDto,
+};
 use yapp_protocol::look::{BannerDto, IconDto, LookDto, LookPageDto, LookPictureDto};
 use yapp_protocol::reports::{ReportGroupDto, ReportsResponse};
 use yapp_protocol::version::DIRECTORY;
@@ -276,6 +278,47 @@ async fn a_new_look_is_everyones_at_once(pool: PgPool) {
         "the icon, the colour, the shape and the banner".to_owned(),
     )];
     assert_eq!(c.log(&alice).await, one);
+}
+
+/// A workspace can be made with a look, which passes the same checks, and has no pictures.
+#[sqlx::test(migrations = "./migrations")]
+async fn a_workspace_is_made_with_a_look(pool: PgPool) {
+    let c = Ctx::new(pool).await;
+    let alice = c.login("alice").await;
+    let make = async |look: Value| {
+        let body = json!({ "name": "Night Owls", "look": look });
+        let made = c.http.post(c.url("/v1/workspaces")).bearer_auth(&alice);
+        made.json(&body).send().await.unwrap()
+    };
+    let made = make(json!({ "colour": "teal", "icon": { "kind": "emoji", "emoji": "🦉" } })).await;
+    assert_eq!(made.status(), StatusCode::OK);
+    let made: CreateWorkspaceResponse = made.json().await.unwrap();
+    let look = LookDto {
+        colour: Some(ProfileColour::Teal),
+        icon: IconDto::Emoji {
+            emoji: "🦉".into()
+        },
+        ..LookDto::default()
+    };
+    assert_eq!(made.workspace.look, look);
+
+    let count = async || -> i64 {
+        let all = sqlx::query_scalar("SELECT count(*) FROM workspaces");
+        all.fetch_one(&c.pool).await.unwrap()
+    };
+    let before = count().await;
+    let picture = json!({ "kind": "picture", "picture": LookPictureId::new() });
+    for refused in [
+        json!({ "icon": picture }),
+        json!({ "banner": picture }),
+        json!({ "icon": { "kind": "emoji", "emoji": "owl" } }),
+        json!({ "icon": { "kind": "letters", "letters": "FOUR" } }),
+        json!({ "colour": "plaid" }),
+    ] {
+        let status = make(refused.clone()).await.status();
+        assert!(status.is_client_error(), "{refused}: {status}");
+    }
+    assert_eq!(count().await, before, "a refused look makes no workspace");
 }
 
 /// Members may not until everyone may; outsiders are told nothing.
