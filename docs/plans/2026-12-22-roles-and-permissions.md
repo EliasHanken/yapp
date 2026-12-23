@@ -1031,14 +1031,7 @@ that decides. Without a connection it says so rather than guess.
 
 ## Security: threat-model row drafts
 
-T84 was built with slice 3. The other is T105 since slice 6, there as far as it's built;
-what's about channels waits here for slice 7.
-
-| T105 | Roles and channel access (`roles.v1`): someone giving themselves or a friend more than they have; a role used to enter a private channel unseen; acting on someone above; a path that doesn't know the new rule (search, a file, an app's queue, an AI tool, a list of readers written by hand); access kept after it was taken (an open connection, a voice seat, a queued event, a cache); a deleted role opening a channel; a channel ban dodged by rejoining or a role; the "why" view telling about channels or bans |
-|---|---|
-| **Planned** | One predicate and `readers!` made from it; no hand-written audience. Roles only add; unknown switches count for nothing; a limit stays when its last role goes. You can't give a switch you lack or a role that opens a private channel you can't read, the owner included; "Manage roles" only from the owner or an admin; Everyone never gets staff switches. Tenant keys on every table. Every change works out who lost access in its transaction and rechecks connections, seats and passes. Bans have no key to the membership. "Why" answers `404` for a channel the asker can't read, and doesn't name who banned you. All changes audited, channel ones only to those who can read it. |
-| **Residual** | What was seen or saved can't be recalled, and an offline device keeps its copy until it connects. Anyone in a private channel who can give out a listed role can let people in (the app says who). The refusal to give a role tells you a private channel exists. Two people with "Manage roles" can give each other what each has. |
-| **Tests (to write)** | `apps/server/tests/roles_matrix.rs` (`every_door_asks_the_same_rule`, `a_role_never_takes_anything_away`, `nobody_gives_what_they_dont_have`, `the_owner_cant_enter_a_private_channel_through_a_role`, `deleting_the_last_listed_role_keeps_it_limited`), `migration_readers.rs`; channel bans have theirs (T100) |
+T84 was built with slice 3, and T105 with slices 6 and 7: the threat model has both as built.
 
 | T84 | Hosting voice (`voice.host.v1`): someone moved to where they're heard by people they didn't choose; a microphone, camera or share opened by someone else; being thrown between rooms; a move used to get into a room, or to find who is in a private call; a mute that a changed app ignores |
 |---|---|
@@ -1059,7 +1052,7 @@ concretely, and it needs only today's four roles. The audit runs after 2, 5, 6 a
 | 4 | `feat(desktop): drag people between voice rooms` (client-core, the toast and the one-second wait, dragging, person menu, ⌘J, screen readers), walked with two accounts | M |
 | ✅ 5 | `feat(server): keep someone out of a channel` (`channel_bans` in the predicate, `readers!` replacing the hand-written audiences, measurements). With `feat(desktop)`: menu, dialog, list | M + S |
 | ✅ 6 | `feat(server): custom roles` (first commit: every check asks for its own power through `Standing`, no behaviour change; then tables, giving, levels, limits, `roles.v1`) | L |
-| 7 | `feat(server): who can see and use a channel` (`channel_roles`, `limited`, closing a channel, `can_post` and what isn't posting, `mcp_reach!`, "why", measurements, its threat row) | M |
+| ✅ 7 | `feat: who can see and use a channel` (`channel_roles`, `limited`, closing a channel, what isn't posting, `mcp_reach!`, its threat row; with the app's page, which was to be part of 9). "Why" waits | M |
 | 7b | `feat(server): who can use an app, and channel sections` (`installation_roles`, commands and buttons, `channel_sections` and order) | M |
 | 8 | `feat(client-core): standing and roles`, and moving the app's checks to it | S–M |
 | 9 | `feat(desktop): the Roles page` (with the Run page around it, People, starting points, giving), then `feat(desktop): who can see and use this channel, and why`, then `feat(desktop): sections`, walked on screen | M + M + M |
@@ -1067,6 +1060,18 @@ concretely, and it needs only today's four roles. The audit runs after 2, 5, 6 a
 | 9c | `feat: mention a role` (server, core and app: who's notified, its own limit, large roles after the message, edits, Activity, the composer's list, the switch on the role's page), with a threat row | M |
 | 10 | `feat: guests` (fork 7) | S–M |
 | 11 | `feat: templates bring roles` | S |
+
+**As built, slice 7** (server, client-core and app together):
+
+- The rule is one more half in `belongs_predicate!`; `readers!` is now made from the generic
+  `those_who!`, which also answers "would they, if they weren't kept out" for a forward's name.
+- **One table for both**: `channel_roles` has a row per role and use, "see" among them, so a
+  deleted role leaves every list by its key, and `channels.limited` keeps the limit standing.
+- **A closed channel opens again** only while its last message, edit and reaction are those it
+  was closed with. Otherwise it stays private.
+- **The app** keeps what's limited in memory only, so nothing is held back before the first
+  connection: the server refuses it then.
+- **"Why can or can't they?"** and asking for a card per person are left for after guests.
 
 **As built, slice 6** (server only; the app doesn't name `roles.v1` until slice 8):
 
