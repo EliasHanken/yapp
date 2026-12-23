@@ -1,9 +1,13 @@
 //! What the details panel holds of the open channel: what's pinned there, and the files
 //! and links that came lately. Asked for when the panel is first shown for a channel, and
 //! kept still from then on, so nothing moves in the corner of your eye while you write.
-//! What comes meanwhile waits for a press, or for you to look at another window.
+//! What comes meanwhile waits for a press, or for you to look at another window; there it's
+//! asked for now and then, not for every link.
 
-use gpui::Context;
+use std::collections::HashSet;
+use std::time::{Duration, Instant};
+
+use gpui::{Context, Task};
 use yapp_client_core::cache::MessageView;
 use yapp_client_core::files_and_links::{Find, links};
 use yapp_domain::{ChannelId, MessageId, Seq};
@@ -11,6 +15,10 @@ use yapp_protocol::http::MessageDto;
 
 use crate::remote::Remote;
 use crate::shell::Shell;
+
+/// How long at least from one ask to the next that nobody pressed for: each reads a good
+/// part of the channel on the server.
+const RESTS: Duration = Duration::from_secs(30);
 
 /// See the [module's words](self).
 pub(crate) struct GoingOn {
@@ -25,6 +33,9 @@ pub(crate) struct GoingOn {
     looked_to: Seq,
     /// Counts the asks: only the last one's answer is taken.
     asked: u64,
+    asked_at: Option<Instant>,
+    /// Asks for what's newer once that has rested.
+    resting: Option<Task<()>>,
 }
 
 impl Default for GoingOn {
@@ -37,6 +48,8 @@ impl Default for GoingOn {
             newer: false,
             looked_to: Seq::ZERO,
             asked: 0,
+            asked_at: None,
+            resting: None,
         }
     }
 }
@@ -47,13 +60,20 @@ impl GoingOn {
         self.channel = None;
     }
 
-    /// `message` is gone: so is what it brought, at once.
-    fn take_away(&mut self, gone: impl Fn(MessageId) -> bool) {
+    /// The messages it lists something of.
+    fn messages(&self) -> Vec<MessageId> {
+        let pinned = self.pinned.loaded().into_iter().flatten().map(|m| m.id);
+        let found = self.found.loaded().into_iter().flatten().map(|f| f.message);
+        pinned.chain(found).collect()
+    }
+
+    /// These messages are `gone`: so is what they brought, at once.
+    fn take_away(&mut self, gone: &HashSet<MessageId>) {
         if let Remote::Loaded(pinned) = &mut self.pinned {
-            pinned.retain(|m| !gone(m.id));
+            pinned.retain(|m| !gone.contains(&m.id));
         }
         if let Remote::Loaded(found) = &mut self.found {
-            found.retain(|f| !gone(f.message));
+            found.retain(|f| !gone.contains(&f.message));
         }
     }
 }
@@ -86,6 +106,7 @@ impl Shell {
         let here = &mut self.going_on;
         (here.newer, here.looked_to) = (false, newest);
         here.asked += 1;
+        (here.asked_at, here.resting) = (Some(cx.background_executor().now()), None);
         if self.fixture {
             (here.pinned, here.found) = (Remote::Loaded(vec![]), Remote::Loaded(vec![]));
             return;
@@ -139,9 +160,11 @@ impl Shell {
         if self.going_on.channel.is_none() || self.going_on.channel != self.channel {
             return;
         }
-        let client = self.client.clone();
-        let gone = |id| matches!(client.message(id), Ok(Some(m)) if m.deleted);
-        self.going_on.take_away(gone);
+        // Which messages changed isn't said: all it lists are looked up, in one read.
+        match self.client.deleted_among(&self.going_on.messages()) {
+            Ok(gone) => self.going_on.take_away(&gone),
+            Err(e) => log::warn!("reading what was deleted: {e}"),
+        }
         let (from, to) = (self.going_on.looked_to, self.newest_here());
         if to <= from {
             return;
@@ -167,10 +190,28 @@ impl Shell {
         }
     }
 
-    /// With the window not in front, what's new can take its place.
+    /// With the window not in front, what's new can take its place, once the last ask has
+    /// [rested](RESTS).
     pub(crate) fn look_when_away(&mut self, cx: &mut Context<Self>) {
-        if self.going_on.newer && !self.window_active {
-            self.look_again(cx);
+        if !self.going_on.newer || self.window_active {
+            return;
+        }
+        let now = cx.background_executor().now();
+        let rests = (self.going_on.asked_at).map_or(Duration::ZERO, |at| {
+            RESTS.saturating_sub(now.saturating_duration_since(at))
+        });
+        if rests.is_zero() {
+            return self.look_again(cx);
+        }
+        if self.going_on.resting.is_none() {
+            let rested = cx.background_executor().timer(rests);
+            self.going_on.resting = Some(cx.spawn(async move |this, cx| {
+                rested.await;
+                let _ = this.update(cx, |this, cx| {
+                    this.going_on.resting = None;
+                    this.look_when_away(cx);
+                });
+            }));
         }
     }
 }
@@ -189,5 +230,9 @@ impl GoingOn {
     pub(super) fn pretend(&mut self, pinned: Vec<MessageDto>, found: Vec<Find>) {
         self.asked += 1;
         (self.pinned, self.found) = (Remote::Loaded(pinned), Remote::Loaded(found));
+    }
+
+    pub(super) fn asks(&self) -> u64 {
+        self.asked
     }
 }

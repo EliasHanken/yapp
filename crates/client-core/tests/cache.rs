@@ -607,6 +607,26 @@ async fn others_messages_after_a_seq_come_newest_first_without_yours_or_deleted_
 }
 
 #[tokio::test]
+async fn which_of_some_messages_were_deleted_is_one_question() {
+    let f = fixture().await;
+    let a = user("a");
+    let (kept, mut gone, mut other) = (
+        msg(f.x, 1, &a, "kept"),
+        msg(f.x, 2, &a, ""),
+        msg(f.y, 3, &a, ""),
+    );
+    (gone.deleted, other.deleted) = (true, true);
+    let asked = [kept.id, gone.id, MessageId::new()];
+    let only = [gone.id].into();
+    f.cache
+        .apply_messages(vec![kept, gone, other])
+        .await
+        .unwrap();
+    assert_eq!(f.cache.deleted_among(&asked).unwrap(), only);
+    assert!(f.cache.deleted_among(&[]).unwrap().is_empty());
+}
+
+#[tokio::test]
 async fn upsert_removing_channel_purges_its_messages() {
     let f = fixture().await;
     let a = user("a");

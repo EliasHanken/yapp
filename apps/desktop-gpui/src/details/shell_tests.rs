@@ -106,11 +106,43 @@ fn looking_away_lets_whats_new_in(cx: &mut TestAppContext) {
     let link = message(said[0].channel_id, 4, &said[0].author, "https://a.example");
     arrives(&mut o, link);
     assert!(o.shell(|s, _, _| s.going_on.newer));
+    o.cx.executor().advance_clock(Duration::from_secs(30));
     o.shell(|s, _, cx| {
         s.window_active = false;
         s.look_when_away(cx);
     });
     assert!(!o.shell(|s, _, _| s.going_on.newer), "asked for");
+}
+
+/// Each ask reads a good part of the channel on the server.
+#[gpui::test]
+fn links_coming_while_youre_away_are_asked_for_now_and_then(cx: &mut TestAppContext) {
+    let (mut o, said) = general(cx);
+    let (channel, mira) = (said[0].channel_id, said[0].author.clone());
+    let asks = |o: &mut Opened<'_>| o.shell(|s, _, _| s.going_on.asks());
+    let passes = |o: &mut Opened<'_>, seconds| {
+        o.cx.executor().advance_clock(Duration::from_secs(seconds));
+        o.cx.run_until_parked();
+    };
+    o.shell(|s, _, _| s.window_active = false);
+    let before = asks(&mut o);
+    for n in 4..9 {
+        arrives(&mut o, message(channel, n, &mira, "https://a.example"));
+    }
+    passes(&mut o, 29);
+    assert_eq!(asks(&mut o), before, "it was asked when the panel opened");
+    passes(&mut o, 1);
+    assert_eq!(asks(&mut o), before + 1, "once for them all");
+    passes(&mut o, 60);
+    assert_eq!(asks(&mut o), before + 1, "nothing new");
+    arrives(&mut o, message(channel, 9, &mira, "https://b.example"));
+    assert_eq!(asks(&mut o), before + 2, "it had rested");
+    // Back in front of it, it keeps still.
+    arrives(&mut o, message(channel, 10, &mira, "https://c.example"));
+    o.shell(|s, _, _| s.window_active = true);
+    passes(&mut o, 60);
+    assert_eq!(asks(&mut o), before + 2);
+    assert!(shows(&mut o, "Show new files and links"));
 }
 
 #[gpui::test]

@@ -135,7 +135,8 @@ mockup's colour keeps its other jobs:
   there already or with reduced motion on. A new one takes its timing from there.
 - The details panel answers "what's going on here?": who's in voice nearby, what's pinned,
   the latest files and links, apps' cards, then people. It keeps still: what comes while
-  you're here waits for "Show new", or for you to look at another window.
+  you're here waits for "Show new", or for you to look at another window (then at most
+  every half a minute).
 - Catch up deals what's unread one conversation at a time, people first. It's a button you
   choose, never how the app opens, and has no streaks or scores. Nothing dealt counts as
   read before you say Done, or answer. Its letters are keys on the strip only, once per

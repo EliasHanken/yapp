@@ -9,6 +9,7 @@ use crate::authz;
 use crate::error::AppError;
 use crate::features::ClientFeatures;
 use crate::messaging::{MessageRow, select_messages};
+use crate::search::{STATEMENT_TIMEOUT, ran_out};
 
 /// How many messages are listed at most.
 pub const LISTED: i64 = 30;
@@ -18,14 +19,16 @@ pub const LISTED: i64 = 30;
 pub const LOOKS_BACK: i64 = 2000;
 
 /// The latest messages in `channel` itself with a file or a web address, newest first, if
-/// `user` can read it; a forum's only for apps that show forums.
+/// `user` can read it; a forum's only for apps that show forums. As a search, it stops
+/// after a while rather than tie up a connection.
 pub async fn list(
     pool: &PgPool,
     user: UserId,
     channel: ChannelId,
     features: ClientFeatures,
 ) -> Result<Vec<MessageDto>, AppError> {
-    let mut conn = pool.acquire().await?;
+    let mut conn = pool.begin().await?;
+    sqlx::query(STATEMENT_TIMEOUT).execute(&mut *conn).await?;
     if !authz::can_read(&mut conn, user, channel).await? {
         return Err(AppError::NotFound);
     }
@@ -44,6 +47,10 @@ pub async fn list(
         .bind(LOOKS_BACK)
         .bind(LISTED)
         .fetch_all(&mut *conn)
-        .await?;
+        .await
+        .map_err(|e| match ran_out(&e) {
+            true => AppError::Unavailable("looking for files and links took too long: try again"),
+            false => e.into(),
+        })?;
     rows.into_iter().map(MessageRow::into_dto).collect()
 }

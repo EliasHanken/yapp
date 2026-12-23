@@ -1,5 +1,6 @@
 //! The public client API that UIs and the CLI use.
 
+use std::collections::HashSet;
 use std::net::IpAddr;
 use std::ops::RangeInclusive;
 use std::path::{Path, PathBuf};
@@ -909,6 +910,11 @@ impl ClientHandle {
     /// The cached message with server id `id`.
     pub fn message(&self, id: MessageId) -> Result<Option<MessageView>> {
         self.shared.cache.message(id)
+    }
+
+    /// Which of `messages` were deleted, as this device knows.
+    pub fn deleted_among(&self, messages: &[MessageId]) -> Result<HashSet<MessageId>> {
+        self.shared.cache.deleted_among(messages)
     }
 
     /// The cached message at row `local_id`, sent or not.

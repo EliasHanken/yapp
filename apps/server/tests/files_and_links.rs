@@ -5,6 +5,8 @@
 #[path = "support/mod.rs"]
 mod support;
 
+use std::time::Duration;
+
 use reqwest::StatusCode;
 use serde_json::json;
 use sqlx::PgPool;
@@ -131,4 +133,20 @@ async fn at_most_so_many_are_listed(pool: PgPool) {
     .unwrap();
     let listed = c.brought(&alice, ch).await.unwrap();
     assert_eq!(listed.len() as i64, LISTED);
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn one_that_takes_too_long_is_stopped(pool: PgPool) {
+    let c = Ctx::new(pool.clone()).await;
+    let alice = c.login("alice").await;
+    let mut busy = pool.begin().await.unwrap();
+    sqlx::query("LOCK TABLE attachments IN ACCESS EXCLUSIVE MODE")
+        .execute(&mut *busy)
+        .await
+        .unwrap();
+    let answer = c.brought(&alice, c.s.a_general);
+    let answer = tokio::time::timeout(Duration::from_secs(20), answer).await;
+    assert_eq!(answer.unwrap(), Err(StatusCode::SERVICE_UNAVAILABLE));
+    busy.rollback().await.unwrap();
+    assert_eq!(c.brought(&alice, c.s.a_general).await, Ok(vec![]));
 }
