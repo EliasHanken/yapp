@@ -128,13 +128,13 @@ fn a_role_opens_with_its_cards_folded_but_the_first_two_with_something_on(cx: &m
     };
     assert!(card("Voice rooms, Off. Hosting games").ends_with("calls"));
     assert!(card("Messages, 1 of 4").ends_with("Keeping channels readable"));
-    assert!(card("People, 1 of 3").ends_with("breaks the rules"));
+    assert!(card("People, 1 of 4").ends_with("breaks the rules"));
     let switches = labels(&tree, "Switch");
     assert_eq!(switches.len(), 7, "Messages and People: {switches:?}");
 
     page.update(|p, cx| p.fold(Category::People, cx));
     let cards = labels(&page.tree(), "Button");
-    let folded = "People, 1 of 3. Time people out";
+    let folded = "People, 1 of 4. Time people out";
     assert!(cards.iter().any(|b| b == folded), "{cards:?}");
 }
 

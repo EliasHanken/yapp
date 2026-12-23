@@ -1798,6 +1798,12 @@ async fn older_news_of_a_link_card_never_replaces_newer() {
     assert_eq!(shown(), []);
 }
 
+/// Takes a cache back to v34.
+const BEFORE_VOICE_PLAYED: &str = "
+    ALTER TABLE workspaces DROP COLUMN standing;
+    DROP TABLE voice_played;
+    PRAGMA user_version = 34;";
+
 /// An app from before v35 kept a voice message as a plain file. Once updated it fetches
 /// those channels again, and only those.
 #[tokio::test]
@@ -1835,7 +1841,7 @@ async fn a_channel_with_voice_messages_kept_as_plain_files_is_fetched_again() {
     drop(cache);
     rusqlite::Connection::open(&path)
         .unwrap()
-        .execute_batch("DROP TABLE voice_played; PRAGMA user_version = 34;")
+        .execute_batch(BEFORE_VOICE_PLAYED)
         .unwrap();
     let cache = Cache::open(&path).unwrap();
     assert_eq!(cache.open_channel(x).unwrap().len(), 0);
@@ -1871,8 +1877,7 @@ async fn unreadable_files_do_not_stop_the_update_for_voice_messages() {
         }
         let id = y.as_uuid().as_bytes().to_vec();
         assert_eq!(conn.execute(set, (plain, 2, &id)).unwrap(), 1);
-        conn.execute_batch("DROP TABLE voice_played; PRAGMA user_version = 34;")
-            .unwrap();
+        conn.execute_batch(BEFORE_VOICE_PLAYED).unwrap();
         drop(conn);
         let cache = Cache::open(&path).unwrap_or_else(|e| panic!("{unreadable}: {e}"));
         assert_eq!(cache.resume_map().unwrap()[&x], seq(2), "{unreadable}");

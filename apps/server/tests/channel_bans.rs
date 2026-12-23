@@ -113,7 +113,7 @@ impl Ctx {
         let path = format!("/v1/workspaces/{}/members/{who}/role", self.s.ws_a);
         let admin = json!({ "role": "admin" });
         let r = self.ask(owner, Method::PUT, &path, &admin).await;
-        assert_eq!(r.status(), StatusCode::NO_CONTENT);
+        assert_eq!(r.status(), StatusCode::OK, "says what went");
     }
 
     async fn keep_out(&self, token: &str, ch: ChannelId, who: UserId, minutes: Value) -> Response {
