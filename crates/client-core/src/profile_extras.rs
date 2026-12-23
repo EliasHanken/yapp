@@ -16,6 +16,11 @@ use yapp_domain::{Presence, ProfileColour, StatusText, UserId, UtcOffsetMinutes}
 use yapp_protocol::http::{ErrorCode, ProfileDto, UpdateProfileRequest};
 use yapp_protocol::profile::StatusTextDto;
 
+#[cfg(feature = "testing")]
+use yapp_domain::Status;
+#[cfg(feature = "testing")]
+use yapp_protocol::gateway::PresenceEntry;
+
 use crate::api::ApiError;
 use crate::client::{ClientEvent, ClientHandle, ConnectionState};
 use crate::engine::Shared;
@@ -185,6 +190,16 @@ impl ClientHandle {
     pub fn pretend_my_status(&self, presence: Presence, sentence: Option<StatusTextDto>) {
         self.shared.presence.set_mine(presence);
         self.shared.presence.set_my_sentence(sentence);
+    }
+
+    /// Pretend `user` is shown as `status` with `sentence`, as the server would have said.
+    #[cfg(feature = "testing")]
+    pub fn pretend_shown(&self, user: UserId, status: Status, sentence: Option<StatusTextDto>) {
+        self.shared.presence.update(PresenceEntry {
+            user_id: user,
+            status,
+            status_text: sentence,
+        });
     }
 
     /// Pretend this device's clock is `minutes` from UTC (`None`: the real one again),

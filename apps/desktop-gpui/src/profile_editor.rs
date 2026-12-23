@@ -31,12 +31,12 @@ use yapp_protocol::profile::StatusTextDto;
 use crate::avatar::{self, BannerFile, Paint, ProfileImages, Ring, corner};
 use crate::errors;
 use crate::icons::{Icon, icon};
-use crate::profile_card::{self, BANNER_ROOM, PICTURE, Sentence, Under};
+use crate::profile_card::{self, BANNER_ROOM, PICTURE, Under};
 use crate::remote::Remote;
 use crate::settings::SettingsTab;
 use crate::settings::find::{Findable as _, available};
 use crate::shell::input_colors;
-use crate::status_sentence::{self, Picked, Plan, Reading, StatusEnd};
+use crate::status_sentence::{self, EndTimer, Ending, Plan, Sentence, StatusEnd};
 use crate::text_input::{Cancel, Changed as TextChanged, Submit, TextInput};
 use crate::theme::Theme;
 use crate::ui::button;
@@ -81,7 +81,7 @@ struct Draft {
     picture: Option<ImageChange>,
     banner: Option<ImageChange>,
     status: String,
-    status_end: Option<StatusEnd>,
+    status_end: Ending,
     colour: Option<Option<ProfileColour>>,
     local_time: Option<bool>,
     /// The picture and banner saved when the draft was kept, so a change that has
@@ -97,7 +97,7 @@ impl Draft {
             picture: None,
             banner: None,
             status: String::new(),
-            status_end: None,
+            status_end: Ending::default(),
             colour: None,
             local_time: None,
             base: (None, None),
@@ -150,8 +150,10 @@ pub struct ProfileEditor {
     result: Option<Result<String, String>>,
     /// Your status sentence as typed.
     status: Entity<TextInput>,
-    /// When it goes, if picked (else as its words say, or as the saved one does).
-    status_end: Picked,
+    /// When it goes: as its words say, as picked, or as the saved one does.
+    status_end: Ending,
+    /// Redraws what's said of that when it changes.
+    end_changes: EndTimer,
     /// Your sentence as saved.
     saved_status: Option<StatusTextDto>,
     /// A colour picked, waiting for Save (`Some(None)`: back to the app's own).
@@ -304,7 +306,8 @@ impl ProfileEditor {
         }
         let mut editor = ProfileEditor {
             status,
-            status_end: Picked::default(),
+            status_end: Ending::default(),
+            end_changes: EndTimer::default(),
             saved_status: None,
             colour: None,
             local_time: None,
@@ -373,8 +376,7 @@ impl ProfileEditor {
                     let (picture, banner) = draft.base;
                     self.picture = changes::still_waiting(draft.picture, picture, p.user.avatar);
                     self.banner = changes::still_waiting(draft.banner, banner, p.banner);
-                    let heard = self.heard(&draft.status).map(|reading| reading.goes);
-                    self.status_end = Picked::new(draft.status_end, heard);
+                    self.status_end = draft.status_end;
                     self.colour = draft.colour;
                     self.local_time = draft.local_time;
                     self.fill_with(draft.name, draft.bio, draft.status, cx);
@@ -427,7 +429,7 @@ impl ProfileEditor {
     /// What changed since the saved profile, by part.
     fn changed(&self, cx: &App) -> Changed {
         let edits = self.edits(cx);
-        let extras = self.extras_edits(cx, time::OffsetDateTime::now_utc());
+        let extras = self.extras_edits(cx);
         Changed {
             picture: self.picture.is_some(),
             banner: self.banner.is_some(),
@@ -439,18 +441,17 @@ impl ProfileEditor {
         }
     }
 
-    /// The status, colour and local time Save would send at `now`; none without the
-    /// feature or before the profile has loaded.
-    fn extras_edits(&self, cx: &App, now: time::OffsetDateTime) -> ExtrasEdits {
+    /// The status, colour and local time Save would send; none without the feature or
+    /// before the profile has loaded.
+    fn extras_edits(&self, cx: &App) -> ExtrasEdits {
         let Remote::Loaded(current) = &self.profile else {
             return ExtrasEdits::default();
         };
         if !self.has_extras() {
             return ExtrasEdits::default();
         }
-        let picked = self.status_end.end().is_some();
-        let planned = self.planned_status(cx, now);
-        let status = changes::status_change(self.saved_status.as_ref(), planned, picked);
+        let planned = self.planned_status(cx);
+        let status = changes::status_change(self.saved_status.as_ref(), planned);
         ExtrasEdits {
             status,
             colour: changes::changed_to(current.colour, self.colour),
@@ -466,21 +467,15 @@ impl ProfileEditor {
     /// The sentence the card shows at `now`: as typed, with the end it would have, else
     /// none.
     fn shown_sentence(&self, cx: &App, now: time::OffsetDateTime) -> Option<Sentence> {
-        let Plan { text, clear_at, .. } = self.planned_status(cx, now);
+        let Plan { text, clear_at, .. } = self.planned_status(cx);
         let shows = self.has_extras() && !text.is_empty();
         shows.then(|| Sentence::new(text, clear_at, false, now))
     }
 
-    /// The status Save would set at `now`.
-    fn planned_status(&self, cx: &App, now: time::OffsetDateTime) -> Plan {
+    /// The status Save would set.
+    fn planned_status(&self, cx: &App) -> Plan {
         let (typed, saved) = (self.status.read(cx).text(), self.saved_status.as_ref());
-        status_sentence::plan(typed, self.status_end.end(), saved, now)
-    }
-
-    /// The end `typed` says, and its text without it.
-    fn heard(&self, typed: &str) -> Option<Reading> {
-        let now = time::OffsetDateTime::now_utc();
-        status_sentence::heard(typed, self.saved_status.as_ref(), now)
+        status_sentence::plan(typed, &self.status_end, saved)
     }
 
     fn pick_colour(&mut self, colour: Option<ProfileColour>, cx: &mut Context<Self>) {
@@ -496,12 +491,11 @@ impl ProfileEditor {
         if self.busy {
             return;
         }
-        self.status_end.pick(end);
         self.result = None;
-        // This end, not the one in the words. With no end they're only words, and stay.
-        let heard = self.heard(self.status.read(cx).text());
-        if let Some(reading) = heard.filter(|_| end != StatusEnd::Never) {
-            self.status.update(cx, |i, cx| i.set_text(reading.text, cx));
+        let (saved, now) = (self.saved_status.as_ref(), time::OffsetDateTime::now_utc());
+        let typed = self.status.read(cx).text();
+        if let Some(instead) = self.status_end.pick(end, typed, saved, now) {
+            self.status.update(cx, |i, cx| i.set_text(instead, cx));
         }
         self.edited(cx);
     }
@@ -523,14 +517,15 @@ impl ProfileEditor {
             return;
         };
         let me = current.user.id;
-        let heard = self.heard(self.status.read(cx).text());
-        self.status_end.typed(heard.map(|reading| reading.goes));
+        let (saved, now) = (self.saved_status.as_ref(), time::OffsetDateTime::now_utc());
+        self.status_end
+            .follow(self.status.read(cx).text(), saved, now);
         let unsaved = self.changed(cx).any();
         let draft = Draft {
             picture: self.picture.clone(),
             banner: self.banner.clone(),
             status: self.status.read(cx).text().to_owned(),
-            status_end: self.status_end.end(),
+            status_end: self.status_end.clone(),
             colour: self.colour,
             local_time: self.local_time,
             base: (current.user.avatar, current.banner),
@@ -619,7 +614,7 @@ impl ProfileEditor {
         let p = p.clone();
         self.picture = None;
         self.banner = None;
-        self.status_end = Picked::default();
+        self.status_end = Ending::default();
         self.colour = None;
         self.local_time = None;
         self.result = None;
@@ -632,6 +627,14 @@ impl ProfileEditor {
         if self.busy || !self.changed(cx).any() {
             return;
         }
+        let extras = self.extras_edits(cx);
+        if let Some(StatusChange::Set { clear_at, .. }) = &extras.status
+            && clear_at.is_some_and(|at| at <= time::OffsetDateTime::now_utc())
+        {
+            // The line under the status says when, and what to do.
+            self.result = Some(Err("Not saved: your status's end has passed.".into()));
+            return cx.notify();
+        }
         self.busy = true;
         self.result = None;
         let job = self.rt.spawn(save_all(
@@ -639,7 +642,7 @@ impl ProfileEditor {
             self.edits(cx),
             self.picture.clone(),
             self.banner.clone(),
-            self.extras_edits(cx, time::OffsetDateTime::now_utc()),
+            extras,
         ));
         self._tasks.push(cx.spawn(async move |this, cx| {
             let outcome = job.await;
@@ -667,7 +670,7 @@ impl ProfileEditor {
             self.banner = None;
         }
         if saved.status {
-            self.status_end = Picked::default();
+            self.status_end = Ending::default();
         }
         if saved.colour {
             self.colour = None;
@@ -692,10 +695,10 @@ impl ProfileEditor {
 
     /// The status was saved without the end its words said: the field shows it as saved.
     fn leave_the_end_out(&mut self, cx: &mut Context<Self>) {
-        let saved = self.saved_status.as_ref().map(|s| s.text.as_str());
-        let heard = self.heard(self.status.read(cx).text());
-        if let Some(reading) = heard.filter(|reading| Some(reading.text.as_str()) == saved) {
-            self.status.update(cx, |i, cx| i.set_text(reading.text, cx));
+        let saved = self.saved_status.as_ref();
+        let without = status_sentence::without_end(self.status.read(cx).text(), saved);
+        if let Some(text) = without.filter(|text| saved.is_some_and(|s| s.text == *text)) {
+            self.status.update(cx, |i, cx| i.set_text(text, cx));
         }
     }
 
@@ -973,6 +976,9 @@ impl Render for ProfileEditor {
             }
             Remote::Loaded(p) => p.clone(),
         };
+        let changes = (self.has_extras().then(|| self.planned_status(cx)))
+            .and_then(|planned| planned.says_until(time::OffsetDateTime::now_utc()));
+        self.end_changes.follow(changes, cx);
         let card = self.render_card(&profile, window, cx);
         let extras = self.render_extras(&profile, window, cx);
         let removals = self.render_removals(&profile, cx);
@@ -1191,13 +1197,11 @@ mod tests {
     #[gpui::test]
     fn an_end_in_the_words_is_read_here_too(cx: &mut TestAppContext) {
         let (view, cx, _rt) = with_extras(cx, false);
-        let planned = |cx: &mut VisualTestContext| {
-            let now = time::OffsetDateTime::now_utc();
-            cx.update(|_, cx| view.read(cx).planned_status(cx, now))
-        };
+        let planned =
+            |cx: &mut VisualTestContext| cx.update(|_, cx| view.read(cx).planned_status(cx));
         type_status(&view, cx, "Lunch until midnight");
         let read = planned(cx);
-        assert!(read.read && read.text == "Lunch" && read.clear_at.is_some());
+        assert!(read.text == "Lunch" && read.clear_at.is_some());
         assert!(has_label(cx, "Lunch until midnight"), "on the card");
         assert!(has_label(cx, "Goes at midnight, read from your words."));
         assert!(has_label(cx, "5/80"), "what's saved is counted");
@@ -1218,8 +1222,7 @@ mod tests {
         cx.update(|_, cx| {
             view.update(cx, |e, cx| {
                 let mut profile = e.profile.loaded().expect("loaded").clone();
-                let now = time::OffsetDateTime::now_utc();
-                let Plan { text, clear_at, .. } = e.planned_status(cx, now);
+                let Plan { text, clear_at, .. } = e.planned_status(cx);
                 profile.status_text = Some(StatusTextDto { text, clear_at });
                 let saved = Saved {
                     profile: Some(profile),
@@ -1232,6 +1235,76 @@ mod tests {
         cx.run_until_parked();
         cx.update(|_, cx| assert_eq!(view.read(cx).status.read(cx).text(), "Lunch"));
         assert!(!has_label(cx, "You changed your status"));
+    }
+
+    /// Settings with "Lunch until midnight" typed, and that end behind you.
+    fn too_late(
+        cx: &mut TestAppContext,
+    ) -> (
+        Entity<ProfileEditor>,
+        &mut VisualTestContext,
+        tokio::runtime::Runtime,
+    ) {
+        let (view, cx, rt) = with_extras(cx, false);
+        type_status(&view, cx, "Lunch until midnight");
+        cx.update(|_, cx| {
+            view.update(cx, |e, cx| {
+                let passed = time::OffsetDateTime::now_utc() - time::Duration::minutes(1);
+                e.status_end.pretend_at(passed);
+                e.edited(cx);
+            })
+        });
+        cx.run_until_parked();
+        (view, cx, rt)
+    }
+
+    #[gpui::test]
+    fn an_end_that_has_passed_isnt_saved_as_tomorrows(cx: &mut TestAppContext) {
+        let (view, cx, _rt) = too_late(cx);
+        let tree = a11y_tree::tree(cx);
+        let said = |start: &str| {
+            let labels = tree.nodes.iter().filter_map(|n| n.label.as_deref());
+            labels.filter(|l| l.starts_with(start)).count()
+        };
+        assert_eq!(said("Its end passed "), 1);
+        assert_eq!(said("Goes "), 0);
+        cx.update(|window, cx| view.update(cx, |e, cx| e.save(window, cx)));
+        cx.run_until_parked();
+        cx.update(|_, cx| {
+            let e = view.read(cx);
+            assert!(!e.busy, "nothing is sent");
+            let why = e.result.clone().and_then(Result::err);
+            assert_eq!(
+                why.as_deref(),
+                Some("Not saved: your status's end has passed.")
+            );
+        });
+        type_status(&view, cx, "Long lunch until midnight");
+        cx.update(|_, cx| {
+            let plan = view.read(cx).planned_status(cx);
+            assert!(
+                !plan.has_ended(time::OffsetDateTime::now_utc()),
+                "new words"
+            );
+        });
+    }
+
+    #[gpui::test]
+    fn a_draft_opened_again_has_the_end_it_had(cx: &mut TestAppContext) {
+        let (view, cx, _rt) = too_late(cx);
+        cx.update(|_, cx| {
+            view.update(cx, |e, cx| {
+                let saved = e.profile.loaded().expect("loaded").clone();
+                e.status_end = Ending::default();
+                e.pretend_saved(saved, cx);
+            })
+        });
+        cx.run_until_parked();
+        cx.update(|_, cx| {
+            let plan = view.read(cx).planned_status(cx);
+            assert_eq!(plan.text, "Lunch");
+            assert!(plan.has_ended(time::OffsetDateTime::now_utc()));
+        });
     }
 
     #[gpui::test]

@@ -8,7 +8,7 @@ use time::OffsetDateTime;
 use yapp_domain::ProfileImageId;
 use yapp_protocol::profile::StatusTextDto;
 
-use crate::status_sentence::Plan;
+use crate::status_sentence::{EndFrom, Plan};
 
 /// A new picture or banner waiting for Save, or its removal.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -65,23 +65,18 @@ pub enum StatusChange {
     },
 }
 
-/// The change from the `saved` sentence to the one `planned`, with an end `picked` or not:
-/// nothing when it reads the same and no end was picked; clearing it when the field was
-/// emptied.
-pub fn status_change(
-    saved: Option<&StatusTextDto>,
-    planned: Plan,
-    picked: bool,
-) -> Option<StatusChange> {
+/// The change from the `saved` sentence to the one `planned`: nothing when it reads the
+/// same and has the end it had; clearing it when the field was emptied.
+pub fn status_change(saved: Option<&StatusTextDto>, planned: Plan) -> Option<StatusChange> {
     let Plan {
         text,
         clear_at,
-        read,
+        from,
     } = planned;
     match saved {
         Some(_) if text.is_empty() => Some(StatusChange::Clear),
         None if text.is_empty() => None,
-        Some(saved) if text == saved.text && !picked && !read => None,
+        Some(saved) if text == saved.text && from == EndFrom::Kept => None,
         _ => Some(StatusChange::Set { text, clear_at }),
     }
 }
@@ -133,6 +128,7 @@ impl Changed {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::status_sentence::StatusEnd;
 
     #[test]
     fn the_save_bar_says_what_changed_in_the_cards_order() {
@@ -192,14 +188,16 @@ mod tests {
 
     #[test]
     fn a_status_changes_only_when_its_words_or_end_do() {
-        let change = |saved: Option<&StatusTextDto>, text: &str, picked, read| {
+        let change = |saved: Option<&StatusTextDto>, text: &str, from| {
             let planned = Plan {
                 text: text.into(),
                 clear_at: None,
-                read,
+                from,
             };
-            status_change(saved, planned, picked)
+            status_change(saved, planned)
         };
+        let (kept, words) = (EndFrom::Kept, EndFrom::Words);
+        let picked = EndFrom::Picked(StatusEnd::Never);
         let set = |text: &str| {
             Some(StatusChange::Set {
                 text: text.into(),
@@ -208,16 +206,13 @@ mod tests {
         };
         let saved = sentence("Focusing", None);
         let saved = Some(&saved);
-        assert_eq!(change(saved, "Focusing", false, false), None);
-        assert_eq!(change(saved, "Focusing", true, false), set("Focusing"));
-        assert_eq!(change(saved, "Focusing", false, true), set("Focusing"));
-        assert_eq!(change(saved, "On a train", false, false), set("On a train"));
-        assert_eq!(change(saved, "", false, false), Some(StatusChange::Clear));
-        assert_eq!(change(None, "", true, false), None, "an end of nothing");
-        assert_eq!(
-            change(None, "Back Monday", false, false),
-            set("Back Monday")
-        );
+        assert_eq!(change(saved, "Focusing", kept), None);
+        assert_eq!(change(saved, "Focusing", picked), set("Focusing"));
+        assert_eq!(change(saved, "Focusing", words), set("Focusing"));
+        assert_eq!(change(saved, "On a train", kept), set("On a train"));
+        assert_eq!(change(saved, "", kept), Some(StatusChange::Clear));
+        assert_eq!(change(None, "", picked), None, "an end of nothing");
+        assert_eq!(change(None, "Back Monday", kept), set("Back Monday"));
     }
 
     #[test]

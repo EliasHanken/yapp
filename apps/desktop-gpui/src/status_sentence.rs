@@ -3,13 +3,15 @@
 //! shows, and goes by itself when its end passes.
 //!
 //! The words and times are decided here without GPUI: an end written in the words
-//! (`reading`), the emoji before them (`icon`), and what setting them will do (`plan`).
+//! (`reading`), the emoji before them (`icon`), what setting them will do (`plan`), and how
+//! one reads wherever it's shown ([`Sentence`]).
 //! [`EndTimer`] redraws a view when a sentence it shows ends, as client-core sends no
 //! event then.
 
 mod icon;
 mod plan;
 mod reading;
+mod sentence;
 mod until;
 
 use std::time::Duration;
@@ -27,9 +29,8 @@ use crate::theme::Theme;
 use crate::ui::focus::reachable;
 
 pub use icon::{ICONS, icon_name, split_icon, with_icon};
-pub use plan::{Marked, Picked, Plan, heard, plan};
-pub use reading::Reading;
-pub use until::until_words;
+pub use plan::{EndFrom, Ending, Marked, Plan, plan, without_end};
+pub use sentence::Sentence;
 
 /// When a sentence goes by itself: the choices offered as you set one.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -102,7 +103,7 @@ pub fn counter_label(id: &'static str, text: &str, t: &Theme) -> Stateful<Div> {
 }
 
 /// When a status goes, or how to say so in it ([`Plan::says`]), under its choices; told to
-/// a screen reader as it changes.
+/// a screen reader as it changes, and in the danger colour once its end has passed.
 pub fn end_note(id: &'static str, plan: &Plan, now: OffsetDateTime, t: &Theme) -> Stateful<Div> {
     let said = plan.says(now);
     div()
@@ -110,7 +111,11 @@ pub fn end_note(id: &'static str, plan: &Plan, now: OffsetDateTime, t: &Theme) -
         .role(Role::Status)
         .aria_label(SharedString::from(said.clone()))
         .text_size(px(t.size.caption))
-        .text_color(t.colors.muted)
+        .text_color(if plan.has_ended(now) {
+            t.colors.danger
+        } else {
+            t.colors.muted
+        })
         .child(said)
 }
 

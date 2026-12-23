@@ -77,16 +77,20 @@ The founder picked this from three drawn versions: the card answers "who is this
 
 ## Your own card and the bar (2026-12-23)
 
-- **How you're shown.** Under your name the four shapes stand side by side, the chosen one with its word; each says what it does on hover and to a screen reader. A press shows you like that at once; if it didn't take, the card says why. Offline they can't be pressed.
+- **How you're shown.** Under your name the four shapes stand side by side, the chosen one with its word; each says what it does on hover and to a screen reader. A press shows it at once. Changes go to the server one at a time in the order they're made, and the last one stays (`presence_choice.rs`, which the palette uses too); if it didn't take, the shapes go back and the card says why. Offline they can't be pressed.
 - **Your status** (`profile_card/status_line.rs`) is a line under that. Pressed, it's a field with an icon, when it goes, and Set. An empty one clears it, as the cross beside the line does. The icon is an emoji at the start of the text (`status_sentence/icon.rs`), so every version of the app shows it, and it counts towards the 80 characters. The field gives way once the server has it; if it didn't take, it stays with what you wrote and says why.
+- **While it's being set** you can go on: only what was sent gives way to the line, and the keys stay where you've gone. If it didn't take and the card is closed, it's said under the composer. Words you haven't set are still there when you open your card again, until the app closes; Escape and Cancel throw them away.
 - **Keys.** Enter sets it. Escape puts the icons away, then the field, then closes the card. "Say what you're up to" in the ⌘J palette opens the card with the field ready.
 - **An end in the words** (`status_sentence/reading.rs`) is taken out of the text and sent as the end: "Painting until 17:00", "Lunch for 30 min". The line under the choices says what was understood before you set it: "Goes at 17:00, read from your words."
-  - Only at the very end, after "until", "till", "til" or "for", and only when something else is left. "Waiting until 5 people are here", "9 till 5" (a range), "Been coding for 6 hours" (how long it has lasted), "for 10 m" (metres) and "until tomorrow" stay words.
-  - `17:00`, `17.00`, `17`, `5 pm`, `5:30pm`, noon and midnight are read. An hour from 1 to 12 without am or pm is whichever comes first: "until 5" at 14:32 is 17:00. "05:00" is the morning.
+  - Only at the very end, after "until", "till", "til" or "for", and only when something else is left. "Waiting until 5 people are here", "9 till 5" (a range), "Been coding for 6 hours" (how long it has lasted), "for 10 m" (metres) and "until tomorrow" stay words. So does a number with a dot that could be a day and a month, in either order: "until 06.01", "until 9.30".
+  - `17:00`, `17.00`, `18.30`, `17`, `5 pm`, `5:30pm`, noon and midnight are read. An hour from 1 to 12 without am or pm is whichever comes first: "until 5" at 14:32 is 17:00. "05:00" is the morning.
   - A time that has passed today is tomorrow's, and said so: "Goes tomorrow at 14:00". Midnight ("midnight", "24:00", "0:00") is the next one.
   - Times are on this computer's clock and sent as a moment, so others see the end on theirs.
-  - "for" takes up to 24 hours and counts from when you press Set.
+  - "for" takes up to 24 hours, also as "1.5 hours".
+  - An end is settled when it's written or chosen, and that moment is what's set: "for 30 min" counts from then, however long the field stays open. If it has passed by then, the line says so and nothing is set until there's a new one. The same goes for a status that ends while you're changing its words.
+  - In the hour the clocks repeat, a time is the next one still ahead.
   - "No end" keeps the words as they are, for "Counting till 10". Any other choice takes the place of the end in the words. Of a choice and words, the newer counts.
 - **A status from before** keeps its words and its end until you change its words: opening it, or giving it an icon, reads nothing new into it. Older versions of the app show the text without the end.
 - **The bar** is one button from edge to edge beside the gear: your picture in its ring, your name, and what you're up to in plain text, with your status as a shape before it unless you're online. In a call the call stands over you in the same frame: where, the connection, Leave; the microphone, the headphones, the camera and your screen under it. What's wrong with a call has the bar's whole width.
+- **Everywhere a status shows** its end follows it (`status_sentence::Sentence`): your bar, the Friends group and page, and cards.
 - **Settings › Profile** reads ends the same way and has the same choices; it still waits for Save.

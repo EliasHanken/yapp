@@ -1,8 +1,11 @@
 //! Your status on your card in the window: written, read back, set, cleared and put away,
 //! by mouse and by keyboard.
 
-use gpui::{Modifiers, TestAppContext};
+use std::time::Instant;
+
+use gpui::{KeyUpEvent, Keystroke, Modifiers, TestAppContext};
 use time::Duration;
+use tokio::sync::oneshot;
 use yapp_domain::{Presence, Role as WorkspaceRole};
 
 use super::*;
@@ -65,10 +68,9 @@ fn at_keys(o: &mut Opened<'_>) -> Option<String> {
 }
 
 fn planned(o: &mut Opened<'_>, status: &Entity<StatusLine>) -> Plan {
-    let now = OffsetDateTime::now_utc();
     o.cx.update(|_, cx| {
         let line = status.read(cx);
-        line.plan(line.draft.as_ref().expect("writing"), cx, now)
+        line.plan(line.draft.as_ref().expect("writing"), cx)
     })
 }
 
@@ -113,7 +115,7 @@ fn words_that_only_look_like_an_end_can_stay(cx: &mut TestAppContext) {
         input.update(cx, |i, cx| i.set_text("Counting till 10", cx));
     });
     o.cx.run_until_parked();
-    assert!(planned(&mut o, &status).read);
+    assert_eq!(planned(&mut o, &status).text, "Counting");
     click(&mut o, "status-end-0");
     let plan = planned(&mut o, &status);
     assert_eq!(
@@ -215,19 +217,218 @@ fn enter_sets_and_says_why_if_it_didnt_take(cx: &mut TestAppContext) {
     );
 }
 
+/// A save of what's written that's on its way until told to finish.
+fn slow_save(o: &mut Opened<'_>, status: &Entity<StatusLine>) -> oneshot::Sender<()> {
+    let (finish, finished) = oneshot::channel();
+    let job = o.rt.spawn(async move {
+        let _ = finished.await;
+        Ok(())
+    });
+    o.cx.update(|window, cx| status.update(cx, |s, cx| s.run(job, "Couldn't", window, cx)));
+    o.cx.run_until_parked();
+    finish
+}
+
+fn finish(o: &mut Opened<'_>, status: &Entity<StatusLine>, save: oneshot::Sender<()>) {
+    save.send(()).expect("still waiting");
+    let done = run_jobs_until(&o.rt, o.cx, |cx| cx.update(|_, cx| !status.read(cx).busy));
+    assert!(done, "the answer never came back");
+}
+
+fn open_again(o: &mut Opened<'_>) {
+    o.shell(|s, window, cx| {
+        let (me, at) = (s.client.user(), gpui::point(px(40.0), px(700.0)));
+        s.open_profile_card(me, crate::profile_card::Opener::ProfileBar, at, window, cx);
+    });
+}
+
+/// What's said under the composer, once something is.
+fn said_below(o: &mut Opened<'_>) -> String {
+    assert!(o.until(|s| s.composer_notice.is_some()), "nothing was said");
+    let line = |s: &mut crate::shell::Shell| s.composer_notice.as_ref()?.line(Instant::now());
+    o.shell(|s, _, _| line(s)).expect("a line")
+}
+
 #[gpui::test]
 fn once_its_set_the_line_is_back_with_the_keys(cx: &mut TestAppContext) {
     let (mut o, status) = card(cx, None, None);
     click(&mut o, "status-line");
     o.cx.simulate_input("Lunch");
-    let handle = o.rt.handle().clone();
-    o.cx.update(|window, cx| {
-        let done = handle.spawn(async { Ok(()) });
-        status.update(cx, |s, cx| s.run(done, "Couldn't", window, cx))
-    });
-    run_jobs_until(&o.rt, o.cx, |cx| cx.update(|_, cx| !status.read(cx).busy));
+    let save = slow_save(&mut o, &status);
+    finish(&mut o, &status, save);
     assert_eq!(is_open(&mut o, &status), (true, false));
     assert_eq!(at_keys(&mut o).as_deref(), Some("What are you up to?"));
+}
+
+#[gpui::test]
+fn what_you_write_while_its_being_set_stays(cx: &mut TestAppContext) {
+    let (mut o, status) = card(cx, None, None);
+    click(&mut o, "status-line");
+    o.cx.simulate_input("Lunch");
+    let save = slow_save(&mut o, &status);
+    o.cx.simulate_input(" with Bo");
+    finish(&mut o, &status, save);
+    assert_eq!(is_open(&mut o, &status), (true, true));
+    assert_eq!(words(&mut o, &status), "Lunch with Bo");
+    assert_eq!(at_keys(&mut o).as_deref(), Some("What you're up to"));
+}
+
+#[gpui::test]
+fn a_slow_save_leaves_the_keys_where_youve_gone(cx: &mut TestAppContext) {
+    let (mut o, status) = card(cx, None, None);
+    click(&mut o, "status-line");
+    o.cx.simulate_input("Lunch");
+    let save = slow_save(&mut o, &status);
+    o.shell(|s, window, cx| s.toggle_search(window, cx));
+    let keys = |o: &mut Opened<'_>| o.cx.update(|window, cx| window.focused(cx));
+    let there = keys(&mut o);
+    finish(&mut o, &status, save);
+    assert!(!is_open(&mut o, &status).1, "it's set");
+    assert!(there.is_some() && keys(&mut o) == there);
+}
+
+#[gpui::test]
+fn an_end_that_passes_before_its_set_isnt_set_as_tomorrows(cx: &mut TestAppContext) {
+    let (mut o, status) = card(cx, None, None);
+    click(&mut o, "status-line");
+    o.cx.simulate_input("Painting until midnight");
+    o.cx.update(|_, cx| {
+        status.update(cx, |s, cx| {
+            let passed = OffsetDateTime::now_utc() - Duration::minutes(1);
+            let draft = s.draft.as_mut().expect("writing");
+            draft.ending.pretend_at(passed);
+            cx.notify();
+        })
+    });
+    o.cx.run_until_parked();
+    assert!(planned(&mut o, &status).has_ended(OffsetDateTime::now_utc()));
+    o.cx.simulate_keystrokes("enter");
+    assert!(
+        !o.cx.update(|_, cx| status.read(cx).busy),
+        "nothing is sent"
+    );
+    assert!(warned(&mut o, "Not set: its end has passed."));
+    assert_eq!(is_open(&mut o, &status), (true, true));
+    let tree = a11y_tree::tree(o.cx);
+    let labels: Vec<_> = tree
+        .nodes
+        .iter()
+        .filter_map(|n| n.label.as_deref())
+        .collect();
+    assert!(labels.iter().any(|l| l.starts_with("Its end passed ")));
+    assert!(!labels.iter().any(|l| l.starts_with("Goes ")), "{labels:?}");
+}
+
+#[gpui::test]
+fn a_status_that_ends_while_you_write_isnt_set_again_without_an_end(cx: &mut TestAppContext) {
+    let ends = OffsetDateTime::now_utc() + Duration::hours(1);
+    let (mut o, status) = card(cx, Some("Lunch"), Some(ends));
+    click(&mut o, "status-line");
+    o.cx.update(|_, cx| {
+        status.update(cx, |s, _| {
+            let saved = s.draft.as_mut().and_then(|draft| draft.saved.as_mut());
+            let passed = OffsetDateTime::now_utc() - Duration::minutes(1);
+            saved.expect("the one you had").clear_at = Some(passed);
+        })
+    });
+    o.cx.simulate_input(" out");
+    o.cx.simulate_keystrokes("enter");
+    assert!(
+        !o.cx.update(|_, cx| status.read(cx).busy),
+        "nothing is sent"
+    );
+    assert!(warned(&mut o, "Not set: its end has passed."));
+    // Said to have no end, it can be.
+    click(&mut o, "status-end-0");
+    assert!(!warned(&mut o, "Not set"));
+    o.cx.simulate_keystrokes("enter");
+    assert!(o.cx.update(|_, cx| status.read(cx).busy));
+}
+
+#[gpui::test]
+fn enter_held_from_setting_it_doesnt_open_the_line_again(cx: &mut TestAppContext) {
+    let (mut o, status) = card(cx, Some("Back Monday"), None);
+    click(&mut o, "status-line");
+    o.cx.simulate_keystrokes("enter");
+    assert_eq!(is_open(&mut o, &status), (true, false));
+    let keystroke = Keystroke::parse("enter").expect("a key");
+    o.cx.simulate_event(KeyDownEvent {
+        keystroke: keystroke.clone(),
+        is_held: true,
+        prefer_character_input: false,
+    });
+    o.cx.simulate_event(KeyUpEvent { keystroke });
+    assert_eq!(is_open(&mut o, &status), (true, false));
+    o.press("enter");
+    assert_eq!(is_open(&mut o, &status), (true, true), "pressed again");
+}
+
+#[gpui::test]
+fn a_press_outside_gives_the_composer_the_keys_and_keeps_your_words(cx: &mut TestAppContext) {
+    let (mut o, status) = card(cx, None, None);
+    click(&mut o, "status-line");
+    o.cx.simulate_input("Lunch for 30 min");
+    let ends = planned(&mut o, &status).clear_at;
+    let outside = gpui::point(px(900.0), px(300.0));
+    o.cx.simulate_click(outside, Modifiers::none());
+    o.cx.run_until_parked();
+    assert!(!is_open(&mut o, &status).0);
+    assert_eq!(at_keys(&mut o).as_deref(), Some("Message #general"));
+    open_again(&mut o);
+    assert_eq!(is_open(&mut o, &status), (true, true));
+    assert_eq!(words(&mut o, &status), "Lunch for 30 min");
+    assert_eq!(planned(&mut o, &status).clear_at, ends, "as it said");
+}
+
+#[gpui::test]
+fn a_field_you_wrote_nothing_in_isnt_kept(cx: &mut TestAppContext) {
+    let (mut o, status) = card(cx, Some("🎨 Back Monday"), None);
+    click(&mut o, "status-line");
+    o.shell(|s, window, cx| s.close_profile_card(window, cx));
+    open_again(&mut o);
+    assert_eq!(is_open(&mut o, &status), (true, false));
+}
+
+#[gpui::test]
+fn what_fails_once_the_card_is_closed_is_said_under_the_composer(cx: &mut TestAppContext) {
+    let (mut o, status) = card(cx, None, None);
+    click(&mut o, "status-line");
+    o.cx.simulate_input("Lunch");
+    o.cx.simulate_keystrokes("enter");
+    o.shell(|s, window, cx| {
+        s.composer_notice = None;
+        s.close_profile_card(window, cx)
+    });
+    let said = said_below(&mut o);
+    assert!(said.starts_with("Couldn't set your status: "), "{said}");
+    open_again(&mut o);
+    assert_eq!(words(&mut o, &status), "Lunch", "to try again");
+    assert_eq!(is_open(&mut o, &status), (true, true));
+}
+
+#[gpui::test]
+fn do_not_disturb_that_didnt_take_is_said_with_the_card_closed_too(cx: &mut TestAppContext) {
+    let (mut o, _) = card(cx, None, None);
+    o.shell(|s, window, cx| {
+        s.set_presence(Presence::DoNotDisturb, cx);
+        s.composer_notice = None;
+        s.close_profile_card(window, cx)
+    });
+    let said = said_below(&mut o);
+    assert!(
+        said.starts_with("Couldn't change how you're shown: "),
+        "{said}"
+    );
+}
+
+#[gpui::test]
+fn your_status_follows_the_theme(cx: &mut TestAppContext) {
+    let (mut o, status) = card(cx, None, None);
+    let dark = Theme::load(true);
+    o.shell(|s, _, cx| s.profile_card.set_theme(dark, cx));
+    let shown = o.cx.update(|_, cx| status.read(cx).theme.colors.bg);
+    assert_eq!(shown, dark.colors.bg);
+    assert_ne!(shown, Theme::load(false).colors.bg);
 }
 
 #[gpui::test]
@@ -273,13 +474,22 @@ fn choosing_how_youre_shown_says_on_the_card_if_it_didnt_take(cx: &mut TestAppCo
         s.connection = yapp_client_core::ConnectionState::Online;
         cx.notify();
     });
+    let chosen = |o: &mut Opened<'_>| {
+        let tree = a11y_tree::tree(o.cx);
+        let mut ways = tree.children_of(tree.labelled("Show me as")).into_iter();
+        let chosen = ways.find(|way| way.selected == Some(true));
+        chosen.and_then(|way| way.label.clone())
+    };
+    assert_eq!(chosen(&mut o).as_deref(), Some("Online"));
     o.tab_to("Idle");
     o.press("enter");
+    assert_eq!(chosen(&mut o).as_deref(), Some("Idle"), "at once");
     let failed = run_jobs_until(&o.rt, o.cx, |cx| {
         cx.update(|_, cx| status.read(cx).problem.is_some())
     });
     assert!(failed);
     assert!(warned(&mut o, "Couldn't change how you're shown: "));
+    assert_eq!(chosen(&mut o).as_deref(), Some("Online"), "back again");
     assert!(is_open(&mut o, &status).0);
 }
 

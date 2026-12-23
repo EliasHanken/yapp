@@ -124,6 +124,7 @@ mod person_volume;
 mod pins;
 mod poll_card;
 mod popover;
+mod presence_choice;
 mod profile_card;
 mod profile_editor;
 mod push_to_talk;

@@ -58,8 +58,8 @@ impl ProfileEditor {
                 .child(text)
         };
         let now = time::OffsetDateTime::now_utc();
-        let planned = self.planned_status(cx, now);
-        let marked = planned.marked(self.status_end.end(), now);
+        let planned = self.planned_status(cx);
+        let marked = planned.marked(now);
         let status = div()
             .id("profile-status")
             .role(Role::Group)

@@ -13,7 +13,7 @@ use yapp_protocol::profile::StatusTextDto;
 
 use super::Fetched;
 use crate::friends::FriendAction;
-use crate::status_sentence::until_words;
+use crate::status_sentence::Sentence;
 
 /// What a card's buttons do.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -89,33 +89,6 @@ pub struct CardExtras {
     pub sentence: Option<Sentence>,
     pub colour: Option<ProfileColour>,
     pub local_time: Option<LocalTime>,
-}
-
-/// A status sentence as a card shows it.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Sentence {
-    pub text: String,
-    /// What follows it when it ends: " until 17:00" ([`until_words`]).
-    pub end: Option<String>,
-}
-
-impl Sentence {
-    /// `text`, going at `clear_at` if it does, as it reads at `now`; beside the clock of
-    /// someone `elsewhere`, whose hours aren't yours.
-    pub fn new(
-        text: String,
-        clear_at: Option<OffsetDateTime>,
-        elsewhere: bool,
-        now: OffsetDateTime,
-    ) -> Self {
-        let end = clear_at.and_then(|at| until_words(&text, at, elsewhere, now));
-        Sentence { text, end }
-    }
-
-    /// All of it on one line: "Painting the boat until 17:00".
-    pub fn line(&self) -> String {
-        format!("{}{}", self.text, self.end.as_deref().unwrap_or_default())
-    }
 }
 
 /// The time where someone is.

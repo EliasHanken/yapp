@@ -8,6 +8,7 @@ use gpui::{
     IntoElement, ParentElement as _, Role, SharedString, Stateful, StatefulInteractiveElement as _,
     Styled as _, Window, div, prelude::FluentBuilder as _, px,
 };
+use time::OffsetDateTime;
 use yapp_client_core::ConnectionState;
 use yapp_domain::{Presence, Status};
 use yapp_protocol::profile::StatusTextDto;
@@ -17,6 +18,7 @@ use crate::lit_faces::Face;
 use crate::profile_card::Opener;
 use crate::shell::Shell;
 use crate::status;
+use crate::status_sentence::Sentence;
 use crate::theme::Theme;
 use crate::ui::avatar::AvatarSize;
 use crate::ui::focus::reachable;
@@ -44,6 +46,7 @@ impl Shell {
         let sentence = self.my_sentence();
         let ends = sentence.as_ref().and_then(|s| s.clear_at);
         self.my_sentence_ends.follow(ends, cx);
+        let line = sentence.map(|s| Sentence::line_of(&s, OffsetDateTime::now_utc()));
         let ringed = self.render_status_ring(picture, shown, None);
         let ringed = self.lit_faces.note(Face::Yours, ringed);
         let caption = caption(
@@ -51,7 +54,7 @@ impl Shell {
             self.fixture,
             self.client.my_presence(),
             shown,
-            sentence.as_ref().map(|s| s.text.as_str()),
+            line.as_deref(),
             &t,
         );
         let you = you(
@@ -408,6 +411,24 @@ mod tests {
         ));
         assert_eq!(you.role, "Button");
         assert!(tree.children_of(you).iter().all(|n| n.role != "Button"));
+    }
+
+    #[gpui::test]
+    fn the_bar_says_when_your_status_ends(cx: &mut TestAppContext) {
+        let (mut o, _) = home(cx);
+        let now = OffsetDateTime::now_utc();
+        let lunch = StatusTextDto {
+            text: "Lunch".into(),
+            clear_at: Some(now + time::Duration::hours(1)),
+        };
+        let line = Sentence::line_of(&lunch, now);
+        assert!(line.starts_with("Lunch until "));
+        o.shell(|s, _, cx| {
+            s.client.pretend_my_status(Presence::Online, Some(lunch));
+            cx.notify();
+        });
+        let name = o.shell(|s, _, _| s.client.user().display_name.clone());
+        a11y_tree::tree(o.cx).labelled(&format!("{name}, Online, {line}. Your profile"));
     }
 
     #[gpui::test]

@@ -172,6 +172,10 @@ pub struct Shell {
     pub(crate) leaving: crate::leaving::Leaving,
     /// Redraws the user bar when your status sentence ends.
     pub(crate) my_sentence_ends: crate::status_sentence::EndTimer,
+    /// Redraws the sidebar's friends when the next of their status sentences ends.
+    pub(crate) friends_sentences_end: crate::status_sentence::EndTimer,
+    /// How you asked to be shown, until the server has it.
+    pub(crate) presence_choice: crate::presence_choice::PresenceChoice,
     /// The Send ▾ menu (#165), its keys, and the page it shows.
     pub(crate) send_menu: crate::popover::PopoverToggle,
     pub(crate) send_menu_keys: crate::ui::menu::MenuState,
@@ -591,6 +595,8 @@ impl Shell {
             signing_out: false,
             leaving: Default::default(),
             my_sentence_ends: Default::default(),
+            friends_sentences_end: Default::default(),
+            presence_choice: Default::default(),
             send_menu: Default::default(),
             send_menu_keys: crate::ui::menu::MenuState::new(cx),
             send_page: Default::default(),
@@ -1575,6 +1581,7 @@ impl Shell {
         if let Some(settings) = self.settings_panel() {
             settings.update(cx, |s, cx| s.set_theme(theme, cx));
         }
+        self.profile_card.set_theme(theme, cx);
         self.retheme_requests(cx);
         self.retheme_friends(cx);
         self.retheme_activity(cx);

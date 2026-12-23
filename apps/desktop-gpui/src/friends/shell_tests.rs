@@ -13,9 +13,11 @@ use super::{FriendAction, OFFLINE};
 use crate::a11y_tree;
 use crate::form::testing::{offline_client_with, run_jobs, run_jobs_until};
 use crate::shell::{ModalKind, Shell};
+use crate::status_sentence::Sentence;
 use yapp_client_core::friends::FriendState;
 use yapp_protocol::friends::FriendsResponse;
 use yapp_protocol::http::UserDto;
+use yapp_protocol::profile::StatusTextDto;
 
 struct Opened<'a> {
     shell: Entity<Shell>,
@@ -59,6 +61,33 @@ fn open_page(o: &mut Opened<'_>) {
     let shell = o.shell.clone();
     o.cx.update(|window, cx| shell.update(cx, |s, cx| s.open_friends(window, cx)));
     o.cx.run_until_parked();
+}
+
+#[gpui::test]
+fn a_friends_status_says_when_it_ends_in_the_sidebar_and_on_the_page(cx: &mut TestAppContext) {
+    let mut o = open(cx);
+    let now = time::OffsetDateTime::now_utc();
+    let lunch = StatusTextDto {
+        text: "Lunch".into(),
+        clear_at: Some(now + time::Duration::hours(1)),
+    };
+    let line = Sentence::line_of(&lunch, now);
+    assert!(line.starts_with("Lunch until "));
+    let shell = o.shell.clone();
+    o.cx.update(|_, cx| {
+        shell.update(cx, |s, cx| {
+            let friends = &s.friend_lists.friends;
+            let mira = friends.iter().find(|f| f.user.username == "mira");
+            let mira = mira.expect("a friend").user.id;
+            s.client
+                .pretend_shown(mira, yapp_domain::Status::Online, Some(lunch));
+            cx.notify();
+        })
+    });
+    o.cx.run_until_parked();
+    a11y_tree::tree(o.cx).labelled(&format!("Mira, Online, {line}"));
+    open_page(&mut o);
+    a11y_tree::tree(o.cx).labelled(&format!("Mira (@mira), {line}"));
 }
 
 #[gpui::test]

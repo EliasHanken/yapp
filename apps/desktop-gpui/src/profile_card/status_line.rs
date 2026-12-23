@@ -2,16 +2,21 @@
 //! field with an icon, when it goes, and Set. An end written in the words is taken as one,
 //! and said back before it's set. Enter sets it; Escape puts the icons away, then the field,
 //! and only then closes the card. The server has it before the field gives way; if it
-//! didn't take, the field stays and says why.
+//! didn't take, the field stays and says why, or the shell does once the card is closed
+//! ([`StatusFailed`]).
+//!
+//! It outlives the card: closed with a press outside while you were writing, your words are
+//! there when you open it again.
 
 #[cfg(test)]
 mod tests;
 
 use gpui::{
-    AnyElement, App, AppContext as _, Context, Div, Entity, FocusHandle, Focusable as _,
-    FontWeight, HighlightStyle, InteractiveElement as _, IntoElement, ParentElement as _, Render,
-    Role, SharedString, Stateful, StatefulInteractiveElement as _, Styled as _, StyledText,
-    Subscription, Task, Toggled, Window, div, prelude::FluentBuilder as _, px,
+    AnyElement, App, AppContext as _, Context, Div, Entity, EventEmitter, FocusHandle,
+    Focusable as _, FontWeight, HighlightStyle, InteractiveElement as _, IntoElement, KeyDownEvent,
+    ParentElement as _, Render, Role, SharedString, Stateful, StatefulInteractiveElement as _,
+    Styled as _, StyledText, Subscription, Task, Toggled, Window, div, prelude::FluentBuilder as _,
+    px,
 };
 use time::OffsetDateTime;
 use tokio::task::JoinHandle;
@@ -19,12 +24,11 @@ use yapp_client_core::{ClientError, ClientHandle};
 use yapp_domain::StatusText;
 use yapp_protocol::profile::StatusTextDto;
 
-use super::Sentence;
 use crate::errors;
 use crate::icons::{Icon, icon};
 use crate::shell::input_colors;
 use crate::status_sentence::{
-    self, ICONS, Picked, Plan, Reading, StatusEnd, icon_name, split_icon, with_icon,
+    self, EndTimer, Ending, ICONS, Plan, Sentence, StatusEnd, icon_name, split_icon, with_icon,
 };
 use crate::text_input::{Cancel, Changed, Submit, TextInput};
 use crate::theme::Theme;
@@ -46,6 +50,16 @@ const ICON: f32 = 16.0;
 /// How many icons stand in a row.
 const IN_A_ROW: usize = 7;
 
+/// A change to your status didn't take: for the shell, which knows whether the card is
+/// still open to [say](StatusLine::say) it.
+pub struct StatusFailed {
+    /// What didn't happen, before the reason.
+    pub what: &'static str,
+    pub why: ClientError,
+}
+
+impl EventEmitter<StatusFailed> for StatusLine {}
+
 pub struct StatusLine {
     theme: Theme,
     rt: tokio::runtime::Handle,
@@ -58,6 +72,10 @@ pub struct StatusLine {
     problem: Option<String>,
     /// The line itself, which has the keys again after the field.
     line: FocusHandle,
+    /// All of it, to tell whether the keys are in here.
+    within: FocusHandle,
+    /// Redraws what's said of the end when that changes.
+    end_changes: EndTimer,
     _subs: Vec<Subscription>,
     _task: Option<Task<()>>,
 }
@@ -65,11 +83,14 @@ pub struct StatusLine {
 /// A status being written; its words are in the field.
 struct Draft {
     icon: Option<String>,
-    picked: Picked,
+    ending: Ending,
     choosing_icon: bool,
     /// The one you had when you began.
     saved: Option<StatusTextDto>,
 }
+
+/// What was sent: the text as written and when it goes.
+type Sent = (String, Ending);
 
 impl StatusLine {
     pub fn new(
@@ -102,6 +123,8 @@ impl StatusLine {
             busy: false,
             problem: None,
             line: cx.focus_handle().tab_stop(true),
+            within: cx.focus_handle(),
+            end_changes: EndTimer::default(),
             _subs: subs,
             _task: None,
         }
@@ -119,20 +142,58 @@ impl StatusLine {
             return;
         }
         if self.draft.is_none() {
-            let saved = self.saved();
-            let text = saved.as_ref().map(|s| s.text.clone()).unwrap_or_default();
-            let (icon, words) = split_icon(&text);
-            self.input
-                .update(cx, |i, cx| i.set_text(words.to_owned(), cx));
-            self.draft = Some(Draft {
-                icon: icon.map(str::to_owned),
-                picked: Picked::default(),
-                choosing_icon: false,
-                saved,
-            });
-            self.problem = None;
+            self.begin(cx);
         }
         window.focus(&self.input.focus_handle(cx), cx);
+        cx.notify();
+    }
+
+    /// The field with the status you have in it.
+    fn begin(&mut self, cx: &mut Context<Self>) {
+        let saved = self.saved();
+        let text = saved.as_ref().map(|s| s.text.clone()).unwrap_or_default();
+        let (icon, words) = split_icon(&text);
+        self.input
+            .update(cx, |i, cx| i.set_text(words.to_owned(), cx));
+        self.draft = Some(Draft {
+            icon: icon.map(str::to_owned),
+            ending: Ending::default(),
+            choosing_icon: false,
+            saved,
+        });
+        self.problem = None;
+    }
+
+    /// Your card opens again: what you'd written and not set is still there. A field you
+    /// wrote nothing in isn't, nor what was said before.
+    pub fn shown_again(&mut self, cx: &mut Context<Self>) {
+        let untouched = (self.draft.as_ref()).is_some_and(|draft| self.is_untouched(draft, cx));
+        self.draft = self.draft.take().filter(|_| !untouched);
+        if let Some(draft) = &mut self.draft {
+            draft.choosing_icon = false;
+        }
+        self.problem = None;
+        cx.notify();
+    }
+
+    /// Draw in `theme` from now on.
+    pub fn set_theme(&mut self, theme: Theme, cx: &mut Context<Self>) {
+        self.theme = theme;
+        self.input
+            .update(cx, |i, cx| i.set_colors(input_colors(&theme), cx));
+        cx.notify();
+    }
+
+    /// Say that a change made on the card didn't take: `what`, and `why`.
+    pub fn say(&mut self, what: &str, why: &ClientError, cx: &mut Context<Self>) {
+        let why = errors::user_message(why, "the server");
+        self.problem = Some(format!("{what}: {why}"));
+        cx.notify();
+    }
+
+    /// Something else was asked for: what didn't take before is no longer news.
+    pub fn drop_problem(&mut self, cx: &mut Context<Self>) {
+        self.problem = None;
         cx.notify();
     }
 
@@ -169,40 +230,46 @@ impl StatusLine {
         with_icon(draft.icon.as_deref(), self.input.read(cx).text())
     }
 
-    /// The end the words say.
-    fn heard(&self, draft: &Draft, cx: &App) -> Option<Reading> {
-        let now = OffsetDateTime::now_utc();
-        status_sentence::heard(&self.written(draft, cx), draft.saved.as_ref(), now)
+    /// Whether nothing was written or picked since it was begun.
+    fn is_untouched(&self, draft: &Draft, cx: &App) -> bool {
+        let had = draft.saved.as_ref().map_or("", |saved| saved.text.as_str());
+        self.written(draft, cx) == had && draft.ending.is_kept()
     }
 
-    /// What Set would do at `now`.
-    fn plan(&self, draft: &Draft, cx: &App, now: OffsetDateTime) -> Plan {
+    /// What Set would do.
+    fn plan(&self, draft: &Draft, cx: &App) -> Plan {
         let (written, saved) = (self.written(draft, cx), draft.saved.as_ref());
-        status_sentence::plan(&written, draft.picked.end(), saved, now)
+        status_sentence::plan(&written, &draft.ending, saved)
+    }
+
+    /// Look for an end in what's written now.
+    fn follow_words(&mut self, cx: &App) {
+        let written = self.draft.as_ref().map(|draft| self.written(draft, cx));
+        if let Some((draft, written)) = self.draft.as_mut().zip(written) {
+            let now = OffsetDateTime::now_utc();
+            draft.ending.follow(&written, draft.saved.as_ref(), now);
+        }
     }
 
     fn typed(&mut self, cx: &mut Context<Self>) {
-        let heard = (self.draft.as_ref()).and_then(|draft| self.heard(draft, cx));
-        if let Some(draft) = &mut self.draft {
-            draft.picked.typed(heard.map(|reading| reading.goes));
-        }
+        self.follow_words(cx);
         self.problem = None;
         cx.notify();
     }
 
     fn pick_end(&mut self, end: StatusEnd, cx: &mut Context<Self>) {
-        let heard = (self.draft.as_ref()).and_then(|draft| self.heard(draft, cx));
-        let Some(draft) = &mut self.draft else {
+        let written = self.draft.as_ref().map(|draft| self.written(draft, cx));
+        let Some((draft, written)) = self.draft.as_mut().zip(written) else {
             return;
         };
-        draft.picked.pick(end);
-        // This end, not the one in the words. With no end they're only words, and stay.
-        if let Some(reading) = heard.filter(|_| end != StatusEnd::Never) {
-            let (icon, words) = split_icon(&reading.text);
+        let (saved, now) = (draft.saved.as_ref(), OffsetDateTime::now_utc());
+        if let Some(instead) = draft.ending.pick(end, &written, saved, now) {
+            let (icon, words) = split_icon(&instead);
             draft.icon = icon.map(str::to_owned);
             self.input
                 .update(cx, |i, cx| i.set_text(words.to_owned(), cx));
         }
+        self.problem = None;
         cx.notify();
     }
 
@@ -210,6 +277,8 @@ impl StatusLine {
         if let Some(draft) = &mut self.draft {
             draft.icon = icon.map(str::to_owned);
             draft.choosing_icon = false;
+            // "🍜 until 17:00" says an end; "until 17:00" alone doesn't.
+            self.follow_words(cx);
             window.focus(&self.input.focus_handle(cx), cx);
             cx.notify();
         }
@@ -220,16 +289,23 @@ impl StatusLine {
         let Some(draft) = self.draft.as_ref().filter(|_| !self.busy) else {
             return;
         };
-        let Plan { text, clear_at, .. } = self.plan(draft, cx, OffsetDateTime::now_utc());
+        let plan = self.plan(draft, cx);
+        let ended = plan.has_ended(OffsetDateTime::now_utc()) && !plan.text.is_empty();
+        let Plan { text, clear_at, .. } = plan;
         let same = match &draft.saved {
             Some(saved) => saved.text == text && saved.clear_at == clear_at,
             None => text.is_empty(),
         };
-        if same {
+        if same && !ended {
             return self.leave(window, cx);
         }
         if text.is_empty() {
             return self.clear(window, cx);
+        }
+        if ended {
+            // The line under the choices says when, and what to do.
+            self.problem = Some("Not set: its end has passed.".to_owned());
+            return cx.notify();
         }
         if let Err(why) = StatusText::parse(&text) {
             self.problem = Some(errors::sentence(&why.to_string()));
@@ -263,13 +339,14 @@ impl StatusLine {
     ) {
         self.busy = true;
         self.problem = None;
+        let sent = self.draft.as_ref().map(|draft| self.sent(draft, cx));
         self._task = Some(cx.spawn_in(window, async move |this, cx| {
-            let went = outcome(job, failed).await;
+            let answer = (job.await).unwrap_or_else(|e| Err(ClientError::Network(e.to_string())));
             let _ = this.update_in(cx, |this, window, cx| {
                 this.busy = false;
-                match went {
-                    Ok(()) => this.leave(window, cx),
-                    Err(why) => this.problem = Some(why),
+                match answer {
+                    Ok(()) => this.went(sent, window, cx),
+                    Err(why) => cx.emit(StatusFailed { what: failed, why }),
                 }
                 cx.notify();
             });
@@ -277,24 +354,29 @@ impl StatusLine {
         cx.notify();
     }
 
-    /// Say here why `job`, another change made on the card, `failed`, if it does.
-    pub fn watch(
-        &mut self,
-        job: JoinHandle<Result<(), ClientError>>,
-        failed: &'static str,
-        cx: &mut Context<Self>,
-    ) {
-        self.problem = None;
-        cx.spawn(async move |this, cx| {
-            if let Err(why) = outcome(job, failed).await {
-                let _ = this.update(cx, |this, cx| {
-                    this.problem = Some(why);
-                    cx.notify();
-                });
+    fn sent(&self, draft: &Draft, cx: &App) -> Sent {
+        (self.written(draft, cx), draft.ending.clone())
+    }
+
+    /// The server has what was `sent`. That gives way to the line, which takes the keys if
+    /// they're still in here; anything you've written since stays.
+    fn went(&mut self, sent: Option<Sent>, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(draft) = &self.draft else {
+            return;
+        };
+        if sent == Some(self.sent(draft, cx)) {
+            match self.within.contains_focused(window, cx) {
+                true => self.leave(window, cx),
+                false => self.draft = None,
             }
-        })
-        .detach();
-        cx.notify();
+        } else if self.is_untouched(draft, cx) {
+            self.begin(cx);
+        } else {
+            let saved = self.saved();
+            if let Some(draft) = &mut self.draft {
+                draft.saved = saved;
+            }
+        }
     }
 
     /// Your status, or the question; pressing it begins writing.
@@ -369,8 +451,8 @@ impl StatusLine {
 
     fn render_draft(&self, draft: &Draft, window: &Window, cx: &mut Context<Self>) -> Div {
         let (t, now) = (self.theme, OffsetDateTime::now_utc());
-        let plan = self.plan(draft, cx, now);
-        let marked = plan.marked(draft.picked.end(), now);
+        let plan = self.plan(draft, cx);
+        let marked = plan.marked(now);
         let too_long = status_sentence::too_long(&plan.text);
         let counted = plan.text.chars().count() > COUNTED_FROM;
         let counter = counted
@@ -503,21 +585,6 @@ impl StatusLine {
     }
 }
 
-/// Whether `job` did what was asked, or why it `failed`, in words.
-async fn outcome(
-    job: JoinHandle<Result<(), ClientError>>,
-    failed: &'static str,
-) -> Result<(), String> {
-    match job.await {
-        Ok(Ok(())) => Ok(()),
-        Ok(Err(e)) => Err(format!(
-            "{failed}: {}",
-            errors::user_message(&e, "the server")
-        )),
-        Err(e) => Err(format!("{failed}: {e}")),
-    }
-}
-
 /// A button as small as those in the card's last row.
 fn small(button: Stateful<Div>, t: &Theme) -> Stateful<Div> {
     button
@@ -563,11 +630,21 @@ impl Render for StatusLine {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = self.theme;
         let offered = self.client.server_has_profile_extras();
+        let plan = self.draft.as_ref().map(|draft| self.plan(draft, cx));
+        let changes = plan.and_then(|plan| plan.says_until(OffsetDateTime::now_utc()));
+        self.end_changes.follow(changes, cx);
         let shown = match &self.draft {
             Some(draft) => self.render_draft(draft, window, cx),
             None => self.render_line(cx),
         };
         div()
+            .track_focus(&self.within)
+            // Enter still held from setting it isn't a press of the line it leaves.
+            .capture_key_down(cx.listener(|this, key: &KeyDownEvent, window, _| {
+                if key.is_held && this.line.is_focused(window) {
+                    window.prevent_default();
+                }
+            }))
             .flex()
             .flex_col()
             .gap(Theme::space(2))

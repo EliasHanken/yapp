@@ -34,11 +34,11 @@ use yapp_protocol::http::UserDto;
 
 pub(crate) use banner::{ROOM as BANNER_ROOM, banner};
 pub(crate) use head::{Under, head, name_size};
-pub(crate) use model::{CardAction, CardExtras, LocalTime, Opener, Sentence, local_time};
+pub(crate) use model::{CardAction, CardExtras, LocalTime, Opener, local_time};
 pub(crate) use opening::{ProfileCards, menu_point};
 pub(crate) use own::Own;
 pub(crate) use room::Room;
-pub(crate) use status_line::StatusLine;
+pub(crate) use status_line::{StatusFailed, StatusLine};
 
 use crate::avatar::{self, Banner, Paint};
 use crate::form::{self, FocusNextField, FocusPrevField};
@@ -404,6 +404,7 @@ fn edit_profile(t: &Theme) -> Stateful<Div> {
 
 #[cfg(test)]
 mod tests {
+    use crate::status_sentence::Sentence;
     use std::cell::RefCell;
 
     use gpui::{Context, IntoElement, Render, TestAppContext};

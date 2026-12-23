@@ -9,9 +9,10 @@ use gpui::{
 };
 use yapp_domain::Status;
 
-use super::model::{LocalTime, Sentence};
+use super::model::LocalTime;
 use crate::icons::{Icon, icon};
 use crate::status;
+use crate::status_sentence::Sentence;
 use crate::theme::Theme;
 use crate::ui::pill::bot_tag;
 use crate::ui::tooltip::Tooltip;
