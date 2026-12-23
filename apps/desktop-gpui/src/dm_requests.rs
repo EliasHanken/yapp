@@ -10,13 +10,15 @@
 //! and place are kept), but isn't read, marked read or counted as on screen.
 
 mod friend_rows;
+mod keys;
 mod page;
 
+pub(crate) use keys::bind_keys;
 pub(crate) use page::{RequestsEvent, RequestsPage};
 
 use gpui::{
-    AppContext as _, Context, Div, Entity, InteractiveElement as _, Role, SharedString, Stateful,
-    StatefulInteractiveElement as _, Subscription, Window,
+    App, AppContext as _, Context, Div, Entity, InteractiveElement as _, Role, SharedString,
+    Stateful, StatefulInteractiveElement as _, Subscription, Window,
 };
 use yapp_domain::{ChannelId, UserId};
 use yapp_protocol::dm_requests::DmRequestDto;
@@ -209,7 +211,7 @@ impl Shell {
         let (rt, client, theme) = (self.rt.clone(), self.client.clone(), self.theme);
         let page = cx.new(|cx| RequestsPage::new(rt, client, theme, cx));
         let sub = cx.subscribe_in(&page, window, |this, _, event, window, cx| match event {
-            RequestsEvent::Accepted(channel) => this.request_accepted(*channel, cx),
+            RequestsEvent::Accepted(channel) => this.request_accepted(*channel, window, cx),
             RequestsEvent::Confirm(confirmation) => this.ask(confirmation.clone(), window, cx),
             RequestsEvent::Report(subject) => this.open_report(subject.clone(), window, cx),
             RequestsEvent::ChooseWho => {
@@ -231,10 +233,28 @@ impl Shell {
         cx.notify();
     }
 
-    /// Read the request `channel` on the open requests page.
+    /// Read the request `channel` on the requests page, opened for it from elsewhere.
     pub(crate) fn read_request(&mut self, channel: ChannelId, cx: &mut Context<Self>) {
         if let Some(open) = &self.requests {
-            open.page.update(cx, |p, cx| p.open(channel, cx));
+            open.page.update(cx, |p, cx| p.open(channel, false, cx));
+        }
+    }
+
+    /// Whether a request is being read, rather than their list.
+    pub(crate) fn reading_request(&self, cx: &App) -> bool {
+        (self.requests.as_ref()).is_some_and(|open| open.page.read(cx).is_reading())
+    }
+
+    /// Whether the one being read was opened from their list.
+    pub(crate) fn opened_from_the_requests(&self, cx: &App) -> bool {
+        (self.requests.as_ref()).is_some_and(|open| open.page.read(cx).opened_from_the_list())
+    }
+
+    /// From the request being read to their list, if one is.
+    pub(crate) fn back_to_requests(&mut self, cx: &mut Context<Self>) {
+        match &self.requests {
+            Some(open) => open.page.update(cx, |p, cx| p.back(cx)),
+            None => cx.propagate(),
         }
     }
 
@@ -244,10 +264,21 @@ impl Shell {
     }
 
     /// You accepted `channel`: it's one of your conversations now; open it.
-    fn request_accepted(&mut self, channel: ChannelId, cx: &mut Context<Self>) {
+    fn request_accepted(
+        &mut self,
+        channel: ChannelId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let had_keys = (self.requests.as_ref())
+            .is_some_and(|open| open.page.read(cx).focus.contains_focused(window, cx));
         self.reload_workspaces();
         // Back to Activity still goes there, if you came from it.
         self.keeping_activity(cx, |this, cx| this.select_channel(channel, cx));
+        // Ready to answer, unless you're writing somewhere else by now.
+        if had_keys {
+            self.focus_composer(window, cx);
+        }
     }
 
     /// Redraw the open page in `theme`.

@@ -1,5 +1,5 @@
 //! Escape, wherever focus is: it closes what's open, the topmost first, one thing per
-//! press (someone being dragged, a question, a panel, the image viewer, the actions palette, a profile card, a menu (status, Send ▾, +, Aa), an enlarged share, an edit, quick reactions,
+//! press (someone being dragged, a question, a panel, the image viewer, the actions palette, a profile card, a menu (status, Send ▾, +, Aa), a request being read, an enlarged share, an edit, quick reactions,
 //! a recording, suggestions, a command's form, a command being written, a GIF in the draft, a reply, a thread, a text selection, a highlight, a role being tried out). Text
 //! boxes see Escape first; the composer and the edit box hand it here, so it works the same
 //! from them.
@@ -30,6 +30,8 @@ pub(crate) enum Layer {
     /// The composer's Aa menu.
     FormatMenu,
     CallDetails,
+    /// A request being read: back to the list, or to Activity.
+    Request,
     /// A share or a camera filling the main area, the messages out of sight.
     EnlargedShare,
     Edit,
@@ -58,7 +60,7 @@ pub(crate) enum Layer {
 }
 
 impl Layer {
-    const TOP_FIRST: [Layer; 27] = [
+    const TOP_FIRST: [Layer; 28] = [
         Layer::Carried,
         Layer::Confirm,
         Layer::Panel,
@@ -70,6 +72,7 @@ impl Layer {
         Layer::AddMenu,
         Layer::FormatMenu,
         Layer::CallDetails,
+        Layer::Request,
         Layer::EnlargedShare,
         Layer::Edit,
         Layer::QuickReactions,
@@ -188,6 +191,7 @@ impl Shell {
             Layer::AddMenu => self.close_add_menu(window, cx),
             Layer::FormatMenu => self.close_format_menu(window, cx),
             Layer::CallDetails => self.call_details.close(),
+            Layer::Request => self.leave_page(window, cx),
             Layer::EnlargedShare | Layer::EnlargedBesideChat => self.close_large(cx),
             Layer::Edit => self.cancel_edit(window, cx),
             Layer::QuickReactions => self.reacting = None,

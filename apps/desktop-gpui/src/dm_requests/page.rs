@@ -21,8 +21,10 @@ use yapp_protocol::friends::IncomingFriendRequestDto;
 use yapp_protocol::http::{MessageDto, UserDto};
 
 use super::friend_rows::FriendAnswer;
+use super::keys::{self, Keys};
 use super::{asking, block_target, names, others, preview_line};
 use crate::avatar::{self, ProfileImages};
+use crate::back_key;
 use crate::blocking::shown_name;
 use crate::confirm::{Confirmation, asks};
 use crate::errors;
@@ -37,11 +39,11 @@ use crate::ui::avatar::AvatarSize;
 use crate::ui::button;
 use crate::ui::empty_state::{empty_state, moves_row};
 use crate::ui::focus::reachable;
-use crate::ui::icon_button::icon_button;
 use crate::ui::load_failed::{load_failed, retry_button};
 use crate::ui::menu::ContextMenu;
 use crate::ui::problem::problem;
 use crate::ui::section_label::section_label;
+use crate::ui::way_back::{self, back_to};
 
 /// A picture beside a message or a request, in points.
 const PICTURE: f32 = AvatarSize::Message.px();
@@ -92,6 +94,8 @@ impl Answer {
 /// The request being read.
 struct Reading {
     id: ChannelId,
+    /// Opened from the list, which the back key goes to then.
+    from_the_list: bool,
     /// Its newest message when its messages were fetched: a newer one fetches again.
     seq: Seq,
     messages: Remote<Vec<MessageDto>>,
@@ -121,6 +125,10 @@ pub struct RequestsPage {
     images: ProfileImages,
     scroll: ScrollHandle,
     pub(super) focus: FocusHandle,
+    /// The message requests' rows as last listed, for the keys to go to.
+    pub(super) rows: Vec<(ChannelId, FocusHandle)>,
+    /// Where the keys go once the page is drawn anew.
+    pub(super) keys_to: Option<Keys>,
     load: Option<Task<()>>,
     pub(super) answer: Option<Task<()>>,
 }
@@ -145,6 +153,8 @@ impl RequestsPage {
             friend_answering: None,
             friend_menu: ContextMenu::new(cx),
             error: None,
+            rows: Vec::new(),
+            keys_to: None,
             images: ProfileImages::default(),
             scroll: ScrollHandle::new(),
             focus: cx.focus_handle(),
@@ -176,17 +186,34 @@ impl RequestsPage {
         if let Some(reading) = &self.reading {
             let answering_it = self.answering.is_some_and(|(id, _)| id == reading.id);
             match self.requests.iter().find(|r| r.id == reading.id) {
-                None if !answering_it => self.reading = None,
-                Some(r) if r.latest_seq != reading.seq => self.open(r.id, cx),
+                None if !answering_it => {
+                    self.keys_to = Some(Keys::After(self.place_of(reading.id)));
+                    self.reading = None;
+                }
+                Some(r) if r.latest_seq != reading.seq => {
+                    let from_the_list = reading.from_the_list;
+                    self.open(r.id, from_the_list, cx)
+                }
                 _ => {}
             }
         }
         cx.notify();
     }
 
-    /// Back to the list.
+    /// Whether one is being read, rather than their list.
+    pub(super) fn is_reading(&self) -> bool {
+        self.reading.is_some()
+    }
+
+    pub(super) fn opened_from_the_list(&self) -> bool {
+        self.reading.as_ref().is_some_and(|r| r.from_the_list)
+    }
+
+    /// Back to the list, on the one that was open.
     pub fn back(&mut self, cx: &mut Context<Self>) {
-        self.reading = None;
+        if let Some(reading) = self.reading.take() {
+            self.keys_to = Some(Keys::Row(reading.id));
+        }
         self.load = None;
         self.error = None;
         cx.notify();
@@ -221,21 +248,28 @@ impl RequestsPage {
         }
     }
 
-    /// Read the request `id`: fetch its newest messages.
-    pub(crate) fn open(&mut self, id: ChannelId, cx: &mut Context<Self>) {
+    /// Read the request `id`, opened from the list or from elsewhere: fetch its newest
+    /// messages.
+    pub(crate) fn open(&mut self, id: ChannelId, from_the_list: bool, cx: &mut Context<Self>) {
         let Some(seq) = self.request(id).map(|r| r.latest_seq) else {
             return;
         };
         let same = self.reading.as_ref().is_some_and(|r| r.id == id);
         if !same {
             self.error = None;
+            self.keys_to = Some(Keys::Page);
         }
         // A refetch keeps what's shown until the newer messages are in.
         let messages = match self.reading.take() {
             Some(r) if same => r.messages,
             _ => Remote::Loading,
         };
-        self.reading = Some(Reading { id, seq, messages });
+        self.reading = Some(Reading {
+            id,
+            from_the_list,
+            seq,
+            messages,
+        });
         let client = self.client.clone();
         let job = self
             .rt
@@ -290,6 +324,7 @@ impl RequestsPage {
         }
         self.answering = Some((id, answer));
         self.error = None;
+        let place = self.place_of(id);
         let client = self.client.clone();
         let job = self.rt.spawn(async move {
             match (answer, blocking) {
@@ -315,6 +350,7 @@ impl RequestsPage {
                     None => {
                         if this.reading.as_ref().is_some_and(|r| r.id == id) {
                             this.reading = None;
+                            this.keys_to = Some(Keys::After(place));
                         }
                         this.refresh(cx);
                     }
@@ -379,25 +415,17 @@ impl RequestsPage {
             .px(Theme::space(4))
             .flex()
             .items_center()
-            .gap(Theme::space(2))
+            .gap(Theme::space(1))
             .border_b_1()
             .border_color(c.line)
             .when(reading.is_some(), |d| {
+                // From Activity, the back key goes there.
+                let key = self.opened_from_the_list().then(|| back_key::here(cx));
                 d.child(
-                    icon_button("requests-back", Icon::Previous, "Back to requests", &t)
-                        .debug_selector(|| "requests-back".to_owned())
+                    back_to("requests-back", "Requests", key, &t)
                         .on_click(cx.listener(|this, _, _, cx| this.back(cx))),
                 )
-                .child(
-                    div()
-                        .flex_none()
-                        .flex()
-                        .items_center()
-                        .gap(Theme::space(2))
-                        .text_color(c.muted)
-                        .child("Requests")
-                        .child("/"),
-                )
+                .child(way_back::inside(&t))
             })
             .child(
                 div()
@@ -540,6 +568,7 @@ impl RequestsPage {
             .aria_label(SharedString::from(label))
             .debug_selector(move || format!("request-{ix}"))
             .map(reachable)
+            .when_some(self.row(id), |d, row| d.track_focus(row))
             .focus_visible(|s| s.border_color(c.focus_ring))
             .flex()
             .items_center()
@@ -551,7 +580,7 @@ impl RequestsPage {
             .bg(c.panel)
             .cursor_pointer()
             .hover(|s| s.bg(c.hover))
-            .on_click(cx.listener(move |this, _, _, cx| this.open(id, cx)))
+            .on_click(cx.listener(move |this, _, _, cx| this.open(id, true, cx)))
             .child(div().flex_none().flex().gap(px(2.0)).children(pictures))
             .child(
                 div()
@@ -608,8 +637,8 @@ impl RequestsPage {
             Remote::Failed(why) => load_failed(
                 why.clone(),
                 retry_button("request-retry", &t).on_click({
-                    let id = reading.id;
-                    cx.listener(move |this, _, _, cx| this.open(id, cx))
+                    let (id, from) = (reading.id, reading.from_the_list);
+                    cx.listener(move |this, _, _, cx| this.open(id, from, cx))
                 }),
                 &t,
             )
@@ -784,6 +813,8 @@ impl Render for RequestsPage {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.images.set_scale(window.scale_factor());
         self.friend_menu.settle(window, cx);
+        self.keep_rows(window, cx);
+        self.hand_keys(window, cx);
         let header = self.render_header(cx);
         let error = self.render_error();
         let body = match &self.reading {
@@ -793,6 +824,22 @@ impl Render for RequestsPage {
         div()
             .id("requests-page")
             .track_focus(&self.focus)
+            .key_context(keys::KEY_CONTEXT)
+            .map(|d| match self.reading {
+                Some(_) => d.on_action(|_: &keys::Leave, window, cx| {
+                    window.dispatch_action(Box::new(back_key::GoBack), cx)
+                }),
+                None => d
+                    .on_action(
+                        cx.listener(|this, _: &keys::Next, window, cx| this.step(true, window, cx)),
+                    )
+                    .on_action(cx.listener(|this, _: &keys::Previous, window, cx| {
+                        this.step(false, window, cx)
+                    }))
+                    .on_action(cx.listener(|this, _: &keys::Open, window, cx| {
+                        this.open_row_with_keys(window, cx)
+                    })),
+            })
             .flex_1()
             .min_h_0()
             .size_full()
@@ -965,7 +1012,7 @@ mod tests {
         let bar = tree.labelled("Mira wants to message you");
         assert_eq!(bar.role, "Group");
         assert_eq!(tree.labelled("Mira").role, "Heading");
-        tree.labelled("Back to requests");
+        tree.labelled("Back to Requests");
         // No composer: nothing here writes.
         assert!(tree.with_role("TextInput").is_empty());
         // Offline, its messages can't be fetched: it says why, with Try again.

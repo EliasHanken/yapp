@@ -8,22 +8,19 @@
 
 use gpui::{
     AnyElement, App, Context, Div, FocusHandle, FontWeight, MouseButton, NavigationDirection, Role,
-    ScrollHandle, SharedString, Stateful, Window, actions, div, prelude::*, px,
+    ScrollHandle, SharedString, Stateful, Window, div, prelude::*, px,
 };
 
 use super::{KEY_CONTEXT, Paged, Tab as _, find::Findable as _};
-use crate::back_key;
+use crate::back_key::{self, GoBack};
 use crate::form;
-use crate::icons::{Icon, icon};
+use crate::icons::Icon;
 use crate::theme::Theme;
-use crate::ui::focus::reachable;
 use crate::ui::icon_button::icon_button;
-use crate::ui::tooltip::Tooltip;
-
-actions!(paged, [GoBack]);
+use crate::ui::way_back::{self, back_to};
 
 pub(super) fn bind_keys(cx: &mut App) {
-    back_key::bind(GoBack, KEY_CONTEXT, cx);
+    back_key::bind(KEY_CONTEXT, cx);
 }
 
 /// What the window keeps for the page inside the one on screen.
@@ -91,10 +88,11 @@ pub(super) fn header<V: Paged>(view: &V, cx: &mut Context<V>) -> AnyElement {
         .gap(Theme::space(1))
         .text_size(px(t.size.title))
         .child(
-            back_button(id("back"), label, &key, &frame.inner.back, &t)
+            back_to(id("back"), label, Some(key), &t)
+                .track_focus(&frame.inner.back)
                 .on_click(cx.listener(|this: &mut V, _, _, cx| this.go_back(cx))),
         )
-        .child(icon(Icon::Disclose, 14.0, t.colors.muted).flex_none())
+        .child(way_back::inside(&t))
         .child(
             div()
                 .id(id("here"))
@@ -108,39 +106,4 @@ pub(super) fn header<V: Paged>(view: &V, cx: &mut Context<V>) -> AnyElement {
         )
         .child(close.flex_none().mr(px(-form::ICON_INSET)))
         .into_any_element()
-}
-
-/// "‹ Roles": back to the page called `to`, as `key` does. Its arrow lines up with the page's left edge.
-fn back_button(
-    id: SharedString,
-    to: &'static str,
-    key: &str,
-    keys: &FocusHandle,
-    t: &Theme,
-) -> Stateful<Div> {
-    let c = t.colors;
-    div()
-        .id(id.clone())
-        .role(Role::Button)
-        .aria_label(SharedString::from(format!("Back to {to}")))
-        .map(reachable)
-        .track_focus(keys)
-        .debug_selector(move || id.to_string())
-        .tooltip(Tooltip::with_keys("Back", Some(key), *t))
-        .flex_none()
-        .h(px(t.layout.icon_button))
-        .ml(px(-form::ICON_INSET))
-        .px(px(form::ICON_INSET - 1.0))
-        .flex()
-        .items_center()
-        .gap(Theme::space(1))
-        .rounded(px(t.radius.sm))
-        .border_1()
-        .border_color(gpui::transparent_black())
-        .text_color(c.soft)
-        .hover(|s| s.bg(c.hover).text_color(c.text))
-        .focus_visible(|s| s.border_color(c.focus_ring))
-        .cursor_pointer()
-        .child(icon(Icon::Previous, t.layout.icon, c.soft))
-        .child(to)
 }

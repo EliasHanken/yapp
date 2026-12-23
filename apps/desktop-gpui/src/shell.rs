@@ -10,9 +10,9 @@ use std::time::Instant;
 use gpui::{
     AnyElement, AnyView, App, AppContext as _, ClipboardItem, Context, Entity, EventEmitter,
     ExternalPaths, FocusHandle, Focusable, FontWeight, InteractiveElement, IntoElement,
-    MouseButton, ParentElement, Pixels, Render, Role, SharedString, StatefulInteractiveElement,
-    StyleRefinement, Styled, Subscription, Task, Window, actions, div, list,
-    prelude::FluentBuilder, px,
+    MouseButton, NavigationDirection, ParentElement, Pixels, Render, Role, SharedString,
+    StatefulInteractiveElement, StyleRefinement, Styled, Subscription, Task, Window, actions, div,
+    list, prelude::FluentBuilder, px,
 };
 use jiff::tz::TimeZone;
 use tokio::sync::broadcast::error::RecvError;
@@ -24,6 +24,7 @@ use yapp_domain::{
 
 use crate::attachments::LocalFile;
 use crate::avatar::ProfileImages;
+use crate::back_key::GoBack;
 use crate::bench;
 use crate::channel_menu::opening::Place;
 use crate::composer::ComposeTarget;
@@ -59,6 +60,7 @@ use crate::ui::pill;
 use crate::ui::row::Row;
 use crate::ui::section_label::section_label;
 use crate::ui::shortcut;
+use crate::ui::way_back;
 use crate::unread;
 use crate::voice;
 use crate::watch_and_talk::Chat;
@@ -82,8 +84,6 @@ actions!(
         OpenSettings,
         /// Undo what the toast showing offers to undo.
         UndoToast,
-        /// ⌘[: back to Activity from what you opened there.
-        BackToActivity,
         /// Escape: close the topmost open thing (see `escape.rs`).
         CloseTopmost,
         Quit
@@ -1474,6 +1474,7 @@ impl Shell {
             Layer::FormatMenu => self.format_menu.is_open(),
             Layer::Carried => self.carries_someone() || self.carries_from_list(),
             Layer::ProfileCard => self.profile_card.is_open(),
+            Layer::Request => self.reading_request(cx),
             Layer::CallDetails => {
                 self.call_details.is_open() && self.connection_quality().is_some()
             }
@@ -2965,6 +2966,9 @@ impl Shell {
             Some(_) => self.workspaces.get(self.ws_ix).map(|w| w.name.clone()),
             None => self.channel.map(|_| "Direct messages".to_owned()),
         };
+        // Or where you came from, which leads back there.
+        let back = self.render_back_to_activity(cx);
+        let place = place.filter(|_| back.is_none());
         div()
             .flex_none()
             .h(px(t.layout.header_height))
@@ -2974,7 +2978,15 @@ impl Shell {
             .gap(Theme::space(2))
             .border_b_1()
             .border_color(c.line)
-            .children(self.render_back_to_activity(cx))
+            .children(back.map(|back| {
+                div()
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .gap(Theme::space(1))
+                    .child(back)
+                    .child(way_back::inside(&t))
+            }))
             .children(place.map(|place| {
                 div()
                     .flex_none()
@@ -3230,11 +3242,7 @@ impl Render for Shell {
                     this.toggle_voice_message(window, cx)
                 },
             ))
-            .on_action(
-                cx.listener(|this, _: &BackToActivity, window, cx| {
-                    this.back_to_activity(window, cx)
-                }),
-            )
+            .on_action(cx.listener(|this, _: &GoBack, window, cx| this.leave_page(window, cx)))
             .on_action(
                 cx.listener(|this, _: &crate::call_controls::ToggleMicrophone, _, cx| {
                     this.toggle_microphone(cx)
@@ -3355,6 +3363,10 @@ impl Render for Shell {
                         div()
                             .id("main")
                             .role(Role::Main)
+                            .on_mouse_down(
+                                MouseButton::Navigate(NavigationDirection::Back),
+                                cx.listener(|this, _, window, cx| this.leave_page(window, cx)),
+                            )
                             .on_drop(cx.listener(|this, paths: &ExternalPaths, _, cx| {
                                 this.add_files(
                                     ComposeTarget::Channel,

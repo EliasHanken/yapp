@@ -3,30 +3,31 @@
 //! press, ⌘Ø there, and so does this. Windows and Linux go back with Alt+←, whatever the
 //! keyboard. macOS doesn't: ⌥← is for moving by a word.
 
-use gpui::{Action, App, KeyBinding, KeyBindingContextPredicate};
+use gpui::{App, KeyBinding, KeyBindingContextPredicate, actions};
 
-/// Do `back` in `context` on its keys, also once another keyboard layout is chosen.
-pub(crate) fn bind(back: impl Action + Clone, context: &'static str, cx: &mut App) {
+actions!(
+    yapp,
+    [
+        /// Back to where this page was opened from.
+        GoBack
+    ]
+);
+
+/// [`GoBack`] in `context` on its keys, also once another keyboard layout is chosen.
+pub(crate) fn bind(context: &'static str, cx: &mut App) {
     cx.bind_keys([
-        KeyBinding::new("cmd-[", back.clone(), Some(context)),
-        KeyBinding::new("ctrl-[", back.clone(), Some(context)),
+        KeyBinding::new("cmd-[", GoBack, Some(context)),
+        KeyBinding::new("ctrl-[", GoBack, Some(context)),
     ]);
-    let bind_here = move |cx: &mut App| bind_to(&here(cx), &back, context, cx);
+    let bind_here = move |cx: &mut App| bind_to(&here(cx), context, cx);
     bind_here(cx);
     cx.on_keyboard_layout_change(bind_here).detach();
 }
 
 /// The keyboard says which `key` it is, so one that can't be read is left out.
-pub(crate) fn bind_to(key: &str, back: &dyn Action, context: &'static str, cx: &mut App) {
+pub(crate) fn bind_to(key: &str, context: &'static str, cx: &mut App) {
     let context = KeyBindingContextPredicate::parse(context).expect("a context");
-    match KeyBinding::load(
-        key,
-        back.boxed_clone(),
-        Some(context.into()),
-        false,
-        None,
-        cx,
-    ) {
+    match KeyBinding::load(key, Box::new(GoBack), Some(context.into()), false, None, cx) {
         Ok(key) => cx.bind_keys([key]),
         Err(e) => log::warn!("the key that goes back: {e}"),
     }

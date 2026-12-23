@@ -217,9 +217,9 @@ use yapp_single_instance::Start;
 use crate::app_links::Arrival;
 use crate::root::Root;
 use crate::shell::{
-    AttachFiles, BackToActivity, CloseTopmost, CopyMessage, NextChannel, NextUnread, OpenSettings,
-    PrevChannel, PrevUnread, Quit, SwitchWorkspace, ThreadOnLast, ToggleActions, ToggleInspector,
-    ToggleSearch, UndoToast,
+    AttachFiles, CloseTopmost, CopyMessage, NextChannel, NextUnread, OpenSettings, PrevChannel,
+    PrevUnread, Quit, SwitchWorkspace, ThreadOnLast, ToggleActions, ToggleInspector, ToggleSearch,
+    UndoToast,
 };
 use crate::voice_message::RecordVoiceMessage;
 
@@ -306,6 +306,7 @@ fn main() {
         dropdown::bind_keys(cx);
         confirm::bind_keys(cx);
         paged::bind_keys(cx);
+        sign_in::bind_keys(cx);
         settings::bind_keys(cx);
         running::bind_keys(cx);
         ui::menu::bind_keys(cx);
@@ -317,6 +318,7 @@ fn main() {
         quick_capture::bind_keys(cx);
         install_quick_capture(cx);
         activity::bind_keys(cx);
+        dm_requests::bind_keys(cx);
         quitting::listen(cx);
         catch_up::bind_keys(cx);
         match bridge::data_dir() {
@@ -488,5 +490,5 @@ fn bind_keys(cx: &mut App) {
     }
     keys.extend(composer_palette::bindings());
     cx.bind_keys(keys);
-    back_key::bind(BackToActivity, "Shell", cx);
+    back_key::bind("Shell", cx);
 }

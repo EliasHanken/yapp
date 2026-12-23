@@ -24,8 +24,6 @@ use find::{Found, Setting};
 pub(crate) use finder::Finder;
 #[cfg(test)]
 pub(crate) use finder::matches;
-#[cfg(test)]
-pub(crate) use inner::GoBack;
 pub(crate) use inner::Inner;
 
 actions!(

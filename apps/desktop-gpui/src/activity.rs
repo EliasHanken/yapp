@@ -26,19 +26,20 @@ use std::rc::Rc;
 use gpui::{
     AnyElement, AppContext as _, Context, Entity, Focusable as _, InteractiveElement as _,
     IntoElement as _, ParentElement as _, Role, SharedString, StatefulInteractiveElement as _,
-    Styled as _, Subscription, Window, div, px,
+    Styled as _, Subscription, Window, div,
 };
 use yapp_client_core::{Inbox, InboxAbout, InboxKey, InboxRow, InboxUndo};
 use yapp_domain::{ChannelId, MessageId, WorkspaceId};
 use yapp_protocol::http::MessageDto;
 
+use crate::back_key;
 use crate::icons::{Icon, icon};
 use crate::search::{Reply, Target};
 use crate::shell::Shell;
 use crate::theme::Theme;
-use crate::ui::icon_button::IconButton;
 use crate::ui::pill;
 use crate::ui::row::Row;
+use crate::ui::way_back::back_to;
 
 /// Where Activity stands in the shell.
 #[derive(Default)]
@@ -198,11 +199,15 @@ impl Shell {
         cx.notify();
     }
 
-    /// Back to the list, where you left it.
-    pub(crate) fn back_to_activity(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        match self.activity_aside() && !self.has_modal() {
-            true => self.open_activity(window, cx),
-            false => cx.propagate(),
+    /// Back to where you opened this from: the list of requests, or Activity, where you
+    /// left it.
+    pub(crate) fn leave_page(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.window_covered() {
+            cx.propagate();
+        } else if self.opened_from_the_requests(cx) || !self.activity_aside() {
+            self.back_to_requests(cx);
+        } else {
+            self.open_activity(window, cx);
         }
     }
 
@@ -408,31 +413,24 @@ impl Shell {
     /// The way back to the list, while the page waits for you.
     pub(crate) fn render_back_to_activity(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         self.activity_aside().then(|| {
-            IconButton::new("back-to-activity", Icon::Previous, "Back to Activity")
-                .shortcut(crate::back_key::here(cx))
-                .build(&self.theme)
-                .debug_selector(|| "back-to-activity".to_owned())
-                .on_click(cx.listener(|this, _, window, cx| this.back_to_activity(window, cx)))
+            // The key goes to the list of requests first, if you opened one there.
+            let key = (!self.opened_from_the_requests(cx)).then(|| back_key::here(cx));
+            back_to("back-to-activity", "Activity", key, &self.theme)
+                .on_click(cx.listener(|this, _, window, cx| this.open_activity(window, cx)))
                 .into_any_element()
         })
     }
 
     /// The same over a page with a header of its own.
     pub(crate) fn render_back_bar(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let t = self.theme;
         let back = self.render_back_to_activity(cx)?;
         Some(
             div()
                 .flex_none()
-                .px(Theme::space(3))
+                .px(Theme::space(4))
                 .pt(Theme::space(2))
                 .flex()
-                .items_center()
-                .gap(Theme::space(1))
-                .text_size(px(t.size.small))
-                .text_color(t.colors.muted)
                 .child(back)
-                .child("Activity")
                 .into_any_element(),
         )
     }
