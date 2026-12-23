@@ -10,7 +10,7 @@ use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 use gpui::{
-    AppContext as _, Context, Entity, EventEmitter, FocusHandle, Subscription, Task, Window,
+    AppContext as _, Context, Entity, EventEmitter, FocusHandle, Global, Subscription, Task, Window,
 };
 use yapp_client_core::{ClientError, ClientHandle, role_rules};
 use yapp_domain::{
@@ -48,6 +48,14 @@ use catalog::Category;
 use draft::{Draft, Edits};
 use keys::Keys;
 use worked::Worked;
+
+/// What's changed in the roles of a workspace and not saved, by account, for this run of the
+/// app: Settings is made anew each time it opens, so a page leaves it here when it goes
+/// (in memory only, never written down).
+#[derive(Default)]
+struct Unsaved(HashMap<(UserId, WorkspaceId), HashMap<RoleId, Edits>>);
+
+impl Global for Unsaved {}
 
 /// At most this many cards are unfolded when a role opens.
 const UNFOLDED: usize = 2;
@@ -109,7 +117,8 @@ pub(crate) struct RolesPage {
     standing: Standing,
     here: Remote<Here>,
     open: Option<Open>,
-    /// What's changed and not saved, by role: going to another role keeps it.
+    /// What's changed and not saved, by role: going to another role keeps it, and so does
+    /// closing Settings ([`Unsaved`]).
     drafts: HashMap<RoleId, Edits>,
     unfolded: HashSet<&'static str>,
     /// The icons and colours to pick from are shown.
@@ -167,17 +176,26 @@ impl RolesPage {
             }),
             cx.subscribe(&find, |_, _, _: &Changed, cx| cx.notify()),
             cx.subscribe(&give_to, |_, _, _: &Changed, cx| cx.notify()),
+            cx.on_release(|this, cx| {
+                let drafts = std::mem::take(&mut this.drafts);
+                if !drafts.is_empty() {
+                    let whose = (this.me, this.workspace);
+                    cx.default_global::<Unsaved>().0.insert(whose, drafts);
+                }
+            }),
         ];
+        let me = client.user_id();
+        let left = cx.default_global::<Unsaved>().0.remove(&(me, workspace));
         RolesPage {
             theme,
             rt,
-            me: client.user_id(),
+            me,
             client,
             workspace,
             standing,
             here: Remote::Loading,
             open: None,
-            drafts: HashMap::new(),
+            drafts: left.unwrap_or_default(),
             unfolded: HashSet::new(),
             picking_look: false,
             starting: false,

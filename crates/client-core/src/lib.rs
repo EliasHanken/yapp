@@ -108,6 +108,7 @@ pub use session::TokenStore;
 pub use sound_prefs::{SoundGroup, SoundPrefs};
 pub use stickers::Stickers;
 pub use tls::client_config as tls_client_config;
+pub use trying_out::REFUSAL as TRYING_OUT;
 pub use undo_send::{TakeBack, UndoSend};
 pub use voice::{MOVED_PAUSE, MovedYou, VoiceChoice, VoiceInput};
 pub use voice_host::{HeldBack, VoicePowers};

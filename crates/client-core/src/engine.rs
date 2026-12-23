@@ -726,13 +726,19 @@ async fn handle_frame(sh: &Arc<Shared>, frame: ServerFrame, attempt: &mut u32) -
             sh.outbox_wake.notify_one();
         }
         // A new message, or a message's state after an edit or delete: the cache keeps
-        // whichever is newer.
+        // whichever is newer. A bot's answer only for you under it may no longer be so.
         // So are replies in threads, and their changes (ADR-0015).
         ServerFrame::MessageCreated { message }
         | ServerFrame::MessageUpdated { message }
         | ServerFrame::ThreadReply { message }
         | ServerFrame::ThreadReplyUpdated { message } => {
             sh.reminded_message_changed(&message);
+            if let Some(channel) = sh
+                .interactions
+                .outdated(message.id, std::time::Instant::now())
+            {
+                crate::interactions::changed(&sh.events, channel);
+            }
             match sh.cache.apply_messages(vec![message]).await {
                 Ok(d) => sh.applied(&d),
                 Err(e) => {
