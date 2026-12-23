@@ -161,6 +161,8 @@ impl Shell {
             PersonAction::Friend(friend) => self.friend_action(friend, user, window, cx),
             PersonAction::Block => self.ask_to_block(&user, window, cx),
             PersonAction::Unblock => self.toggle_block(user.id, cx),
+            PersonAction::MuteSounds => self.hear_sounds_of(user.id, false, cx),
+            PersonAction::UnmuteSounds => self.hear_sounds_of(user.id, true, cx),
             PersonAction::Voice(action) => self.voice_chose(action, &user, window, cx),
             // Only the members panel offers these: it knows each person's role and
             // workspace.
@@ -212,6 +214,32 @@ impl Shell {
         }
     }
 
+    /// Muting the sounds of someone in your call, or unmuting them wherever they are.
+    fn sounds_action(&self, user: UserId) -> Option<PersonAction> {
+        let client = &self.client;
+        if user == client.user_id() || !client.server_has_soundboard() {
+            return None;
+        }
+        if client.soundboard_prefs().muted.contains(&user) {
+            return Some(PersonAction::UnmuteSounds);
+        }
+        let here = client.voice_here();
+        let with_you = here.is_some() && client.voice_channel_of(user) == here;
+        with_you.then_some(PersonAction::MuteSounds)
+    }
+
+    fn hear_sounds_of(&mut self, user: UserId, hear: bool, cx: &mut Context<Self>) {
+        let kept = self.client.change_soundboard_prefs(|prefs| {
+            match hear {
+                true => prefs.muted.remove(&user),
+                false => prefs.muted.insert(user),
+            };
+        });
+        if let Err(e) = kept {
+            self.show_toast(crate::errors::user_message(&e, "this device"), None, cx);
+        }
+    }
+
     /// Put `@username` at the caret of the composer you're writing in, and the caret
     /// there.
     fn mention(&mut self, user: &UserDto, window: &mut Window, cx: &mut Context<Self>) {
@@ -245,6 +273,7 @@ impl Shell {
             true => card_more_actions(me, user, blocked, can_mention, friend),
             false => everyday_actions(me, user, blocked, can_mention, friend),
         };
+        actions.extend(self.sounds_action(user.id));
         let guest = self.guest(user.id);
         actions.extend(guest.iter().flat_map(voice_actions));
         let name = crate::blocking::shown_name(user);

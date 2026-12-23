@@ -12,8 +12,8 @@ use serde::de::DeserializeOwned;
 use url::Url;
 use yapp_domain::{
     AttachmentId, ChannelId, ChannelKind, ChannelMedium, CustomEmojiId, CustomEmojiName, InviteId,
-    MessageId, ProfileImageId, ReactionEmoji, RecoveryBatchId, Role, Seq, SessionId, StickerId,
-    StickerName, UserId, WorkspaceId,
+    MessageId, ProfileImageId, ReactionEmoji, RecoveryBatchId, Role, Seq, SessionId, SoundId,
+    StickerId, StickerName, UserId, WorkspaceId,
 };
 use yapp_protocol::http::{
     AccountDto, AttachmentDto, AuditAction, AuditLogResponse, BanDto, BanRequest,
@@ -33,6 +33,7 @@ use yapp_protocol::http::{
     WorkspaceDto,
 };
 use yapp_protocol::share::StartShareRequest;
+use yapp_protocol::soundboard::{PlaySoundRequest, SoundDto, SoundListResponse};
 use yapp_protocol::version::{FEATURES_HEADER, app_features};
 use yapp_protocol::voice_messages::{self, Waveform};
 
@@ -1027,16 +1028,26 @@ impl Api {
         check(resp).await?.json().await.map_err(transport)
     }
 
-    /// File `id`, or `None` if it's longer than `at_most` bytes: no more than that is
-    /// taken, whatever the server says or sends.
+    /// File `id`, or `None` if it's longer than `at_most` bytes.
     pub(crate) async fn download_attachment(
         &self,
         id: AttachmentId,
         at_most: Option<u64>,
     ) -> Result<Option<Vec<u8>>, ApiError> {
+        self.download(&format!("/v1/attachments/{id}"), at_most)
+            .await
+    }
+
+    /// What's at `path`, or `None` if it's longer than `at_most` bytes: no more than that
+    /// is taken, whatever the server says or sends.
+    async fn download(
+        &self,
+        path: &str,
+        at_most: Option<u64>,
+    ) -> Result<Option<Vec<u8>>, ApiError> {
         let resp = self
             .http
-            .get(join(&self.base, &format!("/v1/attachments/{id}")))
+            .get(join(&self.base, path))
             .bearer_auth(self.token.expose())
             .timeout(TRANSFER_TIMEOUT)
             .send()
@@ -1533,6 +1544,29 @@ impl Api {
 
     pub(crate) async fn custom_emoji_image(&self, id: CustomEmojiId) -> Result<Vec<u8>, ApiError> {
         self.get_bytes(&format!("/v1/custom-emoji/{id}")).await
+    }
+
+    pub(crate) async fn sounds(&self, workspace: WorkspaceId) -> Result<Vec<SoundDto>, ApiError> {
+        let r: SoundListResponse = self
+            .get_json(&format!("/v1/workspaces/{workspace}/sounds"))
+            .await?;
+        Ok(r.sounds)
+    }
+
+    /// Sound `id`'s file, or `None` if it's longer than `at_most` bytes.
+    pub(crate) async fn sound_file(
+        &self,
+        id: SoundId,
+        at_most: u64,
+    ) -> Result<Option<Vec<u8>>, ApiError> {
+        self.download(&format!("/v1/sounds/{id}"), Some(at_most))
+            .await
+    }
+
+    pub(crate) async fn play_sound(&self, req: &PlaySoundRequest) -> Result<(), ApiError> {
+        self.send_json(reqwest::Method::POST, "/v1/voice/sound", req)
+            .await
+            .map(drop)
     }
 
     /// A sticker collection's stickers; `path` is the collection's.

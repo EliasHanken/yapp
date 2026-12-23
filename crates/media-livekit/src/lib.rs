@@ -75,6 +75,7 @@ mod receiving;
 mod reception;
 mod sent;
 mod share;
+pub mod soundboard;
 mod stats;
 mod taking_out;
 

@@ -10763,6 +10763,7 @@ dependencies = [
  "yapp-global-keys",
  "yapp-marks",
  "yapp-media-livekit",
+ "yapp-ogg-opus",
  "yapp-protocol",
  "yapp-single-instance",
 ]

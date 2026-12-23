@@ -1029,6 +1029,13 @@ impl Shell {
                 | ClientEvent::NoiseSuppressionChanged
                 | ClientEvent::EvenVoicesChanged,
             ) => self.redraw_modal(cx),
+            // Settings' Sounds page and a person's menu read it while rendering.
+            Some(ClientEvent::SoundboardPrefsChanged) => self.redraw_modal(cx),
+            Some(ClientEvent::PlaySound(sound)) => {
+                return crate::soundboard::play(&self.client, sound);
+            }
+            // Nothing lists a workspace's sounds yet (soundboard slice 3).
+            Some(ClientEvent::SoundsChanged { .. }) => return,
             Some(ClientEvent::TypingChanged { channel_id }) => self.typing_changed(channel_id, cx),
             // How apps are answering, and their answers only you see, are read while
             // rendering.

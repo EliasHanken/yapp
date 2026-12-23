@@ -3712,14 +3712,10 @@ fn direct_call_types() {
 
 #[test]
 fn the_app_doesnt_name_a_feature_before_it_speaks_it() {
-    use yapp_protocol::version::{
-        CALLS_DIRECT, FEATURES, SERVER_ONLY_FEATURES, SOUNDBOARD, app_features,
-    };
-    assert_eq!(SERVER_ONLY_FEATURES, [CALLS_DIRECT, SOUNDBOARD]);
+    use yapp_protocol::version::{CALLS_DIRECT, FEATURES, SERVER_ONLY_FEATURES, app_features};
+    assert_eq!(SERVER_ONLY_FEATURES, [CALLS_DIRECT]);
     let named = app_features();
-    for early in SERVER_ONLY_FEATURES {
-        assert!(!named.contains(early), "{early}");
-    }
+    assert!(!named.contains(&CALLS_DIRECT));
     let rest: Vec<&str> = FEATURES
         .iter()
         .copied()

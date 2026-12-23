@@ -29,8 +29,8 @@ use super::{
     BoxFuture, Call, CallCommand, CallControls, CallEngine, CallError, CallEvent, CallEvents,
     CallQuiet, CallState, CameraStop, DeviceKind, DeviceSelection, HeardSpeaker, MediaPass,
     MicrophoneState, NoiseSuppressionState, PICK_WAIT, PreviewSize, ScreenShare, SelfView,
-    ShareError, ShareFrames, ShareStarted, ShareStop, ShareTarget, Speaker, delay, devices,
-    effects, even_voices, microphone, noise, share, stats,
+    ShareError, ShareFrames, ShareStarted, ShareStop, ShareTarget, SoundRoute, SoundToPlay,
+    Speaker, delay, devices, effects, even_voices, microphone, noise, share, stats,
 };
 use crate::api::ApiError;
 use crate::client::ClientEvent;
@@ -183,6 +183,7 @@ pub(crate) async fn run(
     driver.commands.close();
     camera::end(&driver.sh, driver.live.as_mut(), CameraStop::Left);
     hang_up(&driver.sh, driver.live.take(), ShareStop::Left).await;
+    crate::soundboard::follow(&driver.sh, None);
 }
 
 struct Driver {
@@ -225,6 +226,8 @@ impl Driver {
             self.follow_cameras();
             self.follow_camera_preview();
             self.announce_camera();
+            let room = self.live.as_ref().map(|live| live.room);
+            crate::soundboard::follow(&self.sh, room);
         }
         next
     }
@@ -357,7 +360,10 @@ impl Driver {
                         | ClientEvent::CameraEffectChanged
                         | ClientEvent::CameraSettingsChanged
                         | ClientEvent::BlocksChanged
-                        | ClientEvent::EvenVoicesChanged,
+                        | ClientEvent::EvenVoicesChanged
+                        | ClientEvent::SoundboardPrefsChanged
+                        // Sounds may have been turned on or off in the call's workspace.
+                        | ClientEvent::ChannelsChanged,
                     ) => {
                         return Next::Continue;
                     }
@@ -520,12 +526,32 @@ impl Driver {
                     live.call.bring_microphone_back();
                 }
             }
+            CallCommand::PlaySound(sound) => self.play_sound(sound),
             CallCommand::CameraOn(ask, reply) => self.start_camera(ask, reply),
             CallCommand::CameraOff(reply) => {
                 self.stop_camera(CameraStop::You);
                 let _ = reply.send(());
             }
         }
+    }
+
+    /// Whether it's still wanted is looked at right after ([`crate::soundboard::follow`]).
+    fn play_sound(&self, sound: SoundToPlay) {
+        let Some(live) = &self.live else {
+            return;
+        };
+        let playing = live.call.play_sound(sound.clone());
+        let events = self.sh.events.clone();
+        tokio::spawn(async move {
+            match playing.await {
+                Ok(SoundRoute::Call) => {}
+                Ok(SoundRoute::Speakers) if sound.stop.is_stopped() => {}
+                Ok(SoundRoute::Speakers) => {
+                    let _ = events.send(ClientEvent::PlaySound(sound));
+                }
+                Err(e) => tracing::warn!(error = %e, "couldn't play a sound in the call"),
+            }
+        });
     }
 
     /// Start capturing `target` into the call; [`Self::share_started`] finishes it.
@@ -981,11 +1007,15 @@ async fn from_call(live: Option<&mut Live>) -> FromCall {
     }
 }
 
+/// Whether you hear nothing of the call: by choice, or while you record.
+pub(crate) fn deafened(sh: &Shared) -> bool {
+    sh.voice.choice().self_deaf || sh.calls.quiet.now() == Some(CallQuiet::Everything)
+}
+
 fn controls(sh: &Shared) -> CallControls {
     CallControls {
         send: voice::mic_open_now(sh),
-        deafened: sh.voice.choice().self_deaf
-            || sh.calls.quiet.now() == Some(CallQuiet::Everything),
+        deafened: deafened(sh),
         noise_suppression: noise::chosen(sh),
         even_voices: even_voices::chosen(sh),
     }

@@ -270,6 +270,16 @@ pub enum ClientEvent {
     /// Your choice to make everyone equally loud changed (see
     /// [`ClientHandle::even_voices`]).
     EvenVoicesChanged,
+    /// How this device plays sounds in calls changed (see
+    /// [`ClientHandle::soundboard_prefs`]).
+    SoundboardPrefsChanged,
+    /// A sound for the app to play on the speakers chosen for calls: someone played it in
+    /// your call, and nobody else is heard there now. Evened out as the call would.
+    PlaySound(crate::call::SoundToPlay),
+    /// A workspace's sounds changed: ask for them again with [`ClientHandle::sounds`].
+    SoundsChanged {
+        workspace_id: WorkspaceId,
+    },
     /// Your own screen share started, stopped or changed (see
     /// [`ClientHandle::screen_share`]).
     ShareChanged,
@@ -765,6 +775,7 @@ impl ClientHandle {
             declines: Default::default(),
             calls: Default::default(),
             custom_emoji: Default::default(),
+            soundboard: Default::default(),
             upload_limit: Default::default(),
             server_threads: Default::default(),
             server_threads_also: Default::default(),
@@ -790,6 +801,7 @@ impl ClientHandle {
             server_apps_dev: Default::default(),
             server_official_apps: Default::default(),
             server_voice_messages: Default::default(),
+            server_soundboard: Default::default(),
             dm_requests: Default::default(),
             server_friends: Default::default(),
             hosting: Default::default(),

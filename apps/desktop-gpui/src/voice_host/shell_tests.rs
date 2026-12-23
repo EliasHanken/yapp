@@ -319,6 +319,46 @@ fn a_member_is_offered_nothing_to_do_to_others(cx: &mut TestAppContext) {
     }
 }
 
+/// The rows about someone's sounds in Kim's menu, opened anew; `choose` picks the first.
+fn sound_rows(r: &mut Rooms<'_>, choose: bool) -> Vec<String> {
+    let kim = r.kim_at();
+    (r.cx).simulate_mouse_down(kim, MouseButton::Right, Modifiers::none());
+    (r.cx).simulate_mouse_up(kim, MouseButton::Right, Modifiers::none());
+    r.cx.run_until_parked();
+    let rows = r.labels("MenuItem");
+    let about_sounds = |row: &&String| row.ends_with("their sounds");
+    if choose {
+        let ix = rows.iter().position(|row| about_sounds(&row)).unwrap();
+        r.cx.simulate_keystrokes("home");
+        for _ in 0..ix {
+            r.cx.simulate_keystrokes("down");
+        }
+        r.cx.simulate_keystrokes("enter");
+    } else {
+        r.cx.simulate_keystrokes("escape");
+    }
+    r.cx.run_until_parked();
+    rows.iter().filter(about_sounds).cloned().collect()
+}
+
+#[gpui::test]
+fn the_sounds_of_someone_in_your_call_can_be_muted(cx: &mut TestAppContext) {
+    let mut r = open(cx, Role::Member);
+    r.client.pretend_server_has_soundboard(true);
+    assert!(sound_rows(&mut r, false).is_empty(), "you're in no call");
+    let (me, kim) = (r.client.user_id(), r.kim);
+    let seats = vec![seat(me, r.lounge), seat(kim, r.lounge)];
+    r.client.pretend_in_voice(r.lounge, seats);
+
+    assert_eq!(sound_rows(&mut r, true), ["Mute their sounds"]);
+    assert!(r.client.soundboard_prefs().muted.contains(&kim));
+    assert_eq!(sound_rows(&mut r, true), ["Unmute their sounds"]);
+    assert!(r.client.soundboard_prefs().muted.is_empty());
+
+    r.client.pretend_server_has_soundboard(false);
+    assert!(sound_rows(&mut r, false).is_empty(), "on an older server");
+}
+
 /// You, in the lounge with an open microphone, moved to the studio by Kim.
 fn moved(r: &mut Rooms<'_>) {
     r.client.pretend_my_seat(seat(r.client.user_id(), r.lounge));

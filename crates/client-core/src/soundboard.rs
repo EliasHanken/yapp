@@ -1,0 +1,349 @@
+//! The soundboard in a call (`soundboard.v1`, docs/plans/2026-12-22-soundboard.md): when
+//! someone plays a sound, this device plays its own copy, if you want to hear it.
+//!
+//! The sounds of your room's workspace are fetched when you join, and kept in memory while
+//! you're in the call: never on disk, so one that was taken down is gone. One sound plays at
+//! a time. It stops when you turn sounds off, deafen, or mute or block whoever played it,
+//! when it's removed, and when you leave.
+
+use std::collections::{BTreeSet, HashMap};
+use std::sync::atomic::Ordering;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::Duration;
+
+use serde::{Deserialize, Serialize};
+use yapp_domain::{ChannelId, SoundId, UserId, WorkspaceId};
+use yapp_protocol::http::{ChannelMedium, ListWorkspacesResponse};
+use yapp_protocol::soundboard::{MAX_BYTES, PlaySoundRequest, SoundDto};
+
+use crate::call::{SoundToPlay, StopSound};
+use crate::client::{ClientEvent, ClientHandle};
+use crate::engine::Shared;
+use crate::error::ClientError;
+
+type Result<T> = std::result::Result<T, ClientError>;
+
+/// The preference that keeps [`SoundboardPrefs`].
+const KEY: &str = "soundboard";
+/// A sound that can't start this soon after it was played isn't funny any more.
+const LATE: Duration = Duration::from_secs(1);
+
+/// A workspace's sounds, oldest first.
+pub type SoundList = Arc<Vec<SoundDto>>;
+
+/// How this device plays others' sounds and yours in a call.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SoundboardPrefs {
+    /// Any at all.
+    pub on: bool,
+    /// 0 to 100, down from as loud as they're meant to be.
+    pub volume: u8,
+    /// Whose sounds you don't hear. They aren't told.
+    pub muted: BTreeSet<UserId>,
+}
+
+impl Default for SoundboardPrefs {
+    fn default() -> Self {
+        SoundboardPrefs {
+            on: true,
+            volume: 100,
+            muted: BTreeSet::new(),
+        }
+    }
+}
+
+impl SoundboardPrefs {
+    fn parse(stored: Option<&str>) -> SoundboardPrefs {
+        stored
+            .and_then(|json| serde_json::from_str(json).ok())
+            .unwrap_or_default()
+    }
+
+    /// The volume as a linear gain, squared as [`crate::SoundPrefs::gain`] is.
+    fn gain(&self) -> f32 {
+        let volume = f32::from(self.volume.min(100)) / 100.0;
+        volume * volume
+    }
+
+    fn plays(&self, by: UserId) -> bool {
+        self.on && !self.muted.contains(&by)
+    }
+}
+
+#[derive(Default)]
+pub(crate) struct Soundboard(Mutex<Held>);
+
+#[derive(Default)]
+struct Held {
+    /// Your choices once read or set; `None` until then.
+    prefs: Option<SoundboardPrefs>,
+    /// The voice rooms sounds can be played in, and each one's workspace.
+    rooms: HashMap<ChannelId, WorkspaceId>,
+    /// The workspace whose sounds are kept: that of your call.
+    here: Option<WorkspaceId>,
+    /// Counts every change of what to keep: a fetch begun before the last is out of date.
+    round: u64,
+    /// `here`'s sounds, as far as they're fetched.
+    files: HashMap<SoundId, Arc<[u8]>>,
+    playing: Option<Playing>,
+}
+
+/// The sound last played. It may be over.
+struct Playing {
+    room: ChannelId,
+    by: UserId,
+    sound: SoundId,
+    stop: StopSound,
+}
+
+impl Soundboard {
+    fn lock(&self) -> MutexGuard<'_, Held> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Take what the workspace list says.
+    pub(crate) fn take_directory(&self, dir: &ListWorkspacesResponse) {
+        let on = dir.workspaces.iter().filter(|w| w.soundboard);
+        let rooms = on.flat_map(|w| {
+            let voice = (w.channels.iter()).filter(|c| c.medium == ChannelMedium::Voice);
+            voice.map(|c| (c.id, w.id))
+        });
+        self.lock().rooms = rooms.collect();
+    }
+}
+
+impl Held {
+    fn stop(&mut self) {
+        if let Some(playing) = self.playing.take() {
+            playing.stop.stop();
+        }
+    }
+}
+
+/// Your call is in `room` now, or there is none; or what you want to hear may have changed.
+/// Cheap when nothing did.
+pub(crate) fn follow(sh: &Arc<Shared>, room: Option<ChannelId>) {
+    let prefs = chosen(sh);
+    let mut held = sh.soundboard.lock();
+    if let Some(playing) = &held.playing
+        && (room != Some(playing.room) || !wanted(sh, &prefs, playing.room, playing.by))
+    {
+        held.stop();
+    }
+    // Sounds nobody will hear aren't worth fetching.
+    let here = room
+        .filter(|_| prefs.on)
+        .and_then(|room| held.rooms.get(&room).copied());
+    if held.here == here {
+        return;
+    }
+    held.here = here;
+    held.round += 1;
+    held.files.clear();
+    let round = held.round;
+    drop(held);
+    if let Some(workspace) = here {
+        gather(sh, workspace, round);
+    }
+}
+
+/// `workspace`'s sounds changed.
+pub(crate) fn changed(sh: &Arc<Shared>, workspace: WorkspaceId) {
+    let _ = sh.events.send(ClientEvent::SoundsChanged {
+        workspace_id: workspace,
+    });
+    look_again(sh, Some(workspace));
+}
+
+/// Fetch the sounds of your call's workspace again, if that's `workspace` or none is
+/// named: they changed, or may have while we weren't connected.
+pub(crate) fn look_again(sh: &Arc<Shared>, workspace: Option<WorkspaceId>) {
+    let mut held = sh.soundboard.lock();
+    let Some(here) = held.here.filter(|w| workspace.is_none_or(|ws| ws == *w)) else {
+        return;
+    };
+    held.round += 1;
+    let round = held.round;
+    drop(held);
+    gather(sh, here, round);
+}
+
+/// Fetch `workspace`'s sounds that aren't held, and let go of those that are gone.
+fn gather(sh: &Arc<Shared>, workspace: WorkspaceId, round: u64) {
+    let sh = sh.clone();
+    tokio::spawn(async move {
+        if let Err(e) = gathered(&sh, workspace, round).await {
+            // One that is played is fetched then.
+            tracing::debug!(error = %e, "fetching the call's sounds failed");
+        }
+    });
+}
+
+async fn gathered(sh: &Shared, workspace: WorkspaceId, round: u64) -> Result<()> {
+    let sounds = sh.api.sounds(workspace).await?;
+    {
+        let mut held = sh.soundboard.lock();
+        if held.round != round {
+            return Ok(());
+        }
+        let there = |id: &SoundId| sounds.iter().any(|s| s.id == *id);
+        held.files.retain(|id, _| there(id));
+        if held.playing.as_ref().is_some_and(|p| !there(&p.sound)) {
+            held.stop();
+        }
+    }
+    for sound in &sounds {
+        fetched(sh, sound.id, round).await?;
+        if sh.soundboard.lock().round != round {
+            return Ok(());
+        }
+    }
+    Ok(())
+}
+
+/// The file of `sound`: held already, or fetched now, and kept if `round` still goes.
+async fn fetched(sh: &Shared, sound: SoundId, round: u64) -> Result<Arc<[u8]>> {
+    if let Some(file) = sh.soundboard.lock().files.get(&sound) {
+        return Ok(file.clone());
+    }
+    let file = sh.api.sound_file(sound, MAX_BYTES).await?;
+    let file: Arc<[u8]> = file
+        .ok_or_else(|| ClientError::Corrupt("a sound larger than one may be".into()))?
+        .into();
+    let mut held = sh.soundboard.lock();
+    if held.round == round && held.here.is_some() {
+        held.files.insert(sound, file.clone());
+    }
+    Ok(file)
+}
+
+/// `by` played `sound` in `room`: play it, if that's your call and you want to hear it.
+pub(crate) fn played(sh: &Arc<Shared>, room: ChannelId, by: UserId, sound: SoundId) {
+    let came = tokio::time::Instant::now();
+    let prefs = chosen(sh);
+    let stop = StopSound::default();
+    let round = {
+        let mut held = sh.soundboard.lock();
+        if !wanted(sh, &prefs, room, by) {
+            return;
+        }
+        // The server lets one play at a time; two would be a noise.
+        held.stop();
+        held.playing = Some(Playing {
+            room,
+            by,
+            sound,
+            stop: stop.clone(),
+        });
+        held.round
+    };
+    let sh = sh.clone();
+    tokio::spawn(async move {
+        let file = tokio::time::timeout_at(came + LATE, fetched(&sh, sound, round)).await;
+        match file {
+            Ok(Ok(file)) if !stop.is_stopped() => {
+                let volume = prefs.gain();
+                sh.calls.play_sound(SoundToPlay { file, volume, stop });
+            }
+            Ok(Ok(_)) => {}
+            Ok(Err(e)) => tracing::debug!(error = %e, "fetching a sound that was played failed"),
+            Err(_) => tracing::debug!("a sound came too late to be played"),
+        }
+    });
+}
+
+/// Whether you want to hear what `by` plays in `room`, and are there to.
+fn wanted(sh: &Shared, prefs: &SoundboardPrefs, room: ChannelId, by: UserId) -> bool {
+    sh.voice.here() == Some(room)
+        && !crate::call::deafened(sh)
+        && prefs.plays(by)
+        // The server doesn't tell us of theirs; this is for one blocked just now.
+        && !sh.blocks.contains(by)
+}
+
+fn chosen(sh: &Shared) -> SoundboardPrefs {
+    let mut held = sh.soundboard.lock();
+    held.prefs
+        .get_or_insert_with(|| {
+            let stored = sh.cache.pref(KEY).ok().flatten();
+            SoundboardPrefs::parse(stored.as_deref())
+        })
+        .clone()
+}
+
+impl ClientHandle {
+    /// Whether the server has a soundboard: offer its settings only then.
+    pub fn server_has_soundboard(&self) -> bool {
+        self.shared.server_soundboard.load(Ordering::Relaxed)
+    }
+
+    /// Pretend the last connection said whether the server has a soundboard, as `ready`
+    /// would, until the next one does.
+    #[cfg(feature = "testing")]
+    pub fn pretend_server_has_soundboard(&self, has: bool) {
+        self.shared.server_soundboard.store(has, Ordering::Relaxed);
+    }
+
+    /// How sounds in calls play on this device.
+    pub fn soundboard_prefs(&self) -> SoundboardPrefs {
+        chosen(&self.shared)
+    }
+
+    /// Change that as `change` does: kept on this device, and at once in a call that is up
+    /// (a new volume from the next sound on). [`ClientEvent::SoundboardPrefsChanged`]
+    /// follows.
+    pub fn change_soundboard_prefs(&self, change: impl FnOnce(&mut SoundboardPrefs)) -> Result<()> {
+        let sh = &self.shared;
+        let mut prefs = chosen(sh);
+        change(&mut prefs);
+        let json =
+            serde_json::to_string(&prefs).map_err(|e| ClientError::Corrupt(e.to_string()))?;
+        sh.soundboard.lock().prefs = Some(prefs);
+        // Whether or not it could be kept, it holds until you quit.
+        let kept = sh.cache.queue_pref(KEY, &json);
+        // A call that is up follows it when it hears this.
+        let _ = sh.events.send(ClientEvent::SoundboardPrefsChanged);
+        kept
+    }
+
+    /// `workspace`'s sounds now. [`ClientEvent::SoundsChanged`] says when to ask again.
+    pub async fn sounds(&self, workspace: WorkspaceId) -> Result<SoundList> {
+        Ok(Arc::new(self.shared.api.sounds(workspace).await?))
+    }
+
+    /// Play `sound` to everyone in your call, you included: it comes back as anyone else's
+    /// does.
+    pub async fn play_sound(&self, sound: SoundId) -> Result<()> {
+        let req = PlaySoundRequest { sound_id: sound };
+        Ok(self.shared.api.play_sound(&req).await?)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sounds_play_in_full_until_you_say_otherwise_whatever_was_stored() {
+        for stored in [None, Some(""), Some("{}"), Some("[1]")] {
+            assert_eq!(SoundboardPrefs::parse(stored), SoundboardPrefs::default());
+        }
+        let quieter = SoundboardPrefs::parse(Some(r#"{"volume":50,"later":1}"#));
+        assert!(quieter.on && quieter.gain() == 0.25);
+        let over = SoundboardPrefs::parse(Some(r#"{"volume":255}"#));
+        assert_eq!(over.gain(), 1.0, "only ever down");
+    }
+
+    #[test]
+    fn one_person_or_everyone_can_be_muted() {
+        let (ada, bo) = (UserId::new(), UserId::new());
+        let mut prefs = SoundboardPrefs::default();
+        prefs.muted.insert(ada);
+        assert!(!prefs.plays(ada) && prefs.plays(bo));
+        let kept = serde_json::to_string(&prefs).unwrap_or_default();
+        assert_eq!(SoundboardPrefs::parse(Some(&kept)), prefs);
+        prefs.on = false;
+        assert!(!prefs.plays(bo));
+    }
+}

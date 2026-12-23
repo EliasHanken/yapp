@@ -119,8 +119,26 @@ routes):
   to wait for someone else's sound gives the turn back, once in those 10 seconds.
 - The frame carries no time, so an app measures "over a second late" from when it came. If
   connections that catch up turn out to play old sounds, the frame needs the server's time.
-- `soundboard.v1` is in `SERVER_ONLY_FEATURES` until slice 2: no app names it before it can
-  even a sound out and mute it.
+- No app names `soundboard.v1` before it can even a sound out and mute it: slice 2.
+
+**Slice 2 as built:**
+- The core (`crates/client-core/src/soundboard.rs`) decides what plays: it keeps the files of
+  your call's workspace in memory, only while you're in the call and want to hear any. The
+  engine (`crates/media-livekit/src/soundboard/`) decides how.
+- Every sound is measured where it's loud, as voices are, and brought to -28 dBFS: 6 dB under
+  what voices are evened to. One that's mostly peak, such as a clap, stops at a peak of
+  -10 dBFS and is quieter. Your volume only goes down from there.
+- It goes into the call's mix through a source of our own there (`PlayoutSourceSlot`,
+  `third_party/README.md`).
+- **Alone in a room the mixer doesn't run,** as libwebrtc plays out only while it receives a
+  track. The app then plays the sound on the speakers itself, as voice messages do. Someone in
+  the room without a microphone doesn't make a track, so echo isn't cancelled between the two
+  of you then. A sound playing as the last person leaves is cut off.
+- A sound stops when you turn sounds off, deafen, start recording a voice message, mute or
+  block its player, or leave; when the next one starts; and when it's removed.
+- "Mute all" and the volume are in Settings › Sounds, muting one person in their menu while
+  they're in your call. All are kept on the device, and nobody is told.
+- Not yet: the panel, playing from the app, and who played what (slice 3).
 
 **Tests:** a full-scale square wave and a whisper-quiet clip end at the same loudness; two presses
 at once give one sound; someone muted for everyone is refused; a blocked pair gets no frame.

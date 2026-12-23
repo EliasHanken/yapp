@@ -13,6 +13,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 mod hosted;
+mod sounds;
 #[path = "support/mod.rs"]
 mod support;
 
@@ -30,7 +31,7 @@ use yapp_client_core::call::{
     CallEngine, CallError, CallEvent, CallEvents, CallPath, CallQuality, CallQuiet, CallState,
     CallStats, ChosenDevice, Connected, DeviceKind, DeviceSelection, HeardSpeaker, MeasuredPerson,
     MeasuredStats, MediaPass, MicrophoneState, NoiseFrames, PersonDelay, PersonStats, Reception,
-    Speaker, VoiceDelays,
+    SoundRoute, SoundToPlay, Speaker, VoiceDelays,
 };
 use yapp_client_core::{
     ClientConfig, ClientError, ClientEvent, ClientHandle, ConnectionState, NoiseFallback,
@@ -100,6 +101,8 @@ struct Placed {
     hung_up: bool,
     /// Times it was asked to bring the microphone back.
     brought_back: u32,
+    /// The soundboard's sounds it was given.
+    sounds: Vec<SoundToPlay>,
     events: CallEvents,
 }
 
@@ -130,6 +133,8 @@ struct FakeEngine {
     /// While set, switches wait for [`FakeEngine::finish_switches`].
     slow_switches: Arc<AtomicBool>,
     switches_finish: Arc<Notify>,
+    /// While set, nobody else is heard in calls.
+    alone: AtomicBool,
     /// What calls measure; see [`Stats`].
     stats: Arc<Stats>,
 }
@@ -217,6 +222,7 @@ impl CallEngine for FakeEngine {
                 switches: Vec::new(),
                 hung_up: false,
                 brought_back: 0,
+                sounds: Vec::new(),
                 events,
             });
             let call: Box<dyn Call> = Box::new(FakeCall {
@@ -226,6 +232,7 @@ impl CallEngine for FakeEngine {
                 stuck_microphone: self.stuck_microphone.clone(),
                 slow_switches: self.slow_switches.clone(),
                 switches_finish: self.switches_finish.clone(),
+                alone: self.alone.load(Ordering::SeqCst),
                 stats: self.stats.clone(),
             });
             Ok(Connected {
@@ -244,6 +251,7 @@ struct FakeCall {
     stuck_microphone: Arc<AtomicBool>,
     slow_switches: Arc<AtomicBool>,
     switches_finish: Arc<Notify>,
+    alone: bool,
     stats: Arc<Stats>,
 }
 
@@ -287,6 +295,15 @@ impl Call for FakeCall {
             devices.push(now);
             Ok(())
         })
+    }
+
+    fn play_sound(&self, sound: SoundToPlay) -> BoxFuture<'static, Result<SoundRoute, CallError>> {
+        self.calls.lock().unwrap()[self.index].sounds.push(sound);
+        let route = match self.alone {
+            true => SoundRoute::Speakers,
+            false => SoundRoute::Call,
+        };
+        Box::pin(async move { Ok(route) })
     }
 
     fn bring_microphone_back(&self) {

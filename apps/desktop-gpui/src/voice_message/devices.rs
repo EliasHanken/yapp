@@ -1,5 +1,6 @@
-//! The microphone and speakers a voice message uses: those picked in Settings › Voice,
-//! opened as "Test my mic" opens them, or in a debug build the pretend ones.
+//! The microphone and speakers a voice message uses, and a sound when you're alone in a
+//! call: those picked in Settings › Voice, opened as "Test my mic" opens them, or in a
+//! debug build the pretend ones.
 
 use yapp_client_core::ClientHandle;
 use yapp_client_core::call::NoiseSuppression;
@@ -11,17 +12,17 @@ use crate::mic_test::streams::{self, Stream};
 
 /// Which devices to open, and how the microphone is cleaned up.
 #[derive(Debug, Clone)]
-pub(super) struct Devices {
-    pub(super) input: Option<String>,
-    pub(super) output: Option<String>,
-    pub(super) preset: NoiseSuppression,
+pub(crate) struct Devices {
+    pub(crate) input: Option<String>,
+    pub(crate) output: Option<String>,
+    pub(crate) preset: NoiseSuppression,
     /// Nothing real is opened: generated sound stands in.
     #[cfg(any(test, debug_assertions))]
-    pub(super) pretend: Option<Pretend>,
+    pub(crate) pretend: Option<Pretend>,
 }
 
 /// An open device: closed when it's dropped.
-pub(super) enum Open {
+pub(crate) enum Open {
     Real(Stream),
     #[cfg(any(test, debug_assertions))]
     Pretend(pretend::Running),
@@ -47,7 +48,7 @@ pub(super) fn ask() {
 
 impl Open {
     /// It stopped by itself: unplugged, or taken away.
-    pub(super) fn is_broken(&self) -> bool {
+    pub(crate) fn is_broken(&self) -> bool {
         match self {
             Open::Real(stream) => stream.is_broken(),
             #[cfg(any(test, debug_assertions))]
@@ -58,7 +59,7 @@ impl Open {
 
 impl Devices {
     /// As chosen in Settings now.
-    pub(super) fn chosen(client: &ClientHandle) -> Devices {
+    pub(crate) fn chosen(client: &ClientHandle) -> Devices {
         let devices = client.audio_devices();
         Devices {
             input: crate::settings::device_to_open(&devices.input),
@@ -90,7 +91,7 @@ impl Devices {
 
     /// Opens the speakers. `fill` makes what fills each block they play, given their
     /// rate.
-    pub(super) fn open_speakers<F>(
+    pub(crate) fn open_speakers<F>(
         &self,
         fill: impl FnOnce(u32) -> Result<F, String>,
     ) -> Result<Open, String>

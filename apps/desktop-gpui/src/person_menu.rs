@@ -40,6 +40,9 @@ pub enum PersonAction {
     Friend(FriendAction),
     Block,
     Unblock,
+    /// Stop hearing, or hear again, the sounds they play in your call. Only for you.
+    MuteSounds,
+    UnmuteSounds,
     /// Tell the workspace's moderators about them.
     Report,
     /// Give them a workspace role.
@@ -187,7 +190,9 @@ enum Group {
 
 fn group(action: PersonAction) -> Group {
     match action {
-        PersonAction::Voice(_) => Group::Voice,
+        PersonAction::Voice(_) | PersonAction::MuteSounds | PersonAction::UnmuteSounds => {
+            Group::Voice
+        }
         PersonAction::SetRole(_)
         | PersonAction::TimeOut
         | PersonAction::Remove
@@ -205,6 +210,8 @@ fn item(action: PersonAction, user: &UserDto) -> MenuItem<PersonAction> {
         PersonAction::Friend(friend) => (friend.icon(), friend.label()),
         PersonAction::Block => (Icon::Block, "Block"),
         PersonAction::Unblock => (Icon::Unblock, "Unblock"),
+        PersonAction::MuteSounds => (Icon::SoundOff, "Mute their sounds"),
+        PersonAction::UnmuteSounds => (Icon::Voice, "Unmute their sounds"),
         PersonAction::Report => (Icon::Report, "Report…"),
         PersonAction::SetRole(Role::Admin) => (Icon::MakeAdmin, "Make admin"),
         PersonAction::SetRole(Role::Moderator) => (Icon::MakeAdmin, "Make moderator"),

@@ -152,6 +152,7 @@ mod shell;
 mod shell_fixture;
 mod sign_in;
 mod small_moves;
+mod soundboard;
 mod sounds;
 mod stage;
 mod status;

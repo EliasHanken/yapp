@@ -22,7 +22,7 @@ use yapp_client_core::call::{
     AudioDeviceLists, BoxFuture, Call, CallControls, CallEnd, CallError, CallEvent, CallEvents,
     CameraLook, CameraSetup, CaptureEnd, ChosenDevice, DeviceKind, DeviceSelection, HeardSpeaker,
     MeasuredStats, MediaPass, NoiseFrames, PreviewSize, SelfView, ShareFrames, ShareStarted,
-    ShareTarget, TileSize,
+    ShareTarget, SoundRoute, SoundToPlay, TileSize,
 };
 
 use crate::camera::CameraSender;
@@ -35,6 +35,7 @@ use crate::receiving;
 use crate::sent::Sent;
 use crate::share::Sharer;
 use crate::share::watch::{Watchers, always_heard, ask_again, hear_everyone};
+use crate::soundboard::CallSounds;
 use crate::stats::{self, Totals};
 use crate::{Audio, LiveKitEngine};
 
@@ -85,6 +86,8 @@ pub(crate) struct LiveKitCall {
     watchers: Arc<Watchers>,
     /// Makes everyone equally loud.
     voices: Arc<EvenVoices>,
+    /// The soundboard's sounds in it.
+    sounds: CallSounds,
     /// Your camera, if this engine has one.
     camera: Option<CameraSender>,
 }
@@ -253,6 +256,7 @@ impl LiveKitCall {
             sharer,
             watchers,
             voices,
+            sounds: CallSounds::new(),
             room,
             microphone,
             deafened,
@@ -272,6 +276,7 @@ impl LiveKitCall {
     }
 
     fn stop_tasks(&self) {
+        self.sounds.end();
         self.sharer.drop_share();
         if let Some(camera) = &self.camera {
             camera.drop_camera();
@@ -308,6 +313,10 @@ impl Call for LiveKitCall {
                 }
             }
         }
+    }
+
+    fn play_sound(&self, sound: SoundToPlay) -> BoxFuture<'static, Result<SoundRoute, CallError>> {
+        Box::pin(self.sounds.clone().play(sound))
     }
 
     fn bring_microphone_back(&self) {
@@ -814,6 +823,8 @@ mod microphone_tests;
 mod receiving_tests;
 #[cfg(test)]
 mod reconnect_tests;
+#[cfg(test)]
+mod sounds_tests;
 #[cfg(test)]
 mod voices_tests;
 

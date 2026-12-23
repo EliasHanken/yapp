@@ -19,7 +19,7 @@ use yapp_protocol::http::{
 use yapp_protocol::version::{
     APPS_DEV, CRASH_REPORTS, DM_REQUESTS, FORUM, FORWARD, FRIENDS, INBOX, LINK_CARDS, MCP,
     MODERATION, MUTE_TIMED, OFFICIAL_APPS, PROFILE_EXTRAS, PROTOCOL_VERSION, READ_UNREAD,
-    REMINDERS, ROOMS, THREADS, THREADS_ALSO, THREADS_FOLLOW, TWO_FACTOR, VOICE_HOST,
+    REMINDERS, ROOMS, SOUNDBOARD, THREADS, THREADS_ALSO, THREADS_FOLLOW, TWO_FACTOR, VOICE_HOST,
     VOICE_MESSAGES, VOICE_PING, WEBHOOKS, WELCOME, app_features,
 };
 
@@ -92,6 +92,8 @@ pub(crate) struct Shared {
     pub(crate) calls: crate::call::Calls,
     /// Workspaces' custom emoji, as fetched.
     pub(crate) custom_emoji: crate::custom_emoji::CustomEmojis,
+    /// Sounds in your call.
+    pub(crate) soundboard: crate::soundboard::Soundboard,
     /// The server's largest upload in bytes, from `ready`; 0 until known.
     pub(crate) upload_limit: std::sync::atomic::AtomicU64,
     /// The server has threads (`threads.v1` in `ready`); false until known.
@@ -143,6 +145,8 @@ pub(crate) struct Shared {
     pub(crate) server_official_apps: std::sync::atomic::AtomicBool,
     /// Whether it takes voice messages (`voice_messages.v1`).
     pub(crate) server_voice_messages: std::sync::atomic::AtomicBool,
+    /// Whether it has a soundboard (`soundboard.v1`).
+    pub(crate) server_soundboard: std::sync::atomic::AtomicBool,
     /// Your message requests, as the server last said.
     pub(crate) dm_requests: crate::dm_requests::DmRequests,
     /// Whether it has friends (`friends.v1`).
@@ -295,6 +299,7 @@ impl Shared {
         // Shown with the channels: `ChannelsChanged` below tells of it.
         self.rooms.take_directory(&dir);
         self.link_cards.take_directory(&dir);
+        self.soundboard.take_directory(&dir);
         let ahead = self
             .cache
             .upsert_directory(dir.workspaces, dir.direct)
@@ -585,6 +590,12 @@ async fn handle_frame(sh: &Arc<Shared>, frame: ServerFrame, attempt: &mut u32) -
                 ready.features.iter().any(|f| f == VOICE_MESSAGES),
                 std::sync::atomic::Ordering::Relaxed,
             );
+            sh.server_soundboard.store(
+                ready.features.iter().any(|f| f == SOUNDBOARD),
+                std::sync::atomic::Ordering::Relaxed,
+            );
+            // They may have changed while we weren't listening.
+            crate::soundboard::look_again(sh, None);
             let reminders = ready.features.iter().any(|f| f == REMINDERS);
             sh.server_reminders
                 .store(reminders, std::sync::atomic::Ordering::Relaxed);
@@ -877,8 +888,12 @@ async fn handle_frame(sh: &Arc<Shared>, frame: ServerFrame, attempt: &mut u32) -
             });
             let _ = sh.events.send(ClientEvent::StickersChanged(which));
         }
-        // Sent only to apps that name `soundboard.v1`, which this one doesn't yet.
-        ServerFrame::VoiceSound { .. } | ServerFrame::SoundsChanged { .. } => {}
+        ServerFrame::VoiceSound {
+            channel_id,
+            by,
+            sound_id,
+        } => crate::soundboard::played(sh, channel_id, by, sound_id),
+        ServerFrame::SoundsChanged { workspace_id } => crate::soundboard::changed(sh, workspace_id),
         ServerFrame::ReactionChanged(change) => {
             let channel = change.channel_id;
             match sh.cache.apply_reaction_change(change, sh.user.id).await {

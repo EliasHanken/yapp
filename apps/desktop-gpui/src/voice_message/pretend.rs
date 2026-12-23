@@ -30,7 +30,7 @@ const UNPLUGGED_AFTER: Duration = Duration::from_secs(3);
 pub(super) static MAY_OPEN: AtomicBool = AtomicBool::new(false);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum Pretend {
+pub(crate) enum Pretend {
     Speech,
     Silent,
     Unplug,
@@ -85,7 +85,7 @@ pub(super) fn answer(yes: bool) {
 }
 
 /// A pretend device at work, until it's dropped.
-pub(super) struct Running {
+pub(crate) struct Running {
     stop: Arc<AtomicBool>,
     broken: Arc<AtomicBool>,
     #[cfg(test)]

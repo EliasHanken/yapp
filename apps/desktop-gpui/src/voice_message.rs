@@ -17,12 +17,12 @@
 
 mod bar;
 mod bubble;
-mod devices;
+pub(crate) mod devices;
 mod listening;
 mod patience;
 mod playing;
 #[cfg(any(test, debug_assertions))]
-mod pretend;
+pub(crate) mod pretend;
 mod recording;
 mod sending;
 #[cfg(test)]

@@ -105,6 +105,7 @@ icons! {
     Settings => "settings",
     SignOut => "log-out",
     Voice => "volume-2",
+    SoundOff => "volume-x",
     NoiseSuppression => "audio-lines",
     Share => "screen-share",
     StopSharing => "screen-share-off",
