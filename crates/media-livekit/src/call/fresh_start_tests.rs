@@ -11,6 +11,7 @@ use std::time::Duration;
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::tcp::{OwnedReadHalf, OwnedWriteHalf};
 use tokio::net::{TcpListener, TcpStream};
+use tokio::sync::watch;
 use yapp_client_core::call::MicrophoneState;
 use yapp_domain::ChannelId;
 
@@ -26,8 +27,15 @@ const ANSWER: u8 = 0x12;
 /// Between a call and the server's signalling, a WebSocket without TLS.
 struct Relay {
     url: String,
-    /// The next answer isn't passed on.
-    lose: Arc<AtomicBool>,
+    answers: Arc<Answers>,
+}
+
+#[derive(Default)]
+struct Answers {
+    /// The next one isn't passed on.
+    lose: AtomicBool,
+    /// None is passed on for as long as this holds; everything else is.
+    held: watch::Sender<bool>,
 }
 
 impl Relay {
@@ -38,25 +46,30 @@ impl Relay {
         let server = server.trim_start_matches("ws://").to_owned();
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = format!("ws://{}", listener.local_addr().unwrap());
-        let lose = Arc::<AtomicBool>::default();
-        tokio::spawn(relay(listener, server, lose.clone()));
-        Some(Relay { url, lose })
+        let answers = Arc::<Answers>::default();
+        tokio::spawn(relay(listener, server, answers.clone()));
+        Some(Relay { url, answers })
     }
 
     /// Have the connection take nothing new from the next offer on.
     fn jam(&self) {
-        self.lose.store(true, Ordering::SeqCst);
+        self.answers.lose.store(true, Ordering::SeqCst);
+    }
+
+    /// Have the connection take nothing new until it's `held` no more: a slow server.
+    fn hold(&self, held: bool) {
+        self.answers.held.send_replace(held);
     }
 }
 
-async fn relay(listener: TcpListener, server: String, lose: Arc<AtomicBool>) {
+async fn relay(listener: TcpListener, server: String, answers: Arc<Answers>) {
     while let Ok((call, _)) = listener.accept().await {
         let server = TcpStream::connect(&server).await.unwrap();
         let (mut from_call, to_call) = call.into_split();
         let (from_server, mut to_server) = server.into_split();
-        let lose = lose.clone();
+        let answers = answers.clone();
         tokio::spawn(async move { tokio::io::copy(&mut from_call, &mut to_server).await });
-        tokio::spawn(async move { pass_on(from_server, to_call, &lose).await });
+        tokio::spawn(async move { pass_on(from_server, to_call, &answers).await });
     }
 }
 
@@ -64,7 +77,7 @@ async fn relay(listener: TcpListener, server: String, lose: Arc<AtomicBool>) {
 async fn pass_on(
     mut from: OwnedReadHalf,
     mut to: OwnedWriteHalf,
-    lose: &AtomicBool,
+    answers: &Answers,
 ) -> std::io::Result<()> {
     let mut reply = Vec::new();
     while !reply.ends_with(b"\r\n\r\n") {
@@ -75,6 +88,7 @@ async fn pass_on(
         tokio::io::copy(&mut from, &mut to).await?;
         return Ok(());
     }
+    let to = Arc::new(tokio::sync::Mutex::new(to));
     loop {
         let mut frame = vec![from.read_u8().await?, from.read_u8().await?];
         let more = match frame[1] {
@@ -91,12 +105,21 @@ async fn pass_on(
         };
         let mut message = vec![0; length];
         from.read_exact(&mut message).await?;
-        let answers = message.first() == Some(&ANSWER);
-        if answers && lose.swap(false, Ordering::SeqCst) {
+        let is_answer = message.first() == Some(&ANSWER);
+        frame.extend(message);
+        if is_answer && answers.lose.swap(false, Ordering::SeqCst) {
             continue;
         }
-        to.write_all(&frame).await?;
-        to.write_all(&message).await?;
+        let mut held = answers.held.subscribe();
+        if is_answer && *held.borrow() {
+            let to = to.clone();
+            tokio::spawn(async move {
+                let _ = held.wait_for(|held| !held).await;
+                to.lock().await.write_all(&frame).await
+            });
+            continue;
+        }
+        to.lock().await.write_all(&frame).await?;
     }
 }
 
@@ -104,6 +127,11 @@ impl Heard {
     /// The connection takes nothing new any more, and your microphone is out of the room.
     async fn jams_without_the_microphone(&self, relay: &Relay) {
         relay.jam();
+        self.the_microphone_goes_and_comes().await;
+    }
+
+    /// It's published anew, by an offer after the one that takes it out.
+    async fn the_microphone_goes_and_comes(&self) {
         for sid in self.you.sids(TrackSource::Microphone) {
             take_out(&self.you.call.room.local_participant(), &sid).await;
         }
@@ -166,6 +194,55 @@ async fn a_stuck_connection_is_left_alone_while_youre_muted() {
     heard.send(true);
     assert!(heard.comes_through().await);
     assert_eq!(reconnects(&heard.said()), 1);
+    heard.over().await;
+}
+
+/// A muted track has its line all the same, in a new connection too. If libwebrtc didn't
+/// count it, every muted person would be taken for stuck.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_muted_microphone_that_works_is_left_alone() {
+    let Some(mut heard) = heard_through(None).await else {
+        return;
+    };
+    let track = |heard: &Heard| heard.you.call.microphone.track().rtc_track().id();
+    let before = track(&heard);
+    heard.send(false);
+    heard.you.reconnect_in_full().await;
+    // Longer than it takes to find one stuck.
+    tokio::time::sleep(Duration::from_secs(9)).await;
+    assert_eq!(track(&heard), before, "not published anew by us");
+
+    heard.send(true);
+    assert!(heard.comes_through().await);
+    tokio::time::sleep(Duration::from_secs(4)).await;
+    assert_eq!(track(&heard), before);
+    assert_eq!(reconnects(&heard.said()), 1, "only the one asked for here");
+    heard.over().await;
+}
+
+/// The wait before another full reconnect is long enough for a slow server to answer after
+/// all, and then people hear you.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_line_that_comes_late_calls_the_reconnect_off() {
+    let Some((mut heard, relay)) = through_a_relay().await else {
+        return;
+    };
+    heard.you.call.microphone.fresh_starts.made_one();
+    relay.hold(true);
+    heard.the_microphone_goes_and_comes().await;
+    let session = heard.you.call.room.local_participant().sid();
+    // It's found stuck after about 5 s, and waits 10 s from then on.
+    heard
+        .you
+        .wait(|you| you.call.microphone.fresh_starts.is_stuck(&session))
+        .await;
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    relay.hold(false);
+    assert!(heard.comes_through().await);
+
+    tokio::time::sleep(Duration::from_secs(10)).await;
+    assert_eq!(reconnects(&heard.said()), 0);
+    assert!(heard.comes_through().await);
     heard.over().await;
 }
 
