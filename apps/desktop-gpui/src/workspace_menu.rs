@@ -1,5 +1,5 @@
-//! The open workspace's menu, from its name over the sidebar: a click, Enter, a
-//! right-click or ⇧F10. Which rows it has, by your role, is plain data ([`actions`]).
+//! A workspace's menu: the open one's from its name over the sidebar (a click, Enter, a
+//! right-click or ⇧F10), any of them from its icon in the rail (a right-click or ⇧F10). Which rows it has, by your role, is plain data ([`actions`]).
 //! Everything in it can also be done elsewhere; this is where people look for it.
 
 use gpui::prelude::FluentBuilder as _;
@@ -9,7 +9,7 @@ use gpui::{
     px,
 };
 use yapp_client_core::cache::WorkspaceView;
-use yapp_domain::{ChannelKind, ChannelMedium, Level, Power, Standing, WorkspaceId};
+use yapp_domain::{ChannelId, ChannelKind, ChannelMedium, Level, Power, Standing, WorkspaceId};
 
 use crate::confirm::{Confirmation, asks};
 use crate::icons::{Icon, icon};
@@ -30,6 +30,21 @@ pub(crate) enum Action {
     Welcome,
     /// Leave it (asks first).
     Leave,
+}
+
+/// What the menu is open for: a workspace, and where it hangs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct MenuFor {
+    pub workspace: WorkspaceId,
+    pub from: Hangs,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Hangs {
+    /// The open workspace's name.
+    Name,
+    /// Its icon in the rail.
+    Rail,
 }
 
 /// What the menu needs to know about the workspace and you.
@@ -110,12 +125,34 @@ impl Shell {
         }
     }
 
+    /// The menu of `ws` where it hangs `from`, if it's open there.
+    pub(crate) fn render_workspace_menu(
+        &self,
+        ws: &WorkspaceView,
+        from: Hangs,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let here = MenuFor {
+            workspace: ws.id,
+            from,
+        };
+        if self.workspace_menu.target() != Some(&here) {
+            return None;
+        }
+        self.workspace_menu.render(
+            menu(&ws.name, &self.workspace_facts(ws)),
+            |this: &mut Self| &mut this.workspace_menu,
+            |this, event, window, cx| this.workspace_menu_chose(event, window, cx),
+            &self.theme,
+            cx,
+        )
+    }
+
     /// The open workspace's name over the sidebar, a button that opens its menu.
     pub(crate) fn render_workspace_name(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let t = self.theme;
         let c = t.colors;
         let ws = self.workspaces.get(self.ws_ix)?;
-        let id = ws.id;
         let name = || {
             div()
                 .min_w_0()
@@ -126,15 +163,11 @@ impl Shell {
         if self.fixture {
             return Some(name().px(Theme::space(2)).into_any_element());
         }
-        let menu = (self.workspace_menu.target() == Some(&id)).then(|| {
-            self.workspace_menu.render(
-                menu(&ws.name, &self.workspace_facts(ws)),
-                |this: &mut Self| &mut this.workspace_menu,
-                |this, event, window, cx| this.workspace_menu_chose(event, window, cx),
-                &t,
-                cx,
-            )
-        });
+        let here = MenuFor {
+            workspace: ws.id,
+            from: Hangs::Name,
+        };
+        let menu = self.render_workspace_menu(ws, Hangs::Name, cx);
         Some(
             div()
                 .id("workspace-name")
@@ -157,23 +190,23 @@ impl Shell {
                 .hover(|s| s.bg(c.hover))
                 .focus_visible(|s| s.border_color(c.focus_ring))
                 .on_click(cx.listener(move |this, click, window, cx| {
-                    this.workspace_menu.button_clicked(id, click, window, cx);
+                    this.workspace_menu.button_clicked(here, click, window, cx);
                     cx.notify();
                 }))
                 .on_mouse_down(
                     MouseButton::Right,
                     cx.listener(move |this, press, window, cx| {
-                        this.workspace_menu.right_clicked(id, press, window, cx);
+                        this.workspace_menu.right_clicked(here, press, window, cx);
                         cx.notify();
                     }),
                 )
                 .on_action(cx.listener(move |this, _: &ShowMenu, window, cx| {
-                    this.workspace_menu.keyed(id, window, cx);
+                    this.workspace_menu.keyed(here, window, cx);
                     cx.notify();
                 }))
                 .child(name())
                 .child(icon(Icon::Unfold, 14.0, c.muted).flex_none())
-                .children(menu.flatten())
+                .children(menu)
                 .into_any_element(),
         )
     }
@@ -185,31 +218,38 @@ impl Shell {
         cx: &mut Context<Self>,
     ) {
         cx.notify();
-        let id = self.workspace_menu.close(window, cx);
-        let (MenuEvent::Chose(action), Some(id)) = (event, id) else {
+        let target = self.workspace_menu.close(window, cx);
+        let (MenuEvent::Chose(action), Some(target)) = (event, target) else {
             return;
         };
+        let id = target.workspace;
         let Some(ix) = self.workspaces.iter().position(|w| w.id == id) else {
             return;
         };
         match action {
             Action::CatchUp => self.catch_up(window, cx),
-            Action::MarkRead => self.mark_workspace_read(cx),
+            Action::MarkRead => self.mark_workspace_read(ix, cx),
             Action::InvitePeople => self.invite_people(ix, window, cx),
-            Action::NewChannel => self.new_channel(window, cx),
+            Action::NewChannel => self.new_channel_in(ix, window, cx),
             Action::Members => self.open_members_with(ix, None, None, window, cx),
-            Action::Welcome => self.open_welcome(window, cx),
+            Action::Welcome => self.open_welcome_in(ix, window, cx),
             Action::Leave => self.ask_to_leave_workspace(id, ix, window, cx),
         }
     }
 
-    /// Make an invite link to the workspace at `ix`. It opens in the open channel, if
-    /// anyone may read that.
+    /// Make an invite link to the workspace at `ix`.
     pub(crate) fn invite_people(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
-        let landing = (self.current_channel())
-            .filter(|ch| ch.kind == ChannelKind::Public && ch.medium == ChannelMedium::Text);
-        let landing = landing.map(|ch| ch.id);
+        let landing = self.landing_in(ix);
         self.open_members_with(ix, None, landing, window, cx);
+    }
+
+    /// Where an invite to the workspace at `ix` opens: the open channel, if it's there and
+    /// anyone may read it.
+    pub(crate) fn landing_in(&self, ix: usize) -> Option<ChannelId> {
+        (self.current_channel())
+            .filter(|_| ix == self.ws_ix)
+            .filter(|ch| ch.kind == ChannelKind::Public && ch.medium == ChannelMedium::Text)
+            .map(|ch| ch.id)
     }
 
     /// Leave workspace `id` (at `ix`), once you've said yes.
@@ -243,11 +283,20 @@ impl Shell {
         self.ask(confirmation, window, cx);
     }
 
-    /// Before each draw: a menu whose workspace isn't the open one any more closes, and
-    /// a closed one gives the keys back.
+    /// Before each draw: a menu whose workspace is gone closes, as does one from the name
+    /// once another workspace is open, and a closed one gives the keys back.
     pub(crate) fn settle_workspace_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let open = self.workspaces.get(self.ws_ix).map(|w| w.id);
-        if (self.workspace_menu.target().copied()).is_some_and(|id| Some(id) != open) {
+        let hangs = |menu: &MenuFor| match menu.from {
+            Hangs::Name => {
+                (self.workspaces.get(self.ws_ix)).is_some_and(|w| w.id == menu.workspace)
+            }
+            Hangs::Rail => self.workspaces.iter().any(|w| w.id == menu.workspace),
+        };
+        if self
+            .workspace_menu
+            .target()
+            .is_some_and(|menu| !hangs(menu))
+        {
             self.workspace_menu.dismiss();
         }
         self.workspace_menu.settle(window, cx);
