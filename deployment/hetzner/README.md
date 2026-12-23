@@ -1,8 +1,8 @@
 # The public server on Hetzner: playbook
 
-Beta slice 1 (ADR-0017, threat model T46–T56). **Nothing here has run on a real server
-yet.** No account, token or server exists: the founder buys the server later.
-Everything below is written to be reviewed first, then run step by step.
+Beta slice 1 (ADR-0017, threat model T46–T56). A server set up from these files
+has been running since 2026-12-21. Restoring from its off-site backups hasn't been rehearsed
+yet, and some of the text below still speaks of the time before the server existed.
 
 Every fact about a vendor (Hetzner, Tailscale, Caddy, LiveKit, Borg, Ubuntu) is either
 linked to the vendor's docs or marked *to verify*. The list of what to verify is at the
