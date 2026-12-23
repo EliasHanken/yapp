@@ -5,6 +5,7 @@
 //! `media_livekit.rs` tests the LiveKit adapter's formats.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
+#[path = "support/mod.rs"]
 mod support;
 
 use std::sync::{Arc, Mutex};
@@ -21,7 +22,10 @@ use yapp_protocol::gateway::{ClientFrame, Hello};
 use yapp_protocol::http::{CreateChannelResponse, JoinVoiceResponse, MediaEngine, MediaGrantDto};
 use yapp_protocol::share::MediaSource;
 use yapp_server::app::Config;
-use yapp_server::media::{BoxFuture, Credential, MediaBackend, Occupant, Pass};
+use yapp_server::media::{
+    BoxFuture, Connection, Credential, MaySend, MediaBackend, Occupant, Pass, Present, Suspects,
+    reconcile,
+};
 
 type Ws =
     tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
@@ -32,6 +36,12 @@ struct Recording {
     passes: Mutex<Vec<Pass>>,
     evicted: Mutex<Vec<Occupant>>,
     present: Mutex<Vec<Occupant>>,
+    /// Of those present, who publishes a camera.
+    cameras: Mutex<Vec<Occupant>>,
+    /// Who publishes something that isn't what it says it is.
+    misnamed: Mutex<Vec<Occupant>>,
+    /// Taking these out fails.
+    stuck: Mutex<Vec<Occupant>>,
 }
 
 impl Recording {
@@ -53,12 +63,36 @@ impl MediaBackend for Recording {
         }
     }
 
-    fn occupants(&self) -> BoxFuture<'_, anyhow::Result<Vec<Occupant>>> {
-        Box::pin(async move { Ok(self.present.lock().unwrap().clone()) })
+    fn occupants(&self) -> BoxFuture<'_, anyhow::Result<Vec<Present>>> {
+        Box::pin(async move {
+            let cameras = self.cameras.lock().unwrap();
+            let misnamed = self.misnamed.lock().unwrap();
+            let present = self.present.lock().unwrap();
+            let present = present.iter().map(|who| {
+                let camera = cameras.contains(who).then_some(MediaSource::Camera);
+                let misnamed = misnamed.contains(who).then_some(MediaSource::Unknown);
+                Present {
+                    who: who.clone(),
+                    connection: Connection(who.identity.clone()),
+                    may_send: None,
+                    sends: camera.into_iter().chain(misnamed).collect(),
+                }
+            });
+            Ok(present.collect())
+        })
+    }
+
+    fn restrict<'a>(
+        &'a self,
+        _: &'a Occupant,
+        _: &'a MaySend,
+    ) -> BoxFuture<'a, anyhow::Result<Option<Connection>>> {
+        Box::pin(async { Ok(None) })
     }
 
     fn evict<'a>(&'a self, who: &'a Occupant) -> BoxFuture<'a, anyhow::Result<()>> {
         Box::pin(async move {
+            anyhow::ensure!(!self.stuck.lock().unwrap().contains(who), "stuck");
             self.present.lock().unwrap().retain(|p| p != who);
             self.evicted.lock().unwrap().push(who.clone());
             Ok(())
@@ -164,10 +198,11 @@ async fn a_seat_comes_with_a_pass_into_that_room_only(pool: PgPool) {
         MediaSource::Microphone,
         MediaSource::ScreenShare,
         MediaSource::ScreenShareAudio,
+        MediaSource::Camera,
     ];
     assert_eq!(
         pass.sources, speak_and_share,
-        "anyone who may join may speak and share, for now (M2b decision 3)"
+        "anyone who may join may speak, share and be seen, for now (M2b decision 3)"
     );
     assert_eq!(
         grant.sources, pass.sources,
@@ -280,4 +315,121 @@ async fn anyone_in_a_room_without_a_seat_there_is_taken_out(pool: PgPool) {
         !backend.evicted().contains(&Occupant::of(c.s.alice, room)),
         "the seated stay"
     );
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn one_who_cannot_be_taken_out_does_not_keep_the_next_in(pool: PgPool) {
+    let backend = Arc::new(Recording::default());
+    let config = Config {
+        media_reconcile: Duration::from_millis(100),
+        ..with_backend(&backend)
+    };
+    let c = Ctx::with_config(pool, config).await;
+    let (stuck, next) = (
+        Occupant::of(c.s.alice, c.s.a_general),
+        Occupant::of(c.s.bob, c.s.a_general),
+    );
+    *backend.stuck.lock().unwrap() = vec![stuck.clone()];
+    *backend.present.lock().unwrap() = vec![stuck.clone(), next.clone()];
+    assert!(eventually(|| backend.evicted().contains(&next)).await);
+    // And it's tried again every time.
+    backend.stuck.lock().unwrap().clear();
+    assert!(eventually(|| backend.evicted().contains(&stuck)).await);
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn a_camera_published_without_saying_so_is_taken_out(pool: PgPool) {
+    let backend = Arc::new(Recording::default());
+    let config = Config {
+        media_reconcile: Duration::from_millis(100),
+        ..with_backend(&backend)
+    };
+    let c = Ctx::with_config(pool, config).await;
+    let (alice, bob) = (c.login("alice").await, c.login("bob").await);
+    let room = c.voice_room(&alice, c.s.ws_a, "public").await;
+    let (_alice_ws, _bob_ws) = (connect(&c, &alice).await, connect(&c, &bob).await);
+    c.join(&alice, room).await;
+    c.join(&bob, room).await;
+    // Bob says his camera is on, as the app does before publishing it; alice's app was
+    // changed to publish one without saying so, past the room's cap.
+    let said = c
+        .http
+        .put(c.url("/v1/voice/camera"))
+        .header("yapp-features", "voice.v1, camera.v1")
+        .bearer_auth(&bob)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(said.status(), StatusCode::NO_CONTENT);
+    let (alice_in, bob_in) = (Occupant::of(c.s.alice, room), Occupant::of(c.s.bob, room));
+    *backend.present.lock().unwrap() = vec![alice_in.clone(), bob_in.clone()];
+    *backend.cameras.lock().unwrap() = vec![alice_in.clone(), bob_in.clone()];
+
+    assert!(
+        eventually(|| backend.evicted().contains(&alice_in)).await,
+        "an unannounced camera is taken out"
+    );
+    assert!(
+        !backend.evicted().contains(&bob_in),
+        "an announced one stays"
+    );
+}
+
+/// Even with every right there is.
+#[sqlx::test(migrations = "./migrations")]
+async fn whoever_sends_what_isnt_what_it_says_is_taken_out(pool: PgPool) {
+    let backend = Arc::new(Recording::default());
+    let config = Config {
+        media_reconcile: Duration::from_millis(100),
+        ..with_backend(&backend)
+    };
+    let c = Ctx::with_config(pool, config).await;
+    let (alice, bob) = (c.login("alice").await, c.login("bob").await);
+    let room = c.voice_room(&alice, c.s.ws_a, "public").await;
+    let (_alice_ws, _bob_ws) = (connect(&c, &alice).await, connect(&c, &bob).await);
+    c.join(&alice, room).await;
+    c.join(&bob, room).await;
+    let (alice_in, bob_in) = (Occupant::of(c.s.alice, room), Occupant::of(c.s.bob, room));
+    *backend.present.lock().unwrap() = vec![alice_in.clone(), bob_in.clone()];
+    *backend.misnamed.lock().unwrap() = vec![alice_in.clone()];
+
+    assert!(eventually(|| backend.evicted().contains(&alice_in)).await);
+    assert!(!backend.evicted().contains(&bob_in), "who doesn't, stays");
+}
+
+/// An honest app's camera may be seen just before it's said, whenever its connection to us
+/// comes back. Seen in order in between, that starts afresh.
+#[sqlx::test(migrations = "./migrations")]
+async fn a_camera_seen_in_order_in_between_is_no_longer_suspected(pool: PgPool) {
+    let backend = Arc::new(Recording::default());
+    let config = Config {
+        media_reconcile: Duration::from_secs(3600),
+        ..with_backend(&backend)
+    };
+    let c = Ctx::with_config(pool, config).await;
+    let bob = c.login("bob").await;
+    let alice = c.login("alice").await;
+    let room = c.voice_room(&alice, c.s.ws_a, "public").await;
+    let _bob_ws = connect(&c, &bob).await;
+    c.join(&bob, room).await;
+    let bob_in = Occupant::of(c.s.bob, room);
+    let mut suspects = Suspects::default();
+    let mut check = async |unsaid: bool| {
+        *backend.present.lock().unwrap() = vec![bob_in.clone()];
+        *backend.cameras.lock().unwrap() = match unsaid {
+            true => vec![bob_in.clone()],
+            false => Vec::new(),
+        };
+        let hub = &c.srv.state().hub;
+        reconcile(backend.as_ref(), hub, &mut suspects)
+            .await
+            .unwrap();
+        !backend.evicted().is_empty()
+    };
+    for _ in 0..3 {
+        assert!(!check(true).await, "once may be a moment's gap");
+        assert!(!check(false).await);
+    }
+    assert!(!check(true).await);
+    assert!(check(true).await, "twice in a row isn't");
 }

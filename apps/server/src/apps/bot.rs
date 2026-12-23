@@ -44,6 +44,7 @@ impl BotPrincipal {
             workspace_id: self.workspace,
             version: self.version.clone(),
             scopes: rules::scope_names(&self.scopes),
+            features: vec![yapp_protocol::version::MESSAGE_CARDS.to_owned()],
         }
     }
 }

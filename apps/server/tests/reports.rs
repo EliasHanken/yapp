@@ -4,6 +4,7 @@
 //! and a report can't be used to learn about what you can't read.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
+#[path = "support/mod.rs"]
 mod support;
 
 use reqwest::StatusCode;
@@ -69,6 +70,7 @@ async fn a_report_reaches_only_that_workspace_s_moderators(pool: PgPool) {
     let alice = c.login("alice").await;
     let carol = c.login("carol").await;
     let mut dave_ws = c.gateway_with(&dave, &[MODERATION]).await;
+    assert_eq!(heard_open(&mut dave_ws).await, 0, "none as it connects");
     let mut dave_old = c.gateway_with(&dave, &[THREADS]).await;
     let mut bob_ws = c.gateway_with(&bob, &[MODERATION]).await;
     let m = c.say(&bob, c.s.a_general, "you are all fools").await;
@@ -141,6 +143,15 @@ async fn a_moderator_hears_the_count_on_connect_and_none_once_demoted(pool: PgPo
     })
     .await;
     assert_eq!(open, (ws, 1));
+    // Closed: heard live, and by an app that connects after it.
+    let group = c.queue(&dave, ws).await.remove(0);
+    let r = c
+        .resolve(&alice, &group, json!({ "action": "dismiss" }))
+        .await;
+    assert!(r.status().is_success(), "{}", r.status());
+    assert_eq!(heard_open(&mut dave_ws).await, 0);
+    let mut later = c.gateway_with(&dave, &[MODERATION, DIRECTORY]).await;
+    assert_eq!(heard_open(&mut later).await, 0);
     // A member isn't told on connect.
     let mut bob_ws = c.gateway_with(&bob, &[MODERATION]).await;
     c.say(&alice, c.s.a_general, "later").await;
@@ -607,6 +618,13 @@ async fn the_audit_log_filters_by_actor_action_target_and_time(pool: PgPool) {
     );
     let r = audit(format!("?since={future}&until={past}")).await;
     assert_eq!(r.status(), StatusCode::BAD_REQUEST, "since after until");
+    for past_the_calendar in [
+        "?since=9999-12-31T23:59:00-01:00",
+        "?until=9999-12-31T23:59:00-01:00",
+    ] {
+        let r = audit(past_the_calendar.into()).await;
+        assert_eq!(r.status(), StatusCode::BAD_REQUEST, "{past_the_calendar}");
+    }
     let r = audit("?action=made_up".into()).await;
     assert_eq!(r.status(), StatusCode::BAD_REQUEST);
 }
@@ -634,6 +652,9 @@ async fn a_private_channels_report_reaches_only_moderators_who_can_read_it(pool:
     let bob = c.login("bob").await;
     let mut dave_ws = c.gateway_with(&dave, &[MODERATION]).await;
     let mut mia_ws = c.gateway_with(&mia, &[MODERATION]).await;
+    for app in [&mut dave_ws, &mut mia_ws] {
+        assert_eq!(heard_open(app).await, 0, "none as it connects");
+    }
     let m = c.say(&bob, private, "between us").await;
     assert_eq!(
         c.report_message(&alice, &m, "harassment").await,
@@ -699,6 +720,34 @@ async fn a_private_report_no_moderator_can_read_goes_to_admins_and_the_owner(poo
     let r = c
         .resolve(&erin, &group, json!({ "action": "dismiss" }))
         .await;
+    assert_eq!(r.status(), StatusCode::NO_CONTENT);
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn an_admin_kept_out_of_a_channel_isnt_shown_a_report_from_it(pool: PgPool) {
+    let c = Ctx::new(pool).await;
+    let (ws, private) = (c.s.ws_a, c.s.a_private);
+    let (erin_id, erin) = c.member("erin", ws, "admin").await;
+    add_channel_member(&c.pool, private, c.s.bob).await;
+    let (alice, bob) = (c.login("alice").await, c.login("bob").await);
+    let m = c.say(&bob, private, "between us").await;
+    assert_eq!(
+        c.report_message(&alice, &m, "spam").await,
+        StatusCode::NO_CONTENT
+    );
+    let group = c.queue(&erin, ws).await.remove(0);
+    sqlx::query("INSERT INTO channel_bans (channel_id, user_id) VALUES ($1, $2)")
+        .bind(private.as_uuid())
+        .bind(erin_id.as_uuid())
+        .execute(&c.pool)
+        .await
+        .unwrap();
+    assert!(c.queue(&erin, ws).await.is_empty());
+    let dismiss = json!({ "action": "dismiss" });
+    let r = c.resolve(&erin, &group, dismiss.clone()).await;
+    assert_eq!(r.status(), StatusCode::NOT_FOUND);
+    // The owner can't be kept out, so there is always someone.
+    let r = c.resolve(&alice, &group, dismiss).await;
     assert_eq!(r.status(), StatusCode::NO_CONTENT);
 }
 
@@ -1045,12 +1094,8 @@ async fn a_resolution_the_audit_log_refuses_leaves_the_report_open(pool: PgPool)
 #[sqlx::test(migrations = "./migrations")]
 async fn resolving_needs_only_one_database_connection(pool: PgPool) {
     // A server with one connection: resolving must not hold it while asking for another.
-    let one = sqlx::postgres::PgPoolOptions::new()
-        .max_connections(1)
-        .connect_with((*pool.connect_options()).clone())
-        .await
-        .unwrap();
-    let c = Ctx::new(one).await;
+    let one = yapp_server::testing::server_pool_of(&pool, 1);
+    let c = Ctx::on_pool(one, yapp_server::app::Config::default()).await;
     let ws = c.s.ws_a;
     let (_, dave) = c.member("dave", ws, "moderator").await;
     let bob = c.login("bob").await;

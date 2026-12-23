@@ -35,11 +35,12 @@ use crate::theme::Theme;
 use crate::thread_summary::{ago, ago_spoken};
 use crate::ui::avatar::AvatarSize;
 use crate::ui::button;
-use crate::ui::empty_state::empty_state;
+use crate::ui::empty_state::{empty_state, moves_row};
 use crate::ui::focus::reachable;
 use crate::ui::icon_button::icon_button;
 use crate::ui::load_failed::{load_failed, retry_button};
 use crate::ui::menu::ContextMenu;
+use crate::ui::problem::problem;
 use crate::ui::section_label::section_label;
 
 /// A picture beside a message or a request, in points.
@@ -53,6 +54,8 @@ pub(crate) enum RequestsEvent {
     Confirm(Confirmation),
     /// Open the report sheet for this (Report… on a friend request).
     Report(ReportSubject),
+    /// Change who can write to you or ask to be friends.
+    ChooseWho,
 }
 
 impl EventEmitter<RequestsEvent> for RequestsPage {}
@@ -219,7 +222,7 @@ impl RequestsPage {
     }
 
     /// Read the request `id`: fetch its newest messages.
-    pub(super) fn open(&mut self, id: ChannelId, cx: &mut Context<Self>) {
+    pub(crate) fn open(&mut self, id: ChannelId, cx: &mut Context<Self>) {
         let Some(seq) = self.request(id).map(|r| r.latest_seq) else {
             return;
         };
@@ -411,16 +414,11 @@ impl RequestsPage {
     fn render_error(&self) -> Option<impl IntoElement + use<>> {
         let t = self.theme;
         self.error.clone().map(|e| {
-            div()
-                .id("requests-error")
-                .role(Role::Alert)
-                .aria_label(SharedString::from(e.clone()))
+            problem(e, &t)
                 .flex_none()
                 .px(Theme::space(4))
                 .py(Theme::space(2))
                 .text_size(px(t.size.small))
-                .text_color(t.colors.danger)
-                .child(e)
         })
     }
 
@@ -439,7 +437,11 @@ impl RequestsPage {
                      accept.",
                 ),
             };
+            let who = button::secondary_button("requests-who", "Choose who can write to you", &t)
+                .debug_selector(|| "requests-who".to_owned())
+                .on_click(cx.listener(|_, _, _, cx| cx.emit(RequestsEvent::ChooseWho)));
             return empty_state(Icon::Message, title, Some(detail.into()), &t)
+                .children(moves_row([who]))
                 .id("requests-empty")
                 .role(Role::Status)
                 .aria_label(title)
@@ -788,9 +790,9 @@ impl Render for RequestsPage {
             Some(reading) => self.render_reading(reading, cx),
             None => self.render_list(cx),
         };
-        // Tab and Shift+Tab walk the page's buttons, going round inside it, as on the
-        // Friends page.
-        crate::form::trap_focus(div().id("requests-page"), &self.focus)
+        div()
+            .id("requests-page")
+            .track_focus(&self.focus)
             .flex_1()
             .min_h_0()
             .size_full()
@@ -869,6 +871,7 @@ mod tests {
                         format!("confirm: {}", c.ask.title)
                     }
                     RequestsEvent::Report(subject) => format!("report: {}", subject.title()),
+                    RequestsEvent::ChooseWho => "who".to_owned(),
                 });
             })
             .detach();
@@ -929,7 +932,7 @@ mod tests {
 
     #[gpui::test]
     fn none_waiting_says_so(cx: &mut TestAppContext) {
-        let o = open(cx);
+        let mut o = open(cx);
         o.cx.update(|_, cx| {
             o.view.update(cx, |p, cx| {
                 p.requests.clear();
@@ -940,6 +943,10 @@ mod tests {
         let tree = a11y_tree::tree(o.cx);
         assert_eq!(tree.labelled("No message requests").role, "Status");
         assert!(tree.with_role("ListItem").is_empty());
+        let offered = tree.buttons_in("No message requests");
+        assert_eq!(offered, ["Choose who can write to you"]);
+        click(&mut o, "requests-who");
+        assert_eq!(*o.heard.borrow(), ["who"]);
     }
 
     #[gpui::test]
@@ -1218,13 +1225,12 @@ mod tests {
 
     #[gpui::test]
     fn tab_walks_each_friend_request_s_answers_then_the_messages(cx: &mut TestAppContext) {
-        cx.update(crate::form::bind_keys);
         let o = open_with_friend_request(cx);
         let focus = o.cx.update(|_, cx| o.view.read(cx).focus.clone());
         o.cx.update(|window, cx| window.focus(&focus, cx));
         let mut seen = Vec::new();
         for _ in 0..4 {
-            o.cx.simulate_keystrokes("tab");
+            crate::form::testing::step(o.cx);
             let tree = a11y_tree::tree(o.cx);
             seen.push(
                 tree.nodes

@@ -13,7 +13,7 @@ use yapp_client_core::{ClientConfig, ClientHandle, ConnectionState};
 use yapp_server::app::{AppState, Config, RunningServer, spawn};
 use yapp_server::auth::hash_password;
 use yapp_server::hub::Hub;
-use yapp_server::testing::{Seeded, seed_basic_with_hash};
+use yapp_server::testing::{Seeded, seed_basic_with_hash, server_pool};
 
 pub const PW: &str = "pw-e2e-123";
 
@@ -24,6 +24,8 @@ pub struct Env {
     /// The running server's state, to look at what it counted.
     pub state: AppState,
     pub addr: SocketAddr,
+    /// Where clients reach it.
+    origin: Url,
     pub pool: PgPool,
     pub s: Seeded,
     pub dir: tempfile::TempDir,
@@ -43,6 +45,7 @@ impl Env {
 
     #[allow(dead_code)]
     pub async fn with_config(pool: PgPool, config: Config) -> Env {
+        let pool = server_pool(&pool);
         let s = seed_basic_with_hash(&pool, &hash_password(PW).unwrap()).await;
         let state = AppState::with_config(pool.clone(), config);
         let hub = state.hub.clone();
@@ -53,6 +56,7 @@ impl Env {
             hub,
             state,
             addr: srv.addr,
+            origin: Url::parse(&format!("http://{}", srv.addr)).unwrap(),
             srv: Some(srv),
             pool,
             s,
@@ -60,8 +64,30 @@ impl Env {
         }
     }
 
+    /// A server that knows its own address, `http://localhost:<port>`, before it starts,
+    /// for a `config` that has it in. Its clients use that one.
+    pub async fn at_own_address(pool: PgPool, config: impl Fn(&str) -> Config) -> Env {
+        let mut env = Env::new(pool).await;
+        env.stop_server().await;
+        // Another test may take the free port first: then another one.
+        for _ in 0..20 {
+            let free = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            let addr = free.local_addr().unwrap();
+            drop(free);
+            let origin = format!("http://localhost:{}", addr.port());
+            let state = AppState::with_config(env.pool.clone(), config(&origin));
+            if let Ok(srv) = spawn(state.clone(), addr).await {
+                env.hub = state.hub.clone();
+                (env.state, env.srv, env.addr) = (state, Some(srv), addr);
+                env.origin = Url::parse(&origin).unwrap();
+                return env;
+            }
+        }
+        panic!("no port stayed free");
+    }
+
     pub fn origin(&self) -> Url {
-        Url::parse(&format!("http://{}", self.addr)).unwrap()
+        self.origin.clone()
     }
 
     pub fn config(&self, origin: Url, name: &str) -> ClientConfig {
@@ -95,9 +121,8 @@ impl Env {
     }
 
     /// Shut the test server down gracefully. A test that ends with calls or rings still
-    /// going should end with this: otherwise the server's tasks are still running when
-    /// `#[sqlx::test]` deletes the test database, and with several tests in parallel
-    /// its shared connections run out, so cleanup waits out sqlx's 30 s timeout.
+    /// going should end with this: otherwise the server's tasks are still at work when
+    /// `#[sqlx::test]` closes the pools and deletes the test database.
     pub async fn stop_server(&mut self) {
         if let Some(srv) = self.srv.take() {
             srv.shutdown().await.unwrap();
@@ -153,8 +178,8 @@ pub async fn gone_offline(clients: &[&ClientHandle]) {
     assert!(eventually(Duration::from_secs(10), all).await, "offline");
 }
 
-/// Wait until every one of `clients` is connected again after `Env::start_server`.
-/// Only meaningful once they noticed the server was gone ([`gone_offline`]).
+/// Wait until every one of `clients` is connected: after signing in, or again after
+/// `Env::start_server`, once they noticed the server was gone ([`gone_offline`]).
 pub async fn back_online(clients: &[&ClientHandle]) {
     let all = || async {
         clients

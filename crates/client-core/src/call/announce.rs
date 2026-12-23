@@ -1,5 +1,5 @@
-//! What the server shows others of your share follows what this device shares (M2b
-//! slice 2). The engine carries the share itself; the server only says who shares
+//! What the server shows others of your share, and of your camera, follows what this
+//! device sends (M2b slice 2; camera slice 3). The engine carries the share itself; the server only says who shares
 //! (`share.v1`), and it can forget: it ends a share when the seat moves or the
 //! connection drops and comes back (slice 1). So this compares what we share with what
 //! the server shows of us, each time either changes, and tells it when they differ:
@@ -9,6 +9,11 @@
 //! answers, so a share just told isn't told again until [`ECHO_WAIT`] has passed without
 //! that word. Failures are tried again later, waiting longer each time; a refusal to let
 //! you share ends the share.
+//!
+//! The same keeps your camera in step (`PUT`/`DELETE /v1/voice/camera`), with one
+//! difference the driver makes: a camera is said to be on *before* it is published,
+//! since the server counts the room's cameras then, so this only follows it once it is
+//! on ([`Announcer::accepted`]), and says it's off once it's unpublished.
 //!
 //! Pure: the driver passes the time in, which keeps the tests free of real clocks.
 
@@ -31,12 +36,31 @@ pub(crate) enum Claim {
     Sharing(Option<ShareKind>),
 }
 
+/// Something the server is told about you: a share, or whether your camera is on
+/// (`bool`).
+pub(crate) trait Claimed: Copy + Eq {
+    /// Whether it says something is on (as opposed to withdrawing it).
+    fn is_on(self) -> bool;
+}
+
+impl Claimed for Claim {
+    fn is_on(self) -> bool {
+        matches!(self, Claim::Sharing(_))
+    }
+}
+
+impl Claimed for bool {
+    fn is_on(self) -> bool {
+        self
+    }
+}
+
 /// How the server answered a claim.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Answer {
     Done,
-    /// You may not share here.
-    NotAllowed,
+    /// It won't show it.
+    Refused(Refusal),
     /// It didn't get through, or the server couldn't now (`retry_after`: when it said
     /// to come back).
     Failed {
@@ -44,40 +68,56 @@ pub(crate) enum Answer {
     },
 }
 
+/// Why the server won't show something.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Refusal {
+    /// You may not send it here.
+    NotAllowed,
+    /// The room has as many cameras on as it may.
+    Full,
+}
+
 /// What the driver has to do about an answer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Outcome {
     Fine,
-    /// Stop the share: the server won't show it.
-    StopSharing,
+    /// Stop sending it: the server won't show it.
+    Stop(Refusal),
 }
 
-#[derive(Debug, Default)]
-pub(crate) struct Announcer {
+#[derive(Debug)]
+pub(crate) struct Announcer<C> {
     /// What the server last accepted from us; `None` before anything, or after a
     /// refusal.
-    told: Option<Claim>,
+    told: Option<C>,
     /// When it accepted it, until its word on it came back (or [`ECHO_WAIT`] passed).
     told_at: Option<Instant>,
     /// A claim on its way.
-    sending: Option<Claim>,
+    sending: Option<C>,
     /// Not before this, after a failure.
     retry_at: Option<Instant>,
     /// Failures in a row.
     failures: u32,
 }
 
-impl Announcer {
+impl<C> Default for Announcer<C> {
+    fn default() -> Self {
+        Announcer {
+            told: None,
+            told_at: None,
+            sending: None,
+            retry_at: None,
+            failures: 0,
+        }
+    }
+}
+
+impl<C: Claimed> Announcer<C> {
     /// What to tell the server now, if anything, given what we share (`want`) and what
     /// it shows of us (`server`; `None` when we can't know: offline, or the seat isn't
     /// on this device). Unknown, only a withdrawal goes out, so a share that ended with
     /// the seat is withdrawn too (the server ignores it from a device without the seat).
-    pub(crate) fn next(
-        &mut self,
-        want: Claim,
-        server: Option<Claim>,
-        now: Instant,
-    ) -> Option<Claim> {
+    pub(crate) fn next(&mut self, want: C, server: Option<C>, now: Instant) -> Option<C> {
         // Waits that are over are forgotten, so `wake_at` never names a time gone by.
         if self.told_at.is_some_and(|at| at + ECHO_WAIT <= now) {
             self.told_at = None;
@@ -99,8 +139,7 @@ impl Announcer {
             Some(_) if self.told == Some(want) && self.told_at.is_some() => return None,
             Some(_) => {}
             None => {
-                let withdraw =
-                    want == Claim::NotSharing && matches!(self.told, Some(Claim::Sharing(_)));
+                let withdraw = !want.is_on() && self.told.is_some_and(Claimed::is_on);
                 if !withdraw {
                     return None;
                 }
@@ -125,13 +164,14 @@ impl Announcer {
                 self.failures = 0;
                 Outcome::Fine
             }
-            Answer::NotAllowed => {
+            Answer::Refused(why) => {
                 self.told = None;
                 self.told_at = None;
-                match sent {
-                    Claim::Sharing(_) => Outcome::StopSharing,
-                    // Not sharing needs no permission; nothing more to say.
-                    Claim::NotSharing => Outcome::Fine,
+                // Withdrawing needs no permission; nothing more to say.
+                if sent.is_on() {
+                    Outcome::Stop(why)
+                } else {
+                    Outcome::Fine
                 }
             }
             Answer::Failed { retry_after } => {
@@ -142,6 +182,15 @@ impl Announcer {
                 Outcome::Fine
             }
         }
+    }
+
+    /// The server accepted `claim`, told outside of [`Self::next`] (a camera is said to
+    /// be on before it's published); its word on it is on the way.
+    pub(crate) fn accepted(&mut self, claim: C, now: Instant) {
+        self.told = Some(claim);
+        self.told_at = Some(now);
+        self.failures = 0;
+        self.retry_at = None;
     }
 
     /// When [`Self::next`] may have something new to say without anything else
@@ -280,10 +329,34 @@ mod tests {
     }
 
     #[test]
+    fn a_camera_said_on_before_publishing_is_followed_from_then_on() {
+        let (mut a, t0) = (Announcer::<bool>::default(), Instant::now());
+        a.accepted(true, t0);
+        assert_eq!(
+            a.next(true, Some(false), t0 + s(1)),
+            None,
+            "its word is coming"
+        );
+        assert_eq!(a.next(true, Some(true), t0 + s(2)), None);
+        // The server forgot it (the connection came back): said again.
+        assert_eq!(a.next(true, Some(false), t0 + s(3)), Some(true));
+        assert_eq!(
+            a.answered(Answer::Refused(Refusal::Full), t0 + s(3)),
+            Outcome::Stop(Refusal::Full)
+        );
+        // Unpublished, then withdrawn, also with the seat gone.
+        a.accepted(true, t0 + s(4));
+        assert_eq!(a.next(false, None, t0 + s(5)), Some(false));
+    }
+
+    #[test]
     fn a_refused_share_ends_and_is_not_told_again() {
         let (mut a, t0) = (Announcer::default(), Instant::now());
         a.next(WINDOW, Some(OFF), t0);
-        assert_eq!(a.answered(Answer::NotAllowed, t0), Outcome::StopSharing);
+        assert_eq!(
+            a.answered(Answer::Refused(Refusal::NotAllowed), t0),
+            Outcome::Stop(Refusal::NotAllowed)
+        );
         assert_eq!(a.wake_at(), None);
         // The driver stopped it: we share nothing, and the server shows nothing.
         assert_eq!(a.next(OFF, Some(OFF), t0 + s(1)), None);

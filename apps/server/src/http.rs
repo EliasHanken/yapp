@@ -13,8 +13,9 @@ use axum::response::{IntoResponse, Response};
 use serde::Deserialize;
 use yapp_domain::{
     AttachmentId, ChannelId, ChannelName, ClientMessageId, CustomEmojiId, DisplayName, InviteId,
-    MAX_ATTACHMENTS_PER_MESSAGE, MessageBody, MessageId, NewPassword, PostTitle, ProfileImageId,
-    ReactionEmoji, Role, Seq, SessionId, StickerId, UserId, Username, WorkspaceId, WorkspaceName,
+    Level, MAX_ATTACHMENTS_PER_MESSAGE, MessageBody, MessageId, NewPassword, PostTitle, Power,
+    ProfileImageId, ReactionEmoji, Seq, SessionId, StickerId, UserId, Username, WorkspaceId,
+    WorkspaceName,
 };
 use yapp_protocol::account::{DeleteAccountRequest, DeleteAccountResponse};
 use yapp_protocol::forum::{CreatePostRequest, ForumPageResponse, ForumSort, MAX_FORUM_PAGE};
@@ -24,36 +25,40 @@ use yapp_protocol::http::{
     ConfirmRecoveryCodesRequest, CreateChannelRequest, CreateChannelResponse, CreateInviteRequest,
     CreateInviteResponse, CreateWorkspaceInviteRequest, CreateWorkspaceRequest,
     CreateWorkspaceResponse, CustomEmojiDto, CustomEmojiListResponse, EditMessageRequest,
-    FollowedThreadsResponse, GifChange, GifChoice, GifPageDto, HistoryResponse, InviteDto,
-    InvitePreviewRequest, InvitePreviewResponse, JoinVoiceRequest, JoinVoiceResponse,
-    JoinWorkspaceRequest, JoinWorkspaceResponse, ListBansResponse, ListBlocksResponse,
-    ListChannelMembersResponse, ListInvitesResponse, ListMembersResponse, ListPeopleResponse,
-    ListSessionsResponse, ListWorkspacesResponse, LoginRequest, LoginResponse, MarkReadRequest,
-    MarkUnreadRequest, MediaGrantDto, MessageDto, MuteRequest, NewRecoveryCodesRequest,
-    OpenDirectRequest, OpenDirectResponse, PinsResponse, PostMessageRequest, ProfileDto,
-    RateLimitHitDto, RateLimitHitsResponse, RateLimitKind, ReactionsResponse, RecoverRequest,
-    RecoveryCodesResponse, RegisterRequest, SavedResponse, SearchResponse, SendGifRequest,
-    SetActivityRequest, SetPresenceRequest, SetRoleRequest, StickerDto, StickerListResponse,
-    ThreadPageResponse, UpdateProfileRequest, UpdateVoiceRequest,
+    FilesAndLinksResponse, FollowedThreadsResponse, GifChange, GifChoice, GifPageDto,
+    HistoryResponse, InviteDto, InvitePreviewRequest, InvitePreviewResponse, JoinVoiceRequest,
+    JoinVoiceResponse, JoinWorkspaceRequest, JoinWorkspaceResponse, ListBansResponse,
+    ListBlocksResponse, ListChannelMembersResponse, ListInvitesResponse, ListMembersResponse,
+    ListPeopleResponse, ListSessionsResponse, ListWorkspacesResponse, LoginRequest, LoginResponse,
+    MarkReadRequest, MarkUnreadRequest, MediaGrantDto, MessageDto, MuteRequest,
+    NewRecoveryCodesRequest, OpenDirectRequest, OpenDirectResponse, PinsResponse,
+    PostMessageRequest, ProfileDto, RateLimitHitDto, RateLimitHitsResponse, RateLimitKind,
+    ReactionsResponse, RecoverRequest, RecoveryCodesResponse, RegisterRequest, SavedResponse,
+    SearchResponse, SendGifRequest, SetActivityRequest, SetPresenceRequest, SetRoleRequest,
+    StickerDto, StickerListResponse, ThreadPageResponse, UpdateProfileRequest, UpdateVoiceRequest,
 };
 use yapp_protocol::ping::VoicePingRequest;
+use yapp_protocol::roles::RolesWentResponse;
 use yapp_protocol::share::StartShareRequest;
+use yapp_protocol::voice_messages::Waveform;
 
 use crate::account;
 use crate::invites::{self, Registration};
 
 use crate::app::AppState;
+use crate::attachments::Upload;
 use crate::auth::{self, AuthedSession};
 use crate::client_addr::{Client, ClientKey};
 use crate::error::AppError;
 use crate::features::ClientFeatures;
+use crate::finish::to_the_end;
 use crate::messaging::{self, Page};
 use crate::presence;
 use crate::profiles::{self, ProfileImage};
 use crate::stickers::Collection;
 use crate::{
     attachments, blocks, calls, channel_members, custom_emoji, direct, moderation, reactions,
-    reading, search, stickers, voice, workspaces,
+    reading, rooms, search, standing, stickers, voice, workspaces,
 };
 
 impl FromRequestParts<AppState> for AuthedSession {
@@ -159,6 +164,13 @@ pub async fn login(
                     update_app: !features.two_factor,
                 });
             }
+            // Too busy to check the password: not a guess either.
+            Err(e @ AppError::RateLimited { .. }) => {
+                if !standing.trusted {
+                    state.login_backoff.take_back(subject, Instant::now());
+                }
+                return Err(e);
+            }
             Err(e) => return Err(e),
         };
     let cancelled = account::deletion::cancel_on_sign_in(&state.pool, user.id).await?;
@@ -170,6 +182,7 @@ pub async fn login(
         recovery_codes: None,
         deletion_cancelled: cancelled && features.account,
         two_factor_turned_off: false,
+        passkeys_removed: false,
     }))
 }
 
@@ -177,9 +190,12 @@ pub async fn logout(
     State(state): State<AppState>,
     session: AuthedSession,
 ) -> Result<StatusCode, AppError> {
-    auth::revoke(&state.pool, session.session_id).await?;
-    state.hub.revoke_session(session.session_id);
-    Ok(StatusCode::NO_CONTENT)
+    to_the_end(async move {
+        auth::revoke(&state.pool, session.session_id).await?;
+        state.hub.revoke_session(session.session_id);
+        Ok(StatusCode::NO_CONTENT)
+    })
+    .await
 }
 
 pub async fn list_sessions(
@@ -196,9 +212,12 @@ pub async fn revoke_session(
     Path(id): Path<String>,
 ) -> Result<StatusCode, AppError> {
     let id: SessionId = id.parse().map_err(|_| AppError::NotFound)?;
-    auth::revoke_own(&state.pool, session.user.id, id).await?;
-    state.hub.revoke_session(id);
-    Ok(StatusCode::NO_CONTENT)
+    to_the_end(async move {
+        auth::revoke_own(&state.pool, session.user.id, id).await?;
+        state.hub.revoke_session(id);
+        Ok(StatusCode::NO_CONTENT)
+    })
+    .await
 }
 
 /// Rate-limit key for password-change attempts: per user, since the caller is already
@@ -227,18 +246,21 @@ pub async fn delete_account(
             retry_after_s: r.0,
             limit: None,
         })?;
-    let (delete_at, ended) = account::deletion::request(
-        &state.pool,
-        session.user.id,
-        &req.password,
-        &req.username,
-        req.delete_messages,
-    )
-    .await?;
-    for id in ended {
-        state.hub.revoke_session(SessionId::from_uuid(id));
-    }
-    Ok(Json(DeleteAccountResponse { delete_at }))
+    to_the_end(async move {
+        let (delete_at, ended) = account::deletion::request(
+            &state.pool,
+            session.user.id,
+            &req.password,
+            &req.username,
+            req.delete_messages,
+        )
+        .await?;
+        for id in ended {
+            state.hub.revoke_session(SessionId::from_uuid(id));
+        }
+        Ok(Json(DeleteAccountResponse { delete_at }))
+    })
+    .await
 }
 
 pub async fn change_password(
@@ -256,18 +278,25 @@ pub async fn change_password(
             retry_after_s: r.0,
             limit: None,
         })?;
-    let revoked = auth::change_password(
-        &state.pool,
-        session.user.id,
-        session.session_id,
-        &req.current_password,
-        &new,
-    )
-    .await?;
-    for id in revoked {
-        state.hub.revoke_session(id);
-    }
-    Ok(StatusCode::NO_CONTENT)
+    to_the_end(async move {
+        let changed = auth::change_password(
+            &state.pool,
+            session.user.id,
+            session.session_id,
+            &req.keep_passkeys,
+            &req.current_password,
+            &new,
+        )
+        .await?;
+        for id in changed.ended {
+            state.hub.revoke_session(id);
+        }
+        if changed.passkeys_removed {
+            crate::passkeys::http::changed(&state, session.user.id);
+        }
+        Ok(StatusCode::NO_CONTENT)
+    })
+    .await
 }
 
 pub async fn account(
@@ -355,7 +384,7 @@ pub async fn revoke_invite(
 ) -> Result<StatusCode, AppError> {
     require_instance_admin(&state, &session).await?;
     let id: InviteId = id.parse().map_err(|_| AppError::NotFound)?;
-    invites::revoke(&state.pool, session.user.id, id, None).await?;
+    invites::revoke(&state.pool, id).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -370,7 +399,14 @@ pub async fn create_workspace_invite(
 ) -> Result<Json<CreateInviteResponse>, AppError> {
     let workspace = parse_id::<WorkspaceId>(&workspace)?;
     let Json(req) = body.map_err(json_error)?;
-    workspaces::ensure_manager(&state.pool, session.user.id, workspace).await?;
+    state.limit_change(session.user.id)?;
+    let standing = standing::ensure_may(
+        &mut *state.pool.acquire().await?,
+        session.user.id,
+        workspace,
+        Power::ManageInvites,
+    )
+    .await?;
     // The new fields are heard only from apps that name them.
     let (creates_accounts, landing) = match features.onboarding {
         true => (req.creates_accounts, req.landing_channel_id),
@@ -380,9 +416,7 @@ pub async fn create_workspace_invite(
         if !state.config.workspace_sign_up {
             return Err(AppError::SignUpOff);
         }
-        let mut conn = state.pool.acquire().await?;
-        let role = workspaces::role_of(&mut conn, session.user.id, workspace).await?;
-        if role != Some(Role::Owner) {
+        if standing.level() != Level::Owner {
             return Err(AppError::Forbidden);
         }
         // Anyone may make a workspace and own it: an instance admin decides which may
@@ -411,7 +445,13 @@ pub async fn list_workspace_invites(
     Path(workspace): Path<String>,
 ) -> Result<Json<ListInvitesResponse>, AppError> {
     let workspace = parse_id::<WorkspaceId>(&workspace)?;
-    workspaces::ensure_manager(&state.pool, session.user.id, workspace).await?;
+    standing::ensure_may_view(
+        &mut *state.pool.acquire().await?,
+        session.user.id,
+        workspace,
+        Power::ManageInvites,
+    )
+    .await?;
     let invites = invites::list_for_workspace(&state.pool, workspace).await?;
     let invites = invites
         .into_iter()
@@ -427,8 +467,7 @@ pub async fn revoke_workspace_invite(
 ) -> Result<StatusCode, AppError> {
     let workspace = parse_id::<WorkspaceId>(&workspace)?;
     let id = parse_id::<InviteId>(&id)?;
-    workspaces::ensure_manager(&state.pool, session.user.id, workspace).await?;
-    invites::revoke(&state.pool, session.user.id, id, Some(workspace)).await?;
+    invites::revoke_in_workspace(&state.pool, session.user.id, workspace, id).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -531,6 +570,7 @@ pub async fn register(
         recovery_codes: registered.recovery_codes.map(codes_response),
         deletion_cancelled: false,
         two_factor_turned_off: false,
+        passkeys_removed: false,
     }))
 }
 
@@ -551,12 +591,13 @@ pub async fn recover(
     // Not per username alone: anyone could then lock someone out of recovering by
     // sending wrong codes for their name. Codes are 80 random bits, so the address's
     // limit is what bounds guessing.
-    let username = req.username.trim().to_lowercase();
-    let keys = login_limit_keys(client.limit_key(), &username);
     state
         .login_ip_limiter
-        .check(&format!("recover:{}", keys[0]))
+        .check(&format!("recover:ip:{}", client.limit_key()))
         .map_err(limited)?;
+    // A name no account can have never becomes a key: it may be as long as a request.
+    let username = Username::parse(req.username.trim()).map_err(|_| AppError::InvalidRecovery)?;
+    let keys = login_limit_keys(client.limit_key(), username.as_str());
     state
         .login_limiter
         .check(&format!("recover:{}", keys[1]))
@@ -567,37 +608,42 @@ pub async fn recover(
         .get(header::USER_AGENT)
         .and_then(|v| v.to_str().ok());
     let label = auth::session_label(user_agent);
-    let network = client.network();
-    let meta = auth::SessionMeta {
-        label: label.as_deref(),
-        client: Some(&network),
-    };
-    let recovered = crate::recovery::recover(
-        &state.pool,
-        &req.username,
-        &req.recovery_code,
-        &new,
-        meta,
-        &network,
-    )
-    .await?;
-    for id in recovered.ended {
-        state.hub.revoke_session(id);
-    }
-    // The account's sign-in delay was for its old password.
-    state
-        .login_backoff
-        .succeeded(auth::LoginSubject::Account(recovered.user.id));
-    let cancelled = account::deletion::cancel_on_sign_in(&state.pool, recovered.user.id).await?;
-    Ok(Json(LoginResponse {
-        token: recovered.token,
-        expires_at: recovered.session.expires_at,
-        user: recovered.user,
-        landing_channel_id: None,
-        recovery_codes: None,
-        deletion_cancelled: cancelled && features.account,
-        two_factor_turned_off: recovered.two_factor_turned_off && features.two_factor,
-    }))
+    to_the_end(async move {
+        let network = client.network();
+        let meta = auth::SessionMeta {
+            label: label.as_deref(),
+            client: Some(&network),
+        };
+        let recovered = crate::recovery::recover(
+            &state.pool,
+            &req.username,
+            &req.recovery_code,
+            &new,
+            meta,
+            &network,
+        )
+        .await?;
+        for id in recovered.ended {
+            state.hub.revoke_session(id);
+        }
+        // The account's sign-in delay was for its old password.
+        state
+            .login_backoff
+            .succeeded(auth::LoginSubject::Account(recovered.user.id));
+        let cancelled =
+            account::deletion::cancel_on_sign_in(&state.pool, recovered.user.id).await?;
+        Ok(Json(LoginResponse {
+            token: recovered.token,
+            expires_at: recovered.session.expires_at,
+            user: recovered.user,
+            landing_channel_id: None,
+            recovery_codes: None,
+            deletion_cancelled: cancelled && features.account,
+            two_factor_turned_off: recovered.two_factor_turned_off && features.two_factor,
+            passkeys_removed: recovered.passkeys_removed && features.passkeys,
+        }))
+    })
+    .await
 }
 
 fn codes_response(codes: crate::recovery::NewCodes) -> RecoveryCodesResponse {
@@ -646,6 +692,9 @@ pub async fn list_workspaces(
         sign_up: state.config.workspace_sign_up && features.onboarding,
         moderation: features.moderation,
         welcome: features.welcome,
+        voice_host: features.voice_host,
+        channel_bans: features.channel_bans,
+        roles: features.roles,
     };
     let workspaces = messaging::list_workspaces(&state.pool, session.user.id, listing).await?;
     let direct = direct::list(&state.pool, session.user.id).await?;
@@ -679,13 +728,17 @@ pub async fn block_user(
     Path(user): Path<String>,
 ) -> Result<StatusCode, AppError> {
     let target = parse_id::<UserId>(&user)?;
-    blocks::set(&state, session.user.id, target, true).await?;
-    // Their requests to you go with the block (DM safety), for good.
-    if crate::dm_requests::ignore_from(&state.pool, session.user.id, target).await? {
-        crate::dm_requests::requests_changed(&state, &[session.user.id]);
-    }
-    calls::blocked(&state, session.user.id, target).await?;
-    Ok(StatusCode::NO_CONTENT)
+    state.limit_change(session.user.id)?;
+    to_the_end(async move {
+        blocks::set(&state, session.user.id, target, true).await?;
+        // Their requests to you go with the block (DM safety), for good.
+        if crate::dm_requests::ignore_from(&state.pool, session.user.id, target).await? {
+            crate::dm_requests::requests_changed(&state, &[session.user.id]);
+        }
+        calls::blocked(&state, session.user.id, target).await?;
+        Ok(StatusCode::NO_CONTENT)
+    })
+    .await
 }
 
 pub async fn unblock_user(
@@ -694,6 +747,7 @@ pub async fn unblock_user(
     Path(user): Path<String>,
 ) -> Result<StatusCode, AppError> {
     let target = parse_id::<UserId>(&user)?;
+    state.limit_change(session.user.id)?;
     blocks::set(&state, session.user.id, target, false).await?;
     Ok(StatusCode::NO_CONTENT)
 }
@@ -745,6 +799,7 @@ pub async fn create_workspace(
     let Json(req) = body.map_err(json_error)?;
     let name =
         WorkspaceName::parse(&req.name).map_err(|e| AppError::InvalidRequest(e.to_string()))?;
+    state.limit_change(session.user.id)?;
     let me = session.user.id;
     let template = req.template.unwrap_or_default().template();
     let id = workspaces::create_workspace(&state.pool, me, &name, template).await?;
@@ -768,6 +823,7 @@ pub async fn create_channel(
     let Json(req) = body.map_err(json_error)?;
     let name =
         ChannelName::parse(&req.name).map_err(|e| AppError::InvalidRequest(e.to_string()))?;
+    state.limit_change(session.user.id)?;
     // Taken before the change: the hub won't let it undo a loss of access after it.
     let as_of = std::time::Instant::now();
     let (channel, can_see) = workspaces::create_channel(
@@ -783,34 +839,65 @@ pub async fn create_channel(
     Ok(Json(CreateChannelResponse { channel }))
 }
 
+/// The query of `GET /v1/workspaces/{id}/members`.
+#[derive(serde::Deserialize)]
+pub struct MembersQuery {
+    of: Option<String>,
+}
+
+/// The people named in `of`, by id with commas between.
+fn some_members(of: &str) -> Result<Vec<UserId>, AppError> {
+    if of.split(',').count() > yapp_protocol::http::MAX_MEMBERS_NAMED {
+        return Err(AppError::InvalidRequest(
+            "that names too many people".into(),
+        ));
+    }
+    let unread = |_| AppError::InvalidRequest("of takes people's ids".into());
+    let ids = of.split(',').map(parse_id::<UserId>);
+    ids.map(|id| id.map_err(unread)).collect()
+}
+
 pub async fn list_members(
     State(state): State<AppState>,
     session: AuthedSession,
+    features: ClientFeatures,
     Path(workspace): Path<String>,
+    Query(which): Query<MembersQuery>,
 ) -> Result<Json<ListMembersResponse>, AppError> {
     let workspace = parse_id::<WorkspaceId>(&workspace)?;
-    let members = workspaces::members(&state.pool, session.user.id, workspace).await?;
+    let of = which.of.as_deref().map(some_members).transpose()?;
+    let (of, me) = (of.as_deref(), session.user.id);
+    let members = workspaces::members(&state.pool, me, workspace, of, features.roles).await?;
     Ok(Json(ListMembersResponse { members }))
 }
 
 pub async fn set_role(
     State(state): State<AppState>,
     session: AuthedSession,
+    features: ClientFeatures,
     Path((workspace, user)): Path<(String, String)>,
     body: Result<Json<SetRoleRequest>, JsonRejection>,
-) -> Result<StatusCode, AppError> {
+) -> Result<Response, AppError> {
     let workspace = parse_id::<WorkspaceId>(&workspace)?;
     let target = parse_id::<UserId>(&user)?;
     let Json(req) = body.map_err(json_error)?;
-    // Taken before the change: the hub won't let it undo a loss of access after it.
-    let as_of = std::time::Instant::now();
-    let changed =
-        workspaces::set_role(&state.pool, session.user.id, workspace, target, req.role).await?;
-    // Roles don't change what anyone can read: only the channel list's roles refresh.
-    state.access_grew(&[changed], &[], as_of);
-    // Their reports badge follows the role: a count if they now work reports, else none.
-    crate::reports::tell_role_changed(&state, workspace, target).await;
-    Ok(StatusCode::NO_CONTENT)
+    to_the_end(async move {
+        // Taken before the change: the hub won't let it undo a loss of access after it.
+        let as_of = std::time::Instant::now();
+        let changed =
+            workspaces::set_role(&state.pool, session.user.id, workspace, target, req.role).await?;
+        let went = changed.went.clone();
+        crate::roles::http::take_hold(&state, workspace, changed, as_of).await;
+        // An app from before custom roles is answered as it was.
+        Ok(match features.roles {
+            true => {
+                let still = Vec::new();
+                Json(RolesWentResponse { went, still }).into_response()
+            }
+            false => StatusCode::NO_CONTENT.into_response(),
+        })
+    })
+    .await
 }
 
 pub async fn remove_member(
@@ -820,10 +907,13 @@ pub async fn remove_member(
 ) -> Result<StatusCode, AppError> {
     let workspace = parse_id::<WorkspaceId>(&workspace)?;
     let target = parse_id::<UserId>(&user)?;
-    let changed =
-        workspaces::remove_member(&state.pool, session.user.id, workspace, target).await?;
-    state.access_changed(&[changed]).await;
-    Ok(StatusCode::NO_CONTENT)
+    to_the_end(async move {
+        let changed =
+            workspaces::remove_member(&state.pool, session.user.id, workspace, target).await?;
+        state.access_changed(&[changed]).await;
+        Ok(StatusCode::NO_CONTENT)
+    })
+    .await
 }
 
 pub async fn ban_member(
@@ -835,10 +925,13 @@ pub async fn ban_member(
     let workspace = parse_id::<WorkspaceId>(&workspace)?;
     let target = parse_id::<UserId>(&user)?;
     let Json(req) = body.map_err(json_error)?;
-    let changed =
-        moderation::ban(&state.pool, session.user.id, workspace, target, &req.reason).await?;
-    state.access_changed(&[changed]).await;
-    Ok(StatusCode::NO_CONTENT)
+    to_the_end(async move {
+        let changed =
+            moderation::ban(&state.pool, session.user.id, workspace, target, &req.reason).await?;
+        state.access_changed(&[changed]).await;
+        Ok(StatusCode::NO_CONTENT)
+    })
+    .await
 }
 
 pub async fn unban_member(
@@ -918,6 +1011,7 @@ pub async fn add_channel_member(
 ) -> Result<StatusCode, AppError> {
     let channel = parse_id::<ChannelId>(&channel)?;
     let target = parse_id::<UserId>(&user)?;
+    rooms::limit_moving(&state, session.user.id, channel, target).await?;
     // Taken before the change: the hub won't let it undo a loss of access after it.
     let as_of = std::time::Instant::now();
     let changed = channel_members::add(&state.pool, session.user.id, channel, target).await?;
@@ -932,9 +1026,14 @@ pub async fn remove_channel_member(
 ) -> Result<StatusCode, AppError> {
     let channel = parse_id::<ChannelId>(&channel)?;
     let target = parse_id::<UserId>(&user)?;
-    let changed = channel_members::remove(&state.pool, session.user.id, channel, target).await?;
-    state.access_changed(&[changed]).await;
-    Ok(StatusCode::NO_CONTENT)
+    rooms::limit_moving(&state, session.user.id, channel, target).await?;
+    to_the_end(async move {
+        let changed =
+            channel_members::remove(&state.pool, session.user.id, channel, target).await?;
+        state.access_changed(&[changed]).await;
+        Ok(StatusCode::NO_CONTENT)
+    })
+    .await
 }
 
 /// `PUT /v1/channels/{id}/read`. No rate limit: a write happens only when the position
@@ -1015,6 +1114,7 @@ pub async fn pin_message(
 ) -> Result<StatusCode, AppError> {
     let channel = parse_id::<ChannelId>(&channel)?;
     let message = parse_id::<MessageId>(&message)?;
+    state.limit_change(session.user.id)?;
     crate::pins::set(&state.pool, session.user.id, channel, message, true).await?;
     Ok(StatusCode::NO_CONTENT)
 }
@@ -1026,6 +1126,7 @@ pub async fn unpin_message(
 ) -> Result<StatusCode, AppError> {
     let channel = parse_id::<ChannelId>(&channel)?;
     let message = parse_id::<MessageId>(&message)?;
+    state.limit_change(session.user.id)?;
     crate::pins::set(&state.pool, session.user.id, channel, message, false).await?;
     Ok(StatusCode::NO_CONTENT)
 }
@@ -1107,6 +1208,18 @@ pub async fn list_pins(
     let channel = parse_id::<ChannelId>(&channel)?;
     let messages = crate::pins::list(&state.pool, session.user.id, channel, features).await?;
     Ok(Json(PinsResponse { messages }))
+}
+
+pub async fn list_files_and_links(
+    State(state): State<AppState>,
+    session: AuthedSession,
+    features: ClientFeatures,
+    Path(channel): Path<String>,
+) -> Result<Json<FilesAndLinksResponse>, AppError> {
+    let channel = parse_id::<ChannelId>(&channel)?;
+    let me = session.user.id;
+    let messages = crate::files_and_links::list(&state.pool, me, channel, features).await?;
+    Ok(Json(FilesAndLinksResponse { messages }))
 }
 
 pub async fn list_saved(
@@ -1226,6 +1339,8 @@ pub async fn delete_message(
 #[derive(Debug, Deserialize)]
 pub struct UploadParams {
     name: String,
+    /// It's a voice message, and this its waveform (`voice_messages.v1`).
+    voice: Option<String>,
 }
 
 /// `POST /v1/channels/{id}/attachments?name=...`: the raw file as the body.
@@ -1238,15 +1353,22 @@ pub async fn upload_attachment(
     body: Body,
 ) -> Result<(StatusCode, Json<AttachmentDto>), AppError> {
     let channel = parse_id::<ChannelId>(&channel)?;
+    let what = match &params.voice {
+        None => Upload::File(&params.name),
+        Some(waveform) => {
+            let waveform = waveform.parse::<Waveform>();
+            Upload::Voice(waveform.map_err(|e| AppError::InvalidRequest(e.to_string()))?)
+        }
+    };
     let declared = headers
         .get(header::CONTENT_LENGTH)
         .and_then(|v| v.to_str().ok())
         .and_then(|v| v.parse::<u64>().ok());
-    if declared.is_some_and(|n| n > state.config.max_attachment_bytes) {
+    if declared.is_some_and(|n| n > what.max_bytes(&state)) {
         return Err(AppError::PayloadTooLarge);
     }
     state.limit(RateLimitKind::Uploads, session.user.id)?;
-    let file = attachments::upload(&state, session.user.id, channel, &params.name, body).await?;
+    let file = attachments::upload(&state, session.user.id, channel, what, body).await?;
     Ok((StatusCode::CREATED, Json(file)))
 }
 
@@ -1575,7 +1697,7 @@ pub async fn history(
     let channel = parse_channel(&id)?;
     let Query(q) = query.map_err(|e| AppError::InvalidRequest(e.body_text()))?;
     let page = q.page()?;
-    let (messages, has_more) = messaging::history(
+    let (mut messages, has_more) = messaging::history(
         &state.pool,
         session.user.id,
         channel,
@@ -1583,6 +1705,7 @@ pub async fn history(
         q.limit.unwrap_or(50),
     )
     .await?;
+    crate::link_cards::attach(&state, &mut messages).await?;
     Ok(Json(HistoryResponse { messages, has_more }))
 }
 
@@ -1660,7 +1783,7 @@ pub async fn thread_page(
     let root = parse_id::<MessageId>(&root)?;
     let Query(q) = query.map_err(|e| AppError::InvalidRequest(e.body_text()))?;
     let page = q.page()?;
-    let (root, messages, has_more) = crate::threads::page(
+    let (mut root, mut messages, has_more) = crate::threads::page(
         &state.pool,
         session.user.id,
         channel,
@@ -1669,6 +1792,8 @@ pub async fn thread_page(
         q.limit.unwrap_or(50),
     )
     .await?;
+    crate::link_cards::attach(&state, std::slice::from_mut(&mut root)).await?;
+    crate::link_cards::attach(&state, &mut messages).await?;
     Ok(Json(ThreadPageResponse {
         root,
         messages,
@@ -1768,6 +1893,7 @@ pub async fn send_gif(
         also_in_channel: false,
         poll: None,
         silent: false,
+        thread_read_seq: None,
     };
     post(&state, &session, channel, message).await
 }
@@ -1851,6 +1977,10 @@ async fn post(
     .in_thread(req.thread_root)
     .also_in_channel(req.also_in_channel)
     .silently(req.silent)
+    .having_seen(
+        req.thread_read_seq
+            .map_or(messaging::Seen::All, messaging::Seen::UpTo),
+    )
     .holdable();
     send(
         state,
@@ -1972,12 +2102,14 @@ pub async fn forum_page(
 pub async fn join_voice(
     State(state): State<AppState>,
     session: AuthedSession,
+    features: ClientFeatures,
     Path(channel): Path<String>,
     body: Result<Json<JoinVoiceRequest>, JsonRejection>,
 ) -> Result<Json<JoinVoiceResponse>, AppError> {
     let channel = parse_id::<ChannelId>(&channel)?;
     let Json(req) = body.map_err(json_error)?;
-    let joined = voice::join(&state, session.user.id, session.session_id, channel, req).await?;
+    let (user, device) = (session.user.id, session.session_id);
+    let joined = voice::join(&state, user, device, channel, req, features).await?;
     Ok(Json(joined))
 }
 
@@ -1988,7 +2120,7 @@ pub async fn update_voice(
     body: Result<Json<UpdateVoiceRequest>, JsonRejection>,
 ) -> Result<StatusCode, AppError> {
     let Json(req) = body.map_err(json_error)?;
-    voice::update(&state, session.user.id, req)?;
+    voice::update(&state, session.user.id, req).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -2010,6 +2142,33 @@ pub async fn start_share(
 ) -> Result<StatusCode, AppError> {
     let Json(req) = body.map_err(json_error)?;
     voice::start_share(&state, session.user.id, session.session_id, req).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// `PUT /v1/voice/camera`: this device's camera is on (`camera.v1`). An app that doesn't
+/// name the feature is answered as on an unknown route.
+pub async fn start_camera(
+    State(state): State<AppState>,
+    session: AuthedSession,
+    features: ClientFeatures,
+) -> Result<StatusCode, AppError> {
+    if !features.camera {
+        return Err(AppError::UnknownEndpoint);
+    }
+    voice::start_camera(&state, session.user.id, session.session_id).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// `DELETE /v1/voice/camera`: this device's camera is off. Fine if it wasn't on.
+pub async fn stop_camera(
+    State(state): State<AppState>,
+    session: AuthedSession,
+    features: ClientFeatures,
+) -> Result<StatusCode, AppError> {
+    if !features.camera {
+        return Err(AppError::UnknownEndpoint);
+    }
+    voice::stop_camera(&state, session.user.id, session.session_id);
     Ok(StatusCode::NO_CONTENT)
 }
 

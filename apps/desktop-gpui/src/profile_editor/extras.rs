@@ -1,6 +1,6 @@
 //! Settings › Profile beside the card, on a server with profile extras
 //! (`profile_extras.v1`): your status sentence and when it clears, your colour, and
-//! whether your card shows your local time; and the chips the card shows from them.
+//! whether your card shows your local time.
 
 use gpui::{
     Context, Div, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _, Role,
@@ -14,35 +14,28 @@ use super::ProfileEditor;
 use crate::avatar::{self, Paint};
 use crate::form;
 use crate::icons::{Icon, icon};
+use crate::profile_card::{LocalTime, local_time, shown_name};
+use crate::settings::find::Findable as _;
 use crate::status_sentence;
 use crate::theme::Theme;
 use crate::ui::focus::reachable;
 
 impl ProfileEditor {
-    /// The local-time and here-since chips as others will see them.
-    pub(super) fn render_chips(&self, profile: &ProfileDto) -> Option<Div> {
-        if !self.extras {
+    /// The time where you are at `now`, as others will see it on your card.
+    pub(super) fn shown_local_time(
+        &self,
+        profile: &ProfileDto,
+        now: time::OffsetDateTime,
+    ) -> Option<LocalTime> {
+        if !self.has_extras() || !self.local_time.unwrap_or(self.saved_local_time) {
             return None;
         }
-        let t = self.theme;
-        let now = time::OffsetDateTime::now_utc();
-        let name = match profile.user.display_name.is_empty() {
-            true => profile.user.username.as_str(),
-            false => profile.user.display_name.as_str(),
-        };
-        let local_time = self.local_time.unwrap_or(self.saved_local_time).then(|| {
-            let offset = yapp_client_core::profile_extras::device_utc_offset();
-            crate::profile_card::local_time_chip(name, offset.minutes(), now)
-        });
-        let here_since = profile.here_since.map(crate::profile_card::here_since_chip);
-        let chips: Vec<_> = [
-            ("editor-local-time", local_time),
-            ("editor-here-since", here_since),
-        ]
-        .into_iter()
-        .filter_map(|(id, text)| text.map(|text| crate::profile_card::fact_chip(id, text, &t)))
-        .collect();
-        (!chips.is_empty()).then(|| div().flex().flex_wrap().gap(px(6.0)).children(chips))
+        let offset = yapp_client_core::profile_extras::device_utc_offset();
+        Some(local_time(
+            &shown_name(&profile.user),
+            offset.minutes(),
+            now,
+        ))
     }
 
     /// Beside the card: your status sentence and when it clears, your colour, and what
@@ -53,7 +46,7 @@ impl ProfileEditor {
         window: &Window,
         cx: &mut Context<Self>,
     ) -> Option<Div> {
-        if !self.extras {
+        if !self.has_extras() {
             return None;
         }
         let t = self.theme;
@@ -72,6 +65,10 @@ impl ProfileEditor {
             .filter(|_| self.status_end.is_none() && !typed.trim().is_empty());
         let now = time::OffsetDateTime::now_utc();
         let status = div()
+            .id("profile-status")
+            .role(Role::Group)
+            .aria_label("Status")
+            .findable("Status")
             .flex()
             .flex_col()
             .gap(Theme::space(2))
@@ -98,13 +95,14 @@ impl ProfileEditor {
             ))
             .children(
                 saved_end
-                    .map(|at| status_sentence::clears_note("profile-status-clears", at, now, &t)),
+                    .map(|at| status_sentence::stays_note("profile-status-stays", at, now, &t)),
             );
         let chosen = self.shown_colour(profile);
         let swatches = std::iter::once(None)
             .chain(ProfileColour::ALL.into_iter().map(Some))
             .map(|colour| self.render_swatch(profile.user.id, colour, chosen == colour, cx));
         let colour = div()
+            .findable("Your colour")
             .flex()
             .flex_col()
             .gap(Theme::space(2))
@@ -120,6 +118,7 @@ impl ProfileEditor {
         let detail = "Shows the time where you are, which tells people roughly where you live.";
         let local_time = div()
             .id("local-time-toggle")
+            .findable("Show my local time")
             .debug_selector(|| "local-time-toggle".to_owned())
             .role(Role::CheckBox)
             .aria_label(SharedString::from(format!("Show my local time: {detail}")))

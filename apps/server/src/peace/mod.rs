@@ -17,20 +17,53 @@ pub use timeouts::{may_start_direct, timed_out_until};
 
 use sqlx::PgConnection;
 use time::OffsetDateTime;
-use yapp_domain::{ChannelId, Power, Role, UserId};
+use yapp_domain::{ChannelId, Power, Standing, UserId, WorkspaceId};
 use yapp_protocol::http::RateLimitKind;
 use yapp_protocol::peace::LOCKDOWN_SLOW_MODE_S;
 
 use crate::error::AppError;
+use crate::standing::{StandingRow, join_standing, standing_columns};
 
 /// How long before a lockdown someone must have joined to keep posting during it.
 const LOCKDOWN_READ_ONLY_HOUR: time::Duration = time::Duration::HOUR;
 
+/// SQL: what a [`Gate`] reads of a workspace and the `memberships` row `m`, with
+/// [`join_gate!`].
+macro_rules! gate_columns {
+    () => {
+        concat!(
+            "t.until, l.started_at, m.created_at, \
+             CASE WHEN w.rules <> '' THEN w.rules_version ELSE 0 END AS rules_version, \
+             coalesce(m.rules_accepted_version, 0) AS rules_accepted, ",
+            standing_columns!("m")
+        )
+    };
+}
+
+/// SQL: the joins [`gate_columns!`] needs, for the person `$user` in `$workspace`.
+macro_rules! join_gate {
+    ($workspace:literal, $user:literal) => {
+        concat!(
+            " LEFT JOIN workspaces w ON w.id = ",
+            $workspace,
+            " LEFT JOIN member_timeouts t ON t.workspace_id = ",
+            $workspace,
+            " AND t.user_id = ",
+            $user,
+            " AND t.until > now() \
+              LEFT JOIN workspace_lockdowns l ON l.workspace_id = ",
+            $workspace,
+            join_standing!("m")
+        )
+    };
+}
+
 /// What decides whether someone may act in a workspace channel now.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Gate {
-    /// Their role there; `None` outside a workspace (a conversation) or for outsiders.
-    pub role: Option<Role>,
+    /// Where they stand there; `None` outside a workspace (a conversation) or for
+    /// outsiders.
+    pub standing: Option<Standing>,
     /// An app's bot: apps aren't timed out, slowed or locked down (uninstall them).
     pub bot: bool,
     pub timed_out_until: Option<OffsetDateTime>,
@@ -52,37 +85,54 @@ impl Gate {
         user: UserId,
         channel: ChannelId,
     ) -> Result<Gate, AppError> {
-        let row: Option<GateRow> = sqlx::query_as(
-            "SELECT m.role, u.kind = 'bot' AS bot, t.until, l.started_at, m.created_at, \
-             c.slow_mode_s, \
-             CASE WHEN w.rules = '' THEN 0 ELSE w.rules_version END AS rules_version, \
-             coalesce(m.rules_accepted_version, 0) AS rules_accepted \
-             FROM channels c \
-             JOIN workspaces w ON w.id = c.workspace_id \
-             JOIN users u ON u.id = $2 \
-             LEFT JOIN memberships m ON m.workspace_id = c.workspace_id AND m.user_id = $2 \
-             LEFT JOIN member_timeouts t ON t.workspace_id = c.workspace_id \
-                 AND t.user_id = $2 AND t.until > now() \
-             LEFT JOIN workspace_lockdowns l ON l.workspace_id = c.workspace_id \
-             WHERE c.id = $1 AND c.workspace_id IS NOT NULL",
-        )
-        .bind(channel.as_uuid())
+        let gates = Gate::of_each(conn, &[(user, channel)]).await?;
+        Ok(gates.into_iter().next().unwrap_or_default())
+    }
+
+    /// [`Self::of`] for each of `who`, in their order, in one query.
+    pub async fn of_each(
+        conn: &mut PgConnection,
+        who: &[(UserId, ChannelId)],
+    ) -> Result<Vec<Gate>, AppError> {
+        let (users, channels): (Vec<_>, Vec<_>) =
+            (who.iter().map(|(u, c)| (u.as_uuid(), c.as_uuid()))).unzip();
+        let rows: Vec<GateRow> = sqlx::query_as(concat!(
+            "SELECT coalesce(c.id IS NOT NULL AND u.kind = 'bot', false) AS bot, \
+             coalesce(c.slow_mode_s, 0) AS slow_mode_s, ",
+            gate_columns!(),
+            "FROM unnest($1::uuid[], $2::uuid[]) WITH ORDINALITY AS s(user_id, channel_id, n) \
+             LEFT JOIN users u ON u.id = s.user_id \
+             LEFT JOIN channels c ON c.id = s.channel_id AND c.workspace_id IS NOT NULL \
+             LEFT JOIN memberships m ON m.workspace_id = c.workspace_id AND m.user_id = s.user_id",
+            join_gate!("c.workspace_id", "s.user_id"),
+            "ORDER BY s.n"
+        ))
+        .bind(users)
+        .bind(channels)
+        .fetch_all(conn)
+        .await?;
+        Ok(rows.into_iter().map(Gate::from).collect())
+    }
+
+    /// The gate for `user` in any channel of `workspace`, slow mode aside: `None` outside
+    /// it.
+    pub(crate) async fn in_workspace(
+        conn: &mut PgConnection,
+        user: UserId,
+        workspace: WorkspaceId,
+    ) -> Result<Option<Gate>, AppError> {
+        let row: Option<GateRow> = sqlx::query_as(concat!(
+            "SELECT u.kind = 'bot' AS bot, 0 AS slow_mode_s, ",
+            gate_columns!(),
+            "FROM memberships m JOIN users u ON u.id = m.user_id",
+            join_gate!("m.workspace_id", "m.user_id"),
+            "WHERE m.workspace_id = $1 AND m.user_id = $2"
+        ))
+        .bind(workspace.as_uuid())
         .bind(user.as_uuid())
         .fetch_optional(conn)
         .await?;
-        let Some(row) = row else {
-            return Ok(Gate::default());
-        };
-        Ok(Gate {
-            role: row.role.as_deref().and_then(Role::parse),
-            bot: row.bot,
-            timed_out_until: row.until,
-            lockdown_since: row.started_at,
-            joined_at: row.created_at,
-            slow_mode_s: u32::try_from(row.slow_mode_s).unwrap_or(0),
-            rules_version: u32::try_from(row.rules_version).unwrap_or(0),
-            rules_accepted: u32::try_from(row.rules_accepted).unwrap_or(0),
-        })
+        Ok(row.map(Gate::from))
     }
 
     /// Whether they may act at all: `TimedOut` while timed out; `Forbidden` for someone
@@ -97,7 +147,7 @@ impl Gate {
         }
         if let (Some(since), Some(joined)) = (self.lockdown_since, self.joined_at)
             && joined > since - LOCKDOWN_READ_ONLY_HOUR
-            && !self.role.is_some_and(|r| r.may(Power::Lockdown))
+            && !self.has(Power::Lockdown)
         {
             return Err(AppError::Forbidden);
         }
@@ -107,19 +157,22 @@ impl Gate {
         Ok(())
     }
 
+    /// They have `power` in the channel's workspace.
+    fn has(&self, power: Power) -> bool {
+        self.standing.is_some_and(|s| s.may(power))
+    }
+
     /// The workspace has rules they must still agree to: everyone but bots and those who
     /// write the rules (owners and admins).
     pub fn rules_pending(&self) -> bool {
-        !self.bot
-            && self.rules_accepted < self.rules_version
-            && !self.role.is_some_and(|r| r.may(Power::ManageSettings))
+        !self.bot && self.rules_accepted < self.rules_version && !self.has(Power::ManageSettings)
     }
 
     /// Seconds they must leave between posts here: the channel's slow mode, at least
     /// [`LOCKDOWN_SLOW_MODE_S`] during a lockdown; 0 for those who may set slow mode,
     /// and for bots.
     pub fn slow_mode(&self) -> u32 {
-        if self.bot || self.role.is_some_and(|r| r.may(Power::SetSlowMode)) {
+        if self.bot || self.has(Power::SetSlowMode) {
             return 0;
         }
         match self.lockdown_since {
@@ -131,7 +184,8 @@ impl Gate {
 
 #[derive(sqlx::FromRow)]
 struct GateRow {
-    role: Option<String>,
+    #[sqlx(flatten)]
+    standing: StandingRow,
     bot: bool,
     until: Option<OffsetDateTime>,
     started_at: Option<OffsetDateTime>,
@@ -139,6 +193,21 @@ struct GateRow {
     slow_mode_s: i32,
     rules_version: i32,
     rules_accepted: i32,
+}
+
+impl From<GateRow> for Gate {
+    fn from(row: GateRow) -> Gate {
+        Gate {
+            standing: row.standing.standing(),
+            bot: row.bot,
+            timed_out_until: row.until,
+            lockdown_since: row.started_at,
+            joined_at: row.created_at,
+            slow_mode_s: u32::try_from(row.slow_mode_s).unwrap_or(0),
+            rules_version: u32::try_from(row.rules_version).unwrap_or(0),
+            rules_accepted: u32::try_from(row.rules_accepted).unwrap_or(0),
+        }
+    }
 }
 
 /// [`Gate::may_act`] for `user` in `channel`, for actions other than posting.
@@ -204,11 +273,14 @@ pub async fn sweep(pool: &sqlx::PgPool) -> Result<u64, AppError> {
     .execute(pool)
     .await?
     .rows_affected();
-    let ended = sqlx::query("DELETE FROM member_timeouts WHERE until <= now()")
-        .execute(pool)
-        .await?
-        .rows_affected();
-    Ok(turns + ended)
+    let mut forgotten = turns;
+    for ended in [
+        "DELETE FROM member_timeouts WHERE until <= now()",
+        "DELETE FROM voice_mutes WHERE until <= now()",
+    ] {
+        forgotten += sqlx::query(ended).execute(pool).await?.rows_affected();
+    }
+    Ok(forgotten)
 }
 
 /// Sweep now and then, until shutdown.
@@ -229,7 +301,13 @@ pub fn spawn_sweeper(state: crate::app::AppState) {
 
 #[cfg(test)]
 mod tests {
+    use yapp_domain::Role;
+
     use super::*;
+
+    fn some(role: Role) -> Option<Standing> {
+        Some(Standing::built_in(role))
+    }
 
     fn at(minutes: i64) -> OffsetDateTime {
         OffsetDateTime::UNIX_EPOCH + time::Duration::minutes(minutes)
@@ -238,7 +316,7 @@ mod tests {
     #[test]
     fn a_time_out_stops_everyone_but_bots() {
         let gate = Gate {
-            role: Some(Role::Admin),
+            standing: some(Role::Admin),
             timed_out_until: Some(at(10)),
             ..Gate::default()
         };
@@ -250,7 +328,7 @@ mod tests {
     #[test]
     fn a_lockdown_makes_only_the_last_hours_joiners_read_only() {
         let locked = |joined, role| Gate {
-            role: Some(role),
+            standing: some(role),
             lockdown_since: Some(at(120)),
             joined_at: Some(at(joined)),
             ..Gate::default()
@@ -272,7 +350,7 @@ mod tests {
     #[test]
     fn rules_wait_for_everyone_but_those_who_write_them_and_bots() {
         let gate = |role, accepted| Gate {
-            role: Some(role),
+            standing: some(role),
             rules_version: 2,
             rules_accepted: accepted,
             ..Gate::default()
@@ -302,7 +380,7 @@ mod tests {
     #[test]
     fn a_time_out_is_said_before_the_rules() {
         let gate = Gate {
-            role: Some(Role::Member),
+            standing: some(Role::Member),
             timed_out_until: Some(at(10)),
             rules_version: 1,
             ..Gate::default()
@@ -313,7 +391,7 @@ mod tests {
     #[test]
     fn slow_mode_is_at_least_30_s_in_a_lockdown_and_spares_moderators() {
         let gate = |slow, role, locked: bool| Gate {
-            role: Some(role),
+            standing: some(role),
             slow_mode_s: slow,
             lockdown_since: locked.then(|| at(0)),
             ..Gate::default()

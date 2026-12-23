@@ -13,16 +13,17 @@ use tokio_util::io::ReaderStream;
 use uuid::Uuid;
 use yapp_domain::{
     AttachmentId, ChannelId, MAX_PERSONAL_STICKERS, MAX_STICKER_BYTES, MAX_STICKERS_PER_WORKSPACE,
-    StickerId, StickerName, UserId, WorkspaceId, clean_file_name,
+    Power, StickerId, StickerName, UserId, WorkspaceId, clean_file_name,
 };
 use yapp_protocol::gateway::ServerFrame;
 use yapp_protocol::http::{AttachmentDto, AuditAction, ImageInfo, StickerDto};
 
 use crate::app::AppState;
-use crate::attachments::{record_upload, screen, served_file_headers};
+use crate::attachments::{record_upload, screen, screen_image, served_file_headers};
 use crate::error::AppError;
-use crate::storage::{PutError, PutLimits};
-use crate::{authz, moderation, workspaces};
+use crate::standing::Standing;
+use crate::storage::PutLimits;
+use crate::{authz, moderation, standing, workspaces};
 
 const UPLOAD_IDLE: Duration = Duration::from_secs(30);
 
@@ -62,15 +63,39 @@ async fn ensure_member(
     }
 }
 
-/// `user` may change `collection`: the workspace's owner or an admin, or its owner.
+/// `user` may add to `collection` and change it: whoever may in the workspace, or its owner.
 async fn ensure_keeper(
     db: &mut PgConnection,
     user: UserId,
     collection: Collection,
 ) -> Result<(), AppError> {
     match collection {
-        Collection::Workspace(ws) => workspaces::ensure_manager_in(db, user, ws).await,
+        Collection::Workspace(ws) => standing::ensure_may(db, user, ws, Power::ManageEmoji)
+            .await
+            .map(drop),
         Collection::Mine => Ok(()),
+    }
+}
+
+/// [`ensure_keeper`], and the only one changing `collection` until `tx` ends. Where they
+/// stand in its workspace, if it's one's.
+async fn take_turn(
+    tx: &mut PgConnection,
+    user: UserId,
+    collection: Collection,
+) -> Result<Option<Standing>, AppError> {
+    match collection {
+        Collection::Workspace(ws) => {
+            let standing = standing::take_turn(tx, user, ws, Power::ManageEmoji).await?;
+            Ok(Some(standing))
+        }
+        Collection::Mine => {
+            sqlx::query("SELECT 1 FROM users WHERE id = $1 FOR UPDATE")
+                .bind(user.as_uuid())
+                .execute(tx)
+                .await?;
+            Ok(None)
+        }
     }
 }
 
@@ -120,53 +145,21 @@ pub async fn add(
         max_bytes: MAX_STICKER_BYTES,
         idle: UPLOAD_IDLE,
     };
-    let screened = state
+    let received = state
         .objects
-        .put(&key, image.into_data_stream(), limits, screen)
-        .await
-        .map_err(put_error)?;
-    let Some(image) = screened.image else {
-        let _ = state.objects.delete(&key).await;
-        return Err(AppError::InvalidRequest(
-            "a sticker must be a PNG, JPEG, GIF or WebP image".into(),
-        ));
-    };
-    // Stored: record it in a task of its own, so a client hanging up now can't leave
-    // the file without a row.
+        .receive(&key, image.into_data_stream(), limits, |path, size| {
+            screen_image(path, size, "a sticker")
+        })
+        .await?;
     let state = state.clone();
-    let size = screened.size;
-    let content_type = screened.content_type;
-    tokio::spawn(async move {
-        let recorded = record(
-            &state,
-            user,
-            collection,
-            id,
-            &name,
-            content_type,
-            size,
-            image,
-        )
-        .await;
-        match &recorded {
-            Ok(_) => announce(&state, user, collection).await,
-            Err(_) => {
-                let _ = state.objects.delete(&key).await;
-            }
-        }
-        recorded
-    })
-    .await
-    .map_err(|e| AppError::Internal(anyhow::anyhow!("recording a sticker: {e}")))?
-}
-
-fn put_error(e: PutError) -> AppError {
-    match e {
-        PutError::TooLarge { .. } => AppError::PayloadTooLarge,
-        PutError::Idle => AppError::InvalidRequest("the upload stalled".into()),
-        PutError::Body(why) => AppError::InvalidRequest(why),
-        PutError::Io(e) => AppError::Internal(e.into()),
-    }
+    received
+        .keep(move |(screened, image)| async move {
+            let (kind, size) = (screened.content_type, screened.size);
+            let added = record(&state, user, collection, id, &name, kind, size, image).await?;
+            announce(&state, user, collection).await;
+            Ok(added)
+        })
+        .await
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -182,18 +175,16 @@ async fn record(
 ) -> Result<StickerDto, AppError> {
     let size = i64::try_from(size).map_err(|e| AppError::Internal(e.into()))?;
     let mut tx = state.pool.begin().await?;
-    ensure_keeper(&mut tx, user, collection).await?;
     // One add at a time per collection, so its cap holds.
-    let (lock, count, cap, workspace, owner) = match collection {
+    take_turn(&mut tx, user, collection).await?;
+    let (count, cap, workspace, owner) = match collection {
         Collection::Workspace(ws) => (
-            "SELECT 1 FROM workspaces WHERE id = $1 FOR UPDATE",
             "SELECT count(*) FROM stickers WHERE workspace_id = $1",
             MAX_STICKERS_PER_WORKSPACE,
             Some(ws.as_uuid()),
             None,
         ),
         Collection::Mine => (
-            "SELECT 1 FROM users WHERE id = $1 FOR UPDATE",
             "SELECT count(*) FROM stickers WHERE owner_id = $1",
             MAX_PERSONAL_STICKERS,
             None,
@@ -201,7 +192,6 @@ async fn record(
         ),
     };
     let key = workspace.or(owner).unwrap_or_default();
-    sqlx::query(lock).bind(key).execute(&mut *tx).await?;
     let held: i64 = sqlx::query_scalar(count)
         .bind(key)
         .fetch_one(&mut *tx)
@@ -246,8 +236,9 @@ async fn record(
     })
 }
 
-/// Remove the sticker `id` from `collection`. Stickers already sent stay: they're
-/// attachments now.
+/// Remove the sticker `id` from `collection`: from a workspace's your own, or that of
+/// someone below you; whoever manages the workspace, any. Stickers already sent stay:
+/// they're attachments now.
 pub async fn remove(
     state: &AppState,
     user: UserId,
@@ -255,24 +246,27 @@ pub async fn remove(
     id: StickerId,
 ) -> Result<(), AppError> {
     let mut tx = state.pool.begin().await?;
-    ensure_keeper(&mut tx, user, collection).await?;
+    let standing = take_turn(&mut tx, user, collection).await?;
     let (sql, key) = match collection {
         Collection::Workspace(ws) => (
-            "DELETE FROM stickers WHERE id = $1 AND workspace_id = $2 RETURNING name",
+            "DELETE FROM stickers WHERE id = $1 AND workspace_id = $2 \
+             RETURNING name, created_by",
             ws.as_uuid(),
         ),
         Collection::Mine => (
-            "DELETE FROM stickers WHERE id = $1 AND owner_id = $2 RETURNING name",
+            "DELETE FROM stickers WHERE id = $1 AND owner_id = $2 RETURNING name, created_by",
             user.as_uuid(),
         ),
     };
-    let name: Option<String> = sqlx::query_scalar(sql)
+    let removed: Option<(String, Option<Uuid>)> = sqlx::query_as(sql)
         .bind(id.as_uuid())
         .bind(key)
         .fetch_optional(&mut *tx)
         .await?;
-    let name = name.ok_or(AppError::NotFound)?;
-    if let Collection::Workspace(ws) = collection {
+    let (name, maker) = removed.ok_or(AppError::NotFound)?;
+    if let (Collection::Workspace(ws), Some(standing)) = (collection, standing) {
+        let maker = maker.map(UserId::from_uuid);
+        standing::ensure_may_tidy(&mut tx, ws, (user, &standing), maker).await?;
         moderation::record(&mut tx, ws, user, AuditAction::StickerRemoved, None, &name).await?;
     }
     tx.commit().await?;
@@ -414,20 +408,19 @@ pub(crate) async fn copy_sticker(
         idle: UPLOAD_IDLE,
     };
     // Copied through the screen again, so the attachment's type is decided as for any.
-    let screened = state
+    let received = state
         .objects
-        .put(
+        .receive(
             &attachment.to_string(),
             ReaderStream::new(file),
             limits,
-            screen,
+            |path, size| Ok::<_, AppError>(screen(path, size)),
         )
-        .await
-        .map_err(put_error)?;
+        .await?;
     let state = state.clone();
-    tokio::spawn(record_upload(
-        state, attachment, channel, user, file_name, screened, true,
-    ))
-    .await
-    .map_err(|e| AppError::Internal(anyhow::anyhow!("recording a sticker attachment: {e}")))?
+    received
+        .keep(move |screened| {
+            record_upload(state, attachment, channel, user, file_name, screened, true)
+        })
+        .await
 }

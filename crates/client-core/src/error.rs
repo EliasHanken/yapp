@@ -5,6 +5,9 @@ pub enum UploadKind {
     File,
     /// An image added as a sticker: [`yapp_domain::MAX_STICKER_BYTES`].
     Sticker,
+    /// A voice message: [`yapp_protocol::voice_messages::MAX_BYTES`], or the server's
+    /// limit on files if that's less.
+    VoiceMessage,
 }
 
 /// "files can be up to 25 MB"; without a known limit, that it was too large.
@@ -12,12 +15,16 @@ fn too_large(what: UploadKind, max_bytes: Option<u64>) -> String {
     let things = match what {
         UploadKind::File => "files",
         UploadKind::Sticker => "stickers",
+        UploadKind::VoiceMessage => "voice messages",
     };
     match max_bytes {
         Some(max) => format!("{things} can be up to {}", size_text(max)),
         None => match what {
             UploadKind::File => "that file is larger than the server accepts".to_owned(),
             UploadKind::Sticker => "that image is larger than a sticker may be".to_owned(),
+            UploadKind::VoiceMessage => {
+                "that recording is larger than the server accepts".to_owned()
+            }
         },
     }
 }
@@ -38,6 +45,11 @@ pub fn size_text(bytes: u64) -> String {
         value /= 1024.0;
     }
     format!("{value:.1} TB")
+}
+
+/// Only where `address` is: scheme, host and port.
+fn bare(address: &url::Url) -> String {
+    address.origin().ascii_serialization()
 }
 
 /// Errors from the client core.
@@ -119,9 +131,17 @@ pub enum ClientError {
     /// or queued, and they didn't go in time; it wasn't sent, so the order holds.
     #[error("an earlier message is still on its way; try again in a moment")]
     EarlierStillSending,
+    /// Something sent at once got no answer: it may be there or not. Sending it again is
+    /// safe, since it keeps its key.
+    #[error("the server didn't answer, so it may have been sent or not")]
+    MaybeSent,
     /// The server understood the request and won't do it; the reason is for people.
     #[error("{0}")]
     Refused(String),
+    /// The server's passkeys work at this address of its, and the app is connected to it
+    /// by another one. The server said so: show it as text, and connect only when asked.
+    #[error("passkeys here work at {}; sign in there to use them", bare(.0))]
+    PasskeysElsewhere(url::Url),
     #[error("server error: {0}")]
     Server(String),
 }
@@ -132,6 +152,7 @@ impl From<crate::api::ApiError> for ClientError {
         use yapp_protocol::http::ErrorCode;
         match e {
             ApiError::Transport(t) => ClientError::Network(t),
+            ApiError::TryingOut => crate::trying_out::refusal(),
             ApiError::Status {
                 code: ErrorCode::Forbidden,
                 ..
@@ -159,10 +180,19 @@ impl From<crate::api::ApiError> for ClientError {
                 code: ErrorCode::TimedOut,
                 ..
             } => ClientError::Refused("You're timed out here for now".into()),
-            // The server says what to do: agree to the rules, or read them again
-            // (beta slice 6).
             ApiError::Status {
-                code: ErrorCode::RulesNotAccepted | ErrorCode::Conflict,
+                code: ErrorCode::VoiceMuted,
+                ..
+            } => ClientError::Refused("A moderator muted you here for now".into()),
+            // Said as for a refused post (beta slice 6).
+            ApiError::Status {
+                code: code @ ErrorCode::RulesNotAccepted,
+                message,
+                ..
+            } => ClientError::Refused(refusal_reason(code, &message)),
+            // The server says what to do: read the rules again (beta slice 6).
+            ApiError::Status {
+                code: ErrorCode::Conflict,
                 message,
                 ..
             } => ClientError::Refused(message),
@@ -470,6 +500,18 @@ mod tests {
         assert_eq!(sticker.to_string(), "stickers can be up to 512 KB");
     }
 
+    /// It's over until they're unmuted: said as it is, and nothing offers to try again
+    /// ([`crate::voice`] takes a refusal so).
+    #[test]
+    fn unmuting_while_a_moderator_muted_you_is_refused_not_failed() {
+        let muted = status(
+            403,
+            ErrorCode::VoiceMuted,
+            "a moderator muted you here until",
+        );
+        assert_eq!(refusal(muted), "A moderator muted you here for now");
+    }
+
     #[test]
     fn a_refused_send_says_why_in_words_not_codes() {
         // The server's note is for people: no wire code before it.
@@ -484,5 +526,12 @@ mod tests {
         );
         assert_eq!(rules, "agree to this workspace's rules first, then retry");
         assert!(!rules.contains("rules_not_accepted"));
+        // The same for anything else they hold back, such as unmuting in a call.
+        let refused = refusal(status(
+            403,
+            ErrorCode::RulesNotAccepted,
+            "read and agree to this workspace's rules first (update YAPP if you can't see them)",
+        ));
+        assert_eq!(refused, rules);
     }
 }

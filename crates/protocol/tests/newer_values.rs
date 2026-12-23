@@ -51,6 +51,22 @@ fn frame(v: Value) -> ServerFrame {
         .expect("a frame this build knows")
 }
 
+/// A waveform is only a drawing: another kind of one doesn't lose the message.
+#[test]
+fn a_waveform_from_a_newer_server_is_drawn_flat() {
+    use yapp_protocol::voice_messages::Waveform;
+    for newer in [Value::from("0123"), Value::from(vec![1, 2, 3]), Value::Null] {
+        let message: MessageDto = decode(golden_with(
+            "message_with_voice",
+            "/attachments/0/voice/waveform",
+            newer,
+        ));
+        let voice = message.attachments[0].voice.unwrap();
+        assert_eq!(voice.waveform, Waveform::FLAT);
+        assert_eq!(voice.duration_ms, 23_480);
+    }
+}
+
 #[test]
 fn a_channel_medium_from_a_newer_server_is_unknown() {
     let list: ListWorkspacesResponse = decode(golden_with(
@@ -339,4 +355,101 @@ fn friends_choices_and_outcomes_from_a_newer_server_are_unknown() {
         "queued".into(),
     ));
     assert_eq!(sent.outcome, FriendRequestOutcome::Unknown);
+}
+
+#[test]
+fn hosting_outcomes_and_reasons_from_a_newer_server_are_unknown() {
+    use yapp_protocol::voice_host::{HeldBackBy, MoveOutcome, MovePeopleResponse};
+    let moved: MovePeopleResponse = decode(golden_with(
+        "move_people_response",
+        "/people/0/outcome",
+        "asked_them_first".into(),
+    ));
+    assert_eq!(moved.people[0].outcome, MoveOutcome::Unknown);
+    let rights = frame(golden_with(
+        "frame_voice_rights_muted",
+        "/d/reason",
+        "stage".into(),
+    ));
+    assert!(matches!(
+        rights,
+        ServerFrame::VoiceRights {
+            reason: Some(HeldBackBy::Unknown),
+            ..
+        }
+    ));
+}
+
+#[test]
+fn direct_call_choices_and_offers_from_a_newer_server_are_unknown() {
+    use yapp_protocol::direct_calls::{DirectOffer, DirectSettingsDto};
+    use yapp_protocol::http::JoinVoiceResponse;
+    let settings: DirectSettingsDto = decode(golden_with(
+        "direct_settings",
+        "/connections",
+        "same_network".into(),
+    ));
+    assert_eq!(
+        settings.connections,
+        yapp_domain::DirectConnections::Unknown
+    );
+    let joined: JoinVoiceResponse = decode(golden_with(
+        "join_voice_response_direct",
+        "/direct",
+        "withdrawn".into(),
+    ));
+    assert_eq!(joined.direct, Some(DirectOffer::Unknown));
+    let offer = frame(golden_with(
+        "frame_call_direct",
+        "/d/direct",
+        "withdrawn".into(),
+    ));
+    assert!(matches!(
+        offer,
+        ServerFrame::CallDirect {
+            direct: DirectOffer::Unknown,
+            ..
+        }
+    ));
+}
+
+#[test]
+fn an_inbox_kind_from_a_newer_server_is_unknown() {
+    use yapp_protocol::inbox::{InboxKind, InboxResponse};
+    let list: InboxResponse = decode(golden_with(
+        "inbox_response",
+        "/items/0/kind",
+        "reaction".into(),
+    ));
+    let kinds: Vec<InboxKind> = list.items.iter().map(|i| i.kind).collect();
+    assert_eq!(
+        kinds,
+        [InboxKind::Unknown, InboxKind::Reply],
+        "the rest reads on"
+    );
+}
+
+#[test]
+fn a_newer_choice_of_who_makes_rooms_reads_as_unknown() {
+    use yapp_protocol::rooms::RoomSettingsDto;
+    let settings: RoomSettingsDto =
+        serde_json::from_str(r#"{ "who": "robots", "max_open": 3 }"#).unwrap();
+    assert_eq!(settings.who, yapp_domain::RoomMakers::Unknown);
+}
+
+#[test]
+fn link_card_kinds_and_states_from_a_newer_server_are_unknown() {
+    use yapp_protocol::link_cards::{LinkCardDto, LinkCardKind, LinkCardState};
+    let card: LinkCardDto = decode(golden_with(
+        "link_card_pull_request",
+        "/kind",
+        "discussion".into(),
+    ));
+    assert_eq!(card.kind, LinkCardKind::Unknown);
+    let card: LinkCardDto = decode(golden_with(
+        "link_card_pull_request",
+        "/state",
+        "queued_to_merge".into(),
+    ));
+    assert_eq!(card.state, LinkCardState::Unknown);
 }

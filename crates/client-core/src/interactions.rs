@@ -27,6 +27,10 @@ pub const EPHEMERAL_KEPT: usize = 20;
 pub const CARDS_SHOWN: usize = 3;
 /// How long an answer only for you stays shown, while not held (the pointer on it).
 pub const CARD_LIFETIME: Duration = Duration::from_secs(60);
+/// How long it stays once the message it sits under changed: what it says may no longer
+/// be so ("It's not your turn yet"). Not at once: a bot often answers and changes its
+/// message in the same moment.
+pub const OUTDATED_SHOWN: Duration = Duration::from_secs(5);
 
 /// Where an interaction started, so the app shows its state there.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -74,8 +78,9 @@ pub struct EphemeralView {
     /// The message whose button or select it answers: it shows under that message.
     /// `None` for a command's answer, or if this app no longer knew.
     pub under: Option<MessageId>,
-    /// Since when it's been shown unheld: it goes [`CARD_LIFETIME`] after.
-    since: Instant,
+    /// When it goes by itself: [`CARD_LIFETIME`] after it came or was last held, sooner
+    /// once the message it sits under changed ([`OUTDATED_SHOWN`]).
+    until: Instant,
 }
 
 /// What an interaction is, for showing it: where it started, which bot it went to, and
@@ -186,7 +191,7 @@ impl Interactions {
             message: e.message,
             cause,
             under,
-            since: now,
+            until: now + CARD_LIFETIME,
         });
         channel
     }
@@ -199,10 +204,10 @@ impl Interactions {
         let Some(kept) = inner.ephemeral.get_mut(&channel) else {
             return Vec::new();
         };
-        kept.retain(|card| now < card.since + CARD_LIFETIME);
+        kept.retain(|card| now < card.until);
         if held {
             for card in kept.iter_mut() {
-                card.since = now;
+                card.until = now + CARD_LIFETIME;
             }
         }
         let skip = kept.len().saturating_sub(CARDS_SHOWN);
@@ -214,8 +219,24 @@ impl Interactions {
         let inner = self.lock();
         let kept = inner.ephemeral.get(&channel)?;
         kept.iter()
-            .map(|card| (card.since + CARD_LIFETIME).saturating_duration_since(now))
+            .map(|card| card.until.saturating_duration_since(now))
             .min()
+    }
+
+    /// `message` changed at `now`: the answers under it go within [`OUTDATED_SHOWN`]. The
+    /// channel they're in, if any now goes sooner.
+    pub(crate) fn outdated(&self, message: MessageId, now: Instant) -> Option<ChannelId> {
+        let soon = now + OUTDATED_SHOWN;
+        let mut channel = None;
+        for (id, kept) in &mut self.lock().ephemeral {
+            for card in kept.iter_mut() {
+                if card.under == Some(message) && soon < card.until {
+                    card.until = soon;
+                    channel = Some(*id);
+                }
+            }
+        }
+        channel
     }
 
     /// Stop showing the answer to `id`: the channel it was in.
@@ -576,6 +597,7 @@ mod tests {
                 components: Vec::new(),
                 poll: None,
                 silent: false,
+                link_cards: None,
             },
         }
     }
@@ -602,6 +624,28 @@ mod tests {
         }
         assert_eq!(i.lock().ephemeral[&ch].len(), EPHEMERAL_KEPT, "bounded");
         assert_eq!(bodies(i.cards(other, t0, false)), ["elsewhere"]);
+    }
+
+    #[test]
+    fn an_answer_goes_soon_after_the_message_it_sits_under_changes() {
+        let i = Interactions::default();
+        let t0 = Instant::now();
+        let (ch, m) = (ChannelId::new(), MessageId::new());
+        let pressed = ephemeral(ch, "It's not your turn yet.");
+        i.started(pressed.interaction_id, used(button(m)), ch, t0);
+        i.ephemeral(pressed, t0);
+        i.ephemeral(ephemeral(ch, "a command's"), t0);
+        assert_eq!(i.outdated(MessageId::new(), t0), None, "another message");
+        assert_eq!(i.outdated(m, t0), Some(ch));
+        assert_eq!(i.next_card_change(ch, t0), Some(OUTDATED_SHOWN));
+        assert_eq!(i.cards(ch, t0, false).len(), 2, "still there to read");
+        let gone = t0 + OUTDATED_SHOWN;
+        assert_eq!(i.outdated(m, gone - Duration::from_millis(1)), None);
+        assert_eq!(
+            bodies(i.cards(ch, gone, false)),
+            ["a command's"],
+            "a second change doesn't keep it longer"
+        );
     }
 
     #[test]

@@ -17,6 +17,7 @@ use yapp_client_core::composer::{
 };
 
 use crate::app_commands::Chosen;
+use crate::command_chip::looking_for;
 use crate::composer::{ComposeTarget, ComposerState};
 use crate::shell::Shell;
 use crate::theme::Theme;
@@ -130,6 +131,9 @@ impl Shell {
             .composer_mut(target)
             .and_then(ComposerState::suggestions_mut)
         else {
+            if key == ListKey::Tab {
+                self.step_control(true, window, cx);
+            }
             return;
         };
         // What Tab and Enter do with commands is #163's: they may ask which one.
@@ -275,7 +279,8 @@ impl Shell {
         }
         let footer = (trigger == Trigger::Command && !list.suggestions().is_empty())
             .then(|| command_list_footer(&t));
-        let empty = list.empty().map(|why| self.render_no_commands(why));
+        let empty = (list.empty())
+            .map(|why| self.render_no_commands(why, self.looking_for_commands(target)));
         let (name, bg) = match trigger {
             Trigger::Mention => ("Matching people", c.bg),
             Trigger::Emoji => ("Matching emoji", c.bg),
@@ -350,10 +355,13 @@ impl Shell {
     }
 
     /// The row a `/` list shows when no command matches, so commands never seem broken:
-    /// where to look instead, or how to post a slash.
-    fn render_no_commands(&self, why: Empty) -> AnyElement {
+    /// where to look instead, or how to post a slash. While `looking` for the ones there
+    /// are now, none is denied.
+    fn render_no_commands(&self, why: Empty, looking: bool) -> AnyElement {
         let t = self.theme;
         let line = match why {
+            Empty::NoCommands if looking => "Looking for commands…".to_owned(),
+            Empty::NoSuchCommand(name) if looking => looking_for(&name),
             Empty::NoCommands => {
                 format!(
                     "No commands here yet · {} for actions",

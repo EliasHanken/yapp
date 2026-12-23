@@ -70,6 +70,7 @@ fn installation() -> InstallationDto {
             error: Some("HTTP 500".into()),
         }),
         needs_newer_server: false,
+        official: false,
     }
 }
 
@@ -136,8 +137,20 @@ fn golden_apps() {
             workspace_id: WorkspaceId::from_uuid(uid(2)),
             version: "1.0.0".into(),
             scopes: vec!["messages:read".into()],
+            features: Vec::new(),
         },
     );
+}
+
+#[test]
+fn a_bot_hears_what_its_server_can_do_and_an_older_server_says_nothing() {
+    let golden = include_str!("golden/app_bot_self.json");
+    let old: BotSelfDto = serde_json::from_str(golden).unwrap();
+    assert!(old.features.is_empty());
+    let mut newer = serde_json::to_value(&old).unwrap();
+    newer["features"] = serde_json::json!(["message_cards.v1", "later.v9"]);
+    let newer: BotSelfDto = serde_json::from_value(newer).unwrap();
+    assert_eq!(newer.features, ["message_cards.v1", "later.v9"]);
 }
 
 #[test]
@@ -163,7 +176,9 @@ fn what_members_see_of_a_workspace_s_apps() {
                     options: vec![],
                 }],
                 scopes: vec!["commands".into(), "messages:write".into()],
+                official: false,
             }],
+            official_bots: vec![UserId::from_uuid(uid(0x15))],
         },
     );
     // Nothing optional is sent when it's empty.
@@ -175,9 +190,10 @@ fn what_members_see_of_a_workspace_s_apps() {
         added_at: datetime!(2026-12-16 10:00 UTC),
         commands: vec![],
         scopes: vec![],
+        official: false,
     })
     .unwrap();
-    for absent in ["description", "added_by", "commands"] {
+    for absent in ["description", "added_by", "commands", "official"] {
         assert!(bare.get(absent).is_none(), "{absent}");
     }
 }

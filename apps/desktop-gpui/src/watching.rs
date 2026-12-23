@@ -13,9 +13,9 @@
 use std::collections::HashSet;
 
 use gpui::{
-    AnyElement, Context, FontWeight, InteractiveElement as _, IntoElement as _, ObjectFit,
-    ParentElement as _, Role, SharedString, StatefulInteractiveElement as _, Styled as _,
-    StyledImage as _, Window, div, img, prelude::FluentBuilder as _, px,
+    AnyElement, Context, FontWeight, InteractiveElement as _, IntoElement as _, ParentElement as _,
+    Role, SharedString, StatefulInteractiveElement as _, Styled as _, Window, div,
+    prelude::FluentBuilder as _, px,
 };
 use yapp_client_core::call::{PreviewSize, ScreenShare};
 use yapp_domain::{ChannelId, UserId};
@@ -23,13 +23,15 @@ use yapp_protocol::http::VoiceStateDto;
 use yapp_protocol::share::ShareKind;
 
 use crate::icons::{Icon, icon};
-use crate::share_video::{Drawable, Shown};
+use crate::share_video::Fit;
 use crate::shell::Shell;
+use crate::stage::TileSize;
 use crate::theme::Theme;
 use crate::ui::focus::reachable;
 use crate::ui::icon_button::icon_button;
 
-/// A share tile's width on the stage; it keeps a 16:9 shape.
+/// A share tile's width on the stage where there's room (`stage::TileSize`); it keeps a
+/// 16:9 shape.
 pub(crate) const SHARE_TILE_WIDTH: f32 = 256.0;
 
 /// A share in your call, as its tile on the stage.
@@ -165,8 +167,9 @@ pub(crate) fn share_name(name: &str, kind: Option<ShareKind>) -> String {
     format!("{name}'s {what}")
 }
 
-/// Whether `user`'s share is on screen: the conversation `open` is your call on this
-/// device (`here`), and its stage isn't `folded` away, or the share is `enlarged`.
+/// Whether `user`'s share is on the call's own screen: the conversation `open` is your
+/// call on this device (`here`), and its stage isn't `folded` away, or the share is
+/// `enlarged`.
 pub(crate) fn in_view(
     user: UserId,
     open: Option<ChannelId>,
@@ -175,24 +178,6 @@ pub(crate) fn in_view(
     enlarged: Option<UserId>,
 ) -> bool {
     open.is_some_and(|open| here == Some(open) && (folded != Some(open) || enlarged == Some(user)))
-}
-
-/// `shown` as an element filling its box, its shape kept.
-fn picture(shown: &Shown) -> AnyElement {
-    match &shown.picture {
-        #[cfg(target_os = "macos")]
-        Drawable::Surface(frame) => match yapp_media_livekit::pixel_buffer(frame) {
-            Some(buffer) => gpui::surface(buffer)
-                .object_fit(ObjectFit::Contain)
-                .size_full()
-                .into_any_element(),
-            None => div().into_any_element(),
-        },
-        Drawable::Image(image) => img(image.clone())
-            .object_fit(ObjectFit::Contain)
-            .size_full()
-            .into_any_element(),
-    }
 }
 
 impl Shell {
@@ -290,9 +275,7 @@ impl Shell {
         if self.enlarged_share == Some(user) {
             self.enlarged_share = None;
         }
-        if let Some(old) = self.share_videos.forget(user) {
-            cx.drop_image(old, None);
-        }
+        self.share_videos.forget(user, cx);
         self.client.watch_share(user);
         cx.notify();
     }
@@ -318,9 +301,7 @@ impl Shell {
         {
             self.enlarged_share = None;
         }
-        for image in self.share_videos.keep_only(&watched) {
-            cx.drop_image(image, None);
-        }
+        self.share_videos.keep_only(&watched, cx);
     }
 
     /// A new picture of `user`'s share is waiting. Taken and drawn only while the share
@@ -345,8 +326,8 @@ impl Shell {
     }
 
     /// Take the waiting picture of `user`'s share if the share is on screen: on the
-    /// stage of your call, open here and not folded away, or enlarged. Returns whether
-    /// there was one.
+    /// stage of your call, open here and not folded away, or enlarged. Its video draws
+    /// it; returns whether the shell must draw too, as it's the share's first.
     fn take_share_frame(&mut self, user: UserId, cx: &mut Context<Self>) -> bool {
         let in_view = in_view(
             user,
@@ -355,28 +336,41 @@ impl Shell {
             self.stage_folded,
             self.enlarged_share,
         );
-        let Some(frame) = in_view.then(|| self.client.share_frame(user)).flatten() else {
+        let frame = match in_view {
+            true => self.client.share_frame(user),
+            // The card of your call takes one now and then while you look elsewhere.
+            false => self.picture_for_card(user, cx),
+        };
+        let Some(frame) = frame else {
             return false;
         };
-        if let Some(replaced) = self.share_videos.put(user, frame) {
-            cx.drop_image(replaced, None);
-        }
-        true
+        self.share_videos.put(user, frame, cx)
     }
 
     /// Fill the main area with `user`'s share (`None`: back to the stage).
     fn enlarge_share(&mut self, user: Option<UserId>, cx: &mut Context<Self>) {
         self.enlarged_share = user;
+        // One thing fills the main area at a time.
+        if user.is_some() {
+            self.enlarged_camera = None;
+            self.terminals.opened = None;
+        }
         cx.notify();
     }
 
     /// The video of `tile`, or what's showing until it arrives.
-    fn render_share_video(&self, tile: ShareTile, title: &str) -> AnyElement {
+    fn render_share_video(
+        &self,
+        tile: ShareTile,
+        title: &str,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let t = self.theme;
         let c = t.colors;
         let shows_this_app = tile.yours && self.client.your_share_shows_this_app();
-        let waiting = match (self.share_videos.get(tile.user), tile.yours) {
-            (Some(shown), _) if !shows_this_app => return picture(shown),
+        let video = self.share_videos.draw(tile.user, Fit::Whole, cx);
+        let waiting = match (video, tile.yours) {
+            (Some(video), _) if !shows_this_app => return video.into_any_element(),
             (_, true) => your_tile_note(shows_this_app)
                 .unwrap_or_default()
                 .to_owned(),
@@ -405,7 +399,13 @@ impl Shell {
 
     /// A share on the stage: who shares, and Watch; once opened, its video, with
     /// Enlarge and Stop watching (Hide, for your own).
-    pub(crate) fn render_share_tile(&self, tile: ShareTile, cx: &mut Context<Self>) -> AnyElement {
+    pub(crate) fn render_share_tile(
+        &self,
+        tile: ShareTile,
+        size: TileSize,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let (width, height) = size.picture();
         let t = self.theme;
         let c = t.colors;
         let title = self.share_title(tile);
@@ -415,8 +415,9 @@ impl Shell {
             .role(Role::Button)
             .map(reachable)
             .relative()
-            .w(px(SHARE_TILE_WIDTH))
-            .h(px(SHARE_TILE_WIDTH * 9.0 / 16.0))
+            .debug_selector(|| "share-tile".into())
+            .w(px(width))
+            .h(px(height))
             .flex_none()
             .overflow_hidden()
             .rounded(px(t.radius.md))
@@ -438,20 +439,27 @@ impl Shell {
                         .items_center()
                         .justify_center()
                         .gap(Theme::space(2))
-                        .child(icon(Icon::Share, 28.0, c.muted))
-                        .child(
-                            div()
-                                .text_size(px(t.size.small))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(c.text)
-                                .child("Watch"),
-                        ),
+                        .child(icon(
+                            Icon::Share,
+                            if size.roomy() { 28.0 } else { 16.0 },
+                            c.muted,
+                        ))
+                        .when(size.roomy(), |d| {
+                            d.child(
+                                div()
+                                    .text_size(px(t.size.small))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(c.text)
+                                    .child("Watch"),
+                            )
+                        }),
                 ),
             true => frame
                 .aria_label(SharedString::from(format!("{title}, enlarge")))
                 .on_click(cx.listener(move |this, _, _, cx| this.enlarge_share(Some(user), cx)))
-                .child(self.render_share_video(tile, &title))
-                .child(
+                .child(self.render_share_video(tile, &title, cx))
+                // Small, a press on it enlarges it, and there it can be put away.
+                .children(size.roomy().then(|| {
                     div()
                         .absolute()
                         .top(Theme::space(1))
@@ -487,8 +495,8 @@ impl Shell {
                                     this.put_away(tile, cx)
                                 },
                             )),
-                        ),
-                ),
+                        )
+                })),
         };
         frame
             .child(
@@ -496,7 +504,7 @@ impl Shell {
                     .absolute()
                     .left(Theme::space(1))
                     .bottom(Theme::space(1))
-                    .max_w(px(SHARE_TILE_WIDTH - 16.0))
+                    .max_w(px(width - 8.0))
                     .px(Theme::space(2))
                     .py(px(2.0))
                     .rounded(px(t.radius.sm))
@@ -530,7 +538,7 @@ impl Shell {
             .flex()
             .flex_col()
             .bg(c.sidebar)
-            .child(
+            .children((!self.picture_alone()).then(|| {
                 div()
                     .flex_none()
                     .flex()
@@ -554,16 +562,17 @@ impl Shell {
                     // small one. Not for your own: it is drawn at the size shown here.
                     .children(
                         self.share_videos
-                            .get(user)
+                            .size(user, cx)
                             .filter(|_| !tile.yours)
-                            .map(|shown| {
+                            .map(|(width, height)| {
                                 div()
                                     .flex_none()
                                     .text_size(px(t.size.caption))
                                     .text_color(c.muted)
-                                    .child(format!("{} × {}", shown.width, shown.height))
+                                    .child(format!("{width} × {height}"))
                             }),
                     )
+                    .child(self.render_only_picture_button(cx))
                     .child(
                         icon_button("share-shrink", Icon::Shrink, "Back to the call (Esc)", &t)
                             .on_click(cx.listener(|this, _, _, cx| this.enlarge_share(None, cx))),
@@ -571,8 +580,8 @@ impl Shell {
                     .child(
                         icon_button("share-close", Icon::StopWatching, put_away_label(tile), &t)
                             .on_click(cx.listener(move |this, _, _, cx| this.put_away(tile, cx))),
-                    ),
-            )
+                    )
+            }))
             .child(
                 div().flex_1().min_h_0().p(Theme::space(3)).child(
                     div()
@@ -580,7 +589,7 @@ impl Shell {
                         .rounded(px(t.radius.md))
                         .overflow_hidden()
                         .bg(c.rail)
-                        .child(self.render_share_video(tile, &title)),
+                        .child(self.render_share_video(tile, &title, cx)),
                 ),
             )
             .into_any_element()
@@ -604,6 +613,9 @@ mod tests {
                 kind,
                 since: time::OffsetDateTime::UNIX_EPOCH,
             }),
+            camera: false,
+            muted_by_staff: false,
+            terminal: None,
         }
     }
 

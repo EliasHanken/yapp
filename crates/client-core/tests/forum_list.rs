@@ -68,6 +68,7 @@ fn post(forum: ChannelId, n: i64, author: &UserDto, title: &str) -> MessageDto {
         poll: None,
         silent: false,
         forwarded: None,
+        link_cards: None,
     }
 }
 
@@ -99,6 +100,7 @@ async fn fixture() -> Fx {
                 lockdown: None,
                 timed_out_until: None,
                 rules_pending: false,
+                everyone_moves: false,
                 channels: vec![ChannelDto {
                     id: forum,
                     workspace_id: ws,
@@ -111,7 +113,13 @@ async fn fixture() -> Fx {
                     muted: false,
                     muted_until: None,
                     slow_mode_s: 0,
+                    room: None,
                 }],
+                may_start_rooms: false,
+                link_cards_off: false,
+                kept_out: Vec::new(),
+                tone: Default::default(),
+                standing: None,
             }],
             vec![],
         )
@@ -286,8 +294,14 @@ async fn migration_29_to_30_keeps_unsent_messages() {
         let c = rusqlite::Connection::open(&path).unwrap();
         c.execute_batch(
             "DROP TABLE friends;
+             DROP TABLE inbox_items; DROP TABLE inbox_changes;
+             ALTER TABLE messages DROP COLUMN thread_read_seq;
+             ALTER TABLE messages DROP COLUMN link_cards;
+             ALTER TABLE messages DROP COLUMN link_cards_rev;
              DROP TABLE forum_posts;
              ALTER TABLE messages DROP COLUMN post_title;
+             DROP TABLE voice_played;
+             ALTER TABLE workspaces DROP COLUMN standing;
              PRAGMA user_version = 29;",
         )
         .unwrap();

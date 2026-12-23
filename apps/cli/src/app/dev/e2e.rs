@@ -24,7 +24,7 @@ use yapp_protocol::http::HistoryResponse;
 use yapp_protocol::interactions::InteractionAction;
 use yapp_server::app::{AppState, Config, RunningServer, spawn};
 use yapp_server::auth::hash_password;
-use yapp_server::testing::{Seeded, seed_basic_with_hash};
+use yapp_server::testing::{Seeded, seed_basic_with_hash, server_pool};
 
 use super::caught::{Place, Replays};
 use super::forwarder::{self, Forwarder};
@@ -54,7 +54,7 @@ impl Env {
     /// A server, and alice's hello app installed in her workspace.
     async fn new(pool: PgPool) -> Env {
         let s = seed_basic_with_hash(&pool, &hash_password(PW).unwrap()).await;
-        let state = AppState::with_config(pool.clone(), Config::default());
+        let state = AppState::with_config(server_pool(&pool), Config::default());
         let srv = spawn(state, "127.0.0.1:0".parse().unwrap()).await.unwrap();
         let origin = Url::parse(&format!("http://{}", srv.addr)).unwrap();
         let http = http_client(T).unwrap();
@@ -395,7 +395,7 @@ async fn a_real_interaction_reaches_a_webhook_bot_signed_and_is_acked(pool: PgPo
     // bob uses /hello in #general, as the app would; the gateway may still be opening.
     let bob = env.login("bob").await;
     let path = format!("/v1/channels/{}/interactions", env.s.a_general);
-    let mut answered = false;
+    let (mut asked, mut answered) = (0, false);
     for _ in 0..5 {
         let use_hello = json!({
             "type": "command",
@@ -404,6 +404,7 @@ async fn a_real_interaction_reaches_a_webhook_bot_signed_and_is_acked(pool: PgPo
             "text": "",
         });
         env.post(&bob, &path, use_hello).await;
+        asked += 1;
         tokio::time::sleep(Duration::from_secs(1)).await;
         if env.general().await.iter().any(|b| b == "Hello, Bob!") {
             answered = true;
@@ -455,13 +456,12 @@ async fn a_real_interaction_reaches_a_webhook_bot_signed_and_is_acked(pool: PgPo
         &lines,
         "caught: to /hello, the bot would post in #general: Hello, Alice!"
     ));
-    let hellos = env
-        .general()
-        .await
-        .into_iter()
-        .filter(|b| b.starts_with("Hello"))
-        .count();
-    assert_eq!(hellos, 1, "only bob's real one");
+    // Only bob's real ones: on a slow computer bob asked more than once, and each is
+    // answered at most once.
+    let posted = env.general().await;
+    let to_bob = posted.iter().filter(|b| *b == "Hello, Bob!").count();
+    assert!((1..=asked).contains(&to_bob), "asked {asked}: {posted:?}");
+    assert!(!posted.iter().any(|b| b == "Hello, Alice!"), "{posted:?}");
     gateway.abort();
     env.stop().await;
 }

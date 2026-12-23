@@ -22,7 +22,7 @@ pub(crate) struct PinnedHere {
 impl Shell {
     /// May you pin in the open channel?
     pub(crate) fn may_pin(&self) -> bool {
-        self.channel.is_some() && message_actions::may_pin(self.moderator_role())
+        self.channel.is_some() && message_actions::may_pin(self.standing_here())
     }
 
     /// Learn which messages are pinned in `channel`, if you may pin there (others
@@ -96,7 +96,7 @@ impl Shell {
             let _ = this.update(cx, |this, cx| {
                 let what = if on { "Not pinned" } else { "Not unpinned" };
                 match result {
-                    Ok(Ok(())) => return,
+                    Ok(Ok(())) => return this.look_again(cx),
                     Ok(Err(e)) => this.show_failure(Some(what), &e, cx),
                     Err(e) => this.show_problem(format!("{what}: {e}")),
                 }
@@ -132,6 +132,7 @@ impl Shell {
         };
         let kind = PanelKind {
             removable: self.may_pin(),
+            from_a_message: self.may_pin(),
             ..PINNED
         };
         let unpin = |this: &mut Shell, channel, message, cx: &mut Context<Shell>| {

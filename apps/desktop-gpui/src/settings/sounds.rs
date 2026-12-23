@@ -12,9 +12,11 @@ use super::check::Check;
 use super::{SettingsEvent, SettingsPanel, choice_card, helper_text};
 use crate::errors;
 use crate::icons::Icon;
+use crate::settings::find::Findable as _;
 use crate::sounds::Sound;
 use crate::theme::Theme;
 use crate::ui::icon_button::IconButton;
+use crate::ui::problem::problem;
 use crate::ui::section_label::section_label;
 
 /// The volume steps offered, as the setting's 0–100.
@@ -37,7 +39,10 @@ fn group_text(group: SoundGroup) -> (&'static str, &'static str) {
             "Someone calling you, ringing while you call, and a call nobody answered.",
         ),
         SoundGroup::People => ("People in your call", "Others joining and leaving."),
-        SoundGroup::Yours => ("Your voice", "Joining, leaving, mute and deafen."),
+        SoundGroup::Yours => (
+            "Your voice",
+            "Joining, leaving, being moved, mute and deafen.",
+        ),
         SoundGroup::Messages => (
             "Messages",
             "Mentions and direct messages while YAPP isn't in front.",
@@ -134,6 +139,7 @@ impl SettingsPanel {
             .flex_col()
             .gap(Theme::space(2))
             .when(!prefs.on, |d| d.opacity(0.5))
+            .findable("Volume")
             .child(section_label("Volume", &t))
             .child(div().flex().gap(Theme::space(2)).children(steps))
             .into_any_element()
@@ -141,7 +147,6 @@ impl SettingsPanel {
 
     pub(super) fn render_sounds(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let t = self.theme;
-        let c = t.colors;
         let prefs = self.client.sound_prefs();
         let master = self.sound_check(
             Check {
@@ -210,12 +215,11 @@ impl SettingsPanel {
                 "Sounds play through the speakers you chose for calls.",
                 &t,
             ))
-            .children(self.sounds_result.clone().map(|e| {
-                div()
-                    .text_size(px(t.size.small))
-                    .text_color(c.danger)
-                    .child(e)
-            }))
+            .children(
+                self.sounds_result
+                    .clone()
+                    .map(|e| problem(e, &t).text_size(px(t.size.small))),
+            )
     }
 }
 

@@ -59,7 +59,7 @@ mod budget;
 mod call;
 #[cfg(test)]
 mod click_tests;
-mod clock;
+pub(crate) mod clock;
 #[cfg(test)]
 mod delay_tests;
 pub(crate) mod dfn3;
@@ -68,10 +68,10 @@ mod gain;
 pub(crate) mod monitor;
 mod offload;
 mod processor;
-mod resample;
+pub(crate) mod resample;
 mod rnnoise;
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 
 pub(crate) use call::{CallNoise, SetChain};
 pub(crate) use processor::{CaptureNoise, NoiseControl, Running};

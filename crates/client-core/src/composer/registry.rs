@@ -9,7 +9,7 @@ use std::collections::HashSet;
 use super::action::{Action, ActionKey, Section};
 use super::context::ActionContext;
 use super::preview::Preview;
-use super::rank::best_match;
+use super::rank::action_match;
 use super::recents::Recents;
 use super::scope::Scope;
 use super::source::{ActionSource, Query};
@@ -65,7 +65,7 @@ impl<'a> Registry<'a> {
                 if !scope.includes(action.section) || !seen.insert(action.key.clone()) {
                     continue;
                 }
-                let Some(matched) = best_match(query.text, &action.terms) else {
+                let Some(matched) = action_match(query.text, &action.terms, action.also) else {
                     continue;
                 };
                 let recent = recents.rank(&action.key);
@@ -202,6 +202,7 @@ mod tests {
             spoken: name.into(),
             keys: None,
             terms: vec![name.into()],
+            also: "",
             effect: Effect::Run,
         }
     }

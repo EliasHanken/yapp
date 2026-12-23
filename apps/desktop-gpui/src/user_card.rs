@@ -7,14 +7,15 @@
 use gpui::{
     Anchor, AnyElement, App, AppContext as _, ClickEvent, Context, Div, FontWeight, Hsla,
     InteractiveElement as _, IntoElement, MouseDownEvent, ParentElement as _, Role, SharedString,
-    StatefulInteractiveElement as _, Styled as _, Window, div, point, prelude::FluentBuilder as _,
-    px,
+    Stateful, StatefulInteractiveElement as _, Styled as _, Window, div, point,
+    prelude::FluentBuilder as _, px,
 };
 use yapp_client_core::ConnectionState;
 use yapp_domain::{Presence, Status};
 use yapp_protocol::profile::StatusTextDto;
 
 use crate::icons::Icon;
+use crate::lit_faces::Face;
 use crate::popover;
 use crate::profile_card::Opener;
 use crate::shell::Shell;
@@ -78,7 +79,8 @@ impl Shell {
             &t,
         );
         let open = self.status_menu.is_open() || self.status_editor.is_some();
-        let ringed = self.render_status_ring(picture, shown);
+        let ringed = self.render_status_ring(picture, shown, None);
+        let ringed = self.lit_faces.note(Face::Yours, ringed);
         // The sentence takes the word's place: the word is still said, and shown on
         // hover, so the status never rests on colour alone.
         let word = sentence
@@ -117,6 +119,9 @@ impl Shell {
             &t,
         );
         let pill = div()
+            .debug_selector(|| "user-bar".to_owned())
+            .relative()
+            .child(self.profile_card.watch_bar())
             .flex()
             .items_center()
             .gap(Theme::space(1))
@@ -172,7 +177,7 @@ impl Shell {
             .when(open, |d| {
                 let menu = match self.render_status_editor(cx) {
                     Some(editor) => editor,
-                    None => self.render_status_menu(connected, cx).into_any_element(),
+                    None => self.render_status_menu(connected, cx),
                 };
                 d.child(
                     div()
@@ -190,24 +195,36 @@ impl Shell {
             .into_any_element()
     }
 
-    /// Your picture in its presence ring. While you talk the ring lights in your colour
-    /// (the accent without one) and glows with your voice, as faces in voice do.
-    fn render_status_ring(&self, picture: AnyElement, shown: Status) -> Div {
+    /// Your picture in its presence ring. While you talk, this loud (`level`), the ring
+    /// lights in your colour (the accent without one) and glows with your voice, as faces
+    /// in voice do.
+    fn render_status_ring(&self, picture: AnyElement, shown: Status, level: Option<f32>) -> Div {
         let t = self.theme;
-        let me = self.client.user_id();
-        let level = self.speaking_level(me);
-        let voice = self.voice_ring(me);
+        let voice = self.voice_ring(self.client.user_id());
         let ring = match level {
             Some(_) => Some(voice),
             None => crate::avatar::presence_ring(shown, &t),
         };
-        crate::avatar::ringed(picture, AVATAR.px(), ring, None).when_some(level, |d, level| {
+        crate::avatar::ringed(picture, AVATAR.px(), ring).when_some(level, |d, level| {
             d.shadow(vec![crate::voice::speaking_glow(level, voice)])
         })
     }
 
+    /// Your picture on the bar while you talk, to draw over it (`lit_faces.rs`).
+    pub(crate) fn render_my_lit_face(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let me = self.client.user();
+        let level = self.speaking_level(me.id, cx)?;
+        let colour = self.client.my_colour();
+        let picture = self.render_avatar_in(&me, AVATAR.px(), colour, cx);
+        let lit = self.render_status_ring(picture, self.client.my_status(), Some(level));
+        Some(
+            lit.debug_selector(|| "lit-yours".to_owned())
+                .into_any_element(),
+        )
+    }
+
     /// Above the bar: the four statuses, the one you chose ticked, and Edit profile.
-    fn render_status_menu(&self, connected: bool, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_status_menu(&self, connected: bool, cx: &mut Context<Self>) -> Stateful<Div> {
         let c = self.theme.colors;
         let note = match (&self.presence_error, connected) {
             (Some(e), _) => Some((e.clone(), c.danger)),
@@ -268,7 +285,7 @@ impl Shell {
     }
 
     /// The status menu gives way to the sentence's editor, the keys in its field.
-    fn open_status_editor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn open_status_editor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.status_menu.close();
         let (rt, client, theme) = (self.rt.clone(), self.client.clone(), self.theme);
         let editor = cx.new(|cx| StatusEditor::new(rt, client, theme, window, cx));
@@ -290,7 +307,7 @@ impl Shell {
     }
 
     /// The sentence's editor where the menu was, closing on a press outside it.
-    fn render_status_editor(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+    fn render_status_editor(&self, cx: &mut Context<Self>) -> Option<Stateful<Div>> {
         let (editor, _) = self.status_editor.as_ref()?;
         Some(
             div()
@@ -299,8 +316,7 @@ impl Shell {
                 .child(editor.clone())
                 .on_mouse_down_out(cx.listener(|this, _: &MouseDownEvent, window, cx| {
                     this.close_status_editor(window, cx)
-                }))
-                .into_any_element(),
+                })),
         )
     }
 
@@ -642,7 +658,7 @@ mod tests {
                 ring_label: "Online. Choose a status".into(),
                 interactive: true,
             };
-            let ringed = crate::avatar::ringed(picture, AVATAR.px(), Some(t.colors.success), None);
+            let ringed = crate::avatar::ringed(picture, AVATAR.px(), Some(t.colors.success));
             div()
                 .w(px(240.0))
                 .child(pill_face(face, ringed, |_, _, _| {}, |_, _, _| {}, &t))

@@ -12,6 +12,7 @@ use rustls::RootCertStore;
 use rustls::pki_types::CertificateDer;
 use sqlx::PgPool;
 use yapp_server::app::{AppState, spawn_with_tls};
+use yapp_server::testing::server_pool;
 use yapp_server::tls::ServerTls;
 
 /// A certificate authority that signs a certificate for `localhost`.
@@ -74,9 +75,13 @@ async fn serves_https_to_clients_that_trust_the_certificate(pool: PgPool) {
     let ca = TestCa::new("first");
     ca.issue_into(&cert, &key);
     let tls = ServerTls::load(&cert, &key).unwrap();
-    let srv = spawn_with_tls(AppState::new(pool), "127.0.0.1:0".parse().unwrap(), tls)
-        .await
-        .unwrap();
+    let srv = spawn_with_tls(
+        AppState::new(server_pool(&pool)),
+        "127.0.0.1:0".parse().unwrap(),
+        tls,
+    )
+    .await
+    .unwrap();
     let url = format!("https://localhost:{}/healthz", srv.addr.port());
 
     let ok = client_trusting(&[&ca.root]).get(&url).send().await.unwrap();
@@ -105,7 +110,7 @@ async fn a_renewed_certificate_is_used_without_a_restart(pool: PgPool) {
     old.issue_into(&cert, &key);
     let tls = ServerTls::load(&cert, &key).unwrap();
     let srv = spawn_with_tls(
-        AppState::new(pool),
+        AppState::new(server_pool(&pool)),
         "127.0.0.1:0".parse().unwrap(),
         tls.clone(),
     )
@@ -149,9 +154,13 @@ async fn a_stalled_handshake_holds_up_no_one_else(pool: PgPool) {
     let ca = TestCa::new("ca");
     ca.issue_into(&cert, &key);
     let tls = ServerTls::load(&cert, &key).unwrap();
-    let srv = spawn_with_tls(AppState::new(pool), "127.0.0.1:0".parse().unwrap(), tls)
-        .await
-        .unwrap();
+    let srv = spawn_with_tls(
+        AppState::new(server_pool(&pool)),
+        "127.0.0.1:0".parse().unwrap(),
+        tls,
+    )
+    .await
+    .unwrap();
     // Connect and say nothing.
     let _silent = tokio::net::TcpStream::connect(srv.addr).await.unwrap();
     let url = format!("https://localhost:{}/healthz", srv.addr.port());

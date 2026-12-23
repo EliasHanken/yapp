@@ -23,7 +23,7 @@ pub struct IconButton {
     id: ElementId,
     glyph: Icon,
     label: SharedString,
-    keys: Option<&'static str>,
+    keys: Option<SharedString>,
     danger: bool,
     toggled: Option<bool>,
 }
@@ -42,8 +42,8 @@ impl IconButton {
     }
 
     /// Its shortcut, as GPUI writes key bindings (`"mod-i"`), shown in the tooltip.
-    pub fn shortcut(mut self, keys: &'static str) -> Self {
-        self.keys = Some(keys);
+    pub fn shortcut(mut self, keys: impl Into<SharedString>) -> Self {
+        self.keys = Some(keys.into());
         self
     }
 
@@ -65,7 +65,7 @@ impl IconButton {
         let c = t.colors;
         let hover: Hsla = if self.danger { c.danger } else { c.text };
         let on = self.toggled == Some(true);
-        let tooltip = Tooltip::with_keys(self.label.clone(), self.keys, *t);
+        let tooltip = Tooltip::with_keys(self.label.clone(), self.keys.as_deref(), *t);
         div()
             .id(self.id)
             .role(gpui::Role::Button)

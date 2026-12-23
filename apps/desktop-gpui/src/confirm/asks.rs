@@ -70,13 +70,48 @@ pub fn leave_channel(channel: &str) -> Ask {
     }
 }
 
+/// Ending the temporary room `name`, with `others` in voice there besides you.
+pub fn end_room(name: &str, others: usize) -> Ask {
+    Ask {
+        title: format!("End {name}?"),
+        detail: what_ending_does(others),
+        action: "End room",
+    }
+}
+
+fn what_ending_does(others: usize) -> String {
+    let out = match others {
+        0 => String::new(),
+        1 => "1 other person in it is taken out of the call. ".to_owned(),
+        n => format!("{n} other people in it are taken out of the call. "),
+    };
+    format!("{out}Its messages and files are deleted for everyone. This can't be undone.")
+}
+
+/// You asked for an open room and have a `private` one open, or the other way round.
+pub fn room_open_already(name: &str, private: bool, others: usize) -> Ask {
+    let (is, wanted) = match private {
+        true => ("private", "an open one"),
+        false => ("open to everyone in the workspace", "a private one"),
+    };
+    Ask {
+        title: "You already have a room open".into(),
+        detail: format!(
+            "{name} is {is}. To start {wanted}, end it first. {}",
+            what_ending_does(others)
+        ),
+        action: "End room",
+    }
+}
+
 pub fn block(name: &str) -> Ask {
     Ask {
         title: format!("Block {name}?"),
         detail: format!(
             "Neither of you can send direct messages to the other, a call between you ends, \
-             and {name}'s messages elsewhere are folded away for you. You can unblock them \
-             in Settings → Blocked."
+             and {name}'s messages elsewhere are folded away for you. In voice they're \
+             muted for you, but they can still hear you. You can unblock them in Settings → \
+             Blocked."
         ),
         action: "Block",
     }
@@ -120,6 +155,22 @@ pub fn uninstall_app(name: &str, workspace: &str) -> Ask {
     }
 }
 
+/// Removing one of YAPP's own bots, `name` (its app's id `app`), from `workspace`.
+pub fn remove_official_app(name: &str, app: &str, workspace: &str) -> Ask {
+    let ends = match app {
+        "yapp.whos-in" => {
+            "Its open games end at once: nobody is reminded, and the buttons on their cards \
+             stop working."
+        }
+        _ => "What it kept is deleted.",
+    };
+    Ask {
+        title: format!("Remove {name} from {workspace}?"),
+        detail: format!("{ends} Its messages stay. You can add it again any time."),
+        action: "Remove",
+    }
+}
+
 /// Replacing the token of the bot `name`.
 pub fn new_bot_token(name: &str) -> Ask {
     Ask {
@@ -153,6 +204,20 @@ pub fn new_webhook_url(name: &str) -> Ask {
     }
 }
 
+/// Deleting the role `name`, which `holders` people have.
+pub fn delete_role(name: &str, holders: usize) -> Ask {
+    let lose = match holders {
+        0 => "Nobody has it now.".to_owned(),
+        1 => "1 person has it, and loses what it lets them do.".to_owned(),
+        n => format!("{n} people have it, and lose what it lets them do."),
+    };
+    Ask {
+        title: format!("Delete the role {name}?"),
+        detail: lose,
+        action: "Delete role",
+    }
+}
+
 /// Deleting the webhook `name`, which posts in `channel`.
 pub fn delete_webhook(name: &str, channel: &str) -> Ask {
     Ask {
@@ -165,13 +230,38 @@ pub fn delete_webhook(name: &str, channel: &str) -> Ask {
     }
 }
 
-pub fn sign_out() -> Ask {
+/// Signing out here, with a voice message that isn't sent if `unsent`.
+pub fn sign_out(unsent: bool) -> Ask {
+    let voice = if unsent {
+        "Your voice message isn't sent and is deleted too. "
+    } else {
+        ""
+    };
     Ask {
         title: "Sign out of this device?".into(),
-        detail: "YAPP deletes what it keeps on this computer: messages, drafts and settings. \
-                 Signing in again needs your password."
-            .into(),
+        detail: format!(
+            "YAPP deletes what it keeps on this computer: messages, drafts and settings. \
+             {voice}Signing in again needs your password."
+        ),
         action: "Sign out",
+    }
+}
+
+/// Quitting (or restarting) with a voice message that isn't sent.
+pub fn lose_voice_message() -> Ask {
+    Ask {
+        title: "Quit and lose your voice message?".into(),
+        detail: "It isn't sent yet, and it's only kept while YAPP is open.".into(),
+        action: "Quit",
+    }
+}
+
+/// Recording another voice message while one that isn't sent waits in `place`.
+pub fn delete_voice_message(place: &str) -> Ask {
+    Ask {
+        title: "Delete the voice message you didn't send?".into(),
+        detail: format!("{place}: it waits there to be sent. There's one at a time."),
+        action: "Delete",
     }
 }
 
@@ -234,6 +324,17 @@ fn quote(text: &str) -> String {
     }
 }
 
+/// Before ending someone's place in a voice room.
+pub fn disconnect_from_voice(name: &str, room: &str) -> Ask {
+    Ask {
+        title: format!("Disconnect {name} from {room}?"),
+        detail: "They can join again right away. To keep them quiet, mute them for everyone \
+                 instead."
+            .into(),
+        action: "Disconnect",
+    }
+}
+
 /// Before a lockdown (beta slice 5b): everything it does, said up front.
 pub fn lock_down(workspace: &str) -> Ask {
     Ask {
@@ -274,6 +375,7 @@ mod tests {
                 .contains("#secret")
         );
         assert!(block("Markus").title.contains("Markus"));
+        assert!(block("Markus").detail.contains("still hear you"));
         assert!(leave_workspace("Gamers").title.contains("Gamers"));
         assert!(leave_channel("secret").title.contains("#secret"));
         assert!(revoke_invite(Some("Gamers"), 0, 1).title.contains("Gamers"));
@@ -293,7 +395,13 @@ mod tests {
         assert_eq!(ban("a", "b").action, "Ban");
         assert_eq!(block("a").action, "Block");
         assert_eq!(revoke_invite(None, 0, 1).action, "Revoke");
-        assert_eq!(sign_out().action, "Sign out");
+        assert_eq!(sign_out(false).action, "Sign out");
+        assert!(!sign_out(false).detail.contains("voice message"));
+        assert!(
+            sign_out(true)
+                .detail
+                .contains("Your voice message isn't sent")
+        );
         assert_eq!(delete_message("x").action, "Delete");
     }
 
@@ -306,5 +414,26 @@ mod tests {
         assert!(!ask.title.contains('\n'));
         assert!(ask.title.chars().count() < QUOTE_CHARS + 15);
         assert_eq!(delete_message("  ").title, "Delete this message?");
+    }
+
+    #[test]
+    fn ending_a_room_says_what_is_lost_and_who_is_put_out() {
+        let alone = end_room("adas-room", 0);
+        assert_eq!(alone.title, "End adas-room?");
+        assert!(
+            alone
+                .detail
+                .starts_with("Its messages and files are deleted")
+        );
+        assert!(
+            end_room("adas-room", 1)
+                .detail
+                .starts_with("1 other person ")
+        );
+        assert!(
+            end_room("adas-room", 4)
+                .detail
+                .starts_with("4 other people ")
+        );
     }
 }

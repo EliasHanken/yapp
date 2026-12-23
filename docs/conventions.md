@@ -57,6 +57,8 @@ workflow (branches, pull requests, tests) is in [CONTRIBUTING.md](../CONTRIBUTIN
 - Colors, spacing, sizes and radii come from the theme (`theme.rs`, `docs/design/`), never
   literal values in a view.
 - Icons come from `src/icons.rs` (Lucide; see `assets/icons/README.md`).
+- Every setting is listed in `settings/find.rs`, with the words people would look for it by,
+  and marked `.findable("Its name")` where it's drawn; a test fails until it is.
 - Every control has an accessible label and works from the keyboard; every list has its
   empty, loading, error and offline states.
 - Our own look: never copy another product's layout, artwork or wording.

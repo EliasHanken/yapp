@@ -5,6 +5,7 @@
 //! nobody can take it.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
+#[path = "support/mod.rs"]
 mod support;
 
 use std::time::Duration;
@@ -260,6 +261,16 @@ async fn after_deletion_messages_show_deleted_account(pool: sqlx::PgPool) {
         .await
         .unwrap();
     assert_eq!(r.status(), StatusCode::OK);
+    let r = c
+        .http
+        .put(c.url("/v1/account/direct-settings"))
+        .bearer_auth(&bob)
+        .header("yapp-features", "calls.direct.v1")
+        .json(&json!({ "connections": "never" }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), StatusCode::OK);
     c.delete_account(&bob, delete_bob()).await;
     c.asked_days_ago(c.s.bob, 7).await;
     eventually(3, || c.deleted(c.s.bob)).await;
@@ -301,6 +312,10 @@ async fn after_deletion_messages_show_deleted_account(pool: sqlx::PgPool) {
         (
             "who can send them friend requests",
             "SELECT count(*) FROM users WHERE id = $1 AND friend_requests_from <> 'everyone'",
+        ),
+        (
+            "who their calls connect to directly",
+            "SELECT count(*) FROM users WHERE id = $1 AND direct_connections <> 'talk'",
         ),
     ] {
         assert_eq!(c.count(sql, c.s.bob).await, 0, "{what}");
@@ -544,17 +559,24 @@ const KEPT: &[(&str, &str)] = &[
     ("stickers", "created_by"),
     ("invites", "created_by"),
     ("app_installations", "installed_by"),
+    ("app_installations", "token_holder"),
     ("apps", "developer_id"),
     ("app_installations", "bot_id"),
+    ("official_bots", "bot_id"),
     // A direct conversation keeps both its people, so the other keeps it.
     ("channel_members", "user_id"),
     ("account_deletions", "user_id"),
     // Keeping the peace (slice 5b): who acted, as with `workspace_bans.banned_by`.
     ("member_timeouts", "by_user"),
+    ("voice_mutes", "by_user"),
+    ("channel_bans", "banned_by"),
+    // Who gave a role: the holder keeps it. The account's own go with its membership.
+    ("member_roles", "given_by"),
     ("word_filters", "created_by"),
     ("workspace_lockdowns", "started_by"),
     // Incoming webhooks: who made one, as with `invites.created_by`; its bot is no person.
     ("webhooks", "created_by"),
+    ("webhooks", "secrets_holder"),
     ("webhooks", "bot_id"),
 ];
 
@@ -578,10 +600,13 @@ const EMPTIED: &[(&str, &str)] = &[
     // and slow mode's note of when they last posted.
     ("held_messages", "author_id"),
     ("member_timeouts", "user_id"),
+    ("voice_mutes", "user_id"),
+    ("channel_bans", "user_id"),
     ("slow_mode_posts", "user_id"),
     ("account_exports", "user_id"),
-    // Two-step sign-in's sealed secret.
+    // Two-step sign-in's sealed secret, and passkeys.
     ("two_factor", "user_id"),
+    ("passkeys", "user_id"),
     // What they did with their apps that counts against a limit (Connect slice 1).
     ("app_developer_actions", "developer_id"),
     // Personal AI tokens (Connect slice 6): revoked when deletion is asked for, gone
@@ -592,7 +617,60 @@ const EMPTIED: &[(&str, &str)] = &[
     ("friendships", "user_hi"),
     ("friend_requests", "from_id"),
     ("friend_requests", "to_id"),
+    // A temporary voice room goes on for whoever is in it, as nobody's.
+    ("temporary_rooms", "made_by"),
 ];
+
+/// A temporary room that ends while someone who was in it is being deleted ends first,
+/// whatever was theirs in it, and the deletion goes on.
+#[sqlx::test(migrations = "./migrations")]
+async fn a_room_ending_meanwhile_doesnt_hold_up_the_deletion(pool: sqlx::PgPool) {
+    let c = Ctx::with_config(pool, quick()).await;
+    let bob = c.login("bob").await;
+    c.delete_account(&bob, delete_bob()).await;
+    for seed in [
+        "INSERT INTO channel_members (channel_id, user_id) VALUES ($2, $1)",
+        "INSERT INTO temporary_rooms (channel_id, workspace_id, made_by) \
+         SELECT id, workspace_id, $1 FROM channels WHERE id = $2",
+    ] {
+        sqlx::query(seed)
+            .bind(c.s.bob.as_uuid())
+            .bind(c.s.a_general.as_uuid())
+            .execute(&c.pool)
+            .await
+            .unwrap();
+    }
+    let mut ending = c.pool.begin().await.unwrap();
+    // Well before the database would break a deadlock by itself.
+    sqlx::query("SET LOCAL lock_timeout = '300ms'")
+        .execute(&mut *ending)
+        .await
+        .unwrap();
+    sqlx::query("SELECT 1 FROM channels WHERE id = $1 FOR UPDATE")
+        .bind(c.s.a_general.as_uuid())
+        .execute(&mut *ending)
+        .await
+        .unwrap();
+    c.asked_days_ago(c.s.bob, 7).await;
+    eventually(3, || async {
+        sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM pg_stat_activity \
+             WHERE datname = current_database() AND wait_event_type = 'Lock')",
+        )
+        .fetch_one(&c.pool)
+        .await
+        .unwrap()
+    })
+    .await;
+    sqlx::query("DELETE FROM channels WHERE id = $1")
+        .bind(c.s.a_general.as_uuid())
+        .execute(&mut *ending)
+        .await
+        .expect("ending waits for nobody who waits for it");
+    assert!(!c.deleted(c.s.bob).await);
+    ending.commit().await.unwrap();
+    eventually(3, || c.deleted(c.s.bob)).await;
+}
 
 #[sqlx::test(migrations = "./migrations")]
 async fn an_emptied_account_leaves_nothing_personal_in_any_table(pool: sqlx::PgPool) {
@@ -614,9 +692,16 @@ async fn an_emptied_account_leaves_nothing_personal_in_any_table(pool: sqlx::PgP
          VALUES (gen_random_uuid(), $2, $1, gen_random_uuid(), 'held words', 'held')",
         "INSERT INTO member_timeouts (workspace_id, user_id, until) \
          VALUES ($3, $1, now() + interval '1 day')",
+        "INSERT INTO voice_mutes (workspace_id, user_id, until) \
+         SELECT $3, $1, now() + interval '1 day' WHERE $2::uuid IS NOT NULL",
+        "INSERT INTO channel_bans (channel_id, user_id) \
+         SELECT $2, $1 WHERE $3::uuid IS NOT NULL",
         "INSERT INTO slow_mode_posts (channel_id, user_id, posted_at) VALUES ($2, $1, now())",
+        "INSERT INTO temporary_rooms (channel_id, workspace_id, made_by) VALUES ($2, $3, $1)",
         "INSERT INTO app_developer_actions (developer_id, action) \
          SELECT $1, 'register' WHERE $2::uuid IS NOT NULL AND $3::uuid IS NOT NULL",
+        "INSERT INTO inbox_items (user_id, message_id, kind) \
+         SELECT $1, id, 'mention' FROM messages WHERE channel_id = $2 AND $3::uuid IS NOT NULL",
     ] {
         sqlx::query(seed)
             .bind(c.s.bob.as_uuid())
@@ -635,6 +720,20 @@ async fn an_emptied_account_leaves_nothing_personal_in_any_table(pool: sqlx::PgP
     .execute(&c.pool)
     .await
     .unwrap();
+    // A passkey.
+    sqlx::query(
+        "INSERT INTO passkeys (id, user_id, credential_id, credential, domain, name) \
+         VALUES (gen_random_uuid(), $1, '\\x01', '{}', 'example.org', 'My phone')",
+    )
+    .bind(c.s.bob.as_uuid())
+    .execute(&c.pool)
+    .await
+    .unwrap();
+    sqlx::query("UPDATE users SET passkey_handle = gen_random_uuid() WHERE id = $1")
+        .bind(c.s.bob.as_uuid())
+        .execute(&c.pool)
+        .await
+        .unwrap();
     // A personal AI token, and a call its AI tool made (Recent use goes with it).
     let ai_token = uuid::Uuid::now_v7();
     sqlx::query(
@@ -670,6 +769,13 @@ async fn an_emptied_account_leaves_nothing_personal_in_any_table(pool: sqlx::PgP
     c.delete_account(&bob, delete_bob()).await;
     c.asked_days_ago(c.s.bob, 7).await;
     eventually(3, || c.deleted(c.s.bob)).await;
+
+    let room: String = sqlx::query_scalar("SELECT name FROM channels WHERE id = $1")
+        .bind(c.s.a_general.as_uuid())
+        .fetch_one(&c.pool)
+        .await
+        .unwrap();
+    assert_eq!(room, "room", "a room isn't named after them any more");
 
     let pointing: Vec<(String, String)> = sqlx::query_as(
         "SELECT cl.relname::text, a.attname::text FROM pg_constraint k \
@@ -718,6 +824,19 @@ async fn an_emptied_account_leaves_nothing_personal_in_any_table(pool: sqlx::PgP
             "{table}.{column} still holds the deleted account's rows"
         );
     }
+    let handle: Option<uuid::Uuid> =
+        sqlx::query_scalar("SELECT passkey_handle FROM users WHERE id = $1")
+            .bind(c.s.bob.as_uuid())
+            .fetch_one(&c.pool)
+            .await
+            .unwrap();
+    assert_eq!(handle, None, "what their devices know them by goes too");
+    // Activity names its owner without a foreign key, so it isn't among those above.
+    let items: i64 = sqlx::query_scalar("SELECT count(*) FROM inbox_items")
+        .fetch_one(&c.pool)
+        .await
+        .unwrap();
+    assert_eq!(items, 0, "what needed them goes with the account");
     // Recent use points at the token, not the account: it went with the token.
     let calls: i64 = sqlx::query_scalar("SELECT count(*) FROM access_token_calls")
         .fetch_one(&c.pool)

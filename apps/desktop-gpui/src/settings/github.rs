@@ -1,0 +1,145 @@
+//! Settings › This workspace › GitHub, for its owner and admins: whether links to GitHub
+//! get cards here, and in plain words what that means for whom. Which channels hear of a
+//! repository's news will be here too, once the server can connect to one.
+
+use gpui::{
+    Context, InteractiveElement as _, IntoElement, ParentElement as _, Render, Role,
+    StatefulInteractiveElement as _, Styled as _, Window, div, px,
+};
+use yapp_client_core::ClientHandle;
+use yapp_domain::{Power, Standing, WorkspaceId};
+
+use super::ai_tools::notice_line;
+use crate::errors;
+use crate::settings::helper_text;
+use crate::theme::Theme;
+use crate::ui::check_box::check_row;
+
+/// What the switch does, said once on the page.
+pub const WHAT_IT_DOES: &str = "A link to a public pull request, issue or workflow run on \
+    GitHub shows a small card with its title and state. This server asks GitHub for it: \
+    your members' devices don't, and GitHub isn't told who asks or where the link was.";
+
+/// What happens past GitHub's limit.
+pub const THE_LIMIT: &str = "GitHub answers this server about 60 times an hour. After that, \
+    new links stay plain links until the next hour, and cards keep the time they're from.";
+
+/// Whether this person may switch the workspace's cards: owners and admins. The server
+/// checks again.
+pub fn manages(standing: Option<Standing>) -> bool {
+    standing.is_some_and(|me| me.may(Power::ManageSettings))
+}
+
+pub struct GitHubPage {
+    theme: Theme,
+    rt: tokio::runtime::Handle,
+    client: ClientHandle,
+    workspace: WorkspaceId,
+    workspace_name: String,
+    /// The server has cards (`link_cards.v1`): the tab shows only then.
+    pub(super) offered: bool,
+    /// Why the last change failed.
+    failed: Option<String>,
+    /// A change is under way: another waits for it.
+    busy: bool,
+}
+
+impl GitHubPage {
+    pub fn new(
+        rt: tokio::runtime::Handle,
+        client: ClientHandle,
+        theme: Theme,
+        (workspace, workspace_name): (WorkspaceId, String),
+    ) -> Self {
+        GitHubPage {
+            theme,
+            rt,
+            offered: client.server_has_link_cards(),
+            client,
+            workspace,
+            workspace_name,
+            failed: None,
+            busy: false,
+        }
+    }
+
+    pub fn set_theme(&mut self, theme: Theme, cx: &mut Context<Self>) {
+        self.theme = theme;
+        cx.notify();
+    }
+
+    /// The server just said what it has.
+    pub fn connected(&mut self, cx: &mut Context<Self>) {
+        self.offered = self.client.server_has_link_cards();
+        cx.notify();
+    }
+
+    fn flip(&mut self, cx: &mut Context<Self>) {
+        if std::mem::replace(&mut self.busy, true) {
+            return;
+        }
+        self.failed = None;
+        let (client, workspace) = (self.client.clone(), self.workspace);
+        let on = !client.link_cards_show_in(workspace);
+        let job = self
+            .rt
+            .spawn(async move { client.set_link_cards(workspace, on).await });
+        cx.spawn(async move |this, cx| {
+            let result = job.await;
+            let _ = this.update(cx, |this, cx| {
+                this.busy = false;
+                this.failed = match result {
+                    Ok(Ok(())) => None,
+                    Ok(Err(e)) => Some(errors::user_message(&e, "the server")),
+                    Err(e) => Some(e.to_string()),
+                };
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+}
+
+impl Render for GitHubPage {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let t = self.theme;
+        let on = self.client.link_cards_show_in(self.workspace);
+        let label = format!("Show cards for GitHub links in {}", self.workspace_name);
+        let state = match on {
+            true => "On. Whoever posted a link can still show only the link.",
+            false => "Off: links stay links, and GitHub isn't asked about them.",
+        };
+        let note = |id: &'static str, text: &'static str| {
+            div()
+                .id(id)
+                .role(Role::Note)
+                .aria_label(text)
+                .text_color(t.colors.muted)
+                .child(text)
+        };
+        div()
+            .flex()
+            .flex_col()
+            .gap(Theme::space(5))
+            .text_size(px(t.size.small))
+            .child(note("github-what", WHAT_IT_DOES))
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(Theme::space(1))
+                    .child(
+                        check_row("github-cards-switch", label, on, &t)
+                            .on_click(cx.listener(|this, _, _, cx| this.flip(cx))),
+                    )
+                    .child(helper_text(state, &t)),
+            )
+            .children(notice_line(
+                "github-notice",
+                self.failed.clone().map(Err),
+                &t,
+            ))
+            .child(note("github-limit", THE_LIMIT))
+    }
+}

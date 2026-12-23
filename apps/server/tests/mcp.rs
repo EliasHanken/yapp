@@ -1387,8 +1387,8 @@ async fn activity_older_than_7_days_is_deleted(pool: PgPool) {
     .execute(&c.pool)
     .await
     .unwrap();
-    let gone = yapp_server::mcp::activity::prune(&c.pool).await.unwrap();
-    assert_eq!(gone, 1);
+    // Not how many it took: the server's own first pass may only come now, and take them.
+    yapp_server::mcp::activity::prune(&c.pool).await.unwrap();
     let calls = c
         .activity(&bob, id)
         .await
@@ -1698,4 +1698,27 @@ async fn a_reply_in_a_private_channel_isnt_found_with_private_channels_off(pool:
     assert!(texts(&found, "messages").is_empty());
     let found = c.call(&on, "search_messages", query).await.ok();
     assert_eq!(texts(&found, "messages"), ["wordreplyonly here"]);
+}
+
+/// A token reads as its person does, so what they're kept out of is out of its reach too
+/// (`channel_bans`), from the moment it's done.
+#[sqlx::test(migrations = "./migrations")]
+async fn a_token_loses_a_channel_its_person_is_kept_out_of(pool: PgPool) {
+    let c = Mcp::new(pool, roomy()).await;
+    let token = c.bobs_token().await;
+    let alice = c.login("alice").await;
+    let general = c.s.a_general;
+    c.say(&alice, general, "zebra").await;
+    let read = json!({ "channel": general });
+    c.call(&token, "read_channel", read.clone()).await.ok();
+    sqlx::query("INSERT INTO channel_bans (channel_id, user_id) VALUES ($1, $2)")
+        .bind(general.as_uuid())
+        .bind(c.s.bob.as_uuid())
+        .execute(&c.pool)
+        .await
+        .unwrap();
+    assert!(c.call(&token, "read_channel", read).await.not_found());
+    let zebra = json!({ "query": "zebra" });
+    let found = c.call(&token, "search_messages", zebra).await.ok();
+    assert!(texts(&found, "messages").is_empty());
 }

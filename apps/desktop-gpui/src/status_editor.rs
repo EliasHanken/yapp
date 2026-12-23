@@ -22,6 +22,7 @@ use crate::status_sentence::{self, StatusEnd};
 use crate::text_input::{Cancel, Changed, Submit, TextInput};
 use crate::theme::Theme;
 use crate::ui::button;
+use crate::ui::problem::problem;
 
 /// The editor's width.
 pub const WIDTH: f32 = 320.0;
@@ -249,20 +250,17 @@ impl Render for StatusEditor {
                         cx,
                         Self::choose_end,
                     ))
-                    .children(kept.map(|at| {
-                        status_sentence::clears_note("status-editor-clears", at, now, &t)
-                    })),
+                    .children(
+                        kept.map(|at| {
+                            status_sentence::stays_note("status-editor-stays", at, now, &t)
+                        }),
+                    ),
             )
             .when_some(self.error.clone(), |d, why| {
                 d.child(
-                    div()
-                        .id("status-editor-error")
-                        .role(Role::Alert)
-                        .aria_label(SharedString::from(why.clone()))
+                    problem(why, &t)
                         .whitespace_normal()
-                        .text_color(c.danger)
-                        .font_weight(FontWeight::MEDIUM)
-                        .child(why),
+                        .font_weight(FontWeight::MEDIUM),
                 )
             })
             .child(
@@ -465,7 +463,7 @@ mod tests {
             o.cx.update(|_, cx| o.view.read(cx).request(cx, now).map(|r| r.1))
         };
         assert_eq!(end(&mut o), Ok(Some(ends)), "a typo fixed keeps its end");
-        a11y_tree::tree(o.cx).labelled(&status_sentence::clears_line(ends, now));
+        a11y_tree::tree(o.cx).labelled(&status_sentence::stays_line(ends, now));
         click(&mut o, "status-editor-end-0");
         assert_eq!(end(&mut o), Ok(None), "Never, once picked");
     }

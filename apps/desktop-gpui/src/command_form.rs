@@ -26,6 +26,7 @@ use yapp_protocol::scheduled::{EditScheduledRequest, ScheduledMessageDto};
 use crate::composer::ComposeTarget;
 use crate::icons::{Icon, icon};
 use crate::reminders::UndoSet;
+use crate::reply_place::Goes;
 use crate::shell::Shell;
 use crate::text_input::MESSAGE_ROW;
 use crate::theme::Theme;
@@ -69,15 +70,18 @@ impl FormFor {
     }
 }
 
-/// What a composer's input shows while it's empty and no form is open.
-fn placeholder_of(target: ComposeTarget) -> &'static str {
-    match target {
-        ComposeTarget::Channel => "Message",
-        ComposeTarget::Thread => "Reply in the thread",
-    }
-}
-
 impl Shell {
+    /// What `target`'s message box shows while it's empty and no form is open.
+    pub(crate) fn placeholder_in(&self, target: ComposeTarget) -> String {
+        match target {
+            ComposeTarget::Channel => self.composer_placeholder(),
+            ComposeTarget::Thread => {
+                let is_room = |channel| self.client.room(channel).is_some();
+                crate::rooms::thread_placeholder(self.channel.is_some_and(is_room)).to_owned()
+            }
+        }
+    }
+
     /// `builtin` was used in `target`'s composer with `args` after its name: its form.
     pub(crate) fn open_command_form(
         &mut self,
@@ -214,6 +218,7 @@ impl Shell {
 
     /// Esc: back to plain text, the question kept as the text so nothing typed is lost.
     pub(crate) fn close_form(&mut self, target: ComposeTarget, cx: &mut Context<Self>) {
+        let placeholder = self.placeholder_in(target);
         let Some(composer) = self.composer_mut(target) else {
             return;
         };
@@ -228,7 +233,7 @@ impl Shell {
             .unwrap_or_else(|| form.text(0).to_owned());
         composer.input.update(cx, |input, cx| {
             input.set_list_open(false);
-            input.set_placeholder(placeholder_of(target), cx);
+            input.set_placeholder(placeholder, cx);
             input.set_text(text, cx);
         });
         self.drop_problem_in(target);
@@ -256,11 +261,10 @@ impl Shell {
             return;
         };
         let purpose = composer.form_for;
-        let thread_root = match target {
-            ComposeTarget::Thread => self.thread.as_ref().map(|t| t.root),
-            ComposeTarget::Channel => None,
-        };
-        let reply_to = composer.replying_to().map(|r| r.id);
+        let Goes {
+            reply_to,
+            thread_root,
+        } = self.goes(target);
         let client = self.client.clone();
         // What it does, answering what it made, to say so.
         let job = match purpose {
@@ -380,6 +384,7 @@ impl Shell {
 
     /// The form went out: the composer is empty again, and answers nothing.
     fn form_sent(&mut self, target: ComposeTarget, window: &mut Window, cx: &mut Context<Self>) {
+        let placeholder = self.placeholder_in(target);
         let Some(composer) = self.composer_mut(target) else {
             return;
         };
@@ -391,7 +396,7 @@ impl Shell {
         }
         composer.input.update(cx, |input, cx| {
             input.set_list_open(false);
-            input.set_placeholder(placeholder_of(target), cx);
+            input.set_placeholder(placeholder, cx);
             match stash {
                 Some(text) => input.set_text(text, cx),
                 None => input.clear(window, cx),
@@ -472,12 +477,19 @@ impl Shell {
                 .child(
                     div()
                         .flex()
+                        .flex_wrap()
                         .items_center()
                         .gap(Theme::space(1))
                         .text_size(px(t.size.caption))
                         .children(picks)
                         .child(div().flex_1())
-                        .child(div().text_color(c.muted).child(keys)),
+                        .child(
+                            div()
+                                .debug_selector(|| "form-keys".into())
+                                .min_w_0()
+                                .text_color(c.muted)
+                                .child(keys),
+                        ),
                 )
                 .into_any_element(),
         )

@@ -11,7 +11,7 @@ use yapp_domain::ChannelId;
 use super::tests::{incoming, lists, person};
 use super::{FriendAction, OFFLINE};
 use crate::a11y_tree;
-use crate::form::testing::{offline_client_with, run_jobs_until};
+use crate::form::testing::{offline_client_with, run_jobs, run_jobs_until};
 use crate::shell::{ModalKind, Shell};
 use yapp_client_core::friends::FriendState;
 use yapp_protocol::friends::FriendsResponse;
@@ -34,6 +34,7 @@ fn open(cx: &mut TestAppContext) -> Opened<'_> {
 fn open_kept(cx: &mut TestAppContext, kept: FriendsResponse) -> Opened<'_> {
     cx.update(|cx| {
         crate::form::bind_keys(cx);
+        crate::tabbing::bind_keys(cx);
         crate::text_input::bind_keys(cx);
         crate::confirm::bind_keys(cx);
         crate::ui::menu::bind_keys(cx);
@@ -58,6 +59,24 @@ fn open_page(o: &mut Opened<'_>) {
     let shell = o.shell.clone();
     o.cx.update(|window, cx| shell.update(cx, |s, cx| s.open_friends(window, cx)));
     o.cx.run_until_parked();
+}
+
+#[gpui::test]
+fn shortcuts_still_work_when_what_had_the_keys_is_gone(cx: &mut TestAppContext) {
+    let mut o = open(cx);
+    open_page(&mut o);
+    // Away without passing the keys on, as when a camera is enlarged over the composer.
+    let shell = o.shell.clone();
+    o.cx.update(|_, cx| {
+        shell.update(cx, |s, cx| {
+            s.friends = None;
+            cx.notify();
+        })
+    });
+    o.cx.run_until_parked();
+    o.cx.dispatch_action(crate::shell::ToggleSearch);
+    o.cx.run_until_parked();
+    assert!(o.cx.update(|_, cx| shell.read(cx).modal_is(ModalKind::Search)));
 }
 
 fn focused_label(cx: &mut VisualTestContext) -> Option<String> {
@@ -212,7 +231,7 @@ fn a_friends_card_says_so_and_its_more_menu_offers_remove(cx: &mut TestAppContex
     });
     o.cx.run_until_parked();
     let tree = a11y_tree::tree(o.cx);
-    assert_eq!(tree.labelled("You and Mira are friends").role, "Group");
+    assert_eq!(tree.labelled("You and Mira are friends").role, "Label");
     // More: what the card has no button for, Remove friend among it.
     o.cx.update(|window, cx| shell.update(cx, |s, cx| s.open_card_more(mira, at, window, cx)));
     o.cx.run_until_parked();
@@ -241,11 +260,11 @@ fn remove_friend_asks_first_and_sends_nothing_before_yes(cx: &mut TestAppContext
         tree.labelled("Remove Mira as a friend?").role,
         "AlertDialog"
     );
-    let _ = run_jobs_until(&o.rt, o.cx, |_| false);
+    run_jobs(&o.rt, o.cx);
     assert_eq!(toast(&mut o), None, "nothing sent");
     // No: still nothing.
     o.cx.simulate_keystrokes("escape");
-    let _ = run_jobs_until(&o.rt, o.cx, |_| false);
+    run_jobs(&o.rt, o.cx);
     assert_eq!(toast(&mut o), None);
 }
 
@@ -338,7 +357,7 @@ fn on_the_requests_page_tab_walks_each_friend_request_s_answers(cx: &mut TestApp
     });
     assert!(on_page, "the page has the keys");
     let mut seen = Vec::new();
-    for _ in 0..4 {
+    for _ in 0..3 {
         o.cx.simulate_keystrokes("tab");
         seen.push(focused_label(o.cx));
     }
@@ -349,9 +368,7 @@ fn on_the_requests_page_tab_walks_each_friend_request_s_answers(cx: &mut TestApp
             Some("Accept Ola's friend request"),
             Some("Decline Ola's friend request"),
             Some("More for Ola's request"),
-            Some("Accept Ola's friend request"),
-        ],
-        "round inside the page, never into the sidebar"
+        ]
     );
 }
 
@@ -391,7 +408,7 @@ fn mention_isnt_offered_while_a_page_covers_the_composer(cx: &mut TestAppContext
 #[gpui::test]
 fn a_friend_action_from_the_members_panel_closes_it_so_its_answer_shows(cx: &mut TestAppContext) {
     use yapp_client_core::cache::{ChannelSummary, WorkspaceView};
-    use yapp_domain::{ChannelKind, ChannelMedium, Role, Seq, WorkspaceId};
+    use yapp_domain::{ChannelKind, ChannelMedium, Role, Seq, Standing, WorkspaceId};
     let mut o = open(cx);
     let (workspace, channel) = (WorkspaceId::new(), ChannelId::new());
     let general = ChannelSummary {
@@ -413,7 +430,7 @@ fn a_friend_action_from_the_members_panel_closes_it_so_its_answer_shows(cx: &mut
             s.workspaces = vec![WorkspaceView {
                 id: workspace,
                 name: "W".into(),
-                role: Role::Member,
+                standing: Standing::before_roles(Role::Member),
                 channels: vec![general],
             }]
         })

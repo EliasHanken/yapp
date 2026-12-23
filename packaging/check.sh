@@ -10,8 +10,9 @@ say() { echo "  $*"; }
 bash -n scripts/release-macos.sh
 bash -n scripts/publish-update.sh
 bash -n scripts/check-update-env.sh
+bash -n scripts/linux-window-smoke.sh
 if command -v shellcheck >/dev/null; then
-    shellcheck -x -S warning scripts/release-macos.sh scripts/publish-update.sh scripts/check-update-env.sh packaging/check.sh
+    shellcheck -x -S warning scripts/release-macos.sh scripts/publish-update.sh scripts/check-update-env.sh scripts/linux-window-smoke.sh packaging/check.sh
     say "shellcheck: ok"
 fi
 
@@ -23,11 +24,14 @@ dev = re.search(r"<key>CFBundleIdentifier</key><string>([^<]+)<", open("scripts/
 assert dev != info["CFBundleIdentifier"], "the release and dev builds need different bundle ids"
 assert info["NSMicrophoneUsageDescription"].strip(), "the microphone's usage string"
 assert info["CFBundleShortVersionString"] == "@@VERSION@@" == info["CFBundleVersion"]
-assert "NSCameraUsageDescription" not in info, "YAPP doesn't use the camera"
+assert info["NSCameraUsageDescription"].strip(), "the camera's usage string"
+dev_app = open("scripts/dev-app.sh").read()
+for key in ("NSMicrophoneUsageDescription", "NSCameraUsageDescription"):
+    assert f"<key>{key}</key><string>{info[key]}</string>" in dev_app, f"the dev build says the same {key}"
 
 ent = plistlib.load(open("packaging/macos/YAPP.entitlements", "rb"))
-assert ent == {"com.apple.security.device.audio-input": True}, \
-    f"only the microphone's entitlement, nothing loosening the hardened runtime: {ent}"
+assert ent == {"com.apple.security.device.audio-input": True, "com.apple.security.device.camera": True}, \
+    f"only the microphone's and the camera's entitlements, nothing loosening the hardened runtime: {ent}"
 
 budget = open("packaging/size-budget.env").read()
 assert re.search(r"^YAPP_APP_BUDGET_MB=\d+$", budget, re.M), "one budget, in whole MB"
@@ -73,6 +77,18 @@ for path in ("target/dist/yapp_gpui.pdb", "target/dist/yapp-gpui.dwp"):
 action = open(".github/actions/linux-desktop-deps/action.yml").read()
 assert "Room on disk" in action and "/usr/local/lib/android" in action
 assert "uses: ./.github/actions/linux-desktop-deps" in workflow and "uses: ./.github/actions/linux-desktop-deps" in open(".github/workflows/ci.yml").read()
+
+# 0.0.2 ran on Linux without a window: both display backends stay on, and CI and the release
+# open the window, the release before it uploads the binary and the AppImage.
+manifest = open("apps/desktop-gpui/Cargo.toml").read()
+assert re.search(r"""cfg\(target_os = "linux"\)'\.dependencies\]\ngpui_platform = .*"wayland", "x11\"""", manifest), \
+    "the Linux app is built with Wayland and X11"
+smoke = "uses: ./.github/actions/linux-window-smoke"
+assert smoke in open(".github/workflows/ci.yml").read() and smoke in workflow
+linux_job = workflow.split("\n  linux:\n", 1)[1]
+assert linux_job.index(smoke) < linux_job.index("gh release upload"), "the window is checked before the upload"
+appimage = linux_job.split("- name: AppImage", 1)[1]
+assert appimage.index('linux-window-smoke.sh "$asset"') < appimage.index("gh release upload")
 
 # Updates (ADR-0018): a real release is built with our team ID and the update source and
 # keys; the update signing key never reaches the repository or CI.
@@ -120,6 +136,26 @@ assert "-setup.exe" in workflow and "gh release upload" in workflow
 PY
 say "packaging files: ok"
 
+# The AppImage starts the app, or yapp-term if asked, with the arguments as they are.
+appdir=$(mktemp -d)
+mkdir -p "$appdir/usr/bin"
+cp packaging/linux/AppRun "$appdir/AppRun"
+for bin in yapp yapp-term; do
+    printf '#!/bin/sh\necho "%s:$#:$*"\n' "$bin" > "$appdir/usr/bin/$bin"
+    chmod +x "$appdir/usr/bin/$bin"
+done
+app_run() { # expect, then arguments
+    local expect=$1 got; shift
+    got=$("$appdir/AppRun" "$@")
+    [ "$got" = "$expect" ] || { echo "AppRun $*: $got, wanted $expect" >&2; exit 1; }
+}
+app_run "yapp:0:"
+app_run "yapp:1:yapp://invite/a b" "yapp://invite/a b"
+app_run "yapp-term:0:" yapp-term
+app_run "yapp-term:3:-- tmux attach" yapp-term -- tmux attach
+rm -rf "$appdir"
+say "AppRun: ok"
+
 # The update values CI builds with: none is a warning, malformed or half fails.
 good_key=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=
 update_env_check() { # expect(ok|fail), then environment
@@ -143,6 +179,7 @@ if [ "$(uname)" = Darwin ]; then
     tmp=$(mktemp -d)
     trap 'rm -rf "$tmp"' EXIT
     cp /usr/bin/true "$tmp/yapp-gpui"
+    cp /usr/bin/true "$tmp/yapp-term"
     YAPP_RELEASE_BINARY="$tmp/yapp-gpui" YAPP_RELEASE_OUT="$tmp/ok" \
         scripts/release-macos.sh --dry-run > "$tmp/ok.log" 2>&1 \
         || { cat "$tmp/ok.log"; echo "release-macos.sh --dry-run failed" >&2; exit 1; }
@@ -150,6 +187,11 @@ if [ "$(uname)" = Darwin ]; then
         || { echo "the dry run made no DMG" >&2; exit 1; }
     grep -q '^\[dry run, not run\] xcrun notarytool submit .* --keychain-profile yapp-notary --wait$' "$tmp/ok.log" \
         || { echo "the dry run didn't show the notarytool command" >&2; exit 1; }
+    helper="$tmp/ok/YAPP.app/Contents/MacOS/yapp-term"
+    [ -x "$helper" ] || { echo "the app has no yapp-term" >&2; exit 1; }
+    codesign --verify --strict "$helper"
+    [ -z "$(codesign --display --entitlements - --xml "$helper" 2>/dev/null)" ] \
+        || { echo "yapp-term is signed with entitlements it doesn't need" >&2; exit 1; }
     # Over the budget: a sparse file is as big as it says, without using the disk.
     # shellcheck source=size-budget.env
     . packaging/size-budget.env

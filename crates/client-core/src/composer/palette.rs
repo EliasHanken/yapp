@@ -195,7 +195,13 @@ fn search(
 /// (`# general · replying to Markus`).
 pub fn context_label(place: &str, chip: Option<&Chip>, in_thread: bool) -> String {
     let what = match chip {
-        Some(Chip::Reply(message)) => Some(format!("replying to {}", message.author)),
+        Some(Chip::Reply(answer)) => {
+            let who = &answer.message.author;
+            Some(match answer.thread_root() {
+                Some(_) => format!("replying to {who} in a thread"),
+                None => format!("replying to {who}"),
+            })
+        }
         Some(Chip::Edit(_)) => Some("editing".to_owned()),
         None => in_thread.then(|| "thread".to_owned()),
     };
@@ -212,7 +218,7 @@ mod tests {
     use crate::composer::sources::{
         ATTACH, AppCommands, Builtins, EDIT_LAST, INSERT_EMOJI, REPLY_LAST, SEND_LATER,
     };
-    use crate::composer::{ChipMessage, Section};
+    use crate::composer::{Answer, ChipMessage, Section};
     use yapp_domain::MessageId;
     use yapp_protocol::interactions::CommandDto;
 
@@ -265,7 +271,11 @@ mod tests {
         palette.key(ListKey::Down, &mut Recents::default());
         palette.set_query("re", &registry, &in_channel(), &recents);
         assert_eq!(palette.query(), "re");
-        assert_eq!(labels(palette.suggestions()), ["Reply to the last message"]);
+        // Its name says it; the others only through other words people use.
+        assert_eq!(
+            labels(palette.suggestions()),
+            ["Reply to the last message", "Insert emoji"]
+        );
         assert_eq!(palette.highlighted(), Some(0));
         palette.set_query("zzz", &registry, &in_channel(), &recents);
         assert!(palette.suggestions().is_empty());
@@ -412,8 +422,17 @@ mod tests {
         };
         assert_eq!(context_label("# general", None, false), "# general");
         assert_eq!(
-            context_label("# general", Some(&Chip::Reply(markus.clone())), false),
+            context_label(
+                "# general",
+                Some(&Chip::Reply(Answer::here(markus.clone()))),
+                false
+            ),
             "# general · replying to Markus"
+        );
+        let in_thread = Answer::with_thread(markus.clone(), markus.id, true);
+        assert_eq!(
+            context_label("# general", Some(&Chip::Reply(in_thread)), false),
+            "# general · replying to Markus in a thread"
         );
         assert_eq!(
             context_label("# general", Some(&Chip::Edit(markus)), false),

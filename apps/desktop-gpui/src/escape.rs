@@ -1,8 +1,11 @@
 //! Escape, wherever focus is: it closes what's open, the topmost first, one thing per
-//! press (a question, a panel, the image viewer, the actions palette, a profile card, a menu (status, Send ▾, +, Aa), an enlarged share, an edit, quick reactions,
-//! suggestions, a command's form, a command being written, a GIF in the draft, a reply, a thread, a text selection, a highlight). Text
+//! press (someone being dragged, a question, a panel, the image viewer, the actions palette, a profile card, a menu (status, Send ▾, +, Aa), an enlarged share, an edit, quick reactions,
+//! a recording, suggestions, a command's form, a command being written, a GIF in the draft, a reply, a thread, a text selection, a highlight, a role being tried out). Text
 //! boxes see Escape first; the composer and the edit box hand it here, so it works the same
 //! from them.
+//!
+//! Escape and every other shortcut reach the shell through what has the keys. When that
+//! leaves the screen (the composer, under an enlarged camera), the shell takes them.
 
 use gpui::{Context, Window};
 
@@ -11,6 +14,8 @@ use crate::shell::Shell;
 /// What can be open, topmost first.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Layer {
+    /// Someone carried to another voice room: put back.
+    Carried,
     Confirm,
     Panel,
     /// The image viewer, over the whole app.
@@ -25,9 +30,12 @@ pub(crate) enum Layer {
     /// The composer's Aa menu.
     FormatMenu,
     CallDetails,
+    /// A share or a camera filling the main area, the messages out of sight.
     EnlargedShare,
     Edit,
     QuickReactions,
+    /// A voice message being recorded: stopped, not deleted.
+    Recording,
     Suggestions,
     /// A command's form (`/poll`): back to plain text.
     CommandForm,
@@ -35,15 +43,23 @@ pub(crate) enum Layer {
     Command,
     DraftGif,
     Reply,
+    /// The same with the chat beside it (`watch_and_talk.rs`): what's being written there
+    /// goes first.
+    EnlargedBesideChat,
     Thread,
     Selection,
     Highlight,
     /// An answer only you see, above an empty composer: the newest goes.
     AnswerCard,
+    /// Catching up on what's unread (`catch_up.rs`).
+    CatchUp,
+    /// A role being tried out: stopped, once nothing else is open.
+    TryingOut,
 }
 
 impl Layer {
-    const TOP_FIRST: [Layer; 22] = [
+    const TOP_FIRST: [Layer; 27] = [
+        Layer::Carried,
         Layer::Confirm,
         Layer::Panel,
         Layer::ImageViewer,
@@ -57,15 +73,19 @@ impl Layer {
         Layer::EnlargedShare,
         Layer::Edit,
         Layer::QuickReactions,
+        Layer::Recording,
         Layer::Suggestions,
         Layer::CommandForm,
         Layer::Command,
         Layer::DraftGif,
         Layer::Reply,
+        Layer::EnlargedBesideChat,
         Layer::Thread,
         Layer::Selection,
         Layer::Highlight,
         Layer::AnswerCard,
+        Layer::CatchUp,
+        Layer::TryingOut,
     ];
 
     /// Whether it's something the composer holds (what's being written, or about to
@@ -73,7 +93,8 @@ impl Layer {
     pub(crate) fn in_composer(self) -> bool {
         matches!(
             self,
-            Layer::Suggestions
+            Layer::Recording
+                | Layer::Suggestions
                 | Layer::CommandForm
                 | Layer::Command
                 | Layer::DraftGif
@@ -95,6 +116,39 @@ pub(crate) fn topmost_outside_composer(open: impl Fn(Layer) -> bool) -> Option<L
 }
 
 impl Shell {
+    /// Whether a dialog, a question or the image viewer covers the whole window.
+    pub(crate) fn window_covered(&self) -> bool {
+        self.has_modal() || self.confirming.is_some() || self.image_viewer.is_some()
+    }
+
+    /// Whether the open channel's messages are out of sight: behind any of those, under a
+    /// page, or with something enlarged or a thread in their place. Nothing there is read
+    /// meanwhile.
+    pub(crate) fn channel_covered(&self, cx: &gpui::App) -> bool {
+        self.window_covered()
+            || self.page_open()
+            || self.thread_covers_the_chat()
+            || self.is_open(Layer::EnlargedShare, cx)
+    }
+
+    /// Give the keys back to what had them before a share or camera was enlarged, once
+    /// none is, unless something else took them meanwhile.
+    pub(crate) fn return_keys(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // A terminal keeps them with the chat beside it, to be scrolled with.
+        let large = self.is_open(Layer::EnlargedShare, cx) || self.opened_terminal_here().is_some();
+        if self.keys_before_enlarged.is_none() || large {
+            return;
+        }
+        // A terminal has them itself; what was drawn last still has it.
+        let in_terminal =
+            (self.terminals.keys.take()).is_some_and(|around| around.contains_focused(window, cx));
+        if let Some(before) = self.keys_before_enlarged.take()
+            && (in_terminal || self.focus.is_focused(window))
+        {
+            cx.defer_in(window, move |_, window, cx| window.focus(&before, cx));
+        }
+    }
+
     /// Escape away from the composer (on a message list): close the topmost open thing
     /// that isn't the composer's, which is kept (#270). Returns whether something closed.
     pub(crate) fn escape_outside_composer(
@@ -124,6 +178,7 @@ impl Shell {
             Layer::Panel => self.close_modal(window, cx),
             Layer::ImageViewer => self.close_image_viewer(window, cx),
             Layer::Actions => self.close_actions(window, cx),
+            Layer::Carried => self.put_back(window, cx),
             Layer::ProfileCard => self.close_profile_card(window, cx),
             Layer::StatusMenu => {
                 self.status_menu.close();
@@ -133,10 +188,11 @@ impl Shell {
             Layer::AddMenu => self.close_add_menu(window, cx),
             Layer::FormatMenu => self.close_format_menu(window, cx),
             Layer::CallDetails => self.call_details.close(),
-            Layer::EnlargedShare => self.enlarged_share = None,
+            Layer::EnlargedShare | Layer::EnlargedBesideChat => self.close_large(cx),
             Layer::Edit => self.cancel_edit(window, cx),
             Layer::QuickReactions => self.reacting = None,
             Layer::Confirm => self.answered(crate::confirm::Answer::No, window, cx),
+            Layer::Recording => self.stop_voice_message(cx),
             Layer::Suggestions => {
                 let writing_in = self.writing_in();
                 if let Some(composer) = self.composer_mut(writing_in) {
@@ -155,6 +211,8 @@ impl Shell {
             Layer::AnswerCard => {
                 self.dismiss_newest_card();
             }
+            Layer::CatchUp => self.leave_catch_up(window, cx),
+            Layer::TryingOut => self.stop_trying_out(window, cx),
         }
         cx.notify();
     }
@@ -187,6 +245,7 @@ mod tests {
     #[test]
     fn the_composer_s_layers_are_what_it_holds() {
         let composer = [
+            Layer::Recording,
             Layer::Suggestions,
             Layer::CommandForm,
             Layer::Command,
@@ -202,7 +261,11 @@ mod tests {
     #[test]
     fn the_topmost_open_layer_goes_first() {
         assert_eq!(topmost(|_| false), None);
-        assert_eq!(topmost(|_| true), Some(Layer::Confirm));
+        assert_eq!(
+            topmost(|_| true),
+            Some(Layer::Carried),
+            "someone being dragged is let go before anything closes"
+        );
         let open = [Layer::Panel, Layer::Confirm];
         assert_eq!(
             topmost(|l| open.contains(&l)),
@@ -235,6 +298,12 @@ mod tests {
             topmost(|l| open.contains(&l)),
             Some(Layer::EnlargedShare),
             "an enlarged share covers the messages being edited"
+        );
+        let open = [Layer::EnlargedBesideChat, Layer::Reply];
+        assert_eq!(
+            topmost(|l| open.contains(&l)),
+            Some(Layer::Reply),
+            "the chat beside it is in sight, so what's written there goes first"
         );
     }
 

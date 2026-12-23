@@ -10,6 +10,7 @@
 //! crates/media-livekit's tests carry real shares through a real LiveKit.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
+#[path = "support/mod.rs"]
 mod support;
 
 use std::collections::HashMap;
@@ -20,15 +21,16 @@ use std::time::Duration;
 use sqlx::PgPool;
 use support::proxy::FaultProxy;
 use support::{Env, eventually};
+use tokio::sync::oneshot;
 use url::Url;
 use yapp_client_core::call::{
     AudioDeviceLists, BoxFuture, Call, CallControls, CallEnd, CallEngine, CallError, CallEvent,
-    CallEvents, CallState, Connected, DeviceKind, DeviceSelection, MeasuredStats, MediaPass,
-    Picture, PreviewSize, ScreenShare, ShareEnd, ShareError, ShareFrame, ShareFrames, SharePicking,
-    ShareSource, ShareStarted, ShareStop, ShareSupport, ShareTarget,
+    CallEvents, CallState, CaptureEnd, Connected, DeviceKind, DeviceSelection, MeasuredStats,
+    MediaPass, Picture, PreviewSize, ScreenShare, ShareError, ShareFrame, ShareFrames,
+    SharePicking, ShareSource, ShareStarted, ShareStop, ShareSupport, ShareTarget,
 };
-use yapp_client_core::{ClientConfig, ClientEvent, ClientHandle, ConnectionState};
-use yapp_domain::{ChannelId, ChannelKind, ChannelMedium, UserId};
+use yapp_client_core::{ClientConfig, ClientError, ClientEvent, ClientHandle, ConnectionState};
+use yapp_domain::{ChannelId, ChannelKind, ChannelMedium, Role, Standing, UserId};
 use yapp_protocol::http::MediaEngine;
 use yapp_protocol::share::ShareKind;
 use yapp_server::media::{Credential, MediaBackend, Occupant, Pass};
@@ -51,8 +53,19 @@ impl MediaBackend for FakeMediaServer {
         }
     }
 
-    fn occupants(&self) -> yapp_server::media::BoxFuture<'_, anyhow::Result<Vec<Occupant>>> {
+    fn occupants(
+        &self,
+    ) -> yapp_server::media::BoxFuture<'_, anyhow::Result<Vec<yapp_server::media::Present>>> {
         Box::pin(async { Ok(Vec::new()) })
+    }
+
+    fn restrict<'a>(
+        &'a self,
+        _: &'a Occupant,
+        _: &'a yapp_server::media::MaySend,
+    ) -> yapp_server::media::BoxFuture<'a, anyhow::Result<Option<yapp_server::media::Connection>>>
+    {
+        Box::pin(async { Ok(None) })
     }
 
     fn evict<'a>(
@@ -75,6 +88,8 @@ struct Placed {
     /// Where your own share is drawn, and how big, while the app shows it.
     preview: Option<(PreviewSize, ShareFrames)>,
     hung_up: bool,
+    /// The call was last told to send no sound.
+    muted: bool,
     events: Option<CallEvents>,
 }
 
@@ -89,6 +104,8 @@ struct FakeEngine {
     refuse_shares: Arc<AtomicBool>,
     cancel_shares: Arc<AtomicBool>,
     shares_show_us: Arc<AtomicBool>,
+    /// The next share to be stopped is over once this says so.
+    stopping: Arc<Mutex<Option<oneshot::Receiver<()>>>>,
 }
 
 fn fake_sources() -> Vec<ShareSource> {
@@ -145,6 +162,7 @@ impl CallEngine for FakeEngine {
                     refuse_shares: self.refuse_shares.clone(),
                     cancel_shares: self.cancel_shares.clone(),
                     shares_show_us: self.shares_show_us.clone(),
+                    stopping: self.stopping.clone(),
                 }),
                 input: Ok(()),
                 output: Ok(()),
@@ -159,6 +177,7 @@ struct FakeCall {
     refuse_shares: Arc<AtomicBool>,
     cancel_shares: Arc<AtomicBool>,
     shares_show_us: Arc<AtomicBool>,
+    stopping: Arc<Mutex<Option<oneshot::Receiver<()>>>>,
 }
 
 impl FakeCall {
@@ -168,7 +187,9 @@ impl FakeCall {
 }
 
 impl Call for FakeCall {
-    fn apply(&self, _: CallControls) {}
+    fn apply(&self, controls: CallControls) {
+        self.with(|c| c.muted = !controls.send);
+    }
 
     fn use_device(
         &self,
@@ -207,7 +228,12 @@ impl Call for FakeCall {
 
     fn stop_sharing(&self) -> BoxFuture<'static, ()> {
         self.with(|c| c.stops += 1);
-        Box::pin(async {})
+        let stopping = self.stopping.lock().unwrap().take();
+        Box::pin(async move {
+            if let Some(stopped) = stopping {
+                let _ = stopped.await;
+            }
+        })
     }
 
     fn watch(&self, identity: &str, frames: ShareFrames) {
@@ -372,6 +398,43 @@ async fn a_share_goes_into_your_call_and_others_see_it_until_you_stop(pool: PgPo
     assert_eq!(alice.call_state(), CallState::Connected, "the call goes on");
 }
 
+/// The announcement alone being refused would leave the window captured and sent, and seen
+/// by everyone once the role isn't tried out any more.
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn while_trying_out_a_role_nothing_is_captured_and_no_room_joined(pool: PgPool) {
+    let env = env(pool).await;
+    let engine = Arc::new(FakeEngine::default());
+    let alice = device(&env, env.origin(), "alice", "alice", &engine).await;
+    let lounge = voice_channel(&env, &alice).await;
+    let (ws, public) = (env.s.ws_a, ChannelKind::Public);
+    let other = alice.create_channel(ws, "balcony", public, ChannelMedium::Voice);
+    let other = other.await.unwrap();
+    join(&alice, lounge).await;
+
+    alice.try_out(ws, Standing::built_in(Role::Member));
+    let refused = alice.share_screen(WINDOW).await;
+    let why = refused.expect_err("refused").to_string();
+    assert!(why.contains("trying out"), "{why}");
+    let refused = alice.start_camera().await;
+    let why = refused.expect_err("refused").to_string();
+    assert!(why.contains("trying out"), "{why}");
+    let mut events = alice.events();
+    let refused = alice.join_voice(other).await;
+    assert!(
+        matches!(&refused, Err(ClientError::Refused(why)) if why.contains("trying out")),
+        "{refused:?}"
+    );
+    assert!(events.try_recv().is_err(), "not even for a moment");
+    engine.with(0, |c| assert!(c.shared.is_empty(), "never captured"));
+    assert_eq!(alice.screen_share(), ScreenShare::Off);
+    assert_eq!(alice.my_voice_channel(), Some(lounge));
+
+    alice.stop_trying_out();
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert_eq!(shown(&alice, lounge, env.s.alice), None, "nor later");
+    alice.share_screen(WINDOW).await.unwrap();
+}
+
 #[sqlx::test(migrations = "../../apps/server/migrations")]
 async fn a_share_that_cant_start_says_why_and_shows_nothing(pool: PgPool) {
     let env = env(pool).await;
@@ -452,7 +515,7 @@ async fn a_share_stops_when_the_window_closes(pool: PgPool) {
     alice.share_screen(WINDOW).await.unwrap();
     assert!(shows(&alice, lounge, env.s.alice, Some(ShareKind::Window)).await);
 
-    engine.report(0, CallEvent::ShareEnded(ShareEnd::SourceClosed));
+    engine.report(0, CallEvent::ShareEnded(CaptureEnd::SourceClosed));
     let closed = || async { alice.screen_share() == ScreenShare::Stopped(ShareStop::SourceClosed) };
     assert!(eventually(T, closed).await);
     engine.with(0, |c| assert_eq!(c.stops, 1, "the share is taken out"));
@@ -773,4 +836,36 @@ async fn hiding_your_own_share_is_remembered_on_this_device(pool: PgPool) {
     assert!(alice.your_share_hidden(), "remembered");
     alice.hide_your_share(false);
     assert!(!alice.your_share_hidden());
+}
+
+/// Your camera, mute and the rest of the call don't wait for a share that takes its time
+/// to stop.
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn a_share_that_stops_slowly_holds_nothing_up(pool: PgPool) {
+    let env = env(pool).await;
+    let engine = Arc::new(FakeEngine::default());
+    let alice = device(&env, env.origin(), "alice", "alice", &engine).await;
+    let lounge = voice_channel(&env, &alice).await;
+    join(&alice, lounge).await;
+    alice.share_screen(WINDOW).await.unwrap();
+
+    let (stopped, stopping) = oneshot::channel();
+    *engine.stopping.lock().unwrap() = Some(stopping);
+    let stop = tokio::spawn({
+        let alice = alice.clone();
+        async move { alice.stop_screen_share().await }
+    });
+    let is_stopping = || async { alice.screen_share() == ScreenShare::Stopping };
+    assert!(eventually(T, is_stopping).await);
+    alice.set_self_mute(true).await.unwrap();
+    // Well within the time a share is given to stop.
+    let muted = || async { engine.with(0, |c| c.muted) };
+    assert!(eventually(Duration::from_secs(1), muted).await);
+    assert_eq!(alice.screen_share(), ScreenShare::Stopping, "still at it");
+    assert_eq!(alice.share_screen(WINDOW).await, Err(ShareError::Busy));
+
+    stopped.send(()).unwrap();
+    tokio::time::timeout(T, stop).await.unwrap().unwrap();
+    assert_eq!(alice.screen_share(), ScreenShare::Stopped(ShareStop::You));
+    alice.share_screen(WINDOW).await.unwrap();
 }

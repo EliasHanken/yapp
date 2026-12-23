@@ -8,21 +8,40 @@
 //!   docs/research/screen-capture.md, sections 4 and 9.
 //! - [`TestPattern`]: generated frames, for bots and tests; nothing on screen is read.
 //!   Each carries the time it was made ([`stamp`]), to measure delay.
+//! - [`TestScreens`]: drawn screens and a window to pick from, to walk the app without
+//!   sharing anything real.
 //!
 //! Each frame sent is also offered to the app, which draws your own share from it
 //! ([`preview`]).
+//!
+//! Cameras come from a [`CameraSource`] ([`camera`]): [`cameras`] for the app (on macOS
+//! AVFoundation, [`mac_camera`]; on Windows Media Foundation, `win_camera`), with [`TestCamera`] generating frames for tests; their
+//! frames go through the camera's stage, never straight to a track.
 //!
 //! Capturing never asks the OS for permission. A source that would need a permission
 //! not given fails with [`CaptureError::NotPermitted`]; asking is the app's job, with
 //! the person there (slice 3).
 
+pub mod camera;
 #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
 pub mod desktop;
 #[cfg(target_os = "macos")]
 pub mod mac;
+#[cfg(target_os = "macos")]
+pub mod mac_camera;
+#[cfg(all(target_os = "macos", not(any(test, feature = "testing"))))]
+mod mac_microphone;
+#[cfg(target_os = "macos")]
+mod mac_still;
+pub mod microphone;
 mod pattern;
 pub(crate) mod preview;
 pub mod stamp;
+pub mod still;
+mod test_screens;
+// Its plain-data parts are tested on every platform.
+#[cfg(any(target_os = "windows", test))]
+mod win_camera;
 
 use std::fmt;
 use std::sync::Arc;
@@ -31,10 +50,23 @@ use std::time::Duration;
 
 use livekit::webrtc::prelude::{VideoBuffer, VideoFrame, VideoRotation};
 use livekit::webrtc::video_source::native::NativeVideoSource;
-use yapp_client_core::call::{ShareEnd, ShareSource, ShareSupport, ShareTarget};
+use yapp_client_core::call::{CaptureEnd, ShareSource, ShareSupport, ShareTarget};
 
+pub use camera::{CameraIn, CameraInfo, CameraPermission, CameraSource, TestCamera};
 pub use pattern::TestPattern;
 pub(crate) use preview::Preview;
+pub use test_screens::TestScreens;
+
+/// Whether this app may use the camera or the microphone, as the OS says without asking.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Permission {
+    Granted,
+    /// Not asked yet (macOS): [`CameraSource::ask`] and [`microphone::ask`] do, from the
+    /// person's click only.
+    NotAsked,
+    /// Refused, in the system's settings.
+    Denied,
+}
 
 /// A picture's size in pixels.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -152,7 +184,7 @@ pub enum CaptureError {
 pub struct FrameOut {
     source: NativeVideoSource,
     size: FrameSize,
-    ended: Arc<dyn Fn(ShareEnd) + Send + Sync>,
+    ended: Arc<dyn Fn(CaptureEnd) + Send + Sync>,
     said_ended: Arc<AtomicBool>,
     preview: Preview,
 }
@@ -163,7 +195,7 @@ impl FrameOut {
     pub fn new(
         source: NativeVideoSource,
         size: FrameSize,
-        ended: impl Fn(ShareEnd) + Send + Sync + 'static,
+        ended: impl Fn(CaptureEnd) + Send + Sync + 'static,
     ) -> Self {
         FrameOut {
             source,
@@ -199,7 +231,7 @@ impl FrameOut {
     }
 
     /// Capture stopped by itself. Said once, however often called.
-    pub fn ended(&self, why: ShareEnd) {
+    pub fn ended(&self, why: CaptureEnd) {
         if !self.said_ended.swap(true, Ordering::SeqCst) {
             (self.ended)(why);
         }
@@ -260,6 +292,17 @@ pub fn platform() -> Arc<dyn ScreenSource> {
     return Arc::new(desktop::DesktopCapture);
     #[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux")))]
     return Arc::new(Unsupported);
+}
+
+/// This platform's cameras, for the app; `None` where camera capture isn't built yet
+/// (Linux: slice 9).
+pub fn cameras() -> Option<Arc<dyn CameraSource>> {
+    #[cfg(target_os = "macos")]
+    return Some(Arc::new(mac_camera::MacCamera));
+    #[cfg(target_os = "windows")]
+    return Some(Arc::new(win_camera::WindowsCamera));
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    return None;
 }
 
 /// Somewhere sharing isn't built.

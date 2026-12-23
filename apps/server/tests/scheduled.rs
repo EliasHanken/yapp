@@ -8,6 +8,7 @@
 
 #[path = "support/peace.rs"]
 mod peace;
+#[path = "support/mod.rs"]
 mod support;
 
 use std::time::Duration;
@@ -24,6 +25,7 @@ use yapp_protocol::gateway::ServerFrame;
 use yapp_protocol::http::{HistoryResponse, MessageDto};
 use yapp_protocol::scheduled::{ScheduledListResponse, ScheduledMessageDto};
 use yapp_server::app::{AppState, Config, spawn};
+use yapp_server::testing::server_pool;
 
 const QUIET: Duration = Duration::from_millis(300);
 
@@ -501,7 +503,7 @@ async fn a_message_due_while_the_server_was_down_goes_out_once_it_is_back(pool: 
     tokio::time::sleep(Duration::from_millis(600)).await;
 
     let srv = spawn(
-        AppState::with_config(pool.clone(), quick()),
+        AppState::with_config(server_pool(&pool), quick()),
         "127.0.0.1:0".parse().unwrap(),
     )
     .await

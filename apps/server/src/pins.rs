@@ -4,14 +4,15 @@
 //! read the channel sees the list.
 
 use sqlx::{PgConnection, PgPool};
-use yapp_domain::{ChannelId, MessageId, UserId};
+use yapp_domain::{ChannelId, MessageId, Power, UserId, WorkspaceId};
 use yapp_protocol::http::MessageDto;
 
 use crate::authz;
 use crate::blocks;
+use crate::db;
 use crate::error::AppError;
 use crate::messaging::{MessageRow, select_messages};
-use crate::workspaces;
+use crate::standing;
 
 /// How many messages one channel may have pinned.
 pub const MAX_PER_CHANNEL: usize = 50;
@@ -39,12 +40,9 @@ async fn check_may_pin(
         }
         return Ok(());
     };
-    let role = workspaces::role_of(conn, user, yapp_domain::WorkspaceId::from_uuid(ws)).await?;
-    if role.is_some_and(|r| r.manages_channels()) {
-        Ok(())
-    } else {
-        Err(AppError::Forbidden)
-    }
+    let workspace = WorkspaceId::from_uuid(ws);
+    standing::ensure_may(conn, user, workspace, Power::ManageChannels).await?;
+    Ok(())
 }
 
 /// Pin (`on`) or unpin `message` in `channel`. Both are idempotent. A message not in
@@ -79,10 +77,9 @@ pub async fn set(
         return Err(AppError::NotFound);
     }
     // One pin at a time per channel, so the limit holds under concurrent pins.
-    sqlx::query("SELECT 1 FROM channels WHERE id = $1 FOR UPDATE")
-        .bind(channel.as_uuid())
-        .execute(&mut *tx)
-        .await?;
+    if !db::lock_channel(&mut tx, channel).await? {
+        return Err(AppError::NotFound);
+    }
     let held: i64 = sqlx::query_scalar(
         "SELECT count(*) FROM pins p JOIN messages m ON m.id = p.message_id \
          WHERE p.channel_id = $1 AND m.deleted_at IS NULL",

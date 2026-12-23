@@ -6,8 +6,8 @@
 //! docs/design/hover.md.
 
 use gpui::{
-    Anchor, App, ClipboardItem, Context, InteractiveElement, IntoElement, KeyBinding, MouseButton,
-    MouseDownEvent, ParentElement as _, Pixels, Point, SharedString,
+    Anchor, App, ClipboardItem, Context, Div, InteractiveElement, IntoElement, KeyBinding,
+    MouseButton, MouseDownEvent, ParentElement as _, Pixels, Point, SharedString, Stateful,
     StatefulInteractiveElement as _, Styled as _, Window, actions, div, point,
     prelude::FluentBuilder as _, px,
 };
@@ -71,7 +71,7 @@ impl Shell {
 
     /// Where row menus float (More, and its Remind me page): at the pointer after a
     /// right-click, else under the More button, right edges lined up.
-    pub(crate) fn place_row_menu(&self, built: impl IntoElement) -> gpui::Div {
+    pub(crate) fn place_row_menu(&self, built: Stateful<Div>) -> gpui::Div {
         let at = self.row_menu.and_then(|m| m.at);
         let (anchor, offset) = match at {
             Some(_) => (Anchor::TopLeft, point(px(0.0), px(0.0))),
@@ -221,6 +221,7 @@ impl Shell {
         match action {
             MoreAction::MarkUnread => self.mark_unread_from(row, cx),
             MoreAction::Edit => self.start_edit(pane, row, window, cx),
+            MoreAction::OnlyLinks => self.show_only_links(row, cx),
             MoreAction::CopyText => {
                 cx.write_to_clipboard(ClipboardItem::new_string(row.body.clone()))
             }
@@ -299,7 +300,7 @@ impl Shell {
             .border_color(c.line)
             .bg(c.panel)
             .shadow_sm()
-            .children(tools.into_iter().map(|tool| {
+            .children(tools.into_iter().filter(|t| model::on_bar(*t)).map(|tool| {
                 let (glyph, label) = tool.look();
                 let row = row.clone();
                 IconButton::new(
@@ -413,6 +414,9 @@ fn more_item(action: MoreAction, reminder: Option<&str>) -> MenuItem<MoreAction>
         MoreAction::CopyText => MenuItem::new(action, "Copy text").icon(Icon::Copy),
         MoreAction::CopyLink => MenuItem::new(action, "Copy link to the message").icon(Icon::Link),
         MoreAction::Edit => MenuItem::new(action, "Edit").icon(Icon::Edit),
+        MoreAction::OnlyLinks => MenuItem::new(action, "Show only the link")
+            .icon(Icon::StopWatching)
+            .detail("Takes the card off for everyone"),
         MoreAction::Delete => MenuItem::new(action, "Delete")
             .icon(Icon::Delete)
             .shortcut(model::DELETE_KEY)

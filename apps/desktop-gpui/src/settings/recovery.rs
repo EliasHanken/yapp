@@ -4,7 +4,7 @@
 //! the app quits first, the old ones keep working.
 
 use gpui::{
-    AppContext as _, Context, Entity, FontWeight, IntoElement, ParentElement as _,
+    AppContext as _, Context, Entity, IntoElement, ParentElement as _,
     StatefulInteractiveElement as _, Styled as _, Subscription, Window, div,
     prelude::FluentBuilder as _,
 };
@@ -18,6 +18,7 @@ use crate::shell::input_colors;
 use crate::text_input::TextInput;
 use crate::theme::Theme;
 use crate::ui::button;
+use crate::ui::problem::outcome;
 
 pub(super) struct RecoveryCodesState {
     /// Codes left; `None` from a server that makes none.
@@ -54,6 +55,19 @@ fn codes_done_note(done: CodesDone) -> Result<String, String> {
     }
 }
 
+/// What changing the password says: that new codes are needed, if none work now (the
+/// change ends the old ones, on a server that does).
+pub(super) fn password_changed_note(codes_needed: Option<bool>) -> String {
+    let changed = "Password changed. Your other devices were signed out.";
+    match codes_needed {
+        Some(true) => format!(
+            "{changed} Recovery codes you saved before no longer work: make new ones below, \
+             or you'd have no way back in if you forget this password."
+        ),
+        _ => changed.to_owned(),
+    }
+}
+
 /// Whether the account has no saved recovery codes: Settings › Account gets a quiet dot
 /// (after the one time the app asked, `codes_step`).
 pub(super) fn needs_codes(left: &Remote<Option<u8>>) -> bool {
@@ -77,6 +91,20 @@ impl SettingsPanel {
                 cx.notify();
             });
         }));
+    }
+
+    /// The password changed: count the codes again, and drop new ones still shown, which
+    /// ended unsaved with the old.
+    pub(super) fn password_changed_codes(
+        &mut self,
+        codes_needed: Option<bool>,
+        cx: &mut Context<Self>,
+    ) {
+        if codes_needed == Some(true) {
+            self.recovery.sheet = None;
+            self.recovery.note = None;
+        }
+        self.load_codes_left(cx);
     }
 
     pub(super) fn make_new_codes(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -149,13 +177,7 @@ impl SettingsPanel {
                 format!("{n} left. Each sets a new password once, if you forget yours.")
             }
         };
-        let note = state.note.clone().map(|r| match r {
-            Ok(msg) => div().text_color(c.muted).child(msg),
-            Err(e) => div()
-                .text_color(c.danger)
-                .font_weight(FontWeight::MEDIUM)
-                .child(e),
-        });
+        let note = state.note.clone().map(|r| outcome(r, &t));
         let offered = matches!(state.left, Remote::Loaded(Some(_)));
         let label = if state.busy {
             "Making…"
@@ -179,6 +201,16 @@ impl SettingsPanel {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn changing_the_password_says_when_new_codes_are_needed() {
+        let note = password_changed_note(Some(true));
+        assert!(note.contains("no longer work") && note.contains("make new ones"));
+        // Codes that still work (an older server), or a server that didn't say.
+        for unknown in [Some(false), None] {
+            assert!(!password_changed_note(unknown).contains("codes"));
+        }
+    }
 
     #[test]
     fn the_account_tab_has_a_dot_while_no_codes_are_saved() {

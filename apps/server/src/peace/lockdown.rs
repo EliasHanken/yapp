@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 
 use sqlx::{PgConnection, PgPool};
 use time::OffsetDateTime;
-use yapp_domain::{Power, Role, UserId, WorkspaceId};
+use yapp_domain::{Power, UserId, WorkspaceId};
 use yapp_protocol::gateway::ServerFrame;
 use yapp_protocol::http::AuditAction;
 use yapp_protocol::peace::{LockdownDto, MAX_PEACE_REASON_CHARS};
@@ -17,7 +17,8 @@ use yapp_protocol::peace::{LockdownDto, MAX_PEACE_REASON_CHARS};
 use crate::app::AppState;
 use crate::error::AppError;
 use crate::hub::Audience;
-use crate::moderation::{ensure_may_moderate, record};
+use crate::moderation::record;
+use crate::standing;
 
 /// The lockdown of `workspace`, if one is going on.
 pub async fn current(
@@ -47,7 +48,7 @@ pub(super) async fn start(
         )));
     }
     let mut tx = pool.begin().await?;
-    ensure_may_moderate(&mut tx, actor, workspace, Power::Lockdown).await?;
+    standing::ensure_may(&mut tx, actor, workspace, Power::Lockdown).await?;
     let since: Option<OffsetDateTime> = sqlx::query_scalar(
         "INSERT INTO workspace_lockdowns (workspace_id, started_by, reason) VALUES ($1, $2, $3) \
          ON CONFLICT (workspace_id) DO NOTHING RETURNING started_at",
@@ -83,7 +84,7 @@ pub(super) async fn lift(
     workspace: WorkspaceId,
 ) -> Result<(), AppError> {
     let mut tx = pool.begin().await?;
-    ensure_may_moderate(&mut tx, actor, workspace, Power::Lockdown).await?;
+    standing::ensure_may(&mut tx, actor, workspace, Power::Lockdown).await?;
     let lifted = sqlx::query("DELETE FROM workspace_lockdowns WHERE workspace_id = $1")
         .bind(workspace.as_uuid())
         .execute(&mut *tx)
@@ -107,7 +108,7 @@ pub(super) async fn lift(
 }
 
 /// Tell everyone in `workspace` (on `moderation.v1`) that its lockdown started or was
-/// lifted.
+/// lifted; and hold those it makes read-only to that in the calls they're in.
 pub(super) async fn announce(
     state: &AppState,
     workspace: WorkspaceId,
@@ -115,14 +116,21 @@ pub(super) async fn announce(
 ) -> Result<(), AppError> {
     let mut conn = state.pool.acquire().await?;
     let members = crate::workspaces::member_ids(&mut conn, workspace).await?;
+    let lifted = lockdown.is_none();
     let frame = ServerFrame::WorkspaceLockdown {
         workspace_id: workspace,
         lockdown,
     };
-    for member in members {
+    drop(conn);
+    for member in &members {
         state
             .hub
-            .send_to_user_as(member, &frame, Audience::Moderation);
+            .send_to_user_as(*member, &frame, Audience::Moderation);
+    }
+    if lifted {
+        crate::voice::give_back(state, &members).await;
+    } else {
+        crate::voice::recheck(state, &members).await;
     }
     Ok(())
 }
@@ -185,21 +193,15 @@ async fn suggest(state: &AppState, workspace: WorkspaceId) -> Result<(), AppErro
     {
         return Ok(());
     }
-    let roles: Vec<(uuid::Uuid, String)> =
-        sqlx::query_as("SELECT user_id, role FROM memberships WHERE workspace_id = $1")
-            .bind(workspace.as_uuid())
-            .fetch_all(&state.pool)
-            .await?;
+    let holders = standing::holders(&state.pool, workspace, Power::Lockdown).await?;
     let frame = ServerFrame::SuggestLockdown {
         workspace_id: workspace,
         joins: u32::try_from(recent).unwrap_or(u32::MAX),
     };
-    for (user, role) in roles {
-        if Role::parse(&role).is_some_and(|r| r.may(Power::Lockdown)) {
-            state
-                .hub
-                .send_to_user_as(UserId::from_uuid(user), &frame, Audience::Moderation);
-        }
+    for (user, _) in holders {
+        state
+            .hub
+            .send_to_user_as(user, &frame, Audience::Moderation);
     }
     Ok(())
 }

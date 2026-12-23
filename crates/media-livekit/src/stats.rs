@@ -16,13 +16,13 @@
 //! to consent checks, RTCP round trips, packets received), and rates need a sample
 //! before.
 
-mod share;
+pub(crate) mod share;
 
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
 use livekit::webrtc::stats::RtcStats;
-use yapp_client_core::call::{CallPath, MeasuredPerson, MeasuredStats, Reception};
+use yapp_client_core::call::{CallPath, MeasuredPerson, MeasuredShare, MeasuredStats, Reception};
 
 /// Totals from the last sample, which the next one's rates are taken against.
 #[derive(Debug, Clone, Default)]
@@ -33,6 +33,8 @@ pub(crate) struct Totals {
     /// Each audio stream heard, by SSRC.
     heard: HashMap<u32, Heard>,
     video: share::VideoTotals,
+    /// Others' cameras received.
+    cameras: share::VideoTotals,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -48,6 +50,36 @@ struct Heard {
 }
 
 /// One sample from each peer connection's stats (`lists`, publisher first), with
+/// Others' cameras received, measured as shares are, with `owners` naming who sends
+/// each camera track (by its id); and their totals, kept in `totals` for the next.
+/// Call before [`measure`], with the same `before`.
+pub(crate) fn cameras(
+    lists: &[&[RtcStats]],
+    owners: &HashMap<String, String>,
+    before: &Totals,
+    now: Instant,
+) -> (Vec<MeasuredShare>, share::VideoTotals) {
+    let elapsed = before
+        .at
+        .map(|at| now.saturating_duration_since(at))
+        .filter(|e| !e.is_zero());
+    // Inbound only: what you send is no camera of others'.
+    let inbound: Vec<&RtcStats> = lists
+        .iter()
+        .flat_map(|list| list.iter())
+        .filter(|s| matches!(s, RtcStats::InboundRtp(_)))
+        .collect();
+    let (_, cameras, totals) = share::measure(&inbound, owners, &before.cameras, elapsed);
+    (cameras, totals)
+}
+
+impl Totals {
+    /// Others' cameras' totals, from [`cameras`].
+    pub(crate) fn set_cameras(&mut self, cameras: share::VideoTotals) {
+        self.cameras = cameras;
+    }
+}
+
 /// `owners` naming who sends each remote track, audio or video (by its id). Returns the numbers and the
 /// totals for the next sample.
 pub(crate) fn measure(
@@ -118,6 +150,8 @@ pub(crate) fn measure(
         people,
         share_sent,
         shares,
+        // Measured apart ([`cameras`]).
+        cameras: Vec::new(),
     };
     (measured, totals)
 }

@@ -6,35 +6,62 @@
 //! The window opens centered on the main display, or on the one `YAPP_DISPLAY` names
 //! (for development: a spare screen to test on); the displays are logged at start.
 
-use gpui::{App, Bounds, DisplayId, Pixels, Size, Window};
+use gpui::{AnyWindowHandle, App, Bounds, DisplayId, Global, Pixels, Size, Window};
 
-/// Set up what closing `window`, the app's only window, does on this platform.
+/// Set each time the app goes where nobody sees it, and says why: observe it for what
+/// must not go on unseen (your camera, your terminal).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum PutAway {
+    /// Closing the window hid the app.
+    WindowClosed,
+    /// The screen locked (`screen_lock.rs` hears of this and what's below).
+    ScreenLocked,
+    /// The computer is going to sleep, or its screens did. With no password asked for
+    /// afterwards, no lock comes with it.
+    Asleep,
+    /// Another user's session took the screen, or a remote one was disconnected.
+    SwitchedUser,
+}
+
+impl Global for PutAway {}
+
+/// The window with the app in it. Quick capture's come and go beside it.
+struct MainWindow(AnyWindowHandle);
+
+impl Global for MainWindow {}
+
+/// Set up what closing `window`, the app's main window, does on this platform.
 pub fn manage(window: &Window, cx: &mut App) {
+    cx.set_global(MainWindow(window.window_handle()));
     if cfg!(target_os = "macos") {
         hide_on_close(window, cx, |cx| cx.hide());
     } else {
-        cx.on_window_closed(|cx, _| {
-            if cx.windows().is_empty() {
-                cx.quit();
-            }
-        })
-        .detach();
+        quit_on_close(window, cx);
     }
 }
 
-/// Closing `window` hides the app (by `hide`) and keeps the window.
+/// Closing `window` quits, which may ask first.
+pub(crate) fn quit_on_close(window: &Window, cx: &App) {
+    window.on_window_should_close(cx, |_, cx| {
+        crate::quitting::quit(cx);
+        false
+    });
+}
+
+/// Closing `window` says so ([`PutAway`]), hides the app (by `hide`) and keeps the window.
 pub(crate) fn hide_on_close(window: &Window, cx: &App, hide: impl Fn(&mut App) + 'static) {
     window.on_window_should_close(cx, move |_, cx| {
+        cx.set_global(PutAway::WindowClosed);
         hide(cx);
         false
     });
 }
 
-/// The Dock icon was clicked with no window showing (say, all minimized): show them.
-/// Registered with the application at start.
+/// The Dock icon was clicked with no window showing (say, it's minimized): show the main
+/// one. Registered with the application at start.
 pub fn bring_back(cx: &mut App) {
-    for handle in cx.windows() {
-        let _ = handle.update(cx, |_, window, _| window.activate_window());
+    if let Some(&MainWindow(main)) = cx.try_global::<MainWindow>() {
+        let _ = main.update(cx, |_, window, _| window.activate_window());
     }
     cx.activate(true);
 }
@@ -49,6 +76,22 @@ pub fn placement(size: Size<Pixels>, cx: &App) -> (Option<DisplayId>, Bounds<Pix
     let wanted = std::env::var("YAPP_DISPLAY").ok();
     let id = chosen_display(wanted.as_deref(), displays.len()).map(|i| displays[i].id());
     (id, Bounds::centered(id, size, cx))
+}
+
+/// Whether there is a display to open a window on. Linux without one starts headless,
+/// where windows "open" and draw nothing.
+pub fn display_found(cx: &App) -> Result<(), String> {
+    if cx.compositor_name() == "headless" {
+        return Err("no display: neither WAYLAND_DISPLAY nor DISPLAY is set".into());
+    }
+    Ok(())
+}
+
+/// The app can't show its window: say why and end, rather than run on unseen (and take
+/// over every later start of the app).
+pub fn no_window(why: &str) -> ! {
+    eprintln!("yapp-gpui: can't open a window: {why}");
+    std::process::exit(1);
 }
 
 /// The display `YAPP_DISPLAY` asks for: `value` is 1 for the first of `count`
@@ -81,9 +124,18 @@ mod tests {
         let cx = cx.add_empty_window();
         let hidden = Rc::new(Cell::new(false));
         let flag = hidden.clone();
-        cx.update(|window, cx| hide_on_close(window, cx, move |_| flag.set(true)));
+        let told = Rc::new(Cell::new(0));
+        let count = told.clone();
+        cx.update(|window, cx| {
+            hide_on_close(window, cx, move |_| flag.set(true));
+            cx.observe_global::<PutAway>(move |_| count.set(count.get() + 1))
+                .detach();
+        });
 
         assert!(!cx.simulate_close(), "the window stays");
         assert!(hidden.get(), "the app is hidden");
+        assert_eq!(told.get(), 1, "whoever must know was told");
+        cx.simulate_close();
+        assert_eq!(told.get(), 2, "every time");
     }
 }

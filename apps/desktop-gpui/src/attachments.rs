@@ -10,15 +10,16 @@ use gpui::{
     StatefulInteractiveElement as _, Styled as _, StyledImage as _, div, img,
     prelude::FluentBuilder as _, px,
 };
-use yapp_client_core::cache::Timeline;
+use yapp_client_core::cache::{MessageView, Timeline};
 use yapp_client_core::composer::{Attached, Attachment};
 use yapp_client_core::error::ClientError;
 use yapp_client_core::{UploadKind, size_text};
-use yapp_domain::MAX_ATTACHMENTS_PER_MESSAGE;
+use yapp_domain::{MAX_ATTACHMENTS_PER_MESSAGE, Tone, file_name_on_disk};
 use yapp_protocol::http::AttachmentDto;
 
 use crate::composer::ComposeTarget;
 use crate::errors;
+use crate::gif_play;
 use crate::icons::{Icon, icon};
 use crate::shell::Shell;
 use crate::text_input::PastedFile;
@@ -428,8 +429,8 @@ impl Shell {
         let dir = dirs::download_dir()
             .or_else(dirs::home_dir)
             .unwrap_or_else(|| PathBuf::from("."));
-        let target = cx.prompt_for_new_path(&dir, Some(&file.name));
-        let suggested = file.name.to_string();
+        let suggested = file_name_on_disk(&file.name);
+        let target = cx.prompt_for_new_path(&dir, Some(&suggested));
         let client = self.client.clone();
         let rt = self.rt.clone();
         cx.spawn(async move |this, cx| {
@@ -444,11 +445,7 @@ impl Shell {
             } else {
                 dest
             };
-            let job = rt.spawn(async move {
-                let src = client.attachment_file(&file).await?;
-                tokio::fs::copy(&src, &dest).await?;
-                Ok::<_, ClientError>(())
-            });
+            let job = rt.spawn(async move { client.save_attachment(&file, dest).await });
             let result = job.await;
             let _ = this.update(cx, |s, cx| {
                 match result {
@@ -463,16 +460,21 @@ impl Shell {
     }
 
     /// A message's files: images inline at their fitted size (click opens them in the
-    /// image viewer, `image_viewer.rs`), other files as a name, size and "Save…".
+    /// image viewer, `image_viewer.rs`), voice messages to play (`voice_message/`), other
+    /// files as a name, size and "Save…".
     pub(crate) fn render_attachments(
         &mut self,
-        files: &[AttachmentDto],
+        row: &MessageView,
+        pane: ComposeTarget,
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
         let t = self.theme;
-        let items: Vec<AnyElement> = files
-            .iter()
-            .map(|f| self.render_attachment(f, &t, cx))
+        let items: Vec<AnyElement> = (row.attachments.iter())
+            .map(|f| {
+                f.voice
+                    .and_then(|voice| self.render_voice_message(row, pane, f, voice, cx))
+                    .unwrap_or_else(|| self.render_attachment(f, &t, cx))
+            })
             .collect();
         div()
             .flex()
@@ -612,21 +614,32 @@ impl Shell {
         let opened = file.clone();
         match (self.local_file(file, cx), self.local_files.get(&id)) {
             // Clickable frames are buttons, so assistive technology can find and press them.
-            (Some(path), _) => frame
-                .role(Role::Button)
-                .aria_label(format!("Open {}", file.name))
-                .on_click(cx.listener(move |this, _, window, cx| {
-                    // The row under it would take the keys back for the list.
-                    cx.stop_propagation();
-                    this.open_image_viewer(opened.clone(), window, cx)
-                }))
-                // An id lets an animated image play (GPUI keeps its frame there).
-                .child(
-                    img(path)
-                        .id(SharedString::from(format!("att-img-{id}")))
-                        .size_full(),
-                )
-                .into_any_element(),
+            (Some(path), _) => {
+                let (picture, play) = match gif_play::may_move(&file.content_type) {
+                    true if file.sticker => (self.render_sticker(file, path), None),
+                    true => {
+                        let source = gif_play::Source::File(path);
+                        self.render_picture(gif_play::Which::File(id), source, &file.name, cx)
+                    }
+                    false => (img(path).size_full().into_any_element(), None),
+                };
+                let frame = frame
+                    .role(Role::Button)
+                    .aria_label(format!("Open {}", file.name))
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        // The row under it would take the keys back for the list.
+                        cx.stop_propagation();
+                        this.open_image_viewer(opened.clone(), window, cx)
+                    }))
+                    .child(picture);
+                // Beside the frame, not in it: a button in a button can't be told apart.
+                div()
+                    .relative()
+                    .w(px(w))
+                    .child(frame)
+                    .children(play)
+                    .into_any_element()
+            }
             (None, Some(LocalFile::Failed)) => frame
                 .role(Role::Button)
                 .aria_label(format!("Couldn't load {}. Try again", file.name))
@@ -642,6 +655,18 @@ impl Shell {
                 }))
                 .into_any_element(),
             (None, _) => frame.into_any_element(),
+        }
+    }
+
+    /// A sticker, moving if it does, but not in Focus.
+    fn render_sticker(&self, file: &AttachmentDto, path: PathBuf) -> AnyElement {
+        let sticker = img(path).size_full();
+        match self.tone_here() {
+            Tone::Focus => sticker.into_any_element(),
+            // An id lets it move (GPUI keeps its frame there).
+            _ => sticker
+                .id(SharedString::from(format!("sticker-{}", file.id)))
+                .into_any_element(),
         }
     }
 

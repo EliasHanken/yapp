@@ -3,6 +3,7 @@
 //! reaches an app that doesn't name the feature.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
+#[path = "support/mod.rs"]
 mod support;
 
 use std::time::Duration;
@@ -206,6 +207,10 @@ async fn extras_that_dont_fit_are_refused_with_a_reason(pool: PgPool) {
             json!({ "status_text": "late", "status_clear_at": rfc3339(soon(-60)) }),
             "future",
         ),
+        (
+            json!({ "status_text": "late", "status_clear_at": "9999-12-31T23:59:00-01:00" }),
+            "status_clear_at",
+        ),
         (json!({ "status_clear_at": rfc3339(soon(60)) }), "no status"),
         (json!({ "local_time": true }), "utc_offset_minutes"),
         (
@@ -275,10 +280,10 @@ async fn a_status_past_its_end_is_never_sent_and_the_sweep_clears_it(pool: PgPoo
     let seen = statuses.iter().find(|e| e.user_id == c.s.alice).unwrap();
     assert_eq!(seen.status_text, None, "not in a snapshot either");
 
-    let swept = yapp_server::profile_extras::sweep(c.srv.state(), OffsetDateTime::now_utc())
+    // Not how many it took: the server's own first pass may only come now, and take them.
+    yapp_server::profile_extras::sweep(c.srv.state(), OffsetDateTime::now_utc())
         .await
         .unwrap();
-    assert_eq!(swept, 1);
     let left: Option<String> = sqlx::query_scalar("SELECT status_text FROM users WHERE id = $1")
         .bind(c.s.alice.as_uuid())
         .fetch_one(&c.pool)

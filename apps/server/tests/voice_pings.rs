@@ -6,6 +6,7 @@
 //! stop going out once their reporter goes quiet.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
+#[path = "support/mod.rs"]
 mod support;
 
 use std::time::Duration;
@@ -508,6 +509,11 @@ fn a_batch_that_went_out_lets_the_next_report_start_another() {
         wants_dm_requests: false,
         wants_voice_pings: true,
         wants_friends: false,
+        wants_direct_calls: false,
+        wants_inbox: false,
+        wants_voice_host: false,
+        wants_terminals: false,
+        wants_passkeys: false,
     });
     hub.join_voice(user, session, room, false, false).unwrap();
     let max_age = Duration::from_secs(15);

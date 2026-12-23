@@ -4,6 +4,7 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::Tone;
 use crate::model::ChannelMedium;
 
 /// Which template a workspace is made from. Apps send it only to servers with
@@ -45,6 +46,11 @@ pub struct Template {
     pub channels: &'static [TemplateChannel],
     /// Starter rules ([`crate::Rules`]); empty is none.
     pub rules: &'static str,
+    /// Every member may move people between voice rooms, not only moderators and up
+    /// (`voice.host.v1`); the workspace can change it.
+    pub everyone_moves: bool,
+    /// How lively it starts (`tone.v1`); the workspace can change it.
+    pub tone: Tone,
 }
 
 const fn text(name: &'static str, topic: &'static str) -> TemplateChannel {
@@ -88,6 +94,8 @@ const BLANK: Template = Template {
     summary: "Just #general, to shape as you go",
     channels: &[text("general", "")],
     rules: "",
+    everyone_moves: false,
+    tone: Tone::Mixed,
 };
 
 const FRIENDS: Template = Template {
@@ -101,6 +109,8 @@ const FRIENDS: Template = Template {
         voice("hangout"),
     ],
     rules: "",
+    everyone_moves: true,
+    tone: Tone::Play,
 };
 
 const GAMING: Template = Template {
@@ -122,6 +132,8 @@ const GAMING: Template = Template {
             No harassment, hate or slurs.\n\
             No cheats, exploits for sale, or spam.\n\
             Moderators have the last word.",
+    everyone_moves: true,
+    tone: Tone::Play,
 };
 
 const STUDY: Template = Template {
@@ -139,6 +151,8 @@ const STUDY: Template = Template {
             Help people understand; don't do their graded work for them.\n\
             Share notes you're allowed to share, and say where they're from.\n\
             Moderators have the last word.",
+    everyone_moves: false,
+    tone: Tone::Mixed,
 };
 
 const OPEN_SOURCE: Template = Template {
@@ -163,6 +177,8 @@ const OPEN_SOURCE: Template = Template {
             No harassment, hate or spam.\n\
             Bugs and features go to the issue tracker; here is for talking.\n\
             Moderators have the last word.",
+    everyone_moves: false,
+    tone: Tone::Mixed,
 };
 
 impl WorkspaceTemplate {

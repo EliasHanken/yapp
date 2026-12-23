@@ -49,7 +49,7 @@ mod mac {
     };
     use objc2_core_foundation::{CGPoint, CGRect, CGSize};
     use objc2_foundation::{NSDate, NSRunLoop, NSString};
-    use yapp_client_core::call::{ShareEnd, ShareTarget};
+    use yapp_client_core::call::{CaptureEnd, ShareTarget};
     use yapp_media_livekit::capture::mac::ScreenCaptureKit;
     use yapp_media_livekit::capture::{FrameOut, ScreenSource};
 
@@ -211,7 +211,7 @@ mod mac {
                 .await
                 .expect("closing the window ends the capture within 5 s");
             eprintln!("capture_mac: closing the window ended it: {why:?}");
-            assert_eq!(why, Some(ShareEnd::SourceClosed));
+            assert_eq!(why, Some(CaptureEnd::SourceClosed));
             drop(capture);
         });
     }

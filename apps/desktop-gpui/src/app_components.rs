@@ -1,8 +1,8 @@
-//! What apps add to the channel (M3 slice 5): the buttons and the select on a bot's
-//! message, which send what you pick to its bot and show while it answers or that it
-//! didn't; and the bot's answers only you see, above the composer until dismissed or a minute
-//! has passed. All
-//! drawn by us from plain values the server checked: labels are text, nothing more.
+//! What apps add to the channel (M3 slice 5): the card, the buttons and the select on a
+//! bot's message, the last two of which send what you pick to its bot and show while it
+//! answers or that it didn't; and the bot's answers only you see, above the composer until
+//! dismissed or a minute has passed. All drawn by us from plain values the server checked:
+//! labels are text, nothing more.
 
 use std::time::Duration;
 
@@ -15,12 +15,18 @@ use yapp_client_core::cache::MessageView;
 use yapp_client_core::interactions::{InteractionState, InteractionTarget};
 use yapp_domain::{ChannelId, MessageId};
 use yapp_protocol::interactions::{ButtonDto, ButtonStyle, ComponentDto, SelectDto};
+use yapp_protocol::widgets::WidgetNode;
 
+use crate::app_nodes::{CARD_HEIGHT, Place, cut_off};
 use crate::icons::{Icon, icon};
 use crate::shell::Shell;
 use crate::theme::{Theme, ThemeColors};
+use crate::ui::button::ghost_button;
 use crate::ui::focus::reachable;
 use crate::ui::icon_button::icon_button;
+
+/// The widest a card gets, as a poll's.
+const CARD_WIDTH: f32 = 420.0;
 
 /// What you did with a component, and what it said (for the answer's card).
 enum Pick {
@@ -37,9 +43,9 @@ struct On {
 }
 
 impl Shell {
-    /// The buttons and select on `row`, a bot's message, under its text.
+    /// The card, note, buttons and select on `row`, a bot's message, under its text.
     pub(crate) fn render_components(
-        &self,
+        &mut self,
         row: &MessageView,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
@@ -59,13 +65,17 @@ impl Shell {
         let mut buttons = Vec::new();
         let mut selects = Vec::new();
         let mut note = None;
+        let mut card = None;
         for (i, component) in row.components.iter().enumerate() {
             match component {
                 ComponentDto::Button(b) => buttons.push(self.render_button(&on, i, b, cx)),
                 ComponentDto::Select(s) => selects.push(self.render_select(&on, i, s, cx)),
                 ComponentDto::Note(n) => note = Some(self.render_note(&n.text)),
+                ComponentDto::Card(shown) => {
+                    card = Some(self.render_card(&on, &shown.content, cx));
+                }
                 // Kinds this build doesn't know: left out.
-                ComponentDto::Unknown => {}
+                ComponentDto::Unknown(_) => {}
             }
         }
         Some(
@@ -77,6 +87,7 @@ impl Shell {
                 // buttons doesn't read as one wall.
                 .pt(px(6.0))
                 .pb(Theme::space(2))
+                .children(card)
                 .children(note)
                 .when(!buttons.is_empty(), |d| {
                     d.child(div().flex().flex_wrap().gap(px(6.0)).children(buttons))
@@ -84,6 +95,79 @@ impl Shell {
                 .children(selects)
                 .into_any_element(),
         )
+    }
+
+    /// A bot's card under its text: one group to a screen reader, which says all of it. One
+    /// that's too high is cut off, with a button to see the rest.
+    fn render_card(
+        &mut self,
+        on: &On,
+        content: &[WidgetNode],
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let t = self.theme;
+        let c = t.colors;
+        let place = Place::Card {
+            message: on.local_id,
+        };
+        let nodes = self.render_nodes(on.channel, place, &mut 0, content, cx);
+        let said = self.node_reader(on.channel).spoken(content);
+        let message = on.local_id;
+        let tall = self.nodes.tall.contains(&message);
+        let whole = self.nodes.whole.contains(&message);
+        let shell = cx.weak_entity();
+        let nodes = cut_off(nodes, whole, move |height, cx| {
+            if (height > px(CARD_HEIGHT)) == tall {
+                return;
+            }
+            // The next frame draws the button, or no longer does.
+            let shell = shell.clone();
+            cx.defer(move |cx| {
+                let _ = shell.update(cx, |s, cx| {
+                    match tall {
+                        true => s.nodes.tall.remove(&message),
+                        false => s.nodes.tall.insert(message),
+                    };
+                    cx.notify();
+                });
+            });
+        });
+        let more = tall.then(|| {
+            let label = if whole { "Show less" } else { "Show all" };
+            let id = SharedString::from(format!("{}-more", place.key()));
+            div()
+                .flex()
+                .child(
+                    ghost_button(id, label, &t)
+                        .aria_expanded(whole)
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            // Not the row's own click.
+                            cx.stop_propagation();
+                            if !this.nodes.whole.remove(&message) {
+                                this.nodes.whole.insert(message);
+                            }
+                            cx.notify();
+                        })),
+                )
+        });
+        div()
+            .id(SharedString::from(place.key()))
+            .role(Role::Group)
+            .aria_label(SharedString::from(said))
+            .w_full()
+            .max_w(px(CARD_WIDTH))
+            .p(Theme::space(3))
+            .flex()
+            .flex_col()
+            .gap(Theme::space(2))
+            .rounded(px(t.radius.md))
+            .border_1()
+            .border_color(c.line)
+            .bg(c.panel)
+            .text_size(px(t.size.small))
+            .child(nodes)
+            .children(more)
+            .into_any_element()
     }
 
     /// A bot's quiet line above its buttons: what changed, say, when it updated the
@@ -117,6 +201,7 @@ impl Shell {
         let state = self.state_of(on, &button.custom_id);
         let (channel, message, bot) = (on.channel, on.message, on.bot.clone());
         let (custom_id, label) = (button.custom_id.clone(), button.label.clone());
+        let for_tests = custom_id.clone();
         chip(
             SharedString::from(format!("component-{}-{i}", on.local_id)),
             &button.label,
@@ -125,6 +210,7 @@ impl Shell {
             &on.bot,
             &t,
         )
+        .debug_selector(move || format!("component-{for_tests}"))
         .when(state != Some(InteractionState::Waiting), |d| {
             d.on_click(cx.listener(move |this, _, _, cx| {
                 this.pick(

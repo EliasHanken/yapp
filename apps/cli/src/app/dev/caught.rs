@@ -241,7 +241,7 @@ impl Replays {
     }
 }
 
-/// ` [Wave back: wave]` for a message's buttons and selects.
+/// ` [Wave back: wave]` for a message's buttons, selects, note and card.
 fn buttons(components: &[ComponentDto]) -> String {
     let shown: Vec<String> = components
         .iter()
@@ -255,7 +255,11 @@ fn buttons(components: &[ComponentDto]) -> String {
                 Some(format!("a select: {}", crate::terminal_safe(&s.custom_id)))
             }
             ComponentDto::Note(n) => Some(format!("note: {}", crate::terminal_safe(&n.text))),
-            ComponentDto::Unknown => None,
+            ComponentDto::Card(card) => Some(match card.content.len() {
+                1 => "a card: 1 node".to_owned(),
+                n => format!("a card: {n} nodes"),
+            }),
+            ComponentDto::Unknown(_) => None,
         })
         .collect();
     if shown.is_empty() {

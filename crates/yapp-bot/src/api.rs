@@ -7,6 +7,7 @@
 //! an error, not in a log line.
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use reqwest::{Method, Response};
@@ -14,14 +15,16 @@ use serde::Serialize;
 use serde::de::DeserializeOwned;
 use time::OffsetDateTime;
 use url::Url;
-use yapp_domain::{ChannelId, ClientMessageId, InteractionId, MessageId, Seq};
+use yapp_domain::{ChannelId, ClientMessageId, InteractionId, MessageId, Seq, UserId};
 use yapp_protocol::apps::BotSelfDto;
 use yapp_protocol::bot::{
     BotEditRequest, BotHistoryResponse, BotMemberDto, BotMembersResponse, BotMessageDto,
-    BotPostRequest,
+    BotPostRequest, BotReadersRequest, BotReadersResponse,
 };
+use yapp_protocol::bot_storage::{PutStorageRequest, StoredValueDto, is_storage_key};
 use yapp_protocol::http::{ErrorBody, ErrorCode};
 use yapp_protocol::interactions::{BotAnswerRequest, BotAnswerResponse};
+use yapp_protocol::version::MESSAGE_CARDS;
 use yapp_protocol::widgets::{SetWidgetRequest, WidgetDto, WidgetNode};
 
 use crate::error::{Error, Result};
@@ -60,6 +63,8 @@ struct Inner {
     base: Url,
     token: BotToken,
     tls: Arc<rustls::ClientConfig>,
+    /// The server has said it takes cards. Never the opposite: it may be upgraded.
+    takes_cards: AtomicBool,
 }
 
 /// Which page of a channel's history.
@@ -85,10 +90,15 @@ impl Client {
             )));
         }
         let tls = crate::tls::client_config()?;
-        let http = reqwest::Client::builder()
+        let mut http = reqwest::Client::builder()
             .tls_backend_preconfigured(rustls::ClientConfig::clone(&tls))
             .timeout(REQUEST_TIMEOUT)
-            .user_agent(concat!("yapp-bot/", env!("CARGO_PKG_VERSION")))
+            .user_agent(concat!("yapp-bot/", env!("CARGO_PKG_VERSION")));
+        // Plain HTTP to this machine never goes through a proxy, which would see the token.
+        if yapp_protocol::invite::is_loopback(server) {
+            http = http.no_proxy();
+        }
+        let http = http
             .build()
             .map_err(|e| Error::Config(format!("HTTP client: {e}")))?;
         Ok(Client {
@@ -97,8 +107,24 @@ impl Client {
                 base,
                 token,
                 tls,
+                takes_cards: AtomicBool::new(false),
             }),
         })
+    }
+
+    /// A client for the same server with another `token`, sharing this one's connections:
+    /// for a process that runs one app's bot in many workspaces.
+    pub fn with_token(&self, token: BotToken) -> Client {
+        Client {
+            inner: Arc::new(Inner {
+                http: self.inner.http.clone(),
+                base: self.inner.base.clone(),
+                token,
+                tls: Arc::clone(&self.inner.tls),
+                // The same server, so it takes what it took.
+                takes_cards: AtomicBool::new(self.inner.takes_cards.load(Ordering::Relaxed)),
+            }),
+        }
     }
 
     /// A client from the environment: the server in [`SERVER_ENV`] (default
@@ -157,15 +183,40 @@ impl Client {
         decode(self.send(Method::GET, url, None::<&()>).await?).await
     }
 
+    /// Which of `people` can read `channel` now, at most 100 at a time (`commands`). A bot
+    /// isn't told when someone leaves the workspace or loses the channel: one that keeps
+    /// who answered it asks before it counts or mentions them.
+    pub async fn readers(&self, channel: ChannelId, people: &[UserId]) -> Result<Vec<UserId>> {
+        let req = BotReadersRequest {
+            ids: people.to_vec(),
+        };
+        let url = self.url(&["channels", &channel.to_string(), "readers"]);
+        let there = decode(self.send(Method::POST, url, Some(&req)).await?).await;
+        there.map(|r: BotReadersResponse| r.ids)
+    }
+
     /// Post `message` in `channel` (`messages:write`; buttons also need `commands`).
     pub async fn post(
         &self,
         channel: ChannelId,
         message: impl Into<Message>,
     ) -> Result<BotMessageDto> {
-        let message = message.into();
+        self.post_once(channel, ClientMessageId::new(), message)
+            .await
+    }
+
+    /// [`Self::post`], once however often it's tried: posted again with the same `id`, it
+    /// comes back as it was posted. Keep the id before the first try, and a message sent
+    /// just before a restart isn't sent twice.
+    pub async fn post_once(
+        &self,
+        channel: ChannelId,
+        id: ClientMessageId,
+        message: impl Into<Message>,
+    ) -> Result<BotMessageDto> {
+        let message = self.fitted(message.into()).await;
         let req = BotPostRequest {
-            client_message_id: ClientMessageId::new(),
+            client_message_id: id,
             body: message.body,
             reply_to: None,
             thread_root: None,
@@ -182,7 +233,7 @@ impl Client {
         message: MessageId,
         new: impl Into<Message>,
     ) -> Result<BotMessageDto> {
-        let new = new.into();
+        let new = self.fitted(new.into()).await;
         let req = BotEditRequest {
             body: new.body,
             components: Some(new.components),
@@ -228,6 +279,39 @@ impl Client {
         self.send(Method::DELETE, url, None::<&()>).await.map(drop)
     }
 
+    /// What the bot keeps under `key`, or `None` if nothing. Storage is this
+    /// installation's own and needs no scope: up to 500 keys, 16 KB a value and 1 MB in
+    /// all, deleted when the app is uninstalled.
+    pub async fn stored<T: DeserializeOwned>(&self, key: &str) -> Result<Option<T>> {
+        let kept = self.send(Method::GET, self.storage_url(key)?, None::<&()>);
+        let kept: StoredValueDto = match kept.await {
+            Ok(resp) => decode(resp).await?,
+            Err(e) if e.is(ErrorCode::NotFound) => return Ok(None),
+            Err(e) => return Err(e),
+        };
+        serde_json::from_value(kept.value)
+            .map(Some)
+            .map_err(|e| Error::Decode(e.to_string()))
+    }
+
+    /// Keep `value` under `key` (1 to 100 letters, digits, `.`, `_`, `:` and `-`), in
+    /// place of what was there. Full is [`ErrorCode::StorageFull`]. There is no way to
+    /// list keys: keep a list under a key of its own if you need one.
+    pub async fn store(&self, key: &str, value: &(impl Serialize + ?Sized)) -> Result<()> {
+        let req = PutStorageRequest {
+            value: serde_json::to_value(value)
+                .map_err(|e| Error::Config(format!("a value that isn't JSON: {e}")))?,
+        };
+        let url = self.storage_url(key)?;
+        self.send(Method::PUT, url, Some(&req)).await.map(drop)
+    }
+
+    /// Keep nothing under `key` any more (fine if nothing was there).
+    pub async fn forget(&self, key: &str) -> Result<()> {
+        let url = self.storage_url(key)?;
+        self.send(Method::DELETE, url, None::<&()>).await.map(drop)
+    }
+
     /// Answer interaction `id` before `expires_at`. Past it, or if the request can't
     /// finish by then, this is [`Error::Expired`] and nothing more is sent: a late answer
     /// would only be refused. Over a rate limit (one post a second in a channel, say), it
@@ -262,6 +346,26 @@ impl Client {
         }
     }
 
+    /// `message` as this server takes it: a server from before cards refuses a message
+    /// with one, so it gets the text and the buttons. If it can't be asked right now, the
+    /// message goes as it is.
+    pub(crate) async fn fitted(&self, message: Message) -> Message {
+        if !message.has_card() || self.inner.takes_cards.load(Ordering::Relaxed) {
+            return message;
+        }
+        match self.me().await {
+            Ok(me) if me.features.iter().any(|f| f == MESSAGE_CARDS) => {
+                self.inner.takes_cards.store(true, Ordering::Relaxed);
+                message
+            }
+            Ok(_) => message.without_card(),
+            Err(e) => {
+                tracing::warn!(error = %e, "can't ask the server whether it takes cards");
+                message
+            }
+        }
+    }
+
     /// The bot gateway's address: this server's, over `ws` or `wss`.
     pub(crate) fn gateway_url(&self) -> Url {
         let mut url = self.url(&["gateway"]);
@@ -289,6 +393,13 @@ impl Client {
             .extend(["v1", "bot"])
             .extend(segments);
         url
+    }
+
+    fn storage_url(&self, key: &str) -> Result<Url> {
+        if !is_storage_key(key) {
+            return Err(Error::Config(format!("{key:?} can't be a storage key")));
+        }
+        Ok(self.url(&["storage", key]))
     }
 
     fn message_url(&self, channel: ChannelId, message: MessageId, rest: &[&str]) -> Url {

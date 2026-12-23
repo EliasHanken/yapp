@@ -123,6 +123,10 @@ pub const DM_REQUESTS: &str = "dm_requests.v1";
 /// started with `--mcp`; without it, making a token or turning a workspace's AI tools
 /// on answers `503`.
 pub const MCP: &str = "mcp.v1";
+/// YAPP's official bots ([`crate::official`]): `GET /v1/apps/official`, and `official` on
+/// the member-readable app list, which is what an Official badge goes by. Not listed by a
+/// server started with `--no-official-bots`.
+pub const OFFICIAL_APPS: &str = "official_apps.v1";
 /// Voice pings (fast voice slice 2a, docs/plans/2026-12-20-fast-voice.md, see
 /// [`crate::ping`]): `PUT /v1/voice/ping` and the `voice.pings` frame, which reaches only
 /// the devices holding seats in that call, and only connections that name this. A server
@@ -142,6 +146,103 @@ pub const APPS_DEV: &str = "apps.dev.v1";
 /// /v1/account/friend-settings`, and the `friends.changed` frame. A server without it has
 /// none of these; an app without it is answered as on an unknown route.
 pub const FRIENDS: &str = "friends.v1";
+/// Direct one-to-one calls (fast voice slice 6, docs/plans/2026-12-20-fast-voice.md, see
+/// [`crate::direct_calls`]): `GET`/`PUT /v1/account/direct-settings`, `direct` in the
+/// answer to joining a call, `POST /v1/calls/{conversation}/signal`, and the `call.direct`
+/// and `call.signal` frames, which reach only the device holding the other seat in that
+/// call. A server without it has none of these; an app without it is answered as on an
+/// unknown route, is never offered a direct call, and is never sent a signal.
+pub const CALLS_DIRECT: &str = "calls.direct.v1";
+/// Camera in calls (docs/plans/2026-12-21-camera.md): `camera` in media passes'
+/// `sources`, `camera` in voice states ([`crate::http::VoiceStateDto::camera`]), and
+/// `PUT`/`DELETE /v1/voice/camera`, which a server holds to a number of cameras per
+/// room (`cameras_full`). Older apps ignore the field. A server without it has no such
+/// routes; an app without it is answered as on an unknown route.
+pub const CAMERA: &str = "camera.v1";
+/// Activity (docs/plans/2026-12-22-activity-inbox.md, see [`crate::inbox`]): the messages
+/// that need you, kept by the server: `GET /v1/inbox`, `PUT /v1/inbox/done` and the
+/// `inbox.changed` frame. A server without it has none of these; an app without it is
+/// answered as on an unknown route, and never sent the frame.
+pub const INBOX: &str = "inbox.v1";
+/// Temporary voice rooms (docs/plans/2026-12-22-temporary-rooms.md, see
+/// [`crate::rooms`]): `POST /v1/workspaces/{id}/rooms`, `PUT /v1/rooms/{channel}/name`,
+/// `DELETE /v1/rooms/{channel}`, `GET`/`PUT /v1/workspaces/{id}/room-settings`, `room` on
+/// channels and `may_start_rooms` on workspaces. A server without it has none of these; an
+/// app without it is answered as on an unknown route, and shows a room as the voice
+/// channel it is.
+pub const ROOMS: &str = "rooms.v1";
+
+/// Hosting voice ([`crate::voice_host`]): moving people between a workspace's voice
+/// rooms, disconnecting them and muting them for everyone. The routes there, the
+/// `voice.moved`, `voice.disconnected` and `voice.rights` frames, `muted_by_staff` in
+/// voice states and `everyone_moves` in `WorkspaceDto`. An app that names it promises
+/// three things: it says who moved you before it opens a microphone in the new room; it
+/// can be in a call without a microphone; and it publishes the microphone again when
+/// `voice.rights` says it may. A server without it has no such routes; an app without it
+/// is answered as on an unknown route, and nobody is moved on one. Ours keeps the first in
+/// `crates/client-core/src/voice/arrival.rs`: change that only with its tests.
+pub const VOICE_HOST: &str = "voice.host.v1";
+/// Terminals shared in calls ([`crate::terminal`]): the routes under `/v1/voice/terminal`,
+/// `terminal` in voice states, and the `terminal.watchers` and `terminal.unwatched`
+/// frames. An app that names it promises to send a terminal only to those the server
+/// lists, and to clear one it watches when the server says it's over. Older apps ignore
+/// the field, and are never sent what's on a terminal. A server without it has no such
+/// routes; an app without it is answered as on an unknown route.
+pub const TERMINAL: &str = "terminal.v1";
+
+/// Cards in messages (docs/plans/2026-12-22-official-bots.md): the `card` component
+/// ([`crate::interactions::CardDto`]), and the `time`, `people` and `channel` nodes in
+/// cards and widgets. An older app skips all of them and shows the message's text and
+/// buttons. A server without it refuses them, so a bot asks first
+/// ([`crate::apps::BotSelfDto::features`]).
+pub const MESSAGE_CARDS: &str = "message_cards.v1";
+
+/// Link cards ([`crate::link_cards`]): `link_cards` on `MessageDto`, the
+/// `link_card.changed` frame, and `link_cards_off` on `WorkspaceDto`. Listed only while
+/// the server makes them (an operator may run it with `--no-link-cards`); an app hides
+/// the cards it holds from a server that doesn't. Older apps ignore all of it and show the
+/// links.
+pub const LINK_CARDS: &str = "link_cards.v1";
+
+/// Voice messages (docs/plans/2026-12-22-voice-messages.md, see
+/// [`crate::voice_messages`]): `voice` when uploading a message's file, and
+/// [`crate::http::AttachmentDto::voice`]. A server without it would keep the recording as
+/// a plain file, so an app offers recording only on one that lists it; an app without it
+/// ignores the field and shows a file to save.
+pub const VOICE_MESSAGES: &str = "voice_messages.v1";
+
+/// Keeping someone out of one channel ([`crate::channel_bans`]): the routes under
+/// `/v1/channels/{id}/bans`, and `kept_out` on `WorkspaceDto`, which says where someone
+/// keeps you out. A server without it has no such routes; an app without it is answered
+/// as on an unknown route, and only sees that the channel is gone.
+pub const CHANNEL_BANS: &str = "channel.bans.v1";
+/// The latest files and links of a channel
+/// ([`crate::http::FilesAndLinksResponse`]). An app hides them from a server without it.
+pub const FILES_AND_LINKS: &str = "files_and_links.v1";
+
+/// A workspace's tone ([`crate::http::WorkspaceDto::tone`]) and its route
+/// ([`crate::http::SetToneRequest`]). An app offers the choice only on a server with it.
+pub const TONE: &str = "tone.v1";
+
+/// Waves between friends: `POST /v1/friends/{user_id}/wave` and the `friend.waved` frame
+/// ([`crate::friends`]). An app offers them only on a server with it; an older app ignores
+/// the frame.
+pub const WAVES: &str = "waves.v1";
+
+/// Passkeys (docs/plans/2026-12-22-passkeys.md, see [`crate::passkeys`]): signing in with
+/// one through a page of the server's in the person's browser, `keep_passkeys` in
+/// `ChangePasswordRequest`, `passkeys_removed` in `LoginResponse` and the
+/// `passkeys.changed` frame. Listed only by a server its operator gave a domain for them
+/// (`--passkey-domain`); any other, and an app without it, is answered as on an unknown
+/// route. An app that isn't signed in asks `GET /v1/sign-in`.
+pub const PASSKEYS: &str = "passkeys.v1";
+
+/// Custom roles ([`crate::roles`]): the routes there, `standing` in `WorkspaceDto`, and
+/// `roles` and `level` in `MemberDto`. A server without it has none of these, and the four
+/// built-in roles do what [`yapp_domain::Role::may`] says. An app without it is answered as
+/// on an unknown route, and goes by the built-in role: it may offer something that's then
+/// refused, or not offer something a custom role allows.
+pub const ROLES: &str = "roles.v1";
 
 /// Optional capabilities this build supports. The effective set is the intersection.
 pub const FEATURES: &[&str] = &[
@@ -173,7 +274,39 @@ pub const FEATURES: &[&str] = &[
     VOICE_PING,
     APPS_DEV,
     FRIENDS,
+    CALLS_DIRECT,
+    CAMERA,
+    INBOX,
+    VOICE_HOST,
+    ROOMS,
+    MESSAGE_CARDS,
+    LINK_CARDS,
+    OFFICIAL_APPS,
+    VOICE_MESSAGES,
+    CHANNEL_BANS,
+    FILES_AND_LINKS,
+    TONE,
+    WAVES,
+    TERMINAL,
+    PASSKEYS,
+    ROLES,
 ];
+
+/// Features of [`FEATURES`] that only the server has so far: the app can't do its part
+/// yet, so it mustn't name them. `calls.direct.v1` leaves this list when the app can take
+/// a call off the relay (fast voice slice 7b); named before that, a server would offer
+/// direct calls, and relay the other side's addresses, to an app that never answers.
+pub const SERVER_ONLY_FEATURES: &[&str] = &[CALLS_DIRECT];
+
+/// What an app built from this tree tells a server it speaks, in `hello` and in
+/// `Yapp-Features`: [`FEATURES`] less [`SERVER_ONLY_FEATURES`], in the same order.
+pub fn app_features() -> Vec<&'static str> {
+    FEATURES
+        .iter()
+        .copied()
+        .filter(|f| !SERVER_ONLY_FEATURES.contains(f))
+        .collect()
+}
 
 /// The HTTP request header naming the features a client supports, comma-separated (HTTP
 /// has no `hello`): `Yapp-Features: threads.v1`. A request without it gets what an app

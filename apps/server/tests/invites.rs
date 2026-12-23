@@ -1,6 +1,7 @@
 //! Accounts by invite: instance admins create invites; people register with them.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
+#[path = "support/mod.rs"]
 mod support;
 
 use reqwest::StatusCode;
@@ -296,4 +297,39 @@ async fn a_network_that_signed_in_before_is_not_slowed_by_failed_logins(pool: Pg
         assert_eq!(r.status(), StatusCode::UNAUTHORIZED);
     }
     c.login("alice").await;
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn a_workspace_has_a_limited_number_of_links_at_once(pool: PgPool) {
+    let c = Ctx::new(pool).await;
+    let alice = c.login("alice").await;
+    let path = format!("/v1/workspaces/{}/invites", c.s.ws_a);
+    let r = c.post_json(&alice, &path, &json!({})).await;
+    assert_eq!(r.status(), StatusCode::OK);
+    let first: CreateInviteResponse = r.json().await.unwrap();
+    // 98 more, and one that has ended and no longer counts.
+    sqlx::query(
+        "INSERT INTO invites (id, token_hash, workspace_id, created_by, max_uses, expires_at, \
+             creates_accounts, issued_as) \
+         SELECT gen_random_uuid(), sha256(n::text::bytea), workspace_id, created_by, 1, \
+             CASE WHEN n = 0 THEN now() ELSE expires_at END, creates_accounts, issued_as \
+         FROM invites, generate_series(0, 98) n",
+    )
+    .execute(&c.pool)
+    .await
+    .unwrap();
+    let last = c.post_json(&alice, &path, &json!({})).await;
+    assert_eq!(last.status(), StatusCode::OK, "the hundredth");
+    let over = c.post_json(&alice, &path, &json!({})).await;
+    assert_eq!(over.status(), StatusCode::CONFLICT);
+    let r = c
+        .http
+        .delete(c.url(&format!("{path}/{}", first.invite.id)))
+        .bearer_auth(&alice)
+        .send()
+        .await
+        .unwrap();
+    assert!(r.status().is_success());
+    let again = c.post_json(&alice, &path, &json!({})).await;
+    assert_eq!(again.status(), StatusCode::OK);
 }

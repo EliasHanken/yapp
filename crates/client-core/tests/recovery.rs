@@ -4,6 +4,7 @@
 //! and an account whose sign-up codes weren't saved is remembered as such across restarts.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
+#[path = "support/mod.rs"]
 mod support;
 
 use std::time::Duration;

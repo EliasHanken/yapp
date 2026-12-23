@@ -5,6 +5,8 @@
 //! The words and times are decided here without GPUI; [`EndTimer`] redraws a view when a
 //! sentence it shows ends, as client-core sends no event then.
 
+mod until;
+
 use std::time::Duration;
 
 use gpui::{
@@ -17,6 +19,8 @@ use yapp_domain::{MAX_STATUS_TEXT_CHARS, Status};
 use crate::local_time;
 use crate::segmented::{segment, segmented};
 use crate::theme::Theme;
+
+pub use until::until_words;
 
 /// When a sentence goes by itself: the choices offered as you set one.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -94,15 +98,15 @@ pub fn counter_label(id: &'static str, text: &str, t: &Theme) -> Stateful<Div> {
         .child(said)
 }
 
-/// "Clears at 17:00" under the "Clear it" choices while none is picked: the end the
+/// "Stays until 17:00" under the "Clear it" choices while none is picked: the end the
 /// sentence keeps, said to a screen reader too.
-pub fn clears_note(
+pub fn stays_note(
     id: &'static str,
     at: OffsetDateTime,
     now: OffsetDateTime,
     t: &Theme,
 ) -> Stateful<Div> {
-    let said = clears_line(at, now);
+    let said = stays_line(at, now);
     div()
         .id(id)
         .role(Role::Label)
@@ -151,37 +155,10 @@ pub fn shown(sentence: Option<&str>, status: Status) -> String {
     }
 }
 
-/// When a sentence that ends at `clear_at` goes, in words on this computer's clock:
-/// "Clears at 17:00" today, "Clears 20 Dec, 09:00" on another day.
-pub fn clears_line(clear_at: OffsetDateTime, now: OffsetDateTime) -> String {
-    let (at, today) = (
-        local_time::wall_clock(clear_at),
-        local_time::wall_clock(now),
-    );
-    let clock = format!("{:02}:{:02}", at.hour(), at.minute());
-    match at.date() == today.date() {
-        true => format!("Clears at {clock}"),
-        false => format!("Clears {} {}, {clock}", at.day(), short_month(at.month())),
-    }
-}
-
-/// A month's first three letters ("Dec").
-pub fn short_month(month: time::Month) -> &'static str {
-    use time::Month::*;
-    match month {
-        January => "Jan",
-        February => "Feb",
-        March => "Mar",
-        April => "Apr",
-        May => "May",
-        June => "Jun",
-        July => "Jul",
-        August => "Aug",
-        September => "Sep",
-        October => "Oct",
-        November => "Nov",
-        December => "Dec",
-    }
+/// That a sentence goes at `clear_at`, in words on this computer's clock: "Stays until
+/// 17:00", its end told as beside the sentence itself.
+pub fn stays_line(clear_at: OffsetDateTime, now: OffsetDateTime) -> String {
+    format!("Stays until {}", until::end(clear_at, now))
 }
 
 /// Redraws a view when a moment it shows passes (a sentence's end), one moment at a
@@ -201,7 +178,7 @@ impl EndTimer {
         }
         self.at = at;
         self._wait = at.map(|at| {
-            let wait = until(at, OffsetDateTime::now_utc());
+            let wait = time_left(at, OffsetDateTime::now_utc());
             cx.spawn(async move |this, cx| {
                 cx.background_executor().timer(wait).await;
                 let _ = this.update(cx, |_, cx| cx.notify());
@@ -212,7 +189,7 @@ impl EndTimer {
 
 /// How long from `now` until `at`, a little past it so what's drawn then has gone; none
 /// if it has passed.
-pub fn until(at: OffsetDateTime, now: OffsetDateTime) -> Duration {
+fn time_left(at: OffsetDateTime, now: OffsetDateTime) -> Duration {
     let left = (at - now).whole_milliseconds().max(0);
     Duration::from_millis(u64::try_from(left).unwrap_or(u64::MAX)) + Duration::from_millis(50)
 }
@@ -294,31 +271,28 @@ mod tests {
     }
 
     #[test]
-    fn an_end_today_says_its_time_and_another_day_its_date() {
+    fn an_end_is_told_the_same_way_everywhere() {
         let now = OffsetDateTime::now_utc();
-        let soon = now + time::Duration::minutes(1);
-        let wall = local_time::wall_clock(soon);
-        let line = clears_line(soon, now);
-        if wall.date() == local_time::wall_clock(now).date() {
+        for hours in [1, 20, 48] {
+            let at = now + time::Duration::hours(hours);
+            let beside = until_words("Lunch", at, false, now).expect("said");
             assert_eq!(
-                line,
-                format!("Clears at {:02}:{:02}", wall.hour(), wall.minute())
+                stays_line(at, now),
+                format!("Stays{beside}"),
+                "in {hours} h"
             );
         }
-        let later = now + time::Duration::days(2);
-        assert!(clears_line(later, now).starts_with("Clears "));
-        assert!(clears_line(later, now).contains(", "), "with its date");
     }
 
     #[test]
     fn a_wait_ends_just_past_its_moment_or_at_once() {
         let now = datetime!(2026-12-19 13:32 UTC);
         assert_eq!(
-            until(now + time::Duration::seconds(2), now),
+            time_left(now + time::Duration::seconds(2), now),
             Duration::from_millis(2050)
         );
         assert_eq!(
-            until(now - time::Duration::seconds(2), now),
+            time_left(now - time::Duration::seconds(2), now),
             Duration::from_millis(50)
         );
     }

@@ -6,17 +6,18 @@ use std::hash::{BuildHasher, RandomState};
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
-use anyhow::Context as _;
 use argon2::{Algorithm, Argon2, Params, PasswordHasher, PasswordVerifier, Version};
 use base64::Engine as _;
 use sha2::{Digest, Sha256};
 use sqlx::PgPool;
 use time::OffsetDateTime;
 use uuid::Uuid;
-use yapp_domain::{NewPassword, SessionId, UserId, Username};
+use yapp_domain::{NewPassword, PasskeyId, SessionId, UserId, Username};
 use yapp_protocol::http::{SessionDto, UserDto};
 
+use crate::account;
 use crate::error::AppError;
+use crate::password_slots;
 use crate::profiles::user_dto;
 use crate::two_factor::{self, SignInCode};
 
@@ -45,8 +46,9 @@ pub fn verify_password(password: &str, phc: &str) -> bool {
     argon2().verify_password(password.as_bytes(), phc).is_ok()
 }
 
-/// A hash of a random password, used to equalize timing for unknown usernames.
-fn dummy_hash() -> &'static str {
+/// A hash of a random password, used to equalize timing for unknown usernames. Made when
+/// the server starts, or the first unknown name would take twice as long.
+pub(crate) fn dummy_hash() -> &'static str {
     static DUMMY: OnceLock<String> = OnceLock::new();
     DUMMY.get_or_init(|| {
         let mut pw = [0u8; 16];
@@ -126,9 +128,8 @@ pub async fn login(
     };
     let password = password.to_owned();
     let verified_hash = phc.clone();
-    let ok = tokio::task::spawn_blocking(move || verify_password(&password, &phc))
-        .await
-        .context("password verification task")?;
+    // Known and unknown names alike wait for a slot here, and may be refused one.
+    let ok = password_slots::run(move || verify_password(&password, &phc)).await?;
     let Some((id, uname, display_name, _, avatar)) = row.filter(|_| ok && found) else {
         return Err(AppError::Unauthorized);
     };
@@ -303,30 +304,29 @@ pub async fn revoke_own(pool: &PgPool, user: UserId, session: SessionId) -> Resu
     Ok(())
 }
 
-/// Change `user`'s password after verifying the current one, and revoke every other
-/// session of theirs. Returns the revoked session ids, so their connections can be
-/// closed.
+/// What a password change ended, so it can be told.
+pub struct PasswordChanged {
+    /// The other sessions, whose connections are to be closed.
+    pub ended: Vec<SessionId>,
+    pub passkeys_removed: bool,
+}
+
+/// Change `user`'s password after verifying the current one, revoke every other session
+/// of theirs, end their unused recovery codes, and remove their passkeys but those in
+/// `keep_passkeys`.
 pub async fn change_password(
     pool: &PgPool,
     user: UserId,
     keep: SessionId,
+    keep_passkeys: &[PasskeyId],
     current: &str,
     new: &NewPassword,
-) -> Result<Vec<SessionId>, AppError> {
-    let mut tx = pool.begin().await?;
-    let (phc,): (String,) =
-        sqlx::query_as("SELECT password_hash FROM users WHERE id = $1 FOR UPDATE")
-            .bind(user.as_uuid())
-            .fetch_one(&mut *tx)
-            .await?;
-    let current = current.to_owned();
+) -> Result<PasswordChanged, AppError> {
+    let checked = account::check_password(pool, user, current).await?;
     let new = new.as_str().to_owned();
-    let new_hash = tokio::task::spawn_blocking(move || {
-        verify_password(&current, &phc).then(|| hash_password(&new))
-    })
-    .await
-    .context("password task")?
-    .ok_or(AppError::WrongPassword)??;
+    let new_hash = password_slots::run(move || hash_password(&new)).await??;
+    let mut tx = pool.begin().await?;
+    checked.lock(&mut tx).await?;
     sqlx::query("UPDATE users SET password_hash = $1 WHERE id = $2")
         .bind(new_hash)
         .bind(user.as_uuid())
@@ -340,8 +340,11 @@ pub async fn change_password(
     .bind(keep.as_uuid())
     .fetch_all(&mut *tx)
     .await?;
-    // Whoever had the old password may have made AI tokens with it.
+    // Whoever had the old password may have made AI tokens, recovery codes and passkeys
+    // with it.
+    let passkeys_removed = crate::passkeys::remove_except(&mut tx, user, keep_passkeys).await? > 0;
     crate::ai_tokens::revoke_all_of(&mut tx, user).await?;
+    crate::recovery::end_unused(&mut tx, user).await?;
     // After a password change only the network that made it stays trusted for the
     // account's login delay: whoever had the old password may have signed in elsewhere.
     sqlx::query("UPDATE sessions SET client_key = NULL WHERE user_id = $1 AND id <> $2")
@@ -350,10 +353,13 @@ pub async fn change_password(
         .execute(&mut *tx)
         .await?;
     tx.commit().await?;
-    Ok(revoked
-        .into_iter()
-        .map(|(id,)| SessionId::from_uuid(id))
-        .collect())
+    Ok(PasswordChanged {
+        ended: revoked
+            .into_iter()
+            .map(|(id,)| SessionId::from_uuid(id))
+            .collect(),
+        passkeys_removed,
+    })
 }
 
 /// Seconds until the caller may retry.
@@ -560,7 +566,15 @@ pub async fn login_standing(
 pub struct LoginLimiter {
     max: usize,
     window: Duration,
-    keys: Mutex<HashMap<String, Window>>,
+    keys: Mutex<Keys>,
+}
+
+/// What a [`LoginLimiter`] remembers.
+#[derive(Debug)]
+struct Keys {
+    windows: HashMap<String, Window>,
+    /// When those with nothing left in their window were last forgotten.
+    cleared: Instant,
 }
 
 /// One key's attempts, and attempts taken back, within the window.
@@ -586,7 +600,10 @@ impl LoginLimiter {
         Self {
             max,
             window,
-            keys: Mutex::new(HashMap::new()),
+            keys: Mutex::new(Keys {
+                windows: HashMap::new(),
+                cleared: Instant::now(),
+            }),
         }
     }
 
@@ -600,14 +617,16 @@ impl LoginLimiter {
     pub fn check_at(&self, key: &str) -> Result<Instant, RetryAfter> {
         let now = Instant::now();
         let mut keys = self.lock();
-        if keys.len() > 10_000 {
+        // Once a window, so it costs little, and a key lasts two windows at most.
+        if now.duration_since(keys.cleared) >= self.window {
             let window = self.window;
-            keys.retain(|_, w| {
+            keys.windows.retain(|_, w| {
                 w.trim(now, window);
                 !w.hits.is_empty() || !w.forgiven.is_empty()
             });
+            keys.cleared = now;
         }
-        let w = keys.entry(key.to_owned()).or_default();
+        let w = keys.windows.entry(key.to_owned()).or_default();
         w.trim(now, self.window);
         if w.hits.len() >= self.max {
             let oldest = w.hits.front().copied().unwrap_or(now);
@@ -618,11 +637,16 @@ impl LoginLimiter {
         Ok(now)
     }
 
+    /// How many keys are remembered (tests and diagnostics).
+    pub fn keys(&self) -> usize {
+        self.lock().windows.len()
+    }
+
     /// How many attempts `key` has in the window.
     pub fn counted(&self, key: &str) -> usize {
         let now = Instant::now();
         let mut keys = self.lock();
-        keys.get_mut(key).map_or(0, |w| {
+        keys.windows.get_mut(key).map_or(0, |w| {
             w.trim(now, self.window);
             w.hits.len()
         })
@@ -634,7 +658,7 @@ impl LoginLimiter {
     pub fn forgive(&self, key: &str, at: Instant) {
         let now = Instant::now();
         let mut keys = self.lock();
-        let Some(w) = keys.get_mut(key) else {
+        let Some(w) = keys.windows.get_mut(key) else {
             return;
         };
         w.trim(now, self.window);
@@ -647,7 +671,12 @@ impl LoginLimiter {
         }
     }
 
-    fn lock(&self) -> std::sync::MutexGuard<'_, HashMap<String, Window>> {
+    /// Forget every attempt of `key`: what it was held back for is over.
+    pub fn forget(&self, key: &str) {
+        self.lock().windows.remove(key);
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, Keys> {
         self.keys.lock().unwrap_or_else(|p| p.into_inner())
     }
 }
@@ -674,6 +703,19 @@ mod limiter_tests {
         );
         limiter.forgive("k", second);
         assert_eq!(limiter.counted("k"), 0);
+    }
+
+    #[test]
+    fn keys_unused_for_a_window_are_forgotten() {
+        let window = Duration::from_millis(20);
+        let limiter = LoginLimiter::new(2, window);
+        for i in 0..50 {
+            limiter.check(&format!("k{i}")).unwrap();
+        }
+        assert_eq!(limiter.keys(), 50);
+        std::thread::sleep(window * 2);
+        limiter.check("another").unwrap();
+        assert_eq!(limiter.keys(), 1);
     }
 
     #[test]

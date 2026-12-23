@@ -2,6 +2,7 @@
 //! status; the choice is stored, being connected is not.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
+#[path = "support/mod.rs"]
 mod support;
 
 use std::time::Duration;
@@ -222,6 +223,11 @@ fn an_older_status_never_replaces_a_newer_one() {
             wants_dm_requests: false,
             wants_voice_pings: false,
             wants_friends: false,
+            wants_direct_calls: false,
+            wants_inbox: false,
+            wants_voice_host: false,
+            wants_terminals: false,
+            wants_passkeys: false,
         });
         rx
     };

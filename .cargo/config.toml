@@ -1,15 +1,19 @@
 [env]
-# sqlx::test gives every test a child pool (max 5) of one shared master pool capped at
-# 20 connections. With one test thread per core (15 on the reference Mac), tests starve that pool and
-# stall on its 30 s acquire timeout (the pool's slots run out even with no connections open).
-# 8 threads was enough in M0; by M1 slice 4 the client e2e suite stalled at 8 (31 s, sometimes
-# PoolTimedOut) and takes 6.5 s at 4.
-RUST_TEST_THREADS = { value = "4", force = false }
+# Eight tests at a time, on every machine. sqlx::test's pools all draw on one budget of
+# 20 connections a test binary, and a pool gives nothing back until its test's database
+# is deleted, which takes a connection from the same budget. A test's own pool takes 1
+# for its migrations and more when the test queries through it (5 at most); a server
+# under test takes none, since it has a pool of its own
+# (yapp_server::testing::server_pool). At 8, every test can hold 2 and 4 are still left
+# to set tests up and clean them up. When the budget runs out, every test waits 30 s
+# for its timeout: that happened from 4 at a time while servers shared their test's
+# pool (one file's 9 tests at 8 at a time: 32 s then, 2 s now, 2026-12-21).
+RUST_TEST_THREADS = { value = "8", force = false }
 # LiveKit's prebuilt libwebrtc (crates/media-livekit), unpacked and SHA-256-checked by
-# scripts/libwebrtc.sh, which check.sh, dev-app.sh and CI run first. Without it, the
-# livekit crate's build script downloads the same zip into this folder unchecked, and
-# crates/media-livekit/build.rs then fails the build until the script has replaced that
-# copy. Outside target/, so `cargo clean` and other profiles don't download it again.
+# scripts/libwebrtc.sh, which check.sh, dev-app.sh and CI run first. Without it the
+# build stops and says so (third_party/webrtc-sys/build.rs), as it does with a copy the
+# script didn't check (crates/media-livekit/build.rs). Outside target/, so `cargo clean`
+# and other profiles don't need it again.
 LK_CUSTOM_WEBRTC = { value = ".libwebrtc/webrtc-a6e4448", relative = true, force = false }
 
 # libwebrtc is built against the static C runtime (/MT), so everything linked with it must

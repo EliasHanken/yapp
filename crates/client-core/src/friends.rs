@@ -17,8 +17,8 @@ use std::sync::{Arc, Mutex};
 
 use yapp_domain::{FriendRequestId, FriendRequestsFrom, Known, UserId};
 use yapp_protocol::friends::{
-    FriendRequestOutcome, FriendSettingsDto, FriendsResponse, SendFriendRequest,
-    SendFriendRequestResponse, UpdateFriendSettingsRequest,
+    FriendRequestOutcome, FriendSettingsDto, FriendsResponse, IncomingFriendRequestDto,
+    SendFriendRequest, SendFriendRequestResponse, UpdateFriendSettingsRequest,
 };
 use yapp_protocol::reports::{ReportReason, ReportRequest, ReportedFriendRequest};
 
@@ -26,6 +26,7 @@ use crate::cache::Cache;
 use crate::client::{ClientEvent, ClientHandle};
 use crate::engine::Shared;
 use crate::error::{ClientError, Result};
+use crate::fetching::fetch_until_held;
 
 /// What every refused request says, whatever the reason (no such name, a bot, a deleted
 /// account, or they don't take requests from you): the app can't tell them apart, and
@@ -111,6 +112,11 @@ impl Friends {
         self.lists.lock().unwrap_or_else(|p| p.into_inner())
     }
 
+    /// The requests waiting on you.
+    pub(crate) fn incoming(&self) -> Vec<IncomingFriendRequestDto> {
+        self.lock().incoming.clone()
+    }
+
     fn refetch(&self) -> std::sync::MutexGuard<'_, Refetch> {
         self.refetch.lock().unwrap_or_else(|p| p.into_inner())
     }
@@ -164,14 +170,10 @@ impl Shared {
 /// the background (changes made while away weren't heard), or forget them.
 pub(crate) fn connected(sh: &Arc<Shared>, has: bool) {
     sh.server_friends.store(has, Ordering::Relaxed);
-    let sh = sh.clone();
-    tokio::spawn(async move {
-        let done = match has {
+    fetch_until_held(sh, "friends", move |sh| async move {
+        match has {
             true => sh.refresh_friends().await,
             false => sh.forget_friends().await,
-        };
-        if let Err(e) = done {
-            tracing::debug!(error = %e, "updating friends after connecting failed");
         }
     });
 }
@@ -241,6 +243,13 @@ impl ClientHandle {
         self.shared
             .server_dm_requests
             .store(dm_requests, Ordering::Relaxed);
+    }
+
+    /// Pretend these are your friends and the requests waiting, for an app's tests with an
+    /// offline client.
+    #[cfg(feature = "testing")]
+    pub fn pretend_friends(&self, lists: FriendsResponse) {
+        *self.shared.friends.lock() = lists;
     }
 
     /// Asked of a server without them (or before connecting), nothing is sent.

@@ -10,7 +10,9 @@ use yapp_client_core::UndoSend;
 use super::{SettingsPanel, choice_card, helper_text, preview_frame};
 use crate::errors;
 use crate::segmented::{segment, segmented};
+use crate::settings::find::Findable as _;
 use crate::theme::Theme;
+use crate::ui::problem::problem;
 use crate::ui::section_label::section_label;
 
 /// What each choice is called here, and what it does.
@@ -115,6 +117,7 @@ impl SettingsPanel {
             .child(sample)
             .child(
                 choice_card(&t)
+                    .findable("Undo Send")
                     .child(section_label("Undo Send", &t))
                     .child(
                         div()
@@ -129,12 +132,11 @@ impl SettingsPanel {
                         &t,
                     )),
             )
-            .children(self.undo_send_result.clone().map(|e| {
-                div()
-                    .text_size(px(t.size.small))
-                    .text_color(c.danger)
-                    .child(e)
-            }))
+            .children(
+                self.undo_send_result
+                    .clone()
+                    .map(|e| problem(e, &t).text_size(px(t.size.small))),
+            )
     }
 }
 

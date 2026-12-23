@@ -1,0 +1,13 @@
+{
+  "d": {
+    "channel_id": "01900000-0000-7000-8000-000000000003",
+    "reason": "mute",
+    "sources": [
+      "screen_share",
+      "screen_share_audio",
+      "camera"
+    ],
+    "until": "2026-12-22T15:40:00Z"
+  },
+  "t": "voice.rights"
+}

@@ -4,16 +4,22 @@
 //! or leaks a thread you can't read.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
+#[path = "support/mod.rs"]
 mod support;
+
+use std::time::Duration;
 
 use reqwest::StatusCode;
 use serde_json::json;
 use sqlx::PgPool;
 use support::{Ctx, Ws, next_matching};
+use time::OffsetDateTime;
+use time::format_description::well_known::Rfc3339;
 use yapp_domain::{ChannelId, ClientMessageId, MessageId};
 use yapp_protocol::gateway::ServerFrame;
 use yapp_protocol::http::{FollowedThreadsResponse, MessageDto, ThreadStateDto};
 use yapp_protocol::version::{FEATURES_HEADER, THREADS, THREADS_FOLLOW};
+use yapp_server::app::Config;
 
 impl Ctx {
     async fn say(&self, token: &str, ch: ChannelId, text: &str) -> MessageDto {
@@ -199,6 +205,57 @@ async fn a_thread_read_mark_only_moves_forward_and_not_past_last_seq(pool: PgPoo
         c.read(&bob, c.s.a_private, private.id, 1).await,
         StatusCode::NOT_FOUND
     );
+}
+
+/// A reply the server sends later (scheduled here), or one that waited in its author's
+/// app, says nothing about what came meanwhile: that stays unread.
+#[sqlx::test(migrations = "./migrations")]
+async fn a_reply_reads_no_more_of_a_thread_than_its_author_had(pool: PgPool) {
+    let quick = Config {
+        scheduled_every: Duration::from_millis(50),
+        ..Config::default()
+    };
+    let c = Ctx::with_config(pool, quick).await;
+    let (alice, bob) = (c.login("alice").await, c.login("bob").await);
+    let ch = c.s.a_general;
+    let root = c.say(&alice, ch, "root").await;
+    c.replied(&alice, ch, root.id, "one").await;
+    assert_eq!(c.read(&bob, ch, root.id, 1).await, StatusCode::NO_CONTENT);
+    let tomorrow = (OffsetDateTime::now_utc() + time::Duration::DAY).format(&Rfc3339);
+    let later = json!({
+        "client_message_id": ClientMessageId::new(),
+        "body": "scheduled",
+        "thread_root": root.id,
+        "send_at": tomorrow.unwrap(),
+    });
+    let path = format!("/v1/channels/{ch}/scheduled");
+    let r = c.post_json(&bob, &path, &later).await;
+    assert_eq!(r.status(), StatusCode::CREATED);
+    c.replied(&alice, ch, root.id, "two").await;
+    c.replied(&alice, ch, root.id, "three").await;
+    sqlx::query("UPDATE scheduled_messages SET send_at = now()")
+        .execute(&c.pool)
+        .await
+        .unwrap();
+    // Replying follows, so it's listed once it's sent.
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    while c.followed(&bob).await.is_empty() {
+        assert!(tokio::time::Instant::now() < deadline, "never sent");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert_eq!(c.followed(&bob).await, [pair("root", 1)]);
+
+    let queued = json!({
+        "client_message_id": ClientMessageId::new(),
+        "body": "from the train",
+        "thread_root": root.id,
+        "thread_read_seq": 2,
+    });
+    let r = c.post(&bob, ch, queued).await;
+    assert_eq!(r.status(), StatusCode::CREATED);
+    assert_eq!(c.followed(&bob).await, [pair("root", 2)]);
+    c.replied(&bob, ch, root.id, "all caught up").await;
+    assert_eq!(c.followed(&bob).await, [pair("root", 6)]);
 }
 
 /// The next `thread.state` or `message.created` frame.

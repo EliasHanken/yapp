@@ -1,5 +1,6 @@
 //! The public client API that UIs and the CLI use.
 
+use std::collections::HashSet;
 use std::net::IpAddr;
 use std::ops::RangeInclusive;
 use std::path::{Path, PathBuf};
@@ -14,7 +15,7 @@ use url::{Host, Url};
 use yapp_domain::{
     AttachmentId, BodyError, ChannelId, ChannelKind, ChannelMedium, ChannelName, ClientMessageId,
     DisplayName, InviteId, MAX_ATTACHMENTS_PER_MESSAGE, MessageBody, MessageId, NewPassword,
-    ReactionEmoji, RecoveryBatchId, Role, Seq, SessionId, UserId, Username, WorkspaceId,
+    PasskeyId, ReactionEmoji, RecoveryBatchId, Role, Seq, SessionId, UserId, Username, WorkspaceId,
     WorkspaceName,
 };
 use yapp_protocol::http::{
@@ -22,12 +23,14 @@ use yapp_protocol::http::{
     GifChange, InviteDto, InvitePreviewRequest, InvitePreviewResponse, LoginResponse, MemberDto,
     MessageDto, RecoverRequest, RegisterRequest, SessionDto, UserDto,
 };
+use yapp_protocol::roles::WentRoleDto;
 
-use crate::api::{self, Api, ApiError, Page, Token};
+use crate::api::{self, Api, ApiError, Page, Token, Upload};
 use crate::cache::{
     Cache, DirectView, MessageView, SearchHit, Timeline, TimelineView, WorkspaceView,
 };
 use crate::call::CallEngine;
+use crate::downloaded;
 use crate::engine::{self, Shared, now_ms};
 use crate::error::{ClientError, Result, UploadKind, login_error};
 use crate::paths::{attachments_dir, cache_path, instance_dir};
@@ -218,6 +221,9 @@ pub enum ClientEvent {
     /// Where you have read the channel up to moved (here or on another device).
     ReadChanged {
         channel_id: ChannelId,
+        /// It was marked unread, so the mark went back: someone looking at the channel
+        /// shouldn't read it again at once.
+        marked_unread: bool,
     },
     /// Someone's name or picture changed (yours included).
     UserChanged {
@@ -235,6 +241,12 @@ pub enum ClientEvent {
     /// Someone joined or left a voice channel you can see, changed their mute or
     /// deafen, or started or stopped sharing; or you did; or we lost track (offline).
     VoiceChanged,
+    /// `by` disconnected you from the voice room `channel_id` (`voice.host.v1`). You may
+    /// join again.
+    VoiceDisconnected {
+        by: UserId,
+        channel_id: ChannelId,
+    },
     /// Who else is typing in a channel changed (see [`ClientHandle::typing_in`]).
     TypingChanged {
         channel_id: ChannelId,
@@ -257,12 +269,43 @@ pub enum ClientEvent {
     /// fallback (see [`ClientHandle::noise_suppression`] and
     /// [`ClientHandle::noise_suppression_state`]).
     NoiseSuppressionChanged,
+    /// Your choice to make everyone equally loud changed (see
+    /// [`ClientHandle::even_voices`]).
+    EvenVoicesChanged,
+    /// How loud someone is for you changed, or whether you've muted them for yourself
+    /// (see [`ClientHandle::person_volume`]).
+    PersonVolumesChanged,
     /// Your own screen share started, stopped or changed (see
     /// [`ClientHandle::screen_share`]).
     ShareChanged,
+    /// Sharing your terminal got further, or who watches it changed
+    /// ([`ClientHandle::your_terminal`]).
+    TerminalChanged,
+    /// The terminal you watch of `user_id` shows something else, or how watching it goes
+    /// changed ([`ClientHandle::with_terminal`], [`ClientHandle::terminal_watch`]). Said
+    /// again only once you looked.
+    TerminalScreen {
+        user_id: UserId,
+    },
     /// A new frame of a share you watch is waiting (see [`ClientHandle::share_frame`]).
     /// Said once until it's taken, however many frames come meanwhile.
     ShareFrame {
+        user_id: UserId,
+    },
+    /// Your own camera turned on, off or is starting (see [`ClientHandle::camera`]).
+    CameraChanged,
+    /// Your camera effect changed, or why it isn't running as chosen (see
+    /// [`ClientHandle::camera_effect`] and [`ClientHandle::camera_effect_fallback`]).
+    CameraEffectChanged,
+    /// Your choices about cameras changed (see [`ClientHandle::camera_settings`]).
+    CameraSettingsChanged,
+    /// Whose cameras are received changed: someone turned theirs on or off, or the
+    /// [bounded](crate::call::MAX_CAMERAS) choice moved (see
+    /// [`ClientHandle::received_cameras`]).
+    CamerasChanged,
+    /// A new frame of a camera is waiting (see [`ClientHandle::camera_frame`]). Said
+    /// once until it's taken, however many frames come meanwhile.
+    CameraFrame {
         user_id: UserId,
     },
     /// A call in a conversation started ringing you (`ended` is `None`; also when the
@@ -312,6 +355,26 @@ pub enum ClientEvent {
     /// by the other person), or the lists were fetched on connecting. Read them with
     /// [`ClientHandle::friend_lists`].
     FriendsChanged,
+    /// The friend `from` waves at you. `answers`: it answers a wave of yours, so it wants
+    /// none back.
+    Waved {
+        from: UserId,
+        answers: bool,
+    },
+    /// Your passkeys changed (`passkeys.v1`): one was added, named, used or removed, here
+    /// or on another device, or the list was read for the first time. Read them with
+    /// [`ClientHandle::passkeys`]; [`ClientHandle::take_passkeys_added`] says whether to
+    /// tell of a new one.
+    PasskeysChanged,
+    /// What needs you changed ([`ClientHandle::inbox`]): something came, was finished,
+    /// put back, seen or taken away, on any of your devices.
+    InboxChanged,
+    /// The server refused to finish these (`done`), or to put them back: they're in
+    /// Activity again as it has them. Say so where it's shown.
+    InboxChangeRefused {
+        messages: Vec<MessageId>,
+        done: bool,
+    },
     /// Your export (`account.v1`) is ready, or failed: read it with
     /// [`ClientHandle::export`], save it with [`ClientHandle::download_export`].
     ExportChanged(yapp_protocol::account::ExportDto),
@@ -369,7 +432,7 @@ pub struct ClientHandle {
 
 /// HTTPS to any server; plain HTTP only to this computer, since a bearer token must
 /// never cross a network in cleartext.
-fn check_origin(origin: &Url) -> Result<()> {
+pub(crate) fn check_origin(origin: &Url) -> Result<()> {
     let loopback = match origin.host() {
         Some(Host::Ipv4(a)) => IpAddr::V4(a).is_loopback(),
         Some(Host::Ipv6(a)) => IpAddr::V6(a).is_loopback(),
@@ -415,7 +478,7 @@ fn remove_cache_files(cache_path: &Path) -> Result<()> {
     }
 }
 
-fn http_client(config: &ClientConfig) -> Result<api::Http> {
+pub(crate) fn http_client(config: &ClientConfig) -> Result<api::Http> {
     api::http_client(
         config.request_timeout,
         &api::user_agent(&config.client_name),
@@ -553,7 +616,7 @@ impl ClientHandle {
 
     /// Save a new session and start syncing with it. `codes_unsaved`: it just signed up,
     /// and the recovery codes it was given aren't confirmed as saved yet.
-    async fn signed_in(
+    pub(crate) async fn signed_in(
         config: ClientConfig,
         http: api::Http,
         resp: LoginResponse,
@@ -562,6 +625,7 @@ impl ClientHandle {
         let landing = resp.landing_channel_id;
         let deletion_cancelled = resp.deletion_cancelled;
         let two_factor_turned_off = resp.two_factor_turned_off;
+        let passkeys_removed = resp.passkeys_removed;
         let saved = SavedSession {
             token: resp.token,
             user: resp.user,
@@ -584,6 +648,11 @@ impl ClientHandle {
             .shared
             .two_factor_turned_off
             .store(two_factor_turned_off, std::sync::atomic::Ordering::Release);
+        handle
+            .shared
+            .passkeys
+            .removed
+            .store(passkeys_removed, std::sync::atomic::Ordering::Release);
         session_storage(&config).save(&saved)?;
         Ok(handle)
     }
@@ -649,11 +718,15 @@ impl ClientHandle {
             Some(session_storage(config)),
             false,
         );
+        // Listening before anything can happen, so nothing is missed.
+        let inbox_events = shared.events.subscribe();
         let mut tasks = vec![
             tokio::spawn(engine::gateway_loop(shared.clone())),
             tokio::spawn(engine::outbox_loop(shared.clone())),
             tokio::spawn(engine::hole_filler(shared.clone())),
             tokio::spawn(reads::read_sync_loop(shared.clone())),
+            tokio::spawn(crate::inbox::watch(shared.clone(), inbox_events)),
+            tokio::spawn(crate::inbox::run(shared.clone())),
             tokio::spawn(crate::profile_extras::local_time_loop(shared.clone())),
         ];
         shared.recovery_codes_unsaved.store(
@@ -661,12 +734,13 @@ impl ClientHandle {
             std::sync::atomic::Ordering::Relaxed,
         );
         if let Some(call_engine) = config.call_engine.clone() {
-            let share_commands = shared.calls.set_engine(call_engine.clone());
+            let commands = shared.calls.set_engine(call_engine.clone());
             tasks.push(tokio::spawn(crate::call::run(
                 shared.clone(),
                 call_engine,
-                share_commands,
+                commands,
             )));
+            tasks.extend(crate::call::terminals::start(&shared));
         }
         Ok(ClientHandle {
             shared,
@@ -689,6 +763,10 @@ impl ClientHandle {
         let (events, _) = broadcast::channel(1024);
         let (state, _) = watch::channel(initial);
         let friends = crate::friends::Friends::restored(&cache);
+        let passkeys = crate::passkeys::Passkeys::restored(&cache);
+        let cancel = CancellationToken::new();
+        let inbox = crate::inbox::InboxState::restored(&cache);
+        let blocks = crate::moderation::Blocks::restored(&cache);
         Arc::new(Shared {
             api,
             cache,
@@ -699,16 +777,23 @@ impl ClientHandle {
             pending_reads: PendingReads::default(),
             reads_wake: Notify::new(),
             reads_turn: Default::default(),
-            cancel: CancellationToken::new(),
+            calls_end: cancel.child_token(),
+            cancel,
             request_timeout,
             link_check,
             cache_path,
+            kept_files: Default::default(),
             storage,
             offline,
             presence: Default::default(),
-            blocks: Default::default(),
+            blocks,
             peace: Default::default(),
             welcome: Default::default(),
+            rooms: Default::default(),
+            tones: Default::default(),
+            waves: Default::default(),
+            link_cards: Default::default(),
+            kept_out: Default::default(),
             scheduled: Default::default(),
             reminders: Default::default(),
             voice: Default::default(),
@@ -720,6 +805,7 @@ impl ClientHandle {
             server_threads: Default::default(),
             server_threads_also: Default::default(),
             server_timed_mute: Default::default(),
+            server_files_and_links: Default::default(),
             server_mark_unread: Default::default(),
             server_thread_follows: Default::default(),
             server_forward: Default::default(),
@@ -732,14 +818,23 @@ impl ClientHandle {
             extras: Default::default(),
             server_welcome: Default::default(),
             server_two_factor: Default::default(),
+            passkeys,
             server_webhooks: Default::default(),
+            server_roles: Default::default(),
+            server_rooms: Default::default(),
             server_dm_requests: Default::default(),
             server_voice_ping: Default::default(),
+            server_camera: Default::default(),
+            server_terminal: Default::default(),
             server_mcp: Default::default(),
             server_apps_dev: Default::default(),
+            server_official_apps: Default::default(),
+            server_voice_messages: Default::default(),
             dm_requests: Default::default(),
             server_friends: Default::default(),
+            hosting: Default::default(),
             friends,
+            inbox,
             follow_fetch: Default::default(),
             public_origin: Default::default(),
             server_version: Default::default(),
@@ -760,6 +855,24 @@ impl ClientHandle {
     /// Open an existing cache with no network at all (benchmarks, fixtures). Reads work
     /// as usual; `connection()` stays `Offline` and sends stay `Pending`.
     pub async fn open_offline(cache_path: &Path, user: UserId) -> Result<ClientHandle> {
+        let nowhere = Url::parse("http://offline.invalid")
+            .map_err(|e| ClientError::Corrupt(e.to_string()))?;
+        Self::without_tasks(cache_path, user, nowhere)
+    }
+
+    /// [`open_offline`](Self::open_offline), whose requests go to `origin`: for an app's
+    /// tests with a small server of their own.
+    #[cfg(feature = "testing")]
+    pub fn open_offline_at(cache_path: &Path, user: UserId, origin: Url) -> Result<ClientHandle> {
+        Self::without_tasks(cache_path, user, origin)
+    }
+
+    /// A client for `origin` that nothing runs for: no gateway, outbox or other task.
+    pub(crate) fn without_tasks(
+        cache_path: &Path,
+        user: UserId,
+        origin: Url,
+    ) -> Result<ClientHandle> {
         let cache = Cache::open(cache_path)?;
         let user = cache.user(user)?.unwrap_or_else(|| UserDto {
             id: user,
@@ -768,11 +881,9 @@ impl ClientHandle {
             avatar: None,
             bot: false,
         });
-        let nowhere = Url::parse("http://offline.invalid")
-            .map_err(|e| ClientError::Corrupt(e.to_string()))?;
         let api = Api::new(
             api::http_client(Duration::from_secs(1), &api::user_agent("YAPP"), &[])?,
-            nowhere,
+            origin,
             Token::new(String::new()),
         );
         let shared = Self::shared(
@@ -812,7 +923,9 @@ impl ClientHandle {
 
     pub fn workspaces(&self) -> Result<Vec<WorkspaceView>> {
         let me = &self.shared.user;
-        self.shared.cache.workspaces(me.id, &me.username)
+        let mut all = self.shared.cache.workspaces(me.id, &me.username)?;
+        self.shared.api.trying_out().show_in(&mut all);
+        Ok(all)
     }
 
     pub fn open_channel(&self, channel: ChannelId) -> Result<TimelineView> {
@@ -838,12 +951,31 @@ impl ClientHandle {
         self.shared.cache.message(id)
     }
 
+    /// Which of `messages` were deleted, as this device knows.
+    pub fn deleted_among(&self, messages: &[MessageId]) -> Result<HashSet<MessageId>> {
+        self.shared.cache.deleted_among(messages)
+    }
+
+    /// The cached message at row `local_id`, sent or not.
+    pub fn message_at(&self, local_id: i64) -> Result<Option<MessageView>> {
+        self.shared.cache.message_at(local_id)
+    }
+
     /// Whether the server has threads (`threads.v1`), as of the last connection; false
     /// until connected once.
     pub fn server_has_threads(&self) -> bool {
         self.shared
             .server_threads
             .load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// Pretend the last connection said whether the server has threads, as `ready` would,
+    /// for an app's tests with an offline client.
+    #[cfg(feature = "testing")]
+    pub fn pretend_server_has_threads(&self, has: bool) {
+        self.shared
+            .server_threads
+            .store(has, std::sync::atomic::Ordering::Relaxed);
     }
 
     /// The message in `channel` whose thread had a reply most recently, as held here.
@@ -1019,42 +1151,101 @@ impl ClientHandle {
             .file_name()
             .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or_default();
-        // Refused here when the server said it would refuse it: sending it anyway can
-        // end in a reset connection instead of the server's answer (seen on Windows).
-        let limit = self.upload_limit();
-        let too_large = ClientError::FileTooLarge {
-            what: UploadKind::File,
-            max_bytes: limit,
-        };
-        if let Some(max) = limit
-            && tokio::fs::metadata(path).await?.len() > max
-        {
-            return Err(too_large);
-        }
+        // Before reading a file that's too large to send.
+        self.check_upload_size(tokio::fs::metadata(path).await?.len())?;
         let bytes = tokio::fs::read(path).await?;
+        self.upload_bytes(channel, Upload::File(&name), bytes).await
+    }
+
+    /// Whether `size` bytes can be uploaded as a file, as far as the server said. Refused
+    /// here when it said it would refuse it: sending it anyway can end in a reset
+    /// connection instead of the server's answer (seen on Windows).
+    pub(crate) fn check_upload_size(&self, size: u64) -> Result<()> {
+        self.check_size(UploadKind::File, size)
+    }
+
+    fn check_size(&self, what: UploadKind, size: u64) -> Result<()> {
+        match self.limit_for(what) {
+            Some(max) if size > max => Err(self.file_too_large(what)),
+            _ => Ok(()),
+        }
+    }
+
+    /// The most bytes `what` may have, as far as is known.
+    fn limit_for(&self, what: UploadKind) -> Option<u64> {
+        let limit = self.upload_limit();
+        match what {
+            UploadKind::File | UploadKind::Sticker => limit,
+            UploadKind::VoiceMessage => {
+                use yapp_protocol::voice_messages::MAX_BYTES;
+                Some(limit.map_or(MAX_BYTES, |limit| limit.min(MAX_BYTES)))
+            }
+        }
+    }
+
+    fn file_too_large(&self, what: UploadKind) -> ClientError {
+        ClientError::FileTooLarge {
+            what,
+            max_bytes: self.limit_for(what),
+        }
+    }
+
+    /// Upload `bytes` as `what` to send in `channel`, and keep them here too: what
+    /// [`upload_attachment`](Self::upload_attachment) does with a file's contents.
+    pub(crate) async fn upload_bytes(
+        &self,
+        channel: ChannelId,
+        what: Upload<'_>,
+        bytes: Vec<u8>,
+    ) -> Result<AttachmentDto> {
+        self.check_size(what.kind(), bytes.len() as u64)?;
         let uploaded = match self
             .shared
             .api
-            .upload_attachment(channel, &name, bytes.clone())
+            .upload_attachment(channel, what, bytes.clone())
             .await
             .map_err(ClientError::from)
         {
             // The server's answer has no limit in it; say the one it gave on connecting.
-            Err(ClientError::FileTooLarge { .. }) => return Err(too_large),
+            Err(ClientError::FileTooLarge { .. }) => return Err(self.file_too_large(what.kind())),
             other => other?,
         };
-        self.keep_attachment(&uploaded, &bytes).await?;
+        self.keep_attachment(&uploaded, bytes).await?;
         Ok(uploaded)
     }
 
     /// A local copy of `file`, downloaded the first time and kept after that.
     pub async fn attachment_file(&self, file: &AttachmentDto) -> Result<PathBuf> {
+        let what = UploadKind::File;
+        self.attachment_file_within(file, what, None).await
+    }
+
+    /// [`Self::attachment_file`], refused as too large a `what` if it's longer than
+    /// `max_bytes`.
+    pub(crate) async fn attachment_file_within(
+        &self,
+        file: &AttachmentDto,
+        what: UploadKind,
+        max_bytes: Option<u64>,
+    ) -> Result<PathBuf> {
         let path = self.attachment_path(file);
         if tokio::fs::try_exists(&path).await? {
             return Ok(path);
         }
-        let bytes = self.shared.api.download_attachment(file.id).await?;
-        self.keep_attachment(file, &bytes).await
+        let api = &self.shared.api;
+        let bytes = (api.download_attachment(file.id, max_bytes).await?)
+            .ok_or(ClientError::FileTooLarge { what, max_bytes })?;
+        self.keep_attachment(file, bytes).await
+    }
+
+    /// Save `file` where the person chose, `dest`, replacing a file that's there. It's
+    /// marked as downloaded, like every file from somebody else.
+    pub async fn save_attachment(&self, file: &AttachmentDto, dest: PathBuf) -> Result<()> {
+        let kept = self.attachment_file(file).await?;
+        let saving = tokio::task::spawn_blocking(move || {
+            downloaded::write(&dest, std::fs::File::open(kept)?)
+        });
+        Ok(saving.await.map_err(std::io::Error::other)??)
     }
 
     /// Where `file` is kept: by id, with an extension for images so viewers recognize
@@ -1071,14 +1262,13 @@ impl ClientHandle {
     }
 
     /// Write `bytes` as `file`'s local copy, whole or not at all.
-    async fn keep_attachment(&self, file: &AttachmentDto, bytes: &[u8]) -> Result<PathBuf> {
+    pub(crate) async fn keep_attachment(
+        &self,
+        file: &AttachmentDto,
+        bytes: Vec<u8>,
+    ) -> Result<PathBuf> {
         let path = self.attachment_path(file);
-        if let Some(dir) = path.parent() {
-            tokio::fs::create_dir_all(dir).await?;
-        }
-        let partial = path.with_extension(format!("part-{}", fastrand::u64(..)));
-        tokio::fs::write(&partial, bytes).await?;
-        tokio::fs::rename(&partial, &path).await?;
+        self.shared.kept_files.write(&path, bytes).await?;
         Ok(path)
     }
 
@@ -1129,6 +1319,20 @@ impl ClientHandle {
             self.shared.queue_read(channel, seq);
             let _ = self.shared.events.send(ClientEvent::ReadChanged {
                 channel_id: channel,
+                marked_unread: false,
+            });
+        }
+        Ok(())
+    }
+
+    /// You have read `channel` up to the message at `seq`, not yet what's after it: for
+    /// reading on from where you stopped. The mark never goes back.
+    pub async fn mark_read_to(&self, channel: ChannelId, seq: Seq) -> Result<()> {
+        if self.shared.cache.set_read(channel, seq).await? {
+            self.shared.queue_read(channel, seq);
+            let _ = self.shared.events.send(ClientEvent::ReadChanged {
+                channel_id: channel,
+                marked_unread: false,
             });
         }
         Ok(())
@@ -1158,6 +1362,7 @@ impl ClientHandle {
         if self.shared.cache.set_read_back(channel, back).await? {
             let _ = self.shared.events.send(ClientEvent::ReadChanged {
                 channel_id: channel,
+                marked_unread: true,
             });
         }
         Ok(())
@@ -1182,14 +1387,44 @@ impl ClientHandle {
         self.shared.cache.save_draft(timeline, text).await
     }
 
+    /// Take what you hadn't sent in channels that went, once: those `known` doesn't know
+    /// any more, as the lists last read here say.
+    pub fn take_unsent(&self, known: impl Fn(ChannelId) -> bool) -> Vec<crate::cache::Unsent> {
+        self.shared.cache.take_unsent(known)
+    }
+
+    /// Take `dir` as the server's list, for tests of apps built on this.
+    #[cfg(feature = "testing")]
+    pub async fn list_for_tests(
+        &self,
+        dir: yapp_protocol::http::ListWorkspacesResponse,
+    ) -> Result<()> {
+        self.shared.store_directory(dir).await
+    }
+
     /// Others' messages in `channel` you haven't read (as in the sidebar lists).
     pub fn unread(&self, channel: ChannelId) -> Result<u32> {
         self.shared.cache.unread(channel, self.shared.user.id)
     }
 
+    /// How many of `channel`'s unread messages mention you, less those you finished in
+    /// Activity: its red count.
+    pub fn unread_mentions(&self, channel: ChannelId) -> Result<u32> {
+        let me = &self.shared.user;
+        self.shared
+            .cache
+            .unread_mentions(channel, me.id, &me.username)
+    }
+
     /// Where you have read `channel` up to: later messages from others are new.
     pub fn read_up_to(&self, channel: ChannelId) -> Result<Seq> {
         self.shared.cache.read_up_to(channel, self.shared.user.id)
+    }
+
+    /// Whether this device holds everything you haven't read in `channel`; if not,
+    /// [`Self::load_unread`] fetches it.
+    pub fn holds_unread(&self, channel: ChannelId) -> Result<bool> {
+        self.shared.cache.holds_unread(channel, self.shared.user.id)
     }
 
     /// Others' messages in `channel` after `after` that this device holds, newest
@@ -1269,6 +1504,8 @@ impl ClientHandle {
         channel: ChannelId,
         draft: crate::cache::Draft,
     ) -> Result<ClientMessageId> {
+        // It would only wait here, and go out once you stop.
+        self.ensure_not_trying_out()?;
         let key = ClientMessageId::new();
         let (thread_root, also) = (draft.thread_root, draft.also_in_channel);
         self.shared
@@ -1395,6 +1632,7 @@ impl ClientHandle {
 
     /// Queue a failed message again.
     pub async fn retry(&self, local_id: i64) -> Result<()> {
+        self.ensure_not_trying_out()?;
         self.shared.cache.requeue(local_id, now_ms()).await?;
         self.shared.outbox_wake.notify_one();
         Ok(())
@@ -1428,11 +1666,23 @@ impl ClientHandle {
     /// Cached messages matching `query`: words, with `from:` and `in:` filters (see
     /// [`crate::ParsedQuery`]).
     pub fn search(&self, query: &str, limit: usize) -> Result<Vec<SearchHit>> {
+        self.search_since(query, None, limit)
+    }
+
+    /// [`Self::search`], only messages sent at `since_ms` (Unix time) or later: where
+    /// `when:` in the query starts in the person's time zone.
+    pub fn search_since(
+        &self,
+        query: &str,
+        since_ms: Option<i64>,
+        limit: usize,
+    ) -> Result<Vec<SearchHit>> {
         let parsed = crate::ParsedQuery::parse(query);
         let query = crate::cache::MessageQuery {
             text: &parsed.text,
             from: parsed.from.as_deref(),
             channel: parsed.channel.as_deref(),
+            since_ms,
         };
         self.shared.cache.search_filtered(&query, limit)
     }
@@ -1443,6 +1693,13 @@ impl ClientHandle {
 
     pub fn connection(&self) -> ConnectionState {
         self.shared.state.borrow().clone()
+    }
+
+    /// Pretend to be connected, for an app's tests with an offline client: what is asked
+    /// of the server then fails on the way.
+    #[cfg(feature = "testing")]
+    pub fn pretend_online(&self) {
+        self.shared.state.send_replace(ConnectionState::Online);
     }
 
     /// Who this is, and whether they may administer the instance (invites).
@@ -1521,9 +1778,29 @@ impl ClientHandle {
         Ok(self.shared.api.members(workspace).await?)
     }
 
-    /// Make a member an admin or a member again (the owner only).
-    pub async fn set_role(&self, workspace: WorkspaceId, user: UserId, role: Role) -> Result<()> {
-        Ok(self.shared.api.set_role(workspace, user, role).await?)
+    /// Those of `people` who are members of `workspace`, asking for no more than them.
+    pub async fn members_among(
+        &self,
+        workspace: WorkspaceId,
+        people: &[UserId],
+    ) -> Result<Vec<MemberDto>> {
+        let mut found = Vec::new();
+        for some in people.chunks(yapp_protocol::http::MAX_MEMBERS_NAMED) {
+            let members = self.shared.api.members_among(workspace, some).await?;
+            found.extend(members.into_iter().filter(|m| some.contains(&m.user.id)));
+        }
+        Ok(found)
+    }
+
+    /// Give a member another built-in role. Answers which of their custom roles went with
+    /// it: someone made less than they were keeps none that turns anything on.
+    pub async fn set_role(
+        &self,
+        workspace: WorkspaceId,
+        user: UserId,
+        role: Role,
+    ) -> Result<Vec<WentRoleDto>> {
+        Ok(self.shared.api.set_role(workspace, user, role).await?.went)
     }
 
     /// Remove someone from a workspace, or leave it by naming yourself. Their devices
@@ -1755,7 +2032,6 @@ impl ClientHandle {
         Ok(self.shared.api.revoke_session(id).await?)
     }
 
-    /// Change the password. Every other session is signed out; this one stays.
     /// Ten new recovery codes; needs the password. They work, and the earlier ones end,
     /// once [`Self::confirm_recovery_codes`] says they're saved.
     pub async fn new_recovery_codes(&self, password: &str) -> Result<RecoveryCodes> {
@@ -1886,12 +2162,20 @@ impl ClientHandle {
         Ok(resp.delete_at)
     }
 
-    pub async fn change_password(&self, current: &str, new: &str) -> Result<()> {
+    /// Change the password. Every other session is signed out; this one stays. The
+    /// server ends unused recovery codes too: [`Self::recovery_codes_needed`] then says
+    /// whether to make new ones. And it removes your passkeys, except `keep_passkeys`.
+    pub async fn change_password(
+        &self,
+        current: &str,
+        new: &str,
+        keep_passkeys: Vec<PasskeyId>,
+    ) -> Result<()> {
         let new =
             NewPassword::parse(new).map_err(|e| ClientError::InvalidPassword(e.to_string()))?;
         self.shared
             .api
-            .change_password(current, new.as_str())
+            .change_password(current, new.as_str(), keep_passkeys)
             .await
             .map_err(|e| match e {
                 ApiError::Status {
@@ -1905,7 +2189,15 @@ impl ClientHandle {
     /// Revoke the session on the server (best effort), then delete all local data for
     /// this account: cache rows, cache files and the saved session. An offline handle
     /// (a fixture or benchmark cache) has no session and owns no files: it only closes.
-    pub async fn logout(self) -> Result<()> {
+    ///
+    /// Your call ends when this is called, not once the server has answered: with it go
+    /// your microphone, camera and share, and a preview of your camera.
+    pub fn logout(self) -> impl Future<Output = Result<()>> + Send {
+        self.shared.calls_end.cancel();
+        self.sign_out()
+    }
+
+    async fn sign_out(self) -> Result<()> {
         if self.shared.offline {
             self.shutdown().await;
             return Ok(());
@@ -1917,11 +2209,19 @@ impl ClientHandle {
         let sh = &self.shared;
         let wiped = sh.cache.delete_all().await;
         sh.cache.close().await;
+        // A download or upload still going may end later than this.
+        sh.kept_files.end().await;
         if let Some(storage) = &sh.storage {
             storage.delete()?;
         }
         remove_cache_files(&sh.cache_path)?;
         wiped
+    }
+
+    /// This client's cache, to put things in as a server would, for an app's tests.
+    #[cfg(feature = "testing")]
+    pub fn cache_for_tests(&self) -> Cache {
+        self.shared.cache.clone()
     }
 
     /// Stop syncing and close the cache. Pending sends stay queued on disk.

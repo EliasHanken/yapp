@@ -26,13 +26,15 @@ use crate::ui::button::{ghost_button, primary_button, secondary_button};
 use crate::ui::empty_state::empty_state;
 use crate::ui::focus::reachable;
 use crate::ui::load_failed::{load_failed, retry_button};
+use crate::ui::problem::{outcome, problem};
 use crate::ui::section_label::section_label;
 
 /// Wide enough for "All" and "Errors only" side by side, unclipped.
 const LOG_FILTER_WIDTH: f32 = 200.0;
 
 impl Render for DeveloperPage {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.hand_keys(window, cx);
         let t = self.theme;
         let body = match self.open_app_dto().cloned() {
             Some(app) => self.render_app(&app, cx).into_any_element(),
@@ -45,6 +47,7 @@ impl Render for DeveloperPage {
                 .into_any_element(),
         };
         div()
+            .track_focus(&self.focus)
             .flex()
             .flex_col()
             .gap(Theme::space(4))
@@ -57,23 +60,8 @@ impl DeveloperPage {
     /// The last action's outcome, if `at` is where it belongs, said aloud as it changes:
     /// a confirmation as a status, a failure as an alert.
     fn render_notice(&self, at: Said) -> Option<Stateful<Div>> {
-        let c = self.theme.colors;
         let said = self.notice.clone().filter(|(place, _)| *place == at);
-        said.map(|(_, n)| match n {
-            Ok(said) => div()
-                .id("developer-notice")
-                .role(Role::Status)
-                .aria_label(SharedString::from(said.clone()))
-                .text_color(c.muted)
-                .child(said),
-            Err(why) => div()
-                .id("developer-notice")
-                .role(Role::Alert)
-                .aria_label(SharedString::from(why.clone()))
-                .text_color(c.danger)
-                .font_weight(FontWeight::MEDIUM)
-                .child(why),
-        })
+        said.map(|(_, n)| outcome(n, &self.theme))
     }
 
     // ---- the list -------------------------------------------------------------------
@@ -156,6 +144,7 @@ impl DeveloperPage {
                 reach.to_lowercase()
             )))
             .map(reachable)
+            .when(self.was_open == Some(id), |d| d.track_focus(&self.row))
             .flex()
             .items_center()
             .gap(Theme::space(3))
@@ -205,13 +194,6 @@ impl DeveloperPage {
             .flex_col()
             .gap(Theme::space(4))
             .child(
-                div().flex().child(
-                    form::link("developer-back", "‹ Your apps", c.accent_text, &t)
-                        .aria_label("Back to your apps")
-                        .on_click(cx.listener(|this, _, _, cx| this.close_app(cx))),
-                ),
-            )
-            .child(
                 div()
                     .id("developer-app-header")
                     .role(Role::Group)
@@ -230,18 +212,15 @@ impl DeveloperPage {
                             .flex()
                             .items_center()
                             .gap(Theme::space(2))
+                            .child(state_badge(state, &t))
                             .child(
                                 div()
-                                    .text_size(px(t.size.title))
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .child(s.name.clone()),
-                            )
-                            .child(state_badge(state, &t)),
-                    )
-                    .child(
-                        div()
-                            .text_color(c.muted)
-                            .child(format!("{} · version {}", s.manifest_id, s.version)),
+                                    .flex_1()
+                                    .min_w_0()
+                                    .truncate()
+                                    .text_color(c.muted)
+                                    .child(format!("{} · version {}", s.manifest_id, s.version)),
+                            ),
                     )
                     .children(s.description.clone().map(|d| div().child(d))),
             )
@@ -342,13 +321,9 @@ impl DeveloperPage {
 
     fn render_workspaces(&self, state: AppState, cx: &mut Context<Self>) -> Stateful<Div> {
         let t = self.theme;
-        let c = t.colors;
         let list: AnyElement = match &self.installations {
             Remote::Loading => loading("developer-installations-loading", "Loading…", &t),
-            Remote::Failed(why) => div()
-                .text_color(c.danger)
-                .child(why.clone())
-                .into_any_element(),
+            Remote::Failed(why) => problem(why.clone(), &t).into_any_element(),
             Remote::Loaded(list) if list.is_empty() => {
                 helper_text("It isn't in any workspace yet.", &t).into_any_element()
             }
@@ -517,14 +492,10 @@ impl DeveloperPage {
 
     fn render_log(&self, cx: &mut Context<Self>) -> Stateful<Div> {
         let t = self.theme;
-        let c = t.colors;
         let errors_only = self.log.errors_only;
         let rows: AnyElement = match &self.log.rows {
             Remote::Loading => loading("developer-log-loading", "Loading…", &t),
-            Remote::Failed(why) => div()
-                .text_color(c.danger)
-                .child(why.clone())
-                .into_any_element(),
+            Remote::Failed(why) => problem(why.clone(), &t).into_any_element(),
             Remote::Loaded(rows) if rows.is_empty() => helper_text(
                 if errors_only {
                     "No errors in the last 3 days."

@@ -1,6 +1,7 @@
 //! Editing and deleting messages from the client (M1 slice 5).
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
+#[path = "support/mod.rs"]
 mod support;
 
 use std::time::Duration;

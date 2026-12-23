@@ -5,6 +5,7 @@
 //! people's own devices. What friendship grants comes in slice 1c.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
+#[path = "support/mod.rs"]
 mod support;
 
 use std::collections::BTreeMap;
@@ -662,6 +663,91 @@ async fn changes_reach_only_the_two_people(pool: PgPool) {
     assert_eq!(changes(&mut old).await, 0);
 }
 
+impl Ctx {
+    async fn wave(&self, token: &str, at: UserId) -> StatusCode {
+        let path = format!("/v1/friends/{at}/wave");
+        self.act(token, Method::POST, &path).await.status()
+    }
+
+    async fn show_as(&self, token: &str, presence: &str) {
+        let r = self
+            .as_app(Method::PUT, token, "/v1/account/presence")
+            .json(&json!({ "presence": presence }))
+            .send()
+            .await
+            .unwrap();
+        assert!(r.status().is_success(), "{presence}");
+    }
+}
+
+/// Who waved, until it went quiet.
+async fn waves(ws: &mut Ws) -> Vec<UserId> {
+    let frames = frames_until_quiet(ws).await;
+    let waved = frames.iter().filter_map(|f| match f {
+        ServerFrame::FriendWaved { from } => Some(*from),
+        _ => None,
+    });
+    waved.collect()
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn a_wave_reaches_a_friend_once_until_they_wave_back(pool: PgPool) {
+    let c = Ctx::new(pool).await;
+    let (alice, bob, carol) = (
+        c.login("alice").await,
+        c.login("bob").await,
+        c.login("carol").await,
+    );
+    c.befriend(&alice, c.s.alice, &bob, "bob").await;
+    let mut alices = c.gateway_with(&alice, DEVICE).await;
+    let mut bobs = c.gateway_with(&bob, DEVICE).await;
+    let mut carols = c.gateway_with(&carol, DEVICE).await;
+
+    assert_eq!(c.wave(&alice, c.s.bob).await, StatusCode::NO_CONTENT);
+    assert_eq!(waves(&mut bobs).await, [c.s.alice]);
+    let path = format!("/v1/friends/{}/wave", c.s.bob);
+    let (status, again) = body_of(c.act(&alice, Method::POST, &path).await).await;
+    assert_eq!(status, StatusCode::TOO_MANY_REQUESTS);
+    assert_eq!(again["error"]["limit"], "waves", "its own: {again}");
+    assert_eq!(waves(&mut bobs).await, [], "one at a time");
+    assert_eq!(c.wave(&bob, c.s.alice).await, StatusCode::NO_CONTENT);
+    assert_eq!(waves(&mut alices).await, [c.s.bob]);
+    assert_eq!(c.wave(&alice, c.s.bob).await, StatusCode::NO_CONTENT);
+
+    // Only a friend; anyone else is as good as nobody.
+    let mut answers = Vec::new();
+    for whom in [c.s.bob, UserId::new()] {
+        let path = format!("/v1/friends/{whom}/wave");
+        answers.push(body_of(c.act(&carol, Method::POST, &path).await).await);
+    }
+    assert_eq!(answers[0].0, StatusCode::NOT_FOUND);
+    assert_eq!(answers[0], answers[1]);
+    c.block(&bob, c.s.alice, true).await;
+    assert_eq!(c.wave(&alice, c.s.bob).await, StatusCode::NOT_FOUND);
+    assert_eq!(waves(&mut carols).await, []);
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn a_wave_kept_back_looks_like_one_that_arrived(pool: PgPool) {
+    let c = Ctx::new(pool).await;
+    let (alice, bob) = (c.login("alice").await, c.login("bob").await);
+    c.befriend(&alice, c.s.alice, &bob, "bob").await;
+    // Bob isn't here at all.
+    assert_eq!(c.wave(&alice, c.s.bob).await, StatusCode::NO_CONTENT);
+    assert_eq!(c.wave(&bob, c.s.alice).await, StatusCode::NO_CONTENT);
+    let mut bobs = c.gateway_with(&bob, DEVICE).await;
+    assert_eq!(waves(&mut bobs).await, [], "a wave is for now");
+    for presence in ["do_not_disturb", "invisible"] {
+        c.show_as(&bob, presence).await;
+        assert_eq!(c.wave(&alice, c.s.bob).await, StatusCode::NO_CONTENT);
+        assert_eq!(waves(&mut bobs).await, [], "{presence}");
+        assert_eq!(c.wave(&bob, c.s.alice).await, StatusCode::NO_CONTENT);
+    }
+    c.show_as(&bob, "online").await;
+    assert_eq!(c.wave(&alice, c.s.bob).await, StatusCode::NO_CONTENT);
+    assert_eq!(waves(&mut bobs).await, [c.s.alice]);
+}
+
 #[sqlx::test(migrations = "./migrations")]
 async fn an_app_without_the_feature_sees_none_of_it(pool: PgPool) {
     let c = Ctx::new(pool).await;
@@ -852,10 +938,14 @@ async fn expired_requests_leave_both_lists_and_the_sweep_forgets_them(pool: PgPo
         "an expired request is gone"
     );
 
-    let swept = yapp_server::friends::sweep(&c.pool).await.unwrap();
-    assert_eq!(swept, 1, "alice's; bob's decline is kept for the cool-down");
+    // Not how many it took: the server's own first pass may only come now, and take them.
+    yapp_server::friends::sweep(&c.pool).await.unwrap();
     let left = "SELECT count(*) FROM friend_requests WHERE to_id = $1";
-    assert_eq!(c.count(left, c.s.carol).await, 1);
+    assert_eq!(
+        c.count(left, c.s.carol).await,
+        1,
+        "alice's went; bob's decline is kept for the cool-down"
+    );
     assert_eq!(c.asked(&bob, "carol").await, FriendRequestOutcome::Sent);
     assert!(
         c.incoming_ids(&carol).await.is_empty(),
@@ -868,7 +958,7 @@ async fn expired_requests_leave_both_lists_and_the_sweep_forgets_them(pool: PgPo
         c.s.carol,
     )
     .await;
-    assert_eq!(yapp_server::friends::sweep(&c.pool).await.unwrap(), 1);
+    yapp_server::friends::sweep(&c.pool).await.unwrap();
     assert_eq!(c.count(left, c.s.carol).await, 0);
 }
 

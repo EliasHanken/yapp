@@ -3,6 +3,7 @@
 //! a secret, downloads only with your own session, and is gone after 7 days.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
+#[path = "support/mod.rs"]
 mod support;
 
 use std::collections::BTreeMap;
@@ -226,6 +227,7 @@ async fn an_export_holds_your_data(pool: sqlx::PgPool) {
         .say_with(&bob, c.s.a_general, "hello everyone", &[file.id])
         .await;
     c.say_in(&alice, c.s.a_general, "alice in general").await;
+    c.say_in(&alice, c.s.a_general, "@bob your turn").await;
     let dm = c.dm(&bob, &[c.s.alice]).await;
     c.say_in(&bob, dm, "hi alice").await;
     c.say_in(&alice, dm, "hi bob, from alice").await;
@@ -267,16 +269,60 @@ async fn an_export_holds_your_data(pool: sqlx::PgPool) {
         .await
         .unwrap();
     assert_eq!(r.status(), StatusCode::OK);
+    // Who his calls may connect to directly.
+    let r = c
+        .http
+        .put(c.url("/v1/account/direct-settings"))
+        .bearer_auth(&bob)
+        .header("yapp-features", "calls.direct.v1")
+        .json(&json!({ "connections": "friends" }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), StatusCode::OK);
     yapp_server::testing::add_member(&c.pool, c.s.ws_a, c.s.carol, "member").await;
     let carol = c.login("carol").await;
     let request = c.dm(&carol, &[c.s.bob]).await;
     c.say_in(&carol, request, "hi bob, from carol").await;
 
+    // A role of his, and one nobody gave him.
+    for (name, his) in [("Helper", true), ("Other", false)] {
+        let path = format!("/v1/workspaces/{}/roles", c.s.ws_a);
+        let ask = |method, path: String| {
+            c.http
+                .request(method, c.url(&path))
+                .bearer_auth(&alice)
+                .header("yapp-features", "roles.v1")
+        };
+        let made = ask(reqwest::Method::POST, path)
+            .json(&json!({ "name": name }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(made.status(), StatusCode::CREATED);
+        let role: serde_json::Value = made.json().await.unwrap();
+        let hand = format!(
+            "/v1/workspaces/{}/members/{}/roles/{}",
+            c.s.ws_a,
+            c.s.bob,
+            role["id"].as_str().unwrap()
+        );
+        if his {
+            let given = ask(reqwest::Method::PUT, hand).send().await.unwrap();
+            assert_eq!(given.status(), StatusCode::NO_CONTENT);
+        }
+    }
+
     let zip = c.exported(&bob).await;
     let account = json_of(&zip, "account.json");
     assert_eq!(account["format"], "yapp-export-1");
+    assert_eq!(
+        account["account"]["workspaces"],
+        json!([{ "workspace": "Workspace A", "role": "member", "roles": ["Helper"] }])
+    );
     assert_eq!(account["account"]["username"], "bob");
     assert_eq!(account["account"]["dm_from"], "requests");
+    assert_eq!(account["account"]["direct_connections"], "friends");
     assert_eq!(
         account["account"]["message_requests"],
         json!([{ "conversation_id": request, "state": "pending", "with": ["carol"] }])
@@ -311,11 +357,19 @@ async fn an_export_holds_your_data(pool: sqlx::PgPool) {
             .to_string()
             .contains("hello everyone")
     );
+    let inbox = &json_of(&zip, "inbox.json")["inbox"];
+    assert_eq!(inbox[0]["kind"], "mention");
+    assert_eq!(inbox[0]["author"], "alice");
+    assert!(
+        !all_text(&zip).contains("your turn"),
+        "which message needs him, not its words"
+    );
     for name in [
         "scheduled.json",
         "reminders.json",
         "apps.json",
         "ai_tokens.json",
+        "passkeys.json",
         "files.json",
         "README.md",
     ] {
@@ -340,6 +394,7 @@ async fn an_export_holds_nothing_you_could_not_read(pool: sqlx::PgPool) {
         .await
         .unwrap();
     c.say_in(&bob, c.s.a_private, "said in private").await;
+    c.say_in(&alice, c.s.a_private, "@bob in private").await;
     c.sql("DELETE FROM channel_members WHERE user_id = $1", c.s.bob)
         .await;
     // Alice and Carol's conversation isn't his.
@@ -378,6 +433,11 @@ async fn an_export_holds_nothing_you_could_not_read(pool: sqlx::PgPool) {
     ] {
         assert!(!text.contains(gone), "{gone:?} is in the export");
     }
+    assert_eq!(
+        json_of(&zip, "inbox.json")["inbox"],
+        json!([]),
+        "nor that something there needed him"
+    );
 }
 
 #[sqlx::test(migrations = "./migrations")]
@@ -670,4 +730,123 @@ async fn an_export_holds_your_ai_tokens_but_never_one_itself(pool: sqlx::PgPool)
         "never the token"
     );
     assert!(!text.contains("token_hash"));
+}
+
+/// Write down that an export was started this many times and never finished.
+async fn died(c: &Ctx, times: i16) {
+    sqlx::query("INSERT INTO account_exports (id, user_id, attempts) VALUES ($1, $2, $3)")
+        .bind(uuid::Uuid::now_v7())
+        .bind(c.s.bob.as_uuid())
+        .bind(times)
+        .execute(&c.pool)
+        .await
+        .unwrap();
+}
+
+/// Wait until bob's export is no longer being built.
+async fn ended(c: &Ctx, token: &str) -> ExportDto {
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    loop {
+        match c.export_state(token).await {
+            Some(ExportDto::Building { .. }) => {}
+            Some(e) => return e,
+            None => panic!("no export"),
+        }
+        assert!(tokio::time::Instant::now() < deadline, "still building");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn an_export_that_keeps_dying_fails_instead_of_starting_again(pool: sqlx::PgPool) {
+    let dir = tempfile::tempdir().unwrap();
+    let c = Ctx::with_config(pool, config(dir.path())).await;
+    let bob = c.login("bob").await;
+    died(&c, 3).await;
+    assert!(matches!(ended(&c, &bob).await, ExportDto::Failed { .. }));
+    // Asked for anew, it starts from nothing.
+    assert_eq!(c.ask_export(&bob, PW).await.status(), StatusCode::ACCEPTED);
+    assert!(matches!(ended(&c, &bob).await, ExportDto::Ready { .. }));
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn an_export_a_restart_ended_is_built_again(pool: sqlx::PgPool) {
+    let dir = tempfile::tempdir().unwrap();
+    let c = Ctx::with_config(pool, config(dir.path())).await;
+    let bob = c.login("bob").await;
+    died(&c, 1).await;
+    assert!(matches!(ended(&c, &bob).await, ExportDto::Ready { .. }));
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn a_build_is_counted_before_it_starts(pool: sqlx::PgPool) {
+    let dir = tempfile::tempdir().unwrap();
+    let c = Ctx::with_config(pool, config(dir.path())).await;
+    let bob = c.login("bob").await;
+    let mut held = c.pool.begin().await.unwrap();
+    sqlx::query("LOCK TABLE messages IN ACCESS EXCLUSIVE MODE")
+        .execute(&mut *held)
+        .await
+        .unwrap();
+    assert_eq!(c.ask_export(&bob, PW).await.status(), StatusCode::ACCEPTED);
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    loop {
+        let started: i16 = sqlx::query_scalar("SELECT attempts FROM account_exports")
+            .fetch_one(&c.pool)
+            .await
+            .unwrap();
+        if started == 1 {
+            break;
+        }
+        assert!(tokio::time::Instant::now() < deadline, "not counted");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    held.rollback().await.unwrap();
+    assert!(matches!(ended(&c, &bob).await, ExportDto::Ready { .. }));
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn a_long_conversation_is_whole_and_in_order(pool: sqlx::PgPool) {
+    let dir = tempfile::tempdir().unwrap();
+    let c = Ctx::with_config(pool, config(dir.path())).await;
+    let bob = c.login("bob").await;
+    sqlx::query(
+        "INSERT INTO messages (id, channel_id, seq, author_id, client_message_id, body, created_at) \
+         SELECT gen_random_uuid(), $1, n, $2, gen_random_uuid(), 'said ' || n, \
+             now() - make_interval(secs => 1000 - n) FROM generate_series(1, 437) n",
+    )
+    .bind(c.s.a_general.as_uuid())
+    .bind(c.s.bob.as_uuid())
+    .execute(&c.pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO message_reactions (message_id, user_id, emoji) SELECT id, $1, '👍' FROM messages",
+    )
+    .bind(c.s.alice.as_uuid())
+    .execute(&c.pool)
+    .await
+    .unwrap();
+    let zip = c.exported(&bob).await;
+    let messages = json_of(&zip, "messages.json");
+    assert_eq!(messages["format"], "yapp-export-1");
+    assert!(messages["made_at"].is_string());
+    let conversations = messages["conversations"].as_array().unwrap();
+    assert_eq!(conversations.len(), 1);
+    assert_eq!(conversations[0]["kind"], "channel");
+    let said = conversations[0]["messages"].as_array().unwrap();
+    assert_eq!(said.len(), 437);
+    for (i, m) in said.iter().enumerate() {
+        assert_eq!(m["body"], format!("said {}", i + 1));
+        assert_eq!(m["reactions"][0]["emoji"], "👍");
+    }
+    let md = zip
+        .iter()
+        .find(|(n, _)| n.starts_with("markdown/"))
+        .unwrap()
+        .1;
+    let md = String::from_utf8(md.clone()).unwrap();
+    let lines: Vec<&str> = md.lines().filter(|l| l.starts_with("said ")).collect();
+    assert_eq!(lines.len(), 437);
+    assert_eq!(lines[436], "said 437");
 }

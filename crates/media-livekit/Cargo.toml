@@ -12,6 +12,8 @@ license = "Apache-2.0 OR MIT"
 [dependencies]
 yapp-client-core = { path = "../client-core" }
 yapp-protocol = { path = "../protocol" }
+# Voice messages' files (src/clips/).
+yapp-ogg-opus = { path = "../ogg-opus" }
 # Pinned exactly: the SDK is pre-1.0 and its API moves between minor versions
 # (docs/research/livekit-spike.md). It links LiveKit's prebuilt libwebrtc; see
 # scripts/libwebrtc.sh for how that is fetched and checked.
@@ -25,6 +27,10 @@ tracing = "0.1"
 # The version is our copy's, which [patch.crates-io] in the root Cargo.toml supplies.
 deep_filter = "=0.5.7-pre"
 ndarray = "0.16"
+# The camera's person segmenter (src/camera/effects/model/): MediaPipe's selfie model,
+# converted in memory and run on the tract DeepFilterNet3 already brings (MIT OR
+# Apache-2.0).
+tract-onnx = "0.22"
 # RNNoise in Rust (BSD-3-Clause, weights included): the fallback where DFN3 can't run.
 nnnoiseless = { version = "=0.5.2", default-features = false }
 # Wait-free rings between the audio thread and DFN3's own thread.
@@ -45,24 +51,43 @@ livekit = { version = "=0.13.0", default-features = false, features = ["glib-mai
 objc2 = "0.6"
 block2 = "0.6"
 dispatch2 = "0.3"
-objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSArray", "NSError", "NSString", "NSProcessInfo", "NSObject"] }
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "block2", "NSArray", "NSDictionary", "NSError", "NSNotification", "NSOperation", "NSString", "NSProcessInfo", "NSObject", "NSValue"] }
 objc2-core-foundation = { version = "0.3", default-features = false, features = ["std", "CFCGTypes", "CFArray", "CFString"] }
-objc2-core-graphics = { version = "0.3", default-features = false, features = ["std", "CGWindow", "CGDirectDisplay"] }
-objc2-core-media = { version = "0.3", default-features = false, features = ["std", "CMSampleBuffer", "CMTime", "CMBase", "objc2-core-video"] }
+objc2-core-graphics = { version = "0.3", default-features = false, features = ["std", "CGWindow", "CGDirectDisplay", "CGColorSpace"] }
+objc2-core-media = { version = "0.3", default-features = false, features = ["std", "CMSampleBuffer", "CMTime", "CMBase", "CMFormatDescription", "objc2-core-video"] }
 objc2-core-video = { version = "=0.3.2", default-features = false, features = ["std", "CVBase", "CVBuffer", "CVImageBuffer", "CVPixelBuffer", "CVReturn"] }
+# Camera capture on macOS (src/capture/mac_camera.rs), the same objc2 family.
+objc2-av-foundation = { version = "0.3", default-features = false, features = ["std", "block2", "dispatch2", "objc2-core-media", "AVCaptureDevice", "AVCaptureInput", "AVCaptureOutputBase", "AVCaptureSession", "AVCaptureVideoDataOutput", "AVError", "AVMediaFormat"] }
 # The outputs' formats, read from CoreAudio (src/playout/mac.rs). Already in the app
 # through cpal, with these features: nothing new is built or linked.
 objc2-core-audio = { version = "0.3", default-features = false, features = ["std", "AudioHardware"] }
 objc2-core-audio-types = { version = "0.3", default-features = false, features = ["std", "CoreAudioBaseTypes"] }
-objc2-screen-capture-kit = { version = "0.3", default-features = false, features = ["std", "SCShareableContent", "SCStream", "SCError", "SCContentSharingPicker", "block2", "dispatch2", "libc", "objc2-core-foundation", "objc2-core-graphics", "objc2-core-media"] }
+objc2-screen-capture-kit = { version = "0.3", default-features = false, features = ["std", "SCShareableContent", "SCStream", "SCScreenshotManager", "SCError", "SCContentSharingPicker", "block2", "dispatch2", "libc", "objc2-core-foundation", "objc2-core-graphics", "objc2-core-media"] }
+
+# Camera capture on Windows (src/capture/win_camera/), through Media Foundation. The same
+# version GPUI and cpal use.
+[target.'cfg(target_os = "windows")'.dependencies]
+windows = { version = "0.62", default-features = false, features = ["std", "Win32_Foundation", "Win32_Media_MediaFoundation", "Win32_System_Com", "Win32_System_LibraryLoader", "Win32_System_Power", "Win32_System_SystemServices", "Win32_System_Threading"] }
+
+[features]
+# For the app's tests: hooks (`Recorder::pretend_recorded`), and nothing that could look at
+# or ask for the real microphone's permission. Never in a build people get.
+testing = []
 
 [dev-dependencies]
 # AGPL server used only to run the end-to-end test; dev-dependencies are not part of
 # this crate's distributed form, so its licence is unaffected (ADR-0001).
 yapp-server = { path = "../../apps/server", features = ["testing"] }
 yapp-domain = { path = "../domain" }
+yapp-terminal = { path = "../terminal" }
 anyhow = "1"
+fastrand = "2"
 hound = "3.5"
+# For the server's own test helpers (apps/server/tests/support), as the server has them.
+reqwest = { version = "0.13", default-features = false, features = ["json", "query", "rustls-no-provider"] }
+rustls = { version = "0.23", default-features = false }
+serde_json = "1"
+tokio-tungstenite = "0.30"
 sha2 = "0.10"
 sqlx = { version = "0.9", default-features = false, features = ["runtime-tokio", "postgres", "macros", "migrate"] }
 tempfile = "3"

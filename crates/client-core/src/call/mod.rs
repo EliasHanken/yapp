@@ -13,28 +13,62 @@
 //! into it, and watch others' shares on demand. What the server shows others of your
 //! share is kept in step with it ([`announce`]).
 //!
+//! Camera (camera plan slice 3) rides on it too ([`camera`]): your camera, told to the
+//! server before it's published, and others' cameras received without a click, bounded
+//! to what the app draws.
+//!
+//! A shared terminal rides on it as packets of text ([`terminals`]).
+//!
 //! Each person's delay (fast voice slice 2a) comes from the call's samples and the round
 //! trips the others' apps report through the server ([`delay`]).
+//!
+//! The app can make the call quiet on this device for a while ([`quiet`]).
 
 mod announce;
+mod backgrounds;
+mod camera;
+mod camera_ask;
+mod camera_hold;
+mod camera_preview;
+mod camera_settings;
 mod delay;
 mod devices;
 mod driver;
+mod effects;
+mod even_voices;
+mod microphone;
 mod noise;
+pub(crate) mod person_volume;
+#[cfg(feature = "testing")]
+mod pretend;
+mod quiet;
 mod report;
 mod share;
 mod speaking;
 mod stats;
+pub(crate) mod terminals;
 
 use std::collections::HashSet;
 use std::fmt;
 use std::pin::Pin;
 use std::sync::{Arc, Mutex, OnceLock};
 
-use tokio::sync::{Notify, mpsc, oneshot};
+use tokio::sync::{Notify, broadcast, mpsc, oneshot};
 use yapp_domain::UserId;
 use yapp_protocol::http::MediaEngine;
 
+pub use backgrounds::{
+    BackgroundError, MAX_BACKGROUND_BYTES, MAX_BACKGROUND_SIDE, background_thumbnail,
+};
+pub use camera::{
+    CameraError, CameraStop, CameraView, MAX_CAMERAS, SelfView, TileSize, YourCamera,
+};
+use camera_ask::CameraAsk;
+pub use camera_hold::{CameraClosed, CameraHold};
+pub use camera_preview::{
+    CameraPreview, OpenCamera, PreviewEnd, PreviewNews, PreviewOf, PreviewRequest,
+};
+pub use camera_settings::{Camera, CameraQuality, CameraSettings, CameraSetup, ChosenCamera};
 pub(crate) use delay::received_pings;
 pub use delay::{CallPath, PersonDelay, VoiceDelays, delay_of};
 pub use devices::{
@@ -42,15 +76,28 @@ pub use devices::{
     DeviceKind, DeviceSelection, find_device,
 };
 pub(crate) use driver::run;
+pub use effects::{
+    BACKGROUND_SIZE, BackgroundPicture, BlurStrength, BuiltinBackground, CameraEffect,
+    CameraEffectFallback, CameraLook,
+};
+pub use microphone::MicrophoneState;
 pub use noise::{NoiseFallback, NoiseSuppression, NoiseSuppressionState};
+use person_volume::Choices;
+pub use person_volume::PersonVolume;
+#[cfg(feature = "testing")]
+pub use pretend::PretendCall;
+pub use quiet::{CallQuiet, QuietCall};
 pub use share::{
-    PICK_WAIT, Picture, PreviewSize, ScreenShare, ShareEnd, ShareError, ShareFrame, ShareFrames,
+    CaptureEnd, PICK_WAIT, Picture, PreviewSize, ScreenShare, ShareError, ShareFrame, ShareFrames,
     SharePicking, ShareSource, ShareStarted, ShareStop, ShareSupport, ShareTarget,
 };
 pub use stats::{
     CallQuality, CallStats, MeasuredPerson, MeasuredShare, MeasuredStats, NoiseFrames, PersonStats,
     Reception, ShareRecovery, ShareStats, ShareVideo,
 };
+#[cfg(all(feature = "testing", unix))]
+pub use terminals::PretendAnswers;
+pub use terminals::{PacketLine, TerminalStop, TerminalWatch, YourTerminal};
 
 use crate::client::ClientHandle;
 
@@ -74,6 +121,40 @@ pub trait CallEngine: Send + Sync + fmt::Debug {
     /// ask the OS for a permission. Engines that can't share say so (the default).
     fn share_support(&self) -> ShareSupport {
         ShareSupport::unavailable("This app can't share a screen.")
+    }
+
+    /// Whether this engine can send a camera ([`Call::start_camera`]). Must be quick and
+    /// never open a camera or ask the OS for a permission. False by default.
+    fn has_camera(&self) -> bool {
+        false
+    }
+
+    /// Have the system ask the person whether this app may use the camera, if it asks
+    /// and hasn't yet, and wait for the answer, however long that takes:
+    /// [`CallError::CameraDenied`] if not. Client-core calls it only when the person
+    /// turns their camera or its preview on, before anything else is done about it. It
+    /// never opens a camera, and neither [`Call::start_camera`] nor a preview may ask.
+    /// Fine by default, for engines whose system doesn't ask.
+    fn allow_camera(&self) -> BoxFuture<'static, Result<(), CallError>> {
+        Box::pin(async { Ok(()) })
+    }
+
+    /// The cameras there are now. Must never open one or ask for a permission. None by
+    /// default.
+    fn cameras(&self) -> BoxFuture<'static, Result<Vec<Camera>, CallError>> {
+        Box::pin(async { Ok(Vec::new()) })
+    }
+
+    /// Open a camera for the person alone, as `request` says, and hand its pictures over
+    /// with the look done to them, from the first on. No call, and no way for a picture
+    /// to leave this device. Done once it's open; given up on before that, no camera
+    /// stays open. Client-core has asked the person first ([`Self::allow_camera`]).
+    fn preview_camera(
+        &self,
+        request: PreviewRequest,
+    ) -> BoxFuture<'static, Result<Box<dyn OpenCamera>, CallError>> {
+        let _ = request;
+        Box::pin(async { Err(CallError::Camera("this app has no camera".into())) })
     }
 
     /// The windows and screens there are to share now, for the app's own picker
@@ -111,8 +192,8 @@ pub struct Connected {
 /// A connected call. Dropping it without [`Call::hang_up`] may leave the media server
 /// thinking you're there until it notices you've gone.
 pub trait Call: Send {
-    /// Start or stop sending and hearing, or change noise suppression. Takes effect at
-    /// once, without reconnecting.
+    /// Start or stop sending and hearing, change noise suppression, or even voices out
+    /// or not. Takes effect at once, without reconnecting.
     fn apply(&self, controls: CallControls);
 
     /// Switch the microphone or the speakers to `device` (`None`: the system default)
@@ -130,6 +211,17 @@ pub trait Call: Send {
     /// must be cheap and never block; what it can't measure is `None`, not zero. Rates
     /// cover the time since it was last asked.
     fn stats(&self) -> BoxFuture<'static, Result<MeasuredStats, CallError>>;
+
+    /// Bring the microphone back into the call now, if it isn't in it
+    /// ([`CallEvent::Microphone`] says how that goes). Fine if it is.
+    fn bring_microphone_back(&self) {}
+
+    /// The way to send packets of a terminal ([`terminals`]) to people in the call. What
+    /// others send comes as [`CallEvent::Packet`]. `None` where the engine can't (the
+    /// default).
+    fn packets(&self) -> Option<Arc<dyn PacketLine>> {
+        None
+    }
 
     /// Leave the room and release the microphone and speakers. Stops any share.
     fn hang_up(self: Box<Self>) -> BoxFuture<'static, ()>;
@@ -161,6 +253,63 @@ pub trait Call: Send {
         let _ = identity;
     }
 
+    /// Play the voice of `identity` (the media server's name for them) at `volume`, now
+    /// and whenever they're in this call: after [`CallControls::even_voices`], which
+    /// would undo it otherwise. Silent, they aren't received either. The usual until
+    /// told.
+    fn set_person_volume(&self, identity: &str, volume: PersonVolume) {
+        let _ = (identity, volume);
+    }
+
+    /// Open the camera `setup` says and publish it into the call. A picked camera that
+    /// isn't there is an error; no other opens in its place. Done once it is captured and
+    /// published; client-core has told the server first. If the camera later stops by
+    /// itself, the engine says so with [`CallEvent::CameraEnded`]. Engines without a
+    /// camera say so here (the default).
+    fn start_camera(&self, setup: CameraSetup) -> BoxFuture<'static, Result<(), CallError>> {
+        let _ = setup;
+        Box::pin(async { Err(CallError::Camera("this app can't send a camera".into())) })
+    }
+
+    /// Take the camera out of the call and close it. From the moment this is called none
+    /// of its pictures is sent. Done once it is closed and can't open any more, however
+    /// long that takes: until then the app doesn't say it's off. Fine if there's none, and
+    /// safe while [`Call::start_camera`] is still starting one (that one is stopped too).
+    fn stop_camera(&self) -> BoxFuture<'static, ()> {
+        Box::pin(async {})
+    }
+
+    /// Receive the camera of `identity` at `size` (the media server sends the smallest
+    /// layer that fills it), now or whenever they turn it on during this call, and hand
+    /// its frames to `frames` until [`Call::unwatch_camera`]. Others' cameras aren't
+    /// received unless watched.
+    fn watch_camera(&self, identity: &str, size: TileSize, frames: ShareFrames) {
+        let _ = (identity, size, frames);
+    }
+
+    /// The camera of `identity`, watched, is drawn at `size` now.
+    fn resize_camera(&self, identity: &str, size: TileSize) {
+        let _ = (identity, size);
+    }
+
+    /// Stop receiving the camera of `identity`: paused, so the media server sends none.
+    fn unwatch_camera(&self, identity: &str) {
+        let _ = identity;
+    }
+
+    /// Hand the frames of your own camera, as sent, to `frames`, as
+    /// [`Call::preview`] does for your share; `None`: stop.
+    fn camera_preview(&self, preview: Option<(SelfView, ShareFrames)>) {
+        let _ = preview;
+    }
+
+    /// What to do to your camera's frames before they're sent, now and for cameras
+    /// turned on later in this call. Until told, an engine sends strong blur
+    /// ([`CameraLook::default`]): never the picture as captured unless asked.
+    fn set_camera_look(&self, look: CameraLook) {
+        let _ = look;
+    }
+
     /// Hand the frames of your own share, as captured, to `frames`, scaled to fit and
     /// no more often than its [`PreviewSize`] says, now and for any share started later
     /// in this call; `None`: stop. Never received back from the media server.
@@ -175,6 +324,9 @@ pub struct MediaPass {
     pub url: String,
     /// A credential: never logged or shown.
     pub token: String,
+    /// Whether it lets you send your microphone. If not (timed out, say), the call is for
+    /// listening: a media server refuses to connect someone who offers one all the same.
+    pub microphone: bool,
 }
 
 impl fmt::Debug for MediaPass {
@@ -182,6 +334,7 @@ impl fmt::Debug for MediaPass {
         f.debug_struct("MediaPass")
             .field("url", &self.url)
             .field("token", &"<redacted>")
+            .field("microphone", &self.microphone)
             .finish()
     }
 }
@@ -196,6 +349,9 @@ pub struct CallControls {
     pub deafened: bool,
     /// How much noise to take out of what the microphone sends.
     pub noise_suppression: NoiseSuppression,
+    /// Make each person equally loud as they're played. Voices only: never the sound of
+    /// a shared screen.
+    pub even_voices: bool,
 }
 
 /// Why a call ended without us hanging up.
@@ -226,6 +382,9 @@ pub enum CallEvent {
     /// to 1 (loudest), or `None` when you aren't. Sent when it changes. Never `Some`
     /// while muted.
     YouSpeaking(Option<f32>),
+    /// Whether your microphone is in the call, as that changes. It is when the call
+    /// connects; a reconnect may lose it.
+    Microphone(MicrophoneState),
     /// The microphones and speakers there are changed (one was plugged in or out, or
     /// the system's default moved): all of them now. Client-core switches the call if
     /// that changes what it should use.
@@ -243,7 +402,19 @@ pub enum CallEvent {
     },
     /// Your share stopped by itself: the window closed, or capture failed. Client-core
     /// stops it ([`Call::stop_sharing`]) and tells the server.
-    ShareEnded(ShareEnd),
+    ShareEnded(CaptureEnd),
+    /// Your camera stopped by itself: unplugged, or capture failed. Client-core turns it
+    /// off ([`Call::stop_camera`]) and tells the server.
+    CameraEnded(CaptureEnd),
+    /// Why your camera's effect isn't running as chosen (`None`: it is again), as it
+    /// changes. Your camera stays on.
+    CameraEffect(Option<CameraEffectFallback>),
+    /// A packet of a terminal that `from` shares, by the media server's own word for who
+    /// sent it ([`PacketLine`]).
+    Packet {
+        from: String,
+        packet: Arc<Vec<u8>>,
+    },
 }
 
 /// Someone speaking, as the engine names them: for our rooms the identity is a user id.
@@ -296,6 +467,15 @@ pub enum CallError {
     /// without a choice, or the call ended meanwhile.
     #[error("sharing was called off")]
     ShareCancelled,
+    /// The camera couldn't be sent: opening or publishing failed, or the engine can't.
+    #[error("{0}")]
+    Camera(String),
+    /// The system doesn't let this app use the camera.
+    #[error("this app may not use the camera")]
+    CameraDenied,
+    /// A packet of a terminal couldn't be sent.
+    #[error("couldn't send a packet: {0}")]
+    Packet(String),
 }
 
 /// The audio connection for the voice seat this device holds.
@@ -336,25 +516,37 @@ pub(crate) struct Calls {
     /// The app's engine, if it gave one; set once at start.
     engine: OnceLock<Arc<dyn CallEngine>>,
     /// Asks the driver to start or stop sharing; set with the engine.
-    share_commands: OnceLock<mpsc::UnboundedSender<ShareCommand>>,
+    commands: OnceLock<mpsc::UnboundedSender<CallCommand>>,
     /// The newest frame of each share watched.
     pub(crate) frames: Arc<share::FrameSlots>,
+    /// The newest frame of each camera received, yours included while shown.
+    pub(crate) camera_frames: Arc<share::FrameSlots>,
     /// Each person's delay in the call, and what it's worked out from.
     pub(crate) delays: delay::Delays,
+    /// Terminals shared in the call.
+    pub(crate) terminals: terminals::Terminals,
+    /// Whether the app keeps the call quiet on this device for now.
+    pub(crate) quiet: quiet::Quiet,
 }
 
-/// What the app asks of the driver about sharing.
-pub(crate) enum ShareCommand {
+/// What the app asks of the driver.
+pub(crate) enum CallCommand {
     Start(ShareTarget, oneshot::Sender<Result<(), ShareError>>),
     Stop(oneshot::Sender<()>),
-    /// The shares you want to watch, or how your own is shown, changed.
+    /// The shares you want to watch, how your own is shown, or how cameras are
+    /// drawn, changed.
     Follow,
+    CameraOn(CameraAsk, oneshot::Sender<Result<(), CameraError>>),
+    CameraOff(oneshot::Sender<()>),
+    BringMicrophoneBack,
 }
 
 #[derive(Debug, Default)]
 struct CallsInner {
     state: CallState,
     speakers: Vec<Speaker>,
+    /// Whether your microphone is in the call.
+    microphone: MicrophoneState,
     /// As last listed; `None` until then.
     devices: Option<AudioDeviceLists>,
     /// Why the call couldn't switch the microphone, and the speakers.
@@ -367,6 +559,10 @@ struct CallsInner {
     noise_choice: Option<NoiseSuppression>,
     /// What suppresses noise in the call and why, as its engine says; `None` without one.
     noise: Option<NoiseSuppressionState>,
+    /// Whether everyone is made equally loud, once read or set; `None` until then.
+    even_voices: Option<bool>,
+    /// How loud you chose people to be, once read; `None` until then.
+    person_volumes: Option<Arc<Choices>>,
     /// Your own share.
     share: ScreenShare,
     /// Whose shares you asked to watch (see [`share::still_watchable`]).
@@ -377,6 +573,24 @@ struct CallsInner {
     share_shows_us: bool,
     /// You hid your own share from the stage; `None` until read or set.
     hide_yours: Option<bool>,
+    /// Your own camera.
+    camera: YourCamera,
+    /// Counts asking for it and taking that back ([`camera_ask`]).
+    camera_asks: u64,
+    /// How the app draws others' cameras.
+    camera_view: CameraView,
+    /// How the app shows your own camera now; `None` while it doesn't.
+    camera_preview: Option<PreviewSize>,
+    /// Whose cameras are received now.
+    cameras: HashSet<UserId>,
+    /// Your choices about cameras once read or set; `None` until then.
+    camera_settings: Option<CameraSettings>,
+    /// Your camera effect once read or set; `None` until then.
+    effect_choice: Option<CameraEffect>,
+    /// Moves with every choice and import of a background ([`effects::revision`]).
+    effect_rev: u64,
+    /// Why your camera's effect isn't running as chosen, as its engine says.
+    effect_fallback: Option<CameraEffectFallback>,
 }
 
 impl Calls {
@@ -465,20 +679,50 @@ impl Calls {
         changed
     }
 
+    pub(crate) fn even_voices(&self) -> Option<bool> {
+        self.lock().even_voices
+    }
+
+    pub(crate) fn set_even_voices(&self, on: bool) {
+        self.lock().even_voices = Some(on);
+    }
+
+    /// Keeps the choice as read from the preferences, unless one was set meanwhile.
+    pub(crate) fn remember_even_voices(&self, on: bool) {
+        self.lock().even_voices.get_or_insert(on);
+    }
+
+    pub(crate) fn person_volumes(&self) -> Option<Arc<Choices>> {
+        self.lock().person_volumes.clone()
+    }
+
+    /// Changes how loud you chose people to be, one change at a time.
+    pub(crate) fn change_person_volumes<T>(&self, change: impl FnOnce(&mut Choices) -> T) -> T {
+        let mut inner = self.lock();
+        change(Arc::make_mut(inner.person_volumes.get_or_insert_default()))
+    }
+
+    /// Keeps `choices` as read from the preferences, unless some were made meanwhile.
+    /// Returns those that stand.
+    pub(crate) fn remember_person_volumes(&self, choices: Arc<Choices>) -> Arc<Choices> {
+        let mut inner = self.lock();
+        inner.person_volumes.get_or_insert(choices).clone()
+    }
+
     /// The engine, and where the driver hears about sharing from now on.
     pub(crate) fn set_engine(
         &self,
         engine: Arc<dyn CallEngine>,
-    ) -> mpsc::UnboundedReceiver<ShareCommand> {
+    ) -> mpsc::UnboundedReceiver<CallCommand> {
         let _ = self.engine.set(engine);
         let (tx, rx) = mpsc::unbounded_channel();
-        let _ = self.share_commands.set(tx);
+        let _ = self.commands.set(tx);
         rx
     }
 
     /// Hand `command` to the driver; false without one.
-    fn command(&self, command: ShareCommand) -> bool {
-        self.share_commands
+    fn command(&self, command: CallCommand) -> bool {
+        self.commands
             .get()
             .is_some_and(|commands| commands.send(command).is_ok())
     }
@@ -504,6 +748,30 @@ impl Calls {
     /// Returns whether it changed.
     fn set_preview(&self, preview: Option<PreviewSize>) -> bool {
         std::mem::replace(&mut self.lock().preview, preview) != preview
+    }
+
+    /// Returns whether it changed.
+    pub(crate) fn set_camera(&self, camera: YourCamera) -> bool {
+        let mut inner = self.lock();
+        let changed = inner.camera != camera;
+        inner.camera = camera;
+        changed
+    }
+
+    pub(crate) fn camera_view(&self) -> CameraView {
+        self.lock().camera_view
+    }
+
+    pub(crate) fn camera_preview(&self) -> Option<PreviewSize> {
+        self.lock().camera_preview
+    }
+
+    /// Returns whether it changed.
+    pub(crate) fn set_received_cameras(&self, cameras: HashSet<UserId>) -> bool {
+        let mut inner = self.lock();
+        let changed = inner.cameras != cameras;
+        inner.cameras = cameras;
+        changed
     }
 
     pub(crate) fn share(&self) -> ScreenShare {
@@ -553,6 +821,19 @@ impl ClientHandle {
         self.shared.calls.lock().speakers.clone()
     }
 
+    /// Pretend these are the microphones and speakers there are, for an app's tests
+    /// without an engine.
+    #[cfg(feature = "testing")]
+    pub fn pretend_audio_devices(&self, lists: AudioDeviceLists) {
+        self.shared.calls.set_device_lists(lists);
+    }
+
+    /// Pretend these people speak in your call now, for an app's tests without one.
+    #[cfg(feature = "testing")]
+    pub fn pretend_speakers(&self, speakers: Vec<Speaker>) {
+        self.shared.calls.set_speakers(speakers);
+    }
+
     /// Try connecting the call again now: after the microphone couldn't be opened
     /// ([`CallState::NoDevices`]) and you've fixed that (granted permission, plugged one
     /// in, picked another), or to skip a wait between attempts.
@@ -566,12 +847,9 @@ impl ClientHandle {
     /// stops when you stop it, leave or move, the call drops, or the window closes;
     /// [`Self::screen_share`] says which ([`crate::ClientEvent::ShareChanged`]).
     pub async fn share_screen(&self, target: ShareTarget) -> Result<(), ShareError> {
+        (self.ensure_not_trying_out()).map_err(|_| ShareError::TryingOut)?;
         let (reply, answer) = oneshot::channel();
-        if !self
-            .shared
-            .calls
-            .command(ShareCommand::Start(target, reply))
-        {
+        if !self.shared.calls.command(CallCommand::Start(target, reply)) {
             return Err(ShareError::Failed("this app can't share a screen".into()));
         }
         answer.await.unwrap_or(Err(ShareError::Stopped))
@@ -601,9 +879,11 @@ impl ClientHandle {
     /// Stop sharing. Done once capture has stopped; fine if you weren't sharing.
     pub async fn stop_screen_share(&self) {
         let (reply, done) = oneshot::channel();
-        if self.shared.calls.command(ShareCommand::Stop(reply)) {
+        if self.shared.calls.command(CallCommand::Stop(reply)) {
             let _ = done.await;
         }
+        self.until(|c| c.screen_share() != ScreenShare::Stopping)
+            .await;
     }
 
     /// Your own share on this device: off (and why the last one stopped), starting,
@@ -621,7 +901,7 @@ impl ClientHandle {
             .calls
             .update_watching(|watching| watching.insert(user))
         {
-            self.shared.calls.command(ShareCommand::Follow);
+            self.shared.calls.command(CallCommand::Follow);
         }
     }
 
@@ -632,7 +912,7 @@ impl ClientHandle {
             .calls
             .update_watching(|watching| watching.remove(&user))
         {
-            self.shared.calls.command(ShareCommand::Follow);
+            self.shared.calls.command(CallCommand::Follow);
         }
     }
 
@@ -646,7 +926,7 @@ impl ClientHandle {
     /// to come in this run; only frames of a share that is on come.
     pub fn show_your_share(&self, size: Option<PreviewSize>) {
         if self.shared.calls.set_preview(size) {
-            self.shared.calls.command(ShareCommand::Follow);
+            self.shared.calls.command(CallCommand::Follow);
         }
     }
 
@@ -681,6 +961,133 @@ impl ClientHandle {
     /// [`crate::ClientEvent::ShareFrame`] says when one is waiting.
     pub fn share_frame(&self, user: UserId) -> Option<ShareFrame> {
         self.shared.calls.frames.take(user)
+    }
+
+    /// Whether this app and this server can carry a camera (the server names
+    /// `camera.v1`, as of the last connection).
+    pub fn camera_available(&self) -> bool {
+        let server = self
+            .shared
+            .server_camera
+            .load(std::sync::atomic::Ordering::Relaxed);
+        server && self.shared.calls.engine().is_some_and(|e| e.has_camera())
+    }
+
+    /// Turn your camera on in your call on this device: the server is told first (it
+    /// may refuse with [`CameraError::Full`]), then the camera opens and is sent.
+    /// Everyone in the call then sees it on ([`crate::ClientEvent::VoiceChanged`]).
+    /// Only ever from the person's own action: nothing turns it on by itself.
+    ///
+    /// Asked for when this is called, not once the future is awaited, so that
+    /// [`Self::stop_camera`] called next always comes after it. The camera shows as
+    /// [`YourCamera::Starting`] from then on. A preview open now closes by itself, and the
+    /// camera opens after that.
+    pub fn start_camera(&self) -> impl Future<Output = Result<(), CameraError>> + Send + use<> {
+        let asked = self.ask_for_camera(camera_settings::settings(&self.shared).setup());
+        async move { asked?.await.unwrap_or(Err(CameraError::Stopped)) }
+    }
+
+    /// As [`Self::start_camera`], with the very camera a preview showed in the picture `of`,
+    /// whatever the system's default is by now.
+    pub fn start_camera_as_shown(
+        &self,
+        of: &PreviewOf,
+    ) -> impl Future<Output = Result<(), CameraError>> + Send + use<> {
+        let asked = self.ask_for_camera(of.setup());
+        async move { asked?.await.unwrap_or(Err(CameraError::Stopped)) }
+    }
+
+    fn ask_for_camera(
+        &self,
+        setup: CameraSetup,
+    ) -> Result<oneshot::Receiver<Result<(), CameraError>>, CameraError> {
+        (self.ensure_not_trying_out()).map_err(|_| CameraError::TryingOut)?;
+        if !self.camera_available() {
+            return Err(CameraError::Unavailable);
+        }
+        let sh = &self.shared;
+        let (ask, changed) = sh.calls.ask_for_camera(sh.voice.here(), setup);
+        if changed {
+            let _ = sh.events.send(crate::ClientEvent::CameraChanged);
+        }
+        let (reply, answer) = oneshot::channel();
+        if !sh.calls.command(CallCommand::CameraOn(ask, reply)) {
+            if sh.calls.settle_camera_ask(YourCamera::Off) {
+                let _ = sh.events.send(crate::ClientEvent::CameraChanged);
+            }
+            return Err(CameraError::Unavailable);
+        }
+        Ok(answer)
+    }
+
+    /// Turn your camera off, or take back asking for it, wherever that got to. Done from
+    /// when this is called: the camera is out of the call, the server is told, and none
+    /// opens any more. The future returned is done once the camera is closed too
+    /// ([`YourCamera::Stopping`] until then).
+    pub fn stop_camera(&self) -> impl Future<Output = ()> + Send + use<> {
+        self.shared.calls.take_back_camera();
+        let (reply, done) = oneshot::channel();
+        let told = self.shared.calls.command(CallCommand::CameraOff(reply));
+        let client = self.clone();
+        async move {
+            if told {
+                let _ = done.await;
+            }
+            client.until(|c| c.camera() != YourCamera::Stopping).await;
+        }
+    }
+
+    /// Wait until `done`, looking again whenever something changed.
+    async fn until(&self, done: impl Fn(&Self) -> bool) {
+        let mut events = self.shared.events.subscribe();
+        while !done(self) {
+            if let Err(broadcast::error::RecvError::Closed) = events.recv().await {
+                return;
+            }
+        }
+    }
+
+    /// Your own camera on this device ([`crate::ClientEvent::CameraChanged`]).
+    pub fn camera(&self) -> YourCamera {
+        self.shared.calls.lock().camera.clone()
+    }
+
+    /// Say how the app draws others' cameras now: what's received follows it
+    /// ([`CameraView`]). Kept for calls to come in this run; [`CameraView::Hidden`] until
+    /// said.
+    pub fn show_cameras(&self, view: CameraView) {
+        let changed = {
+            let mut inner = self.shared.calls.lock();
+            std::mem::replace(&mut inner.camera_view, view) != view
+        };
+        if changed {
+            self.shared.calls.command(CallCommand::Follow);
+        }
+    }
+
+    /// Whose cameras are received now: the rest of those with their camera on show
+    /// their avatar ([`crate::ClientEvent::CamerasChanged`]).
+    pub fn received_cameras(&self) -> HashSet<UserId> {
+        self.shared.calls.lock().cameras.clone()
+    }
+
+    /// Show your own camera at `size` (`None`: it isn't shown): its frames come as
+    /// sent, mirrored for you unless you chose not ([`CameraSettings::mirror`]), as
+    /// [`Self::camera_frame`] of your own id, never received back.
+    pub fn show_your_camera(&self, size: Option<PreviewSize>) {
+        let changed = {
+            let mut inner = self.shared.calls.lock();
+            std::mem::replace(&mut inner.camera_preview, size) != size
+        };
+        if changed {
+            self.shared.calls.command(CallCommand::Follow);
+        }
+    }
+
+    /// The newest frame of `user`'s camera, if one came since the last you took.
+    /// [`crate::ClientEvent::CameraFrame`] says when one is waiting.
+    pub fn camera_frame(&self, user: UserId) -> Option<ShareFrame> {
+        self.shared.calls.camera_frames.take(user)
     }
 
     /// Whether `user` is speaking in your call now.

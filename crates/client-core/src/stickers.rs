@@ -11,7 +11,7 @@ use yapp_protocol::http::StickerDto;
 
 use crate::client::ClientHandle;
 use crate::error::{ClientError, Result, UploadKind};
-use crate::paths::{attachments_dir, keep_file};
+use crate::paths::attachments_dir;
 
 /// Whose stickers.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -84,7 +84,7 @@ impl ClientHandle {
             return Ok(path);
         }
         let bytes = self.shared.api.sticker_image(sticker.id).await?;
-        keep_file(&path, &bytes).await?;
+        self.shared.kept_files.write(&path, bytes).await?;
         Ok(path)
     }
 

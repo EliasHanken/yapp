@@ -18,7 +18,8 @@ use yapp_crash::store::{Consent, Pending, Store};
 use yapp_domain::{DmFrom, FriendRequestsFrom};
 
 use super::check::Check;
-use super::{SettingsPanel, helper_text, preview_frame, section};
+use super::find::available;
+use super::{SettingsPanel, SettingsTab, helper_text, preview_frame, section};
 use crate::crash_sheet::{WHATS_IN_A_REPORT, sent_text};
 use crate::errors;
 use crate::form;
@@ -27,6 +28,7 @@ use crate::remote::Remote;
 use crate::theme::Theme;
 use crate::ui::button;
 use crate::ui::load_failed::{load_failed, retry_button};
+use crate::ui::problem::problem;
 
 /// What each "Who can message me" choice is called, what it means, its icon, and its
 /// element id. With `friends` (a server with them), each says what friends get: they
@@ -239,6 +241,9 @@ impl SettingsPanel {
         if !settled(&self.privacy.requests_from) {
             self.load_requests_from(cx);
         }
+        if let Some(page) = &self.github {
+            page.update(cx, |p, cx| p.connected(cx));
+        }
         cx.notify();
     }
 
@@ -301,9 +306,13 @@ impl SettingsPanel {
 
     /// The "Who can message me" card, on a server with message requests.
     fn render_dm_from(&self, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
+        const NAME: &str = "Who can message me";
+        if !available(&self.client, SettingsTab::Privacy, NAME) {
+            return None;
+        }
         let t = self.theme;
         let c = t.colors;
-        let card = section(&t, "Who can message me");
+        let card = section(&t, NAME);
         let card = match self.privacy.dm_from.as_ref()? {
             Remote::Loading => card.child(div().text_color(c.muted).child("Loading…")),
             Remote::Failed(why) => card.child(load_failed(
@@ -361,15 +370,12 @@ impl SettingsPanel {
             }
         };
         Some(
-            card.children(self.privacy.dm_from_error.clone().map(|e| {
-                div()
-                    .id("dm-from-error")
-                    .role(Role::Alert)
-                    .aria_label(gpui::SharedString::from(e.clone()))
-                    .text_size(px(t.size.small))
-                    .text_color(c.danger)
-                    .child(e)
-            }))
+            card.children(
+                self.privacy
+                    .dm_from_error
+                    .clone()
+                    .map(|e| problem(e, &t).text_size(px(t.size.small))),
+            )
             .into_any_element(),
         )
     }

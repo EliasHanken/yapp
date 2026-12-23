@@ -23,6 +23,7 @@ use crate::text_input::{Cancel, CaretMoved, MESSAGE_ROW, Submit, TextInput};
 use crate::theme::Theme;
 use crate::ui::focus::reachable;
 use crate::ui::icon_button::icon_button;
+use crate::ui::problem::problem;
 
 /// A message being edited in place.
 pub struct Editing {
@@ -285,14 +286,7 @@ impl Shell {
                     .child(help),
             )
             .when_some(editing.error.clone(), |d, e| {
-                d.child(
-                    div()
-                        .id("edit-error")
-                        .role(Role::Alert)
-                        .text_size(px(t.size.caption))
-                        .text_color(c.danger)
-                        .child(e),
-                )
+                d.child(problem(e, &t).text_size(px(t.size.caption)))
             })
             .into_any_element()
     }

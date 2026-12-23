@@ -1,8 +1,8 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use yapp_domain::{
-    Bio, BioError, BodyError, ChannelId, MAX_FILE_NAME_BYTES, MessageBody, Seq, Username,
-    clean_file_name,
+    Bio, BioError, BodyError, ChannelId, MAX_FILE_NAME_BYTES, MessageBody, RoleName, RoleNameError,
+    Seq, Username, clean_file_name, file_name_on_disk,
 };
 
 #[test]
@@ -188,10 +188,86 @@ fn file_names_lose_paths_and_control_characters() {
     assert_eq!(clean_file_name("  .hidden  "), ".hidden");
     assert_eq!(clean_file_name(""), "file");
     assert_eq!(clean_file_name("/"), "file");
-    let long = format!("{}.txt", "é".repeat(200));
-    let cleaned = clean_file_name(&long);
+}
+
+#[test]
+fn file_names_lose_every_hidden_character_but_emoji_keep_their_joiners() {
+    assert_eq!(clean_file_name("a\u{200B}b\u{FEFF}.png"), "ab.png");
+    assert_eq!(clean_file_name("a\u{E0041}.png"), "a.png", "a tag");
+    assert_eq!(
+        clean_file_name("👨\u{200D}👩\u{200D}👧.png"),
+        "👨\u{200D}👩\u{200D}👧.png"
+    );
+}
+
+#[test]
+fn a_long_file_name_is_cut_before_its_extension() {
+    let cleaned = clean_file_name(&format!("{}.pdf.exe", "é".repeat(200)));
     assert!(cleaned.len() <= MAX_FILE_NAME_BYTES);
     assert!(cleaned.starts_with('é'), "cut on a character boundary");
+    assert!(cleaned.ends_with("é.exe"), "{cleaned}");
+    let no_extension = clean_file_name(&format!("a.{}", "é".repeat(200)));
+    assert!(no_extension.len() <= MAX_FILE_NAME_BYTES);
+    assert!(no_extension.starts_with("a.é"), "{no_extension}");
+}
+
+#[test]
+fn ordinary_file_names_are_the_same_on_disk() {
+    for name in [
+        "cat.png",
+        "æøå navn med mellomrom.txt",
+        "report.tar.gz",
+        ".hidden",
+        "Makefile",
+        "日本語.pdf",
+        "console.log",
+        "com10.txt",
+        "a,b;c=d (2) [x] #1 100%.csv",
+    ] {
+        assert_eq!(file_name_on_disk(name), name);
+    }
+}
+
+#[test]
+fn a_file_name_on_disk_shows_what_the_file_is() {
+    for (sent, saved) in [
+        // Reordered by right-to-left characters.
+        ("photo\u{202E}gnp.exe", "photognp.exe"),
+        ("photo\u{2067}gnp\u{2069}.exe", "photognp.exe"),
+        // Windows drops dots and spaces at the end.
+        ("run.exe.", "run.exe"),
+        ("run.exe. . ", "run.exe"),
+        ("...", "file"),
+        // The ending pushed out of sight.
+        ("photo.png          .exe", "photo.png .exe"),
+        ("photo.png\u{3000}\u{2800}\u{3164}.exe", "photo.png .exe"),
+        // Folders, and what Windows reads as a stream or refuses.
+        ("../../photo.png", "photo.png"),
+        ("..\\..\\photo.png", "photo.png"),
+        ("notes.txt:run.exe", "notes.txt_run.exe"),
+        ("a<b>c\"d|e?f*.txt", "a_b_c_d_e_f_.txt"),
+    ] {
+        assert_eq!(file_name_on_disk(sent), saved, "{sent:?}");
+    }
+}
+
+#[test]
+fn a_file_name_on_disk_is_never_one_of_windows_devices() {
+    for (sent, saved) in [
+        ("CON", "_CON"),
+        ("nul.txt", "_nul.txt"),
+        ("aux .tar.gz", "_aux .tar.gz"),
+        ("Com1.log", "_Com1.log"),
+        ("lpt9", "_lpt9"),
+        ("COM\u{B9}.txt", "_COM\u{B9}.txt"),
+        ("conin$", "_conin$"),
+        ("prn.", "_prn"),
+    ] {
+        assert_eq!(file_name_on_disk(sent), saved, "{sent:?}");
+    }
+    let long = file_name_on_disk(&format!("con.{}", "a".repeat(251)));
+    assert!(long.len() <= MAX_FILE_NAME_BYTES);
+    assert!(long.starts_with("_con."));
 }
 
 #[test]
@@ -385,4 +461,31 @@ fn display_names_refuse_tags_outside_a_flag() {
     ] {
         assert!(!display_name_ok(name), "{name:?}");
     }
+}
+
+#[test]
+fn a_role_is_mentioned_by_the_letters_and_digits_of_its_name() {
+    let handle = |name: &str| RoleName::parse(name).unwrap().handle();
+    for (name, mentioned) in [
+        ("Raid team", "raid-team"),
+        ("raid-team", "raid-team"),
+        ("  Lag 2 (Østfold)! ", "lag-2-østfold"),
+    ] {
+        assert_eq!(handle(name).as_deref(), Some(mentioned), "{name:?}");
+    }
+    assert_eq!(handle("🎲🎲"), None);
+    for taken in [
+        "Admin",
+        "EVERYONE",
+        "«Owner»",
+        "moderator!",
+        "Аdmin",
+        "Ａｄｍｉｎ",
+    ] {
+        assert_eq!(RoleName::parse(taken), Err(RoleNameError::BuiltIn));
+    }
+    assert!(RoleName::parse("Admins").is_ok());
+    assert_eq!(RoleName::parse("a\nb"), Err(RoleNameError::Control));
+    let long = "x".repeat(33);
+    assert_eq!(RoleName::parse(&long), Err(RoleNameError::TooLong));
 }

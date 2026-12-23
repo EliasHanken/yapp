@@ -72,10 +72,13 @@ pub(crate) fn publish_post(state: &AppState, channel: ChannelId, posted: &messag
         thread,
         follows,
         waiting_on,
+        inboxes,
     } = posted;
     publish_thread_states(state, follows);
+    crate::link_cards::posted(state, message);
     // Those it waits on aren't subscribed to it: only their requests list hears of it.
     crate::dm_requests::requests_changed(state, waiting_on);
+    crate::inbox::announce(state, inboxes);
     match message.thread_root {
         // A reply only in a thread: never as `message.created`, and only to apps that
         // speak threads, with the thread's new summary (ADR-0015).
@@ -135,8 +138,11 @@ pub async fn edit(
     let edited = messaging::edit_message(&state.pool, editor, channel, message, revision).await?;
     state.events_queued();
     attachments::delete_objects(state, &edited.files).await;
-    let (frame, audience) = crate::threads::updated(edited.message.clone());
+    let shown = crate::link_cards::with_cards(state, &edited.message).await;
+    let (frame, audience) = crate::threads::updated(shown);
     state.hub.publish_to(channel, &frame, audience);
+    crate::inbox::announce(state, &edited.inboxes);
+    crate::link_cards::noticed(state, &edited.message);
     Ok(edited.message)
 }
 
@@ -163,7 +169,9 @@ pub(crate) async fn publish_delete(
     if deleted.changed {
         let (frame, audience) = crate::threads::updated(deleted.tombstone.clone());
         state.hub.publish_to(channel, &frame, audience);
+        crate::link_cards::noticed(state, &deleted.tombstone);
     }
+    crate::inbox::announce(state, &deleted.inboxes);
     if let Some(thread) = deleted.thread.clone() {
         let summary = ServerFrame::ThreadUpdated { thread };
         state.hub.publish_to(channel, &summary, Audience::Threads);

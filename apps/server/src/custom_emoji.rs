@@ -11,17 +11,17 @@ use sqlx::{PgConnection, PgPool};
 use tokio_util::io::ReaderStream;
 use uuid::Uuid;
 use yapp_domain::{
-    CustomEmojiId, CustomEmojiName, MAX_CUSTOM_EMOJI_BYTES, MAX_CUSTOM_EMOJI_PER_WORKSPACE, UserId,
-    WorkspaceId,
+    CustomEmojiId, CustomEmojiName, MAX_CUSTOM_EMOJI_BYTES, MAX_CUSTOM_EMOJI_PER_WORKSPACE, Power,
+    UserId, WorkspaceId,
 };
 use yapp_protocol::gateway::ServerFrame;
 use yapp_protocol::http::{AuditAction, CustomEmojiDto};
 
 use crate::app::AppState;
-use crate::attachments::{screen, served_file_headers};
+use crate::attachments::{screen_image, served_file_headers};
 use crate::error::AppError;
-use crate::storage::{PutError, PutLimits};
-use crate::{db, moderation, workspaces};
+use crate::storage::PutLimits;
+use crate::{db, moderation, standing, workspaces};
 
 const UPLOAD_IDLE: Duration = Duration::from_secs(30);
 
@@ -74,43 +74,33 @@ pub async fn add(
 ) -> Result<CustomEmojiDto, AppError> {
     let name = CustomEmojiName::parse(name).map_err(|e| AppError::InvalidRequest(e.to_string()))?;
     // Before taking the upload: members and strangers send nothing to storage.
-    workspaces::ensure_manager(&state.pool, actor, workspace).await?;
+    standing::ensure_may(
+        &mut *state.pool.acquire().await?,
+        actor,
+        workspace,
+        Power::ManageEmoji,
+    )
+    .await?;
     let id = CustomEmojiId::new();
     let key = id.to_string();
     let limits = PutLimits {
         max_bytes: MAX_CUSTOM_EMOJI_BYTES,
         idle: UPLOAD_IDLE,
     };
-    let screened = state
+    let received = state
         .objects
-        .put(&key, image.into_data_stream(), limits, screen)
-        .await
-        .map_err(|e| match e {
-            PutError::TooLarge { .. } => AppError::PayloadTooLarge,
-            PutError::Idle => AppError::InvalidRequest("the upload stalled".into()),
-            PutError::Body(why) => AppError::InvalidRequest(why),
-            PutError::Io(e) => AppError::Internal(e.into()),
-        })?;
-    if screened.image.is_none() {
-        let _ = state.objects.delete(&key).await;
-        return Err(AppError::InvalidRequest(
-            "a custom emoji must be a PNG, JPEG, GIF or WebP image".into(),
-        ));
-    }
-    // Stored: record it in a task of its own, so a client hanging up now can't leave
-    // the file without a row.
+        .receive(&key, image.into_data_stream(), limits, |path, size| {
+            screen_image(path, size, "a custom emoji")
+        })
+        .await?;
     let state = state.clone();
-    let size = i64::try_from(screened.size).map_err(|e| AppError::Internal(e.into()))?;
-    let content_type = screened.content_type;
-    tokio::spawn(async move {
-        let recorded = record(&state, actor, workspace, id, &name, content_type, size).await;
-        if recorded.is_err() {
-            let _ = state.objects.delete(&key).await;
-        }
-        recorded
-    })
-    .await
-    .map_err(|e| AppError::Internal(anyhow::anyhow!("recording a custom emoji: {e}")))?
+    received
+        .keep(move |(screened, _)| async move {
+            let size = i64::try_from(screened.size).map_err(|e| AppError::Internal(e.into()))?;
+            let content_type = screened.content_type;
+            record(&state, actor, workspace, id, &name, content_type, size).await
+        })
+        .await
 }
 
 async fn record(
@@ -124,11 +114,7 @@ async fn record(
 ) -> Result<CustomEmojiDto, AppError> {
     let mut tx = state.pool.begin().await?;
     // Still allowed now, and one add at a time per workspace so the cap holds.
-    workspaces::ensure_manager_in(&mut tx, actor, workspace).await?;
-    sqlx::query("SELECT 1 FROM workspaces WHERE id = $1 FOR UPDATE")
-        .bind(workspace.as_uuid())
-        .execute(&mut *tx)
-        .await?;
+    standing::take_turn(&mut tx, actor, workspace, Power::ManageEmoji).await?;
     let count: i64 =
         sqlx::query_scalar("SELECT count(*) FROM custom_emoji WHERE workspace_id = $1")
             .bind(workspace.as_uuid())
@@ -176,7 +162,8 @@ async fn record(
     })
 }
 
-/// Remove the custom emoji `id` from `workspace`.
+/// Remove the custom emoji `id` from `workspace`: your own, or that of someone below you;
+/// whoever manages the workspace, any.
 pub async fn remove(
     state: &AppState,
     actor: UserId,
@@ -184,15 +171,18 @@ pub async fn remove(
     id: CustomEmojiId,
 ) -> Result<(), AppError> {
     let mut tx = state.pool.begin().await?;
-    workspaces::ensure_manager_in(&mut tx, actor, workspace).await?;
-    let name: Option<String> = sqlx::query_scalar(
-        "DELETE FROM custom_emoji WHERE id = $1 AND workspace_id = $2 RETURNING name",
+    let standing = standing::take_turn(&mut tx, actor, workspace, Power::ManageEmoji).await?;
+    let removed: Option<(String, Option<Uuid>)> = sqlx::query_as(
+        "DELETE FROM custom_emoji WHERE id = $1 AND workspace_id = $2 \
+         RETURNING name, created_by",
     )
     .bind(id.as_uuid())
     .bind(workspace.as_uuid())
     .fetch_optional(&mut *tx)
     .await?;
-    let name = name.ok_or(AppError::NotFound)?;
+    let (name, maker) = removed.ok_or(AppError::NotFound)?;
+    let maker = maker.map(UserId::from_uuid);
+    standing::ensure_may_tidy(&mut tx, workspace, (actor, &standing), maker).await?;
     let detail = format!(":{name}:");
     moderation::record(
         &mut tx,

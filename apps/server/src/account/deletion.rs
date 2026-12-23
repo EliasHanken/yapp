@@ -90,17 +90,13 @@ pub async fn request(
     typed: &str,
     delete_messages: bool,
 ) -> Result<(OffsetDateTime, Vec<Uuid>), AppError> {
+    let checked = super::check_password(pool, user, password).await?;
     let mut tx = pool.begin().await?;
-    let (username, phc): (String, String) = sqlx::query_as(
-        "SELECT username, password_hash FROM users \
-         WHERE id = $1 AND deleted_at IS NULL FOR UPDATE",
-    )
-    .bind(user.as_uuid())
-    .fetch_one(&mut *tx)
-    .await?;
-    if !super::password_matches(password, phc).await? {
-        return Err(AppError::WrongPassword);
-    }
+    checked.lock(&mut tx).await?;
+    let username: String = sqlx::query_scalar("SELECT username FROM users WHERE id = $1")
+        .bind(user.as_uuid())
+        .fetch_one(&mut *tx)
+        .await?;
     if !typed.trim().eq_ignore_ascii_case(&username) {
         return Err(AppError::InvalidRequest(
             "type your username to confirm".into(),
@@ -285,6 +281,7 @@ async fn purge(state: &AppState, user: UserId) -> Result<(), AppError> {
 
 /// Everything personal of `user` goes, in `tx`; the row stays, renamed and emptied.
 async fn empty(tx: &mut PgConnection, user: UserId) -> Result<Purged, AppError> {
+    crate::rooms::lock_around(&mut *tx, user).await?;
     let sharers = crate::presence::sharers(&mut *tx, user).await?.users;
     let id = user.as_uuid();
     let username: String =
@@ -318,7 +315,8 @@ async fn empty(tx: &mut PgConnection, user: UserId) -> Result<Purged, AppError> 
          avatar_id = NULL, banner_id = NULL, presence = 'invisible', instance_admin = false, \
          status_text = NULL, status_clear_at = NULL, local_time = false, \
          utc_offset_minutes = NULL, colour = NULL, dm_from = 'workspaces', \
-         friend_requests_from = 'everyone', deleted_at = now() WHERE id = $1",
+         friend_requests_from = 'everyone', direct_connections = 'talk', deleted_at = now() \
+         WHERE id = $1",
     )
     .bind(id)
     .bind(tombstone_username(user))
@@ -348,10 +346,13 @@ async fn empty(tx: &mut PgConnection, user: UserId) -> Result<Purged, AppError> 
         "DELETE FROM sessions WHERE user_id = $1",
         "DELETE FROM recovery_codes WHERE user_id = $1",
         "DELETE FROM two_factor WHERE user_id = $1",
+        "DELETE FROM passkeys WHERE user_id = $1",
+        "UPDATE users SET passkey_handle = NULL WHERE id = $1",
         "DELETE FROM access_tokens WHERE user_id = $1",
         "DELETE FROM read_states WHERE user_id = $1",
         "DELETE FROM saved_messages WHERE user_id = $1",
         "DELETE FROM message_reminders WHERE user_id = $1",
+        "DELETE FROM inbox_items WHERE user_id = $1",
         "DELETE FROM scheduled_messages WHERE author_id = $1",
         "DELETE FROM channel_mutes WHERE user_id = $1",
         "DELETE FROM thread_follows WHERE user_id = $1",
@@ -359,8 +360,14 @@ async fn empty(tx: &mut PgConnection, user: UserId) -> Result<Purged, AppError> 
         "DELETE FROM user_blocks WHERE blocker_id = $1 OR blocked_id = $1",
         "DELETE FROM held_messages WHERE author_id = $1",
         "DELETE FROM member_timeouts WHERE user_id = $1",
+        "DELETE FROM voice_mutes WHERE user_id = $1",
+        "DELETE FROM channel_bans WHERE user_id = $1",
         "DELETE FROM slow_mode_posts WHERE user_id = $1",
         "DELETE FROM app_developer_actions WHERE developer_id = $1",
+        // A temporary room goes on for whoever is in it, without their name.
+        "UPDATE channels c SET name = 'room' FROM temporary_rooms r \
+         WHERE r.channel_id = c.id AND r.made_by = $1",
+        "UPDATE temporary_rooms SET made_by = NULL WHERE made_by = $1",
     ] {
         sqlx::query(table).bind(id).execute(&mut *tx).await?;
     }

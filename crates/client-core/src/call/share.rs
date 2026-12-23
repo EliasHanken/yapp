@@ -119,6 +119,8 @@ pub enum ScreenShare {
     Starting(ShareTarget),
     /// Captured and sent to the call.
     On(ShareTarget),
+    /// Being stopped, and perhaps still captured. [`Self::Stopped`] follows.
+    Stopping,
 }
 
 impl ScreenShare {
@@ -126,7 +128,7 @@ impl ScreenShare {
     pub fn target(&self) -> Option<ShareTarget> {
         match self {
             ScreenShare::Starting(target) | ScreenShare::On(target) => Some(*target),
-            ScreenShare::Off | ScreenShare::Stopped(_) => None,
+            ScreenShare::Off | ScreenShare::Stopped(_) | ScreenShare::Stopping => None,
         }
     }
 }
@@ -155,8 +157,8 @@ pub enum ShareError {
     /// There's no call up on this device to share into.
     #[error("you're not in a call on this device")]
     NotInCall,
-    /// Another share is still starting.
-    #[error("a share is already starting")]
+    /// Another share is still starting, or the last one stopping.
+    #[error("a share is still starting or stopping")]
     Busy,
     /// Nothing was picked: the person closed the system's picker. Not a failure.
     #[error("nothing was picked to share")]
@@ -164,15 +166,18 @@ pub enum ShareError {
     /// The share stopped before it started (the call ended, or you stopped it).
     #[error("the share stopped before it started")]
     Stopped,
+    /// You're trying out a role ([`crate::ClientHandle::try_out`]): nothing was captured.
+    #[error("{}", crate::trying_out::REFUSAL)]
+    TryingOut,
     /// Capturing or sending didn't work: the window is gone, permission is missing, or
     /// this app can't share on this platform.
     #[error("couldn't share: {0}")]
     Failed(String),
 }
 
-/// Why an engine ended a share by itself.
+/// Why an engine ended a capture (a share, later a camera) by itself.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum ShareEnd {
+pub enum CaptureEnd {
     /// The window closed, or the screen went away.
     SourceClosed,
     /// The person stopped it outside the app (macOS's own sharing control in the menu
@@ -182,12 +187,12 @@ pub enum ShareEnd {
     Failed(String),
 }
 
-impl From<ShareEnd> for ShareStop {
-    fn from(end: ShareEnd) -> Self {
+impl From<CaptureEnd> for ShareStop {
+    fn from(end: CaptureEnd) -> Self {
         match end {
-            ShareEnd::SourceClosed => ShareStop::SourceClosed,
-            ShareEnd::Stopped => ShareStop::You,
-            ShareEnd::Failed(why) => ShareStop::Failed(why),
+            CaptureEnd::SourceClosed => ShareStop::SourceClosed,
+            CaptureEnd::Stopped => ShareStop::You,
+            CaptureEnd::Failed(why) => ShareStop::Failed(why),
         }
     }
 }
@@ -427,6 +432,9 @@ mod tests {
                 kind: Some(ShareKind::Window),
                 since: time::OffsetDateTime::UNIX_EPOCH,
             }),
+            camera: false,
+            muted_by_staff: false,
+            terminal: None,
         };
         let wanted = HashSet::from([ada, bob, cy, me]);
         let watchable = still_watchable(

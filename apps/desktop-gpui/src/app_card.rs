@@ -29,7 +29,7 @@ use crate::icons::{Icon, icon};
 use crate::theme::Theme;
 use crate::ui::button::secondary_button;
 use crate::ui::focus::reachable;
-use crate::ui::pill::{bot_tag, tag};
+use crate::ui::pill::{bot_tag, official_meaning, tag};
 use crate::ui::section_label::section_label;
 
 /// The picture's size on the card.
@@ -38,6 +38,8 @@ pub const PICTURE: f32 = 48.0;
 /// Everything an app card shows.
 pub struct AppCardContent {
     pub app: WorkspaceAppDto,
+    /// The server it runs on, as people know it.
+    pub server: String,
     /// Its bot's picture made at [`PICTURE`], once it's here.
     pub picture: Option<Arc<RenderImage>>,
     /// Who added it and when ([`added_line`]).
@@ -145,7 +147,7 @@ fn identity(content: &AppCardContent, t: &Theme) -> Div {
                                         .font_weight(FontWeight::SEMIBOLD)
                                         .child(app.name.clone()),
                                 )
-                                .child(bot_tag(t)),
+                                .child(bot_tag(app.official, t)),
                         )
                         .child(
                             div()
@@ -164,6 +166,18 @@ fn identity(content: &AppCardContent, t: &Theme) -> Div {
                     .whitespace_normal()
                     .text_color(c.soft)
                     .child(text),
+            )
+        })
+        .when(app.official, |d| {
+            let meaning = SharedString::from(official_meaning(&content.server));
+            d.child(
+                div()
+                    .id("app-card-official")
+                    .role(Role::Label)
+                    .aria_label(meaning.clone())
+                    .text_size(px(t.size.small))
+                    .text_color(c.muted)
+                    .child(meaning),
             )
         })
 }
@@ -325,6 +339,7 @@ mod tests {
                 })
                 .collect(),
             scopes: vec!["commands".into(), "messages:write".into()],
+            official: false,
         }
     }
 
@@ -332,6 +347,7 @@ mod tests {
 
     struct Card {
         can_manage: bool,
+        official: bool,
         heard: Heard,
         focus: FocusHandle,
     }
@@ -340,7 +356,11 @@ mod tests {
         fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
             let heard = self.heard.clone();
             let content = AppCardContent {
-                app: dice(),
+                app: WorkspaceAppDto {
+                    official: self.official,
+                    ..dice()
+                },
+                server: "chat.example.org".into(),
                 picture: None,
                 added: "Added by Alice · 16 December 2026".into(),
                 usable: vec!["roll".into()],
@@ -355,12 +375,17 @@ mod tests {
         }
     }
 
-    fn draw(cx: &mut TestAppContext, can_manage: bool) -> (&mut gpui::VisualTestContext, Heard) {
+    fn draw(
+        cx: &mut TestAppContext,
+        can_manage: bool,
+        official: bool,
+    ) -> (&mut gpui::VisualTestContext, Heard) {
         cx.update(form::bind_keys);
         let heard = Heard::default();
         let log = heard.clone();
         let (_, cx) = cx.add_window_view(move |_, cx| Card {
             can_manage,
+            official,
             heard: log,
             focus: cx.focus_handle(),
         });
@@ -378,8 +403,9 @@ mod tests {
 
     #[gpui::test]
     fn a_member_sees_what_the_app_can_do_and_uses_its_commands(cx: &mut TestAppContext) {
-        let (cx, heard) = draw(cx, false);
+        let (cx, heard) = draw(cx, false, false);
         let tree = a11y_tree::tree(cx);
+        assert!(tree.with_role("Label").is_empty(), "not one of YAPP's own");
         assert_eq!(tree.one("Dialog").label.as_deref(), Some("App Dice"));
         assert_eq!(
             tree.one("List").label.as_deref(),
@@ -398,8 +424,15 @@ mod tests {
     }
 
     #[gpui::test]
+    fn one_of_yapps_own_says_what_official_means_and_on_which_server(cx: &mut TestAppContext) {
+        let (cx, _) = draw(cx, false, true);
+        a11y_tree::tree(cx)
+            .labelled("Official: comes with YAPP and runs on this server, chat.example.org.");
+    }
+
+    #[gpui::test]
     fn owners_and_admins_can_manage_it_in_settings(cx: &mut TestAppContext) {
-        let (cx, heard) = draw(cx, true);
+        let (cx, heard) = draw(cx, true, false);
         assert_eq!(buttons(cx), ["Use /roll: Does roll", "Manage in Settings"]);
         let bounds = cx.debug_bounds("Manage").expect("drawn");
         cx.simulate_click(bounds.center(), gpui::Modifiers::none());

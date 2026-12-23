@@ -93,6 +93,17 @@ pub fn monitor(
     build(preset, mic_rate, speaker_rate, CaptureNoise::new(true))
 }
 
+/// [`monitor`] without speakers: what the chain gives, at `rate`, for whoever takes it
+/// from the queue. The queue holds a second; what comes while it's full is dropped.
+pub(crate) fn monitor_queue(
+    preset: NoiseSuppression,
+    mic_rate: u32,
+    rate: u32,
+) -> Result<(Monitor, MonitorFeed, rtrb::Consumer<f32>), String> {
+    let (monitor, feed, playback) = monitor(preset, mic_rate, rate)?;
+    Ok((monitor, feed, playback.queue))
+}
+
 fn build(
     preset: NoiseSuppression,
     mic_rate: u32,

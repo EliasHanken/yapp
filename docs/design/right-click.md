@@ -23,7 +23,7 @@ Right-click on the channel in the sidebar, or the channel name in the header.
 |---|---|---|---|
 | Open | Mark as read ✅ | everyone | Only when it has unread messages |
 | Everyday | Mute ✅ / Unmute ✅ · for 1 hour, 8 hours, a day, until I turn it back on ✅ | everyone | The timed choices need a server with `mute.timed.v1`; older servers get on and off |
-| | Notify about… ✅ all messages, mentions only | everyone | Mentions only is a mute; "nothing" needs a notify level on the server |
+| | Notify about… ✅ mentions and unread count, mentions only | everyone | Mentions only is a mute; "all messages" and "nothing" need a notify level on the server |
 | | Invite people ✅ | who may invite | Opens the invite with this channel picked |
 | | Pin to top of the sidebar | everyone | Your own order, only for you |
 | Copy | Copy link to the channel ✅ | everyone | A `yapp://channel/…` link; opening it in the app comes next |
@@ -77,8 +77,8 @@ Right-click on someone's tile or row in a call.
 |---|---|---|
 | Open | Profile | everyone |
 | | Message ✅ | everyone |
-| Everyday | Volume for them (0–200 %) | you, only for you |
-| | Mute for me | you, only for you |
+| Only for you | Volume (0–200 %) ✅ | you |
+| | Mute for me ✅ | you |
 | | Focus on their screen share | everyone, while they share |
 | Danger | Mute for everyone | moderators |
 | | Disconnect from the call | moderators |
@@ -103,7 +103,7 @@ The message's ⋯ More ✅ and its hover bar ✅ already hold these; right-click
 
 | Group | Row | Who | Today |
 |---|---|---|---|
-| Everyday | React (E) ✅ · Reply (R) ✅ · Reply in thread (T) ✅ | everyone | ✅ |
+| Everyday | React (E) ✅ · Reply (R) ✅ · Open the thread (T) ✅ | everyone | ✅ |
 | | Forward… | everyone | #266 |
 | | Remind me… | everyone | slice 9, building |
 | | Save (S) ✅ · Pin (P) ✅ | everyone / who may pin | ✅ |
@@ -175,7 +175,7 @@ One small menu component, `ui::menu::ContextMenu` ✅ (the person menu was the f
 1. ✅ Channel and voice channel menus (Mark as read, Mute with times, Invite, Copy link, Edit, Leave), on `ui::menu::ContextMenu`. Delete waits for the server; opening copied links comes next.
 2. ✅ Right-click on messages opens the existing More; Copy link to the message; Mark unread from here. More moves onto `ContextMenu` once #245 lands.
 3. Conversation and workspace menus.
-4. Call menus: per-person volume and mute for me.
+4. Call menus: ✅ per-person volume and mute for me (docs/plans/2026-12-22-person-volume.md).
 5. Voice channel details: people limit, audio quality.
 6. Files and images: Save as, Copy image, Show in Finder.
 7. Profile details: custom status, pronouns.

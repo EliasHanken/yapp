@@ -17,13 +17,18 @@ use yapp_protocol::http::LoginResponse;
 use yapp_server::app::Config;
 use yapp_server::app::{AppState, RunningServer, spawn};
 use yapp_server::auth::hash_password;
-use yapp_server::testing::{Seeded, seed_basic_with_hash};
+use yapp_server::testing::{Seeded, seed_basic_with_hash, server_pool};
 
 pub const PW: &str = "pw-test-123";
 
 /// An HTTP client for tests. reqwest is built with rustls and no default crypto provider
 /// (slice 10), so every client is given its TLS configuration explicitly.
 pub fn http() -> reqwest::Client {
+    http_builder().build().unwrap()
+}
+
+/// [`http`], for a test that sets more about it.
+pub fn http_builder() -> reqwest::ClientBuilder {
     let config = rustls::ClientConfig::builder_with_provider(std::sync::Arc::new(
         yapp_server::tls::crypto_provider(),
     ))
@@ -31,10 +36,7 @@ pub fn http() -> reqwest::Client {
     .unwrap()
     .with_root_certificates(rustls::RootCertStore::empty())
     .with_no_client_auth();
-    reqwest::Client::builder()
-        .tls_backend_preconfigured(config)
-        .build()
-        .unwrap()
+    reqwest::Client::builder().tls_backend_preconfigured(config)
 }
 
 pub struct Ctx {
@@ -52,6 +54,13 @@ impl Ctx {
     }
 
     pub async fn with_config(pool: PgPool, config: Config) -> Ctx {
+        Ctx::on_pool(server_pool(&pool), config).await
+    }
+
+    /// A server on exactly `pool`, which the caller makes with `testing::server_pool_of`:
+    /// for a test about how many connections a server needs.
+    #[allow(dead_code)]
+    pub async fn on_pool(pool: PgPool, config: Config) -> Ctx {
         let s = seed_basic_with_hash(&pool, &hash_password(PW).unwrap()).await;
         let srv = spawn(
             AppState::with_config(pool.clone(), config),

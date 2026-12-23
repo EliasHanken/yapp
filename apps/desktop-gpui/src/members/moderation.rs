@@ -4,12 +4,13 @@
 
 use gpui::{
     Context, FontWeight, IntoElement, ParentElement as _, StatefulInteractiveElement as _,
-    Styled as _, div, prelude::FluentBuilder as _, px,
+    Styled as _, div, prelude::FluentBuilder as _,
 };
 use yapp_domain::{Power, UserId};
 use yapp_protocol::http::{AuditAction, AuditEntryDto, AuditLogResponse, UserDto};
+use yapp_protocol::rooms::A_PRIVATE_ROOM;
 
-use super::{After, MembersPanel, person_row, section};
+use super::{After, MembersPanel, person_row, section, standing};
 use crate::blocking::shown_name;
 use crate::confirm::asks;
 use crate::errors;
@@ -18,6 +19,7 @@ use crate::message_list::moment_label;
 use crate::remote::Remote;
 use crate::segmented::{segment, segmented};
 use crate::theme::Theme;
+use crate::ui::problem::problem;
 
 /// Which kinds of the log are shown, by [`LOG_KINDS`]' index.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -25,23 +27,41 @@ pub struct LogKinds(usize);
 
 /// The log's views: a label, and the actions it shows (none: all of them).
 pub const LOG_KINDS: [(&str, &[AuditAction]); 5] = [
-    ("Everything", &[]),
+    ("All", &[]),
     (
-        "Bans and removals",
+        "Bans",
         &[
             AuditAction::MemberBanned,
             AuditAction::MemberUnbanned,
             AuditAction::MemberRemoved,
+            AuditAction::ChannelBanAdded,
+            AuditAction::ChannelBanLifted,
         ],
     ),
-    ("Deleted messages", &[AuditAction::MessageDeleted]),
-    ("Roles", &[AuditAction::RoleChanged]),
+    ("Deleted", &[AuditAction::MessageDeleted]),
+    (
+        "Roles",
+        &[
+            AuditAction::RoleChanged,
+            AuditAction::RoleGiven,
+            AuditAction::RoleTaken,
+            AuditAction::RoleCreated,
+            AuditAction::RoleEdited,
+            AuditAction::RoleDeleted,
+        ],
+    ),
     ("Reports", &[AuditAction::ReportResolved]),
 ];
 
 impl LogKinds {
-    pub fn actions(self) -> &'static [AuditAction] {
-        LOG_KINDS.get(self.0).map_or(&[], |(_, a)| a)
+    /// The actions to ask for. A server from before `channel_bans` would refuse to look
+    /// for one it doesn't know.
+    pub fn actions(self, channel_bans: bool) -> Vec<AuditAction> {
+        use AuditAction::{ChannelBanAdded, ChannelBanLifted};
+        let kinds = LOG_KINDS.get(self.0).map_or(&[][..], |(_, a)| a);
+        let known =
+            |a: &&AuditAction| channel_bans || !matches!(a, ChannelBanAdded | ChannelBanLifted);
+        kinds.iter().filter(known).copied().collect()
     }
 }
 
@@ -83,7 +103,7 @@ impl MembersPanel {
             kinds: self.log_kinds,
             before: None,
         };
-        let kinds = page.kinds.actions();
+        let kinds = page.kinds.actions(self.client.server_has_channel_bans());
         let job = self.rt.spawn(async move {
             (
                 match bans {
@@ -91,7 +111,7 @@ impl MembersPanel {
                     false => None,
                 },
                 match log {
-                    true => Some(client.audit_log(ws, None, kinds).await),
+                    true => Some(client.audit_log(ws, None, &kinds).await),
                     false => None,
                 },
                 match reports {
@@ -105,17 +125,11 @@ impl MembersPanel {
             let _ = this.update(cx, |this, cx| {
                 match result {
                     Ok((bans, log, reports)) => {
-                        if let Some(r) = bans {
-                            this.bans = Some(Remote::from_result(Ok(r)));
+                        standing::fill(&mut this.bans, bans);
+                        if page.fits(this.log_kinds, this.log.as_ref()) {
+                            standing::fill(&mut this.log, log);
                         }
-                        if let Some(r) = log
-                            && page.fits(this.log_kinds, this.log.as_ref())
-                        {
-                            this.log = Some(Remote::from_result(Ok(r)));
-                        }
-                        if let Some(r) = reports {
-                            this.reports = Some(Remote::from_result(Ok(r)));
-                        }
+                        standing::fill(&mut this.reports, reports);
                     }
                     Err(e) => this.error = Some(e.to_string()),
                 }
@@ -135,11 +149,11 @@ impl MembersPanel {
             kinds,
             before: None,
         };
-        let actions = kinds.actions();
+        let actions = kinds.actions(self.client.server_has_channel_bans());
         self.log = Some(Remote::Loading);
         let job = self
             .rt
-            .spawn(async move { client.audit_log(ws, None, actions).await });
+            .spawn(async move { client.audit_log(ws, None, &actions).await });
         self._tasks.push(cx.spawn(async move |this, cx| {
             let result = job.await;
             let _ = this.update(cx, |this, cx| {
@@ -216,10 +230,10 @@ impl MembersPanel {
             kinds: self.log_kinds,
             before: Some(before),
         };
-        let kinds = asked.kinds.actions();
+        let kinds = asked.kinds.actions(self.client.server_has_channel_bans());
         let job = self
             .rt
-            .spawn(async move { client.audit_log(ws, Some(before), kinds).await });
+            .spawn(async move { client.audit_log(ws, Some(before), &kinds).await });
         self._tasks.push(cx.spawn(async move |this, cx| {
             let page = job.await;
             let _ = this.update(cx, |this, cx| {
@@ -244,12 +258,12 @@ impl MembersPanel {
 
     pub(super) fn render_bans(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
         let bans = self.bans.as_ref()?;
-        let lifts = self.target.my_role.may(Power::LiftBan);
+        let lifts = self.target.standing.may(Power::LiftBan);
         let t = self.theme;
         let c = t.colors;
         let body = match bans {
             Remote::Loading => div().text_color(c.muted).child("Loading…"),
-            Remote::Failed(e) => div().text_color(c.danger).child(e.clone()),
+            Remote::Failed(e) => div().child(problem(e.clone(), &t)),
             Remote::Loaded(list) if list.is_empty() => {
                 div().text_color(c.muted).child("No one is banned.")
             }
@@ -275,6 +289,7 @@ impl MembersPanel {
                                     None,
                                     Some(self.client.status_of(id)),
                                     &self.images,
+                                    false,
                                     &t,
                                 )
                                 // Moderators see who's banned; lifting it is for admins.
@@ -305,7 +320,7 @@ impl MembersPanel {
         let c = t.colors;
         let body = match log {
             Remote::Loading => div().text_color(c.muted).child("Loading…"),
-            Remote::Failed(e) => div().text_color(c.danger).child(e.clone()),
+            Remote::Failed(e) => div().child(problem(e.clone(), &t)),
             Remote::Loaded(log) if log.entries.is_empty() => div()
                 .text_color(c.muted)
                 .child("Nothing yet. Removals, bans, role changes, deleted messages and join links show up here."),
@@ -319,7 +334,7 @@ impl MembersPanel {
                             .flex()
                             .justify_between()
                             .gap(Theme::space(3))
-                            .child(div().flex_1().child(describe(e)))
+                            .child(div().flex_1().min_w_0().child(describe(e)))
                             .child(div().flex_none().text_color(c.muted).child(when))
                             .into_any_element()
                     })
@@ -340,15 +355,13 @@ impl MembersPanel {
         // Servers before beta slice 5a can't filter it.
         let kinds = self.client.server_has_moderation().then(|| {
             let chosen = self.log_kinds;
-            segmented("log-kinds", "Show", &t).flex_wrap().children(
-                LOG_KINDS.iter().enumerate().map(|(i, (label, _))| {
-                    segment(("log-kind", i), *label, chosen == LogKinds(i), &t)
-                        .min_w(px(96.0))
-                        .on_click(
-                            cx.listener(move |this, _, _, cx| this.pick_log_kinds(LogKinds(i), cx)),
-                        )
-                }),
-            )
+            segmented("log-kinds", "Show", &t).children(LOG_KINDS.iter().enumerate().map(
+                |(i, (label, _))| {
+                    segment(("log-kind", i), *label, chosen == LogKinds(i), &t).on_click(
+                        cx.listener(move |this, _, _, cx| this.pick_log_kinds(LogKinds(i), cx)),
+                    )
+                },
+            ))
         });
         Some(
             section("Moderation log".into(), &t)
@@ -368,6 +381,11 @@ pub fn describe(entry: &AuditEntryDto) -> String {
         AuditAction::MemberBanned if entry.detail.is_empty() => format!("{actor} banned {target}"),
         AuditAction::MemberBanned => format!("{actor} banned {target}: “{}”", entry.detail),
         AuditAction::MemberUnbanned => format!("{actor} lifted {target}'s ban"),
+        // The detail says where, for how long and why: "#general for 1 hour: spam".
+        AuditAction::ChannelBanAdded => format!("{actor} kept {target} out of {}", entry.detail),
+        AuditAction::ChannelBanLifted => {
+            format!("{actor} let {target} back into {}", entry.detail)
+        }
         AuditAction::TimedOut => format!("{actor} timed {target} out for {}", entry.detail),
         AuditAction::TimeoutLifted => format!("{actor} lifted {target}'s time-out"),
         AuditAction::SlowModeChanged => format!("{actor} set slow mode to {}", entry.detail),
@@ -391,17 +409,54 @@ pub fn describe(entry: &AuditEntryDto) -> String {
             format!("{actor} gave the webhook {} a new URL", entry.detail)
         }
         AuditAction::WebhookDeleted => format!("{actor} deleted the webhook {}", entry.detail),
+        // Voice: the detail of a move is "out of <room>" or "into <room>".
+        AuditAction::VoiceMoved => format!("{actor} moved {target} {}", entry.detail),
+        AuditAction::VoiceDisconnected => {
+            format!("{actor} disconnected {target} from {}", entry.detail)
+        }
+        AuditAction::VoiceMuted => {
+            format!(
+                "{actor} muted {target} for everyone in voice ({})",
+                entry.detail
+            )
+        }
+        AuditAction::VoiceUnmuted => format!("{actor} lifted {target}'s mute in voice"),
+        AuditAction::VoiceSettingsChanged => {
+            format!("{actor} changed voice settings: {}", entry.detail)
+        }
         // AI tools (ADR-0020): the target owns the token, the detail is its name.
         AuditAction::AiToolsEnabled => format!("{actor} turned AI tools on"),
         AuditAction::AiToolsDisabled => {
             format!("{actor} turned AI tools off, ending every AI token here")
         }
+        // Link cards: the detail of one taken off is where the message is.
+        AuditAction::LinkCardsEnabled => format!("{actor} turned GitHub cards on"),
+        AuditAction::LinkCardsDisabled => format!("{actor} turned GitHub cards off"),
+        AuditAction::LinkCardsHidden => format!(
+            "{actor} took the card off a message by {target} in {}",
+            entry.detail
+        ),
+        // Custom roles: the detail is the role, and what was turned on or off.
+        AuditAction::RoleCreated => format!("{actor} made the role {}", entry.detail),
+        AuditAction::RoleEdited => format!("{actor} changed the role {}", entry.detail),
+        AuditAction::RoleDeleted => format!("{actor} deleted the role {}", entry.detail),
+        AuditAction::RoleGiven => format!("{actor} gave {target} the role {}", entry.detail),
+        AuditAction::RoleTaken => format!("{actor} took the role {} from {target}", entry.detail),
         AuditAction::AiTokenCreated => format!("{actor} made the AI token “{}”", entry.detail),
         AuditAction::AiTokenRevoked if same => {
             format!("{actor} revoked their AI token “{}”", entry.detail)
         }
         AuditAction::AiTokenRevoked => {
             format!("{actor} revoked {target}'s AI token “{}”", entry.detail)
+        }
+        AuditAction::RoomSettingsChanged => {
+            format!("{actor} set who makes voice rooms: {}", entry.detail)
+        }
+        AuditAction::RoomEnded if entry.detail == A_PRIVATE_ROOM => {
+            format!("{actor} ended {target}'s private voice room")
+        }
+        AuditAction::RoomEnded => {
+            format!("{actor} ended {target}'s voice room {}", entry.detail)
         }
         AuditAction::RoleChanged => {
             let role = match entry.detail.as_str() {
@@ -512,6 +567,14 @@ mod tests {
                 "Alice lifted Bob's ban",
             ),
             (
+                entry(ChannelBanAdded, Some("Bob"), "#general for 1 hour: spam"),
+                "Alice kept Bob out of #general for 1 hour: spam",
+            ),
+            (
+                entry(ChannelBanLifted, Some("Bob"), "#general"),
+                "Alice let Bob back into #general",
+            ),
+            (
                 entry(RoleChanged, Some("Bob"), "admin"),
                 "Alice made Bob an admin",
             ),
@@ -542,6 +605,18 @@ mod tests {
             (
                 entry(MessageDeleted, Some("Bob"), "#general"),
                 "Alice deleted a message by Bob in #general",
+            ),
+            (
+                entry(MessageDeleted, Some("Bob"), A_PRIVATE_ROOM),
+                "Alice deleted a message by Bob in a private room",
+            ),
+            (
+                entry(RoomEnded, Some("Bob"), "bobs-room"),
+                "Alice ended Bob's voice room bobs-room",
+            ),
+            (
+                entry(RoomEnded, Some("Bob"), A_PRIVATE_ROOM),
+                "Alice ended Bob's private voice room",
             ),
             (entry(InviteCreated, None, ""), "Alice made a join link"),
             (

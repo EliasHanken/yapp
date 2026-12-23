@@ -4,6 +4,7 @@
 //! apps without `forum.v1` don't get forum messages in search, pins or saved.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
+#[path = "support/mod.rs"]
 mod support;
 
 use std::collections::HashSet;

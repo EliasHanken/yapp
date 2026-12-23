@@ -12,11 +12,11 @@ use gpui::{
     StatefulInteractiveElement as _, Styled as _, div, px,
 };
 use yapp_client_core::ClientHandle;
-use yapp_domain::{HeldMessageId, Power, UserId, WordFilterEntryId, WorkspaceId};
-use yapp_protocol::http::UserDto;
+use yapp_domain::{HeldMessageId, Power, Standing, UserId, WordFilterEntryId, WorkspaceId};
+use yapp_protocol::http::{MemberDto, UserDto};
 use yapp_protocol::peace::{FilterAction, HeldForReviewDto, TimeoutDto, WordFilterResponse};
 
-use super::{After, MembersPanel, section};
+use super::{After, MembersPanel, section, standing};
 use crate::blocking::shown_name;
 use crate::confirm::asks;
 use crate::form;
@@ -28,6 +28,7 @@ use crate::text_input::TextInput;
 use crate::theme::Theme;
 use crate::ui::button;
 use crate::ui::icon_button::danger_icon_button;
+use crate::ui::problem::problem;
 
 /// How long a time-out lasts, in minutes, with its label.
 pub const TIME_OUT_FOR: [(u32, &str); 4] = [
@@ -43,11 +44,11 @@ pub(super) type HeldHere = (HeldForReviewDto, String);
 /// What the panel knows and is typing for keeping the peace.
 pub(super) struct PeaceState {
     /// Who is timed out now, for those who time people out.
-    timeouts: Option<Remote<Vec<TimeoutDto>>>,
+    pub(super) timeouts: Option<Remote<Vec<TimeoutDto>>>,
     /// Messages held for review, for those who work reports.
-    held: Option<Remote<Vec<HeldHere>>>,
+    pub(super) held: Option<Remote<Vec<HeldHere>>>,
     /// The word filter, for the owner and admins.
-    filter: Option<Remote<WordFilterResponse>>,
+    pub(super) filter: Option<Remote<WordFilterResponse>>,
     /// The word or prefix to add, and what it does.
     filter_word: Entity<TextInput>,
     filter_action: FilterAction,
@@ -58,7 +59,10 @@ pub(super) struct PeaceState {
     timeout_reason: Entity<TextInput>,
 }
 
-/// Who may do what here, from your role and whether the server has it.
+/// Said of a held message by someone who isn't below you, or your own.
+const NOT_YOURS_TO_DECIDE: &str = "Someone above its author decides about this one.";
+
+/// What you may do here, and whether the server has it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct PeacePowers {
     pub time_out: bool,
@@ -68,8 +72,8 @@ pub struct PeacePowers {
 }
 
 impl PeacePowers {
-    pub fn of(role: yapp_domain::Role, moderation: bool) -> PeacePowers {
-        let may = |p| moderation && role.may(p);
+    pub fn of(standing: Standing, moderation: bool) -> PeacePowers {
+        let may = |p| moderation && standing.may(p);
         PeacePowers {
             time_out: may(Power::TimeOut),
             lockdown: may(Power::Lockdown),
@@ -88,8 +92,8 @@ pub fn filter_line(pattern: &str, action: FilterAction) -> String {
 }
 
 impl PeaceState {
+    /// With no section yet: which there are is for where you stand to say.
     pub(super) fn new(
-        powers: PeacePowers,
         colors: crate::text_input::InputColors,
         cx: &mut Context<MembersPanel>,
     ) -> PeaceState {
@@ -97,9 +101,9 @@ impl PeaceState {
             cx.new(|cx| TextInput::new(placeholder, colors, cx))
         };
         PeaceState {
-            timeouts: powers.time_out.then_some(Remote::Loading),
-            held: powers.held.then_some(Remote::Loading),
-            filter: powers.filter.then_some(Remote::Loading),
+            timeouts: None,
+            held: None,
+            filter: None,
             filter_word: input("A word, or a prefix ending in *", cx),
             filter_action: FilterAction::Block,
             filter_note: input("This message has words this workspace doesn't allow", cx),
@@ -169,19 +173,13 @@ impl MembersPanel {
                 match result {
                     Ok((timeouts, held, filter)) => {
                         let p = &mut this.peace;
-                        if let Some(r) = timeouts {
-                            p.timeouts = Some(Remote::from_result(Ok(r)));
+                        if let Some(Ok(f)) = &filter {
+                            let note = f.note.clone();
+                            p.filter_note.update(cx, |i, cx| i.set_text(&note, cx));
                         }
-                        if let Some(r) = held {
-                            p.held = Some(Remote::from_result(Ok(r)));
-                        }
-                        if let Some(r) = filter {
-                            if let Ok(f) = &r {
-                                let note = f.note.clone();
-                                p.filter_note.update(cx, |i, cx| i.set_text(&note, cx));
-                            }
-                            p.filter = Some(Remote::from_result(Ok(r)));
-                        }
+                        standing::fill(&mut p.timeouts, timeouts);
+                        standing::fill(&mut p.held, held);
+                        standing::fill(&mut p.filter, filter);
                     }
                     Err(e) => this.error = Some(e.to_string()),
                 }
@@ -247,6 +245,17 @@ impl MembersPanel {
             After::Stay,
             cx,
         );
+    }
+
+    /// Whether what `author` wrote is yours to release or delete: not your own, nor that of
+    /// someone who isn't below you. `None` until it's known where they stand.
+    fn may_decide(&self, author: UserId) -> Option<bool> {
+        let Remote::Loaded(members) = &self.members else {
+            return None;
+        };
+        let theirs = members.iter().find(|m| m.user.id == author);
+        let level = theirs.map(MemberDto::stands_at);
+        Some(author != self.me && self.target.standing.level().outranks(level))
     }
 
     fn release(&mut self, id: HeldMessageId, cx: &mut Context<Self>) {
@@ -373,7 +382,7 @@ impl MembersPanel {
 
     /// The lockdown and who is timed out now.
     pub(super) fn render_keep_the_peace(&self, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
-        let powers = PeacePowers::of(self.target.my_role, self.client.server_has_moderation());
+        let powers = PeacePowers::of(self.target.standing, self.client.server_has_moderation());
         if !powers.lockdown && !powers.time_out {
             return None;
         }
@@ -412,7 +421,7 @@ impl MembersPanel {
         let timeouts =
             self.peace.timeouts.as_ref().map(|list| match list {
                 Remote::Loading => div().text_color(c.muted).child("Loading…"),
-                Remote::Failed(e) => div().text_color(c.danger).child(e.clone()),
+                Remote::Failed(e) => div().child(problem(e.clone(), &t)),
                 Remote::Loaded(list) if list.is_empty() => {
                     div().text_color(c.muted).child("No one is timed out.")
                 }
@@ -429,12 +438,13 @@ impl MembersPanel {
                             .flex_col()
                             .gap(Theme::space(1))
                             .child(
-                                super::person_row(&to.user, None, None, &self.images, &t).child(
-                                    form::link(("lift-timeout", i), "Lift", c.accent_text, &t)
-                                        .on_click(cx.listener(move |this, _, _, cx| {
-                                            this.lift_timeout(id, cx)
-                                        })),
-                                ),
+                                super::person_row(&to.user, None, None, &self.images, false, &t)
+                                    .child(
+                                        form::link(("lift-timeout", i), "Lift", c.accent_text, &t)
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                this.lift_timeout(id, cx)
+                                            })),
+                                    ),
                             )
                             .child(div().pl(Theme::space(8)).text_color(c.muted).child(why))
                     }),
@@ -456,13 +466,14 @@ impl MembersPanel {
         let body =
             match held {
                 Remote::Loading => div().text_color(c.muted).child("Loading…"),
-                Remote::Failed(e) => div().text_color(c.danger).child(e.clone()),
+                Remote::Failed(e) => div().child(problem(e.clone(), &t)),
                 Remote::Loaded(list) if list.is_empty() => {
                     div().text_color(c.muted).child("Nothing is held.")
                 }
                 Remote::Loaded(list) => div().flex().flex_col().gap(Theme::space(3)).children(
                     list.iter().enumerate().map(|(i, (h, channel))| {
                         let (id, author) = (h.id, h.author.clone());
+                        let yours = self.may_decide(author.id);
                         let when = moment_label(h.held_at.unix_timestamp() * 1000, &self.tz);
                         div()
                             .flex()
@@ -479,7 +490,11 @@ impl MembersPanel {
                                     .text_color(c.muted)
                                     .child(format!("Matched “{}”, {when}", h.matched)),
                             )
-                            .child(
+                            .children(
+                                (yours == Some(false))
+                                    .then(|| div().text_color(c.muted).child(NOT_YOURS_TO_DECIDE)),
+                            )
+                            .children((yours == Some(true)).then(|| {
                                 div()
                                     .flex()
                                     .gap(Theme::space(2))
@@ -498,8 +513,8 @@ impl MembersPanel {
                                             .on_click(cx.listener(move |this, _, _, cx| {
                                                 this.delete_held(id, &author, cx)
                                             })),
-                                    ),
-                            )
+                                    )
+                            }))
                     }),
                 ),
             };
@@ -527,7 +542,7 @@ impl MembersPanel {
         };
         let body = match filter {
             Remote::Loading => div().text_color(c.muted).child("Loading…"),
-            Remote::Failed(e) => div().text_color(c.danger).child(e.clone()),
+            Remote::Failed(e) => div().child(problem(e.clone(), &t)),
             Remote::Loaded(f) if f.entries.is_empty() => div().text_color(c.muted).child(
                 "No words yet. Messages with a word here are blocked, or held for a moderator.",
             ),
@@ -617,17 +632,20 @@ mod tests {
 
     #[test]
     fn who_keeps_the_peace_follows_their_role_on_a_server_that_has_it() {
-        let owner = PeacePowers::of(Role::Owner, true);
+        let owner = PeacePowers::of(Standing::before_roles(Role::Owner), true);
         assert!(owner.time_out && owner.lockdown && owner.held && owner.filter);
-        let moderator = PeacePowers::of(Role::Moderator, true);
+        let moderator = PeacePowers::of(Standing::before_roles(Role::Moderator), true);
         assert!(moderator.time_out && moderator.lockdown && moderator.held);
         assert!(
             !moderator.filter,
             "the word filter is the owner's and admins'"
         );
-        assert_eq!(PeacePowers::of(Role::Member, true), PeacePowers::default());
         assert_eq!(
-            PeacePowers::of(Role::Owner, false),
+            PeacePowers::of(Standing::before_roles(Role::Member), true),
+            PeacePowers::default()
+        );
+        assert_eq!(
+            PeacePowers::of(Standing::before_roles(Role::Owner), false),
             PeacePowers::default(),
             "an older server has none of it"
         );
@@ -640,5 +658,60 @@ mod tests {
             "darn* (holds for review)"
         );
         assert_eq!(filter_line("heck", FilterAction::Block), "heck (blocks)");
+    }
+
+    /// The panel of a moderator, with a message held from each of a member, another
+    /// moderator and someone who left.
+    #[gpui::test]
+    fn a_held_message_is_offered_only_to_those_above_its_author(cx: &mut gpui::TestAppContext) {
+        use crate::role_look::tests::a_member;
+        use yapp_domain::{ChannelId, Role};
+        cx.update(crate::text_input::bind_keys);
+        let (rt, client, _dir) = crate::form::testing::offline_client();
+        let target = super::super::MembersTarget {
+            workspace: WorkspaceId::new(),
+            workspace_name: "Gamers".into(),
+            standing: Standing::built_in(Role::Moderator),
+            private_channel: None,
+            landing: None,
+        };
+        let handle = rt.handle().clone();
+        let (view, cx) = cx.add_window_view(|_, cx| {
+            MembersPanel::new(handle, client, Theme::load(false), target, cx)
+        });
+        let [tom, mo, gone] = [
+            a_member("Tom", Role::Member, &[]),
+            a_member("Mo", Role::Moderator, &[]),
+            a_member("Gone", Role::Member, &[]),
+        ];
+        let held = [&tom, &mo, &gone].map(|m| {
+            let held = HeldForReviewDto {
+                id: HeldMessageId::new(),
+                channel_id: ChannelId::new(),
+                author: m.user.clone(),
+                body: "oh heck".into(),
+                thread_root: None,
+                matched: "heck".into(),
+                held_at: time::OffsetDateTime::UNIX_EPOCH,
+            };
+            (held, "#general".to_owned())
+        });
+        let shown = |cx: &mut gpui::VisualTestContext, members: Remote<Vec<MemberDto>>| {
+            view.update(cx, |p, cx| {
+                p._tasks.clear();
+                p.members = members;
+                p.peace.held = Some(Remote::Loaded(held.to_vec()));
+                cx.notify();
+            });
+            cx.run_until_parked();
+            let tree = crate::a11y_tree::tree(cx);
+            let buttons = tree.with_role("Button").into_iter();
+            let release = |n: &&crate::a11y_tree::A11yNode| n.label.as_deref() == Some("Release");
+            buttons.filter(release).count()
+        };
+        assert_eq!(shown(cx, Remote::Loading), 0, "not known yet");
+        assert_eq!(shown(cx, Remote::Loaded(vec![tom.clone(), mo.clone()])), 2);
+        let mos = view.read_with(cx, |p, _| p.may_decide(mo.user.id));
+        assert_eq!(mos, Some(false));
     }
 }

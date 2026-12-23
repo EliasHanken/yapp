@@ -2,7 +2,9 @@
 
 - Status: accepted (founder, 2026-12-16: the M3 plan's six decisions)
 - Amended: 2026-12-20, registration open to everyone, private and shared apps, Pause
-  ([below](#amendment-2026-12-20-registration-open-to-everyone-founder-private-and-shared-apps-pause))
+  ([below](#amendment-2026-12-20-registration-open-to-everyone-founder-private-and-shared-apps-pause));
+  2026-12-22, bot storage and official apps
+  ([below](#amendment-2026-12-22-bot-storage-and-official-apps))
 - Date: 2026-12-16
 - Deciders: founder, founding engineer
 - Supersedes: [ADR-0010](0010-extension-model.md) (the direction it recorded)
@@ -57,9 +59,12 @@ details later slices build on, so they can be built in parallel without guessing
    that returns a user says `bot: true` for it, and the app shows a **Bot** badge wherever
    its name appears.
 6. **Its membership is an ordinary `member` row** in the one workspace, never `owner` or
-   `admin`: the server refuses to give a bot a role. So the bot reads by the same rule as
-   a member (public channels, plus private channels someone adds it to), and nothing
-   else. A bot can't be in a direct or group conversation in M3: starting one with a bot,
+   `admin`: the server refuses to give a bot a built-in role. So the bot reads by the same
+   rule as a member (public channels, plus private channels someone adds it to), and
+   nothing else. *Amended 2026-12-22 (custom roles, T105):* a bot may be given a custom
+   role, to let it into the channels that list one (roles slice 7). What the role turns on
+   counts for nothing on a bot, unless the switch is on a short list for bots **and** the
+   app has the matching scope. That list is empty: no scope covers anything a switch does. A bot can't be in a direct or group conversation in M3: starting one with a bot,
    or adding one, is refused. Removing or banning a bot as a member is refused with
    `409 uninstall_app`: uninstalling is how a bot leaves.
 7. **Its token** is `yapp_b_` and 256 random bits, base64url (like a session's, with its
@@ -69,7 +74,11 @@ details later slices build on, so they can be built in parallel without guessing
    the bot API (`/v1/bot/...`, its WebSocket), and a session token never works there: the
    two are looked up in different tables, so neither can stand in for the other. When
    the admin isn't the developer, they hand the token over themselves; an OAuth-style
-   handover is later work.
+   handover is later work. A token reads what its bot reads, so an admin outside a private
+   channel the bot was let into can't make a new one, nor approve an upgrade that adds
+   `messages:read`, nor enable a disabled bot that has it (`409 conflict`, saying to ask
+   an admin who is in the channel, or to uninstall and install again). The app's developer
+   gets no exception. Disabling and uninstalling are always open to every admin.
 8. **Lifecycle.**
 
    | State or step | What happens |
@@ -179,7 +188,8 @@ AND the action's own rule (only its own messages and reactions, blocks, limits)
 - `authz.rs` is not changed and learns nothing about scopes. Scope checks live in the
   apps module and are called **in addition to** the authz functions, never instead of
   them; no code path takes a scope as an alternative to membership.
-- No scope reaches anything a member couldn't: admin actions, roles, invites, other
+- No scope reaches anything a member couldn't, whatever role the bot was given: admin
+  actions, roles, invites, other
   workspaces, conversations, presence and typing are out of reach whatever is approved.
 - A channel the bot can't read is the same `404` as one that doesn't exist; a missing
   scope is `403 missing_scope` naming the scope (the bot knows its own scopes, so this
@@ -322,7 +332,8 @@ Every webhook is a `POST` of the envelope as `application/json` with these heade
   default.
 - **Bot API limits** (M3 slice 3): per installation, writes at 30 a minute and one a
   second per channel, reads at 120 a minute, 5,000 writes a day; a manifest's `[limits]`
-  may ask for less, never more. Refusals are `429` with `Retry-After`.
+  may ask for less, never more. Refusals are `429` with `Retry-After`. What a bot keeps
+  (section 9) has its own 60 changes a minute.
 
 ### 7. Interactions (M3 slice 5)
 
@@ -364,8 +375,10 @@ and answers it once, within 3 seconds.
   posts `/text`.
 - **Answering**: `POST /v1/bot/interactions/{id}/answer` with the bot's token, within 3 s
   of the use. Only the installation the interaction was for can answer (anything else is
-  `404`), it needs the scope the interaction came under, and it counts against the
-  installation's writes a minute and a day. An answer is once: a second, or one after
+  `404`), it needs the scope the interaction came under, and one with a message counts
+  against the installation's writes a minute and a day (a bare `{}` doesn't, since the
+  [2026-12-22 amendment](#amendment-2026-12-22-bot-storage-and-official-apps)). An answer
+  is once: a second, or one after
   expiry, is `410 interaction_expired`. An answer whose message fails to post gives its
   claim back, so the bot may try again before expiry (the interaction's id is the post's
   idempotency key, so a post that did land is not doubled).
@@ -390,6 +403,17 @@ and answers it once, within 3 seconds.
   styles are refused; unknown fields are ignored. Clients draw them in their own style,
   as text: never markup. Editing a message with `components` replaces them (`[]`
   removes them); leaving `components` out keeps them. Deleting a message removes them.
+- **A card** (`message_cards.v1`, 2026-12-22) is a component too:
+  `{"type":"card","content":[…]}`, at most one a message, holding the nodes a widget has
+  (section 8) except buttons, which go beside it. It has less room than a widget: 32
+  nodes, 2,000 characters and 40 lines of text. It needs only `messages:write`, since
+  there is nothing in it to click. A message still needs text, and the text always shows
+  above the card: it's what search, notifications and older apps have, and a report
+  keeps the card's words and the ids on it beside it. An app that doesn't know cards skips it and shows
+  the text and the buttons; its cache keeps what it skipped as it came, for the version
+  that knows it. `GET /v1/bot/me` lists `message_cards.v1` in `features`; the
+  SDK leaves the card out for a server that doesn't. Changing a card is an edit: the
+  message keeps its place and marks nothing unread.
 - **Widget buttons** (M3 slice 6, section 8) are interactions too:
   `{"type":"widget_button","installation_id","widget_id","custom_id"}`, under the
   `widgets` scope; the event's action is `kind` `widget_button` (`widget_id`,
@@ -416,6 +440,18 @@ channel; the app draws it natively, in its own style.
   - `progress` (`value` of `max`, `max` from 1 to 1,000,000, an optional `label`)
   - `button` (as a message's: `custom_id`, `label`, `style`; at most 5, ids unique)
   - `divider`
+  - `time` (`at`, an instant from 2000 to 2199, an optional `label`), shown in each
+    reader's own zone with how far off it is
+  - `people` (`ids`, 1 to 50 users once each, 100 in all, an optional `label`), shown as
+    pictures and names, notifying nobody
+  - `channel` (`id`), a way into a channel
+
+  **People and channels are ids and stay ids.** The server doesn't look them up when a
+  bot sets them, so a refusal can't tell it what exists, and never puts a name beside
+  them. Each reader's app names only the people on its list of who can read this channel
+  and the channels on its own list, in the same workspace; both lists come from the read
+  rule in `authz.rs`. The rest read "1 person not in this channel" and "A channel you
+  can't see", the same words for private, gone and never there.
 
   At most 64 nodes in all (rows and items count) and 4,000 characters of text. No hidden
   characters anywhere (line breaks only in `text`). Unknown kinds or styles are refused;
@@ -549,3 +585,106 @@ carries more traffic. The registration gate is no longer what keeps a hostile ap
 of a workspace: that is the private default, the install check and each admin's scope
 review. Revisit with M7's Library, which replaces "shared with anyone who has the id"
 with a reviewed directory.
+
+## Amendment 2026-12-22: bot storage and official apps
+
+From the [official bots plan](../plans/2026-12-22-official-bots.md) (founder, 2026-12-22:
+YAPP runs its own bots, on what every bot has).
+
+### 9. Storage
+
+`GET`, `PUT` and `DELETE /v1/bot/storage/{key}`: small JSON values by key, one
+installation's its own. No scope: it holds what the bot already had, says nothing about
+anyone else, and is of no use to an admin deciding on the app.
+
+- **Bounds**: 500 keys, 16 KB a value (its JSON without whitespace), 1 MB for an
+  installation's keys and values together. A key is 1 to 100 letters, digits, `.`, `_`, `:` and `-`,
+  starting with a letter or digit. Too large a value is `413`; a full store is
+  `409 storage_full`, and replacing or deleting still works. A write takes the
+  installation's row before it counts, so writes at once can't pass a bound together.
+- **Its life**: it stays through an upgrade, Pause and Disable (the token is refused
+  meanwhile) and is deleted with the installation. It is in the server's database, so in
+  its backups, and is never logged: refusals are logged by route template, without the key.
+- **Limits**: reads count as reads; changes have their own 60 a minute. Counted as
+  ordinary writes, a bot that saves each press could answer only half as many.
+- No route lists the keys: a bot that needs a list keeps one under a key of its own.
+
+**Bare acknowledgements are free.** Updating a card took two writes of the 30 a minute,
+the edit and the `{}` after it. There is at most one `{}` per interaction, and a person's
+interactions are limited, so one that lands no longer counts. One that doesn't (unknown,
+already answered, expired) still costs a lookup, so those have their own limit of 60 a
+minute.
+
+**The word filter reads what's typed into a command** (its text and its text options),
+with the same exemptions as a message. A command can't wait for a moderator, so a word
+that would hold a message refuses it, with the workspace's own note.
+
+**A bot can ask who is still there**: `POST /v1/bot/channels/{id}/readers` with up to 100
+people's ids answers those of them who can read the channel now (`commands`; counts as a
+read). A bot that keeps who pressed its buttons isn't told when one of them leaves the
+workspace or loses the channel, and would go on counting and naming them. It names nobody
+new: the bot must have the ids, can read the channel itself, and learns neither why someone
+is missing nor whether they exist. `members:read` would have told it everyone in the
+workspace instead. An event for leaving is the better answer once a bot needs to know at
+once; "Who's in?" looks every two minutes and before each message.
+
+**Text before a time takes every word up to it.** `/whosin Rocket League 21:00 5` gave
+"Rocket" to the text option and "League" to the time. A text option followed by a time now
+takes the words before the time that ends the line; the app's pills and the server read a
+line the same way. A number alone is unsure: it's the time where one is required ("bins
+9", as before), else the number option behind it ("Valorant 5" is five people), else text.
+
+### 10. Official apps, and the key that runs them
+
+YAPP's own bots come with the server's program and run beside it as `yapp-server bots`: the
+same binary in a process and a user of its own, so a bot that fails can't stop chat. They
+use the SDK, the bot API and the bot gateway as every bot does.
+
+- **Registered by the server, by no route.** The program carries their manifests; at its
+  start the server writes each as an app with `official` set and no developer (migration
+  0072), and a changed one as a new version, which installations take or wait for as any
+  upgrade. Ids starting `yapp.` are refused to everyone else, instance admins included. An
+  app that already had such an id stays its developer's and never becomes official.
+- **Known by `official`** on the member-readable app list, never by a name. Official names
+  are still refused, with their lookalikes, to other developers' apps and to webhooks.
+  The app draws **Official**, with a tick, for the authors that list names, and says which
+  server it runs on; anything it can't tell is a Bot. The list also names the official
+  bots that were switched off or removed (migration 0074): what they wrote stays theirs. Its admins see `official` on the
+  installation too, and there no token to make.
+- **Installed as any app**, by an admin who approves its scopes, but nobody gets a token:
+  the answer's `token` is empty and rotating is refused.
+
+**One key for all their installations.** This ADR turned down a key that reaches every
+installation of an app: a leak would hand over every workspace at once. Official bots get
+one, `yapp_k_…`, because its holder is a process on the server's own machine, whose
+operator could read the database anyway, and because of how little it's worth elsewhere:
+
+- **Made at each start**, 256 random bits. The server keeps its SHA-256 in memory and
+  compares in constant time. There is nothing to back up, rotate or revoke: a restart ends
+  the key and every official bot's token with it.
+- **Passed in a file** (`--bots-key-file`) that only the two processes' users may read:
+  `0600`, or `0640` in a set-group-id folder, whose group is the bots'. Written aside and
+  renamed; refused if others may write in the folder.
+- **Good at one door**: `GET /v1/app/installations` (waits for changes) and `POST
+  /v1/app/installations/{id}/token` are on a listener of their own, on 127.0.0.1 and a
+  port picked at each start, which the file names. They are **not** on the server's
+  address, so no proxy setting can expose them, and the server needn't tell a neighbour
+  from a stranger by a header. (The plan had them among the server's routes; a server
+  doing its own TLS on a public address has no loopback address to serve them on.)
+- **For one process at a time**: while one waits for changes, a second is answered `409`
+  and the server's log says so once. Two would end each other's tokens for ever. A process
+  that stops frees its place as its connection closes.
+- **Good for one thing**: a new bot token for an installation of an official app that is
+  enabled and neither paused nor killed. The token before it dies. With that token the
+  process is one bot in one workspace, under every rule above.
+
+**When it can't run** (no key file, as under an older unit file; `--no-official-bots`; a
+folder that's missing or open to others), the server starts as ever. Official apps are then
+paused, so nobody can add one and their commands aren't offered, and resumed at the next
+start that runs them. The audit log says both.
+
+**Consequences.** Whoever can read the key file or the process's memory can act as every
+official bot on that server until its next start: post as them, and read what their scopes
+let them read. That is the server's user, the bots' user and root. A bug in one official
+bot reaches all of them, so they stay few, small and ours. Revisit before 50 installations
+(one gateway connection for a whole app), or if anyone but YAPP is to have such a key.

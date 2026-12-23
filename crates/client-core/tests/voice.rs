@@ -2,6 +2,7 @@
 //! leaving, mute and deafen. No audio yet.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
+#[path = "support/mod.rs"]
 mod support;
 
 use std::time::Duration;
@@ -310,4 +311,46 @@ async fn sharing_shows_on_everyones_devices_and_ends_with_the_call(pool: PgPool)
     alice.leave_voice().await.unwrap();
     let gone = || async { people_in(&bob, lounge).is_empty() };
     assert!(eventually(T, gone).await, "leaving ends it");
+}
+
+/// Unmuting is refused for good while timed out. That press is over: neither lifting the
+/// time-out nor a new connection opens the microphone by itself.
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn a_refused_unmute_never_opens_the_microphone_later(pool: PgPool) {
+    let env = Env::new(pool).await;
+    let (alice, bob) = (env.client("alice").await, env.client("bob").await);
+    online(&alice).await;
+    online(&bob).await;
+    let (ws, b) = (env.s.ws_a, env.s.bob);
+    let lounge = voice_channel(&env, &alice, "lounge").await;
+    bob.join_voice(lounge).await.unwrap();
+    alice.time_out(ws, b, 60, "").await.unwrap();
+    let muted = || async { bob.voice_choice().self_mute };
+    assert!(eventually(T, muted).await);
+
+    let refused = bob.set_self_mute(false).await;
+    assert!(
+        matches!(refused, Err(ClientError::Refused(_))),
+        "{refused:?}"
+    );
+    assert_eq!(
+        bob.voice_louder_not_told(),
+        None,
+        "no use in trying again now"
+    );
+    alice.lift_timeout(ws, b).await.unwrap();
+    // His connection is made anew, as after any drop; his seat waits for it.
+    env.hub.access_changed(&[b]);
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    let back = || async { bob.voice_known() && bob.voice_here() == Some(lounge) };
+    assert!(eventually(T, back).await);
+    assert!(bob.voice_choice().self_mute);
+    assert_eq!(people_in(&alice, lounge), vec![(b, true, false)]);
+    // Moving to another room isn't a press on the microphone either.
+    let studio = voice_channel(&env, &alice, "studio").await;
+    bob.join_voice(studio).await.unwrap();
+    assert!(bob.voice_choice().self_mute);
+
+    bob.set_self_mute(false).await.unwrap();
+    assert!(!bob.voice_choice().self_mute, "a fresh press does");
 }

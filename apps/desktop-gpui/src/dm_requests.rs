@@ -24,6 +24,8 @@ use yapp_protocol::http::UserDto;
 
 use crate::blocking::shown_name;
 use crate::icons::{Icon, icon};
+use crate::settings::SettingsTab;
+use crate::settings::find::Found;
 use crate::shell::Shell;
 use crate::theme::Theme;
 use crate::ui::pill;
@@ -210,17 +212,30 @@ impl Shell {
             RequestsEvent::Accepted(channel) => this.request_accepted(*channel, cx),
             RequestsEvent::Confirm(confirmation) => this.ask(confirmation.clone(), window, cx),
             RequestsEvent::Report(subject) => this.open_report(subject.clone(), window, cx),
+            RequestsEvent::ChooseWho => {
+                let who = Found::on(SettingsTab::Privacy, "Who can message me");
+                this.open_setting(who, window, cx)
+            }
         });
         // Menus belong to the channel being covered; its thread waits hidden. The
         // Friends page gives way.
         self.person_menu.dismiss();
         self.row_menu = None;
         self.friends = None;
+        self.close_activity();
+        self.close_caught_up();
         // The keys go to the page, as the Friends page takes them: Tab walks its answers.
         let focus = page.read(cx).focus.clone();
         window.focus(&focus, cx);
         self.requests = Some(OpenRequests { page, _sub: sub });
         cx.notify();
+    }
+
+    /// Read the request `channel` on the open requests page.
+    pub(crate) fn read_request(&mut self, channel: ChannelId, cx: &mut Context<Self>) {
+        if let Some(open) = &self.requests {
+            open.page.update(cx, |p, cx| p.open(channel, cx));
+        }
     }
 
     /// Put the requests page away (choosing a channel does).
@@ -230,9 +245,9 @@ impl Shell {
 
     /// You accepted `channel`: it's one of your conversations now; open it.
     fn request_accepted(&mut self, channel: ChannelId, cx: &mut Context<Self>) {
-        self.close_requests();
         self.reload_workspaces();
-        self.select_channel(channel, cx);
+        // Back to Activity still goes there, if you came from it.
+        self.keeping_activity(cx, |this, cx| this.select_channel(channel, cx));
     }
 
     /// Redraw the open page in `theme`.

@@ -13,6 +13,9 @@
 
 #[path = "support/apps.rs"]
 mod app_support;
+#[path = "support/peace.rs"]
+mod peace;
+#[path = "support/mod.rs"]
 mod support;
 
 use std::net::SocketAddr;
@@ -37,6 +40,7 @@ use yapp_protocol::http::{AuditAction, AuditLogResponse, RecoveryCodesResponse};
 use yapp_protocol::version::{ACCOUNT, FEATURES_HEADER, MCP, TWO_FACTOR};
 use yapp_server::ai_tokens::AiTokenCaller;
 use yapp_server::app::{AppState, Config};
+use yapp_server::testing::server_pool;
 use yapp_server::two_factor::totp;
 
 /// A server with `--mcp`.
@@ -898,6 +902,35 @@ async fn a_token_made_while_leaving_doesnt_survive_it(pool: PgPool) {
     }
 }
 
+/// Being removed takes the workspace, and then writes of the person in the log: making a
+/// token takes both in that order too, or each would wait for the other.
+#[sqlx::test(migrations = "./migrations")]
+async fn making_a_token_and_being_removed_dont_wait_for_each_other(pool: PgPool) {
+    let c = Ai::new(pool).await;
+    let alice = c.login("alice").await;
+    c.switch_on(&alice, c.s.ws_a).await;
+    let bob = c.login("bob").await;
+    let mut held = c.pool.begin().await.unwrap();
+    sqlx::query("SELECT 1 FROM memberships WHERE user_id = $1 FOR UPDATE")
+        .bind(c.s.bob.as_uuid())
+        .execute(&mut *held)
+        .await
+        .unwrap();
+    let member = format!("/v1/workspaces/{}/members/{}", c.s.ws_a, c.s.bob);
+    let minting = async {
+        c.someone_waits().await;
+        let mint = json!({ "workspace_id": c.s.ws_a, "name": "Race", "password": PW });
+        c.mint(&bob, mint).await.status()
+    };
+    let (removed, minted, ()) = tokio::join!(c.delete(&alice, &member), minting, async {
+        c.so_many_wait(2).await;
+        held.commit().await.unwrap();
+    });
+    assert_eq!(removed.status(), StatusCode::NO_CONTENT);
+    assert_eq!(minted, StatusCode::NOT_FOUND);
+    assert_eq!(live_tokens(&c, c.s.bob).await, 0);
+}
+
 // ---- Every way a token ends ----------------------------------------------------------
 
 #[sqlx::test(migrations = "./migrations")]
@@ -1111,7 +1144,7 @@ async fn the_operators_switch_stops_every_token(pool: PgPool) {
     let (_bob, made) = c.token_for("bob").await;
     assert!(c.works(&made.secret).await);
     // The same database, served by a server started without `--mcp`.
-    let state = AppState::with_config(pool, Config::default());
+    let state = AppState::with_config(server_pool(&pool), Config::default());
     let off = serve_with_probe(state).await;
     let r = c
         .http
@@ -1165,8 +1198,8 @@ async fn ended_tokens_are_deleted_after_30_days(pool: PgPool) {
         .execute(&c.pool)
         .await
         .unwrap();
-    let gone = yapp_server::ai_tokens::prune(&c.pool).await.unwrap();
-    assert_eq!(gone, 1);
+    // Not how many it took: the server's own first pass may only come now, and take them.
+    yapp_server::ai_tokens::prune(&c.pool).await.unwrap();
     let left: Vec<uuid::Uuid> = sqlx::query_scalar("SELECT id FROM access_tokens ORDER BY id")
         .fetch_all(&c.pool)
         .await

@@ -24,15 +24,16 @@ use yapp_domain::{ChannelId, MessageBody, MessageId, ReactionEmoji, UserId};
 use yapp_protocol::apps::BotSelfDto;
 use yapp_protocol::bot::{
     BotAuthorDto, BotEditRequest, BotHistoryResponse, BotMemberDto, BotMembersResponse,
-    BotMessageDto, BotPostRequest,
+    BotMessageDto, BotPostRequest, BotReadersResponse, MAX_READERS_ASKED,
 };
 use yapp_protocol::http::MessageDto;
 use yapp_protocol::interactions::ComponentDto;
 
 use crate::app::AppState;
 use crate::apps::bot::BotPrincipal;
-use crate::apps::components::Components;
+use crate::apps::components::{self, Components};
 use crate::apps::limits::Use;
+use crate::authz::readable_predicate;
 use crate::chat::{self, Sent};
 use crate::error::AppError;
 use crate::messaging::{self, Content, Page, Revision};
@@ -128,7 +129,7 @@ pub async fn history(
     })
 }
 
-/// Post a plain-text message, maybe with buttons and a select.
+/// Post a plain-text message, maybe with buttons, a select, a note and a card.
 pub async fn post(
     state: &AppState,
     bot: &BotPrincipal,
@@ -148,13 +149,13 @@ pub async fn post(
     Ok((sent.status(), one(state, sent.message).await?))
 }
 
-/// Components a bot sends, checked; any at all need `commands`, since clicks come to it
-/// as interactions.
+/// Components a bot sends, checked; any but a card need `commands`, since clicks come to
+/// it as interactions.
 pub(crate) fn components(
     bot: &BotPrincipal,
     sent: Vec<ComponentDto>,
 ) -> Result<Components, AppError> {
-    if !sent.is_empty() {
+    if components::any_clicks(&sent) {
         require(bot, Scope::Commands)?;
     }
     Components::parse(sent)
@@ -254,6 +255,40 @@ pub async fn members(state: &AppState, bot: &BotPrincipal) -> Result<BotMembersR
                 bot,
             })
             .collect(),
+    })
+}
+
+/// Which of `people` can read `channel`, for a bot people reach by its commands and
+/// buttons: it knows them from those, and hears nothing when one leaves.
+pub async fn readers(
+    state: &AppState,
+    bot: &BotPrincipal,
+    channel: ChannelId,
+    people: Vec<UserId>,
+) -> Result<BotReadersResponse, AppError> {
+    count(state, bot, Use::Read)?;
+    require(bot, Scope::Commands)?;
+    if people.len() > MAX_READERS_ASKED {
+        return Err(AppError::InvalidRequest(format!(
+            "at most {MAX_READERS_ASKED} people"
+        )));
+    }
+    let mut conn = state.pool.acquire().await?;
+    may_read(&mut conn, bot, channel).await?;
+    let asked: Vec<Uuid> = people.iter().map(|id| id.as_uuid()).collect();
+    const SQL: &str = concat!(
+        "SELECT asked.id FROM unnest($2::uuid[]) WITH ORDINALITY AS asked(id, place) \
+         JOIN channels c ON c.id = $1 WHERE ",
+        readable_predicate!("asked.id"),
+        " ORDER BY asked.place"
+    );
+    let there: Vec<Uuid> = sqlx::query_scalar(SQL)
+        .bind(channel.as_uuid())
+        .bind(asked)
+        .fetch_all(&mut *conn)
+        .await?;
+    Ok(BotReadersResponse {
+        ids: there.into_iter().map(UserId::from_uuid).collect(),
     })
 }
 

@@ -1,0 +1,133 @@
+/*
+ * Copyright 2026 LiveKit, Inc.
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+#include "livekit/playout_processing.h"
+
+#include <utility>
+
+#include "api/make_ref_counted.h"
+#include "modules/audio_mixer/audio_mixer_impl.h"
+
+namespace livekit_ffi {
+namespace {
+
+// A track's processor. Only the thread that mixes runs it.
+class TrackProcessor {
+ public:
+  explicit TrackProcessor(rust::Box<PlayoutProcessorWrapper> processor)
+      : processor_(std::move(processor)) {}
+
+  void process(webrtc::AudioFrame* frame) {
+    const size_t samples = frame->samples_per_channel() * frame->num_channels();
+    processor_->process(frame->sample_rate_hz(), frame->num_channels(),
+                        rust::Slice<int16_t>(frame->mutable_data(), samples));
+  }
+
+ private:
+  rust::Box<PlayoutProcessorWrapper> processor_;
+};
+
+// The processor for the frame being made on this thread. Shared, as the track
+// may drop its processor between the sink's call and the frame's processing.
+thread_local std::shared_ptr<TrackProcessor> noted;
+
+// The sink that notes its track's processor.
+class ProcessorNote : public webrtc::AudioTrackSinkInterface {
+ public:
+  explicit ProcessorNote(std::shared_ptr<TrackProcessor> processor)
+      : processor_(std::move(processor)) {}
+
+  void OnData(const void* audio_data,
+              int bits_per_sample,
+              int sample_rate,
+              size_t number_of_channels,
+              size_t number_of_frames) override {
+    noted = processor_;
+  }
+
+ private:
+  const std::shared_ptr<TrackProcessor> processor_;
+};
+
+}  // namespace
+
+void set_playout_processor(const AudioTrack& track,
+                           rust::Box<PlayoutProcessorWrapper> processor) {
+  track.set_playout_sink(std::make_shared<ProcessorNote>(
+      std::make_shared<TrackProcessor>(std::move(processor))));
+}
+
+void clear_playout_processor(const AudioTrack& track) {
+  track.set_playout_sink(nullptr);
+}
+
+class PlayoutMixer::ProcessedSource : public webrtc::AudioMixer::Source {
+ public:
+  explicit ProcessedSource(Source* source) : source_(source) {}
+
+  AudioFrameInfo GetAudioFrameWithInfo(int sample_rate_hz,
+                                       webrtc::AudioFrame* frame) override {
+    noted = nullptr;
+    AudioFrameInfo info = source_->GetAudioFrameWithInfo(sample_rate_hz, frame);
+    std::shared_ptr<TrackProcessor> processor = std::move(noted);
+    // A muted frame has no samples to change.
+    if (processor && info == AudioFrameInfo::kNormal && !frame->muted()) {
+      processor->process(frame);
+    }
+    return info;
+  }
+
+  int Ssrc() const override { return source_->Ssrc(); }
+  int PreferredSampleRate() const override {
+    return source_->PreferredSampleRate();
+  }
+
+ private:
+  Source* const source_;
+};
+
+// What libwebrtc makes for itself when it's given no mixer.
+PlayoutMixer::PlayoutMixer() : mixer_(webrtc::AudioMixerImpl::Create()) {}
+
+PlayoutMixer::~PlayoutMixer() = default;
+
+bool PlayoutMixer::AddSource(Source* audio_source) {
+  webrtc::MutexLock lock(&mutex_);
+  auto processed = std::make_unique<ProcessedSource>(audio_source);
+  if (!mixer_->AddSource(processed.get())) {
+    return false;
+  }
+  sources_[audio_source] = std::move(processed);
+  return true;
+}
+
+void PlayoutMixer::RemoveSource(Source* audio_source) {
+  webrtc::MutexLock lock(&mutex_);
+  auto it = sources_.find(audio_source);
+  if (it == sources_.end()) {
+    return;
+  }
+  // Waits for a mix in progress, so nobody uses the wrapper once it's erased.
+  mixer_->RemoveSource(it->second.get());
+  sources_.erase(it);
+}
+
+void PlayoutMixer::Mix(size_t number_of_channels,
+                       webrtc::AudioFrame* audio_frame_for_mixing) {
+  mixer_->Mix(number_of_channels, audio_frame_for_mixing);
+}
+
+}  // namespace livekit_ffi

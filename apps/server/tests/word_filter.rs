@@ -6,6 +6,7 @@
 
 #[path = "support/peace.rs"]
 mod peace;
+#[path = "support/mod.rs"]
 mod support;
 
 use std::time::Duration;
@@ -370,4 +371,70 @@ async fn only_owners_and_admins_manage_the_filter(pool: PgPool) {
         )
         .await;
     assert_eq!(r.status(), StatusCode::NOT_FOUND);
+}
+
+/// Someone who handles reports decides on the messages of people below them, not on their
+/// own or a colleague's.
+#[sqlx::test(migrations = "./migrations")]
+async fn a_held_message_is_for_someone_above_its_author(pool: PgPool) {
+    let c = Ctx::new(pool).await;
+    let (ws, ch) = (c.s.ws_a, c.s.a_general);
+    let (alice, bob) = (c.login("alice").await, c.login("bob").await);
+    let (kim, kims) = c.joined("kim", ws, "member").await;
+    let (_, mias) = c.joined("mia", ws, "member").await;
+    let r = c.filter(&alice, ws, "heck", "hold").await;
+    assert_eq!(r.status(), StatusCode::CREATED);
+    // Bob and kim handle reports, and are held to the filter all the same.
+    let role = uuid::Uuid::now_v7();
+    sqlx::query(
+        "INSERT INTO workspace_roles (id, workspace_id, name, switches, staff) \
+         VALUES ($1, $2, 'Reports', '{handle_reports}', true)",
+    )
+    .bind(role)
+    .bind(ws.as_uuid())
+    .execute(&c.pool)
+    .await
+    .unwrap();
+    for who in [c.s.bob, kim] {
+        sqlx::query(
+            "INSERT INTO member_roles (workspace_id, user_id, role_id) VALUES ($1, $2, $3)",
+        )
+        .bind(ws.as_uuid())
+        .bind(who.as_uuid())
+        .bind(role)
+        .execute(&c.pool)
+        .await
+        .unwrap();
+    }
+    for (who, text) in [
+        (&bob, "heck, bob"),
+        (&kims, "heck, kim"),
+        (&mias, "heck, mia"),
+    ] {
+        let r = c
+            .say_as_new_app(who, ch, ClientMessageId::new(), text)
+            .await;
+        assert_eq!(r.status(), StatusCode::ACCEPTED, "{text}");
+    }
+    let held: HeldResponse = c.held(&bob, ws).await.json().await.unwrap();
+    let of = |text: &str| held.held.iter().find(|h| h.body == text).unwrap().id;
+    for theirs in ["heck, bob", "heck, kim"] {
+        let id = of(theirs);
+        let release = format!("/v1/held/{id}/release");
+        let r = c.post_json(&bob, &release, &json!({})).await;
+        assert_eq!(r.status(), StatusCode::FORBIDDEN, "{theirs}");
+        let r = c.delete(&bob, &format!("/v1/held/{id}")).await;
+        assert_eq!(r.status(), StatusCode::FORBIDDEN, "{theirs}");
+    }
+    let release = format!("/v1/held/{}/release", of("heck, mia"));
+    let r = c.post_json(&bob, &release, &json!({})).await;
+    assert!(r.status().is_success(), "a member's: {}", r.status());
+    let r = c
+        .delete(&alice, &format!("/v1/held/{}", of("heck, bob")))
+        .await;
+    assert!(
+        r.status().is_success(),
+        "the owner's to say: {}",
+        r.status()
+    );
 }

@@ -1,6 +1,7 @@
 //! Profiles from the client (M1 slice 7b): edit your own, see others' change live.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
+#[path = "support/mod.rs"]
 mod support;
 
 use std::time::Duration;

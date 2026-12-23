@@ -4,6 +4,7 @@
 //! client would use, so it exercises the real sync engine (ADR-0005).
 
 mod app;
+mod inbox;
 mod mcp;
 mod netsim;
 
@@ -59,6 +60,15 @@ enum Cmd {
         /// Fetch older pages until the history is complete.
         #[arg(long)]
         all: bool,
+    },
+    /// List everything that needs you, in every workspace (Activity): mentions, replies,
+    /// conversations, threads, requests, due reminders and reports. `*` marks what counts.
+    Inbox {
+        /// Machine-readable output.
+        #[arg(long)]
+        json: bool,
+        #[command(subcommand)]
+        cmd: Option<inbox::InboxCmd>,
     },
     /// Revoke the session and delete this account's local data.
     Logout,
@@ -189,6 +199,7 @@ fn resolve(c: &ClientHandle, path: &str) -> Result<ChannelId> {
     ws.iter()
         .filter(|w| w.name.eq_ignore_ascii_case(ws_name))
         .flat_map(|w| &w.channels)
+        // Rooms come last in the list, so a channel wins over a room of the same name.
         .find(|ch| ch.name.eq_ignore_ascii_case(ch_name))
         .map(|ch| ch.id)
         .ok_or_else(|| {
@@ -372,18 +383,32 @@ async fn run(cli: Cli) -> Result<ExitCode> {
                         | ClientEvent::BlocksChanged
                         | ClientEvent::ReportsChanged { .. }
                         | ClientEvent::VoiceChanged
+                        | ClientEvent::VoiceDisconnected { .. }
                         | ClientEvent::CallChanged
                         | ClientEvent::SpeakingChanged
                         | ClientEvent::CallStatsChanged
                         | ClientEvent::VoiceDelaysChanged
                         | ClientEvent::AudioDevicesChanged
                         | ClientEvent::NoiseSuppressionChanged
+                        | ClientEvent::EvenVoicesChanged
+                        | ClientEvent::PersonVolumesChanged
                         | ClientEvent::ShareChanged
+                        | ClientEvent::TerminalChanged
+                        | ClientEvent::TerminalScreen { .. }
                         | ClientEvent::ShareFrame { .. }
+                        | ClientEvent::CameraChanged
+                        | ClientEvent::CameraEffectChanged
+                        | ClientEvent::CameraSettingsChanged
+                        | ClientEvent::CamerasChanged
+                        | ClientEvent::CameraFrame { .. }
                         | ClientEvent::ScheduledChanged { .. }
                         | ClientEvent::RemindersChanged { .. }
                         | ClientEvent::DmRequestsChanged
                         | ClientEvent::FriendsChanged
+                        | ClientEvent::Waved { .. }
+                        | ClientEvent::PasskeysChanged
+                        | ClientEvent::InboxChanged
+                        | ClientEvent::InboxChangeRefused { .. }
                         | ClientEvent::ExportChanged(_)
                         | ClientEvent::RingChanged { .. }
                         | ClientEvent::DeclinesChanged { .. }
@@ -436,6 +461,12 @@ async fn run(cli: Cli) -> Result<ExitCode> {
                 rows.iter().for_each(print_row);
             }
             c.shutdown().await;
+        }
+        Cmd::Inbox { json, cmd } => {
+            let c = restore(&cli).await?;
+            let code = inbox::run(&c, cmd.as_ref(), *json, wait).await;
+            c.shutdown().await;
+            return code;
         }
         Cmd::Fixture(FixtureCmd::Build { out, spec }) => fixture_build(out, spec).await?,
         Cmd::Dev(DevCmd::Netsim { listen, preset }) => {
@@ -715,6 +746,7 @@ mod tests {
             silent: false,
             deleted: false,
             forwarded: None,
+            link_cards: Vec::new(),
         }
     }
 

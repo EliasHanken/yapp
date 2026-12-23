@@ -7,26 +7,36 @@
 //! only, listing the sources it may publish. When a seat ends, for whatever reason, the
 //! person is taken out of the room, so a pass outliving the seat doesn't keep them in;
 //! and every room is checked against the seats now and then, which also retries what
-//! failed.
+//! failed. When what someone may send changes while they're in (a time-out, T66), the
+//! media server is told too: a pass says what holds only as they connect.
+//! That check also holds cameras to what the seats say: the pass lets anyone
+//! with the right publish one, but only a seat that said its camera is on
+//! (`PUT /v1/voice/camera`, which counts the room's cap) may keep one. Data is for a
+//! shared terminal (`terminal.v1`, T91): no pass allows it, and the media server is told
+//! to take it from someone only for as long as their seat says they share one.
 //!
 //! Adapters: [`livekit`] (ADR-0009). Our own SFU on str0m would be another
 //! (docs/research/own-sfu.md); nothing outside an adapter names a media server.
 
 pub mod livekit;
+mod older_passes;
 
+use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
+use older_passes::OlderPasses;
 use time::OffsetDateTime;
 use tokio::sync::mpsc;
+use tokio_util::sync::CancellationToken;
 use yapp_domain::{ChannelId, UserId};
 use yapp_protocol::http::{MediaEngine, MediaGrantDto};
 use yapp_protocol::share::MediaSource;
 
 use crate::app::AppState;
 pub use crate::authz::MediaRights;
-use crate::hub::Hub;
+use crate::hub::{Hub, SeatChange, SeatRights};
 
 /// How long a pass lets you connect. The media server checks it only when connecting, so
 /// it is kept just long enough to connect; reconnecting takes a fresh one. Taking someone
@@ -48,11 +58,52 @@ pub trait MediaBackend: Send + Sync + fmt::Debug {
     /// to publish `pass.sources` and nothing else, in that room only.
     fn admit(&self, pass: &Pass) -> Credential;
 
-    /// Everyone connected to any room, as the media server sees it.
-    fn occupants(&self) -> BoxFuture<'_, anyhow::Result<Vec<Occupant>>>;
+    /// Everyone connected to any room, as the media server sees it, what each may
+    /// publish and what each does.
+    fn occupants(&self) -> BoxFuture<'_, anyhow::Result<Vec<Present>>>;
 
-    /// Disconnect `who` from their room. Someone not there is already out: not an error.
+    /// Everyone connected to `room`, likewise.
+    fn in_room<'a>(&'a self, room: &'a str) -> BoxFuture<'a, anyhow::Result<Vec<Present>>> {
+        Box::pin(async move {
+            let mut present = self.occupants().await?;
+            present.retain(|p| p.who.room == room);
+            Ok(present)
+        })
+    }
+
+    /// From now on `who`, connected to their room, may send what `may` says there and
+    /// nothing else; what they publish of the rest is taken down. They stay connected,
+    /// and hear on. A pass from before still says what it said: whoever comes back with
+    /// it isn't held to this. Returns the connection that is; `None` if they aren't there.
+    fn restrict<'a>(
+        &'a self,
+        who: &'a Occupant,
+        may: &'a MaySend,
+    ) -> BoxFuture<'a, anyhow::Result<Option<Connection>>>;
+
+    /// Disconnect `who` from their room, and void the passes they hold there. Someone not
+    /// there is already out: not an error, and their passes are voided all the same.
     fn evict<'a>(&'a self, who: &'a Occupant) -> BoxFuture<'a, anyhow::Result<()>>;
+}
+
+/// What someone connected to a room may send there.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct MaySend {
+    /// The tracks they may publish ([`sources`]).
+    pub sources: Vec<MediaSource>,
+    /// Data, to whom they address it: only while they share a terminal, which is all
+    /// it's for (`terminal.v1`). No pass ever says it.
+    pub data: bool,
+}
+
+impl MaySend {
+    /// What someone's `seat` says.
+    fn of(seat: SeatRights) -> MaySend {
+        MaySend {
+            sources: sources(seat.rights),
+            data: seat.shares_terminal,
+        }
+    }
 }
 
 /// Permission for one person to connect to one voice channel's room, for a short time.
@@ -110,15 +161,32 @@ impl Occupant {
     }
 }
 
+/// One connection to a room, by the media server's name for it: someone who comes back
+/// has another.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Connection(pub String);
+
+/// Someone in a room now ([`MediaBackend::occupants`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Present {
+    pub who: Occupant,
+    pub connection: Connection,
+    /// What the media server lets them send, if it says.
+    pub may_send: Option<MaySend>,
+    /// What they publish; [`MediaSource::Unknown`], which nobody may, for a track that
+    /// isn't what its source says.
+    pub sends: Vec<MediaSource>,
+}
+
 /// Whether someone with these rights may publish a source.
 type Needs = fn(MediaRights) -> bool;
 
-/// Which right each source needs, in the order a pass lists them. Cameras (M2b slice 6)
-/// are one more row.
-const SOURCES: [(MediaSource, Needs); 3] = [
+/// Which right each source needs, in the order a pass lists them.
+const SOURCES: [(MediaSource, Needs); 4] = [
     (MediaSource::Microphone, |r| r.speak),
     (MediaSource::ScreenShare, |r| r.share_screen),
     (MediaSource::ScreenShareAudio, |r| r.share_screen),
+    (MediaSource::Camera, |r| r.camera),
 ];
 
 /// The sources someone with `rights` may publish.
@@ -156,86 +224,450 @@ pub fn grant(
     }
 }
 
+/// How the media server is made to let someone in a room publish what they may.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Remedy {
+    /// Tell it ([`MediaBackend::restrict`]): they stay connected, and hear on.
+    Restrict,
+    /// Take them out, for their app to come back with a fresh pass. When they may speak
+    /// again on an app that publishes its microphone only as it connects (its track was
+    /// taken down).
+    Reconnect,
+}
+
+/// What it takes for someone the media server lets publish `can` to be let publish
+/// `may`; `None` if that's the same. Their app `republishes` its microphone when it may
+/// again, or not ([`crate::hub::SeatRights`]).
+fn remedy(can: &[MediaSource], may: &[MediaSource], republishes: bool) -> Option<Remedy> {
+    let speaks = |sources: &[MediaSource]| sources.contains(&MediaSource::Microphone);
+    if within(can, may) && within(may, can) {
+        None
+    } else if speaks(may) && !speaks(can) && !republishes {
+        Some(Remedy::Reconnect)
+    } else {
+        Some(Remedy::Restrict)
+    }
+}
+
+/// Whether all of `sources` are in `allowed`.
+fn within(sources: &[MediaSource], allowed: &[MediaSource]) -> bool {
+    sources.iter().all(|s| allowed.contains(s))
+}
+
+/// Bring what the media server lets `user` send in `channel`'s room from `can` to what
+/// their `seat` says. Returns their connection if it was told and they're there.
+async fn follow_rights(
+    media: &dyn MediaBackend,
+    hub: &Hub,
+    (user, channel): (UserId, ChannelId),
+    can: &MaySend,
+    seat: SeatRights,
+) -> anyhow::Result<Option<Connection>> {
+    let may = MaySend::of(seat);
+    match remedy(&can.sources, &may.sources, seat.republishes) {
+        None if can.data == may.data => Ok(None),
+        // Someone not there yet gets a pass, or a check of the rooms, that says the same.
+        None | Some(Remedy::Restrict) => tell(media, hub, user, channel).await,
+        Some(Remedy::Reconnect) => {
+            let who = Occupant::of(user, channel);
+            media.evict(&who).await.map(|()| None)
+        }
+    }
+}
+
+/// Tell the media server what `user` may send in `channel`'s room, as their seat has it.
+/// Several may tell it about one person at once, and what was read first can arrive last:
+/// so whoever told it looks again, until what it was told is what holds. Returns their
+/// connection, or `None` if they aren't there or their seat isn't.
+pub(crate) async fn tell(
+    media: &dyn MediaBackend,
+    hub: &Hub,
+    user: UserId,
+    channel: ChannelId,
+) -> anyhow::Result<Option<Connection>> {
+    let who = Occupant::of(user, channel);
+    let mut told = None;
+    loop {
+        // Without a seat its end follows, which takes them out.
+        let Some(seat) = hub.seat_rights(user, channel) else {
+            return Ok(None);
+        };
+        let may = MaySend::of(seat);
+        match told {
+            Some((before, connection)) if before == may => return Ok(connection),
+            _ => {
+                let connection = media.restrict(&who, &may).await?;
+                told = Some((may, connection));
+            }
+        }
+    }
+}
+
+/// How a check ([`reconcile`]) found someone in a room, compared to their seat.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Found {
+    InOrder,
+    /// They publish a camera their seat says is off, or may still send data while they share
+    /// no terminal. Either may be so for a moment: we or the media server weren't told yet.
+    Unsaid,
+    /// They may publish what their seat says they may not.
+    PastRights,
+}
+
+/// People a check found past their seat, how, and when they first were. Remembered for
+/// as long as a pass can live, so nobody gets round it by not being there at every check.
+#[derive(Debug, Default)]
+pub struct Suspects(HashMap<Occupant, (Found, Instant)>);
+
+impl Suspects {
+    /// Of those `found` at `now`, the ones past their seat for the second time, who start
+    /// afresh; the others past it are remembered. What was only [`Found::Unsaid`] is
+    /// forgotten once its person is seen in order. Rights to publish aren't: whoever is
+    /// held to them may still have a pass that says more, and come back with it between
+    /// checks.
+    fn seen_twice(&mut self, found: HashMap<Occupant, Found>, now: Instant) -> Vec<Occupant> {
+        let live = |first: &Instant| now.duration_since(*first) < older_passes::LIVE_FOR;
+        self.0.retain(|_, (_, first)| live(first));
+        let mut twice = Vec::new();
+        for (who, how) in found {
+            let before = self.0.get(&who).map(|(how, _)| *how);
+            match (before, how) {
+                (Some(Found::Unsaid), Found::InOrder) => {
+                    self.0.remove(&who);
+                }
+                (_, Found::InOrder) => {}
+                (Some(_), _) => {
+                    self.0.remove(&who);
+                    twice.push(who);
+                }
+                (None, _) => {
+                    self.0.insert(who, (how, now));
+                }
+            }
+        }
+        twice
+    }
+}
+
 /// Make the media server's rooms follow the seats: anyone in a room without a seat
 /// there is taken out (a pass used after its seat ended, a removal that failed or was
 /// lost, a room that's no voice channel). Someone who just rejoined has their seat
-/// already, so they stay.
-pub async fn reconcile(media: &dyn MediaBackend, hub: &Hub) -> anyhow::Result<()> {
-    for who in media.occupants().await? {
-        let seated = who
+/// already, so they stay. Whoever may publish something else than their seat says is put
+/// right (the media server didn't answer when it was told, or this server restarted).
+///
+/// Going past the seat at two checks (`suspects` remembers the first) gets someone taken
+/// out, which voids the passes they hold:
+/// - They may publish what their seat says they may not, or publish something that isn't
+///   what it says it is, which nobody may. Once may be a time-out
+///   on its way to the media server. Passes from before one are ended sooner than this
+///   notices ([`OlderPasses`]), unless this server was restarted meanwhile.
+/// - They may send data and share no terminal, at two checks in a row. It is taken back
+///   each time. One in order between forgets the first: they stopped sharing, and the
+///   media server hadn't heard. It doesn't count at all for someone who shared as the
+///   check began: they may have stopped since.
+/// - They publish a camera while their seat says it's off, so a changed app can't get
+///   past the room's cap by never saying it's on. An honest app says it's on before
+///   publishing, but the seat forgets its camera when the app's connection to us drops
+///   and comes back, and the app says it again within moments; the next check that finds
+///   it in order forgets this one. Taking someone out, not
+///   muting the track: a mute is the publisher's to undo, while coming back in takes a
+///   fresh pass from us.
+pub async fn reconcile(
+    media: &dyn MediaBackend,
+    hub: &Hub,
+    suspects: &mut Suspects,
+) -> anyhow::Result<()> {
+    let mut found = HashMap::new();
+    // Before asking: whoever stops while it's answered did nothing wrong.
+    let shared = hub.terminals_shared();
+    for person in media.occupants().await? {
+        let who = person.who;
+        let seat = who
             .seat()
-            .is_some_and(|(user, channel)| hub.voice_channel_of(user) == Some(channel));
-        if !seated {
-            media.evict(&who).await?;
+            .filter(|(user, channel)| hub.voice_channel_of(*user) == Some(*channel));
+        let Some((user, channel)) = seat else {
+            take_out(media, &who).await;
+            continue;
+        };
+        let camera = person.sends.contains(&MediaSource::Camera);
+        let mut how = match camera && !hub.camera_on(user, channel) {
+            true => Found::Unsaid,
+            false => Found::InOrder,
+        };
+        // Not read yet: they're sitting down just now.
+        if let Some(seat) = hub.seat_rights(user, channel) {
+            let may = MaySend::of(seat);
+            let can = person.may_send.unwrap_or_else(|| may.clone());
+            // It's taken back all the same.
+            let data_unsaid = can.data && !may.data && !shared.contains(&(user, channel));
+            let publishes = |sources| within(sources, &may.sources);
+            if !publishes(&can.sources) || !publishes(&person.sends) {
+                how = Found::PastRights;
+            } else if data_unsaid {
+                how = Found::Unsaid;
+            }
+            // Like taking out: tried again by the next check, and nobody waits for it.
+            let followed = follow_rights(media, hub, (user, channel), &can, seat).await;
+            if let Err(e) = followed {
+                tracing::warn!(error = %e, room = %who.room, identity = %who.identity, "holding someone in a room to their rights failed");
+            }
         }
+        found.insert(who, how);
+    }
+    for who in suspects.seen_twice(found, Instant::now()) {
+        tracing::warn!(room = %who.room, identity = %who.identity, "someone went on publishing what their seat doesn't say");
+        take_out(media, &who).await;
     }
     Ok(())
 }
 
-/// With a media service, take people out of a room whenever their seat there ends, and
-/// check every room against the seats now and then, which also retries what failed.
-pub fn spawn_revoker(state: AppState) {
+/// Take `who` out in a check. One who can't be is tried again by the next check, and
+/// doesn't keep the others in.
+async fn take_out(media: &dyn MediaBackend, who: &Occupant) {
+    if let Err(e) = media.evict(who).await {
+        tracing::warn!(error = %e, room = %who.room, identity = %who.identity, "taking someone out of a room failed");
+    }
+}
+
+/// Carry a change of `user`'s seat in `channel` out on the media server; `older` is told
+/// when passes from before it say too much. `data_left` are those who stopped sharing a
+/// terminal without a seat that says what they may send now: if they're back before their
+/// old one's end is carried out, the media server may still take data from them.
+async fn follow_seat(
+    media: &dyn MediaBackend,
+    hub: &Hub,
+    older: &OlderPasses,
+    data_left: &mut HashSet<Occupant>,
+    user: UserId,
+    channel: ChannelId,
+    change: SeatChange,
+) -> anyhow::Result<()> {
+    let who = Occupant::of(user, channel);
+    match change {
+        // Back in that room already (left and rejoined): they keep their place.
+        SeatChange::Ended if hub.voice_channel_of(user) == Some(channel) => Ok(()),
+        SeatChange::Ended => {
+            media.evict(&who).await?;
+            older.ended(&who);
+            data_left.remove(&who);
+            Ok(())
+        }
+        SeatChange::Terminal if hub.seat_rights(user, channel).is_none() => {
+            data_left.insert(who);
+            Ok(())
+        }
+        SeatChange::Terminal => tell(media, hub, user, channel).await.map(drop),
+        SeatChange::Rights { before } => {
+            // What holds now, which may be newer than this change. Without a seat its
+            // end follows.
+            let Some(seat) = hub.seat_rights(user, channel) else {
+                return Ok(());
+            };
+            let may = sources(seat.rights);
+            // Until they're first read the media server may allow anything, but no pass
+            // was made: that takes reading them.
+            let can = match before.map(sources) {
+                Some(could) => {
+                    if !within(&could, &may) {
+                        older.hold(&who, &could, OffsetDateTime::now_utc());
+                    }
+                    could
+                }
+                None => SOURCES.map(|(s, _)| s).to_vec(),
+            };
+            // A terminal shared or stopped comes as a change of its own, unless it couldn't
+            // be told then.
+            let now = MaySend {
+                sources: can.clone(),
+                data: seat.shares_terminal || data_left.remove(&who),
+            };
+            let held = follow_rights(media, hub, (user, channel), &now, seat).await?;
+            if !within(&can, &may) {
+                older.told(&who, held);
+            }
+            Ok(())
+        }
+    }
+}
+
+/// With a media service, take people out of a room whenever their seat there ends, have
+/// it follow what they may send, end the passes that say more ([`OlderPasses`]), and
+/// check every room against the seats now and then, which also retries what failed. All
+/// in the background: whoever made the change never waits for the media server.
+pub fn spawn_follower(state: AppState) {
     let Some(media) = state.media.clone() else {
         return;
     };
-    let (tx, mut ended) = mpsc::unbounded_channel();
-    state.hub.on_seat_end(tx);
+    let (tx, changed) = mpsc::unbounded_channel();
+    state.hub.on_seat_change(tx);
     // Checking every room may take a while on a slow media server: it runs on its own,
-    // so removals for seats that just ended never wait behind it.
+    // so changes to seats never wait behind it.
     let (checker, check_media): (_, Arc<dyn MediaBackend>) = (state.clone(), media.clone());
     tokio::spawn(async move {
         let mut check = tokio::time::interval(checker.config.media_reconcile);
         check.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        let mut suspects = Suspects::default();
         loop {
             tokio::select! {
                 _ = checker.shutdown.cancelled() => return,
                 _ = check.tick() => {}
             }
-            if let Err(e) = reconcile(check_media.as_ref(), &checker.hub).await {
+            if let Err(e) = reconcile(check_media.as_ref(), &checker.hub, &mut suspects).await {
                 tracing::warn!(error = %e, "checking media rooms against seats failed");
             }
         }
     });
-    tokio::spawn(async move {
-        loop {
-            let (user, channel) = tokio::select! {
-                _ = state.shutdown.cancelled() => return,
-                next = ended.recv() => match next {
-                    Some(seat) => seat,
-                    None => return,
-                },
-            };
-            // Back in that room already (left and rejoined): they keep their place.
-            if state.hub.voice_channel_of(user) == Some(channel) {
-                continue;
-            }
-            if let Err(e) = media.evict(&Occupant::of(user, channel)).await {
-                tracing::warn!(error = %e, %user, %channel, "taking someone out of a media room failed");
+    let older = Arc::new(OlderPasses::default());
+    older_passes::spawn_looker(state.clone(), media.clone(), older.clone());
+    let follower = Follower {
+        media,
+        hub: state.hub.clone(),
+        older,
+        shutdown: state.shutdown.clone(),
+    };
+    tokio::spawn(follower.follow(changed));
+}
+
+/// How many people's changes are carried out side by side. A lockdown may bring one for
+/// everyone in every call, and a media server that hangs holds each up for a while.
+const SIDE_BY_SIDE: usize = 8;
+
+type Change = (UserId, ChannelId, SeatChange);
+
+/// Has the media server follow each change to a seat ([`follow_seat`]).
+#[derive(Clone)]
+struct Follower {
+    media: Arc<dyn MediaBackend>,
+    hub: Arc<Hub>,
+    older: Arc<OlderPasses>,
+    shutdown: CancellationToken,
+}
+
+impl Follower {
+    /// Carry out what `changed` brings, [`SIDE_BY_SIDE`] at once, until shutdown. One
+    /// person's changes go one at a time, in order.
+    async fn follow(self, mut changed: mpsc::UnboundedReceiver<Change>) {
+        let lanes: Vec<_> = (0..SIDE_BY_SIDE)
+            .map(|_| {
+                let (tx, lane) = mpsc::unbounded_channel();
+                tokio::spawn(self.clone().one_by_one(lane));
+                tx
+            })
+            .collect();
+        while let Some(change) = self.next(&mut changed).await {
+            let (user, ..) = change;
+            let lane = user.as_uuid().as_u128() % SIDE_BY_SIDE as u128;
+            // It ends only at shutdown.
+            let _ = lanes[lane as usize].send(change);
+        }
+    }
+
+    async fn one_by_one(self, mut lane: mpsc::UnboundedReceiver<Change>) {
+        let mut data_left = HashSet::new();
+        while let Some((user, channel, change)) = self.next(&mut lane).await {
+            let (media, hub, older) = (self.media.as_ref(), &self.hub, &self.older);
+            let left = &mut data_left;
+            let followed = follow_seat(media, hub, older, left, user, channel, change);
+            if let Err(e) = followed.await {
+                tracing::warn!(error = %e, %user, %channel, ?change, "making a media room follow a seat failed");
             }
         }
-    });
+    }
+
+    /// The next of `changes`; `None` at shutdown.
+    async fn next(&self, changes: &mut mpsc::UnboundedReceiver<Change>) -> Option<Change> {
+        tokio::select! {
+            () = self.shutdown.cancelled() => None,
+            next = changes.recv() => next,
+        }
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    use std::sync::Mutex;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
     #[test]
     fn a_pass_sends_what_the_rights_allow() {
         use MediaSource::*;
-        let rights = |speak, share_screen| MediaRights {
+        let rights = |speak, share_screen, camera| MediaRights {
             join: true,
             speak,
             share_screen,
+            camera,
+            ..MediaRights::default()
         };
-        let all = vec![Microphone, ScreenShare, ScreenShareAudio];
-        assert_eq!(sources(rights(true, true)), all);
-        assert_eq!(sources(rights(true, false)), vec![Microphone]);
+        let all = vec![Microphone, ScreenShare, ScreenShareAudio, Camera];
+        assert_eq!(sources(rights(true, true, true)), all);
+        assert_eq!(sources(rights(true, false, false)), vec![Microphone]);
         assert_eq!(
-            sources(rights(false, true)),
+            sources(rights(false, true, false)),
             vec![ScreenShare, ScreenShareAudio]
         );
-        assert!(sources(rights(false, false)).is_empty());
+        assert_eq!(sources(rights(false, false, true)), vec![Camera]);
+        assert!(sources(rights(false, false, false)).is_empty());
+    }
+
+    /// What `suspects` make of checks that found one person so, one after another.
+    /// `None`: they weren't there.
+    fn checks(found: &[Option<Found>]) -> Vec<bool> {
+        let alice = Occupant::of(UserId::new(), ChannelId::new());
+        let mut suspects = Suspects::default();
+        let now = Instant::now();
+        let check = |how: &Option<Found>| {
+            let found = how.iter().map(|how| (alice.clone(), *how)).collect();
+            !suspects.seen_twice(found, now).is_empty()
+        };
+        found.iter().map(check).collect()
+    }
+
+    #[test]
+    fn going_past_a_seat_twice_takes_someone_out_unless_what_was_unsaid_was_in_order_between() {
+        use Found::*;
+        for past in [Unsaid, PastRights] {
+            let twice = checks(&[Some(past), Some(past), Some(past)]);
+            assert_eq!(twice, [false, true, false], "{past:?}, then afresh");
+            let missed = checks(&[Some(past), None, Some(past)]);
+            assert_eq!(missed, [false, false, true], "{past:?}, not there between");
+        }
+        let unsaid = checks(&[Some(Unsaid), Some(InOrder), Some(Unsaid)]);
+        assert_eq!(unsaid, [false; 3], "said a moment later, twice");
+        let rights = checks(&[Some(PastRights), Some(InOrder), Some(PastRights)]);
+        assert_eq!(rights, [false, false, true], "back with an older pass");
+    }
+
+    #[test]
+    fn someone_past_their_seat_long_ago_starts_afresh() {
+        let alice = Occupant::of(UserId::new(), ChannelId::new());
+        let mut suspects = Suspects::default();
+        let start = Instant::now();
+        for at in [start, start + older_passes::LIVE_FOR] {
+            let found = HashMap::from([(alice.clone(), Found::PastRights)]);
+            assert!(suspects.seen_twice(found, at).is_empty());
+        }
+    }
+
+    #[test]
+    fn only_being_heard_again_takes_a_new_connection_on_apps_that_need_one() {
+        use MediaSource::*;
+        let all = SOURCES.map(|(s, _)| s);
+        for republishes in [false, true] {
+            let to = |can: &[MediaSource], may: &[MediaSource]| remedy(can, may, republishes);
+            assert_eq!(to(&all, &all), None);
+            assert_eq!(to(&[Camera, Microphone], &[Microphone, Camera]), None);
+            assert_eq!(to(&all, &[]), Some(Remedy::Restrict));
+            assert_eq!(to(&all, &[ScreenShare]), Some(Remedy::Restrict));
+            assert_eq!(to(&[Microphone], &all), Some(Remedy::Restrict));
+            let heard_again = match republishes {
+                true => Remedy::Restrict,
+                false => Remedy::Reconnect,
+            };
+            assert_eq!(to(&[], &all), Some(heard_again));
+            assert_eq!(to(&[ScreenShare], &[Microphone]), Some(heard_again));
+        }
     }
 
     #[test]
@@ -256,5 +688,84 @@ mod tests {
             token: "hunter2-token".into(),
         };
         assert!(!format!("{c:?}").contains("hunter2"));
+    }
+
+    /// A media server that takes a while to take someone out.
+    #[derive(Debug, Default)]
+    struct Slow {
+        now: AtomicUsize,
+        most_at_once: AtomicUsize,
+        done: Mutex<Vec<Occupant>>,
+    }
+
+    impl MediaBackend for Slow {
+        fn engine(&self) -> MediaEngine {
+            MediaEngine::LiveKit
+        }
+
+        fn admit(&self, _: &Pass) -> Credential {
+            unreachable!("nobody joins")
+        }
+
+        fn occupants(&self) -> BoxFuture<'_, anyhow::Result<Vec<Present>>> {
+            Box::pin(async { Ok(Vec::new()) })
+        }
+
+        fn restrict<'a>(
+            &'a self,
+            _: &'a Occupant,
+            _: &'a MaySend,
+        ) -> BoxFuture<'a, anyhow::Result<Option<Connection>>> {
+            Box::pin(async { Ok(None) })
+        }
+
+        fn evict<'a>(&'a self, who: &'a Occupant) -> BoxFuture<'a, anyhow::Result<()>> {
+            Box::pin(async move {
+                let now = self.now.fetch_add(1, Ordering::SeqCst) + 1;
+                self.most_at_once.fetch_max(now, Ordering::SeqCst);
+                tokio::time::sleep(Duration::from_millis(20)).await;
+                self.now.fetch_sub(1, Ordering::SeqCst);
+                self.done.lock().unwrap().push(who.clone());
+                Ok(())
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn many_changes_go_side_by_side_and_one_persons_in_order() {
+        let media = Arc::new(Slow::default());
+        let follower = Follower {
+            media: media.clone(),
+            hub: Arc::new(Hub::new(1)),
+            older: Arc::default(),
+            shutdown: CancellationToken::new(),
+        };
+        let (tx, changed) = mpsc::unbounded_channel();
+        let following = tokio::spawn(follower.clone().follow(changed));
+        let people: Vec<_> = (0..40).map(|_| UserId::new()).collect();
+        let rooms = [ChannelId::new(), ChannelId::new()];
+        for room in rooms {
+            for user in &people {
+                tx.send((*user, room, SeatChange::Ended)).unwrap();
+            }
+        }
+        let all = async {
+            while media.done.lock().unwrap().len() < people.len() * rooms.len() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        };
+        tokio::time::timeout(Duration::from_secs(20), all)
+            .await
+            .unwrap();
+        let most = media.most_at_once.load(Ordering::SeqCst);
+        assert!((2..=SIDE_BY_SIDE).contains(&most), "{most} at once");
+        let done = media.done.lock().unwrap().clone();
+        for user in people {
+            let left = done.iter().filter(|who| who.identity == user.to_string());
+            let left: Vec<_> = left.map(|who| who.room.clone()).collect();
+            assert_eq!(left, rooms.map(|room| room.to_string()));
+        }
+        follower.shutdown.cancel();
+        following.await.unwrap();
     }
 }

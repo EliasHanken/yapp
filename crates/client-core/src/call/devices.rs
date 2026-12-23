@@ -201,6 +201,15 @@ impl ClientHandle {
         audio_devices(&self.shared)
     }
 
+    /// Whether there are microphones and speakers to choose between: some were listed, or
+    /// none have been yet by an app that can.
+    pub fn has_audio_devices(&self) -> bool {
+        match self.shared.calls.device_lists() {
+            Some(lists) => !lists.inputs.is_empty() || !lists.outputs.is_empty(),
+            None => self.shared.calls.engine().is_some(),
+        }
+    }
+
     /// List the microphones and speakers now (a settings page asks when it opens; a call
     /// keeps the list current by itself). Never opens them, so it asks for no
     /// permission. When listing fails, the last list stands.

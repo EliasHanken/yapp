@@ -12,7 +12,7 @@ use yapp_domain::DeliveryId;
 use yapp_protocol::bot_gateway::{BotClientFrame, BotServerFrame};
 use yapp_protocol::events::EventEnvelope;
 
-use crate::support::{Ctx, Ws};
+use super::support::{Ctx, Ws};
 
 /// Open the gateway with `token` (if any) as the bearer; the HTTP status if refused.
 pub async fn connect(c: &Ctx, token: Option<&str>) -> Result<Ws, u16> {

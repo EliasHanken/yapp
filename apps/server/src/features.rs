@@ -8,8 +8,9 @@ use axum::extract::FromRequestParts;
 use axum::http::HeaderMap;
 use axum::http::request::Parts;
 use yapp_protocol::version::{
-    ACCOUNT, DM_REQUESTS, FEATURES_HEADER, FORUM, FRIENDS, MODERATION, ONBOARDING, PROFILE_EXTRAS,
-    THREADS, TWO_FACTOR, VOICE_PING, WELCOME, header_names,
+    ACCOUNT, CALLS_DIRECT, CAMERA, CHANNEL_BANS, DM_REQUESTS, FEATURES_HEADER, FORUM, FRIENDS,
+    INBOX, MODERATION, ONBOARDING, PASSKEYS, PROFILE_EXTRAS, ROLES, ROOMS, TERMINAL, THREADS,
+    TWO_FACTOR, VOICE_HOST, VOICE_PING, WELCOME, header_names,
 };
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -42,6 +43,27 @@ pub struct ClientFeatures {
     pub voice_pings: bool,
     /// `friends.v1`: it shows friends and friend requests.
     pub friends: bool,
+    /// `calls.direct.v1`: it can take a one-to-one call off the relay, so it may be
+    /// offered that and may send the other device signals.
+    pub direct_calls: bool,
+    /// `camera.v1`: it may say its camera is on (`PUT`/`DELETE /v1/voice/camera`).
+    pub camera: bool,
+    /// `inbox.v1`: it shows Activity.
+    pub inbox: bool,
+    /// `voice.host.v1`: it shows who may move people, and may move, disconnect and mute
+    /// them.
+    pub voice_host: bool,
+    /// `rooms.v1`: it makes and runs temporary rooms.
+    pub rooms: bool,
+    /// `channel.bans.v1`: it keeps people out of channels, and says where someone keeps
+    /// you out.
+    pub channel_bans: bool,
+    /// `terminal.v1`: it may share a terminal in a call, and watch one.
+    pub terminals: bool,
+    /// `passkeys.v1`: it can add passkeys and sign in with one.
+    pub passkeys: bool,
+    /// `roles.v1`: it knows custom roles, and goes by where someone stands.
+    pub roles: bool,
 }
 
 impl ClientFeatures {
@@ -65,6 +87,15 @@ impl ClientFeatures {
             dm_requests: named(DM_REQUESTS),
             voice_pings: named(VOICE_PING),
             friends: named(FRIENDS),
+            direct_calls: named(CALLS_DIRECT),
+            camera: named(CAMERA),
+            inbox: named(INBOX),
+            voice_host: named(VOICE_HOST),
+            rooms: named(ROOMS),
+            channel_bans: named(CHANNEL_BANS),
+            terminals: named(TERMINAL),
+            passkeys: named(PASSKEYS),
+            roles: named(ROLES),
         }
     }
 }

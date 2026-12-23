@@ -28,6 +28,7 @@ pub fn key_prefix(kind: RateLimitKind) -> &'static str {
         RateLimitKind::Calls => "call",
         RateLimitKind::Voice => "voice",
         RateLimitKind::VoicePings => "voice_ping",
+        RateLimitKind::CallSignals => "call_signal",
         RateLimitKind::Interactions => "interaction",
         RateLimitKind::Votes => "vote",
         RateLimitKind::ForumPosts => "forum_post",
@@ -38,6 +39,10 @@ pub fn key_prefix(kind: RateLimitKind) -> &'static str {
         RateLimitKind::Webhooks => "webhook",
         RateLimitKind::Apps => "apps",
         RateLimitKind::FriendRequests => "friend_request",
+        RateLimitKind::VoiceHost => "voice_host",
+        RateLimitKind::Rooms => "room",
+        RateLimitKind::Waves => "wave",
+        RateLimitKind::Roles => "role",
         RateLimitKind::Unknown => "other",
     }
 }

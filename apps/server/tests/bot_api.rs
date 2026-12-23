@@ -6,6 +6,7 @@
 
 #[path = "support/apps.rs"]
 mod app_support;
+#[path = "support/mod.rs"]
 mod support;
 
 use std::collections::BTreeMap;
@@ -15,8 +16,10 @@ use serde_json::{Value, json};
 use sqlx::PgPool;
 use support::{Ctx, error_code};
 use uuid::Uuid;
-use yapp_domain::{ChannelId, MessageId};
-use yapp_protocol::bot::{BotHistoryResponse, BotMembersResponse, BotMessageDto};
+use yapp_domain::{ChannelId, MessageId, UserId};
+use yapp_protocol::bot::{
+    BotHistoryResponse, BotMembersResponse, BotMessageDto, BotReadersResponse,
+};
 use yapp_protocol::gateway::ServerFrame;
 use yapp_protocol::http::{HistoryResponse, MessageDto, SearchResponse, ThreadPageResponse};
 use yapp_server::app::Config;
@@ -38,6 +41,7 @@ fn roomy() -> Config {
             reads_per_minute: 10_000,
             writes_per_day: 10_000,
             channel_writes_per_second: 10_000,
+            ..Budget::default()
         },
         ..Config::default()
     }
@@ -305,6 +309,54 @@ async fn a_bot_lists_its_workspaces_members_and_who_is_a_bot(pool: PgPool) {
         ]),
         "its own workspace only: carol is elsewhere"
     );
+}
+
+/// Which of the people it knows are still there: never who else is, or why one isn't.
+#[sqlx::test(migrations = "./migrations")]
+async fn a_bot_asks_which_of_the_people_it_knows_still_read_a_channel(pool: PgPool) {
+    let c = Ctx::with_config(pool, roomy()).await;
+    let alice = c.login("alice").await;
+    let bot = c
+        .bot_app(&alice, "com.example.gather", &["commands"], "")
+        .await;
+    let (general, s) = (c.s.a_general, c.s);
+    let ask = async |token: &str, channel: ChannelId, ids: &[UserId]| {
+        let path = format!("/channels/{channel}/readers");
+        let body = json!({ "ids": ids });
+        let r = c.bot_call(token, Method::POST, &path, Some(body)).await;
+        let status = r.status();
+        let ids = match status {
+            StatusCode::OK => r.json::<BotReadersResponse>().await.unwrap().ids,
+            _ => Vec::new(),
+        };
+        (status, ids)
+    };
+    // Carol is in another workspace, and the last is nobody: the same answer for both.
+    let asked = [s.bob, s.carol, s.alice, UserId::new()];
+    let (status, ids) = ask(&bot.token, general, &asked).await;
+    assert_eq!((status, ids), (StatusCode::OK, vec![s.bob, s.alice]));
+
+    // Bob leaves the workspace.
+    sqlx::query("DELETE FROM memberships WHERE user_id = $1")
+        .bind(s.bob.as_uuid())
+        .execute(&c.pool)
+        .await
+        .unwrap();
+    assert_eq!(ask(&bot.token, general, &asked).await.1, [s.alice]);
+
+    // Only in a channel it can read itself, at most a hundred, and with the scope.
+    let gone = (StatusCode::NOT_FOUND, vec![]);
+    assert_eq!(ask(&bot.token, s.a_private, &asked).await, gone);
+    assert_eq!(ask(&bot.token, ChannelId::new(), &asked).await, gone);
+    let many: Vec<UserId> = (0..101).map(|_| UserId::new()).collect();
+    let r = ask(&bot.token, general, &many).await;
+    assert_eq!(r.0, StatusCode::BAD_REQUEST);
+    assert_eq!(ask(&bot.token, general, &many[1..]).await.0, StatusCode::OK);
+    let writer = c
+        .bot_app(&alice, "com.example.writer", &["messages:write"], "")
+        .await;
+    let r = ask(&writer.token, general, &asked).await;
+    assert_eq!(r.0, StatusCode::FORBIDDEN);
 }
 
 // --- Who may do what: the permission matrix ---

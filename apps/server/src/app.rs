@@ -7,18 +7,21 @@ use std::time::Duration;
 use anyhow::Context as _;
 use axum::Router;
 use axum::extract::DefaultBodyLimit;
-use axum::routing::{delete, get, post, put};
+use axum::routing::{delete, get, patch, post, put};
 use sqlx::PgPool;
 use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 
 use crate::apps::http as apps;
+use crate::apps::official;
 use crate::auth::{LoginBackoff, LoginLimiter};
+use crate::client_addr::ClientKey;
 use crate::error::AppError;
 pub use crate::gifs::GifProvider;
 use crate::http;
 use crate::hub::Hub;
 pub use crate::media::MediaBackend;
+use crate::places::Places;
 use crate::storage::ObjectStore;
 
 /// Maximum request body size.
@@ -49,6 +52,16 @@ pub struct Config {
     pub new_conversations_per_user: (usize, Duration),
     /// Frames buffered per gateway connection before it is evicted as slow.
     pub gateway_queue: usize,
+    /// Small changes one account may make in a window, of every kind together: blocking,
+    /// pinning, reminders, invite links, new channels and workspaces, who is in a private
+    /// channel. Far more than anyone does by hand.
+    pub changes: (usize, Duration),
+    /// Gateway connections one account may have at once, across its devices: a new one
+    /// past that is refused, and those open stay. Closing the oldest instead would have
+    /// it reconnect and close the next, without end.
+    pub gateways_per_account: usize,
+    /// Gateway connections one address (or IPv6 /64) may have that haven't signed in yet.
+    pub gateways_waiting_per_address: usize,
     pub hello_timeout: Duration,
     pub ping_interval: Duration,
     pub idle_timeout: Duration,
@@ -81,13 +94,29 @@ pub struct Config {
     pub sign_ups_per_workspace_per_hour: usize,
     /// How long a voice seat outlives its device's dropped connection.
     pub voice_grace: Duration,
+    /// How long a temporary room stays with nobody in voice in it, and how often the open
+    /// ones are looked at (docs/plans/2026-12-22-temporary-rooms.md).
+    pub room_empty_for: Duration,
+    pub rooms_every: Duration,
+    /// Rooms one person may make or rename: each redraws everyone's channel list.
+    pub rooms_per_user: (usize, Duration),
+    /// Times one person may add the same other person to a room or take them out of one:
+    /// each time out makes that person's apps connect again.
+    pub room_moves_per_person: (usize, Duration),
     /// The media server carrying voice audio (M2a slice 2); without one, voice seats
     /// come without a way to connect audio.
     pub media: Option<Arc<dyn MediaBackend>>,
     /// How often the media server's rooms are checked against the seats.
     pub media_reconcile: Duration,
+    /// How often what everyone in a call may do is read again, whatever has or hasn't
+    /// told us of a change ([`crate::voice::rights`]).
+    pub voice_recheck: Duration,
     /// The GIF search provider (M1.5 slice 6); without one, there's no GIF search.
     pub gifs: Option<Arc<dyn GifProvider>>,
+    /// Cards for links to GitHub (docs/plans/2026-12-22-github-cards.md); without it, links
+    /// are only links and nothing is asked of GitHub. `serve` has it unless
+    /// `--no-link-cards`; the default, for tests, doesn't.
+    pub link_cards: Option<Arc<crate::link_cards::LinkCards>>,
     /// GIF searches and trending pages per user: each costs a call to the provider.
     pub gif_searches_per_user: (usize, Duration),
     /// Calls a user may start in conversations (joining one going on doesn't count):
@@ -97,6 +126,8 @@ pub struct Config {
     /// starting or switching a share. Each tells every reader of the channel. Going
     /// quieter is never limited.
     pub voice_changes_per_user: (usize, Duration),
+    /// Cameras on at once in one call (`camera.v1`): turning on one more is refused.
+    pub voice_max_cameras: usize,
     /// Round trips a user may report in calls (`voice.ping.v1`): each reaches everyone
     /// in the call. Apps report every 5 s; this leaves room for a rejoin or two.
     pub voice_pings_per_user: (usize, Duration),
@@ -104,6 +135,10 @@ pub struct Config {
     pub voice_ping_batch: Duration,
     /// How old a reported round trip may be and still go out.
     pub voice_ping_stale: Duration,
+    /// Signals a user may send for direct calls (`calls.direct.v1`), and offers their
+    /// joins may cause: each reaches the other device in the call. A call needs a join
+    /// and an offer or an answer; this leaves room for retries and a few rejoins.
+    pub call_signals_per_user: (usize, Duration),
     /// Forum posts a user may start (replies count as messages only): each lands at the
     /// top of a forum's list for everyone.
     pub forum_posts_per_user: (usize, Duration),
@@ -112,6 +147,12 @@ pub struct Config {
     /// Friend requests a user may send, counted before the name is looked up, so
     /// probing names costs as much as asking (docs/plans/2026-12-20-friends.md).
     pub friend_requests_per_user: (usize, Duration),
+    /// Requests to move, disconnect or mute people in voice, per host.
+    pub voice_hosting_per_user: (usize, Duration),
+    /// Moves between voice rooms members put one person through, all members together.
+    pub voice_moves_per_person: (usize, Duration),
+    /// Changes one person may make to roles, giving and taking them included.
+    pub role_changes_per_user: (usize, Duration),
     /// Crash reports an account may send (beta slice 8), and the whole server takes in
     /// a day, whoever sends them: a bound on the disk they fill.
     pub crash_reports_per_user: (usize, Duration),
@@ -166,9 +207,17 @@ pub struct Config {
     pub mcp_daily: crate::mcp::DailyCaps,
     /// Test events (`app.ping`) one person may send one app (Connect slice 2).
     pub test_events_per_caller: (usize, Duration),
+    /// YAPP's own bots: whether they're on, and where their process finds its key.
+    pub official_bots: crate::apps::official::OfficialBots,
     /// Rows the bot API's refusals of one installation's requests may add to its app's
     /// log: a bot hammering a refusal writes one now and then, not one a request.
     pub app_log_api_errors: (usize, Duration),
+    /// The domain passkeys belong to (`--passkey-domain`); none, and there are none:
+    /// `passkeys.v1` isn't listed and its routes don't exist.
+    pub passkeys: Option<crate::passkeys::Site>,
+    /// How long a passkey page works, and the code it hands back.
+    pub passkey_page_life: Duration,
+    pub passkey_code_life: Duration,
 }
 
 impl Default for Config {
@@ -181,6 +230,11 @@ impl Default for Config {
             sends_per_user: (20, Duration::from_secs(10)),
             new_conversations_per_user: (20, Duration::from_secs(60 * 60)),
             gateway_queue: GATEWAY_QUEUE,
+            changes: (60, Duration::from_secs(60)),
+            gateways_per_account: 20,
+            // Everyone behind one address may reconnect at once after a restart; each
+            // waits only a moment.
+            gateways_waiting_per_address: 64,
             hello_timeout: Duration::from_secs(5),
             ping_interval: Duration::from_secs(20),
             idle_timeout: Duration::from_secs(60),
@@ -194,20 +248,34 @@ impl Default for Config {
             workspace_sign_ups_per_hour: 30,
             sign_ups_per_workspace_per_hour: 10,
             voice_grace: crate::voice::DEFAULT_GRACE,
+            room_empty_for: crate::rooms::DEFAULT_EMPTY_FOR,
+            rooms_every: crate::rooms::LOOK_EVERY,
+            rooms_per_user: (10, Duration::from_secs(10 * 60)),
+            room_moves_per_person: (4, Duration::from_secs(10 * 60)),
             media: None,
             media_reconcile: crate::media::RECONCILE_EVERY,
+            voice_recheck: crate::voice::rights::READ_AGAIN_EVERY,
             gifs: None,
+            link_cards: None,
             gif_searches_per_user: (30, Duration::from_secs(60)),
             // Five in five minutes: retrying someone who doesn't pick up a few times
             // stays free, while ringing anyone over and over is held to one a minute.
             calls_per_user: (5, Duration::from_secs(5 * 60)),
             voice_changes_per_user: (20, Duration::from_secs(10)),
+            voice_max_cameras: crate::voice::MAX_CAMERAS,
             voice_pings_per_user: (6, Duration::from_secs(20)),
             voice_ping_batch: crate::voice::PING_BATCH,
             voice_ping_stale: crate::voice::PING_STALE,
+            call_signals_per_user: (
+                yapp_protocol::direct_calls::SIGNALS_PER_MINUTE,
+                Duration::from_secs(60),
+            ),
             forum_posts_per_user: (10, Duration::from_secs(60 * 60)),
             reports_per_user: (10, Duration::from_secs(60 * 60)),
             friend_requests_per_user: (10, Duration::from_secs(60 * 60)),
+            voice_hosting_per_user: (30, Duration::from_secs(60)),
+            voice_moves_per_person: (3, Duration::from_secs(60)),
+            role_changes_per_user: (30, Duration::from_secs(60)),
             crash_reports_per_user: (10, Duration::from_secs(60 * 60)),
             crash_reports_per_user_per_day: 20,
             crash_reports_per_day: 500,
@@ -231,7 +299,11 @@ impl Default for Config {
             mcp_calls_per_person: (60, Duration::from_secs(60)),
             mcp_daily: crate::mcp::DailyCaps::default(),
             test_events_per_caller: (10, Duration::from_secs(60)),
+            official_bots: Default::default(),
             app_log_api_errors: (30, Duration::from_secs(60)),
+            passkeys: None,
+            passkey_page_life: Duration::from_secs(yapp_protocol::passkeys::PAGE_SECONDS),
+            passkey_code_life: Duration::from_secs(yapp_protocol::passkeys::CODE_SECONDS),
         }
     }
 }
@@ -251,6 +323,8 @@ pub struct AppState {
     pub login_limiter: Arc<LoginLimiter>,
     /// Per-IP login limiter.
     pub login_ip_limiter: Arc<LoginLimiter>,
+    /// Passkey pages under way, and their answers waiting for the app.
+    pub passkey_pages: Arc<crate::passkeys::pages::Pages>,
     /// The ceilings for workspace sign-up links ([`Config::workspace_sign_ups_per_hour`]).
     pub sign_up_ceilings: Arc<crate::sign_up_ceiling::SignUpCeilings>,
     /// Per-account delay after repeated failed logins.
@@ -261,9 +335,20 @@ pub struct AppState {
     pub call_limiter: Arc<LoginLimiter>,
     pub voice_limiter: Arc<LoginLimiter>,
     pub voice_ping_limiter: Arc<LoginLimiter>,
+    pub call_signal_limiter: Arc<LoginLimiter>,
     pub forum_post_limiter: Arc<LoginLimiter>,
     pub report_limiter: Arc<LoginLimiter>,
     pub friend_request_limiter: Arc<LoginLimiter>,
+    /// Waves that rest until they're answered, by who waved at whom.
+    pub wave_limiter: Arc<LoginLimiter>,
+    /// Small changes per account ([`Config::changes`]).
+    pub change_limiter: Arc<LoginLimiter>,
+    pub voice_host_limiter: Arc<LoginLimiter>,
+    /// Times each person was moved between voice rooms by members.
+    pub voice_moved_limiter: Arc<LoginLimiter>,
+    pub role_limiter: Arc<LoginLimiter>,
+    pub room_limiter: Arc<LoginLimiter>,
+    pub room_people_limiter: Arc<LoginLimiter>,
     pub crash_report_limiter: Arc<LoginLimiter>,
     /// Crash reports kept from each account, and from every account together, over a
     /// rolling day; and which crashes each account sent today.
@@ -279,6 +364,8 @@ pub struct AppState {
     pub bot_events: Arc<tokio::sync::watch::Sender<u64>>,
     /// The bot gateway's connections, one per installation.
     pub bot_gateways: Arc<crate::apps::gateway::BotGateways>,
+    /// The process that runs YAPP's own bots, if this start let one in.
+    pub bots_process: Arc<crate::apps::official::BotsProcess>,
     /// Who hit a per-user limit lately, for instance admins.
     pub rate_limit_hits: Arc<crate::limits::HitLog>,
     /// Stored files (attachments).
@@ -292,6 +379,11 @@ pub struct AppState {
     pub shutdown: CancellationToken,
     /// Gateway socket tasks currently alive (registered or not).
     pub gateway_tasks: Arc<std::sync::atomic::AtomicUsize>,
+    /// Gateway connections of each account ([`Config::gateways_per_account`]).
+    pub gateway_places: Arc<Places<yapp_domain::UserId>>,
+    /// Gateway connections of each address not signed in yet
+    /// ([`Config::gateways_waiting_per_address`]).
+    pub gateway_waiting: Arc<Places<ClientKey>>,
     /// Who was last announced typing where (`typing.v1`).
     pub typing: Arc<crate::typing::Throttle>,
     /// When each workspace was last suggested a lockdown (beta slice 5b).
@@ -327,9 +419,15 @@ impl AppState {
         Self {
             pool,
             hub: Arc::new(Hub::new(config.gateway_queue)),
+            gateway_places: Places::new(config.gateways_per_account),
+            gateway_waiting: Places::new(config.gateways_waiting_per_address),
             login_limiter: Arc::new(LoginLimiter::new(
                 config.login_attempts.0,
                 config.login_attempts.1,
+            )),
+            passkey_pages: Arc::new(crate::passkeys::pages::Pages::new(
+                config.passkey_page_life,
+                config.passkey_code_life,
             )),
             login_ip_limiter: Arc::new(LoginLimiter::new(
                 config.login_attempts_per_ip.0,
@@ -367,6 +465,10 @@ impl AppState {
                 config.voice_pings_per_user.0,
                 config.voice_pings_per_user.1,
             )),
+            call_signal_limiter: Arc::new(LoginLimiter::new(
+                config.call_signals_per_user.0,
+                config.call_signals_per_user.1,
+            )),
             forum_post_limiter: Arc::new(LoginLimiter::new(
                 config.forum_posts_per_user.0,
                 config.forum_posts_per_user.1,
@@ -375,9 +477,31 @@ impl AppState {
                 config.reports_per_user.0,
                 config.reports_per_user.1,
             )),
+            change_limiter: Arc::new(LoginLimiter::new(config.changes.0, config.changes.1)),
             friend_request_limiter: Arc::new(LoginLimiter::new(
                 config.friend_requests_per_user.0,
                 config.friend_requests_per_user.1,
+            )),
+            wave_limiter: Arc::new(crate::friends::waves::limiter()),
+            voice_host_limiter: Arc::new(LoginLimiter::new(
+                config.voice_hosting_per_user.0,
+                config.voice_hosting_per_user.1,
+            )),
+            voice_moved_limiter: Arc::new(LoginLimiter::new(
+                config.voice_moves_per_person.0,
+                config.voice_moves_per_person.1,
+            )),
+            role_limiter: Arc::new(LoginLimiter::new(
+                config.role_changes_per_user.0,
+                config.role_changes_per_user.1,
+            )),
+            room_limiter: Arc::new(LoginLimiter::new(
+                config.rooms_per_user.0,
+                config.rooms_per_user.1,
+            )),
+            room_people_limiter: Arc::new(LoginLimiter::new(
+                config.room_moves_per_person.0,
+                config.room_moves_per_person.1,
             )),
             crash_report_limiter: Arc::new(LoginLimiter::new(
                 config.crash_reports_per_user.0,
@@ -424,6 +548,7 @@ impl AppState {
             events_waiting: Arc::default(),
             bot_events: Arc::new(tokio::sync::watch::Sender::new(0)),
             bot_gateways: Arc::default(),
+            bots_process: Arc::default(),
             rate_limit_hits: Arc::default(),
             objects: Arc::new(ObjectStore::local(config.objects_dir.clone())),
             media: config.media.clone(),
@@ -491,6 +616,16 @@ impl AppState {
         })
     }
 
+    /// Count one small change by `user` ([`Config::changes`]), or refuse it.
+    pub fn limit_change(&self, user: yapp_domain::UserId) -> Result<(), crate::error::AppError> {
+        self.change_limiter.check(&user.to_string()).map_err(|r| {
+            crate::error::AppError::RateLimited {
+                retry_after_s: r.0,
+                limit: None,
+            }
+        })
+    }
+
     /// Take back the `kind` of action `user` was counted for `at` ([`Self::limit_at`]),
     /// when it turned out to be no abuse (a call someone it rang picked up).
     pub fn forgive(
@@ -526,9 +661,13 @@ impl AppState {
             RateLimitKind::Calls => &self.call_limiter,
             RateLimitKind::Voice => &self.voice_limiter,
             RateLimitKind::VoicePings => &self.voice_ping_limiter,
+            RateLimitKind::CallSignals => &self.call_signal_limiter,
             RateLimitKind::ForumPosts => &self.forum_post_limiter,
             RateLimitKind::Reports => &self.report_limiter,
             RateLimitKind::FriendRequests => &self.friend_request_limiter,
+            RateLimitKind::VoiceHost => &self.voice_host_limiter,
+            RateLimitKind::Rooms => &self.room_limiter,
+            RateLimitKind::Roles => &self.role_limiter,
             RateLimitKind::CrashReports => &self.crash_report_limiter,
             _ => &self.send_limiter,
         };
@@ -563,6 +702,38 @@ pub fn router(state: AppState) -> Router {
             get(crate::account::export::http::download),
         )
         .route("/v1/account/recovery-codes", post(http::new_recovery_codes))
+        .route("/v1/sign-in", get(crate::passkeys::http::options))
+        .route(
+            "/v1/passkeys/pages",
+            post(crate::passkeys::http::start_sign_in),
+        )
+        .route(
+            "/v1/passkeys/finish",
+            post(crate::passkeys::http::finish_sign_in),
+        )
+        .route("/v1/account/passkeys", get(crate::passkeys::http::list))
+        .route(
+            "/v1/account/passkeys/pages",
+            post(crate::passkeys::http::start_adding),
+        )
+        .route(
+            "/v1/account/passkeys/finish",
+            post(crate::passkeys::http::finish_adding),
+        )
+        .route(
+            "/v1/account/passkeys/{id}",
+            patch(crate::passkeys::http::rename),
+        )
+        .route(
+            "/v1/account/passkeys/{id}/remove",
+            post(crate::passkeys::http::remove),
+        )
+        // The page itself, in the browser, and what it sends back.
+        .route("/passkeys/{page}", get(crate::passkeys::http::show))
+        .route(
+            "/passkeys/{page}/answer",
+            post(crate::passkeys::http::answer),
+        )
         .route(
             "/v1/account/two-factor",
             get(crate::two_factor::http::status),
@@ -636,6 +807,13 @@ pub fn router(state: AppState) -> Router {
             get(http::list_workspaces).post(http::create_workspace),
         )
         .route("/v1/workspaces/{id}/channels", post(http::create_channel))
+        .route("/v1/workspaces/{id}/rooms", post(crate::rooms::http::start))
+        .route(
+            "/v1/workspaces/{id}/room-settings",
+            get(crate::rooms::http::settings).put(crate::rooms::http::set_settings),
+        )
+        .route("/v1/rooms/{id}", delete(crate::rooms::http::end))
+        .route("/v1/rooms/{id}/name", put(crate::rooms::http::rename))
         .route("/v1/dms", post(http::open_direct))
         .route("/v1/dms/requests", get(crate::dm_requests::http::list))
         .route(
@@ -665,6 +843,7 @@ pub fn router(state: AppState) -> Router {
             post(crate::friends::http::decline),
         )
         .route("/v1/friends/{id}", delete(crate::friends::http::remove))
+        .route("/v1/friends/{id}/wave", post(crate::friends::waves::wave))
         .route(
             "/v1/account/friend-settings",
             get(crate::friends::http::settings).put(crate::friends::http::set_settings),
@@ -756,6 +935,7 @@ pub fn router(state: AppState) -> Router {
                 .delete(apps::delete_app),
         )
         .route("/v1/apps/lookup/{manifest_id}", get(apps::lookup_app))
+        .route("/v1/apps/official", get(official::http::list))
         .route("/v1/apps/{id}/versions", post(apps::upload))
         .route(
             "/v1/apps/{id}/webhook",
@@ -795,6 +975,18 @@ pub fn router(state: AppState) -> Router {
         .route(
             "/v1/workspaces/{id}/members/{user_id}/role",
             axum::routing::put(http::set_role),
+        )
+        .route(
+            "/v1/workspaces/{id}/roles",
+            get(crate::roles::http::list).post(crate::roles::http::create),
+        )
+        .route(
+            "/v1/workspaces/{id}/roles/{role}",
+            axum::routing::patch(crate::roles::http::edit).delete(crate::roles::http::delete),
+        )
+        .route(
+            "/v1/workspaces/{id}/members/{user_id}/roles/{role}",
+            put(crate::roles::http::give).delete(crate::roles::http::take),
         )
         .route(
             "/v1/channels/{id}/messages",
@@ -845,6 +1037,18 @@ pub fn router(state: AppState) -> Router {
             get(crate::polls::poll_voters),
         )
         .route(
+            "/v1/channels/{id}/messages/{message_id}/link-cards/hidden",
+            put(crate::link_cards::hide),
+        )
+        .route(
+            "/v1/channels/{id}/link-cards/refresh",
+            post(crate::link_cards::refresh),
+        )
+        .route(
+            "/v1/workspaces/{id}/link-cards",
+            put(crate::link_cards::set_enabled),
+        )
+        .route(
             "/v1/channels/{id}/scheduled",
             post(crate::scheduled::schedule_message),
         )
@@ -855,6 +1059,8 @@ pub fn router(state: AppState) -> Router {
                 .delete(crate::reminders::clear_reminder),
         )
         .route("/v1/reminders", get(crate::reminders::list_reminders))
+        .route("/v1/inbox", get(crate::inbox::list_inbox))
+        .route("/v1/inbox/done", put(crate::inbox::set_inbox_done))
         .route(
             "/v1/scheduled/{id}",
             axum::routing::patch(crate::scheduled::edit_scheduled)
@@ -886,6 +1092,10 @@ pub fn router(state: AppState) -> Router {
         )
         .route("/v1/channels/{id}/pins", get(http::list_pins))
         .route(
+            "/v1/channels/{id}/files-and-links",
+            get(http::list_files_and_links),
+        )
+        .route(
             "/v1/channels/{id}/topic",
             axum::routing::put(http::set_topic),
         )
@@ -908,6 +1118,26 @@ pub fn router(state: AppState) -> Router {
             axum::routing::put(http::join_voice),
         )
         .route(
+            "/v1/channels/{id}/voice/move",
+            post(crate::voice::http::move_people),
+        )
+        .route(
+            "/v1/channels/{id}/voice/{user_id}",
+            delete(crate::voice::http::disconnect),
+        )
+        .route(
+            "/v1/workspaces/{id}/voice-mutes/{user_id}",
+            axum::routing::put(crate::voice::http::mute).delete(crate::voice::http::unmute),
+        )
+        .route(
+            "/v1/workspaces/{id}/voice-settings",
+            axum::routing::put(crate::voice::http::set_settings),
+        )
+        .route(
+            "/v1/workspaces/{id}/tone",
+            axum::routing::put(crate::tone::set_tone),
+        )
+        .route(
             "/v1/voice",
             axum::routing::patch(http::update_voice).delete(http::leave_voice),
         )
@@ -917,10 +1147,49 @@ pub fn router(state: AppState) -> Router {
             axum::routing::put(http::start_share).delete(http::stop_share),
         )
         .route(
+            "/v1/voice/camera",
+            axum::routing::put(http::start_camera).delete(http::stop_camera),
+        )
+        .route(
+            "/v1/voice/terminal",
+            axum::routing::put(crate::voice::terminals::http::share)
+                .delete(crate::voice::terminals::http::stop),
+        )
+        .route(
+            "/v1/voice/terminal/shares/{share_id}",
+            axum::routing::put(crate::voice::terminals::http::go_on),
+        )
+        .route(
+            "/v1/voice/terminal/{user_id}/watch",
+            axum::routing::put(crate::voice::terminals::http::watch)
+                .delete(crate::voice::terminals::http::unwatch),
+        )
+        .route(
+            "/v1/voice/terminal/watchers/{user_id}",
+            delete(crate::voice::terminals::http::remove_watcher),
+        )
+        .route(
             "/v1/voice/ping",
             axum::routing::put(http::report_voice_ping),
         )
         .route("/v1/channels/{id}/call/decline", post(http::decline_call))
+        .route(
+            "/v1/calls/{conversation}/signal",
+            post(crate::direct_calls::http::signal),
+        )
+        .route(
+            "/v1/account/direct-settings",
+            get(crate::direct_calls::http::settings).put(crate::direct_calls::http::set_settings),
+        )
+        .route(
+            "/v1/channels/{id}/bans",
+            get(crate::channel_bans::http::list),
+        )
+        .route(
+            "/v1/channels/{id}/bans/{user_id}",
+            axum::routing::put(crate::channel_bans::http::keep_out)
+                .delete(crate::channel_bans::http::let_back_in),
+        )
         .route(
             "/v1/channels/{id}/members/{user_id}",
             axum::routing::put(http::add_channel_member).delete(http::remove_channel_member),
@@ -986,6 +1255,7 @@ pub fn router(state: AppState) -> Router {
         )
         .route("/v1/account/stickers", post(http::add_my_sticker))
         .layer(DefaultBodyLimit::disable())
+        .layer(axum::middleware::from_fn(crate::refused_uploads::read_out))
         .layer(tower_http::timeout::TimeoutLayer::with_status_code(
             axum::http::StatusCode::REQUEST_TIMEOUT,
             UPLOAD_TIMEOUT,
@@ -1028,6 +1298,7 @@ fn bot_api(state: &AppState) -> Router<AppState> {
         .route("/v1/bot/me", get(apps::bot_me))
         .route("/v1/bot/gateway", get(crate::apps::gateway::upgrade))
         .route("/v1/bot/members", get(apps::bot_members))
+        .route("/v1/bot/channels/{id}/readers", post(apps::bot_readers))
         .route(
             "/v1/bot/channels/{id}/messages",
             get(apps::bot_history).post(apps::bot_post),
@@ -1045,10 +1316,37 @@ fn bot_api(state: &AppState) -> Router<AppState> {
             "/v1/bot/channels/{id}/widgets/{widget_id}",
             put(apps::bot_set_widget).delete(apps::bot_clear_widget),
         )
+        .route(
+            "/v1/bot/storage/{key}",
+            get(apps::bot_stored)
+                .put(apps::bot_store)
+                .delete(apps::bot_forget),
+        )
         .route_layer(axum::middleware::from_fn_with_state(
             state.clone(),
             apps::log_refusals,
         ))
+}
+
+/// What the official bots' process reaches, on a loopback listener of its own
+/// ([`official::start`]): its own two routes, by the start key, and the bot API for the
+/// tokens it gets there. The first two are on no other router.
+pub fn bots_router(state: AppState) -> Router {
+    Router::new()
+        .route(
+            "/v1/app/installations/{id}/token",
+            post(official::http::token),
+        )
+        .merge(bot_api(&state))
+        .layer(tower_http::timeout::TimeoutLayer::with_status_code(
+            axum::http::StatusCode::REQUEST_TIMEOUT,
+            REQUEST_TIMEOUT,
+        ))
+        // It waits for changes, longer than any other request may take.
+        .route("/v1/app/installations", get(official::http::installations))
+        .fallback(|| async { AppError::UnknownEndpoint })
+        .layer(DefaultBodyLimit::max(MAX_REQUEST_BYTES))
+        .with_state(state)
 }
 
 /// A server running on a background task.
@@ -1124,6 +1422,20 @@ async fn spawn_inner(
     let shut = crate::apps::secrets::unopenable(&state.pool, &state.config.two_factor_key)
         .await
         .context("opening apps' webhook secrets")?;
+    // Passkeys belong to one domain for good: those made for another can't be used here.
+    let domain = state
+        .config
+        .passkeys
+        .as_ref()
+        .map(crate::passkeys::Site::domain);
+    let elsewhere = crate::passkeys::made_for_another_domain(&state.pool, domain).await?;
+    if elsewhere > 0 {
+        tracing::warn!(
+            passkeys = elsewhere,
+            "stored passkeys were made for another domain than --passkey-domain: they don't \
+             work, and their owners sign in with their password"
+        );
+    }
     if shut > 0 {
         tracing::warn!(
             apps = shut,
@@ -1132,10 +1444,14 @@ async fn spawn_inner(
              developer rotate its secret"
         );
     }
+    tokio::task::spawn_blocking(crate::auth::dummy_hash)
+        .await
+        .context("the hash unknown names are checked against")?;
     let listener = tokio::net::TcpListener::bind(addr)
         .await
         .with_context(|| format!("bind {addr}"))?;
     let addr = listener.local_addr()?;
+    official::start(&state).await;
     let app = router(state.clone()).into_make_service_with_connect_info::<SocketAddr>();
     let token = state.shutdown.clone();
     crate::attachments::spawn_sweeper(state.clone());
@@ -1144,13 +1460,18 @@ async fn spawn_inner(
     crate::crash_reports::spawn_sweeper(state.clone());
     crate::profile_extras::spawn_sweeper(state.clone());
     crate::friends::spawn_sweeper(state.clone());
-    crate::media::spawn_revoker(state.clone());
+    crate::inbox::spawn_sweeper(state.clone());
+    crate::media::spawn_follower(state.clone());
+    crate::voice::rights::spawn_clock(state.clone());
+    crate::rooms::spawn_keeper(state.clone());
+    crate::channel_bans::spawn_sweeper(state.clone());
     crate::apps::delivery::spawn(state.clone());
     crate::apps::app_log::spawn_sweeper(state.clone());
     crate::scheduled::spawn_sender(state.clone());
     crate::account::deletion::spawn_job(state.clone());
     crate::account::export::spawn_job(state.clone());
     crate::ai_tokens::spawn_sweeper(state.clone());
+    crate::link_cards::spawn(state.clone());
     let recorder_stop = CancellationToken::new();
     let recorder = crate::calls::spawn_recorder(state.clone(), recorder_stop.clone());
     let stop = async move { token.cancelled().await };
@@ -1188,6 +1509,13 @@ pub async fn serve(
     config: Config,
     tls: Option<crate::tls::ServerTls>,
 ) -> anyhow::Result<()> {
+    let filled_in = crate::roles::fill_in_built_in(&pool).await?;
+    if filled_in > 0 {
+        tracing::info!(
+            workspaces = filled_in,
+            "gave them the roles every workspace has"
+        );
+    }
     let state = AppState::with_config(pool, config);
     let server = spawn_inner(state, bind, tls).await?;
     tokio::signal::ctrl_c().await?;

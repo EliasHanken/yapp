@@ -3,6 +3,7 @@
 //! connection; lost at once with access. No audio yet.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
+#[path = "support/mod.rs"]
 mod support;
 
 use std::time::Duration;
@@ -118,6 +119,9 @@ fn state(user: UserId, channel: ChannelId, mute: bool, deaf: bool) -> VoiceState
         self_mute: mute,
         self_deaf: deaf,
         sharing: None,
+        camera: false,
+        muted_by_staff: false,
+        terminal: None,
     }
 }
 

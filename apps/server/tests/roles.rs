@@ -1,9 +1,10 @@
-//! The moderator role (beta slice 5a, docs/plans/2026-12-17-beta-slice5.md): only the
-//! owner makes one; a moderator deletes members' messages, removes and bans members and
+//! The moderator role (beta slice 5a, docs/plans/2026-12-17-beta-slice5.md): only admins
+//! and the owner make one; a moderator deletes members' messages, removes and bans members and
 //! reads the audit log, never acting on another moderator, an admin or the owner, and
 //! manages nothing; every action is audited.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
+#[path = "support/mod.rs"]
 mod support;
 
 use reqwest::StatusCode;
@@ -122,13 +123,58 @@ impl Ctx {
     }
 }
 
+/// A role change and its audit entry are one: if the entry can't be written, the role
+/// didn't change and the links its holder made still work.
 #[sqlx::test(migrations = "./migrations")]
-async fn only_the_owner_makes_moderators(pool: PgPool) {
+async fn a_role_never_changes_without_its_audit_entry(pool: PgPool) {
+    let c = Ctx::new(pool).await;
+    let staff = c.staff().await;
+    let ws = c.s.ws_a;
+    let r = c
+        .post_json(
+            &staff.erin,
+            &format!("/v1/workspaces/{ws}/invites"),
+            &json!({}),
+        )
+        .await;
+    assert_eq!(r.status(), StatusCode::OK);
+    // The last thing written: the links' entry.
+    sqlx::query(
+        "ALTER TABLE audit_log ADD CONSTRAINT no_revokes CHECK (action <> 'invite_revoked')",
+    )
+    .execute(&c.pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        c.set_role(&staff.alice, ws, staff.ids.erin, "member").await,
+        StatusCode::INTERNAL_SERVER_ERROR
+    );
+    let (role, live): (String, i64) = sqlx::query_as(
+        "SELECT role, (SELECT count(*) FROM invites WHERE created_by = $2 AND revoked_at IS NULL) \
+         FROM memberships WHERE workspace_id = $1 AND user_id = $2",
+    )
+    .bind(ws.as_uuid())
+    .bind(staff.ids.erin.as_uuid())
+    .fetch_one(&c.pool)
+    .await
+    .unwrap();
+    assert_eq!((role.as_str(), live), ("admin", 1));
+    let entries: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM audit_log WHERE action = 'role_changed' AND detail = 'member'",
+    )
+    .fetch_one(&c.pool)
+    .await
+    .unwrap();
+    assert_eq!(entries, 0);
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn only_admins_and_the_owner_make_moderators(pool: PgPool) {
     let c = Ctx::new(pool).await;
     let staff = c.staff().await;
     let ws = c.s.ws_a;
     let bob = c.s.bob;
-    for token in [&staff.erin, &staff.dave, &staff.bob] {
+    for token in [&staff.dave, &staff.bob] {
         assert_eq!(
             c.set_role(token, ws, bob, "moderator").await,
             StatusCode::FORBIDDEN

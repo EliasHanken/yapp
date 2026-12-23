@@ -8,7 +8,7 @@ use yapp_domain::{ChannelId, ClientMessageId, UserId, WorkspaceId};
 use yapp_server::auth::hash_password;
 use yapp_server::testing::{add_member, insert_user};
 
-use crate::support::{Ctx, PW};
+use super::support::{Ctx, PW};
 
 impl Ctx {
     /// Stop this server and start another on the same database: what's kept in memory
@@ -24,6 +24,29 @@ impl Ctx {
         .await
         .unwrap();
         self.srv = srv;
+    }
+
+    /// Wait until a query waits for a row another holds.
+    pub async fn someone_waits(&self) {
+        self.so_many_wait(1).await;
+    }
+
+    /// [`Self::someone_waits`], for `many` queries at once.
+    pub async fn so_many_wait(&self, many: i64) {
+        for _ in 0..200 {
+            let waiting: i64 = sqlx::query_scalar(
+                "SELECT count(*) FROM pg_stat_activity \
+                 WHERE datname = current_database() AND wait_event_type = 'Lock'",
+            )
+            .fetch_one(&self.pool)
+            .await
+            .unwrap();
+            if waiting >= many {
+                return;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        panic!("too few wait for a row");
     }
 
     /// A new user in `ws` with `role`, and their token.

@@ -20,6 +20,7 @@
 #include <iostream>
 #include <iterator>
 #include <memory>
+#include <utility>
 
 #include "api/audio_options.h"
 #include "api/audio/audio_frame.h"
@@ -63,6 +64,21 @@ AudioTrack::~AudioTrack() {
   webrtc::MutexLock lock(&mutex_);
   for (auto& sink : sinks_) {
     track()->RemoveSink(sink.get());
+  }
+  if (playout_sink_) {
+    track()->RemoveSink(playout_sink_.get());
+  }
+}
+
+void AudioTrack::set_playout_sink(
+    std::shared_ptr<webrtc::AudioTrackSinkInterface> sink) const {
+  webrtc::MutexLock lock(&mutex_);
+  if (playout_sink_) {
+    track()->RemoveSink(playout_sink_.get());
+  }
+  playout_sink_ = std::move(sink);
+  if (playout_sink_) {
+    track()->AddSink(playout_sink_.get());
   }
 }
 
@@ -199,6 +215,11 @@ AudioTrackSource::InternalSource::InternalSource(
 }
 
 AudioTrackSource::InternalSource::~InternalSource() {
+  // YAPP patch: stop the queue while all that its task uses is still there. As
+  // members go in reverse order, buffer_ and sinks_ would be freed before the
+  // queue stops, and a task running just then writes into freed memory. Not
+  // under mutex_: this waits for that task, which takes it.
+  audio_queue_ = nullptr;
 }
 
 bool AudioTrackSource::InternalSource::capture_frame(

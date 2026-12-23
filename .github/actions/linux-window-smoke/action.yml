@@ -1,0 +1,33 @@
+# Proves that the Linux app opens a window and draws in it, on X11 and Wayland
+# (scripts/linux-window-smoke.sh). 0.0.2 shipped without any display support: it built,
+# passed every test, and ran without a window. docs/ops/releasing.md says what this proves.
+#
+# Needs .github/actions/linux-desktop-deps first (Mesa's software Vulkan driver).
+name: Linux window smoke test
+description: Starts the desktop app under Xvfb and a headless sway, and checks what it drew
+inputs:
+  app:
+    description: The binary or AppImage to start; empty builds the debug app
+    default: ""
+runs:
+  using: composite
+  steps:
+    - name: Displays and screenshot tools (Ubuntu's archive)
+      shell: bash
+      run: >-
+        sudo apt-get install -yq --no-install-recommends
+        xvfb x11-apps x11-utils netpbm sway grim jq
+    - name: Open the window
+      shell: bash
+      env:
+        APP: ${{ inputs.app }}
+      run: scripts/linux-window-smoke.sh ${APP:+"$APP"}
+    - name: Keep what the displays showed
+      if: always()
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      with:
+        name: window-smoke-${{ github.job }}
+        path: target/window-smoke
+        if-no-files-found: ignore
+        overwrite: true
+        retention-days: 7

@@ -2,19 +2,35 @@
 # macOS stays local, checked by scripts/check.sh on the dev Mac).
 #
 # The repository is public (founder, 2026-12-15), so GitHub's standard runners cost
-# nothing. Docs-only changes still skip the build (a pull request's jobs then report
-# "skipped", which branch protection counts as passing), and a newer push to the same
-# branch cancels the running one.
+# nothing. Docs-only changes still skip the build, and a newer push to a pull request
+# cancels its running one.
+#
+# Branch protection requires the two checks the `required` job reports, not the jobs
+# that do the work: a skipped job counts as passing there, whatever the reason.
 name: ci
 
 # - Pull requests run Linux and Windows once they're out of draft. The pull request is
-#   what's tested, so main isn't built again after each merge.
+#   what's tested, so main isn't built again after each merge. They leave out tests the
+#   change can't break (scripts/affected-tests.sh).
+# - A push to main runs when it changes what the caches are made from: only main saves
+#   them, and every pull request starts from main's.
 # - Nightly, both run on main if it changed: a safety net for what merged together.
 on:
   # No paths filter here: required checks must report on every pull request, so the
   # `changes` job decides instead.
   pull_request:
     types: [opened, synchronize, reopened, ready_for_review]
+  push:
+    branches: [main]
+    paths:
+      - Cargo.lock
+      - Cargo.toml
+      - rust-toolchain.toml
+      - .cargo/**
+      - third_party/**
+      - scripts/libwebrtc.*
+      - .github/workflows/ci.yml
+      - .github/actions/**
   schedule:
     - cron: "0 3 * * *"
   workflow_dispatch:
@@ -24,7 +40,7 @@ permissions:
 
 concurrency:
   group: ci-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
   CARGO_TERM_COLOR: always
@@ -35,12 +51,6 @@ env:
   # Same throwaway dev credentials as deployment/compose.dev.yaml; the database exists
   # only inside the job.
   DATABASE_URL: postgres://yapp:yapp-dev-only@127.0.0.1:5432/yapp
-  # Three tests at a time, not one per core (four). Every database test's pool draws on
-  # one shared limit of 20 connections in sqlx's test harness, and a server under test
-  # holds its 5: at four at once there are none left for setting up and cleaning up,
-  # and each then waits 30 seconds for its timeout. One file's tests took 5 seconds at
-  # three at a time and 33 at four (2026-12-21).
-  RUST_TEST_THREADS: 3
   # LiveKit's prebuilt libwebrtc is fetched and checked by scripts/libwebrtc.sh; this
   # names it for the cache key. Keep it equal to TAG in that script.
   LIBWEBRTC_TAG: webrtc-a6e4448
@@ -54,6 +64,7 @@ jobs:
       pull-requests: read
     outputs:
       code: ${{ steps.diff.outputs.code }}
+      files: ${{ steps.diff.outputs.files }}
     steps:
       - id: diff
         env:
@@ -70,19 +81,25 @@ jobs:
             echo "code=$code" >> "$GITHUB_OUTPUT"; exit 0
           fi
           if [ -z "$PR" ]; then echo "code=true" >> "$GITHUB_OUTPUT"; exit 0; fi
-          files=$(gh api "repos/$GH_REPO/pulls/$PR/files" --paginate --jq '.[].filename')
+          # Where a moved file came from counts too.
+          files=$(gh api "repos/$GH_REPO/pulls/$PR/files" --paginate \
+            --jq '.[] | .filename, (.previous_filename // empty)')
           if printf '%s\n' "$files" | grep -qvE '^docs/|\.md$'; then code=true; else code=false; fi
           echo "code=$code" >> "$GITHUB_OUTPUT"
+          # The jobs get the list in an environment variable, which can't be long on
+          # Windows. Without one they run every test.
+          if [ "${#files}" -lt 20000 ]; then
+            end="end-$RANDOM$RANDOM$RANDOM"
+            printf 'files<<%s\n%s\n%s\n' "$end" "$files" "$end" >> "$GITHUB_OUTPUT"
+          fi
 
   linux:
-    name: Linux (fmt, clippy, deny, test)
+    name: Linux checks
     needs: changes
     # Drafts are checked locally (`scripts/check.sh`); marking one ready runs this.
     if: needs.changes.outputs.code == 'true' && github.event.pull_request.draft != true
     runs-on: ubuntu-24.04
-    # A full run took 57 min on 2026-12-19 and 71 to 100 on 2026-12-21, slowest when many
-    # runs go at once (three were cut off at 80); the limit only stops a hung job.
-    timeout-minutes: 140
+    timeout-minutes: 60 # only stops a hung job
     services:
       postgres:
         image: postgres:18@sha256:64c8b0d31e4ab6ea665e8426ea406a94bf52de3c05b3a4a8bf713704eefa9328
@@ -93,7 +110,7 @@ jobs:
         ports: ["5432:5432"]
         options: >-
           --health-cmd "pg_isready -U yapp" --health-interval 2s --health-timeout 5s
-          --health-retries 30
+          --health-retries 30 --tmpfs /var/lib/postgresql
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -137,12 +154,8 @@ jobs:
             sleep 1
           done
           docker exec livekit-netem tc qdisc show dev eth0
-      - name: Rust toolchain (from rust-toolchain.toml)
-        run: rustup toolchain install
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          # Keep the compiled dependencies even when a later step fails.
-          cache-on-failure: true
+      - name: Rust toolchain, and what earlier runs compiled
+        uses: ./.github/actions/cargo-setup
       - uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02 # v2.91.1
         with:
           tool: cargo-deny
@@ -153,21 +166,48 @@ jobs:
         run: deployment/hetzner/check.sh
       - run: cargo clippy --workspace --all-targets -- -D warnings
       - run: cargo deny check
+      - name: Tests to run, for a pull request those its changes can break
+        shell: bash
+        env:
+          FILES: ${{ needs.changes.outputs.files }}
+        run: |
+          tests="$(scripts/affected-tests.sh <<<"$FILES" | tr '\n' ' ')"
+          echo "TESTS=$tests" | tee -a "$GITHUB_ENV"
+      - name: Build the tests
+        shell: bash
+        run: cargo test --workspace $TESTS --no-run
+      # Half of a database test's time went to the migrations (apps/server/src/db.rs).
+      - name: New databases start out migrated
+        run: cargo test --workspace --lib -- --ignored --exact db::tests::new_databases_start_out_migrated
       # Run every test binary, so one failure does not hide the others.
-      - run: cargo test --workspace --no-fail-fast
+      - name: Run the tests
+        timeout-minutes: 25 # far more than they take: a job stopped at its own limit leaves no log
+        shell: bash
+        run: cargo test --workspace --no-fail-fast $TESTS
+      # `cargo build -p yapp-gpui` would compile most dependencies again, as it resolves
+      # their features differently. Naming any integration test beside it makes cargo count
+      # the dev-dependencies' features too, as the test build did.
+      - name: Build the desktop app
+        run: cargo build --locked --workspace --bin yapp-gpui --test hand_over
+      - name: The desktop app opens its window (X11 and Wayland)
+        uses: ./.github/actions/linux-window-smoke
+        with:
+          app: target/debug/yapp-gpui
       - name: Calls and screen shares over a bad network (prints what it measured)
+        if: env.TESTS == '' || contains(env.TESTS, '--test impaired')
         env:
           YAPP_TEST_NETEM_CONTAINER: livekit-netem
         # The binaries the step above built: asking cargo for them by name rebuilt 25-156
         # crates, as it resolves features differently. One after the other, so only one
         # call goes through the impaired network at a time.
         run: |
-          built="$(cargo test --workspace --no-run --message-format=json)"
+          built="$(cargo test --workspace $TESTS --no-run --message-format=json)"
           for test in impaired share_impaired; do
             bin="$(jq -r --arg t "$test" 'select(.reason == "compiler-artifact" and .target.name == $t and .profile.test) | .executable' <<<"$built")"
             "$bin" --nocapture
           done
       - name: Mouth-to-ear rig and join timeline (prints what it measured)
+        if: env.TESTS == '' || contains(env.TESTS, '--test mouth_to_ear')
         # docs/benchmarks/voice.md: about two minutes; ignored in the full run, as it
         # measures. It prints a table and a `RIG-JSON` line per test. Not blocking yet:
         # a busy shared runner could miss a burst, and there's no baseline for this
@@ -179,7 +219,7 @@ jobs:
           YAPP_TEST_NETEM_CONTAINER: livekit-netem
           YAPP_RIG_MACHINE: github-ubuntu-24.04
         run: |
-          built="$(cargo test --workspace --no-run --message-format=json)"
+          built="$(cargo test --workspace $TESTS --no-run --message-format=json)"
           bin="$(jq -r 'select(.reason == "compiler-artifact" and .target.name == "mouth_to_ear" and .profile.test) | .executable' <<<"$built")"
           "$bin" --ignored --nocapture --test-threads=1
           # Again with the jitter buffer's tuning, off in the app until these say it
@@ -190,28 +230,36 @@ jobs:
         run: df -h . && du -sh target
 
   windows:
-    name: Windows (clippy, test)
+    name: Windows checks
     needs: changes
     if: needs.changes.outputs.code == 'true' && github.event.pull_request.draft != true
     runs-on: windows-2025
-    # Tests took 67 min and saving the cache 2 more on 2026-12-19 (#284 was cancelled
-    # at 77), and 85 to over 95 on 2026-12-21 (four runs were cut off at 100); the limit
-    # only stops a hung job.
-    timeout-minutes: 150
+    timeout-minutes: 60 # only stops a hung job
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Postgres (preinstalled on the runner)
+      # The runner's own server keeps its files on C:, where making and dropping a test's
+      # database took three times as long. The data lasts as long as the job, so nothing
+      # waits for the disk; it listens on this machine only.
+      - name: Postgres (preinstalled on the runner), with its files on the fast disk
         shell: pwsh
         run: |
-          $svc = Get-Service -Name "postgresql*" | Select-Object -First 1
-          Set-Service -Name $svc.Name -StartupType Manual
-          Start-Service -Name $svc.Name
-          $psql = Join-Path $env:PGBIN "psql.exe"
-          & $psql -U postgres -c "CREATE ROLE yapp LOGIN SUPERUSER PASSWORD 'yapp-dev-only'"
-          & $psql -U postgres -c "CREATE DATABASE yapp OWNER yapp"
-          & $psql -U postgres -tc "SELECT version()"
+          $data = Join-Path $env:RUNNER_TEMP "postgres"
+          & (Join-Path $env:PGBIN "initdb.exe") -D $data -U yapp -A trust -E UTF8 --locale=C --no-sync
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          Add-Content (Join-Path $data "postgresql.conf") @"
+          listen_addresses = '127.0.0.1'
+          fsync = off
+          synchronous_commit = off
+          full_page_writes = off
+          "@
+          # Not `pg_ctl` in this shell: it would wait for the server's output to end.
+          $start = Start-Process -PassThru -WindowStyle Hidden (Join-Path $env:PGBIN "pg_ctl.exe") `
+            -ArgumentList "-D `"$data`" -l `"$data\log.txt`" -w start"
+          $start.WaitForExit(60000) | Out-Null
+          & (Join-Path $env:PGBIN "psql.exe") -h 127.0.0.1 -U yapp -d postgres -c "CREATE DATABASE yapp" -c "SELECT version()"
+          if ($LASTEXITCODE) { Get-Content "$data\log.txt"; exit 1 }
       # libwebrtc needs the static C runtime, so .cargo/config.toml builds everything
       # here with +crt-static (GPUI's own home, Zed, does the same).
       - name: libwebrtc download (cached by its tag)
@@ -222,12 +270,55 @@ jobs:
       - name: libwebrtc, checked against its SHA-256
         shell: bash
         run: scripts/libwebrtc.sh
-      - name: Rust toolchain (from rust-toolchain.toml)
-        run: rustup toolchain install
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          # Keep the compiled dependencies even when a later step fails.
-          cache-on-failure: true
+      - name: Rust toolchain, and what earlier runs compiled
+        uses: ./.github/actions/cargo-setup
       - run: cargo clippy --workspace --all-targets -- -D warnings
+      - name: Tests to run, for a pull request those its changes can break
+        shell: bash
+        env:
+          FILES: ${{ needs.changes.outputs.files }}
+        run: |
+          tests="$(scripts/affected-tests.sh <<<"$FILES" | tr '\n' ' ')"
+          echo "TESTS=$tests" | tee -a "$GITHUB_ENV"
+      - name: Build the tests
+        shell: bash
+        run: cargo test --workspace $TESTS --no-run
+      # Half of a database test's time went to the migrations (apps/server/src/db.rs).
+      - name: New databases start out migrated
+        run: cargo test --workspace --lib -- --ignored --exact db::tests::new_databases_start_out_migrated
       # Run every test binary, so one failure does not hide the others.
-      - run: cargo test --workspace --no-fail-fast
+      - name: Run the tests
+        timeout-minutes: 25 # far more than they take: a job stopped at its own limit leaves no log
+        shell: bash
+        run: cargo test --workspace --no-fail-fast $TESTS
+
+  # What branch protection waits for, under the names it knows. It always reports, and
+  # passes only if the work passed or a docs-only change had none. A draft gets another
+  # name instead: branch protection then goes on waiting for the real check, which the
+  # run that starts with "ready for review" reports.
+  required:
+    name: ${{ github.event.pull_request.draft && format('Draft, not checked - {0}', matrix.name) || matrix.name }}
+    needs: [changes, linux, windows]
+    if: always()
+    runs-on: ubuntu-24.04
+    permissions: {}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Linux (fmt, clippy, deny, test)
+            job: linux
+          - name: Windows (clippy, test)
+            job: windows
+    steps:
+      - env:
+          DRAFT: ${{ github.event.pull_request.draft }}
+          CHANGES: ${{ needs.changes.result }}
+          CODE: ${{ needs.changes.outputs.code }}
+          RESULT: ${{ needs[matrix.job].result }}
+        run: |
+          echo "draft: ${DRAFT:-false}, what changed: $CHANGES (code: $CODE), result: $RESULT"
+          if [ "$DRAFT" = true ]; then exit 0; fi
+          if [ "$CHANGES" != success ]; then exit 1; fi
+          if [ "$CODE" = false ]; then exit 0; fi
+          [ "$RESULT" = success ]

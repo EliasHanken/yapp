@@ -19,6 +19,7 @@ use crate::icons::{Icon, icon};
 use crate::shell::Shell;
 use crate::theme::Theme;
 use crate::ui::menu::{self, Menu, MenuEvent, MenuItem};
+use crate::ui::tooltip::Tooltip;
 
 /// Which page of the menu shows.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -240,11 +241,12 @@ impl Shell {
         cx.notify();
     }
 
-    /// Send (labelled `label`: Run for a command), and the chevron beside it that opens
-    /// the menu.
+    /// Send (labelled `label`: Run for a command; its arrow alone without `in_words`),
+    /// and the chevron beside it that opens the menu.
     pub(crate) fn render_send_split(
         &self,
         label: &'static str,
+        in_words: bool,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let t = self.theme;
@@ -255,13 +257,14 @@ impl Shell {
             .flex()
             .items_center()
             .child(
-                crate::composer::send_button(label, &t)
+                crate::composer::send_button(label, in_words, &t)
                     .rounded_r(px(0.0))
                     .on_click(cx.listener(|this, _, window, cx| this.submit(window, cx))),
             )
             .child(
                 div()
                     .id("send-options")
+                    .debug_selector(|| "send-options".into())
                     .role(Role::Button)
                     .aria_label("Send later or silently")
                     .map(crate::ui::focus::reachable)
@@ -285,8 +288,13 @@ impl Shell {
             .into_any_element()
     }
 
-    /// "Scheduled (n)", while you have scheduled messages: opens their list.
-    pub(crate) fn render_scheduled_pill(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+    /// "Scheduled (n)", while you have scheduled messages: opens their list. Without
+    /// `in_words` it's the icon and how many, and the tooltip says it.
+    pub(crate) fn render_scheduled_pill(
+        &self,
+        in_words: bool,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
         let scheduled = self.client.scheduled();
         if scheduled.is_empty() {
             return None;
@@ -317,7 +325,12 @@ impl Shell {
                 .text_color(color)
                 .hover(|s| s.bg(c.hover).text_color(c.text))
                 .child(icon(glyph, 12.0, color))
-                .child(label)
+                .map(|d| match in_words {
+                    true => d.child(label),
+                    false => d
+                        .child(scheduled.len().to_string())
+                        .tooltip(Tooltip::builder(label, t)),
+                })
                 .on_click(cx.listener(|this, click, window, cx| {
                     this.toggle_send_menu(SendPage::Scheduled, Some(click), window, cx)
                 }))

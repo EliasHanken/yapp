@@ -8,12 +8,17 @@ use gpui::{
     prelude::FluentBuilder as _, px,
 };
 use yapp_client_core::Appearance;
+use yapp_domain::Tone;
 
 use super::{SettingsPanel, choice_card, helper_text, preview_frame};
 use crate::appearance;
 use crate::errors;
+use crate::segmented::{segment, segmented};
+use crate::settings::find::Findable as _;
 use crate::theme::Theme;
+use crate::tone;
 use crate::ui::focus::reachable;
+use crate::ui::problem::problem;
 use crate::ui::section_label::section_label;
 
 /// What each choice is called here, and what it does.
@@ -165,6 +170,49 @@ impl SettingsPanel {
         }));
     }
 
+    /// Choose how lively YAPP is for you on this device; `None` goes by the workspace.
+    fn choose_tone(&mut self, tone: Option<Tone>, cx: &mut Context<Self>) {
+        let client = self.client.clone();
+        let job = self
+            .rt
+            .spawn(async move { client.set_own_tone(tone).await });
+        self._tasks.push(cx.spawn(async move |this, cx| {
+            let done = job.await;
+            let _ = this.update(cx, |this, cx| {
+                this.appearance_result = match done {
+                    Ok(Ok(())) => None,
+                    Ok(Err(e)) => Some(errors::user_message(&e, "this device")),
+                    Err(e) => Some(format!("Couldn't save that: {e}")),
+                };
+                // The messages behind this follow too.
+                cx.refresh_windows();
+            });
+        }));
+    }
+
+    fn render_own_tone(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let t = self.theme;
+        let own = self.client.own_tone();
+        let by_place = segment("own-tone-by-place", "By workspace", own.is_none(), &t)
+            .on_click(cx.listener(|this, _, _, cx| this.choose_tone(None, cx)));
+        let choices = tone::segments("own-tone-choice", own, &t).map(|(tone, segment)| {
+            segment.on_click(cx.listener(move |this, _, _, cx| this.choose_tone(Some(tone), cx)))
+        });
+        let says = match own {
+            Some(tone) => tone::words(tone).1,
+            None => "Each workspace has its own, and conversations are Mixed.",
+        };
+        choice_card(&t)
+            .findable("Tone")
+            .child(section_label("Tone", &t))
+            .child(
+                segmented("own-tone", "Tone", &t)
+                    .child(by_place)
+                    .children(choices),
+            )
+            .child(helper_text(format!("{says} Kept on this device only."), &t))
+    }
+
     pub(super) fn render_appearance(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let t = self.theme;
         let c = t.colors;
@@ -207,6 +255,7 @@ impl SettingsPanel {
             .child(preview(&t))
             .child(
                 choice_card(&t)
+                    .findable("Theme")
                     .child(section_label("Theme", &t))
                     .child(
                         div()
@@ -222,12 +271,12 @@ impl SettingsPanel {
                         &t,
                     )),
             )
-            .children(self.appearance_result.clone().map(|e| {
-                div()
-                    .text_size(px(t.size.small))
-                    .text_color(c.danger)
-                    .child(e)
-            }))
+            .child(self.render_own_tone(cx))
+            .children(
+                self.appearance_result
+                    .clone()
+                    .map(|e| problem(e, &t).text_size(px(t.size.small))),
+            )
     }
 }
 

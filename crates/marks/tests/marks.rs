@@ -10,7 +10,10 @@ fn time_since_process_start_is_plausible_and_monotonic() {
     let a = yapp_marks::since_process_start();
     std::thread::sleep(Duration::from_millis(20));
     let b = yapp_marks::since_process_start();
-    assert!(a > Duration::ZERO && a < Duration::from_secs(600), "{a:?}");
+    // Counting from the first call may come out as zero: the clock has coarse steps.
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    assert!(a > Duration::ZERO, "{a:?}");
+    assert!(a < Duration::from_secs(600), "{a:?}");
     assert!(b >= a + Duration::from_millis(15), "{a:?} then {b:?}");
     #[cfg(any(target_os = "macos", target_os = "linux"))]
     assert!(

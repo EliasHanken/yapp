@@ -1,25 +1,24 @@
-# Running YAPP locally
+# Running YAPP locally: every option
 
-To run a server for other people, see [self-hosting.md](self-hosting.md).
+**New here? Start with [development.md](development.md)**: what to install on macOS, Windows
+and Linux, and the short way to an open app. This page is the reference. To run a server for
+other people, see [self-hosting.md](self-hosting.md).
 
-This is a development setup: the server binds to loopback and speaks plain HTTP and
-WebSocket. Don't expose it on a network; self-hosting.md covers TLS.
+This is a development setup: the server listens on your computer only and speaks plain HTTP
+and WebSocket. Don't open it to a network; self-hosting.md covers TLS. The commands are for a
+bash shell; on Windows that's Git Bash.
 
-## Prerequisites
+## What it needs
 
-- Rust: the version pinned in `rust-toolchain.toml` (rustup installs it automatically).
+- Rust, at the version in `rust-toolchain.toml` (rustup installs it by itself).
 - Docker, for the development PostgreSQL.
-- `curl` and `jq` for the smoke test and the demo script.
-- `cargo-deny` for `scripts/check.sh` (`cargo install cargo-deny`).
-- libwebrtc, for voice audio (`crates/media-livekit`, linked into the desktop app):
-  `scripts/libwebrtc.sh` downloads LiveKit's prebuilt copy for your machine once (about
-  270 MB on a Mac, 1.1 GB unpacked into `.libwebrtc/`), checks its SHA-256 and unpacks it
-  where cargo looks (`.cargo/config.toml`). `scripts/check.sh` and `scripts/dev-app.sh`
-  run it for you; a plain `cargo build` without it fails and says to run it.
-  - Linux also needs clang 21 or newer as `CXX` (`CXX=clang++-21`) and the glib, X11, DRM
-    and GBM headers; `.github/workflows/ci.yml` lists the packages.
-  - Windows builds use the static C runtime (`+crt-static` in `.cargo/config.toml`),
-    which libwebrtc requires.
+- libwebrtc, for voice: `scripts/libwebrtc.sh` downloads LiveKit's prebuilt copy for your
+  machine once (about 270 MB on a Mac, 1.1 GB unpacked into `.libwebrtc/`), checks its
+  SHA-256 and unpacks it where cargo looks (`.cargo/config.toml`). `scripts/check.sh` and
+  `scripts/dev-app.sh` run it for you; a plain `cargo build` without it stops and says so.
+- `curl` and `jq` for the smoke test and the demo script; `cargo-deny` and `python3` for
+  `scripts/check.sh`.
+- The compilers and libraries of each system: [development.md](development.md#1-install-the-tools).
 
 ## Database
 
@@ -73,22 +72,22 @@ cargo run --release -p yapp-gpui
 It shows a sign-in screen (server, username, password) until you sign in, then keeps
 the session in the OS keychain and opens straight into the chat on later launches.
 **Have an invite? Create an account** switches to registration: paste the invite link
-(it fills in the server) and choose a username, display name and password.
-**Sign out** (bottom of the channel list) revokes the session and deletes this device's
-data. Click your name, or press ⌘, (Ctrl+, elsewhere), for the account panel: change your
-password (signs out your other devices) and see or sign out the devices signed in to
-your account. Instance admins also get **Invites** there: **Copy a new invite link** puts a
-link on the clipboard that works once, for 7 days, and joins the workspace open in the
-chat; open invites are listed with a **Revoke** button. A device whose session is revoked elsewhere (signed out from another device, or
-the password changed) does the same and returns to sign-in.
+(it fills in the server), press **Continue**, then say what to call you and choose a
+password. Your username is made from the name; **Change** beside it picks another.
+Signing out revokes the session and deletes this device's data. A device whose session is
+revoked elsewhere does the same and returns to sign-in. **Settings** open with ⌘, (Ctrl+,
+elsewhere) and have a search box; ⌘K finds channels, people and actions.
 
 - `YAPP_SERVER` and `YAPP_DATA_DIR`: as for the CLI below.
 - `YAPP_TOKEN_STORE=file`: keep the session in a user-only file instead of the keychain.
 - `YAPP_SOUNDS=off`: play no sounds (rings, joins, mute); handy on a machine that may be on a call.
 - `YAPP_DISPLAY=<n>`: open the window centered on display `n` (1 is the first in the system's list; the app logs them at start with `RUST_LOG=yapp_gpui=info`). Handy for keeping a test window on a spare screen.
+- `YAPP_TEST_MICROPHONE=1` (debug builds only): voice messages record generated sound and play into nothing, so neither your microphone nor your speakers are opened. `silent` gives only silence, `unplug` stops after three seconds, `none` has no microphone, `stuck` has one that opens and gives nothing, `hangs` one that takes 20 seconds to open. `asks` behaves as on a Mac that never asked about the microphone, and is told yes after ten seconds; `denied` as one that was told no.
 - On macOS, `scripts/dev-app.sh` wraps the debug build as `target/debug/YAPP Dev.app` (bundle id `dev.yapp.desktop.dev`), so accessibility and screen-capture tools can find it; run its `Contents/MacOS/yapp-gpui` with the same variables.
   Useful while developing: macOS asks for keychain permission again after each rebuild,
   because the binary's signature changes.
+- `YAPP_TEST_CAMERA=1` (debug builds only): a drawn camera (moving bars) in place of this machine's, and calls open no microphone or speakers: you send silence and hear nothing. `unplug` goes away after ten seconds, `denied` has no permission, `in-use` is held by another app, `slow` takes four seconds to close.
+- `YAPP_TEST_SCREEN=1` (debug builds only): never the real screen, and macOS isn't asked for permission. Quick capture (⌘K › "Send part of your screen", macOS) gets drawn pictures of the displays. Sharing in a call offers two drawn displays and a drawn window in the app's own list, on every system: 2560 × 1440 at 60 frames a second (sent at 1080p), an upright 1080 × 1920 and a 960 × 640 window at 30. Each shows its number, a running clock, the frame's number, and lines, stripes and a circle to judge sharpness and scaling by. `denied` behaves as if the permission had been refused and `fails` as if no picture came. Set `YAPP_TEST_CAMERA=1` too for a call that opens no device at all.
 - `YAPP_FIXTURE=<cache.sqlite3>`: open a fixture with no network (benchmarks).
 
 ## Voice audio
@@ -134,7 +133,7 @@ build on the efficiency cores: `taskpolicy -c background target/release/yapp-gpu
 ## CLI client
 
 `yapp-cli` is a headless client built on the same `yapp-client-core` sync engine and
-SQLite cache that the desktop prototypes use.
+SQLite cache that the desktop app uses.
 
 ```sh
 alias yc='cargo run -q -p yapp-cli --'
@@ -144,6 +143,9 @@ yc channels
 yc send "Dev Collective/general" "hello from the CLI"
 yc tail "Dev Collective/general"                   # live; Ctrl-C to stop
 yc history "Dev Collective/general" --json --all
+yc inbox                                           # Activity: all that needs you
+yc inbox done <id> …                               # finish rows by the ids it prints
+yc inbox back <message id> …                       # put mentions and replies back
 yc logout                                          # revokes the session, deletes local data
 ```
 
@@ -162,6 +164,9 @@ Global options:
 - `1` if the server rejects it;
 - `2` if it is still queued when `--wait-s` runs out. A queued message is delivered the
   next time this account runs.
+
+`inbox` works offline too: it shows what was there last, and `done` and `back` exit with
+`2` when what they changed is saved but not sent yet. `inbox --json` is for scripts.
 
 ## Two-client demo
 
@@ -198,5 +203,7 @@ original message (HTTP 200 instead of 201) and does not create a duplicate.
 scripts/check.sh   # fmt, clippy -D warnings, cargo deny, all tests (needs the database)
 ```
 
-Windows and Linux runs will use `scripts/xplat/` (planned in M0 Task 16; not written yet). There is no hosted CI
-(see `docs/roadmap.md`).
+CI runs the same on Linux and Windows for each pull request that's ready for review
+(`.github/workflows/ci.yml`); macOS is checked on our own machines. `scripts/xplat/` measures
+the app on a real computer and lists the checks a person has to do by hand
+([README](../scripts/xplat/README.md)).

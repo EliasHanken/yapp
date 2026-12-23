@@ -15,7 +15,7 @@ cd "$(dirname "$0")/.."
 [[ "$(uname)" == Darwin ]] || { echo "dev-app.sh is for macOS" >&2; exit 1; }
 if [[ "${1:-}" != --no-build ]]; then
   scripts/libwebrtc.sh >/dev/null  # the checked libwebrtc voice links against
-  cargo build -q -p yapp-gpui
+  cargo build -q -p yapp-gpui -p yapp-term
 fi
 
 app="target/debug/YAPP Dev.app"
@@ -24,6 +24,10 @@ mkdir -p "$app/Contents/MacOS"
 # would make macOS resolve the binary outside the bundle).
 cp -c target/debug/yapp-gpui "$app/Contents/MacOS/yapp-gpui" 2>/dev/null \
   || cp target/debug/yapp-gpui "$app/Contents/MacOS/yapp-gpui"
+# Beside it, as in the release: what shares a terminal in a call.
+if [ -f target/debug/yapp-term ]; then
+  cp target/debug/yapp-term "$app/Contents/MacOS/yapp-term"
+fi
 cat > "$app/Contents/Info.plist" <<'PLIST'
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -36,6 +40,7 @@ cat > "$app/Contents/Info.plist" <<'PLIST'
   <key>CFBundleVersion</key><string>0</string>
   <key>NSHighResolutionCapable</key><true/>
   <key>NSMicrophoneUsageDescription</key><string>YAPP sends your voice to the people in your voice channel.</string>
+  <key>NSCameraUsageDescription</key><string>YAPP uses your camera only when you turn it on, to show you to the people in your call.</string>
 </dict>
 </plist>
 PLIST

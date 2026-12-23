@@ -22,6 +22,7 @@ use crate::api::Page;
 use crate::client::{ClientEvent, ClientHandle};
 use crate::engine::Shared;
 use crate::error::{ClientError, Result};
+use crate::fetching::fetch_until_held;
 
 /// Your message requests as last heard, newest first.
 #[derive(Default)]
@@ -34,6 +35,10 @@ pub(crate) struct DmRequests {
 impl DmRequests {
     fn lock(&self) -> std::sync::MutexGuard<'_, Vec<DmRequestDto>> {
         self.list.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    pub(crate) fn list(&self) -> Vec<DmRequestDto> {
+        self.lock().clone()
     }
 
     /// Hold `list`; returns whether it changed.
@@ -72,21 +77,13 @@ pub(crate) fn connected(sh: &std::sync::Arc<Shared>, has: bool) {
         sh.forget_dm_requests();
         return;
     }
-    let sh = sh.clone();
-    tokio::spawn(async move {
-        if let Err(e) = sh.refresh_dm_requests().await {
-            tracing::debug!(error = %e, "fetching message requests after connecting failed");
-        }
-    });
+    changed(sh);
 }
 
 /// The server said your requests changed: read them again in the background.
 pub(crate) fn changed(sh: &std::sync::Arc<Shared>) {
-    let sh = sh.clone();
-    tokio::spawn(async move {
-        if let Err(e) = sh.refresh_dm_requests().await {
-            tracing::debug!(error = %e, "fetching message requests after a change failed");
-        }
+    fetch_until_held(sh, "message requests", |sh| async move {
+        sh.refresh_dm_requests().await
     });
 }
 
@@ -109,7 +106,7 @@ impl ClientHandle {
     /// Your message requests, the newest message first: conversations waiting on you
     /// that have something in them. Empty on a server without them.
     pub fn dm_requests(&self) -> Vec<DmRequestDto> {
-        self.shared.dm_requests.lock().clone()
+        self.shared.dm_requests.list()
     }
 
     /// Who can message you, from the server.

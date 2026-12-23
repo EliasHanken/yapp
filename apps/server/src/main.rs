@@ -7,7 +7,9 @@ use std::path::PathBuf;
 use anyhow::Context as _;
 use clap::{Parser, Subcommand, ValueEnum};
 use yapp_domain::Username;
+use yapp_official_bots::OfficialBot;
 use yapp_server::apps::developers::AppRegistration;
+use yapp_server::apps::official::OfficialBots;
 use yapp_server::client_addr::{PerAddressIpv6, TrustedProxies};
 use yapp_server::seed::{self, SeedOutcome};
 use yapp_server::{config, db, invites};
@@ -97,6 +99,13 @@ enum Command {
         /// app is connected to, which is `127.0.0.1` behind a proxy on the same machine.
         #[arg(long, env = "YAPP_PUBLIC_ORIGIN")]
         public_origin: Option<String>,
+        /// The domain passkeys belong to, such as `example.org`: the name in
+        /// --public-origin, or a parent of it. Choose it once: a passkey works only with
+        /// the domain it was made for, so changing this later ends everyone's. Without
+        /// it, or with one that doesn't fit (an error in the log), this server has no
+        /// passkeys.
+        #[arg(long, env = "YAPP_PASSKEY_DOMAIN")]
+        passkey_domain: Option<String>,
         /// Where the invite page sends people to download the app, such as the releases
         /// page; the page adds `#macos`, `#windows` or `#linux`. Without it, the page has
         /// no download links.
@@ -109,8 +118,19 @@ enum Command {
         dev_webhooks: bool,
         /// Switch incoming webhooks off: every webhook URL answers 503 until the server
         /// starts without it. Managing them still works (the kill switch).
-        #[arg(long, env = "YAPP_NO_INCOMING_WEBHOOKS")]
+        #[arg(long, env = "YAPP_NO_INCOMING_WEBHOOKS", value_parser = clap::builder::FalseyValueParser::new())]
         no_incoming_webhooks: bool,
+        /// Never ask GitHub about anything: links to pull requests, issues and workflow
+        /// runs stay links. Without this, a public one linked in a workspace's channel
+        /// shows a card with its title and state, which this server asks
+        /// api.github.com for (each workspace has its own switch too). In the
+        /// environment, `1`, `true`, `yes` or `on`.
+        #[arg(long, env = "YAPP_NO_LINK_CARDS", value_parser = clap::builder::FalseyValueParser::new())]
+        no_link_cards: bool,
+        /// Development only: ask a stand-in for GitHub's API on this machine
+        /// (scripts/github-stand-in.py, `http://127.0.0.1:<port>`) instead of api.github.com.
+        #[arg(long, env = "YAPP_DEV_GITHUB_API", conflicts_with = "no_link_cards")]
+        dev_github_api: Option<String>,
         /// Switch on personal AI tokens and the read-only MCP server (ADR-0020): members
         /// of workspaces whose owner or admins turn AI tools on may let their own AI
         /// tool read what they can read there. Off by default. Off again, every token
@@ -155,6 +175,24 @@ enum Command {
             default_value = "everyone"
         )]
         app_registration: AppRegistrationArg,
+        /// Where to write the key that lets YAPP's own bots' process (`yapp-server bots`)
+        /// in: made at each start, for the two processes alone. Its folder must exist,
+        /// and only this server's user may write there (docs/self-hosting.md). Without
+        /// it, this server has no official bots.
+        #[arg(long, env = "YAPP_BOTS_KEY_FILE")]
+        bots_key_file: Option<PathBuf>,
+        /// Switch YAPP's own bots off: nobody can add one, and those added stop answering
+        /// until the server starts without this. In the environment, `1`, `true`, `yes`
+        /// or `on`.
+        #[arg(long, env = "YAPP_NO_OFFICIAL_BOTS", value_parser = clap::builder::FalseyValueParser::new())]
+        no_official_bots: bool,
+    },
+    /// Run YAPP's own bots beside the server on this machine, as a process of their own.
+    /// They need no database, only the key the server writes at each start.
+    Bots {
+        /// The key file: the server's own --bots-key-file.
+        #[arg(long, env = "YAPP_BOTS_KEY_FILE")]
+        bots_key_file: PathBuf,
     },
     /// Insert development data (applies migrations first).
     Seed {
@@ -254,6 +292,10 @@ enum AdminCommand {
     /// Turn two-step sign-in off for someone who lost both their authenticator and
     /// their recovery codes. Check it's really them first: this is a way into the account.
     TwoFactorOff { username: String },
+    /// Remove every passkey of someone who lost the device they're on. They sign in with
+    /// their password. Devices already signed in stay so, with a passkey too: Settings ›
+    /// Devices in the app signs them out.
+    PasskeysOff { username: String },
     /// Create an invite and print its link.
     Invite {
         /// Workspace that people who use the invite join: its id, or its name if no
@@ -279,13 +321,48 @@ enum AdminCommand {
 fn init_tracing() {
     use tracing_subscriber::EnvFilter;
     let filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info"));
+    // At `trace` the WebSocket library logs the bots' requests, their tokens included.
+    let quiet = ["tungstenite=info", "tokio_tungstenite=info"];
+    let filter = quiet
+        .into_iter()
+        .filter_map(|d| d.parse().ok())
+        .fold(filter, EnvFilter::add_directive);
     tracing_subscriber::fmt().with_env_filter(filter).init();
 }
 
-#[tokio::main]
-async fn main() -> anyhow::Result<()> {
+/// The official bots this program carries.
+fn official_bots() -> &'static [OfficialBot] {
+    // Only a build for tests or for measuring: a release has no such feature on.
+    #[cfg(feature = "testing")]
+    return &[yapp_official_bots::probe::PROBE];
+    #[cfg(not(feature = "testing"))]
+    yapp_official_bots::SHIPPED
+}
+
+fn main() -> anyhow::Result<()> {
     init_tracing();
     let cli = Cli::parse();
+    if let Command::Bots { bots_key_file } = &cli.command {
+        // One thread: a few idle connections, in as little memory as they can take.
+        let options = yapp_official_bots::Options::default();
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()?
+            .block_on(yapp_official_bots::run(
+                official_bots(),
+                bots_key_file,
+                options,
+            ));
+        return Ok(());
+    }
+    tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()?
+        .block_on(run(cli))
+}
+
+/// Everything but the bots' process: it all needs the database.
+async fn run(cli: Cli) -> anyhow::Result<()> {
     let url = cli
         .database_url
         .context("DATABASE_URL is not set (see docs/running.md)")?;
@@ -307,9 +384,12 @@ async fn main() -> anyhow::Result<()> {
             trusted_proxies,
             per_address_ipv6,
             public_origin,
+            passkey_domain,
             downloads_url,
             dev_webhooks,
             no_incoming_webhooks,
+            no_link_cards,
+            dev_github_api,
             mcp,
             workspace_sign_up,
             max_sign_ups_per_hour,
@@ -317,6 +397,8 @@ async fn main() -> anyhow::Result<()> {
             max_crash_reports_per_hour,
             max_crash_reports_per_day,
             app_registration,
+            bots_key_file,
+            no_official_bots,
         } => {
             if mcp {
                 tracing::info!("AI tools are on: workspaces may let members' AI tools read");
@@ -338,6 +420,10 @@ async fn main() -> anyhow::Result<()> {
                 Some(origin) => tracing::info!(%origin, "invite links name this address"),
                 None => {}
             }
+            let passkeys = yapp_server::passkeys::Site::from_settings(
+                passkey_domain.as_deref(),
+                public_origin.as_deref(),
+            );
             let trusted_proxies = TrustedProxies::parse(&trusted_proxies)
                 .context("--trusted-proxy / YAPP_TRUSTED_PROXIES")?;
             let per_address_ipv6 = PerAddressIpv6::parse(&per_address_ipv6)
@@ -382,6 +468,11 @@ async fn main() -> anyhow::Result<()> {
             .map(yapp_server::gifs::klipy::Klipy::new)
             .transpose()?
             .map(|k| std::sync::Arc::new(k) as std::sync::Arc<dyn yapp_server::app::GifProvider>);
+            let link_cards = config::link_cards_config(no_link_cards, dev_github_api.as_deref())
+                .context("--dev-github-api")?
+                .map(yapp_server::link_cards::LinkCards::new)
+                .transpose()?
+                .map(std::sync::Arc::new);
             let tls = match (tls_cert, tls_key) {
                 (Some(cert), Some(key)) => Some(yapp_server::tls::ServerTls::load(&cert, &key)?),
                 _ => None,
@@ -413,9 +504,11 @@ async fn main() -> anyhow::Result<()> {
                 },
                 media,
                 gifs,
+                link_cards,
                 trusted_proxies,
                 per_address_ipv6,
                 public_origin,
+                passkeys,
                 downloads_url,
                 workspace_sign_up,
                 workspace_sign_ups_per_hour: max_sign_ups_per_hour,
@@ -432,11 +525,17 @@ async fn main() -> anyhow::Result<()> {
                 two_factor_key,
                 incoming_webhooks: !no_incoming_webhooks,
                 app_registration: app_registration.into(),
+                official_bots: OfficialBots {
+                    on: !no_official_bots,
+                    key_file: bots_key_file,
+                    carried: OfficialBots::carrying(official_bots().iter().map(|b| b.manifest))?,
+                },
                 mcp,
                 ..Default::default()
             };
             yapp_server::app::serve(pool, bind, config, tls).await
         }
+        Command::Bots { .. } => unreachable!("main runs it"),
         Command::Seed {
             profile,
             users,
@@ -621,6 +720,24 @@ async fn main() -> anyhow::Result<()> {
             Ok(())
         }
         Command::Admin {
+            command: AdminCommand::PasskeysOff { username },
+        } => {
+            let username = Username::parse(&username)?;
+            let pool = db::connect(&url, 2).await?;
+            db::MIGRATOR.run(&pool).await?;
+            match yapp_server::passkeys::remove_all_by_operator(&pool, &username).await? {
+                None => anyhow::bail!("no user {}", username.as_str()),
+                Some((id, removed)) => {
+                    println!("removed {removed} passkeys of {} ({id})", username.as_str());
+                    println!(
+                        "devices already signed in stay signed in: they can sign them out in \
+                         Settings › Devices"
+                    );
+                }
+            }
+            Ok(())
+        }
+        Command::Admin {
             command: AdminCommand::CreateUser { username, admin },
         } => {
             let username = Username::parse(&username)?;
@@ -637,5 +754,33 @@ async fn main() -> anyhow::Result<()> {
             println!("created user {}{role} ({id})", username.as_str());
             Ok(())
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use clap::{ArgAction, Command, CommandFactory};
+
+    use super::Cli;
+
+    /// Every switch that can be set in the environment takes `1`, as the documents say.
+    #[test]
+    fn a_switch_in_the_environment_takes_1() {
+        fn check(command: &Command, seen: &mut usize) {
+            for arg in command.get_arguments() {
+                if arg.get_env().is_none() || !matches!(arg.get_action(), ArgAction::SetTrue) {
+                    continue;
+                }
+                let mut values = arg.get_value_parser().possible_values().unwrap();
+                assert!(values.any(|v| v.matches("1", false)), "{}", arg.get_id());
+                *seen += 1;
+            }
+            for c in command.get_subcommands() {
+                check(c, seen);
+            }
+        }
+        let mut seen = 0;
+        check(&Cli::command(), &mut seen);
+        assert!(seen > 0);
     }
 }

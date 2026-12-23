@@ -8,7 +8,7 @@
 # The expected SHA-256 comes from you, copied from the CI run's summary, not from the
 # same place as the download: a file swapped on the release page fails the check.
 #
-# Order: download, check, unpack as root's, back up, switch, restart, check /healthz. Migrations only go
+# Order: download, check, unpack as root's, back up, switch (binary and unit), restart, check /healthz. Migrations only go
 # forward, so if the new release fails after migrating, rolling back means restoring the
 # backup taken here (README, "Rollback"). The previous release stays in
 # /opt/yapp/releases for box/rollback.sh.
@@ -103,7 +103,11 @@ elif [ "$tables" != 0 ]; then
         -exec rm -rf -- {} +
 fi
 
+# shellcheck source=unit.sh
+. "$(dirname "$0")/unit.sh"
 echo "==> switch to $tag"
+install_server_unit "$dest"
+install_bots_unit "$dest"
 [ -n "$current" ] && [ "$current" != "$dest" ] && ln -sfn "$current" /opt/yapp/previous
 ln -sfn "$dest" /opt/yapp/current
 ln -sfn /opt/yapp/current/yapp-server /usr/local/bin/yapp-server

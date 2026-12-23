@@ -1,13 +1,18 @@
 //! What goes in an export: read from the database as of now, for one person, and
-//! nothing they couldn't read in the app now. Every query here is the owner's own:
-//! their account row, their messages in channels they can read (the same
-//! `readable_predicate` as everywhere), both sides only of their own conversations,
-//! and lists the app already shows them. No column holding a secret is ever selected:
-//! not the password hash, session, bot or AI tokens, recovery codes or app secrets.
+//! nothing they couldn't read in the app now. Messages and files, which may be many, are
+//! read a few at a time and written as they come; the rest are short lists.
+//!
+//! Every query here is the owner's own: their account row, their messages in channels
+//! they can read (the same `readable_predicate` as everywhere), both sides only of their
+//! own conversations, and lists the app already shows them. No column holding a secret
+//! is ever selected: not the password hash, session, bot or AI tokens, recovery codes or
+//! app secrets.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::HashMap;
 use std::fmt::Write as _;
 
+use futures_util::TryStreamExt as _;
+use futures_util::stream::BoxStream;
 use serde::Serialize;
 use serde_json::{Value, json};
 use sqlx::PgPool;
@@ -16,7 +21,10 @@ use uuid::Uuid;
 use yapp_domain::{ChannelId, MessageId, UserId};
 use yapp_protocol::http::{MessageDto, UserDto};
 
+use super::files::StoredFile;
 use super::names::{Names, part};
+use super::zipfile::ExportZip;
+use crate::app::AppState;
 use crate::authz::readable_predicate;
 use crate::error::AppError;
 use crate::features::ClientFeatures;
@@ -24,42 +32,6 @@ use crate::messaging::{MessageRow, select_messages};
 
 /// Every JSON file says what it is.
 pub(super) const FORMAT: &str = "yapp-export-1";
-
-/// What one export holds, ready to be written.
-pub(super) struct Plan {
-    pub made_at: OffsetDateTime,
-    /// JSON and Markdown files, by name.
-    pub texts: Vec<(String, Vec<u8>)>,
-    /// Stored files, in the order written; those past the cap are only listed.
-    pub files: Vec<FileEntry>,
-}
-
-/// One stored file the export names.
-pub(super) struct FileEntry {
-    /// Its object's key, if it's to be copied in.
-    pub key: Option<String>,
-    pub listed: FileListing,
-}
-
-/// A stored file as `files.json` lists it.
-#[derive(Serialize)]
-pub(super) struct FileListing {
-    pub id: Uuid,
-    pub kind: &'static str,
-    pub name: String,
-    pub size: u64,
-    pub content_type: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub message_id: Option<MessageId>,
-    /// Where it is in the zip; none when left out.
-    pub path: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub left_out: Option<&'static str>,
-}
-
-/// Why a file isn't in the zip.
-pub(super) const OVER_CAP: &str = "over the export's limit for files";
-pub(super) const MISSING: &str = "missing on the server";
 
 /// Everything a person's app may be sent, for the lists it shows.
 fn every_feature() -> ClientFeatures {
@@ -70,32 +42,94 @@ fn every_feature() -> ClientFeatures {
     }
 }
 
-/// Read what `user`'s export holds. `files_cap` bounds the bytes of stored files.
-pub(super) async fn plan(pool: &PgPool, user: UserId, files_cap: u64) -> Result<Plan, AppError> {
-    let made_at = OffsetDateTime::now_utc();
-    let mut names = Names::default();
-    let mut texts = Vec::new();
-    let mut files = Files::new(files_cap);
+/// Messages read and written at a time.
+const BATCH: usize = 100;
 
-    let account = account(pool, user, &mut files).await?;
-    texts.push(json_file("account.json", made_at, "account", account)?);
+/// Build `user`'s export as `id`. Its zip's size in bytes; nothing is left behind on
+/// failure.
+pub(super) async fn build(state: &AppState, id: Uuid, user: UserId) -> Result<u64, AppError> {
+    let pool = &state.pool;
+    let config = &state.config.exports;
+    // By the database's clock, as messages' times are.
+    let made_at = sqlx::query_scalar("SELECT now()").fetch_one(pool).await?;
+    let objects = state.objects.clone();
+    let mut zip = ExportZip::create(&config.dir, id, made_at, objects, config.files_cap)
+        .await
+        .map_err(internal)?;
 
-    let conversations = conversations(pool, user).await?;
+    let account = account(pool, user, &mut zip).await?;
+    json_file(&mut zip, made_at, "account", account).await?;
+
+    let conversations = conversations(pool, user, made_at).await?;
+    write_markdown(pool, &mut zip, user, made_at, &conversations).await?;
+    write_messages(pool, &mut zip, user, made_at, &conversations).await?;
     for conversation in &conversations {
-        for m in conversation.messages.iter().filter(|m| m.author.id == user) {
-            for a in &m.attachments {
-                files.push(
-                    a.id.as_uuid(),
-                    "attachment",
-                    &a.name,
-                    a.size,
-                    &a.content_type,
-                    Some(m.id),
-                );
-            }
-        }
+        add_attachments(pool, &mut zip, user, made_at, conversation.id).await?;
     }
-    for conversation in &conversations {
+    for sticker in stickers(pool, user).await? {
+        zip.add_file(sticker).await.map_err(internal)?;
+    }
+
+    let saved = crate::saved::list(pool, user, every_feature()).await?;
+    json_file(&mut zip, made_at, "saved", saved).await?;
+    let scheduled = crate::scheduled::list(pool, user).await?;
+    json_file(&mut zip, made_at, "scheduled", scheduled).await?;
+    let reminders = crate::reminders::list(pool, user, every_feature()).await?;
+    json_file(&mut zip, made_at, "reminders", reminders).await?;
+    let inbox = crate::inbox::for_export(pool, user).await?;
+    json_file(&mut zip, made_at, "inbox", inbox).await?;
+    let apps = apps(pool, user).await?;
+    json_file(&mut zip, made_at, "apps", apps).await?;
+    let ai_tokens = crate::ai_tokens::for_export(pool, user).await?;
+    json_file(&mut zip, made_at, "ai_tokens", ai_tokens).await?;
+    let passkeys = crate::passkeys::for_export(pool, user).await?;
+    json_file(&mut zip, made_at, "passkeys", passkeys).await?;
+    zip.finish().await.map_err(internal)
+}
+
+fn internal(e: impl Into<anyhow::Error>) -> AppError {
+    AppError::Internal(e.into())
+}
+
+pub(super) fn rfc3339(t: OffsetDateTime) -> String {
+    t.format(&time::format_description::well_known::Rfc3339)
+        .unwrap_or_default()
+}
+
+/// Write `<key>.json`: what it is, and `value` as `key`.
+async fn json_file(
+    zip: &mut ExportZip,
+    made_at: OffsetDateTime,
+    key: &str,
+    value: impl Serialize,
+) -> Result<(), AppError> {
+    let value = serde_json::to_value(value).map_err(internal)?;
+    let doc = json!({ "format": FORMAT, "made_at": rfc3339(made_at), key: value });
+    let mut bytes = serde_json::to_vec_pretty(&doc).map_err(internal)?;
+    bytes.push(b'\n');
+    zip.start(format!("{key}.json")).await.map_err(internal)?;
+    zip.write(bytes).await.map_err(internal)
+}
+
+/// `object` as JSON, left open in a list of its own named `list`: its items and `]}`
+/// follow.
+fn with_open_list(object: impl Serialize, list: &str) -> Result<Vec<u8>, AppError> {
+    let mut json = serde_json::to_vec(&object).map_err(internal)?;
+    json.pop();
+    json.extend_from_slice(format!(",\"{list}\":[").as_bytes());
+    Ok(json)
+}
+
+/// Write one readable file per conversation.
+async fn write_markdown(
+    pool: &PgPool,
+    zip: &mut ExportZip,
+    user: UserId,
+    made_at: OffsetDateTime,
+    conversations: &[Conversation],
+) -> Result<(), AppError> {
+    let mut names = Names::default();
+    for conversation in conversations {
         let (dir, title) = match &conversation.place {
             Place::Channel {
                 workspace, name, ..
@@ -103,132 +137,99 @@ pub(super) async fn plan(pool: &PgPool, user: UserId, files_cap: u64) -> Result<
             Place::Direct { with } => ("markdown/direct".to_owned(), with_names(with)),
         };
         let name = names.claim(&dir, &title, ".md");
-        texts.push((name, markdown(conversation, user).into_bytes()));
+        zip.start(name).await.map_err(internal)?;
+        let mut text = heading(conversation);
+        let mut day = None;
+        let mut said = Said::read(pool, user, conversation.id, made_at);
+        loop {
+            let batch = said.next().await?;
+            for m in &batch {
+                markdown(&mut text, m, user, &mut day);
+            }
+            zip.write(std::mem::take(&mut text).into_bytes())
+                .await
+                .map_err(internal)?;
+            if batch.is_empty() {
+                break;
+            }
+        }
     }
-    texts.push(json_file(
-        "messages.json",
-        made_at,
-        "conversations",
-        &conversations,
-    )?);
-
-    for (id, name, content_type, size) in stickers(pool, user).await? {
-        files.push(id, "sticker", &name, size, &content_type, None);
-    }
-    let saved = crate::saved::list(pool, user, every_feature()).await?;
-    texts.push(json_file("saved.json", made_at, "saved", saved)?);
-    let scheduled = crate::scheduled::list(pool, user).await?;
-    texts.push(json_file(
-        "scheduled.json",
-        made_at,
-        "scheduled",
-        scheduled,
-    )?);
-    let reminders = crate::reminders::list(pool, user, every_feature()).await?;
-    texts.push(json_file(
-        "reminders.json",
-        made_at,
-        "reminders",
-        reminders,
-    )?);
-    texts.push(json_file(
-        "apps.json",
-        made_at,
-        "apps",
-        apps(pool, user).await?,
-    )?);
-    texts.push(json_file(
-        "ai_tokens.json",
-        made_at,
-        "ai_tokens",
-        crate::ai_tokens::for_export(pool, user).await?,
-    )?);
-
-    Ok(Plan {
-        made_at,
-        texts,
-        files: files.entries,
-    })
+    Ok(())
 }
 
-fn json_file(
-    name: &str,
+/// Write `messages.json`: every conversation and its messages, with their reactions.
+async fn write_messages(
+    pool: &PgPool,
+    zip: &mut ExportZip,
+    user: UserId,
     made_at: OffsetDateTime,
-    key: &str,
-    value: impl Serialize,
-) -> Result<(String, Vec<u8>), AppError> {
-    let value = serde_json::to_value(value).map_err(|e| AppError::Internal(e.into()))?;
-    let made_at = made_at
-        .format(&time::format_description::well_known::Rfc3339)
-        .map_err(|e| AppError::Internal(e.into()))?;
-    let doc = json!({ "format": FORMAT, "made_at": made_at, key: value });
-    let mut bytes = serde_json::to_vec_pretty(&doc).map_err(|e| AppError::Internal(e.into()))?;
-    bytes.push(b'\n');
-    Ok((name.to_owned(), bytes))
-}
-
-/// Stored files, in order, until their bytes reach the cap; the rest only listed.
-struct Files {
-    left: u64,
-    entries: Vec<FileEntry>,
-}
-
-impl Files {
-    fn new(cap: u64) -> Self {
-        Files {
-            left: cap,
-            entries: Vec::new(),
+    conversations: &[Conversation],
+) -> Result<(), AppError> {
+    zip.start("messages.json".to_owned())
+        .await
+        .map_err(internal)?;
+    let head = json!({ "format": FORMAT, "made_at": rfc3339(made_at) });
+    let mut json = with_open_list(head, "conversations")?;
+    for (i, conversation) in conversations.iter().enumerate() {
+        json.extend_from_slice(if i > 0 { b",\n" } else { b"\n" });
+        json.append(&mut with_open_list(conversation, "messages")?);
+        let mut said = Said::read(pool, user, conversation.id, made_at);
+        let mut first = true;
+        loop {
+            let mut batch = said.next().await?;
+            if batch.is_empty() {
+                break;
+            }
+            let mut conn = pool.acquire().await?;
+            crate::reactions::attach(&mut conn, user, &mut batch).await?;
+            drop(conn);
+            for m in &batch {
+                json.extend_from_slice(if first { b"\n" } else { b",\n" });
+                first = false;
+                serde_json::to_writer(&mut json, m).map_err(internal)?;
+            }
+            zip.write(std::mem::take(&mut json))
+                .await
+                .map_err(internal)?;
         }
+        json.extend_from_slice(b"\n]}");
     }
-
-    fn push(
-        &mut self,
-        id: Uuid,
-        kind: &'static str,
-        name: &str,
-        size: u64,
-        content_type: &str,
-        message_id: Option<MessageId>,
-    ) {
-        let fits = size <= self.left;
-        let dir = match kind {
-            "sticker" => "stickers",
-            "avatar" | "banner" => "profile",
-            _ => "files",
-        };
-        // The id keeps every name apart, so none needs numbering.
-        let path = match kind {
-            "avatar" | "banner" => format!("{dir}/{kind}{}", extension(content_type)),
-            _ => format!("{dir}/{id}-{}", part(name)),
-        };
-        if fits {
-            self.left -= size;
-        }
-        self.entries.push(FileEntry {
-            key: fits.then(|| id.to_string()),
-            listed: FileListing {
-                id,
-                kind,
-                name: name.to_owned(),
-                size,
-                content_type: content_type.to_owned(),
-                message_id,
-                path: fits.then_some(path),
-                left_out: (!fits).then_some(OVER_CAP),
-            },
-        });
-    }
+    json.extend_from_slice(b"\n]}\n");
+    zip.write(json).await.map_err(internal)
 }
 
-/// A file extension for a profile picture's type.
-fn extension(content_type: &str) -> &'static str {
-    match content_type {
-        "image/png" => ".png",
-        "image/jpeg" => ".jpg",
-        "image/gif" => ".gif",
-        "image/webp" => ".webp",
-        _ => ".bin",
+/// Copy in the files `user` sent in `channel`.
+async fn add_attachments(
+    pool: &PgPool,
+    zip: &mut ExportZip,
+    user: UserId,
+    made_at: OffsetDateTime,
+    channel: ChannelId,
+) -> Result<(), AppError> {
+    const SQL: &str = concat!(
+        "SELECT a.id, a.name, a.size, a.content_type, m.id FROM attachments a \
+         JOIN messages m ON m.id = a.message_id JOIN channels c ON c.id = m.channel_id \
+         WHERE m.channel_id = $3 AND m.author_id = $1 AND ",
+        exported!(),
+        " ORDER BY m.created_at, m.id, a.position"
+    );
+    let mut files = sqlx::query_as::<_, (Uuid, String, i64, String, Uuid)>(SQL)
+        .bind(user.as_uuid())
+        .bind(made_at)
+        .bind(channel.as_uuid())
+        .fetch(pool);
+    while let Some((id, name, size, content_type, message)) = files.try_next().await? {
+        let file = StoredFile {
+            id,
+            kind: "attachment",
+            name,
+            size: size.try_into().unwrap_or(0),
+            content_type,
+            message_id: Some(MessageId::from_uuid(message)),
+        };
+        zip.add_file(file).await.map_err(internal)?;
     }
+    Ok(())
 }
 
 #[derive(Serialize)]
@@ -254,6 +255,10 @@ struct Account {
     /// Their friends, the requests waiting on them, those they declined, and those they
     /// sent (as sent, with a date only).
     friends: crate::friends::Exported,
+    /// Who their calls may connect to directly (direct calls).
+    direct_connections: &'static str,
+    /// The workspaces they're in, and their own roles there (`roles.v1`).
+    workspaces: Vec<crate::roles::Held>,
 }
 
 #[derive(Serialize, sqlx::FromRow)]
@@ -266,7 +271,8 @@ struct Extras {
     colour: Option<String>,
 }
 
-async fn account(pool: &PgPool, user: UserId, files: &mut Files) -> Result<Account, AppError> {
+/// `user`'s account, their picture and banner copied into `zip`.
+async fn account(pool: &PgPool, user: UserId, zip: &mut ExportZip) -> Result<Account, AppError> {
     let (username, display_name, bio, joined_at, presence, avatar, banner): (
         String,
         String,
@@ -294,8 +300,10 @@ async fn account(pool: &PgPool, user: UserId, files: &mut Files) -> Result<Accou
     let message_requests = crate::dm_requests::exported(pool, user).await?;
     let friend_requests_from = crate::friends::requests_from(pool, user).await?.as_str();
     let friends = crate::friends::exported(pool, user).await?;
-    let avatar = picture(pool, files, avatar, "avatar").await?;
-    let banner = picture(pool, files, banner, "banner").await?;
+    let direct_connections = crate::direct_calls::connections(pool, user).await?.as_str();
+    let workspaces = crate::roles::exported(pool, user).await?;
+    let avatar = picture(pool, zip, avatar, "avatar").await?;
+    let banner = picture(pool, zip, banner, "banner").await?;
     Ok(Account {
         id: user,
         username,
@@ -310,13 +318,15 @@ async fn account(pool: &PgPool, user: UserId, files: &mut Files) -> Result<Accou
         message_requests,
         friend_requests_from,
         friends,
+        direct_connections,
+        workspaces,
     })
 }
 
-/// A profile picture, listed with the files; where it is in the zip, if it is.
+/// Copy a profile picture in; where it is in the zip, if it is.
 async fn picture(
     pool: &PgPool,
-    files: &mut Files,
+    zip: &mut ExportZip,
     id: Option<Uuid>,
     kind: &'static str,
 ) -> Result<Option<String>, AppError> {
@@ -326,24 +336,23 @@ async fn picture(
             .bind(id)
             .fetch_one(pool)
             .await?;
-    files.push(
+    let file = StoredFile {
         id,
         kind,
-        kind,
-        size.try_into().unwrap_or(0),
-        &content_type,
-        None,
-    );
-    Ok(files.entries.last().and_then(|f| f.listed.path.clone()))
+        name: kind.to_owned(),
+        size: size.try_into().unwrap_or(0),
+        content_type,
+        message_id: None,
+    };
+    zip.add_file(file).await.map_err(internal)
 }
 
-/// A channel or conversation, with the messages the export holds from it.
+/// A channel or conversation the export holds messages from.
 #[derive(Serialize)]
 struct Conversation {
     id: ChannelId,
     #[serde(flatten)]
     place: Place,
-    messages: Vec<MessageDto>,
 }
 
 #[derive(Serialize)]
@@ -380,43 +389,73 @@ fn with_names(with: &[UserDto]) -> String {
 /// conversation).
 type ChannelRow = (Uuid, String, String, Option<Uuid>, Option<String>);
 
-/// `user`'s messages in channels they can read now, and both sides of their
-/// conversations; not deleted ones, nor calls' records.
-async fn conversations(pool: &PgPool, user: UserId) -> Result<Vec<Conversation>, AppError> {
+/// Which messages `m` in channels `c` the export of `$1`, made at `$2`, holds: theirs in
+/// channels they can read now, and both sides of their conversations; not deleted ones,
+/// nor calls' records.
+macro_rules! exported {
+    () => {
+        concat!(
+            "(m.author_id = $1 OR c.kind = 'direct') AND m.deleted_at IS NULL \
+             AND m.call IS NULL AND m.created_at <= $2 AND ",
+            readable_predicate!("$1")
+        )
+    };
+}
+use exported;
+
+/// The messages the export holds from one conversation, oldest first, read [`BATCH`] at
+/// a time.
+struct Said<'a> {
+    rows: BoxStream<'a, Result<MessageRow, sqlx::Error>>,
+}
+
+impl<'a> Said<'a> {
+    fn read(pool: &'a PgPool, user: UserId, channel: ChannelId, made_at: OffsetDateTime) -> Self {
+        const SQL: &str = concat!(
+            select_messages!(),
+            "JOIN channels c ON c.id = m.channel_id WHERE m.channel_id = $3 AND ",
+            exported!(),
+            " ORDER BY m.created_at, m.id"
+        );
+        let rows = sqlx::query_as(SQL)
+            .bind(user.as_uuid())
+            .bind(made_at)
+            .bind(channel.as_uuid())
+            .fetch(pool);
+        Said { rows }
+    }
+
+    /// The next ones, without their reactions; none at the end.
+    async fn next(&mut self) -> Result<Vec<MessageDto>, AppError> {
+        let mut batch = Vec::with_capacity(BATCH);
+        while batch.len() < BATCH
+            && let Some(row) = self.rows.try_next().await?
+        {
+            batch.push(row.into_dto()?);
+        }
+        Ok(batch)
+    }
+}
+
+/// Where the export of `user` made at `made_at` holds messages from.
+async fn conversations(
+    pool: &PgPool,
+    user: UserId,
+    made_at: OffsetDateTime,
+) -> Result<Vec<Conversation>, AppError> {
     const SQL: &str = concat!(
-        select_messages!(),
-        "JOIN channels c ON c.id = m.channel_id ",
-        "WHERE (m.author_id = $1 OR c.kind = 'direct') AND m.deleted_at IS NULL ",
-        "AND m.call IS NULL AND ",
-        readable_predicate!("$1"),
-        " ORDER BY m.channel_id, m.created_at, m.id"
+        "SELECT c.id, c.kind, c.name, w.id, w.name FROM channels c \
+         LEFT JOIN workspaces w ON w.id = c.workspace_id WHERE c.id IN \
+         (SELECT m.channel_id FROM messages m JOIN channels c ON c.id = m.channel_id WHERE ",
+        exported!(),
+        ")"
     );
-    let rows: Vec<MessageRow> = sqlx::query_as(SQL)
+    let channels: Vec<ChannelRow> = sqlx::query_as(SQL)
         .bind(user.as_uuid())
+        .bind(made_at)
         .fetch_all(pool)
         .await?;
-    let mut messages = rows
-        .into_iter()
-        .map(MessageRow::into_dto)
-        .collect::<Result<Vec<_>, _>>()?;
-    let mut conn = pool.acquire().await?;
-    for chunk in messages.chunks_mut(1000) {
-        crate::reactions::attach(&mut conn, user, chunk).await?;
-    }
-    drop(conn);
-
-    let mut by_channel: BTreeMap<ChannelId, Vec<MessageDto>> = BTreeMap::new();
-    for m in messages {
-        by_channel.entry(m.channel_id).or_default().push(m);
-    }
-    let ids: Vec<Uuid> = by_channel.keys().map(|c| c.as_uuid()).collect();
-    let channels: Vec<ChannelRow> = sqlx::query_as(
-        "SELECT c.id, c.kind, c.name, w.id, w.name FROM channels c \
-         LEFT JOIN workspaces w ON w.id = c.workspace_id WHERE c.id = ANY($1)",
-    )
-    .bind(&ids)
-    .fetch_all(pool)
-    .await?;
+    let ids: Vec<Uuid> = channels.iter().map(|c| c.0).collect();
     let others: Vec<(Uuid, Uuid, String, String, bool)> = sqlx::query_as(
         "SELECT cm.channel_id, u.id, u.username, u.display_name, u.kind = 'bot' \
          FROM channel_members cm JOIN users u ON u.id = cm.user_id \
@@ -451,11 +490,9 @@ async fn conversations(pool: &PgPool, user: UserId) -> Result<Vec<Conversation>,
                 with: with.remove(&id).unwrap_or_default(),
             },
         };
-        let channel = ChannelId::from_uuid(id);
         out.push(Conversation {
-            id: channel,
+            id: ChannelId::from_uuid(id),
             place,
-            messages: by_channel.remove(&channel).unwrap_or_default(),
         });
     }
     out.sort_by_key(sort_key);
@@ -471,8 +508,8 @@ fn sort_key(c: &Conversation) -> (u8, String, String) {
     }
 }
 
-/// One channel or conversation as Markdown, oldest first, with day headings (UTC).
-fn markdown(c: &Conversation, user: UserId) -> String {
+/// How a conversation's Markdown file begins.
+fn heading(c: &Conversation) -> String {
     let mut out = String::new();
     match &c.place {
         Place::Channel {
@@ -486,59 +523,57 @@ fn markdown(c: &Conversation, user: UserId) -> String {
             let _ = writeln!(out, "Both sides, oldest first. Times are UTC.\n");
         }
     }
-    let mut day = None;
-    for m in &c.messages {
-        let date = m.created_at.date();
-        if day != Some(date) {
-            let _ = writeln!(out, "## {date}\n");
-            day = Some(date);
-        }
-        let time = m.created_at.time();
-        let who = if m.author.id == user {
-            "You".to_owned()
-        } else {
-            m.author.display_name.clone()
-        };
-        let mut notes = Vec::new();
-        if m.thread_root.is_some() {
-            notes.push("in a thread");
-        }
-        if m.reply_to.is_some() {
-            notes.push("a reply");
-        }
-        if m.edited_at.is_some() {
-            notes.push("edited");
-        }
-        let notes = match notes.is_empty() {
-            true => String::new(),
-            false => format!(" ({})", notes.join(", ")),
-        };
-        let _ = writeln!(
-            out,
-            "**{who}** · {:02}:{:02}{notes}\n",
-            time.hour(),
-            time.minute()
-        );
-        if let Some(title) = m.forum_post.as_ref().and_then(|p| p.title.as_ref()) {
-            let _ = writeln!(out, "**{title}**\n");
-        }
-        if !m.body.is_empty() {
-            let _ = writeln!(out, "{}\n", m.body);
-        }
-        if let Some(gif) = &m.gif {
-            let _ = writeln!(out, "GIF: {}\n", gif.title);
-        }
-        for a in &m.attachments {
-            let _ = writeln!(out, "File: {} ({} bytes)\n", a.name, a.size);
-        }
-    }
     out
 }
 
-async fn stickers(
-    pool: &PgPool,
-    user: UserId,
-) -> Result<Vec<(Uuid, String, String, u64)>, AppError> {
+/// Add `m` to `out` as Markdown, after its day's heading if it's that day's first (UTC).
+fn markdown(out: &mut String, m: &MessageDto, user: UserId, day: &mut Option<time::Date>) {
+    let date = m.created_at.date();
+    if *day != Some(date) {
+        let _ = writeln!(out, "## {date}\n");
+        *day = Some(date);
+    }
+    let time = m.created_at.time();
+    let who = if m.author.id == user {
+        "You".to_owned()
+    } else {
+        m.author.display_name.clone()
+    };
+    let mut notes = Vec::new();
+    if m.thread_root.is_some() {
+        notes.push("in a thread");
+    }
+    if m.reply_to.is_some() {
+        notes.push("a reply");
+    }
+    if m.edited_at.is_some() {
+        notes.push("edited");
+    }
+    let notes = match notes.is_empty() {
+        true => String::new(),
+        false => format!(" ({})", notes.join(", ")),
+    };
+    let _ = writeln!(
+        out,
+        "**{who}** · {:02}:{:02}{notes}\n",
+        time.hour(),
+        time.minute()
+    );
+    if let Some(title) = m.forum_post.as_ref().and_then(|p| p.title.as_ref()) {
+        let _ = writeln!(out, "**{title}**\n");
+    }
+    if !m.body.is_empty() {
+        let _ = writeln!(out, "{}\n", m.body);
+    }
+    if let Some(gif) = &m.gif {
+        let _ = writeln!(out, "GIF: {}\n", gif.title);
+    }
+    for a in &m.attachments {
+        let _ = writeln!(out, "File: {} ({} bytes)\n", a.name, a.size);
+    }
+}
+
+async fn stickers(pool: &PgPool, user: UserId) -> Result<Vec<StoredFile>, AppError> {
     let rows: Vec<(Uuid, String, String, i64)> = sqlx::query_as(
         "SELECT id, name, content_type, size FROM stickers WHERE owner_id = $1 ORDER BY created_at",
     )
@@ -547,7 +582,14 @@ async fn stickers(
     .await?;
     Ok(rows
         .into_iter()
-        .map(|(id, name, ct, size)| (id, name, ct, size.try_into().unwrap_or(0)))
+        .map(|(id, name, content_type, size)| StoredFile {
+            id,
+            kind: "sticker",
+            name,
+            size: size.try_into().unwrap_or(0),
+            content_type,
+            message_id: None,
+        })
         .collect())
 }
 

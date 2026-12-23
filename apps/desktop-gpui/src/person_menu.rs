@@ -8,20 +8,25 @@
 //!
 //! Elsewhere (a message's author, a conversation in the sidebar, a tile in a call) the
 //! same menu offers the everyday actions, [`everyday_actions`], plus View profile and
-//! Mention; `opening` is the shell's side of it.
+//! Mention; `opening` is the shell's side of it. For someone in a workspace's voice room
+//! it also has what you may do with them there (`crate::voice_host`), and in any call how
+//! loud they are for you (`crate::person_volume`).
 
 mod opening;
 
-pub(crate) use opening::PersonMenuTarget;
+pub(crate) use opening::{MenuPlace, PersonMenuTarget};
 
+use yapp_client_core::call::PersonVolume;
 use yapp_client_core::friends::FriendState;
-use yapp_domain::{Role, UserId};
+use yapp_domain::{Role, Standing, UserId};
 use yapp_protocol::http::{MemberDto, UserDto};
 
 use crate::friends::FriendAction;
 use crate::icons::Icon;
 use crate::members::actions_for;
+use crate::person_volume;
 use crate::ui::menu::{Menu, MenuItem};
+use crate::voice_host::{self, VoiceAction};
 
 /// Something to do with a person, chosen from their menu.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -30,6 +35,8 @@ pub enum PersonAction {
     ViewProfile,
     /// Open (or start) a one-to-one conversation with them.
     Message,
+    /// Ring them, for when it matters: offered for friends.
+    Call,
     /// Put `@username` in the composer you're writing in.
     Mention,
     /// Put their username on the clipboard.
@@ -42,12 +49,22 @@ pub enum PersonAction {
     Report,
     /// Give them a workspace role.
     SetRole(Role),
+    /// Choose which of the workspace's own roles they have.
+    Roles,
     /// Stop them posting for a while (beta slice 5b); asks how long first.
     TimeOut,
+    /// Keep them out of the channel their menu was opened in; asks how long first.
+    KeepOut,
     /// Remove them from the workspace.
     Remove,
     /// Remove them and keep them out.
     Ban,
+    /// How loud they are for you: as the menu shows it, and as chosen on its slider.
+    Volume(PersonVolume),
+    /// Mute them for yourself only, or (`false`) hear them again.
+    MuteForMe(bool),
+    /// Move, disconnect or mute them in the voice room they're in.
+    Voice(VoiceAction),
 }
 
 /// The friend actions for someone you stand with as `friend` (`None` where friends
@@ -60,13 +77,13 @@ fn friend_actions(friend: Option<FriendState>) -> impl Iterator<Item = PersonAct
         .map(PersonAction::Friend)
 }
 
-/// What `viewer` (with `viewer_role` in the workspace) may do with `member`, in menu
+/// What `viewer` (who has `standing` in the workspace) may do with `member`, in menu
 /// order; `blocked` says whether the viewer has them blocked now, `moderation` whether
 /// the server has moderators and reports, `friend` where you stand with them (`None`
 /// where friends aren't offered). Your own row offers only Copy username.
 pub fn person_actions(
     viewer: UserId,
-    viewer_role: Role,
+    standing: Standing,
     member: &MemberDto,
     blocked: bool,
     moderation: bool,
@@ -85,11 +102,11 @@ pub fn person_actions(
     if moderation && !member.user.bot {
         actions.push(PersonAction::Report);
     }
-    let may = actions_for(viewer, viewer_role, member, moderation);
+    let may = actions_for(viewer, standing, member, moderation);
     actions.extend(may.roles.into_iter().map(PersonAction::SetRole));
     let times_out = moderation
         && !member.user.bot
-        && viewer_role.may_on(yapp_domain::Power::TimeOut, Some(member.role));
+        && standing.may_on(yapp_domain::Power::TimeOut, Some(member.stands_at()));
     actions.extend(times_out.then_some(PersonAction::TimeOut));
     actions.extend(may.remove.then_some(PersonAction::Remove));
     actions.extend(may.ban.then_some(PersonAction::Ban));
@@ -101,7 +118,8 @@ pub fn person_actions(
 /// put it in, `can_mention`), Copy username, the friend actions for where you stand
 /// (`friend`, `None` where friends aren't offered), then Block or Unblock (`blocked`
 /// says which). Your own name offers View profile and Copy username. The moderation
-/// actions stay in the members panel, which knows each person's role.
+/// actions stay in the members panel, all but Keep out of the channel
+/// (`crate::keeping_out`), which is about where you are.
 pub fn everyday_actions(
     viewer: UserId,
     user: &UserDto,
@@ -125,6 +143,13 @@ pub fn everyday_actions(
     actions
 }
 
+/// `actions` with Call after Message, for a friend you can call now.
+pub fn with_call(mut actions: Vec<PersonAction>) -> Vec<PersonAction> {
+    let message = actions.iter().position(|a| *a == PersonAction::Message);
+    actions.insert(message.map_or(0, |at| at + 1), PersonAction::Call);
+    actions
+}
+
 /// What a profile card's More button offers for `user`: the everyday actions the card has
 /// no button of its own for (it already shows their profile, Message and the one friend
 /// action it shows for where you stand, [`FriendAction::on_card`]).
@@ -145,6 +170,14 @@ pub fn card_more_actions(
         .collect()
 }
 
+/// `actions` with Roles… before what else you may do about them there.
+pub fn with_roles(mut actions: Vec<PersonAction>) -> Vec<PersonAction> {
+    let first = |a: &PersonAction| group(*a) == Group::Moderation;
+    let at = actions.iter().position(first).unwrap_or(actions.len());
+    actions.insert(at, PersonAction::Roles);
+    actions
+}
+
 /// What to type into a composer to mention `username` with the caret after `before`:
 /// `@username` and a space, with a space in front unless the caret is at the start or
 /// after a space already.
@@ -155,34 +188,62 @@ pub fn mention_text(before: &str, username: &str) -> String {
     }
 }
 
-/// The menu for `user` with `actions`: everyday actions first, then a separator before
-/// the moderation ones. Blocking, removing and banning are in the danger colour, and
-/// each asks first when chosen.
-pub fn person_menu(user: &UserDto, actions: &[PersonAction]) -> Menu<PersonAction> {
+/// The menu for `user` with `actions`: everyday actions first, then how you hear them,
+/// what you may do with them in voice and the moderation ones, with a line between.
+/// Blocking, removing and banning are in the danger colour, and each asks first when
+/// chosen. `here` is the channel Keep out is about, if it's among them.
+pub fn person_menu(
+    user: &UserDto,
+    actions: &[PersonAction],
+    here: Option<&str>,
+) -> Menu<PersonAction> {
     let name = crate::blocking::shown_name(user).to_owned();
     let mut menu = Menu::new("person-menu", name);
-    let mut moderating = false;
+    let mut last = None;
     for &action in actions {
-        let is_moderation = matches!(
-            action,
-            PersonAction::SetRole(_)
-                | PersonAction::TimeOut
-                | PersonAction::Remove
-                | PersonAction::Ban
-        );
-        if is_moderation && !moderating {
+        let group = group(action);
+        if last.is_some_and(|last| last != group) {
             menu = menu.separator();
-            moderating = true;
         }
-        menu = menu.item(item(action, user));
+        last = Some(group);
+        menu = match action {
+            PersonAction::Volume(volume) => menu.slider(person_volume::slider(volume)),
+            _ => menu.item(item(action, user, here)),
+        };
     }
     menu
 }
 
-fn item(action: PersonAction, user: &UserDto) -> MenuItem<PersonAction> {
+/// The menu's groups; a line goes between two.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Group {
+    Everyday,
+    /// Only for you: how you hear them.
+    Hearing,
+    /// For everyone: what a host does.
+    Voice,
+    Moderation,
+}
+
+fn group(action: PersonAction) -> Group {
+    match action {
+        PersonAction::Volume(_) | PersonAction::MuteForMe(_) => Group::Hearing,
+        PersonAction::Voice(_) => Group::Voice,
+        PersonAction::SetRole(_)
+        | PersonAction::Roles
+        | PersonAction::TimeOut
+        | PersonAction::KeepOut
+        | PersonAction::Remove
+        | PersonAction::Ban => Group::Moderation,
+        _ => Group::Everyday,
+    }
+}
+
+fn item(action: PersonAction, user: &UserDto, here: Option<&str>) -> MenuItem<PersonAction> {
     let (glyph, label) = match action {
         PersonAction::ViewProfile => (Icon::Profile, "View profile"),
         PersonAction::Message => (Icon::Message, "Message"),
+        PersonAction::Call => (Icon::Call, "Call"),
         PersonAction::Mention => (Icon::AtSign, "Mention"),
         PersonAction::CopyUsername => (Icon::Copy, "Copy username"),
         PersonAction::Friend(friend) => (friend.icon(), friend.label()),
@@ -192,9 +253,18 @@ fn item(action: PersonAction, user: &UserDto) -> MenuItem<PersonAction> {
         PersonAction::SetRole(Role::Admin) => (Icon::MakeAdmin, "Make admin"),
         PersonAction::SetRole(Role::Moderator) => (Icon::MakeAdmin, "Make moderator"),
         PersonAction::SetRole(_) => (Icon::MakeMember, "Make member"),
+        PersonAction::Roles => (Icon::Account, "Roles…"),
         PersonAction::TimeOut => (Icon::Limited, "Time out…"),
+        PersonAction::KeepOut => {
+            let label = format!("Keep out of {}…", here.unwrap_or("this channel"));
+            return MenuItem::new(action, label).icon(Icon::Ban);
+        }
         PersonAction::Remove => (Icon::RemovePerson, "Remove from the workspace"),
         PersonAction::Ban => (Icon::Ban, "Ban"),
+        // Volume is a slider, not an item ([`person_menu`]): its row's words, if ever.
+        PersonAction::Volume(_) => (Icon::Voice, "Volume"),
+        PersonAction::MuteForMe(mute) => return person_volume::mute_item(mute),
+        PersonAction::Voice(action) => return voice_host::item(action),
     };
     let item = MenuItem::new(action, label).icon(glyph);
     match action {
@@ -227,6 +297,9 @@ mod tests {
                 bot: false,
             },
             role,
+            roles: Vec::new(),
+            level: None,
+            given_by_you: Vec::new(),
         }
     }
 
@@ -234,7 +307,7 @@ mod tests {
     fn a_member_can_message_copy_block_and_report_someone_else_but_not_moderate() {
         let actions = person_actions(
             UserId::new(),
-            Role::Member,
+            Standing::before_roles(Role::Member),
             &member(Role::Member),
             false,
             true,
@@ -251,7 +324,7 @@ mod tests {
         );
         let older = person_actions(
             UserId::new(),
-            Role::Member,
+            Standing::before_roles(Role::Member),
             &member(Role::Member),
             false,
             false,
@@ -264,10 +337,30 @@ mod tests {
     }
 
     #[test]
+    fn roles_come_before_what_else_you_may_do_about_someone() {
+        let of = |mine| {
+            let standing = Standing::before_roles(mine);
+            with_roles(person_actions(
+                UserId::new(),
+                standing,
+                &member(Role::Member),
+                false,
+                true,
+                None,
+            ))
+        };
+        let admins = of(Role::Admin);
+        let at = |a| admins.iter().position(|x| *x == a).unwrap();
+        assert!(at(PersonAction::Report) < at(PersonAction::Roles));
+        assert!(at(PersonAction::Roles) < at(PersonAction::TimeOut));
+        assert_eq!(of(Role::Member).last(), Some(&PersonAction::Roles));
+    }
+
+    #[test]
     fn someone_you_blocked_offers_unblock_instead() {
         let actions = person_actions(
             UserId::new(),
-            Role::Member,
+            Standing::before_roles(Role::Member),
             &member(Role::Member),
             true,
             true,
@@ -281,7 +374,7 @@ mod tests {
     fn the_owner_also_gets_the_role_remove_and_ban() {
         let actions = person_actions(
             UserId::new(),
-            Role::Owner,
+            Standing::before_roles(Role::Owner),
             &member(Role::Member),
             false,
             true,
@@ -299,7 +392,7 @@ mod tests {
         );
         let admin = person_actions(
             UserId::new(),
-            Role::Owner,
+            Standing::before_roles(Role::Owner),
             &member(Role::Admin),
             false,
             true,
@@ -312,8 +405,15 @@ mod tests {
     fn a_moderator_can_time_out_members_but_not_admins_and_only_on_a_server_that_has_it() {
         let me = UserId::new();
         let times_out = |role, on, moderation| {
-            person_actions(me, role, &member(on), false, moderation, None)
-                .contains(&PersonAction::TimeOut)
+            person_actions(
+                me,
+                Standing::before_roles(role),
+                &member(on),
+                false,
+                moderation,
+                None,
+            )
+            .contains(&PersonAction::TimeOut)
         };
         assert!(times_out(Role::Moderator, Role::Member, true));
         assert!(!times_out(Role::Moderator, Role::Admin, true));
@@ -325,7 +425,14 @@ mod tests {
     #[test]
     fn an_admin_can_remove_and_ban_members_but_not_other_admins_or_the_owner() {
         let me = UserId::new();
-        let on_member = person_actions(me, Role::Admin, &member(Role::Member), false, true, None);
+        let on_member = person_actions(
+            me,
+            Standing::before_roles(Role::Admin),
+            &member(Role::Member),
+            false,
+            true,
+            None,
+        );
         assert_eq!(
             &on_member[4..],
             [
@@ -336,7 +443,15 @@ mod tests {
         );
         for role in [Role::Admin, Role::Owner] {
             assert_eq!(
-                person_actions(me, Role::Admin, &member(role), false, true, None).len(),
+                person_actions(
+                    me,
+                    Standing::before_roles(Role::Admin),
+                    &member(role),
+                    false,
+                    true,
+                    None
+                )
+                .len(),
                 4
             );
         }
@@ -353,6 +468,21 @@ mod tests {
                 PersonAction::Mention,
                 PersonAction::CopyUsername,
                 PersonAction::Block,
+            ]
+        );
+    }
+
+    #[test]
+    fn a_friend_can_be_called_right_after_message() {
+        let markus = member(Role::Member).user;
+        let actions = everyday_actions(UserId::new(), &markus, false, true, None);
+        assert!(!actions.contains(&PersonAction::Call), "not for everyone");
+        assert_eq!(
+            with_call(actions)[..3],
+            [
+                PersonAction::ViewProfile,
+                PersonAction::Message,
+                PersonAction::Call
             ]
         );
     }
@@ -402,7 +532,14 @@ mod tests {
         let me = myself.user.id;
         myself.role = Role::Owner;
         assert_eq!(
-            person_actions(me, Role::Owner, &myself, false, true, None),
+            person_actions(
+                me,
+                Standing::before_roles(Role::Owner),
+                &myself,
+                false,
+                true,
+                None
+            ),
             [PersonAction::CopyUsername]
         );
     }
@@ -436,7 +573,7 @@ mod tests {
             assert_eq!(friend_labels(&everyday), want, "{state:?}");
             let panel = person_actions(
                 me,
-                Role::Member,
+                Standing::before_roles(Role::Member),
                 &member(Role::Member),
                 false,
                 true,
@@ -466,7 +603,14 @@ mod tests {
         let markus = member(Role::Member).user;
         let me = UserId::new();
         assert!(friend_labels(&everyday_actions(me, &markus, false, true, None)).is_empty());
-        let panel = person_actions(me, Role::Member, &member(Role::Member), false, true, None);
+        let panel = person_actions(
+            me,
+            Standing::before_roles(Role::Member),
+            &member(Role::Member),
+            false,
+            true,
+            None,
+        );
         assert!(friend_labels(&panel).is_empty());
         // Your own name never offers them.
         assert!(
@@ -515,14 +659,14 @@ mod tests {
             let markus = member(Role::Member);
             let actions = person_actions(
                 UserId::new(),
-                Role::Owner,
+                Standing::before_roles(Role::Owner),
                 &markus,
                 false,
                 true,
                 self.friend,
             );
             let heard = self.heard.clone();
-            person_menu(&markus.user, &actions).build(
+            person_menu(&markus.user, &actions, None).build(
                 &self.keys,
                 |this: &mut Self| &mut this.keys,
                 move |_, event, _, _| heard.borrow_mut().push(event),

@@ -8,6 +8,7 @@
 mod app_support;
 #[path = "support/bot_gateway.rs"]
 mod bot_ws;
+#[path = "support/mod.rs"]
 mod support;
 
 use std::time::Duration;
@@ -42,6 +43,7 @@ fn quick() -> Config {
             reads_per_minute: 10_000,
             writes_per_day: 10_000,
             channel_writes_per_second: 10_000,
+            ..Budget::default()
         },
         ..Config::default()
     }

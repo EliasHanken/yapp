@@ -18,6 +18,7 @@ use super::store::{self, OpenReport, Queue};
 use crate::app::AppState;
 use crate::auth::AuthedSession;
 use crate::error::AppError;
+use crate::finish::to_the_end;
 use crate::http::{json_error, parse_id};
 use crate::hub::Audience;
 use crate::messaging::{self, Deleted};
@@ -100,23 +101,26 @@ pub async fn resolve_report(
 ) -> Result<StatusCode, AppError> {
     let id = parse_id::<ReportId>(&id)?;
     let Json(req) = body.map_err(json_error)?;
-    let actor = session.user.id;
-    // Claimed before acting, so two workers resolving at once can't both act. The
-    // action runs in the claim's transaction: if it fails, nothing is done and the
-    // report stays open; if it works, it commits with the report closed and audited.
-    let mut claim = store::claim(&state.pool, actor, id).await?;
-    let report = claim.report;
-    let done = act(claim.conn(), actor, &report, &req).await?;
-    store::finish(claim, actor, req.action).await?;
-    match done {
-        Done::Nothing => {}
-        Done::Deleted(channel, deleted) => {
-            chat::publish_delete(&state, channel, *deleted).await;
+    to_the_end(async move {
+        let actor = session.user.id;
+        // Claimed before acting, so two workers resolving at once can't both act. The
+        // action runs in the claim's transaction: if it fails, nothing is done and the
+        // report stays open; if it works, it commits with the report closed and audited.
+        let mut claim = store::claim(&state.pool, actor, id).await?;
+        let report = claim.report;
+        let done = act(claim.conn(), actor, &report, &req).await?;
+        store::finish(claim, actor, req.action).await?;
+        match done {
+            Done::Nothing => {}
+            Done::Deleted(channel, deleted) => {
+                chat::publish_delete(&state, channel, *deleted).await;
+            }
+            Done::AccessChanged(user) => state.access_changed(&[user]).await,
         }
-        Done::AccessChanged(user) => state.access_changed(&[user]).await,
-    }
-    tell_workers(&state, report.queue).await;
-    Ok(StatusCode::NO_CONTENT)
+        tell_workers(&state, report.queue).await;
+        Ok(StatusCode::NO_CONTENT)
+    })
+    .await
 }
 
 /// What an action did that others must hear of, once it's committed.
@@ -174,7 +178,8 @@ async fn act(
 
 /// What `user`'s app (with `moderation.v1`) is told as it connects: how many groups
 /// wait for them in each workspace whose reports they work, so its badge starts right.
-/// None waiting goes unsaid: the app starts each connection at none.
+/// None waiting is said too: an app that hid a workspace's reports until a new one comes
+/// must hear that those it knew are closed, or a new one would look like an old one.
 pub async fn counts_on_connect(
     pool: &sqlx::PgPool,
     user: UserId,
@@ -182,9 +187,6 @@ pub async fn counts_on_connect(
     let mut frames = Vec::new();
     for (workspace, worker) in store::queues_of(pool, user).await? {
         let open = store::open_groups(pool, Queue::Workspace(workspace), worker).await?;
-        if open == 0 {
-            continue;
-        }
         frames.push(ServerFrame::ReportsChanged {
             workspace_id: workspace,
             open,

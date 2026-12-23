@@ -14,7 +14,7 @@ use yapp_domain::{
     AttachmentId, ChannelId, ChannelKind, ChannelMedium, ClientMessageId, CustomEmojiId,
     CustomEmojiName, InviteId, MessageId, PollChoice, PollOptionId, Presence, ProfileColour,
     ProfileImageId, ReactionEmoji, RecoveryBatchId, Role, Seq, SessionId, Status, StickerId,
-    StickerName, UserId, WorkspaceId,
+    StickerName, Tone, UserId, WorkspaceId,
 };
 use yapp_protocol::gateway::{
     ClientFrame, Hello, PresenceEntry, ReactionChange, Ready, ServerFrame,
@@ -62,6 +62,7 @@ fn message() -> MessageDto {
         thread: None,
         poll: None,
         silent: false,
+        link_cards: None,
     }
 }
 
@@ -101,6 +102,7 @@ fn golden_login() {
             recovery_codes: None,
             deletion_cancelled: false,
             two_factor_turned_off: false,
+            passkeys_removed: false,
         },
     );
     check(
@@ -116,6 +118,7 @@ fn golden_login() {
             }),
             deletion_cancelled: false,
             two_factor_turned_off: false,
+            passkeys_removed: false,
         },
     );
     check(
@@ -169,10 +172,17 @@ fn golden_workspaces() {
                     muted: false,
                     muted_until: None,
                     slow_mode_s: 0,
+                    room: None,
                 }],
                 lockdown: None,
                 timed_out_until: None,
                 rules_pending: false,
+                everyone_moves: false,
+                may_start_rooms: false,
+                link_cards_off: false,
+                kept_out: Vec::new(),
+                tone: Default::default(),
+                standing: None,
             }],
             direct: vec![DirectDto {
                 id: ChannelId::from_uuid(uid(6)),
@@ -200,6 +210,7 @@ fn golden_messages() {
             also_in_channel: false,
             poll: None,
             silent: false,
+            thread_read_seq: None,
         },
     );
     check("message", &message());
@@ -215,6 +226,7 @@ fn golden_messages() {
             also_in_channel: false,
             poll: None,
             silent: false,
+            thread_read_seq: None,
         },
     );
     let mut reply = message();
@@ -475,7 +487,7 @@ fn negotiation() {
     );
     assert_eq!(
         yapp_protocol::version::FEATURES.last(),
-        Some(&yapp_protocol::version::FRIENDS),
+        Some(&yapp_protocol::version::ROLES),
         "new features go at the end"
     );
     assert_eq!(yapp_protocol::version::WEBHOOKS, "webhooks.v1");
@@ -484,6 +496,21 @@ fn negotiation() {
     assert_eq!(yapp_protocol::version::VOICE_PING, "voice.ping.v1");
     assert_eq!(yapp_protocol::version::APPS_DEV, "apps.dev.v1");
     assert_eq!(yapp_protocol::version::FRIENDS, "friends.v1");
+    assert_eq!(yapp_protocol::version::CALLS_DIRECT, "calls.direct.v1");
+    assert_eq!(yapp_protocol::version::INBOX, "inbox.v1");
+    assert_eq!(yapp_protocol::version::CAMERA, "camera.v1");
+    assert_eq!(yapp_protocol::version::ROOMS, "rooms.v1");
+    assert_eq!(yapp_protocol::version::MESSAGE_CARDS, "message_cards.v1");
+    assert_eq!(yapp_protocol::version::LINK_CARDS, "link_cards.v1");
+    assert_eq!(yapp_protocol::version::OFFICIAL_APPS, "official_apps.v1");
+    assert_eq!(yapp_protocol::version::VOICE_MESSAGES, "voice_messages.v1");
+    assert_eq!(yapp_protocol::version::CHANNEL_BANS, "channel.bans.v1");
+    assert_eq!(
+        yapp_protocol::version::FILES_AND_LINKS,
+        "files_and_links.v1"
+    );
+    assert_eq!(yapp_protocol::version::TONE, "tone.v1");
+    assert_eq!(yapp_protocol::version::WAVES, "waves.v1");
 }
 
 #[test]
@@ -513,6 +540,7 @@ fn golden_sessions_and_password_change() {
         &ChangePasswordRequest {
             current_password: "old password".into(),
             new_password: "new password".into(),
+            keep_passkeys: Vec::new(),
         },
     );
     check(
@@ -659,6 +687,7 @@ fn secrets_never_appear_in_debug_output() {
     let change = ChangePasswordRequest {
         current_password: "old-secret".into(),
         new_password: "new-secret".into(),
+        keep_passkeys: Vec::new(),
     };
     let response = LoginResponse {
         token: "yapp_s_secret".into(),
@@ -671,6 +700,7 @@ fn secrets_never_appear_in_debug_output() {
         }),
         deletion_cancelled: false,
         two_factor_turned_off: false,
+        passkeys_removed: false,
     };
     let recover = RecoverRequest {
         username: "alice".into(),
@@ -753,6 +783,7 @@ fn workspace_management_types() {
         muted: false,
         muted_until: None,
         slow_mode_s: 0,
+        room: None,
     };
     check(
         "create_workspace_request",
@@ -773,6 +804,12 @@ fn workspace_management_types() {
                 lockdown: None,
                 timed_out_until: None,
                 rules_pending: false,
+                everyone_moves: false,
+                may_start_rooms: false,
+                link_cards_off: false,
+                kept_out: Vec::new(),
+                tone: Default::default(),
+                standing: None,
             },
         },
     );
@@ -787,6 +824,12 @@ fn workspace_management_types() {
             lockdown: None,
             timed_out_until: None,
             rules_pending: false,
+            everyone_moves: false,
+            may_start_rooms: false,
+            link_cards_off: false,
+            kept_out: Vec::new(),
+            tone: Default::default(),
+            standing: None,
         },
     );
     check(
@@ -807,6 +850,9 @@ fn workspace_management_types() {
             members: vec![MemberDto {
                 user: user(),
                 role: Role::Admin,
+                roles: Vec::new(),
+                level: None,
+                given_by_you: Vec::new(),
             }],
         },
     );
@@ -848,6 +894,7 @@ fn timed_mute_types() {
             muted: true,
             muted_until: Some(datetime!(2026-12-18 17:00 UTC)),
             slow_mode_s: 0,
+            room: None,
         },
     );
     check(
@@ -1178,6 +1225,7 @@ fn attachment_types() {
             height: 600,
         }),
         sticker: false,
+        voice: None,
     };
     let file = AttachmentDto {
         id: AttachmentId::from_uuid(uid(9)),
@@ -1186,6 +1234,7 @@ fn attachment_types() {
         content_type: "application/octet-stream".into(),
         image: None,
         sticker: false,
+        voice: None,
     };
     let mut with_files = message();
     with_files.attachments = vec![photo.clone(), file];
@@ -1202,8 +1251,70 @@ fn attachment_types() {
             also_in_channel: false,
             poll: None,
             silent: false,
+            thread_read_seq: None,
         },
     );
+}
+
+/// A voice message (`voice_messages.v1`).
+#[test]
+fn voice_message_types() {
+    use yapp_protocol::voice_messages::{FILE_NAME, VoiceDto, Waveform};
+    let waveform: Waveform = "0123456789abcdef".repeat(4).parse().unwrap();
+    let voice = AttachmentDto {
+        id: AttachmentId::from_uuid(uid(8)),
+        name: FILE_NAME.into(),
+        size: 96_320,
+        content_type: "application/octet-stream".into(),
+        image: None,
+        sticker: false,
+        voice: Some(VoiceDto {
+            duration_ms: 23_480,
+            waveform,
+        }),
+    };
+    let mut sent = message();
+    sent.attachments = vec![voice];
+    check("message_with_voice", &sent);
+}
+
+/// What an app from before voice messages makes of one: a file to save, under a name
+/// that says what it is.
+#[test]
+fn an_older_app_reads_a_voice_message_as_a_file() {
+    #[derive(serde::Deserialize)]
+    struct Before {
+        name: String,
+        content_type: String,
+        image: Option<ImageInfo>,
+    }
+    let frozen = include_str!("golden/message_with_voice.json");
+    let mut message: serde_json::Value = serde_json::from_str(frozen).unwrap();
+    let file: Before = serde_json::from_value(message["attachments"][0].take()).unwrap();
+    assert_eq!(file.name, "Voice message.ogg");
+    assert_eq!(file.content_type, "application/octet-stream");
+    assert_eq!(file.image, None);
+}
+
+#[test]
+fn a_waveform_is_64_levels_in_64_digits() {
+    use yapp_protocol::voice_messages::Waveform;
+    let mut levels = [0; Waveform::PARTS];
+    (levels[0], levels[1], levels[63]) = (9, 200, 10);
+    let text = Waveform::new(levels).to_string();
+    assert_eq!(text, format!("9f{}a", "0".repeat(61)), "200 is the loudest");
+    assert_eq!(text.parse(), Ok(Waveform::new(levels)));
+    let not = [
+        "",
+        "f",
+        &"F".repeat(64),
+        &"0".repeat(65),
+        &"g".repeat(64),
+        &"é".repeat(32),
+    ];
+    for bad in not {
+        assert!(bad.parse::<Waveform>().is_err(), "{bad:?}");
+    }
 }
 
 #[test]
@@ -1330,6 +1441,7 @@ fn voice_types() {
             muted: false,
             muted_until: None,
             slow_mode_s: 0,
+            room: None,
         },
     );
     check(
@@ -1345,12 +1457,16 @@ fn voice_types() {
         self_mute: true,
         self_deaf: false,
         sharing: None,
+        camera: false,
+        muted_by_staff: false,
+        terminal: None,
     };
     check(
         "join_voice_response",
         &JoinVoiceResponse {
             states: vec![muted],
             media: None,
+            direct: None,
         },
     );
     check(
@@ -1365,6 +1481,7 @@ fn voice_types() {
                 expires_at: time::macros::datetime!(2026-12-14 12:10 UTC),
                 sources: vec![yapp_protocol::share::MediaSource::Microphone],
             }),
+            direct: None,
         },
     );
     check(
@@ -1451,6 +1568,9 @@ fn share_types() {
                 kind: Some(ShareKind::Screen),
                 since: datetime!(2026-12-15 18:30 UTC),
             }),
+            camera: false,
+            muted_by_staff: false,
+            terminal: None,
         }),
     );
     check(
@@ -1467,6 +1587,272 @@ fn share_types() {
                 MediaSource::ScreenShareAudio,
             ],
         },
+    );
+}
+
+// Camera in calls (`camera.v1`, docs/plans/2026-12-21-camera.md).
+
+#[test]
+fn camera_types() {
+    use yapp_protocol::share::MediaSource;
+    check(
+        "frame_voice_joined_camera",
+        &ServerFrame::VoiceJoined(VoiceStateDto {
+            user_id: UserId::from_uuid(uid(1)),
+            channel_id: ChannelId::from_uuid(uid(3)),
+            self_mute: false,
+            self_deaf: false,
+            sharing: None,
+            camera: true,
+            muted_by_staff: false,
+            terminal: None,
+        }),
+    );
+    check(
+        "media_grant_with_camera",
+        &MediaGrantDto {
+            engine: MediaEngine::LiveKit,
+            url: "wss://media.example.org".into(),
+            room: "01900000-0000-7000-8000-000000000003".into(),
+            token: "header.claims.signature".into(),
+            expires_at: datetime!(2026-12-21 18:31 UTC),
+            sources: vec![
+                MediaSource::Microphone,
+                MediaSource::ScreenShare,
+                MediaSource::ScreenShareAudio,
+                MediaSource::Camera,
+            ],
+        },
+    );
+    check(
+        "error_cameras_full",
+        &ErrorBody {
+            error: ErrorDetail {
+                code: ErrorCode::CamerasFull,
+                message: "12 cameras are on in this call: that's as many as a call may have".into(),
+                limit: None,
+            },
+        },
+    );
+    assert_eq!(yapp_protocol::version::CAMERA, "camera.v1");
+    assert!(
+        yapp_protocol::version::app_features().contains(&yapp_protocol::version::CAMERA),
+        "the app turns a camera on (camera slice 3), so it names camera.v1"
+    );
+}
+
+#[test]
+fn a_camera_that_is_off_is_left_out() {
+    let state = VoiceStateDto {
+        user_id: UserId::from_uuid(uid(1)),
+        channel_id: ChannelId::from_uuid(uid(3)),
+        self_mute: false,
+        self_deaf: false,
+        sharing: None,
+        camera: false,
+        muted_by_staff: false,
+        terminal: None,
+    };
+    let text = serde_json::to_string(&state).unwrap();
+    assert!(!text.contains("camera"), "{text}");
+    let from_an_older_server: VoiceStateDto = serde_json::from_str(
+        r#"{"user_id":"01900000-0000-7000-8000-000000000001","channel_id":"01900000-0000-7000-8000-000000000003"}"#,
+    )
+    .unwrap();
+    assert_eq!(from_an_older_server, state, "no field reads as off");
+}
+
+// Hosting voice (`voice.host.v1`).
+
+#[test]
+fn voice_host_types() {
+    use yapp_protocol::share::MediaSource;
+    use yapp_protocol::voice_host::*;
+    let (kim, mira) = (UserId::from_uuid(uid(1)), UserId::from_uuid(uid(6)));
+    let (lounge, studio) = (ChannelId::from_uuid(uid(3)), ChannelId::from_uuid(uid(4)));
+    check(
+        "move_people_request",
+        &MovePeopleRequest {
+            to: studio,
+            user_ids: vec![kim, mira],
+        },
+    );
+    let outcomes = [
+        MoveOutcome::Moved,
+        MoveOutcome::NotThere,
+        MoveOutcome::CannotJoin,
+        MoveOutcome::RoomFull,
+        MoveOutcome::AboveYou,
+        MoveOutcome::Reconnecting,
+        MoveOutcome::AppTooOld,
+        MoveOutcome::TooOften,
+    ];
+    let people = outcomes.map(|outcome| MovedDto {
+        user_id: kim,
+        outcome,
+    });
+    check(
+        "move_people_response",
+        &MovePeopleResponse {
+            people: people.to_vec(),
+        },
+    );
+    check("voice_mute_request", &VoiceMuteRequest { minutes: 15 });
+    check(
+        "voice_settings_request",
+        &VoiceSettingsRequest {
+            everyone_moves: true,
+        },
+    );
+    check("set_tone_request", &SetToneRequest { tone: Tone::Play });
+    check(
+        "frame_voice_moved",
+        &ServerFrame::VoiceMoved {
+            by: mira,
+            from: lounge,
+            to: studio,
+        },
+    );
+    check(
+        "frame_voice_disconnected",
+        &ServerFrame::VoiceDisconnected {
+            by: mira,
+            channel_id: lounge,
+        },
+    );
+    check(
+        "frame_voice_rights_muted",
+        &ServerFrame::VoiceRights {
+            channel_id: lounge,
+            sources: vec![
+                MediaSource::ScreenShare,
+                MediaSource::ScreenShareAudio,
+                MediaSource::Camera,
+            ],
+            reason: Some(HeldBackBy::Mute),
+            until: Some(datetime!(2026-12-22 15:40 UTC)),
+        },
+    );
+    check(
+        "frame_voice_rights_back",
+        &ServerFrame::VoiceRights {
+            channel_id: lounge,
+            sources: vec![MediaSource::Microphone],
+            reason: None,
+            until: None,
+        },
+    );
+    check(
+        "held_back_by",
+        &[
+            HeldBackBy::TimeOut,
+            HeldBackBy::Mute,
+            HeldBackBy::Lockdown,
+            HeldBackBy::Rules,
+        ],
+    );
+    check(
+        "frame_voice_joined_muted_by_staff",
+        &ServerFrame::VoiceJoined(VoiceStateDto {
+            user_id: kim,
+            channel_id: lounge,
+            self_mute: true,
+            self_deaf: false,
+            sharing: None,
+            camera: false,
+            muted_by_staff: true,
+            terminal: None,
+        }),
+    );
+    check("rate_limit_voice_host", &RateLimitKind::VoiceHost);
+    check(
+        "error_voice_muted",
+        &ErrorBody {
+            error: ErrorDetail {
+                code: ErrorCode::VoiceMuted,
+                message: "a moderator muted you here until 2026-12-22 15:40".into(),
+                limit: None,
+            },
+        },
+    );
+    check(
+        "voice_audit_actions",
+        &[
+            AuditAction::VoiceMoved,
+            AuditAction::VoiceDisconnected,
+            AuditAction::VoiceMuted,
+            AuditAction::VoiceUnmuted,
+            AuditAction::VoiceSettingsChanged,
+        ],
+    );
+    use yapp_protocol::version::{FEATURES, VOICE_HOST, app_features};
+    assert_eq!(VOICE_HOST, "voice.host.v1");
+    assert!(FEATURES.contains(&VOICE_HOST));
+    assert!(
+        app_features().contains(&VOICE_HOST),
+        "the app says who moved you before your microphone opens"
+    );
+}
+
+// Terminals shared in calls (`terminal.v1`).
+
+#[test]
+fn terminal_types() {
+    use yapp_domain::TerminalId;
+    use yapp_protocol::terminal::*;
+    let (kim, mira) = (UserId::from_uuid(uid(1)), UserId::from_uuid(uid(6)));
+    let id = TerminalId::from_uuid(uid(9));
+    let share = TerminalShareDto {
+        id,
+        since: datetime!(2026-12-22 15:40 UTC),
+    };
+    check("terminal_share", &share);
+    let sharing = VoiceStateDto {
+        user_id: kim,
+        channel_id: ChannelId::from_uuid(uid(3)),
+        self_mute: false,
+        self_deaf: false,
+        sharing: None,
+        camera: false,
+        muted_by_staff: false,
+        terminal: Some(share),
+    };
+    check(
+        "frame_voice_joined_terminal",
+        &ServerFrame::VoiceJoined(sharing),
+    );
+    check(
+        "frame_terminal_watchers",
+        &ServerFrame::TerminalWatchers {
+            id,
+            watchers: vec![kim, mira],
+            fresh: vec![mira],
+        },
+    );
+    check(
+        "frame_terminal_watchers_nobody",
+        &ServerFrame::TerminalWatchers {
+            id,
+            watchers: Vec::new(),
+            fresh: Vec::new(),
+        },
+    );
+    check(
+        "frame_terminal_unwatched",
+        &ServerFrame::TerminalUnwatched { user_id: mira, id },
+    );
+    let stopped = VoiceStateDto {
+        terminal: None,
+        ..sharing
+    };
+    let text = serde_json::to_string(&stopped).unwrap();
+    assert!(!text.contains("terminal"), "left out when not: {text}");
+    use yapp_protocol::version::{FEATURES, TERMINAL, app_features};
+    assert_eq!(TERMINAL, "terminal.v1");
+    assert!(FEATURES.contains(&TERMINAL));
+    assert!(
+        app_features().contains(&TERMINAL),
+        "apps show and share one"
     );
 }
 
@@ -1665,6 +2051,7 @@ fn sticker_types() {
             content_type: "image/png".into(),
             image: Some(image),
             sticker: true,
+            voice: None,
         },
     );
 }
@@ -1729,6 +2116,7 @@ fn gif_types() {
             also_in_channel: false,
             poll: None,
             silent: false,
+            thread_read_seq: None,
         },
     );
     check(
@@ -1867,6 +2255,22 @@ fn thread_types() {
             also_in_channel: false,
             poll: None,
             silent: false,
+            thread_read_seq: None,
+        },
+    );
+    check(
+        "post_message_request_queued_in_thread",
+        &PostMessageRequest {
+            client_message_id: ClientMessageId::from_uuid(uid(7)),
+            body: "from the train".into(),
+            attachment_ids: Vec::new(),
+            reply_to: None,
+            gif: None,
+            thread_root: Some(MessageId::from_uuid(uid(4))),
+            also_in_channel: false,
+            poll: None,
+            silent: false,
+            thread_read_seq: Some(Seq::try_from(3).unwrap()),
         },
     );
     check(
@@ -1881,6 +2285,7 @@ fn thread_types() {
             also_in_channel: true,
             poll: None,
             silent: false,
+            thread_read_seq: None,
         },
     );
     check(
@@ -2065,6 +2470,7 @@ fn poll_types() {
                 ends_in_secs: Some(86_400),
             }),
             silent: false,
+            thread_read_seq: None,
         },
     );
     check(
@@ -2289,6 +2695,8 @@ fn report_types() {
                         name: "a.png".into(),
                         size: 1024,
                     }],
+                    people: Vec::new(),
+                    channels: Vec::new(),
                     sent_at: datetime!(2026-12-13 10:24:00 UTC),
                     deleted_since: true,
                 }),
@@ -2398,6 +2806,45 @@ fn golden_reminders() {
     check("frame_reminders_changed", &ServerFrame::RemindersChanged);
 }
 
+/// Activity (`inbox.v1`).
+#[test]
+fn golden_inbox() {
+    use yapp_protocol::inbox::{InboxItemDto, InboxKind, InboxResponse, SetInboxDoneRequest};
+    let mention = InboxItemDto {
+        message: message(),
+        kind: InboxKind::Mention,
+        since: datetime!(2026-12-13 10:24:00 UTC),
+        seen: false,
+        done_at: None,
+    };
+    check(
+        "inbox_response",
+        &InboxResponse {
+            items: vec![
+                mention.clone(),
+                InboxItemDto {
+                    kind: InboxKind::Reply,
+                    seen: true,
+                    done_at: Some(datetime!(2026-12-13 11:00:00 UTC)),
+                    ..mention
+                },
+            ],
+            next_cursor: Some("o.1765621440000000.01900000000070008000000000000004".into()),
+            done: vec![MessageId::from_uuid(uid(9))],
+        },
+    );
+    check(
+        "set_inbox_done_request",
+        &SetInboxDoneRequest {
+            message_ids: vec![MessageId::from_uuid(uid(4))],
+            done: true,
+        },
+    );
+    check("frame_inbox_changed", &ServerFrame::InboxChanged);
+    let extra = r#"{"message_ids":[],"done":true,"until":"tomorrow"}"#;
+    assert!(serde_json::from_str::<SetInboxDoneRequest>(extra).is_err());
+}
+
 #[test]
 fn a_reminder_request_refuses_fields_it_doesnt_know() {
     use yapp_protocol::reminders::SetReminderRequest;
@@ -2494,11 +2941,18 @@ fn keep_the_peace_types() {
                 muted: false,
                 muted_until: None,
                 slow_mode_s: 30,
+                room: None,
             }],
             sign_up_allowed: false,
             lockdown: Some(lockdown),
             timed_out_until: Some(since),
             rules_pending: false,
+            everyone_moves: false,
+            may_start_rooms: false,
+            link_cards_off: false,
+            kept_out: Vec::new(),
+            tone: Default::default(),
+            standing: None,
         },
     );
 }
@@ -2529,6 +2983,7 @@ fn account_deletion() {
             recovery_codes: None,
             deletion_cancelled: true,
             two_factor_turned_off: false,
+            passkeys_removed: false,
         },
     );
     // Off unless asked, and nothing it doesn't know.
@@ -2705,6 +3160,12 @@ fn golden_welcome() {
             lockdown: None,
             timed_out_until: None,
             rules_pending: true,
+            everyone_moves: false,
+            may_start_rooms: false,
+            link_cards_off: false,
+            kept_out: Vec::new(),
+            tone: Default::default(),
+            standing: None,
         },
     );
     check(
@@ -3207,6 +3668,13 @@ fn friends_types_are_frozen() {
     );
     check("frame_friends_changed", &ServerFrame::FriendsChanged);
     check(
+        "frame_friend_waved",
+        &ServerFrame::FriendWaved {
+            from: UserId::from_uuid(uid(1)),
+        },
+    );
+    check("rate_limit_waves", &RateLimitKind::Waves);
+    check(
         "dm_settings_friends_only",
         &DmSettingsDto {
             from: DmFrom::Friends,
@@ -3288,4 +3756,565 @@ fn friend_requests_refuse_choices_and_fields_they_dont_know() {
         serde_json::from_str::<SendFriendRequest>(r#"{"username":"mira","note":"hi"}"#).is_err(),
         "a request is a name and nothing more"
     );
+}
+
+// Direct one-to-one calls (fast voice slice 6, `calls.direct.v1`).
+
+#[test]
+fn direct_call_types() {
+    use yapp_domain::DirectConnections;
+    use yapp_protocol::direct_calls::{
+        CallSignalRequest, DirectOffer, DirectSettingsDto, UpdateDirectSettingsRequest,
+    };
+    check(
+        "direct_settings",
+        &DirectSettingsDto {
+            connections: DirectConnections::Talk,
+        },
+    );
+    check(
+        "update_direct_settings_request",
+        &UpdateDirectSettingsRequest {
+            connections: DirectConnections::Never,
+        },
+    );
+    check(
+        "join_voice_response_direct",
+        &JoinVoiceResponse {
+            states: Vec::new(),
+            media: None,
+            direct: Some(DirectOffer::Offered),
+        },
+    );
+    check(
+        "call_signal_request",
+        &CallSignalRequest {
+            signal: "v=0".into(),
+        },
+    );
+    check(
+        "frame_call_direct",
+        &ServerFrame::CallDirect {
+            channel_id: ChannelId::from_uuid(uid(3)),
+            direct: DirectOffer::Offered,
+        },
+    );
+    check(
+        "frame_call_signal",
+        &ServerFrame::CallSignal {
+            channel_id: ChannelId::from_uuid(uid(3)),
+            from: UserId::from_uuid(uid(6)),
+            signal: "v=0".into(),
+        },
+    );
+    check("rate_limit_call_signals", &RateLimitKind::CallSignals);
+}
+
+#[test]
+fn the_app_doesnt_name_a_feature_before_it_speaks_it() {
+    use yapp_protocol::version::{CALLS_DIRECT, FEATURES, SERVER_ONLY_FEATURES, app_features};
+    assert_eq!(SERVER_ONLY_FEATURES, [CALLS_DIRECT]);
+    let named = app_features();
+    assert!(SERVER_ONLY_FEATURES.iter().all(|f| !named.contains(f)));
+    let rest: Vec<&str> = FEATURES
+        .iter()
+        .copied()
+        .filter(|f| !SERVER_ONLY_FEATURES.contains(f))
+        .collect();
+    assert_eq!(named, rest, "everything else, in the same order");
+}
+
+#[test]
+fn direct_call_requests_are_strict() {
+    use yapp_protocol::direct_calls::{CallSignalRequest, UpdateDirectSettingsRequest};
+    for bad in [
+        r#"{"connections":"everyone"}"#,
+        r#"{"connections":"unknown"}"#,
+        r#"{"connections":"talk","until":"tomorrow"}"#,
+        r#"{}"#,
+    ] {
+        assert!(
+            serde_json::from_str::<UpdateDirectSettingsRequest>(bad).is_err(),
+            "{bad} is refused"
+        );
+    }
+    for bad in [
+        r#"{"signal":{"sdp":"v=0"}}"#,
+        r#"{"signal":"v=0","to":"01900000-0000-7000-8000-000000000006"}"#,
+        r#"{}"#,
+    ] {
+        assert!(
+            serde_json::from_str::<CallSignalRequest>(bad).is_err(),
+            "{bad} is refused"
+        );
+    }
+}
+
+#[test]
+fn an_older_app_reads_a_direct_offer_as_a_plain_join_and_skips_its_frames() {
+    use yapp_protocol::direct_calls::DirectOffer;
+    /// A join's answer as an app from before direct calls reads it.
+    #[derive(serde::Deserialize)]
+    struct OldJoinVoiceResponse {
+        states: Vec<VoiceStateDto>,
+    }
+    let offered = JoinVoiceResponse {
+        states: Vec::new(),
+        media: None,
+        direct: Some(DirectOffer::Offered),
+    };
+    let text = serde_json::to_string(&offered).unwrap();
+    assert!(
+        serde_json::from_str::<OldJoinVoiceResponse>(&text)
+            .unwrap()
+            .states
+            .is_empty()
+    );
+    // And an answer from a server before direct calls offers nothing.
+    let old: JoinVoiceResponse = serde_json::from_str(r#"{"states":[]}"#).unwrap();
+    assert_eq!(old.direct, None);
+
+    for frame in [
+        ServerFrame::CallDirect {
+            channel_id: ChannelId::from_uuid(uid(3)),
+            direct: DirectOffer::Offered,
+        },
+        ServerFrame::CallSignal {
+            channel_id: ChannelId::from_uuid(uid(3)),
+            from: UserId::from_uuid(uid(6)),
+            signal: String::new(),
+        },
+    ] {
+        let text = serde_json::to_string(&frame).unwrap();
+        assert_eq!(
+            ServerFrame::decode_knowing(&text, BEFORE_THREADS).unwrap(),
+            None
+        );
+        assert_eq!(ServerFrame::decode(&text).unwrap(), Some(frame));
+    }
+}
+
+#[test]
+fn golden_passkeys() {
+    use yapp_domain::PasskeyId;
+    use yapp_protocol::passkeys::*;
+    let hand_back = HandBack {
+        challenge: "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM".into(),
+        port: 49_152,
+    };
+    check("sign_in_options", &SignInOptions { passkeys: true });
+    check("passkey_hand_back", &hand_back);
+    let add = AddPasskeyRequest {
+        password: "add-pw-secret".into(),
+        code: Some("123456".into()),
+        hand_back,
+    };
+    check("add_passkey_request", &add);
+    let page = PasskeyPageResponse {
+        url: "https://chat.example.org/passkeys/page-secret".into(),
+        expires_in_s: PAGE_SECONDS,
+    };
+    check("passkey_page_response", &page);
+    let finish = FinishPasskeyRequest {
+        code: "code-secret".into(),
+        secret: "app-secret".into(),
+    };
+    check("finish_passkey_request", &finish);
+    let remove = RemovePasskeyRequest {
+        password: "remove-pw-secret".into(),
+    };
+    check("remove_passkey_request", &remove);
+    let shown = format!("{add:?} {page:?} {finish:?} {remove:?}");
+    assert!(!shown.contains("-secret") && !shown.contains("123456"));
+    check(
+        "passkeys_response",
+        &PasskeysResponse {
+            passkeys: vec![PasskeyDto {
+                id: PasskeyId::from_uuid(uid(1)),
+                name: "Blue security key".into(),
+                created_at: datetime!(2026-12-22 10:00:00 UTC),
+                last_used_at: None,
+                works: true,
+            }],
+        },
+    );
+    check(
+        "rename_passkey_request",
+        &RenamePasskeyRequest {
+            name: "Work laptop".into(),
+        },
+    );
+    check("frame_passkeys_changed", &ServerFrame::PasskeysChanged);
+    check(
+        "change_password_request_keeping_passkeys",
+        &ChangePasswordRequest {
+            current_password: "old password".into(),
+            new_password: "new password".into(),
+            keep_passkeys: vec![PasskeyId::from_uuid(uid(1))],
+        },
+    );
+    check(
+        "error_passkey_refused",
+        &ErrorBody {
+            error: ErrorDetail {
+                code: ErrorCode::PasskeyRefused,
+                message: "that passkey didn't work: start again".into(),
+                limit: None,
+            },
+        },
+    );
+    // An older app's password change names none.
+    let older: ChangePasswordRequest =
+        serde_json::from_str(r#"{"current_password":"a","new_password":"b"}"#).unwrap();
+    assert!(older.keep_passkeys.is_empty());
+}
+
+// Temporary voice rooms (`rooms.v1`, docs/plans/2026-12-22-temporary-rooms.md).
+
+#[test]
+fn room_types() {
+    use yapp_domain::RoomMakers;
+    use yapp_protocol::rooms::{
+        RoomDto, RoomSettingsDto, StartRoomRequest, StartRoomResponse, UpdateRoomSettingsRequest,
+    };
+    check("start_room_request", &StartRoomRequest::default());
+    check(
+        "start_room_request_private",
+        &StartRoomRequest { private: true },
+    );
+    check(
+        "start_room_response",
+        &StartRoomResponse {
+            channel: ChannelDto {
+                id: ChannelId::from_uuid(uid(3)),
+                workspace_id: WorkspaceId::from_uuid(uid(2)),
+                name: "adas-room".into(),
+                kind: ChannelKind::Public,
+                medium: ChannelMedium::Voice,
+                latest_seq: Seq::ZERO,
+                last_read_seq: Seq::ZERO,
+                topic: "A room for now.".into(),
+                muted: false,
+                muted_until: None,
+                slow_mode_s: 0,
+                room: Some(RoomDto {
+                    made_by: Some(UserId::from_uuid(uid(1))),
+                }),
+            },
+        },
+    );
+    check(
+        "room_settings",
+        &RoomSettingsDto {
+            who: RoomMakers::Moderators,
+            max_open: 10,
+        },
+    );
+    check(
+        "audit_actions_rooms",
+        &[AuditAction::RoomSettingsChanged, AuditAction::RoomEnded],
+    );
+    check("rate_limit_rooms", &RateLimitKind::Rooms);
+
+    // Asking is strict: a choice this server doesn't know isn't taken for another.
+    let set = |who: &str| {
+        serde_json::from_value::<UpdateRoomSettingsRequest>(
+            serde_json::json!({ "who": who, "max_open": 5 }),
+        )
+    };
+    assert_eq!(set("nobody").unwrap().who, RoomMakers::Nobody);
+    assert!(set("robots").is_err());
+}
+
+#[test]
+fn golden_channel_bans() {
+    use yapp_protocol::channel_bans::{
+        ChannelBanDto, ChannelBansResponse, KeepOutRequest, KeptOutDto,
+    };
+    check(
+        "keep_out_request",
+        &KeepOutRequest {
+            minutes: Some(60),
+            reason: "spam".into(),
+        },
+    );
+    check("keep_out_request_until_lifted", &KeepOutRequest::default());
+    assert!(
+        serde_json::from_str::<KeepOutRequest>(r#"{"until":"2027-01-01T00:00:00Z"}"#).is_err(),
+        "requests are strict"
+    );
+    let ban = ChannelBanDto {
+        user: user(),
+        banned_by: Some(user()),
+        reason: "spam".into(),
+        at: datetime!(2026-12-22 14:05:00 UTC),
+        until: Some(datetime!(2026-12-22 15:05:00 UTC)),
+    };
+    let open_ended = ChannelBanDto {
+        banned_by: None,
+        reason: String::new(),
+        until: None,
+        ..ban.clone()
+    };
+    check(
+        "channel_bans_response",
+        &ChannelBansResponse {
+            bans: vec![ban, open_ended],
+        },
+    );
+    check(
+        "kept_out",
+        &vec![
+            KeptOutDto {
+                channel_id: ChannelId::from_uuid(uid(3)),
+                until: Some(datetime!(2026-12-22 15:05:00 UTC)),
+            },
+            KeptOutDto {
+                channel_id: ChannelId::from_uuid(uid(4)),
+                until: None,
+            },
+        ],
+    );
+    for (action, name) in [
+        (AuditAction::ChannelBanAdded, "channel_ban_added"),
+        (AuditAction::ChannelBanLifted, "channel_ban_lifted"),
+    ] {
+        assert_eq!(serde_json::to_value(action).unwrap(), name);
+    }
+}
+
+#[test]
+fn golden_roles() {
+    use yapp_domain::{Level, RoleIcon, RoleId, Switch};
+    use yapp_protocol::roles::{
+        BuiltInRole, CreateRoleRequest, EditRoleRequest, ListRolesResponse, RoleDto,
+        RolesWentResponse, StandingDto, StillRoleDto, WentRoleDto,
+    };
+    use yapp_protocol::version::{FEATURES, ROLES};
+    assert_eq!(ROLES, "roles.v1");
+    assert!(FEATURES.contains(&ROLES));
+    let role = |n, built_in, name: &str, switches| RoleDto {
+        id: RoleId::from_uuid(uid(n)),
+        built_in,
+        name: name.into(),
+        icon: RoleIcon::Smile,
+        colour: built_in.is_none().then_some(ProfileColour::Teal),
+        mentionable: built_in.is_none(),
+        version: 3,
+        switches,
+    };
+    let helper = Some(vec![Switch::DeleteMessages, Switch::HandleReports]);
+    check(
+        "roles_response_staff",
+        &ListRolesResponse {
+            roles: vec![
+                role(1, Some(BuiltInRole::Everyone), "Everyone", Some(vec![])),
+                role(2, None, "Helper", helper),
+            ],
+        },
+    );
+    check(
+        "roles_response_member",
+        &ListRolesResponse {
+            roles: vec![role(2, None, "Helper", None)],
+        },
+    );
+    check(
+        "create_role_request",
+        &CreateRoleRequest {
+            name: "Helper".into(),
+            icon: RoleIcon::Shield,
+            colour: Some(ProfileColour::Rose),
+            mentionable: false,
+            switches: vec![Switch::TimeOut],
+        },
+    );
+    check(
+        "edit_role_request",
+        &EditRoleRequest {
+            from: Some(3),
+            colour: Some(None),
+            switches: Some(vec![]),
+            ..EditRoleRequest::default()
+        },
+    );
+    check(
+        "roles_went_response",
+        &RolesWentResponse {
+            went: vec![WentRoleDto {
+                id: RoleId::from_uuid(uid(2)),
+                name: "Helper".into(),
+            }],
+            still: vec![StillRoleDto {
+                id: RoleId::from_uuid(uid(3)),
+                name: "Bouncer".into(),
+                switches: vec![Switch::TimeOut],
+            }],
+        },
+    );
+    check(
+        "standing",
+        &StandingDto {
+            level: Level::Staff,
+            switches: vec![Switch::MovePeople, Switch::TimeOut],
+            roles: vec![RoleId::from_uuid(uid(2))],
+        },
+    );
+    check(
+        "member_with_roles",
+        &MemberDto {
+            user: user(),
+            role: Role::Member,
+            roles: vec![RoleId::from_uuid(uid(2))],
+            level: Some(Level::Staff),
+            given_by_you: vec![RoleId::from_uuid(uid(2))],
+        },
+    );
+    check(
+        "audit_actions_roles",
+        &[
+            AuditAction::RoleCreated,
+            AuditAction::RoleEdited,
+            AuditAction::RoleDeleted,
+            AuditAction::RoleGiven,
+            AuditAction::RoleTaken,
+        ],
+    );
+    check("rate_limit_roles", &RateLimitKind::Roles);
+}
+
+/// Asking is strict, so nobody makes a role that isn't what they meant; reading isn't.
+#[test]
+fn what_nobody_knows_is_refused_when_asked_and_read_as_unknown() {
+    use yapp_domain::{RoleIcon, Switch};
+    use yapp_protocol::roles::{CreateRoleRequest, EditRoleRequest, RoleDto};
+    let make = r#"{"name":"Pilot","switches":["move_people","fly"]}"#;
+    assert!(serde_json::from_str::<CreateRoleRequest>(make).is_err());
+    for (what, value) in [
+        ("switches", r#"["fly"]"#),
+        ("icon", r#""volcano""#),
+        ("colour", r##""#ff0000""##),
+    ] {
+        let change = format!(r#"{{"{what}":{value}}}"#);
+        assert!(serde_json::from_str::<EditRoleRequest>(&change).is_err());
+        let make = format!(r#"{{"name":"Pilot","{what}":{value}}}"#);
+        assert!(serde_json::from_str::<CreateRoleRequest>(&make).is_err());
+    }
+    let left_out: EditRoleRequest = serde_json::from_str(r#"{"name":"Pilot"}"#).unwrap();
+    assert_eq!((left_out.switches, left_out.colour), (None, None));
+    let plain: CreateRoleRequest = serde_json::from_str(r#"{"name":"Pilot"}"#).unwrap();
+    assert_eq!((plain.icon, plain.colour), (RoleIcon::People, None));
+    assert!(plain.mentionable);
+    let read = serde_json::json!({
+        "id": uid(1), "name": "Pilot", "icon": "volcano", "colour": "ultraviolet",
+        "mentionable": true, "version": 1, "switches": ["fly"],
+    });
+    let read: RoleDto = serde_json::from_value(read).unwrap();
+    assert_eq!(read.switches, Some(vec![Switch::Unknown]));
+    assert_eq!(read.icon, RoleIcon::Unknown);
+    assert_eq!(read.colour, Some(ProfileColour::Unknown));
+}
+
+fn link_card() -> yapp_protocol::link_cards::LinkCardDto {
+    use yapp_protocol::link_cards::{LinkCardDto, LinkCardKind, LinkCardState};
+    LinkCardDto {
+        url: "https://github.com/acme/app/pull/412".into(),
+        kind: LinkCardKind::PullRequest,
+        repo: "acme/app".into(),
+        number: 412,
+        title: "Make the login faster".into(),
+        state: LinkCardState::Open,
+        assignees: Vec::new(),
+        workflow: None,
+        branch: None,
+        as_of: datetime!(2026-12-22 14:05:00 UTC),
+    }
+}
+
+#[test]
+fn golden_link_cards() {
+    use yapp_protocol::link_cards::{
+        LinkCardDto, LinkCardKind, LinkCardState, LinkCardsChange, SetLinkCardsRequest,
+    };
+    check("link_card_pull_request", &link_card());
+    check(
+        "link_card_issue",
+        &LinkCardDto {
+            url: "https://github.com/acme/app/issues/7".into(),
+            kind: LinkCardKind::Issue,
+            number: 7,
+            title: "The login is slow".into(),
+            state: LinkCardState::NotPlanned,
+            assignees: vec!["ada".into(), "bo".into()],
+            ..link_card()
+        },
+    );
+    check(
+        "link_card_run",
+        &LinkCardDto {
+            url: "https://github.com/acme/app/actions/runs/50963213819".into(),
+            kind: LinkCardKind::Run,
+            number: 1201,
+            state: LinkCardState::TimedOut,
+            workflow: Some("CI".into()),
+            branch: Some("faster-login".into()),
+            ..link_card()
+        },
+    );
+    check(
+        "frame_link_card_changed",
+        &ServerFrame::LinkCardChanged(LinkCardsChange {
+            channel_id: ChannelId::from_uuid(uid(3)),
+            message_id: MessageId::from_uuid(uid(4)),
+            rev: 9,
+            cards: vec![link_card()],
+        }),
+    );
+    check(
+        "set_link_cards_request",
+        &SetLinkCardsRequest { enabled: false },
+    );
+    for (action, name) in [
+        (AuditAction::LinkCardsEnabled, "link_cards_enabled"),
+        (AuditAction::LinkCardsDisabled, "link_cards_disabled"),
+        (AuditAction::LinkCardsHidden, "link_cards_hidden"),
+    ] {
+        assert_eq!(serde_json::to_value(action).unwrap(), name);
+    }
+    assert!(
+        serde_json::from_str::<SetLinkCardsRequest>(r#"{"enabled":true,"x":1}"#).is_err(),
+        "requests are strict"
+    );
+}
+
+#[test]
+fn an_app_from_before_link_cards_skips_the_frame() {
+    let frame = ServerFrame::LinkCardChanged(yapp_protocol::link_cards::LinkCardsChange {
+        channel_id: ChannelId::from_uuid(uid(3)),
+        message_id: MessageId::from_uuid(uid(4)),
+        rev: 9,
+        cards: Vec::new(),
+    });
+    let text = serde_json::to_string(&frame).unwrap();
+    assert_eq!(
+        ServerFrame::decode_knowing(&text, BEFORE_THREADS).unwrap(),
+        None
+    );
+    assert_eq!(ServerFrame::decode(&text).unwrap(), Some(frame));
+}
+
+/// Asked again and told the same is no news, though it's from later.
+#[test]
+fn a_card_says_the_same_whenever_it_was_looked_at() {
+    use yapp_protocol::link_cards::{LinkCardDto, LinkCardState};
+    let later = LinkCardDto {
+        as_of: datetime!(2026-12-22 16:05:00 UTC),
+        ..link_card()
+    };
+    assert!(link_card().says_the_same(&later));
+    let merged = LinkCardDto {
+        state: LinkCardState::Merged,
+        ..later
+    };
+    assert!(!link_card().says_the_same(&merged));
 }

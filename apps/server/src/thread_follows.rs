@@ -12,6 +12,7 @@ use yapp_domain::{ChannelId, MessageId, Seq, UserId, mentioned_names};
 use yapp_protocol::http::{FollowedThreadDto, MAX_FOLLOWED_LISTED, ThreadStateDto};
 
 use crate::authz::{self, readable_predicate};
+use crate::db;
 use crate::error::AppError;
 use crate::messaging::{MessageRow, select_messages};
 
@@ -46,8 +47,9 @@ fn changed(
     })
 }
 
-/// After `author`'s reply `thread_seq` with `body` under `root` in `channel` (a forum if
-/// `in_forum`), inside the post's transaction: the author follows and has read up to it; the root's author
+/// After `author`'s reply with `body` under `root` in `channel` (a forum if `in_forum`),
+/// inside the post's transaction: the author follows and has read up to `read` (their own
+/// reply, or as far as they had seen when they wrote one sent later); the root's author
 /// follows unless they unfollowed; and those it mentions follow if they can read the
 /// channel. Returns whose state changed.
 pub(crate) async fn after_reply(
@@ -55,7 +57,7 @@ pub(crate) async fn after_reply(
     channel: ChannelId,
     root: MessageId,
     author: UserId,
-    thread_seq: i64,
+    read: i64,
     body: &str,
     in_forum: bool,
 ) -> Result<Vec<Changed>, AppError> {
@@ -71,7 +73,7 @@ pub(crate) async fn after_reply(
     .bind(author.as_uuid())
     .bind(root.as_uuid())
     .bind(channel.as_uuid())
-    .bind(thread_seq)
+    .bind(read)
     .fetch_all(&mut *tx)
     .await?;
     // The root's author, on any reply, unless they unfollowed: a thread from before
@@ -166,7 +168,8 @@ pub async fn set_following(
     .bind(channel.as_uuid())
     .bind(on)
     .fetch_optional(&mut *conn)
-    .await?;
+    .await
+    .map_err(db::not_found_if_gone)?;
     row.map(|row| changed(channel, root, in_forum, row))
         .transpose()
 }
@@ -195,7 +198,8 @@ pub async fn mark_read(
     .bind(root.as_uuid())
     .bind(seq.get())
     .fetch_optional(&mut *conn)
-    .await?;
+    .await
+    .map_err(db::not_found_if_gone)?;
     row.map(|row| changed(channel, root, in_forum, row))
         .transpose()
 }

@@ -66,32 +66,6 @@ impl MessageBody {
     }
 }
 
-/// Longest stored file name, in bytes.
-pub const MAX_FILE_NAME_BYTES: usize = 255;
-
-/// A file name safe to store and show: no directories, control or bidi-override
-/// characters, or surrounding spaces; at most [`MAX_FILE_NAME_BYTES`]; "file" if nothing
-/// is left.
-pub fn clean_file_name(input: &str) -> String {
-    let last = input.rsplit(['/', '\\']).next().unwrap_or_default();
-    let kept: String = last
-        .chars()
-        .filter(|c| !c.is_control() && !is_bidi_control(*c))
-        .collect();
-    let mut name = kept.trim();
-    if name.len() > MAX_FILE_NAME_BYTES {
-        let mut cut = MAX_FILE_NAME_BYTES;
-        while !name.is_char_boundary(cut) {
-            cut -= 1;
-        }
-        name = name[..cut].trim_end();
-    }
-    match name {
-        "" | "." | ".." => "file".to_owned(),
-        n => n.to_owned(),
-    }
-}
-
 /// Characters that reorder text on screen (they can disguise `exe.txt` as `txt.exe`).
 fn is_bidi_control(c: char) -> bool {
     matches!(c, '\u{061C}' | '\u{200E}' | '\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}')
@@ -291,21 +265,28 @@ pub(crate) enum LineError {
 /// Anything else in Cf is refused, and so is a joiner or tag out of place (at either end,
 /// doubled, next to a space, a lone tag).
 pub fn has_hidden_characters(text: &str) -> bool {
+    without_hidden_characters(text).len() < text.len()
+}
+
+/// `text` less what [`has_hidden_characters`] finds in it.
+pub(crate) fn without_hidden_characters(text: &str) -> String {
     let chars: Vec<char> = text.chars().collect();
+    let mut kept = String::with_capacity(text.len());
     let mut i = 0;
     while i < chars.len() {
         if chars[i] == BLACK_FLAG
             && let Some(end) = flag_tags_end(&chars, i + 1)
         {
+            kept.extend(&chars[i..end]);
             i = end;
             continue;
         }
-        if is_hidden_char(chars[i]) && !is_joining(&chars, i) {
-            return true;
+        if !is_hidden_char(chars[i]) || is_joining(&chars, i) {
+            kept.push(chars[i]);
         }
         i += 1;
     }
-    false
+    kept
 }
 
 const ZWJ: char = '\u{200D}';
@@ -406,6 +387,66 @@ pub(crate) fn single_line(input: &str, max: usize) -> Result<String, LineError> 
         return Err(LineError::TooLong);
     }
     Ok(trimmed.to_owned())
+}
+
+/// Longest role name, in Unicode scalar values.
+pub const MAX_ROLE_NAME_CHARS: usize = 32;
+
+/// Names a custom role can't have: the built-in ones, which it could be taken for.
+const BUILT_IN_ROLE_NAMES: [&str; 5] = ["owner", "admin", "moderator", "member", "everyone"];
+
+/// What `name` is written as after an `@`: its letters and digits (any script) in lower
+/// case, with one `-` for whatever is between them. `None` when that leaves nothing.
+fn role_handle(name: &str) -> Option<String> {
+    let lower = name.to_lowercase();
+    let words = lower.split(|c: char| !c.is_alphanumeric());
+    let handle = words
+        .filter(|w| !w.is_empty())
+        .collect::<Vec<_>>()
+        .join("-");
+    (!handle.is_empty()).then_some(handle)
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum RoleNameError {
+    #[error("a role needs a name")]
+    Empty,
+    #[error("a role's name is at most {MAX_ROLE_NAME_CHARS} characters")]
+    TooLong,
+    #[error("a role's name can't have hidden characters")]
+    Control,
+    #[error("that looks like the name of a role every workspace has")]
+    BuiltIn,
+}
+
+/// A custom role's name: trimmed, 1 to 32 characters, single line, with no hidden
+/// characters ([`has_hidden_characters`]), and not one that looks like a built-in role's.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(transparent)]
+pub struct RoleName(String);
+
+impl RoleName {
+    pub fn parse(input: &str) -> Result<Self, RoleNameError> {
+        match single_line(input, MAX_ROLE_NAME_CHARS) {
+            Ok(name) if crate::lookalike::looks_like_any(&name, &BUILT_IN_ROLE_NAMES) => {
+                Err(RoleNameError::BuiltIn)
+            }
+            Ok(name) => Ok(Self(name)),
+            Err(LineError::Empty) => Err(RoleNameError::Empty),
+            Err(LineError::Control) => Err(RoleNameError::Control),
+            Err(LineError::TooLong) => Err(RoleNameError::TooLong),
+        }
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+
+    /// What it's mentioned as: "Raid team" is `@raid-team`. `None` for a name without a
+    /// letter or digit, which can't be mentioned. No two roles of a workspace share one.
+    pub fn handle(&self) -> Option<String> {
+        role_handle(&self.0)
+    }
 }
 
 /// Longest workspace name, in Unicode scalar values.

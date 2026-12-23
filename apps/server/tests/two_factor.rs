@@ -528,13 +528,42 @@ async fn secrets_and_codes_are_never_logged(pool: PgPool) {
             .any(|l| l.contains("two-step sign-in turned on") && l.contains(&bob_id)),
         "turning it on is on record, by account: {logs}"
     );
-    // Each line without its timestamp, whose microseconds are six digits too.
-    let logged: String = logs
-        .lines()
-        .map(|l| l.split_once(' ').map_or(l, |(_, rest)| rest))
-        .collect::<Vec<_>>()
-        .join("\n");
-    for secret in [&setup.secret, &setup.uri, &now, &wrong, &next] {
-        assert!(!logged.contains(secret.as_str()), "{secret} logged");
+    for code in [&now, &wrong, &next] {
+        let line = logs.lines().find(|l| says(l, code));
+        assert_eq!(line, None, "{code} logged");
+    }
+    for secret in [&setup.secret, &setup.uri] {
+        assert!(!logs.contains(secret.as_str()), "{secret} logged");
+    }
+}
+
+/// Whether `line` says `code`, six digits that also turn up inside longer numbers: a
+/// timestamp's microseconds, or how long a query took (`0.000000841`).
+fn says(line: &str, code: &str) -> bool {
+    line.match_indices(code).any(|(at, _)| {
+        let before = line[..at].chars().next_back();
+        let after = line[at + code.len()..].chars().next();
+        !before.is_some_and(|c| c.is_ascii_digit() || c == '.')
+            && !after.is_some_and(|c| c.is_ascii_digit())
+    })
+}
+
+#[test]
+fn a_code_inside_a_longer_number_isnt_a_code() {
+    for line in [
+        "took=0.000000841",
+        "took=1.000000ms",
+        "id=71000000",
+        "0000001",
+    ] {
+        assert!(!says(line, "000000"), "{line}");
+    }
+    for line in [
+        "000000",
+        "code=000000",
+        "code \"000000\".",
+        "71000000 then 000000,",
+    ] {
+        assert!(says(line, "000000"), "{line}");
     }
 }

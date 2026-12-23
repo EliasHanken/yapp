@@ -13,7 +13,7 @@ use gpui::{
 use yapp_client_core::SendOptions;
 use yapp_client_core::cache::Timeline;
 use yapp_client_core::gifs::GifMessage;
-use yapp_domain::ClientMessageId;
+use yapp_domain::{ChannelId, ClientMessageId};
 use yapp_protocol::http::{AttachmentDto, GifDto};
 
 use crate::attachments::fit_within;
@@ -80,6 +80,12 @@ impl DraftGifs {
     /// Put `gif` in `timeline`'s draft, in place of the one there.
     pub fn put(&mut self, timeline: Timeline, gif: DraftGif) {
         self.0.insert(timeline, gif);
+    }
+
+    /// The drafts in `channel` and its threads that had a GIF, which is taken out.
+    pub fn take_in(&mut self, channel: ChannelId) -> Vec<Timeline> {
+        let gone = (self.0).extract_if(|timeline, _| timeline.channel() == channel);
+        gone.map(|(timeline, _)| timeline).collect()
     }
 
     /// Take `timeline`'s GIF out of its draft (removed, or sent).
@@ -294,6 +300,7 @@ mod tests {
             content_type: "text/plain".into(),
             image: None,
             sticker: false,
+            voice: None,
         };
         let to = MessageId::new();
         let options = SendOptions {

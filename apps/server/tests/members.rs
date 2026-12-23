@@ -1,6 +1,7 @@
 //! Removing people from workspaces and private channels (M1 slice 4c).
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
+#[path = "support/mod.rs"]
 mod support;
 
 use reqwest::StatusCode;

@@ -12,10 +12,12 @@ use yapp_protocol::http::AuditAction;
 use yapp_protocol::peace::{HeldDto, HeldForReviewDto};
 
 use crate::authz::readable_predicate;
+use crate::db;
 use crate::error::AppError;
 use crate::messaging::{self, Content, PostOutcome, Posted};
-use crate::moderation::{ensure_may, record_in_channel};
+use crate::moderation::{name_in_log, record_in_channel};
 use crate::profiles::user_dto;
+use crate::standing;
 
 /// Hold `content`, which `author` meant to post in `channel` and which matched
 /// `pattern`, in the posting transaction.
@@ -28,11 +30,10 @@ pub(crate) async fn hold(
     pattern: &str,
 ) -> Result<HeldDto, AppError> {
     let id = HeldMessageId::new();
-    let (workspace, name): (Uuid, String) =
-        sqlx::query_as("SELECT workspace_id, name FROM channels WHERE id = $1")
-            .bind(channel.as_uuid())
-            .fetch_one(&mut *tx)
-            .await?;
+    let workspace: Uuid = sqlx::query_scalar("SELECT workspace_id FROM channels WHERE id = $1")
+        .bind(channel.as_uuid())
+        .fetch_one(&mut *tx)
+        .await?;
     sqlx::query(
         "INSERT INTO held_messages (id, channel_id, author_id, client_message_id, body, \
          thread_root_id, reply_to, also_in_channel, silent, matched) \
@@ -50,13 +51,14 @@ pub(crate) async fn hold(
     .bind(pattern)
     .execute(&mut *tx)
     .await?;
+    let place = name_in_log(&mut *tx, channel).await?;
     record_in_channel(
         &mut *tx,
         WorkspaceId::from_uuid(workspace),
         author,
         AuditAction::MessageHeld,
         Some(author),
-        &format!("#{name}: “{pattern}”"),
+        &format!("{place}: “{pattern}”"),
         channel,
     )
     .await?;
@@ -151,7 +153,7 @@ pub async fn list(
     workspace: WorkspaceId,
 ) -> Result<Vec<HeldForReviewDto>, AppError> {
     let mut conn = pool.acquire().await?;
-    ensure_may(&mut conn, actor, workspace, Power::WorkReports).await?;
+    standing::ensure_may_view(&mut conn, actor, workspace, Power::WorkReports).await?;
     let rows: Vec<HeldRow> = sqlx::query_as(concat!(
         select_held!(),
         "JOIN channels c ON c.id = h.channel_id \
@@ -166,11 +168,11 @@ pub async fn list(
     Ok(rows.into_iter().map(HeldRow::into_dto).collect())
 }
 
-/// A held message, locked, for `actor` who may work on it: `NotFound` otherwise.
+/// A held message, locked, for `actor` who may work on it: `NotFound` otherwise, and
+/// `Forbidden` for their own and that of someone who isn't below them.
 struct Found {
     workspace: WorkspaceId,
     channel: ChannelId,
-    channel_name: String,
     author: UserId,
     client_message_id: ClientMessageId,
     body: String,
@@ -181,10 +183,21 @@ struct Found {
 }
 
 async fn find(tx: &mut PgConnection, actor: UserId, id: HeldMessageId) -> Result<Found, AppError> {
+    // Its channel before itself: releasing it posts there, and an ending room deletes it.
+    let channel: Option<Uuid> =
+        sqlx::query_scalar("SELECT channel_id FROM held_messages WHERE id = $1")
+            .bind(id.as_uuid())
+            .fetch_optional(&mut *tx)
+            .await?;
+    let channel = channel
+        .map(ChannelId::from_uuid)
+        .ok_or(AppError::NotFound)?;
+    if !db::lock_channel(&mut *tx, channel).await? {
+        return Err(AppError::NotFound);
+    }
     type Row = (
         Uuid,
         Uuid,
-        String,
         Uuid,
         Uuid,
         String,
@@ -194,7 +207,7 @@ async fn find(tx: &mut PgConnection, actor: UserId, id: HeldMessageId) -> Result
         bool,
     );
     let row: Option<Row> = sqlx::query_as(concat!(
-        "SELECT c.workspace_id, c.id, c.name, h.author_id, h.client_message_id, h.body, \
+        "SELECT c.workspace_id, c.id, h.author_id, h.client_message_id, h.body, \
          h.thread_root_id, h.reply_to, h.also_in_channel, h.silent \
          FROM held_messages h JOIN channels c ON c.id = h.channel_id \
          WHERE h.id = $1 AND ",
@@ -209,21 +222,28 @@ async fn find(tx: &mut PgConnection, actor: UserId, id: HeldMessageId) -> Result
         return Err(AppError::NotFound);
     };
     let workspace = WorkspaceId::from_uuid(r.0);
-    // Someone who can read it but not work on held messages learns nothing more.
-    ensure_may(&mut *tx, actor, workspace, Power::WorkReports)
+    let standing = standing::ensure_may(&mut *tx, actor, workspace, Power::WorkReports)
         .await
-        .map_err(|_| AppError::NotFound)?;
+        .map_err(|e| match e {
+            // Someone who can read it but not work on held messages learns nothing more.
+            AppError::Forbidden => AppError::NotFound,
+            e => e,
+        })?;
+    let author = UserId::from_uuid(r.2);
+    let theirs = standing::level_of(&mut *tx, author, workspace).await?;
+    if author == actor || !standing.level().outranks(theirs) {
+        return Err(AppError::Forbidden);
+    }
     Ok(Found {
         workspace,
         channel: ChannelId::from_uuid(r.1),
-        channel_name: r.2,
-        author: UserId::from_uuid(r.3),
-        client_message_id: ClientMessageId::from_uuid(r.4),
-        body: r.5,
-        thread_root: r.6.map(MessageId::from_uuid),
-        reply_to: r.7.map(MessageId::from_uuid),
-        also_in_channel: r.8,
-        silent: r.9,
+        author,
+        client_message_id: ClientMessageId::from_uuid(r.3),
+        body: r.4,
+        thread_root: r.5.map(MessageId::from_uuid),
+        reply_to: r.6.map(MessageId::from_uuid),
+        also_in_channel: r.7,
+        silent: r.8,
     })
 }
 
@@ -258,13 +278,14 @@ pub async fn release(
         PostOutcome::Created(p) | PostOutcome::Replayed(p) => p,
         PostOutcome::Held(_) => return Err(AppError::NotFound),
     };
+    let place = name_in_log(&mut tx, found.channel).await?;
     record_in_channel(
         &mut tx,
         found.workspace,
         actor,
         AuditAction::MessageReleased,
         Some(found.author),
-        &format!("#{}", found.channel_name),
+        &place,
         found.channel,
     )
     .await?;
@@ -284,13 +305,14 @@ pub async fn delete(
         .bind(id.as_uuid())
         .execute(&mut *tx)
         .await?;
+    let place = name_in_log(&mut tx, found.channel).await?;
     record_in_channel(
         &mut tx,
         found.workspace,
         actor,
         AuditAction::MessageDeleted,
         Some(found.author),
-        &format!("#{} (held for review)", found.channel_name),
+        &format!("{place} (held for review)"),
         found.channel,
     )
     .await?;

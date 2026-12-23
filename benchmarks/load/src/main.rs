@@ -39,7 +39,7 @@ use yapp_load::deliveries::Deliveries;
 use yapp_load::stats::Latencies;
 use yapp_protocol::gateway::{ClientFrame, Hello, MAX_FRAME_BYTES, ServerFrame};
 use yapp_protocol::http::{ListWorkspacesResponse, MessageDto, PostMessageRequest};
-use yapp_protocol::version::{FEATURES, PROTOCOL_VERSION};
+use yapp_protocol::version::{PROTOCOL_VERSION, app_features};
 
 #[derive(Clone, Copy, PartialEq, Eq, ValueEnum, Serialize, Debug)]
 #[serde(rename_all = "snake_case")]
@@ -256,7 +256,9 @@ async fn main() -> Result<()> {
         })
         .collect();
     let connect_started = Instant::now();
-    let gate = Arc::new(Semaphore::new(128)); // keep under the accept backlog during setup
+    // As many as the server lets one address have waiting to sign in
+    // (`Config::gateways_waiting_per_address`); under the accept backlog too.
+    let gate = Arc::new(Semaphore::new(64));
     let mut client_tasks = Vec::new();
     for (i, st) in states.iter().enumerate() {
         client_tasks.push(tokio::spawn(client(
@@ -690,7 +692,7 @@ async fn client(
         let hello = ClientFrame::Hello(Hello {
             protocol: PROTOCOL_VERSION,
             token: user.token.clone(),
-            features: FEATURES.iter().map(|s| s.to_string()).collect(),
+            features: app_features().into_iter().map(str::to_owned).collect(),
             resume,
             revisions: Default::default(),
         });
@@ -959,6 +961,7 @@ async fn post(
         reply_to: None,
         gif: None,
         thread_root: None,
+        thread_read_seq: None,
         also_in_channel: false,
         poll: None,
         silent: false,
@@ -1038,7 +1041,7 @@ async fn slow_consumer(base: &str, u: &User) -> Result<SlowConsumer> {
     let hello = ClientFrame::Hello(Hello {
         protocol: PROTOCOL_VERSION,
         token: u.token.clone(),
-        features: FEATURES.iter().map(|s| s.to_string()).collect(),
+        features: app_features().into_iter().map(str::to_owned).collect(),
         resume: u.start.clone(),
         revisions: Default::default(),
     });

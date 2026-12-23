@@ -1,0 +1,388 @@
+//! Link cards under a message: a public pull request, issue or workflow run on GitHub that
+//! it links to, with its title, its state as a word and a sign, and when GitHub last said
+//! so. Everything in one is a stranger's text and drawn as plain text. Pressing it opens
+//! the item's page. Whose cards show where is client-core's (`link_cards`); the server
+//! asks GitHub, this app never does.
+
+use gpui::{
+    AnyElement, App, ClickEvent, Context, FontWeight, Hsla, InteractiveElement as _, IntoElement,
+    ParentElement as _, Role, SharedString, StatefulInteractiveElement as _, Styled as _, Window,
+    div, px,
+};
+use jiff::tz::TimeZone;
+use yapp_client_core::cache::MessageView;
+use yapp_domain::ChannelId;
+use yapp_protocol::link_cards::{LinkCardDto, LinkCardKind, LinkCardState};
+
+use crate::icons::{Icon, icon};
+use crate::message_list::{day_label, moment_label, time_label};
+use crate::shell::Shell;
+use crate::theme::Theme;
+use crate::ui::focus::reachable;
+
+/// The widest a card gets, as a poll's.
+const CARD_WIDTH: f32 = 420.0;
+/// Every card's page is here; one that says otherwise isn't opened.
+const PAGES: &str = "https://github.com/";
+
+/// What `card` is, in words; `None` for a kind this app doesn't know.
+fn kind(card: &LinkCardDto) -> Option<(Icon, &'static str)> {
+    match card.kind {
+        LinkCardKind::PullRequest => Some((Icon::PullRequest, "Pull request")),
+        LinkCardKind::Issue => Some((Icon::Issue, "Issue")),
+        LinkCardKind::Run => Some((Icon::Run, "Workflow run")),
+        LinkCardKind::Unknown => None,
+    }
+}
+
+/// How a state reads at a glance, besides its word.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Tone {
+    Good,
+    Bad,
+    Waiting,
+    Quiet,
+}
+
+/// A state's word and sign; `None` for one this app doesn't know.
+fn state(state: LinkCardState) -> Option<(&'static str, Icon, Tone)> {
+    Some(match state {
+        LinkCardState::Open => ("Open", Icon::Issue, Tone::Good),
+        LinkCardState::Draft => ("Draft", Icon::Edit, Tone::Quiet),
+        LinkCardState::Merged => ("Merged", Icon::Check, Tone::Good),
+        LinkCardState::Closed => ("Closed", Icon::Close, Tone::Quiet),
+        LinkCardState::NotPlanned => ("Not planned", Icon::Ban, Tone::Quiet),
+        LinkCardState::Waiting => ("Waiting", Icon::Pending, Tone::Waiting),
+        LinkCardState::Running => ("Running", Icon::Pending, Tone::Waiting),
+        LinkCardState::Passed => ("Passed", Icon::Check, Tone::Good),
+        LinkCardState::Failed => ("Failed", Icon::Failed, Tone::Bad),
+        LinkCardState::TimedOut => ("Timed out", Icon::Failed, Tone::Bad),
+        LinkCardState::Cancelled => ("Cancelled", Icon::Ban, Tone::Quiet),
+        LinkCardState::Skipped => ("Skipped", Icon::Ban, Tone::Quiet),
+        LinkCardState::Finished => ("Finished", Icon::Info, Tone::Quiet),
+        LinkCardState::Unknown => return None,
+    })
+}
+
+/// The line over the title: "acme/app #412", and for a run its workflow and branch.
+fn place(card: &LinkCardDto) -> String {
+    let mut line = format!("{} #{}", card.repo, card.number);
+    for more in [&card.workflow, &card.branch].into_iter().flatten() {
+        line.push_str(" · ");
+        line.push_str(more);
+    }
+    line
+}
+
+/// "As of 14:05", with the day unless that's today: a card isn't live, and says so.
+fn as_of(card: &LinkCardDto, now_ms: i64, tz: &TimeZone) -> String {
+    let at = card.as_of.unix_timestamp().saturating_mul(1000);
+    match day_label(at, tz) == day_label(now_ms, tz) {
+        true => format!("As of {}", time_label(at, tz)),
+        false => format!("As of {}", moment_label(at, tz)),
+    }
+}
+
+/// The line under the title: who has it, and when GitHub said so.
+fn footer(card: &LinkCardDto, now_ms: i64, tz: &TimeZone) -> String {
+    let as_of = as_of(card, now_ms, tz);
+    match card.assignees.is_empty() {
+        true => as_of,
+        false => format!("Assigned to {} · {as_of}", card.assignees.join(", ")),
+    }
+}
+
+/// The card as a screen reader says it.
+fn spoken(card: &LinkCardDto, what: &str, footer: &str) -> String {
+    let state = state(card.state).map_or(String::new(), |(word, ..)| format!("{word}. "));
+    let (title, place) = (&card.title, place(card));
+    format!("{what} on GitHub: {title}. {state}{place}. {footer}")
+}
+
+/// `card` as it's drawn, opening through `open`; nothing for a kind this app doesn't know.
+fn draw(
+    card: &LinkCardDto,
+    id: SharedString,
+    (now_ms, tz): (i64, &TimeZone),
+    t: &Theme,
+    open: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+) -> Option<AnyElement> {
+    let (glyph, what) = kind(card)?;
+    let c = t.colors;
+    let color = |tone| -> Hsla {
+        match tone {
+            Tone::Good => c.success,
+            Tone::Bad => c.danger,
+            Tone::Waiting => c.warning,
+            Tone::Quiet => c.muted,
+        }
+    };
+    let footer = footer(card, now_ms, tz);
+    let quiet = |line: String| {
+        div()
+            .min_w_0()
+            .truncate()
+            .text_size(px(t.size.caption))
+            .text_color(c.muted)
+            .child(line)
+    };
+    let shown_state = state(card.state).map(|(word, sign, tone)| {
+        div()
+            .flex_none()
+            .flex()
+            .items_center()
+            .gap(Theme::space(1))
+            .text_size(px(t.size.caption))
+            .font_weight(FontWeight::MEDIUM)
+            .text_color(color(tone))
+            .child(icon(sign, 12.0, color(tone)))
+            .child(word)
+    });
+    Some(
+        reachable(div().id(id))
+            .role(Role::Link)
+            .aria_label(SharedString::from(spoken(card, what, &footer)))
+            .w_full()
+            .max_w(px(CARD_WIDTH))
+            .p(Theme::space(3))
+            .flex()
+            .flex_col()
+            .gap(Theme::space(1))
+            .rounded(px(t.radius.md))
+            .border_1()
+            .border_color(c.line)
+            .bg(c.panel)
+            .cursor_pointer()
+            .hover(|s| s.bg(c.hover))
+            .on_click(open)
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(Theme::space(2))
+                    .child(icon(glyph, 14.0, c.muted))
+                    .child(quiet(place(card)).flex_1())
+                    .children(shown_state),
+            )
+            .child(
+                div()
+                    .min_w_0()
+                    .text_size(px(t.size.small))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .line_clamp(2)
+                    .child(card.title.clone()),
+            )
+            .child(quiet(footer))
+            .into_any_element(),
+    )
+}
+
+impl Shell {
+    /// The cards that show on `row`: none on a server without them, or where the open
+    /// channel's workspace turned them off.
+    pub(crate) fn shown_link_cards<'a>(&self, row: &'a MessageView) -> &'a [LinkCardDto] {
+        let shown = !row.link_cards.is_empty()
+            && (self.channel)
+                .and_then(|channel| self.workspace_of(channel))
+                .is_some_and(|ws| self.client.link_cards_show_in(ws));
+        match shown {
+            true => &row.link_cards,
+            false => &[],
+        }
+    }
+
+    /// The cards of `row`'s links, one under the other.
+    pub(crate) fn render_link_cards(
+        &self,
+        row: &MessageView,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let now = jiff::Timestamp::now().as_millisecond();
+        let cards: Vec<_> = (self.shown_link_cards(row).iter().enumerate())
+            .filter_map(|(ix, card)| {
+                let id = SharedString::from(format!("link-card-{}-{ix}", row.local_id));
+                let url = card.url.clone();
+                let open = cx.listener(move |this, _: &ClickEvent, window, cx| {
+                    cx.stop_propagation();
+                    if url.starts_with(PAGES) {
+                        this.open_link(&url, &url, window, cx);
+                    }
+                });
+                draw(card, id, (now, &self.tz), &self.theme, open)
+            })
+            .collect();
+        (!cards.is_empty()).then(|| {
+            div()
+                .mt(Theme::space(1))
+                .flex()
+                .flex_col()
+                .gap(Theme::space(1))
+                .children(cards)
+                .into_any_element()
+        })
+    }
+
+    /// Take the cards off `row`, for everyone.
+    pub(crate) fn show_only_links(&mut self, row: &MessageView, cx: &mut Context<Self>) {
+        let (Some(channel), Some(message)) = (self.channel, row.id) else {
+            return;
+        };
+        let client = self.client.clone();
+        let job = self
+            .rt
+            .spawn(async move { client.hide_link_cards(channel, message).await });
+        cx.spawn(async move |this, cx| {
+            let result = job.await;
+            let _ = this.update(cx, |this, cx| {
+                match result {
+                    Ok(Ok(())) => {}
+                    Ok(Err(e)) => this.show_failure(Some("The card stays"), &e, cx),
+                    Err(e) => this.show_problem(format!("The card stays: {e}")),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// `channel` was opened: have its old cards looked at again. Without an answer they
+    /// stay as they are, with their time, so a failure isn't worth a word.
+    pub(crate) fn look_again_at_links(&self, channel: ChannelId) {
+        let Some(workspace) = self.workspace_of(channel) else {
+            return;
+        };
+        let client = self.client.clone();
+        self.rt.spawn(async move {
+            let _ = client.look_again_at_links(workspace, channel).await;
+        });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::Cell;
+    use std::rc::Rc;
+
+    use gpui::{Render, TestAppContext};
+    use time::macros::datetime;
+
+    use super::*;
+    use crate::a11y_tree;
+
+    fn pull() -> LinkCardDto {
+        LinkCardDto {
+            url: "https://github.com/acme/app/pull/412".into(),
+            kind: LinkCardKind::PullRequest,
+            repo: "acme/app".into(),
+            number: 412,
+            title: "Make **login** `faster` <b>now</b>".into(),
+            state: LinkCardState::Open,
+            assignees: vec!["ana".into(), "ben".into()],
+            workflow: None,
+            branch: None,
+            as_of: datetime!(2026-12-22 14:05 UTC),
+        }
+    }
+
+    const NEXT_DAY: i64 = datetime!(2026-12-23 09:00 UTC).unix_timestamp() * 1000;
+
+    struct Shown {
+        card: LinkCardDto,
+        opened: Rc<Cell<u32>>,
+    }
+
+    impl Render for Shown {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let opened = self.opened.clone();
+            div().size_full().children(draw(
+                &self.card,
+                "card".into(),
+                (NEXT_DAY, &TimeZone::UTC),
+                &Theme::load(true),
+                move |_, _, _| opened.set(opened.get() + 1),
+            ))
+        }
+    }
+
+    #[test]
+    fn a_card_says_when_github_last_said_so() {
+        let (card, utc) = (pull(), TimeZone::UTC);
+        let at = card.as_of.unix_timestamp() * 1000;
+        assert_eq!(as_of(&card, at + 60_000, &utc), "As of 14:05");
+        assert_eq!(as_of(&card, NEXT_DAY, &utc), "As of 22 Dec 2026, 14:05");
+        assert_eq!(
+            footer(&card, at, &utc),
+            "Assigned to ana, ben · As of 14:05"
+        );
+    }
+
+    #[test]
+    fn a_run_names_its_workflow_and_branch() {
+        let run = LinkCardDto {
+            kind: LinkCardKind::Run,
+            number: 77,
+            workflow: Some("CI".into()),
+            branch: Some("main".into()),
+            ..pull()
+        };
+        assert_eq!(place(&run), "acme/app #77 · CI · main");
+        assert_eq!(place(&pull()), "acme/app #412");
+    }
+
+    #[test]
+    fn every_known_state_has_a_word_of_its_own() {
+        use LinkCardState::*;
+        let states = [
+            Open, Draft, Merged, Closed, NotPlanned, Waiting, Running, Passed, Failed, TimedOut,
+            Cancelled, Skipped, Finished,
+        ];
+        let words: std::collections::BTreeSet<_> =
+            states.iter().map(|&s| state(s).unwrap().0).collect();
+        assert_eq!(
+            words.len(),
+            states.len(),
+            "never told apart by colour alone"
+        );
+        assert_eq!(state(Unknown), None);
+        assert_ne!(
+            state(Finished).unwrap().2,
+            Tone::Good,
+            "not taken for passed"
+        );
+    }
+
+    #[gpui::test]
+    fn a_card_is_one_link_reads_whole_and_shows_markup_as_text(cx: &mut TestAppContext) {
+        let opened = Rc::new(Cell::new(0));
+        let shown = Shown {
+            card: pull(),
+            opened: opened.clone(),
+        };
+        let (view, cx) = cx.add_window_view(|_, _| shown);
+        cx.run_until_parked();
+        let tree = a11y_tree::tree(cx);
+        let node = tree.labelled(
+            "Pull request on GitHub: Make **login** `faster` <b>now</b>. Open. acme/app #412. \
+             Assigned to ana, ben · As of 22 Dec 2026, 14:05",
+        );
+        assert_eq!(node.role, "Link");
+        assert!(node.accepts("Click"));
+        // A state from a newer server shows without a word; a kind doesn't show at all.
+        view.update(cx, |v, cx| {
+            v.card.state = LinkCardState::Unknown;
+            cx.notify();
+        });
+        cx.run_until_parked();
+        let labels = |cx: &mut gpui::VisualTestContext| -> Vec<String> {
+            let tree = a11y_tree::tree(cx);
+            tree.nodes.iter().filter_map(|n| n.label.clone()).collect()
+        };
+        assert!(labels(cx).iter().any(|l| l.contains("</b>. acme/app #412")));
+        view.update(cx, |v, cx| {
+            v.card.kind = LinkCardKind::Unknown;
+            cx.notify();
+        });
+        cx.run_until_parked();
+        assert!(!labels(cx).iter().any(|l| l.contains("acme/app")));
+    }
+}

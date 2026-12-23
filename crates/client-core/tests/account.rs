@@ -1,6 +1,7 @@
 //! Where the session is kept (file or credential store), and signing out.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
+#[path = "support/mod.rs"]
 mod support;
 
 use std::sync::Arc;
@@ -139,16 +140,19 @@ async fn changing_the_password_signs_out_other_devices(pool: PgPool) {
     let desktop = logged_in(&env, "desktop", "desktop").await;
     let phone = logged_in(&env, "phone", "phone").await;
 
-    let weak = desktop.change_password(PW, "short").await.unwrap_err();
+    let weak = desktop
+        .change_password(PW, "short", Vec::new())
+        .await
+        .unwrap_err();
     assert!(matches!(weak, ClientError::InvalidPassword(_)), "{weak:?}");
     let wrong = desktop
-        .change_password("not it", "a long new password")
+        .change_password("not it", "a long new password", Vec::new())
         .await
         .unwrap_err();
     assert!(matches!(wrong, ClientError::WrongPassword), "{wrong:?}");
 
     desktop
-        .change_password(PW, "a long new password")
+        .change_password(PW, "a long new password", Vec::new())
         .await
         .unwrap();
     assert!(signed_out(&phone).await, "other devices are signed out");
@@ -212,6 +216,8 @@ async fn an_export_downloads_to_a_file(pool: PgPool) {
     let env = Env::new(pool).await;
     let bob = env.client("bob").await;
     let mut events = bob.events();
+    // Signing in doesn't wait for the live connection, which brings the news below.
+    support::back_online(&[&bob]).await;
     assert_eq!(bob.export().await.unwrap(), None);
 
     let wrong = bob.request_export("not it").await.unwrap_err();

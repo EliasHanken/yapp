@@ -6,13 +6,19 @@ edition.workspace = true
 rust-version.workspace = true
 repository.workspace = true
 publish.workspace = true
+# One binary for the tests, and one for each file that needs its own (tests/all.rs).
+autotests = false
 license = "Apache-2.0 OR MIT"
 
 [dependencies]
 yapp-domain = { path = "../domain" }
 emojis = "0.9"
+# The secret of a passkey page (passkeys.v1), as text; the updater uses it already.
+base64 = "0.23"
 yapp-protocol = { path = "../protocol" }
 yapp-crash = { path = "../crash" }
+# Terminals shared in a call: a viewer's copy of the screen, and `yapp-term`'s channel.
+yapp-terminal = { path = "../terminal" }
 yapp-updater = { path = "../updater" }
 # Update downloads and the update serials: unique temporary files beside their
 # targets, removed if dropped (beta slice 3).
@@ -25,7 +31,8 @@ serde_json = "1"
 sha2 = "0.11"
 thiserror = "2"
 time = "0.3"
-tokio = { version = "1", features = ["sync", "rt", "macros", "time", "fs"] }
+# `net` and `io-util`: hearing a passkey page hand back, on this computer only.
+tokio = { version = "1", features = ["sync", "rt", "macros", "time", "fs", "net", "io-util"] }
 tokio-util = "0.7"
 # M0 speaks plain HTTP/WS to loopback servers only; TLS (rustls + ring, licence-vetted)
 # arrives with the first non-loopback deployment (see docs/plans ledger ruling).
@@ -44,16 +51,28 @@ keyring-core = "1.1.0"
 # This device's offset from UTC, for sharing your local time (profile_extras.v1): the
 # OS's time zone, read safely on every platform (already in the tree for the desktop app).
 jiff = "0.2"
+# Your own camera background (camera plan slice 5): decoded, cropped and kept as PNG,
+# by the decoders the desktop already uses for pictures (MIT OR Apache-2.0).
+image = { version = "0.25", default-features = false, features = ["bmp", "gif", "jpeg", "png", "webp"] }
 
 [features]
 # Test-only hooks (e.g. sending a body that skips client-side validation).
 testing = []
+
+[[test]]
+name = "client_core"
+path = "tests/all.rs"
+
+[[test]]
+name = "friends_logs"
+path = "tests/friends_logs.rs"
 
 [dev-dependencies]
 # AGPL server used only to run end-to-end tests; dev-dependencies are not part of this
 # crate's distributed form, so its Apache-2.0 OR MIT licence is unaffected (ADR-0001).
 yapp-server = { path = "../../apps/server", features = ["testing"] }
 yapp-client-core = { path = ".", features = ["testing"] }
+yapp-ogg-opus = { path = "../ogg-opus" }
 sqlx = { version = "0.9", default-features = false, features = ["runtime-tokio", "postgres", "macros", "migrate"] }
 rusqlite = "0.43"
 anyhow = "1"
@@ -64,7 +83,6 @@ time = { version = "0.3", features = ["macros"] }
 rcgen = { version = "0.14", default-features = false, features = ["crypto", "pem", "ring"] }
 # Signing test manifests, as the release side does (beta slice 3).
 ring = "0.17"
-base64 = "0.23"
 # Capturing logs, to check what's never in them (the server uses it already).
 tracing-subscriber = { version = "0.3", features = ["fmt"] }
 
@@ -73,6 +91,9 @@ workspace = true
 
 [target.'cfg(target_os = "macos")'.dependencies]
 apple-native-keyring-store = { version = "1.0.3", features = ["keychain"] }
+# The mark on downloaded files, an extended attribute: safe calls, already in the tree for
+# the terminal and tempfile.
+rustix = { version = "1", default-features = false, features = ["std", "fs"] }
 
 [target.'cfg(target_os = "windows")'.dependencies]
 windows-native-keyring-store = "1.1.0"

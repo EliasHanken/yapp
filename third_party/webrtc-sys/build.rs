@@ -55,6 +55,8 @@ fn main() {
         "src/prohibit_libsrtp_initialization.rs",
         "src/apm.rs",
         "src/capture_processing.rs",
+        "src/playout_processing.rs",
+        "src/opus_codec.rs", // YAPP
         "src/audio_mixer.rs",
         "src/packet_trailer.rs",
     ];
@@ -97,6 +99,8 @@ fn main() {
         "src/prohibit_libsrtp_initialization.cpp",
         "src/apm.cpp",
         "src/capture_processing.cpp",
+        "src/playout_processing.cpp",
+        "src/opus_codec.cpp", // YAPP
         "src/audio_mixer.cpp",
         "src/av1_bitstream.cpp",
         "src/packet_trailer.cpp",
@@ -111,8 +115,13 @@ fn main() {
     let webrtc_include = webrtc_dir.join("include");
     let webrtc_lib = webrtc_dir.join("lib");
 
+    // YAPP: upstream downloads it here, without checking it.
     if !webrtc_dir.exists() {
-        webrtc_sys_build::download_webrtc().unwrap();
+        panic!(
+            "There's no libwebrtc in {}. Run scripts/libwebrtc.sh: it downloads it once and \
+             checks it.",
+            webrtc_dir.display()
+        );
     }
 
     builder.includes(&[

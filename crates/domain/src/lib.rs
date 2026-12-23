@@ -5,11 +5,14 @@
 mod code_block;
 pub mod command_option;
 mod custom_emoji;
+mod direct;
 mod dm_safety;
+mod file_name;
 mod forum;
 mod friends;
 mod ids;
 mod known;
+mod lookalike;
 mod mention;
 mod model;
 mod poll;
@@ -18,10 +21,15 @@ mod presence;
 mod profile;
 mod reaction;
 mod release;
+mod role_look;
+mod rooms;
 mod scheduling;
+mod standing;
 mod sticker;
+mod switch;
 mod template;
 mod text;
+mod tone;
 mod welcome;
 pub mod when;
 
@@ -29,7 +37,9 @@ pub use code_block::{CodeBlock, code_blocks};
 pub use custom_emoji::{
     CustomEmojiName, CustomEmojiNameError, MAX_CUSTOM_EMOJI_BYTES, MAX_CUSTOM_EMOJI_PER_WORKSPACE,
 };
+pub use direct::DirectConnections;
 pub use dm_safety::{DmFrom, DmRequest};
+pub use file_name::{MAX_FILE_NAME_BYTES, clean_file_name, file_name_on_disk};
 pub use forum::{MAX_POST_TITLE_CHARS, PostTitle, PostTitleError};
 pub use friends::{
     FRIEND_REQUEST_COOL_DOWN_DAYS, FRIEND_REQUEST_DAYS, FRIEND_REQUEST_NOTIFY_DAYS,
@@ -38,8 +48,9 @@ pub use friends::{
 pub use ids::{
     AccessTokenId, AppId, AttachmentId, ChannelId, ClientMessageId, CustomEmojiId, DeliveryId,
     FriendRequestId, HeldMessageId, IdParseError, InstallationId, InteractionId, InviteId,
-    MessageId, PollOptionId, ProfileImageId, RecoveryBatchId, ReportId, ScheduledMessageId,
-    SessionId, StickerId, UserId, WebhookId, WordFilterEntryId, WorkspaceId,
+    MessageId, PasskeyId, PollOptionId, ProfileImageId, RecoveryBatchId, ReportId, RoleId,
+    ScheduledMessageId, SessionId, StickerId, TerminalId, UserId, WebhookId, WordFilterEntryId,
+    WorkspaceId,
 };
 pub use known::Known;
 pub use mention::{
@@ -62,21 +73,26 @@ pub use profile::{
 };
 pub use reaction::{MAX_REACTIONS_PER_MESSAGE, ReactionEmoji, ReactionError};
 pub use release::release_label;
+pub use role_look::RoleIcon;
+pub use rooms::{RoomMakers, room_name};
 pub use scheduling::{
     MAX_REMINDERS, MAX_SCHEDULE_AHEAD, MAX_SCHEDULED_PER_AUTHOR, SendAtError, check_send_at,
 };
+pub use standing::{Level, MAX_CUSTOM_ROLES, MAX_ROLES_PER_PERSON, Standing};
 pub use sticker::{
     MAX_PERSONAL_STICKERS, MAX_STICKER_BYTES, MAX_STICKERS_PER_WORKSPACE, StickerName,
     StickerNameError,
 };
+pub use switch::{Switch, Switches};
 pub use template::{Template, TemplateChannel, WorkspaceTemplate};
 pub use text::{
     Bio, BioError, BodyError, ChannelName, ChannelNameError, DisplayName, DisplayNameError,
     MAX_BIO_CHARS, MAX_BIO_LINES, MAX_BODY_BYTES, MAX_BODY_CHARS, MAX_CHANNEL_NAME_CHARS,
-    MAX_DISPLAY_NAME_CHARS, MAX_FILE_NAME_BYTES, MAX_PASSWORD_CHARS, MAX_WORKSPACE_NAME_CHARS,
-    MIN_PASSWORD_CHARS, MessageBody, NewPassword, PasswordError, Username, UsernameError,
-    WorkspaceName, WorkspaceNameError, clean_file_name, has_hidden_characters,
+    MAX_DISPLAY_NAME_CHARS, MAX_PASSWORD_CHARS, MAX_ROLE_NAME_CHARS, MAX_WORKSPACE_NAME_CHARS,
+    MIN_PASSWORD_CHARS, MessageBody, NewPassword, PasswordError, RoleName, RoleNameError, Username,
+    UsernameError, WorkspaceName, WorkspaceNameError, has_hidden_characters,
 };
+pub use tone::Tone;
 pub use welcome::{
     Description, MAX_DESCRIPTION_CHARS, MAX_DESCRIPTION_LINES, MAX_RULES_CHARS, MAX_RULES_LINES,
     MAX_SUGGESTED_CHANNELS, Rules, WelcomeTextError,

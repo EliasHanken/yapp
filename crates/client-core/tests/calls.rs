@@ -9,9 +9,12 @@
 //! The media server is outside our control, so both ends of it are fakes behind their
 //! ports: [`FakeMediaServer`] on the server (it mints passes), [`FakeEngine`] in the app
 //! (it records what client-core asks of the call). crates/media-livekit's tests run the
-//! same flow against a real LiveKit.
+//! same flow against a real LiveKit. Being moved and hosting others is `calls/hosted.rs`.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
+mod hosted;
+mod person_volume;
+#[path = "support/mod.rs"]
 mod support;
 
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
@@ -25,10 +28,10 @@ use tokio::sync::Notify;
 use url::Url;
 use yapp_client_core::call::{
     AudioDevice, AudioDeviceId, AudioDeviceLists, BoxFuture, Call, CallControls, CallEnd,
-    CallEngine, CallError, CallEvent, CallEvents, CallPath, CallQuality, CallState, CallStats,
-    ChosenDevice, Connected, DeviceKind, DeviceSelection, HeardSpeaker, MeasuredPerson,
-    MeasuredStats, MediaPass, NoiseFrames, PersonDelay, PersonStats, Reception, Speaker,
-    VoiceDelays,
+    CallEngine, CallError, CallEvent, CallEvents, CallPath, CallQuality, CallQuiet, CallState,
+    CallStats, ChosenDevice, Connected, DeviceKind, DeviceSelection, HeardSpeaker, MeasuredPerson,
+    MeasuredStats, MediaPass, MicrophoneState, NoiseFrames, PersonDelay, PersonStats, PersonVolume,
+    Reception, Speaker, VoiceDelays,
 };
 use yapp_client_core::{
     ClientConfig, ClientError, ClientEvent, ClientHandle, ConnectionState, NoiseFallback,
@@ -62,8 +65,19 @@ impl MediaBackend for FakeMediaServer {
         }
     }
 
-    fn occupants(&self) -> yapp_server::media::BoxFuture<'_, anyhow::Result<Vec<Occupant>>> {
+    fn occupants(
+        &self,
+    ) -> yapp_server::media::BoxFuture<'_, anyhow::Result<Vec<yapp_server::media::Present>>> {
         Box::pin(async { Ok(Vec::new()) })
+    }
+
+    fn restrict<'a>(
+        &'a self,
+        _: &'a Occupant,
+        _: &'a yapp_server::media::MaySend,
+    ) -> yapp_server::media::BoxFuture<'a, anyhow::Result<Option<yapp_server::media::Connection>>>
+    {
+        Box::pin(async { Ok(None) })
     }
 
     fn evict<'a>(
@@ -85,6 +99,10 @@ struct Placed {
     /// Each switch asked for, whether it worked or not.
     switches: Vec<(DeviceKind, Option<String>)>,
     hung_up: bool,
+    /// Times it was asked to bring the microphone back.
+    brought_back: u32,
+    /// How loud it was told to play each person, in order.
+    volumes: Vec<(String, PersonVolume)>,
     events: CallEvents,
 }
 
@@ -203,6 +221,8 @@ impl CallEngine for FakeEngine {
                 devices: vec![ids_of(&devices)],
                 switches: Vec::new(),
                 hung_up: false,
+                brought_back: 0,
+                volumes: Vec::new(),
                 events,
             });
             let call: Box<dyn Call> = Box::new(FakeCall {
@@ -281,6 +301,16 @@ impl Call for FakeCall {
         })
     }
 
+    fn bring_microphone_back(&self) {
+        self.calls.lock().unwrap()[self.index].brought_back += 1;
+    }
+
+    fn set_person_volume(&self, identity: &str, volume: PersonVolume) {
+        self.calls.lock().unwrap()[self.index]
+            .volumes
+            .push((identity.to_owned(), volume));
+    }
+
     fn stats(&self) -> BoxFuture<'static, Result<MeasuredStats, CallError>> {
         let n = self.stats.samples.fetch_add(1, Ordering::SeqCst) + 1;
         let mut now = self.stats.now.lock().unwrap().clone();
@@ -328,6 +358,12 @@ impl FakeEngine {
 
     fn report(&self, i: usize, event: CallEvent) {
         self.calls.lock().unwrap()[i].events.send(event);
+    }
+
+    /// How loud call `i` was told to play each person, in order.
+    fn volumes(&self, i: usize) -> Vec<(String, PersonVolume)> {
+        let calls = self.calls.lock().unwrap();
+        calls.get(i).map(|c| c.volumes.clone()).unwrap_or_default()
     }
 
     fn finish_switches(&self) {
@@ -393,11 +429,13 @@ const OPEN: CallControls = CallControls {
     send: true,
     deafened: false,
     noise_suppression: NoiseSuppression::Strong,
+    even_voices: true,
 };
 const MUTED: CallControls = CallControls {
     send: false,
     deafened: false,
     noise_suppression: NoiseSuppression::Strong,
+    even_voices: true,
 };
 
 async fn env_with_media(pool: PgPool) -> (Env, Arc<FakeMediaServer>) {
@@ -437,14 +475,13 @@ async fn device_via(
 }
 
 async fn voice_channel(env: &Env, c: &ClientHandle) -> ChannelId {
-    c.create_channel(
-        env.s.ws_a,
-        "lounge",
-        ChannelKind::Public,
-        ChannelMedium::Voice,
-    )
-    .await
-    .unwrap()
+    voice_channel_called(env, c, "lounge").await
+}
+
+async fn voice_channel_called(env: &Env, c: &ClientHandle, name: &str) -> ChannelId {
+    c.create_channel(env.s.ws_a, name, ChannelKind::Public, ChannelMedium::Voice)
+        .await
+        .unwrap()
 }
 
 async fn state_becomes(c: &ClientHandle, state: CallState) -> bool {
@@ -526,6 +563,79 @@ async fn mute_deafen_and_push_to_talk_act_on_the_call_without_reconnecting(pool:
 
     assert_eq!(engine.placed(), 1, "all on the same call");
     assert_eq!(alice.call_state(), CallState::Connected);
+}
+
+/// While you record a voice message or listen to one, the call neither hears you nor,
+/// while you record, plays; whatever you press meanwhile counts once it's over. Others see
+/// none of it.
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn a_call_kept_quiet_is_quiet_whatever_you_press_and_then_as_you_chose(pool: PgPool) {
+    let (env, _) = env_with_media(pool).await;
+    let engine = Arc::new(FakeEngine::default());
+    let alice = device(&env, "alice", "alice", &engine).await;
+    let lounge = voice_channel(&env, &alice).await;
+    alice.join_voice(lounge).await.unwrap();
+    assert!(state_becomes(&alice, CallState::Connected).await);
+    let last = |call: usize| engine.calls.lock().unwrap()[call].controls.last().copied();
+    let becomes = async |call: usize, want: CallControls| {
+        eventually(T, || async { last(call) == Some(want) }).await
+    };
+    let silent = CallControls {
+        deafened: true,
+        ..MUTED
+    };
+    let sent_since = |from: usize| {
+        let calls = engine.calls.lock().unwrap();
+        calls[0].controls[from..].iter().any(|c| c.send)
+    };
+
+    let recording = alice.quiet_call(CallQuiet::Everything);
+    assert!(becomes(0, silent).await);
+    let from = engine.calls.lock().unwrap()[0].controls.len() - 1;
+    let seat = alice.voice_in(lounge)[0];
+    assert!(!seat.self_mute && !seat.self_deaf, "nobody sees it");
+    assert_eq!(alice.voice_choice(), VoiceChoice::default());
+
+    // Listening right after, with no gap between them; then muting and unmuting, and
+    // push-to-talk.
+    let playing = alice.quiet_call(CallQuiet::Microphone);
+    drop(recording);
+    assert!(becomes(0, MUTED).await, "you hear the call again");
+    alice.set_self_mute(true).await.unwrap();
+    alice.set_self_mute(false).await.unwrap();
+    alice.set_voice_input(VoiceInput::PushToTalk).await.unwrap();
+    alice.set_talking(true);
+    alice.set_talking(false);
+    alice.set_voice_input(VoiceInput::Open).await.unwrap();
+    assert!(!sent_since(from), "never heard meanwhile");
+    drop(playing);
+    assert!(becomes(0, OPEN).await, "back as you had it");
+
+    // Muted by yourself meanwhile, you stay muted; deafened, deafened.
+    let recording = alice.quiet_call(CallQuiet::Everything);
+    alice.set_self_deaf(true).await.unwrap();
+    assert!(becomes(0, silent).await);
+    drop(recording);
+    alice.set_self_mute(true).await.unwrap();
+    assert_eq!(last(0), Some(silent));
+    alice.set_self_deaf(false).await.unwrap();
+    assert!(becomes(0, MUTED).await);
+    alice.set_self_mute(false).await.unwrap();
+    assert!(becomes(0, OPEN).await);
+
+    // Another room, muted there: it starts quiet, and ends muted.
+    let recording = alice.quiet_call(CallQuiet::Everything);
+    let studio = voice_channel_called(&env, &alice, "studio").await;
+    alice.join_voice_muted(studio).await.unwrap();
+    assert!(eventually(T, || async { engine.placed() == 2 }).await);
+    drop(recording);
+    assert!(becomes(1, MUTED).await);
+    let calls = engine.calls.lock().unwrap();
+    assert!(
+        calls[1].controls.iter().all(|c| !c.send),
+        "never heard there"
+    );
+    assert_eq!(calls[1].controls[0], silent, "from its first moment");
 }
 
 #[sqlx::test(migrations = "../../apps/server/migrations")]
@@ -819,6 +929,49 @@ async fn muted_you_never_show_as_speaking(pool: PgPool) {
         eventually(T, || async { alice.is_speaking(a) }).await,
         "unmuted"
     );
+}
+
+/// A reconnect that ends without the microphone: the call goes on, and while nobody can
+/// hear you, you never show as speaking.
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn a_microphone_lost_in_a_call_is_said_and_can_be_brought_back(pool: PgPool) {
+    let (env, _) = env_with_media(pool).await;
+    let engine = Arc::new(FakeEngine::default());
+    let alice = device(&env, "alice", "alice", &engine).await;
+    let lounge = voice_channel(&env, &alice).await;
+    alice.join_voice(lounge).await.unwrap();
+    assert!(state_becomes(&alice, CallState::Connected).await);
+    let becomes = async |want| eventually(T, || async { alice.microphone_state() == want }).await;
+    let speaks = async || eventually(T, || async { alice.is_speaking(env.s.alice) }).await;
+    assert_eq!(alice.microphone_state(), MicrophoneState::InTheCall);
+    engine.report(0, CallEvent::YouSpeaking(Some(0.5)));
+    assert!(speaks().await);
+
+    let mut events = alice.events();
+    engine.report(0, CallEvent::Microphone(MicrophoneState::GettingBack));
+    assert!(becomes(MicrophoneState::GettingBack).await);
+    told(&mut events, ClientEvent::CallChanged).await;
+    assert!(!alice.is_speaking(env.s.alice), "dark at once");
+    engine.report(0, CallEvent::YouSpeaking(Some(0.75)));
+    engine.report(0, CallEvent::Microphone(MicrophoneState::Lost));
+    assert!(becomes(MicrophoneState::Lost).await);
+    assert!(!alice.is_speaking(env.s.alice), "whatever the engine says");
+    assert_eq!(alice.call_state(), CallState::Connected, "you still listen");
+
+    alice.bring_microphone_back();
+    let asked = || async { engine.calls.lock().unwrap()[0].brought_back == 1 };
+    assert!(eventually(T, asked).await);
+    engine.report(0, CallEvent::Microphone(MicrophoneState::InTheCall));
+    assert!(becomes(MicrophoneState::InTheCall).await);
+    engine.report(0, CallEvent::YouSpeaking(Some(0.5)));
+    assert!(speaks().await, "heard again");
+
+    // It goes with the call it was lost from.
+    engine.report(0, CallEvent::Microphone(MicrophoneState::Lost));
+    assert!(becomes(MicrophoneState::Lost).await);
+    alice.leave_voice().await.unwrap();
+    assert!(becomes(MicrophoneState::InTheCall).await);
+    assert_eq!(engine.placed(), 1, "never connected anew for it");
 }
 
 #[sqlx::test(migrations = "../../apps/server/migrations")]
@@ -1144,6 +1297,32 @@ async fn a_mute_made_offline_reaches_the_server_once_back(pool: PgPool) {
     assert!(!alice.mic_open(), "the microphone stays shut");
 }
 
+/// The call goes on while our server is away, and so does your microphone: the app must
+/// still show it, and muting and leaving work without the server.
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn the_call_you_are_in_stays_known_while_the_server_is_away(pool: PgPool) {
+    let (env, proxy, engine, alice, _bob) = held_back(pool).await;
+    let lounge = voice_channel(&env, &alice).await;
+    alice.join_voice(lounge).await.unwrap();
+    assert!(state_becomes(&alice, CallState::Connected).await);
+
+    proxy.set_accepting(false);
+    proxy.cut_all().await;
+    let away = || async { alice.connection() != ConnectionState::Online && !alice.voice_known() };
+    assert!(eventually(T, away).await);
+    assert!(alice.mic_open(), "the call goes on");
+    assert_eq!(alice.my_voice_channel(), Some(lounge));
+
+    alice.set_self_mute(true).await.expect("kept, not an error");
+    assert!(!alice.mic_open());
+    assert_eq!(alice.my_voice_channel(), Some(lounge), "muted, still in it");
+
+    let _ = alice.leave_voice().await;
+    assert_eq!(alice.my_voice_channel(), None);
+    let hung_up = || async { engine.call(0).unwrap().2 };
+    assert!(eventually(T, hung_up).await, "the microphone stops at once");
+}
+
 /// Whether no call `engine` placed ever sent from the microphone.
 fn never_sent(engine: &FakeEngine) -> bool {
     let calls = engine.calls.lock().unwrap();
@@ -1163,6 +1342,58 @@ fn join_soon(
 ) -> tokio::task::JoinHandle<Result<(), ClientError>> {
     let alice = alice.clone();
     tokio::spawn(async move { alice.join_voice(room).await })
+}
+
+/// Muted, she moves to another room and presses unmute while the join is on its way, and
+/// the connection drops. Back again, she's still muted: it takes another press.
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn an_unmute_pressed_before_the_connection_drops_isnt_sent_once_back(pool: PgPool) {
+    let (env, proxy, engine, alice, bob) = held_back(pool).await;
+    let lounge = voice_channel(&env, &alice).await;
+    let studio = alice
+        .create_channel(
+            env.s.ws_a,
+            "studio",
+            ChannelKind::Public,
+            ChannelMedium::Voice,
+        )
+        .await
+        .unwrap();
+    alice.join_voice_muted(lounge).await.unwrap();
+    let muted_in = async |room| {
+        let there = || async { seen_by(&bob, &alice, room) == Some((true, false)) };
+        assert!(
+            eventually(BACK_ONLINE, there).await,
+            "{}",
+            alice.voice_debug()
+        );
+    };
+    muted_in(lounge).await;
+
+    proxy.set_holding_downstream(true);
+    let joining = join_soon(&alice, studio);
+    muted_in(studio).await;
+    alice.set_self_mute(false).await.unwrap();
+    proxy.set_accepting(false);
+    proxy.cut_all().await;
+    let _ = joining.await.unwrap();
+    let offline = || async { alice.connection() != ConnectionState::Online };
+    assert!(eventually(T, offline).await);
+    proxy.set_holding_downstream(false);
+    proxy.set_accepting(true);
+
+    let back = || async { alice.voice_known() && alice.voice_here() == Some(studio) };
+    assert!(
+        eventually(BACK_ONLINE, back).await,
+        "{}",
+        alice.voice_debug()
+    );
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    assert_eq!(seen_by(&bob, &alice, studio), Some((true, false)));
+    assert!(alice.voice_choice().self_mute);
+    assert!(never_sent(&engine));
+    alice.set_self_mute(false).await.unwrap();
+    assert!(!alice.voice_choice().self_mute, "a press does it");
 }
 
 /// A join that fails while a change is on its way leaves nothing of it behind: the next
@@ -1380,7 +1611,9 @@ async fn a_hang_up_that_never_finishes_doesnt_hold_up_shutting_down(pool: PgPool
     let lounge = voice_channel(&env, &alice).await;
     alice.join_voice(lounge).await.unwrap();
     assert!(state_becomes(&alice, CallState::Connected).await);
-    tokio::time::timeout(Duration::from_secs(4), alice.shutdown())
+    // The hang-up would hold it up for good, so any end shows it was given up. How soon
+    // isn't told apart: the cache is closed after it, which takes seconds on a busy disk.
+    tokio::time::timeout(Duration::from_secs(60), alice.shutdown())
         .await
         .expect("shutdown gives up on the hang-up");
     assert!(engine.call(0).unwrap().2, "it was asked to hang up");
@@ -2115,6 +2348,40 @@ async fn noise_suppression_is_strong_until_changed_kept_on_this_device_and_used_
         }],
         "the call starts with it"
     );
+}
+
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn everyone_is_equally_loud_until_turned_off_in_a_call_and_on_this_device(pool: PgPool) {
+    let (env, _) = env_with_media(pool).await;
+    let engine = Arc::new(FakeEngine::default());
+    let config = ClientConfig {
+        call_engine: Some(engine.clone()),
+        ..env.config(env.origin(), "alice")
+    };
+    let alice = device(&env, "alice", "alice", &engine).await;
+    let lounge = voice_channel(&env, &alice).await;
+    alice.join_voice(lounge).await.unwrap();
+    assert!(state_becomes(&alice, CallState::Connected).await);
+    assert!(alice.even_voices(), "on by default");
+    assert_eq!(engine.call(0).unwrap().1, OPEN, "from the start of a call");
+
+    let mut events = alice.events();
+    alice.set_even_voices(false);
+    assert!(!alice.even_voices(), "at once");
+    told(&mut events, ClientEvent::EvenVoicesChanged).await;
+    let as_they_come = CallControls {
+        even_voices: false,
+        ..OPEN
+    };
+    assert!(
+        eventually(T, || async { engine.call(0).unwrap().1 == as_they_come }).await,
+        "applied to the call"
+    );
+    alice.shutdown().await;
+
+    // Another run of the app on this device.
+    let alice = ClientHandle::restore(config).await.unwrap().unwrap();
+    assert!(!alice.even_voices(), "remembered");
 }
 
 #[sqlx::test(migrations = "../../apps/server/migrations")]

@@ -66,6 +66,13 @@ impl ClientHandle {
         self.shared.welcome.lock().contains(&workspace)
     }
 
+    /// Pretend `workspace`'s rules wait for you, as the workspace list would say, for an
+    /// app's tests with an offline client.
+    #[cfg(feature = "testing")]
+    pub fn pretend_rules_pending(&self, workspace: WorkspaceId) {
+        self.shared.welcome.lock().insert(workspace);
+    }
+
     /// `workspace`'s welcome page.
     pub async fn welcome(&self, workspace: WorkspaceId) -> Result<WelcomeDto, ClientError> {
         let path = format!("/v1/workspaces/{workspace}/welcome");
@@ -154,6 +161,12 @@ mod tests {
                     lockdown: None,
                     timed_out_until: None,
                     rules_pending,
+                    everyone_moves: false,
+                    may_start_rooms: false,
+                    link_cards_off: false,
+                    kept_out: Vec::new(),
+                    tone: Default::default(),
+                    standing: None,
                 })
                 .collect(),
             direct: Vec::new(),

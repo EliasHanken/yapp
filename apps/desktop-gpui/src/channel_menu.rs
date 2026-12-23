@@ -10,16 +10,18 @@
 //! menu's pages do; Back or Escape returns. A server without `mute.timed.v1` offers Mute
 //! as plain on and off.
 //!
-//! Deleting a channel isn't offered: the server has no way to delete one yet.
+//! Deleting a channel isn't offered: the server has no way to delete one yet. A temporary
+//! room ends instead, for its maker and moderators.
 
 pub(crate) mod opening;
 
 use std::time::Duration;
 
 use time::PrimitiveDateTime;
-use yapp_domain::{ChannelKind, ChannelMedium, Role};
+use yapp_domain::{ChannelKind, ChannelMedium, Power, Standing};
 
 use crate::icons::Icon;
+use crate::rooms::RoomPowers;
 use crate::ui::menu::{Menu, MenuItem};
 
 /// How long a mute lasts, from the menu.
@@ -71,11 +73,31 @@ impl MuteFor {
     }
 }
 
-/// What you hear about from a channel. Mentions only is what muting does.
+/// What you hear about from a channel. You're always told of mentions, and never of
+/// every message: "All messages" and "Nothing" need a level kept by the server.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Notify {
-    All,
+    /// Mentions, and the sidebar counts what's unread.
+    WithCount,
+    /// Mentions, without the count: what muting does.
     Mentions,
+}
+
+impl Notify {
+    /// What's in force in a channel you `muted` or didn't.
+    pub(crate) fn of(muted: bool) -> Notify {
+        match muted {
+            true => Notify::Mentions,
+            false => Notify::WithCount,
+        }
+    }
+
+    pub(crate) fn label(self) -> &'static str {
+        match self {
+            Notify::WithCount => "Mentions and unread count",
+            Notify::Mentions => "Mentions only",
+        }
+    }
 }
 
 /// Which rows the menu shows.
@@ -85,7 +107,7 @@ pub(crate) enum Page {
     Main,
     /// How long to mute for.
     MuteFor,
-    /// All messages, or mentions only.
+    /// Mentions with the unread count, or alone.
     NotifyAbout,
 }
 
@@ -108,8 +130,12 @@ pub(crate) enum ChannelAction {
     InvitePeople,
     CopyLink,
     Edit,
+    /// Who is kept out of it, for those who may let them back in.
+    KeptOut,
     /// Leave a private channel (asks first).
     Leave,
+    /// End a temporary room for everyone (asks first).
+    EndRoom,
     /// Back to the first page.
     Back,
 }
@@ -133,8 +159,8 @@ pub(crate) struct ChannelFacts {
     pub name: String,
     pub kind: ChannelKind,
     pub medium: ChannelMedium,
-    /// Your role in its workspace.
-    pub role: Role,
+    /// Where you stand in its workspace.
+    pub standing: Standing,
     pub unread: u32,
     pub muted: bool,
     /// When the mute ends by itself, as you'd read it ("today 17:00").
@@ -145,6 +171,10 @@ pub(crate) struct ChannelFacts {
     pub seat: Seat,
     /// The server is at an address a `yapp://` link can name.
     pub linkable: bool,
+    /// What you may do with it as a temporary room, if it is one.
+    pub room: Option<RoomPowers>,
+    /// You may see who is kept out of it (`crate::keeping_out`).
+    pub kept_out: bool,
 }
 
 impl ChannelFacts {
@@ -169,18 +199,28 @@ pub(crate) fn channel_actions(f: &ChannelFacts) -> Vec<ChannelAction> {
         rows.push(if f.muted { Unmute } else { Mute });
         rows.push(NotifyAbout);
     }
-    // Owners and admins make invites; anyone in a private channel may add people to it.
-    if f.role.manages_channels() || f.kind == ChannelKind::Private {
+    // Those who invite people make invites; anyone in a private channel may add people to it.
+    // An invite outlives a room, so an open room has none of its own.
+    let invites = f.standing.may(Power::ManageInvites) && f.room.is_none();
+    if invites || f.kind == ChannelKind::Private {
         rows.push(InvitePeople);
     }
     if f.linkable {
         rows.push(CopyLink);
     }
-    if f.role.manages_channels() {
+    if f.room
+        .map_or(f.standing.may(Power::ManageChannels), |r| r.rename)
+    {
         rows.push(Edit);
+    }
+    if f.kept_out {
+        rows.push(KeptOut);
     }
     if f.kind == ChannelKind::Private {
         rows.push(Leave);
+    }
+    if f.room.is_some_and(|r| r.end) {
+        rows.push(EndRoom);
     }
     rows
 }
@@ -195,7 +235,7 @@ pub(crate) fn page_actions(page: Page, f: &ChannelFacts) -> Vec<ChannelAction> {
             .chain([ChannelAction::Back])
             .collect(),
         Page::NotifyAbout => vec![
-            ChannelAction::Notify(Notify::All),
+            ChannelAction::Notify(Notify::WithCount),
             ChannelAction::Notify(Notify::Mentions),
             ChannelAction::Back,
         ],
@@ -229,8 +269,8 @@ fn group(action: ChannelAction) -> Group {
     match action {
         MarkRead | JoinVoice | JoinMuted | LeaveVoice => Group::Open,
         Mute | MuteFor(_) | Unmute | NotifyAbout | Notify(_) | InvitePeople => Group::Everyday,
-        CopyLink | Edit => Group::CopyAndSettings,
-        Leave => Group::Danger,
+        CopyLink | Edit | KeptOut => Group::CopyAndSettings,
+        Leave | EndRoom => Group::Danger,
         Back => Group::Back,
     }
 }
@@ -277,14 +317,18 @@ fn item(
         Unmute => (Icon::Bell, "Unmute".into()),
         MuteFor(m) => (Icon::Pending, m.label().into()),
         NotifyAbout => (Icon::Bell, "Notify about…".into()),
-        Notify(self::Notify::All) => (Icon::Bell, "All messages".into()),
-        Notify(self::Notify::Mentions) => (Icon::AtSign, "Mentions only".into()),
+        Notify(n @ self::Notify::WithCount) => (Icon::Bell, n.label().into()),
+        Notify(n @ self::Notify::Mentions) => (Icon::AtSign, n.label().into()),
         InvitePeople => (Icon::Invites, "Invite people".into()),
         CopyLink if voice => (Icon::Link, "Copy link to the call".into()),
         CopyLink => (Icon::Link, "Copy link to the channel".into()),
+        Edit if f.room.is_some() => (Icon::Edit, "Rename the room".into()),
         Edit if voice => (Icon::Edit, "Edit voice channel".into()),
         Edit => (Icon::Edit, "Edit channel".into()),
+        KeptOut => (Icon::Ban, "Who's kept out…".into()),
+        Leave if f.room.is_some() => (Icon::SignOut, "Leave the room".into()),
         Leave => (Icon::SignOut, "Leave the channel".into()),
+        EndRoom => (Icon::Delete, "End the room".into()),
         Back => (Icon::Previous, "Back".into()),
     };
     let item = MenuItem::new(action, label).icon(glyph);
@@ -292,10 +336,7 @@ fn item(
         Mute | NotifyAbout if opens(action, f).is_some() => {
             let item = item.submenu();
             match action {
-                NotifyAbout => item.detail(match f.muted {
-                    true => "Mentions only",
-                    false => "All messages",
-                }),
+                NotifyAbout => item.detail(self::Notify::of(f.muted).label()),
                 _ => item,
             }
         }
@@ -310,8 +351,8 @@ fn item(
             }
             None => item,
         },
-        Notify(n) => item.checked((n == self::Notify::Mentions) == f.muted),
-        Leave => item.danger(),
+        Notify(n) => item.checked(n == self::Notify::of(f.muted)),
+        Leave | EndRoom => item.danger(),
         _ => item,
     }
 }
@@ -338,6 +379,7 @@ mod tests {
     use crate::theme::Theme;
     use crate::ui::menu::{self, MenuEvent, MenuState};
     use ChannelAction::*;
+    use yapp_domain::Role;
 
     const NOW: PrimitiveDateTime = datetime!(2026-12-18 14:10);
 
@@ -346,13 +388,15 @@ mod tests {
             name: "#general".into(),
             kind,
             medium: ChannelMedium::Text,
-            role,
+            standing: Standing::before_roles(role),
             unread: 0,
             muted: false,
             muted_until: None,
             timed_mute: true,
             seat: Seat::None,
             linkable: true,
+            room: None,
+            kept_out: false,
         }
     }
 
@@ -401,6 +445,44 @@ mod tests {
     }
 
     #[test]
+    fn those_who_may_see_who_is_kept_out() {
+        let f = ChannelFacts {
+            kept_out: true,
+            ..text(Role::Moderator, ChannelKind::Public)
+        };
+        assert_eq!(channel_actions(&f), [Mute, NotifyAbout, CopyLink, KeptOut]);
+    }
+
+    #[test]
+    fn a_room_is_renamed_and_ended_by_those_who_may() {
+        let room = |role, kind, mine| ChannelFacts {
+            kind,
+            room: Some(RoomPowers::of(mine, Standing::before_roles(role))),
+            ..voice(role, Seat::Here)
+        };
+        let rows = |role, kind, mine| channel_actions(&room(role, kind, mine));
+        let public = ChannelKind::Public;
+        assert_eq!(
+            rows(Role::Member, public, true),
+            [LeaveVoice, CopyLink, Edit, EndRoom]
+        );
+        assert_eq!(rows(Role::Member, public, false), [LeaveVoice, CopyLink]);
+        assert_eq!(
+            rows(Role::Moderator, public, false),
+            [LeaveVoice, CopyLink, EndRoom]
+        );
+        assert_eq!(
+            rows(Role::Admin, public, false),
+            [LeaveVoice, CopyLink, Edit, EndRoom],
+            "no invite of its own: it would outlive the room"
+        );
+        assert_eq!(
+            rows(Role::Member, ChannelKind::Private, true),
+            [LeaveVoice, InvitePeople, CopyLink, Edit, Leave, EndRoom]
+        );
+    }
+
+    #[test]
     fn a_muted_channel_offers_unmute_and_says_until_when() {
         let f = ChannelFacts {
             muted: true,
@@ -438,13 +520,13 @@ mod tests {
     }
 
     #[test]
-    fn notify_about_offers_all_messages_or_mentions_only() {
+    fn notify_about_offers_mentions_with_the_count_or_alone() {
         let f = text(Role::Member, ChannelKind::Public);
         assert_eq!(opens(NotifyAbout, &f), Some(Page::NotifyAbout));
         assert_eq!(
             page_actions(Page::NotifyAbout, &f),
             [
-                Notify(super::Notify::All),
+                Notify(super::Notify::WithCount),
                 Notify(super::Notify::Mentions),
                 Back
             ]
@@ -573,6 +655,17 @@ mod tests {
                 "Until I turn it back on",
                 "Back"
             ]
+        );
+    }
+
+    /// Only mentions ever notify in a channel, so nothing may promise "All messages".
+    #[gpui::test]
+    fn the_notify_page_promises_only_what_happens(cx: &mut TestAppContext) {
+        let f = text(Role::Member, ChannelKind::Public);
+        let (cx, _) = shown(cx, Page::NotifyAbout, f);
+        assert_eq!(
+            items(cx),
+            ["Mentions and unread count", "Mentions only", "Back"]
         );
     }
 

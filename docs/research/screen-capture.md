@@ -146,6 +146,9 @@ about 2 Mbit/s for this content.
   atlas. Reading a native buffer on the CPU also made the watcher's RSS climb to about
   2 GB while its physical footprint stayed at 95–97 MB: the IOSurface pages were mapped
   into the process, not leaked. Footprint is the number to watch on macOS.
+  (Corrected 2026-12-23: they were leaked, one a frame, by an autoreleased wrapper in the
+  SDK, and a share froze after 16,384 of them. Fixed in our copy; watch the number of
+  IOSurface regions in `footprint` as well.)
 - **Frame-rate limits in GPUI to know about.** A window that isn't focused draws at most
   30 fps by default (`WindowOptions::inactive_frame_interval`; low power mode the same).
   A share viewer must set it to `None` or the share plays at 30 fps whenever YAPP isn't
@@ -254,7 +257,7 @@ Linux.
 | Generic (system picker) | Not available (`Generic` is macOS and Linux only in the Rust API) | The XDG desktop portal's ScreenCast dialog over PipeWire, `start_capture(None, …)`. Needs LiveKit's `glib-main-loop` feature (it runs a GLib main loop when `WAYLAND_DISPLAY` is set); our app doesn't enable it today |
 | Frames | CPU BGRA `DesktopFrame` (WGC's texture mode `allow_wgc_using_texture` isn't set), so BGRA→I420 on the CPU as in our `sdk` path | CPU BGRA, the same |
 | Yellow capture border | `wgc_require_border` is left false; per Microsoft's documentation Windows 10 draws the border anyway and Windows 11 can omit it (not tried) | – |
-| H.264 encode | No VideoToolbox; NVENC if an NVIDIA GPU is present (`USE_NVIDIA_VIDEO_CODEC`), else software (OpenH264, going by the `rtc_use_h264` build flag) | NVENC, VA-API, or software |
+| H.264 encode | Software only (OpenH264, going by the `rtc_use_h264` build flag). Corrected on 2026-12-22: `webrtc-sys/build.rs` compiles the NVIDIA code (`USE_NVIDIA_VIDEO_CODEC`) for Linux only | NVENC, VA-API, or software |
 | H.264 decode | NVIDIA decoder, or the internal FFmpeg one only if it actually has H.264: the SDK probes it and stops advertising H.264 when it doesn't ("desktop prebuilts link an FFmpeg without the H.264 codec", in `video_decoder_factory.cpp`) | The same |
 | Draw in GPUI | No `surface` element: the image path | The same |
 

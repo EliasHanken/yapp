@@ -3,12 +3,19 @@
 //!
 //! Only owners and admins manage installations: to members they are `Forbidden`, and to
 //! anyone outside the workspace they don't exist (`NotFound`).
+//!
+//! A bot's token reads what the bot reads, the private channels people let it into
+//! included, and an admin may not be in those. So whatever would have a token read there
+//! by an admin's doing (a new token, an upgrade that starts reading messages, enabling a
+//! bot that reads them) is for one who reads them too ([`ensure_reads_as`]). Stopping a
+//! bot is open to every admin. What whoever holds the token is kept out of, the bot
+//! doesn't read either ([`crate::channel_bans`]).
 
 use sqlx::{FromRow, PgConnection, PgPool};
 use time::OffsetDateTime;
 use uuid::Uuid;
-use yapp_app_manifest::Manifest;
-use yapp_domain::{AppId, InstallationId, UserId, WorkspaceId};
+use yapp_app_manifest::{Manifest, Scope};
+use yapp_domain::{AppId, InstallationId, Power, UserId, WorkspaceId};
 use yapp_protocol::apps::{
     Approval, DeliveryDto, DeveloperInstallationDto, InstallAppRequest, InstallationDto,
     PendingUpgradeDto,
@@ -20,9 +27,11 @@ use crate::apps::outbox;
 use crate::apps::registry::{manifest_value, may_see, needs_newer_server, shown, stored};
 use crate::apps::rules::{self, Upgrade};
 use crate::auth::{random_token, token_hash};
+use crate::authz;
 use crate::error::AppError;
 use crate::moderation;
 use crate::profiles::user_dto;
+use crate::standing;
 use crate::workspaces;
 
 /// Installations with their app, approved version, latest version and bot, filtered by
@@ -31,7 +40,7 @@ macro_rules! installations_where {
     ($where:literal) => {
         concat!(
             "SELECT i.id, i.app_id, i.workspace_id, i.enabled, i.created_at, ",
-            "a.killed_at IS NOT NULL AS killed, a.paused_at IS NOT NULL AS paused, ",
+            "a.killed_at IS NOT NULL AS killed, a.paused_at IS NOT NULL AS paused, a.official, ",
             "v.version, v.manifest, v.scopes, ",
             "l.version AS latest_version, l.scopes AS latest_scopes, l.id <> v.id AS pending, ",
             "u.id AS bot_id, u.username AS bot_username, u.display_name AS bot_display_name, ",
@@ -82,7 +91,8 @@ async fn latest_version(db: &mut PgConnection, app: AppId) -> Result<VersionRow,
 /// exactly the version and scopes they were shown. The app must be one `actor` may see
 /// (its developer, an instance admin, or anyone managing a workspace once it's shared):
 /// knowing its id isn't enough, since ids show in every installation list. Returns the
-/// installation and its bot's token, which is never shown again.
+/// installation and its bot's token, which is never shown again; for an official app the
+/// token is empty, since only the bots' process gets one ([`super::official`]).
 pub async fn install(
     pool: &PgPool,
     actor: UserId,
@@ -90,13 +100,13 @@ pub async fn install(
     request: &InstallAppRequest,
 ) -> Result<(InstallationDto, String), AppError> {
     let mut tx = pool.begin().await?;
-    workspaces::ensure_manager_in(&mut tx, actor, workspace).await?;
+    standing::ensure_may(&mut tx, actor, workspace, Power::ManageApps).await?;
     // Shared with other installs, exclusive with uploads, the kill switch and pausing:
     // the version approved below stays the latest until this commits.
-    let app: Option<(bool, bool)> = sqlx::query_as(concat!(
+    let app: Option<(bool, bool, bool)> = sqlx::query_as(concat!(
         "SELECT ",
         app_live!(),
-        ", a.killed_at IS NOT NULL FROM apps a WHERE a.id = $1 AND ",
+        ", a.killed_at IS NOT NULL, a.official FROM apps a WHERE a.id = $1 AND ",
         may_see!(),
         " FOR SHARE OF a"
     ))
@@ -104,7 +114,8 @@ pub async fn install(
     .bind(actor.as_uuid())
     .fetch_optional(&mut *tx)
     .await?;
-    match app.ok_or(AppError::NotFound)? {
+    let (live, killed, official) = app.ok_or(AppError::NotFound)?;
+    match (live, killed) {
         (true, _) => {}
         (false, true) => return Err(AppError::AppKilled),
         (false, false) => return Err(AppError::AppPaused),
@@ -124,8 +135,8 @@ pub async fn install(
     let id = InstallationId::new();
     let inserted = sqlx::query(
         "INSERT INTO app_installations \
-           (id, app_id, workspace_id, bot_id, version_id, installed_by) \
-         VALUES ($1, $2, $3, $4, $5, $6) ON CONFLICT (app_id, workspace_id) DO NOTHING",
+           (id, app_id, workspace_id, bot_id, version_id, installed_by, token_holder) \
+         VALUES ($1, $2, $3, $4, $5, $6, $7) ON CONFLICT (app_id, workspace_id) DO NOTHING",
     )
     .bind(id.as_uuid())
     .bind(request.app_id.as_uuid())
@@ -133,6 +144,8 @@ pub async fn install(
     .bind(bot.as_uuid())
     .bind(latest.id)
     .bind(actor.as_uuid())
+    // Nobody is handed an official app's token.
+    .bind((!official).then(|| actor.as_uuid()))
     .execute(&mut *tx)
     .await?;
     if inserted.rows_affected() == 0 {
@@ -141,7 +154,16 @@ pub async fn install(
             "this app is already installed in this workspace",
         ));
     }
-    let token = set_token(&mut tx, id).await?;
+    let token = if official {
+        sqlx::query("INSERT INTO official_bots (bot_id, workspace_id) VALUES ($1, $2)")
+            .bind(bot.as_uuid())
+            .bind(workspace.as_uuid())
+            .execute(&mut *tx)
+            .await?;
+        String::new()
+    } else {
+        set_token(&mut tx, id).await?
+    };
     outbox::member_joined(&mut tx, workspace, bot).await?;
     outbox::app_installed(
         &mut tx,
@@ -194,7 +216,7 @@ async fn create_bot(db: &mut PgConnection, manifest: &Manifest) -> Result<UserId
 }
 
 /// Give `installation`'s bot a new token, replacing any it had. Returns the token.
-async fn set_token(
+pub(crate) async fn set_token(
     db: &mut PgConnection,
     installation: InstallationId,
 ) -> Result<String, AppError> {
@@ -279,10 +301,19 @@ struct Managed {
     bot_id: Uuid,
     version_id: Uuid,
     manifest: String,
+    /// The scopes approved for the version it runs on.
+    scopes: Vec<String>,
     bot_name: String,
+    /// Its app is one of YAPP's own.
+    official: bool,
 }
 
 impl Managed {
+    /// Whether the bot may read messages where it is.
+    fn reads_messages(&self) -> bool {
+        rules::scopes_from(&self.scopes).contains(&Scope::MessagesRead)
+    }
+
     /// The app's name for the audit log: from its manifest, or its bot's name if this
     /// server can't read that at all (a newer server's), so admins can always switch it
     /// off and remove it.
@@ -304,18 +335,36 @@ async fn managed(
     installation: InstallationId,
 ) -> Result<Managed, AppError> {
     let row: Option<Managed> = sqlx::query_as(
-        "SELECT i.workspace_id, i.bot_id, i.version_id, v.manifest, \
-                u.display_name AS bot_name \
+        "SELECT i.workspace_id, i.bot_id, i.version_id, v.manifest, v.scopes, \
+                u.display_name AS bot_name, a.official \
          FROM app_installations i JOIN app_versions v ON v.id = i.version_id \
-         JOIN users u ON u.id = i.bot_id \
+         JOIN users u ON u.id = i.bot_id JOIN apps a ON a.id = i.app_id \
          WHERE i.id = $1 FOR UPDATE OF i",
     )
     .bind(installation.as_uuid())
     .fetch_optional(&mut *db)
     .await?;
     let row = row.ok_or(AppError::NotFound)?;
-    workspaces::ensure_manager_in(db, actor, WorkspaceId::from_uuid(row.workspace_id)).await?;
+    let workspace = WorkspaceId::from_uuid(row.workspace_id);
+    standing::ensure_may(db, actor, workspace, Power::ManageApps).await?;
     Ok(row)
+}
+
+/// `actor` reads every channel `bot` does in `workspace`, or is told who can do this
+/// instead. It says that a channel they can't read exists, never which.
+async fn ensure_reads_as(
+    db: &mut PgConnection,
+    actor: UserId,
+    bot: UserId,
+    workspace: WorkspaceId,
+) -> Result<(), AppError> {
+    if authz::reads_all_that(db, actor, bot, workspace).await? {
+        return Ok(());
+    }
+    Err(AppError::Conflict(
+        "this app's bot reads a channel you can't: ask an admin who can to do this, or \
+         uninstall the app and install it again",
+    ))
 }
 
 /// Approve the version `installation`'s app has waiting, exactly as `approval` names it.
@@ -352,9 +401,12 @@ pub async fn approve_upgrade(
         return Err(AppError::ManifestChanged);
     }
     let bot = UserId::from_uuid(row.bot_id);
+    let workspace = WorkspaceId::from_uuid(row.workspace_id);
+    if manifest.scopes().contains(&Scope::MessagesRead) && !row.reads_messages() {
+        ensure_reads_as(&mut tx, actor, bot, workspace).await?;
+    }
     move_to(&mut tx, installation, bot, latest.id, &manifest).await?;
     let detail = rules::version_detail(manifest.name(), &latest.version, manifest.scopes());
-    let workspace = WorkspaceId::from_uuid(row.workspace_id);
     moderation::record(
         &mut tx,
         workspace,
@@ -375,7 +427,7 @@ pub async fn set_enabled(
     actor: UserId,
     installation: InstallationId,
     enabled: bool,
-) -> Result<InstallationDto, AppError> {
+) -> Result<(InstallationDto, bool), AppError> {
     let mut tx = pool.begin().await?;
     let row = managed(&mut tx, actor, installation).await?;
     let changed =
@@ -384,8 +436,9 @@ pub async fn set_enabled(
             .bind(enabled)
             .execute(&mut *tx)
             .await?
-            .rows_affected();
-    if changed > 0 {
+            .rows_affected()
+            > 0;
+    if changed {
         let action = if enabled {
             AuditAction::AppEnabled
         } else {
@@ -393,21 +446,20 @@ pub async fn set_enabled(
         };
         let name = row.audit_name();
         let workspace = WorkspaceId::from_uuid(row.workspace_id);
-        moderation::record(
-            &mut tx,
-            workspace,
-            actor,
-            action,
-            Some(UserId::from_uuid(row.bot_id)),
-            &name,
-        )
-        .await?;
+        let bot = UserId::from_uuid(row.bot_id);
+        if enabled && row.reads_messages() {
+            ensure_reads_as(&mut tx, actor, bot, workspace).await?;
+        }
+        moderation::record(&mut tx, workspace, actor, action, Some(bot), &name).await?;
     }
     tx.commit().await?;
-    installation_dto(pool, installation).await
+    Ok((installation_dto(pool, installation).await?, changed))
 }
 
-/// Replace `installation`'s bot token. The old one stops working at once.
+/// Replace `installation`'s bot token. The old one stops working at once. Whatever the
+/// bot's scopes are: a token outlives an upgrade that adds to them, and one that only
+/// writes would still post where `actor` can't. Refused for an official app: its token is
+/// the bots' process's alone.
 pub async fn rotate_token(
     pool: &PgPool,
     actor: UserId,
@@ -415,16 +467,28 @@ pub async fn rotate_token(
 ) -> Result<String, AppError> {
     let mut tx = pool.begin().await?;
     let row = managed(&mut tx, actor, installation).await?;
-    let token = set_token(&mut tx, installation).await?;
-    let name = row.audit_name();
+    if row.official {
+        return Err(AppError::Conflict(
+            "this bot comes with YAPP and runs on this server: nobody uses its token",
+        ));
+    }
     let workspace = WorkspaceId::from_uuid(row.workspace_id);
-    let bot = Some(UserId::from_uuid(row.bot_id));
+    let bot = UserId::from_uuid(row.bot_id);
+    ensure_reads_as(&mut tx, actor, bot, workspace).await?;
+    let token = set_token(&mut tx, installation).await?;
+    // The bot is kept out of what they are from now on (`bot_keepers`).
+    sqlx::query("UPDATE app_installations SET token_holder = $2 WHERE id = $1")
+        .bind(installation.as_uuid())
+        .bind(actor.as_uuid())
+        .execute(&mut *tx)
+        .await?;
+    let name = row.audit_name();
     moderation::record(
         &mut tx,
         workspace,
         actor,
         AuditAction::AppTokenRotated,
-        bot,
+        Some(bot),
         &name,
     )
     .await?;
@@ -438,7 +502,7 @@ pub async fn uninstall(
     pool: &PgPool,
     actor: UserId,
     installation: InstallationId,
-) -> Result<UserId, AppError> {
+) -> Result<(WorkspaceId, UserId), AppError> {
     let mut tx = pool.begin().await?;
     let row = managed(&mut tx, actor, installation).await?;
     let (workspace, bot) = (
@@ -462,7 +526,7 @@ pub async fn uninstall(
     )
     .await?;
     tx.commit().await?;
-    Ok(bot)
+    Ok((workspace, bot))
 }
 
 /// The installations in `workspace`, for `actor`, an owner or admin.
@@ -471,12 +535,13 @@ pub async fn list(
     actor: UserId,
     workspace: WorkspaceId,
 ) -> Result<Vec<InstallationDto>, AppError> {
-    workspaces::ensure_manager(pool, actor, workspace).await?;
+    let mut conn = pool.acquire().await?;
+    standing::ensure_may_view(&mut conn, actor, workspace, Power::ManageApps).await?;
     let rows: Vec<InstallationRow> = sqlx::query_as(installations_where!(
         "i.workspace_id = $1 ORDER BY i.created_at, i.id"
     ))
     .bind(workspace.as_uuid())
-    .fetch_all(pool)
+    .fetch_all(&mut *conn)
     .await?;
     rows.into_iter().map(InstallationRow::into_dto).collect()
 }
@@ -502,6 +567,7 @@ struct InstallationRow {
     created_at: OffsetDateTime,
     killed: bool,
     paused: bool,
+    official: bool,
     version: String,
     manifest: String,
     scopes: Vec<String>,
@@ -545,6 +611,7 @@ impl InstallationRow {
                 error: self.last_delivery_error,
             }),
             needs_newer_server: needs_newer_server(&self.manifest),
+            official: self.official,
         })
     }
 }
@@ -626,7 +693,7 @@ pub async fn test_event(
     installation: InstallationId,
 ) -> Result<(), AppError> {
     let pool = &state.pool;
-    let row: Option<(Uuid, Uuid, Uuid, bool, bool, bool)> = sqlx::query_as(
+    let row: Option<(Uuid, Uuid, Option<Uuid>, bool, bool, bool)> = sqlx::query_as(
         "SELECT i.app_id, i.workspace_id, a.developer_id, i.enabled, \
          a.killed_at IS NOT NULL, a.paused_at IS NOT NULL \
          FROM app_installations i JOIN apps a ON a.id = i.app_id WHERE i.id = $1",
@@ -635,9 +702,10 @@ pub async fn test_event(
     .fetch_optional(pool)
     .await?;
     let (app, workspace, developer, enabled, killed, paused) = row.ok_or(AppError::NotFound)?;
-    if developer != actor.as_uuid() {
+    if developer != Some(actor.as_uuid()) {
         let mut conn = pool.acquire().await?;
-        workspaces::ensure_manager_in(&mut conn, actor, WorkspaceId::from_uuid(workspace)).await?;
+        let workspace = WorkspaceId::from_uuid(workspace);
+        standing::ensure_may(&mut conn, actor, workspace, Power::ManageApps).await?;
     }
     if killed {
         return Err(AppError::AppKilled);

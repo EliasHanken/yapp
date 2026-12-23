@@ -27,6 +27,9 @@
 //! none there), the connect fails with [`CallError::Devices`] and the call waits in
 //! `CallState::NoDevices` instead of reopening them every few seconds.
 //!
+//! Everyone equally loud (`even`): each person's voice evened out as it is played, before
+//! it is mixed with the others'.
+//!
 //! Playout (`playout`): on macOS, started again when an output's channel count or
 //! sample rate changes under a call (a Bluetooth headset moving between its music and
 //! call profiles), which libwebrtc's device module mostly doesn't follow by itself.
@@ -53,24 +56,43 @@
 //! (`share`). Others' shares are received only while watched; on macOS their frames
 //! reach the UI as the decoder's own `CVPixelBuffer`s ([`pixel_buffer`]); elsewhere as
 //! BGRA, converted from the decoder's I420 before the UI hears of the frame.
+//!
+//! Camera (camera plan slice 3): your camera from a [`capture::CameraSource`] (this
+//! platform's, [`capture::cameras`], with devices: AVFoundation on macOS, Media
+//! Foundation on Windows, none yet on Linux; a [`capture::TestCamera`] for headless calls, or given with
+//! [`LiveKitEngine::with_cameras`]), through one stage to
+//! a simulcast `camera` track ([`camera`]). Others' cameras are received only while
+//! watched, at the size they're drawn, as shares are.
+//!
+//! A shared terminal's text ([`packets`]) goes as data, to the people it's addressed to.
 
+mod awake;
 mod call;
+mod camera;
 pub mod capture;
+pub mod clips;
 mod devices;
+mod even;
 mod headless;
 mod meter;
 pub mod neteq;
 mod noise;
+mod own_volumes;
+mod packets;
 mod playout;
+mod receiving;
+mod reception;
+mod sent;
 mod share;
 mod stats;
+mod taking_out;
 
 use std::fmt;
 use std::sync::Arc;
 
 use yapp_client_core::call::{
-    AudioDeviceLists, BoxFuture, CallControls, CallEngine, CallError, CallEvents, Connected,
-    DeviceSelection, MediaPass, ShareSource, ShareSupport,
+    AudioDeviceLists, BoxFuture, CallControls, CallEngine, CallError, CallEvents, Camera,
+    Connected, DeviceSelection, MediaPass, OpenCamera, PreviewRequest, ShareSource, ShareSupport,
 };
 use yapp_protocol::http::MediaEngine;
 
@@ -79,13 +101,21 @@ pub use noise::monitor::{Monitor, MonitorFeed, MonitorPlayback, meter, monitor};
 #[cfg(target_os = "macos")]
 pub use share::{PixelBuffer, pixel_buffer};
 
-use crate::capture::{ScreenSource, TestPattern};
+use crate::camera::Cameras;
+use crate::capture::{CameraSource, ScreenSource, TestCamera, TestPattern};
+use crate::even::EvenVoices;
 
 /// Connects calls to a LiveKit server.
+#[derive(Clone)]
 pub struct LiveKitEngine {
     audio: Audio,
     /// What shares capture.
     screens: Arc<dyn ScreenSource>,
+    /// What the camera opens, if this engine has one.
+    cameras: Option<Cameras>,
+    /// Makes everyone equally loud. Here rather than in a call, so a call that connects
+    /// again remembers how loud each person is.
+    voices: Arc<EvenVoices>,
 }
 
 /// Where a call's audio comes from and goes to.
@@ -98,21 +128,33 @@ enum Audio {
 impl LiveKitEngine {
     /// Calls with the microphone and speakers, with echo cancellation, automatic gain and
     /// the call's noise suppression.
-    /// Shares capture with this platform's capturer ([`capture::platform`]).
+    /// Shares capture with this platform's capturer ([`capture::platform`]), and the
+    /// camera opens this platform's cameras ([`capture::cameras`]), if it has them.
     pub fn devices() -> Self {
         LiveKitEngine {
             audio: Audio::Devices,
             screens: capture::platform(),
+            cameras: capture::cameras().map(Cameras::new),
+            voices: Arc::default(),
         }
     }
 
     /// Calls without devices: `audio` says what is sent and gets what is heard. Shares
-    /// send a [`TestPattern`].
+    /// send a [`TestPattern`], and the camera a [`TestCamera`].
     pub fn headless(audio: Headless) -> Self {
         LiveKitEngine {
             audio: Audio::Headless(audio),
             screens: Arc::new(TestPattern::default()),
+            cameras: Some(Cameras::new(Arc::new(TestCamera::default()))),
+            voices: Arc::default(),
         }
+    }
+
+    /// The camera opens from `cameras` (a [`TestCamera`] in dev builds, to walk the app
+    /// without hardware).
+    pub fn with_cameras(mut self, cameras: Arc<dyn CameraSource>) -> Self {
+        self.cameras = Some(Cameras::new(cameras));
+        self
     }
 
     /// Shares capture with `screens` instead.
@@ -131,6 +173,7 @@ impl fmt::Debug for LiveKitEngine {
         f.debug_struct("LiveKitEngine")
             .field("audio", &audio)
             .field("screens", &self.screens)
+            .field("cameras", &self.cameras)
             .finish()
     }
 }
@@ -156,6 +199,37 @@ impl CallEngine for LiveKitEngine {
         self.screens.support()
     }
 
+    fn has_camera(&self) -> bool {
+        self.cameras.is_some()
+    }
+
+    fn allow_camera(&self) -> BoxFuture<'static, Result<(), CallError>> {
+        match self.cameras.clone() {
+            Some(cameras) => Box::pin(camera::allow(cameras.source)),
+            None => Box::pin(async { Err(CallError::Camera("this app has no camera".into())) }),
+        }
+    }
+
+    fn cameras(&self) -> BoxFuture<'static, Result<Vec<Camera>, CallError>> {
+        match self.cameras.clone() {
+            Some(cameras) => Box::pin(camera::listed(cameras.source)),
+            None => Box::pin(async { Ok(Vec::new()) }),
+        }
+    }
+
+    fn preview_camera(
+        &self,
+        request: PreviewRequest,
+    ) -> BoxFuture<'static, Result<Box<dyn OpenCamera>, CallError>> {
+        match self.cameras.clone() {
+            Some(cameras) => {
+                let segmenter = camera::effects::selfie();
+                Box::pin(camera::own_view(cameras, segmenter, request))
+            }
+            None => Box::pin(async { Err(CallError::Camera("this app has no camera".into())) }),
+        }
+    }
+
     fn share_sources(&self) -> BoxFuture<'_, Result<Vec<ShareSource>, CallError>> {
         let screens = self.screens.clone();
         Box::pin(async move {
@@ -174,10 +248,10 @@ impl CallEngine for LiveKitEngine {
         devices: DeviceSelection,
         events: CallEvents,
     ) -> BoxFuture<'_, Result<Connected, CallError>> {
-        let (audio, screens) = (self.audio.clone(), self.screens.clone());
+        let engine = self.clone();
         Box::pin(async move {
             let (call, (input, output)) =
-                call::LiveKitCall::connect(audio, screens, pass, controls, devices, events).await?;
+                call::LiveKitCall::connect(engine, pass, controls, devices, events).await?;
             Ok(Connected {
                 call: Box::new(call),
                 input,

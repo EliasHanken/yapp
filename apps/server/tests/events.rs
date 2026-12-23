@@ -7,6 +7,7 @@
 mod app_support;
 #[path = "support/hooks.rs"]
 mod hooks;
+#[path = "support/mod.rs"]
 mod support;
 
 use std::net::SocketAddr;
@@ -14,7 +15,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use hooks::{Hook, MESSAGE_EVENTS, PATIENCE, Received, quick};
-use reqwest::StatusCode;
+use reqwest::{Method, StatusCode};
 use serde_json::{Value, json};
 use sqlx::PgPool;
 use support::Ctx;
@@ -1016,4 +1017,127 @@ async fn an_installation_shows_its_admins_how_its_last_delivery_went(pool: PgPoo
     let delivered = fine.last_delivery.unwrap();
     assert_eq!(delivered.error, None);
     assert!(delivered.at <= time::OffsetDateTime::now_utc());
+}
+
+/// A temporary room's messages are deleted when it ends: not kept for an app that isn't
+/// connected.
+#[sqlx::test(migrations = "./migrations")]
+async fn a_room_that_ends_takes_its_events_with_it(pool: PgPool) {
+    let c = Ctx::with_config(pool, quick()).await;
+    let alice = c.login("alice").await;
+    c.hooked_app(
+        &alice,
+        "com.example.away",
+        &["messages:read"],
+        MESSAGE_EVENTS,
+        None,
+    )
+    .await;
+    let rooms = async |method: reqwest::Method, path: String| {
+        let r = (c.http.request(method, c.url(&path)))
+            .header("yapp-features", "rooms.v1")
+            .bearer_auth(&alice)
+            .json(&json!({}))
+            .send()
+            .await
+            .unwrap();
+        assert!(r.status().is_success(), "{}", r.status());
+        r
+    };
+    let start = format!("/v1/workspaces/{}/rooms", c.s.ws_a);
+    let made = rooms(reqwest::Method::POST, start).await;
+    let made: yapp_protocol::rooms::StartRoomResponse = made.json().await.unwrap();
+    let room = made.channel.id;
+    c.says(&alice, room, "only in the room").await;
+    c.says(&alice, c.s.a_general, "stays").await;
+    assert_eq!(c.queued().await, 2);
+    rooms(reqwest::Method::DELETE, format!("/v1/rooms/{room}")).await;
+    let left: Vec<String> = sqlx::query_scalar("SELECT data::text FROM app_events")
+        .fetch_all(&c.pool)
+        .await
+        .unwrap();
+    assert_eq!(left.len(), 1, "{left:?}");
+    assert!(left[0].contains("stays"));
+}
+
+/// A post holds its channel and then writes down what apps are told, which needs its
+/// workspace; what changes the workspace and then wants that channel can't stand in its way.
+#[sqlx::test(migrations = "./migrations")]
+async fn a_post_apps_hear_of_and_a_change_to_the_workspace_both_go_through(pool: PgPool) {
+    let c = Ctx::with_config(pool, quick()).await;
+    let (alice, bob) = (c.login("alice").await, c.login("bob").await);
+    c.hooked_app(
+        &alice,
+        "com.example.watch",
+        &["messages:read"],
+        MESSAGE_EVENTS,
+        None,
+    )
+    .await;
+    let (ws, ch) = (c.s.ws_a, c.s.a_general);
+    let message = c.says(&bob, ch, "rude").await;
+    let report = json!({
+        "message": { "channel_id": ch, "message_id": message },
+        "reason": "harassment",
+    });
+    let r = c.post_json(&alice, "/v1/reports", &report).await;
+    assert!(r.status().is_success(), "{}", r.status());
+    let report: Uuid = sqlx::query_scalar("SELECT id FROM reports")
+        .fetch_one(&c.pool)
+        .await
+        .unwrap();
+    // Every post takes a while, holding its channel.
+    for sql in [
+        "CREATE FUNCTION linger() RETURNS trigger LANGUAGE plpgsql \
+         AS 'BEGIN PERFORM pg_sleep(0.5); RETURN NEW; END'",
+        "CREATE TRIGGER linger BEFORE INSERT ON messages \
+         FOR EACH ROW EXECUTE FUNCTION linger()",
+    ] {
+        sqlx::query(sql).execute(&c.pool).await.unwrap();
+    }
+    let mut stuck = Vec::new();
+    for (method, path, body) in [
+        (
+            Method::POST,
+            format!("/v1/reports/{report}/resolve"),
+            json!({ "action": "delete_message" }),
+        ),
+        (
+            Method::POST,
+            format!("/v1/workspaces/{ws}/webhooks"),
+            json!({ "name": "CI", "channel_id": ch }),
+        ),
+        (
+            Method::PUT,
+            format!("/v1/workspaces/{ws}/welcome"),
+            json!({ "description": "", "rules": "", "suggested": [ch] }),
+        ),
+    ] {
+        let change = async {
+            someone_posts(&c.pool).await;
+            let request = c.http.request(method, c.url(&path)).bearer_auth(&alice);
+            request.json(&body).send().await.unwrap()
+        };
+        let post = json!({ "client_message_id": Uuid::now_v7(), "body": "meanwhile" });
+        let (posted, changed) = tokio::join!(c.post(&bob, ch, post), change);
+        for (what, r) in [("the post", posted), ("the change", changed)] {
+            if !r.status().is_success() {
+                stuck.push(format!("{path}: {what} got {}", r.status()));
+            }
+        }
+    }
+    assert!(stuck.is_empty(), "{stuck:#?}");
+}
+
+/// Wait until a post lingers.
+async fn someone_posts(pool: &PgPool) {
+    let lingers = "SELECT EXISTS (SELECT 1 FROM pg_stat_activity \
+                   WHERE datname = current_database() AND wait_event = 'PgSleep')";
+    for _ in 0..200 {
+        if sqlx::query_scalar(lingers).fetch_one(pool).await.unwrap() {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    panic!("nobody posts");
 }

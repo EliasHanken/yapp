@@ -23,7 +23,9 @@ use yapp_client_core::call::{CallError, CallEvent, CallEvents, ShareStarted, Sha
 use crate::capture::{
     Capture, CaptureError, FrameOut, FrameSize, OpenSource, Preview, ScreenSource,
 };
-use encoding::{CODEC, ScreenEncoding, screen_encoding};
+use crate::sent::Sent;
+pub(crate) use encoding::CODEC;
+use encoding::{ScreenEncoding, screen_encoding};
 #[cfg(target_os = "macos")]
 pub use watch::{PixelBuffer, pixel_buffer};
 
@@ -35,13 +37,14 @@ pub(crate) struct Sharer {
     now: Arc<Mutex<Option<Published>>>,
     /// Counts shares, so a late word from an old capture doesn't end the next one.
     shares: Arc<AtomicU64>,
+    /// The share's track, as it's in the room.
+    pub(crate) sent: Sent,
     /// Where your share is drawn for you, for each capture in this call.
     pub(crate) preview: Preview,
 }
 
 /// A share that is up.
 struct Published {
-    publication: LocalTrackPublication,
     /// Dropping it stops capturing.
     _capture: Capture,
     /// App Nap held off for as long as the share runs.
@@ -56,6 +59,7 @@ impl Sharer {
             events,
             now: Arc::default(),
             shares: Arc::default(),
+            sent: Sent::new(TrackSource::Screenshare),
             preview: Preview::default(),
         }
     }
@@ -67,20 +71,21 @@ impl Sharer {
         room: Arc<Room>,
         target: ShareTarget,
     ) -> impl Future<Output = Result<ShareStarted, CallError>> + Send + 'static {
-        let (now, screens, events, shares, preview) = (
+        let (now, screens, events, shares, preview, sent) = (
             self.now.clone(),
             self.screens.clone(),
             self.events.clone(),
             self.shares.clone(),
             self.preview.clone(),
+            self.sent.clone(),
         );
         // Numbered now, not once the lock is had: a stop (or another share) asked for
         // after this one, while it still waits behind an earlier one, calls it off.
         let share = shares.fetch_add(1, Ordering::SeqCst) + 1;
         let starting = tokio::spawn(async move {
             let mut now = now.lock().await;
-            if let Some(old) = now.take() {
-                unpublish(&room, old).await;
+            if now.take().is_some() {
+                sent.unpublish(&room).await;
             }
             if shares.load(Ordering::SeqCst) != share {
                 return Err(CallError::ShareCancelled);
@@ -97,10 +102,11 @@ impl Sharer {
                 move || shares.load(Ordering::SeqCst) == share
             };
             let (published, started) =
-                publish(&room, screens, target, preview, ended, wanted).await?;
+                publish(&room, &sent, screens, target, preview, ended, wanted).await?;
             // The call closed while this started (`drop_share` couldn't reach it).
             if shares.load(Ordering::SeqCst) != share {
-                unpublish(&room, published).await;
+                drop(published);
+                sent.unpublish(&room).await;
                 return Err(CallError::ShareCancelled);
             }
             *now = Some(published);
@@ -115,14 +121,15 @@ impl Sharer {
 
     /// Stop the share, if there is one.
     pub(crate) fn stop(&self, room: Arc<Room>) -> impl Future<Output = ()> + Send + 'static {
-        let (now, shares) = (self.now.clone(), self.shares.clone());
+        let (now, shares, sent) = (self.now.clone(), self.shares.clone(), self.sent.clone());
         // Counted before waiting for the lock: a share still starting holds it (perhaps
         // with the system's picker open), and sees from this that it was called off.
         shares.fetch_add(1, Ordering::SeqCst);
         let stopping = tokio::spawn(async move {
             let mut now = now.lock().await;
-            if let Some(old) = now.take() {
-                unpublish(&room, old).await;
+            // Capturing stops first, then the track goes.
+            if now.take().is_some() {
+                sent.unpublish(&room).await;
             }
         });
         async move {
@@ -143,10 +150,11 @@ impl Sharer {
 /// to `preview` too.
 async fn publish(
     room: &Room,
+    sent: &Sent,
     screens: Arc<dyn ScreenSource>,
     target: ShareTarget,
     preview: Preview,
-    ended: impl Fn(yapp_client_core::call::ShareEnd) + Send + Sync + 'static,
+    ended: impl Fn(yapp_client_core::call::CaptureEnd) + Send + Sync + 'static,
     wanted: impl Fn() -> bool + Send + Sync + 'static,
 ) -> Result<(Published, ShareStarted), CallError> {
     // Finding a window asks the window server: not on an async worker.
@@ -173,9 +181,7 @@ async fn publish(
     let source = NativeVideoSource::new(resolution, true);
     let track =
         LocalVideoTrack::create_video_track("screen", RtcVideoSource::Native(source.clone()));
-    let publication = room
-        .local_participant()
-        .publish_track(LocalTrack::Video(track), publish_options(encoding))
+    sent.publish(room, track, publish_options(encoding))
         .await
         .map_err(|e| CallError::Share(format!("couldn't send the share: {e}")))?;
     let out = FrameOut::new(
@@ -194,10 +200,7 @@ async fn publish(
     let capture = match capture.and_then(|c| c.map_err(capture_error)) {
         Ok(capture) => capture,
         Err(e) => {
-            let _ = room
-                .local_participant()
-                .unpublish_track(&publication.sid())
-                .await;
+            sent.unpublish(room).await;
             return Err(e);
         }
     };
@@ -208,7 +211,6 @@ async fn publish(
         "sharing"
     );
     let published = Published {
-        publication,
         _capture: capture,
         #[cfg(target_os = "macos")]
         _awake: crate::capture::mac::KeepAwake::new("sharing your screen in a call"),
@@ -230,23 +232,6 @@ fn start_if_wanted(
         return Err(CaptureError::Cancelled);
     }
     opened.start(out)
-}
-
-/// Stop capturing, then take the track out of the room.
-async fn unpublish(room: &Room, share: Published) {
-    let Published {
-        publication,
-        _capture: capture,
-        ..
-    } = share;
-    drop(capture);
-    if let Err(e) = room
-        .local_participant()
-        .unpublish_track(&publication.sid())
-        .await
-    {
-        tracing::debug!(error = %e, "taking the share out of the room");
-    }
 }
 
 /// How a share is published (see [`encoding`] for why).

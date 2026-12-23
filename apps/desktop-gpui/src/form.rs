@@ -2,18 +2,17 @@
 //! are in `ui::button`.
 
 use gpui::{
-    AnyElement, App, Context, Div, Entity, FocusHandle, Focusable as _, FontWeight,
-    InteractiveElement as _, IntoElement, KeyBinding, ParentElement as _, Role, SharedString,
-    Stateful, StatefulInteractiveElement as _, Styled as _, Subscription, Window, actions, div,
+    AnyElement, App, Div, Entity, FocusHandle, Focusable as _, FontWeight, InteractiveElement as _,
+    IntoElement, KeyBinding, ParentElement as _, Role, SharedString, Stateful,
+    StatefulInteractiveElement as _, Styled as _, Window, actions, div,
     prelude::FluentBuilder as _, px,
 };
 
-use yapp_client_core::composer::ListKey;
 use yapp_domain::NewPassword;
 
 use crate::errors;
 use crate::icons::{Icon, icon};
-use crate::text_input::{Navigate, TextInput};
+use crate::text_input::TextInput;
 use crate::theme::Theme;
 use crate::ui::focus::reachable;
 
@@ -27,22 +26,6 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("tab", FocusNextField, Some(KEY_CONTEXT)),
         KeyBinding::new("shift-tab", FocusPrevField, Some(KEY_CONTEXT)),
     ]);
-}
-
-/// Focus the field `by` places after the focused one (wrapping); the first field when
-/// none is focused.
-pub fn step_focus(fields: &[Entity<TextInput>], by: isize, window: &mut Window, cx: &mut App) {
-    if fields.is_empty() {
-        return;
-    }
-    let next = match fields
-        .iter()
-        .position(|f| f.focus_handle(cx).is_focused(window))
-    {
-        Some(current) => (current as isize + by).rem_euclid(fields.len() as isize) as usize,
-        None => 0,
-    };
-    window.focus(&fields[next].focus_handle(cx), cx);
 }
 
 /// Tab (`forward`) or Shift+Tab inside a dialog whose root tracks `scope`: to the next
@@ -80,7 +63,8 @@ const MAX_TAB_STOPS: usize = 512;
 
 /// Make `dialog` a dialog whose root tracks `scope`: Tab and Shift+Tab walk through its
 /// controls and wrap round inside it (see [`step_focus_within`]). Focus `scope` when it
-/// opens so the keys reach it.
+/// opens so the keys reach it. For what covers the window: on a page among the rest of it
+/// (Activity, Friends), whoever goes by the keyboard would be caught.
 ///
 /// Only controls with a focus handle are tab stops: a [`TextInput`], an element with
 /// `track_focus`, or one with an id made [`reachable`] (or `.focusable()`).
@@ -96,27 +80,33 @@ pub fn trap_focus(dialog: Stateful<Div>, scope: &FocusHandle) -> Stateful<Div> {
         })
 }
 
-/// Let Tab move on from the multi-line `input`, which otherwise keeps Tab for a
-/// suggestion list (it has none here): to the next control of its form. Keep the
-/// subscription as long as the input.
-pub fn tab_moves_on_from<V: 'static>(
-    input: &Entity<TextInput>,
-    window: &Window,
-    cx: &mut Context<V>,
-) -> Subscription {
-    cx.subscribe_in(input, window, |_, input, key: &Navigate, window, cx| {
-        if key.0 == ListKey::Tab {
-            input
-                .focus_handle(cx)
-                .dispatch_action(&FocusNextField, window, cx);
-        }
-    })
-}
-
 /// A labelled text field. The label also names the input for assistive technology.
 pub fn field(
     label: &'static str,
     input: &Entity<TextInput>,
+    t: &Theme,
+    window: &Window,
+    cx: &mut App,
+) -> impl IntoElement + use<> {
+    framed(label, input, None, t, window, cx)
+}
+
+/// [`field`] with a control at its end, inside the frame.
+pub fn field_ending(
+    label: &'static str,
+    input: &Entity<TextInput>,
+    end: AnyElement,
+    t: &Theme,
+    window: &Window,
+    cx: &mut App,
+) -> impl IntoElement + use<> {
+    framed(label, input, Some(end), t, window, cx)
+}
+
+fn framed(
+    label: &'static str,
+    input: &Entity<TextInput>,
+    end: Option<AnyElement>,
     t: &Theme,
     window: &Window,
     cx: &mut App,
@@ -143,7 +133,11 @@ pub fn field(
                 .border_1()
                 .border_color(if focused { c.focus_ring } else { c.line })
                 .bg(c.bg)
-                .child(input.clone()),
+                .flex()
+                .items_center()
+                .gap(Theme::space(2))
+                .child(div().flex_1().min_w_0().child(input.clone()))
+                .children(end),
         )
 }
 
@@ -288,7 +282,7 @@ pub fn choice_card(
 }
 
 /// How far an icon button's glyph sits inside its box.
-const ICON_INSET: f32 = (crate::theme::LAYOUT.icon_button - crate::theme::LAYOUT.icon) / 2.0;
+pub const ICON_INSET: f32 = (crate::theme::LAYOUT.icon_button - crate::theme::LAYOUT.icon) / 2.0;
 
 /// A dialog's top: its title with its close button (made by the caller, with its click
 /// handler) on the right, and an optional line under them across the full width. The
@@ -341,6 +335,7 @@ pub(crate) mod testing {
     //! walk (#177).
 
     use gpui::{FocusHandle, VisualTestContext};
+    use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
     use yapp_client_core::ClientHandle;
     use yapp_domain::UserId;
 
@@ -367,11 +362,79 @@ pub(crate) mod testing {
         let dir = tempfile::tempdir().expect("a folder");
         let path = dir.path().join("cache.db");
         let cache = yapp_client_core::cache::Cache::open(&path).expect("a cache");
+        let last_time = cache.clone();
         rt.block_on(prepare(cache));
+        // Closed, not only dropped: SQLite may refuse to open what is still closing.
+        rt.block_on(last_time.close());
         let client = rt
             .block_on(ClientHandle::open_offline(&path, UserId::new()))
             .expect("an offline client");
         (rt, client, dir)
+    }
+
+    /// What was asked of [`serve`].
+    pub(crate) struct Asked {
+        pub method: String,
+        pub path: String,
+        pub body: String,
+    }
+
+    impl Asked {
+        /// The request in `got`, once it's all there.
+        fn whole(got: &[u8]) -> Option<Asked> {
+            let text = std::str::from_utf8(got).ok()?;
+            let (head, body) = text.split_once("\r\n\r\n")?;
+            let length = (head.lines())
+                .filter_map(|l| l.split_once(':'))
+                .find(|(name, _)| name.eq_ignore_ascii_case("content-length"))
+                .map_or(0, |(_, n)| n.trim().parse().expect("a length"));
+            let mut words = head.split(' ').map(str::to_owned);
+            let (method, path) = (words.next()?, words.next()?);
+            (body.len() >= length).then(|| Asked {
+                method,
+                path,
+                body: body.to_owned(),
+            })
+        }
+    }
+
+    /// A server on this computer, for a client a test gives its address: every request to
+    /// `listener` gets the status and body `answer` comes to. None waits for another.
+    pub(crate) async fn serve<A>(
+        listener: tokio::net::TcpListener,
+        answer: impl Fn(Asked) -> A + Clone + Send + 'static,
+    ) where
+        A: Future<Output = (u16, String)> + Send + 'static,
+    {
+        while let Ok((mut socket, _)) = listener.accept().await {
+            let answer = answer.clone();
+            tokio::spawn(async move {
+                let mut got = Vec::new();
+                let asked = loop {
+                    let mut part = [0u8; 4096];
+                    let n = socket.read(&mut part).await.unwrap_or(0);
+                    got.extend_from_slice(&part[..n]);
+                    match Asked::whole(&got) {
+                        Some(asked) => break asked,
+                        None if n == 0 => return,
+                        None => {}
+                    }
+                };
+                let (status, body) = answer(asked).await;
+                let text = format!(
+                    "HTTP/1.1 {status} Told\r\ncontent-type: application/json\r\n\
+                     content-length: {}\r\nconnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = socket.write_all(text.as_bytes()).await;
+            });
+        }
+    }
+
+    /// Tab as the shell takes it, for a page tested without the shell around it.
+    pub(crate) fn step(cx: &mut VisualTestContext) {
+        cx.update(|window, cx| window.focus_next(cx));
+        cx.run_until_parked();
     }
 
     /// Press Tab `presses` times and say what had focus after each, checking that focus
@@ -407,21 +470,34 @@ pub(crate) mod testing {
         seen.len()
     }
 
-    /// Run `rt`'s jobs, then the tasks waiting on them, until `done` says so or about a
-    /// second has passed. Says whether `done` did. Both run here, on the test's thread.
+    /// Run `rt`'s jobs, then the tasks waiting on them, until `done` says so. Both run
+    /// here, on the test's thread. Gives up, and says so, only after far longer than any
+    /// job takes: on a busy machine one may take seconds.
     pub(crate) fn run_jobs_until(
         rt: &tokio::runtime::Runtime,
         cx: &mut VisualTestContext,
         mut done: impl FnMut(&mut VisualTestContext) -> bool,
     ) -> bool {
-        for _ in 0..200 {
+        let give_up = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        loop {
             cx.run_until_parked();
             if done(cx) {
                 return true;
             }
+            if std::time::Instant::now() > give_up {
+                return false;
+            }
             rt.block_on(async { tokio::time::sleep(std::time::Duration::from_millis(5)).await });
         }
-        false
+    }
+
+    /// The same for about a second, for what isn't to happen.
+    pub(crate) fn run_jobs(rt: &tokio::runtime::Runtime, cx: &mut VisualTestContext) {
+        let mut rounds = 0;
+        run_jobs_until(rt, cx, |_| {
+            rounds += 1;
+            rounds > 200
+        });
     }
 
     mod tests {
@@ -620,7 +696,6 @@ mod tests {
         menu: FocusHandle,
         name: Entity<TextInput>,
         bio: Entity<TextInput>,
-        _sub: gpui::Subscription,
     }
 
     impl Render for Dialog {
@@ -675,17 +750,15 @@ mod tests {
             bind_keys(cx);
             crate::text_input::bind_keys(cx);
         });
-        let (view, cx) = cx.add_window_view(|window, cx| {
+        let (view, cx) = cx.add_window_view(|_, cx| {
             let colors = crate::shell::input_colors(&Theme::load(true));
             let name = cx.new(|cx| TextInput::new("Name", colors, cx));
             let bio = cx.new(|cx| TextInput::new("Bio", colors, cx).multiline(4));
-            let sub = tab_moves_on_from(&bio, window, cx);
             Dialog {
                 scope: cx.focus_handle(),
                 menu: cx.focus_handle().tab_stop(true),
                 name,
                 bio,
-                _sub: sub,
             }
         });
         cx.run_until_parked();

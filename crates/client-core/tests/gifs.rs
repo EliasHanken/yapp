@@ -3,6 +3,7 @@
 //! without GIF search saying so. A provider that answers from a fixed list stands in.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
+#[path = "support/mod.rs"]
 mod support;
 
 use std::sync::Arc;
@@ -444,7 +445,7 @@ async fn a_gif_sent_during_a_hold_arrives_after_the_held_text(pool: PgPool) {
         order(&bob)
     );
     assert_eq!(
-        alice.take_back(first).await.unwrap(),
+        alice.take_back(ch, first).await.unwrap(),
         yapp_client_core::TakeBack::TooLate
     );
 }

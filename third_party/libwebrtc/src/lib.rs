@@ -72,8 +72,8 @@ pub mod native {
     pub use webrtc_sys::webrtc::ffi::create_random_uuid;
 
     pub use crate::imp::{
-        apm, audio_mixer, audio_resampler, capture_processing, frame_cryptor, packet_trailer,
-        yuv_helper,
+        apm, audio_mixer, audio_resampler, capture_processing, frame_cryptor, opus,
+        packet_trailer, playout_processing, yuv_helper,
     };
 }
 

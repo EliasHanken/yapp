@@ -5,6 +5,7 @@
 
 #[path = "support/apps.rs"]
 mod app_support;
+#[path = "support/mod.rs"]
 mod support;
 
 use app_support::{SCOPES, manifest};
@@ -16,7 +17,7 @@ use support::{Ctx, error_code};
 use yapp_domain::{AppId, InstallationId};
 use yapp_protocol::apps::{
     AppDto, BotSelfDto, BotTokenResponse, InstallAppResponse, InstallationDto, ListAppsResponse,
-    ListInstallationsResponse,
+    ListInstallationsResponse, RegisterAppResponse,
 };
 use yapp_protocol::http::{AuditAction, ListMembersResponse};
 
@@ -579,6 +580,138 @@ async fn rotating_the_token_replaces_it_at_once(pool: PgPool) {
     let log = c.audit(&alice, c.s.ws_a).await;
     assert_eq!(log[0].0, AuditAction::AppTokenRotated);
     assert!(!log[0].1.contains(&fresh.token));
+}
+
+/// `ws_a` with the poll app installed by its owner alice for `scopes`, its bot in the
+/// private channel alice let it into, and erin: an admin who isn't in that channel, and
+/// the app's developer.
+struct Outside {
+    alice: String,
+    erin: String,
+    erin_id: yapp_domain::UserId,
+    app: AppId,
+    installed: InstallAppResponse,
+}
+
+async fn admin_outside(c: &Ctx, scopes: &[&str]) -> Outside {
+    let hash = yapp_server::auth::hash_password(support::PW).unwrap();
+    let erin_id = yapp_server::testing::insert_user(&c.pool, "erin", &hash).await;
+    yapp_server::testing::add_member(&c.pool, c.s.ws_a, erin_id, "admin").await;
+    let (alice, erin) = (c.login("alice").await, c.login("erin").await);
+    let r = c.register(&erin, &manifest("1.0.0", scopes)).await;
+    let app = r.json::<RegisterAppResponse>().await.unwrap().app.id;
+    let r = c.patch_app(&erin, app, json!({ "shared": true })).await;
+    assert_eq!(r.status(), StatusCode::OK);
+    let r = c.install(&alice, c.s.ws_a, app, "1.0.0", scopes).await;
+    let installed: InstallAppResponse = r.json().await.unwrap();
+    let bot = installed.installation.bot.id;
+    let r = c
+        .http
+        .put(c.url(&format!("/v1/channels/{}/members/{bot}", c.s.a_private)))
+        .bearer_auth(&alice)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), StatusCode::NO_CONTENT);
+    Outside {
+        alice,
+        erin,
+        erin_id,
+        app,
+        installed,
+    }
+}
+
+/// Refused, with words that say what to do.
+async fn refused_for_a_private_channel(r: reqwest::Response) {
+    assert_eq!(r.status(), StatusCode::CONFLICT);
+    let body: Value = r.json().await.unwrap();
+    assert_eq!(body["error"]["code"], "conflict");
+    let message = body["error"]["message"].as_str().unwrap();
+    assert!(message.contains("reads a channel you can't"), "{message}");
+}
+
+/// A bot's token reads what the bot reads, so nobody gets one that reads more than they
+/// do: not an admin, not the app's own developer.
+#[sqlx::test(migrations = "./migrations")]
+async fn a_new_token_never_reads_more_than_whoever_asks_for_it(pool: PgPool) {
+    let c = Ctx::new(pool).await;
+    let o = admin_outside(&c, &SCOPES).await;
+    let id = o.installed.installation.id;
+
+    refused_for_a_private_channel(c.act(&o.erin, id, "token").await).await;
+    assert_eq!(
+        c.bot_me(&o.installed.token).await.status(),
+        StatusCode::OK,
+        "the token it had still works"
+    );
+    let log = c.audit(&o.alice, c.s.ws_a).await;
+    assert!(!actions(&log).contains(&AuditAction::AppTokenRotated));
+
+    // Someone in the channel may, and so may erin once she's in it too.
+    let r = c.act(&o.alice, id, "token").await;
+    assert_eq!(r.status(), StatusCode::OK);
+    yapp_server::testing::add_channel_member(&c.pool, c.s.a_private, o.erin_id).await;
+    let r = c.act(&o.erin, id, "token").await;
+    assert_eq!(r.status(), StatusCode::OK);
+}
+
+/// An admin outside a bot's private channels may always stop it, whatever it reads: only
+/// starting it again, which would have its token read there, is for someone in them.
+#[sqlx::test(migrations = "./migrations")]
+async fn an_admin_outside_a_bots_channels_may_stop_it_but_not_start_it(pool: PgPool) {
+    let c = Ctx::new(pool).await;
+    let o = admin_outside(&c, &SCOPES).await;
+    let id = o.installed.installation.id;
+
+    let r = c.act(&o.erin, id, "disable").await;
+    assert_eq!(r.status(), StatusCode::OK);
+    refused_for_a_private_channel(c.act(&o.erin, id, "enable").await).await;
+    assert!(!c.installation(&o.alice, id).await.enabled);
+    let r = c.act(&o.alice, id, "enable").await;
+    assert_eq!(r.status(), StatusCode::OK);
+    // On already: nothing starts, so nothing is refused.
+    let r = c.act(&o.erin, id, "enable").await;
+    assert_eq!(r.status(), StatusCode::OK);
+    let r = c
+        .http
+        .delete(c.url(&format!("/v1/installations/{id}")))
+        .bearer_auth(&o.erin)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), StatusCode::NO_CONTENT);
+}
+
+/// Letting a bot read messages, where it only wrote them, is for someone who reads every
+/// channel it's in. Other scopes an admin outside them approves as before.
+#[sqlx::test(migrations = "./migrations")]
+async fn an_upgrade_that_reads_messages_needs_someone_in_the_bots_channels(pool: PgPool) {
+    let c = Ctx::new(pool).await;
+    let o = admin_outside(&c, &["messages:write"]).await;
+    let id = o.installed.installation.id;
+
+    // It reads nothing there, so stopping and starting it is any admin's.
+    for what in ["disable", "enable"] {
+        assert_eq!(c.act(&o.erin, id, what).await.status(), StatusCode::OK);
+    }
+    // Its token is still a way to post there, and to read once it may.
+    refused_for_a_private_channel(c.act(&o.erin, id, "token").await).await;
+
+    let members = ["members:read", "messages:write"];
+    let r = c.upload(&o.erin, o.app, &manifest("2.0.0", &members)).await;
+    assert_eq!(r.status(), StatusCode::OK);
+    let r = c.approve(&o.erin, id, "2.0.0", &members).await;
+    assert_eq!(r.status(), StatusCode::OK);
+
+    let reads = ["members:read", "messages:read", "messages:write"];
+    let r = c.upload(&o.erin, o.app, &manifest("3.0.0", &reads)).await;
+    assert_eq!(r.status(), StatusCode::OK);
+    let r = c.approve(&o.erin, id, "3.0.0", &reads).await;
+    refused_for_a_private_channel(r).await;
+    assert_eq!(c.installation(&o.alice, id).await.version, "2.0.0");
+    let r = c.approve(&o.alice, id, "3.0.0", &reads).await;
+    assert_eq!(r.status(), StatusCode::OK);
 }
 
 #[sqlx::test(migrations = "./migrations")]

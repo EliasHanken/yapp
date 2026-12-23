@@ -3,6 +3,8 @@ use axum::http::{HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use yapp_protocol::http::{ErrorBody, ErrorCode, ErrorDetail, RateLimitKind};
 
+use crate::storage::PutError;
+
 /// Errors surfaced to API callers (ADR-0007). `Internal` details are logged, never sent.
 #[derive(Debug, thiserror::Error)]
 pub enum AppError {
@@ -40,6 +42,8 @@ pub enum AppError {
     UsernameTaken,
     #[error("a channel with that name exists")]
     NameTaken,
+    #[error("a role with that name exists")]
+    RoleNameTaken,
     #[error("this server has no such endpoint")]
     UnknownEndpoint,
     /// An app's manifest has problems, one line per field.
@@ -84,6 +88,9 @@ pub enum AppError {
     /// Timed out in this workspace until then (beta slice 5b).
     #[error("you're timed out here until {0}")]
     TimedOut(time::OffsetDateTime),
+    /// Muted for everyone in this workspace's voice rooms until then (`voice.host.v1`).
+    #[error("a moderator muted you here until {0}")]
+    VoiceMuted(time::OffsetDateTime),
     /// The word filter refused it (beta slice 5b): the workspace's note, for the sender.
     /// `400`, so older apps mark the message failed rather than send it again.
     #[error("{0}")]
@@ -138,6 +145,16 @@ pub enum AppError {
     /// Someone has as many friends as anyone may: the sentence says who.
     #[error("{0}")]
     FriendsFull(&'static str),
+    /// A call has this many cameras on, as many as one call may (`camera.v1`).
+    #[error("{0} cameras are on in this call: that's as many as a call may have")]
+    CamerasFull(usize),
+    /// A bot keeps as much as one installation may ([`crate::apps::storage`]).
+    #[error("this bot keeps as much as it may: 500 keys, 1 MB in all. Delete some first")]
+    StorageFull,
+    /// A passkey or its page's hand-back that isn't accepted (`passkeys.v1`), whatever the
+    /// reason: `401` when signing in, `400` when adding one.
+    #[error("that passkey didn't work: start again")]
+    PasskeyRefused { signing_in: bool },
     #[error(transparent)]
     Internal(#[from] anyhow::Error),
 }
@@ -154,6 +171,17 @@ pub struct ErrorFacts {
 
 /// What an app without `moderation.v1` is told about its message held for review.
 pub const HELD_FOR_OLDER_APPS: &str = "Your message is waiting for a moderator";
+
+impl From<PutError> for AppError {
+    fn from(e: PutError) -> Self {
+        match e {
+            PutError::TooLarge { .. } => AppError::PayloadTooLarge,
+            PutError::Idle => AppError::InvalidRequest("the upload stalled".into()),
+            PutError::Body(why) => AppError::InvalidRequest(why),
+            PutError::Io(e) => AppError::Internal(e.into()),
+        }
+    }
+}
 
 impl From<sqlx::Error> for AppError {
     fn from(e: sqlx::Error) -> Self {
@@ -177,7 +205,7 @@ impl AppError {
             AppError::RecoveryCodesExpired => ErrorCode::RecoveryCodesExpired,
             AppError::SignUpOff => ErrorCode::SignUpOff,
             AppError::UsernameTaken => ErrorCode::UsernameTaken,
-            AppError::NameTaken => ErrorCode::NameTaken,
+            AppError::NameTaken | AppError::RoleNameTaken => ErrorCode::NameTaken,
             AppError::UnknownEndpoint => ErrorCode::UnknownEndpoint,
             AppError::Unavailable(_) => ErrorCode::Unavailable,
             AppError::InvalidManifest(_) => ErrorCode::InvalidManifest,
@@ -195,6 +223,7 @@ impl AppError {
             AppError::PollLocked => ErrorCode::PollLocked,
             AppError::Conflict(_) => ErrorCode::Conflict,
             AppError::TimedOut(_) => ErrorCode::TimedOut,
+            AppError::VoiceMuted(_) => ErrorCode::VoiceMuted,
             AppError::Filtered(_) | AppError::Held(_) => ErrorCode::Filtered,
             AppError::RulesNotAccepted => ErrorCode::RulesNotAccepted,
             AppError::TwoFactorRequired { .. } => ErrorCode::TwoFactorRequired,
@@ -204,7 +233,10 @@ impl AppError {
             AppError::AlreadyFriends => ErrorCode::AlreadyFriends,
             AppError::TooManyRequestsOut => ErrorCode::TooManyRequestsOut,
             AppError::FriendsFull(_) => ErrorCode::FriendsFull,
+            AppError::CamerasFull(_) => ErrorCode::CamerasFull,
+            AppError::StorageFull => ErrorCode::StorageFull,
             AppError::YouBlockedThem => ErrorCode::YouBlockedThem,
+            AppError::PasskeyRefused { .. } => ErrorCode::PasskeyRefused,
             AppError::Internal(_) => ErrorCode::Internal,
         }
     }
@@ -221,6 +253,7 @@ impl AppError {
             | AppError::Forbidden
             | AppError::YouBlockedThem
             | AppError::TimedOut(_)
+            | AppError::VoiceMuted(_)
             | AppError::RulesNotAccepted
             | AppError::DmClosed(_)
             | AppError::DmFriendsOnly(_) => StatusCode::FORBIDDEN,
@@ -230,10 +263,14 @@ impl AppError {
             AppError::InvalidRecovery | AppError::TwoFactorRequired { .. } => {
                 StatusCode::UNAUTHORIZED
             }
-            AppError::InvalidTwoFactor { signing_in: true } => StatusCode::UNAUTHORIZED,
-            AppError::InvalidTwoFactor { signing_in: false } => StatusCode::BAD_REQUEST,
+            AppError::InvalidTwoFactor { signing_in: true }
+            | AppError::PasskeyRefused { signing_in: true } => StatusCode::UNAUTHORIZED,
+            AppError::InvalidTwoFactor { signing_in: false }
+            | AppError::PasskeyRefused { signing_in: false } => StatusCode::BAD_REQUEST,
             AppError::SignUpOff => StatusCode::FORBIDDEN,
-            AppError::UsernameTaken | AppError::NameTaken => StatusCode::CONFLICT,
+            AppError::UsernameTaken | AppError::NameTaken | AppError::RoleNameTaken => {
+                StatusCode::CONFLICT
+            }
             AppError::UnknownEndpoint => StatusCode::NOT_FOUND,
             AppError::Unavailable(_) => StatusCode::SERVICE_UNAVAILABLE,
             AppError::InvalidManifest(_) => StatusCode::BAD_REQUEST,
@@ -252,7 +289,9 @@ impl AppError {
             | AppError::Conflict(_)
             | AppError::AlreadyFriends
             | AppError::TooManyRequestsOut
-            | AppError::FriendsFull(_) => StatusCode::CONFLICT,
+            | AppError::FriendsFull(_)
+            | AppError::CamerasFull(_)
+            | AppError::StorageFull => StatusCode::CONFLICT,
             AppError::Internal(_) => StatusCode::INTERNAL_SERVER_ERROR,
         }
     }

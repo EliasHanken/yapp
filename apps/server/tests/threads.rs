@@ -2,6 +2,7 @@
 //! channel seq, so the channel's history, unread counts and older apps never see them.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
+#[path = "support/mod.rs"]
 mod support;
 
 use std::collections::{BTreeMap, BTreeSet};

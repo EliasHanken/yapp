@@ -14,7 +14,7 @@ pub mod sealed;
 pub mod totp;
 
 use anyhow::Context as _;
-use sqlx::{PgConnection, PgPool};
+use sqlx::{PgConnection, PgExecutor, PgPool};
 use time::OffsetDateTime;
 use uuid::Uuid;
 use yapp_domain::{UserId, Username};
@@ -22,7 +22,7 @@ use yapp_protocol::two_factor::TwoFactorSetup;
 
 pub use sealed::Key;
 
-use crate::auth;
+use crate::account::check_password;
 use crate::error::AppError;
 
 /// What a sign-in brings for two-step sign-in: the server's key, and the code if one was
@@ -75,39 +75,19 @@ async fn locked_row(conn: &mut PgConnection, user: UserId) -> Result<Option<Row>
     Ok(raw.map(Row::from_raw).transpose()?)
 }
 
-/// Lock `user`'s account row (one change to its two-step sign-in at a time) and check
-/// `password` against it.
-async fn check_password(
-    conn: &mut PgConnection,
-    user: UserId,
-    password: &str,
-) -> Result<(), AppError> {
-    let (phc,): (String,) =
-        sqlx::query_as("SELECT password_hash FROM users WHERE id = $1 FOR UPDATE")
-            .bind(user.as_uuid())
-            .fetch_one(&mut *conn)
-            .await?;
-    let password = password.to_owned();
-    let ok = tokio::task::spawn_blocking(move || auth::verify_password(&password, &phc))
-        .await
-        .context("password verification task")?;
-    if ok {
-        Ok(())
-    } else {
-        Err(AppError::WrongPassword)
-    }
-}
-
 fn step_value(step: u64) -> anyhow::Result<i64> {
     i64::try_from(step).context("a TOTP step past i64")
 }
 
 /// When it was turned on for `user`; `None` while it's off (a setup not finished is off).
-pub async fn status(pool: &PgPool, user: UserId) -> Result<Option<OffsetDateTime>, AppError> {
+pub async fn status(
+    db: impl PgExecutor<'_>,
+    user: UserId,
+) -> Result<Option<OffsetDateTime>, AppError> {
     let enabled_at: Option<Option<OffsetDateTime>> =
         sqlx::query_scalar("SELECT enabled_at FROM two_factor WHERE user_id = $1")
             .bind(user.as_uuid())
-            .fetch_optional(pool)
+            .fetch_optional(db)
             .await?;
     Ok(enabled_at.flatten())
 }
@@ -122,8 +102,10 @@ pub async fn setup(
     username: &str,
     password: &str,
 ) -> Result<TwoFactorSetup, AppError> {
+    let checked = check_password(pool, user, password).await?;
     let mut tx = pool.begin().await?;
-    check_password(&mut tx, user, password).await?;
+    // One change to the account's two-step sign-in at a time.
+    checked.lock(&mut tx).await?;
     if locked_row(&mut tx, user)
         .await?
         .is_some_and(|row| row.enabled_at.is_some())
@@ -191,8 +173,10 @@ pub async fn disable(
     password: &str,
     code: &str,
 ) -> Result<(), AppError> {
+    let checked = check_password(pool, user, password).await?;
     let mut tx = pool.begin().await?;
-    check_password(&mut tx, user, password).await?;
+    // One change to the account's two-step sign-in at a time.
+    checked.lock(&mut tx).await?;
     let row = locked_row(&mut tx, user)
         .await?
         .filter(|row| row.enabled_at.is_some())

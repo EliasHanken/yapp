@@ -3,6 +3,7 @@
 //! Sending one makes it an attachment of yours, sent like any file.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
+#[path = "support/mod.rs"]
 mod support;
 
 use reqwest::StatusCode;

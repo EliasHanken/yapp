@@ -16,7 +16,7 @@ use yapp_client_core::cache::MessageView;
 use yapp_client_core::polls::PollAt;
 use yapp_client_core::polls::form::edit_poll_form;
 use yapp_client_core::polls::present::{closed_now, percent, status_line_now};
-use yapp_domain::{MessageId, PollChoice, PollOptionId};
+use yapp_domain::{MessageId, PollChoice, PollOptionId, Tone};
 use yapp_protocol::polls::{OptionVoters, PollDto};
 
 use crate::command_form::FormFor;
@@ -24,6 +24,7 @@ use crate::composer::ComposeTarget;
 use crate::icons::{Icon, icon};
 use crate::shell::Shell;
 use crate::theme::Theme;
+use crate::tone;
 use crate::ui::focus::reachable;
 use crate::ui::icon_button::IconButton;
 use crate::ui::menu::{self, Menu, MenuEvent, MenuItem};
@@ -49,6 +50,15 @@ enum PollAction {
     Delete,
 }
 
+/// What's marked on an option.
+#[derive(Clone, Copy)]
+struct Mark {
+    /// Your vote is on it.
+    picked: bool,
+    /// The poll is over and it has the most votes.
+    won: bool,
+}
+
 impl Shell {
     /// The poll on `row`, drawn in `pane`, if it has one.
     pub(crate) fn render_poll(
@@ -68,6 +78,15 @@ impl Shell {
         let c = t.colors;
         let closed = closed_now(&poll);
         let mine = poll.mine.clone().unwrap_or_default();
+        // How the end is shown goes by the tone here: Focus gives the numbers alone.
+        let tone = self.tone_here();
+        let won = match closed && tone != Tone::Focus {
+            true => tone::winners(&poll),
+            false => Vec::new(),
+        };
+        let cheer = (closed && tone == Tone::Play)
+            .then(|| tone::cheer(&poll))
+            .flatten();
         let voters = self.poll_voters.get(&at.message);
         let options = poll
             .options
@@ -81,7 +100,11 @@ impl Shell {
                     }
                     _ => None,
                 };
-                self.render_option(at, &poll, i, picked, closed, names, cx)
+                let mark = Mark {
+                    picked,
+                    won: won.contains(&option.id),
+                };
+                self.render_option(at, &poll, i, mark, closed, names, cx)
             })
             .collect::<Vec<_>>();
         let author = row.author.id == self.client.user_id();
@@ -127,6 +150,15 @@ impl Shell {
                         .gap(Theme::space(1))
                         .children(options),
                 )
+                .children(cheer.map(|words| {
+                    div()
+                        .id(SharedString::from(format!("poll-cheer-{}", at.message)))
+                        .role(Role::Note)
+                        .aria_label(words.clone())
+                        .text_size(px(t.size.body))
+                        .font_weight(FontWeight::MEDIUM)
+                        .child(words)
+                }))
                 .child(footer)
                 .when_some(
                     match voters {
@@ -156,7 +188,7 @@ impl Shell {
         at: PollAt,
         poll: &PollDto,
         index: usize,
-        picked: bool,
+        Mark { picked, won }: Mark,
         closed: bool,
         names: Option<String>,
         cx: &mut Context<Self>,
@@ -192,8 +224,9 @@ impl Shell {
         let held = poll.clone();
         let option_id = option.id;
         let spoken = format!(
-            "{}, {votes}, {share} percent{}",
+            "{}, {votes}, {share} percent{}{}",
             option.text,
+            if won { ", most votes" } else { "" },
             if picked { ", your vote" } else { "" }
         );
         div()
@@ -240,6 +273,7 @@ impl Shell {
                                     .min_w_0()
                                     .truncate()
                                     .text_color(c.text)
+                                    .when(won, |d| d.font_weight(FontWeight::SEMIBOLD))
                                     .child(option.text.clone()),
                             )
                             .child(

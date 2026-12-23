@@ -47,8 +47,50 @@ pub fn source_from_env() -> Result<Source, String> {
     config.token_store = token_store();
     // Voice audio through the microphone and speakers (M2a slice 3a): client-core
     // connects it while this device holds a voice seat.
-    config.call_engine = Some(Arc::new(LiveKitEngine::devices()));
+    config.call_engine = Some(Arc::new(call_engine(|name| std::env::var(name).ok())?));
     Ok(Source::Live { config })
+}
+
+/// Calls through this machine's devices and screens. A dev build reads two variables with
+/// `var`, so the app can be walked without either: `YAPP_TEST_CAMERA` for the test camera
+/// (`dev_camera.rs`), and `YAPP_TEST_SCREEN` for drawn screens to share (`dev_screen.rs`).
+fn call_engine(var: impl Fn(&str) -> Option<String>) -> Result<LiveKitEngine, String> {
+    #[cfg(debug_assertions)]
+    {
+        let engine = test_camera_engine(&var)?.unwrap_or_else(LiveKitEngine::devices);
+        let wanted = var(crate::dev_screen::VAR);
+        Ok(match crate::dev_screen::mode(wanted.as_deref())? {
+            Some(mode) => engine.with_screens(mode.screens()),
+            None => engine,
+        })
+    }
+    #[cfg(not(debug_assertions))]
+    {
+        // Nothing to ask for.
+        drop(var);
+        Ok(LiveKitEngine::devices())
+    }
+}
+
+/// Calls with the test camera, if that's asked for.
+#[cfg(debug_assertions)]
+fn test_camera_engine(
+    var: impl Fn(&str) -> Option<String>,
+) -> Result<Option<LiveKitEngine>, String> {
+    let wanted = var(crate::dev_camera::VAR);
+    let Some(mode) = crate::dev_camera::mode(wanted.as_deref())? else {
+        return Ok(None);
+    };
+    // A walk with the test camera opens no device at all: silence is said, nothing is
+    // played, and shares send a test pattern.
+    let silent = yapp_media_livekit::Headless {
+        say: Arc::new(|_, frame: &mut [i16]| frame.fill(0)),
+        hear: None,
+        pace: Default::default(),
+    };
+    let camera = crate::dev_camera::DevCamera::new(mode);
+    let engine = LiveKitEngine::headless(silent).with_cameras(Arc::new(camera));
+    Ok(Some(engine))
 }
 
 /// Where this device keeps the app's data: `YAPP_DATA_DIR`, else the platform's.
@@ -105,6 +147,27 @@ mod tests {
 
     fn config(server: &str) -> ClientConfig {
         ClientConfig::new(Url::parse(server).unwrap(), PathBuf::from("/data/yapp"))
+    }
+
+    /// Making an engine opens nothing: what it would open is read off what it says it is.
+    #[test]
+    fn only_a_debug_build_takes_the_test_screen_and_camera() {
+        let made = |set: &'static [&'static str]| {
+            let var = move |name: &str| set.contains(&name).then(|| "1".to_owned());
+            format!("{:?}", call_engine(var).unwrap())
+        };
+        let real = made(&[]);
+        assert!(!real.contains("Test"), "{real}");
+        let screen = made(&["YAPP_TEST_SCREEN"]);
+        let both = made(&["YAPP_TEST_SCREEN", "YAPP_TEST_CAMERA"]);
+        if cfg!(debug_assertions) {
+            assert!(screen.contains("TestScreens"), "{screen}");
+            assert!(screen.contains("devices"), "only the screen: {screen}");
+            assert!(both.contains("TestScreens"), "{both}");
+            assert!(both.contains("headless"), "{both}");
+        } else {
+            assert_eq!([screen, both], [real.clone(), real]);
+        }
     }
 
     #[test]

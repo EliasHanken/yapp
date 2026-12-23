@@ -24,6 +24,7 @@ use crate::bench::{self, PaintProbe};
 use crate::bridge::{self, Opened, Source};
 use crate::codes_step::{CodesStep, CodesStepDone, Showing, after_check, show_at_start};
 use crate::invite_offer::{Here, InviteOffer, Offer, OfferEvent};
+use crate::quick_capture::{self, QuickCaptureEvent};
 use crate::shell::{Shell, SignedOut, centered, mark_at, when_painted};
 use crate::sign_in::{SignIn, SignedIn};
 
@@ -43,6 +44,8 @@ enum Screen {
         view: Entity<Shell>,
         client: ClientHandle,
         _sub: Subscription,
+        /// "Show message" on a capture sent, while there is quick capture.
+        _capture: Option<Subscription>,
     },
 }
 
@@ -226,15 +229,34 @@ impl Root {
         let shell = cx.new(|cx| Shell::new(rt, client.clone(), fixture, bench, probe, window, cx));
         shell.update(cx, |s, cx| {
             s.welcome_back_if_staying(cx);
-            s.say_if_two_factor_turned_off(cx);
+            s.say_what_recovery_ended(cx);
+            s.ask_about_added_passkey(window, cx);
         });
         let sub = cx.subscribe_in(&shell, window, |this, _, e: &SignedOut, window, cx| {
             this.show_sign_in(Some(e.username.clone()), e.notice.clone(), window, cx)
+        });
+        // A fixture is in no call.
+        #[cfg(unix)]
+        crate::terminal_door::leads_to((!fixture).then(|| client.clone()), cx);
+        // A fixture has nowhere to send a picture.
+        let capture = (!fixture)
+            .then(|| quick_capture::begin(client.clone(), self.rt.clone(), cx))
+            .flatten();
+        let capture = capture.map(|capture| {
+            cx.subscribe_in(&capture, window, |this, _, event, window, cx| {
+                let QuickCaptureEvent::Show(channel) = *event;
+                if let Screen::Chat { view, .. } = &this.screen {
+                    view.update(cx, |v, cx| v.select_channel(channel, cx));
+                }
+                window.activate_window();
+                cx.activate(true);
+            })
         });
         self.screen = Screen::Chat {
             view: shell,
             client,
             _sub: sub,
+            _capture: capture,
         };
         self.screen_changed(window, cx);
     }
@@ -246,6 +268,9 @@ impl Root {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        quick_capture::end(cx);
+        #[cfg(unix)]
+        crate::terminal_door::leads_to(None, cx);
         let Some(config) = self.config.clone() else {
             self.screen = Screen::Failed("Signed out.".into());
             cx.notify();
@@ -433,7 +458,7 @@ impl Render for Root {
 }
 
 /// A server's host (and port) as people read it.
-fn host_of(origin: &url::Url) -> String {
+pub(crate) fn host_of(origin: &url::Url) -> String {
     let host = origin.host_str().unwrap_or_default();
     match origin.port() {
         Some(port) => format!("{host}:{port}"),

@@ -3,6 +3,7 @@
 //! list fills from the server a page at a time.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
+#[path = "support/mod.rs"]
 mod support;
 
 use std::time::Duration;

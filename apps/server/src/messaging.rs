@@ -1,13 +1,15 @@
 //! Message persistence: idempotent, sequenced writes, paged history, and edits and
 //! deletes stamped with the channel's next revision (ADR-0004 and its amendment).
 
+use std::collections::HashMap;
+
 use sqlx::{FromRow, PgConnection, PgPool};
 use time::OffsetDateTime;
 use uuid::Uuid;
 use yapp_domain::{
-    AttachmentId, BodyError, ChannelId, ChannelKind, ChannelMedium, ClientMessageId,
-    MAX_ATTACHMENTS_PER_MESSAGE, MessageBody, MessageId, PollOptions, PostTitle, Power, Role, Seq,
-    UserId, WorkspaceId,
+    AttachmentId, BodyError, ChannelId, ChannelKind, ChannelMedium, ClientMessageId, Level,
+    MAX_ATTACHMENTS_PER_MESSAGE, MessageBody, MessageId, PollOptions, PostTitle, Power, RoleId,
+    Seq, Switch, Tone, UserId, WorkspaceId,
 };
 use yapp_protocol::forward::ForwardedDto;
 use yapp_protocol::http::{
@@ -22,12 +24,13 @@ use crate::authz;
 use crate::blocks;
 use crate::db::is_unique_violation;
 use crate::error::AppError;
+use crate::inbox;
 use crate::moderation;
 use crate::polls::{self, CheckedPoll};
 use crate::profiles::user_dto;
 use crate::reactions;
+use crate::standing::{self, Standing};
 use crate::threads;
-use crate::workspaces;
 
 /// Result of a post: a new message, or the original one for a repeated idempotency key.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -51,6 +54,9 @@ pub struct Posted {
     /// Whom the conversation waits on (pending message requests): their requests now
     /// show this message.
     pub waiting_on: Vec<UserId>,
+    /// Whose Activity it changed: those it needs, and its author if it answered
+    /// something.
+    pub inboxes: Vec<UserId>,
 }
 
 impl PostOutcome {
@@ -157,6 +163,7 @@ impl MessageRow {
             poll: self.poll.map(|p| p.0.into_dto()).transpose()?,
             silent: self.silent,
             forwarded: self.forwarded.map(|f| f.0),
+            link_cards: None,
         })
     }
 }
@@ -175,7 +182,8 @@ macro_rules! select_messages {
          coalesce((SELECT json_agg(json_build_object('id', a.id, 'name', a.name, \
              'size', a.size, 'content_type', a.content_type, 'image', CASE WHEN a.width IS NULL \
              THEN NULL ELSE json_build_object('width', a.width, 'height', a.height) END, \
-             'sticker', a.sticker) \
+             'sticker', a.sticker, 'voice', CASE WHEN a.voice_ms IS NULL THEN NULL ELSE \
+             json_build_object('duration_ms', a.voice_ms, 'waveform', a.voice_waveform) END) \
              ORDER BY a.position) FROM attachments a WHERE a.message_id = m.id), '[]') AS attachments, \
          m.reply_to, r.seq AS reply_to_seq, m.gif, m.call, r.thread_seq AS reply_to_thread_seq, \
          m.thread_root, m.thread_seq, m.components, m.silent, \
@@ -186,6 +194,46 @@ macro_rules! select_messages {
     };
 }
 pub(crate) use select_messages;
+
+/// The messages `ids`, as anyone reading them sees them. The caller checks who may.
+pub(crate) async fn by_ids(
+    conn: &mut PgConnection,
+    ids: &[Uuid],
+) -> Result<HashMap<MessageId, MessageDto>, AppError> {
+    if ids.is_empty() {
+        return Ok(HashMap::new());
+    }
+    let rows: Vec<MessageRow> = sqlx::query_as(concat!(select_messages!(), "WHERE m.id = ANY($1)"))
+        .bind(ids)
+        .fetch_all(conn)
+        .await?;
+    rows.into_iter()
+        .map(|row| row.into_dto().map(|m| (m.id, m)))
+        .collect()
+}
+
+/// How much of a thread a message's author had seen when they wrote it there: sending it
+/// marks no more than that read, and finishes no more in Activity.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Seen {
+    /// All of it: they're sending it now.
+    All,
+    /// Up to this reply, as their app says: it waited in a queue there.
+    UpTo(Seq),
+    /// Nobody knows: they wrote it some time ago, and the server sends it.
+    Unknown,
+}
+
+impl Seen {
+    /// The last reply they had seen when theirs is `own` (thread seqs), if that's known.
+    fn before(self, own: i64) -> Option<i64> {
+        match self {
+            Seen::All => Some(own),
+            Seen::UpTo(seq) => Some(seq.get().min(own)),
+            Seen::Unknown => None,
+        }
+    }
+}
 
 /// What a new message carries: text, files, a GIF, or a mix; and what it answers, if
 /// anything.
@@ -208,6 +256,8 @@ pub struct Content {
     may_hold: bool,
     /// A held message a moderator released: past the filter and the gate already.
     released: bool,
+    /// How much of its thread its author had seen.
+    seen: Seen,
 }
 
 impl Content {
@@ -236,6 +286,7 @@ impl Content {
             forwarded: None,
             may_hold: false,
             released: false,
+            seen: Seen::All,
         })
     }
 
@@ -289,6 +340,7 @@ impl Content {
             forwarded: None,
             may_hold: false,
             released: false,
+            seen: Seen::All,
         }
     }
 
@@ -310,10 +362,17 @@ impl Content {
         }
     }
 
-    /// A held message a moderator released: not screened or gated again.
+    /// Written when its author had `seen` that much of its thread.
+    pub fn having_seen(self, seen: Seen) -> Self {
+        Content { seen, ..self }
+    }
+
+    /// A held message a moderator released: not screened or gated again, and its author
+    /// wrote it a while ago.
     pub(crate) fn released(self) -> Self {
         Content {
             released: true,
+            seen: Seen::Unknown,
             ..self
         }
     }
@@ -382,6 +441,7 @@ impl From<MessageBody> for Content {
             forwarded: None,
             may_hold: false,
             released: false,
+            seen: Seen::All,
         }
     }
 }
@@ -474,18 +534,21 @@ async fn post_within(
             "only a reply in a thread can also go to the channel".to_owned(),
         )));
     }
-    if !authz::can_post(&mut *tx, author, channel).await? {
-        return Err(PostError::App(
-            authz::refusal(&mut *tx, author, channel).await,
-        ));
-    }
+    ensure_can_post(&mut *tx, author, channel)
+        .await
+        .map_err(PostError::App)?;
     // Serializes writers per channel (thread replies included); seq order == commit
     // order, and so is thread_seq order.
     let (last_seq, last_rev, medium): (i64, i64, String) =
         sqlx::query_as("SELECT last_seq, last_rev, medium FROM channels WHERE id = $1 FOR UPDATE")
             .bind(channel.as_uuid())
-            .fetch_one(&mut *tx)
-            .await?;
+            .fetch_optional(&mut *tx)
+            .await?
+            // A temporary room may have ended since.
+            .ok_or(PostError::App(AppError::NotFound))?;
+    ensure_can_post(&mut *tx, author, channel)
+        .await
+        .map_err(PostError::App)?;
     let forum = medium == ChannelMedium::Forum.as_str();
     check_forum_rules(forum, content).map_err(PostError::App)?;
 
@@ -517,11 +580,15 @@ async fn post_within(
         let waiting_on = crate::dm_requests::waiting_on(&mut *tx, channel)
             .await
             .map_err(|e| PostError::App(e.into()))?;
+        let inboxes = inbox::needed_by(&mut *tx, channel, message.id)
+            .await
+            .map_err(PostError::App)?;
         return Ok(PostOutcome::Replayed(Posted {
             message,
             thread,
             follows: Vec::new(),
             waiting_on,
+            inboxes,
         }));
     }
     // Sent again after it was held: held still, not held twice (beta slice 5b).
@@ -668,20 +735,39 @@ async fn post_within(
         }
         _ => {}
     }
-    let follows = match (content.thread_root, thread_seq) {
-        (Some(root), Some(n)) => crate::thread_follows::after_reply(
+    let seen = thread_seq.and_then(|own| content.seen.before(own));
+    let follows = match content.thread_root {
+        Some(root) => crate::thread_follows::after_reply(
             &mut *tx,
             channel,
             root,
             author,
-            n,
+            seen.unwrap_or(0),
             &content.body,
             forum,
         )
         .await
         .map_err(PostError::App)?,
-        _ => Vec::new(),
+        None => Vec::new(),
     };
+    let answered = content.thread_root.zip(seen);
+    let mut inboxes = inbox::after_answer(&mut *tx, author, content.reply_to, answered)
+        .await
+        .map_err(PostError::App)?;
+    // A forwarded copy's words are someone else's, said elsewhere: they name nobody here.
+    if content.forwarded.is_none() {
+        let needed = inbox::after_post(
+            &mut *tx,
+            channel,
+            id,
+            author,
+            &content.body,
+            content.reply_to,
+        )
+        .await
+        .map_err(PostError::App)?;
+        inboxes.extend(needed);
+    }
     if let Some(poll) = &content.poll {
         polls::create(&mut *tx, id, poll)
             .await
@@ -711,6 +797,7 @@ async fn post_within(
         thread,
         follows,
         waiting_on,
+        inboxes,
     }))
 }
 
@@ -754,21 +841,26 @@ async fn attach(
         return Ok(());
     }
     let ids: Vec<Uuid> = files.iter().map(|f| f.as_uuid()).collect();
-    let attached = sqlx::query(
+    let voices: Vec<bool> = sqlx::query_scalar(
         "UPDATE attachments a SET message_id = $1, position = u.ord \
          FROM unnest($2::uuid[]) WITH ORDINALITY AS u(id, ord) \
-         WHERE a.id = u.id AND a.uploader_id = $3 AND a.channel_id = $4 AND a.message_id IS NULL",
+         WHERE a.id = u.id AND a.uploader_id = $3 AND a.channel_id = $4 AND a.message_id IS NULL \
+         RETURNING a.voice_ms IS NOT NULL",
     )
     .bind(message.as_uuid())
     .bind(&ids)
     .bind(author.as_uuid())
     .bind(channel.as_uuid())
-    .execute(&mut *tx)
-    .await?
-    .rows_affected();
-    if attached != files.len() as u64 {
+    .fetch_all(&mut *tx)
+    .await?;
+    if voices.len() != files.len() {
         return Err(PostError::App(AppError::InvalidRequest(
             "a file is missing, already sent, or belongs to another channel".to_owned(),
+        )));
+    }
+    if voices.iter().filter(|voice| **voice).count() > 1 {
+        return Err(PostError::App(AppError::InvalidRequest(
+            "a message carries one voice message".to_owned(),
         )));
     }
     Ok(())
@@ -864,10 +956,24 @@ pub(crate) async fn lock_for_change(
     channel: ChannelId,
     message: MessageId,
 ) -> Result<Changing, AppError> {
-    if !authz::can_post(tx, actor, channel).await? {
-        return Err(authz::refusal(tx, actor, channel).await);
+    ensure_can_post(tx, actor, channel).await?;
+    let found = lock_message(tx, channel, message).await?;
+    ensure_can_post(tx, actor, channel).await?;
+    Ok(found)
+}
+
+/// `user` may post in `channel` now, or the refusal for them. Asked before the channel's
+/// row lock, so nobody outside holds it up, and again once it's held: they may have been
+/// kept out while they waited.
+async fn ensure_can_post(
+    tx: &mut PgConnection,
+    user: UserId,
+    channel: ChannelId,
+) -> Result<(), AppError> {
+    if authz::can_post(tx, user, channel).await? {
+        return Ok(());
     }
-    lock_message(tx, channel, message).await
+    Err(authz::refusal(tx, user, channel).await)
 }
 
 /// Lock `channel` and read `message` in it for a change, with no check of who's asking.
@@ -879,8 +985,10 @@ async fn lock_message(
     let (last_rev, workspace): (i64, Option<Uuid>) =
         sqlx::query_as("SELECT last_rev, workspace_id FROM channels WHERE id = $1 FOR UPDATE")
             .bind(channel.as_uuid())
-            .fetch_one(&mut *tx)
-            .await?;
+            .fetch_optional(&mut *tx)
+            .await?
+            // A temporary room may have ended since.
+            .ok_or(AppError::NotFound)?;
     let found: Option<(Uuid, bool, bool, bool, Option<Uuid>, bool)> = sqlx::query_as(
         "SELECT author_id, deleted_at IS NOT NULL, call IS NOT NULL, seq IS NULL, thread_root, \
          forwarded IS NOT NULL FROM messages WHERE id = $1 AND channel_id = $2",
@@ -901,6 +1009,32 @@ async fn lock_message(
         workspace: workspace.map(WorkspaceId::from_uuid),
         rev: last_rev + 1,
     })
+}
+
+/// Lock `channel`, serializing with every other change in it, for one that changes a
+/// message without touching what it says: the revision it takes ([`take_rev`]).
+pub(crate) async fn next_rev(tx: &mut PgConnection, channel: ChannelId) -> Result<i64, AppError> {
+    let last: Option<i64> =
+        sqlx::query_scalar("SELECT last_rev FROM channels WHERE id = $1 FOR UPDATE")
+            .bind(channel.as_uuid())
+            .fetch_optional(tx)
+            .await?;
+    Ok(last.ok_or(AppError::NotFound)? + 1)
+}
+
+/// `actor` may delete `found`, someone else's message, and in which workspace: they have
+/// the power there and outrank its author. In a conversation nobody may.
+pub(crate) async fn may_delete_anothers(
+    tx: &mut PgConnection,
+    actor: UserId,
+    found: &Changing,
+) -> Result<WorkspaceId, AppError> {
+    let workspace = found.workspace.ok_or(AppError::Forbidden)?;
+    let author_level = standing::level_of(&mut *tx, found.author, workspace).await?;
+    Standing::of(&mut *tx, actor, workspace)
+        .await?
+        .may_on(Power::DeleteOthersMessages, author_level)?;
+    Ok(workspace)
 }
 
 /// Record a change under the lock: `message` and `channel` take revision `rev`.
@@ -1079,25 +1213,29 @@ pub async fn edit_message(
         GifEdit::Remove => (true, None),
         GifEdit::Replace(g) => (true, Some(sqlx::types::Json(g))),
     };
-    sqlx::query(
-        "UPDATE messages SET body = $2, edited_at = now(), rev = $3,
-         gif = CASE WHEN $4 THEN $5 ELSE gif END,
-         components = CASE WHEN $6 THEN $7 ELSE components END WHERE id = $1",
+    let text = body.as_ref().map_or("", MessageBody::as_str);
+    let old_text: String = sqlx::query_scalar(
+        "UPDATE messages m SET body = $2, edited_at = now(), rev = $3,
+         gif = CASE WHEN $4 THEN $5 ELSE m.gif END,
+         components = CASE WHEN $6 THEN $7 ELSE m.components END
+         FROM messages old WHERE m.id = $1 AND old.id = m.id RETURNING old.body",
     )
     .bind(message.as_uuid())
-    .bind(body.as_ref().map_or("", MessageBody::as_str))
+    .bind(text)
     .bind(found.rev)
     .bind(change_gif)
     .bind(new_gif)
     .bind(components.is_some())
     .bind(components.as_ref().and_then(components_json))
-    .execute(&mut *tx)
+    .fetch_one(&mut *tx)
     .await?;
+    let inboxes = inbox::after_edit(&mut tx, channel, message, actor, &old_text, text).await?;
     let message = finish_change(&mut tx, channel, message, found.rev, Change::Edited).await?;
     tx.commit().await?;
     Ok(Edited {
         message,
         files: removed.into_iter().map(AttachmentId::from_uuid).collect(),
+        inboxes,
     })
 }
 
@@ -1114,6 +1252,8 @@ pub struct Edited {
     pub message: MessageDto,
     /// The files it removed, whose rows are gone: delete their stored bytes.
     pub files: Vec<AttachmentId>,
+    /// Whose Activity it changed.
+    pub inboxes: Vec<UserId>,
 }
 
 /// Delete a message: your own, or any in a workspace channel when you are its owner or an
@@ -1145,33 +1285,16 @@ pub(crate) async fn delete_message_in(
         ));
     }
     if found.author != actor {
-        let moderates = match found.workspace {
-            Some(ws) => {
-                let role = workspaces::role_of(&mut *tx, actor, ws).await?;
-                let author_role = workspaces::role_of(&mut *tx, found.author, ws).await?;
-                role.is_some_and(|r| r.may_on(Power::DeleteOthersMessages, author_role))
-            }
-            None => false, // a conversation's messages are their authors' alone
-        };
-        if !moderates {
-            return Err(AppError::Forbidden);
-        }
-        // A moderator who is timed out reads, but doesn't act (beta slice 5b).
-        if let Some(ws) = found.workspace {
-            moderation::ensure_not_timed_out(&mut *tx, actor, ws).await?;
-        }
-        if let (Some(ws), false) = (found.workspace, found.deleted) {
-            let name: String = sqlx::query_scalar("SELECT name FROM channels WHERE id = $1")
-                .bind(channel.as_uuid())
-                .fetch_one(&mut *tx)
-                .await?;
+        let ws = may_delete_anothers(&mut *tx, actor, &found).await?;
+        if !found.deleted {
+            let place = moderated_where(&mut *tx, channel, found.thread_only).await?;
             moderation::record_in_channel(
                 &mut *tx,
                 ws,
                 actor,
                 AuditAction::MessageDeleted,
                 Some(found.author),
-                &moderated_where(&name, found.thread_only),
+                &place,
                 channel,
             )
             .await?;
@@ -1215,6 +1338,7 @@ async fn erase(
             changed: false,
             files: Vec::new(),
             thread: None,
+            inboxes: Vec::new(),
         });
     }
     sqlx::query(
@@ -1236,6 +1360,7 @@ async fn erase(
         .bind(message.as_uuid())
         .execute(&mut *tx)
         .await?;
+    let inboxes = inbox::after_delete(&mut *tx, channel, message).await?;
     let files: Vec<Uuid> =
         sqlx::query_scalar("DELETE FROM attachments WHERE message_id = $1 RETURNING id")
             .bind(message.as_uuid())
@@ -1262,16 +1387,22 @@ async fn erase(
         changed: true,
         files: files.into_iter().map(AttachmentId::from_uuid).collect(),
         thread,
+        inboxes,
     })
 }
 
-/// Where a moderator deleted a message, for the audit log: the channel, and whether it
-/// was a reply only in a thread (never its text).
-fn moderated_where(channel_name: &str, thread_only: bool) -> String {
-    match thread_only {
-        true => format!("#{channel_name}, in a thread"),
-        false => format!("#{channel_name}"),
-    }
+/// Where a moderator changed or deleted a message, for the audit log: the channel, and
+/// whether it was a reply only in a thread (never its text).
+pub(crate) async fn moderated_where(
+    tx: &mut PgConnection,
+    channel: ChannelId,
+    thread_only: bool,
+) -> Result<String, AppError> {
+    let place = moderation::name_in_log(tx, channel).await?;
+    Ok(match thread_only {
+        true => format!("{place}, in a thread"),
+        false => place,
+    })
 }
 
 /// What [`delete_message`] did.
@@ -1283,6 +1414,8 @@ pub struct Deleted {
     pub files: Vec<AttachmentId>,
     /// For a reply in a thread: the thread's summary afterwards.
     pub thread: Option<ThreadDto>,
+    /// Whose Activity it left.
+    pub inboxes: Vec<UserId>,
 }
 
 /// The channel's latest revision: every edit and delete up to it is committed.
@@ -1294,9 +1427,32 @@ pub async fn last_rev(pool: &PgPool, channel: ChannelId) -> Result<u64, AppError
     Ok(rev.max(0) as u64)
 }
 
+/// The revision of the `count`th message changed in `channel` after revision `after`, if
+/// more changed after that one.
+pub async fn changes_end(
+    pool: &PgPool,
+    channel: ChannelId,
+    after: u64,
+    count: i64,
+) -> Result<Option<u64>, AppError> {
+    let revs: Vec<i64> = sqlx::query_scalar(
+        "SELECT rev FROM messages WHERE channel_id = $1 AND rev > $2 \
+         ORDER BY rev OFFSET $3 LIMIT 2",
+    )
+    .bind(channel.as_uuid())
+    .bind(after as i64)
+    .bind(count.max(1) - 1)
+    .fetch_all(pool)
+    .await?;
+    Ok(match revs[..] {
+        [last, _] => Some(last.max(0) as u64),
+        _ => None,
+    })
+}
+
 /// Messages changed in `channel` with a revision in `(after, up_to]`, by revision, at
-/// most `limit`, with reactions as `viewer` sees them; and whether more remain. The
-/// caller has checked read access.
+/// most `limit`, with reactions as `viewer` sees them; and whether more remain. Not found
+/// if `viewer` can't read it, as for [`history`].
 pub async fn changes(
     pool: &PgPool,
     viewer: UserId,
@@ -1306,6 +1462,10 @@ pub async fn changes(
     limit: u16,
 ) -> Result<(Vec<MessageDto>, bool), AppError> {
     let limit = i64::from(limit.clamp(1, MAX_PAGE));
+    let mut conn = pool.acquire().await?;
+    if !authz::can_read_history(&mut conn, viewer, channel).await? {
+        return Err(AppError::NotFound);
+    }
     let mut rows: Vec<MessageRow> = sqlx::query_as(concat!(
         select_messages!(),
         "WHERE m.channel_id = $1 AND m.rev > $2 AND m.rev <= $3 ORDER BY m.rev LIMIT $4"
@@ -1314,7 +1474,7 @@ pub async fn changes(
     .bind(after as i64)
     .bind(up_to as i64)
     .bind(limit + 1)
-    .fetch_all(pool)
+    .fetch_all(&mut *conn)
     .await?;
     let more = rows.len() as i64 > limit;
     rows.truncate(limit as usize);
@@ -1322,7 +1482,6 @@ pub async fn changes(
         .into_iter()
         .map(MessageRow::into_dto)
         .collect::<Result<Vec<_>, _>>()?;
-    let mut conn = pool.acquire().await?;
     reactions::attach(&mut conn, viewer, &mut messages).await?;
     polls::attach_mine(&mut conn, viewer, &mut messages).await?;
     Ok((messages, more))
@@ -1341,6 +1500,9 @@ struct ChannelRow {
     muted: bool,
     muted_until: Option<time::OffsetDateTime>,
     slow_mode_s: i32,
+    /// It's a temporary room, and who made it.
+    is_room: bool,
+    room_maker: Option<Uuid>,
 }
 
 /// A workspace as listed for its viewer.
@@ -1348,7 +1510,10 @@ struct ChannelRow {
 struct WorkspaceRow {
     id: Uuid,
     name: String,
-    role: String,
+    #[sqlx(flatten)]
+    standing: standing::StandingRow,
+    /// The custom roles they hold.
+    roles: Vec<Uuid>,
     sign_up_allowed: bool,
     lockdown_since: Option<time::OffsetDateTime>,
     lockdown_reason: Option<String>,
@@ -1356,6 +1521,9 @@ struct WorkspaceRow {
     /// The rules' version, 0 while there are none, and the one `viewer` agreed to.
     rules_version: i32,
     rules_accepted: i32,
+    room_makers: String,
+    link_cards: bool,
+    tone: String,
 }
 
 /// What the app asking for the workspace list is told, beyond what every app is.
@@ -1368,6 +1536,12 @@ pub struct Listing {
     pub moderation: bool,
     /// The app speaks `welcome.v1`: where rules wait for the viewer.
     pub welcome: bool,
+    /// The app speaks `voice.host.v1`: where everyone may move people.
+    pub voice_host: bool,
+    /// The app speaks `channel.bans.v1`: where someone keeps the viewer out.
+    pub channel_bans: bool,
+    /// The app speaks `roles.v1`: where the viewer stands.
+    pub roles: bool,
 }
 
 /// Workspaces `viewer` belongs to, each with only the channels `viewer` may read, and
@@ -1381,44 +1555,64 @@ pub async fn list_workspaces(
         sign_up,
         moderation,
         welcome,
+        voice_host,
+        channel_bans,
+        roles,
     } = listing;
-    let workspaces: Vec<WorkspaceRow> = sqlx::query_as(
-        "SELECT w.id, w.name, m.role, w.sign_up_allowed, l.started_at AS lockdown_since, \
+    let workspaces: Vec<WorkspaceRow> = sqlx::query_as(concat!(
+        "SELECT w.id, w.name, w.sign_up_allowed, l.started_at AS lockdown_since, \
          l.reason AS lockdown_reason, t.until AS timed_out_until, \
          CASE WHEN w.rules = '' THEN 0 ELSE w.rules_version END AS rules_version, \
-         m.rules_accepted_version AS rules_accepted FROM workspaces w \
+         m.rules_accepted_version AS rules_accepted, w.room_makers, w.link_cards, w.tone, \
+         ARRAY(SELECT mr.role_id FROM member_roles mr \
+             JOIN workspace_roles r ON r.id = mr.role_id \
+             WHERE mr.workspace_id = w.id AND mr.user_id = $1 ORDER BY lower(r.name)) AS roles, ",
+        standing::standing_columns!("m"),
+        "FROM workspaces w \
          JOIN memberships m ON m.workspace_id = w.id \
          LEFT JOIN workspace_lockdowns l ON l.workspace_id = w.id \
          LEFT JOIN member_timeouts t ON t.workspace_id = w.id AND t.user_id = $1 \
-             AND t.until > now() \
-         WHERE m.user_id = $1 ORDER BY w.name, w.id",
-    )
+             AND t.until > now()",
+        standing::join_standing!("m"),
+        "WHERE m.user_id = $1 ORDER BY w.name, w.id"
+    ))
     .bind(viewer.as_uuid())
     .fetch_all(pool)
     .await?;
     let channels: Vec<ChannelRow> = sqlx::query_as(concat!(
         "SELECT c.id, c.workspace_id, c.name, c.kind, c.medium, c.last_seq, \
          coalesce(rs.seq, 0) AS last_read, c.topic, c.slow_mode_s, \
-         cm.user_id IS NOT NULL AS muted, cm.until AS muted_until \
+         cm.user_id IS NOT NULL AS muted, cm.until AS muted_until, \
+         r.channel_id IS NOT NULL AS is_room, r.made_by AS room_maker \
          FROM channels c \
+         LEFT JOIN temporary_rooms r ON r.channel_id = c.id \
          LEFT JOIN read_states rs ON rs.channel_id = c.id AND rs.user_id = $1 \
          LEFT JOIN channel_mutes cm ON cm.channel_id = c.id AND cm.user_id = $1 \
              AND (cm.until IS NULL OR cm.until > now()) \
          WHERE c.kind <> 'direct' AND ",
         authz::readable_predicate!("$1"),
-        " ORDER BY c.created_at, c.name"
+        // Temporary rooms last, whatever is made after them.
+        " ORDER BY r.channel_id IS NOT NULL, c.created_at, c.name"
     ))
     .bind(viewer.as_uuid())
     .fetch_all(pool)
     .await?;
 
+    let mut kept_out = match channel_bans {
+        true => crate::channel_bans::kept_out_of(pool, viewer).await?,
+        false => Default::default(),
+    };
+
     workspaces
         .into_iter()
         .map(|w| {
-            let WorkspaceRow { id, name, role, .. } = w;
-            let role = Role::parse(&role).ok_or_else(|| {
-                AppError::Internal(anyhow::anyhow!("unknown role {role:?} in database"))
+            let who = w.standing.standing().ok_or_else(|| {
+                AppError::Internal(anyhow::anyhow!(
+                    "unknown role in database: {:?}",
+                    w.standing
+                ))
             })?;
+            let WorkspaceRow { id, name, .. } = w;
             let chans = channels
                 .iter()
                 .filter(|c| c.workspace_id == id)
@@ -1444,14 +1638,17 @@ pub async fn list_workspaces(
                             true => u32::try_from(c.slow_mode_s).unwrap_or(0),
                             false => 0,
                         },
+                        room: c.is_room.then(|| yapp_protocol::rooms::RoomDto {
+                            made_by: c.room_maker.map(UserId::from_uuid),
+                        }),
                     })
                 })
                 .collect::<Result<Vec<_>, AppError>>()?;
             Ok(WorkspaceDto {
                 id: WorkspaceId::from_uuid(id),
                 name,
-                sign_up_allowed: sign_up && w.sign_up_allowed && role == Role::Owner,
-                role,
+                sign_up_allowed: sign_up && w.sign_up_allowed && who.level() == Level::Owner,
+                role: who.role(),
                 channels: chans,
                 lockdown: w.lockdown_since.filter(|_| moderation).map(|since| {
                     yapp_protocol::peace::LockdownDto {
@@ -1462,10 +1659,22 @@ pub async fn list_workspaces(
                 timed_out_until: w.timed_out_until.filter(|_| moderation),
                 rules_pending: welcome
                     && crate::welcome::rules_pending(
-                        role,
+                        &who,
                         u32::try_from(w.rules_version).unwrap_or(0),
                         u32::try_from(w.rules_accepted).unwrap_or(0),
                     ),
+                everyone_moves: voice_host && who.everyone().has(Switch::MovePeople),
+                may_start_rooms: yapp_domain::RoomMakers::parse(&w.room_makers)
+                    .is_some_and(|makers| makers.include(&who)),
+                link_cards_off: !w.link_cards,
+                kept_out: (kept_out.remove(&WorkspaceId::from_uuid(id))).unwrap_or_default(),
+                // An unknown spelling can't be stored (a CHECK).
+                tone: Tone::parse(&w.tone).unwrap_or_default(),
+                standing: roles.then(|| yapp_protocol::roles::StandingDto {
+                    level: who.level(),
+                    switches: who.switches().iter().collect(),
+                    roles: w.roles.into_iter().map(RoleId::from_uuid).collect(),
+                }),
             })
         })
         .collect()

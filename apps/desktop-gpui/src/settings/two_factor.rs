@@ -19,9 +19,11 @@ use gpui::{
 use jiff::tz::TimeZone;
 use time::OffsetDateTime;
 use yapp_client_core::{ClientError, two_factor};
+use yapp_protocol::passkeys::PasskeyDto;
 use yapp_protocol::two_factor::TwoFactorSetup;
 
-use super::{SettingsPanel, section};
+use super::find::available;
+use super::{SettingsPanel, SettingsTab, section};
 use crate::errors;
 use crate::form;
 use crate::selectable_text::{SelectEvent, SelectableText};
@@ -29,6 +31,7 @@ use crate::shell::input_colors;
 use crate::text_input::TextInput;
 use crate::theme::Theme;
 use crate::ui::button;
+use crate::ui::problem::problem;
 use crate::ui::qr_code::{QrGrid, qr_code};
 
 actions!(
@@ -103,6 +106,12 @@ pub(super) struct TwoFactorSection {
 }
 
 impl TwoFactorSection {
+    /// It's on the server and off for you.
+    #[cfg(test)]
+    pub(super) fn pretend_off(&mut self) {
+        self.stage = Stage::Off;
+    }
+
     pub(super) fn new(theme: &Theme, cx: &mut Context<SettingsPanel>) -> TwoFactorSection {
         let colors = input_colors(theme);
         TwoFactorSection {
@@ -187,6 +196,22 @@ impl KeySelection {
         let part = self.range().and_then(|r| key.get(r)).unwrap_or(key);
         part.chars().filter(|c| !c.is_whitespace()).collect()
     }
+}
+
+/// What's beside two-step sign-in: passkeys, which ask for no code. One that somebody else
+/// added before it was turned on would go on working, so they're named.
+/// Ones for an address the server left sign in to nothing.
+pub(super) fn passkeys_note(passkeys: &[PasskeyDto]) -> Option<String> {
+    let names: Vec<_> = (passkeys.iter().filter(|p| p.works))
+        .map(|p| p.name.as_str())
+        .collect();
+    (!names.is_empty()).then(|| {
+        format!(
+            "Signing in with a passkey asks for no code. Yours: {}. Remove any you don't know \
+             under Passkeys.",
+            names.join(", ")
+        )
+    })
 }
 
 /// Words for a failed step.
@@ -400,20 +425,17 @@ impl SettingsPanel {
         cx: &mut Context<Self>,
     ) -> Option<impl IntoElement + use<>> {
         let state = &self.two_factor;
-        if matches!(state.stage, Stage::Unsupported) || !self.client.server_has_two_factor() {
+        let there = available(&self.client, SettingsTab::Account, "Two-step sign-in");
+        if matches!(state.stage, Stage::Unsupported) || !there {
             return None;
         }
         let t = self.theme;
         let c = t.colors;
         let muted = |text: SharedString| div().text_color(c.muted).child(text);
-        let problem = state.problem.clone().map(|e| {
-            div()
-                .id("two-factor-problem")
-                .role(Role::Alert)
-                .text_color(c.danger)
-                .font_weight(FontWeight::MEDIUM)
-                .child(e)
-        });
+        let problem = state
+            .problem
+            .clone()
+            .map(|e| problem(e, &t).font_weight(FontWeight::MEDIUM));
         let busy = state.busy;
         let body = match &state.stage {
             Stage::Loading => div().child(muted("Loading…".into())),
@@ -485,6 +507,7 @@ impl SettingsPanel {
                 )),
             Stage::On(since) => {
                 let since = *since;
+                let passkeys = self.client.passkeys().unwrap_or_default();
                 div()
                     .flex()
                     .flex_col()
@@ -496,6 +519,7 @@ impl SettingsPanel {
                         )
                         .into(),
                     ))
+                    .children(passkeys_note(&passkeys).map(|note| muted(note.into())))
                     .child(div().flex().child(
                         button::secondary_button("two-factor-turn-off", "Turn off", &t).on_click(
                             cx.listener(move |this, _, window, cx| {
@@ -669,5 +693,27 @@ mod tests {
         let stage = Stage::Scan(Shown::new(&setup));
         let printed = format!("{stage:?}");
         assert!(!printed.contains("JBSW"), "{printed}");
+    }
+
+    #[test]
+    fn passkeys_that_need_no_code_are_named_beside_it() {
+        let passkey = |name: &str| PasskeyDto {
+            id: yapp_domain::PasskeyId::new(),
+            name: name.into(),
+            created_at: OffsetDateTime::UNIX_EPOCH,
+            last_used_at: None,
+            works: true,
+        };
+        assert_eq!(passkeys_note(&[]), None);
+        let old = PasskeyDto {
+            works: false,
+            ..passkey("Old")
+        };
+        assert_eq!(passkeys_note(&[old]), None, "it signs in to nothing");
+        let note = passkeys_note(&[passkey("Desk"), passkey("Blue key")]).unwrap();
+        assert!(
+            note.contains("no code") && note.contains("Desk, Blue key"),
+            "{note}"
+        );
     }
 }

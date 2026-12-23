@@ -35,9 +35,22 @@ webrtc-sys (C++ glue and its cxx bridges):
   processing's capture post-processor, and returns it (`capture_processor()`).
 - `apm.{h,cpp,rs}`: the standalone `AudioProcessingModule` gets a slot too, so the hook
   can be tested without opening a microphone (`crates/media-livekit/tests/capture_hook.rs`).
+- `playout_processing.{h,cpp,rs}` (new): a `PlayoutProcessor` in Rust for one remote
+  track, run on each 10 ms frame after the jitter buffer and before the mixer (so the
+  echo canceller's reference, taken from the mix, has it too). `PlayoutMixer` wraps
+  libwebrtc's own mixer (`AudioMixerImpl`, through the factory's `audio_mixer`) and
+  hands each source's frame to its track's processor; the comment there says how a
+  source is matched to its track. A panic is caught, as in the capture hook. For making
+  everyone equally loud (`crates/media-livekit/src/even/`).
+- `audio_track.{h,cpp}`: `AudioTrack::set_playout_sink`, which that matching needs.
 - `audio_track.{h,cpp,rs}`: `AudioTrack::set_audio_processing_options`, calling
   libwebrtc's `SetAudioProcessingOptions` with the existing `AudioSourceOptions`.
-- `build.rs`, `lib.rs`: the new files.
+- `opus_codec.{h,cpp,rs}` (new): libopus as it is inside `libwebrtc.a`, for recordings
+  outside a call (voice messages): an encoder and a decoder, mono, 48 kHz. It uses only
+  libopus's public functions, and no libwebrtc code. Sizes are checked before and after
+  each call, failures are thrown, and the state is owned by a `unique_ptr`.
+- `build.rs`, `lib.rs`: the new files. `build.rs` also stops when there's no libwebrtc,
+  where upstream downloads one without checking it.
 - The audio jitter buffer's tuning (Fast voice slice 4), **off unless
   `YAPP_VOICE_NETEQ_TUNING=1`** is set when the process makes its first factory (read
   once, there): `peer_connection_factory.cpp`'s `YappAudioFieldTrials` then answers
@@ -60,14 +73,26 @@ libwebrtc (safe Rust API):
 - `PeerConnectionFactoryExt::capture_post_processor()` and
   `AudioProcessingModule::capture_post_processor()`.
 - `RtcAudioTrack::set_audio_processing_options(AudioSourceOptions)`.
+- `native::playout_processing::PlayoutProcessor`, with
+  `RtcAudioTrack::set_playout_processor` and `clear_playout_processor`.
+- `native::opus`: `OpusEncoder` and `OpusDecoder`, safe to use with anyone's bytes.
 - `RtcConfiguration::audio_jitter_buffer_fast_accelerate` (default false, as
   upstream) and `PeerConnectionFactoryExt::field_trial(key)`.
 
-Nothing changes for code that doesn't use these: an empty slot leaves audio as it is.
+Nothing changes for code that doesn't use these: an empty slot, or a track without a
+playout processor, leaves audio as it is.
 The jitter buffer trial is the exception when switched on: it applies to every factory,
 so to all received audio.
 
-A fix to upstream code, to offer to LiveKit as its own PR:
+Left out for the app's size:
+- AV1 and VP9, in `src/video_encoder_factory.cpp` and `src/video_decoder_factory.cpp`.
+  The app sends H.264, and the SDK falls back to VP8. On Windows and Linux nothing else
+  names libaom, dav1d and libvpx's VP9 half, so the linker drops them, and nobody in a
+  call can hand those decoders anything. On macOS libwebrtc's Objective-C classes name
+  them and they stay. To send AV1 one day, take both changes back first, in a version
+  everyone has before anyone sends it.
+
+Fixes to upstream code, to offer to LiveKit each as its own PR:
 - `src/vaapi/h264_encoder_impl.cpp` and `src/nvidia/h264_encoder_impl.cpp` read the
   remote SDP's `profile-level-id` with `parameters.at(...)`, which throws (and, uncaught,
   crashes the app) when a peer's SDP leaves it out. Both now use
@@ -76,6 +101,15 @@ A fix to upstream code, to offer to LiveKit as its own PR:
   CUDA): not compiled on macOS, so not built here; CI's Linux job compiles the VA-API
   one when libva is installed. No other encoder or decoder in the crate uses `.at()` on
   SDP parameters.
+- `src/objc_video_frame_buffer.mm`: an autorelease pool around handing over a frame's
+  `CVPixelBuffer`. Without it each frame a thread of ours looked at stayed held until
+  that thread ended, and after 16,384 of them a watched share froze on macOS.
+- `src/audio_track.cpp`: a queued `NativeAudioSource` (a call without devices sends from
+  one; the app's microphone doesn't) freed its buffer before it stopped the thread that
+  empties it every 10 ms. Let go at the wrong moment, that thread wrote into freed
+  memory. `~InternalSource` now stops the queue first
+  (`crates/media-livekit/tests/audio_source.rs`). Reported upstream, open on 2026-12-22:
+  [livekit/rust-sdks#1862](https://github.com/livekit/rust-sdks/issues/1862).
 
 ### Offering it upstream
 
@@ -91,15 +125,25 @@ as one PR. Once a release has it, drop the copies and the `[patch.crates-io]` li
    `cargo fetch` of the new `livekit`), delete `.cargo-ok`, and commit them verbatim.
 3. Apply the diff from step 1 (`git apply --3way`), fix what moved, and commit.
 4. Check that `BuiltinAudioProcessingBuilder::SetCapturePostProcessing` and
-   `AudioTrackInterface::SetAudioProcessingOptions` still exist in the new libwebrtc's
-   headers (`.libwebrtc/<tag>/include/`), then run
-   `cargo test -p yapp-media-livekit --test capture_hook` and the noise tests.
+   `AudioTrackInterface::SetAudioProcessingOptions` still exist (and
+   `PeerConnectionFactoryDependencies::audio_mixer`) in the new libwebrtc's
+   headers (`.libwebrtc/<tag>/include/`), and `third_party/opus/src/include/opus.h`,
+   then run `cargo test -p yapp-media-livekit --test capture_hook --test playout_hook
+   --test opus_codec` and the noise tests. `crates/media-livekit/build.rs` fails the
+   build if the library lost a libopus function we call.
 
 ### Platforms
 
 The C++ is portable (standard library and libwebrtc headers only). Built and tested on
 macOS arm64. Windows and Linux build it the same way (webrtc-sys's own `build.rs`) but
 were not built for this change; CI's Windows and Linux jobs are the first check there.
+
+libopus on Windows and Linux: the prebuilt libraries there were not opened, but nothing
+in how they are made (`webrtc-sys/libwebrtc/build_linux.sh`, `build_windows.cmd`) takes
+it out or hides it. All systems build the same target, which holds libopus's own files;
+libwebrtc calls the same functions from another file, so they can't be private to one;
+Linux renames only BoringSSL's and FFmpeg's functions, and Windows none. The proof is
+CI: the check in `crates/media-livekit/build.rs` and `tests/opus_codec.rs` there.
 
 ## deep_filter (libDF, DeepFilterNet's Rust library)
 

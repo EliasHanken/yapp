@@ -1,0 +1,99 @@
+//! The shell's big parts (the rail, the sidebar, the messages, and the thread or details
+//! beside them), each a view of its own, so that a new picture of a camera or a share
+//! draws that picture and not all of these.
+//!
+//! GPUI draws a window from its root down whenever anything in it changed, but a cached
+//! view hands back what it drew last until it's told it changed. A section is told with
+//! every change of the shell, so all it shows must come from the shell, from something
+//! the shell watches, or from a view inside it. Videos (`share_video.rs`) are the one
+//! thing that changes on its own.
+
+use gpui::{
+    AnyElement, AppContext as _, Context, Entity, IntoElement, ParentElement as _, Render,
+    StyleRefinement, Styled as _, Subscription, WeakEntity, Window, div,
+};
+
+use crate::shell::Shell;
+
+/// Draws a section of the shell.
+type Draw = fn(&mut Shell, &mut Window, &mut Context<Shell>) -> AnyElement;
+
+/// The shell's sections, for as long as it lives.
+#[derive(Clone)]
+pub(crate) struct Sections {
+    pub rail: Entity<Section>,
+    pub sidebar: Entity<Section>,
+    pub messages: Entity<Section>,
+    /// The thread, or the details, beside the messages.
+    pub side: Entity<Section>,
+}
+
+impl Sections {
+    pub(crate) fn new(cx: &mut Context<Shell>) -> Self {
+        Sections {
+            rail: Section::new(|shell, _, cx| shell.render_rail(cx).into_any_element(), cx),
+            sidebar: Section::new(
+                |shell, window, cx| shell.render_sidebar(window, cx).into_any_element(),
+                cx,
+            ),
+            messages: Section::new(|shell, _, cx| shell.render_body(cx), cx),
+            side: Section::new(
+                |shell, window, cx| match shell.render_thread_panel(window, cx) {
+                    Some(thread) => thread,
+                    None => shell.render_details(cx),
+                },
+                cx,
+            ),
+        }
+    }
+}
+
+pub(crate) struct Section {
+    shell: WeakEntity<Shell>,
+    draw: Draw,
+    _shell_changes: Subscription,
+    /// How often it was drawn, for tests.
+    #[cfg(test)]
+    pub drawn: usize,
+}
+
+impl Section {
+    fn new(draw: Draw, cx: &mut Context<Shell>) -> Entity<Self> {
+        let shell = cx.entity();
+        cx.new(|cx| Section {
+            shell: shell.downgrade(),
+            draw,
+            _shell_changes: cx.observe(&shell, |_, _, cx| cx.notify()),
+            #[cfg(test)]
+            drawn: 0,
+        })
+    }
+}
+
+impl Render for Section {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        #[cfg(test)]
+        {
+            self.drawn += 1;
+        }
+        let draw = self.draw;
+        let drawn = (self.shell).update(cx, |shell, cx| draw(shell, window, cx));
+        div().size_full().flex().flex_col().children(drawn.ok())
+    }
+}
+
+/// `section`, laid out at `style` (never from what's in it) and drawn again only once it
+/// changed. For a screen reader it's drawn every time: GPUI doesn't keep what a cached
+/// view tells one.
+pub(crate) fn place(
+    section: &Entity<Section>,
+    style: StyleRefinement,
+    window: &Window,
+) -> AnyElement {
+    if !window.is_a11y_active() {
+        return section.clone().cached(style).into_any_element();
+    }
+    let mut placed = div();
+    *placed.style() = style;
+    placed.child(section.clone()).into_any_element()
+}

@@ -1,6 +1,7 @@
 //! Your call's controls (#169): mute and deafen with their shortcuts (⌘⇧M, ⌘⇧D, or
-//! Ctrl elsewhere), share, fold and Leave, as a dock under the stage. The same toggles
-//! serve the voice bar, the ⌘J palette and the keys, so they all do the same thing.
+//! Ctrl elsewhere), share, a terminal (`terminal_start.rs`), camera (`camera_view.rs`), fold
+//! and Leave, as a dock under the stage. The same toggles serve the voice bar, the ⌘J
+//! palette and the keys, so they all do the same thing.
 
 use gpui::{
     AnyElement, App, Context, InteractiveElement as _, IntoElement as _, KeyBinding,
@@ -62,11 +63,23 @@ pub fn ears_control(deaf: bool) -> (Icon, &'static str) {
 impl Shell {
     /// Mute or unmute, if you're in voice.
     pub(crate) fn toggle_microphone(&mut self, cx: &mut Context<Self>) {
-        if self.client.my_voice_channel().is_none() {
+        let Some(call) = self.client.my_voice_channel() else {
             return;
-        }
+        };
         let client = self.client.clone();
         let mute = !client.voice_choice().self_mute;
+        if !mute && let Some(held) = client.microphone_held_back() {
+            let line = match crate::voice_host::held_back(held) {
+                Some((why, how_long)) => format!("{why}. {how_long}"),
+                None => (self.rules_before_speaking(call))
+                    .unwrap_or_else(|| "Unmuting won't work for now.".into()),
+            };
+            self.show_toast(line, None, cx);
+            return;
+        }
+        if let Some(later) = self.unmuted_for_later().filter(|_| !mute) {
+            self.show_toast(later, None, cx);
+        }
         self.voice_job(async move { client.set_self_mute(mute).await }, cx)
     }
 
@@ -82,6 +95,7 @@ impl Shell {
 
     /// Leave the call you're in.
     pub(crate) fn leave_call(&mut self, cx: &mut Context<Self>) {
+        self.last_call.leaving();
         let client = self.client.clone();
         self.voice_job(async move { client.leave_voice().await }, cx)
     }
@@ -161,6 +175,7 @@ impl Shell {
                     });
                     let dock = div()
                         .id("call-controls")
+                        .debug_selector(|| "call-controls".into())
                         .role(Role::Toolbar)
                         .aria_label("Call controls")
                         .flex()
@@ -173,9 +188,12 @@ impl Shell {
                         .bg(c.panel)
                         .children(self.render_mic_and_ears("stage-voice", cx))
                         .children(share)
+                        .children(self.render_terminal_button(cx))
+                        .children(self.render_camera_button(cx))
                         .when(!empty, |d| d.child(divider()).child(fold));
                     row.child(dock).child(
                         danger_button("stage-leave", "Leave", &t)
+                            .debug_selector(|| "stage-leave".into())
                             .on_click(cx.listener(|this, _, _, cx| this.leave_call(cx))),
                     )
                 }

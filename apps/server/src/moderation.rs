@@ -8,19 +8,22 @@
 use sqlx::{PgConnection, PgPool};
 use time::OffsetDateTime;
 use uuid::Uuid;
-use yapp_domain::{ChannelId, Power, Role, UserId, WorkspaceId};
+use yapp_domain::{ChannelId, Level, Power, UserId, WorkspaceId};
 use yapp_protocol::http::{AuditAction, AuditEntryDto, BanDto, UserDto};
+use yapp_protocol::rooms::A_PRIVATE_ROOM;
 
+use crate::calendar;
 use crate::error::AppError;
 use crate::profiles::{self, user_dto};
-use crate::workspaces::{self, role_of};
+use crate::standing::{self, Standing};
+use crate::workspaces;
 
 /// Longest ban reason, in characters.
 pub const MAX_REASON_CHARS: usize = 200;
 /// Most audit entries in a page.
 pub const MAX_AUDIT_PAGE: u16 = 100;
 
-fn action_name(action: AuditAction) -> &'static str {
+pub(crate) fn action_name(action: AuditAction) -> &'static str {
     match action {
         AuditAction::MemberRemoved => "member_removed",
         AuditAction::MemberBanned => "member_banned",
@@ -62,6 +65,23 @@ fn action_name(action: AuditAction) -> &'static str {
         AuditAction::AiToolsDisabled => "ai_tools_disabled",
         AuditAction::AiTokenCreated => "ai_token_created",
         AuditAction::AiTokenRevoked => "ai_token_revoked",
+        AuditAction::VoiceMoved => "voice_moved",
+        AuditAction::VoiceDisconnected => "voice_disconnected",
+        AuditAction::VoiceMuted => "voice_muted",
+        AuditAction::VoiceUnmuted => "voice_unmuted",
+        AuditAction::VoiceSettingsChanged => "voice_settings_changed",
+        AuditAction::RoomSettingsChanged => "room_settings_changed",
+        AuditAction::RoomEnded => "room_ended",
+        AuditAction::LinkCardsEnabled => "link_cards_enabled",
+        AuditAction::LinkCardsDisabled => "link_cards_disabled",
+        AuditAction::LinkCardsHidden => "link_cards_hidden",
+        AuditAction::ChannelBanAdded => "channel_ban_added",
+        AuditAction::ChannelBanLifted => "channel_ban_lifted",
+        AuditAction::RoleCreated => "role_created",
+        AuditAction::RoleEdited => "role_edited",
+        AuditAction::RoleDeleted => "role_deleted",
+        AuditAction::RoleGiven => "role_given",
+        AuditAction::RoleTaken => "role_taken",
         AuditAction::Unknown => "unknown",
     }
 }
@@ -81,7 +101,8 @@ pub struct AuditFilter {
 
 impl AuditFilter {
     /// Read `actions` as comma-separated stored names: `InvalidRequest` for one this
-    /// server doesn't record, and for `since` after `until`.
+    /// server doesn't record, for a time that can't be told in UTC, and for `since` after
+    /// `until`.
     pub fn new(
         actions: Option<&str>,
         since: Option<OffsetDateTime>,
@@ -98,6 +119,13 @@ impl AuditFilter {
                 known => Ok(known),
             })
             .collect::<Result<Vec<_>, _>>()?;
+        let in_utc = |at: Option<OffsetDateTime>, name: &str| match at.map(calendar::in_utc) {
+            Some(None) => Err(AppError::InvalidRequest(format!(
+                "{name}: a time that can be told in UTC"
+            ))),
+            told => Ok(told.flatten()),
+        };
+        let (since, until) = (in_utc(since, "since")?, in_utc(until, "until")?);
         if let (Some(since), Some(until)) = (since, until)
             && since > until
         {
@@ -126,11 +154,12 @@ pub(crate) async fn record(
     target: Option<UserId>,
     detail: &str,
 ) -> Result<(), AppError> {
-    insert(db, workspace, Some(actor), action, target, detail, None).await
+    insert(db, workspace, Some(actor), action, target, detail, &[]).await
 }
 
 /// [`record`] something done in `channel`: only those who may read the channel, or
-/// manage channels, see it in the log.
+/// manage channels, see it in the log ([`audit_log`]; who was in a voice room, only the
+/// former).
 pub(crate) async fn record_in_channel(
     db: &mut PgConnection,
     workspace: WorkspaceId,
@@ -140,16 +169,41 @@ pub(crate) async fn record_in_channel(
     detail: &str,
     channel: ChannelId,
 ) -> Result<(), AppError> {
-    insert(
-        db,
-        workspace,
-        Some(actor),
-        action,
-        target,
-        detail,
-        Some(channel),
-    )
-    .await
+    let channels = &[channel];
+    insert(db, workspace, Some(actor), action, target, detail, channels).await
+}
+
+/// [`record`] `actor` moving `target` between two voice rooms: only those who may read
+/// both see it. To anyone else, even that `target` left the one they can read would say
+/// that there is another.
+pub(crate) async fn record_move(
+    db: &mut PgConnection,
+    workspace: WorkspaceId,
+    actor: UserId,
+    target: UserId,
+    detail: &str,
+    (from, to): (ChannelId, ChannelId),
+) -> Result<(), AppError> {
+    let moved = AuditAction::VoiceMoved;
+    let (actor, target, rooms) = (Some(actor), Some(target), &[from, to]);
+    insert(db, workspace, actor, moved, target, detail, rooms).await
+}
+
+/// What an entry calls `channel`: `#name`, or that it's a private room, whose name is for
+/// those in it.
+pub(crate) async fn name_in_log(
+    db: &mut PgConnection,
+    channel: ChannelId,
+) -> Result<String, AppError> {
+    let (name, private_room): (String, bool) =
+        sqlx::query_as("SELECT name, is_room AND kind <> 'public' FROM channels WHERE id = $1")
+            .bind(channel.as_uuid())
+            .fetch_one(db)
+            .await?;
+    Ok(match private_room {
+        true => A_PRIVATE_ROOM.to_owned(),
+        false => format!("#{name}"),
+    })
 }
 
 /// Record something no one in the workspace did, such as an app's developer uploading a
@@ -161,9 +215,10 @@ pub(crate) async fn record_without_actor(
     target: Option<UserId>,
     detail: &str,
 ) -> Result<(), AppError> {
-    insert(db, workspace, None, action, target, detail, None).await
+    insert(db, workspace, None, action, target, detail, &[]).await
 }
 
+/// `channels`: where it was done, if somewhere; both rooms for a move.
 async fn insert(
     db: &mut PgConnection,
     workspace: WorkspaceId,
@@ -171,18 +226,20 @@ async fn insert(
     action: AuditAction,
     target: Option<UserId>,
     detail: &str,
-    channel: Option<ChannelId>,
+    channels: &[ChannelId],
 ) -> Result<(), AppError> {
+    let channel = |i: usize| channels.get(i).map(|c| c.as_uuid());
     sqlx::query(
         "INSERT INTO audit_log (workspace_id, actor_id, action, target_user_id, detail, \
-         channel_id) VALUES ($1, $2, $3, $4, $5, $6)",
+         channel_id, to_channel_id) VALUES ($1, $2, $3, $4, $5, $6, $7)",
     )
     .bind(workspace.as_uuid())
     .bind(actor.map(|a| a.as_uuid()))
     .bind(action_name(action))
     .bind(target.map(|t| t.as_uuid()))
     .bind(detail)
-    .bind(channel.map(|c| c.as_uuid()))
+    .bind(channel(0))
+    .bind(channel(1))
     .execute(db)
     .await?;
     Ok(())
@@ -221,7 +278,7 @@ pub(crate) async fn lock_bans(
 ) -> Result<(), AppError> {
     let sql = match how {
         BanLock::Check => "SELECT 1 FROM workspaces WHERE id = $1 FOR SHARE",
-        BanLock::Change => "SELECT 1 FROM workspaces WHERE id = $1 FOR UPDATE",
+        BanLock::Change => "SELECT 1 FROM workspaces WHERE id = $1 FOR NO KEY UPDATE",
     };
     sqlx::query(sql)
         .bind(workspace.as_uuid())
@@ -276,17 +333,12 @@ pub(crate) async fn ban_in(
         )));
     }
     lock_bans(&mut *tx, workspace, BanLock::Change).await?;
-    let actor_role = role_of(&mut *tx, actor, workspace)
-        .await?
-        .ok_or(AppError::NotFound)?;
+    let actor_standing = Standing::of(&mut *tx, actor, workspace).await?;
     if target == actor {
         return Err(AppError::InvalidRequest("you can't ban yourself".into()));
     }
-    let target_role = role_of(&mut *tx, target, workspace).await?;
-    if !actor_role.may_on(Power::BanMember, target_role) {
-        return Err(AppError::Forbidden);
-    }
-    ensure_not_timed_out(&mut *tx, actor, workspace).await?;
+    let target_level = standing::level_of(&mut *tx, target, workspace).await?;
+    actor_standing.may_on(Power::BanMember, target_level)?;
     // Only people the moderator could know exist (a ban mustn't tell whether an id is
     // taken): someone they share a space with, or who has written here before.
     if !profiles::can_see(&mut *tx, actor, target).await?
@@ -329,7 +381,7 @@ pub async fn unban(
     target: UserId,
 ) -> Result<(), AppError> {
     let mut tx = pool.begin().await?;
-    ensure_may_moderate(&mut tx, actor, workspace, Power::LiftBan).await?;
+    standing::ensure_may(&mut tx, actor, workspace, Power::LiftBan).await?;
     let lifted = sqlx::query("DELETE FROM workspace_bans WHERE workspace_id = $1 AND user_id = $2")
         .bind(workspace.as_uuid())
         .bind(target.as_uuid())
@@ -359,7 +411,7 @@ pub async fn bans(
     workspace: WorkspaceId,
 ) -> Result<Vec<BanDto>, AppError> {
     let mut conn = pool.acquire().await?;
-    ensure_may(&mut conn, actor, workspace, Power::BanMember).await?;
+    standing::ensure_may_view(&mut conn, actor, workspace, Power::BanMember).await?;
     type Row = (
         Uuid,
         String,
@@ -408,7 +460,7 @@ pub async fn audit_log(
 ) -> Result<(Vec<AuditEntryDto>, bool), AppError> {
     let limit = i64::from(limit.clamp(1, MAX_AUDIT_PAGE));
     let mut conn = pool.acquire().await?;
-    let role = ensure_may(&mut conn, actor, workspace, Power::ReadAudit).await?;
+    let standing = standing::ensure_may_view(&mut conn, actor, workspace, Power::ReadAudit).await?;
     let actions: Vec<&str> = filter.actions.iter().map(|a| action_name(*a)).collect();
     type Row = (
         i64,
@@ -438,9 +490,18 @@ pub async fn audit_log(
          AND ($6::uuid IS NULL OR l.target_user_id = $6) \
          AND ($7::timestamptz IS NULL OR l.created_at >= $7) \
          AND ($8::timestamptz IS NULL OR l.created_at <= $8) \
-         AND ($10 \
-           OR (l.channel_id IS NULL AND l.action <> 'message_deleted') \
+         AND (l.action NOT IN ('channel_ban_added', 'channel_ban_lifted') \
+           OR l.target_user_id IS DISTINCT FROM $9) \
+         AND (($10 AND l.action NOT IN ('voice_moved', 'voice_disconnected') \
+             AND EXISTS (SELECT 1 FROM channels c WHERE c.id = l.channel_id AND ",
+        crate::authz::kept_out_predicate!("$9"),
+        ") IS NOT TRUE) \
+           OR (l.channel_id IS NULL AND l.action NOT IN ('message_deleted', \
+             'webhook_created', 'webhook_regenerated', 'webhook_deleted')) \
            OR EXISTS (SELECT 1 FROM channels c WHERE c.id = l.channel_id AND ",
+        crate::authz::readable_predicate!("$9"),
+        ")) AND (l.to_channel_id IS NULL \
+           OR EXISTS (SELECT 1 FROM channels c WHERE c.id = l.to_channel_id AND ",
         crate::authz::readable_predicate!("$9"),
         ")) ORDER BY l.id DESC LIMIT $3"
     ))
@@ -453,10 +514,14 @@ pub async fn audit_log(
     .bind(filter.since)
     .bind(filter.until)
     .bind(actor.as_uuid())
-    // Those who manage channels see every channel's name already. Others see an entry
-    // made in a channel only if they can read it; a deleted message's entry from before
-    // entries kept their channel names it only in its text, so it stays hidden.
-    .bind(role.manages_channels())
+    // Admins and the owner see every channel's name here. Others, whatever a role of theirs
+    // turns on, see an entry made in a channel only if they can read it; a deleted
+    // message's or a webhook's from before entries kept their channel names it only in its
+    // text, so it stays hidden. Who was in
+    // a voice room is for those who can read it, whatever they manage; a move, for those
+    // who can read both. Nobody reads of a channel they're kept out of, nor, then or
+    // later, who kept them out or why.
+    .bind(standing.level().is_at_least(Level::Admin))
     .fetch_all(&mut *conn)
     .await?;
     let has_more = rows.len() as i64 > limit;
@@ -488,47 +553,6 @@ pub(crate) fn maybe_user(
     bot: Option<bool>,
 ) -> Option<UserDto> {
     Some(user_dto(id?, username?, display_name?, avatar, bot?))
-}
-
-/// Succeeds if `actor` has `power` in `workspace`: `NotFound` to outsiders, `Forbidden`
-/// to members without it.
-pub(crate) async fn ensure_may(
-    db: &mut PgConnection,
-    actor: UserId,
-    workspace: WorkspaceId,
-    power: Power,
-) -> Result<Role, AppError> {
-    match role_of(db, actor, workspace).await? {
-        None => Err(AppError::NotFound),
-        Some(r) if r.may(power) => Ok(r),
-        Some(_) => Err(AppError::Forbidden),
-    }
-}
-
-/// [`ensure_may`] for acting on someone or something as a moderator: a moderator who is
-/// timed out in `workspace` may still read what moderators read, but not act until it
-/// ends (beta slice 5b).
-pub(crate) async fn ensure_may_moderate(
-    db: &mut PgConnection,
-    actor: UserId,
-    workspace: WorkspaceId,
-    power: Power,
-) -> Result<Role, AppError> {
-    let role = ensure_may(&mut *db, actor, workspace, power).await?;
-    ensure_not_timed_out(db, actor, workspace).await?;
-    Ok(role)
-}
-
-/// `TimedOut` while `actor` is timed out in `workspace`.
-pub(crate) async fn ensure_not_timed_out(
-    db: &mut PgConnection,
-    actor: UserId,
-    workspace: WorkspaceId,
-) -> Result<(), AppError> {
-    match crate::peace::timed_out_until(db, actor, workspace).await? {
-        Some(until) => Err(AppError::TimedOut(until)),
-        None => Ok(()),
-    }
 }
 
 #[cfg(test)]

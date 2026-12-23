@@ -10,6 +10,7 @@ use yapp_domain::{
 
 use crate::http::{MessageDto, ReactionDto, ThreadDto, ThreadStateDto, UserDto, VoiceStateDto};
 use crate::interactions::EphemeralMessage;
+use crate::link_cards::LinkCardsChange;
 use crate::polls::PollChange;
 use crate::profile::StatusTextDto;
 
@@ -24,6 +25,8 @@ pub mod close {
     pub const RESYNC_REQUIRED: u16 = 4003;
     pub const SESSION_REVOKED: u16 = 4004;
     pub const HELLO_TIMEOUT: u16 = 4005;
+    /// The account has as many connections open as it may: try again later.
+    pub const TOO_MANY_CONNECTIONS: u16 = 4006;
     /// Standard "service restart".
     pub const SERVER_RESTART: u16 = 1012;
 }
@@ -129,8 +132,9 @@ pub enum ServerFrame {
     /// Someone started or kept typing in a channel you can read (`typing.v1`). Show it
     /// for a few seconds, or until their next message there arrives. Never about you.
     /// What you can read grew (a new channel or conversation, or you were added to one)
-    /// or your role changed (`directory.v1`): fetch your workspaces and channels again.
-    /// This connection already receives the new channels' messages.
+    /// or your role changed (`directory.v1`), or something else about your workspaces
+    /// did, such as their apps: fetch your workspaces and channels again, and who is in
+    /// them. This connection already receives the new channels' messages.
     #[serde(rename = "directory.changed")]
     DirectoryChanged,
     #[serde(rename = "typing.started")]
@@ -142,6 +146,58 @@ pub enum ServerFrame {
     VoiceSeat {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         channel_id: Option<ChannelId>,
+    },
+    /// Someone moved you to another voice room (`voice.host.v1`, see
+    /// [`crate::voice_host`]): you were in `from` and are in `to`. To the device in the
+    /// call only, just before the `voice.seat` that says so. You could join both rooms.
+    #[serde(rename = "voice.moved")]
+    VoiceMoved {
+        by: UserId,
+        from: ChannelId,
+        to: ChannelId,
+    },
+    /// Someone disconnected you from the voice room `channel_id` (`voice.host.v1`). To
+    /// the device in the call only, just before its `voice.seat` goes. You may join
+    /// again.
+    #[serde(rename = "voice.disconnected")]
+    VoiceDisconnected { by: UserId, channel_id: ChannelId },
+    /// What you may send in the voice room you're in changed, or is less than usual as
+    /// you come in or connect again (`voice.host.v1`). To the device in the call only.
+    /// `sources` is all you may send now; `reason` says why it isn't everything, and
+    /// `until` when that ends, if known. The server has already muted you, or ended your
+    /// share or camera, where you may not go on; nothing opens again by itself when you
+    /// may.
+    #[serde(rename = "voice.rights")]
+    VoiceRights {
+        channel_id: ChannelId,
+        sources: Vec<crate::share::MediaSource>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reason: Option<crate::voice_host::HeldBackBy>,
+        #[serde(
+            default,
+            with = "time::serde::rfc3339::option",
+            skip_serializing_if = "Option::is_none"
+        )]
+        until: Option<OffsetDateTime>,
+    },
+    /// Who watches the terminal you share as `id` now (`terminal.v1`, see
+    /// [`crate::terminal`]): send what's on it to them and to nobody else. To the device
+    /// that shares it only, when it starts and at each change. `fresh` are those of them
+    /// who need the whole screen now: they just came, or lost track.
+    #[serde(rename = "terminal.watchers")]
+    TerminalWatchers {
+        id: yapp_domain::TerminalId,
+        watchers: Vec<UserId>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        fresh: Vec<UserId>,
+    },
+    /// You no longer watch the terminal `user_id` shares as `id`, though it's still
+    /// shared (`terminal.v1`): clear its screen. To the device that watched. It doesn't
+    /// say why.
+    #[serde(rename = "terminal.unwatched")]
+    TerminalUnwatched {
+        user_id: UserId,
+        id: yapp_domain::TerminalId,
     },
     /// The latest round trips people in your call reported (`voice.ping.v1`, see
     /// [`crate::ping`]), sent only to the device holding your seat there, a moment after
@@ -162,6 +218,10 @@ pub enum ServerFrame {
     /// it only if `rev` is newer than the poll you hold; see [`PollChange`].
     #[serde(rename = "poll.changed")]
     PollChanged(PollChange),
+    /// The cards under a message's links changed (`link_cards.v1`). An app from before
+    /// them ignores it, as any unknown frame.
+    #[serde(rename = "link_card.changed")]
+    LinkCardChanged(LinkCardsChange),
     /// Your scheduled messages changed (#165): one was added, changed, removed, sent or
     /// couldn't be sent. The whole list, soonest first. Sent only to your own devices.
     #[serde(rename = "scheduled.changed")]
@@ -190,6 +250,22 @@ pub enum ServerFrame {
     /// devices that speak it, and never to tell you a request of yours was declined.
     #[serde(rename = "friends.changed")]
     FriendsChanged,
+    /// Your friend `from` waves at you (`waves.v1`). To your own devices, and not while
+    /// you set Do Not Disturb. It's for now only: a device that isn't connected never
+    /// hears of it.
+    #[serde(rename = "friend.waved")]
+    FriendWaved { from: UserId },
+    /// What needs you changed (`inbox.v1`): a message came to need you, or one was
+    /// finished, put back, or left, here or on another device. Read the list again
+    /// (`GET /v1/inbox`), at most once a second. Sent only to your own devices that speak
+    /// it.
+    #[serde(rename = "inbox.changed")]
+    InboxChanged,
+    /// One of your passkeys was added, renamed or removed (`passkeys.v1`), here or on
+    /// another device. Read the list again (`GET /v1/account/passkeys`) and tell the
+    /// person what's new or gone in it. Sent only to your own devices that speak it.
+    #[serde(rename = "passkeys.changed")]
+    PasskeysChanged,
     /// A lockdown of a workspace you're in started (`lockdown`) or was lifted (none)
     /// (beta slice 5b). To everyone in it, on `moderation.v1` connections.
     #[serde(rename = "workspace.lockdown")]
@@ -260,6 +336,26 @@ pub enum ServerFrame {
     CallDeclined {
         channel_id: ChannelId,
         user_id: UserId,
+    },
+    /// The one-to-one call you're in may go direct (`calls.direct.v1`, see
+    /// [`crate::direct_calls`]): the other person just took their seat, and the server's
+    /// rule holds between you. Sent only to the device holding your seat there; whoever
+    /// joins second is told in their join's answer instead. Sent again when the other
+    /// seat is taken again (they rejoined, or moved to another device): the direct
+    /// connection you had with them is over, and a new one may start.
+    #[serde(rename = "call.direct")]
+    CallDirect {
+        channel_id: ChannelId,
+        direct: crate::direct_calls::DirectOffer,
+    },
+    /// The other person in your one-to-one call sent your device a signal
+    /// (`calls.direct.v1`): relayed as they sent it, to the device holding your seat
+    /// only. Untrusted text of at most [`crate::direct_calls::MAX_SIGNAL_BYTES`] bytes.
+    #[serde(rename = "call.signal")]
+    CallSignal {
+        channel_id: ChannelId,
+        from: UserId,
+        signal: String,
     },
     /// A reply in a thread only (ADR-0015, `threads.v1`): new, or sent again. It has no
     /// channel seq and never comes as `message.created`.
@@ -397,14 +493,23 @@ const KNOWN_SERVER_FRAMES: &[&str] = &[
     "voice.left",
     "voice.seat",
     "voice.pings",
+    "voice.moved",
+    "voice.disconnected",
+    "voice.rights",
+    "terminal.watchers",
+    "terminal.unwatched",
     "typing.started",
     "directory.changed",
     "reaction.changed",
     "poll.changed",
+    "link_card.changed",
     "scheduled.changed",
     "reminders.changed",
     "dm_requests.changed",
     "friends.changed",
+    "friend.waved",
+    "inbox.changed",
+    "passkeys.changed",
     "account.export",
     "emoji.changed",
     "stickers.changed",
@@ -417,6 +522,8 @@ const KNOWN_SERVER_FRAMES: &[&str] = &[
     "call.ringing",
     "call.ring_ended",
     "call.declined",
+    "call.direct",
+    "call.signal",
     "thread.reply",
     "thread.reply_updated",
     "thread.updated",

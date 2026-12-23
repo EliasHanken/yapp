@@ -6,7 +6,7 @@
 //! closes ([`VoicePage::closed`]); the page says so, as the system may show it in use.
 
 mod advanced;
-mod devices;
+pub(super) mod devices;
 mod meter;
 mod mic_check;
 mod noise;
@@ -22,13 +22,16 @@ use gpui::{
 use yapp_client_core::VoiceInput;
 use yapp_client_core::call::{AudioDeviceId, DeviceChoice, DeviceKind};
 
-use super::SettingsPanel;
+use super::check::Check;
+use super::{SettingsPanel, SettingsTab};
 use crate::dropdown::{Dropdown, Picked};
 use crate::errors;
 use crate::form;
 use crate::push_to_talk::key_label;
 use crate::segmented::{segment, segmented};
+use crate::settings::find::{Findable as _, available};
 use crate::theme::Theme;
+use crate::ui::problem::problem;
 use crate::ui::section_label::section_label;
 use devices::device_rows;
 use mic_check::MicCheck;
@@ -53,6 +56,11 @@ pub(super) struct VoicePage {
 }
 
 impl VoicePage {
+    /// Unfold Advanced, for a setting that's under it.
+    pub(super) fn show_advanced(&mut self) {
+        self.advanced_open = true;
+    }
+
     pub(super) fn new(theme: Theme, cx: &mut Context<SettingsPanel>) -> Self {
         let mic = cx.new(|cx| Dropdown::new("voice-mic", "Microphone", theme, cx));
         let speakers = cx.new(|cx| Dropdown::new("voice-speakers", "Speakers", theme, cx));
@@ -153,6 +161,10 @@ pub(super) fn bluetooth_note(macos: bool) -> Option<&'static str> {
     macos.then_some(BLUETOOTH_NOTE)
 }
 
+/// Under Output: what making everyone equally loud does, and what it leaves alone.
+const EVEN_VOICES: &str = "Turns quiet people up and loud people down, only for you. Shared \
+     screens and YAPP's own sounds stay as they are.";
+
 /// Why changing a voice setting didn't work.
 fn voice_error(e: &yapp_client_core::ClientError) -> String {
     errors::user_message(e, "this device")
@@ -225,7 +237,7 @@ impl SettingsPanel {
 
     /// Open the meter and check on the devices picked now, unless they're already.
     fn sync_check(&mut self, cx: &mut Context<Self>) {
-        if self.tab != super::SettingsTab::Voice {
+        if self.tab != SettingsTab::Voice {
             return;
         }
         let Some(sensitivity) = self.voice.sensitivity.clone() else {
@@ -233,8 +245,8 @@ impl SettingsPanel {
         };
         let devices = self.client.audio_devices();
         let wanted = (
-            devices::test_device(&devices.input),
-            devices::test_device(&devices.output),
+            devices::device_to_open(&devices.input),
+            devices::device_to_open(&devices.output),
         );
         if self.voice.check.is_some() && self.voice.check_devices == wanted {
             return;
@@ -373,6 +385,7 @@ impl SettingsPanel {
         // A switch that failed, and a restart the engine couldn't do: each has its say.
         let failed = [choice.switch_failed.clone(), choice.restart_failed.clone()];
         div()
+            .findable(label)
             .flex()
             .flex_col()
             .gap(px(4.0))
@@ -385,11 +398,9 @@ impl SettingsPanel {
                     .child(n)
             }))
             .children(failed.into_iter().flatten().map(|why| {
-                div()
+                problem(why, &t)
                     .pl(LABEL_WIDTH + Theme::space(3))
                     .text_size(px(t.size.caption))
-                    .text_color(t.colors.danger)
-                    .child(why)
             }))
     }
 
@@ -432,7 +443,27 @@ impl SettingsPanel {
             .gap(Theme::space(3))
             .child(section_label("Output", &t))
             .child(self.render_device("Speakers", &speakers, &devices.outputs, &devices.output, cx))
+            .child(self.render_even_voices(cx))
             .into_any_element()
+    }
+
+    fn render_even_voices(&self, cx: &mut Context<Self>) -> AnyElement {
+        let on = self.client.even_voices();
+        self.check_row(
+            Check {
+                id: "voice-even-voices",
+                label: "Make everyone equally loud",
+                detail: EVEN_VOICES,
+                checked: on,
+                enabled: true,
+            },
+            |this, on, cx| {
+                // Kept and applied at once; the redraw also comes with the event.
+                this.client.set_even_voices(on);
+                cx.notify();
+            },
+            cx,
+        )
     }
 
     /// Open mic or push to talk, with the key for the latter.
@@ -497,6 +528,7 @@ impl SettingsPanel {
             .flex()
             .flex_col()
             .gap(Theme::space(3))
+            .findable("Mode")
             .child(section_label("Mode", &t))
             .child(modes)
             .child(caption(hint, &t))
@@ -506,10 +538,8 @@ impl SettingsPanel {
 
     pub(super) fn render_voice(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let t = self.theme;
-        let c = t.colors;
-        let devices = self.client.audio_devices();
         // Listing comes from the call engine: an app without one has nothing to list.
-        let listed = !devices.inputs.is_empty() || !devices.outputs.is_empty();
+        let listed = available(&self.client, SettingsTab::Voice, "Microphone");
         let mut sections = vec![self.render_input(listed, cx)];
         if listed {
             sections.push(self.render_output(cx));
@@ -524,12 +554,12 @@ impl SettingsPanel {
             .flex_col()
             .gap(Theme::space(4))
             .children(form::with_dividers(sections, &t))
-            .children(self.voice.result.clone().map(|e| {
-                div()
-                    .text_size(px(t.size.small))
-                    .text_color(c.danger)
-                    .child(e)
-            }))
+            .children(
+                self.voice
+                    .result
+                    .clone()
+                    .map(|e| problem(e, &t).text_size(px(t.size.small))),
+            )
     }
 }
 

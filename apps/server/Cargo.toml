@@ -1,22 +1,28 @@
 [package]
 name = "yapp-server"
-version = "0.0.2"
+version = "0.0.5"
 description = "YAPP application server: HTTP API, realtime gateway, auth and persistence."
 edition.workspace = true
 rust-version.workspace = true
 repository.workspace = true
 publish.workspace = true
+# One binary for the tests, and one for each file that needs its own (tests/all.rs).
+autotests = false
 license.workspace = true
 
 [features]
-# Test-support helpers (seeding). Used by this crate's tests and client-core's e2e tests.
-testing = []
+# Test-support helpers (seeding), and an official bot made for tests. Used by this crate's
+# tests, client-core's e2e tests and to measure the bots' process; never in a release.
+testing = ["yapp-official-bots/probe"]
 
 [dependencies]
 yapp-domain = { path = "../../crates/domain" }
 yapp-protocol = { path = "../../crates/protocol" }
 yapp-crash = { path = "../../crates/crash" }
 yapp-app-manifest = { path = "../../crates/app-manifest" }
+yapp-official-bots = { path = "../../crates/official-bots" }
+# Reads the recording in a voice message; no codec.
+yapp-ogg-opus = { path = "../../crates/ogg-opus" }
 anyhow = "1"
 argon2 = "0.6"
 base64 = "0.23"
@@ -66,6 +72,43 @@ data-encoding = "2.11.1"
 # approved by the founder 2026-12-19. Apache-2.0 OR MIT. Pinned, and without its own
 # randomness: nonces come from getrandom above.
 chacha20poly1305 = { version = "=0.11.0", default-features = false, features = ["alloc", "zeroize"] }
+# Passkeys (docs/plans/2026-12-22-passkeys.md): checks what an authenticator signs.
+# Approved by the founder 2026-12-22, for the server only. MPL-2.0. Its attestation part
+# (which brand of key) stays off; `conditional-ui` is signing in without a username.
+webauthn-rs = { version = "=0.6.3", default-features = false, features = ["conditional-ui"] }
+webauthn-rs-proto = { version = "=0.6.3", default-features = false }
+
+[[test]]
+name = "server"
+path = "tests/all.rs"
+
+[[test]]
+name = "export_memory"
+path = "tests/export_memory.rs"
+
+[[test]]
+name = "mcp"
+path = "tests/mcp.rs"
+
+[[test]]
+name = "passkeys"
+path = "tests/passkeys.rs"
+
+[[test]]
+name = "password_slots"
+path = "tests/password_slots.rs"
+
+[[test]]
+name = "recovery"
+path = "tests/recovery.rs"
+
+[[test]]
+name = "two_factor"
+path = "tests/two_factor.rs"
+
+[[test]]
+name = "webhooks"
+path = "tests/webhooks.rs"
 
 [dev-dependencies]
 futures-util = "0.3"
@@ -74,6 +117,8 @@ tempfile = "3"
 socket2 = "0.6"
 tokio-tungstenite = "0.30"
 reqwest = { version = "0.13", default-features = false, features = ["json", "query", "rustls-no-provider"] }
+# Signs as a passkey would, in tests (support/authenticator.rs); already in the tree.
+ring = "0.17"
 rcgen = { version = "0.14", default-features = false, features = ["crypto", "pem", "ring"] }
 yapp-server = { path = ".", features = ["testing"] }
 # Apache-2.0 OR MIT: the SDK checks the server's real webhooks (M3 slice 9).

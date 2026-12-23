@@ -206,7 +206,11 @@ workspace. Real events are never recorded to replay later.
   `i.person_option("who")` (their id and names), `i.time_option("when")` (an
   `OffsetDateTime`), `i.text_option("what")`, and likewise `number_option`,
   `channel_option` and `choice_option`. Typing the whole line (`/remind @bob tomorrow
-  9:00 stretch`) still works: it fills the pills in order. Without `options`, a command
+  9:00 stretch`) still works: it fills the pills in order, a word each. Text takes
+  the rest of the line if it's the last option, and every word up to the time if a `time`
+  comes next (`/whosin Rocket League 21:00 5`). A number alone at the end is that
+  `time` only if it's required ("bins 9"); else it's the `number` option after it
+  ("Valorant 5"), or text if there's none ("Portal 2"). Without `options`, a command
   keeps its single line, and its `usage` is what the box shows. The demo bot's
   `/remind` is this example.
 - **Replies that update in place.** A button's handler can change the message it is
@@ -215,16 +219,46 @@ workspace. Real events are never recorded to replay later.
   characters). `i.reply_private(text)` answers only the person who pressed, as a quiet
   line under the message they can dismiss. The demo bot's **Roll again** and **Only
   me** do both.
+- **A card.** Under its text a message can show a time in each reader's own zone, a
+  progress bar, who's in, a way into a channel:
+
+  ```rust
+  let message = Message::text("Who's in for Valorant? 2 of 5 so far.")
+      .card(
+          Card::new()
+              .time("Starts", starts)
+              .progress("Players", 2, 5)
+              .people("In", ids),
+      )
+      .primary("in", "In");
+  ```
+
+  Say what matters in the text as well: it always shows above the card, and it's all that
+  search, notifications and older apps have. Nobody is notified by being on a card. To
+  change it, build the message again and `i.update(message)`. The demo bot's `/standup`
+  posts one.
 - **The widget.** A bot can keep a small panel in a channel's Details column: ask for
   the `widgets` scope, declare a `[[widgets]]` in the manifest, and set its content with
-  `client.set_widget(channel, "my-widget", nodes)`, a list of headings, text, lists,
-  key–value rows, progress bars and buttons. Its buttons come back as interactions, like
+  `client.set_widget(channel, "my-widget", nodes)`, a list of what a card holds, and
+  buttons. Its buttons come back as interactions, like
   a message's. The demo bot's `/standup` does exactly this:
   [examples/demo-bot](../../examples/demo-bot) (`/roll`, `/remind` and `/standup`).
 - **Everything else** the bot may do is on `yapp_bot::Client`: post, edit and delete its
   own messages, react, read history (`messages:read`) and list members
   (`members:read`). Events other than interactions (a message posted, someone joining)
   arrive at `Bot::on_event` once the manifest lists them in `events`.
+- **Remembering things between runs**: `client.store("game", &value)`, `client.stored("game")`
+  and `client.forget("game")` keep anything serde can write, on the server, for this
+  installation alone. No scope is needed. There's room for 500 keys, 16 KB a value and
+  1 MB in all, changed at most 60 times a minute; uninstalling the app deletes it.
+- **Who is still there**: `client.readers(channel, &ids)` says which of the people you know
+  can still read a channel (`commands`). Nothing tells a bot when someone leaves, so ask
+  before you count or mention people from earlier.
+- **Once, whatever happens**: keep a `ClientMessageId` first, then `client.post_once(channel,
+  id, message)`. Tried again after a restart, it's still one message.
+- **The limits**: 30 writes a minute and one a second in each channel (a message, an edit,
+  a reaction, a widget). Acknowledging a button with no message (`interaction.ack()`)
+  costs none, so `interaction.update(…)` costs one.
 
 ## In TypeScript or Python
 
@@ -301,7 +335,8 @@ with `--dev-webhooks`.
   turning `tungstenite` up to `trace`, which logs the bytes of every WebSocket frame;
   the template's logging setup holds it at `info`.
 - If it leaks, a workspace admin rotates it (`POST /v1/installations/{id}/token`); the
-  old one stops working at once. Delete `.yapp/bot-token` and run `yapp-cli app
+  old one stops working at once. If the bot is in a private channel, that takes an admin
+  who is in it too; any admin can disable the app meanwhile. Delete `.yapp/bot-token` and run `yapp-cli app
   install` again to get a new one.
 
 ## When something's wrong

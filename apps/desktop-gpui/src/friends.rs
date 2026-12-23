@@ -19,6 +19,9 @@ mod add;
 mod page;
 #[cfg(test)]
 mod shell_tests;
+mod up_for;
+#[cfg(test)]
+mod up_for_tests;
 
 pub(crate) use acting::FriendAction;
 pub(crate) use add::{AddFriendDialog, AddFriendEvent};
@@ -27,8 +30,10 @@ pub(crate) use page::{FriendsEvent, FriendsPage};
 use gpui::{
     AnyElement, AppContext as _, Context, Div, Entity, Focusable as _, InteractiveElement as _,
     IntoElement as _, ParentElement as _, Role, SharedString, Stateful,
-    StatefulInteractiveElement as _, Styled as _, Subscription, Window, div, px,
+    StatefulInteractiveElement as _, Styled as _, Subscription, Window, div,
+    prelude::FluentBuilder as _, px,
 };
+use yapp_client_core::waves::Wave;
 use yapp_client_core::{ClientError, ClientHandle, ConnectionState};
 use yapp_domain::{Status, UserId};
 use yapp_protocol::friends::FriendsResponse;
@@ -99,18 +104,23 @@ pub(crate) fn by_name(a: &UserDto, b: &UserDto) -> std::cmp::Ordering {
 }
 
 /// The friends the sidebar lists: those online, by name, at most [`SIDEBAR_ONLINE`].
+/// Whoever waves at you (`waving`) comes first, and isn't left out.
 pub(crate) fn sidebar_online(
     lists: &FriendsResponse,
     status_of: impl Fn(UserId) -> Status,
+    waving: impl Fn(UserId) -> bool,
 ) -> Vec<UserDto> {
     let mut online: Vec<UserDto> = lists
         .friends
         .iter()
         .map(|f| &f.user)
-        .filter(|u| is_online(status_of(u.id)))
+        .filter(|u| is_online(status_of(u.id)) || waving(u.id))
         .cloned()
         .collect();
-    online.sort_by(by_name);
+    online.sort_by(|a, b| {
+        let first = waving(b.id).cmp(&waving(a.id));
+        first.then_with(|| by_name(a, b))
+    });
     online.truncate(SIDEBAR_ONLINE);
     online
 }
@@ -199,16 +209,18 @@ impl Shell {
         self.friends.is_some()
     }
 
-    /// Whether a page (Friends, or message requests) covers the open channel: it isn't
-    /// on screen, read or marked read meanwhile.
+    /// Whether a page (Activity, Friends, or message requests) covers the open channel:
+    /// it isn't on screen, read or marked read meanwhile.
     pub(crate) fn page_open(&self) -> bool {
-        self.requests_open() || self.friends_open()
+        self.activity_open() || self.requests_open() || self.friends_open() || self.caught_up()
     }
 
     /// Put away whichever page covers the channel (choosing a channel does).
     pub(crate) fn close_pages(&mut self) {
         self.close_requests();
         self.friends = None;
+        self.close_activity();
+        self.close_caught_up();
     }
 
     /// The lists (may) have changed, or whether this server has friends: read them again
@@ -236,8 +248,11 @@ impl Shell {
             return;
         }
         if let Some(open) = &self.friends {
-            let lists = self.friend_lists.clone();
-            open.page.update(cx, |p, cx| p.set_lists(lists, cx));
+            let (lists, rooms) = (self.friend_lists.clone(), self.friends_in_rooms());
+            open.page.update(cx, |p, cx| {
+                p.set_lists(lists, cx);
+                p.set_rooms(rooms, cx);
+            });
         }
     }
 
@@ -247,8 +262,12 @@ impl Shell {
             return;
         }
         let (rt, client, theme) = (self.rt.clone(), self.client.clone(), self.theme);
-        let lists = self.friend_lists.clone();
-        let page = cx.new(|cx| FriendsPage::new(rt, client, theme, lists, cx));
+        let (lists, rooms) = (self.friend_lists.clone(), self.friends_in_rooms());
+        let page = cx.new(|cx| {
+            let mut page = FriendsPage::new(rt, client, theme, lists, cx);
+            page.set_rooms(rooms, cx);
+            page
+        });
         let sub = cx.subscribe_in(&page, window, |this, _, event, window, cx| match event {
             FriendsEvent::Message(user) => this.message_friend(*user, cx),
             FriendsEvent::AddFriend => this.add_friend(window, cx),
@@ -256,12 +275,15 @@ impl Shell {
             FriendsEvent::PersonMenu(user, at) => {
                 this.open_person_menu_at(user.clone(), *at, window, cx)
             }
-            FriendsEvent::Confirm(confirmation) => this.ask(confirmation.clone(), window, cx),
+            FriendsEvent::DropIn(room) => this.join_voice(*room, cx),
+            FriendsEvent::Wave(user) => this.wave_at(*user, cx),
         });
         // Menus belong to the channel being covered; the requests page gives way.
         self.person_menu.dismiss();
         self.row_menu = None;
         self.close_requests();
+        self.close_activity();
+        self.close_caught_up();
         window.focus(&page.focus_handle(cx), cx);
         self.friends = Some(OpenFriends { page, _sub: sub });
         cx.notify();
@@ -315,10 +337,11 @@ impl Shell {
     /// Give the keys back to the page covering the channel, if one is open. Says whether
     /// one was.
     pub(crate) fn focus_page(&self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        let scope = match (&self.friends, &self.requests) {
-            (Some(open), _) => open.page.focus_handle(cx),
-            (None, Some(open)) => open.page.focus_handle(cx),
-            (None, None) => return false,
+        let scope = match (self.activity_page(), &self.friends, &self.requests) {
+            (Some(page), ..) => page.focus_handle(cx),
+            (None, Some(open), _) => open.page.focus_handle(cx),
+            (None, None, Some(open)) => open.page.focus_handle(cx),
+            (None, None, None) => return false,
         };
         window.focus(&scope, cx);
         true
@@ -332,6 +355,28 @@ impl Shell {
         }
     }
 
+    /// Wave back, at the end of the sidebar row of whoever waves at you.
+    fn render_wave_back(&self, ix: usize, user: &UserDto, cx: &mut Context<Self>) -> Stateful<Div> {
+        let (t, id) = (&self.theme, user.id);
+        let word = up_for::wave_word(Wave::Theirs);
+        crate::ui::button::secondary_button(("wave-back", ix), word, t)
+            .aria_label(SharedString::from(up_for::wave_label(
+                Wave::Theirs,
+                shown_name(user),
+            )))
+            .debug_selector(move || format!("wave-back-{ix}"))
+            .flex_none()
+            .ml_auto()
+            .px(Theme::space(2))
+            .py(px(0.0))
+            .text_size(px(t.size.small))
+            .on_click(cx.listener(move |this, _, _, cx| {
+                // Not also a click on the row around it.
+                cx.stop_propagation();
+                this.wave_at(id, cx)
+            }))
+    }
+
     /// The sidebar's Friends group: its heading with Add, the friends online, and the
     /// row to the page. Nothing on a server without friends.
     pub(crate) fn render_sidebar_friends(
@@ -343,7 +388,11 @@ impl Shell {
         }
         let t = self.theme;
         let ring = t.colors.sidebar;
-        let online = sidebar_online(&self.friend_lists, |u| self.client.status_of(u));
+        let online = sidebar_online(
+            &self.friend_lists,
+            |u| self.client.status_of(u),
+            |u| self.client.wave_with(u) == Wave::Theirs,
+        );
         let rows: Vec<AnyElement> = online
             .iter()
             .enumerate()
@@ -354,9 +403,16 @@ impl Shell {
                 let picture = self.render_avatar(user, size.px(), cx);
                 let lead = avatar::with_status(picture, size, status, ring, &t);
                 let id = user.id;
-                friend_row(i, user, lead, status, sentence.as_deref(), &t)
-                    .on_click(cx.listener(move |this, _, _, cx| this.message_friend(id, cx)))
-                    .into_any_element()
+                let row = friend_row(i, user, lead, status, sentence.as_deref(), &t);
+                row.when(self.client.wave_with(id) == Wave::Theirs, |row| {
+                    row.child(self.render_wave_back(i, user, cx))
+                })
+                .on_click(cx.listener(move |this, press, window, cx| {
+                    this.go_and_write_unless_keyed(press, window, cx, |this, cx| {
+                        this.message_friend(id, cx)
+                    })
+                }))
+                .into_any_element()
             })
             .collect();
         let total = self.friend_lists.friends.len();
@@ -464,14 +520,14 @@ pub(crate) mod tests {
                 (p.id, s)
             })
             .collect();
-        let shown = sidebar_online(&all, |u| statuses[&u]);
+        let shown = sidebar_online(&all, |u| statuses[&u], |_| false);
         let names: Vec<&str> = shown.iter().map(|u| u.display_name.as_str()).collect();
         assert_eq!(names, ["P00", "P02", "P04", "P06", "P08", "P10"]);
 
         // Everyone online: the first eight by name, whatever order the server sent.
         let mut reversed = all.clone();
         reversed.friends.reverse();
-        let shown = sidebar_online(&reversed, |_| Status::Online);
+        let shown = sidebar_online(&reversed, |_| Status::Online, |_| false);
         assert_eq!(shown.len(), SIDEBAR_ONLINE);
         assert_eq!(shown[0].display_name, "P00");
         assert_eq!(shown[7].display_name, "P07");
@@ -513,7 +569,7 @@ pub(crate) mod tests {
                 return div();
             }
             let status_of = |u: UserId| self.statuses.get(&u).copied().unwrap_or_default();
-            let rows: Vec<AnyElement> = sidebar_online(&self.lists, status_of)
+            let rows: Vec<AnyElement> = sidebar_online(&self.lists, status_of, |_| false)
                 .iter()
                 .enumerate()
                 .map(|(i, u)| {
