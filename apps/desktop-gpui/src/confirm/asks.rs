@@ -70,6 +70,15 @@ pub fn leave_channel(channel: &str) -> Ask {
     }
 }
 
+pub fn delete_section(name: &str) -> Ask {
+    Ask {
+        title: format!("Delete the section {name}?"),
+        detail: "Its channels stay, with everything in them. They're listed above the sections."
+            .into(),
+        action: "Delete section",
+    }
+}
+
 /// Ending the temporary room `name`, with `others` in voice there besides you.
 pub fn end_room(name: &str, others: usize) -> Ask {
     Ask {
