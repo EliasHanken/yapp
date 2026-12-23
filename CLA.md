@@ -1,7 +1,6 @@
 # YAPP Contributor Licence Agreement
 
-> **Draft, version 1. Not in force.** It starts to count when the founder has accepted it and
-> this note is gone. Until then there is nothing to agree to. It isn't legal advice.
+Version 1, 2026-12-23. It isn't legal advice.
 
 ## In plain words
 
@@ -25,7 +24,7 @@ If you'd rather not, that's fine. Ideas, bug reports and trying things out need 
 
 ## The agreement
 
-This is an agreement between **you** and **[the founder's legal name or company]** ("**we**").
+This is an agreement between **you** and **Elias Hanken**, the founder of YAPP, ("**we**").
 
 **1. What it covers.** A "**contribution**" is anything you made and offer for YAPP: code,
 documents, pictures, sounds, translations and so on, in a pull request, a commit or any other
@@ -76,8 +75,8 @@ kind**, such as that they work, suit a purpose or infringe nobody's rights.
 by telling us. What you sent before stays covered. If someone else takes over YAPP, we may pass
 this agreement on to them, and our promise in section 4 goes with it.
 
-**9. Changes and law.** A new version counts for you only if you agree to it. The law of [the
-founder's country] applies.
+**9. Changes and law.** A new version counts for you only if you agree to it. The law of
+Norway applies.
 
 ## How to agree
 

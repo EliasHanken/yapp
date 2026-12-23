@@ -82,7 +82,7 @@ need:
 5. Nothing closed may be needed to talk, work or play, and no client-side lock is ever
    used to sell something (the client is open, so it would mean nothing anyway).
 
-## Amendment [date of acceptance]: the contributor agreement is in force (founder)
+## Amendment 2026-12-23: the contributor agreement is in force (founder)
 
 Rule 6, as changed by point 3 above, is now carried out by [CLA.md](../../CLA.md), version 1.
 
