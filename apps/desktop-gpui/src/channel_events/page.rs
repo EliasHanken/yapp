@@ -31,7 +31,7 @@ use super::words;
 use crate::avatar::{self, ProfileImages};
 use crate::blocking::shown_name;
 use crate::errors;
-use crate::icons::{Icon, icon};
+use crate::icons::Icon;
 use crate::keys;
 use crate::remote::Remote;
 use crate::theme::Theme;

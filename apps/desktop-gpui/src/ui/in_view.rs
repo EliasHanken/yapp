@@ -81,22 +81,56 @@ pub(crate) fn follow(
 ) -> impl Fn(Vec<Bounds<Pixels>>, &mut Window, &mut App) + 'static {
     let scroll = scroll.clone();
     move |_, window, cx| {
+        if let Some(part) = window.take_autoscroll() {
+            bring_into_view(part, &scroll, window, cx);
+        }
+    }
+}
+
+/// [`follow`], for what scrolls inside something that does too, with its parts as its
+/// children: a part drawn before it, a dialog's header, is left to what's around both.
+pub(crate) fn follow_within(
+    scroll: &ScrollHandle,
+) -> impl Fn(Vec<Bounds<Pixels>>, &mut Window, &mut App) + 'static {
+    let scroll = scroll.clone();
+    move |_, window, cx| {
         let Some(part) = window.take_autoscroll() else {
             return;
         };
-        let (area, margin, mut offset) = (scroll.bounds(), px(MARGIN), scroll.offset());
-        let (over, under) = (
-            area.top() + margin - part.top(),
-            part.bottom() + margin - area.bottom(),
-        );
-        if over > px(0.0) {
-            offset.y += over;
-        } else if under > px(0.0) {
-            offset.y -= under.min(-over);
+        if is_one_of(&scroll, part) {
+            bring_into_view(part, &scroll, window, cx);
         } else {
-            return;
+            window.request_autoscroll(part);
         }
-        scroll.set_offset(offset);
-        window.defer(cx, |window, _| window.refresh());
     }
+}
+
+/// Whether `part` is a child of what scrolls by `scroll`. The handle knows them as they are
+/// before they're scrolled, and a draw may round either to a whole pixel.
+fn is_one_of(scroll: &ScrollHandle, part: Bounds<Pixels>) -> bool {
+    let near = |a: Pixels, b: Pixels| (a - b).abs() <= px(1.0);
+    let offset = scroll.offset();
+    (0..scroll.children_count())
+        .filter_map(|at| scroll.bounds_for_item(at))
+        .any(|child| {
+            near(child.top() + offset.y, part.top())
+                && near(child.bottom() + offset.y, part.bottom())
+        })
+}
+
+fn bring_into_view(part: Bounds<Pixels>, scroll: &ScrollHandle, window: &Window, cx: &mut App) {
+    let (area, margin, mut offset) = (scroll.bounds(), px(MARGIN), scroll.offset());
+    let (over, under) = (
+        area.top() + margin - part.top(),
+        part.bottom() + margin - area.bottom(),
+    );
+    if over > px(0.0) {
+        offset.y += over;
+    } else if under > px(0.0) {
+        offset.y -= under.min(-over);
+    } else {
+        return;
+    }
+    scroll.set_offset(offset);
+    window.defer(cx, |window, _| window.refresh());
 }

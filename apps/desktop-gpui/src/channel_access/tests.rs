@@ -455,7 +455,7 @@ fn save_is_reached_in_the_smallest_window(cx: &mut TestAppContext) {
     );
     let (wide, high) = (px(crate::NARROWEST_WINDOW), px(400.0));
     o.cx.simulate_resize(gpui::size(wide, high));
-    o.shell(|s, window, cx| {
+    let page = o.shell(|s, window, cx| {
         let (rt, client, theme) = (s.rt.clone(), s.client.clone(), Theme::load(false));
         let target = AccessTarget {
             workspace: WorkspaceId::new(),
@@ -484,11 +484,12 @@ fn save_is_reached_in_the_smallest_window(cx: &mut TestAppContext) {
         let sub = cx.subscribe(&page, |_, _, _: &AccessEvent, _| {});
         s.open_modal(
             crate::shell::ModalKind::ChannelEditor,
-            page,
+            page.clone(),
             sub,
             window,
             cx,
         );
+        page
     });
     let on_save = |o: &mut crate::shell_fixture::Opened<'_>| {
         let tree = a11y_tree::tree(o.cx);
@@ -505,7 +506,15 @@ fn save_is_reached_in_the_smallest_window(cx: &mut TestAppContext) {
         steps += 1;
         assert!(steps < 40, "Tab never gets there");
     }
+    let scrolled = page.read_with(o.cx, |p, _| p.scroll.offset().y);
+    assert!(scrolled < px(0.0), "the cards followed too: {scrolled:?}");
     let save = o.cx.debug_bounds("access-save").expect("there's a change");
     assert!(save.top() >= px(0.0) && save.bottom() <= high, "{save:?}");
     assert!(save.left() >= px(0.0) && save.right() <= wide, "{save:?}");
+
+    // On from there the keys are at the top again, and so is what's seen.
+    o.tab_to("Back to Edit channel");
+    o.cx.run_until_parked();
+    let back = o.cx.debug_bounds("access-back").expect("the way back");
+    assert!(back.top() >= px(0.0) && back.bottom() <= high, "{back:?}");
 }

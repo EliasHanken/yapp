@@ -1357,14 +1357,22 @@ impl Paged for RunPanel {
     }
 
     fn has_uncopied(&self, cx: &App) -> bool {
-        let apps = self.setup.apps.as_ref();
-        let apps = apps.filter(|_| self.frame.tab == RunPage::Apps);
-        apps.is_some_and(|page| page.read(cx).has_uncopied())
+        let (apps, webhooks) = (&self.setup.apps, &self.setup.webhooks);
+        match self.frame.tab {
+            RunPage::Apps => (apps.as_ref()).is_some_and(|page| page.read(cx).has_uncopied()),
+            RunPage::Webhooks => {
+                (webhooks.as_ref()).is_some_and(|page| page.read(cx).has_uncopied())
+            }
+            _ => false,
+        }
     }
 
     fn forget_uncopied(&mut self, cx: &mut Context<Self>) {
         if let Some(apps) = &self.setup.apps {
             apps.update(cx, |page, cx| page.forget_handover(cx));
+        }
+        if let Some(webhooks) = &self.setup.webhooks {
+            webhooks.update(cx, |page, cx| page.forget_shown(cx));
         }
     }
 

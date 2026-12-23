@@ -59,7 +59,7 @@ pub struct WebhooksPage {
     /// The channel picked for a new webhook.
     channel: Option<ChannelId>,
     /// A webhook just made or renewed: its URL and secret, to copy, this once.
-    shown: Option<NewWebhook>,
+    shown: Option<Shown>,
     /// The outcome of the last action: a confirmation or what went wrong.
     notice: Option<Result<String, String>>,
     /// An action is under way: others wait for it.
@@ -266,7 +266,7 @@ impl WebhooksPage {
                             "{} is ready. Copy its URL now: it's shown only once.",
                             new.webhook.name
                         )));
-                        this.shown = Some(new);
+                        this.shown = Some(Shown::new(new));
                     }
                     Ok(Err(e)) => this.notice = Some(Err(errors::user_message(&e, "the server"))),
                     Err(e) => this.notice = Some(Err(e.to_string())),
@@ -309,7 +309,7 @@ impl WebhooksPage {
                              shown only once.",
                             new.webhook.name
                         )));
-                        this.shown = Some(new);
+                        this.shown = Some(Shown::new(new));
                     }
                     Ok(Err(e)) => this.notice = Some(Err(errors::user_message(&e, "the server"))),
                     Err(e) => this.notice = Some(Err(e.to_string())),
@@ -342,7 +342,7 @@ impl WebhooksPage {
             let _ = this.update(cx, |this, cx| {
                 this.busy = false;
                 // Its secrets, if still on screen, are no use now.
-                if this.shown.as_ref().is_some_and(|s| s.webhook.id == id) {
+                if this.shown.as_ref().is_some_and(|s| s.new.webhook.id == id) {
                     this.shown = None;
                 }
                 this.notice = Some(match done {
@@ -358,20 +358,27 @@ impl WebhooksPage {
     // ---- the secrets -----------------------------------------------------------------
 
     fn copy(&mut self, what: Copyable, cx: &mut Context<Self>) {
-        let Some(shown) = &self.shown else {
+        let Some(shown) = &mut self.shown else {
             return;
         };
+        shown.copied.push(what);
+        let new = &shown.new;
         let (text, said) = match what {
-            Copyable::Url => (&shown.url, "URL copied."),
-            Copyable::GithubUrl => (&shown.github_url, "GitHub's Payload URL copied."),
-            Copyable::GithubSecret => (&shown.github_secret, "GitHub secret copied."),
+            Copyable::Url => (&new.url, "URL copied."),
+            Copyable::GithubUrl => (&new.github_url, "GitHub's Payload URL copied."),
+            Copyable::GithubSecret => (&new.github_secret, "GitHub secret copied."),
         };
         cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
         self.notice = Some(Ok(said.into()));
         cx.notify();
     }
 
-    fn forget_shown(&mut self, cx: &mut Context<Self>) {
+    /// Whether a URL is on screen that would be lost by leaving: it hasn't been copied.
+    pub(super) fn has_uncopied(&self) -> bool {
+        self.shown.as_ref().is_some_and(|shown| !shown.is_copied())
+    }
+
+    pub(super) fn forget_shown(&mut self, cx: &mut Context<Self>) {
         self.shown = None;
         self.notice = None;
         cx.notify();
@@ -393,6 +400,27 @@ impl WebhooksPage {
                     .to_string()
             })
             .unwrap_or_default()
+    }
+}
+
+/// A webhook's secrets while they can be copied, and which have been.
+struct Shown {
+    new: NewWebhook,
+    copied: Vec<Copyable>,
+}
+
+impl Shown {
+    fn new(new: NewWebhook) -> Self {
+        Shown {
+            new,
+            copied: Vec::new(),
+        }
+    }
+
+    /// Whether you have what one use of it takes: its URL, or both that GitHub asks for.
+    fn is_copied(&self) -> bool {
+        let has = |what| self.copied.contains(&what);
+        has(Copyable::Url) || (has(Copyable::GithubUrl) && has(Copyable::GithubSecret))
     }
 }
 
