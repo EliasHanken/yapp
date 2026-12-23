@@ -91,10 +91,15 @@ struct Party {
 
 impl Party {
     async fn new(pool: PgPool, engine: FakeEngine) -> Party {
+        Party::with(pool, engine, 1_000).await
+    }
+
+    /// With `a_minute` sounds in a room at most.
+    async fn with(pool: PgPool, engine: FakeEngine, a_minute: u32) -> Party {
         let config = yapp_server::app::Config {
             media: Some(Arc::new(FakeMediaServer::default())),
             sounds_per_user: (1_000, Duration::from_secs(10)),
-            sounds_per_room: (1_000, Duration::from_secs(60)),
+            sounds_per_room: (a_minute, Duration::from_secs(60)),
             ..support::server_config()
         };
         let env = Env::with_config(pool, config).await;
@@ -322,6 +327,41 @@ async fn the_calls_soundboard_is_there_while_it_can_be_used(pool: PgPool) {
     assert!(eventually(T, knows).await);
     p.bob.leave_voice().await.unwrap();
     assert_eq!(p.bob.call_sounds(), None, "in no call");
+}
+
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn a_busy_rooms_wait_stays_there_and_your_own_goes_with_you(pool: PgPool) {
+    let p = Party::with(pool, FakeEngine::default(), 1).await;
+    let wait = || p.alice.call_sounds().and_then(|s| s.wait);
+    let over = |s| wait().is_some_and(|w| w > Duration::from_secs(s));
+    let den = voice_channel_called(&p.env, &p.alice, "den").await;
+    p.hears_the_horn().await;
+    let refused = || async {
+        p.alice.play_sound(p.horn.id).await.unwrap_err();
+        over(40)
+    };
+    assert!(eventually(T, refused).await, "one a minute here");
+
+    p.alice.join_voice(den).await.unwrap();
+    let there = || async { p.alice.call_sounds().is_some() && wait().is_none() };
+    assert!(eventually(T, there).await, "a quiet room");
+    p.alice.play_sound(p.horn.id).await.unwrap();
+    assert!(over(8));
+    p.alice.join_voice(p.lounge).await.unwrap();
+    assert!(over(8), "wherever you go");
+}
+
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn the_sounds_are_there_without_a_microphone_too(pool: PgPool) {
+    let p = Party::new(pool, FakeEngine::default()).await;
+    p.alice.leave_voice().await.unwrap();
+    assert!(state_becomes(&p.alice, CallState::Idle).await);
+    p.engine.no_devices.store(true, Ordering::SeqCst);
+    p.alice.join_voice(p.lounge).await.unwrap();
+    assert!(state_becomes(&p.alice, CallState::NoDevices).await);
+    let knows = || async { known(&p.alice).is_some() };
+    assert!(eventually(T, knows).await);
+    p.alice.play_sound(p.horn.id).await.unwrap();
 }
 
 /// The sounds `of`'s call has, once known.

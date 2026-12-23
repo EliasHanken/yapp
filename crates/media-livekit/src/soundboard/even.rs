@@ -14,8 +14,9 @@ use crate::noise::resample::Resampler;
 /// How loud each ends up, in dBFS: 6 dB under everyone's voice (`crate::even`), measured
 /// the same way.
 const TARGET: f32 = -28.0;
-/// The most its loudest 50 ms may be over [`TARGET`], in dB: a burst in a sound that's
-/// quieter otherwise stays under the voices too.
+/// The most any one block of it may be over [`TARGET`], in dB: a burst in a sound that's
+/// quieter otherwise isn't let through as it is. One shorter than a block, or across two,
+/// gets louder than this for that moment; [`HIGHEST`] is what holds it.
 const BURST: f32 = 3.0;
 /// The highest peak one may have, in dBFS. A sound that's mostly peak, such as a clap,
 /// stays quieter instead.

@@ -232,8 +232,7 @@ impl Driver {
             self.follow_cameras();
             self.follow_camera_preview();
             self.announce_camera();
-            let room = self.live.as_ref().map(|live| live.room);
-            crate::soundboard::follow(&self.sh, room);
+            crate::soundboard::follow(&self.sh, self.wanted);
         }
         next
     }
@@ -248,6 +247,8 @@ impl Driver {
             if want != self.wanted {
                 self.wanted = want;
                 self.retry.reset();
+                // Before connecting, which may take a while.
+                crate::soundboard::follow(sh, want);
             }
             if self.live.as_ref().is_some_and(|l| Some(l.room) != want) {
                 hang_up(sh, self.live.take(), ShareStop::Left).await;

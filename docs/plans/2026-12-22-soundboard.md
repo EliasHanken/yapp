@@ -127,8 +127,10 @@ routes):
   engine (`crates/media-livekit/src/soundboard/`) decides how.
 - Every sound is measured where it's loud, as voices are, and brought to -28 dBFS: 6 dB under
   what voices are evened to. One that's mostly peak, such as a clap, stops at a peak of
-  -10 dBFS and is quieter, and so is one with a short burst in something quieter: its loudest
-  50 ms stay 3 dB under the voices. Frequencies aren't weighed, so a shrill sound seems louder
+  -10 dBFS and is quieter, and so is one with a short burst in something quieter: no 50 ms
+  block it's measured in is more than 3 dB over the rest's -28. A burst that's shorter, or
+  falls across two blocks, is louder than that for its moment, up to the same peak.
+  Frequencies aren't weighed, so a shrill sound seems louder
   at the same number. Your volume only goes down from there.
 - "Over a second late" goes for all of it until the call is given the sound: fetching it, and
   waiting for a call that is still connecting.

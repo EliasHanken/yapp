@@ -88,8 +88,10 @@ struct Held {
     /// `here`'s sounds, as far as they're fetched.
     files: HashMap<SoundId, Arc<[u8]>>,
     playing: Option<Playing>,
-    /// When you can play the next one, as far as this device can tell.
-    next: Option<Instant>,
+    /// When your last one doesn't hold you up any more, whichever room you're in.
+    yours: Option<Instant>,
+    /// When a room is free for the next one, as far as this device can tell.
+    busy: Option<(ChannelId, Instant)>,
 }
 
 /// The sounds of your call's workspace ([`CallSounds::sounds`]).
@@ -146,9 +148,23 @@ impl Held {
         }
     }
 
-    /// Nothing can be played for `wait` from now; what was known of a longer wait stays.
-    fn wait_for(&mut self, wait: Duration) {
-        self.next = self.next.max(Some(Instant::now() + wait));
+    /// Nobody can play one in `room` for `wait` from now; what was known of a longer wait
+    /// there stays.
+    fn busy_for(&mut self, room: ChannelId, wait: Duration) {
+        let before = self.busy_until(room);
+        self.busy = before.max(Some(Instant::now() + wait)).map(|t| (room, t));
+    }
+
+    fn busy_until(&self, room: ChannelId) -> Option<Instant> {
+        let (busy, until) = self.busy?;
+        (busy == room).then_some(until)
+    }
+
+    /// How long until you can play one in `room`.
+    fn wait(&self, room: ChannelId) -> Option<Duration> {
+        let until = self.yours.max(self.busy_until(room))?;
+        let wait = until.checked_duration_since(Instant::now())?;
+        Some(wait).filter(|wait| !wait.is_zero())
     }
 
     fn stop(&mut self) {
@@ -158,8 +174,9 @@ impl Held {
     }
 }
 
-/// Your call is in `room` now, or there is none; or what you want to hear may have changed.
-/// Cheap when nothing did.
+/// You sit in `room` on this device now, or nowhere; or what you want to hear may have
+/// changed. By the seat and not the call: without a microphone, or while it connects, you
+/// can still play sounds to the others. Cheap when nothing changed.
 pub(crate) fn follow(sh: &Arc<Shared>, room: Option<ChannelId>) {
     let prefs = chosen(sh);
     let mut held = sh.soundboard.lock();
@@ -289,7 +306,7 @@ pub(crate) fn played(sh: &Arc<Shared>, room: ChannelId, by: UserId, sound: Sound
         let known = held.sound(sound);
         let name = known.map(|s| s.name.clone());
         let length = known.map_or(0, |s| s.duration_ms);
-        held.wait_for(Duration::from_millis(length.into()));
+        held.busy_for(room, Duration::from_millis(length.into()));
         let _ = sh.events.send(ClientEvent::SoundPlayed { by, name });
         if !wanted(sh, &prefs, room, by) {
             return;
@@ -398,11 +415,10 @@ impl ClientHandle {
             true => held.known.clone(),
             false => KnownSounds::Loading,
         };
-        let wait = (held.next).and_then(|next| next.checked_duration_since(Instant::now()));
         Some(CallSounds {
             workspace,
             sounds,
-            wait: wait.filter(|wait| !wait.is_zero()),
+            wait: held.wait(room),
         })
     }
 
@@ -459,20 +475,23 @@ impl ClientHandle {
     /// Play `sound` to everyone in your call, you included: it comes back as anyone else's
     /// does.
     pub async fn play_sound(&self, sound: SoundId) -> Result<()> {
+        let sh = &self.shared;
         let req = PlaySoundRequest { sound_id: sound };
-        let played = self.shared.api.play_sound(&req).await;
-        let played = played.map_err(ClientError::from);
-        let wait = match &played {
-            Ok(()) => Some(ONE_EVERY),
+        let room = sh.voice.here();
+        let played = sh.api.play_sound(&req).await.map_err(ClientError::from);
+        let mut held = sh.soundboard.lock();
+        match &played {
+            Ok(()) => held.yours = Some(Instant::now() + ONE_EVERY),
+            // Your own are known, so this is the room's, or another device's of yours.
             Err(ClientError::RateLimited { retry_after_s, .. }) => {
-                Some(Duration::from_secs(*retry_after_s))
+                if let Some(room) = room {
+                    held.busy_for(room, Duration::from_secs(*retry_after_s));
+                }
             }
-            Err(_) => None,
-        };
-        if let Some(wait) = wait {
-            self.shared.soundboard.lock().wait_for(wait);
-            let _ = self.shared.events.send(ClientEvent::CallSoundsChanged);
+            Err(_) => return played,
         }
+        drop(held);
+        let _ = sh.events.send(ClientEvent::CallSoundsChanged);
         played
     }
 }

@@ -232,6 +232,8 @@ pub struct TextInput {
     label: Option<SharedString>,
     /// A list is open over it: ↑ ↓ Home End and Enter move in it (see [`Navigate`]).
     list_open: bool,
+    /// Enter is its owner's ([`TextInput::leaves_enter`]).
+    leaves_enter: bool,
     /// The text-run nodes of the last accessibility tree, to read positions a screen
     /// reader sends back (see `a11y.rs`).
     a11y_runs: a11y::RunIds,
@@ -613,6 +615,7 @@ impl TextInput {
             label: None,
             a11y_runs: Default::default(),
             list_open: false,
+            leaves_enter: false,
             formatting: None,
             ghost: None,
             reports_start: false,
@@ -866,6 +869,13 @@ impl TextInput {
         self.list_open = open;
     }
 
+    /// Leave Enter to whatever it's in, as a key event: that tells a key held down from one
+    /// pressed, which an action doesn't.
+    pub fn leaves_enter(mut self) -> Self {
+        self.leaves_enter = true;
+        self
+    }
+
     /// Send `key` to the list open over the input, if there is one (not while composing
     /// with an IME). Returns whether it went there.
     fn send_to_list(&mut self, key: ListKey, cx: &mut Context<Self>) -> bool {
@@ -885,6 +895,9 @@ impl TextInput {
     }
 
     fn enter(&mut self, _: &Enter, window: &mut Window, cx: &mut Context<Self>) {
+        if self.leaves_enter && self.marked_range.is_none() {
+            return cx.propagate();
+        }
         if self.marked_range.is_some() || self.send_to_list(ListKey::Enter, cx) {
             return;
         }

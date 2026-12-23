@@ -1,7 +1,7 @@
 //! The call's sounds in the shell, on an offline client told what the server would have
 //! said.
 
-use gpui::{Focusable as _, Modifiers, TestAppContext, px, size};
+use gpui::{Focusable as _, KeyDownEvent, Keystroke, Modifiers, TestAppContext, px, size};
 use yapp_client_core::{ConnectionState, HeldBack, KnownSounds};
 use yapp_domain::{ChannelId, ChannelMedium, Role, SoundId, SoundName, UserId};
 use yapp_protocol::http::VoiceStateDto;
@@ -10,7 +10,7 @@ use yapp_protocol::voice_host::HeldBackBy;
 
 use super::SHOWN_FOR;
 use crate::a11y_tree;
-use crate::shell_fixture::{Opened, open, workspace};
+use crate::shell_fixture::{COVERS, Opened, open, workspace};
 
 struct Call<'a> {
     o: Opened<'a>,
@@ -102,6 +102,14 @@ impl Call<'_> {
         self.o.cx.run_until_parked();
     }
 
+    /// Whether the message box has the keys.
+    fn writing(&mut self) -> bool {
+        self.o.shell(|s, window, cx| {
+            let composer = s.composer(crate::composer::ComposeTarget::Channel);
+            composer.is_some_and(|c| c.input.read(cx).focus_handle(cx).is_focused(window))
+        })
+    }
+
     /// Whether a sound was asked for: with no server there it fails, and says so.
     fn asked_for_one(&mut self) -> bool {
         self.o.run_jobs();
@@ -124,11 +132,55 @@ fn the_keys_open_it_find_a_sound_play_it_and_go_back(cx: &mut TestAppContext) {
     assert!(c.is_open(), "for the next one");
     c.keys("escape");
     assert!(!c.is_open());
-    let writing = c.o.shell(|s, window, cx| {
-        let composer = s.composer(crate::composer::ComposeTarget::Channel);
-        composer.is_some_and(|c| c.input.read(cx).focus_handle(cx).is_focused(window))
-    });
-    assert!(writing, "the keys are back in the message box");
+    assert!(c.writing(), "the keys are back in the message box");
+}
+
+#[gpui::test]
+fn enter_held_down_plays_nothing_by_itself(cx: &mut TestAppContext) {
+    let mut c = in_a_call(cx);
+    // As after Enter on it in ⌘K, held a moment too long.
+    c.o.shell(|s, window, cx| s.open_sounds(window, cx));
+    let keystroke = Keystroke::parse("enter").expect("a key");
+    for _ in 0..3 {
+        c.o.cx.simulate_event(KeyDownEvent {
+            keystroke: keystroke.clone(),
+            is_held: true,
+            prefer_character_input: false,
+        });
+    }
+    assert!(!c.asked_for_one());
+    c.keys("enter");
+    assert!(c.asked_for_one(), "pressed anew");
+}
+
+#[gpui::test]
+fn it_closes_under_whatever_covers_the_window(cx: &mut TestAppContext) {
+    for (name, cover) in COVERS {
+        let mut c = in_a_call(cx);
+        c.keys("cmd-shift-s");
+        assert!(c.is_open());
+        c.o.shell(cover);
+        c.o.cx.run_until_parked();
+        assert!(!c.is_open(), "{name}");
+        c.keys("escape");
+        assert!(c.writing(), "{name}: the keys are back");
+    }
+}
+
+#[gpui::test]
+fn from_a_page_the_keys_go_on_to_the_message_box(cx: &mut TestAppContext) {
+    let mut c = in_a_call(cx);
+    let client = c.o.shell(|s, _, _| s.client.clone());
+    c.o.rt.block_on(client.pretend_inbox(Some(vec![]))).unwrap();
+    c.o.shell(|s, window, cx| s.open_activity(window, cx));
+    c.o.cx.run_until_parked();
+    assert!(!c.writing(), "the page has them");
+    c.o.shell(|s, window, cx| s.toggle_sounds(window, cx));
+    c.o.cx.run_until_parked();
+    assert!(c.is_open());
+    c.keys("escape");
+    assert!(!c.is_open());
+    assert!(c.writing());
 }
 
 #[gpui::test]

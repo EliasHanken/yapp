@@ -62,7 +62,7 @@ pub(crate) struct Soundboard {
 
 struct OpenPanel {
     view: Entity<SoundPanel>,
-    /// What had the keys before.
+    /// What had the keys before, if it's still there.
     keys_before: Option<FocusHandle>,
     _sub: Subscription,
 }
@@ -94,7 +94,10 @@ impl Shell {
         let Some(call) = call.filter(|_| self.client.call_sounds().is_some()) else {
             return;
         };
-        if self.channel != Some(call) || self.page_open() {
+        // What has the keys goes with the page or the thread it's in.
+        let moves = self.channel != Some(call) || self.page_open();
+        let keys_before = window.focused(cx).filter(|_| !moves);
+        if moves {
             self.select_channel(call, cx);
         }
         if self.picture_alone() {
@@ -102,7 +105,7 @@ impl Shell {
         }
         if !self.sounds_open() {
             self.soundboard.toggle.clicked(None);
-            self.show_sound_panel(window, cx);
+            self.show_sound_panel(keys_before, window, cx);
         }
     }
 
@@ -116,8 +119,13 @@ impl Shell {
         }
     }
 
-    fn show_sound_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let keys_before = window.focused(cx);
+    /// `keys_before` gets the keys back when it closes; without it, the message box.
+    fn show_sound_panel(
+        &mut self,
+        keys_before: Option<FocusHandle>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let (rt, client, theme) = (self.rt.clone(), self.client.clone(), self.theme);
         let view = cx.new(|cx| SoundPanel::new(rt, client, theme, window, cx));
         let sub = cx.subscribe_in(&view, window, |this, _, event, window, cx| match event {
@@ -153,9 +161,11 @@ impl Shell {
         cx.notify();
     }
 
-    /// Before drawing: the panel closes with the buttons it hangs from.
+    /// Before drawing: the panel closes with the buttons it hangs from, and under whatever
+    /// covers the window, which it would be drawn over.
     pub(crate) fn settle_sounds(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.sounds_open() && !self.sounds_in_reach() {
+        let there = self.sounds_in_reach() && !self.window_covered();
+        if self.sounds_open() && !there {
             self.close_sounds(window, cx);
         }
     }
@@ -186,7 +196,7 @@ impl Shell {
             .on_click(cx.listener(|this, click, window, cx| {
                 this.soundboard.toggle.clicked(popover::pressed_at(click));
                 match this.soundboard.toggle.is_open() {
-                    true => this.show_sound_panel(window, cx),
+                    true => this.show_sound_panel(window.focused(cx), window, cx),
                     false => this.put_panel_away(window, cx),
                 }
             }));

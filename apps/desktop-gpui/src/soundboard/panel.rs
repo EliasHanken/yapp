@@ -6,9 +6,9 @@ use std::time::Duration;
 
 use gpui::{
     AnyElement, App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable,
-    FontWeight, InteractiveElement as _, IntoElement, MouseButton, ParentElement as _, Render,
-    Role, ScrollHandle, SharedString, StatefulInteractiveElement as _, Styled as _, Subscription,
-    Task, Window, div, prelude::FluentBuilder as _, px,
+    FontWeight, InteractiveElement as _, IntoElement, KeyDownEvent, MouseButton,
+    ParentElement as _, Render, Role, ScrollHandle, SharedString, StatefulInteractiveElement as _,
+    Styled as _, Subscription, Task, Window, div, prelude::FluentBuilder as _, px,
 };
 use yapp_client_core::composer::ListKey;
 use yapp_client_core::{ClientError, ClientHandle, ConnectionState, KnownSounds, SoundboardPrefs};
@@ -105,7 +105,7 @@ impl SoundPanel {
         cx: &mut Context<Self>,
     ) -> Self {
         let find = cx.new(|cx| {
-            let mut input = TextInput::new("Find a sound", input_colors(&theme), cx);
+            let mut input = TextInput::new("Find a sound", input_colors(&theme), cx).leaves_enter();
             input.set_list_open(true);
             input
         });
@@ -192,6 +192,18 @@ impl SoundPanel {
         match self.sounds() {
             KnownSounds::Known(sounds) => found(&sounds, self.find.read(cx).text()),
             KnownSounds::Loading | KnownSounds::Failed => Vec::new(),
+        }
+    }
+
+    /// Enter plays the sound picked, once per press: held down, also since before the panel
+    /// opened, it would play to everyone again and again.
+    fn field_key(&mut self, ev: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
+        if ev.keystroke.key != "enter" || ev.keystroke.modifiers.modified() {
+            return;
+        }
+        cx.stop_propagation();
+        if !ev.is_held {
+            self.key(ListKey::Enter, cx);
         }
     }
 
@@ -316,6 +328,7 @@ impl SoundPanel {
                     .border_1()
                     .border_color(c.line)
                     .bg(c.bg)
+                    .on_key_down(cx.listener(Self::field_key))
                     .child(self.find.clone()),
             )
             .child(
