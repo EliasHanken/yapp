@@ -39,6 +39,9 @@ pub(super) enum Pretend {
     /// Speech, and all but the last second of a whole recording is there from the start.
     #[cfg(test)]
     NearlyFull,
+    /// Speech, and encoding it takes longer than saying it.
+    #[cfg(test)]
+    SlowToEncode,
     /// Speakers at a tenth of the speed: what plays on them outlasts a slow machine's test.
     #[cfg(test)]
     Slow,
