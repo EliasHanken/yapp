@@ -236,6 +236,14 @@ fn a_sections_menu_opens_from_the_keyboard_and_asks_before_deleting(cx: &mut Tes
     o.cx.simulate_keystrokes("shift-f10 home enter");
     assert!(o.shell(|s, _, _| s.modal_is(ModalKind::SectionName)));
     a11y_tree::tree(o.cx).labelled("Rename the section");
+    // A name that can't be is said out loud.
+    o.cx.simulate_keystrokes("cmd-a backspace enter");
+    let tree = a11y_tree::tree(o.cx);
+    let said = tree
+        .with_role("Alert")
+        .into_iter()
+        .filter_map(|n| n.label.clone());
+    assert_eq!(said.collect::<Vec<_>>(), ["Section name is empty."]);
     o.cx.simulate_keystrokes("escape");
     assert!(!o.shell(|s, _, _| s.modal_is(ModalKind::SectionName)));
 }

@@ -2,10 +2,9 @@
 //! one there is.
 
 use gpui::{
-    App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable, FontWeight,
+    App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable,
     InteractiveElement as _, IntoElement, ParentElement as _, Render, Role, SharedString,
-    StatefulInteractiveElement as _, Styled as _, Subscription, Task, Window, div,
-    prelude::FluentBuilder as _, px,
+    StatefulInteractiveElement as _, Styled as _, Subscription, Task, Window, div, px,
 };
 use yapp_client_core::{ClientError, ClientHandle};
 use yapp_domain::{ChannelId, SectionId, SectionName, WorkspaceId};
@@ -18,6 +17,7 @@ use crate::text_input::{Cancel, Changed, Submit, TextInput};
 use crate::theme::Theme;
 use crate::ui::button;
 use crate::ui::icon_button::icon_button;
+use crate::ui::problem::problem;
 
 /// What's named.
 #[derive(Clone)]
@@ -196,16 +196,7 @@ impl Render for NamingDialog {
                 &t,
             ))
             .child(form::field("Name", &self.name, &t, window, cx))
-            .when_some(self.error.clone(), |d, e| {
-                d.child(
-                    div()
-                        .id("name-section-error")
-                        .role(Role::Alert)
-                        .text_color(c.danger)
-                        .font_weight(FontWeight::MEDIUM)
-                        .child(e),
-                )
-            })
+            .children(self.error.clone().map(|e| problem(e, &t)))
             .child(
                 div()
                     .flex()

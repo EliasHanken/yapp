@@ -549,6 +549,9 @@ async fn migration_17_to_18_keeps_unsent_messages() {
              ALTER TABLE messages DROP COLUMN thread_read_seq;
              ALTER TABLE messages DROP COLUMN link_cards;
              ALTER TABLE messages DROP COLUMN link_cards_rev;
+             DROP TABLE section_channels;
+             DROP TABLE channel_sections;
+             DROP TABLE channel_opened;
              PRAGMA user_version = 17;",
         )
         .unwrap();
@@ -841,6 +844,9 @@ async fn migration_18_to_19_keeps_queued_replies_and_summaries() {
              ALTER TABLE messages DROP COLUMN thread_read_seq;
              ALTER TABLE messages DROP COLUMN link_cards;
              ALTER TABLE messages DROP COLUMN link_cards_rev;
+             DROP TABLE section_channels;
+             DROP TABLE channel_sections;
+             DROP TABLE channel_opened;
              PRAGMA user_version = 18;",
         )
         .unwrap();
