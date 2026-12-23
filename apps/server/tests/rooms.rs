@@ -1178,6 +1178,7 @@ fn a_visit_between_two_looks_starts_the_wait_again() {
         wants_inbox: false,
         wants_voice_host: false,
         wants_passkeys: false,
+        wants_events: false,
     });
     let made = Instant::now();
     assert!(hub.empty_rooms(&[room], made, WAIT).is_empty());

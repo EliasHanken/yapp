@@ -170,6 +170,9 @@ fn line(row: &InboxRow) -> Line {
         InboxAbout::Message(item) => {
             let (kind, what) = match item.kind {
                 InboxKind::Reply => ("reply", "replied to you"),
+                InboxKind::EventMoved => ("event", "has an event at another time"),
+                InboxKind::EventCancelled => ("event", "had an event that's off"),
+                InboxKind::EventRemoved => ("event", "had an event that was removed"),
                 InboxKind::Mention | InboxKind::Unknown => ("mention", "mentioned you"),
             };
             let m = &item.message;

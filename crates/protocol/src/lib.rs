@@ -18,6 +18,7 @@ pub mod bot;
 pub mod bot_gateway;
 pub mod bot_storage;
 pub mod channel_bans;
+pub mod channel_events;
 pub mod crash;
 pub mod direct_calls;
 pub mod dm_requests;

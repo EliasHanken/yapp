@@ -151,6 +151,7 @@ fn listing(messages: &[MessageDto]) -> Vec<InboxItemDto> {
     (messages.iter().zip(0..))
         .map(|(m, minutes)| InboxItemDto {
             since: start + time::Duration::minutes(minutes),
+            event_at: None,
             ..item(m.clone(), InboxKind::Mention)
         })
         .collect()

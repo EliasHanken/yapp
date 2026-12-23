@@ -64,7 +64,7 @@ impl Category {
                 Switch::DisconnectPeople,
                 Switch::MutePeople,
             ],
-            Category::Community => &[Switch::InvitePeople, Switch::AddEmoji],
+            Category::Community => &[Switch::InvitePeople, Switch::AddEmoji, Switch::ManageEvents],
             Category::Messages => &[
                 Switch::DeleteMessages,
                 Switch::SlowDown,
@@ -112,6 +112,11 @@ pub(super) fn about(switch: Switch) -> About {
         Switch::MutePeople => (Icon::Muted, "Mute people for everyone", None),
         Switch::InvitePeople => (Icon::AddFriend, "Invite people", None),
         Switch::AddEmoji => (Icon::React, "Add emoji and stickers", None),
+        Switch::ManageEvents => (
+            Icon::Pending,
+            "Manage events",
+            Some("Change and cancel other people's"),
+        ),
         Switch::DeleteMessages => (Icon::Delete, "Delete others' messages", None),
         Switch::SlowDown => (
             Icon::RateLimits,

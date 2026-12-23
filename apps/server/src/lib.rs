@@ -14,6 +14,7 @@ pub mod blocks;
 pub mod calendar;
 pub mod calls;
 pub mod channel_bans;
+pub mod channel_events;
 pub mod channel_members;
 pub mod channel_settings;
 pub mod chat;

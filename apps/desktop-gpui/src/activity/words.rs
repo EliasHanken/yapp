@@ -94,6 +94,9 @@ fn about(about: &InboxAbout) -> (Face, String, String) {
             let who = shown_name(&m.author);
             let title = match item.kind {
                 InboxKind::Reply => format!("{who} replied to you"),
+                InboxKind::EventMoved => "An event has a new time".into(),
+                InboxKind::EventCancelled => "An event was cancelled".into(),
+                InboxKind::EventRemoved => "An event you were going to was removed".into(),
                 InboxKind::Mention | InboxKind::Unknown => format!("{who} mentioned you"),
             };
             (person(&m.author), title, words_of(m))

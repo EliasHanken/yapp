@@ -812,6 +812,36 @@ pub fn router(state: AppState) -> Router {
             "/v1/workspaces/{id}/room-settings",
             get(crate::rooms::http::settings).put(crate::rooms::http::set_settings),
         )
+        .route(
+            "/v1/workspaces/{id}/event-settings",
+            get(crate::channel_events::http::get_settings)
+                .put(crate::channel_events::http::set_settings),
+        )
+        .route("/v1/events", get(crate::channel_events::http::list))
+        .route(
+            "/v1/channels/{id}/events",
+            post(crate::channel_events::http::make),
+        )
+        .route(
+            "/v1/channels/{id}/events/{event}",
+            put(crate::channel_events::http::change),
+        )
+        .route(
+            "/v1/channels/{id}/events/{event}/cancel",
+            post(crate::channel_events::http::cancel),
+        )
+        .route(
+            "/v1/channels/{id}/events/{event}/interest",
+            put(crate::channel_events::http::set_interest),
+        )
+        .route(
+            "/v1/channels/{id}/events/{event}/going/{day}",
+            get(crate::channel_events::http::going).put(crate::channel_events::http::set_going),
+        )
+        .route(
+            "/v1/channels/{id}/events/{event}/reminder",
+            delete(crate::channel_events::http::put_away_reminder),
+        )
         .route("/v1/rooms/{id}", delete(crate::rooms::http::end))
         .route("/v1/rooms/{id}/name", put(crate::rooms::http::rename))
         .route("/v1/dms", post(http::open_direct))
@@ -1461,6 +1491,7 @@ async fn spawn_inner(
     crate::profile_extras::spawn_sweeper(state.clone());
     crate::friends::spawn_sweeper(state.clone());
     crate::inbox::spawn_sweeper(state.clone());
+    crate::channel_events::spawn_upkeep(state.clone());
     crate::media::spawn_follower(state.clone());
     crate::voice::rights::spawn_clock(state.clone());
     crate::rooms::spawn_keeper(state.clone());

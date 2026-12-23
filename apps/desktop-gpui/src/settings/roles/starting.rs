@@ -29,9 +29,10 @@ const ALL: [Start; 5] = [
     },
     Start {
         name: "Event host",
-        says: "Invites people, and runs voice: moves, mutes and disconnects.",
+        says: "Looks after events, invites people, and runs voice: moves, mutes and disconnects.",
         icon: RoleIcon::Ticket,
         switches: &[
+            Switch::ManageEvents,
             Switch::InvitePeople,
             Switch::HostRooms,
             Switch::MovePeople,

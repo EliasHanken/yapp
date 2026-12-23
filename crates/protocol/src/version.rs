@@ -197,6 +197,14 @@ pub const TERMINAL: &str = "terminal.v1";
 /// ([`crate::apps::BotSelfDto::features`]).
 pub const MESSAGE_CARDS: &str = "message_cards.v1";
 
+/// Events in channels ([`crate::channel_events`]): the routes under
+/// `/v1/channels/{id}/events`, `GET /v1/events`, `/v1/workspaces/{id}/event-settings`,
+/// `event` on messages, `may_make_events` on workspaces, the `event.changed` and
+/// `events.changed` frames, and three kinds of Activity. A server without it has none of
+/// these; an app without it is answered as on an unknown route, and shows an event's
+/// message as its text.
+pub const EVENTS: &str = "events.v1";
+
 /// Link cards ([`crate::link_cards`]): `link_cards` on `MessageDto`, the
 /// `link_card.changed` frame, and `link_cards_off` on `WorkspaceDto`. Listed only while
 /// the server makes them (an operator may run it with `--no-link-cards`); an app hides
@@ -290,13 +298,15 @@ pub const FEATURES: &[&str] = &[
     TERMINAL,
     PASSKEYS,
     ROLES,
+    EVENTS,
 ];
 
 /// Features of [`FEATURES`] that only the server has so far: the app can't do its part
 /// yet, so it mustn't name them. `calls.direct.v1` leaves this list when the app can take
 /// a call off the relay (fast voice slice 7b); named before that, a server would offer
 /// direct calls, and relay the other side's addresses, to an app that never answers.
-pub const SERVER_ONLY_FEATURES: &[&str] = &[CALLS_DIRECT];
+/// `events.v1` leaves it with the app's card (slice E5).
+pub const SERVER_ONLY_FEATURES: &[&str] = &[CALLS_DIRECT, EVENTS];
 
 /// What an app built from this tree tells a server it speaks, in `hello` and in
 /// `Yapp-Features`: [`FEATURES`] less [`SERVER_ONLY_FEATURES`], in the same order.

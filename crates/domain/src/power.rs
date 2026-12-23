@@ -56,13 +56,16 @@ pub enum Power {
     /// End someone else's temporary voice room, and make one where only moderators may
     /// ([`crate::RoomMakers`], docs/plans/2026-12-22-temporary-rooms.md).
     EndRooms,
+    /// Change or cancel an event someone else made, and make one where only moderators may
+    /// ([`crate::EventMakers`], docs/plans/2026-12-22-events.md).
+    ManageEvents,
     /// Keep someone out of one channel, for a while or until it's lifted, and let them
     /// back in ("Keep people out of a channel").
     BanFromChannel,
 }
 
 impl Power {
-    pub const ALL: [Power; 22] = [
+    pub const ALL: [Power; 23] = [
         Power::ManageChannels,
         Power::ManageSettings,
         Power::ManageRoles,
@@ -84,6 +87,7 @@ impl Power {
         Power::DisconnectFromVoice,
         Power::MuteInVoice,
         Power::EndRooms,
+        Power::ManageEvents,
         Power::BanFromChannel,
     ];
 
@@ -132,6 +136,7 @@ impl Role {
                     | DisconnectFromVoice
                     | MuteInVoice
                     | EndRooms
+                    | ManageEvents
                     | BanFromChannel
             ),
             Role::Member | Role::Unknown => false,
@@ -199,6 +204,7 @@ mod tests {
             DisconnectFromVoice,
             MuteInVoice,
             EndRooms,
+            ManageEvents,
             BanFromChannel,
         ] {
             assert!(Role::Moderator.may(power), "{power:?}");

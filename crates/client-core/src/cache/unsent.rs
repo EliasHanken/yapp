@@ -160,6 +160,7 @@ mod tests {
             timed_out_until: None,
             rules_pending: false,
             may_start_rooms: false,
+            may_make_events: false,
             everyone_moves: false,
             link_cards_off: false,
             kept_out: Vec::new(),

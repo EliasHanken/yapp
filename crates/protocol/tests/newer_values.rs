@@ -438,6 +438,16 @@ fn a_newer_choice_of_who_makes_rooms_reads_as_unknown() {
 }
 
 #[test]
+fn newer_choices_about_events_read_as_unknown() {
+    use yapp_domain::{EventMakers, RemindBefore};
+    use yapp_protocol::channel_events::{EventSettingsDto, MyEventDto};
+    let settings: EventSettingsDto = serde_json::from_str(r#"{ "who": "robots" }"#).unwrap();
+    assert_eq!(settings.who, EventMakers::Unknown);
+    let mine: MyEventDto = serde_json::from_str(r#"{ "remind": "fortnight" }"#).unwrap();
+    assert_eq!(mine.remind, RemindBefore::Unknown);
+}
+
+#[test]
 fn link_card_kinds_and_states_from_a_newer_server_are_unknown() {
     use yapp_protocol::link_cards::{LinkCardDto, LinkCardKind, LinkCardState};
     let card: LinkCardDto = decode(golden_with(

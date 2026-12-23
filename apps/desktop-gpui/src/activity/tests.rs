@@ -56,6 +56,7 @@ pub(super) fn item(message: MessageDto, kind: InboxKind) -> InboxItemDto {
         message,
         kind,
         since: OffsetDateTime::now_utc(),
+        event_at: None,
         seen: false,
         done_at: None,
     }

@@ -537,6 +537,10 @@ pub struct WorkspaceDto {
     /// and your role. Older apps ignore it.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub may_start_rooms: bool,
+    /// You may make an event here (`events.v1`), in a channel you may write in: going by
+    /// the workspace's choice and your role. Older apps ignore it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub may_make_events: bool,
     /// The workspace's owner or an admin turned link cards off (`link_cards.v1`).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub link_cards_off: bool,
@@ -894,6 +898,10 @@ pub struct MessageDto {
     /// frames included (there without `mine`); gone once deleted.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub poll: Option<crate::polls::PollDto>,
+    /// The event it was posted with (`events.v1`); its text says it in one line. On every
+    /// copy of the message, as a poll is, and gone once deleted. Older apps ignore it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub event: Option<Box<crate::channel_events::EventDto>>,
     /// The cards of its links (`link_cards.v1`), in the links' order; empty: it has none.
     /// Left out means "this doesn't say", as for `reactions`: live frames for new and
     /// edited messages leave it out, and `link_card.changed` follows.
@@ -1417,6 +1425,12 @@ pub enum AuditAction {
     /// Someone else's temporary room was ended; `target` made it, `detail` is its name, or
     /// [`crate::rooms::A_PRIVATE_ROOM`].
     RoomEnded,
+    /// Who may make events changed; the detail says to whom (`events.v1`).
+    EventSettingsChanged,
+    /// Someone else's event was changed or cancelled; `target` made it, `detail` is its
+    /// channel, never what the event says.
+    EventChanged,
+    EventCancelled,
     /// A workspace's link cards were turned on or off (`link_cards.v1`).
     LinkCardsEnabled,
     LinkCardsDisabled,

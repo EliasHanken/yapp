@@ -163,6 +163,7 @@ mod tests {
                     rules_pending,
                     everyone_moves: false,
                     may_start_rooms: false,
+                    may_make_events: false,
                     link_cards_off: false,
                     kept_out: Vec::new(),
                     tone: Default::default(),

@@ -67,6 +67,7 @@ fn msg(ch: ChannelId, n: i64, author: &UserDto, body: &str) -> MessageDto {
         thread_seq: None,
         thread: None,
         poll: None,
+        event: None,
         silent: false,
         link_cards: None,
     }
@@ -107,6 +108,7 @@ async fn fixture_in(dir: tempfile::TempDir) -> Fx {
                 rules_pending: false,
                 everyone_moves: false,
                 may_start_rooms: false,
+                may_make_events: false,
                 link_cards_off: false,
                 kept_out: Vec::new(),
                 tone: Default::default(),
@@ -685,6 +687,7 @@ async fn upsert_removing_channel_purges_its_messages() {
                 rules_pending: false,
                 everyone_moves: false,
                 may_start_rooms: false,
+                may_make_events: false,
                 link_cards_off: false,
                 kept_out: Vec::new(),
                 tone: Default::default(),
@@ -737,6 +740,7 @@ async fn a_mute_whose_time_has_passed_reads_as_none() {
                 everyone_moves: false,
                 channels: vec![chan(f.x, "x", Some(later)), chan(f.y, "y", Some(past))],
                 may_start_rooms: false,
+                may_make_events: false,
                 link_cards_off: false,
                 kept_out: Vec::new(),
                 tone: Default::default(),
@@ -1588,6 +1592,7 @@ async fn a_draft_is_kept_per_channel_until_cleared_or_the_channel_goes() {
         rules_pending: false,
         everyone_moves: false,
         may_start_rooms: false,
+        may_make_events: false,
         link_cards_off: false,
         kept_out: Vec::new(),
         tone: Default::default(),
@@ -1650,6 +1655,7 @@ async fn a_poll_keeps_your_picks_and_its_newest_counts() {
     };
     let m = MessageDto {
         poll: Some(poll([0, 0], None)),
+        event: None,
         ..msg(f.x, 1, &f.me, "Lunch?")
     };
     f.cache.apply_messages(vec![m.clone()]).await.unwrap();
@@ -1706,6 +1712,7 @@ async fn a_poll_keeps_your_picks_and_its_newest_counts() {
         body: "Lunch at 1?".into(),
         rev: 5,
         poll: Some(poll([1, 1], None)),
+        event: None,
         ..m.clone()
     };
     f.cache.apply_messages(vec![edited]).await.unwrap();
@@ -1716,6 +1723,7 @@ async fn a_poll_keeps_your_picks_and_its_newest_counts() {
         deleted: true,
         rev: 6,
         poll: None,
+        event: None,
         ..m
     };
     f.cache.apply_messages(vec![deleted]).await.unwrap();
@@ -1923,6 +1931,7 @@ async fn where_you_stand_is_kept_and_an_older_cache_goes_by_the_role() {
         rules_pending: false,
         everyone_moves: false,
         may_start_rooms: false,
+        may_make_events: false,
         link_cards_off: false,
         kept_out: Vec::new(),
         tone: Default::default(),
