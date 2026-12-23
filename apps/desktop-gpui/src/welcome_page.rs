@@ -400,6 +400,18 @@ impl Shell {
         }
     }
 
+    /// The welcome page of the workspace at `ix`.
+    pub(crate) fn open_welcome_in(
+        &mut self,
+        ix: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(ws) = self.workspaces.get(ix) {
+            self.open_welcome_of(ws.id, ws.name.clone(), window, cx);
+        }
+    }
+
     fn open_welcome_of(
         &mut self,
         ws: WorkspaceId,

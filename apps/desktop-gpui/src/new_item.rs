@@ -70,6 +70,11 @@ pub struct NewItemDialog {
 }
 
 impl NewItemDialog {
+    #[cfg(test)]
+    pub(crate) fn item(&self) -> &NewItem {
+        &self.item
+    }
+
     pub fn new(
         rt: tokio::runtime::Handle,
         client: ClientHandle,

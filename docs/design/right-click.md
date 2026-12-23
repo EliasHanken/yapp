@@ -133,14 +133,17 @@ What you can change about a sent message: its text (✅ edit), its pin (✅) and
 
 ## Workspace (the rail icon or the workspace name)
 
+The same menu from both. From an icon it acts in that workspace, and you stay where you are.
+
 | Group | Row | Who | Today |
 |---|---|---|---|
-| Everyday | Mark everything read | everyone | to build |
+| Everyday | Catch up ✅ · Mark all as read ✅ | everyone, with something unread | ✅ |
 | | Mute the workspace | everyone | to build |
 | | Invite people ✅ · Invite link ✅ | who may invite | ✅ |
 | | New channel ✅ · New voice channel | admins | ✅ text |
 | | New section ✅ | admins, with `sections.v1` | |
 | | Put quiet channels away ✅ | everyone | Yours, on this device: what you haven't opened for two weeks gathers under Quiet |
+| | Members ✅ · Welcome page and rules ✅ | everyone | ✅ |
 | Settings | Workspace settings | admins | |
 | | Your notification settings here | everyone | |
 | Danger | Leave workspace ✅ | members | ✅ |
