@@ -4,13 +4,15 @@
 //! the action needs words.
 
 use gpui::{
-    Div, ElementId, Hsla, InteractiveElement as _, ParentElement as _, SharedString, Stateful,
-    StatefulInteractiveElement as _, Styled as _, Toggled, div, prelude::FluentBuilder as _, px,
+    BoxShadow, Div, ElementId, Hsla, InteractiveElement as _, ParentElement as _, SharedString,
+    Stateful, StatefulInteractiveElement as _, Styled as _, Toggled, div,
+    prelude::FluentBuilder as _, px,
 };
 
 use crate::icons::{Icon, icon};
-use crate::theme::Theme;
+use crate::theme::{Theme, ThemeColors};
 use crate::ui::focus::reachable;
+use crate::ui::look::Look;
 use crate::ui::tooltip::Tooltip;
 
 /// An SVG takes its own colour, not its parent's: the button brightens it on hover
@@ -25,7 +27,9 @@ pub struct IconButton {
     label: SharedString,
     keys: Option<SharedString>,
     danger: bool,
-    toggled: Option<bool>,
+    hint: Option<SharedString>,
+    look: Option<Look>,
+    ring_outside: bool,
     tint: Option<Hsla>,
 }
 
@@ -38,7 +42,9 @@ impl IconButton {
             label: label.into(),
             keys: None,
             danger: false,
-            toggled: None,
+            hint: None,
+            look: None,
+            ring_outside: false,
             tint: None,
         }
     }
@@ -56,15 +62,29 @@ impl IconButton {
         self
     }
 
-    /// A button that shows or hides something (a panel): lit while it's shown, and
-    /// announced as pressed.
-    pub fn toggled(mut self, on: bool) -> Self {
-        self.toggled = Some(on);
+    /// What a press does now, where that differs from its name: the tooltip says this
+    /// instead, and a screen reader reads it after the name.
+    pub fn hint(mut self, hint: impl Into<SharedString>) -> Self {
+        self.hint = Some(hint.into());
+        self
+    }
+
+    /// For a button that turns something on and off or shows it: how that is now. It's
+    /// drawn, and announced as pressed or not.
+    pub fn look(mut self, look: Look) -> Self {
+        self.look = Some(look);
+        self
+    }
+
+    /// The keyboard's ring goes around it with a gap, not on its edge: it couldn't be seen
+    /// on a filled button. For buttons with room around them.
+    pub fn ring_outside(mut self) -> Self {
+        self.ring_outside = true;
         self
     }
 
     /// Its icon in `color` instead of the quiet one, pointed at or not: for what ends
-    /// something, or is off and shouldn't be missed.
+    /// something.
     pub fn tint(mut self, color: Hsla) -> Self {
         self.tint = Some(color);
         self
@@ -72,15 +92,25 @@ impl IconButton {
 
     pub fn build(self, t: &Theme) -> Stateful<Div> {
         let c = t.colors;
-        let hover = (self.tint).unwrap_or(if self.danger { c.danger } else { c.text });
-        let on = self.toggled == Some(true);
-        let quiet = self.tint.unwrap_or(if on { c.text } else { c.soft });
-        let tooltip = Tooltip::with_keys(self.label.clone(), self.keys.as_deref(), *t);
+        let look = self.look.unwrap_or(Look::Rest);
+        let paint = look.paint(&c);
+        let ink = self.tint.unwrap_or(paint.ink);
+        let pointed_at = self.tint.unwrap_or(match look {
+            Look::Rest if self.danger => c.danger,
+            Look::Rest => c.text,
+            _ => paint.ink,
+        });
+        let hint = self.hint.filter(|hint| *hint != self.label);
+        let says = hint.clone().unwrap_or_else(|| self.label.clone());
+        let tooltip = Tooltip::with_keys(says, self.keys.as_deref(), *t);
+        let ring_outside = self.ring_outside;
         div()
             .id(self.id)
             .role(gpui::Role::Button)
             .aria_label(self.label)
-            .when_some(self.toggled, |d, on| {
+            .when_some(hint, |d, hint| d.aria_description(hint))
+            .when_some(self.look, |d, look| {
+                let on = look.is_on();
                 d.aria_toggled(if on { Toggled::True } else { Toggled::False })
             })
             .map(reachable)
@@ -91,18 +121,39 @@ impl IconButton {
             .justify_center()
             .rounded(px(t.radius.sm))
             .border_1()
-            .border_color(gpui::transparent_black())
+            .border_color(paint.edge.unwrap_or(gpui::transparent_black()))
             .group(GROUP)
-            .when(on, |d| d.bg(c.hover))
-            .hover(|s| s.bg(c.hover))
-            .focus_visible(|s| s.border_color(c.focus_ring))
+            .when_some(paint.fill, |d, fill| d.bg(fill))
+            .hover(|s| match look {
+                Look::Rest | Look::OnItsWay { .. } => s.bg(c.hover),
+                Look::Sending => s.opacity(0.9),
+                Look::CutOff => s.border_color(c.danger),
+                Look::Open => s,
+            })
+            .focus_visible(|s| match ring_outside {
+                true => s.shadow(ring(&c)),
+                false => s.border_color(c.focus_ring),
+            })
             .cursor_pointer()
             .tooltip(tooltip)
             .child(
-                icon(self.glyph, t.layout.icon, quiet)
-                    .group_hover(GROUP, move |s| s.text_color(hover)),
+                icon(self.glyph, t.layout.icon, ink)
+                    .group_hover(GROUP, move |s| s.text_color(pointed_at)),
             )
     }
+}
+
+/// A ring 2 px wide with a gap of 2 px, around what has it. Shadows without blur, drawn
+/// one over the other and under the button itself, so nothing moves when it comes.
+fn ring(c: &ThemeColors) -> Vec<BoxShadow> {
+    let around = |color, spread| BoxShadow {
+        color,
+        offset: gpui::point(px(0.0), px(0.0)),
+        blur_radius: px(0.0),
+        spread_radius: px(spread),
+        inset: false,
+    };
+    vec![around(c.focus_ring, 4.0), around(c.panel, 2.0)]
 }
 
 /// A quiet icon button named `label`.
@@ -142,7 +193,14 @@ mod tests {
                 .child(
                     IconButton::new("details", Icon::Members, "Details panel")
                         .shortcut("mod-i")
-                        .toggled(true)
+                        .look(Look::Open)
+                        .build(&t),
+                )
+                .child(
+                    IconButton::new("camera", Icon::Camera, "Camera")
+                        .hint("Turn on camera")
+                        .look(Look::Rest)
+                        .ring_outside()
                         .build(&t),
                 )
         }
@@ -154,10 +212,13 @@ mod tests {
         let tree = a11y_tree::tree(cx);
         let pins = tree.labelled("Pinned messages");
         assert_eq!(pins.role, "Button");
-        assert_eq!(pins.toggled, None);
+        assert_eq!((pins.toggled.as_deref(), &pins.description), (None, &None));
         assert_eq!(
             tree.labelled("Details panel").toggled.as_deref(),
             Some("True")
         );
+        let camera = tree.labelled("Camera");
+        assert_eq!(camera.toggled.as_deref(), Some("False"));
+        assert_eq!(camera.description.as_deref(), Some("Turn on camera"));
     }
 }

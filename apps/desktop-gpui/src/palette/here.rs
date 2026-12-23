@@ -54,7 +54,7 @@ impl Here {
             &client.screen_share(),
             &client.share_support().picking,
         );
-        let sharing = matches!(share, Some((ShareAction::Stop, _)));
+        let sharing = share == Some(ShareAction::Stop);
         Here {
             in_voice: client.my_voice_channel().is_some(),
             may_share: share.is_some() && !sharing,

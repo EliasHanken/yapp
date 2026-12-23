@@ -23,6 +23,7 @@ mod avatar;
 mod bench;
 mod blocking;
 mod bridge;
+mod call_button;
 mod call_controls;
 mod call_details;
 mod calls;

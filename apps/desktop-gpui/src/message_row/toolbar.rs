@@ -19,6 +19,7 @@ use crate::icons::Icon;
 use crate::shell::Shell;
 use crate::theme::Theme;
 use crate::ui::icon_button::IconButton;
+use crate::ui::look::Look;
 use crate::ui::menu::{self, Menu, MenuEvent, MenuItem};
 
 actions!(
@@ -333,7 +334,7 @@ impl Shell {
             .flex_none()
             .child(
                 IconButton::new(("msg-more", local_id as u64 as usize), Icon::More, "More")
-                    .toggled(open)
+                    .look(Look::open(open))
                     .build(&t)
                     .debug_selector(|| "More".to_owned())
                     .on_click(cx.listener(move |this, _, window, cx| {

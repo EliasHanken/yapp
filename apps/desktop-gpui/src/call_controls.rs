@@ -1,23 +1,25 @@
 //! Your call's controls (#169): mute and deafen with their shortcuts (⌘⇧M, ⌘⇧D, or
 //! Ctrl elsewhere), share, a terminal (`terminal_start.rs`), camera (`camera_view.rs`), fold
-//! and Leave, as a dock under the stage. The same toggles serve the voice bar, the ⌘J
-//! palette and the keys, so they all do the same thing.
+//! and Leave, as a dock under the stage. What each says is `call_button.rs`'s. The same
+//! toggles serve the voice bar, the ⌘J palette and the keys, so they all do the same thing.
 
 use gpui::{
-    AnyElement, Context, Div, Hsla, InteractiveElement as _, IntoElement as _, ParentElement as _,
-    Role, Stateful, StatefulInteractiveElement as _, Styled as _, actions, div,
+    AnyElement, Context, Div, InteractiveElement as _, IntoElement as _, ParentElement as _, Role,
+    Stateful, StatefulInteractiveElement as _, Styled as _, actions, div,
     prelude::FluentBuilder as _, px,
 };
 use yapp_client_core::call::CallState;
 use yapp_domain::ChannelId;
 
+use crate::call_button;
 use crate::icons::Icon;
-use crate::share::{ShareAction, share_button};
+use crate::share::share_button;
 use crate::shell::Shell;
 use crate::stage::{StageMode, join_label};
 use crate::theme::Theme;
 use crate::ui::button::{danger_button, primary_button};
 use crate::ui::icon_button::IconButton;
+use crate::voice::microphone_line;
 
 actions!(
     yapp_call,
@@ -29,31 +31,17 @@ actions!(
     ]
 );
 
-/// The microphone control while `muted`: its icon and its words. The words stay
-/// "Mute" either way; whether it's on is said as pressed.
-pub fn mic_control(muted: bool) -> (Icon, &'static str) {
-    match muted {
-        true => (Icon::Muted, "Mute"),
-        false => (Icon::Mic, "Mute"),
-    }
-}
-
-/// The deafen control while `deaf`, likewise.
-pub fn ears_control(deaf: bool) -> (Icon, &'static str) {
-    match deaf {
-        true => (Icon::Deafen, "Deafen"),
-        false => (Icon::Listening, "Deafen"),
-    }
-}
-
 impl Shell {
-    /// Mute or unmute, if you're in voice.
+    /// Mute or unmute, if you're in voice; deafened, hear and be heard again.
     pub(crate) fn toggle_microphone(&mut self, cx: &mut Context<Self>) {
         let Some(call) = self.client.my_voice_channel() else {
             return;
         };
         let client = self.client.clone();
-        let mute = !client.voice_choice().self_mute;
+        // Deafened, nobody hears you either: a press then gives you both back, and doesn't
+        // change a mute you can't see.
+        let choice = client.voice_choice();
+        let mute = !(choice.self_mute || choice.self_deaf);
         if !mute && let Some(held) = client.microphone_held_back() {
             let line = match crate::voice_host::held_back(held) {
                 Some((why, how_long)) => format!("{why}. {how_long}"),
@@ -66,7 +54,13 @@ impl Shell {
         if let Some(later) = self.unmuted_for_later().filter(|_| !mute) {
             self.show_toast(later, None, cx);
         }
-        self.voice_job(async move { client.set_self_mute(mute).await }, cx)
+        let job = async move {
+            match choice.self_deaf {
+                true => client.unmute_and_undeafen().await,
+                false => client.set_self_mute(mute).await,
+            }
+        };
+        self.voice_job(job, cx)
     }
 
     /// Deafen or undeafen, if you're in voice.
@@ -86,39 +80,36 @@ impl Shell {
         self.voice_job(async move { client.leave_voice().await }, cx)
     }
 
+    /// What keeps you unheard in the call on this device besides your own mute, in words.
+    fn unheard_because(&self) -> Option<String> {
+        self.client.voice_here()?;
+        if let Some(held) = self.client.microphone_held_back() {
+            return Some(match crate::voice_host::held_back(held) {
+                Some((why, how_long)) => format!("{why}. {how_long}"),
+                None => "You can't speak here yet".to_owned(),
+            });
+        }
+        let microphone = self.client.microphone_state();
+        let line = microphone_line(true, self.client.call_state(), microphone)?;
+        Some(line.detail.unwrap_or(line.heading))
+    }
+
     /// The mute and deafen buttons, with their shortcuts, for the dock and the voice bar
-    /// (`place` keeps their ids apart); one that's off takes `off_tint`, if there is one.
+    /// (`place` keeps their ids apart).
     pub(crate) fn render_mic_and_ears(
         &self,
         place: &'static str,
-        off_tint: Option<Hsla>,
         cx: &mut Context<Self>,
     ) -> [Stateful<Div>; 2] {
         let t = self.theme;
-        let tinted = |button: IconButton, off: bool| match off_tint.filter(|_| off) {
-            Some(color) => button.tint(color),
-            None => button,
-        };
         let choice = self.client.voice_choice();
-        let (mic, mic_label) = mic_control(choice.self_mute);
-        let (ears, ears_label) = ears_control(choice.self_deaf);
         [
-            tinted(
-                IconButton::new((place, 0usize), mic, mic_label),
-                choice.self_mute,
-            )
-            .shortcut(crate::keys::MUTE.shown())
-            .toggled(choice.self_mute)
-            .build(&t)
-            .on_click(cx.listener(|this, _, _, cx| this.toggle_microphone(cx))),
-            tinted(
-                IconButton::new((place, 1usize), ears, ears_label),
-                choice.self_deaf,
-            )
-            .shortcut(crate::keys::DEAFEN.shown())
-            .toggled(choice.self_deaf)
-            .build(&t)
-            .on_click(cx.listener(|this, _, _, cx| this.toggle_deafen(cx))),
+            call_button::microphone(choice, self.unheard_because())
+                .build((place, 0usize), Some(crate::keys::MUTE.shown()), &t)
+                .on_click(cx.listener(|this, _, _, cx| this.toggle_microphone(cx))),
+            call_button::headphones(choice.self_deaf)
+                .build((place, 1usize), Some(crate::keys::DEAFEN.shown()), &t)
+                .on_click(cx.listener(|this, _, _, cx| this.toggle_deafen(cx))),
         ]
     }
 
@@ -128,22 +119,17 @@ impl Shell {
         id: &'static str,
         cx: &mut Context<Self>,
     ) -> Option<Stateful<Div>> {
-        let (action, label) = share_button(
+        let share = self.client.screen_share();
+        let action = share_button(
             self.client.call_state() == CallState::Connected,
-            &self.client.screen_share(),
+            &share,
             &self.client.share_support().picking,
         )?;
-        let (glyph, on) = match action {
-            ShareAction::Stop => (Icon::StopSharing, true),
-            _ => (Icon::Share, false),
-        };
+        let button = call_button::screen(&share).build(id, None, &self.theme);
         Some(
-            IconButton::new(id, glyph, label)
-                .toggled(on)
-                .build(&self.theme)
-                .on_click(
-                    cx.listener(move |this, _, window, cx| this.press_share(action, window, cx)),
-                ),
+            button.on_click(
+                cx.listener(move |this, _, window, cx| this.press_share(action, window, cx)),
+            ),
         )
     }
 
@@ -190,7 +176,7 @@ impl Shell {
                         .border_1()
                         .border_color(c.line)
                         .bg(c.panel)
-                        .children(self.render_mic_and_ears("stage-voice", None, cx))
+                        .children(self.render_mic_and_ears("stage-voice", cx))
                         .children(share)
                         .children(self.render_terminal_button(cx))
                         .children(self.render_camera_button(cx))
@@ -223,14 +209,4 @@ impl Shell {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn the_controls_keep_their_words_and_change_their_icon() {
-        assert_eq!(mic_control(false), (Icon::Mic, "Mute"));
-        assert_eq!(mic_control(true), (Icon::Muted, "Mute"));
-        assert_eq!(ears_control(false), (Icon::Listening, "Deafen"));
-        assert_eq!(ears_control(true), (Icon::Deafen, "Deafen"));
-    }
-}
+mod shell_tests;

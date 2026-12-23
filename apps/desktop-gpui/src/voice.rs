@@ -612,12 +612,10 @@ impl Shell {
                 here.then(|| self.render_call_rules_note(channel, cx))
                     .flatten(),
             );
-        let controls = (self
-            .render_mic_and_ears("voice-bar", Some(c.danger), cx)
-            .into_iter())
-        .chain(self.render_voice_bar_camera(cx))
-        .chain(self.render_share("voice-bar-share", cx))
-        .map(|button| button.w_auto().flex_1());
+        let controls = (self.render_mic_and_ears("voice-bar", cx).into_iter())
+            .chain(self.render_voice_bar_camera(cx))
+            .chain(self.render_share("voice-bar-share", cx))
+            .map(|button| button.w_auto().flex_1());
         let controls: Vec<_> = controls.collect();
         Some(
             div()
@@ -672,8 +670,10 @@ impl Shell {
                     .pb(px(8.0))
                     .rounded(px(t.radius.sm))
                     .cursor_pointer()
-                    .when(open, |d| d.bg(c.hover))
-                    .hover(|st| st.bg(c.hover))
+                    .map(|d| match open {
+                        true => d.bg(c.accent_pill),
+                        false => d.hover(|st| st.bg(c.hover)),
+                    })
                     .focus_visible(|st| st.bg(c.hover))
                     .on_click(cx.listener(|this, click, _, cx| {
                         this.call_details.clicked(popover::pressed_at(click));

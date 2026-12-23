@@ -35,6 +35,7 @@ pub mod grid;
 pub mod icon_button;
 pub mod keycap;
 pub mod load_failed;
+pub mod look;
 pub mod menu;
 pub mod pill;
 pub mod problem;
