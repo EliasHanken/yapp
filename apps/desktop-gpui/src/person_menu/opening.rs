@@ -13,6 +13,7 @@ use yapp_protocol::http::UserDto;
 
 use super::{
     PersonAction, card_more_actions, everyday_actions, mention_text, person_menu, with_call,
+    with_channel,
 };
 use crate::person_volume::volume_actions;
 use crate::profile_card::Opener;
@@ -130,6 +131,7 @@ impl Shell {
         if let Some(workspace) = self.where_level_counts(user) {
             self.look_again_at(workspace, user, cx);
         }
+        self.look_who_is_kept_out(cx);
     }
 
     /// The workspace where how high `user` stands decides what their menu offers: that of
@@ -197,6 +199,16 @@ impl Shell {
             PersonAction::KeepOut => {
                 if let Some((channel, name)) = self.keeps_out_of(user.id, place) {
                     self.ask_to_keep_out(user, channel, name, window, cx);
+                }
+            }
+            PersonAction::LetBackIn => {
+                if let Some((channel, name, term)) = self.kept_out_of(user.id, place) {
+                    self.let_back_into(user, channel, name, term, cx);
+                }
+            }
+            PersonAction::KeepOutFor => {
+                if let Some((channel, name, term)) = self.kept_out_of(user.id, place) {
+                    self.ask_how_long(user, channel, name, term, window, cx);
                 }
             }
             PersonAction::MuteForMe(mute) => {
@@ -325,7 +337,10 @@ impl Shell {
         let guest = self.guest(user.id);
         actions.extend(guest.iter().flat_map(voice_actions));
         let keeps_out = self.keeps_out_of(user.id, target.place);
-        actions.extend(keeps_out.is_some().then_some(PersonAction::KeepOut));
+        if keeps_out.is_some() {
+            let kept_out = self.kept_out_of(user.id, target.place).is_some();
+            actions = with_channel(actions, kept_out);
+        }
         let here = keeps_out.as_ref().map(|(_, name)| name.as_str());
         let name = crate::blocking::shown_name(user);
         let menu = match (target.page, guest) {

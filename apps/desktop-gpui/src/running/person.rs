@@ -5,12 +5,13 @@
 //! to the shell, which asks before Remove friend.
 
 use gpui::{AnyElement, ClickEvent, ClipboardItem, Context, MouseDownEvent, Window};
-use yapp_domain::UserId;
+use yapp_domain::{ChannelId, Power, UserId};
 use yapp_protocol::http::MemberDto;
 
 use super::{RunEvent, RunPanel};
 use crate::errors;
-use crate::person_menu::{PersonAction, person_actions, person_menu, with_roles};
+use crate::keeping_out::known::Term;
+use crate::person_menu::{PersonAction, person_actions, person_menu, with_channel, with_roles};
 use crate::person_roles::offers_roles;
 use crate::report_sheet::ReportSubject;
 use crate::ui::menu::MenuEvent;
@@ -27,6 +28,7 @@ impl RunPanel {
     ) {
         self.person_menu
             .button_clicked(member.clone(), click, window, cx);
+        self.load_kept_out(cx);
         cx.notify();
     }
 
@@ -40,6 +42,7 @@ impl RunPanel {
     ) {
         self.person_menu
             .right_clicked(member.clone(), press, window, cx);
+        self.load_kept_out(cx);
         cx.notify();
     }
 
@@ -51,6 +54,7 @@ impl RunPanel {
         cx: &mut Context<Self>,
     ) {
         self.person_menu.keyed(member.clone(), window, cx);
+        self.load_kept_out(cx);
         cx.notify();
     }
 
@@ -84,9 +88,19 @@ impl RunPanel {
             PersonAction::TimeOut => self.start_time_out(user, cx),
             PersonAction::Remove => self.remove(&user, cx),
             PersonAction::Ban => self.ban(&user, cx),
+            PersonAction::LetBackIn => {
+                if let Some((here, term)) = self.kept_out_here(user.id) {
+                    cx.emit(RunEvent::LetBackIn(user, here, term));
+                }
+            }
+            PersonAction::KeepOutFor => {
+                if let Some((here, term)) = self.kept_out_here(user.id) {
+                    cx.emit(RunEvent::KeepOutFor(user, here, term));
+                }
+            }
             // Not offered in the panel: its rows have no profile card or composer.
             // How you hear them, and hosting voice, are in the voice lists and the call; someone
-            // is kept out of a channel from the channel.
+            // is kept out of a channel from the channel, though they're let back in here too.
             PersonAction::ViewProfile
             | PersonAction::Call
             | PersonAction::Mention
@@ -95,6 +109,34 @@ impl RunPanel {
             | PersonAction::Voice(_)
             | PersonAction::KeepOut => {}
         }
+    }
+
+    /// The channel behind the page, if `user` is kept out of it now, and what does.
+    fn kept_out_here(&self, user: UserId) -> Option<((ChannelId, String), Term)> {
+        let here = self.target.open_channel.clone()?;
+        let term = self.kept_out.term(here.0, user)?;
+        Some((here, term))
+    }
+
+    /// Ask who is kept out of the channel behind the page: again as each menu opens, since
+    /// nobody is told when it changes.
+    pub(super) fn load_kept_out(&mut self, cx: &mut Context<Self>) {
+        let Some((channel, _)) = self.target.open_channel else {
+            return;
+        };
+        let number = self.kept_out.ask(channel);
+        let client = self.client.clone();
+        let job = (self.rt).spawn(async move { client.channel_bans(channel).await });
+        self._tasks.push(cx.spawn(async move |this, cx| {
+            let Ok(Ok(bans)) = job.await else {
+                return;
+            };
+            let _ = this.update(cx, |this, cx| {
+                if this.kept_out.arrived(number, bans) {
+                    cx.notify();
+                }
+            });
+        }));
     }
 
     /// Open (or start) the one-to-one conversation with `user`; the shell shows it.
@@ -139,8 +181,15 @@ impl RunPanel {
             true => with_roles(actions),
             false => actions,
         };
+        let may = (self.target.standing).may_on(Power::BanFromChannel, Some(member.stands_at()));
+        let here = self.kept_out_here(user).filter(|_| may && user != self.me);
+        let actions = match here {
+            Some(_) => with_channel(actions, true),
+            None => actions,
+        };
+        let here = here.as_ref().map(|((_, name), _)| name.as_str());
         self.person_menu.render(
-            person_menu(&member.user, &actions, None),
+            person_menu(&member.user, &actions, here),
             |this: &mut Self| &mut this.person_menu,
             |this, event, window, cx| this.person_chose(event, window, cx),
             &self.theme,

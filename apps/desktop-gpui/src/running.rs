@@ -30,6 +30,7 @@ use crate::dropdown::{Dropdown, DropdownOption, Picked};
 use crate::errors;
 use crate::form;
 use crate::icons::Icon;
+use crate::keeping_out::known::{KeptOutHere, Term};
 use crate::message_list::now_ms;
 use crate::paged::{self, Frame, Paged, SaveChanges, Shown, Tab as _, TabGroup};
 use crate::person_roles::{PersonRoles, lowered_line};
@@ -87,6 +88,9 @@ pub struct RunTarget {
     /// The channel the next invite link opens in, picked already ("Invite people" in a
     /// channel's menu); a public text channel.
     pub landing: Option<ChannelId>,
+    /// The channel open behind the page, as it's said, if you may keep people out of it:
+    /// someone kept out of it can be let back in from here.
+    pub open_channel: Option<(ChannelId, String)>,
     /// The page to begin on; People if it isn't yours to see.
     pub page: RunPage,
 }
@@ -113,6 +117,10 @@ pub enum RunEvent {
     EditChannel(ChannelId),
     /// Make a channel here.
     NewChannel(WorkspaceId),
+    /// Let them back into this channel. The term is what keeps them out of it now.
+    LetBackIn(UserDto, (ChannelId, String), Term),
+    /// Ask how long they're kept out of it from now on.
+    KeepOutFor(UserDto, (ChannelId, String), Term),
 }
 
 impl EventEmitter<RunEvent> for RunPanel {}
@@ -177,6 +185,8 @@ pub struct RunPanel {
     images: ProfileImages,
     /// Which of the bots are YAPP's own.
     apps: WorkspaceApps,
+    /// Who is kept out of the channel behind the page.
+    kept_out: KeptOutHere,
     /// The person menu (#144): whose it is, where it opened, its highlight and keys.
     person_menu: crate::ui::menu::ContextMenu<MemberDto>,
     _tasks: Vec<Task<()>>,
@@ -271,6 +281,7 @@ impl RunPanel {
             error: None,
             images: ProfileImages::default(),
             apps: WorkspaceApps::default(),
+            kept_out: KeptOutHere::default(),
             person_menu: crate::ui::menu::ContextMenu::new(cx),
             _tasks: Vec::new(),
         };
@@ -441,6 +452,7 @@ impl RunPanel {
         }));
         self.load_moderation(cx);
         self.load_peace(cx);
+        self.load_kept_out(cx);
     }
 
     fn people_arrived(

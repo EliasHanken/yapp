@@ -4,12 +4,13 @@
 use gpui::TestAppContext;
 use time::OffsetDateTime;
 use yapp_domain::{ChannelId, ChannelKind, Level, Role, Switch, UserId};
-use yapp_protocol::channel_bans::KeptOutDto;
+use yapp_protocol::channel_bans::{ChannelBanDto, KeptOutDto};
 use yapp_protocol::http::{ListWorkspacesResponse, UserDto};
 use yapp_protocol::roles::StandingDto;
 
 use super::*;
 use crate::a11y_tree;
+use crate::form::testing::run_jobs_until;
 use crate::rooms::shell_tests::{Opened, channel, two_workspaces, without_the_last};
 
 const TOLD: &str = "A moderator is keeping you out of #plans";
@@ -193,4 +194,97 @@ fn the_dialog_says_what_it_does_and_works_by_keyboard(cx: &mut TestAppContext) {
     o.cx.simulate_keystrokes("escape");
     let open = (o.cx).update(|_, cx| shell.read(cx).has_modal());
     assert!(!open);
+}
+
+/// Someone kept out of the open channel is let back in from their menu, and the dialog
+/// about how long begins with what holds now.
+#[gpui::test]
+fn the_menu_of_someone_kept_out_lets_them_back_in(cx: &mut TestAppContext) {
+    let (mut o, list) = in_plans(cx);
+    let plans = list.workspaces[1].channels[1].id;
+    let bob = above_bob(&mut o, &list, Role::Moderator, true);
+    let shell = o.shell.clone();
+    let menu = |o: &mut Opened<'_>, bans: Vec<ChannelBanDto>| -> Vec<String> {
+        (o.cx).update(|window, cx| {
+            shell.update(cx, |s, cx| {
+                let before = s.kept_out_here.ask(plans);
+                s.open_card_more(bob.clone(), Default::default(), window, cx);
+                let number = s.kept_out_here.ask(plans);
+                assert_eq!(number, before + 2, "the menu asked as it opened");
+                s.kept_out_here.arrived(number, bans);
+                // Only how high they stood was known: nothing was asked for here.
+                let levels = &[(bob.id, Level::Member)];
+                s.member_roles
+                    .arrived_for_tests(list.workspaces[1].id, levels);
+                cx.notify();
+            })
+        });
+        o.cx.run_until_parked();
+        let tree = a11y_tree::tree(o.cx);
+        let items = tree.with_role("MenuItem").into_iter();
+        items.filter_map(|n| n.label.clone()).collect()
+    };
+    let has = |items: &[String], label: &str| items.iter().any(|i| i == label);
+    let items = menu(&mut o, Vec::new());
+    assert!(has(&items, "Keep out of #plans…"), "{items:?}");
+    assert!(!has(&items, "Let back into #plans"));
+    let soon = OffsetDateTime::now_utc() + time::Duration::days(1);
+    let items = menu(&mut o, vec![known::tests::a_ban(&bob, Some(soon))]);
+    assert!(has(&items, "Let back into #plans") && has(&items, "Change how long…"));
+    assert!(!has(&items, "Keep out of #plans…"), "{items:?}");
+
+    (o.cx).update(|window, cx| {
+        shell.update(cx, |s, cx| {
+            let (channel, name, term) = s.kept_out_of(bob.id, MenuPlace::Window).unwrap();
+            s.ask_how_long(bob.clone(), channel, name, term, window, cx)
+        })
+    });
+    o.cx.run_until_parked();
+    let tree = a11y_tree::tree(o.cx);
+    let dialog = tree.one("Dialog").label.clone();
+    assert_eq!(
+        dialog.as_deref(),
+        Some("How long Bob is kept out of #plans")
+    );
+    assert_eq!(tree.labelled("Change").role, "Button");
+    assert!(o.says("Now it's until tomorrow "));
+}
+
+/// Nothing connects here, so it fails, and says they're still kept out: no Undo of what
+/// didn't happen.
+#[gpui::test]
+fn letting_back_in_that_fails_says_so(cx: &mut TestAppContext) {
+    let (mut o, list) = in_plans(cx);
+    let plans = list.workspaces[1].channels[1].id;
+    let them = above_bob(&mut o, &list, Role::Moderator, true);
+    let shell = o.shell.clone();
+    let term = Term {
+        until: None,
+        reason: String::new(),
+    };
+    let given = term.clone();
+    (o.cx).update(|_, cx| {
+        shell.update(cx, |s, cx| {
+            s.let_back_into(them, plans, "#plans".into(), given, cx)
+        })
+    });
+    let waiting = shell.clone();
+    run_jobs_until(&o.rt, o.cx, |cx| {
+        cx.update(|_, cx| waiting.read(cx).toasts.showing().is_some())
+    });
+    let said = o.toast();
+    assert!(said.starts_with("Bob is still kept out: "), "{said}");
+    assert!(!a11y_tree::tree(o.cx).has("Button", "Undo"));
+
+    // Had it worked, Undo would keep them out as before.
+    let whom = Whom {
+        user: bob(),
+        channel: plans,
+        place: "#plans".into(),
+        before: Some(term),
+    };
+    (o.cx).update(|_, cx| shell.update(cx, |s, cx| s.say_let_back_in(whom, cx)));
+    o.cx.run_until_parked();
+    assert_eq!(o.toast(), "Bob can read #plans again");
+    assert!(a11y_tree::tree(o.cx).has("Button", "Undo"));
 }

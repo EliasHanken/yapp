@@ -16,6 +16,7 @@ fn offers_the_voice_switch(cx: &mut TestAppContext, role: Role, server_has: bool
         workspace_name: "Gamers".into(),
         standing: Standing::before_roles(role),
         private_channel: None,
+        open_channel: None,
         landing: None,
         page: RunPage::Channels,
     };
@@ -62,6 +63,7 @@ fn tab_walks_the_page_and_wraps_inside_it(cx: &mut TestAppContext) {
         workspace_name: "Gamers".into(),
         standing: Standing::before_roles(Role::Member),
         private_channel: None,
+        open_channel: None,
         landing: None,
         page: crate::running::RunPage::People,
     };

@@ -117,6 +117,7 @@ pub(crate) mod tests {
             workspace_name: "Gamers".into(),
             standing: Standing::before_roles(Role::Member),
             private_channel: None,
+            open_channel: None,
             landing: None,
             page: crate::running::RunPage::People,
         };

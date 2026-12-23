@@ -23,7 +23,7 @@ const ENDED: &str = "The room ended, and its messages were deleted";
 pub(crate) struct Opened<'a> {
     pub(crate) shell: Entity<Shell>,
     pub(crate) cx: &'a mut VisualTestContext,
-    rt: tokio::runtime::Runtime,
+    pub(crate) rt: tokio::runtime::Runtime,
     dir: tempfile::TempDir,
 }
 

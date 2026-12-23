@@ -46,6 +46,7 @@ fn page_on(cx: &mut TestAppContext, me: Standing, first: RunPage, has_all: bool)
         workspace_name: "Gamers".into(),
         standing: me,
         private_channel: None,
+        open_channel: None,
         landing: None,
         page: first,
     };
@@ -475,4 +476,45 @@ fn someone_is_found_by_name_and_by_role(cx: &mut TestAppContext) {
     names[1].1 = Role::Member;
     set(&mut p, people(&names));
     assert_eq!(shown(&mut p), ["Kim", "Kai"]);
+}
+
+/// Someone kept out of the channel behind the page: only those who could have kept them
+/// out are offered to let them back in.
+#[gpui::test]
+fn someone_kept_out_of_the_open_channel_is_let_back_in_from_their_row(cx: &mut TestAppContext) {
+    use crate::keeping_out::known::tests::a_ban;
+    let bob = member(Role::Member);
+    for (switches, offered) in [
+        (&[Switch::KeepOut][..], true),
+        (&[Switch::TimeOut][..], false),
+    ] {
+        let p = page(cx, only(switches), RunPage::People);
+        let (general, them) = (ChannelId::new(), bob.clone());
+        p.view.update(p.cx, |p, cx| {
+            p._tasks.clear();
+            p.target.open_channel = Some((general, "#general".into()));
+            p.members = Remote::Loaded(vec![them.clone()]);
+            cx.notify();
+        });
+        p.cx.run_until_parked();
+        p.cx.update(|window, cx| {
+            p.view.update(cx, |p, cx| {
+                let before = p.kept_out.ask(general);
+                p.person_keyed(&them, window, cx);
+                let number = p.kept_out.ask(general);
+                assert_eq!(number, before + 2, "the menu asked as it opened");
+                p.kept_out.arrived(number, vec![a_ban(&them.user, None)]);
+                cx.notify();
+            })
+        });
+        p.cx.run_until_parked();
+        let tree = a11y_tree::tree(p.cx);
+        for label in ["Let back into #general", "Change how long…"] {
+            assert_eq!(
+                tree.has("MenuItem", label),
+                offered,
+                "{label}: {switches:?}"
+            );
+        }
+    }
 }

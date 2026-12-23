@@ -690,6 +690,7 @@ mod tests {
             workspace_name: "Gamers".into(),
             standing: Standing::built_in(Role::Moderator),
             private_channel: None,
+            open_channel: None,
             landing: None,
             page: crate::running::RunPage::Held,
         };

@@ -658,6 +658,12 @@ moderator the name of a room they can't see. Moving yourself is a join and isn't
   Official apps have no such holder.
 - Anyone with the power lifts it, on someone below them: a moderator may also lift what an
   admin set. The log says who did.
+- The menu of someone who is kept out of the open channel has "Let back into #general" and
+  "Change how long…" where "Keep out of #general…" would be: on their name, on their card,
+  and on their row on the People page. Undo keeps them out again for what was left, for the
+  same reason, but in the name of who pressed it. Nobody is told when someone else is kept
+  out, so a menu asks as it opens, and for a moment may still offer to keep them out (which
+  then only replaces how long). Look again if an event for moderators is ever added.
 - Someone kept out doesn't find it in the moderation log, then or later, and reads nothing
   there of that channel meanwhile; nor do they see reports from it.
 - With custom roles it's a switch of its own, `keep_out`, which moderators have until the

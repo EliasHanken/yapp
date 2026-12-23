@@ -228,6 +228,7 @@ mod tests {
             workspace_name: "Gamers".into(),
             standing: Standing::new(Role::Member, Switches::NONE, adds),
             private_channel: None,
+            open_channel: None,
             landing: None,
             page: crate::running::RunPage::Emoji,
         };

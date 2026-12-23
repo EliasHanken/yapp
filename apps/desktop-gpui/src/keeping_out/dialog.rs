@@ -1,4 +1,5 @@
-//! "Keep Bob out of #general": how long, why, and what it does and doesn't do.
+//! "Keep Bob out of #general": how long, why, and what it does and doesn't do; or, for
+//! someone kept out already, how long from now on.
 
 use gpui::{
     App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable, FontWeight,
@@ -8,7 +9,7 @@ use gpui::{
 };
 use yapp_client_core::ClientHandle;
 
-use super::{FOR, Whom};
+use super::{FOR, Whom, when};
 use crate::blocking::shown_name;
 use crate::errors;
 use crate::form;
@@ -54,7 +55,14 @@ impl KeepOutDialog {
         cx: &mut Context<Self>,
     ) -> Self {
         let colors = input_colors(&theme);
-        let reason = cx.new(|cx| TextInput::new("Optional", colors, cx));
+        let before = whom.before.clone();
+        let reason = cx.new(|cx| {
+            let mut field = TextInput::new("Optional", colors, cx);
+            if let Some(term) = &before {
+                field.set_text(&term.reason, cx);
+            }
+            field
+        });
         let subs = vec![
             cx.subscribe(&reason, |this, _, _: &Submit, cx| this.submit(cx)),
             cx.subscribe(&reason, |_, _, _: &Cancel, cx| {
@@ -71,7 +79,11 @@ impl KeepOutDialog {
             rt,
             client,
             whom,
-            picked: 0,
+            // One without an end keeps none unless you pick one.
+            picked: match before.is_some_and(|term| term.until.is_none()) {
+                true => FOR.len() - 1,
+                false => 0,
+            },
             reason,
             error: None,
             busy: false,
@@ -121,7 +133,23 @@ impl Render for KeepOutDialog {
         let t = self.theme;
         let c = t.colors;
         let name = shown_name(&self.whom.user).to_owned();
-        let title: SharedString = format!("Keep {name} out of {}", self.whom.place).into();
+        let place = &self.whom.place;
+        let title: SharedString = match &self.whom.before {
+            Some(_) => format!("How long {name} is kept out of {place}").into(),
+            None => format!("Keep {name} out of {place}").into(),
+        };
+        let what_it_does: SharedString = match &self.whom.before {
+            Some(term) => {
+                let now = match term.until {
+                    Some(until) => format!("until {}", when(until)),
+                    None => "until someone lets them back in".to_owned(),
+                };
+                format!("Now it's {now}. What you choose here counts from this moment.").into()
+            }
+            None => "The channel goes from their list, and a call there ends for them. What they \
+                     wrote stays, and they keep whatever they've already seen or saved."
+                .into(),
+        };
         let picked = self.picked;
         let lengths = segmented("keep-out-for", "How long", &t)
             .flex_wrap()
@@ -134,10 +162,11 @@ impl Render for KeepOutDialog {
                     },
                 ))
             }));
-        let button = if self.busy {
-            "Keeping them out…"
-        } else {
-            "Keep them out"
+        let button = match (self.whom.before.is_some(), self.busy) {
+            (false, false) => "Keep them out",
+            (false, true) => "Keeping them out…",
+            (true, false) => "Change",
+            (true, true) => "Changing…",
         };
         form::trap_focus(div().id("keep-out"), &self.focus)
             .role(Role::Dialog)
@@ -160,10 +189,13 @@ impl Render for KeepOutDialog {
                     .on_click(cx.listener(|_, _, _, cx| cx.emit(KeepOutEvent::Dismiss))),
                 &t,
             ))
-            .child(div().child(
-                "The channel goes from their list, and a call there ends for them. What they \
-                 wrote stays, and they keep whatever they've already seen or saved.",
-            ))
+            .child(
+                div()
+                    .id("keep-out-does")
+                    .role(Role::Status)
+                    .aria_label(what_it_does.clone())
+                    .child(what_it_does),
+            )
             .child(
                 div()
                     .flex()

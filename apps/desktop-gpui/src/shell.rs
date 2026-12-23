@@ -360,6 +360,8 @@ pub struct Shell {
     pub(crate) details_joins: HashMap<ChannelId, crate::ui::steady::Steady>,
     /// The open channel's workspace's roles, for deleting others' messages.
     pub(crate) member_roles: crate::member_roles::MemberRoles,
+    /// Who is kept out of the open channel, for the menus of people there.
+    pub(crate) kept_out_here: crate::keeping_out::known::KeptOutHere,
     /// Who the private voice rooms are for.
     pub(crate) room_members: crate::voice_host::RoomMembers,
     /// Someone being dragged to another voice room.
@@ -716,6 +718,7 @@ impl Shell {
             going_on: Default::default(),
             details_joins: HashMap::new(),
             member_roles: Default::default(),
+            kept_out_here: Default::default(),
             room_members: Default::default(),
             person_dragging: None,
             moved: Default::default(),
@@ -1972,6 +1975,10 @@ impl Shell {
             workspace: w.id,
             workspace_name: w.name.clone(),
             standing: w.standing,
+            open_channel: (self.channel)
+                .filter(|open| w.channels.iter().any(|c| c.id == *open))
+                .filter(|open| self.sees_kept_out(*open))
+                .and_then(|open| Some((open, self.channel_in_words(open)?))),
             private_channel,
             landing,
             page,
@@ -2014,6 +2021,18 @@ impl Shell {
                 self.open_channel_editor_for(*channel, false, window, cx)
             }
             RunEvent::NewChannel(workspace) => self.new_channel_in(*workspace, window, cx),
+            // Undo is on the toast, which the page would cover.
+            RunEvent::LetBackIn(user, (channel, place), term) => {
+                self.let_back_into(user.clone(), *channel, place.clone(), term.clone(), cx)
+            }
+            RunEvent::KeepOutFor(user, (channel, place), term) => self.ask_how_long(
+                user.clone(),
+                *channel,
+                place.clone(),
+                term.clone(),
+                window,
+                cx,
+            ),
             RunEvent::Confirm(_)
             | RunEvent::TryOut(_)
             | RunEvent::AppsChanged
