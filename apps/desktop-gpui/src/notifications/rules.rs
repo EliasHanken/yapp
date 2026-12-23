@@ -532,7 +532,7 @@ mod tests {
                 tag,
                 title: "Bob".into(),
                 body: "hi".into(),
-                joins: false,
+                joins: None,
             })]
         };
         let ring = RingId {
