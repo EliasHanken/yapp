@@ -32,6 +32,7 @@ use crate::ui::focus::reachable;
 use crate::ui::load_failed::{load_failed, retry_button};
 use crate::ui::save_bar::{SaveBarIds, save_bar};
 use crate::ui::switch::switch_row;
+use crate::voice::{channel_icon, needs_lock};
 
 const TILE: f32 = 28.0;
 const BIG_TILE: f32 = 44.0;
@@ -611,7 +612,10 @@ impl RolesPage {
             return None;
         }
         let rows: Vec<_> = (channels.into_iter())
-            .map(|(name, gets)| {
+            .map(|(channel, gets)| {
+                let name = &channel.name;
+                let lock =
+                    needs_lock(channel).then(|| icon(Icon::PrivateChannel, 12.0, t.colors.muted));
                 div()
                     .id(SharedString::from(format!("role-channel-{name}")))
                     .role(Role::ListItem)
@@ -619,8 +623,9 @@ impl RolesPage {
                     .flex()
                     .items_center()
                     .gap(Theme::space(2))
-                    .child(icon(Icon::Channel, 14.0, t.colors.muted))
-                    .child(div().min_w_0().truncate().child(name.to_owned()))
+                    .child(icon(channel_icon(channel), 14.0, t.colors.muted))
+                    .child(div().min_w_0().truncate().child(name.clone()))
+                    .children(lock)
                     .child(helper_text(gets, &t))
             })
             .collect();

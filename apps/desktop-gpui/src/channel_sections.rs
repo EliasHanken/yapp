@@ -142,6 +142,9 @@ impl ChannelList {
     }
 }
 
+/// What the temporary rooms are called among sections.
+const ROOMS: &str = "Temporary rooms";
+
 /// One part of the list.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Group {
@@ -218,7 +221,7 @@ struct Listing<'a> {
 /// if there are none.
 fn arrange(l: &Listing<'_>) -> Vec<Block> {
     let mut loose = Block::new(Group::Loose, "", false);
-    let mut rooms = Block::new(Group::Rooms, "Temporary rooms", false);
+    let mut rooms = Block::new(Group::Rooms, ROOMS, false);
     let mut quiet = Block::new(Group::Quiet, "Quiet", !l.quiet_open);
     let mut sections: Vec<Block> = (l.sections.iter())
         .map(|(s, folded)| Block::new(Group::Section(s.id), &s.name, *folded))

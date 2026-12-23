@@ -6,8 +6,8 @@
 //!   only by someone who does ([`reach`]), so running a workspace is still no way in;
 //! - whoever closes a channel stays in it, and nobody changes it so that they no longer see
 //!   it themselves, or so that someone above them doesn't;
-//! - a channel opens to everyone only if nothing was written since it was closed: what
-//!   people wrote among themselves stays with them;
+//! - a channel opens to everyone only if nothing happened in it since it was closed: what
+//!   people said among themselves stays with them;
 //! - one change at a time in a workspace, on the version its maker saw.
 
 pub mod http;
@@ -50,7 +50,7 @@ struct Stored {
     medium: String,
     limited: Vec<String>,
     version: i32,
-    /// It was closed, and nothing was written since.
+    /// It was closed, and nothing happened in it since: no message, edit, reaction or answer.
     may_open: bool,
 }
 
@@ -73,7 +73,8 @@ pub(crate) struct Done {
 impl Done {
     /// Make it count at once, in open apps and in the channel's call.
     async fn take_hold(self, state: &AppState, channel: ChannelId, as_of: Instant) {
-        self.moved.take_hold(state, as_of).await;
+        self.moved.for_them(state, as_of).await;
+        self.moved.count_events(state).await;
         // Who sees it by a role and what's limited is in everybody's list.
         state.hub.directory_changed_in_turns(self.stayed);
         let seats = state.hub.voice_seats().into_iter();
@@ -340,11 +341,28 @@ async fn close(tx: &mut PgConnection, channel: ChannelId) -> Result<(), AppError
     Ok(())
 }
 
+/// The revision `rev`, which `channel` is about to take, is nothing anyone did in it: if it
+/// could be opened again before, it still can. `tx` has the channel locked.
+pub(crate) async fn nothing_happened(
+    tx: &mut PgConnection,
+    channel: ChannelId,
+    rev: i64,
+) -> Result<(), AppError> {
+    sqlx::query(
+        "UPDATE channels SET closed_at_rev = $2 WHERE id = $1 AND closed_at_rev = last_rev",
+    )
+    .bind(channel.as_uuid())
+    .bind(rev)
+    .execute(tx)
+    .await?;
+    Ok(())
+}
+
 /// Everyone sees `channel` from now on; who was added to it is forgotten.
 async fn open(tx: &mut PgConnection, channel: ChannelId, now: &Stored) -> Result<(), AppError> {
     if !now.may_open {
         return Err(AppError::Conflict(
-            "something was written while this channel was private: it stays that way",
+            "something has happened in this channel while it was private: it stays that way",
         ));
     }
     sqlx::query(

@@ -991,7 +991,7 @@ impl Shell {
             // Names and pictures on messages come from the cache: re-read what's shown.
             Some(ClientEvent::UserChanged { user_id }) => {
                 self.card_may_have_changed(Some(user_id), cx);
-                self.channel_members.forget();
+                self.channel_members.may_be_old();
                 self.workspace_apps.forget();
                 self.refresh_list();
             }
@@ -1042,6 +1042,7 @@ impl Shell {
             // that ended isn't watched any more: its last picture goes.
             Some(ClientEvent::VoiceChanged) => {
                 (self.last_call).observe(self.client.voice_here(), Instant::now());
+                self.tell_if_shut_out(cx);
                 self.observe_sounds(cx);
                 self.tell_of_move(cx);
                 self.load_roles_in_voice(cx);
@@ -1151,9 +1152,9 @@ impl Shell {
                     self.card_may_have_changed(None, cx);
                 }
                 // Who can read a channel may have changed with it, and roles.
-                self.channel_members.forget();
+                self.channel_members.may_be_old();
                 self.member_roles.forget();
-                self.room_members.forget();
+                self.room_members_may_be_old(cx);
                 self.workspace_apps.forget();
                 self.channels_changed(cx);
                 self.mind_what_is_heard(cx);
@@ -1178,6 +1179,7 @@ impl Shell {
                 }
             }
         }
+        self.refusals_follow_the_call();
         cx.notify();
     }
 
@@ -1204,6 +1206,8 @@ impl Shell {
         let known: HashSet<ChannelId> = self.known_channels().collect();
         self.views.retain(|id, _| known.contains(id));
         self.notice_gone(&before, |ch| known.contains(&ch), cx);
+        self.reopen_if_back(|ch| known.contains(&ch), cx);
+        self.tell_if_shut_out(cx);
         if self.channel.is_some() {
             self.refresh_list();
         } else if self.gone.is_none()
@@ -1270,7 +1274,7 @@ impl Shell {
     }
 
     /// Have `channel` open, under a page if one is.
-    fn show_channel(&mut self, channel: ChannelId, cx: &mut Context<Self>) {
+    pub(crate) fn show_channel(&mut self, channel: ChannelId, cx: &mut Context<Self>) {
         self.gone = None;
         self.deck_follows(channel);
         if self.channel != Some(channel) {

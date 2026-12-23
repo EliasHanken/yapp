@@ -66,6 +66,12 @@ impl Shell {
                 .collect();
             self.render_block(block, rows, sections, cx)
         };
+        // Among sections it's a part of its own, or it would look like the last one's.
+        let own_part = sections && !listed.iter().any(|b| b.group == Group::Rooms);
+        let start_room = start_room.map(|row| match own_part {
+            true => self.name_rooms(div()).child(row),
+            false => row,
+        });
         let listed: Vec<_> = listed.into_iter().map(|b| draw(b, cx)).collect();
         let quiet: Vec<_> = quiet.into_iter().map(|b| draw(b, cx)).collect();
         let list = div()
@@ -79,6 +85,13 @@ impl Shell {
             true => self.takes_carried(list, cx).into_any_element(),
             false => list.into_any_element(),
         }
+    }
+
+    /// The name of the temporary rooms' part on top of `part`, apart from what's above it.
+    fn name_rooms(&self, part: Div) -> Div {
+        let label = section_label(ROOMS, &self.theme);
+        part.mt(Theme::space(2))
+            .child(label.px(Theme::space(2)).py(px(4.0)))
     }
 
     /// One part: its name, if it has one here, and its rows. It has no element id, so a
@@ -101,11 +114,7 @@ impl Shell {
                 .children(rows),
             // Without sections, rooms follow the other channels as they always did.
             Group::Rooms => part
-                .when(among_sections, |d| {
-                    let label = section_label(block.name, &t);
-                    d.mt(Theme::space(2))
-                        .child(label.px(Theme::space(2)).py(px(4.0)))
-                })
+                .when(among_sections, |d| self.name_rooms(d))
                 .children(rows),
             Group::Quiet => part
                 .mt(Theme::space(2))

@@ -183,6 +183,7 @@ pub(crate) async fn take_hold(
     // agreeing to the rules follows their roles.
     if changed.lowered {
         state.access_changed(&changed.people).await;
+        changed.moved.for_the_others(state).await;
     } else {
         changed.moved.take_hold(state, as_of).await;
         // Whoever that didn't reach still has to hear that their role changed.

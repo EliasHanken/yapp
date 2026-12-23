@@ -47,10 +47,8 @@ async fn you_see_what_they_would_and_nothing_you_do_counts(pool: PgPool) {
     let helper = Standing::said(Role::Member, Level::Staff, helper);
     alice.try_out(ws, helper, Vec::new());
     assert_eq!(standing(&alice), helper);
-    assert!(
-        !alice.may_start_rooms(ws),
-        "only who hosts them may for sure"
-    );
+    assert!(alice.may_start_rooms(ws), "everyone may");
+    assert!(alice.may_make_events(ws), "everyone may");
     assert!(alice.is_trying_out() && !standing(&alice).may(Power::ManageRoles));
     assert_eq!(channels(&alice, ChannelKind::Private), 0);
     assert!(channels(&alice, ChannelKind::Public) > 0);
@@ -116,4 +114,35 @@ async fn what_was_held_for_undo_waits_until_you_stop(pool: PgPool) {
         eventually(Duration::from_secs(20), went).await,
         "by stopping"
     );
+}
+
+/// Where the workspace keeps rooms and events to moderators, someone without that isn't
+/// shown them, though you may.
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn what_only_moderators_may_isnt_offered_to_others(pool: PgPool) {
+    let env = Env::new(pool.clone()).await;
+    let ws = env.s.ws_a;
+    let kept = "UPDATE workspaces SET room_makers = 'moderators', event_makers = 'moderators' \
+                WHERE id = $1";
+    (sqlx::query(kept).bind(ws.as_uuid()).execute(&pool))
+        .await
+        .unwrap();
+    let alice = env.client("alice").await;
+    let may = |as_who: &str, rooms: bool, events: bool| {
+        let now = (alice.may_start_rooms(ws), alice.may_make_events(ws));
+        assert_eq!(now, (rooms, events), "{as_who}");
+    };
+    let there = || async { alice.may_start_rooms(ws) && alice.may_make_events(ws) };
+    assert!(eventually(Duration::from_secs(10), there).await);
+    alice.try_out(ws, Standing::built_in(Role::Member), Vec::new());
+    may("a member", false, false);
+    let host = Switches::of(&[Switch::HostRooms]);
+    alice.try_out(
+        ws,
+        Standing::said(Role::Member, Level::Staff, host),
+        Vec::new(),
+    );
+    may("a host", true, false);
+    alice.stop_trying_out();
+    may("yourself", true, true);
 }

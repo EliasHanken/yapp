@@ -35,6 +35,16 @@ impl Draft {
         draft
     }
 
+    /// Whether `access` is what this asks for: whoever it adds is in.
+    pub fn is_saved_in(&self, access: &ChannelAccessResponse) -> bool {
+        let asked = Draft {
+            add: Vec::new(),
+            ..self.clone()
+        };
+        let is_in = |id: &UserId| access.people.iter().any(|p| p.id == *id);
+        asked == Draft::of(access) && self.add.iter().all(is_in)
+    }
+
     /// One order for the same choice, however it was made.
     fn in_order(&mut self) {
         self.roles.sort();

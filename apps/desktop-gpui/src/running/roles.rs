@@ -13,6 +13,7 @@ use gpui::{
     AppContext as _, Context, Entity, EventEmitter, FocusHandle, Global, SharedString,
     Subscription, Task, Window,
 };
+use yapp_client_core::cache::ChannelSummary;
 use yapp_client_core::{ClientError, ClientHandle, role_rules};
 use yapp_domain::{
     ProfileColour, Role, RoleIcon, RoleId, RoleName, Standing, Switch, Switches, UserId,
@@ -108,7 +109,7 @@ struct Here {
     /// Everyone in the workspace, apps' bots aside: they hold no roles.
     people: Vec<MemberDto>,
     /// The channels you see where roles have a say, by name.
-    channels: Vec<(String, ChannelAccessDto)>,
+    channels: Vec<(ChannelSummary, ChannelAccessDto)>,
 }
 
 pub(crate) struct RolesPage {
@@ -311,21 +312,24 @@ impl RolesPage {
         self.show_name(cx);
     }
 
-    fn channels_with_access(&self) -> Vec<(String, ChannelAccessDto)> {
+    fn channels_with_access(&self) -> Vec<(ChannelSummary, ChannelAccessDto)> {
         let listed = self.client.workspaces().unwrap_or_default();
         let here = listed.into_iter().find(|w| w.id == self.workspace);
         (here.into_iter())
             .flat_map(|w| w.channels)
-            .map(|c| (c.name, self.client.access_in(c.id)))
+            .map(|c| {
+                let access = self.client.access_in(c.id);
+                (c, access)
+            })
             .filter(|(_, access)| !access.is_open())
             .collect()
     }
 
-    /// What `role` gets someone in each channel where it's listed: its name, and in words.
-    fn channels_of(&self, role: RoleId) -> Vec<(&str, String)> {
+    /// What `role` gets someone in each channel where it's listed: that in words.
+    fn channels_of(&self, role: RoleId) -> Vec<(&ChannelSummary, String)> {
         let channels = self.here.loaded().map_or(&[][..], |h| &h.channels);
         (channels.iter())
-            .filter_map(|(name, access)| Some((name.as_str(), opens(access, role)?)))
+            .filter_map(|(channel, access)| Some((channel, opens(access, role)?)))
             .collect()
     }
 

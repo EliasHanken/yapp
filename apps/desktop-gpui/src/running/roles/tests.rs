@@ -2,9 +2,11 @@
 //! its cards, its preview and who has it, and that it offers nothing the server refuses.
 
 use gpui::{AppContext as _, Entity, TestAppContext, VisualTestContext};
+use yapp_client_core::cache::ChannelSummary;
 use yapp_client_core::{ClientHandle, role_rules};
 use yapp_domain::{
-    ChannelUse, Level, Role, RoleIcon, RoleId, Standing, Switch, Switches, UserId, WorkspaceId,
+    ChannelId, ChannelKind, ChannelMedium, ChannelUse, Level, Role, RoleIcon, RoleId, Seq,
+    Standing, Switch, Switches, UserId, WorkspaceId,
 };
 use yapp_protocol::channel_access::{ChannelAccessDto, LimitDto, NamedRoleDto};
 use yapp_protocol::http::MemberDto;
@@ -122,6 +124,23 @@ impl Shown<'_> {
     }
 }
 
+fn private_channel(name: &str) -> ChannelSummary {
+    ChannelSummary {
+        id: ChannelId::new(),
+        workspace_id: WorkspaceId::new(),
+        name: name.into(),
+        kind: ChannelKind::Private,
+        medium: ChannelMedium::Text,
+        latest_seq: Seq::ZERO,
+        contiguous_seq: Seq::ZERO,
+        unread: 0,
+        mentions: 0,
+        topic: String::new(),
+        muted: false,
+        muted_until: None,
+    }
+}
+
 fn labels(tree: &A11yTree, role: &str) -> Vec<String> {
     let nodes = tree.with_role(role).into_iter();
     nodes.filter_map(|n| n.label.clone()).collect()
@@ -167,7 +186,7 @@ fn a_role_says_which_channels_it_opens(cx: &mut TestAppContext) {
             }],
         };
         let here = p.here_mut().unwrap();
-        here.channels = vec![("staff-room".into(), access)];
+        here.channels = vec![(private_channel("staff-room"), access)];
         here.roles.last_mut().unwrap().opens_unseen = true;
         cx.notify();
     });

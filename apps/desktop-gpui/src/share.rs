@@ -129,7 +129,7 @@ pub(crate) fn share_note(before: &ScreenShare, now: &ScreenShare) -> Option<Stri
         ShareStop::CallLost => {
             "Your share stopped when the call dropped. Share again when you're ready.".to_owned()
         }
-        ShareStop::NotAllowed => "You can't share in this call.".to_owned(),
+        ShareStop::NotAllowed => crate::call_refusals::NO_SHARE.to_owned(),
     };
     Some(note)
 }

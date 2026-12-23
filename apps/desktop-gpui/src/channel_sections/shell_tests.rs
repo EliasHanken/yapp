@@ -6,7 +6,7 @@ use yapp_domain::{
     ChannelId, ChannelKind, ChannelMedium, Level, PasskeyId, Role, SectionId, Standing, Switch,
     Switches, UserId,
 };
-use yapp_protocol::http::{VoiceStateDto, WorkspaceDto};
+use yapp_protocol::http::{ListWorkspacesResponse, VoiceStateDto, WorkspaceDto};
 use yapp_protocol::passkeys::PasskeyDto;
 use yapp_protocol::roles::StandingDto;
 use yapp_protocol::sections::SectionDto;
@@ -607,4 +607,33 @@ fn tab_walks_the_list_with_its_sections(cx: &mut TestAppContext) {
         o.cx.simulate_keystrokes("tab");
         assert_eq!(focused(&mut o).as_deref(), Some(next));
     }
+}
+
+/// Under the last section it would look like one of its channels.
+#[gpui::test]
+fn starting_a_room_isnt_part_of_the_last_section(cx: &mut TestAppContext) {
+    let mut home = home(Role::Member);
+    home.dto.may_start_rooms = true;
+    let above = |dto: WorkspaceDto, last: &'static str, cx: &mut TestAppContext| {
+        let mut o = open(cx, vec![dto.clone()], Vec::new());
+        let client = o.shell(|s, _, _| s.client.clone());
+        client.pretend_server_has_rooms();
+        client.pretend_server_has_sections_for_tests();
+        let listed = client.list_for_tests(ListWorkspacesResponse {
+            workspaces: vec![dto],
+            direct: Vec::new(),
+        });
+        o.rt.block_on(listed).expect("listed");
+        o.shell(|s, _, cx| s.channels_changed(cx));
+        let start = o.cx.debug_bounds("start-room").expect("offered");
+        start.top() - o.cx.debug_bounds(last).expect("drawn").bottom()
+    };
+    let gap = above(home.dto.clone(), "row-build", cx);
+    assert!(gap > px(20.0), "{gap:?}");
+    home.dto.sections.clear();
+    let gap = above(home.dto, "row-build", cx);
+    assert!(
+        gap < px(4.0),
+        "without sections it follows the channels: {gap:?}"
+    );
 }

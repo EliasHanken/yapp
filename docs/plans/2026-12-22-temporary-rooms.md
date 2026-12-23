@@ -88,7 +88,8 @@ message, forward it; to keep a file, download it.
 - `POST /v1/workspaces/{id}/rooms` `{private}` answers the channel, new or yours already.
 - `PUT /v1/rooms/{channel}/name`, `DELETE /v1/rooms/{channel}`.
 - `GET`/`PUT /v1/workspaces/{id}/room-settings` `{who, max_open}`.
-- `room` on `ChannelDto` (`{made_by}`) and `may_start_rooms` on `WorkspaceDto`.
+- `room` on `ChannelDto` (`{made_by}`) and `may_start_rooms` on `WorkspaceDto`, with
+  `everyone_starts_rooms` beside it for showing the workspace as another role sees it.
 
 **Older apps** ignore those fields and show an ordinary voice channel they can join. When it
 ends their list is fetched again: by `directory.changed`, or, before that existed, by the

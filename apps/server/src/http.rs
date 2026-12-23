@@ -48,6 +48,7 @@ use crate::invites::{self, Registration};
 use crate::app::AppState;
 use crate::attachments::Upload;
 use crate::auth::{self, AuthedSession};
+use crate::channel_access::reach::Moved;
 use crate::client_addr::{Client, ClientKey};
 use crate::error::AppError;
 use crate::features::ClientFeatures;
@@ -1016,9 +1017,14 @@ pub async fn add_channel_member(
     rooms::limit_moving(&state, session.user.id, channel, target).await?;
     // Taken before the change: the hub won't let it undo a loss of access after it.
     let as_of = std::time::Instant::now();
-    let changed = channel_members::add(&state.pool, session.user.id, channel, target).await?;
-    state.access_grew(&[changed], &[channel], as_of);
-    Ok(StatusCode::NO_CONTENT)
+    to_the_end(async move {
+        let changed = channel_members::add(&state.pool, session.user.id, channel, target).await?;
+        state.access_grew(&[changed], &[channel], as_of);
+        let moved = Moved::in_one(channel, vec![changed], Vec::new());
+        moved.for_the_others(&state).await;
+        Ok(StatusCode::NO_CONTENT)
+    })
+    .await
 }
 
 pub async fn remove_channel_member(
@@ -1033,6 +1039,8 @@ pub async fn remove_channel_member(
         let changed =
             channel_members::remove(&state.pool, session.user.id, channel, target).await?;
         state.access_changed(&[changed]).await;
+        let moved = Moved::in_one(channel, Vec::new(), vec![changed]);
+        moved.for_the_others(&state).await;
         Ok(StatusCode::NO_CONTENT)
     })
     .await

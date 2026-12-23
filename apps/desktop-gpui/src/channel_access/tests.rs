@@ -342,6 +342,85 @@ fn someone_else_was_first(cx: &mut TestAppContext) {
     assert!(page.place.lock().unwrap().access.limits.is_empty());
 }
 
+impl Shown<'_> {
+    /// The page closed and opened again, as Edit channel makes it anew each time.
+    fn opened_again(&mut self, was: Option<Entity<AccessPage>>) -> Entity<AccessPage> {
+        drop(was);
+        self.cx.run_until_parked();
+        let made = self.page.read_with(self.cx, |p, _| {
+            (p.rt.clone(), p.client.clone(), p.theme, p.target.clone())
+        });
+        let (rt, client, theme, target) = made;
+        let page = self.cx.new(|cx| {
+            let mut page = AccessPage::new(rt, client, theme, target, cx);
+            page.reload(cx);
+            page
+        });
+        let here = page.clone();
+        let done =
+            |cx: &mut VisualTestContext| here.read_with(cx, |p, _| p.here.loaded().is_some());
+        assert!(run_jobs_until(&self.rt, self.cx, done));
+        page
+    }
+}
+
+#[gpui::test]
+fn what_isnt_saved_is_there_again_when_the_page_is(cx: &mut TestAppContext) {
+    let mut shown = shown(cx, ChannelMedium::Voice);
+    let host = shown.role("Host");
+    let kept = |page: &Entity<AccessPage>, cx: &VisualTestContext| {
+        page.read_with(cx, |p, _| p.draft.as_ref().map(|c| c.draft.clone()))
+    };
+    let page = shown.opened_again(None);
+    assert!(kept(&page, shown.cx).is_none());
+    page.update(shown.cx, |p, cx| {
+        p.change(|d| d.set_everyone(false), cx);
+        p.change(|d| d.flip(None, host), cx);
+        p.change(|d| d.set_limited(ChannelUse::Speak, true), cx);
+    });
+    let chosen = kept(&page, shown.cx);
+    assert!(chosen.is_some());
+    let page = shown.opened_again(Some(page));
+    assert_eq!(kept(&page, shown.cx), chosen);
+    page.read_with(shown.cx, |p, _| {
+        assert!(
+            p.notice.is_none() && p.voice_unfolded,
+            "it shows what's chosen"
+        );
+    });
+
+    // Someone else changes it while the page is closed.
+    drop(page);
+    shown.place.lock().unwrap().access.version += 1;
+    let page = shown.opened_again(None);
+    assert!(kept(&page, shown.cx).is_none());
+    assert!(page.read_with(shown.cx, |p, _| matches!(&p.notice, Some(Err(_)))));
+
+    // Saved, though the page closed before it heard: nobody else did that.
+    page.update(shown.cx, |p, cx| {
+        p.change(|d| d.set_limited(ChannelUse::Speak, true), cx);
+    });
+    {
+        let mut place = shown.place.lock().unwrap();
+        place.access.version += 1;
+        place.access.limits = vec![LimitedTo {
+            what: ChannelUse::Speak,
+            roles: Vec::new(),
+        }];
+    }
+    let page = shown.opened_again(Some(page));
+    assert!(kept(&page, shown.cx).is_none());
+    assert!(page.read_with(shown.cx, |p, _| p.notice.is_none()));
+
+    // Undone is undone.
+    page.update(shown.cx, |p, cx| {
+        p.change(|d| d.set_everyone(false), cx);
+        p.undo(cx);
+    });
+    let page = shown.opened_again(Some(page));
+    assert!(kept(&page, shown.cx).is_none());
+}
+
 /// Open to all, and closed with people and limits: the keys reach what can be pressed.
 #[gpui::test]
 fn the_page_can_be_walked(cx: &mut TestAppContext) {
@@ -362,4 +441,70 @@ fn the_page_can_be_walked(cx: &mut TestAppContext) {
         let wrong = crate::reach_tests::wrongs(page.cx);
         assert!(wrong.is_empty(), "{medium:?}, closed: {wrong:#?}");
     }
+}
+
+/// In the app, whose dialogs scroll whole when the window is low.
+#[gpui::test]
+fn save_is_reached_in_the_smallest_window(cx: &mut TestAppContext) {
+    use crate::shell_fixture::{open, workspace};
+    let mut o = open(
+        cx,
+        vec![workspace("Home", Role::Owner, &["general"])],
+        vec![],
+    );
+    let (wide, high) = (px(crate::NARROWEST_WINDOW), px(400.0));
+    o.cx.simulate_resize(gpui::size(wide, high));
+    o.shell(|s, window, cx| {
+        let (rt, client, theme) = (s.rt.clone(), s.client.clone(), Theme::load(false));
+        let target = AccessTarget {
+            workspace: WorkspaceId::new(),
+            channel: ChannelId::new(),
+            name: "general".into(),
+            medium: ChannelMedium::Text,
+        };
+        let page = cx.new(|cx| {
+            let mut page = AccessPage::new(rt, client, theme, target, cx);
+            page.arrived(Here {
+                access: ChannelAccessResponse {
+                    version: 1,
+                    everyone: true,
+                    roles: Vec::new(),
+                    people: Vec::new(),
+                    limits: Vec::new(),
+                    may_open: false,
+                },
+                roles: built_ins(),
+                people: vec![a_member("Kim", Role::Member, &[])],
+            });
+            page.change(|d| d.set_everyone(false), cx);
+            page.change(|d| d.set_limited(ChannelUse::Post, true), cx);
+            page
+        });
+        let sub = cx.subscribe(&page, |_, _, _: &AccessEvent, _| {});
+        s.open_modal(
+            crate::shell::ModalKind::ChannelEditor,
+            page,
+            sub,
+            window,
+            cx,
+        );
+    });
+    let on_save = |o: &mut crate::shell_fixture::Opened<'_>| {
+        let tree = a11y_tree::tree(o.cx);
+        let on = tree
+            .nodes
+            .iter()
+            .find(|n| Some(&n.key) == tree.focus.as_ref());
+        on.is_some_and(|n| n.label.as_deref() == Some("Save"))
+    };
+    let mut steps = 0;
+    while !on_save(&mut o) {
+        o.cx.simulate_keystrokes("tab");
+        o.cx.run_until_parked();
+        steps += 1;
+        assert!(steps < 40, "Tab never gets there");
+    }
+    let save = o.cx.debug_bounds("access-save").expect("there's a change");
+    assert!(save.top() >= px(0.0) && save.bottom() <= high, "{save:?}");
+    assert!(save.left() >= px(0.0) && save.right() <= wide, "{save:?}");
 }

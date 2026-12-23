@@ -171,7 +171,8 @@ impl AccessPage {
 
     fn render_seeing(&self, here: &Here, chosen: &Draft, cx: &mut Context<Self>) -> AnyElement {
         let t = self.theme;
-        // What people wrote in a private channel isn't shown to everyone afterwards.
+        // What happened in a private channel, a reaction or an answer too, isn't shown to
+        // everyone afterwards.
         let stays_closed = !here.access.everyone && !here.access.may_open;
         let choice = |id: &'static str, label: &'static str, everyone: bool| {
             let may = !(everyone && stays_closed);
@@ -202,7 +203,8 @@ impl AccessPage {
                 .gap(Theme::space(3))
                 .children(stays_closed.then(|| {
                     helper_text(
-                        "It stays private: people wrote here knowing who could read it.",
+                        "It stays private: something has happened here since it was closed, or \
+                         it was private from the start.",
                         &t,
                     )
                 }))
@@ -406,6 +408,7 @@ impl AccessPage {
 
     /// Once something is chosen that isn't saved.
     fn render_save_bar(&self, cx: &mut Context<Self>) -> Option<Stateful<Div>> {
+        self.here.loaded()?;
         self.draft.as_ref()?;
         let ids = SaveBarIds {
             undo: "access-undo",
