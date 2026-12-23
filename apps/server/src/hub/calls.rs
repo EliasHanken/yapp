@@ -14,7 +14,7 @@ use yapp_domain::{ChannelId, SessionId, UserId};
 use yapp_protocol::gateway::{RingDto, RingEnd, ServerFrame};
 use yapp_protocol::http::VoiceStateDto;
 
-use super::voice::Outbox;
+use super::voice::{Arrival, Outbox};
 use super::{Hub, Inner, JoinRefused, encode};
 
 /// A call going on in a conversation, or one from before the server restarted whose people
@@ -219,7 +219,7 @@ impl Hub {
             user,
             session,
             channel,
-            (self_mute, self_deaf),
+            (self_mute, self_deaf).into(),
             allow,
             |inner, out| match counted_at.get() {
                 Some(counted_at) => {
@@ -244,14 +244,14 @@ impl Hub {
         user: UserId,
         session: SessionId,
         channel: ChannelId,
-        flags: (bool, bool),
+        arrival: Arrival,
         call: bool,
     ) -> Result<(), JoinRefused> {
         let allow = |inner: &Inner| match inner.reclaimable(user, session, channel, call) {
             true => Ok(()),
             false => Err(JoinRefused::NothingToReclaim),
         };
-        self.take_seat(user, session, channel, flags, allow, |inner, out| {
+        self.take_seat(user, session, channel, arrival, allow, |inner, out| {
             inner.seats.taken_back(user);
             out.came_in(inner, user, session, channel);
         })

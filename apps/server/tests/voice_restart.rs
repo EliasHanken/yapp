@@ -431,10 +431,13 @@ async fn a_share_that_went_on_keeps_its_time(pool: PgPool) {
         since: began,
     };
     let night = night.restarts(LONG, &[]).await;
-    let _ws = night.c.gateway_with(&night.bob, APP).await;
+    let mut ws = night.c.gateway_with(&night.bob, APP).await;
     let back = night.reclaim(&night.bob, room, json!({ "sharing": sharing }));
     let back: JoinVoiceResponse = back.await.json().await.unwrap();
     assert_eq!(back.states[0].sharing, Some(sharing));
+    // Never told without it: his app would say it again, as a new one.
+    let first = state_where(&mut ws, night.c.s.bob, "his seat", |_| true).await;
+    assert_eq!(first.sharing, Some(sharing));
     // Said again as any app sharing does, it stays that.
     assert_eq!(
         night.c.share(&night.bob).await.status(),

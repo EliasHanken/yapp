@@ -17,7 +17,7 @@ use tokio::time::Instant;
 use uuid::Uuid;
 use yapp_domain::{ChannelId, SessionId, UserId};
 use yapp_protocol::http::{JoinVoiceResponse, ReclaimVoiceRequest};
-use yapp_protocol::share::MediaSource;
+use yapp_protocol::share::{MediaSource, ShareDto};
 
 use super::{Room, refused, rights, room_if_readable};
 use crate::app::AppState;
@@ -25,6 +25,7 @@ use crate::auth::LoginLimiter;
 use crate::authz;
 use crate::calls;
 use crate::error::AppError;
+use crate::hub::Arrival;
 use crate::media::{MediaBackend, Occupant, Present, every_source, sources, take_out, within};
 
 /// How long people have. An app in a call tries again at least every 3 s; one attempt may
@@ -129,9 +130,19 @@ pub async fn reclaim(
         return Err(NOT_THERE_YET);
     }
     // Others never see them unmuted, not even until they're held to their rights below.
-    let flags = (req.self_mute || !may.speak, req.self_deaf);
+    // Nor without their share: it's the same one as before, so with the time it began, as
+    // far as they may share.
+    let now = OffsetDateTime::now_utc();
+    let arrival = Arrival {
+        self_mute: req.self_mute || !may.speak,
+        self_deaf: req.self_deaf,
+        sharing: (req.sharing.filter(|_| may.share_screen)).map(|share| ShareDto {
+            since: share.since.min(now),
+            ..share
+        }),
+    };
     (state.hub)
-        .reclaim_seat(user, session, channel, flags, call)
+        .reclaim_seat(user, session, channel, arrival, call)
         .map_err(refused)?;
     state.hub.hold_to(user, channel, turn, may);
     // As when joining: something may have changed since, before there was a seat to hold
@@ -146,11 +157,6 @@ pub async fn reclaim(
             tracing::warn!(error = %e, %user, %channel, "reading again what someone back in a call may do failed");
         }
         Ok(_) => {}
-    }
-    if let Some(share) = req.sharing {
-        // The same share as before, so with the time it began; as far as they may share.
-        let since = share.since.min(OffsetDateTime::now_utc());
-        (state.hub).start_sharing(user, session, channel, share.kind, since);
     }
     Ok(JoinVoiceResponse {
         states: state.hub.voice_states(&[channel]),

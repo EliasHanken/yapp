@@ -45,8 +45,8 @@ pub type EncodedFrame = Utf8Bytes;
 pub use blocks::Blocks;
 pub use calls::CallEnded;
 pub use voice::{
-    CameraRefused, JoinRefused, MoveRefused, PingReported, SeatChange, SeatChanges, SeatMove,
-    SeatRights, VoiceUpdated,
+    Arrival, CameraRefused, JoinRefused, MoveRefused, PingReported, SeatChange, SeatChanges,
+    SeatMove, SeatRights, VoiceUpdated,
 };
 
 /// Why the hub cancelled a connection.

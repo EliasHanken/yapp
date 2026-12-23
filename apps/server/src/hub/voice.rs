@@ -88,6 +88,26 @@ impl Seat {
     }
 }
 
+/// How someone sits down: as muted and deafened as their app says, and with the share that
+/// went on while the server restarted, if any ([`Hub::reclaim_seat`]). Others are told all of
+/// it at once.
+#[derive(Debug, Clone, Copy)]
+pub struct Arrival {
+    pub self_mute: bool,
+    pub self_deaf: bool,
+    pub sharing: Option<ShareDto>,
+}
+
+impl From<(bool, bool)> for Arrival {
+    fn from((self_mute, self_deaf): (bool, bool)) -> Self {
+        Arrival {
+            self_mute,
+            self_deaf,
+            sharing: None,
+        }
+    }
+}
+
 /// Something about a seat that the media server must follow ([`Hub::on_seat_change`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SeatChange {
@@ -388,7 +408,7 @@ impl Hub {
         self_deaf: bool,
     ) -> Result<Vec<VoiceStateDto>, JoinRefused> {
         let flags = (self_mute, self_deaf);
-        let seated = self.take_seat(user, session, channel, flags, |_| Ok(()), |_, _| ());
+        let seated = self.take_seat(user, session, channel, flags.into(), |_| Ok(()), |_, _| ());
         seated.map(|(states, ())| states)
     }
 
@@ -399,7 +419,7 @@ impl Hub {
         user: UserId,
         session: SessionId,
         channel: ChannelId,
-        (self_mute, self_deaf): (bool, bool),
+        arrival: Arrival,
         allow: impl FnOnce(&Inner) -> Result<(), JoinRefused>,
         then: impl FnOnce(&mut Inner, &mut Outbox) -> R,
     ) -> Result<(Vec<VoiceStateDto>, R), JoinRefused> {
@@ -422,9 +442,9 @@ impl Hub {
             let seat = Seat {
                 channel,
                 session,
-                self_mute,
-                self_deaf,
-                sharing: None,
+                self_mute: arrival.self_mute,
+                self_deaf: arrival.self_deaf,
+                sharing: arrival.sharing,
                 camera: false,
                 // Joining again where they are: what they may send is as it was.
                 rights: held.filter(|s| s.channel == channel).and_then(|s| s.rights),
