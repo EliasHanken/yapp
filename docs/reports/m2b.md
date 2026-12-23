@@ -139,8 +139,11 @@ run on a real desktop (#26).
 - **macOS before 15.2:** a whole-screen share includes YAPP's own windows.
 - **The macOS picker can't be closed by the app.** macOS offers no way to do it. After
   #111 a late pick is thrown away and the bar says to cancel in the picker.
-- **Windows:** a whole-screen share includes YAPP's windows. libwebrtc can exclude only
-  one window, and the SDK doesn't expose that.
+- **Windows before 10 version 2004:** a whole-screen share includes YAPP's windows. Later
+  ones leave them out (#134); your own screenshots leave them out too while you share a
+  screen.
+- **Linux:** a whole-screen share includes YAPP's windows. The desktop portal has no option
+  to leave a window out, and X11 copies what is on the screen (#134).
 - **Linux:** not tried on a real desktop. The Wayland portal flow and the X11 picker are
   built and unit-tested, but nobody has seen them on screen (#26). The permission flow
   on Linux is untested.

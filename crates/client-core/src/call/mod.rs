@@ -403,6 +403,9 @@ pub enum CallEvent {
     /// Your share stopped by itself: the window closed, or capture failed. Client-core
     /// stops it ([`Call::stop_sharing`]) and tells the server.
     ShareEnded(CaptureEnd),
+    /// Whether what your share captures includes this app's own windows, as that changes
+    /// ([`ShareStarted::shows_this_app`] is how it began).
+    ShareShowsThisApp(bool),
     /// Your camera stopped by itself: unplugged, or capture failed. Client-core turns it
     /// off ([`Call::stop_camera`]) and tells the server.
     CameraEnded(CaptureEnd),
@@ -569,8 +572,8 @@ struct CallsInner {
     watching: HashSet<UserId>,
     /// How the app shows your own share now; `None` while it doesn't.
     preview: Option<PreviewSize>,
-    /// Your share, on, captures this app's own windows.
-    share_shows_us: bool,
+    /// What your share captures of this app, while it's on.
+    share_started: ShareStarted,
     /// You hid your own share from the stage; `None` until read or set.
     hide_yours: Option<bool>,
     /// Your own camera.
@@ -730,15 +733,18 @@ impl Calls {
     /// Returns whether it changed. `started` says what a share that is on captures.
     pub(crate) fn set_share(&self, share: ScreenShare, started: ShareStarted) -> bool {
         let mut inner = self.lock();
-        let shows_us = matches!(share, ScreenShare::On(_)) && started.shows_this_app;
-        let changed = inner.share != share || inner.share_shows_us != shows_us;
+        let started = match share {
+            ScreenShare::On(_) => started,
+            _ => ShareStarted::default(),
+        };
+        let changed = inner.share != share || inner.share_started != started;
         inner.share = share;
-        inner.share_shows_us = shows_us;
+        inner.share_started = started;
         changed
     }
 
-    pub(crate) fn share_shows_us(&self) -> bool {
-        self.lock().share_shows_us
+    pub(crate) fn share_started(&self) -> ShareStarted {
+        self.lock().share_started
     }
 
     pub(crate) fn preview(&self) -> Option<PreviewSize> {
@@ -964,7 +970,14 @@ impl ClientHandle {
     /// Whether what your share captures includes this app's own windows, so that,
     /// drawn here, it would show itself (false without a share).
     pub fn your_share_shows_this_app(&self) -> bool {
-        self.shared.calls.share_shows_us()
+        self.shared.calls.share_started().shows_this_app
+    }
+
+    /// Whether those watching your share may see a window this app opens now (false without
+    /// a share).
+    pub fn your_share_may_show_new_windows(&self) -> bool {
+        let started = self.shared.calls.share_started();
+        started.shows_this_app || started.may_show_new_windows
     }
 
     /// The newest frame of `user`'s share, if one came since the last you took.
