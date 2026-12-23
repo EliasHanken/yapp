@@ -14,10 +14,14 @@ pub(super) struct Start {
     switches: &'static [Switch],
 }
 
+/// The one with nothing decided: its role is called "New role" until you name it.
+const FROM_SCRATCH: &str = "From scratch";
+
 const ALL: [Start; 5] = [
     Start {
-        name: "Group",
-        says: "No extra powers: a name for people who belong together.",
+        name: FROM_SCRATCH,
+        says: "Nothing turned on. Name it and choose what it may do, or leave it as a name \
+               for people who belong together.",
         icon: RoleIcon::People,
         switches: &[],
     },
@@ -66,8 +70,12 @@ pub(super) fn offered(standing: Standing) -> impl Iterator<Item = Start> {
 
 impl Start {
     pub(super) fn request(&self, roles: &[RoleDto]) -> CreateRoleRequest {
+        let name = match self.name {
+            FROM_SCRATCH => "New role",
+            name => name,
+        };
         CreateRoleRequest {
-            name: free_name(self.name, roles),
+            name: free_name(name, roles),
             icon: self.icon,
             colour: None,
             mentionable: true,
@@ -119,13 +127,15 @@ mod tests {
         assert_eq!(names(Standing::built_in(Role::Admin)).len(), 5);
         let some = Switches::of(&[Switch::ManageRoles, Switch::HostRooms, Switch::MovePeople]);
         let manager = Standing::said(Role::Member, Level::Staff, some);
-        assert_eq!(names(manager), ["Group", "Game host"]);
+        assert_eq!(names(manager), [FROM_SCRATCH, "Game host"]);
     }
 
     #[test]
     fn a_new_role_gets_a_name_nobody_has() {
         let start = ALL[3];
         assert_eq!(start.request(&[]).name, "Helper");
+        let blank = ALL[0].request(&[]);
+        assert_eq!((blank.name.as_str(), blank.switches.len()), ("New role", 0));
         let taken = [a_role("helper", &[]), a_role("Helper 2", &[])];
         assert_eq!(start.request(&taken).name, "Helper 3");
         let long = "x".repeat(yapp_domain::MAX_ROLE_NAME_CHARS);

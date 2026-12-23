@@ -1,7 +1,7 @@
 # Threat model
 
 Status: **revised 2026-12-17 for a public server** (issue #10, beta slice 0 of
-[the beta plan](../plans/2026-12-17-beta.md)). Written in M0 and revised at every
+the beta plan, [#211](https://github.com/EliasHanken/yapp/pull/211)). Written in M0 and revised at every
 milestone that adds a trust boundary (attachments, voice, extensions, connectors, AI,
 games); most rows name the milestone or slice their mitigation came with. The [public server](#public-server-beta)
 section lists what must hold before strangers can connect. Rows there marked
