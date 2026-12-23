@@ -9,17 +9,23 @@ use gpui::{
     ParentElement as _, Role as Aria, StatefulInteractiveElement as _, Styled as _, Window, div,
     px,
 };
+use yapp_client_core::OwnLook;
 use yapp_client_core::cache::WorkspaceView;
-use yapp_domain::{ChannelId, ChannelKind, ChannelMedium, Level, Power, Standing, WorkspaceId};
+use yapp_domain::{
+    ChannelId, ChannelKind, ChannelMedium, Level, Power, ProfileColour, Standing, WorkspaceId,
+};
 
+use crate::avatar::{Paint, colour_name};
 use crate::confirm::{Confirmation, asks};
 use crate::icons::{Icon, icon};
 use crate::report_sheet::ReportSubject;
+use crate::role_look::COLOURS;
 use crate::running::{RunPage, pages};
 use crate::shell::Shell;
 use crate::theme::Theme;
 use crate::ui::focus::reachable;
-use crate::ui::menu::{Menu, MenuEvent, MenuItem, ShowMenu};
+use crate::ui::menu::{Edge, Menu, MenuEvent, MenuItem, ShowMenu};
+use crate::workspace_icon::picture_of;
 
 /// Something to do with the workspace, chosen from its menu.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -36,6 +42,12 @@ pub(crate) enum Action {
     Welcome,
     /// Its icon, its colour and its name.
     ChangeLook,
+    /// Opens what only you see of it.
+    OnlyForYou,
+    /// See it in this colour; `None` for the one everyone sees.
+    OwnColour(Option<ProfileColour>),
+    /// Show the picture on its icon, or its made-up one instead.
+    OwnPicture,
     /// Tell the server's admins how it looks.
     ReportLook,
     /// Gather the channels you haven't opened for a while, or put them back.
@@ -77,6 +89,9 @@ struct Facts {
     sections: bool,
     /// Quiet is on.
     quiet: bool,
+    /// How you chose to see it, and whether there's a picture to hide.
+    own: OwnLook,
+    has_picture: bool,
 }
 
 /// The rows, in groups with a line between two; only what you may do.
@@ -105,7 +120,7 @@ fn actions(f: &Facts) -> Vec<Vec<Action>> {
             .filter_map(|(there, action)| there.then_some(action))
             .collect(),
         ),
-        Some(vec![Quiet]),
+        Some(vec![OnlyForYou, Quiet]),
         // An owner has to hand the workspace over first, which YAPP can't do yet, and
         // changes its look instead of reporting it.
         (f.standing.level() != Level::Owner).then(|| match f.looks {
@@ -129,6 +144,33 @@ fn menu(name: &str, f: &Facts) -> Menu<Action> {
     menu
 }
 
+/// What only you see of it: its colour, and whether its picture shows.
+fn only_for_you(f: &Facts) -> Menu<Action> {
+    let menu = Menu::new("workspace-only-for-you", "Only for you").width(224.0);
+    let everyones = MenuItem::new(Action::OwnColour(None), "The colour everyone sees")
+        .checked(f.own.colour.is_none());
+    let mut menu = COLOURS
+        .into_iter()
+        .fold(menu.item(everyones), |menu, colour| {
+            let dot = Paint::chosen(Some(colour)).map(Paint::fill);
+            let dot = div()
+                .size(px(12.0))
+                .rounded_full()
+                .when_some(dot, |d, fill| d.bg(fill));
+            menu.item(
+                MenuItem::new(Action::OwnColour(Some(colour)), colour_name(colour))
+                    .lead(dot)
+                    .checked(f.own.colour == Some(colour)),
+            )
+        });
+    if f.has_picture {
+        menu = menu.separator().item(
+            MenuItem::new(Action::OwnPicture, "Show its picture").checked(!f.own.hides_picture),
+        );
+    }
+    menu
+}
+
 fn item(action: Action, name: &str, f: &Facts) -> MenuItem<Action> {
     let run = format!("Run {name}…");
     let (glyph, label) = match action {
@@ -143,6 +185,9 @@ fn item(action: Action, name: &str, f: &Facts) -> MenuItem<Action> {
         Action::Welcome => (Icon::Info, "Welcome page and rules"),
         Action::ChangeLook => (Icon::Appearance, "Change the look…"),
         Action::ReportLook => (Icon::Report, "Report how it looks…"),
+        Action::OnlyForYou => (Icon::Profile, "Only for you"),
+        // In the submenu, which makes its own.
+        Action::OwnColour(_) | Action::OwnPicture => (Icon::Appearance, ""),
         Action::Leave => (Icon::SignOut, "Leave workspace"),
     };
     let item = MenuItem::new(action, label.to_owned()).icon(glyph);
@@ -150,6 +195,7 @@ fn item(action: Action, name: &str, f: &Facts) -> MenuItem<Action> {
         (Action::Run, 1) => item.detail("1 report waiting"),
         (Action::Run, n) if n > 1 => item.detail(format!("{n} reports waiting")),
         (Action::Leave, _) => item.danger(),
+        (Action::OnlyForYou, _) => item.submenu(only_for_you(f)),
         (Action::Quiet, _) => item
             .checked(f.quiet)
             .detail("Those you haven't opened for two weeks"),
@@ -169,6 +215,8 @@ impl Shell {
             // They're made where you see them.
             sections: self.may_arrange_here() && self.is_open_workspace(ws.id),
             quiet: self.channel_list.quiet(),
+            own: self.client.own_look(ws.id),
+            has_picture: picture_of(&self.client.look(ws.id)).is_some(),
         }
     }
 
@@ -190,7 +238,13 @@ impl Shell {
         if self.workspace_menu.target() != Some(&here) {
             return None;
         }
-        self.workspace_menu.render(
+        // An icon is narrower than the menu, which would start outside the window.
+        let edge = match from {
+            Hangs::Name => Edge::Right,
+            Hangs::Rail => Edge::Left,
+        };
+        self.workspace_menu.render_along(
+            edge,
             menu(&ws.name, &self.workspace_facts(ws)),
             |this: &mut Self| &mut this.workspace_menu,
             |this, event, window, cx| this.workspace_menu_chose(event, window, cx),
@@ -308,6 +362,12 @@ impl Shell {
             Action::ChangeLook => {
                 self.open_run(ix, RunPage::Look, window, cx);
             }
+            // It opens beside the menu, which chooses nothing.
+            Action::OnlyForYou => {}
+            Action::OwnColour(colour) => self.see_it_as(ix, |own| own.colour = colour, cx),
+            Action::OwnPicture => {
+                self.see_it_as(ix, |own| own.hides_picture = !own.hides_picture, cx)
+            }
             Action::ReportLook => {
                 let ws = &self.workspaces[ix];
                 let subject = ReportSubject::Look {
@@ -318,6 +378,17 @@ impl Shell {
             }
             Action::Leave => self.ask_to_leave_workspace(self.workspaces[ix].id, ix, window, cx),
         }
+    }
+
+    /// Change how you see the workspace at `ix`. Nobody else does, and nobody is told.
+    fn see_it_as(&mut self, ix: usize, change: impl FnOnce(&mut OwnLook), cx: &mut Context<Self>) {
+        let id = self.workspaces[ix].id;
+        let mut own = self.client.own_look(id);
+        change(&mut own);
+        if let Err(e) = self.client.set_own_look(id, own) {
+            self.show_failure(Some("Not changed"), &e, cx);
+        }
+        cx.notify();
     }
 
     /// Make an invite link to the workspace at `ix`.
@@ -393,7 +464,8 @@ mod tests {
     use crate::a11y_tree;
     use crate::shell::ModalKind;
     use crate::shell_fixture::{Opened, message, open, person, workspace};
-    use yapp_domain::Role;
+    use yapp_domain::{LookPictureId, Role};
+    use yapp_protocol::look::{IconDto, LookDto};
 
     fn facts(role: Role) -> Facts {
         Facts {
@@ -405,14 +477,22 @@ mod tests {
             looks: false,
             sections: false,
             quiet: false,
+            own: OwnLook::default(),
+            has_picture: false,
         }
     }
 
     #[test]
     fn everyone_gets_only_what_they_may_do() {
         let rows = |role| actions(&facts(role)).concat();
-        assert_eq!(rows(Role::Member), [Members, Welcome, Quiet, Leave]);
-        assert_eq!(rows(Role::Moderator), [Run, Members, Welcome, Quiet, Leave]);
+        assert_eq!(
+            rows(Role::Member),
+            [Members, Welcome, OnlyForYou, Quiet, Leave]
+        );
+        assert_eq!(
+            rows(Role::Moderator),
+            [Run, Members, Welcome, OnlyForYou, Quiet, Leave]
+        );
         assert_eq!(
             rows(Role::Admin),
             [
@@ -421,13 +501,22 @@ mod tests {
                 Run,
                 Members,
                 Welcome,
+                OnlyForYou,
                 Quiet,
                 Leave
             ]
         );
         assert_eq!(
             rows(Role::Owner),
-            [InvitePeople, NewChannel, Run, Members, Welcome, Quiet],
+            [
+                InvitePeople,
+                NewChannel,
+                Run,
+                Members,
+                Welcome,
+                OnlyForYou,
+                Quiet
+            ],
             "an owner can't leave"
         );
         let sections = |role| {
@@ -453,7 +542,7 @@ mod tests {
         assert!(!rows(Role::Owner).contains(&ReportLook));
         assert!(rows(Role::Admin).contains(&ChangeLook));
         assert!(!rows(Role::Member).contains(&ChangeLook));
-        assert_eq!(rows(Role::Member)[3..], [ReportLook, Leave]);
+        assert_eq!(rows(Role::Member)[4..], [ReportLook, Leave]);
     }
 
     #[test]
@@ -468,9 +557,55 @@ mod tests {
             [
                 vec![CatchUp, MarkRead],
                 vec![Members],
-                vec![Quiet],
+                vec![OnlyForYou, Quiet],
                 vec![Leave]
             ]
+        );
+    }
+
+    #[gpui::test]
+    fn how_you_see_it_is_yours_to_choose_with_the_keys(cx: &mut TestAppContext) {
+        let home = workspace("Home", Role::Member, &["general"]);
+        let id = home.id;
+        let mut o = open(cx, vec![home], vec![]);
+        let picture = LookDto {
+            colour: Some(ProfileColour::Rose),
+            icon: IconDto::Picture {
+                picture: LookPictureId::new(),
+            },
+            ..LookDto::default()
+        };
+        o.shell(|s, _, cx| {
+            s.client.pretend_look(id, picture);
+            cx.notify();
+        });
+        o.tab_to("Workspace Home");
+        for (keys, own) in [
+            ("home down down enter", (Some(ProfileColour::Teal), false)),
+            ("end enter", (Some(ProfileColour::Teal), true)),
+            ("home enter", (None, true)),
+        ] {
+            o.cx.simulate_keystrokes("shift-f10");
+            let rows = rows(&mut o);
+            let at = rows
+                .iter()
+                .position(|r| r == "Only for you")
+                .expect("there");
+            o.cx.simulate_keystrokes("home");
+            for _ in 0..at {
+                o.cx.simulate_keystrokes("down");
+            }
+            o.cx.simulate_keystrokes("right");
+            o.cx.run_until_parked();
+            o.cx.simulate_keystrokes(keys);
+            o.cx.run_until_parked();
+            let now = o.shell(|s, _, _| s.client.own_look(id));
+            assert_eq!((now.colour, now.hides_picture), own, "{keys}");
+        }
+        let seen = o.shell(|s, _, _| s.client.look_for_you(id));
+        assert_eq!(
+            (seen.colour, seen.icon),
+            (Some(ProfileColour::Rose), IconDto::Name)
         );
     }
 

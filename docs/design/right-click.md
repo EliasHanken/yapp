@@ -148,12 +148,15 @@ The same menu from both. From an icon it acts in that workspace, and you stay wh
 | | New section ✅ | admins, with `sections.v1` | |
 | | Put quiet channels away ✅ | everyone | Yours, on this device: what you haven't opened for two weeks gathers under Quiet |
 | | Members ✅ · Welcome page and rules ✅ | everyone | ✅ |
+| Only for you ✅ | Its colour, for you ✅ · Show its picture ✅ | everyone | A submenu. Kept on the computer; nobody is told |
 | Settings | Workspace settings | admins | |
+| | Change the look… ✅ | who may change the look, with `look.v1` | Opens Look in the window that runs the workspace |
 | | Your notification settings here | everyone | |
-| Danger | Leave workspace ✅ | members | ✅ |
+| Danger | Report how it looks… ✅ | all but the owner, with `look.v1` | To the server's admins; nobody in the workspace is told |
+| | Leave workspace ✅ | members | ✅ |
 | | Delete the workspace | the owner | asks twice |
 
-**Editable details:** name ✅ (at creation), icon, who may invite, who may create channels, sign-up allowed ✅, the moderation queue (#265), apps and bots ✅, the audit log.
+**Editable details:** name ✅, icon ✅ and colour ✅ (on Look), who may invite, who may create channels, sign-up allowed ✅, the moderation queue (#265), apps and bots ✅, the audit log.
 
 ## Section of channels
 

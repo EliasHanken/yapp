@@ -212,12 +212,14 @@ impl Shell {
 #[cfg(test)]
 mod tests {
     use gpui::{Modifiers, MouseButton, TestAppContext, px, size};
-    use yapp_domain::Role;
+    use yapp_domain::{ProfileColour, Role};
+    use yapp_protocol::look::{IconDto, LookDto};
 
     use crate::a11y_tree;
     use crate::new_item::{NewItem, NewItemDialog};
     use crate::shell::ModalKind;
     use crate::shell_fixture::{Opened, message, open, person, workspace};
+    use crate::workspace_icon::Mark;
 
     fn menu(o: &mut Opened<'_>) -> Option<String> {
         let tree = a11y_tree::tree(o.cx);
@@ -255,6 +257,36 @@ mod tests {
             "marked read, though another workspace is open"
         );
         assert_eq!(o.shell(|s, _, _| s.ws_ix), 0, "you stay where you were");
+    }
+
+    #[gpui::test]
+    fn an_icon_is_as_chosen_and_as_you_want_to_see_it(cx: &mut TestAppContext) {
+        let home = workspace("Night Owls", Role::Member, &["general"]);
+        let id = home.id;
+        let mut o = open(cx, vec![home], vec![]);
+        let icon = |o: &mut Opened<'_>| {
+            o.shell(|s, _, cx| {
+                cx.notify();
+                s.workspace_icon(&s.workspaces[0], 36.0)
+            })
+        };
+        assert_eq!(icon(&mut o).mark, Mark::Letters("NO".into()));
+        let look = LookDto {
+            colour: Some(ProfileColour::Rose),
+            icon: IconDto::Emoji {
+                emoji: "🦉".into()
+            },
+            ..LookDto::default()
+        };
+        o.shell(|s, _, _| s.client.pretend_look(id, look));
+        assert_eq!(icon(&mut o).mark, Mark::Emoji("🦉".into()));
+        assert_eq!(icon(&mut o).colour, ProfileColour::Rose);
+        let own = yapp_client_core::OwnLook {
+            colour: Some(ProfileColour::Teal),
+            ..Default::default()
+        };
+        o.shell(|s, _, _| s.client.set_own_look(id, own).unwrap());
+        assert_eq!(icon(&mut o).colour, ProfileColour::Teal);
     }
 
     #[gpui::test]

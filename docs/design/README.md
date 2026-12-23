@@ -72,7 +72,8 @@ use them through `Theme`; no view writes a colour, and new pieces use the compon
   pictures 18 (sidebar rows), 24 (Details), 28 (messages, profile bar).
 - Workspace icons: 36 in the rail, corners 24 % of the size, white letters over a darker shape
   on one of the eight colours (`workspace_icon.rs`). Each colour is darkened until white reads
-  at 4.5:1. The open one has a ring in the text colour, 2 wide with a gap of 2; the ring turns
+  at 4.5:1. Someone may choose other letters (three at most, smaller), one emoji on the colour, or
+  a picture over all of it; until a picture is here, the letters stand in. The open one has a ring in the text colour, 2 wide with a gap of 2; the ring turns
   `focus_ring` while it has the keys.
 
 ### Accessibility adjustments from the mockup
