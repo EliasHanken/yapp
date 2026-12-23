@@ -157,6 +157,7 @@ pub(crate) fn workspace(name: &str, role: Role, channels: &[&str]) -> WorkspaceD
         muted_until: None,
         slow_mode_s: 0,
         room: None,
+        access: Default::default(),
     };
     WorkspaceDto {
         id,

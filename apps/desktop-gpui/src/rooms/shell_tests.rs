@@ -41,6 +41,7 @@ pub(crate) fn channel(ws: WorkspaceId, name: &str, kind: ChannelKind) -> Channel
         muted_until: None,
         slow_mode_s: 0,
         room: None,
+        access: Default::default(),
     }
 }
 
@@ -50,6 +51,7 @@ fn room(ws: WorkspaceId, name: &str, kind: ChannelKind, made_by: UserId) -> Chan
         room: Some(RoomDto {
             made_by: Some(made_by),
         }),
+        access: Default::default(),
         ..channel(ws, name, kind)
     }
 }

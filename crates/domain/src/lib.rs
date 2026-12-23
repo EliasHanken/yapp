@@ -2,6 +2,7 @@
 //!
 //! This crate has no IO, UI or database dependencies (see docs/architecture.md).
 
+mod channel_use;
 mod code_block;
 pub mod command_option;
 mod custom_emoji;
@@ -34,6 +35,7 @@ mod tone;
 mod welcome;
 pub mod when;
 
+pub use channel_use::{ChannelUse, ChannelUses, MAX_ROLES_PER_USE};
 pub use code_block::{CodeBlock, code_blocks};
 pub use custom_emoji::{
     CustomEmojiName, CustomEmojiNameError, MAX_CUSTOM_EMOJI_BYTES, MAX_CUSTOM_EMOJI_PER_WORKSPACE,

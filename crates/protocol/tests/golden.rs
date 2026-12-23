@@ -173,6 +173,7 @@ fn golden_workspaces() {
                     muted_until: None,
                     slow_mode_s: 0,
                     room: None,
+                    access: Default::default(),
                 }],
                 lockdown: None,
                 timed_out_until: None,
@@ -488,7 +489,7 @@ fn negotiation() {
     );
     assert_eq!(
         yapp_protocol::version::FEATURES.last(),
-        Some(&yapp_protocol::version::SECTIONS),
+        Some(&yapp_protocol::version::CHANNEL_ACCESS),
         "new features go at the end"
     );
     assert_eq!(yapp_protocol::version::WEBHOOKS, "webhooks.v1");
@@ -785,6 +786,7 @@ fn workspace_management_types() {
         muted_until: None,
         slow_mode_s: 0,
         room: None,
+        access: Default::default(),
     };
     check(
         "create_workspace_request",
@@ -898,6 +900,7 @@ fn timed_mute_types() {
             muted_until: Some(datetime!(2026-12-18 17:00 UTC)),
             slow_mode_s: 0,
             room: None,
+            access: Default::default(),
         },
     );
     check(
@@ -1445,6 +1448,7 @@ fn voice_types() {
             muted_until: None,
             slow_mode_s: 0,
             room: None,
+            access: Default::default(),
         },
     );
     check(
@@ -1752,6 +1756,7 @@ fn voice_host_types() {
             HeldBackBy::Mute,
             HeldBackBy::Lockdown,
             HeldBackBy::Rules,
+            HeldBackBy::Limited,
         ],
     );
     check(
@@ -2945,6 +2950,7 @@ fn keep_the_peace_types() {
                 muted_until: None,
                 slow_mode_s: 30,
                 room: None,
+                access: Default::default(),
             }],
             sign_up_allowed: false,
             lockdown: Some(lockdown),
@@ -4005,6 +4011,7 @@ fn room_types() {
                 room: Some(RoomDto {
                     made_by: Some(UserId::from_uuid(uid(1))),
                 }),
+                access: Default::default(),
             },
         },
     );
@@ -4107,6 +4114,7 @@ fn golden_roles() {
         mentionable: built_in.is_none(),
         version: 3,
         switches,
+        opens_unseen: false,
     };
     let helper = Some(vec![Switch::DeleteMessages, Switch::HandleReports]);
     check(
@@ -4378,4 +4386,86 @@ fn golden_sections() {
     let empty: SectionDto =
         serde_json::from_value(serde_json::json!({ "id": work, "name": "Work" })).unwrap();
     assert!(empty.channels.is_empty());
+}
+
+/// Who can see and use a channel (`channel.access.v1`).
+#[test]
+fn golden_channel_access() {
+    use yapp_domain::{ChannelUse, RoleId};
+    use yapp_protocol::channel_access::{
+        ChannelAccessDto, ChannelAccessResponse, LimitDto, LimitedTo, NamedRoleDto,
+        SetChannelAccessRequest,
+    };
+    use yapp_protocol::version::{CHANNEL_ACCESS, FEATURES};
+    assert_eq!(CHANNEL_ACCESS, "channel.access.v1");
+    assert!(FEATURES.contains(&CHANNEL_ACCESS));
+    let (raids, announcers) = (RoleId::from_uuid(uid(2)), RoleId::from_uuid(uid(3)));
+    let named = |id, name: &str| NamedRoleDto {
+        id,
+        name: name.into(),
+    };
+    check(
+        "channel_with_access",
+        &ChannelDto {
+            id: ChannelId::from_uuid(uid(3)),
+            workspace_id: WorkspaceId::from_uuid(uid(2)),
+            name: "raid-plans".into(),
+            kind: ChannelKind::Private,
+            medium: ChannelMedium::Text,
+            latest_seq: Seq::ZERO,
+            last_read_seq: Seq::ZERO,
+            topic: String::new(),
+            muted: false,
+            muted_until: None,
+            slow_mode_s: 0,
+            room: None,
+            access: ChannelAccessDto {
+                opened_by: vec![named(raids, "Raid team")],
+                limits: vec![
+                    LimitDto {
+                        what: ChannelUse::Post,
+                        roles: vec![named(announcers, "Announcers")],
+                        you_may: false,
+                    },
+                    LimitDto {
+                        what: ChannelUse::Commands,
+                        roles: Vec::new(),
+                        you_may: true,
+                    },
+                ],
+            },
+        },
+    );
+    let limits = vec![LimitedTo {
+        what: ChannelUse::Post,
+        roles: vec![announcers],
+    }];
+    check(
+        "channel_access_response",
+        &ChannelAccessResponse {
+            version: 4,
+            everyone: false,
+            roles: vec![raids],
+            people: vec![user()],
+            limits: limits.clone(),
+            may_open: true,
+        },
+    );
+    check(
+        "set_channel_access_request",
+        &SetChannelAccessRequest {
+            from: 4,
+            everyone: false,
+            roles: vec![raids],
+            add: vec![UserId::from_uuid(uid(1))],
+            limits,
+        },
+    );
+    check("channel_uses", &ChannelUse::ALL);
+    check(
+        "audit_action_channel_access",
+        &AuditAction::ChannelAccessChanged,
+    );
+    let open = r#"{ "from": 1, "everyone": true, "who": "all" }"#;
+    assert!(serde_json::from_str::<SetChannelAccessRequest>(open).is_err());
 }

@@ -149,6 +149,7 @@ mod tests {
             muted_until: None,
             slow_mode_s: 0,
             room: None,
+            access: Default::default(),
         };
         WorkspaceDto {
             id,

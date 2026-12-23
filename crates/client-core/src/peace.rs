@@ -307,6 +307,7 @@ mod tests {
             muted_until: None,
             slow_mode_s: slow,
             room: None,
+            access: Default::default(),
         };
         let workspace = WorkspaceDto {
             id: ws,

@@ -463,6 +463,10 @@ pub fn describe(entry: &AuditEntryDto) -> String {
         AuditAction::SectionRenamed => format!("{actor} renamed the section {}", entry.detail),
         AuditAction::SectionDeleted => format!("{actor} deleted the section {}", entry.detail),
         AuditAction::ChannelMoved => format!("{actor} moved {}", entry.detail),
+        // The detail is "#<channel>: seen by …", and what's limited there.
+        AuditAction::ChannelAccessChanged => {
+            format!("{actor} changed who can use {}", entry.detail)
+        }
         AuditAction::RoleChanged => {
             let role = match entry.detail.as_str() {
                 "admin" => "an admin",

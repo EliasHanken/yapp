@@ -250,6 +250,12 @@ pub const ROLES: &str = "roles.v1";
 /// is sent no sections and shows one flat list.
 pub const SECTIONS: &str = "sections.v1";
 
+/// Who can see and use a channel, by role ([`crate::channel_access`]): `access` in
+/// `ChannelDto` and `/v1/channels/{id}/access`. A server without it has no such route, and
+/// there a private channel is its people's and whoever sees a channel may do all of it. An
+/// app without it is told nothing: it's refused what it may not do.
+pub const CHANNEL_ACCESS: &str = "channel.access.v1";
+
 /// Optional capabilities this build supports. The effective set is the intersection.
 pub const FEATURES: &[&str] = &[
     "resume.v1",
@@ -297,6 +303,7 @@ pub const FEATURES: &[&str] = &[
     PASSKEYS,
     ROLES,
     SECTIONS,
+    CHANNEL_ACCESS,
 ];
 
 /// Features of [`FEATURES`] that only the server has so far: the app can't do its part

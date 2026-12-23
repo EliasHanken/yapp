@@ -601,6 +601,13 @@ pub struct ChannelDto {
     /// apps ignore this and show the voice channel it is.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub room: Option<crate::rooms::RoomDto>,
+    /// Which roles see it, and what only some may do in it. Only to apps with
+    /// `channel.access.v1`.
+    #[serde(
+        default,
+        skip_serializing_if = "crate::channel_access::ChannelAccessDto::is_open"
+    )]
+    pub access: crate::channel_access::ChannelAccessDto,
 }
 
 fn is_zero_u32(n: &u32) -> bool {
@@ -1448,6 +1455,9 @@ pub enum AuditAction {
     /// A channel was moved to another section, or out of one ("#design to Work"). Only
     /// those who can read it see it.
     ChannelMoved,
+    /// Who can see a channel, or use it, changed (`channel.access.v1`); `detail` is its name
+    /// and what holds now. Only those who can read it see it.
+    ChannelAccessChanged,
     /// Recorded by a newer server.
     #[serde(other)]
     Unknown,
