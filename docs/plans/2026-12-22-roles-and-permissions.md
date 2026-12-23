@@ -1069,7 +1069,7 @@ built-in ones. Changing someone's role answers which others went with it.
   what everyone may. The app works it out by itself (`client-core/src/trying_out.rs`): your
   own list of workspaces with that standing and without private channels, which no role
   opens. Every request that would change something is refused in one place before it leaves,
-  except leaving or muting a call you're really in, declining one, and signing out, so
+  except reading, leaving or muting a call you're really in, declining one, and signing out, so
   something added later is refused too. Messages aren't kept to send afterwards. Settings
   step aside with what isn't saved, a line under the header says what's going on, and Stop
   or Escape brings everything back. It doesn't show a channel they're in and you aren't: you
@@ -1079,6 +1079,20 @@ built-in ones. Changing someone's role answers which others went with it.
 
 Slices 1–5 give moving, channel bans and mutes to every workspace. 6–9 are one feature and
 should land close together: 6 and 7 without 9 can be used only through the API.
+
+**Measured with 10,000 members** (2026-12-23, over HTTP on an Apple M5 Pro with 24 GB, a
+debug build of the server, Postgres in a local container, other builds running beside it,
+nobody connected; five tries each, three for the links):
+
+| What | Median | Slowest |
+|---|---|---|
+| A colour, or a switch, of a role 5 people have | 26 and 40 ms | 76 and 71 ms |
+| A colour, or a switch, of a role 5,000 people have | 129 and 30 ms | 377 and 36 ms |
+| A colour, or a switch, of Everyone | 19 and 35 ms | 29 and 81 ms |
+| "Invite people" off for Everyone, with a link each by 10,000 people | 469 ms | 515 ms |
+| The whole list of members, and five of them | 281 and 8 ms | 294 and 11 ms |
+
+A release build does better. What telling 10,000 connected apps costs isn't in here.
 
 ### Open: what someone set up outlives their role
 

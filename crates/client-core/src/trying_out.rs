@@ -73,15 +73,20 @@ pub(crate) fn goes_anyway(method: &Method, path: &str) -> bool {
         (Method::DELETE, "/v1/sessions/current"),
     ];
     let mut listed = by_itself.iter().chain(&your_own);
-    let declining = path.starts_with("/v1/channels/") && path.ends_with("/call/decline");
-    listed.any(|(m, p)| m == method && *p == path) || (*method == Method::POST && declining)
+    // What's read is read, whoever it's looked at as.
+    let of_a_channel = [(Method::POST, "/call/decline"), (Method::PUT, "/read")];
+    let mut of_a_channel = of_a_channel.iter();
+    listed.any(|(m, p)| m == method && *p == path)
+        || path.starts_with("/v1/channels/")
+            && of_a_channel.any(|(m, end)| m == method && path.ends_with(end))
 }
 
 impl ClientHandle {
     /// See `workspace` as someone who stands at `standing` there would, until
     /// [`stop_trying_out`](Self::stop_trying_out). Meanwhile what would change something
-    /// is refused here ([`ClientError::Refused`]), but for leaving and muting yourself in a
-    /// call, and signing out. [`workspaces`](Self::workspaces) says it at once.
+    /// is refused here ([`ClientError::Refused`]), but for reading, leaving and muting
+    /// yourself in a call, and signing out. [`workspaces`](Self::workspaces) says it at
+    /// once.
     pub fn try_out(&self, workspace: WorkspaceId, standing: Standing) {
         *self.shared.api.trying_out().lock() = Some((workspace, standing));
     }
@@ -100,12 +105,14 @@ mod tests {
     use super::*;
 
     #[test]
-    fn only_a_call_you_are_in_and_signing_out_go_on_meanwhile() {
+    fn only_reading_a_call_you_are_in_and_signing_out_go_on_meanwhile() {
         for (method, path) in [
             (Method::DELETE, "/v1/voice"),
             (Method::PATCH, "/v1/voice"),
             (Method::DELETE, "/v1/voice/share"),
             (Method::POST, "/v1/channels/01900000/call/decline"),
+            (Method::PUT, "/v1/channels/01900000/read"),
+            (Method::PUT, "/v1/channels/01900000/threads/01900001/read"),
             (Method::DELETE, "/v1/sessions/current"),
         ] {
             assert!(goes_anyway(&method, path), "{method} {path}");
@@ -115,6 +122,7 @@ mod tests {
             (Method::DELETE, "/v1/workspaces/01900000"),
             (Method::POST, "/v1/channels/01900000/messages"),
             (Method::DELETE, "/v1/channels/01900000/call/decline"),
+            (Method::PUT, "/v1/channels/01900000/unread"),
             (Method::DELETE, "/v1/sessions/01900000"),
             (Method::PATCH, "/v1/account/profile"),
         ] {

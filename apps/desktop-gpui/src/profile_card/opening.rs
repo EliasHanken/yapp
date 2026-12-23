@@ -427,7 +427,7 @@ impl Shell {
             return;
         }
         if let CardAction::ExplainRole(role) = action {
-            card.explained = Some(role).filter(|_| card.explained != Some(role));
+            card.explained = (card.explained != Some(role)).then_some(role);
             cx.notify();
             return;
         }
