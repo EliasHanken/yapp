@@ -10,6 +10,7 @@ use gpui::{
     point, px,
 };
 use yapp_client_core::cache::Cache;
+use yapp_client_core::call::{ShareStarted, ShareTarget};
 use yapp_client_core::{ConnectionState, UndoSend};
 use yapp_domain::{ChannelKind, ChannelMedium, Role, Seq, Standing, UserId, WorkspaceId};
 use yapp_global_keys::{FakeKeys, RegisterError};
@@ -453,6 +454,39 @@ fn the_last_place_is_offered_but_never_chosen_for_you(cx: &mut TestAppContext) {
     a11y_tree::tree(&mut app.front(cx)).labelled("Where to");
     app.keys(cx, "down enter");
     a11y_tree::tree(&mut app.front(cx)).labelled("Send to #design in Acme");
+}
+
+/// Whatever is left out of the shared screen, on Windows and Linux.
+#[gpui::test]
+fn while_a_screen_is_shared_that_may_show_it_the_card_keeps_places_to_itself(
+    cx: &mut TestAppContext,
+) {
+    let app = App::new(cx);
+    let before = app.client.send_message(app.design, "hello");
+    app.rt.block_on(before).unwrap();
+    let sharing = |may_show_new_windows| {
+        let started = ShareStarted {
+            shows_this_app: false,
+            may_show_new_windows,
+        };
+        app.client.pretend_sharing(ShareTarget::Screen(1), started);
+    };
+    let places = |cx: &mut TestAppContext| {
+        cx.run_until_parked();
+        a11y_tree::tree(&mut app.front(cx))
+            .with_role("ListItem")
+            .len()
+    };
+    app.card(cx);
+    assert_eq!(places(cx), 1);
+    sharing(true);
+    assert_eq!(places(cx), 0, "the share began with the card open");
+    sharing(false);
+    assert_eq!(places(cx), 1, "a share no window of ours gets into");
+    sharing(true);
+    app.type_in(cx, "design");
+    app.keys(cx, "enter");
+    a11y_tree::tree(&mut app.front(cx)).labelled("People watching your screen can see this.");
 }
 
 #[gpui::test]

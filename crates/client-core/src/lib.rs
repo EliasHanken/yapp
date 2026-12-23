@@ -36,6 +36,7 @@ mod forums;
 mod forwards;
 pub mod friends;
 pub mod gifs;
+mod images;
 mod inbox;
 mod input_sensitivity;
 pub mod interactions;
@@ -93,6 +94,7 @@ pub use client::{
 };
 pub use custom_emoji::CustomEmojiList;
 pub use error::{ClientError, UploadKind, size_text};
+pub use images::{MoreImages, Toward};
 pub use inbox::{Inbox, InboxAbout, InboxKey, InboxPlace, InboxPlaceKind, InboxRow, InboxUndo};
 pub use input_sensitivity::{InputSensitivity, THRESHOLD_MAX_DB, THRESHOLD_MIN_DB};
 pub use left_at::LeftAt;

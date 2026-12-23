@@ -95,6 +95,8 @@ pub struct ShareSupport {
     /// share is called off while it is open. macOS's can't be: the person picks or
     /// cancels there.
     pub picker_closes: bool,
+    /// Whether a whole screen is shared without this app's own windows on it.
+    pub leaves_app_out: bool,
 }
 
 impl ShareSupport {
@@ -104,6 +106,7 @@ impl ShareSupport {
             picking: SharePicking::Unavailable(why.into()),
             system_audio: false,
             picker_closes: true,
+            leaves_app_out: false,
         }
     }
 }
@@ -211,8 +214,11 @@ pub struct PreviewSize {
 pub struct ShareStarted {
     /// What it captures includes this app's own windows: a whole screen where they
     /// can't be left out, or a window of this app. Drawn in the app, it would show
-    /// itself, smaller and smaller.
+    /// itself, smaller and smaller. [`super::CallEvent::ShareShowsThisApp`] says when that
+    /// changes.
     pub shows_this_app: bool,
+    /// A window this app opens during it may be in it.
+    pub may_show_new_windows: bool,
 }
 
 /// One picture of a share.

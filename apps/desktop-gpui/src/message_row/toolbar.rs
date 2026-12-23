@@ -122,7 +122,7 @@ impl Shell {
     /// The row in `pane` the message keys act on: the one whose bar the pointer is on,
     /// the keyboard's, or the one under the pointer, while the list itself has focus
     /// (not a box or a menu inside it, where letters type).
-    pub(super) fn key_target_row(
+    pub(crate) fn key_target_row(
         &self,
         pane: ComposeTarget,
         window: &Window,
