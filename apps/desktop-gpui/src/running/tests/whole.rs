@@ -375,6 +375,7 @@ fn trying_out_a_role_shows_only_its_pages(cx: &mut TestAppContext) {
         let trial = crate::trying_out::Trial {
             workspace: s.workspaces[0].id,
             standing: only(&[Switch::ReadAuditLog]),
+            roles: Vec::new(),
             who: "a Clerk".into(),
         };
         s.try_out(trial, window, cx);

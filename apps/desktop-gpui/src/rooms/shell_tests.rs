@@ -5,7 +5,6 @@
 use std::rc::Rc;
 
 use gpui::{Context, Entity, Focusable as _, TestAppContext, VisualTestContext, Window};
-use yapp_client_core::ClientHandle;
 use yapp_client_core::cache::{Cache, Timeline};
 use yapp_client_core::call::YourCamera;
 use yapp_client_core::{ClientEvent, ClientHandle};
