@@ -727,12 +727,11 @@ async fn nothing_is_sent_until_the_server_says_go_on(pool: PgPool) {
     let mut helper = w.sharing("one").await;
     w.watched(&mut helper, "one").await;
     let before = w.room.sent().len();
-    let answers_after = &w.room.media.next_answers_after_ms;
-    answers_after.store(1_500, Ordering::SeqCst);
+    let answer = &w.room.media.answer;
+    answer.hold_next();
     w.room.report(w.env.s.alice, CallEvent::Reconnecting);
     w.room.report(w.env.s.alice, CallEvent::Reconnected);
-    let asked = || async { answers_after.load(Ordering::SeqCst) == 0 };
-    assert!(eventually(T, asked).await);
+    answer.reached().await;
     helper.changes("meanwhile");
     tokio::time::sleep(QUIET).await;
     assert_eq!(
@@ -740,6 +739,7 @@ async fn nothing_is_sent_until_the_server_says_go_on(pool: PgPool) {
         before,
         "she may send, but wasn't told so"
     );
+    answer.let_go();
     helper.hears(Tell::Fresh).await;
     helper.shows("two", Told::Fresh);
     assert!(w.bob_sees("two").await);
