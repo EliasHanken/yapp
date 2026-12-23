@@ -167,7 +167,6 @@ impl Switch {
                 | Switch::MutePeople
                 | Switch::InvitePeople
                 | Switch::AddEmoji
-                | Switch::ManageEvents
         )
     }
 }

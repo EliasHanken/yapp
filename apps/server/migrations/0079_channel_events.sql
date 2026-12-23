@@ -51,12 +51,14 @@ CREATE TABLE channel_event_people (
 );
 CREATE INDEX channel_event_people_person ON channel_event_people (user_id, workspace_id);
 
--- Who said they're going, and on which date. A date that moves starts empty.
+-- Who said they're going, and on which date. When a date moves they're asked again: until
+-- they answer they don't count as going, but what becomes of it is still news to them.
 CREATE TABLE channel_event_going (
     event_id uuid NOT NULL,
     day      date NOT NULL,
     user_id  uuid NOT NULL,
     said_at  timestamptz NOT NULL DEFAULT now(),
+    asked_again boolean NOT NULL DEFAULT false,
     PRIMARY KEY (event_id, day, user_id),
     FOREIGN KEY (event_id, day) REFERENCES channel_event_dates (event_id, day)
         ON DELETE CASCADE ON UPDATE CASCADE,
@@ -88,13 +90,15 @@ ALTER TABLE workspaces
         CHECK (event_makers IN ('everyone', 'moderators'));
 
 -- Changing and cancelling others' events is a switch of its own; moderators start with it,
--- as they do in a new workspace, at its place in the domain's order.
+-- as they do in a new workspace, at its place in the domain's order. Where moderators no
+-- longer delete others' messages, someone chose that, and they don't get this either.
 UPDATE workspace_roles SET version = version + 1, switches = ARRAY(
     SELECT s FROM unnest(array_append(switches, 'manage_events')) WITH ORDINALITY AS t (s, n)
     ORDER BY s NOT IN ('host_rooms', 'move_people', 'disconnect_people', 'mute_people',
                        'invite_people', 'add_emoji'),
              s <> 'manage_events', n)
-WHERE builtin = 'moderator' AND NOT 'manage_events' = ANY (switches);
+WHERE builtin = 'moderator' AND 'delete_messages' = ANY (switches)
+  AND NOT 'manage_events' = ANY (switches);
 
 -- What became of an event someone had answered. `event_at` is when it starts now, or
 -- would have, and only those kinds have it.

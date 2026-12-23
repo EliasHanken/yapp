@@ -41,7 +41,8 @@ macro_rules! event_column {
                          FROM (SELECT gu.id, gu.username, gu.display_name, gu.avatar_id, gu.kind, \
                              row_number() OVER (ORDER BY g.said_at, g.user_id) AS place \
                              FROM channel_event_going g JOIN users gu ON gu.id = g.user_id \
-                             WHERE g.event_id = e.id AND g.day = d.day AND ",
+                             WHERE g.event_id = e.id AND g.day = d.day \
+                             AND NOT g.asked_again AND ",
             $crate::channel_events::still_belongs!("g.user_id"),
             ") p)) ORDER BY d.starts_at) \
                      FROM channel_event_dates d WHERE d.event_id = e.id), '[]')) \
@@ -64,7 +65,8 @@ macro_rules! still_belongs {
 pub(crate) use still_belongs;
 
 /// SQL predicate: the person `p` answered the event `e` for its date `d`: they're
-/// interested, or going that day.
+/// interested, or said they're going that day, also if it moved since and they were asked
+/// again.
 macro_rules! answered {
     () => {
         "(p.interested OR EXISTS (SELECT 1 FROM channel_event_going g \
@@ -72,6 +74,16 @@ macro_rules! answered {
     };
 }
 pub(super) use answered;
+
+/// SQL predicate: [`answered!`] for the time it's at now, so they're reminded of it.
+macro_rules! comes {
+    () => {
+        "(p.interested OR EXISTS (SELECT 1 FROM channel_event_going g \
+          WHERE g.event_id = e.id AND g.day = d.day AND g.user_id = p.user_id \
+          AND NOT g.asked_again))"
+    };
+}
+pub(super) use comes;
 
 /// An event as [`event_column`] reads it.
 #[derive(Debug, Deserialize)]
@@ -253,6 +265,7 @@ struct MineRow {
     interested: bool,
     remind: String,
     going: Vec<Date>,
+    asked_again: Vec<Date>,
     voice_channel: Option<Uuid>,
     starts_at: Option<OffsetDateTime>,
     told_at: Option<OffsetDateTime>,
@@ -269,7 +282,11 @@ pub(super) async fn mine_of(
         "SELECT e.message_id, coalesce(p.interested, false) AS interested, \
              coalesce(p.remind, 'ten_minutes') AS remind, \
              ARRAY(SELECT g.day FROM channel_event_going g \
-                 WHERE g.event_id = e.id AND g.user_id = $1 ORDER BY g.day) AS going, \
+                 WHERE g.event_id = e.id AND g.user_id = $1 AND NOT g.asked_again \
+                 ORDER BY g.day) AS going, \
+             ARRAY(SELECT g.day FROM channel_event_going g \
+                 WHERE g.event_id = e.id AND g.user_id = $1 AND g.asked_again \
+                 ORDER BY g.day) AS asked_again, \
              (SELECT c.id FROM channels c WHERE c.id = e.voice_channel_id AND ",
         readable_predicate!("$1"),
         ") AS voice_channel, told.starts_at, told.told_at \
@@ -279,7 +296,7 @@ pub(super) async fn mine_of(
              JOIN channel_event_dates d ON d.event_id = r.event_id AND d.starts_at = r.starts_at \
              WHERE r.event_id = e.id AND r.user_id = $1 AND r.told_at IS NOT NULL \
              AND r.put_away_at IS NULL AND e.cancelled_at IS NULL AND d.ends_at > now() AND ",
-        answered!(),
+        comes!(),
         " ORDER BY r.starts_at LIMIT 1) told ON true WHERE e.message_id = ANY($2)"
     );
     let rows: Vec<MineRow> = sqlx::query_as(SQL)
@@ -292,6 +309,7 @@ pub(super) async fn mine_of(
         // An unknown spelling can't be stored (a CHECK).
         remind: RemindBefore::parse(&r.remind).unwrap_or_default(),
         going: r.going.into_iter().map(EventDay).collect(),
+        asked_again: r.asked_again.into_iter().map(EventDay).collect(),
         voice_channel: r.voice_channel.map(ChannelId::from_uuid),
         reminder: (r.starts_at.zip(r.told_at))
             .map(|(starts_at, since)| EventReminderDto { starts_at, since }),
@@ -331,7 +349,7 @@ pub async fn going(
         "SELECT u.id, u.username, u.display_name, u.avatar_id, u.kind = 'bot' AS bot \
          FROM channel_event_going g JOIN users u ON u.id = g.user_id \
          JOIN channel_events e ON e.id = g.event_id \
-         WHERE g.event_id = $1 AND g.day = $2 AND ",
+         WHERE g.event_id = $1 AND g.day = $2 AND NOT g.asked_again AND ",
         still_belongs!("g.user_id"),
         " ORDER BY g.said_at, g.user_id LIMIT $3"
     );
@@ -352,6 +370,7 @@ pub struct Exported {
     message_id: Uuid,
     interested: bool,
     remind: String,
+    /// Every date they said yes to, also one that moved since.
     going: Vec<EventDay>,
 }
 

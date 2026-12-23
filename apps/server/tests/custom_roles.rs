@@ -1642,3 +1642,68 @@ async fn the_migration_changes_nothing_for_anyone(pool: PgPool) {
     .unwrap();
     assert_eq!(differ, 0);
 }
+
+/// Moderators there before events get "Manage events", also where a workspace changed what
+/// they do; not where it took deleting others' messages from them.
+#[sqlx::test(migrations = false)]
+async fn moderators_from_before_events_manage_them_if_they_delete_messages(pool: PgPool) {
+    empty_database(&pool).await.unwrap();
+    let version = |of: &str| {
+        let found = MIGRATOR.iter().find(|m| m.description == of);
+        found.expect("that migration").version
+    };
+    let (roles, events) = (version("custom roles"), version("channel events"));
+    let run = async |from: i64, to: i64| {
+        for m in MIGRATOR.iter().filter(|m| (from..to).contains(&m.version)) {
+            sqlx::raw_sql(m.sql.clone()).execute(&pool).await.unwrap();
+        }
+    };
+    run(0, roles).await;
+    let [untouched, changed, trimmed] = std::array::from_fn(|_| uuid::Uuid::now_v7());
+    for id in [untouched, changed, trimmed] {
+        sqlx::query("INSERT INTO workspaces (id, name) VALUES ($1, 'W')")
+            .bind(id)
+            .execute(&pool)
+            .await
+            .unwrap();
+    }
+    run(roles, events).await;
+    let theirs = [
+        (
+            changed,
+            vec!["mute_people", "delete_messages", "manage_channels"],
+        ),
+        (trimmed, vec!["mute_people", "time_out"]),
+    ];
+    for (id, switches) in &theirs {
+        sqlx::query(
+            "UPDATE workspace_roles SET switches = $2 \
+             WHERE workspace_id = $1 AND builtin = 'moderator'",
+        )
+        .bind(id)
+        .bind(switches)
+        .execute(&pool)
+        .await
+        .unwrap();
+    }
+    run(events, i64::MAX).await;
+    let now = async |id: uuid::Uuid| -> Vec<String> {
+        sqlx::query_scalar(
+            "SELECT switches FROM workspace_roles WHERE workspace_id = $1 AND builtin = 'moderator'",
+        )
+        .bind(id)
+        .fetch_one(&pool)
+        .await
+        .unwrap()
+    };
+    let names: Vec<&str> = Switches::MODERATOR.iter().map(Switch::as_str).collect();
+    assert_eq!(now(untouched).await, names);
+    let more = [
+        "mute_people",
+        "manage_events",
+        "delete_messages",
+        "manage_channels",
+    ];
+    assert_eq!(now(changed).await, more);
+    assert_eq!(now(trimmed).await, theirs[1].1);
+}

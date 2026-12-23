@@ -97,6 +97,7 @@ impl Power {
         matches!(
             self,
             Power::DeleteOthersMessages
+                | Power::ManageEvents
                 | Power::RemoveMember
                 | Power::BanMember
                 | Power::TimeOut
@@ -260,6 +261,11 @@ mod tests {
         assert!(!on(Member, Some(Member)) && !on(Member, None));
         assert!(Moderator.may_on(Power::BanFromChannel, Some(Member)));
         assert!(!Moderator.may_on(Power::BanFromChannel, Some(Moderator)));
+        // Someone's event is theirs, as their message is.
+        for power in [Power::ManageEvents, Power::DeleteOthersMessages] {
+            assert!(Moderator.may_on(power, Some(Member)), "{power:?}");
+            assert!(!Moderator.may_on(power, Some(Owner)), "{power:?}");
+        }
         // An unknown target role counts as a member's.
         assert!(on(Moderator, Some(Unknown)));
         // In voice, someone level with you is fine.

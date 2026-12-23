@@ -4394,6 +4394,7 @@ fn golden_channel_events() {
             interested: true,
             remind: RemindBefore::Hour,
             going: vec![EventDay(date!(2027 - 01 - 08))],
+            asked_again: vec![EventDay(date!(2027 - 01 - 15))],
             voice_channel: Some(ChannelId::from_uuid(uid(5))),
             reminder: Some(EventReminderDto {
                 starts_at,

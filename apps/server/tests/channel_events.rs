@@ -170,6 +170,38 @@ impl Ctx {
         r.json::<InboxResponse>().await.unwrap().items
     }
 
+    /// `token` is done with everything in their Activity.
+    async fn finish_all(&self, token: &str) {
+        let items = self.activity(token).await;
+        let ids: Vec<_> = items.iter().map(|i| i.message.id).collect();
+        let body = json!({ "message_ids": ids, "done": true });
+        let r = self.call(token, Method::PUT, "/v1/inbox/done", body).await;
+        assert_eq!(r.status(), StatusCode::NO_CONTENT);
+        assert!(self.activity(token).await.is_empty());
+    }
+
+    async fn delete_message_of(&self, token: &str, e: &EventDto) {
+        let path = format!("/v1/channels/{}/messages/{}", e.channel_id, e.message_id);
+        let r = self.call(token, Method::DELETE, &path, json!({})).await;
+        assert!(r.status().is_success());
+    }
+
+    /// `many` events in A's general, made by bob and then alice's, so nobody's own ten
+    /// fill up; the last of them.
+    async fn a_calendar_of(&self, many: usize, bob: &str) -> EventDto {
+        let mut last = None;
+        for _ in 0..many {
+            last = Some(self.make(bob, self.s.a_general, games_in(HOUR)).await);
+            sqlx::query("UPDATE messages SET author_id = $1 WHERE author_id = $2")
+                .bind(self.s.alice.as_uuid())
+                .bind(self.s.bob.as_uuid())
+                .execute(&self.pool)
+                .await
+                .unwrap();
+        }
+        last.unwrap()
+    }
+
     async fn event_log(&self, token: &str) -> Vec<(AuditAction, String)> {
         let path = format!("/v1/workspaces/{}/audit", self.s.ws_a);
         let r = self.call(token, Method::GET, &path, json!({})).await;
@@ -420,7 +452,7 @@ async fn a_workspace_may_leave_events_to_its_moderators(pool: PgPool) {
 #[sqlx::test(migrations = "./migrations")]
 async fn an_event_is_for_a_time_ahead_and_a_place_you_can_use(pool: PgPool) {
     let c = Ctx::quick(pool).await;
-    let (alice, bob) = (c.login("alice").await, c.login("bob").await);
+    let bob = c.login("bob").await;
     let general = c.s.a_general;
     let private_voice = c.voice(c.s.ws_a, "den", "private").await;
     add_channel_member(&c.pool, private_voice, c.s.alice).await;
@@ -452,23 +484,24 @@ async fn an_event_is_for_a_time_ahead_and_a_place_you_can_use(pool: PgPool) {
     assert!(c.events(&bob).await.is_empty());
     // Someone who can see that voice channel may name it; others learn only that there's one.
     let there = with(games(), "voice_channel", json!(private_voice));
-    c.make(&alice, general, there).await;
-    let seen = c.event(&bob).await;
+    add_channel_member(&c.pool, private_voice, c.s.bob).await;
+    let (_, mona) = c.joined("mona", c.s.ws_a, "moderator").await;
+    c.make(&bob, general, there).await;
+    let seen = c.event(&mona).await;
     assert!(seen.in_voice);
     assert_eq!(seen.mine.as_ref().unwrap().voice_channel, None);
     // Someone who changes it without having been told where it is doesn't take it off.
-    let (_, mona) = c.joined("mona", c.s.ws_a, "moderator").await;
     assert_eq!(
         c.change(&mona, &seen, games()).await.status(),
         StatusCode::OK
     );
-    assert_eq!(c.mine(&alice).await.voice_channel, Some(private_voice));
-    let now = c.event(&alice).await;
+    assert_eq!(c.mine(&bob).await.voice_channel, Some(private_voice));
+    let now = c.event(&bob).await;
     assert_eq!(
-        c.change(&alice, &now, games()).await.status(),
+        c.change(&bob, &now, games()).await.status(),
         StatusCode::OK
     );
-    assert!(!c.event(&alice).await.in_voice);
+    assert!(!c.event(&bob).await.in_voice);
 }
 
 #[sqlx::test(migrations = "./migrations")]
@@ -517,22 +550,39 @@ async fn one_person_has_ten_coming_up_at_most(pool: PgPool) {
 async fn a_workspace_has_a_hundred_coming_up_at_most(pool: PgPool) {
     let c = Ctx::quick(pool).await;
     let bob = c.login("bob").await;
-    let mut last = None;
-    for _ in 0..100 {
-        last = Some(c.make(&bob, c.s.a_general, games_in(HOUR)).await);
-        // It's alice's from here, so bob's own ten never fill up.
-        sqlx::query("UPDATE messages SET author_id = $1 WHERE author_id = $2")
-            .bind(c.s.alice.as_uuid())
-            .bind(c.s.bob.as_uuid())
-            .execute(&c.pool)
-            .await
-            .unwrap();
-    }
+    let last = c.a_calendar_of(100, &bob).await;
     let full = c.try_make(&bob, c.s.a_general, games_in(HOUR)).await;
     assert_eq!(full.status(), StatusCode::CONFLICT);
     // One that's over makes room.
-    c.time_passes(&last.unwrap(), 3 * HOUR).await;
+    c.time_passes(&last, 3 * HOUR).await;
     c.make(&bob, c.s.a_general, games_in(HOUR)).await;
+}
+
+/// Both ask while the workspace is held, so neither has counted yet.
+#[sqlx::test(migrations = "./migrations")]
+async fn the_last_place_goes_to_one_of_two(pool: PgPool) {
+    let c = Ctx::quick(pool).await;
+    let bob = c.login("bob").await;
+    let (_, dora) = c.joined("dora", c.s.ws_a, "member").await;
+    c.a_calendar_of(99, &bob).await;
+    let mut held = c.pool.begin().await.unwrap();
+    sqlx::query("SELECT 1 FROM workspaces WHERE id = $1 FOR NO KEY UPDATE")
+        .bind(c.s.ws_a.as_uuid())
+        .execute(&mut *held)
+        .await
+        .unwrap();
+    let go = async {
+        c.so_many_wait(2).await;
+        held.commit().await.unwrap();
+    };
+    let (one, other, ()) = tokio::join!(
+        c.try_make(&bob, c.s.a_general, games_in(HOUR)),
+        c.try_make(&dora, c.s.a_general, games_in(HOUR)),
+        go
+    );
+    let mut answers = [one.status(), other.status()];
+    answers.sort();
+    assert_eq!(answers, [StatusCode::CREATED, StatusCode::CONFLICT]);
 }
 
 #[sqlx::test(migrations = "./migrations")]
@@ -590,7 +640,10 @@ async fn a_new_name_keeps_whos_going_and_a_new_time_asks_again(pool: PgPool) {
     assert_eq!(r.status(), StatusCode::OK);
     let moved = c.event(&bob).await;
     assert_eq!(moved.dates[0].going_count, 0);
-    assert!(moved.mine.unwrap().going.is_empty());
+    assert!(c.going(&bob, &moved).await.is_empty());
+    let bobs = moved.mine.unwrap();
+    assert!(bobs.going.is_empty());
+    assert_eq!(bobs.asked_again.len(), 1, "they're asked, not forgotten");
     assert!(
         c.mine(&dora).await.interested,
         "that's about the event, not the date"
@@ -602,6 +655,67 @@ async fn a_new_name_keeps_whos_going_and_a_new_time_asks_again(pool: PgPool) {
         assert_eq!(news[0].event_at, Some(moved.dates[0].starts_at));
     }
     assert!(c.activity(&alice).await.is_empty(), "they did it");
+}
+
+/// Bob finishes each line without answering; dora leaves hers where it is; kim takes back
+/// that they're going.
+#[sqlx::test(migrations = "./migrations")]
+async fn whoever_was_coming_hears_every_move_until_they_say_no(pool: PgPool) {
+    let c = Ctx::quick(pool).await;
+    let (alice, bob) = (c.login("alice").await, c.login("bob").await);
+    let (_, dora) = c.joined("dora", c.s.ws_a, "member").await;
+    let (_, kim) = c.joined("kim", c.s.ws_a, "member").await;
+    let made = c.make(&alice, c.s.a_general, games_in(2 * HOUR)).await;
+    for token in [&bob, &dora, &kim] {
+        answer(c.go(token, &made, true).await).await;
+    }
+    for hours in [3, 4] {
+        let now = c.event(&alice).await;
+        let r = c.change(&alice, &now, games_in(hours * HOUR)).await;
+        assert_eq!(r.status(), StatusCode::OK);
+        let at = c.event(&alice).await.dates[0].starts_at;
+        for token in [&bob, &dora] {
+            let news = c.activity(token).await;
+            assert_eq!(news.len(), 1, "{hours}");
+            assert_eq!(
+                (news[0].kind, news[0].event_at),
+                (InboxKind::EventMoved, Some(at))
+            );
+        }
+        c.finish_all(&bob).await;
+        let now = c.event(&kim).await;
+        let said = answer(c.go(&kim, &now, false).await).await;
+        assert!(said.event.mine.unwrap().asked_again.is_empty());
+        c.finish_all(&kim).await;
+    }
+    assert_eq!(
+        c.reminders(false).await,
+        1,
+        "the maker's: the others said yes to another time"
+    );
+    let now = c.event(&alice).await;
+    assert_eq!(c.cancel(&alice, &now).await.status(), StatusCode::OK);
+    for token in [&bob, &dora] {
+        let news = c.activity(token).await;
+        assert_eq!((news.len(), news[0].kind), (1, InboxKind::EventCancelled));
+    }
+    assert!(c.activity(&kim).await.is_empty());
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn saying_yes_again_counts_and_reminds_again(pool: PgPool) {
+    let c = Ctx::quick(pool).await;
+    let (alice, bob) = (c.login("alice").await, c.login("bob").await);
+    let made = c.make(&alice, c.s.a_general, games_in(2 * HOUR)).await;
+    answer(c.go(&bob, &made, true).await).await;
+    c.change(&alice, &made, games_in(3 * HOUR)).await;
+    assert_eq!(c.reminders(false).await, 1);
+    let moved = c.event(&bob).await;
+    let said = answer(c.go(&bob, &moved, true).await).await.event;
+    assert_eq!(said.dates[0].going_count, 1);
+    let mine = said.mine.unwrap();
+    assert_eq!((mine.going.len(), mine.asked_again.len()), (1, 0));
+    assert_eq!(c.reminders(false).await, 2);
 }
 
 #[sqlx::test(migrations = "./migrations")]
@@ -677,6 +791,29 @@ async fn only_its_maker_and_those_who_manage_events_change_it(pool: PgPool) {
     assert_eq!(c.activity(&bob).await[0].kind, InboxKind::EventCancelled);
 }
 
+/// As with someone's message: their event is changed only by someone above them.
+#[sqlx::test(migrations = "./migrations")]
+async fn nobody_changes_the_event_of_someone_not_below_them(pool: PgPool) {
+    let c = Ctx::quick(pool).await;
+    let alice = c.login("alice").await;
+    let (_, mona) = c.joined("mona", c.s.ws_a, "moderator").await;
+    let (_, milo) = c.joined("milo", c.s.ws_a, "moderator").await;
+    let new = || with(games_in(HOUR), "name", "Chess");
+    for (maker, who) in [(&alice, "the owner's"), (&milo, "another moderator's")] {
+        let made = c.make(maker, c.s.a_general, games_in(HOUR)).await;
+        let changed = c.change(&mona, &made, new()).await.status();
+        let cancelled = c.cancel(&mona, &made).await.status();
+        assert_eq!(
+            (changed, cancelled),
+            (StatusCode::FORBIDDEN, StatusCode::FORBIDDEN),
+            "{who}"
+        );
+    }
+    let own = c.make(&mona, c.s.a_general, games_in(HOUR)).await;
+    assert_eq!(c.change(&mona, &own, new()).await.status(), StatusCode::OK);
+    assert_eq!(c.cancel(&mona, &own).await.status(), StatusCode::OK);
+}
+
 #[sqlx::test(migrations = "./migrations")]
 async fn a_cancelled_event_stays_to_be_seen_and_is_answered_no_more(pool: PgPool) {
     let c = Ctx::quick(pool).await;
@@ -748,23 +885,36 @@ async fn deleting_its_message_tells_whoever_was_coming_and_repeats_nothing(pool:
 }
 
 #[sqlx::test(migrations = "./migrations")]
-async fn deleting_one_that_was_off_or_over_is_no_news(pool: PgPool) {
+async fn deleting_a_cancelled_one_tells_whoever_didnt_know_yet(pool: PgPool) {
+    let c = Ctx::quick(pool).await;
+    let (alice, bob) = (c.login("alice").await, c.login("bob").await);
+    let (_, dora) = c.joined("dora", c.s.ws_a, "member").await;
+    let off = c.make(&alice, c.s.a_general, games_in(2 * HOUR)).await;
+    for token in [&bob, &dora] {
+        answer(c.go(token, &off, true).await).await;
+    }
+    assert_eq!(c.cancel(&alice, &off).await.status(), StatusCode::OK);
+    c.finish_all(&dora).await;
+    c.delete_message_of(&alice, &off).await;
+    let news = c.activity(&bob).await;
+    assert_eq!((news.len(), news[0].kind), (1, InboxKind::EventRemoved));
+    assert_eq!(news[0].event_at, Some(off.dates[0].starts_at));
+    assert!(c.activity(&dora).await.is_empty(), "they knew");
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn deleting_one_thats_over_is_no_news(pool: PgPool) {
     let c = Ctx::quick(pool).await;
     let (alice, bob) = (c.login("alice").await, c.login("bob").await);
     let off = c.make(&alice, c.s.a_general, games_in(2 * HOUR)).await;
-    let over = c.make(&alice, c.s.a_general, games_in(3 * HOUR)).await;
+    let over = c.make(&alice, c.s.a_general, games_in(2 * HOUR)).await;
     for event in [&off, &over] {
         answer(c.go(&bob, event, true).await).await;
     }
     assert_eq!(c.cancel(&alice, &off).await.status(), StatusCode::OK);
-    c.time_passes(&over, 5 * HOUR).await;
     for event in [&off, &over] {
-        let path = format!(
-            "/v1/channels/{}/messages/{}",
-            c.s.a_general, event.message_id
-        );
-        let r = c.call(&alice, Method::DELETE, &path, json!({})).await;
-        assert!(r.status().is_success());
+        c.time_passes(event, 5 * HOUR).await;
+        c.delete_message_of(&alice, event).await;
     }
     assert!(c.activity(&bob).await.is_empty());
 }

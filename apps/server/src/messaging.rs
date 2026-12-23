@@ -1054,11 +1054,22 @@ pub(crate) async fn may_delete_anothers(
     actor: UserId,
     found: &Changing,
 ) -> Result<WorkspaceId, AppError> {
+    may_on_author(tx, actor, found, Power::DeleteOthersMessages).await
+}
+
+/// `actor` may use `power` on `found`, someone else's message, and in which workspace:
+/// they have it there and outrank its author.
+pub(crate) async fn may_on_author(
+    tx: &mut PgConnection,
+    actor: UserId,
+    found: &Changing,
+    power: Power,
+) -> Result<WorkspaceId, AppError> {
     let workspace = found.workspace.ok_or(AppError::Forbidden)?;
     let author_level = standing::level_of(&mut *tx, found.author, workspace).await?;
     Standing::of(&mut *tx, actor, workspace)
         .await?
-        .may_on(Power::DeleteOthersMessages, author_level)?;
+        .may_on(power, author_level)?;
     Ok(workspace)
 }
 

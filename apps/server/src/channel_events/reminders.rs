@@ -13,7 +13,7 @@ use uuid::Uuid;
 use yapp_domain::{ChannelEventId, ChannelId, UserId};
 use yapp_protocol::gateway::ServerFrame;
 
-use super::store::answered;
+use super::store::comes;
 use crate::app::AppState;
 use crate::authz;
 use crate::error::AppError;
@@ -63,7 +63,7 @@ pub(super) async fn plan(
          WHERE e.id = $1 AND ($2::uuid IS NULL OR p.user_id = $2) \
          AND e.cancelled_at IS NULL AND p.remind <> 'never' \
          AND soonest.remind_at IS NOT NULL AND ",
-        answered!(),
+        comes!(),
         " ON CONFLICT (event_id, user_id, starts_at) DO UPDATE \
          SET remind_at = excluded.remind_at, told_at = NULL, put_away_at = NULL \
          WHERE $3 AND r.remind_at <> excluded.remind_at"
@@ -114,7 +114,7 @@ async fn decide(
         "SELECT e.channel_id, e.cancelled_at IS NULL AND EXISTS \
              (SELECT 1 FROM channel_event_dates d WHERE d.event_id = e.id \
               AND d.starts_at = r.starts_at AND d.ends_at > now() AND ",
-        answered!(),
+        comes!(),
         ") FROM channel_event_reminders r JOIN channel_events e ON e.id = r.event_id \
          JOIN channel_event_people p ON p.event_id = r.event_id AND p.user_id = r.user_id \
          WHERE r.event_id = $1 AND r.user_id = $2 AND r.starts_at = $3 \

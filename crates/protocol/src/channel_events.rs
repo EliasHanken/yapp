@@ -13,9 +13,9 @@
 //!   isn't set, `conflict` with too many coming up. Not in conversations, forums or
 //!   temporary rooms.
 //! - Change it: `PUT /v1/channels/{id}/events/{event}` ([`ChangeEventRequest`], answered
-//!   with the message). Its maker, and those who manage events. `conflict` if it changed
-//!   since the version you say you saw. A new time empties Going, and tells those who had
-//!   answered.
+//!   with the message). Its maker, and those who manage events and outrank its maker. `conflict` if it changed
+//!   since the version you say you saw. A new time asks those going again
+//!   ([`MyEventDto::asked_again`]), and tells everyone who had answered.
 //! - Cancel it: `POST …/{event}/cancel`, answered with the message. It stays on its card.
 //! - Interested: `PUT …/{event}/interest` ([`InterestRequest`]); going, one date at a time:
 //!   `PUT …/{event}/going/{day}` ([`GoingRequest`]). Both answer [`EventResponse`].
@@ -121,6 +121,10 @@ pub struct MyEventDto {
     /// The dates you're going on.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub going: Vec<EventDay>,
+    /// The dates you said you're going on that moved since: you don't count there until
+    /// you say it again, or take it back.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub asked_again: Vec<EventDay>,
     /// The voice channel it's in, if you can see that one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub voice_channel: Option<ChannelId>,

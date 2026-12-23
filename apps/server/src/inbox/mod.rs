@@ -31,7 +31,7 @@ pub(crate) use sweep::spawn_sweeper;
 pub use sweep::sweep;
 pub(crate) use written::{
     EventNews, after_answer, after_delete, after_edit, after_post, before_channel_goes, event_news,
-    needed_by,
+    needed_by, unfinished_by,
 };
 
 /// How many days an item may need someone before the sweep finishes it for them. The

@@ -134,27 +134,32 @@ pub(super) async fn going(
             peace::ensure_may_act(&mut tx, who, channel).await?;
             say_going(&mut tx, who, event, found.workspace, day).await?
         }
-        false => sqlx::query(
-            "DELETE FROM channel_event_going WHERE event_id = $1 AND day = $2 AND user_id = $3",
-        )
-        .bind(event.as_uuid())
-        .bind(day)
-        .bind(who.as_uuid())
-        .execute(&mut *tx)
-        .await?
-        .rows_affected(),
+        false => {
+            let asked_again: Option<bool> = sqlx::query_scalar(
+                "DELETE FROM channel_event_going \
+                 WHERE event_id = $1 AND day = $2 AND user_id = $3 RETURNING asked_again",
+            )
+            .bind(event.as_uuid())
+            .bind(day)
+            .bind(who.as_uuid())
+            .fetch_optional(&mut *tx)
+            .await?;
+            // Asked again, they weren't counted any more.
+            asked_again == Some(false)
+        }
     };
     reminders::plan(&mut tx, event, Some(who), Again::No).await?;
-    finish(tx, who, channel, found, changed > 0).await
+    finish(tx, who, channel, found, changed).await
 }
 
+/// Whether that's new: they hadn't said so, or it moved since.
 async fn say_going(
     tx: &mut PgConnection,
     who: UserId,
     event: ChannelEventId,
     workspace: Uuid,
     day: Date,
-) -> Result<u64, AppError> {
+) -> Result<bool, AppError> {
     sqlx::query(
         "INSERT INTO channel_event_people (event_id, user_id, workspace_id) \
          VALUES ($1, $2, $3) ON CONFLICT DO NOTHING",
@@ -166,14 +171,15 @@ async fn say_going(
     .await?;
     let said = sqlx::query(
         "INSERT INTO channel_event_going (event_id, day, user_id) VALUES ($1, $2, $3) \
-         ON CONFLICT DO NOTHING",
+         ON CONFLICT (event_id, day, user_id) DO UPDATE SET asked_again = false, said_at = now() \
+         WHERE channel_event_going.asked_again",
     )
     .bind(event.as_uuid())
     .bind(day)
     .bind(who.as_uuid())
     .execute(tx)
     .await?;
-    Ok(said.rows_affected())
+    Ok(said.rows_affected() > 0)
 }
 
 /// Take the message's revision if others see something new, read the event as `who` sees

@@ -254,8 +254,8 @@ struct Changing {
 }
 
 /// Hold `channel` and find `event` there, for `actor` to change: its maker, or someone who
-/// manages events, and not while something keeps them from writing there. `NotFound` to
-/// whoever can't read the channel.
+/// manages events and outranks its maker, and not while something keeps them from writing
+/// there. `NotFound` to whoever can't read the channel.
 async fn lock(
     tx: &mut PgConnection,
     actor: UserId,
@@ -285,7 +285,7 @@ async fn lock(
     let row = row.ok_or(AppError::NotFound)?;
     let workspace = WorkspaceId::from_uuid(row.workspace_id);
     if found.author != actor {
-        standing::ensure_may(&mut *tx, actor, workspace, Power::ManageEvents).await?;
+        messaging::may_on_author(&mut *tx, actor, &found, Power::ManageEvents).await?;
     }
     peace::ensure_may_act(&mut *tx, actor, channel).await?;
     Ok(Changing {
@@ -323,8 +323,8 @@ pub(super) struct Changed {
     pub inboxes: Vec<UserId>,
 }
 
-/// Make `event` what `new` says, as `actor`, who saw it at `version`. A new moment empties
-/// Going, and is told to those who had answered; anything else is told to nobody.
+/// Make `event` what `new` says, as `actor`, who saw it at `version`. A new moment asks
+/// those going again, and is told to those who had answered; anything else is told to nobody.
 pub(super) async fn change(
     pool: &PgPool,
     actor: UserId,
@@ -376,22 +376,24 @@ pub(super) async fn change(
     .bind(voice_channel.map(|c| c.as_uuid()))
     .execute(&mut *tx)
     .await?;
+    sqlx::query(
+        "UPDATE channel_event_dates SET day = $2, starts_at = $3, ends_at = $4 \
+         WHERE event_id = $1",
+    )
+    .bind(event.as_uuid())
+    .bind(new.written.day)
+    .bind(new.starts_at)
+    .bind(new.ends_at())
+    .execute(&mut *tx)
+    .await?;
     if moved {
-        // Going goes with the date.
-        sqlx::query("DELETE FROM channel_event_dates WHERE event_id = $1")
+        // They said yes to another time: they don't count until they say it again, and
+        // what becomes of it stays news to them.
+        sqlx::query("UPDATE channel_event_going SET asked_again = true WHERE event_id = $1")
             .bind(event.as_uuid())
             .execute(&mut *tx)
             .await?;
-        insert_date(&mut tx, event, new).await?;
         reminders::plan(&mut tx, event, None, reminders::Again::No).await?;
-    } else {
-        // The same moment may be written another way: in another zone, on another day.
-        sqlx::query("UPDATE channel_event_dates SET day = $2, ends_at = $3 WHERE event_id = $1")
-            .bind(event.as_uuid())
-            .bind(new.written.day)
-            .bind(new.ends_at())
-            .execute(&mut *tx)
-            .await?;
     }
     let news = moved.then_some((EventNews::Moved, new.starts_at));
     let action = AuditAction::EventChanged;
@@ -490,8 +492,8 @@ async fn finish(
     Ok(Changed { message, inboxes })
 }
 
-/// Those who answered `event` for a date that isn't over: what happens to it is news to
-/// them. Nobody, once it's cancelled: they know.
+/// Those who answered `event` for a date that isn't over, asked again since or not: what
+/// happens to it is news to them.
 async fn who_answered(
     tx: &mut PgConnection,
     event: ChannelEventId,
@@ -500,7 +502,7 @@ async fn who_answered(
         "SELECT DISTINCT p.user_id FROM channel_events e \
          JOIN channel_event_people p ON p.event_id = e.id \
          JOIN channel_event_dates d ON d.event_id = e.id \
-         WHERE e.id = $1 AND e.cancelled_at IS NULL AND d.ends_at > now() AND ",
+         WHERE e.id = $1 AND d.ends_at > now() AND ",
         answered!()
     );
     let people: Vec<Uuid> = sqlx::query_scalar(SQL)
@@ -518,24 +520,31 @@ pub(crate) struct Going {
 
 /// `message` is about to be deleted by `actor`, its channel's row held: its event goes
 /// with it, if it has one. Whoever had answered would turn up to nothing, so they're to be
-/// told ([`Going::tell`]) once the message is empty.
+/// told ([`Going::tell`]) once the message is empty; of a cancelled one, those who haven't
+/// finished the line that said so, as that goes with the message. One that's over is no
+/// news.
 pub(crate) async fn before_message_goes(
     tx: &mut PgConnection,
     actor: UserId,
     message: MessageId,
 ) -> Result<Option<Going>, AppError> {
-    let found: Option<(Uuid, OffsetDateTime)> = sqlx::query_as(
-        "SELECT e.id, d.starts_at FROM channel_events e \
+    let found: Option<(Uuid, OffsetDateTime, bool, bool)> = sqlx::query_as(
+        "SELECT e.id, d.starts_at, d.ends_at <= now(), e.cancelled_at IS NOT NULL \
+         FROM channel_events e \
          JOIN channel_event_dates d ON d.event_id = e.id WHERE e.message_id = $1 \
          ORDER BY d.ends_at <= now(), d.starts_at LIMIT 1",
     )
     .bind(message.as_uuid())
     .fetch_optional(&mut *tx)
     .await?;
-    let Some((event, at)) = found else {
+    let Some((event, at, over, cancelled)) = found else {
         return Ok(None);
     };
-    let mut who = who_answered(&mut *tx, ChannelEventId::from_uuid(event)).await?;
+    let mut who = match (over, cancelled) {
+        (true, _) => Vec::new(),
+        (false, true) => inbox::unfinished_by(&mut *tx, message).await?,
+        (false, false) => who_answered(&mut *tx, ChannelEventId::from_uuid(event)).await?,
+    };
     who.retain(|w| *w != actor);
     sqlx::query("DELETE FROM channel_events WHERE id = $1")
         .bind(event)
