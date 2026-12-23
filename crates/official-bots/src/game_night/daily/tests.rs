@@ -309,6 +309,12 @@ async fn the_list_fits_a_card() {
     for games in 1..=5 {
         let bot = run(&Fake::new());
         let here = ChannelId::new();
+        // Each game is started by someone else.
+        for name in &["a", "b", "c", "d", "e"][..games] {
+            let text = format!("Game{name} 100 20/20");
+            bot.paste(UserId::new(), here, &text).await.unwrap();
+            tokio::time::sleep(6 * MINUTE).await;
+        }
         for n in 0..45 {
             let who = UserId::new();
             for game in 0..games {
@@ -362,6 +368,42 @@ async fn a_card_that_cant_change_now_does_soon() {
     tokio::time::sleep(MINUTE).await;
     let message = bot.server.card(card).unwrap();
     assert!(message.body.contains("5 people"), "{}", message.body);
+}
+
+/// What doesn't count takes nothing from the others' share.
+#[tokio::test(start_paused = true)]
+async fn refused_pastes_leave_room_for_everyone_else() {
+    let bot = run(&Fake::new());
+    let here = ChannelId::new();
+    let text = "Somegame 100 3/6";
+    for _ in 0..10 {
+        let ada = UserId::new();
+        assert!(bot.paste(ada, here, text).await.is_ok());
+        for _ in 0..9 {
+            assert_eq!(bot.paste(ada, here, text).await, Err(words::SAME_RESULT));
+        }
+        assert_eq!(bot.paste(ada, here, text).await, Err(words::PASTED_A_LOT));
+    }
+    assert!(bot.paste(UserId::new(), here, text).await.is_ok());
+}
+
+/// Made-up games stop at one person's share, and the one people play is still there.
+#[tokio::test(start_paused = true)]
+async fn made_up_games_leave_the_real_one_alone() {
+    let bot = run(&Fake::new());
+    let (joker, here) = (UserId::new(), ChannelId::new());
+    for _ in 0..2 {
+        let real = bot.paste(UserId::new(), here, "Somegame 100 3/6").await;
+        assert!(real.is_ok());
+        tokio::time::sleep(2 * SECOND).await;
+    }
+    for name in ["ga", "gb", "gc", "gd"] {
+        let text = format!("{name} 100 3/6");
+        assert!(bot.paste(joker, here, &text).await.is_ok());
+    }
+    let more = bot.paste(joker, here, "ge 100 3/6").await;
+    assert_eq!(more, Err(words::STARTED_ENOUGH));
+    assert!(bot.paste(joker, here, "Somegame 100 3/6").await.is_ok());
 }
 
 #[tokio::test(start_paused = true)]

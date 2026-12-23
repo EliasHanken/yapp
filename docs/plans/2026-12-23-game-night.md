@@ -100,10 +100,12 @@ keeps others from playing, or the scores tell what happens in a private channel.
   month are deleted.
 - **Daily results** are kept a game and channel: points by week and month, and the last three puzzles one by one. A
   result is kept first and shown then; if the card can't change at once, it does soon. 50 people a game, 8 games a
-  channel and 60 a workspace; a game nobody played for two weeks makes room.
+  channel and 48 a workspace, of which one person starts at most 4 and 12. When it's full, a game only one person ever
+  played makes room after 3 days, and one that several played after 31, so a made-up one never pushes out one people play.
 - **Limits.** 2 duels and a quiz at once in a channel, 6 games in a workspace, and one of a kind open a
   person. A person starts 8 at once and then one every 2 minutes; everyone together 60 and then one every
-  17 minutes. Daily results: a person 8 and then one every 2 minutes, everyone 60 and then one every 6. Together that
+  17 minutes. Daily results: a person pastes 10 and then one an hour, also those that don't count; everyone
+  together 60 that count and then one every 6 minutes. Together that
   keeps within the bot's 5,000 writes a day. Of its 30 writes a minute, moves and
   questions go first; who joined or answered, and private answers, only while there's plenty.
 - **A deleted message or channel** ends the game at its next change, without scores.

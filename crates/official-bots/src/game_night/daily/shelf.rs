@@ -3,7 +3,7 @@
 
 use serde::{Deserialize, Serialize};
 use time::Date;
-use yapp_bot::types::ChannelId;
+use yapp_bot::types::{ChannelId, UserId};
 
 use super::super::scores::When;
 
@@ -11,9 +11,14 @@ use super::super::scores::When;
 pub const SHELF: &str = "daily";
 /// Games in one channel, and in a workspace: what fits the bot's storage beside the rest.
 const HERE: usize = 8;
-const ALL: usize = 60;
-/// A game nobody played this long, in days, makes room for another when there's none.
-const LEFT: i32 = 14;
+const ALL: usize = 48;
+/// Of those, how many one person may have started: nobody fills them alone.
+const STARTED_HERE: usize = 4;
+const STARTED: usize = 12;
+/// When there's no room, a game nobody played for so many days makes some: one that only
+/// its first person ever played, or one that several did.
+const LEFT_ALONE: i32 = 3;
+const LEFT_BY_ALL: i32 = 31;
 
 /// A game in a channel.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -23,6 +28,18 @@ pub struct Entry {
     place: usize,
     /// The day someone last played it, in days since long ago.
     last: i32,
+    /// Who played it first.
+    by: UserId,
+    /// Someone else did too.
+    shared: bool,
+}
+
+/// Why a game can't start.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NoRoom {
+    /// This person started as many as one may.
+    ForYou,
+    ForMore,
 }
 
 impl Entry {
@@ -40,16 +57,30 @@ impl Entry {
 pub struct Shelf(Vec<Entry>);
 
 impl Shelf {
-    /// Someone plays `name` in `channel` on `today`; none if there's no room for it.
-    pub fn take(&mut self, channel: ChannelId, name: &str, today: Date) -> Option<Entry> {
+    /// `who` plays `name` in `channel` on `today`.
+    pub fn take(
+        &mut self,
+        channel: ChannelId,
+        name: &str,
+        who: UserId,
+        today: Date,
+    ) -> Result<Entry, NoRoom> {
         let day = today.to_julian_day();
         if let Some(entry) = self.0.iter_mut().find(|e| e.is(channel, name)) {
             entry.last = day;
-            return Some(entry.clone());
+            entry.shared |= entry.by != who;
+            return Ok(entry.clone());
         }
         // Like every score, none older than last month.
         let since = When::on(today).before();
         (self.0).retain(|e| Date::from_julian_day(e.last).is_ok_and(|d| When::on(d) >= since));
+        let started = |here: &dyn Fn(&&Entry) -> bool| {
+            let own = self.0.iter().filter(|e| e.by == who);
+            own.filter(here).count()
+        };
+        if started(&|e| e.channel == channel) >= STARTED_HERE || started(&|_| true) >= STARTED {
+            return Err(NoRoom::ForYou);
+        }
         if self.here(channel).len() >= HERE {
             self.make_room(day, |e| e.channel == channel)?;
         }
@@ -60,22 +91,28 @@ impl Shelf {
         let entry = Entry {
             channel,
             name: name.to_owned(),
-            place: (0..ALL).find(free)?,
+            place: (0..ALL).find(free).ok_or(NoRoom::ForMore)?,
             last: day,
+            by: who,
+            shared: false,
         };
         self.0.push(entry.clone());
-        Some(entry)
+        Ok(entry)
     }
 
-    /// Take away the game among `those` that nobody played for the longest.
-    fn make_room(&mut self, day: i32, those: impl Fn(&Entry) -> bool) -> Option<()> {
-        let among = self.0.iter().enumerate().filter(|(_, e)| those(e));
-        let (at, oldest) = among.min_by_key(|(_, e)| e.last)?;
-        if day - oldest.last < LEFT {
-            return None;
-        }
+    /// Take away a game among `those` that was left: first those only one person played,
+    /// and the one left the longest.
+    fn make_room(&mut self, day: i32, those: impl Fn(&Entry) -> bool) -> Result<(), NoRoom> {
+        let is_left = |e: &Entry| {
+            let after = if e.shared { LEFT_BY_ALL } else { LEFT_ALONE };
+            day - e.last >= after
+        };
+        let among = self.0.iter().enumerate();
+        let left = among.filter(|(_, e)| those(e) && is_left(e));
+        let first = left.min_by_key(|(_, e)| (e.shared, e.last));
+        let (at, _) = first.ok_or(NoRoom::ForMore)?;
         self.0.remove(at);
-        Some(())
+        Ok(())
     }
 
     /// The games of `channel`, the one played last first.
@@ -107,50 +144,116 @@ mod tests {
 
     #[test]
     fn a_game_is_the_same_however_its_name_is_written_but_only_in_its_channel() {
-        let (one, two) = (ChannelId::new(), ChannelId::new());
+        let (one, two, ada) = (ChannelId::new(), ChannelId::new(), UserId::new());
         let mut shelf = Shelf::default();
-        let first = shelf.take(one, "Somegame", TODAY).unwrap();
-        assert_eq!(shelf.take(one, "SOMEGAME", TODAY), Some(first.clone()));
-        let other = shelf.take(two, "Somegame", TODAY).unwrap();
+        let first = shelf.take(one, "Somegame", ada, TODAY).unwrap();
+        assert_eq!(shelf.take(one, "SOMEGAME", ada, TODAY), Ok(first.clone()));
+        let other = shelf.take(two, "Somegame", ada, TODAY).unwrap();
         assert_ne!(first.key(), other.key());
         assert_eq!(shelf.here(one), [&first]);
     }
 
+    /// Someone makes up games day after day: the ones people play stay, and there's always
+    /// room for another.
     #[test]
-    fn made_up_games_dont_keep_others_out_for_good() {
+    fn one_person_making_up_games_pushes_nobody_elses_out() {
+        let (here, joker) = (ChannelId::new(), UserId::new());
+        let mut shelf = Shelf::default();
+        for name in ["one", "two"] {
+            for _ in 0..2 {
+                shelf.take(here, name, UserId::new(), TODAY).unwrap();
+            }
+        }
+        for day in 0..30 {
+            let today = TODAY + time::Duration::days(day);
+            for n in 0..10 {
+                let _ = shelf.take(here, &format!("g{day}-{n}"), joker, today);
+            }
+            let names: Vec<&str> = shelf.here(here).iter().map(|e| e.name.as_str()).collect();
+            assert!(names.contains(&"one") && names.contains(&"two"), "{day}");
+            assert_eq!(names.len(), 2 + STARTED_HERE, "{day}");
+        }
+        let today = TODAY + time::Duration::days(30);
+        assert!(shelf.take(here, "real", UserId::new(), today).is_ok());
+    }
+
+    #[test]
+    fn one_person_starts_only_so_many_in_a_workspace() {
+        let joker = UserId::new();
+        let mut shelf = Shelf::default();
+        let mut start = |who| shelf.take(ChannelId::new(), "Somegame", who, TODAY);
+        for _ in 0..STARTED {
+            assert!(start(joker).is_ok());
+        }
+        assert_eq!(start(joker), Err(NoRoom::ForYou));
+        assert!(start(UserId::new()).is_ok());
+    }
+
+    /// Several people fill a channel: games only one person played make room, the one left
+    /// the longest first, and not before they're left.
+    #[test]
+    fn a_game_only_one_person_played_makes_room_first() {
         let here = ChannelId::new();
         let mut shelf = Shelf::default();
         for n in 0..HERE {
-            assert!(shelf.take(here, &format!("g{n}"), TODAY).is_some());
+            let name = format!("g{n}");
+            shelf.take(here, &name, UserId::new(), TODAY).unwrap();
+            // The first ones are played by two, and the longest ago.
+            let day = TODAY + time::Duration::days(i64::from(n >= 2));
+            if n != 3 {
+                let who = if n < 2 { UserId::new() } else { shelf.0[n].by };
+                shelf.take(here, &name, who, day).unwrap();
+            }
         }
-        assert_eq!(shelf.take(here, "more", TODAY), None);
-        assert!(shelf.take(ChannelId::new(), "more", TODAY).is_some());
-        let later = date!(2027 - 01 - 06);
-        shelf.take(here, "g0", later);
-        assert!(shelf.take(here, "more", later).is_some());
-        let names: Vec<&str> = shelf.here(here).iter().map(|e| e.name.as_str()).collect();
-        assert!(names.contains(&"g0") && !names.contains(&"g1"), "{names:?}");
+        let mut more = |day| {
+            let today = TODAY + time::Duration::days(day);
+            let taken = shelf.take(here, &format!("more{day}"), UserId::new(), today);
+            let left: Vec<String> = shelf.here(here).iter().map(|e| e.name.clone()).collect();
+            (taken.is_ok(), left)
+        };
+        assert!(!more(2).0, "all were just played");
+        let (taken, left) = more(3);
+        assert!(taken && !left.contains(&"g3".into()), "{left:?}");
+        for day in 4..30 {
+            let (_, left) = more(day);
+            assert!(left.contains(&"g0".into()) && left.contains(&"g1".into()));
+        }
+    }
+
+    /// Played by several, but not for a month: nobody plays it any more.
+    #[test]
+    fn a_game_nobody_plays_any_more_makes_room_too() {
+        let here = ChannelId::new();
+        let mut shelf = Shelf::default();
+        for n in 0..HERE {
+            for _ in 0..2 {
+                let name = format!("g{n}");
+                shelf.take(here, &name, UserId::new(), TODAY).unwrap();
+            }
+        }
+        let mut more = |day| {
+            let today = TODAY + time::Duration::days(day);
+            shelf.take(here, "more", UserId::new(), today).map(|_| ())
+        };
+        assert_eq!(more(30), Err(NoRoom::ForMore));
+        assert_eq!(more(31), Ok(()));
     }
 
     #[test]
     fn what_nobody_played_since_last_month_is_forgotten() {
-        let here = ChannelId::new();
+        let (here, ada) = (ChannelId::new(), UserId::new());
         let mut shelf = Shelf::default();
-        let old = shelf.take(here, "old", TODAY).unwrap();
+        let old = shelf.take(here, "old", ada, TODAY).unwrap();
         let before = shelf.clone();
-        shelf.take(ChannelId::new(), "new", date!(2027 - 01 - 31));
+        let january = date!(2027 - 01 - 31);
+        shelf.take(ChannelId::new(), "new", ada, january).unwrap();
         assert_eq!(shelf.here(here).len(), 1);
         assert!(shelf.left_since(&before).is_empty());
-        let before = shelf.clone();
-        shelf.take(ChannelId::new(), "newer", date!(2027 - 02 - 01));
+        let february = date!(2027 - 02 - 01);
+        let newer = shelf.take(ChannelId::new(), "newer", ada, february);
         assert!(shelf.here(here).is_empty());
-        assert!(
-            before.left_since(&shelf).is_empty(),
-            "nothing the other way"
-        );
         // Its place went to the new one, whose results take the old ones' place.
-        let newer = shelf.0.last().unwrap();
-        assert_eq!(newer.key(), old.key());
+        assert_eq!(newer.unwrap().key(), old.key());
     }
 
     #[test]
@@ -158,8 +261,10 @@ mod tests {
         let mut shelf = Shelf::default();
         let mut taken = 0;
         for n in 0..ALL + 5 {
-            let name = format!("{}{n:02}", "語".repeat(NAME_CHARS - 2));
-            taken += usize::from(shelf.take(ChannelId::new(), &name, TODAY).is_some());
+            // The largest letters there are, of four bytes.
+            let name = format!("{}{n:02}", "𠀀".repeat(NAME_CHARS - 2));
+            let new = shelf.take(ChannelId::new(), &name, UserId::new(), TODAY);
+            taken += usize::from(new.is_ok());
         }
         assert_eq!(taken, ALL);
         let kept = serde_json::to_string(&shelf).unwrap();

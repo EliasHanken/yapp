@@ -30,7 +30,7 @@ use super::words;
 use crate::kit::server::{Server, Trouble};
 use book::{Book, Refused, Standing, won_last_week};
 use paste::Unread;
-use shelf::{SHELF, Shelf};
+use shelf::{NoRoom, SHELF, Shelf};
 
 /// How long a change of the card may take before the person is answered without it: they
 /// must be within three seconds.
@@ -119,7 +119,7 @@ impl<S: Server> Daily<S> {
             Unread::Several => words::ONE_AT_A_TIME,
         })?;
         let number = i32::try_from(pasted.number).map_err(|_| words::NO_RESULT)?;
-        if !self.shares.result(who) {
+        if !self.shares.paste(who) {
             return Err(words::PASTED_A_LOT);
         }
         let hold = self.books.lock().await;
@@ -128,9 +128,13 @@ impl<S: Server> Daily<S> {
             .map_err(not_kept)?
             .unwrap_or_default();
         let mut shelf = before.clone();
-        let entry = shelf
-            .take(channel, &pasted.name, now.date())
-            .ok_or(words::NO_ROOM_FOR_A_GAME)?;
+        let entry =
+            shelf
+                .take(channel, &pasted.name, who, now.date())
+                .map_err(|why| match why {
+                    NoRoom::ForYou => words::STARTED_ENOUGH,
+                    NoRoom::ForMore => words::NO_ROOM_FOR_A_GAME,
+                })?;
         let key = entry.key();
         let kept: Option<Book> = read(&self.server, &key).await.map_err(not_kept)?;
         let kept = kept.filter(|b| b.is_of(channel, &entry.name));
@@ -150,6 +154,11 @@ impl<S: Server> Daily<S> {
                 return Err(said(why));
             }
         }
+        // Everyone's share is only for what counts. Nobody else takes from it meanwhile:
+        // the books are held.
+        if !self.shares.has_room_for_a_result() {
+            return Err(words::MANY_RESULTS);
+        }
         // Asked first: once a result is kept, it's shown.
         let there = self.readers(channel, book.people()).await;
         let there = there.map_err(not_kept)?;
@@ -160,6 +169,7 @@ impl<S: Server> Daily<S> {
             self.server.store(SHELF, &shelf).await.map_err(not_kept)?;
         }
         self.server.store(&key, &book).await.map_err(not_kept)?;
+        self.shares.count_result();
 
         if let Some(card) = book.card(number, now) {
             let change = self.change(channel, card, book.message(number, &there));

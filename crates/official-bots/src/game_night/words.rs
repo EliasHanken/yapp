@@ -42,12 +42,14 @@ pub const FIRST_STAYS: &str =
     "Your first result for this puzzle stays: it can be changed for ten minutes.";
 pub const TOO_OLD: &str = "That puzzle is too old to count: only today's and yesterday's do.";
 pub const ANOTHER_DAY: &str = "That isn't the puzzle people here are on, so it doesn't count yet. If it's today's, paste it again once someone else has it too.";
-pub const PASTED_A_LOT: &str = "A lot of results came in just now. Try again in a few minutes.";
+pub const PASTED_A_LOT: &str = "You've pasted a lot of results. Try again in an hour.";
+pub const MANY_RESULTS: &str = "A lot of results came in just now. Try again in a few minutes.";
+pub const STARTED_ENOUGH: &str = "You've started as many daily games as one person can. If someone else pastes this one first, you can join in.";
 pub const NOT_KEPT: &str = "I couldn't keep that just now. Try again in a moment.";
 pub const GAME_FULL: &str =
     "Fifty people have results for this game here, and that's all I can keep.";
 pub const NO_ROOM_FOR_A_GAME: &str =
-    "There are too many daily games here already. One nobody played for two weeks makes room.";
+    "There are too many daily games here already. One that nobody plays any more makes room later.";
 pub const NO_DAILY: &str =
     "No daily results here yet. Finish a puzzle, then send /daily and paste your result.";
 

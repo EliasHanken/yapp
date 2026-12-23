@@ -36,12 +36,13 @@ const ALL_STARTS: Rate = Rate {
     most: 60.0,
     every: Duration::from_secs(17 * 60),
 };
-/// Results of daily puzzles one person pastes: they may have a few of them.
-const RESULTS: Rate = Rate {
-    most: 8.0,
-    every: Duration::from_secs(2 * 60),
+/// Results of daily puzzles one person pastes, also those that don't count: a few puzzles
+/// and some slips at once, and then a tenth of what everyone gets.
+const PASTES: Rate = Rate {
+    most: 10.0,
+    every: Duration::from_secs(60 * 60),
 };
-/// Those of everyone together. One takes two writes, the card and an answer: at most 600
+/// Results that count, of everyone together. One takes two writes, the card and an answer: at most 600
 /// in the busiest day, which is 4,920 with the games.
 const ALL_RESULTS: Rate = Rate {
     most: 60.0,
@@ -57,7 +58,7 @@ const LISTS: Rate = Rate {
 struct OfOne {
     tells: Used,
     starts: Used,
-    results: Used,
+    pastes: Used,
 }
 
 #[derive(Default)]
@@ -97,7 +98,7 @@ impl Shares {
     fn of_one<T>(&self, who: UserId, f: impl FnOnce(&mut OfOne) -> T) -> T {
         let mut all = self.all();
         all.people.retain(|_, p| {
-            p.tells.now(&TELLS) + p.starts.now(&STARTS) + p.results.now(&RESULTS) > 0.0
+            p.tells.now(&TELLS) + p.starts.now(&STARTS) + p.pastes.now(&PASTES) > 0.0
         });
         f(all.people.entry(who).or_default())
     }
@@ -107,10 +108,19 @@ impl Shares {
         self.of_one(who, |p| p.starts.try_take(&STARTS)) && self.all().starts.try_take(&ALL_STARTS)
     }
 
-    /// Whether a result `who` pasted may count now, which counts.
-    pub fn result(&self, who: UserId) -> bool {
-        self.of_one(who, |p| p.results.try_take(&RESULTS))
-            && self.all().results.try_take(&ALL_RESULTS)
+    /// Whether `who` may paste a result now, which counts, whatever comes of it.
+    pub fn paste(&self, who: UserId) -> bool {
+        self.of_one(who, |p| p.pastes.try_take(&PASTES))
+    }
+
+    /// Whether another result can count: see [`Self::count_result`].
+    pub fn has_room_for_a_result(&self) -> bool {
+        self.all().results.has_room(&ALL_RESULTS)
+    }
+
+    /// A result counted.
+    pub fn count_result(&self) {
+        self.all().results.take(&ALL_RESULTS);
     }
 
     /// Whether `who` may have `list` of `channel` posted now, which counts.
@@ -199,13 +209,30 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
-    async fn results_have_their_own_share_and_a_day_fits() {
+    async fn one_person_pasting_all_day_leaves_room_for_everyone_else() {
         let shares = Shares::default();
+        let result = |who| {
+            let may = shares.paste(who) && shares.has_room_for_a_result();
+            if may {
+                shares.count_result();
+            }
+            may
+        };
         let ada = UserId::new();
-        assert_eq!((0..20).filter(|_| shares.result(ada)).count(), 8);
+        let mut hers = 0;
+        for minute in 0..24 * 60 {
+            hers += usize::from(result(ada));
+            if minute % 60 == 0 {
+                assert!(result(UserId::new()), "minute {minute}");
+            }
+            tokio::time::sleep(Duration::from_secs(60)).await;
+        }
+        assert!((10..=35).contains(&hers), "{hers}");
         assert!(shares.start(ada), "a game can still start");
-        let all = (0..200).filter(|_| shares.result(UserId::new())).count();
-        assert_eq!(all, 52);
+    }
+
+    #[test]
+    fn a_day_of_games_and_results_fits() {
         let a_day = |rate: &Rate| rate.most + 86_400.0 / rate.every.as_secs_f64();
         let writes = 30.0 * a_day(&ALL_STARTS) + 2.0 * a_day(&ALL_RESULTS);
         assert!(writes < 5000.0, "{writes}");
