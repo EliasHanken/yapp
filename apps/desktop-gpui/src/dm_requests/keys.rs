@@ -198,6 +198,13 @@ mod tests {
         let button = MouseButton::Navigate(NavigationDirection::Back);
         (o.cx).simulate_mouse_down(back.center(), button, Modifiers::none());
         assert!(!reading(&mut o));
+
+        // One opened by a press has the keys, wherever they were.
+        o.tab_to("Channel general");
+        let row = o.cx.debug_bounds("request-1").expect("the second");
+        o.cx.simulate_click(row.center(), Modifiers::none());
+        assert!(reading(&mut o));
+        assert!(on_page(&mut o, |p, window| p.focus.is_focused(window)));
     }
 
     #[gpui::test]

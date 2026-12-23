@@ -77,6 +77,11 @@ fn each_page_leads_back_to_the_one_it_was_opened_from(cx: &mut TestAppContext) {
 #[gpui::test]
 fn a_page_opened_by_itself_has_nowhere_to_go_back_to(cx: &mut TestAppContext) {
     let mut o = waiting(cx);
+    // Not even once it was left on a page inside.
+    open_on(&mut o, SendPage::Main);
+    o.cx.simulate_keystrokes("down down right");
+    open_on(&mut o, SendPage::Later);
+    assert_eq!(page(&mut o), None, "pressed again, its button closes it");
     for by_itself in [SendPage::Later, SendPage::Scheduled] {
         open_on(&mut o, by_itself);
         let (rows, _) = rows(&mut o);
