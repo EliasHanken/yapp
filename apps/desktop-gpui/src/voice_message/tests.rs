@@ -16,7 +16,7 @@ use std::time::{Duration, Instant};
 use gpui::{Entity, TestAppContext, VisualTestContext};
 use yapp_client_core::cache::Timeline;
 use yapp_client_core::{ClientHandle, UndoSend};
-use yapp_domain::{ChannelId, Role, WorkspaceId};
+use yapp_domain::{ChannelId, Role, Standing, WorkspaceId};
 use yapp_protocol::http::MessageDto;
 
 use super::{HELD, Stage, TICK};
@@ -250,6 +250,21 @@ fn holding_the_button_records_until_you_let_go_and_sends_nothing(cx: &mut TestAp
     // And there it stays.
     o.cx.executor().advance_clock(Duration::from_secs(60));
     assert_eq!(o.now(), Now::Ready);
+}
+
+#[gpui::test]
+fn while_trying_out_a_role_the_microphone_stays_closed(cx: &mut TestAppContext) {
+    let mut o = open(cx, true);
+    let workspace = o.workspace;
+    o.client
+        .try_out(workspace, Standing::built_in(Role::Member));
+    o.update(|s, window, cx| s.toggle_voice_message(window, cx));
+    assert_eq!(o.now(), Now::Nothing);
+    let why = o.problem();
+    assert!(why.contains("trying out"), "{why}");
+    o.client.stop_trying_out();
+    o.record();
+    o.clear();
 }
 
 #[gpui::test]

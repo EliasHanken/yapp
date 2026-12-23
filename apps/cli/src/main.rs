@@ -393,6 +393,8 @@ async fn run(cli: Cli) -> Result<ExitCode> {
                         | ClientEvent::EvenVoicesChanged
                         | ClientEvent::PersonVolumesChanged
                         | ClientEvent::ShareChanged
+                        | ClientEvent::TerminalChanged
+                        | ClientEvent::TerminalScreen { .. }
                         | ClientEvent::ShareFrame { .. }
                         | ClientEvent::CameraChanged
                         | ClientEvent::CameraEffectChanged
@@ -403,6 +405,8 @@ async fn run(cli: Cli) -> Result<ExitCode> {
                         | ClientEvent::RemindersChanged { .. }
                         | ClientEvent::DmRequestsChanged
                         | ClientEvent::FriendsChanged
+                        | ClientEvent::Waved { .. }
+                        | ClientEvent::PasskeysChanged
                         | ClientEvent::InboxChanged
                         | ClientEvent::InboxChangeRefused { .. }
                         | ClientEvent::ExportChanged(_)

@@ -82,6 +82,19 @@ impl FakeGitHub {
         self.lock().asked.iter().map(|(p, _)| p.clone()).collect()
     }
 
+    /// Wait until it was asked `times` times in all, however slow the machine is.
+    pub async fn until_asked(&self, times: usize) {
+        let give_up = tokio::time::Instant::now() + std::time::Duration::from_secs(30);
+        while self.lock().asked.len() < times {
+            assert!(
+                tokio::time::Instant::now() < give_up,
+                "asked {:?}, not {times} times",
+                self.asked()
+            );
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+    }
+
     /// The headers of every request so far.
     pub fn headers(&self) -> Vec<HeaderMap> {
         self.lock().asked.iter().map(|(_, h)| h.clone()).collect()

@@ -389,6 +389,66 @@ pub(crate) fn single_line(input: &str, max: usize) -> Result<String, LineError> 
     Ok(trimmed.to_owned())
 }
 
+/// Longest role name, in Unicode scalar values.
+pub const MAX_ROLE_NAME_CHARS: usize = 32;
+
+/// Names a custom role can't have: the built-in ones, which it could be taken for.
+const BUILT_IN_ROLE_NAMES: [&str; 5] = ["owner", "admin", "moderator", "member", "everyone"];
+
+/// What `name` is written as after an `@`: its letters and digits (any script) in lower
+/// case, with one `-` for whatever is between them. `None` when that leaves nothing.
+fn role_handle(name: &str) -> Option<String> {
+    let lower = name.to_lowercase();
+    let words = lower.split(|c: char| !c.is_alphanumeric());
+    let handle = words
+        .filter(|w| !w.is_empty())
+        .collect::<Vec<_>>()
+        .join("-");
+    (!handle.is_empty()).then_some(handle)
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum RoleNameError {
+    #[error("a role needs a name")]
+    Empty,
+    #[error("a role's name is at most {MAX_ROLE_NAME_CHARS} characters")]
+    TooLong,
+    #[error("a role's name can't have hidden characters")]
+    Control,
+    #[error("that looks like the name of a role every workspace has")]
+    BuiltIn,
+}
+
+/// A custom role's name: trimmed, 1 to 32 characters, single line, with no hidden
+/// characters ([`has_hidden_characters`]), and not one that looks like a built-in role's.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(transparent)]
+pub struct RoleName(String);
+
+impl RoleName {
+    pub fn parse(input: &str) -> Result<Self, RoleNameError> {
+        match single_line(input, MAX_ROLE_NAME_CHARS) {
+            Ok(name) if crate::lookalike::looks_like_any(&name, &BUILT_IN_ROLE_NAMES) => {
+                Err(RoleNameError::BuiltIn)
+            }
+            Ok(name) => Ok(Self(name)),
+            Err(LineError::Empty) => Err(RoleNameError::Empty),
+            Err(LineError::Control) => Err(RoleNameError::Control),
+            Err(LineError::TooLong) => Err(RoleNameError::TooLong),
+        }
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+
+    /// What it's mentioned as: "Raid team" is `@raid-team`. `None` for a name without a
+    /// letter or digit, which can't be mentioned. No two roles of a workspace share one.
+    pub fn handle(&self) -> Option<String> {
+        role_handle(&self.0)
+    }
+}
+
 /// Longest workspace name, in Unicode scalar values.
 pub const MAX_WORKSPACE_NAME_CHARS: usize = 64;
 

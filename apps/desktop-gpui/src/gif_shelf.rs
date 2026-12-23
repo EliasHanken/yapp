@@ -19,6 +19,7 @@ use yapp_protocol::http::{GifDto, GifPageDto};
 use crate::attachments::{IMAGE_MAX_H, IMAGE_MAX_W, fit_within};
 use crate::gif_images::{GifImage, GifImages};
 use crate::gif_library::GifLibrary;
+use crate::gif_play;
 use crate::remote::Remote;
 use crate::shell::Shell;
 use crate::text_input::{Cancel, Changed, Submit, TextInput};
@@ -569,8 +570,9 @@ impl Shell {
         Some(cx.new(|cx| GifShelf::new(client, rt, theme, images, library, cx)))
     }
 
-    /// A message's GIF, playing at its preview's size (at most an inline image's), with
-    /// its favorite star; it holds still while the system asks for less motion.
+    /// A message's GIF at its preview's size (at most an inline image's), playing as it's
+    /// done here (`gif_play.rs`), with its favorite star; it holds still while the system
+    /// asks for less motion.
     pub(crate) fn render_gif(
         &mut self,
         gif: &GifDto,
@@ -587,6 +589,13 @@ impl Shell {
         let favorite = self.gif_library.read(cx).is_favorite(gif);
         let group = SharedString::from(format!("gif-msg-{local_id}"));
         let starred = gif.clone();
+        let (face, play) = match image {
+            GifImage::Ready(image) => {
+                let source = gif_play::Source::Held(image);
+                self.render_picture(gif_play::Which::Gif(local_id), source, "the GIF", cx)
+            }
+            image => (gif_face(image, ("gif-msg-img", local_id as u64), &t), None),
+        };
         div()
             .pt(Theme::space(1))
             .child(
@@ -598,11 +607,8 @@ impl Shell {
                     .rounded(px(t.radius.md))
                     .overflow_hidden()
                     .bg(c.hover)
-                    .child(gif_face(
-                        image,
-                        SharedString::from(format!("gif-msg-img-{local_id}")),
-                        &t,
-                    ))
+                    .child(face)
+                    .children(play)
                     .child(
                         star(
                             ("gif-msg-star", local_id as u64),

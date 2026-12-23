@@ -82,6 +82,8 @@ pub(super) async fn build(state: &AppState, id: Uuid, user: UserId) -> Result<u6
     json_file(&mut zip, made_at, "apps", apps).await?;
     let ai_tokens = crate::ai_tokens::for_export(pool, user).await?;
     json_file(&mut zip, made_at, "ai_tokens", ai_tokens).await?;
+    let passkeys = crate::passkeys::for_export(pool, user).await?;
+    json_file(&mut zip, made_at, "passkeys", passkeys).await?;
     zip.finish().await.map_err(internal)
 }
 
@@ -255,6 +257,8 @@ struct Account {
     friends: crate::friends::Exported,
     /// Who their calls may connect to directly (direct calls).
     direct_connections: &'static str,
+    /// The workspaces they're in, and their own roles there (`roles.v1`).
+    workspaces: Vec<crate::roles::Held>,
 }
 
 #[derive(Serialize, sqlx::FromRow)]
@@ -297,6 +301,7 @@ async fn account(pool: &PgPool, user: UserId, zip: &mut ExportZip) -> Result<Acc
     let friend_requests_from = crate::friends::requests_from(pool, user).await?.as_str();
     let friends = crate::friends::exported(pool, user).await?;
     let direct_connections = crate::direct_calls::connections(pool, user).await?.as_str();
+    let workspaces = crate::roles::exported(pool, user).await?;
     let avatar = picture(pool, zip, avatar, "avatar").await?;
     let banner = picture(pool, zip, banner, "banner").await?;
     Ok(Account {
@@ -314,6 +319,7 @@ async fn account(pool: &PgPool, user: UserId, zip: &mut ExportZip) -> Result<Acc
         friend_requests_from,
         friends,
         direct_connections,
+        workspaces,
     })
 }
 

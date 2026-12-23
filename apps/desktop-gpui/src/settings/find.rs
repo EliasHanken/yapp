@@ -12,7 +12,7 @@ use gpui::{
     Styled, Task, Window, canvas, fill, outline, point, px,
 };
 use yapp_client_core::ClientHandle;
-use yapp_domain::{Power, Role as WorkspaceRole};
+use yapp_domain::{Power, Standing};
 
 use super::SettingsTab;
 
@@ -34,12 +34,16 @@ const FROM_EDGE: Pixels = px(20.0);
 
 /// The settings pages there are for you before Settings opens and asks the server, for
 /// ⌘K. The rest (invites, rate limits, AI tools) are found once it's open.
-pub(crate) fn known_pages(client: &ClientHandle, role: Option<WorkspaceRole>) -> Vec<SettingsTab> {
+pub(crate) fn known_pages(client: &ClientHandle, standing: Option<Standing>) -> Vec<SettingsTab> {
     let mut workspace = Vec::new();
-    if role.is_some_and(WorkspaceRole::manages_channels) {
+    let may = |power| standing.is_some_and(|me| me.may(power));
+    if may(Power::ManageRoles) && client.server_has_roles() {
+        workspace.push(SettingsTab::Roles);
+    }
+    if may(Power::ManageApps) {
         workspace.push(SettingsTab::Apps);
     }
-    if role.is_some_and(|r| r.may(Power::ManageWebhooks)) && client.server_has_webhooks() {
+    if may(Power::ManageWebhooks) && client.server_has_webhooks() {
         workspace.push(SettingsTab::Webhooks);
     }
     SettingsTab::groups(
@@ -75,6 +79,10 @@ pub(crate) fn settings_on(tab: SettingsTab) -> &'static [Setting] {
                 "Two-step sign-in",
                 "2fa mfa two factor authenticator code otp login security",
             ),
+            (
+                "Passkeys",
+                "touch id face fingerprint windows hello security key yubikey passwordless login",
+            ),
             ("Recovery codes", "backup lost phone 2fa locked out"),
             ("Your data", "export download copy archive gdpr"),
             ("Delete account", "remove close erase leave messages"),
@@ -83,7 +91,13 @@ pub(crate) fn settings_on(tab: SettingsTab) -> &'static [Setting] {
             "Signed-in devices",
             "sessions log out sign out computer phone",
         )],
-        SettingsTab::Appearance => &[("Theme", "dark light mode night system colours colors look")],
+        SettingsTab::Appearance => &[
+            ("Theme", "dark light mode night system colours colors look"),
+            (
+                "Tone",
+                "focus play mixed calm lively fun gif gifs autoplay animation stickers emoji",
+            ),
+        ],
         SettingsTab::Messages => &[(
             "Undo Send",
             "unsend delay wait take back seconds sending cancel",
@@ -169,6 +183,7 @@ pub(crate) fn settings_on(tab: SettingsTab) -> &'static [Setting] {
         SettingsTab::Blocked
         | SettingsTab::AiTools
         | SettingsTab::Developer
+        | SettingsTab::Roles
         | SettingsTab::Apps
         | SettingsTab::Webhooks
         | SettingsTab::GitHub
@@ -187,6 +202,7 @@ pub(crate) fn available(client: &ClientHandle, tab: SettingsTab, name: &str) -> 
             client.server_has_profile_extras()
         }
         (SettingsTab::Account, "Two-step sign-in") => client.server_has_two_factor(),
+        (SettingsTab::Account, "Passkeys") => client.server_has_passkeys(),
         (SettingsTab::Voice, "Microphone" | "Speakers" | "Make everyone equally loud") => {
             client.has_audio_devices()
         }
@@ -222,6 +238,7 @@ fn page_words(tab: SettingsTab) -> &'static str {
         SettingsTab::Sounds => "audio",
         SettingsTab::Notifications => "alerts",
         SettingsTab::Privacy => "safety",
+        SettingsTab::Roles => "permissions admin moderator rights groups people who can",
         SettingsTab::Apps => "bots integrations",
         SettingsTab::Webhooks => "integration github url post",
         SettingsTab::GitHub => "link cards preview pull request issue pr run",

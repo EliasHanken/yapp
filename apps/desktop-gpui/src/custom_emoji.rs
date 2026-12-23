@@ -9,11 +9,12 @@ use gpui::{
     AnyElement, Context, InteractiveElement as _, IntoElement as _, ParentElement as _,
     SharedString, Styled as _, div, img, prelude::FluentBuilder as _, px,
 };
-use yapp_domain::{ChannelId, WorkspaceId};
+use yapp_domain::{ChannelId, Tone, WorkspaceId};
 use yapp_protocol::http::CustomEmojiDto;
 
 use crate::mention_pills;
 use crate::shell::Shell;
+use crate::tone;
 
 /// A workspace's custom emoji, by name, with the local copy of each image (once fetched).
 #[derive(Default)]
@@ -179,11 +180,15 @@ impl Shell {
         }
         let t = self.theme;
         let me = self.client.username();
-        // Only emoji: show them large.
+        // Only emoji: show them large, as large as the tone here has it.
         let only_emoji = lines.iter().flatten().all(|p| {
             matches!(p, Piece::Emoji(_)) || matches!(p, Piece::Text(s) if s.trim().is_empty())
         });
-        let size = if only_emoji { 40.0 } else { t.size.body * 1.35 };
+        let tone = self.tone_here();
+        let size = match only_emoji {
+            true => tone::lone_emoji(tone),
+            false => t.size.body * 1.35,
+        };
         let rows = lines.into_iter().enumerate().map(|(row, line)| {
             let parts = line
                 .into_iter()
@@ -194,6 +199,9 @@ impl Shell {
                         // An id lets an animated emoji play (GPUI keeps its frame there).
                         let id = SharedString::from(format!("emoji-{row}-{col}"));
                         let element = match set.image(name) {
+                            Some(path) if tone == Tone::Focus => {
+                                img(path).size(px(size)).into_any_element()
+                            }
                             Some(path) => img(path).id(id).size(px(size)).into_any_element(),
                             None => div().child(label).into_any_element(),
                         };
