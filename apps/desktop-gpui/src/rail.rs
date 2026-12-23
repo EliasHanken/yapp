@@ -38,9 +38,13 @@ pub(crate) struct Rail {
 
 impl Rail {
     /// Before each draw: bring the icon that has the keys into view, or else the open one,
-    /// once that's another. Until then the rail stays where it was scrolled.
-    fn settle(&mut self, icons: usize, open: usize, window: &Window, cx: &mut App) {
+    /// once that's another. Until then the rail stays where it was scrolled, as it does
+    /// while an icon's menu is open (`held`), which has the icon's keys.
+    fn settle(&mut self, icons: usize, open: usize, held: bool, window: &Window, cx: &mut App) {
         (self.keys).resize_with(icons + 1, || cx.focus_handle().tab_stop(true));
+        if held {
+            return;
+        }
         let keyed = self.keys.iter().position(|k| k.is_focused(window));
         let show = keyed.unwrap_or(open);
         if self.shown != Some(show) {
@@ -82,8 +86,9 @@ impl Shell {
     ) -> impl IntoElement + use<> {
         let t = self.theme;
         let c = t.colors;
+        let held = (self.workspace_menu.target()).is_some_and(|menu| menu.from == Hangs::Rail);
         self.rail
-            .settle(self.workspaces.len(), self.ws_ix, window, cx);
+            .settle(self.workspaces.len(), self.ws_ix, held, window, cx);
         let icons: Vec<_> = (0..self.workspaces.len())
             .map(|i| self.render_rail_icon(i, cx))
             .collect();
@@ -191,6 +196,7 @@ mod tests {
 
     use crate::a11y_tree;
     use crate::new_item::{NewItem, NewItemDialog};
+    use crate::running::RunEvent;
     use crate::shell::ModalKind;
     use crate::shell_fixture::{Opened, message, open, person, workspace};
 
@@ -221,10 +227,14 @@ mod tests {
         let mut o = open(cx, vec![home, work], vec![hello]);
         right_click(&mut o, "ws-1");
         assert_eq!(menu(&mut o).as_deref(), Some("Work"));
-        assert_eq!(rows(&mut o)[..2], ["Catch up", "Mark all as read"]);
+        assert_eq!(rows(&mut o)[0], "Mark all as read");
         assert!(rows(&mut o).contains(&"Leave workspace".to_owned()));
+        assert!(
+            !rows(&mut o).contains(&"Catch up".to_owned()),
+            "it would take you away"
+        );
 
-        o.cx.simulate_keystrokes("home down enter");
+        o.cx.simulate_keystrokes("home enter");
         assert!(
             o.until(move |s| s.client.unread(there).unwrap() == 0),
             "marked read, though another workspace is open"
@@ -267,6 +277,25 @@ mod tests {
     }
 
     #[gpui::test]
+    fn the_members_there_lead_to_the_welcome_page_there(cx: &mut TestAppContext) {
+        let both = ["Home", "Work"].map(|name| workspace(name, Role::Member, &["general"]));
+        let there = both[1].id;
+        let mut o = open(cx, both.into(), vec![]);
+        right_click(&mut o, "ws-1");
+        o.cx.simulate_keystrokes("home");
+        let at = rows(&mut o).iter().position(|row| row == "Members");
+        for _ in 0..at.expect("a row for them") {
+            o.cx.simulate_keystrokes("down");
+        }
+        o.cx.simulate_keystrokes("enter");
+        let run = o.shell(|s, _, _| s.run_panel()).expect("open");
+        o.cx.update(|_, cx| run.update(cx, |_, cx| cx.emit(RunEvent::OpenWelcome(there))));
+        o.cx.run_until_parked();
+        assert!(o.shell(|s, _, _| s.modal_is(ModalKind::Welcome)));
+        a11y_tree::tree(o.cx).labelled("Welcome to Work");
+    }
+
+    #[gpui::test]
     fn an_invite_to_another_workspace_doesnt_land_in_the_open_channel(cx: &mut TestAppContext) {
         let both = ["Home", "Work"].map(|name| workspace(name, Role::Admin, &["general"]));
         let open_channel = both[0].channels[0].id;
@@ -299,6 +328,12 @@ mod tests {
 
         o.tab_to("Workspace Place 1");
         assert!(in_view(&mut o, "ws-0"), "the one with the keys");
+        o.cx.simulate_keystrokes("shift-f10");
+        o.shell(|_, _, cx| cx.notify());
+        assert!(menu(&mut o).is_some());
+        assert!(in_view(&mut o, "ws-0"), "also while its menu has them");
+        o.cx.simulate_keystrokes("escape");
+        assert!(in_view(&mut o, "ws-0"), "and once they're back");
         o.tab_to("New workspace");
         assert!(
             in_view(&mut o, "new-workspace"),

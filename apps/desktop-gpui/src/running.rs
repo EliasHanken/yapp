@@ -103,7 +103,8 @@ pub enum RunEvent {
     /// Open the report sheet for this (Report…, from a person's menu).
     Report(crate::report_sheet::ReportSubject),
     /// Show the workspace's welcome page (beta slice 6).
-    OpenWelcome,
+    /// Of the workspace it runs, which needn't be the open one.
+    OpenWelcome(WorkspaceId),
     /// Do this about a friendship with them (from a person's menu).
     Friend(crate::friends::FriendAction, yapp_protocol::http::UserDto),
     /// See the app as someone with only this role would (Roles).
@@ -1282,12 +1283,13 @@ impl RunPanel {
         let t = self.theme;
         Some(
             card(pages::WELCOME_PAGE, &t)
-                .child(
-                    div().flex().child(
-                        button::secondary_button("open-welcome", "Show the welcome page", &t)
-                            .on_click(cx.listener(|_, _, _, cx| cx.emit(RunEvent::OpenWelcome))),
+                .child(div().flex().child(
+                    button::secondary_button("open-welcome", "Show the welcome page", &t).on_click(
+                        cx.listener(|this, _, _, cx| {
+                            cx.emit(RunEvent::OpenWelcome(this.target.workspace))
+                        }),
                     ),
-                )
+                ))
                 .children(self.welcome_editor.clone())
                 .into_any_element(),
         )

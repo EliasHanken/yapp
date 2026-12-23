@@ -2117,7 +2117,11 @@ impl Shell {
                 self.select_channel(*channel, cx);
             }
             RunEvent::Report(subject) => self.open_report(subject.clone(), window, cx),
-            RunEvent::OpenWelcome => self.open_welcome(window, cx),
+            RunEvent::OpenWelcome(workspace) => {
+                if let Some(ix) = self.workspaces.iter().position(|w| w.id == *workspace) {
+                    self.open_welcome_in(ix, window, cx);
+                }
+            }
             // The answer is a toast, which the page would cover.
             RunEvent::Friend(action, user) => self.friend_action(*action, user.clone(), window, cx),
             RunEvent::EditChannel(channel) => {
