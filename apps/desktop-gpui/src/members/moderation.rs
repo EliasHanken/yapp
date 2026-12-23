@@ -452,12 +452,32 @@ pub fn describe(entry: &AuditEntryDto) -> String {
         AuditAction::RoomSettingsChanged => {
             format!("{actor} set who makes voice rooms: {}", entry.detail)
         }
+        AuditAction::EventSettingsChanged => {
+            format!("{actor} set who makes events: {}", entry.detail)
+        }
+        // Events: the detail is where, never what they're called.
+        AuditAction::EventChanged => {
+            format!("{actor} changed an event by {target} in {}", entry.detail)
+        }
+        AuditAction::EventCancelled => {
+            format!("{actor} cancelled an event by {target} in {}", entry.detail)
+        }
         AuditAction::RoomEnded if entry.detail == A_PRIVATE_ROOM => {
             format!("{actor} ended {target}'s private voice room")
         }
         AuditAction::RoomEnded => {
             format!("{actor} ended {target}'s voice room {}", entry.detail)
         }
+        // Sections: the detail of a move is "#<channel> to <section>" or "… out of <section>".
+        AuditAction::SectionCreated => format!("{actor} made the section {}", entry.detail),
+        AuditAction::SectionRenamed => format!("{actor} renamed the section {}", entry.detail),
+        AuditAction::SectionDeleted => format!("{actor} deleted the section {}", entry.detail),
+        AuditAction::ChannelMoved => format!("{actor} moved {}", entry.detail),
+        // The detail is "#<channel>: seen by …", and what's limited there.
+        AuditAction::ChannelAccessChanged => {
+            format!("{actor} changed who can use {}", entry.detail)
+        }
+        AuditAction::ChannelClosed => format!("{actor} closed {}", entry.detail),
         AuditAction::RoleChanged => {
             let role = match entry.detail.as_str() {
                 "admin" => "an admin",
@@ -617,6 +637,22 @@ mod tests {
             (
                 entry(RoomEnded, Some("Bob"), A_PRIVATE_ROOM),
                 "Alice ended Bob's private voice room",
+            ),
+            (
+                entry(SectionRenamed, None, "Work to Projects"),
+                "Alice renamed the section Work to Projects",
+            ),
+            (
+                entry(ChannelMoved, None, "#design to Work"),
+                "Alice moved #design to Work",
+            ),
+            (
+                entry(ChannelAccessChanged, None, "#design: seen by everyone"),
+                "Alice changed who can use #design: seen by everyone",
+            ),
+            (
+                entry(ChannelClosed, None, "#design: seen by 1 person added"),
+                "Alice closed #design: seen by 1 person added",
             ),
             (entry(InviteCreated, None, ""), "Alice made a join link"),
             (

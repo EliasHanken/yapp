@@ -223,6 +223,7 @@ impl Shell {
         self.row_menu = None;
         self.friends = None;
         self.close_activity();
+        self.close_events();
         self.close_caught_up();
         // The keys go to the page, as the Friends page takes them: Tab walks its answers.
         let focus = page.read(cx).focus.clone();

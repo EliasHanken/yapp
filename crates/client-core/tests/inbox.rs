@@ -555,7 +555,7 @@ async fn nothing_is_finished_while_trying_out_a_role_nor_after(pool: PgPool) {
     let row = messages(&[mention]);
     shows(&alice, &row, &[], &[]).await;
 
-    alice.try_out(env.s.ws_a, Standing::built_in(Role::Member));
+    alice.try_out(env.s.ws_a, Standing::built_in(Role::Member), Vec::new());
     let refused = [
         alice.set_inbox_done(&[mention], true).await,
         alice.finish_inbox_row(row[0]).await.map(|_| ()),

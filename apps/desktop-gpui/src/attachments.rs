@@ -246,6 +246,10 @@ impl Shell {
         paths: impl IntoIterator<Item = PathBuf>,
         cx: &mut Context<Self>,
     ) {
+        // Where a line says you can't write, they'd wait in a composer that isn't there.
+        if !self.may_write_here() {
+            return;
+        }
         if let Some(timeline) = self.timeline_of(target) {
             self.add_pending(timeline, on_disk(paths), cx);
         }

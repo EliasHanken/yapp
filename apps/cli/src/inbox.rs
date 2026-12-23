@@ -157,7 +157,7 @@ fn shown(line: &Line) -> String {
 
 fn id_of(key: InboxKey) -> Option<String> {
     match key {
-        InboxKey::Message(id) | InboxKey::Thread(id) => Some(id.to_string()),
+        InboxKey::Message(id) | InboxKey::Event(id) | InboxKey::Thread(id) => Some(id.to_string()),
         InboxKey::Conversation(id) => Some(id.to_string()),
         InboxKey::Reports(id) => Some(id.to_string()),
         InboxKey::MessageRequest(_) | InboxKey::FriendRequest(_) | InboxKey::Requests => None,
@@ -170,6 +170,9 @@ fn line(row: &InboxRow) -> Line {
         InboxAbout::Message(item) => {
             let (kind, what) = match item.kind {
                 InboxKind::Reply => ("reply", "replied to you"),
+                InboxKind::EventMoved => ("event", "has an event at another time"),
+                InboxKind::EventCancelled => ("event", "had an event that's off"),
+                InboxKind::EventRemoved => ("event", "had an event that was removed"),
                 InboxKind::Mention | InboxKind::Unknown => ("mention", "mentioned you"),
             };
             let m = &item.message;
@@ -179,6 +182,14 @@ fn line(row: &InboxRow) -> Line {
             let m = &reminder.message;
             let title = format!("Reminder due: {}", name(&m.author));
             ("reminder", title, Some(&m.body))
+        }
+        InboxAbout::Event { event, .. } => {
+            // Without a name, you blocked whoever made it.
+            let title = match event.name.as_str() {
+                "" => "Coming up: an event".to_owned(),
+                name => format!("Coming up: {name}"),
+            };
+            ("event", title, None)
         }
         InboxAbout::Conversation {
             with,

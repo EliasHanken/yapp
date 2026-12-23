@@ -1,16 +1,20 @@
 //! The call's controls in the shell: what each says while it's on, and what a press does.
 
+use std::sync::Arc;
+
 use gpui::{TestAppContext, px, size};
 use yapp_client_core::call::YourCamera;
 #[cfg(unix)]
 use yapp_client_core::call::YourTerminal;
 use yapp_client_core::{HeldBack, VoiceChoice};
-use yapp_domain::{ChannelMedium, Role};
+use yapp_domain::{ChannelMedium, ChannelUse, Role};
 use yapp_protocol::http::VoiceStateDto;
 use yapp_protocol::voice_host::HeldBackBy;
 
 use crate::a11y_tree::{A11yTree, tree};
-use crate::shell_fixture::{Opened, open, workspace};
+use crate::camera::CameraAction;
+use crate::camera_view::shell_tests::OneCamera;
+use crate::shell_fixture::{Opened, not_for_you, open, workspace};
 
 /// You alone in the open lounge's call, your camera being `camera`.
 fn in_call(cx: &mut TestAppContext, camera: YourCamera) -> Opened<'_> {
@@ -100,25 +104,66 @@ fn the_microphone_gives_both_back_while_deafened(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn held_back_by_a_moderator_the_microphone_is_off_and_says_who(cx: &mut TestAppContext) {
+    held_back_says(cx, HeldBackBy::Mute, "Muted by a moderator");
+}
+
+#[gpui::test]
+fn where_only_some_roles_may_speak_the_microphone_is_off_and_says_so(cx: &mut TestAppContext) {
+    held_back_says(
+        cx,
+        HeldBackBy::Limited,
+        "Only listening here. Only some roles",
+    );
+}
+
+/// Held back `by` that, both bars' microphones are off, and what they say starts with `why`.
+fn held_back_says(cx: &mut TestAppContext, by: HeldBackBy, why: &str) {
     let mut o = in_call(cx, YourCamera::Off);
     assert_eq!(on(&tree(o.cx), BAR, "Mute"), Some(false));
     o.shell(|s, _, cx| {
-        s.client.pretend_held_back(HeldBack {
-            by: HeldBackBy::Mute,
-            until: None,
-        });
+        s.client.pretend_held_back(HeldBack { by, until: None });
         cx.notify();
     });
     let tree = tree(o.cx);
-    assert_eq!(on(&tree, BAR, "Mute"), Some(true));
-    let mut said = tree
-        .nodes
-        .iter()
-        .filter(|n| n.label.as_deref() == Some("Mute"));
-    assert!(said.all(|n| {
-        let hint = n.description.as_deref().unwrap_or_default();
-        hint.starts_with("Muted by a moderator")
-    }));
+    let microphones = tree.with_role("Button").into_iter();
+    let microphones: Vec<_> = microphones
+        .filter(|n| n.label.as_deref() == Some("Mute"))
+        .collect();
+    assert_eq!(microphones.len(), 2, "the call's bar and the voice bar");
+    for microphone in microphones {
+        assert_eq!(microphone.toggled.as_deref(), Some("True"));
+        let hint = microphone.description.as_deref().unwrap_or_default();
+        assert!(hint.starts_with(why), "{hint}");
+    }
+}
+
+#[gpui::test]
+fn a_camera_only_others_may_turn_on_has_no_button_until_yours_is_on(cx: &mut TestAppContext) {
+    // Asked of an app that offers a camera: a dev build draws no button for one that's off.
+    let press = |o: &mut Opened<'_>| o.shell(|s, _, _| s.camera_action(true));
+    for (camera, before, after) in [
+        (YourCamera::Off, Some(CameraAction::TurnOn), None),
+        // On its way out: it can always be turned off.
+        (
+            YourCamera::On,
+            Some(CameraAction::TurnOff),
+            Some(CameraAction::TurnOff),
+        ),
+    ] {
+        let on_now = (camera == YourCamera::On).then_some(true);
+        let mut o = in_call(cx, camera);
+        let _call = o.shell(|s, _, _| s.client.pretend_engine(Arc::new(OneCamera::default())));
+        assert_eq!(press(&mut o), before);
+        o.shell(|s, _, cx| {
+            let (home, lounge) = (s.workspaces[0].id, s.channel.expect("the lounge"));
+            (s.client).pretend_access(home, lounge, not_for_you(ChannelUse::Camera));
+            cx.notify();
+        });
+        assert_eq!(press(&mut o), after);
+        for part in [BAR, VOICE_BAR] {
+            assert_eq!(on(&tree(o.cx), part, "Camera"), on_now, "{part}");
+        }
+    }
 }
 
 #[gpui::test]

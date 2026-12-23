@@ -18,9 +18,11 @@ pub(crate) mod opening;
 use std::time::Duration;
 
 use time::PrimitiveDateTime;
-use yapp_domain::{ChannelKind, ChannelMedium, Power, Standing};
+use yapp_domain::{ChannelKind, ChannelMedium, Power, SectionId, Standing};
 
+use crate::channel_sections::Arrange;
 use crate::icons::Icon;
+use crate::keys;
 use crate::rooms::RoomPowers;
 use crate::ui::menu::{Menu, MenuItem};
 
@@ -109,6 +111,8 @@ pub(crate) enum Page {
     MuteFor,
     /// Mentions with the unread count, or alone.
     NotifyAbout,
+    /// Up, down, or to another section.
+    Move,
 }
 
 /// Something to do with a channel, chosen from its menu.
@@ -136,6 +140,14 @@ pub(crate) enum ChannelAction {
     Leave,
     /// End a temporary room for everyone (asks first).
     EndRoom,
+    /// Where to move it in the list (those who manage channels).
+    Move,
+    MoveUp,
+    MoveDown,
+    /// To this section, or to none.
+    MoveTo(Option<SectionId>),
+    /// To a section still to be named.
+    MoveToNew,
     /// Back to the first page.
     Back,
 }
@@ -169,12 +181,16 @@ pub(crate) struct ChannelFacts {
     pub timed_mute: bool,
     /// Where you are with its call (voice channels).
     pub seat: Seat,
+    /// You may join its call.
+    pub may_join: bool,
     /// The server is at an address a `yapp://` link can name.
     pub linkable: bool,
     /// What you may do with it as a temporary room, if it is one.
     pub room: Option<RoomPowers>,
     /// You may see who is kept out of it (`crate::keeping_out`).
     pub kept_out: bool,
+    /// Where you may move it in the list, if you may.
+    pub arrange: Option<Arrange>,
 }
 
 impl ChannelFacts {
@@ -190,6 +206,7 @@ pub(crate) fn channel_actions(f: &ChannelFacts) -> Vec<ChannelAction> {
     if f.voice() {
         match f.seat {
             Seat::Here => rows.push(LeaveVoice),
+            _ if !f.may_join => {}
             _ => rows.extend([JoinVoice, JoinMuted]),
         }
     } else {
@@ -216,6 +233,9 @@ pub(crate) fn channel_actions(f: &ChannelFacts) -> Vec<ChannelAction> {
     if f.kept_out {
         rows.push(KeptOut);
     }
+    if f.arrange.is_some() {
+        rows.push(Move);
+    }
     if f.kind == ChannelKind::Private {
         rows.push(Leave);
     }
@@ -239,7 +259,25 @@ pub(crate) fn page_actions(page: Page, f: &ChannelFacts) -> Vec<ChannelAction> {
             ChannelAction::Notify(Notify::Mentions),
             ChannelAction::Back,
         ],
+        Page::Move => move_actions(f.arrange.as_ref()),
     }
+}
+
+/// The ways to move a channel, by what `arrange` says is there.
+fn move_actions(arrange: Option<&Arrange>) -> Vec<ChannelAction> {
+    use ChannelAction::*;
+    let mut rows = Vec::new();
+    if let Some(a) = arrange {
+        rows.extend(a.up.then_some(MoveUp));
+        rows.extend(a.down.then_some(MoveDown));
+        if !a.sections.is_empty() {
+            rows.push(MoveTo(None));
+        }
+        rows.extend(a.sections.iter().map(|(id, _)| MoveTo(Some(*id))));
+        rows.push(MoveToNew);
+    }
+    rows.push(Back);
+    rows
 }
 
 /// The page a row opens, if it opens one rather than doing something.
@@ -247,6 +285,7 @@ pub(crate) fn opens(action: ChannelAction, f: &ChannelFacts) -> Option<Page> {
     match action {
         ChannelAction::Mute if f.timed_mute => Some(Page::MuteFor),
         ChannelAction::NotifyAbout => Some(Page::NotifyAbout),
+        ChannelAction::Move => Some(Page::Move),
         ChannelAction::Back => Some(Page::Main),
         _ => None,
     }
@@ -269,7 +308,8 @@ fn group(action: ChannelAction) -> Group {
     match action {
         MarkRead | JoinVoice | JoinMuted | LeaveVoice => Group::Open,
         Mute | MuteFor(_) | Unmute | NotifyAbout | Notify(_) | InvitePeople => Group::Everyday,
-        CopyLink | Edit | KeptOut => Group::CopyAndSettings,
+        MoveUp | MoveDown => Group::Everyday,
+        CopyLink | Edit | KeptOut | Move | MoveTo(_) | MoveToNew => Group::CopyAndSettings,
         Leave | EndRoom => Group::Danger,
         Back => Group::Back,
     }
@@ -286,6 +326,7 @@ pub(crate) fn channel_menu(
         Page::Main => f.name.clone(),
         Page::MuteFor => format!("Mute {}", f.name),
         Page::NotifyAbout => format!("Notify about {}", f.name),
+        Page::Move => format!("Move {}", f.name),
     };
     let mut menu = Menu::new("channel-menu", name).width(240.0);
     let mut last: Option<Group> = None;
@@ -329,11 +370,16 @@ fn item(
         Leave if f.room.is_some() => (Icon::SignOut, "Leave the room".into()),
         Leave => (Icon::SignOut, "Leave the channel".into()),
         EndRoom => (Icon::Delete, "End the room".into()),
+        Move => (Icon::Channel, "Move…".into()),
+        MoveUp => (Icon::Fold, "Up".into()),
+        MoveDown => (Icon::Unfold, "Down".into()),
+        MoveTo(section) => (Icon::Channel, section_label(section, f)),
+        MoveToNew => (Icon::Add, "New section".into()),
         Back => (Icon::Previous, "Back".into()),
     };
     let item = MenuItem::new(action, label).icon(glyph);
     match action {
-        Mute | NotifyAbout if opens(action, f).is_some() => {
+        Mute | NotifyAbout | Move if opens(action, f).is_some() => {
             let item = item.submenu();
             match action {
                 NotifyAbout => item.detail(self::Notify::of(f.muted).label()),
@@ -353,7 +399,19 @@ fn item(
         },
         Notify(n) => item.checked(n == self::Notify::of(f.muted)),
         Leave | EndRoom => item.danger(),
+        MoveUp => item.shortcut(keys::MOVE_UP.shown()),
+        MoveDown => item.shortcut(keys::MOVE_DOWN.shown()),
+        MoveTo(section) => item.checked(f.arrange.as_ref().is_some_and(|a| a.section == section)),
         _ => item,
+    }
+}
+
+fn section_label(section: Option<SectionId>, f: &ChannelFacts) -> String {
+    let sections = f.arrange.iter().flat_map(|a| &a.sections);
+    let named = |id| sections.clone().find(|(s, _)| *s == id);
+    match section {
+        Some(id) => named(id).map(|(_, name)| name.clone()).unwrap_or_default(),
+        None => "In no section".into(),
     }
 }
 
@@ -394,9 +452,11 @@ mod tests {
             muted_until: None,
             timed_mute: true,
             seat: Seat::None,
+            may_join: true,
             linkable: true,
             room: None,
             kept_out: false,
+            arrange: None,
         }
     }
 
@@ -413,6 +473,34 @@ mod tests {
     fn a_member_of_a_public_channel_gets_mute_notify_and_copy_only() {
         let rows = channel_actions(&text(Role::Member, ChannelKind::Public));
         assert_eq!(rows, [Mute, NotifyAbout, CopyLink]);
+    }
+
+    #[test]
+    fn someone_who_may_arrange_moves_it_up_down_or_to_a_section() {
+        let [work, fun] = [SectionId::new(), SectionId::new()];
+        let mut f = text(Role::Admin, ChannelKind::Public);
+        assert!(!channel_actions(&f).contains(&Move), "no sections there");
+        f.arrange = Some(Arrange {
+            sections: vec![(work, "Work".into()), (fun, "Fun".into())],
+            section: Some(work),
+            up: false,
+            down: true,
+        });
+        assert_eq!(channel_actions(&f).last(), Some(&Move));
+        assert_eq!(opens(Move, &f), Some(Page::Move));
+        assert_eq!(
+            page_actions(Page::Move, &f),
+            [
+                MoveDown,
+                MoveTo(None),
+                MoveTo(Some(work)),
+                MoveTo(Some(fun)),
+                MoveToNew,
+                Back
+            ]
+        );
+        f.arrange.as_mut().unwrap().sections.clear();
+        assert_eq!(page_actions(Page::Move, &f), [MoveDown, MoveToNew, Back]);
     }
 
     #[test]
@@ -540,6 +628,16 @@ mod tests {
         assert_eq!(rows, [JoinVoice, JoinMuted, CopyLink]);
         let admin = channel_actions(&voice(Role::Admin, Seat::None));
         assert_eq!(admin, [JoinVoice, JoinMuted, InvitePeople, CopyLink, Edit]);
+    }
+
+    #[test]
+    fn a_voice_channel_only_others_may_join_offers_neither_but_lets_you_leave() {
+        let closed = |seat| ChannelFacts {
+            may_join: false,
+            ..voice(Role::Member, seat)
+        };
+        assert_eq!(channel_actions(&closed(Seat::None)), [CopyLink]);
+        assert_eq!(channel_actions(&closed(Seat::Here)), [LeaveVoice, CopyLink]);
     }
 
     #[test]

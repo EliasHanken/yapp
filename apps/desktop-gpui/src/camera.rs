@@ -99,7 +99,7 @@ pub(crate) fn camera_note(before: &YourCamera, now: &YourCamera) -> Option<Strin
                                  again when you're ready."
             .to_owned(),
         CameraStop::Denied => denied(std::env::consts::OS).to_owned(),
-        CameraStop::NotAllowed => "You can't turn your camera on in this call.".to_owned(),
+        CameraStop::NotAllowed => crate::call_refusals::NO_CAMERA.to_owned(),
         CameraStop::Full => "This call has as many cameras on as it can take; someone has to \
                              turn theirs off first."
             .to_owned(),

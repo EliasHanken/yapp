@@ -30,6 +30,7 @@ use yapp_protocol::http::AuditAction;
 
 use crate::app::AppState;
 use crate::authz;
+use crate::channel_access::reach::Moved;
 use crate::error::AppError;
 use crate::moderation::{maybe_user, name_in_log, record_in_channel};
 use crate::profiles::user_dto;
@@ -310,6 +311,8 @@ async fn lost(state: &AppState, user: UserId, channel: ChannelId) {
     // For one who was joining its call meanwhile.
     crate::voice::recheck(state, &[user]).await;
     inbox::announce(state, &[user]);
+    let moved = Moved::in_one(channel, Vec::new(), vec![user]);
+    moved.for_the_others(state).await;
 }
 
 /// Nothing keeps `user` out of `channel` any more, as of `as_of` (taken before the
@@ -326,6 +329,8 @@ async fn regained(
     if readable {
         state.access_grew(&[user], &[channel], as_of);
         inbox::announce(state, &[user]);
+        let moved = Moved::in_one(channel, vec![user], Vec::new());
+        moved.for_the_others(state).await;
     }
     Ok(())
 }

@@ -54,7 +54,7 @@ use std::pin::Pin;
 use std::sync::{Arc, Mutex, OnceLock};
 
 use tokio::sync::{Notify, broadcast, mpsc, oneshot};
-use yapp_domain::UserId;
+use yapp_domain::{ChannelUse, UserId};
 use yapp_protocol::http::MediaEngine;
 
 pub use backgrounds::{
@@ -841,6 +841,13 @@ impl ClientHandle {
         self.shared.calls.want_retry();
     }
 
+    /// Whether you may do `what` in the call you're in on this device, as far as roles go:
+    /// true without one, where something else says no.
+    pub fn may_here(&self, what: ChannelUse) -> bool {
+        let here = self.shared.voice.here();
+        here.is_none_or(|room| self.may_use(room, what))
+    }
+
     /// Share `target` (a window or a screen) into your call on this device, in place of
     /// what you share now. Done once it is captured and sent; everyone in the call then
     /// sees that you share ([`crate::ClientEvent::VoiceChanged`]) and may watch it. It
@@ -848,6 +855,9 @@ impl ClientHandle {
     /// [`Self::screen_share`] says which ([`crate::ClientEvent::ShareChanged`]).
     pub async fn share_screen(&self, target: ShareTarget) -> Result<(), ShareError> {
         (self.ensure_not_trying_out()).map_err(|_| ShareError::TryingOut)?;
+        if !self.may_here(ChannelUse::Share) {
+            return Err(ShareError::NotAllowed);
+        }
         let (reply, answer) = oneshot::channel();
         if !self.shared.calls.command(CallCommand::Start(target, reply)) {
             return Err(ShareError::Failed("this app can't share a screen".into()));
@@ -1004,6 +1014,9 @@ impl ClientHandle {
         (self.ensure_not_trying_out()).map_err(|_| CameraError::TryingOut)?;
         if !self.camera_available() {
             return Err(CameraError::Unavailable);
+        }
+        if !self.may_here(ChannelUse::Camera) {
+            return Err(CameraError::NotAllowed);
         }
         let sh = &self.shared;
         let (ask, changed) = sh.calls.ask_for_camera(sh.voice.here(), setup);

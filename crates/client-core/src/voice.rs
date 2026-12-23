@@ -6,7 +6,7 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use yapp_domain::{ChannelId, UserId};
+use yapp_domain::{ChannelId, ChannelUse, UserId};
 use yapp_protocol::http::{JoinVoiceRequest, MediaGrantDto, UpdateVoiceRequest, VoiceStateDto};
 use yapp_protocol::share::{ShareKind, StartShareRequest};
 
@@ -222,6 +222,7 @@ impl ClientHandle {
 
     async fn join_voice_as(&self, channel: ChannelId, muted: bool) -> Result<(), ClientError> {
         self.ensure_not_trying_out()?;
+        self.ensure_may_use(channel, ChannelUse::Join)?;
         // Joins, leaves and telling the server your choice go one at a time, in the
         // order asked: each is for the seat the one before left.
         let _turn = self.shared.voice.turn().lock().await;

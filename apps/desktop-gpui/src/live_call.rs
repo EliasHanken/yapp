@@ -15,7 +15,7 @@ use gpui::{
     div, prelude::FluentBuilder as _, px,
 };
 use yapp_client_core::call::{CallState, ShareFrame};
-use yapp_domain::{ChannelId, UserId};
+use yapp_domain::{ChannelId, ChannelUse, UserId};
 use yapp_protocol::http::VoiceStateDto;
 
 use crate::call_button;
@@ -277,7 +277,8 @@ impl Shell {
     fn render_card_share(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let share = self.client.screen_share();
         let action = share_button(
-            self.client.call_state() == CallState::Connected,
+            self.client.call_state() == CallState::Connected
+                && self.client.may_here(ChannelUse::Share),
             &share,
             &self.client.share_support().picking,
         )?;

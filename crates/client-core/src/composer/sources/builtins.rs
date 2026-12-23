@@ -166,6 +166,18 @@ pub const CREATE_POLL: Builtin = Builtin {
     shows_times: false,
 };
 
+pub const CREATE_EVENT: Builtin = Builtin {
+    id: "event",
+    name: "Create event",
+    words: "calendar plan date meet going",
+    description: "Plan something in this channel: a name, a day and a time. Everyone here can \
+                  say they're going, and is reminded before it starts.",
+    symbol: Symbol::Event,
+    keys: None,
+    hints_presence: false,
+    shows_times: false,
+};
+
 pub const START_ROOM: Builtin = Builtin {
     id: "start-room",
     name: "Start a voice room",
@@ -212,7 +224,7 @@ pub const SEND_SILENTLY: Builtin = Builtin {
 };
 
 /// All of them, whatever is offered where.
-pub const EVERY_BUILTIN: [Builtin; 15] = [
+pub const EVERY_BUILTIN: [Builtin; 16] = [
     ATTACH,
     INSERT_EMOJI,
     GIF,
@@ -224,6 +236,7 @@ pub const EVERY_BUILTIN: [Builtin; 15] = [
     OPEN_LATEST_THREAD,
     GO_TO_MESSAGES,
     CREATE_POLL,
+    CREATE_EVENT,
     START_ROOM,
     START_PRIVATE_ROOM,
     SEND_LATER,

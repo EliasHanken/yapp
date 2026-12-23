@@ -195,6 +195,7 @@ mod tests {
             mentionable: false,
             version: 1,
             switches: Some(switches.to_vec()),
+            opens_unseen: false,
         }
     }
 

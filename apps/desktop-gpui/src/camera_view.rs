@@ -11,7 +11,7 @@ use gpui::{
     StatefulInteractiveElement as _, Styled as _, Window, div, prelude::FluentBuilder as _, px,
 };
 use yapp_client_core::call::{CallState, CameraError, CameraView, YourCamera};
-use yapp_domain::UserId;
+use yapp_domain::{ChannelUse, UserId};
 use yapp_protocol::http::{UserDto, VoiceStateDto};
 
 use crate::call_button;
@@ -260,16 +260,22 @@ impl Shell {
         self.stop_camera(cx);
     }
 
-    /// The camera button for `id`'s place, where there is one (see [`camera_button`]).
-    fn camera_button_in(&self, id: &'static str, cx: &mut Context<Self>) -> Option<Stateful<Div>> {
-        let camera = self.client.camera();
-        let action = camera_button(
-            camera_shown(),
+    /// What pressing the camera button does now, where there is one (see
+    /// [`camera_button`]): `shown` is whether this app offers a camera at all.
+    pub(crate) fn camera_action(&self, shown: bool) -> Option<CameraAction> {
+        camera_button(
+            shown,
             self.client.camera_available(),
-            self.client.call_state() == CallState::Connected,
-            &camera,
-        )?;
-        let button = call_button::camera(&camera).build(id, None, &self.theme);
+            self.client.call_state() == CallState::Connected
+                && self.client.may_here(ChannelUse::Camera),
+            &self.client.camera(),
+        )
+    }
+
+    /// The camera button for `id`'s place, where there is one.
+    fn camera_button_in(&self, id: &'static str, cx: &mut Context<Self>) -> Option<Stateful<Div>> {
+        let action = self.camera_action(camera_shown())?;
+        let button = call_button::camera(&self.client.camera()).build(id, None, &self.theme);
         Some(button.on_click(
             cx.listener(move |this, _, window, cx| this.press_camera(action, window, cx)),
         ))

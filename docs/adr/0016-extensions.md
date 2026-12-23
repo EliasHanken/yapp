@@ -64,7 +64,9 @@ details later slices build on, so they can be built in parallel without guessing
    nothing else. *Amended 2026-12-22 (custom roles, T105):* a bot may be given a custom
    role, to let it into the channels that list one (roles slice 7). What the role turns on
    counts for nothing on a bot, unless the switch is on a short list for bots **and** the
-   app has the matching scope. That list is empty: no scope covers anything a switch does. A bot can't be in a direct or group conversation in M3: starting one with a bot,
+   app has the matching scope. That list is empty: no scope covers anything a switch does.
+   What only some roles may do in a channel (slice 7) holds for a bot as for anyone; a
+   webhook's bot always posts in its own channel. A bot can't be in a direct or group conversation in M3: starting one with a bot,
    or adding one, is refused. Removing or banning a bot as a member is refused with
    `409 uninstall_app`: uninstalling is how a bot leaves.
 7. **Its token** is `yapp_b_` and 256 random bits, base64url (like a session's, with its

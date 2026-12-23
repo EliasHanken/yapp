@@ -60,6 +60,7 @@ fn channel(id: ChannelId, workspace: WorkspaceId, name: &str) -> ChannelDto {
         muted_until: None,
         slow_mode_s: 0,
         room: None,
+        access: Default::default(),
     }
 }
 
@@ -84,10 +85,14 @@ fn belongs(
         rules_pending: false,
         everyone_moves: false,
         may_start_rooms: false,
+        may_make_events: false,
+        everyone_starts_rooms: false,
+        everyone_makes_events: false,
         link_cards_off: false,
         kept_out: Vec::new(),
         tone: Default::default(),
         standing: None,
+        sections: Vec::new(),
     };
     let cache = Cache::open(path).unwrap();
     rt.block_on(cache.upsert_directory(vec![workspace], directs))
@@ -315,8 +320,11 @@ fn from_the_press_to_the_note_and_nothing_has_left_yet(cx: &mut TestAppContext) 
 #[gpui::test]
 fn while_trying_out_a_role_no_picture_is_taken(cx: &mut TestAppContext) {
     let app = App::new(cx);
-    app.client
-        .try_out(WorkspaceId::new(), Standing::built_in(Role::Member));
+    app.client.try_out(
+        WorkspaceId::new(),
+        Standing::built_in(Role::Member),
+        Vec::new(),
+    );
     app.press(cx);
     assert_eq!(app.stills.taken(), 0);
     let stage = cx.read(|cx| matches!(app.capture.read(cx).stage, Stage::Notice(_)));

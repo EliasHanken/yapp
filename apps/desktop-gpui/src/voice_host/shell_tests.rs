@@ -10,7 +10,8 @@ use yapp_client_core::cache::{ChannelSummary, WorkspaceView};
 use yapp_client_core::call::YourCamera;
 use yapp_client_core::{ClientHandle, HeldBack};
 use yapp_domain::{
-    ChannelId, ChannelKind, ChannelMedium, Level, Role, Seq, Standing, UserId, WorkspaceId,
+    ChannelId, ChannelKind, ChannelMedium, ChannelUse, Level, Role, Seq, Standing, UserId,
+    WorkspaceId,
 };
 use yapp_protocol::http::{UserDto, VoiceStateDto};
 use yapp_protocol::voice_host::HeldBackBy;
@@ -20,6 +21,7 @@ use super::dragging::Landing;
 use crate::a11y_tree;
 use crate::form::testing::{offline_client_with, run_jobs_until};
 use crate::shell::Shell;
+use crate::shell_fixture::not_for_you;
 use crate::sounds::{Sound, Sounds};
 
 struct Rooms<'a> {
@@ -261,6 +263,18 @@ fn a_room_that_cant_take_them_says_why(cx: &mut TestAppContext) {
     r.let_go(office);
     assert_eq!(r.toast().as_deref(), Some("Kim can't join Office"));
     assert!(!r.tried_to_move());
+}
+
+#[gpui::test]
+fn you_cant_take_yourself_to_a_room_only_others_may_join(cx: &mut TestAppContext) {
+    let r = open(cx, Role::Member);
+    let (me, access) = (r.client.user_id(), not_for_you(ChannelUse::Join));
+    r.client.pretend_access(r.workspace, r.studio, access);
+    let (lounge, studio) = (r.lounge, r.studio);
+    let shell = r.shell.clone();
+    let rooms = r.cx.update(|_, cx| shell.read(cx).rooms_for(me, lounge));
+    let there = rooms.iter().find(|room| room.channel == studio);
+    assert_eq!(there.expect("listed").cant, Some(CantTake::NotYou));
 }
 
 #[gpui::test]

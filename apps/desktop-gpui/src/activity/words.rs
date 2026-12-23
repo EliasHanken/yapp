@@ -4,12 +4,15 @@
 //! neutral words, never as a gap that gives away why.
 
 use gpui::SharedString;
+use jiff::tz::TimeZone;
+use time::OffsetDateTime;
 use yapp_client_core::cache::MessageView;
 use yapp_client_core::{InboxAbout, InboxPlace, InboxPlaceKind, InboxRow};
 use yapp_protocol::http::{MessageDto, UserDto};
-use yapp_protocol::inbox::InboxKind;
+use yapp_protocol::inbox::{InboxItemDto, InboxKind};
 
 use crate::blocking::shown_name;
+use crate::channel_events::words as event_words;
 use crate::icons::Icon;
 use crate::people::conversation_name;
 use crate::replies::preview;
@@ -22,6 +25,10 @@ pub(super) const GONE: &str = "No longer needs you";
 const WORDLESS: &str = "Open it to see it";
 /// Of a conversation whose newest message isn't held here.
 const NOT_HELD: &str = "Open it to read what's new";
+/// Of an event that moved.
+const EVENT_MOVED: &str = "Open it to say whether you’re still coming";
+/// Of an event someone took away.
+const EVENT_GONE: &str = "There’s nothing you need to do";
 /// Of a thread whose first message can't be shown.
 const NO_ROOT: &str = "Its first message isn't shown here";
 
@@ -89,12 +96,13 @@ impl Words {
 fn about(about: &InboxAbout) -> (Face, String, String) {
     let person = |user: &UserDto| Face::Person(user.clone());
     match about {
+        InboxAbout::Message(item) if item.event_at.is_some() => event_news(item),
         InboxAbout::Message(item) => {
             let m = &item.message;
             let who = shown_name(&m.author);
             let title = match item.kind {
                 InboxKind::Reply => format!("{who} replied to you"),
-                InboxKind::Mention | InboxKind::Unknown => format!("{who} mentioned you"),
+                _ => format!("{who} mentioned you"),
             };
             (person(&m.author), title, words_of(m))
         }
@@ -102,6 +110,21 @@ fn about(about: &InboxAbout) -> (Face, String, String) {
             let m = &reminder.message;
             let text = format!("{}: {}", shown_name(&m.author), words_of(m));
             (Face::Icon(Icon::Pending), "Reminder due".into(), text)
+        }
+        InboxAbout::Event { event, .. } => {
+            let (now, tz) = (OffsetDateTime::now_utc(), TimeZone::system());
+            let when = (event.dates.first())
+                .map(|date| event_words::when(date, event.minutes, now, &tz))
+                .unwrap_or_default();
+            let text = match event_words::yours(event.mine.as_ref()) {
+                Some(yours) => format!("{when} · {yours}"),
+                None => when,
+            };
+            (
+                Face::Icon(Icon::Calendar),
+                event_words::coming_up(&event.name),
+                text,
+            )
         }
         InboxAbout::Conversation {
             with,
@@ -152,6 +175,27 @@ fn about(about: &InboxAbout) -> (Face, String, String) {
             (Face::Icon(Icon::Thread), title, text)
         }
     }
+}
+
+/// News of an event you had answered: which one, and what became of it.
+/// Nobody's face: it's the event's news, not its maker's words.
+fn event_news(item: &InboxItemDto) -> (Face, String, String) {
+    let (now, tz) = (OffsetDateTime::now_utc(), TimeZone::system());
+    let at = (item.event_at).map_or_else(String::new, |at| event_words::moment(at, now, &tz));
+    let event = item.message.event.as_deref();
+    let name = event.map_or("An event", |e| e.name.as_str());
+    let (title, text) = match item.kind {
+        InboxKind::EventMoved => (format!("{name} moved to {at}"), EVENT_MOVED.to_owned()),
+        InboxKind::EventCancelled => (format!("{name} is cancelled"), format!("It was {at}")),
+        InboxKind::EventRemoved => (
+            format!("An event you were going to on {at} was removed"),
+            EVENT_GONE.to_owned(),
+        ),
+        InboxKind::Mention | InboxKind::Reply | InboxKind::Unknown => {
+            (format!("{name} changed"), at)
+        }
+    };
+    (Face::Icon(Icon::Calendar), title, text)
 }
 
 /// "in # design, Acme", "in a thread in # design, Acme", "in Tom, Ida".

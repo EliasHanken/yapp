@@ -1,27 +1,32 @@
 //! Inboxes in the database, always by owner: an item is found only with its owner's id,
 //! so nobody else can read or change it, or learn it exists.
 
+use std::collections::HashMap;
+
 use serde::Serialize;
 use sqlx::{PgConnection, PgPool};
 use time::OffsetDateTime;
 use uuid::Uuid;
 use yapp_domain::{MessageId, UserId};
+use yapp_protocol::http::MessageDto;
 use yapp_protocol::inbox::{InboxItemDto, InboxKind, InboxResponse, MAX_INBOX_PAGE};
 
 use super::{OPEN_DAYS, PUT_BACK_DAYS};
+use crate::channel_events;
 use crate::error::AppError;
 use crate::features::ClientFeatures;
 use crate::messaging;
 
 /// What the owner `$1` may see now of their items `i` (with `msg`, its message, and `c`,
 /// its channel): only where they can read the message, it's still there, and they didn't
-/// block its author. Someone who blocked *them* hides nothing: a gap would tell.
+/// block its author. News of an event they had answered (which has an `event_at`) needs
+/// only the first: it's their own plan, and they'd turn up to nothing. Someone who blocked *them* hides nothing: a gap would tell.
 macro_rules! visible {
     () => {
         concat!(
-            "i.user_id = $1 AND msg.deleted_at IS NULL \
+            "i.user_id = $1 AND (i.event_at IS NOT NULL OR (msg.deleted_at IS NULL \
              AND NOT EXISTS (SELECT 1 FROM user_blocks b \
-                 WHERE b.blocker_id = $1 AND b.blocked_id = msg.author_id) AND ",
+                 WHERE b.blocker_id = $1 AND b.blocked_id = msg.author_id))) AND ",
             $crate::authz::readable_predicate!("$1")
         )
     };
@@ -90,6 +95,7 @@ struct Held {
     message_id: Uuid,
     kind: String,
     since: OffsetDateTime,
+    event_at: Option<OffsetDateTime>,
     done_at: Option<OffsetDateTime>,
     seen: bool,
 }
@@ -98,7 +104,7 @@ struct Held {
 macro_rules! page_of {
     ($state:literal, $at:literal) => {
         concat!(
-            "SELECT i.message_id, i.kind, i.since, i.done_at, \
+            "SELECT i.message_id, i.kind, i.since, i.event_at, i.done_at, \
              coalesce(msg.seq <= rs.seq, false) \
                  OR coalesce(msg.thread_seq <= tf.read_seq, false) AS seen ",
             from_items!(),
@@ -107,6 +113,7 @@ macro_rules! page_of {
              WHERE ",
             $state,
             " AND ($2 OR msg.seq IS NOT NULL) AND ($3 OR c.medium <> 'forum') \
+             AND ($7 OR i.event_at IS NULL) \
              AND ($4::timestamptz IS NULL OR (",
             $at,
             ", i.message_id) < ($4, $5)) AND ",
@@ -127,13 +134,16 @@ fn kind_of(stored: &str) -> InboxKind {
     match stored {
         "mention" => InboxKind::Mention,
         "reply" => InboxKind::Reply,
+        "event_moved" => InboxKind::EventMoved,
+        "event_cancelled" => InboxKind::EventCancelled,
+        "event_removed" => InboxKind::EventRemoved,
         _ => InboxKind::Unknown,
     }
 }
 
 /// A page of `owner`'s `list`, from `before` (a cursor from the page before it). Replies
 /// only in a thread only for apps that speak threads, forums' only for apps that show
-/// forums, as for reminders.
+/// forums, as for reminders; news of events only for apps that show events.
 pub async fn list(
     pool: &PgPool,
     owner: UserId,
@@ -153,6 +163,7 @@ pub async fn list(
         .bind(before.map(|b| b.at))
         .bind(before.map(|b| b.message))
         .bind(MAX_INBOX_PAGE as i64 + 1)
+        .bind(features.events)
         .fetch_all(&mut *conn)
         .await?;
     let more = held.len() > MAX_INBOX_PAGE;
@@ -165,7 +176,11 @@ pub async fn list(
         cursor.encode(list)
     });
     let ids: Vec<Uuid> = held.iter().map(|h| h.message_id).collect();
-    let mut messages = messaging::by_ids(&mut conn, &ids).await?;
+    let messages = messaging::by_ids(&mut conn, &ids).await?;
+    // A copy of each, with what its event is to them: whether it's a plan of theirs.
+    let mut theirs: Vec<MessageDto> = messages.into_values().collect();
+    channel_events::attach_mine(&mut conn, owner, &mut theirs).await?;
+    let mut messages: HashMap<_, _> = theirs.into_iter().map(|m| (m.id, m)).collect();
     let items = held
         .into_iter()
         .filter_map(|h| {
@@ -173,6 +188,7 @@ pub async fn list(
                 message: messages.remove(&MessageId::from_uuid(h.message_id))?,
                 kind: kind_of(&h.kind),
                 since: h.since,
+                event_at: h.event_at,
                 seen: h.seen,
                 done_at: h.done_at,
             })
