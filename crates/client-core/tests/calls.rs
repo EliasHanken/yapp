@@ -53,6 +53,10 @@ struct FakeMediaServer {
     url: Option<&'static str>,
     /// Those it gave a pass to and hasn't taken out: in their rooms, as it sees it.
     present: Mutex<Vec<Occupant>>,
+    /// While true, who is in a room isn't answered.
+    slow: AtomicBool,
+    /// Those questions waiting.
+    waiting: AtomicU32,
 }
 
 impl MediaBackend for FakeMediaServer {
@@ -83,7 +87,14 @@ impl MediaBackend for FakeMediaServer {
             sends: Vec::new(),
         });
         let present = present.collect();
-        Box::pin(async { Ok(present) })
+        Box::pin(async {
+            self.waiting.fetch_add(1, Ordering::SeqCst);
+            while self.slow.load(Ordering::SeqCst) {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+            self.waiting.fetch_sub(1, Ordering::SeqCst);
+            Ok(present)
+        })
     }
 
     fn restrict<'a>(

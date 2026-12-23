@@ -241,6 +241,51 @@ async fn someone_who_left_meanwhile_isnt_brought_back(pool: PgPool) {
     n.over().await;
 }
 
+/// He gives up waiting for his seat and leaves, and it's given to him after that: he isn't
+/// left sitting there for the others, with nobody in the call.
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn a_seat_that_comes_after_he_left_is_given_up(pool: PgPool) {
+    let (env, media) = env_with_media(pool).await;
+    let engine = Arc::new(FakeEngine::default());
+    let alice = device(&env, "alice", "alice", &Arc::default()).await;
+    let config = ClientConfig {
+        call_engine: Some(engine.clone()),
+        request_timeout: Duration::from_secs(3),
+        ..env.config(env.origin(), "bob")
+    };
+    let bob = ClientHandle::login(config, "bob", PW, None).await.unwrap();
+    let up = || async { bob.connection() == ConnectionState::Online };
+    assert!(eventually(T, up).await);
+    let lounge = voice_channel(&env, &alice).await;
+    bob.join_voice(lounge).await.unwrap();
+    assert!(state_becomes(&bob, CallState::Connected).await);
+    let mut n = Night {
+        env,
+        media,
+        engine,
+        alice,
+        bob,
+        lounge,
+    };
+    n.stops().await;
+    n.media.slow.store(true, Ordering::SeqCst);
+    n.starts(Duration::from_secs(60)).await;
+    // For him, for alice, and for the server, which looks by itself too.
+    let asked = || async { n.media.waiting.load(Ordering::SeqCst) >= 3 };
+    assert!(eventually(BACK_ONLINE, asked).await);
+    n.bob.leave_voice().await.unwrap();
+    let (bob, hub) = (n.bob.user().id, n.env.hub.clone());
+    assert_eq!(hub.voice_channel_of(bob), None, "not given yet");
+    n.media.slow.store(false, Ordering::SeqCst);
+    // Taken out of the room only as a seat of his ends.
+    let who = Occupant::of(bob, lounge);
+    let gone = || async { !n.media.present.lock().unwrap().contains(&who) };
+    assert!(eventually(T, gone).await, "{}", n.bob.voice_debug());
+    assert_eq!(hub.voice_channel_of(bob), None);
+    assert_eq!((n.bob.voice_here(), n.engine.placed()), (None, 1));
+    n.over().await;
+}
+
 /// He sat down with his laptop while this device wasn't back yet: the call is there now.
 #[sqlx::test(migrations = "../../apps/server/migrations")]
 async fn another_device_that_joined_meanwhile_keeps_the_seat(pool: PgPool) {

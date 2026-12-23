@@ -184,3 +184,54 @@ fn going_quieter_while_asking_counts_and_louder_waits() {
     let ticket = night.ask().unwrap();
     assert!(ticket.telling.sent.self_mute, "asked back muted");
 }
+
+/// An older server names no run, and forgot the seat: the app is out, as it always was.
+#[test]
+fn a_server_that_names_no_run_is_asked_for_nothing() {
+    let night = Night::before();
+    night.voices.forget();
+    night.voices.connected();
+    let after = (night.voices).server_run(None, Some(night.room), Instant::now());
+    assert_eq!(after, AfterReady::AsBefore);
+    night.snapshot(false, false);
+    assert_eq!(night.voices.here(), None);
+    assert!(night.ask().is_none());
+}
+
+/// The others are waited for in the call they were in, and nowhere else.
+#[test]
+fn the_others_are_waited_for_only_where_they_were() {
+    let coming = |n: &Night| n.voices.others_coming_back(Instant::now());
+    let back = || {
+        let night = Night::before();
+        night.back_to("two");
+        night.snapshot(false, false);
+        let ticket = night.ask().unwrap();
+        let seats = vec![seat(night.me, night.room)];
+        (night.voices).joined_room(night.me, night.room, seats, None, ticket);
+        night.voices.set_here(Some(night.room));
+        assert!(coming(&night), "still the same room");
+        night
+    };
+    let night = back();
+    night.voices.leave_here(night.me);
+    assert!(!coming(&night), "left");
+    let night = back();
+    night.voices.set_here(Some(ChannelId::new()));
+    assert!(!coming(&night), "moved");
+    let night = back();
+    let other = ChannelId::new();
+    let ticket = night.voices.begin_join(other);
+    (night.voices).joined_room(night.me, other, vec![seat(night.me, other)], None, ticket);
+    assert!(!coming(&night), "joined another");
+}
+
+/// A seat that comes after you left (you pressed twice, even) opens nothing.
+#[test]
+fn a_seat_that_comes_after_leaving_twice_opens_nothing() {
+    let night = Night::before();
+    night.voices.leave_here(night.me);
+    night.voices.leave_here(night.me);
+    night.voices.set_here(Some(night.room));
+    assert_eq!(night.voices.here(), None);
+}

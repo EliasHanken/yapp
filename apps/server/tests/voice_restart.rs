@@ -35,11 +35,14 @@ use yapp_protocol::rooms::StartRoomResponse;
 use yapp_protocol::share::{MediaSource, ShareDto, ShareKind};
 use yapp_protocol::terminal::TerminalShareDto;
 use yapp_server::app::{AppState, Config, spawn};
+use yapp_server::testing::add_member;
 
 /// Rooms aren't checked against the seats, but for what the restart itself does.
 const NEVER: Duration = Duration::from_secs(3600);
 /// Time enough to take a seat back on a slow machine.
 const LONG: Duration = Duration::from_secs(60);
+/// The same, where what comes after is looked at too.
+const SHORT: Duration = Duration::from_secs(8);
 const APP: &[&str] = &[
     "resume.v1",
     "voice.v1",
@@ -123,6 +126,11 @@ impl Night {
         let ws = self.c.gateway_with(token, APP).await;
         let asked = self.reclaim(token, room, json!({})).await;
         (ws, asked.status())
+    }
+
+    async fn hangs_up(&self, token: &str) {
+        let path = "/v1/voice";
+        self.c.ask(token, Method::DELETE, path, &json!({})).await;
     }
 
     fn bob_may_send(&self, room: ChannelId) -> Option<Vec<MediaSource>> {
@@ -605,14 +613,22 @@ async fn a_share_that_went_on_keeps_its_time(pool: PgPool) {
     let now = night.c.srv.state().hub.voice_states(&[room]);
     assert_eq!(now[0].sharing.map(|s| s.since), Some(began));
 
-    let night = night.restarts(LONG, &[TIMED_OUT]).await;
-    let _ws = night.c.gateway_with(&night.bob, APP).await;
+    // A time ahead of the server's isn't taken, nor a share he may not have any more.
     let ahead = OffsetDateTime::now_utc() + Duration::from_secs(600);
     let sharing = json!({ "sharing": { "since": ahead.format(&Rfc3339).unwrap() } });
-    let back: JoinVoiceResponse = (night.reclaim(&night.bob, room, sharing).await.json())
-        .await
-        .unwrap();
-    assert_eq!(back.states[0].sharing, None);
+    let mut night = night;
+    for (meanwhile, shares) in [("SELECT 1", true), (TIMED_OUT, false)] {
+        night = night.restarts(LONG, &[meanwhile]).await;
+        let _ws = night.c.gateway_with(&night.bob, APP).await;
+        let back = night.reclaim(&night.bob, room, sharing.clone()).await;
+        let back: JoinVoiceResponse = back.json().await.unwrap();
+        let since = back.states[0].sharing.map(|s| s.since);
+        assert_eq!(since.is_some(), shares);
+        assert!(
+            since.is_none_or(|at| at <= OffsetDateTime::now_utc()),
+            "{since:?}"
+        );
+    }
 }
 
 /// Whoever isn't in the room has nothing to take back: they were disconnected or moved
@@ -697,7 +713,7 @@ async fn records(night: &Night) -> Vec<CallRecordDto> {
 }
 
 async fn comes_to_records(night: &Night, n: usize) -> Vec<CallRecordDto> {
-    for _ in 0..500 {
+    for _ in 0..1000 {
         let now = records(night).await;
         if now.len() >= n {
             return now;
@@ -732,7 +748,7 @@ async fn a_conversations_call_goes_on_as_the_same_call(pool: PgPool) {
         night.sits(&night.alice, dm).await,
         night.sits(&night.bob, dm).await,
     );
-    let night = night.restarts(LONG, &[]).await;
+    let night = night.restarts(SHORT, &[]).await;
     let restarted = OffsetDateTime::now_utc();
     assert!(records(&night).await.is_empty(), "it isn't over");
 
@@ -744,10 +760,7 @@ async fn a_conversations_call_goes_on_as_the_same_call(pool: PgPool) {
     assert_eq!(back.status(), StatusCode::OK);
 
     for token in [&night.alice, &night.bob] {
-        night
-            .c
-            .ask(token, Method::DELETE, "/v1/voice", &json!({}))
-            .await;
+        night.hangs_up(token).await;
     }
     let [record] = comes_to_records(&night, 1).await[..] else {
         panic!("one record");
@@ -755,6 +768,115 @@ async fn a_conversations_call_goes_on_as_the_same_call(pool: PgPool) {
     assert!(!record.missed && record.started_at < restarted);
     assert!(record.ended_at >= restarted, "{record:?}");
     assert_eq!(kept(&night).await, 0);
+}
+
+/// The first of three to be back goes again before the others are: that ends nothing for
+/// them, however they went.
+#[sqlx::test(migrations = "./migrations")]
+async fn the_first_one_back_who_goes_again_ends_nothing_for_the_others(pool: PgPool) {
+    let mut night = Night::new(pool).await;
+    add_member(&night.c.pool, night.c.s.ws_a, night.c.s.carol, "member").await;
+    let carol = night.c.login("carol").await;
+    let lounge = night.room("public").await;
+    let body = json!({ "user_ids": [night.c.s.bob, night.c.s.carol] });
+    let r = night.c.post_json(&night.alice, "/v1/dms", &body).await;
+    let group = r.json::<OpenDirectResponse>().await.unwrap().direct.id;
+    for hangs_up in [true, false] {
+        let mut in_it = Vec::new();
+        for token in [&night.alice, &night.bob, &carol] {
+            in_it.push(night.sits(token, group).await);
+        }
+        night = night.restarts(LONG, &[]).await;
+        let before = records(&night).await.len();
+        let (_alice_ws, back) = night.comes_back(&night.alice, group).await;
+        assert_eq!(back, StatusCode::OK);
+        match hangs_up {
+            true => night.hangs_up(&night.alice).await,
+            false => drop(night.c.sit(&night.alice, lounge).await),
+        }
+        for token in [&night.bob, &carol] {
+            let (_ws, back) = night.comes_back(token, group).await;
+            assert_eq!(back, StatusCode::OK, "hung up: {hangs_up}");
+        }
+        assert!(night.c.srv.state().hub.call_going(group));
+        assert_eq!(records(&night).await.len(), before, "it goes on");
+    }
+}
+
+/// And if nobody else comes, it ended as that one went: not with the restart, nor when the
+/// moment for coming back was over.
+#[sqlx::test(migrations = "./migrations")]
+async fn a_call_only_one_came_back_to_ended_when_they_went(pool: PgPool) {
+    let night = Night::new(pool).await;
+    let dm = conversation(&night).await;
+    let _in_it = (
+        night.sits(&night.alice, dm).await,
+        night.sits(&night.bob, dm).await,
+    );
+    let night = night.restarts(SHORT, &[]).await;
+    let restarted = OffsetDateTime::now_utc();
+    let (_ws, back) = night.comes_back(&night.alice, dm).await;
+    assert_eq!(back, StatusCode::OK);
+    night.hangs_up(&night.alice).await;
+    let went = OffsetDateTime::now_utc();
+    assert!(records(&night).await.is_empty(), "bob may still come");
+    let [record] = comes_to_records(&night, 1).await[..] else {
+        panic!("one record");
+    };
+    assert!(!record.missed);
+    assert!(
+        restarted <= record.ended_at && record.ended_at <= went,
+        "{record:?}"
+    );
+    assert!(!night.c.srv.state().hub.call_going(dm));
+    assert_eq!(kept(&night).await, 0);
+}
+
+/// A crash during the moment leaves what was kept: the next start takes it up again, and
+/// records it once, as it was.
+#[sqlx::test(migrations = "./migrations")]
+async fn a_call_a_crash_left_kept_is_recorded_as_it_was(pool: PgPool) {
+    let night = Night::new(pool).await;
+    let dm = conversation(&night).await;
+    let left = "INSERT INTO calls_kept (channel_id, caller_id, started_at, stopped_at) \
+                SELECT id, :bob, now() - interval '9 minutes', now() - interval '4 minutes' \
+                FROM channels WHERE kind = 'direct'";
+    let started = OffsetDateTime::now_utc();
+    let night = night.restarts(Duration::from_secs(1), &[left]).await;
+    assert!(night.c.srv.state().hub.call_going(dm), "taken up");
+    let [record] = comes_to_records(&night, 1).await[..] else {
+        panic!("one record");
+    };
+    assert!(!record.missed && record.ended_at < started - Duration::from_secs(180));
+    assert_eq!(
+        record.ended_at - record.started_at,
+        Duration::from_secs(300)
+    );
+    assert_eq!(kept(&night).await, 0);
+    let night = night.restarts(Duration::from_secs(1), &[]).await;
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    assert_eq!(records(&night).await.len(), 1, "once");
+}
+
+/// A block that lands during the restart ends a one-to-one call, as it does at any time.
+#[sqlx::test(migrations = "./migrations")]
+async fn a_block_during_the_restart_ends_their_call(pool: PgPool) {
+    let night = Night::new(pool).await;
+    let dm = conversation(&night).await;
+    let _in_it = (
+        night.sits(&night.alice, dm).await,
+        night.sits(&night.bob, dm).await,
+    );
+    let block = "INSERT INTO user_blocks (blocker_id, blocked_id) \
+                 SELECT id, :bob FROM users WHERE username = 'alice'";
+    let night = night.restarts(LONG, &[block]).await;
+    for (token, user) in [(&night.bob, night.c.s.bob), (&night.alice, night.c.s.alice)] {
+        let (_ws, back) = night.comes_back(token, dm).await;
+        assert_eq!(back, StatusCode::NOT_FOUND);
+        assert_eq!(night.seat_of(user), None);
+        let out = || night.media.may_send(user, dm).is_none();
+        assert!(before_long(out).await, "out of the room too");
+    }
 }
 
 async fn kept(night: &Night) -> i64 {

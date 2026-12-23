@@ -119,10 +119,15 @@ impl Voices {
         Some(channel)
     }
 
-    /// The server gave a seat in `channel` back to this device after it was done there.
+    /// The server gave a seat in `channel` back to this device after it was done there: to
+    /// be given up now.
     fn left_meanwhile(&self, channel: ChannelId) -> bool {
-        let state = self.lock();
-        state.here.is_none() && state.left == Some(channel)
+        let mut state = self.lock();
+        let left = state.here.is_none() && state.left == Some(channel);
+        if left {
+            state.unwanted = None;
+        }
+        left
     }
 
     #[cfg(feature = "testing")]

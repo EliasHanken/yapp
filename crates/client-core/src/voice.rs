@@ -432,6 +432,24 @@ pub(crate) fn tell_kept(sh: &Arc<Shared>) {
     });
 }
 
+/// The server has this device in a room it left: the leave failed, or a seat came after it.
+/// Others would see you there with nobody in the call, so it's told once more, after
+/// whatever is on its way; that may have settled it.
+pub(crate) fn give_up_seat(sh: &Arc<Shared>) {
+    if !sh.voice.seat_unwanted() {
+        return;
+    }
+    let sh = sh.clone();
+    tokio::spawn(async move {
+        let _turn = sh.voice.turn().lock().await;
+        if sh.voice.take_unwanted()
+            && let Err(e) = sh.api.leave_voice().await
+        {
+            tracing::warn!(error = %e, "giving up a seat in a room this device left failed");
+        }
+    });
+}
+
 /// Stop waiting for the echoes of changes sent now, once [`ECHO_WITHIN`] has passed.
 fn expire_echoes_later(sh: &Arc<Shared>) {
     let sh = sh.clone();
@@ -600,6 +618,9 @@ struct State {
     /// its way, or failed). The server's word that the seat is still there doesn't
     /// bring it back; its word that the seat is gone, or joining again, ends this.
     left: Option<ChannelId>,
+    /// The server said this device has a seat there all the same: to be given up
+    /// ([`give_up_seat`]).
+    unwanted: Option<ChannelId>,
     /// A pass for this seat was already asked for. The seat can reach us (from the
     /// gateway) before the join's answer does, and the call may fetch its own pass
     /// meanwhile; the join's pass is then stale, and kept it would be used for a later
@@ -935,7 +956,8 @@ impl Voices {
         if snapshot && std::mem::take(&mut state.joined_before_snapshot) {
             return;
         }
-        if here.is_some() && here == state.left {
+        state.unwanted = here.filter(|_| here == state.left);
+        if state.unwanted.is_some() {
             return;
         }
         // The restarted server has no seat for you, which is why it's being asked. With one
@@ -979,6 +1001,19 @@ impl Voices {
         {
             state.pass = None;
         }
+    }
+
+    /// The server has this device in the room it left.
+    fn seat_unwanted(&self) -> bool {
+        let state = self.lock();
+        state.unwanted.is_some() && state.unwanted == state.left
+    }
+
+    /// [`Self::seat_unwanted`], which is seen to now.
+    fn take_unwanted(&self) -> bool {
+        let mut state = self.lock();
+        let unwanted = state.unwanted.take();
+        unwanted.is_some() && unwanted == state.left
     }
 
     /// What you may send in `room` changed: your microphone isn't let in, for `why`, or
@@ -1049,7 +1084,8 @@ impl Voices {
     /// lets go of the seat (see `State::left`).
     pub(crate) fn leave_here(&self, me: UserId) {
         let mut state = self.lock();
-        state.left = state.here.or(state.joining);
+        // Leaving again, as when it failed, is leaving the same room.
+        state.left = state.here.or(state.joining).or(state.left);
         state.leaving = state.left;
         state.out();
         state.seats.remove(&me);

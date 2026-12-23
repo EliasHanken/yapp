@@ -35,8 +35,11 @@ struct Call {
     /// Those rung were told ([`Hub::announce_rings`]). Until then nobody hears of the
     /// rings, not even that they stopped.
     announced: bool,
-    /// When the server stopped, for a call from before that nobody is back in: it ended
-    /// then, if nobody comes.
+    /// From before the server restarted, while its people may still take their seats back
+    /// (until [`Hub::end_unclaimed_calls`]): it goes on with nobody in it.
+    held: bool,
+    /// While nobody is in a call that is `held`, when it ended if nobody comes: when the
+    /// server stopped, or when the last of those who came back went again.
     stopped_at: Option<OffsetDateTime>,
 }
 
@@ -100,7 +103,7 @@ impl Outbox {
     }
 
     /// `user`'s seat in `channel` ended: a caller who leaves stops their rings, and the
-    /// last one out ends the call.
+    /// last one out ends the call, unless others may still be on their way back into it.
     pub(super) fn left_call(&mut self, inner: &mut Inner, user: UserId, channel: ChannelId) {
         let still_on = inner.seats.anyone_in(channel);
         let Some(call) = inner.calls.by_channel.get_mut(&channel) else {
@@ -111,7 +114,10 @@ impl Outbox {
         } else {
             RingEnd::Ended
         };
-        if !still_on {
+        if !still_on && call.held {
+            // It rings nobody: nothing else to stop.
+            call.stopped_at = Some(OffsetDateTime::now_utc());
+        } else if !still_on {
             self.end_call(inner, channel, reason);
         } else if user == call.caller {
             let stopped: Vec<UserId> = call.ringing.drain().collect();
@@ -290,13 +296,15 @@ impl Hub {
             counted_at: None,
             ringing: HashSet::new(),
             announced: true,
+            held: true,
             stopped_at: Some(stopped_at),
         };
         inner.calls.by_channel.entry(channel).or_insert(call);
     }
 
     /// Nobody can take a seat back any more: calls from before the restart that nobody is
-    /// in ended when the server stopped. Returns where those that go on are.
+    /// in ended when the server stopped, or when the last one back in them went. The others
+    /// are calls like any other from now on. Returns where those that go on are.
     pub fn end_unclaimed_calls(&self) -> Vec<ChannelId> {
         let mut out = Outbox::default();
         let going_on = {
@@ -307,6 +315,9 @@ impl Hub {
                 .collect();
             for channel in empty {
                 out.end_call(inner, channel, RingEnd::Ended);
+            }
+            for call in inner.calls.by_channel.values_mut() {
+                call.held = false;
             }
             inner.calls.by_channel.keys().copied().collect()
         };
@@ -492,6 +503,7 @@ fn start(
             counted_at,
             ringing,
             announced: false,
+            held: false,
             stopped_at: None,
         },
     );
