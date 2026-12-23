@@ -11,6 +11,9 @@
 //! packets still count as sent. So it isn't received only if the server demonstrably
 //! answers and demonstrably doesn't get it: see [`Unanswered`].
 //!
+//! A track can also have no line to the server at all, as the SDK never offered it one.
+//! Nothing is sent then, as when it's muted, but a muted track has its line.
+//!
 //! Publishing the same track again doesn't put it right: LiveKit (1.14) keeps what came
 //! unasked and takes it for the track announced next under that id, dead or not. A new
 //! track of the same source has an id of its own.
@@ -18,6 +21,7 @@
 use std::sync::{Mutex, PoisonError};
 use std::time::Duration;
 
+use livekit::prelude::Room;
 use livekit::webrtc::stats::RtcStats;
 
 /// How often the numbers are looked at. Longer than the pause between two packets of a
@@ -37,6 +41,14 @@ const STALLED: u32 = 7;
 /// So many looks in a row with nothing sent: it's muted, and there's nothing to learn.
 const IDLE: u32 = 4;
 
+/// So many looks in a row without a line, and an answer meanwhile, so it isn't the
+/// connection: an offer takes a moment. With no line nobody gets it, so it's not worth
+/// waiting for more.
+const LINELESS: u32 = 4;
+
+/// How long the numbers may take: libwebrtc gives no answer at all if it's closed meanwhile.
+const ASKING: Duration = Duration::from_secs(2);
+
 /// What has been sent of a track in this session, when the server last reported on it, and
 /// how often it `answered` whether the connection still works (ICE's checks): that proves
 /// both ways, which packets that come from it wouldn't.
@@ -45,19 +57,23 @@ pub(crate) struct Numbers {
     packets: u64,
     reported: Option<i64>,
     answered: u64,
+    /// It's to be sent, and the connection has no line for it.
+    pub(crate) lineless: bool,
 }
 
 impl Numbers {
     /// From the stats of what you send, for the track with libwebrtc's id `track`.
     pub(crate) fn of(stats: &[RtcStats], track: &str) -> Numbers {
-        let is_source = |id: &str| {
-            stats.iter().any(|stat| match stat {
-                RtcStats::MediaSource(source) => {
-                    source.rtc.id == id && source.source.track_identifier == track
+        let sources: Vec<_> = stats
+            .iter()
+            .filter_map(|stat| match stat {
+                RtcStats::MediaSource(source) if source.source.track_identifier == track => {
+                    Some(&source.rtc.id)
                 }
-                _ => false,
+                _ => None,
             })
-        };
+            .collect();
+        let is_source = |id: &String| sources.contains(&id);
         let streams: Vec<_> = stats
             .iter()
             .filter_map(|stat| match stat {
@@ -77,6 +93,7 @@ impl Numbers {
             packets: streams.iter().map(|out| out.sent.packets_sent).sum(),
             reported: reports.max(),
             answered: answers(stats),
+            lineless: !sources.is_empty() && streams.is_empty(),
         }
     }
 }
@@ -101,7 +118,10 @@ fn answers(stats: &[RtcStats]) -> u64 {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Reception {
     Received,
+    /// It's sent, and the server never says so.
     NotReceived,
+    /// It isn't sent at all, for want of a line.
+    NotSent,
     /// Too little was sent to tell, or there's nothing to look at any more.
     Unknown,
 }
@@ -134,6 +154,18 @@ impl Unanswered {
     }
 }
 
+/// What `room` counts of what's sent; `None` if it can't say, or not in time.
+pub(crate) async fn numbers_of(room: &Room) -> Option<Vec<RtcStats>> {
+    in_time(room.get_stats())
+        .await?
+        .ok()
+        .map(|stats| stats.publisher_stats)
+}
+
+async fn in_time<T>(asked: impl Future<Output = T>) -> Option<T> {
+    tokio::time::timeout(ASKING, asked).await.ok()
+}
+
 /// Look at the numbers until they tell; `None` from `sent` ends it.
 pub(crate) async fn watch<N: Future<Output = Option<Numbers>>>(
     sent: impl Fn() -> N,
@@ -144,6 +176,7 @@ pub(crate) async fn watch<N: Future<Output = Option<Numbers>>>(
     };
     let count = || unanswered.lock().unwrap_or_else(PoisonError::into_inner);
     let (mut before, mut idle, mut quiet) = (first, 0, 0);
+    let (mut lineless, mut connected) = (0, false);
     while idle < IDLE {
         tokio::time::sleep(EVERY).await;
         let Some(now) = sent().await else {
@@ -158,7 +191,18 @@ pub(crate) async fn watch<N: Future<Output = Option<Numbers>>>(
             now.packets != before.packets,
             now.answered > before.answered,
         );
-        idle = if sent_more { 0 } else { idle + 1 };
+        (lineless, connected) = match now.lineless {
+            true => (lineless + 1, connected || answered),
+            false => (0, false),
+        };
+        if lineless >= LINELESS && connected {
+            return Reception::NotSent;
+        }
+        idle = if sent_more || now.lineless {
+            0
+        } else {
+            idle + 1
+        };
         quiet = if answered { 0 } else { quiet + 1 };
         before = now;
         let mut count = count();
@@ -212,6 +256,7 @@ mod tests {
                 packets,
                 reported,
                 answered,
+                lineless: false,
             });
             std::future::ready(now)
         };
@@ -278,6 +323,38 @@ mod tests {
         let (reception, took) = found(&unanswered(), muted).await;
         assert_eq!(reception, Some(Reception::Unknown));
         assert_eq!(took, EVERY * IDLE);
+    }
+
+    /// Nothing is sent of it, muted or not; an offer on its way may still give it a line.
+    #[tokio::test(start_paused = true)]
+    async fn one_without_a_line_isnt_sent() {
+        let without = |lines_at: u64, answers: fn(u64) -> u64| {
+            let looks = Cell::new(0);
+            move || {
+                let look = looks.replace(looks.get() + 1);
+                std::future::ready(Some(Numbers {
+                    lineless: look < lines_at,
+                    reported: (look > lines_at + 2).then_some(7),
+                    answered: answers(look),
+                    ..Numbers::default()
+                }))
+            }
+        };
+        let from = Instant::now();
+        let never = watch(without(99, answers), &unanswered()).await;
+        assert_eq!(never, Reception::NotSent);
+        assert_eq!(from.elapsed(), Duration::from_millis(2500));
+        let soon = watch(without(3, answers), &unanswered()).await;
+        assert_eq!(soon, Reception::Received);
+        let stalled = watch(without(30, |_| 3), &unanswered()).await;
+        assert_eq!(stalled, Reception::Received, "after a stall");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn numbers_that_never_come_arent_waited_for() {
+        let from = Instant::now();
+        assert_eq!(in_time(std::future::pending::<()>()).await, None);
+        assert_eq!(from.elapsed(), ASKING);
     }
 
     #[tokio::test(start_paused = true)]
@@ -366,11 +443,13 @@ mod tests {
         let sent = |packets, reported| Numbers {
             packets,
             reported,
-            answered: 0,
+            ..Numbers::default()
         };
         assert_eq!(Numbers::of(&stats, "microphone"), sent(3, None));
         assert_eq!(Numbers::of(&stats, "camera"), sent(90, Some(6)));
         assert_eq!(Numbers::of(&stats, "another"), sent(0, None));
+        let share = Numbers::of(&[source("s1", "share")], "share");
+        assert!(share.lineless, "to be sent, over nothing");
     }
 
     #[test]

@@ -15,6 +15,15 @@ pub(crate) fn set(publication: &RemoteTrackPublication, on: bool) {
     unless_gone(|| publication.set_enabled(on));
 }
 
+/// Tell the media server once more whether to send `publication`.
+///
+/// The SDK sends each change in a task of its own, so of two close together the older may
+/// arrive last. This says how it stands when it's sent, not what changed.
+pub(crate) fn say_again(publication: &RemoteTrackPublication) {
+    // The SDK's one message that carries it without a change; a voice has no dimensions.
+    unless_gone(|| publication.update_video_dimensions(publication.dimension()));
+}
+
 fn unless_gone(change: impl FnOnce()) {
     if panic::catch_unwind(AssertUnwindSafe(change)).is_err() {
         tracing::debug!("a track went just as it was to be paused or received");

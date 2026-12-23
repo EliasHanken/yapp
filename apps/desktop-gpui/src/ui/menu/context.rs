@@ -119,8 +119,7 @@ impl<T: PartialEq + 'static> ContextMenu<T> {
         cx: &mut App,
     ) {
         self.open_at(target, press.position, window, cx);
-        // GPUI gives the keys to a row that is pressed, once this returns: the menu
-        // has them now.
+        // Or a row the keyboard can reach would take the keys from the menu.
         window.prevent_default();
     }
 

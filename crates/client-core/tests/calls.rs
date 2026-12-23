@@ -13,6 +13,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 mod hosted;
+mod person_volume;
 mod sounds;
 #[path = "support/mod.rs"]
 mod support;
@@ -30,8 +31,8 @@ use yapp_client_core::call::{
     AudioDevice, AudioDeviceId, AudioDeviceLists, BoxFuture, Call, CallControls, CallEnd,
     CallEngine, CallError, CallEvent, CallEvents, CallPath, CallQuality, CallQuiet, CallState,
     CallStats, ChosenDevice, Connected, DeviceKind, DeviceSelection, HeardSpeaker, MeasuredPerson,
-    MeasuredStats, MediaPass, MicrophoneState, NoiseFrames, PersonDelay, PersonStats, Reception,
-    SoundRoute, SoundToPlay, Speaker, VoiceDelays,
+    MeasuredStats, MediaPass, MicrophoneState, NoiseFrames, PersonDelay, PersonStats, PersonVolume,
+    Reception, SoundRoute, SoundToPlay, Speaker, VoiceDelays,
 };
 use yapp_client_core::{
     ClientConfig, ClientError, ClientEvent, ClientHandle, ConnectionState, NoiseFallback,
@@ -103,6 +104,8 @@ struct Placed {
     brought_back: u32,
     /// The soundboard's sounds it was given.
     sounds: Vec<SoundToPlay>,
+    /// How loud it was told to play each person, in order.
+    volumes: Vec<(String, PersonVolume)>,
     events: CallEvents,
 }
 
@@ -223,6 +226,7 @@ impl CallEngine for FakeEngine {
                 hung_up: false,
                 brought_back: 0,
                 sounds: Vec::new(),
+                volumes: Vec::new(),
                 events,
             });
             let call: Box<dyn Call> = Box::new(FakeCall {
@@ -310,6 +314,12 @@ impl Call for FakeCall {
         self.calls.lock().unwrap()[self.index].brought_back += 1;
     }
 
+    fn set_person_volume(&self, identity: &str, volume: PersonVolume) {
+        self.calls.lock().unwrap()[self.index]
+            .volumes
+            .push((identity.to_owned(), volume));
+    }
+
     fn stats(&self) -> BoxFuture<'static, Result<MeasuredStats, CallError>> {
         let n = self.stats.samples.fetch_add(1, Ordering::SeqCst) + 1;
         let mut now = self.stats.now.lock().unwrap().clone();
@@ -357,6 +367,12 @@ impl FakeEngine {
 
     fn report(&self, i: usize, event: CallEvent) {
         self.calls.lock().unwrap()[i].events.send(event);
+    }
+
+    /// How loud call `i` was told to play each person, in order.
+    fn volumes(&self, i: usize) -> Vec<(String, PersonVolume)> {
+        let calls = self.calls.lock().unwrap();
+        calls.get(i).map(|c| c.volumes.clone()).unwrap_or_default()
     }
 
     fn finish_switches(&self) {

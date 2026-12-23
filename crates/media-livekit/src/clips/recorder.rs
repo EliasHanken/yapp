@@ -39,6 +39,9 @@ pub struct Recorder {
     encoded: u64,
     /// How loud each packet's sound was, from 0 to 1.
     loudness: Vec<f32>,
+    /// How much longer each packet takes, on a computer that's too slow.
+    #[cfg(any(test, feature = "testing"))]
+    slowed: Duration,
 }
 
 /// A finished recording.
@@ -69,6 +72,8 @@ pub fn recorder(
         frame: Vec::with_capacity(FRAME),
         encoded: 0,
         loudness: Vec::new(),
+        #[cfg(any(test, feature = "testing"))]
+        slowed: Duration::ZERO,
     };
     Ok((recorder, feed))
 }
@@ -78,7 +83,12 @@ impl Recorder {
     /// be; what comes after that is dropped.
     pub fn take(&mut self) -> Result<(), String> {
         self.chain.tick();
-        while let Ok(sample) = self.heard.pop() {
+        // Only what's there by now: this would never return where sound comes in faster
+        // than it's encoded.
+        for _ in 0..self.heard.slots() {
+            let Ok(sample) = self.heard.pop() else {
+                break;
+            };
             if self.is_full() {
                 continue;
             }
@@ -107,6 +117,12 @@ impl Recorder {
             self.encoded += FRAME as u64;
         }
         Ok(())
+    }
+
+    /// As if encoding each packet's 20 ms took `longer`, for an app's tests.
+    #[cfg(any(test, feature = "testing"))]
+    pub fn pretend_slow(&mut self, longer: Duration) {
+        self.slowed = longer;
     }
 
     /// How long it is so far.
@@ -152,6 +168,8 @@ impl Recorder {
 
     /// The gathered frame, into a packet of the file.
     fn encode(&mut self) -> Result<(), String> {
+        #[cfg(any(test, feature = "testing"))]
+        std::thread::sleep(self.slowed);
         let mut packet = [0; PACKET_BYTES];
         let size = (self.encoder)
             .encode(&self.frame, &mut packet)

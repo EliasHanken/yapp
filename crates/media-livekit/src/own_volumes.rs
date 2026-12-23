@@ -1,0 +1,222 @@
+//! Whom you hear in a call, and how loud: nobody while you're deafened, and everyone else
+//! at the volume you chose for them.
+//!
+//! Someone silent for you (muted, or turned all the way down) plays as silence at once and
+//! is paused a moment later, as everyone is while you're deafened: the media server sends
+//! nothing of them then. Paused through [`crate::receiving`], never unsubscribed, so a
+//! change of mind is heard at once and nothing is negotiated.
+//!
+//! Only voices ([`always_heard`]): the sound of what someone shares isn't touched here.
+
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicU8, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::Duration;
+
+use livekit::prelude::*;
+use yapp_client_core::call::PersonVolume;
+
+use crate::receiving;
+use crate::share::watch::always_heard;
+
+/// How long someone just silenced is received still. Pausing a track cuts it off where it
+/// is, which clicks: by now they've faded out (10 ms, once the next frame is played).
+const FADED: Duration = Duration::from_millis(100);
+
+/// How long after someone was paused or resumed the media server is told again
+/// ([`receiving::say_again`]).
+const SETTLED: Duration = Duration::from_millis(500);
+
+#[derive(Debug)]
+pub(crate) struct OwnVolumes {
+    /// Held while a track is brought in line with it too, so that of two changes at once
+    /// the later one stands.
+    state: Mutex<State>,
+}
+
+#[derive(Debug)]
+struct State {
+    deafened: bool,
+    /// By identity: whoever's volume was asked for so far.
+    people: HashMap<String, Person>,
+}
+
+#[derive(Debug)]
+struct Person {
+    volume: PersonVolume,
+    /// What their voice plays at ([`crate::even`]), in percent.
+    plays_at: Arc<AtomicU8>,
+}
+
+impl Default for Person {
+    fn default() -> Self {
+        let volume = PersonVolume::default();
+        Person {
+            volume,
+            plays_at: Arc::new(AtomicU8::new(volume.percent())),
+        }
+    }
+}
+
+impl Person {
+    fn set(&mut self, volume: PersonVolume) {
+        self.volume = volume;
+        let percent = if volume.is_silent() {
+            0
+        } else {
+            volume.percent()
+        };
+        self.plays_at.store(percent, Ordering::Relaxed);
+    }
+}
+
+impl State {
+    fn person(&mut self, identity: &str) -> &mut Person {
+        self.people.entry(identity.to_owned()).or_default()
+    }
+
+    /// Whether the voice of `identity` is to be received.
+    fn hears(&self, identity: &str) -> bool {
+        let silent = (self.people.get(identity)).is_some_and(|p| p.volume.is_silent());
+        !self.deafened && !silent
+    }
+
+    /// Receives or pauses the voice of `person`, as it should be.
+    fn follow(&self, person: &RemoteParticipant) {
+        let hears = self.hears(person.identity().as_str());
+        for voice in voices_of(person) {
+            receiving::set(&voice, hears);
+        }
+    }
+}
+
+impl OwnVolumes {
+    pub(crate) fn new(deafened: bool) -> Self {
+        OwnVolumes {
+            state: Mutex::new(State {
+                deafened,
+                people: HashMap::new(),
+            }),
+        }
+    }
+
+    /// You're deafened, or not any more.
+    pub(crate) fn deafen(&self, room: &Room, deafened: bool) {
+        let mut state = self.lock();
+        if state.deafened != deafened {
+            state.deafened = deafened;
+            for person in room.remote_participants().values() {
+                state.follow(person);
+            }
+        }
+    }
+
+    /// How loud the voice of `identity` plays, now and later in this call.
+    pub(crate) fn set(self: &Arc<Self>, room: &Arc<Room>, identity: &str, volume: PersonVolume) {
+        let mut state = self.lock();
+        let person = state.person(identity);
+        let was_silent = person.volume.is_silent();
+        person.set(volume);
+        drop(state);
+        let silent = volume.is_silent();
+        if silent == was_silent {
+            return;
+        }
+        if !silent {
+            self.follow(room, identity);
+        }
+        let (volumes, room) = (Arc::downgrade(self), Arc::downgrade(room));
+        let identity = identity.to_owned();
+        tokio::spawn(async move {
+            if silent {
+                tokio::time::sleep(FADED).await;
+                // As they are by then: heard again, perhaps.
+                if let (Some(volumes), Some(room)) = (volumes.upgrade(), room.upgrade()) {
+                    volumes.follow(&room, &identity);
+                }
+            }
+            tokio::time::sleep(SETTLED).await;
+            if let Some(room) = room.upgrade() {
+                let person = named(&room, &identity);
+                for voice in person.iter().flat_map(voices_of) {
+                    receiving::say_again(&voice);
+                }
+            }
+        });
+    }
+
+    /// Audio of `identity` arrives from now on; what it plays at, if it's their voice.
+    pub(crate) fn arrived(
+        &self,
+        publication: &RemoteTrackPublication,
+        identity: &str,
+    ) -> Arc<AtomicU8> {
+        let mut state = self.lock();
+        // Only then: a track is heard as it arrives.
+        if always_heard(publication) && !state.hears(identity) {
+            receiving::set(publication, false);
+        }
+        state.person(identity).plays_at.clone()
+    }
+
+    fn follow(&self, room: &Room, identity: &str) {
+        let state = self.lock();
+        if let Some(person) = named(room, identity) {
+            state.follow(&person);
+        }
+    }
+
+    fn lock(&self) -> MutexGuard<'_, State> {
+        self.state.lock().unwrap_or_else(|p| p.into_inner())
+    }
+}
+
+fn named(room: &Room, identity: &str) -> Option<RemoteParticipant> {
+    let identity = ParticipantIdentity::from(identity.to_owned());
+    room.remote_participants().remove(&identity)
+}
+
+/// What `person` publishes that is a voice.
+fn voices_of(person: &RemoteParticipant) -> impl Iterator<Item = RemoteTrackPublication> {
+    let published = person.track_publications().into_values();
+    published.filter(always_heard)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn someone_silent_for_you_isnt_received_nor_anyone_while_youre_deafened() {
+        let volumes = OwnVolumes::new(false);
+        let mut state = volumes.lock();
+        let quiet = PersonVolume::new(40);
+        state.person("ann").set(quiet.muted(true));
+        assert!(!state.hears("ann"));
+        assert!(state.hears("bob"), "only them");
+        state.person("ann").set(PersonVolume::new(0));
+        assert!(!state.hears("ann"), "all the way down");
+        state.person("ann").set(quiet);
+        assert!(state.hears("ann"));
+        state.deafened = true;
+        assert!(!state.hears("bob"), "deafened");
+    }
+
+    #[test]
+    fn a_voice_plays_at_what_was_chosen_before_or_after_it_arrives() {
+        let volumes = OwnVolumes::new(false);
+        let mut state = volumes.lock();
+        let plays_at = |state: &mut State, who| {
+            let at = &state.person(who).plays_at;
+            at.load(Ordering::Relaxed)
+        };
+        assert_eq!(plays_at(&mut state, "bob"), 100, "nothing chosen");
+        let arrived = state.person("bob").plays_at.clone();
+        state.person("bob").set(PersonVolume::new(150));
+        assert_eq!(arrived.load(Ordering::Relaxed), 150);
+        state.person("bob").set(PersonVolume::new(150).muted(true));
+        assert_eq!(arrived.load(Ordering::Relaxed), 0);
+        state.person("ann").set(PersonVolume::new(40));
+        assert_eq!(plays_at(&mut state, "ann"), 40);
+    }
+}

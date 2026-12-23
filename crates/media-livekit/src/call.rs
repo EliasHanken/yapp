@@ -4,7 +4,6 @@
 //! cameras once watched (received only while watched, see `crate::share::watch`).
 
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
@@ -21,8 +20,8 @@ use tokio::task::JoinHandle;
 use yapp_client_core::call::{
     AudioDeviceLists, BoxFuture, Call, CallControls, CallEnd, CallError, CallEvent, CallEvents,
     CameraLook, CameraSetup, CaptureEnd, ChosenDevice, DeviceKind, DeviceSelection, HeardSpeaker,
-    MeasuredStats, MediaPass, NoiseFrames, PreviewSize, SelfView, ShareFrames, ShareStarted,
-    ShareTarget, SoundRoute, SoundToPlay, TileSize,
+    MeasuredStats, MediaPass, NoiseFrames, PersonVolume, PreviewSize, SelfView, ShareFrames,
+    ShareStarted, ShareTarget, SoundRoute, SoundToPlay, TileSize,
 };
 
 use crate::camera::CameraSender;
@@ -31,14 +30,15 @@ use crate::even::{EvenVoices, is_voice};
 use crate::headless::{self, Hear, SAMPLE_RATE};
 use crate::meter;
 use crate::noise::{CallNoise, CaptureNoise, Chain, SetChain};
-use crate::receiving;
+use crate::own_volumes::OwnVolumes;
 use crate::sent::Sent;
 use crate::share::Sharer;
-use crate::share::watch::{Watchers, always_heard, ask_again, hear_everyone};
+use crate::share::watch::{Watchers, ask_again, hear_everyone};
 use crate::soundboard::CallSounds;
 use crate::stats::{self, Totals};
 use crate::{Audio, LiveKitEngine};
 
+mod fresh_start;
 mod leaving;
 mod microphone;
 
@@ -57,8 +57,7 @@ pub(crate) struct LiveKitCall {
     /// Not in the room where the pass doesn't let us send it: a call to listen in. Getting
     /// it there takes a new connection, with a fresh pass (the server ends this one then).
     microphone: Microphone,
-    deafened: Arc<AtomicBool>,
-    /// Follows the room's events: what to tell client-core, and deafen for new tracks.
+    /// Follows the room's events: what to tell client-core, and how new tracks are heard.
     follower: JoinHandle<()>,
     /// Brings the microphone back if a reconnect lost it.
     keeper: JoinHandle<()>,
@@ -88,6 +87,8 @@ pub(crate) struct LiveKitCall {
     voices: Arc<EvenVoices>,
     /// The soundboard's sounds in it.
     sounds: CallSounds,
+    /// Whom you hear, and how loud each is for you.
+    own_volumes: Arc<OwnVolumes>,
     /// Your camera, if this engine has one.
     camera: Option<CameraSender>,
 }
@@ -202,7 +203,7 @@ impl LiveKitCall {
         voices.enter(&room.name());
         hear_everyone(&room);
         let watchers = Arc::new(Watchers::default());
-        let deafened = Arc::new(AtomicBool::new(controls.deafened));
+        let own_volumes = Arc::new(OwnVolumes::new(controls.deafened));
         let ears = Arc::new(Mutex::new(Vec::new()));
         let (mouth, hear) = match headless {
             Some((source, headless, processor)) => (
@@ -236,12 +237,12 @@ impl LiveKitCall {
             room_events,
             events,
             Hearing {
-                deafened: deafened.clone(),
                 ears: hear.map(|hear| Ears {
                     hear,
                     listening: ears.clone(),
                 }),
                 voices: voices.clone(),
+                own_volumes: own_volumes.clone(),
             },
             watchers.clone(),
             microphone.clone(),
@@ -257,9 +258,9 @@ impl LiveKitCall {
             watchers,
             voices,
             sounds: CallSounds::new(),
+            own_volumes,
             room,
             microphone,
-            deafened,
             follower,
             keeper,
             meter,
@@ -305,14 +306,11 @@ impl Call for LiveKitCall {
         self.microphone.send(controls.send);
         self.noise.apply(controls.noise_suppression);
         self.voices.set_on(controls.even_voices);
-        let was = self.deafened.swap(controls.deafened, Ordering::SeqCst);
-        if was != controls.deafened {
-            for person in self.room.remote_participants().values() {
-                for publication in person.track_publications().values() {
-                    hear_or_not(publication, controls.deafened);
-                }
-            }
-        }
+        self.own_volumes.deafen(&self.room, controls.deafened);
+    }
+
+    fn set_person_volume(&self, identity: &str, volume: PersonVolume) {
+        self.own_volumes.set(&self.room, identity, volume);
     }
 
     fn play_sound(&self, sound: SoundToPlay) -> BoxFuture<'static, Result<SoundRoute, CallError>> {
@@ -567,18 +565,11 @@ fn others_speaking(room: &Room) -> Vec<HeardSpeaker> {
         .collect()
 }
 
-/// Deafened: the media server stops sending us that track, and it isn't played.
-fn hear_or_not(publication: &RemoteTrackPublication, deafened: bool) {
-    if always_heard(publication) {
-        receiving::set(publication, !deafened);
-    }
-}
-
 /// What happens to the audio others send, as it arrives.
 struct Hearing {
-    deafened: Arc<AtomicBool>,
     ears: Option<Ears>,
     voices: Arc<EvenVoices>,
+    own_volumes: Arc<OwnVolumes>,
 }
 
 /// Headless only: hands what each person says to the call's `hear`.
@@ -629,14 +620,11 @@ async fn follow(
                 participant,
             } => {
                 watchers.subscribed(&track, &publication, &participant);
-                // Only then: a track is heard as it arrives.
-                if hearing.deafened.load(Ordering::SeqCst) {
-                    hear_or_not(&publication, true);
-                }
                 if let RemoteTrack::Audio(track) = track {
                     let identity = participant.identity().to_string();
+                    let own = hearing.own_volumes.arrived(&publication, &identity);
                     if is_voice(publication.source()) {
-                        hearing.voices.follow(&identity, &track);
+                        hearing.voices.follow(&identity, &track, own);
                     }
                     if let Some(ears) = &hearing.ears {
                         ears.listen(&track, identity);
@@ -817,6 +805,8 @@ fn without(message: &str, secret: &str) -> String {
     message.replace(secret, "<redacted>")
 }
 
+#[cfg(test)]
+mod fresh_start_tests;
 #[cfg(test)]
 mod microphone_tests;
 #[cfg(test)]

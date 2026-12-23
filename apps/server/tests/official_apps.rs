@@ -19,7 +19,7 @@ use support::{Ctx, PW, error_code, next_matching};
 use tokio_tungstenite::tungstenite::Message as Frame;
 use yapp_domain::{InstallationId, MessageId, UserId};
 use yapp_official_bots::probe::PROBE;
-use yapp_official_bots::{OfficialBot, SHIPPED, WHOS_IN};
+use yapp_official_bots::{GAME_NIGHT, OfficialBot, SHIPPED, WHOS_IN};
 use yapp_protocol::apps::{
     AppDto, BotTokenResponse, InstallAppResponse, InstallationDto, ListInstallationsResponse,
     WorkspaceAppDto, WorkspaceAppsResponse,
@@ -775,6 +775,96 @@ async fn whos_in_gathers_people_through_a_restart_and_pings_only_those_in(pool: 
         (left == 0).then_some(())
     })
     .await;
+    process.abort();
+}
+
+/// "Game night", whole: a duel through a restart to the scores, and a quiz that says
+/// nothing of its answers, by the real bot against the real server.
+#[sqlx::test(migrations = "./migrations")]
+async fn a_game_night_goes_on_through_a_restart_and_pings_nobody(pool: PgPool) {
+    let dir = tempfile::tempdir().unwrap();
+    let config = || carrying(GAME_NIGHT.manifest, Some(dir.path().join("key")));
+    let options = yapp_official_bots::Options {
+        min_backoff: Duration::from_millis(50),
+        max_backoff: Duration::from_millis(500),
+    };
+    let run = || {
+        let (key_file, options) = (dir.path().join("key"), options.clone());
+        tokio::spawn(async move { yapp_official_bots::run(SHIPPED, &key_file, options).await })
+    };
+    let process = run();
+    let c = Ctx::with_config(pool, config()).await;
+    let alice = c.login("alice").await;
+    let bob = c.login("bob").await;
+    let app = &c.official(&alice).await.apps[0];
+    let scopes = ["commands", "messages:write"];
+    let r = c.install(&alice, c.s.ws_a, app.id, "1.0.0", &scopes).await;
+    let added: InstallAppResponse = r.json().await.unwrap();
+    let command = |name: &str| {
+        json!({ "type": "command", "name": name,
+        "installation_id": added.installation.id })
+    };
+
+    let duel = c
+        .interact_until(&alice, &command("duel"), "Alice is up for a duel")
+        .await;
+    let press = |id: &str| json!({ "type": "button", "message_id": duel, "custom_id": id });
+    let mark = async |c: &Ctx, text: &str| c.until(async || c.said(text).await).await;
+    c.interact(&bob, &press("join")).await;
+    // Bob begins; he has four in the bottom row after seven moves.
+    let moves = [0, 0, 1, 1, 2, 2, 3];
+    let drop = |turn: usize| press(&format!("drop:{turn}-{}", moves[turn]));
+    let players = |turn: usize| [("Bob", &bob), ("Alice", &alice)][turn % 2];
+    let turn_of = |turn: usize| match turn {
+        0 => "Bob 🔵 against Alice 🔶. Bob's turn.".to_owned(),
+        _ => format!(
+            "Bob 🔵 against Alice 🔶. {} played {}. {}'s turn.",
+            players(turn - 1).0,
+            moves[turn - 1] + 1,
+            players(turn).0
+        ),
+    };
+    for turn in 0..4 {
+        assert_eq!(mark(&c, &turn_of(turn)).await, duel);
+        c.interact(players(turn).1, &drop(turn)).await;
+    }
+    mark(&c, &turn_of(4)).await;
+
+    // The process dies, and the server restarts.
+    process.abort();
+    let c = c.restarted(config()).await;
+    let process = run();
+    c.interact_until(&bob, &drop(4), &turn_of(5)).await;
+    for turn in 5..7 {
+        mark(&c, &turn_of(turn)).await;
+        c.interact(players(turn).1, &drop(turn)).await;
+    }
+    let won = "Bob 🔵 against Alice 🔶. Bob wins in 7 moves.";
+    assert_eq!(mark(&c, won).await, duel);
+
+    let month = "'s scores in this channel: 1 person so far.";
+    c.interact(&alice, &command("scores")).await;
+    c.until(async || {
+        let page = c.page().await;
+        page.iter().any(|(_, b)| b.ends_with(month)).then_some(())
+    })
+    .await;
+
+    // A quiz, started at once: the first question is there, and its answer isn't.
+    c.interact(&alice, &command("quiz")).await;
+    let quiz = mark(&c, "Alice starts a quiz").await;
+    let start = json!({ "type": "button", "message_id": quiz, "custom_id": "start" });
+    c.interact(&alice, &start).await;
+    assert_eq!(mark(&c, "Question 1 of 5: ").await, quiz);
+    assert!(!c.body(quiz).await.contains("It's **"));
+    let pick = json!({ "type": "button", "message_id": quiz, "custom_id": "answer:1-0-2" });
+    c.interact(&alice, &pick).await;
+    c.until(async || c.body(quiz).await.contains("It's **").then_some(()))
+        .await;
+
+    for token in [&alice, &bob] {
+        assert!(c.needed_by(token).await.is_empty(), "nobody is pinged");
+    }
     process.abort();
 }
 

@@ -10844,6 +10844,7 @@ name = "yapp-official-bots"
 version = "0.0.1"
 dependencies = [
  "anyhow",
+ "fastrand",
  "reqwest 0.13.5",
  "serde",
  "serde_json",

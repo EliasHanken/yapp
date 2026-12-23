@@ -17,23 +17,26 @@
 //! the mix, so echo cancellation knows what is really played. Only microphones get one
 //! ([`is_voice`]): a shared screen's sound and the app's own sounds play as they are.
 //!
-//! A volume you'd set yourself for one person (there is none yet) belongs after this,
-//! or this would even it out again.
+//! Your own volume for one person ([`own`]) comes right after, on or off: before it,
+//! this would even it out again. Whom you hear at all is [`crate::own_volumes`]'s.
 
 mod leveller;
 mod limiter;
+mod own;
 mod speech;
 #[cfg(test)]
 mod tests;
+mod turn;
 
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use livekit::prelude::{RemoteAudioTrack, TrackSource};
 use livekit::webrtc::native::playout_processing::PlayoutProcessor;
 
 use leveller::Leveller;
+use own::Own;
 
 /// Whether audio from `source` is someone's voice: heard by everyone, and evened out.
 pub(crate) fn is_voice(source: TrackSource) -> bool {
@@ -75,15 +78,15 @@ impl EvenVoices {
     }
 
     /// Evens out `track`, the voice of `identity`, from its next frame until it is
-    /// dropped.
-    pub(crate) fn follow(&self, identity: &str, track: &RemoteAudioTrack) {
+    /// dropped, and then plays it at `own` percent, as that changes.
+    pub(crate) fn follow(&self, identity: &str, track: &RemoteAudioTrack, own: Arc<AtomicU8>) {
         track
             .rtc_track()
-            .set_playout_processor(Box::new(self.voice(identity)));
+            .set_playout_processor(Box::new(self.voice(identity, own)));
     }
 
     /// The voice of `identity`, going on from what was learned of it.
-    fn voice(&self, identity: &str) -> Voice {
+    fn voice(&self, identity: &str, own: Arc<AtomicU8>) -> Voice {
         let leveller = self
             .lock()
             .people
@@ -93,6 +96,7 @@ impl EvenVoices {
         Voice {
             on: self.on.clone(),
             leveller,
+            own: Own::new(own),
         }
     }
 
@@ -107,6 +111,7 @@ struct Voice {
     /// Shared with the same person's next track, not with another thread at work: only
     /// the playout thread ever locks it, so it never waits.
     leveller: Arc<Mutex<Leveller>>,
+    own: Own,
 }
 
 impl PlayoutProcessor for Voice {
@@ -119,5 +124,6 @@ impl PlayoutProcessor for Voice {
             .lock()
             .unwrap_or_else(|p| p.into_inner())
             .process(on, rate, num_channels, samples);
+        self.own.process(num_channels, samples);
     }
 }

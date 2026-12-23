@@ -71,6 +71,7 @@ mod headless;
 mod meter;
 pub mod neteq;
 mod noise;
+mod own_volumes;
 mod receiving;
 mod reception;
 mod sent;

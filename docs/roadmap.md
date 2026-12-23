@@ -16,7 +16,7 @@ look. Proposed: a per-workspace tone setting, **Focus · Mixed · Play**, that t
 up or down (the [roadmap review](https://claude.ai/artifact/RqmBzE6MCVMNKubS7JY5s8) has the
 reasoning and the comparison with other apps).
 
-## Where we are, and what's next (updated 2026-12-22)
+## Where we are, and what's next (updated 2026-12-23)
 
 **The big picture.** Chat, threads, voice, screen share and the extension platform (M0–M3)
 are built, and so is the community beta's code (slices 0–9b). The public server is live
@@ -43,10 +43,20 @@ a server that answers on an old and a new name (#403), installing with one line 
 the others again after a lost connection (#414), and easier joining, one Reply and a search box
 that does things (#413).
 
-**Being built, for 0.0.4:** terminal sharing (reviewed, and tried on screen on a Mac), voice
-messages (#401), passkeys, "Who's in?" with adding our bots in one click, calls that go on
-through a server restart, channel bans, custom roles, volume for each person, the next UX ideas
-and the listening side of sound in screen shares.
+Merged since the evening of 2026-12-22: "Who's in?", our first bot, added in one click (#416), and
+apps that everyone in a workspace sees at once (#433); voice messages (#401) with a player (#420)
+and a recording that always ends well (#426); the call card, watching and talking side by side
+(#417); the app only fetches voices and what you open (#418); a camera button that stays (#429);
+your microphone heard again after a stuck connection (#422, #435); buttons that leave your text
+alone (#432).
+
+**Being checked, for app 0.0.4 and server 0.0.5:** volume for each person (#428), a bot with small
+games, terminal sharing (reviewed, and tried on screen on a Mac), channel bans, and five more UX
+ideas.
+
+**Being built, after that:** passkeys, custom roles, calls that go on through a server restart,
+channel sections, the listening side of sound in screen shares, the soundboard, side talk and
+direct calls.
 
 **Next, in order** (founder 2026-12-22):
 
@@ -72,7 +82,7 @@ The beta has **two gates**, so friends can test long before strangers arrive:
 | | # | Slice | Status |
 |---|---|---|---|
 | ✅ | 0 | Threat-model review for a public server, ADR-0017, Settings › About | Merged (#214) |
-| ✅ | 1 | The Hetzner server as reviewable files (provision, deploy, backups, playbook) | Merged (#215). **Live 2026-12-21**: `yapp-1` (CX23, Helsinki) runs server-v0.0.3 (since 2026-12-22) at a temporary `sslip.io` address with HTTPS, the team's data copied from the Mac server, and a Windows download page. Nightly encrypted backups go to a Storage Box; a restore is still to be rehearsed. **Founder:** the domain, the switch from the Mac server |
+| ✅ | 1 | The Hetzner server as reviewable files (provision, deploy, backups, playbook) | Merged (#215). **Live 2026-12-21**: `yapp-1` (CX23, Helsinki) runs server-v0.0.4 (since 2026-12-22) at a temporary `sslip.io` address with HTTPS, the team's data copied from the Mac server, and a Windows download page. Nightly encrypted backups go to a Storage Box; a restore is still to be rehearsed. **Founder:** the domain, the switch from the Mac server |
 | ✅ | 2 | Signed builds: notarized macOS, Windows and Linux releases, size gate | Merged (#222). **Founder:** `notarytool` credentials |
 | ✅ | 3 | Auto-updater, stable and beta | Merged (#231–#236). **Founder:** the update signing keys |
 | ✅ | 4 | Invite links that work for a newcomer | Merged (#239, #242, #244, #247, #250); the single-instance hand-over (#259) |
@@ -139,7 +149,7 @@ and are added with one click.
 | Then | **[Activity inbox](plans/2026-12-22-activity-inbox.md)**, **[voice messages](plans/2026-12-22-voice-messages.md)** | One list of what needs you; hold to record | M + M |
 | Then | **[Live GitHub cards](plans/2026-12-22-github-cards.md)** (built in) | A PR link shows checks and merge state as they change | S–M |
 | Then | **[Side talk](plans/2026-12-22-side-talk.md)** | Hold a key to speak to one person in the room | M |
-| Then | **Passkeys** | Sign in with Touch ID or Windows Hello. Needs the permanent domain | M |
+| Then | **[Passkeys](plans/2026-12-22-passkeys.md)** | Sign in with Touch ID or Windows Hello, on a domain we own | M |
 | Then | **[Soundboard](plans/2026-12-22-soundboard.md)** | Short sounds in a call, with limits and a mute | S–M |
 | Then | **[LAN mode, host from your own computer](plans/2026-12-22-host-and-lan.md)** | Calls and files without the internet; a server in one click | L + L |
 | Then | **[AI agents as teammates](plans/2026-12-22-ai-agents.md)** (bot) | A task in a thread, a draft you approve | L |
@@ -374,6 +384,16 @@ The founder lets me pick the recommended option at each fork (2026-12-17), as lo
 | ⌘K does things too (2026-12-22, delegated) | Channels and people first, then actions and settings, messages last. "light" and Enter switches at once | One place to go anywhere and do anything | A quick Enter can change a setting; the same way back undoes it | People change things by accident |
 | Files you save (2026-12-22, delegated) | Marked as downloaded, your own too, with names that work on Windows everywhere | The system then checks them before they open | If the mark fails it's only in the log; files saved earlier stay unmarked | A system refuses the mark |
 | Sharing a terminal (2026-12-22, delegated) | YAPP's own terminal program offers it, and the app asks. Losing the server, locking the screen or sleep ends the share | You can't look after what you can't see | You have to share again after a break | People ask for a pause instead |
+| Voice messages (2026-12-22, delegated) | Nothing opens before the system has allowed the microphone, and one that doesn't start within 6 seconds is given up. In a call, unmuting while you record counts once you're done. A window that's covered counts as out of sight, so the recording ends | A recording should never go on without you knowing, or hang | A mouse press made while the system asks has to be made again; a slow microphone can cost the first moment | People lose recordings, or a device needs longer |
+| Playing voice messages (2026-12-22, delegated) | Our own time-stretching for faster speech. Speed and the "not heard yet" dot are kept on each device; the sound is fetched when you press Play. In a call your microphone is off while one plays. The next one doesn't start by itself | Small, and nothing is loaded you didn't ask for | What you heard on one device looks new on the other | People listen to many in a row |
+| "Who's in?" (2026-12-22, delegated) | A number at the end is how many people it needs, not a limit (50 at most). At most two messages a game, and limits for each person. The bot asks the server who can read a channel before it names anyone | A bot people like doesn't fill the channel or tell who is in a private one | "Battlefield 6" is read as six people | People write names that end in a number |
+| Apps everyone sees at once (2026-12-23, delegated) | When an app is added or removed the server tells the members who are online, 25 every half second | Everyone at once would make them all ask at the same moment | The last of 1,000 people hears it after about 20 seconds. Joining by invite, a developer's pause and switching an app off for everyone still reach others later | A workspace with a few thousand people online |
+| A bot with small games (2026-12-23, delegated) | Four in a row for two, and a quiz for everyone in the channel. Scores belong to a channel, not to the workspace. It mentions nobody, and you can't name an opponent | A list for the workspace would show who plays in private channels, and naming someone could be used to bother them | Two channels are two lists; five columns end in a draw more often than seven | A bot can be told that a channel is open to everyone |
+| Volume for one person, in detail (2026-12-23, delegated) | The percentage is plain gain, and moving the slider unmutes. "Back to 100 %" does too. Someone muted for you shows no ring when they speak | One control does what it shows | 200 % of a quiet voice also makes its noise louder | People expect the slider to keep someone muted |
+| Blocking someone in a call (2026-12-23, delegated) | They're muted for you, with a sign and a way back, and their share closes. They aren't told and still hear you. Unblocking brings the voice back to where it was, but doesn't open the share again | Who blocks someone doesn't want to hear or see them | In a talk between several people you miss half of it without noticing | People ask why someone is silent |
+| A connection that sends nothing new (2026-12-23, delegated) | A microphone that never gets a line to the media server is published once more, and then the app reconnects in full, at most three times in a row | Nothing shorter helped in our tests, and without it nobody hears you while the app says you're in the call | A gap of a moment for everyone in that call. A camera or share that's stuck by itself isn't noticed yet | The SDK mends its queue |
+| The call card and a narrow window (2026-12-22, delegated) | Mute and Leave stay in the bar while the card is shown. The card's picture of a share changes twice a second. In a narrow window Send is an arrow, and a thread and the chat share the room there is | What you need most is always in the same place, and a small picture needs no more | Two pictures a second look jerky | People watch shares in the card |
+| Passkeys on our own domain (founder 2026-12-22) | They start on a name of a domain we own already. If YAPP gets another domain later, people add their passkey once more. The password stays, always | Waiting for the final name would hold it up for no gain | A passkey belongs to its domain, so everyone does it again | There's a domain for YAPP |
 
 ## Ideas to build, borrowed from the best apps (founder 2026-12-17: "we should have all these")
 

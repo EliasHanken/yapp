@@ -270,6 +270,9 @@ pub enum ClientEvent {
     /// Your choice to make everyone equally loud changed (see
     /// [`ClientHandle::even_voices`]).
     EvenVoicesChanged,
+    /// How loud someone is for you changed, or whether you've muted them for yourself
+    /// (see [`ClientHandle::person_volume`]).
+    PersonVolumesChanged,
     /// How this device plays sounds in calls changed (see
     /// [`ClientHandle::soundboard_prefs`]).
     SoundboardPrefsChanged,
