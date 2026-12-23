@@ -58,9 +58,18 @@ pub(super) struct PeaceState {
     pub(super) filter_note: Entity<TextInput>,
     /// The note as the server last said it: the field has something else once you type.
     kept_note: String,
-    /// The time-out being set up: for whom, and for how long.
-    timing_out: Option<(UserDto, u32)>,
+    /// The time-out being set up.
+    timing_out: Option<TimingOut>,
     timeout_reason: Entity<TextInput>,
+}
+
+/// A time-out being set up: for whom, and for how long.
+struct TimingOut {
+    user: UserDto,
+    minutes: u32,
+    /// It was asked for elsewhere in the app, so it's at the top of People: their row may be
+    /// far down, or not there yet.
+    top: bool,
 }
 
 /// Said of a held message by someone who isn't below you, or your own.
@@ -220,9 +229,14 @@ impl RunPanel {
         }
     }
 
-    /// Time out… was chosen for `user`: ask how long and why, under their row.
-    pub(super) fn start_time_out(&mut self, user: UserDto, cx: &mut Context<Self>) {
-        self.peace.timing_out = Some((user, TIME_OUT_FOR[1].0));
+    /// Time out… was chosen for `user`, at their row or, from elsewhere in the app, at the
+    /// `top` of People: ask how long and why there.
+    pub(crate) fn start_time_out(&mut self, user: UserDto, top: bool, cx: &mut Context<Self>) {
+        self.peace.timing_out = Some(TimingOut {
+            user,
+            minutes: TIME_OUT_FOR[1].0,
+            top,
+        });
         self.peace
             .timeout_reason
             .update(cx, |i, cx| i.set_text("", cx));
@@ -230,7 +244,7 @@ impl RunPanel {
     }
 
     fn time_out(&mut self, cx: &mut Context<Self>) {
-        let Some((user, minutes)) = self.peace.timing_out.take() else {
+        let Some(TimingOut { user, minutes, .. }) = self.peace.timing_out.take() else {
             return;
         };
         let reason = self.peace.timeout_reason.read(cx).text().trim().to_owned();
@@ -348,15 +362,18 @@ impl RunPanel {
         );
     }
 
-    /// The time-out being set up, under the row of `whom` it's for: how long, why, and Time
-    /// out or Cancel.
+    /// The time-out being set up, under the row of `whom` it's for, or with none at the top
+    /// of People: how long, why, and Time out or Cancel.
     pub(super) fn render_time_out(
         &self,
-        whom: UserId,
+        whom: Option<UserId>,
         cx: &mut Context<Self>,
     ) -> Option<gpui::AnyElement> {
-        let timing_out = self.peace.timing_out.as_ref();
-        let (user, minutes) = timing_out.filter(|(user, _)| user.id == whom)?;
+        let setting = self.peace.timing_out.as_ref()?;
+        let TimingOut { user, minutes, top } = setting;
+        if whom != (!top).then_some(user.id) {
+            return None;
+        }
         let t = self.theme;
         let c = t.colors;
         let chosen = *minutes;
@@ -365,8 +382,8 @@ impl RunPanel {
                 let m = *m;
                 segment(("time-out-for", i), *label, m == chosen, &t).on_click(cx.listener(
                     move |this, _, _, cx| {
-                        if let Some((_, minutes)) = this.peace.timing_out.as_mut() {
-                            *minutes = m;
+                        if let Some(setting) = this.peace.timing_out.as_mut() {
+                            setting.minutes = m;
                         }
                         cx.notify();
                     },

@@ -24,9 +24,9 @@ use yapp_protocol::interactions::ComponentDto;
 pub(crate) use cursor::RowCursor;
 pub(crate) use keyboard::{
     COMPOSER_KIND, EditRow, FirstRow, FocusRows, LastRow, LeaveRows, OpenRow, PlayRow, ReactAgain,
-    RowDown, RowMore, RowUp, keys_hint,
+    RowAuthor, RowDown, RowMore, RowUp, keys_hint,
 };
-pub(crate) use model::RowActions;
+pub(crate) use model::{MoreAction, RowActions};
 pub(crate) use toolbar::{
     DeleteMessage, LIST_CONTEXT, PinMessage, ReactToMessage, ReplyToMessage, RowMenu, SaveMessage,
     ThreadOnMessage,
@@ -38,6 +38,7 @@ use crate::icons::{Icon, icon};
 use crate::message_actions::{can_edit, can_report};
 use crate::message_body::{OnSelect, Selecting};
 use crate::message_list::{MessageList, layout_for, now_ms, row_before, shows_pending, time_label};
+use crate::person_menu::MenuPlace;
 use crate::profile_card::Opener;
 use crate::shell::Shell;
 use crate::theme::Theme;
@@ -218,6 +219,7 @@ impl Shell {
             );
         // The keyboard's row (#238): its bar out and lit as if hovered, and the item a
         // screen reader is on.
+        let author = MenuPlace::Author(pane, local_id);
         let keyboard_on = self.keyboard_row(pane) == Some(local_id);
         let bar_shown = !being_edited
             && can.any()
@@ -232,7 +234,8 @@ impl Shell {
             || keyboard_on
             || self.over_toolbar == Some(local_id)
             || self.quick_reactions.is_under(pane, local_id)
-            || self.row_menu_open_on(local_id);
+            || self.row_menu_open_on(local_id)
+            || self.person_menu.target().is_some_and(|m| m.place == author);
         div()
             .id(("msg", local_id as u64 as usize))
             .w_full()
@@ -305,12 +308,20 @@ impl Shell {
                             .flex_col()
                             .when(layout.header, |d| {
                                 d.child(self.render_row_header(
+                                    pane,
                                     &row,
                                     name.clone(),
                                     &time,
                                     official,
                                     cx,
                                 ))
+                            })
+                            // Without the name, its menu opens where it would be.
+                            .when(!layout.header, |d| {
+                                d.children(
+                                    self.render_person_menu(author, cx)
+                                        .map(|menu| div().relative().child(menu)),
+                                )
                             })
                             .when(collapsed, |d| d.child(self.render_collapsed(local_id, cx)))
                             .when_some(row.reply_to.as_ref().filter(|_| !collapsed), |d, quote| {
@@ -435,7 +446,7 @@ impl Shell {
                 MouseButton::Right,
                 cx.listener(move |this, press, window, cx| {
                     cx.stop_propagation();
-                    this.open_person_menu(menu_for.clone(), press, window, cx)
+                    this.author_right_clicked(menu_for.clone(), press, window, cx)
                 }),
             )
             .child(picture)
@@ -447,6 +458,7 @@ impl Shell {
     /// for an app's bot, and the time, quiet.
     fn render_row_header(
         &self,
+        pane: ComposeTarget,
         row: &MessageView,
         name: SharedString,
         time: &str,
@@ -457,6 +469,7 @@ impl Shell {
         let c = t.colors;
         let author = row.author.clone();
         let menu_for = row.author.clone();
+        let place = MenuPlace::Author(pane, row.local_id);
         let colour = author_colour(self.chosen_paint(row.author.id), &t);
         div()
             .flex()
@@ -495,10 +508,11 @@ impl Shell {
                         MouseButton::Right,
                         cx.listener(move |this, press, window, cx| {
                             cx.stop_propagation();
-                            this.open_person_menu(menu_for.clone(), press, window, cx)
+                            this.author_right_clicked(menu_for.clone(), press, window, cx)
                         }),
                     )
-                    .child(name),
+                    .child(name)
+                    .map(|name| self.author_with_menu(name, &row.author, place, cx)),
             )
             .when(row.author.bot, |head| {
                 head.child(pill::bot_tag(official, &t))

@@ -1,7 +1,6 @@
 //! What a person's menu offers for someone in voice: Move to…, Disconnect… and Mute for
 //! everyone…, or Unmute for everyone. Only what you may do with that person is there.
-//! Move to… and the mute open a page of their own in the same menu, with the way back at
-//! the top.
+//! Move to and the mute have a submenu, of the rooms and of how long.
 
 use yapp_domain::ChannelId;
 use yapp_protocol::voice_host::VOICE_MUTE_MINUTES;
@@ -14,38 +13,20 @@ use crate::ui::menu::{Menu, MenuItem};
 /// Something to do with someone in voice, chosen from their menu.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum VoiceAction {
-    /// Show the rooms to move them to.
+    /// The rooms to move them to.
     MoveTo,
     /// Move them to this one.
     Room(ChannelId),
     /// End their place in the room; asks first.
     Disconnect,
-    /// Show how long to mute them for everyone.
+    /// How long to mute them for everyone.
     Mute,
     /// Mute them for this many minutes.
     MuteFor(u32),
     Unmute,
 }
 
-/// Which rows the menu shows.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub(crate) enum Page {
-    #[default]
-    Main,
-    MoveTo,
-    MuteFor,
-}
-
-/// The page `action` opens, if it opens one rather than doing something.
-pub(crate) fn opens(action: VoiceAction) -> Option<Page> {
-    match action {
-        VoiceAction::MoveTo => Some(Page::MoveTo),
-        VoiceAction::Mute => Some(Page::MuteFor),
-        _ => None,
-    }
-}
-
-/// The rows for `guest` on the menu's first page.
+/// The rows for `guest`.
 pub(crate) fn voice_actions(guest: &Guest) -> Vec<PersonAction> {
     let mute = match guest.muted {
         true => VoiceAction::Unmute,
@@ -61,12 +42,12 @@ pub(crate) fn voice_actions(guest: &Guest) -> Vec<PersonAction> {
     .collect()
 }
 
-/// `action`'s row on the first page.
-pub(crate) fn item(action: VoiceAction) -> MenuItem<PersonAction> {
+/// `action`'s row in the menu of `name`, who may be moved to one of `rooms`.
+pub(crate) fn item(action: VoiceAction, name: &str, rooms: &[RoomFor]) -> MenuItem<PersonAction> {
     let row = |glyph, label| MenuItem::new(PersonAction::Voice(action), label).icon(glyph);
     match action {
-        VoiceAction::MoveTo => row(Icon::Voice, "Move to").submenu(),
-        VoiceAction::Mute => row(Icon::Muted, "Mute for everyone").submenu(),
+        VoiceAction::MoveTo => row(Icon::Voice, "Move to").submenu(move_menu(name, rooms)),
+        VoiceAction::Mute => row(Icon::Muted, "Mute for everyone").submenu(mute_menu(name)),
         VoiceAction::Unmute => row(Icon::Mic, "Unmute for everyone"),
         VoiceAction::Disconnect => row(Icon::LeaveVoice, "Disconnect…").danger(),
         VoiceAction::Room(_) => row(Icon::Voice, "This room"),
@@ -74,25 +55,26 @@ pub(crate) fn item(action: VoiceAction) -> MenuItem<PersonAction> {
     }
 }
 
-/// Move to…: every voice room beside theirs, the ones that can't take `name` saying why.
-pub(crate) fn move_page(name: &str, rooms: Vec<RoomFor>) -> Menu<PersonAction> {
-    let menu = Menu::new("person-menu", format!("Move {name} to"));
-    let rows = rooms.into_iter().map(|room| {
+/// The voice rooms, the ones that can't take `name` saying why.
+fn move_menu(name: &str, rooms: &[RoomFor]) -> Menu<PersonAction> {
+    let menu = Menu::new("move-to", format!("Move {name} to"));
+    let rows = rooms.iter().map(|room| {
         let action = PersonAction::Voice(VoiceAction::Room(room.channel));
-        let row = MenuItem::new(action, room.name).icon(Icon::Voice);
-        match room.cant {
+        let row = MenuItem::new(action, room.name.clone()).icon(Icon::Voice);
+        match &room.cant {
             Some(cant) => row.detail(cant.why()).enabled(false),
             None => row,
         }
     });
-    rows.fold(menu, Menu::item).back()
+    rows.fold(menu, Menu::item)
 }
 
 /// How long to mute `name` for everyone.
-pub(crate) fn mute_page(name: &str) -> Menu<PersonAction> {
-    let menu = Menu::new("person-menu", format!("Mute {name} for everyone"));
+fn mute_menu(name: &str) -> Menu<PersonAction> {
+    let menu = Menu::new("mute-for", format!("Mute {name} for everyone"));
     let lengths = VOICE_MUTE_MINUTES.into_iter().map(VoiceAction::MuteFor);
-    lengths.map(item).fold(menu, Menu::item).back()
+    let rows = lengths.map(|length| item(length, name, &[]));
+    rows.fold(menu, Menu::item)
 }
 
 #[cfg(test)]
@@ -135,19 +117,5 @@ mod tests {
         };
         assert_eq!(offered(moves, false), [Voice(VoiceAction::MoveTo)]);
         assert_eq!(offered(moves, true), [Voice(VoiceAction::MoveTo)]);
-    }
-
-    #[test]
-    fn move_to_and_the_mute_open_a_page() {
-        assert_eq!(opens(VoiceAction::MoveTo), Some(Page::MoveTo));
-        assert_eq!(opens(VoiceAction::Mute), Some(Page::MuteFor));
-        for does in [
-            VoiceAction::Room(ChannelId::new()),
-            VoiceAction::MuteFor(15),
-            VoiceAction::Unmute,
-            VoiceAction::Disconnect,
-        ] {
-            assert_eq!(opens(does), None, "{does:?}");
-        }
     }
 }

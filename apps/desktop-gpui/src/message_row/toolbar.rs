@@ -6,7 +6,7 @@
 //! docs/design/hover.md.
 
 use gpui::{
-    Anchor, ClickEvent, ClipboardItem, Context, Div, InteractiveElement, IntoElement, MouseButton,
+    Anchor, ClickEvent, ClipboardItem, Context, Div, InteractiveElement, IntoElement,
     MouseDownEvent, ParentElement as _, Pixels, Point, SharedString, Stateful,
     StatefulInteractiveElement as _, Styled as _, Window, actions, div, point,
     prelude::FluentBuilder as _, px,
@@ -16,6 +16,7 @@ use yapp_client_core::cache::MessageView;
 use super::model::{self, MoreAction, RowActions, Tool, ToolKey};
 use crate::composer::ComposeTarget;
 use crate::icons::Icon;
+use crate::reminders::menu::RemindAction;
 use crate::shell::Shell;
 use crate::theme::Theme;
 use crate::ui::icon_button::IconButton;
@@ -36,14 +37,13 @@ actions!(
 /// The message list's own context: the keys work while it has focus.
 pub(crate) const LIST_CONTEXT: &str = "MessageList";
 
-/// The open More menu: on which row, in which pane, whether on its Remind me page, and
-/// where it floats: at the pointer after a right-click (`at`), else under More. Every
-/// opener says where, so a menu opened by keys never floats where an old right-click was.
+/// The open More menu: on which row, in which pane, and where it floats: at the pointer
+/// after a right-click (`at`), else under More. Every opener says where, so a menu opened
+/// by keys never floats where an old right-click was.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct RowMenu {
     pub local_id: i64,
     pub pane: ComposeTarget,
-    pub remind: bool,
     pub at: Option<Point<Pixels>>,
 }
 
@@ -53,9 +53,9 @@ impl Shell {
         self.row_menu.is_some_and(|m| m.local_id == local_id)
     }
 
-    /// Where row menus float (More, and its Remind me page): at the pointer after a
-    /// right-click, else under the More button, right edges lined up.
-    pub(crate) fn place_row_menu(&self, built: Stateful<Div>) -> gpui::Div {
+    /// Where the More menu floats: at the pointer after a right-click, else under the More
+    /// button, right edges lined up.
+    fn place_row_menu(&self, built: Stateful<Div>) -> gpui::Div {
         let at = self.row_menu.and_then(|m| m.at);
         let (anchor, offset) = match at {
             Some(_) => (Anchor::TopLeft, point(px(0.0), px(0.0))),
@@ -77,12 +77,7 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.row_menu = Some(RowMenu {
-            local_id,
-            pane,
-            remind: false,
-            at,
-        });
+        self.row_menu = Some(RowMenu { local_id, pane, at });
         self.row_menu_keys.opened(window, cx);
         cx.notify();
     }
@@ -122,7 +117,7 @@ impl Shell {
     /// The row in `pane` the message keys act on: the one whose bar the pointer is on,
     /// the keyboard's, or the one under the pointer, while the list itself has focus
     /// (not a box or a menu inside it, where letters type).
-    pub(super) fn key_target_row(
+    pub(crate) fn key_target_row(
         &self,
         pane: ComposeTarget,
         window: &Window,
@@ -193,14 +188,12 @@ impl Shell {
         }
     }
 
-    /// Do `action` from row `row`'s More menu, which was at `at` (a page that takes the
-    /// menu's place opens there).
+    /// Do `action` from row `row`'s More menu.
     fn run_more(
         &mut self,
         action: MoreAction,
         pane: ComposeTarget,
         row: &MessageView,
-        at: Option<Point<Pixels>>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -212,10 +205,9 @@ impl Shell {
                 cx.write_to_clipboard(ClipboardItem::new_string(row.body.clone()))
             }
             MoreAction::Forward => self.open_forward(row, window, cx),
-            MoreAction::RemindMe => {
-                self.remind_unless_replied = false;
-                self.open_remind_page(row.local_id, pane, at, window, cx);
-            }
+            // It has a submenu, of these.
+            MoreAction::RemindMe => {}
+            MoreAction::Remind(action) => self.run_remind(action, pane, row, window, cx),
             MoreAction::Report => self.report_row(row, window, cx),
             MoreAction::CopyLink => {
                 let link = (self.channel.zip(row.id))
@@ -325,7 +317,11 @@ impl Shell {
             if i > 0 && more[i - 1].group() != action.group() {
                 menu = menu.separator();
             }
-            menu = menu.item(more_item(action, reminder.as_deref()));
+            let item = more_item(action, reminder.as_deref());
+            menu = menu.item(match action {
+                MoreAction::RemindMe if open => item.submenu(self.remind_menu(row)),
+                _ => item,
+            });
         }
         let row = row.clone();
         div()
@@ -344,39 +340,34 @@ impl Shell {
                         cx.notify();
                     })),
             )
-            .when(open && self.row_menu.is_some_and(|m| m.remind), |d| {
-                d.child(self.render_remind_page(pane, &row, cx))
-            })
-            .when(open && !self.row_menu.is_some_and(|m| m.remind), |d| {
-                let built = menu
-                    .build(
-                        &self.row_menu_keys,
-                        |this: &mut Self| &mut this.row_menu_keys,
-                        move |this, event, window, cx| {
-                            let at = this.row_menu.take().and_then(|m| m.at);
-                            match event {
-                                MenuEvent::Chose(action) => {
-                                    this.run_more(action, pane, &row, at, window, cx)
-                                }
-                                MenuEvent::Back | MenuEvent::Dismissed => {
-                                    if let Some(rows) = this.rows_focus(pane).cloned() {
-                                        window.focus(&rows, cx)
-                                    }
+            .when(open, |d| {
+                let built = menu.build(
+                    &self.row_menu_keys,
+                    |this: &mut Self| &mut this.row_menu_keys,
+                    move |this, event, window, cx| {
+                        cx.notify();
+                        match event {
+                            MenuEvent::Opened(_) => this.remind_unless_replied = false,
+                            // Set in place, for what's chosen next.
+                            MenuEvent::Chose(MoreAction::Remind(RemindAction::UnlessReplied)) => {
+                                this.remind_unless_replied = !this.remind_unless_replied
+                            }
+                            MenuEvent::Chose(action) => {
+                                this.row_menu = None;
+                                this.run_more(action, pane, &row, window, cx)
+                            }
+                            MenuEvent::Dismissed => {
+                                this.row_menu = None;
+                                if let Some(rows) = this.rows_focus(pane).cloned() {
+                                    window.focus(&rows, cx)
                                 }
                             }
-                            cx.notify();
-                        },
-                        &t,
-                        cx,
-                    )
-                    // A press on the menu stays in it, as `ContextMenu`'s: a right-click
-                    // on it would otherwise reopen it at the row under it.
-                    .occlude()
-                    .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
-                    .on_mouse_down_out(cx.listener(|this, _: &MouseDownEvent, _, cx| {
-                        this.row_menu = None;
-                        cx.notify();
-                    }));
+                            MenuEvent::PressedOutside(_) => this.row_menu = None,
+                        }
+                    },
+                    &t,
+                    cx,
+                );
                 // At the pointer from a right-click; under More from More.
                 d.child(self.place_row_menu(built))
             })
@@ -395,6 +386,7 @@ fn more_item(action: MoreAction, reminder: Option<&str>) -> MenuItem<MoreAction>
                 None => item,
             }
         }
+        MoreAction::Remind(_) => MenuItem::new(action, "Remind me"),
         MoreAction::Report => MenuItem::new(action, "Report…").icon(Icon::Report),
         MoreAction::MarkUnread => {
             MenuItem::new(action, "Mark unread from here").icon(Icon::Message)

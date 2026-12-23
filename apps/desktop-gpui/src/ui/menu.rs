@@ -5,42 +5,50 @@
 //! Enter chooses, Esc closes. A [`MenuSlider`] is set in place, with ← → while it's
 //! highlighted.
 //!
-//! Some items open a page of choices in the menu's place ([`MenuItem::submenu`]); → does
-//! too. That page starts with the way back ([`Menu::back`]), which ←, Esc, the back key and
-//! a mouse's back button take as well, and then the keys are on the item it was opened from.
+//! An item can have a submenu ([`MenuItem::submenu`]), which opens beside the menu: when
+//! the pointer rests on the item, at a click, or with → or Enter, which go to its first
+//! choice. ←, Esc, the back key and a mouse's back button close it, and then the keys are on
+//! the item it was opened from. On its way there the pointer may cross other items (`aim`).
+//! In a window with no room beside the menu, it takes the menu's place and starts with a way
+//! back.
 //!
-//! The owner keeps a [`MenuState`] (the highlight and focus) and builds the menu with
-//! each draw, so its items always show the current state. Focus the state when the menu
-//! opens. A press outside is the owner's to handle (`.on_mouse_down_out`), since only it
-//! knows what the press closed. A menu for a thing, opened by right-click, its ⋯ button
-//! or the keyboard, keeps a [`ContextMenu`] instead, which does all of that.
+//! The owner keeps a [`MenuState`] (what's open and lit, and focus) and builds the menu with
+//! each draw, so its items always show the current state; it hears what happens as
+//! [`MenuEvent`]s. Tell the state when the menu opens. A menu for a thing, opened by
+//! right-click, its ⋯ button or the keyboard, keeps a [`ContextMenu`] instead, which does
+//! more of that.
 
+mod aim;
+mod beside;
 mod context;
+mod hands;
 mod lit;
 mod model;
+mod row;
 mod slider;
+mod state;
 
-use std::cell::Cell;
 use std::rc::Rc;
 
 use gpui::{
-    Anchor, AnyElement, App, Context, Div, FocusHandle, Hsla, InteractiveElement as _, IntoElement,
-    MouseButton, MouseDownEvent, NavigationDirection, ParentElement as _, Pixels, Point,
-    RenderOnce, Role, ScrollHandle, SharedString, Stateful, StatefulInteractiveElement as _,
-    Styled as _, Toggled, Window, actions, anchored, deferred, div, prelude::FluentBuilder as _,
-    px,
+    Anchor, AnyElement, App, Context, Div, Hsla, InteractiveElement as _, IntoElement, MouseButton,
+    MouseDownEvent, MouseMoveEvent, ParentElement as _, Pixels, Point, RenderOnce, Role,
+    SharedString, Stateful, StatefulInteractiveElement as _, Styled as _, Window, actions,
+    anchored, deferred, div, prelude::FluentBuilder as _, px,
 };
 
-pub use context::{ContextMenu, ShowMenu};
-pub use model::MenuModel;
+pub use context::{ContextMenu, Edge, ShowMenu};
 pub use slider::{MenuSlider, Scale};
+pub use state::MenuState;
 
-use crate::icons::{Icon, icon};
+use crate::icons::Icon;
 use crate::theme::Theme;
-use crate::ui::shortcut;
 use crate::ui::way_back::GoBack;
-use lit::{Lit, Rows};
-use slider::Move;
+use aim::MARGIN;
+use beside::{Beside, highest};
+use hands::Hands;
+use lit::Rows;
+use row::Look;
 
 actions!(
     yapp_menu,
@@ -49,93 +57,26 @@ actions!(
 
 pub const KEY_CONTEXT: &str = "Menu";
 
-/// How many entries the way back takes, at the top of a page: its row, and the line.
+/// How many entries the way back takes, at the top of a submenu in its menu's place: its
+/// row, and the line.
 const BACK_ENTRIES: usize = 2;
 
 /// The narrowest a menu gets.
 const MIN_WIDTH: f32 = 200.0;
 
-/// What an open menu keeps between draws: the highlight, and focus for its keys.
-pub struct MenuState {
-    lit: Option<Lit>,
-    focus: FocusHandle,
-    /// Where it's scrolled to, in a window too low for all of it.
-    scroll: ScrollHandle,
-    /// Scroll to what's lit, once it's drawn.
-    show_lit: Cell<bool>,
-    /// The items that led to the page it shows, from its first page on.
-    trail: Vec<Lit>,
-}
-
-impl MenuState {
-    pub fn new(cx: &mut App) -> Self {
-        MenuState {
-            lit: None,
-            focus: cx.focus_handle(),
-            scroll: ScrollHandle::new(),
-            show_lit: Cell::default(),
-            trail: Vec::new(),
-        }
-    }
-
-    /// Which of `rows` is lit.
-    fn lit_among<A: PartialEq + 'static>(&self, rows: &Rows<A>) -> Option<usize> {
-        self.lit.as_ref()?.among(rows)
-    }
-
-    /// The keys move: `to` changes the highlight among `rows`, and it's one you can see.
-    fn move_to<A: Clone + PartialEq + 'static>(
-        &mut self,
-        rows: &Rows<A>,
-        to: impl FnOnce(&mut MenuModel),
-    ) {
-        lit::change(&mut self.lit, rows, to);
-        self.show_lit.set(true);
-    }
-
-    /// The menu opened: its keys work from now on, starting with nothing highlighted
-    /// (and nothing drawn lit: the first Down lights the first entry).
-    pub fn opened(&mut self, window: &mut Window, cx: &mut App) {
-        self.trail.clear();
-        self.turned_page(window, cx);
-    }
-
-    /// The open menu shows another page: its keys start again from the top.
-    pub fn turned_page(&mut self, window: &mut Window, cx: &mut App) {
-        self.lit = None;
-        self.scroll.set_offset(Point::default());
-        window.focus(&self.focus, cx);
-    }
-
-    /// Whether the page it shows was opened from another, rather than by itself.
-    pub fn is_inside(&self) -> bool {
-        !self.trail.is_empty()
-    }
-
-    /// Back on the page before: the keys are on the item that led from it. The menu does
-    /// this for its way back; an owner that goes back by itself calls it after
-    /// [`Self::turned_page`].
-    pub fn returned(&mut self) {
-        self.lit = self.trail.pop();
-        self.show_lit.set(true);
-    }
-
-    /// Whether the menu's keys have focus.
-    pub fn has_focus(&self, window: &Window) -> bool {
-        self.focus.is_focused(window)
-    }
-}
-
 /// What the menu tells its owner.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum MenuEvent<A> {
     /// An item was chosen: its action. Or a slider was moved: the owner keeps the menu
     /// open for those.
     Chose(A),
-    /// Back from a page inside the menu ([`Menu::back`]) to the one before.
-    Back,
-    /// Escape on its first page: close without choosing.
+    /// The submenu of the item with this action opened, for an owner that has something to
+    /// fetch for it.
+    Opened(A),
+    /// Escape, with no submenu open: close without choosing.
     Dismissed,
+    /// The mouse went down here, outside the menu and its submenus: close.
+    PressedOutside(Point<Pixels>),
 }
 
 /// One action in a menu; `action` is what the owner hears when it's chosen.
@@ -150,7 +91,7 @@ pub struct MenuItem<A> {
     checked: Option<bool>,
     danger: bool,
     enabled: bool,
-    submenu: bool,
+    submenu: Option<Box<Menu<A>>>,
 }
 
 impl<A> MenuItem<A> {
@@ -166,7 +107,7 @@ impl<A> MenuItem<A> {
             checked: None,
             danger: false,
             enabled: true,
-            submenu: false,
+            submenu: None,
         }
     }
 
@@ -213,10 +154,10 @@ impl<A> MenuItem<A> {
         self
     }
 
-    /// Opens a choice of options in the menu's place (Mute for…): a chevron at the end,
-    /// and told to screen readers as something that opens. → opens it too.
-    pub fn submenu(mut self) -> Self {
-        self.submenu = true;
+    /// Opens `menu` beside this one, a choice of options (Mute for…): a chevron at the end,
+    /// and told to screen readers as something that opens.
+    pub fn submenu(mut self, menu: Menu<A>) -> Self {
+        self.submenu = Some(Box::new(menu));
         self
     }
 
@@ -228,7 +169,7 @@ impl<A> MenuItem<A> {
 }
 
 enum Entry<A> {
-    /// The way back, over all the rest of a page.
+    /// The way back, over all the rest of a submenu in its menu's place.
     Back,
     Item(MenuItem<A>),
     Slider(MenuSlider<A>),
@@ -260,15 +201,6 @@ impl<A: Clone + PartialEq + 'static> Menu<A> {
         self
     }
 
-    /// This is a page inside the menu, with the way back to the one before
-    /// ([`MenuEvent::Back`]) at the top, over a line. The first Down passes it for the first
-    /// choice.
-    pub fn back(mut self) -> Self {
-        let top: [_; BACK_ENTRIES] = [Entry::Back, Entry::Separator];
-        self.entries.splice(0..0, top);
-        self
-    }
-
     /// Something set in place, while the menu stays open.
     pub fn slider(mut self, slider: MenuSlider<A>) -> Self {
         self.entries.push(Entry::Slider(slider));
@@ -293,235 +225,179 @@ impl<A: Clone + PartialEq + 'static> Menu<A> {
         self
     }
 
-    /// The menu, drawn with `state` (which the owner keeps where `slot` finds it); `on`
-    /// hears what was chosen.
+    /// The menu, drawn with `state` (which the owner keeps where `slot` finds it), with the
+    /// submenus open from it; `on` hears what happens.
     pub fn build<V: 'static>(
         self,
         state: &MenuState,
-        slot: impl Fn(&mut V) -> &mut MenuState + Copy + 'static,
+        slot: impl Fn(&mut V) -> &mut MenuState + 'static,
         on: impl Fn(&mut V, MenuEvent<A>, &mut Window, &mut Context<V>) + 'static,
         t: &Theme,
         cx: &mut Context<V>,
     ) -> Stateful<Div> {
-        let c = t.colors;
-        let on = Rc::new(on);
-        let rows = Rc::new(Rows::of(&self.entries));
-        let sliders: Rc<[Option<_>]> = self
-            .entries
-            .iter()
-            .map(|e| match e {
-                Entry::Slider(slider) => Some(slider.mover()),
-                _ => None,
-            })
-            .collect();
-        let inside = matches!(self.entries.first(), Some(Entry::Back));
-        // Whether there was a page to go back to.
-        let go_back = {
-            let on = on.clone();
-            Rc::new(
-                move |this: &mut V, window: &mut Window, cx: &mut Context<V>| {
-                    if inside {
-                        on(this, MenuEvent::Back, window, cx);
-                        slot(this).returned();
-                        cx.notify();
-                    }
-                    inside
-                },
-            )
-        };
-        // Back a page, or out of the menu from its first.
-        let leave = {
-            let (on, go_back) = (on.clone(), go_back.clone());
-            Rc::new(
-                move |this: &mut V, window: &mut Window, cx: &mut Context<V>| {
-                    if !go_back(this, window, cx) {
-                        on(this, MenuEvent::Dismissed, window, cx)
-                    }
-                },
-            )
-        };
-        // Row `i` was pressed, or chosen by the keys.
-        let press = {
-            let (on, rows, go_back) = (on.clone(), rows.clone(), go_back.clone());
-            Rc::new(
-                move |this: &mut V, i: usize, window: &mut Window, cx: &mut Context<V>| {
-                    let Some(action) = rows.actions[i].clone() else {
-                        go_back(this, window, cx);
-                        return;
-                    };
-                    if rows.opens[i] {
-                        slot(this).trail.push(Lit::new(i, &rows));
-                    }
-                    on(this, MenuEvent::Chose(action), window, cx);
-                },
-            )
-        };
-        // Whether the keys are on a slider, which then goes to `to`.
-        let slide = {
-            let (on, rows) = (on.clone(), rows.clone());
-            Rc::new(
-                move |this: &mut V, to: Move, window: &mut Window, cx: &mut Context<V>| {
-                    let lit = slot(this).lit_among(&rows);
-                    let slider = lit.and_then(|i| sliders.get(i)?.clone());
-                    if let Some(moved) = &slider {
-                        on(this, MenuEvent::Chose(moved(to)), window, cx);
-                    }
-                    slider.is_some()
-                },
-            )
-        };
-        let highlighted = state.lit_among(&rows);
-        if let Some(i) = highlighted.filter(|_| state.show_lit.take()) {
-            state.scroll.scroll_to_item(i);
+        let (mut menus, levels) = self.open_ones(state);
+        let in_place = |i: usize| state.levels.get(i).is_some_and(|l| l.in_place.get());
+        let last = menus.len() - 1;
+        let drawn = (0..=last).filter(|&i| i == last || !in_place(i + 1));
+        let drawn: Vec<_> = drawn.collect();
+        // With nothing lit in the last yet, the keys are still on what opened it.
+        let waits = last > 0 && !in_place(last);
+        let waits = waits && state.levels[last].lit_among(&levels[last]).is_none();
+        let keyed = if waits { last - 1 } else { last };
+        let hands = Rc::new(Hands {
+            slot: Box::new(slot),
+            on: Box::new(on),
+            levels,
+            drawn: drawn.clone(),
+            keyed,
+            turn: state.turn,
+        });
+        // From the last to the first, each beside its row in the one before.
+        let mut beside = None;
+        for (nth, &i) in drawn.iter().enumerate().rev() {
+            let menu = menus.remove(i).draw(i, beside.take(), state, &hands, t, cx);
+            // The menu the keys are in has focus: a screen reader follows what's lit only
+            // inside that, and a submenu isn't inside the menu it's beside.
+            let menu = menu.when(i == keyed, |menu| menu.track_focus(state.focus()));
+            menus.truncate(i);
+            let Some(before) = nth.checked_sub(1).map(|n| drawn[n]) else {
+                return with_keys(menu, &hands, cx);
+            };
+            // It's where the submenu of the menu before is, if not that one itself.
+            let place = &state.levels[before + 1];
+            let of = &state.levels[before];
+            beside = Some(Beside::new(
+                menu,
+                of.scroll.clone(),
+                of.side.get(),
+                place.side.clone(),
+                place.in_place.clone(),
+            ));
         }
-        let step = |by: isize| {
-            let rows = rows.clone();
-            move |this: &mut V, cx: &mut Context<V>| {
-                slot(this).move_to(&rows, |model| match model.highlighted() {
-                    None if by > 0 && inside => model.first_from(BACK_ENTRIES, &rows.choosable),
-                    _ => model.step(by, &rows.choosable),
-                });
-                cx.notify();
+        unreachable!("the first of them returns")
+    }
+
+    /// This menu and the submenus open from it, each after the one it was opened from, and
+    /// their rows. One whose item has gone isn't open any more, nor what it led to.
+    fn open_ones(self, state: &MenuState) -> (Vec<Self>, Vec<Rows<A>>) {
+        let mut rows = vec![Rows::of(&self, None)];
+        let mut menus = vec![self];
+        for level in &state.levels[1..] {
+            let (Some(menu), Some(before)) = (menus.last_mut(), rows.last()) else {
+                break;
+            };
+            let opener = level.opener.as_ref().and_then(|item| item.itself(before));
+            let Some((i, mut submenu)) = opener.and_then(|i| Some((i, menu.take_submenu(i)?)))
+            else {
+                break;
+            };
+            if level.in_place.get() {
+                let way_back: [_; BACK_ENTRIES] = [Entry::Back, Entry::Separator];
+                submenu.entries.splice(0..0, way_back);
             }
-        };
-        let (down, up) = (step(1), step(-1));
-        let ends = |last: bool| {
-            let (rows, slide) = (rows.clone(), slide.clone());
-            move |this: &mut V, window: &mut Window, cx: &mut Context<V>| {
-                let end = if last { Move::Most } else { Move::Least };
-                if slide(this, end, window, cx) {
-                    return;
-                }
-                slot(this).move_to(&rows, |model| match last {
-                    true => model.last(&rows.choosable),
-                    false => model.first(&rows.choosable),
-                });
-                cx.notify();
-            }
-        };
-        let (first, last) = (ends(false), ends(true));
-        let set: slider::Set<V, A> = {
-            let on = on.clone();
-            Rc::new(move |this, action, window, cx| on(this, MenuEvent::Chose(action), window, cx))
-        };
-        let over = |i: usize| {
-            let rows = rows.clone();
-            move |this: &mut V, over: &bool, _: &mut Window, cx: &mut Context<V>| {
-                let state = slot(this);
-                if *over && state.lit_among(&rows) != Some(i) {
-                    lit::change(&mut state.lit, &rows, |m| m.hover(i, &rows.choosable));
-                    cx.notify();
-                }
-            }
-        };
-        // One that's chosen by a press, and lit by the pointer.
-        let choice = |row: Stateful<Div>, i: usize, cx: &mut Context<V>| {
-            let press = press.clone();
-            row.on_click(cx.listener(move |this, _, window, cx| press(this, i, window, cx)))
-                .on_hover(cx.listener(over(i)))
-        };
-        let drawn: Vec<AnyElement> = self
-            .entries
-            .into_iter()
-            .enumerate()
-            .map(|(i, entry)| match entry {
-                Entry::Separator => {
-                    let line = div().flex_none().my(px(3.0)).h(px(1.0));
-                    line.bg(c.line).into_any_element()
-                }
-                Entry::Note(text, color) => div()
-                    .px(Theme::space(2))
-                    .py(px(4.0))
-                    .text_size(px(t.size.caption))
-                    .text_color(color)
-                    .child(text)
-                    .into_any_element(),
-                Entry::Back => {
-                    let lit = highlighted == Some(i);
-                    let id = SharedString::from(format!("{}-{i}", self.id));
-                    let row = MenuItem::new((), "Back").icon(Icon::Previous);
-                    choice(item_row(row, id, lit, t), i, cx).into_any_element()
-                }
-                Entry::Item(item) => {
-                    let (lit, enabled) = (highlighted == Some(i), item.enabled);
-                    let id = SharedString::from(format!("{}-{i}", self.id));
-                    let row = item_row(item, id, lit, t);
-                    match enabled {
-                        true => choice(row, i, cx).into_any_element(),
-                        false => row.into_any_element(),
-                    }
+            rows.push(Rows::of(&submenu, Some(i)));
+            menus.push(submenu);
+        }
+        (menus, rows)
+    }
+
+    fn take_submenu(&mut self, i: usize) -> Option<Self> {
+        match self.entries.get_mut(i)? {
+            Entry::Item(item) if item.enabled => item.submenu.take().map(|menu| *menu),
+            _ => None,
+        }
+    }
+
+    /// Menu `depth` of the open ones: its panel and rows, `beside` the one whose submenu
+    /// that is.
+    fn draw<V: 'static>(
+        self,
+        depth: usize,
+        mut beside: Option<Beside>,
+        state: &MenuState,
+        hands: &Rc<Hands<V, A>>,
+        t: &Theme,
+        cx: &mut Context<V>,
+    ) -> Stateful<Div> {
+        let c = t.colors;
+        let (level, rows) = (&state.levels[depth], &hands.levels[depth]);
+        let open = hands.open_row(depth);
+        let lit = level.lit_among(rows);
+        level.show(lit);
+        let lit = open.or(lit);
+        let active = lit.filter(|_| depth == hands.keyed);
+        let ids: Vec<_> = (0..self.entries.len())
+            .map(|i| SharedString::from(format!("{}-{i}", self.id)))
+            .collect();
+        let rooms: Vec<_> = (0..self.entries.len())
+            .map(|i| row::room(&self.entries, i, c.line))
+            .collect();
+        let entries = self.entries.into_iter().zip(ids).zip(rooms).enumerate();
+        let drawn = entries.map(|(i, ((entry, id), room))| {
+            let look = Look {
+                lit: lit == Some(i),
+                active: active == Some(i),
+                opens: rows.opens[i].as_ref().map(|_| open == Some(i)),
+            };
+            let (area, row, can) = match entry {
+                // Drawn with the row after it.
+                Entry::Separator => return div().flex_none().into_any_element(),
+                Entry::Note(text, color) => {
+                    let words = div()
+                        .px(Theme::space(2))
+                        .py(px(4.0))
+                        .text_size(px(t.size.caption))
+                        .text_color(color)
+                        .child(text);
+                    return room.child(words).into_any_element();
                 }
                 Entry::Slider(slider) => {
-                    let lit = highlighted == Some(i);
-                    let id = SharedString::from(format!("{}-{i}", self.id));
-                    slider::row(slider, id, lit, set.clone(), t, cx)
-                        .on_hover(cx.listener(over(i)))
-                        .into_any_element()
+                    let set = hands.clone();
+                    let set: slider::Set<V, A> = Rc::new(move |this, action, window, cx| {
+                        (set.on)(this, MenuEvent::Chose(action), window, cx)
+                    });
+                    let area = room.id(SharedString::from(format!("{id}-row")));
+                    let slider = slider::row(slider, id, look.lit, set, t, cx);
+                    return under_pointer(area, (depth, i), hands, cx)
+                        .child(slider)
+                        .into_any_element();
                 }
-            })
-            .collect();
-        let choose = {
-            let (press, rows) = (press.clone(), rows.clone());
-            cx.listener(move |this, _: &Choose, window, cx| {
-                let lit = slot(this).lit_among(&rows);
-                if let Some(i) = MenuModel::on(lit).choose(&rows.choosable) {
-                    press(this, i, window, cx);
+                Entry::Back => {
+                    let back = MenuItem::new((), "Back").icon(Icon::Previous);
+                    let (area, row) = row::item(back, id, room, look, t);
+                    (area, row, true)
                 }
-            })
-        };
-        let less = {
-            let (slide, go_back) = (slide.clone(), go_back.clone());
-            cx.listener(move |this, _: &Less, window, cx| {
-                if !slide(this, Move::Less, window, cx) {
-                    go_back(this, window, cx);
+                Entry::Item(item) => {
+                    let can = item.enabled;
+                    let (area, row) = row::item(item, id, room, look, t);
+                    (area, row, can)
                 }
-            })
-        };
-        let more = cx.listener(move |this, _: &More, window, cx| {
-            if slide(this, Move::More, window, cx) {
-                return;
-            }
-            let lit = slot(this).lit_among(&rows);
-            if let Some(i) = MenuModel::on(lit).choose(&rows.opens) {
-                press(this, i, window, cx);
-            }
+            };
+            let beside = beside.take_if(|_| open == Some(i));
+            let beside = beside.map(|b| deferred(b).with_priority(depth + 2));
+            under_pointer(area, (depth, i), hands, cx)
+                .when(can, |area| pressable(area, (depth, i), hands, cx))
+                .child(row.children(beside))
+                .into_any_element()
         });
-        // The back key and a mouse's back button are the menu's while it's open, wherever the
-        // pointer is.
-        let back_key = {
-            let leave = leave.clone();
-            cx.listener(move |this, _: &GoBack, window, cx| leave(this, window, cx))
-        };
-        let back_button = || {
-            let leave = leave.clone();
-            cx.listener(move |this, press: &MouseDownEvent, window, cx| {
-                if press.button == MouseButton::Navigate(NavigationDirection::Back) {
-                    leave(this, window, cx);
-                    cx.stop_propagation();
-                }
-            })
-        };
-        let (pressed_in, pressed_out) = (back_button(), back_button());
+        let drawn: Vec<_> = drawn.collect();
+        let pressed = hands.clone();
         div()
             .id(self.id)
-            .key_context(KEY_CONTEXT)
-            .track_focus(&state.focus)
-            .track_scroll(&state.scroll)
+            .track_scroll(&level.scroll)
             .role(Role::Menu)
             .aria_label(self.name)
-            .on_action(cx.listener(move |this, _: &Down, _, cx| down(this, cx)))
-            .on_action(cx.listener(move |this, _: &Up, _, cx| up(this, cx)))
-            .on_action(cx.listener(move |this, _: &First, window, cx| first(this, window, cx)))
-            .on_action(cx.listener(move |this, _: &Last, window, cx| last(this, window, cx)))
-            .on_action(less)
-            .on_action(more)
-            .on_action(choose)
-            .on_action(cx.listener(move |this, _: &Dismiss, window, cx| leave(this, window, cx)))
-            .on_action(back_key)
-            .on_any_mouse_down(pressed_in)
-            .on_mouse_down_out(pressed_out)
+            // A press on the menu stays in it: a click on an item would otherwise also reach
+            // what's under it.
+            .occlude()
+            .on_any_mouse_down(
+                cx.listener(move |this, press: &MouseDownEvent, window, cx| {
+                    pressed.pressed_inside(this, press, window, cx)
+                }),
+            )
             .w(px(self.width))
-            .p(Theme::space(1))
+            .min_h(level.at_least)
+            .py(Theme::space(1))
             .rounded(px(t.radius.md))
             .border_1()
             .border_color(c.line)
@@ -530,93 +406,75 @@ impl<A: Clone + PartialEq + 'static> Menu<A> {
             .shadow_lg()
             .flex()
             .flex_col()
-            .gap(px(1.0))
             .children(drawn)
     }
 }
 
-/// One item's row.
-fn item_row<A>(item: MenuItem<A>, id: SharedString, lit: bool, t: &Theme) -> Stateful<Div> {
-    let c = t.colors;
-    let words = if item.danger { c.danger } else { c.text };
-    let glyph = if item.danger { c.danger } else { c.muted };
-    let label = item.label.clone();
-    div()
-        .id(id)
-        .role(match item.checked {
-            Some(_) => Role::MenuItemRadio,
-            None => Role::MenuItem,
-        })
-        .aria_label(label.clone())
-        .when_some(item.checked, |d, checked| {
-            d.aria_toggled(if checked {
-                Toggled::True
-            } else {
-                Toggled::False
-            })
-        })
-        .when(lit, |d| d.aria_active_descendant().bg(c.hover))
-        .flex()
-        .items_center()
-        .gap(Theme::space(2))
-        .px(Theme::space(2))
-        .py(px(5.0))
-        .rounded(px(t.radius.sm))
-        .text_size(px(t.size.body))
-        .text_color(words)
-        .map(|d| match item.enabled {
-            // The pointer moves the highlight (its on_hover), so there's no hover
-            // style of its own: one row is ever drawn lit, the one Enter takes.
-            true => d.cursor_pointer(),
-            // GPUI has no disabled state for an element; AccessKit's lets screen readers
-            // say the item can't be chosen now rather than skip it.
-            false => d
-                .opacity(0.5)
-                .a11y_synthetic_children(|b| b.parent_node().set_disabled()),
-        })
-        .child(
-            div()
-                .w(px(16.0))
-                .flex_none()
-                .flex()
-                .justify_center()
-                .children(item.glyph.map(|g| icon(g, 14.0, glyph).into_any_element()))
-                .children(item.lead),
-        )
-        .child(
-            div()
-                .flex_1()
-                .min_w_0()
-                .flex()
-                .flex_col()
-                .child(div().truncate().child(label))
-                .children(item.detail.map(|detail| {
-                    div()
-                        .text_size(px(t.size.caption))
-                        .text_color(c.muted)
-                        .child(detail)
-                })),
-        )
-        .children(
-            (item
-                .keys
-                .map(|keys| SharedString::from(shortcut::label(keys))))
-            .or(item.hint)
-            .map(|hint| {
-                div()
-                    .flex_none()
-                    .text_size(px(t.size.caption))
-                    .text_color(c.muted)
-                    .child(hint)
+/// Row `i` of menu `depth`, `area`, hears the pointer come and go.
+fn under_pointer<V: 'static, A: Clone + PartialEq + 'static>(
+    area: Stateful<Div>,
+    (depth, i): (usize, usize),
+    hands: &Rc<Hands<V, A>>,
+    cx: &mut Context<V>,
+) -> Stateful<Div> {
+    let (moves, leaves) = (hands.clone(), hands.clone());
+    area.on_mouse_move(cx.listener(move |this, e: &MouseMoveEvent, window, cx| {
+        moves.moved(this, (depth, i), e, window, cx)
+    }))
+    .on_hover(cx.listener(move |this, over: &bool, _, _| {
+        if !over {
+            leaves.left(this, depth, i)
+        }
+    }))
+}
+
+/// ...and presses.
+fn pressable<V: 'static, A: Clone + PartialEq + 'static>(
+    area: Stateful<Div>,
+    (depth, i): (usize, usize),
+    hands: &Rc<Hands<V, A>>,
+    cx: &mut Context<V>,
+) -> Stateful<Div> {
+    let (pressed, clicked) = (hands.clone(), hands.clone());
+    area.on_mouse_down(
+        MouseButton::Left,
+        cx.listener(move |this, press: &MouseDownEvent, _, _| {
+            pressed.pressed(this, depth, i, press.position)
+        }),
+    )
+    .on_click(cx.listener(move |this, click, window, cx| {
+        clicked.clicked(this, (depth, i), click, window, cx)
+    }))
+}
+
+/// `menu`, the first of the open ones, has the keys for all of them.
+fn with_keys<V: 'static, A: Clone + PartialEq + 'static>(
+    menu: Stateful<Div>,
+    hands: &Rc<Hands<V, A>>,
+    cx: &mut Context<V>,
+) -> Stateful<Div> {
+    macro_rules! on {
+        (|$hands:ident, $this:ident, $window:ident, $cx:ident| $does:expr) => {{
+            let $hands = hands.clone();
+            cx.listener(move |$this, _, $window, $cx| $does)
+        }};
+    }
+    let outside = hands.clone();
+    menu.key_context(KEY_CONTEXT)
+        .on_action::<Down>(on!(|h, this, _w, cx| h.step(this, 1, cx)))
+        .on_action::<Up>(on!(|h, this, _w, cx| h.step(this, -1, cx)))
+        .on_action::<First>(on!(|h, this, w, cx| h.end(this, false, w, cx)))
+        .on_action::<Last>(on!(|h, this, w, cx| h.end(this, true, w, cx)))
+        .on_action::<Less>(on!(|h, this, w, cx| h.less(this, w, cx)))
+        .on_action::<More>(on!(|h, this, w, cx| h.more(this, w, cx)))
+        .on_action::<Choose>(on!(|h, this, w, cx| h.choose(this, w, cx)))
+        .on_action::<Dismiss>(on!(|h, this, w, cx| h.leave(this, w, cx)))
+        .on_action::<GoBack>(on!(|h, this, w, cx| h.leave(this, w, cx)))
+        .on_mouse_down_out(
+            cx.listener(move |this, press: &MouseDownEvent, window, cx| {
+                outside.pressed_outside(this, press, window, cx)
             }),
         )
-        .when(item.checked == Some(true), |d| {
-            d.child(icon(Icon::Check, 14.0, c.accent))
-        })
-        .when(item.submenu, |d| {
-            d.aria_expanded(false)
-                .child(icon(Icon::Disclose, 12.0, c.muted))
-        })
 }
 
 /// `menu` floating over the window, kept inside it: from its owner's corner (`anchor`)
@@ -637,9 +495,6 @@ pub fn floating(
     }
 }
 
-/// Room left between what floats and the window's edges.
-const MARGIN: Pixels = px(8.0);
-
 /// [`floating`]: how high it may be is known only once there's a window to draw it in.
 #[derive(IntoElement)]
 struct Floating {
@@ -651,18 +506,20 @@ struct Floating {
 
 impl RenderOnce for Floating {
     fn render(self, window: &mut Window, _: &mut App) -> impl IntoElement {
-        let room = window.viewport_size().height - MARGIN * 2.0;
         deferred(
             anchored()
                 .anchor(self.anchor)
                 .when_some(self.at, |a, at| a.position(at))
                 .offset(self.offset)
                 .snap_to_window_with_margin(MARGIN)
-                .child(self.menu.max_h(room).overflow_y_scroll()),
+                .child(self.menu.max_h(highest(window)).overflow_y_scroll()),
         )
         .with_priority(1)
     }
 }
+
+#[cfg(test)]
+mod submenu_tests;
 
 #[cfg(test)]
 mod tests {
@@ -809,177 +666,6 @@ mod tests {
         assert_eq!(lit(cx).as_deref(), Some("Copy text"));
         cx.simulate_keystrokes("down enter");
         assert_eq!(*heard.borrow(), [MenuEvent::Chose("delete")]);
-    }
-
-    /// A menu whose Mute opens a page of choices, with a page inside that.
-    struct Pages {
-        keys: MenuState,
-        page: usize,
-        heard: Heard,
-    }
-
-    impl Render for Pages {
-        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-            let t = Theme::load(false);
-            let menu = Menu::new("pages", format!("Page {}", self.page));
-            let menu = match self.page {
-                0 => menu
-                    .item(MenuItem::new("copy", "Copy"))
-                    .item(MenuItem::new("mute", "Mute").submenu()),
-                1 => menu
-                    .item(MenuItem::new("hour", "An hour"))
-                    .item(MenuItem::new("longer", "Longer").submenu())
-                    .back(),
-                _ => menu
-                    .item(MenuItem::new("never", "Never").enabled(false))
-                    .back(),
-            };
-            menu.build(
-                &self.keys,
-                |this: &mut Self| &mut this.keys,
-                |this, event, window, cx| {
-                    match event {
-                        MenuEvent::Chose("mute" | "longer") => this.page += 1,
-                        MenuEvent::Back => this.page -= 1,
-                        event => return this.heard.borrow_mut().push(event),
-                    }
-                    this.keys.turned_page(window, cx);
-                    cx.notify();
-                },
-                &t,
-                cx,
-            )
-        }
-    }
-
-    /// [`Pages`] open, and what was chosen in it.
-    fn pages(cx: &mut TestAppContext) -> (&mut VisualTestContext, Heard) {
-        cx.update(crate::keys::bind_keys);
-        let heard = Heard::default();
-        let log = heard.clone();
-        let (view, cx) = cx.add_window_view(move |_, cx| Pages {
-            keys: MenuState::new(cx),
-            page: 0,
-            heard: log,
-        });
-        cx.update(|window, cx| view.update(cx, |v, cx| v.keys.opened(window, cx)));
-        cx.run_until_parked();
-        (cx, heard)
-    }
-
-    /// The menu's name, and the item the keys are on.
-    fn at(cx: &mut VisualTestContext) -> (String, Option<String>) {
-        let tree = a11y_tree::tree(cx);
-        let lit = tree.active.clone();
-        let lit = lit.and_then(|key| tree.nodes.iter().find(|n| n.key == key)?.label.clone());
-        (tree.one("Menu").label.clone().expect("a name"), lit)
-    }
-
-    #[gpui::test]
-    fn a_page_starts_with_the_way_back_and_the_keys_with_the_first_choice(cx: &mut TestAppContext) {
-        let (cx, heard) = pages(cx);
-        cx.simulate_keystrokes("end enter");
-        let tree = a11y_tree::tree(cx);
-        let items = tree.with_role("MenuItem").into_iter();
-        let items: Vec<_> = items.filter_map(|i| i.label.clone()).collect();
-        assert_eq!(items, ["Back", "An hour", "Longer"]);
-        assert_eq!(at(cx), ("Page 1".into(), None));
-        cx.simulate_keystrokes("down enter");
-        assert_eq!(*heard.borrow(), [MenuEvent::Chose("hour")]);
-        cx.simulate_keystrokes("up");
-        assert_eq!(at(cx).1.as_deref(), Some("Back"));
-    }
-
-    /// A list of things to open, which comes and goes while the menu is open.
-    struct Things {
-        keys: MenuState,
-        list: Vec<&'static str>,
-        open: Option<&'static str>,
-    }
-
-    impl Render for Things {
-        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-            let t = Theme::load(false);
-            let menu = Menu::new("things", self.open.unwrap_or("Things"));
-            let menu = match self.open {
-                Some(_) => menu.item(MenuItem::new("remove", "Remove")).back(),
-                None => (self.list.iter()).fold(menu, |menu, thing| {
-                    menu.item(MenuItem::new(*thing, *thing).submenu())
-                }),
-            };
-            menu.build(
-                &self.keys,
-                |this: &mut Self| &mut this.keys,
-                |this, event, window, cx| {
-                    match event {
-                        MenuEvent::Back => this.open = None,
-                        MenuEvent::Chose("remove") | MenuEvent::Dismissed => return,
-                        MenuEvent::Chose(thing) => this.open = Some(thing),
-                    }
-                    this.keys.turned_page(window, cx);
-                    cx.notify();
-                },
-                &t,
-                cx,
-            )
-        }
-    }
-
-    #[gpui::test]
-    fn the_keys_stay_on_an_item_when_the_ones_above_it_go(cx: &mut TestAppContext) {
-        cx.update(crate::keys::bind_keys);
-        let (view, cx) = cx.add_window_view(|_, cx| Things {
-            keys: MenuState::new(cx),
-            list: vec!["one", "two", "three", "four"],
-            open: None,
-        });
-        cx.update(|window, cx| view.update(cx, |v, cx| v.keys.opened(window, cx)));
-        let gone = |cx: &mut VisualTestContext, thing| {
-            view.update(cx, |v, cx| {
-                v.list.retain(|t| *t != thing);
-                cx.notify();
-            });
-            cx.run_until_parked();
-        };
-        cx.simulate_keystrokes("down down down");
-        gone(cx, "one");
-        assert_eq!(at(cx).1.as_deref(), Some("three"));
-        cx.simulate_keystrokes("enter");
-        assert_eq!(at(cx).0, "three");
-        // And back on it, wherever it is by now.
-        gone(cx, "two");
-        cx.simulate_keystrokes("left");
-        assert_eq!(at(cx), ("Things".into(), Some("three".into())));
-        // It goes itself: the one in its place.
-        gone(cx, "three");
-        assert_eq!(at(cx).1.as_deref(), Some("four"));
-    }
-
-    #[gpui::test]
-    fn right_opens_a_page_and_left_escape_or_back_return_to_what_opened_it(
-        cx: &mut TestAppContext,
-    ) {
-        let (cx, heard) = pages(cx);
-        // Copy opens nothing, and there's nowhere to go back to.
-        cx.simulate_keystrokes("down right left");
-        assert_eq!(at(cx), ("Page 0".into(), Some("Copy".into())));
-        cx.simulate_keystrokes("down");
-        for back in ["left", "escape", "home enter"] {
-            cx.simulate_keystrokes("right");
-            assert_eq!(at(cx).0, "Page 1", "{back}");
-            cx.simulate_keystrokes(back);
-            assert_eq!(at(cx), ("Page 0".into(), Some("Mute".into())), "{back}");
-        }
-        // And from a page inside that one, a step at a time.
-        cx.simulate_keystrokes("right end right");
-        assert_eq!(at(cx).0, "Page 2");
-        cx.simulate_keystrokes("down");
-        assert_eq!(at(cx).1.as_deref(), Some("Back"), "nothing else to be on");
-        cx.simulate_keystrokes("escape");
-        assert_eq!(at(cx), ("Page 1".into(), Some("Longer".into())));
-        assert!(heard.borrow().is_empty());
-        cx.simulate_keystrokes("escape escape");
-        assert_eq!(*heard.borrow(), [MenuEvent::Dismissed]);
     }
 
     #[gpui::test]

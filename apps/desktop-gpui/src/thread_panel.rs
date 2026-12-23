@@ -16,10 +16,13 @@ use yapp_client_core::composer::Composer;
 use yapp_client_core::error::ClientError;
 use yapp_domain::{ChannelId, MessageId};
 
+use crate::blocking::shown_name;
 use crate::composer::{ComposeTarget, ComposerState};
 use crate::errors;
 use crate::icons::Icon;
 use crate::message_list::{MessageList, Refreshed, time_label};
+use crate::person_menu::MenuPlace;
+use crate::profile_card::Opener;
 use crate::search::Reply;
 use crate::shell::{Shell, input_colors};
 use crate::text_input::{
@@ -28,6 +31,7 @@ use crate::text_input::{
 };
 use crate::theme::Theme;
 use crate::thread_also::AlsoSend;
+use crate::ui::focus::reachable;
 use crate::ui::icon_button::icon_button;
 use crate::ui::problem::problem;
 
@@ -665,7 +669,7 @@ impl Shell {
                 let author = row.author.clone();
                 cx.listener(move |this, press, window, cx| {
                     cx.stop_propagation();
-                    this.open_person_menu(author.clone(), press, window, cx)
+                    this.author_right_clicked(author.clone(), press, window, cx)
                 })
             })
             .child(picture);
@@ -737,15 +741,46 @@ impl Shell {
                             .child(
                                 div()
                                     .id("thread-root-author")
+                                    .role(Role::Button)
+                                    .aria_label(SharedString::from(format!(
+                                        "{}'s profile",
+                                        shown_name(&row.author)
+                                    )))
+                                    .map(reachable)
+                                    .focus_visible(|s| s.underline())
                                     .font_weight(FontWeight::SEMIBOLD)
+                                    .cursor_pointer()
+                                    .hover(|s| s.underline())
+                                    .on_click({
+                                        let author = row.author.clone();
+                                        cx.listener(move |this, click, window, cx| {
+                                            let opener = Opener::Author;
+                                            this.toggle_profile_card(
+                                                author.clone(),
+                                                opener,
+                                                click,
+                                                window,
+                                                cx,
+                                            )
+                                        })
+                                    })
                                     .on_mouse_down(MouseButton::Right, {
                                         let author = row.author.clone();
                                         cx.listener(move |this, press, window, cx| {
                                             cx.stop_propagation();
-                                            this.open_person_menu(author.clone(), press, window, cx)
+                                            this.author_right_clicked(
+                                                author.clone(),
+                                                press,
+                                                window,
+                                                cx,
+                                            )
                                         })
                                     })
-                                    .child(row.author.display_name.clone()),
+                                    .child(row.author.display_name.clone())
+                                    .map(|name| {
+                                        let place = MenuPlace::ThreadAuthor;
+                                        self.author_with_menu(name, &row.author, place, cx)
+                                    }),
                             )
                             .when(row.author.bot, |d| {
                                 d.child(crate::ui::pill::bot_tag(official, &t))

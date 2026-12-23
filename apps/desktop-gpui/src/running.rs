@@ -105,6 +105,8 @@ pub enum RunEvent {
     Report(crate::report_sheet::ReportSubject),
     /// Show the workspace's welcome page (beta slice 6).
     OpenWelcome,
+    /// Call them (from a person's menu).
+    Call(UserDto),
     /// Do this about a friendship with them (from a person's menu).
     Friend(crate::friends::FriendAction, yapp_protocol::http::UserDto),
     /// See the app as someone with only this role would (Roles).
@@ -845,6 +847,7 @@ impl RunPanel {
             }
         };
         section(format!("People in {}", self.target.workspace_name), &t)
+            .children(self.render_time_out(None, cx))
             .child(body)
             .when(self.target.standing.level() != Level::Owner, |d| {
                 d.child(
@@ -920,7 +923,7 @@ impl RunPanel {
             .flex_col()
             .gap(Theme::space(2))
             .child(row)
-            .children(self.render_time_out(id, cx))
+            .children(self.render_time_out(Some(id), cx))
             .children(self.render_roles_of(id, cx))
             .into_any_element()
     }

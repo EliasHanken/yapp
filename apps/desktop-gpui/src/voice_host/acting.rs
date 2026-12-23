@@ -196,7 +196,7 @@ impl Shell {
 
     /// Run `job` on the client's runtime, then `done` with its answer; `what` heads a
     /// failure.
-    fn host_job<T: Send + 'static>(
+    pub(crate) fn host_job<T: Send + 'static>(
         &mut self,
         job: impl Future<Output = Result<T, ClientError>> + Send + 'static,
         what: String,
