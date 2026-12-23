@@ -26,15 +26,16 @@ use yapp_protocol::http::UserDto;
 use super::card::{self, Act, Around, OnAct};
 use super::words;
 use crate::avatar::{self, ProfileImages};
+use crate::back_key;
 use crate::blocking::shown_name;
 use crate::errors;
 use crate::icons::{Icon, icon};
 use crate::remote::Remote;
 use crate::theme::Theme;
 use crate::ui::avatar::AvatarSize;
+use crate::ui::back_button::back_button;
 use crate::ui::button;
 use crate::ui::empty_state::empty_state;
-use crate::ui::focus::reachable;
 use crate::ui::icon_button::IconButton;
 use crate::ui::menu::{MenuEvent, MenuState};
 use crate::ui::pill;
@@ -69,9 +70,8 @@ pub(crate) fn bind_keys(cx: &mut App) {
         KeyBinding::new("g", ToggleGoing, list),
         KeyBinding::new("i", ToggleInterested, list),
         KeyBinding::new("escape", BackToEvents, page),
-        KeyBinding::new("cmd-[", BackToEvents, page),
-        KeyBinding::new("ctrl-[", BackToEvents, page),
     ]);
+    back_key::bind(BackToEvents, PAGE_CONTEXT, cx);
 }
 
 /// What the page asks of the shell.
@@ -372,31 +372,11 @@ impl EventsPage {
         let name: SharedString = listed.event.name.clone().into();
         header
             .child(
-                div()
-                    .id("events-back")
-                    .role(Role::Button)
-                    .aria_label("Back to Events")
-                    .map(reachable)
-                    .track_focus(&self.back)
-                    .debug_selector(|| "events-back".to_owned())
-                    .flex_none()
-                    .h(px(t.layout.icon_button))
-                    .px(Theme::space(1))
-                    .flex()
-                    .items_center()
-                    .gap(Theme::space(1))
-                    .rounded(px(t.radius.sm))
-                    .border_1()
-                    .border_color(gpui::transparent_black())
-                    .text_color(c.soft)
-                    .cursor_pointer()
-                    .hover(|s| s.bg(c.hover).text_color(c.text))
-                    .focus_visible(|s| s.border_color(c.focus_ring))
-                    .child(icon(Icon::Previous, t.layout.icon, c.soft))
-                    .child("Events")
-                    .on_click(cx.listener(|this, _, window, cx| {
+                back_button("events-back", "Events", &back_key::here(cx), &self.back, &t).on_click(
+                    cx.listener(|this, _, window, cx| {
                         this.go_back(window, cx);
-                    })),
+                    }),
+                ),
             )
             .child(icon(Icon::Disclose, 14.0, c.muted).flex_none())
             .child(

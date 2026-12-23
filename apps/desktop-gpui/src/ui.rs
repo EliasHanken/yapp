@@ -6,6 +6,7 @@
 //! - [`focus::reachable`]: make a control reachable by Tab without clicks moving focus.
 //! - `fitting`: a row that says less where there's less room.
 //! - [`icon_button`]: an action shown as an icon, with a tooltip and its shortcut.
+//! - `back_button`: the way back from a page inside another.
 //! - [`button`]: an action in words: primary, secondary, ghost or danger.
 //! - [`check_box`]: the box of a choice that is on or off.
 //! - [`row`]: one entry in a list: an icon, a label, something at the end.
@@ -25,6 +26,7 @@
 //! - [`qr_code`]: a QR code drawn as squares on white.
 
 pub mod avatar;
+pub(crate) mod back_button;
 pub mod button;
 pub mod check_box;
 pub mod empty_state;
