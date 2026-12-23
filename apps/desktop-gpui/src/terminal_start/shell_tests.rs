@@ -38,7 +38,7 @@ fn starts(bundle: &tempfile::TempDir, how: How) -> TerminalStart {
 /// gets the helper going by `how`.
 fn in_call(cx: &mut TestAppContext, how: Option<How>) -> Call<'_> {
     let bundle = tempfile::tempdir().expect("a bundle");
-    std::fs::write(bundle.path().join("yapp-term"), "").expect("a helper");
+    std::fs::write(bundle.path().join(HELPER), "").expect("a helper");
     if let Some(how) = how {
         cx.update(|cx| cx.set_global(starts(&bundle, how)));
     }
@@ -123,7 +123,7 @@ fn a_key_press_opens_the_helper_beside_the_app_and_shares_nothing(cx: &mut TestA
     assert!(call.offers());
     call.app.tab_to(LABEL);
     call.app.press("enter");
-    assert_eq!(*asked.borrow(), [call.bundle.path().join("yapp-term")]);
+    assert_eq!(*asked.borrow(), [call.bundle.path().join(HELPER)]);
     let yours = call.app.shell(|s, _, _| s.client.your_terminal());
     assert_eq!(yours, YourTerminal::Off, "the helper asks, not the button");
     assert!(!call.dialog_is_open());
@@ -171,7 +171,7 @@ fn while_trying_out_a_role_nothing_is_opened_and_you_read_why(cx: &mut TestAppCo
 fn a_missing_helper_is_said_and_nothing_is_opened(cx: &mut TestAppContext) {
     let (asked, how) = opens(true);
     let mut call = in_call(cx, Some(how));
-    let helper = call.bundle.path().join("yapp-term");
+    let helper = call.bundle.path().join(HELPER);
     std::fs::remove_file(&helper).expect("gone");
     call.app.tab_to(LABEL);
     call.app.press("space");
@@ -197,11 +197,11 @@ fn if_the_system_wont_open_it_you_read_what_to_run(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn not_offered_by_a_server_without_terminals_nor_on_a_system_without_the_helper(
+fn not_offered_by_a_server_without_terminals_nor_before_the_app_can_start_one(
     cx: &mut TestAppContext,
 ) {
     let mut call = in_call(cx, None);
-    assert!(!call.offers(), "as on Windows");
+    assert!(!call.offers());
     let start = starts(&call.bundle, opens(true).1);
     call.app.cx.update(|_, cx| cx.set_global(start));
     (call.app).shell(|s, _, cx| {
@@ -249,8 +249,7 @@ fn not_offered_while_one_of_yours_asks_or_is_shared(cx: &mut TestAppContext) {
 #[gpui::test]
 fn where_it_cant_be_opened_the_line_to_run_is_there_to_copy(cx: &mut TestAppContext) {
     let mut call = in_call(cx, Some(How::Told));
-    let line = call.bundle.path().join("yapp-term");
-    let line = quoted(&line.to_string_lossy());
+    let line = starts(&call.bundle, How::Told).command(&call.bundle.path().join(HELPER));
     call.app.tab_to(LABEL);
     call.app.press("enter");
     assert!(call.dialog_is_open());
@@ -294,7 +293,7 @@ fn everything_fits_a_narrow_window(cx: &mut TestAppContext) {
 
     // As long as a path gets, without a space to break at.
     call.app.cx.update(|_, cx| {
-        cx.global_mut::<TerminalStart>().appimage = Some(format!("/{}", "a".repeat(180)).into())
+        cx.global_mut::<TerminalStart>().data = Some(format!("/{}", "a".repeat(100)).into())
     });
     (call.app).shell(|s, window, cx| s.start_terminal(window, cx));
     let command = (call.app.cx.debug_bounds("start-terminal-command")).expect("the line");

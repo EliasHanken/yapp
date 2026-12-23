@@ -38,7 +38,6 @@ enum News {
     /// The app was put away.
     Away(PutAway),
     /// Whether a lock will be told from now on.
-    #[cfg_attr(windows, allow(dead_code, reason = "no terminal is shared there yet"))]
     TellsOfLocks(bool),
 }
 
@@ -47,9 +46,13 @@ pub fn watch(cx: &mut App) {
     let (tell, told) = mpsc::unbounded_channel();
     #[cfg(target_os = "macos")]
     let _ = tell.send(News::TellsOfLocks(true));
-    #[cfg(any(target_os = "macos", windows))]
+    #[cfg(target_os = "macos")]
     system::watch(move |away| {
         let _ = tell.send(News::Away(away));
+    });
+    #[cfg(windows)]
+    system::watch(move |news| {
+        let _ = tell.send(news);
     });
     #[cfg(target_os = "linux")]
     linux::watch(move |news| {

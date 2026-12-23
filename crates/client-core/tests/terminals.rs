@@ -5,7 +5,6 @@
 //! The media server is a fake that passes packets on as LiveKit does: to whom they're
 //! addressed, and only from someone who may send data. `yapp-term` is played by its end of
 //! the channel. crates/media-livekit/tests/terminal.rs goes through a real LiveKit.
-#![cfg(unix)]
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 #[path = "../../../apps/server/tests/support/media.rs"]

@@ -3,7 +3,6 @@
 
 use gpui::{Modifiers, TestAppContext, px, size};
 use yapp_client_core::call::YourCamera;
-#[cfg(unix)]
 use yapp_client_core::call::{TerminalStop, YourTerminal};
 use yapp_domain::{ChannelMedium, Role, Standing, TerminalId, UserId};
 use yapp_protocol::http::{UserDto, VoiceStateDto};
@@ -13,7 +12,6 @@ use yapp_terminal::wire::{Row, Run, Update};
 use crate::a11y_tree::{A11yTree, tree};
 use crate::composer::ComposeTarget;
 use crate::escape::Layer;
-#[cfg(unix)]
 use crate::lifecycle::PutAway;
 use crate::screen_lock::TellsOfLocks;
 use crate::shell_fixture::{Opened, message, open, person, workspace};
@@ -105,7 +103,6 @@ impl InCall<'_> {
         });
     }
 
-    #[cfg(unix)]
     fn yours_is(&mut self, state: YourTerminal) {
         self.app.shell(move |s, _, cx| {
             s.client.pretend_your_terminal(state);
@@ -126,7 +123,6 @@ fn labels(tree: &A11yTree, role: &str) -> Vec<String> {
     nodes.iter().filter_map(|n| n.label.clone()).collect()
 }
 
-#[cfg(unix)]
 #[gpui::test]
 fn only_share_shares_a_terminal_and_not_an_enter_meant_for_a_message(cx: &mut TestAppContext) {
     let mut call = in_call(cx);
@@ -154,7 +150,6 @@ fn only_share_shares_a_terminal_and_not_an_enter_meant_for_a_message(cx: &mut Te
 
 /// The strip comes up by itself and moves what was below it: a click on its way to
 /// something else can land on Share.
-#[cfg(unix)]
 #[gpui::test]
 fn a_click_that_was_on_its_way_shares_nothing(cx: &mut TestAppContext) {
     let mut call = in_call(cx);
@@ -183,7 +178,6 @@ fn a_click_that_was_on_its_way_shares_nothing(cx: &mut TestAppContext) {
 }
 
 /// You don't see what others see then, nor that anyone does.
-#[cfg(unix)]
 #[gpui::test]
 fn your_terminal_stops_when_the_screen_locks_and_you_read_why(cx: &mut TestAppContext) {
     let mut call = in_call(cx);
@@ -207,7 +201,6 @@ fn your_terminal_stops_when_the_screen_locks_and_you_read_why(cx: &mut TestAppCo
     }
 }
 
-#[cfg(unix)]
 #[gpui::test]
 fn a_closed_window_stops_nothing_but_a_locked_screen_even_the_question(cx: &mut TestAppContext) {
     let mut call = in_call(cx);
@@ -228,7 +221,6 @@ fn a_closed_window_stops_nothing_but_a_locked_screen_even_the_question(cx: &mut 
     assert_eq!(notes.iter().find(about), None, "nothing was shared");
 }
 
-#[cfg(unix)]
 #[gpui::test]
 fn the_strip_says_when_a_lock_could_go_unnoticed(cx: &mut TestAppContext) {
     let mut call = in_call(cx);
@@ -246,7 +238,6 @@ fn the_strip_says_when_a_lock_could_go_unnoticed(cx: &mut TestAppContext) {
     }
 }
 
-#[cfg(unix)]
 #[gpui::test]
 fn while_you_share_the_bar_stays_and_names_who_watches(cx: &mut TestAppContext) {
     let mut call = in_call(cx);
