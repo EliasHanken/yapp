@@ -10,7 +10,9 @@ use yapp_protocol::voice_host::HeldBackBy;
 
 use super::SHOWN_FOR;
 use crate::a11y_tree;
-use crate::shell_fixture::{COVERS, Opened, open, workspace};
+use crate::confirm::{Confirmation, asks};
+use crate::shell::Shell;
+use crate::shell_fixture::{COVERS, Cover, Opened, open, workspace};
 
 struct Call<'a> {
     o: Opened<'a>,
@@ -156,7 +158,12 @@ fn enter_held_down_plays_nothing_by_itself(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn it_closes_under_whatever_covers_the_window(cx: &mut TestAppContext) {
-    for (name, cover) in COVERS {
+    cx.update(crate::confirm::bind_keys);
+    let question: Cover = ("a question", |s, window, cx| {
+        let asked = Confirmation::new(asks::end_room("den", 0), cx, |_: &mut Shell, _, _| ());
+        s.ask(asked, window, cx)
+    });
+    for (name, cover) in COVERS.into_iter().chain([question]) {
         let mut c = in_a_call(cx);
         c.keys("cmd-shift-s");
         assert!(c.is_open());

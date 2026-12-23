@@ -76,7 +76,7 @@ impl Opened<'_> {
 }
 
 /// Something that covers the whole window: its name, and how it's opened.
-type Cover = (
+pub(crate) type Cover = (
     &'static str,
     fn(&mut Shell, &mut gpui::Window, &mut gpui::Context<Shell>),
 );

@@ -83,7 +83,7 @@ impl Shell {
             })
             .unwrap_or_else(|| Gallery::single(file));
         let focus = cx.focus_handle();
-        let restore = window.focused(cx);
+        let restore = self.keys_to_give_back(window, cx);
         window.focus(&focus, cx);
         self.image_viewer = Some(ImageViewer {
             gallery,

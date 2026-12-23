@@ -37,7 +37,7 @@ impl Shell {
         let restore = self
             .confirming
             .as_ref()
-            .map_or_else(|| window.focused(cx), |c| c.restore.clone());
+            .map_or_else(|| self.keys_to_give_back(window, cx), |c| c.restore.clone());
         window.focus(&dialog.focus_handle(cx), cx);
         self.confirming = Some(Confirming {
             dialog,

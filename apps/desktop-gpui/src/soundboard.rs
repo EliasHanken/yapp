@@ -14,6 +14,7 @@ use gpui::{
 };
 use yapp_domain::{SoundName, UserId};
 
+use crate::composer::ComposeTarget;
 use crate::icons::{Icon, icon};
 use crate::popover::{self, PopoverToggle};
 use crate::shell::Shell;
@@ -159,6 +160,25 @@ impl Shell {
             }
         });
         cx.notify();
+    }
+
+    /// What gets the keys back from something that takes them now. The panel closes under
+    /// what covers the window, so if that has them, whatever gets them from it.
+    pub(crate) fn keys_to_give_back(
+        &self,
+        window: &Window,
+        cx: &Context<Self>,
+    ) -> Option<FocusHandle> {
+        match &self.soundboard.panel {
+            Some(open) if open.view.read(cx).has_keys(window, cx) => {
+                let message_box = || {
+                    let composer = self.composer(ComposeTarget::Channel)?;
+                    Some(composer.input.focus_handle(cx))
+                };
+                open.keys_before.clone().or_else(message_box)
+            }
+            _ => window.focused(cx),
+        }
     }
 
     /// Before drawing: the panel closes with the buttons it hangs from, and under whatever

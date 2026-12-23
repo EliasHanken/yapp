@@ -358,7 +358,7 @@ impl Ctx {
             RenameSound => (
                 Method::PATCH,
                 format!("{ws}/sounds/{new}"),
-                json!({ "name": name }),
+                json!({ "name": "Horn" }),
             ),
             RemoveSound => (delete, format!("{ws}/sounds/{new}"), none),
             DeleteMessage => {
