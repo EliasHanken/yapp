@@ -11,7 +11,8 @@
 //!   never begins a share: `not_found` if that one is over. An error ends it, as above.
 //! - `DELETE /v1/voice/terminal`: you stopped.
 //! - `PUT /v1/voice/terminal/{user_id}/watch`: you watch theirs from the device in the call.
-//!   Sent again it asks for a fresh screen, at most every [`FRESH_EVERY_S`] seconds.
+//!   Sent again it asks for a fresh screen, at most every [`FRESH_EVERY_S`] seconds, and
+//!   less often if you keep asking: `rate_limited` says how long to wait.
 //!   `forbidden` if they don't show it to you.
 //! - `DELETE /v1/voice/terminal/{user_id}/watch`: you stopped watching.
 //! - `DELETE /v1/voice/terminal/watchers/{user_id}`: they no longer watch yours, and can't

@@ -18,6 +18,11 @@ use super::voice::{Outbox, Seat, SeatChange};
 use super::{Conn, Hub, Inner};
 
 const FRESH_EVERY: Duration = Duration::from_secs(FRESH_EVERY_S);
+/// The longest someone waits who keeps asking for fresh screens. Each is a full one, and
+/// takes from what everyone else gets of the terminal.
+const FRESH_SLOWEST: Duration = Duration::from_secs(16);
+/// Whoever asked for none this long begins at [`FRESH_EVERY`] again.
+const FRESH_FORGOTTEN: Duration = Duration::from_secs(30);
 
 /// The terminal someone shares, on their seat.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -43,8 +48,33 @@ pub(super) struct Audience {
     watchers: BTreeMap<UserId, SessionId>,
     /// Those the sharer took off: not again during this share.
     removed: HashSet<UserId>,
-    /// When each last got a fresh screen, also if they left meanwhile.
-    fresh_at: HashMap<UserId, Instant>,
+    /// The last fresh screen of each, also if they left meanwhile.
+    fresh: HashMap<UserId, Fresh>,
+}
+
+/// Someone's fresh screen: when it was asked for, and how long until the next may be.
+#[derive(Debug, Clone, Copy)]
+struct Fresh {
+    at: Instant,
+    wait: Duration,
+}
+
+impl Fresh {
+    /// One asked for `now`, after `before`; or how long that has to wait.
+    fn after(before: Option<Fresh>, now: Instant) -> Result<Fresh, Duration> {
+        let wait = match before {
+            None => FRESH_EVERY,
+            Some(before) => {
+                let since = now.saturating_duration_since(before.at);
+                match before.wait.checked_sub(since) {
+                    Some(left) if !left.is_zero() => return Err(left),
+                    _ if since >= FRESH_FORGOTTEN => FRESH_EVERY,
+                    _ => (before.wait * 2).min(FRESH_SLOWEST),
+                }
+            }
+        };
+        Ok(Fresh { at: now, wait })
+    }
 }
 
 /// Why a terminal isn't shared ([`Hub::begin_terminal`]).
@@ -242,7 +272,7 @@ impl Hub {
                 channel,
                 watchers: BTreeMap::new(),
                 removed: HashSet::new(),
-                fresh_at: HashMap::new(),
+                fresh: HashMap::new(),
             };
             inner.seats.terminals.insert(share.id, audience);
             Ok(share)
@@ -362,15 +392,13 @@ impl Hub {
             if !inner.may_watch(audience, user, session) {
                 return Err(WatchRefused::NotForYou);
             }
-            let before = audience.fresh_at.get(&user);
-            let since = before.map(|at| now.saturating_duration_since(*at));
-            if let Some(wait) = since.and_then(|since| FRESH_EVERY.checked_sub(since)) {
-                let retry_after_s = wait.as_millis().div_ceil(1000).max(1) as u64;
-                return Err(WatchRefused::TooSoon { retry_after_s });
-            }
+            let fresh = Fresh::after(audience.fresh.get(&user).copied(), now);
+            let fresh = fresh.map_err(|wait| WatchRefused::TooSoon {
+                retry_after_s: wait.as_millis().div_ceil(1000).max(1) as u64,
+            })?;
             if let Some(audience) = inner.seats.terminals.get_mut(&id) {
                 audience.watchers.insert(user, session);
-                audience.fresh_at.insert(user, now);
+                audience.fresh.insert(user, fresh);
             }
             if let Some(audience) = inner.seats.terminals.get(&id) {
                 inner.tell_sharer(id, audience, &[user], out);
@@ -419,5 +447,31 @@ impl Hub {
                 inner.tell_sharer(shared.share.id, audience, &[], out);
             }
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn whoever_keeps_asking_for_fresh_screens_waits_longer_each_time() {
+        let start = Instant::now();
+        let s = Duration::from_secs;
+        let mut last = Fresh::after(None, start).unwrap();
+        let mut asked = Vec::new();
+        for second in 1..80 {
+            match Fresh::after(Some(last), start + s(second)) {
+                Ok(fresh) => {
+                    asked.push(second);
+                    last = fresh;
+                }
+                Err(left) => assert!(left <= FRESH_SLOWEST),
+            }
+        }
+        assert_eq!(asked, [2, 6, 14, 30, 46, 62, 78]);
+        // One that is needed now and then isn't held up by that.
+        let later = Fresh::after(Some(last), last.at + s(30)).unwrap();
+        assert_eq!(later.wait, FRESH_EVERY);
     }
 }
