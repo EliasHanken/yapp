@@ -130,7 +130,7 @@ fn a_role_opens_with_its_cards_folded_but_the_first_two_with_something_on(cx: &m
     assert!(card("Messages, 1 of 4").ends_with("Keeping channels readable"));
     assert!(card("People, 1 of 4").ends_with("breaks the rules"));
     let switches = labels(&tree, "Switch");
-    assert_eq!(switches.len(), 7, "Messages and People: {switches:?}");
+    assert_eq!(switches.len(), 8, "Messages and People: {switches:?}");
 
     page.update(|p, cx| p.fold(Category::People, cx));
     let cards = labels(&page.tree(), "Button");
