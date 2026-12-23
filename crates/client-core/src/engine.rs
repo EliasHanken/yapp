@@ -30,6 +30,7 @@ use crate::client::{ClientEvent, ConnectionState};
 use crate::directory::DirectoryError;
 use crate::error::ClientError;
 use crate::fetching::fetch_until_held;
+use crate::known_servers::KnownServers;
 use crate::presence::Presences;
 use crate::reads::PendingReads;
 use crate::session::SessionStorage;
@@ -66,6 +67,8 @@ pub(crate) struct Shared {
     pub(crate) cache_path: PathBuf,
     /// The saved-session slot; `None` for an offline handle, which has no session.
     pub(crate) storage: Option<SessionStorage>,
+    /// Where it's kept that a passkey was used here; `None` for an offline handle.
+    pub(crate) known_servers: Option<KnownServers>,
     /// Opened with `open_offline`: no server session, no background tasks.
     pub(crate) offline: bool,
     /// Statuses the server shows us, and our own choice.

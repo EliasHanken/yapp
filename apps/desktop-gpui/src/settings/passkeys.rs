@@ -91,7 +91,8 @@ fn problem_text(e: &ClientError) -> String {
 /// What a passkey just added says, before it's named. `codes_needed`: the account has no
 /// recovery codes, which are the way back in without the password.
 fn added_note(codes_needed: bool) -> String {
-    let added = "Passkey added.";
+    let added = "Passkey added. Next time you can sign in with it, without your password or \
+        a code.";
     match codes_needed {
         true => format!(
             "{added} You have no recovery codes left: make new ones below, so you can get \

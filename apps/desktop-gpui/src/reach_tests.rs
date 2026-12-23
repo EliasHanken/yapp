@@ -155,17 +155,16 @@ fn an_invite_can_be_answered_or_left(cx: &mut TestAppContext) {
     let invite = yapp_protocol::invite::parse_app_link(link).expect("a link");
     // For a server this app doesn't use: nothing is asked of it before Continue.
     let here = Here::Out {
-        current: "home.example.net".into(),
+        current: Some("home.example.net".into()),
         known: false,
     };
-    let nowhere = url::Url::parse("http://127.0.0.1:9").expect("an address");
-    let config = yapp_client_core::ClientConfig::new(nowhere, dir.path().into());
+    let servers = crate::servers::Servers::new(None, dir.path().into());
     let handle = rt.handle().clone();
     let (_, said, cx) = alone(
         cx,
         |_, cx| {
             let offer = Offer::new(invite, here);
-            InviteOffer::new(offer, handle, config, Theme::load(true), cx)
+            InviteOffer::new(offer, handle, servers, Theme::load(true), cx)
         },
         |e: &OfferEvent| match e {
             OfferEvent::Dismiss => "dismiss".into(),

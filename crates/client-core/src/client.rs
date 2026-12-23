@@ -32,6 +32,7 @@ use crate::call::CallEngine;
 use crate::downloaded;
 use crate::engine::{self, Shared, now_ms};
 use crate::error::{ClientError, Result, UploadKind, login_error};
+use crate::known_servers::KnownServers;
 use crate::paths::{attachments_dir, cache_path, instance_dir};
 use crate::reads::{self, PendingReads};
 use crate::recovery_codes::RecoveryCodes;
@@ -647,6 +648,9 @@ impl ClientHandle {
             .passkeys
             .removed
             .store(passkeys_removed, std::sync::atomic::Ordering::Release);
+        if passkeys_removed {
+            handle.shared.passkey_here(false);
+        }
         session_storage(&config).save(&saved)?;
         Ok(handle)
     }
@@ -710,6 +714,7 @@ impl ClientHandle {
             config.link_check,
             cache_file,
             Some(session_storage(config)),
+            Some(KnownServers::in_dir(&config.data_dir)),
             false,
         );
         // Listening before anything can happen, so nothing is missed.
@@ -752,6 +757,7 @@ impl ClientHandle {
         link_check: Duration,
         cache_path: PathBuf,
         storage: Option<SessionStorage>,
+        known_servers: Option<KnownServers>,
         offline: bool,
     ) -> Arc<Shared> {
         let (events, _) = broadcast::channel(1024);
@@ -778,6 +784,7 @@ impl ClientHandle {
             cache_path,
             kept_files: Default::default(),
             storage,
+            known_servers,
             offline,
             presence: Default::default(),
             blocks,
@@ -888,6 +895,7 @@ impl ClientHandle {
             Duration::from_secs(1),
             Duration::from_secs(10),
             cache_path.to_path_buf(),
+            None,
             None,
             true,
         );

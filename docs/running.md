@@ -74,11 +74,14 @@ the session in the OS keychain and opens straight into the chat on later launche
 **Have an invite? Create an account** switches to registration: paste the invite link
 (it fills in the server), press **Continue**, then say what to call you and choose a
 password. Your username is made from the name; **Change** beside it picks another.
-Signing out revokes the session and deletes this device's data. A device whose session is
+Signing out revokes the session and deletes this device's data, all but the server's
+address: the sign-in screen starts with the last server used and lists the others under
+the arrow in its field, where **Forget** removes one. A device whose session is
 revoked elsewhere does the same and returns to sign-in. **Settings** open with ⌘, (Ctrl+,
 elsewhere) and have a search box; ⌘K finds channels, people and actions.
 
-- `YAPP_SERVER` and `YAPP_DATA_DIR`: as for the CLI below.
+- `YAPP_SERVER`: the server to start with. Without it the app starts with the last one it signed in to, and asks for one the first time.
+- `YAPP_DATA_DIR`: as for the CLI below.
 - `YAPP_TOKEN_STORE=file`: keep the session in a user-only file instead of the keychain.
 - `YAPP_SOUNDS=off`: play no sounds (rings, joins, mute); handy on a machine that may be on a call.
 - `YAPP_DISPLAY=<n>`: open the window centered on display `n` (1 is the first in the system's list; the app logs them at start with `RUST_LOG=yapp_gpui=info`). Handy for keeping a test window on a spare screen.

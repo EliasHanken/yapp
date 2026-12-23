@@ -189,6 +189,10 @@ fn back_from_the_browser_the_new_one_gets_a_name(cx: &mut TestAppContext) {
     let said = p.notice().unwrap().unwrap();
     assert!(said.contains("make new ones below"), "{said}");
     assert!(!added_note(false).contains("recovery"));
+    for codes_needed in [true, false] {
+        let next_time = "Next time you can sign in with it, without your password or a code.";
+        assert!(added_note(codes_needed).contains(next_time));
+    }
     assert!(
         p.buttons()
             .ends_with(&["Save".into(), "Not now".into(), "Remove it".into()])

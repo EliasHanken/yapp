@@ -3,28 +3,32 @@
 //! - `YAPP_FIXTURE=<cache.sqlite3>`: open a fixture cache with no network
 //!   (`ClientHandle::open_offline`). Benchmarks always use this mode.
 //!   `YAPP_FIXTURE_USER=<uuid>` picks the viewer (default: a placeholder user).
-//! - Otherwise restore the session saved in the OS keychain at the last sign-in, using
-//!   the CLI's defaults: `YAPP_SERVER` (default `http://127.0.0.1:7171`) and
-//!   `YAPP_DATA_DIR` (default `<platform data dir>/yapp`). `YAPP_TOKEN_STORE=file` keeps
+//! - Otherwise restore the session saved in the OS keychain at the last sign-in, on the
+//!   server `YAPP_SERVER` names or else the last one used here (`servers.rs`), with its
+//!   data in `YAPP_DATA_DIR` (default `<platform data dir>/yapp`, the CLI's too).
+//!   `YAPP_TOKEN_STORE=file` keeps
 //!   the session in a user-only file instead, as the CLI does (development builds,
 //!   which macOS asks keychain permission for again after every rebuild).
 
 use std::path::PathBuf;
 use std::sync::Arc;
 
+use url::Url;
 use uuid::Uuid;
-use yapp_client_core::{ClientConfig, ClientHandle, TokenStore, server_address};
+use yapp_client_core::{ClientHandle, TokenStore, server_address};
 use yapp_domain::UserId;
 use yapp_media_livekit::LiveKitEngine;
 
+use crate::servers::Servers;
+
 pub enum Source {
     Fixture { path: PathBuf, user: UserId },
-    Live { config: ClientConfig },
+    Live { servers: Servers },
 }
 
 pub enum Opened {
     Ready(ClientHandle),
-    /// No saved session for this server and data dir.
+    /// No server yet, or no saved session for it in this data dir.
     SignedOut,
 }
 
@@ -39,15 +43,16 @@ pub fn source_from_env() -> Result<Source, String> {
             user: UserId::from_uuid(user),
         });
     }
-    let server = std::env::var("YAPP_SERVER").unwrap_or_else(|_| "http://127.0.0.1:7171".into());
-    let server = server_address::read(&server).map_err(|e| format!("YAPP_SERVER: {e}"))?;
-    let mut config = ClientConfig::new(server, data_dir()?);
-    config.client_name = "YAPP desktop".into();
-    config.token_store = token_store();
+    let told = (std::env::var("YAPP_SERVER").ok())
+        .map(|server| server_address::read(&server).map_err(|e| format!("YAPP_SERVER: {e}")))
+        .transpose()?;
     // Voice audio through the microphone and speakers (M2a slice 3a): client-core
     // connects it while this device holds a voice seat.
-    config.call_engine = Some(Arc::new(call_engine(|name| std::env::var(name).ok())?));
-    Ok(Source::Live { config })
+    let engine = call_engine(|name| std::env::var(name).ok())?;
+    let servers = Servers::new(told, data_dir()?)
+        .keeping_sessions_in(token_store())
+        .calling_with(Arc::new(engine));
+    Ok(Source::Live { servers })
 }
 
 /// Calls through this machine's devices and screens. A dev build reads two variables with
@@ -125,29 +130,40 @@ pub async fn open(source: Source) -> Result<Opened, String> {
                 .map(Opened::Ready)
                 .map_err(|e| e.to_string())
         }
-        Source::Live { config } => match ClientHandle::restore(config).await {
-            Ok(Some(c)) => Ok(Opened::Ready(c)),
-            Ok(None) => Ok(Opened::SignedOut),
-            Err(e) => Err(e.to_string()),
-        },
+        Source::Live { servers } => {
+            let Some(server) = servers.usual() else {
+                return Ok(Opened::SignedOut);
+            };
+            match ClientHandle::restore(servers.config(server)).await {
+                Ok(Some(c)) => Ok(Opened::Ready(c)),
+                Ok(None) => Ok(Opened::SignedOut),
+                Err(e) => Err(e.to_string()),
+            }
+        }
     }
 }
 
-/// The folder one copy of the app has to itself: its server's, within the data folder
-/// (`data_dir/instances/<hash>`). Copies for different servers run side by side; a
-/// second for the same server hands over to the first.
-pub fn instance_folder(config: &ClientConfig) -> PathBuf {
-    yapp_client_core::paths::instance_dir(&config.data_dir, &config.server_origin)
+/// Whose folder an ordinary start holds, whichever server it's at: which one that is
+/// changes while it runs. The address every version before 0.0.5 started with, so an
+/// update and the version it replaces still know of each other.
+const ORDINARY: &str = "http://127.0.0.1:7171";
+
+/// The folder one copy of the app has to itself, within the data folder
+/// (`data_dir/instances/<hash>`): the server's that `YAPP_SERVER` names, or the one all
+/// ordinary starts share. So copies told different servers run side by side, and a second
+/// ordinary start hands over to the first.
+pub fn instance_folder(servers: &Servers) -> PathBuf {
+    let ordinary = || Url::parse(ORDINARY).expect("an address");
+    let whose = servers.told().cloned().unwrap_or_else(ordinary);
+    yapp_client_core::paths::instance_dir(servers.data_dir(), &whose)
 }
 
 #[cfg(test)]
 mod tests {
-    use url::Url;
-
     use super::*;
 
-    fn config(server: &str) -> ClientConfig {
-        ClientConfig::new(Url::parse(server).unwrap(), PathBuf::from("/data/yapp"))
+    fn told(server: &str) -> Servers {
+        Servers::new(Some(Url::parse(server).unwrap()), "/data/yapp".into())
     }
 
     /// Making an engine opens nothing: what it would open is read off what it says it is.
@@ -173,10 +189,26 @@ mod tests {
 
     #[test]
     fn each_server_has_its_own_instance_folder() {
-        let a = instance_folder(&config("https://chat.example.org"));
-        let b = instance_folder(&config("http://127.0.0.1:7292"));
+        let a = instance_folder(&told("https://chat.example.org"));
+        let b = instance_folder(&told("http://127.0.0.1:7292"));
         assert_ne!(a, b);
         assert!(a.starts_with("/data/yapp/instances"), "{}", a.display());
-        assert_eq!(a, instance_folder(&config("https://chat.example.org/")));
+        assert_eq!(a, instance_folder(&told("https://chat.example.org/")));
+    }
+
+    /// Wherever it signs in, a second ordinary start finds the first, also an older one.
+    #[test]
+    fn ordinary_starts_share_one_folder_whatever_server_they_use() {
+        let dir = tempfile::tempdir().unwrap();
+        let ordinary = || instance_folder(&Servers::new(None, dir.path().into()));
+        let first = ordinary();
+        let known = yapp_client_core::known_servers::KnownServers::in_dir(dir.path());
+        known
+            .used(&"https://chat.example.org".parse().unwrap())
+            .unwrap();
+        assert_eq!(ordinary(), first);
+        let before = Url::parse("http://127.0.0.1:7171").unwrap();
+        let before = yapp_client_core::paths::instance_dir(dir.path(), &before);
+        assert_eq!(first, before);
     }
 }
