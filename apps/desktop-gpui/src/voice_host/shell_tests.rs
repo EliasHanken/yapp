@@ -322,7 +322,8 @@ fn a_member_is_offered_nothing_to_do_to_others(cx: &mut TestAppContext) {
 /// The rows about someone's sounds in Kim's menu, opened anew; `choose` picks the first.
 fn sound_rows(r: &mut Rooms<'_>, choose: bool) -> Vec<String> {
     let kim = r.kim_at();
-    r.cx.simulate_click(kim, Modifiers::none());
+    (r.cx).simulate_mouse_down(kim, MouseButton::Right, Modifiers::none());
+    (r.cx).simulate_mouse_up(kim, MouseButton::Right, Modifiers::none());
     r.cx.run_until_parked();
     let rows = r.labels("MenuItem");
     let about_sounds = |row: &&String| row.ends_with("their sounds");
