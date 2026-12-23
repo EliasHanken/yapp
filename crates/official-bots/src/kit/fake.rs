@@ -41,6 +41,12 @@ pub struct State {
     pub down: bool,
     /// Storage doesn't take anything.
     pub full: bool,
+    /// Storage fails for keys that begin so.
+    pub broken: Option<&'static str>,
+    /// How much longer storage takes.
+    pub slow: Duration,
+    /// Changes of a card don't get through.
+    pub no_edits: bool,
     /// The next post arrives, but the answer to it is lost.
     pub lose_answer: bool,
     /// When the bot stored something, and wrote something: limited as the server does.
@@ -128,6 +134,17 @@ impl Fake {
         }
     }
 
+    /// The same, to storage.
+    async fn reach(&self, key: &str) -> Result<()> {
+        let slow = self.state().slow;
+        tokio::time::sleep(slow).await;
+        self.travel().await?;
+        match self.state().broken {
+            Some(broken) if key.starts_with(broken) => Err(Error::Network("cut off".into())),
+            _ => Ok(()),
+        }
+    }
+
     pub fn posts(&self) -> Vec<String> {
         self.state().posts.iter().map(|(_, p)| p.clone()).collect()
     }
@@ -155,13 +172,13 @@ impl Server for Fake {
     }
 
     async fn stored<T: DeserializeOwned + Send>(&self, key: &str) -> Result<Option<T>> {
-        self.travel().await?;
+        self.reach(key).await?;
         let kept = self.state().kept.get(key).cloned();
         Ok(kept.map(|v| serde_json::from_value(v).unwrap()))
     }
 
     async fn store<T: Serialize + Sync>(&self, key: &str, value: &T) -> Result<()> {
-        self.travel().await?;
+        self.reach(key).await?;
         if self.state().full {
             return Err(refused(429, ErrorCode::RateLimited));
         }
@@ -173,7 +190,7 @@ impl Server for Fake {
     }
 
     async fn forget(&self, key: &str) -> Result<()> {
-        self.travel().await?;
+        self.reach(key).await?;
         self.state().may_store()?;
         self.state().kept.remove(key);
         Ok(())
@@ -190,6 +207,9 @@ impl Server for Fake {
     async fn edit(&self, channel: ChannelId, message: MessageId, new: Message) -> Result<()> {
         self.travel().await?;
         let mut state = self.state();
+        if state.no_edits {
+            return Err(Error::Network("cut off".into()));
+        }
         if state.deleted.contains(&message) {
             return Err(refused(404, ErrorCode::NotFound));
         }
