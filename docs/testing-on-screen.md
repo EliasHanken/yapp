@@ -9,7 +9,7 @@ window and fixes what it finds. The founder uses this for most manual testing.
 
 ## The sandbox
 
-You need what [running.md](running.md) asks for (Docker's dev Postgres running). Then:
+Set up as [development.md](development.md) says, with the database running. Then:
 
 ```sh
 scripts/sandbox.sh up            # build, start a server on :7292, seed, open the app as alice

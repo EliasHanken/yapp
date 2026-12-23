@@ -14,7 +14,6 @@ mod changes;
 mod extras;
 
 use std::collections::HashMap;
-use std::path::PathBuf;
 
 use changes::{Changed, ImageChange, Shown, StatusChange};
 use gpui::{
@@ -666,32 +665,18 @@ impl ProfileEditor {
         cx.notify();
     }
 
-    /// The banner as it'll be saved: a picked file, the saved image (fetched if
-    /// needed) or your colour's band.
+    /// The banner as it'll be saved: your colour's band, with a picked file or the saved
+    /// image (fetched if needed) on it.
     fn render_backdrop(&mut self, profile: &ProfileDto, cx: &mut Context<Self>) -> Div {
-        let fill = |path: PathBuf| {
-            div()
-                .absolute()
-                .top_0()
-                .left_0()
-                .size_full()
-                .child(img(path).size_full().object_fit(ObjectFit::Cover))
+        let picture = match changes::shown(profile.banner, self.banner.as_ref()) {
+            Shown::Picked(path) => Some(path),
+            Shown::Saved(id) => self
+                .images
+                .get(id, &self.client, &self.rt, cx, |e| &mut e.images),
+            Shown::Nothing => None,
         };
         let paint = Paint::of(profile.user.id, self.shown_colour(profile));
-        let band = || crate::profile_card::band(paint, BANNER_HEIGHT);
-        match changes::shown(profile.banner, self.banner.as_ref()) {
-            Shown::Picked(path) => fill(path),
-            Shown::Saved(id) => {
-                match self
-                    .images
-                    .get(id, &self.client, &self.rt, cx, |e| &mut e.images)
-                {
-                    Some(path) => fill(path),
-                    None => band(),
-                }
-            }
-            Shown::Nothing => band(),
-        }
+        crate::profile_card::backdrop(paint, picture, BANNER_HEIGHT, &self.theme)
     }
 
     /// The picture as it'll be saved: a picked file, the saved picture or your initials.

@@ -1,9 +1,8 @@
-# Founder-run cross-platform evidence
+# Measuring on a real computer
 
 Builds, lints and tests on Windows and Linux run in CI (`.github/workflows/ci.yml`, since
 M1). These scripts cover what CI cannot: benchmarks on real hardware, and the manual
-checks (IME, screen reader, scaling, X11 vs Wayland). Run them by hand on the founder's
-machines.
+checks (IME, screen reader, scaling, X11 vs Wayland). Anyone with such a computer can run them.
 
 | OS | Command |
 |---|---|
@@ -54,9 +53,10 @@ verified on a YAPP Linux machine.
 
 ## Known limitations
 
-- `run.ps1` has not been run or parsed yet: no PowerShell on the dev Mac. The founder's
-  first Windows run is its first test.
-- `run.sh` has only been run on macOS so far.
+- `run.ps1` ran on one Windows PC in December 2026
+  ([results](../../docs/benchmarks/raw/win-markus/results.md)). `run.sh` has only been run on
+  macOS so far, and its Linux package list lacks what voice needs: use the one in
+  [development.md](../../docs/development.md#linux-ubuntu-2404).
 - On Windows, `crates/marks` has no OS process-start time and measures from the app's own
   `marks::init()`. Windows launch times therefore exclude loader and pre-`main` time, and
   are not comparable with macOS or Linux launch times.
