@@ -7,21 +7,22 @@ use std::cell::Cell;
 use std::rc::Rc;
 
 use gpui::{
-    AnyElement, App, Bounds, ClickEvent, Context, Div, FocusHandle, InteractiveElement as _,
-    IntoElement, MouseDownEvent, Pixels, Point, SharedString, Stateful, Styled as _, Task, Window,
-    canvas, px,
+    AnyElement, App, AppContext as _, Bounds, ClickEvent, Context, Div, Entity, FocusHandle,
+    InteractiveElement as _, IntoElement, MouseDownEvent, Pixels, Point, SharedString, Stateful,
+    Styled as _, Subscription, Task, Window, canvas, px,
 };
-use yapp_client_core::ClientError;
 use yapp_client_core::profile_extras::device_utc_offset;
+use yapp_client_core::{ClientError, ConnectionState};
 use yapp_domain::{ChannelId, ChannelMedium};
 use yapp_protocol::http::{ProfileDto, UserDto};
 
 use super::model::{self, CardAction, Opener, Reopen};
-use super::{BANNER_ROOM, CardContent, Fetched, PICTURE, Room};
+use super::{BANNER_ROOM, CardContent, Fetched, Own, PICTURE, Room, StatusFailed, StatusLine};
 use crate::avatar::BannerFile;
 use crate::room_row::join_word;
 use crate::shell::Shell;
 use crate::status_sentence::{EndTimer, next_minute};
+use crate::theme::Theme;
 use crate::ui::menu;
 use crate::ui::steady::Steady;
 
@@ -39,6 +40,9 @@ pub(crate) struct ProfileCards {
     sentence_ends: EndTimer,
     /// Redraws the card when the minute turns on the time where they are.
     minute_turns: EndTimer,
+    /// Your status, on your card whenever that's open: words you haven't set are still there
+    /// when you open it again, until the app closes.
+    status: Option<(Entity<StatusLine>, Subscription)>,
     /// Where your bar is, for the card that rises above it.
     bar: Rc<Cell<Option<Bounds<Pixels>>>>,
 }
@@ -61,6 +65,13 @@ impl ProfileCards {
         self.sentence_ends = EndTimer::default();
         self.minute_turns = EndTimer::default();
         self.open.take()
+    }
+
+    /// Draw what outlives the card in `theme` from now on.
+    pub(crate) fn set_theme(&self, theme: Theme, cx: &mut App) {
+        if let Some((status, _)) = &self.status {
+            status.update(cx, |status, cx| status.set_theme(theme, cx));
+        }
     }
 }
 
@@ -85,6 +96,8 @@ pub(crate) struct OpenCard {
     explained: Option<usize>,
     /// The switches for their roles, while you're setting them here.
     setting_roles: Option<gpui::Entity<crate::person_roles::PersonRoles>>,
+    /// Your status, on your own card.
+    status: Option<Entity<StatusLine>>,
     /// An app's card, for its bot `user`, in place of the profile card.
     app: Option<Box<yapp_protocol::apps::WorkspaceAppDto>>,
 }
@@ -197,6 +210,7 @@ impl Shell {
     ) {
         let (focus, return_focus) = self.take_keys_for_card(window, cx);
         let (shown, yours) = (user.id, user.id == self.client.user_id());
+        let status = yours.then(|| self.status_for_card(window, cx));
         self.profile_card.open = Some(OpenCard {
             opener,
             at,
@@ -210,6 +224,7 @@ impl Shell {
             user: user.clone(),
             explained: None,
             setting_roles: None,
+            status,
             app: None,
         });
         let now = cx.background_executor().now();
@@ -220,6 +235,43 @@ impl Shell {
         }
         if let Some(ws) = self.workspaces.get(self.ws_ix).map(|w| w.id) {
             self.look_again_at(ws, shown, cx);
+        }
+        cx.notify();
+    }
+
+    /// Your status, for your card about to open.
+    fn status_for_card(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Entity<StatusLine> {
+        let status = match &self.profile_card.status {
+            Some((status, _)) => status.clone(),
+            None => {
+                let (rt, client, theme) = (self.rt.clone(), self.client.clone(), self.theme);
+                let status = cx.new(|cx| StatusLine::new(rt, client, theme, window, cx));
+                let ear = cx.subscribe(&status, |this, _, failed: &StatusFailed, cx| {
+                    this.say_on_card(failed.what, &failed.why, cx)
+                });
+                self.profile_card.status = Some((status.clone(), ear));
+                status
+            }
+        };
+        status.update(cx, |status, cx| status.shown_again(cx));
+        status
+    }
+
+    /// Say that a change made on your card didn't take, there, or under the composer once
+    /// it's closed.
+    pub(crate) fn say_on_card(
+        &mut self,
+        what: &'static str,
+        why: &ClientError,
+        cx: &mut Context<Self>,
+    ) {
+        match self.status_on_card() {
+            Some(status) => status.update(cx, |status, cx| status.say(what, why, cx)),
+            None => self.show_failure(Some(what), why, cx),
         }
         cx.notify();
     }
@@ -239,7 +291,6 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> (FocusHandle, Option<FocusHandle>) {
-        self.status_menu.close();
         let return_focus = match self.profile_card.open.take() {
             // Opened from inside another card: the keys go back where that one found them.
             Some(card) => card.return_focus,
@@ -263,17 +314,29 @@ impl Shell {
         cx.notify();
     }
 
-    /// A question or a dialog opens over the window: the card closes, as a press beside it
-    /// would have done, and keys that were in it go back to where you were.
-    pub(crate) fn card_gives_way(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(card) = self.profile_card.take() else {
-            return;
-        };
-        self.profile_card.reopen.closed();
-        if card.focus.contains_focused(window, cx) {
-            self.focus_where_you_were(window, cx);
+    /// Open your card, unless it is, and begin writing your status on it.
+    pub(crate) fn write_status(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let me = self.client.user();
+        if self.card_of(me.id).is_none() {
+            self.open_profile_card(me, Opener::ProfileBar, Point::default(), window, cx);
         }
-        cx.notify();
+        if let Some(status) = self.status_on_card() {
+            status.update(cx, |status, cx| status.write(window, cx));
+        }
+    }
+
+    /// Escape on the open card: put away what you were writing on it, or else close it.
+    pub(crate) fn step_back_on_card(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let wrote = (self.status_on_card())
+            .is_some_and(|status| status.update(cx, |status, cx| status.step_back(window, cx)));
+        if !wrote {
+            self.close_profile_card(window, cx);
+        }
+    }
+
+    /// Your status on the open card, if it's yours.
+    pub(crate) fn status_on_card(&self) -> Option<Entity<StatusLine>> {
+        self.profile_card.open.as_ref()?.status.clone()
     }
 
     /// What the open card shows changed on the server: `whose` profile, or who sees what of
@@ -289,6 +352,19 @@ impl Shell {
         if card.app.is_none() && whose.is_none_or(|user| user == card.user.id) {
             self.fetch_profile(card.user.clone(), cx);
         }
+    }
+
+    /// A question or a dialog opens over the window: the card closes, as a press beside it
+    /// would have done, and keys that were in it go back to where you were.
+    pub(crate) fn card_gives_way(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(card) = self.profile_card.take() else {
+            return;
+        };
+        self.profile_card.reopen.closed();
+        if card.focus.contains_focused(window, cx) {
+            self.focus_where_you_were(window, cx);
+        }
+        cx.notify();
     }
 
     fn fetch_profile(&mut self, user: UserDto, cx: &mut Context<Self>) {
@@ -372,8 +448,14 @@ impl Shell {
                 (this.profile_card.reopen).closed_by_press(press.position, card.user.id);
                 // The keys go to the composer now, before the press reaches what it's on
                 // (this runs first, as the press is captured): that takes them if it can.
-                if card.focus.is_focused(window) {
+                // Pressed on nothing, the window itself has taken them: back once more.
+                if card.focus.contains_focused(window, cx) {
                     this.focus_composer(window, cx);
+                    cx.defer_in(window, |this, window, cx| {
+                        if this.focus.is_focused(window) {
+                            this.focus_composer(window, cx);
+                        }
+                    });
                 }
                 cx.notify();
             },
@@ -396,6 +478,7 @@ impl Shell {
             _ => None,
         };
         let (in_common, in_common_open) = (card.in_common.clone(), card.in_common_open);
+        let status = card.status.clone();
         let (explained, setting_roles) = (card.explained, card.setting_roles.clone());
         let picture = latest.avatar.and_then(|id| {
             self.profile_images
@@ -443,6 +526,11 @@ impl Shell {
             .map(|w| self.member_roles.roles_of(w.id, latest.id).to_vec())
             .unwrap_or_default();
         let sets_roles = self.settable_on_card(latest.id).is_some();
+        let own = status.map(|status| Own {
+            presence: self.chosen_presence(),
+            connected: self.connection == ConnectionState::Online,
+            status: status.read(cx).shows().then_some(status.clone()),
+        });
         let content = CardContent {
             official,
             extras,
@@ -451,7 +539,7 @@ impl Shell {
             actions: model::actions(me, latest.id, can_call, friend),
             room,
             join,
-            yours: latest.id == me,
+            own,
             call_label: model::call_label(
                 self.client.my_voice_channel().is_some(),
                 &super::shown_name(&latest),
@@ -516,6 +604,7 @@ impl Shell {
         }
         match action {
             CardAction::EditProfile => self.toggle_settings(window, cx),
+            CardAction::ShowAs(presence) => self.set_presence(presence, cx),
             CardAction::Message => self.open_conversation_with(user.id, cx),
             CardAction::JoinVoice => {
                 if let Some((room, _)) = self.voice_room_of(user.id) {
@@ -537,7 +626,7 @@ impl Shell {
 
     /// Whether calling someone is worth offering: connected, and not the offline fixture.
     pub(crate) fn can_call(&self) -> bool {
-        !self.fixture && self.connection == yapp_client_core::ConnectionState::Online
+        !self.fixture && self.connection == ConnectionState::Online
     }
 
     /// Open the one-to-one conversation with `user` (starting it if there is none) and

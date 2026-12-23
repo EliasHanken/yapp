@@ -352,7 +352,9 @@ fn look(dir: &Path, found: &mut Vec<String>) {
         if path.is_dir() {
             look(&path, found);
         } else if name.ends_with(".rs") {
+            // Git gives Windows its own line ends.
             let source = std::fs::read_to_string(&path).expect("a source file");
+            let source = source.replace("\r\n", "\n");
             let lines = written_down(&source).into_iter();
             found.extend(lines.map(|(i, line)| format!("{}:{}: {line}", path.display(), i + 1)));
         }

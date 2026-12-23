@@ -175,15 +175,12 @@ pub struct Shell {
     signing_out: bool,
     /// Asking to delete the account (`leaving`).
     pub(crate) leaving: crate::leaving::Leaving,
-    /// The status menu above the user card is open.
-    pub(crate) status_menu: crate::popover::PopoverToggle,
-    /// The status menu's highlight and keys.
-    pub(crate) status_menu_keys: crate::ui::menu::MenuState,
-    /// The editor for your status sentence, opened from the status menu, and what it
-    /// says.
-    pub(crate) status_editor: Option<(Entity<crate::status_editor::StatusEditor>, Subscription)>,
     /// Redraws the user bar when your status sentence ends.
     pub(crate) my_sentence_ends: crate::status_sentence::EndTimer,
+    /// Redraws the sidebar's friends when the next of their status sentences ends.
+    pub(crate) friends_sentences_end: crate::status_sentence::EndTimer,
+    /// How you asked to be shown, until the server has it.
+    pub(crate) presence_choice: crate::presence_choice::PresenceChoice,
     /// The Send ▾ menu (#165), its keys, and the page it shows.
     pub(crate) send_menu: crate::popover::PopoverToggle,
     pub(crate) send_menu_keys: crate::ui::menu::MenuState,
@@ -242,8 +239,6 @@ pub struct Shell {
     pub(crate) call_details: crate::popover::PopoverToggle,
     /// The call's report was just copied (cleared when the details open again).
     pub(crate) call_report_copied: bool,
-    /// Why the last status change failed, shown in the menu.
-    pub(crate) presence_error: Option<String>,
     /// Decides when this device has been left alone.
     pub(crate) idle: crate::idle::IdleWatch,
     pub(crate) workspaces: Vec<WorkspaceView>,
@@ -611,10 +606,9 @@ impl Shell {
             fixture,
             signing_out: false,
             leaving: Default::default(),
-            status_menu: Default::default(),
-            status_menu_keys: crate::ui::menu::MenuState::new(cx),
-            status_editor: None,
             my_sentence_ends: Default::default(),
+            friends_sentences_end: Default::default(),
+            presence_choice: Default::default(),
             send_menu: Default::default(),
             send_menu_keys: crate::ui::menu::MenuState::new(cx),
             send_page: Default::default(),
@@ -646,7 +640,6 @@ impl Shell {
             toasts: Default::default(),
             call_details: Default::default(),
             call_report_copied: false,
-            presence_error: None,
             idle: crate::idle::IdleWatch::new(Instant::now()),
             workspaces: Vec::new(),
             directs: Vec::new(),
@@ -1494,7 +1487,6 @@ impl Shell {
             Layer::CatchUp => self.catching_up_in_view(),
             Layer::ImageViewer => self.image_viewer.is_some(),
             Layer::Actions => self.actions.is_some(),
-            Layer::StatusMenu => self.status_menu.is_open() || self.status_editor.is_some(),
             Layer::SendMenu => self.send_menu.is_open(),
             Layer::AddMenu => self.add_menu.is_open(),
             Layer::FormatMenu => self.format_menu.is_open(),
@@ -1642,6 +1634,7 @@ impl Shell {
         if let Some(run) = self.run_panel() {
             run.update(cx, |r, cx| r.set_theme(theme, cx));
         }
+        self.profile_card.set_theme(theme, cx);
         self.retheme_requests(cx);
         self.retheme_friends(cx);
         self.retheme_activity(cx);
@@ -2278,7 +2271,7 @@ impl Shell {
             Command::ShareScreen | Command::StopSharing => self.share_or_stop(window, cx),
             Command::ShareTerminal => self.start_terminal(window, cx),
             Command::Status(presence) => self.set_presence(presence, cx),
-            Command::StatusSentence => self.open_status_editor(window, cx),
+            Command::StatusSentence => self.write_status(window, cx),
             Command::Theme(choice) => self.set_theme_to(choice, cx),
             Command::WhatsNew => self.open_whats_new(window, cx),
             Command::SignOut => self.ask_to_sign_out(window, cx),
@@ -2515,7 +2508,6 @@ impl Shell {
         self.lit_faces.begin();
         let card = self.render_user_card(cx);
         let live_call = self.render_live_call(window, cx);
-        let voice_bar = self.render_voice_bar(cx);
         let mut rosters = self.voice_rosters(cx);
         let landings = self.landings();
         let direct_leads = self.direct_leads(cx);
@@ -2731,7 +2723,6 @@ impl Shell {
                     ),
             )
             .children(live_call)
-            .children(voice_bar)
             .child(card)
     }
 

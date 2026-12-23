@@ -4,8 +4,9 @@
 //! palette and the keys, so they all do the same thing.
 
 use gpui::{
-    AnyElement, Context, InteractiveElement as _, IntoElement as _, ParentElement as _, Role,
-    StatefulInteractiveElement as _, Styled as _, actions, div, prelude::FluentBuilder as _, px,
+    AnyElement, Context, Div, Hsla, InteractiveElement as _, IntoElement as _, ParentElement as _,
+    Role, Stateful, StatefulInteractiveElement as _, Styled as _, actions, div,
+    prelude::FluentBuilder as _, px,
 };
 use yapp_client_core::call::CallState;
 use yapp_domain::ChannelId;
@@ -86,30 +87,64 @@ impl Shell {
     }
 
     /// The mute and deafen buttons, with their shortcuts, for the dock and the voice bar
-    /// (`place` keeps their ids apart).
+    /// (`place` keeps their ids apart); one that's off takes `off_tint`, if there is one.
     pub(crate) fn render_mic_and_ears(
         &self,
         place: &'static str,
+        off_tint: Option<Hsla>,
         cx: &mut Context<Self>,
-    ) -> [AnyElement; 2] {
+    ) -> [Stateful<Div>; 2] {
         let t = self.theme;
+        let tinted = |button: IconButton, off: bool| match off_tint.filter(|_| off) {
+            Some(color) => button.tint(color),
+            None => button,
+        };
         let choice = self.client.voice_choice();
         let (mic, mic_label) = mic_control(choice.self_mute);
         let (ears, ears_label) = ears_control(choice.self_deaf);
         [
-            IconButton::new((place, 0usize), mic, mic_label)
-                .shortcut(crate::keys::MUTE.shown())
-                .toggled(choice.self_mute)
-                .build(&t)
-                .on_click(cx.listener(|this, _, _, cx| this.toggle_microphone(cx)))
-                .into_any_element(),
-            IconButton::new((place, 1usize), ears, ears_label)
-                .shortcut(crate::keys::DEAFEN.shown())
-                .toggled(choice.self_deaf)
-                .build(&t)
-                .on_click(cx.listener(|this, _, _, cx| this.toggle_deafen(cx)))
-                .into_any_element(),
+            tinted(
+                IconButton::new((place, 0usize), mic, mic_label),
+                choice.self_mute,
+            )
+            .shortcut(crate::keys::MUTE.shown())
+            .toggled(choice.self_mute)
+            .build(&t)
+            .on_click(cx.listener(|this, _, _, cx| this.toggle_microphone(cx))),
+            tinted(
+                IconButton::new((place, 1usize), ears, ears_label),
+                choice.self_deaf,
+            )
+            .shortcut(crate::keys::DEAFEN.shown())
+            .toggled(choice.self_deaf)
+            .build(&t)
+            .on_click(cx.listener(|this, _, _, cx| this.toggle_deafen(cx))),
         ]
+    }
+
+    /// Share your screen, or stop, where you can.
+    pub(crate) fn render_share(
+        &self,
+        id: &'static str,
+        cx: &mut Context<Self>,
+    ) -> Option<Stateful<Div>> {
+        let (action, label) = share_button(
+            self.client.call_state() == CallState::Connected,
+            &self.client.screen_share(),
+            &self.client.share_support().picking,
+        )?;
+        let (glyph, on) = match action {
+            ShareAction::Stop => (Icon::StopSharing, true),
+            _ => (Icon::Share, false),
+        };
+        Some(
+            IconButton::new(id, glyph, label)
+                .toggled(on)
+                .build(&self.theme)
+                .on_click(
+                    cx.listener(move |this, _, window, cx| this.press_share(action, window, cx)),
+                ),
+        )
     }
 
     /// Under the stage. In the call: a dock of mute, deafen and share, fold, then
@@ -141,23 +176,7 @@ impl Shell {
         let row =
             match mode {
                 StageMode::Live => {
-                    let share = share_button(
-                        self.client.call_state() == CallState::Connected,
-                        &self.client.screen_share(),
-                        &self.client.share_support().picking,
-                    )
-                    .map(|(action, label)| {
-                        let (glyph, on) = match action {
-                            ShareAction::Stop => (Icon::StopSharing, true),
-                            _ => (Icon::Share, false),
-                        };
-                        IconButton::new("stage-share", glyph, label)
-                            .toggled(on)
-                            .build(&t)
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                this.press_share(action, window, cx)
-                            }))
-                    });
+                    let share = self.render_share("stage-share", cx);
                     let dock = div()
                         .id("call-controls")
                         .debug_selector(|| "call-controls".into())
@@ -171,7 +190,7 @@ impl Shell {
                         .border_1()
                         .border_color(c.line)
                         .bg(c.panel)
-                        .children(self.render_mic_and_ears("stage-voice", cx))
+                        .children(self.render_mic_and_ears("stage-voice", None, cx))
                         .children(share)
                         .children(self.render_terminal_button(cx))
                         .children(self.render_camera_button(cx))

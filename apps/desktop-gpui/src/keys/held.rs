@@ -54,7 +54,9 @@ pub(super) fn listen(cx: &mut App) {
         going_on: going_on
             .flat_map(|key| key.actions().map(|(_, action)| action.name()))
             .collect(),
-        tells_key_ups: cfg!(target_os = "linux"),
+        // Presses made by tests have no key-up: every second one would be a repeat. Those
+        // about X11 say so themselves (`as_on_x11`).
+        tells_key_ups: cfg!(all(target_os = "linux", not(test))),
         down: Vec::new(),
         asking: None,
         is_new: false,

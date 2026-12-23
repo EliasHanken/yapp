@@ -1,65 +1,41 @@
-//! The profile bar at the bottom of the sidebar, a pill (docs/plans/2026-12-19-identity-and-settings.md):
-//! your picture in its presence ring (the ring and picture open the status menu), your
-//! name with your status sentence, or else your status as a word, in its colour (they
-//! open your profile card, #145), and the Settings gear. On a server with sentences the
-//! status menu offers Set a status… (a small editor, `status_editor`) and Clear status.
+//! The bar at the bottom of the sidebar, one frame (docs/plans/2026-12-19-identity-and-settings.md):
+//! you, and while you're in voice your call over you (`voice.rs`). Your picture in its
+//! presence ring, your name, and what you're up to or else your status as a word, are one
+//! button: it opens your card, where you change them. The Settings gear is beside it.
 
 use gpui::{
-    Anchor, AnyElement, App, AppContext as _, ClickEvent, Context, Div, FontWeight, Hsla,
-    InteractiveElement as _, IntoElement, MouseDownEvent, ParentElement as _, Role, SharedString,
-    Stateful, StatefulInteractiveElement as _, Styled as _, Window, div, point,
-    prelude::FluentBuilder as _, px,
+    AnyElement, App, ClickEvent, Context, Div, FontWeight, Hsla, InteractiveElement as _,
+    IntoElement, ParentElement as _, Role, SharedString, Stateful, StatefulInteractiveElement as _,
+    Styled as _, Window, div, prelude::FluentBuilder as _, px,
 };
+use time::OffsetDateTime;
 use yapp_client_core::ConnectionState;
 use yapp_domain::{Presence, Status};
 use yapp_protocol::profile::StatusTextDto;
 
 use crate::icons::Icon;
 use crate::lit_faces::Face;
-use crate::popover;
 use crate::profile_card::Opener;
 use crate::shell::Shell;
 use crate::status;
-use crate::status_editor::{StatusEditor, StatusEditorEvent};
+use crate::status_sentence::Sentence;
 use crate::theme::Theme;
 use crate::ui::avatar::AvatarSize;
 use crate::ui::focus::reachable;
 use crate::ui::icon_button::IconButton;
-use crate::ui::menu::{self, Menu, MenuEvent, MenuItem};
 use crate::ui::tooltip::Tooltip;
 
 const AVATAR: AvatarSize = AvatarSize::Message;
-/// How far the profile button's content sits from its edge (padding and border): where
-/// the ring is drawn over it.
-const PILL_INSET: f32 = 4.0;
-/// The status menu's width: wider than the sidebar can be, so its hints stay on one line.
-const MENU_WIDTH: f32 = 264.0;
-
-/// What the status menu's items do.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum StatusAction {
-    Choose(Presence),
-    /// Open the editor for your status sentence.
-    SetSentence,
-    ClearSentence,
-    EditProfile,
-}
-
-/// What the status menu offers for a status sentence: nothing on a server without them,
-/// else Set a status (showing yours, if set) and Clear status while one is set.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum SentenceItems<'a> {
-    None,
-    Offered(Option<&'a str>),
-}
+/// The size of the status shape before the words.
+const SHAPE: f32 = 8.0;
+/// The frame's padding.
+const INSET: f32 = 3.0;
 
 impl Shell {
     pub(crate) fn render_user_card(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let t = self.theme;
         let c = t.colors;
         let me = self.client.user();
-        let connected = self.connection == ConnectionState::Online;
-        let mine = self.client.my_presence();
         let colour = self.client.my_colour();
         let picture = self.render_avatar_in(&me, AVATAR.px(), colour, cx);
         let shown = if self.fixture {
@@ -70,129 +46,81 @@ impl Shell {
         let sentence = self.my_sentence();
         let ends = sentence.as_ref().and_then(|s| s.clear_at);
         self.my_sentence_ends.follow(ends, cx);
-        let (caption, caption_color) = caption(
-            &self.connection,
-            self.fixture,
-            mine,
-            shown,
-            sentence.as_ref().map(|s| s.text.as_str()),
-            &t,
-        );
-        let open = self.status_menu.is_open() || self.status_editor.is_some();
+        let line = sentence.map(|s| Sentence::line_of(&s, OffsetDateTime::now_utc()));
         let ringed = self.render_status_ring(picture, shown, None);
         let ringed = self.lit_faces.note(Face::Yours, ringed);
-        // The sentence takes the word's place: the word is still said, and shown on
-        // hover, so the status never rests on colour alone.
-        let word = sentence
-            .as_ref()
-            .filter(|s| s.text == caption)
-            .map(|_| status::label(shown));
-        let said = match word {
-            Some(word) => format!("{}, {word}, {caption}. Your profile", me.display_name),
-            None => format!("{}, {caption}. Your profile", me.display_name),
-        };
-        let face = PillFace {
-            name: me.display_name.clone(),
-            said,
-            tooltip: word.map(|word| format!("{word} · {caption}")),
+        let caption = caption(
+            &self.connection,
+            self.fixture,
+            self.client.my_presence(),
+            shown,
+            line.as_deref(),
+            &t,
+        );
+        let you = you(
+            &me.display_name,
             caption,
-            caption_color,
-            ring_label: format!("{}. Choose a status", status::label(shown)),
-            interactive: !self.fixture,
-        };
-        let profile = pill_face(
-            face,
             ringed,
+            !self.fixture,
             cx.listener(move |this, click, window, cx| {
-                this.status_menu.close();
                 let me = this.client.user();
                 this.toggle_profile_card(me, Opener::ProfileBar, click, window, cx)
             }),
-            cx.listener(|this, click, window, cx| {
-                this.status_menu.clicked(popover::pressed_at(click));
-                this.presence_error = None;
-                if this.status_menu.is_open() {
-                    this.status_menu_keys.opened(window, cx);
-                }
-                cx.notify();
-            }),
             &t,
         );
-        let pill = div()
+        let row = div()
+            .flex()
+            .items_center()
+            .gap(Theme::space(1))
+            .child(you)
+            .when(!self.fixture, |d| d.child(self.render_gear(cx)));
+        // Your call and you share the frame, a hairline from edge to edge between them.
+        let call = self.render_voice_bar(cx).map(|call| {
+            let line = div().h(px(1.0)).mx(px(-INSET)).mb(px(INSET)).bg(c.line);
+            div().flex().flex_col().child(call).child(line)
+        });
+        let frame = div()
             .debug_selector(|| "user-bar".to_owned())
             .relative()
             .child(self.profile_card.watch_bar())
             .flex()
-            .items_center()
-            .gap(Theme::space(1))
-            .p(px(3.0))
+            .flex_col()
+            .p(px(INSET))
             .rounded(px(t.radius.xl))
             .border_1()
             .border_color(c.line)
             .bg(c.panel)
             .shadow_sm()
-            .child(profile)
-            .when(!self.fixture, |d| {
-                let dot = crate::updates::dot(cx);
-                d.child(
-                    div()
-                        .relative()
-                        .child(
-                            IconButton::new(
-                                "open-settings",
-                                Icon::Settings,
-                                if dot {
-                                    "Settings, an update is waiting"
-                                } else {
-                                    "Settings"
-                                },
-                            )
-                            .shortcut(crate::keys::SETTINGS.shown())
-                            .build(&t)
-                            .on_click(cx.listener(
-                                |this, _, window, cx| {
-                                    this.status_menu.close();
-                                    this.toggle_settings(window, cx)
-                                },
-                            )),
-                        )
-                        .when(dot, |d| {
-                            d.child(
-                                div()
-                                    .absolute()
-                                    .top(px(3.0))
-                                    .right(px(3.0))
-                                    .child(crate::updates::quiet_dot(&t)),
-                            )
-                        }),
-                )
-            });
+            .children(call)
+            .child(row);
         div()
-            .relative()
+            .flex_none()
             .p(Theme::space(2))
-            .child(pill)
-            // The menu floats above the window from the bar's top-left corner, so the
-            // sidebar's width and edge don't box it in; it stays inside the window. The
-            // sentence's editor takes its place.
-            .when(open, |d| {
-                let menu = match self.render_status_editor(cx) {
-                    Some(editor) => editor,
-                    None => self.render_status_menu(connected, cx),
-                };
-                d.child(
-                    div()
-                        .absolute()
-                        .top_0()
-                        .left(Theme::space(2))
-                        .child(menu::floating(
-                            menu,
-                            Anchor::BottomLeft,
-                            point(px(0.0), px(-6.0)),
-                            None,
-                        )),
-                )
-            })
+            .child(frame)
             .into_any_element()
+    }
+
+    /// The Settings gear, with a dot while an update waits.
+    fn render_gear(&self, cx: &mut Context<Self>) -> Div {
+        let t = self.theme;
+        let dot = crate::updates::dot(cx);
+        let name = match dot {
+            true => "Settings, an update is waiting",
+            false => "Settings",
+        };
+        let gear = IconButton::new("open-settings", Icon::Settings, name)
+            .shortcut(crate::keys::SETTINGS.shown())
+            .build(&t)
+            .on_click(cx.listener(|this, _, window, cx| this.toggle_settings(window, cx)));
+        div().relative().child(gear).when(dot, |d| {
+            d.child(
+                div()
+                    .absolute()
+                    .top(px(3.0))
+                    .right(px(3.0))
+                    .child(crate::updates::quiet_dot(&t)),
+            )
+        })
     }
 
     /// Your picture in its presence ring. While you talk, this loud (`level`), the ring
@@ -223,160 +151,29 @@ impl Shell {
         )
     }
 
-    /// Above the bar: the four statuses, the one you chose ticked, and Edit profile.
-    fn render_status_menu(&self, connected: bool, cx: &mut Context<Self>) -> Stateful<Div> {
-        let c = self.theme.colors;
-        let note = match (&self.presence_error, connected) {
-            (Some(e), _) => Some((e.clone(), c.danger)),
-            (None, false) => Some(("Connect to change your status.".to_owned(), c.muted)),
-            (None, true) => None,
-        };
-        let sentence = self.my_sentence();
-        let items = match self.sentence_offered() {
-            true => SentenceItems::Offered(sentence.as_ref().map(|s| s.text.as_str())),
-            false => SentenceItems::None,
-        };
-        status_menu(
-            self.client.my_presence(),
-            connected,
-            note,
-            items,
-            &self.theme,
-        )
-        .build(
-            &self.status_menu_keys,
-            |this: &mut Self| &mut this.status_menu_keys,
-            |this, event, window, cx| match event {
-                MenuEvent::Chose(StatusAction::Choose(p)) => this.choose_presence(p, window, cx),
-                MenuEvent::Chose(StatusAction::SetSentence) => this.open_status_editor(window, cx),
-                MenuEvent::Chose(StatusAction::ClearSentence) => this.clear_sentence(window, cx),
-                MenuEvent::Chose(StatusAction::EditProfile) => {
-                    this.close_status_menu(window, cx);
-                    this.toggle_settings(window, cx)
-                }
-                MenuEvent::Back | MenuEvent::Dismissed => this.close_status_menu(window, cx),
-            },
-            &self.theme,
-            cx,
-        )
-        .on_mouse_down_out(cx.listener(|this, press: &MouseDownEvent, window, cx| {
-            this.status_menu.pressed_outside(press.position);
-            // Give the keys back to the composer, unless the press put them
-            // somewhere else.
-            cx.defer_in(window, |this, window, cx| {
-                if this.status_menu_keys.has_focus(window) {
-                    this.focus_composer(window, cx);
-                }
-            });
-            cx.notify();
-        }))
-    }
-
-    /// Whether the status menu offers a status sentence: on a server with them.
-    fn sentence_offered(&self) -> bool {
-        !self.fixture && self.client.server_has_profile_extras()
-    }
-
     /// Your status sentence while it shows, on a server with them.
     fn my_sentence(&self) -> Option<StatusTextDto> {
-        self.sentence_offered()
+        (!self.fixture && self.client.server_has_profile_extras())
             .then(|| self.client.status_text_of(self.client.user_id()))
             .flatten()
     }
-
-    /// The status menu gives way to the sentence's editor, the keys in its field.
-    pub(crate) fn open_status_editor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.status_menu.close();
-        let (rt, client, theme) = (self.rt.clone(), self.client.clone(), self.theme);
-        let editor = cx.new(|cx| StatusEditor::new(rt, client, theme, window, cx));
-        let sub = cx.subscribe_in(&editor, window, |this, _, event, window, cx| match event {
-            StatusEditorEvent::Done | StatusEditorEvent::Dismiss => {
-                this.close_status_editor(window, cx)
-            }
-        });
-        self.status_editor = Some((editor, sub));
-        cx.notify();
-    }
-
-    /// Close the sentence's editor, if it's open, and give the keys back to the composer.
-    pub(crate) fn close_status_editor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.status_editor.take().is_some() {
-            self.focus_composer(window, cx);
-            cx.notify();
-        }
-    }
-
-    /// The sentence's editor where the menu was, closing on a press outside it.
-    fn render_status_editor(&self, cx: &mut Context<Self>) -> Option<Stateful<Div>> {
-        let (editor, _) = self.status_editor.as_ref()?;
-        Some(
-            div()
-                .id("status-editor-float")
-                .occlude()
-                .child(editor.clone())
-                .on_mouse_down_out(cx.listener(|this, _: &MouseDownEvent, window, cx| {
-                    this.close_status_editor(window, cx)
-                })),
-        )
-    }
-
-    /// Clear your sentence from the menu; the menu closes once the server has it, and
-    /// stays open with the reason if it didn't take.
-    fn clear_sentence(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let client = self.client.clone();
-        let job = self
-            .rt
-            .spawn(async move { client.clear_status_text().await.map(|_| ()) });
-        self.after_status_change(job, window, cx);
-    }
-
-    /// Close the status menu and give the keys back to the composer.
-    fn close_status_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.status_menu.close();
-        self.focus_composer(window, cx);
-        cx.notify();
-    }
-
-    /// Set your status; the menu closes once the server has it, and stays open with
-    /// the reason if it didn't take.
-    fn choose_presence(&mut self, presence: Presence, window: &mut Window, cx: &mut Context<Self>) {
-        let client = self.client.clone();
-        let job = self
-            .rt
-            .spawn(async move { client.set_presence(presence).await });
-        self.after_status_change(job, window, cx);
-    }
-
-    /// Close the menu once `job` (a change from it) is done, or say why it didn't take.
-    fn after_status_change(
-        &mut self,
-        job: tokio::task::JoinHandle<Result<(), yapp_client_core::ClientError>>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        cx.spawn_in(window, async move |this, cx| {
-            let result = job.await;
-            let _ = this.update_in(cx, |s, window, cx| {
-                match result {
-                    Ok(Ok(())) => {
-                        s.presence_error = None;
-                        if s.status_menu.is_open() {
-                            s.close_status_menu(window, cx);
-                        }
-                    }
-                    Ok(Err(e)) => s.presence_error = Some(format!("Couldn't change it: {e}")),
-                    Err(e) => s.presence_error = Some(format!("Couldn't change it: {e}")),
-                }
-                cx.notify();
-            });
-        })
-        .detach();
-    }
 }
 
-/// What the bar says under your name, and in what colour: a connection problem if there
-/// is one, else your status sentence or, without one, your status as a word, in its
-/// colour ("Do not disturb" in red). Invisible says so, as no one sees a sentence then.
+/// What the bar says under your name.
+#[derive(Debug, PartialEq)]
+struct Caption {
+    /// Your status as a shape, where the words don't say it.
+    shape: Option<Status>,
+    /// Your status as a word, where neither the words nor a shape of a known colour do.
+    word: Option<&'static str>,
+    text: String,
+    color: Hsla,
+}
+
+/// A connection problem if there is one; else what you're up to or, without that, your
+/// status as a word, in plain text with your status as a shape before it. Someone who is
+/// Online and says what they're up to needs no shape. Invisible says so, as no one sees a
+/// sentence then.
 fn caption(
     connection: &ConnectionState,
     fixture: bool,
@@ -384,351 +181,157 @@ fn caption(
     shown: Status,
     sentence: Option<&str>,
     t: &Theme,
-) -> (String, Hsla) {
+) -> Caption {
     let c = t.colors;
+    let only = |text: String, color| Caption {
+        shape: None,
+        word: None,
+        text,
+        color,
+    };
     if fixture {
-        return ("Offline fixture".to_owned(), c.muted);
+        return only("Offline fixture".to_owned(), c.muted);
     }
     match connection {
-        ConnectionState::Online if mine == Presence::Invisible => {
-            (status::choice_label(mine).to_owned(), c.muted)
+        ConnectionState::Online => {
+            let sentence = sentence.filter(|_| mine != Presence::Invisible);
+            let word = match mine {
+                Presence::Invisible => status::choice_label(mine),
+                _ => status::label(shown),
+            };
+            let told = shown == Status::Online && sentence.is_some();
+            Caption {
+                shape: (!told && shown != Status::Unknown).then_some(shown),
+                word: sentence.map(|_| word),
+                text: sentence.unwrap_or(word).to_owned(),
+                color: c.soft,
+            }
         }
-        ConnectionState::Online => (
-            crate::status_sentence::shown(sentence, shown),
-            status::color(shown, t),
-        ),
-        ConnectionState::Connecting => ("Connecting…".to_owned(), c.muted),
-        ConnectionState::Offline { retry_in_ms } => (
+        ConnectionState::Connecting => only("Connecting…".to_owned(), c.muted),
+        ConnectionState::Offline { retry_in_ms } => only(
             format!("Offline · retrying in {} s", retry_in_ms.div_ceil(1000)),
             c.warning,
         ),
-        ConnectionState::AuthExpired => ("Session expired".to_owned(), c.danger),
+        ConnectionState::AuthExpired => only("Session expired".to_owned(), c.danger),
     }
 }
 
-/// What the pill's face says: your name and caption, and the names its two buttons
-/// have for a screen reader.
-struct PillFace {
-    name: String,
-    /// The profile button's accessible name.
-    said: String,
-    /// The status word on hover, while a sentence takes its place.
-    tooltip: Option<String>,
-    caption: String,
-    caption_color: Hsla,
-    /// The status ring's accessible name.
-    ring_label: String,
-    /// Off in the offline fixture: nothing to press.
-    interactive: bool,
-}
-
-/// The pill's face: your picture in its ring (`ringed`), which opens the status menu
-/// (`on_status`), and your name and caption, which open your card (`on_profile`).
-///
-/// The two are sibling buttons, the ring drawn over the profile button's start where a
-/// gap is kept for it. Never one inside the other: a screen reader presses a button by
-/// clicking its centre, and a ring inside the profile button got the profile's press.
-fn pill_face(
-    face: PillFace,
+/// You on the bar, one button that opens your card (`open`): your picture in its ring
+/// (`ringed`), your `name` and the `caption`. Not a button in the offline fixture, where
+/// there's nothing to press (`works`).
+fn you(
+    name: &str,
+    caption: Caption,
     ringed: Div,
-    on_profile: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
-    on_status: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    works: bool,
+    open: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
     t: &Theme,
-) -> AnyElement {
+) -> Stateful<Div> {
     let c = t.colors;
-    let size = AVATAR.px();
-    let reach = crate::avatar::Ring::for_size(size).reach();
-    let ring = div()
-        .id("status-button")
-        .role(Role::Button)
-        .aria_label(SharedString::from(face.ring_label))
-        .when(face.interactive, reachable)
-        .flex_none()
-        .rounded(px(crate::avatar::corner(size) + reach + 1.0))
-        .border_1()
-        .border_color(gpui::transparent_black())
-        .when(face.interactive, |d| {
-            d.cursor_pointer()
-                .hover(|s| s.opacity(0.85))
-                .focus_visible(|s| s.border_color(c.focus_ring))
-                .on_click(move |click, window, cx| {
-                    // The pill around it opens your profile; this press is the ring's.
-                    cx.stop_propagation();
-                    on_status(click, window, cx)
-                })
-        })
-        .child(ringed);
-    // The ring button's whole footprint: the picture, its ring and the focus border.
-    let ring_side = size + 2.0 * reach + 2.0;
-    let profile = div()
+    let Caption {
+        shape,
+        word,
+        text,
+        color,
+    } = caption;
+    // The word a sentence stands in for is still said, and shown on hover, so the status
+    // never rests on a shape or a colour alone.
+    let said = match word {
+        Some(word) => format!("{name}, {word}, {text}. Your profile"),
+        None => format!("{name}, {text}. Your profile"),
+    };
+    let tooltip = word.map(|word| format!("{word} · {text}"));
+    let under = div()
+        .flex()
+        .items_center()
+        .gap(px(5.0))
+        .text_size(px(t.size.caption))
+        .text_color(color)
+        .children(shape.map(|shape| status::badge(shape, SHAPE, c.panel, t)))
+        .child(div().min_w_0().truncate().child(text));
+    let words = div()
+        .flex_1()
+        .min_w_0()
+        .flex()
+        .flex_col()
+        .child(
+            div()
+                .truncate()
+                .text_size(px(t.size.body))
+                .font_weight(FontWeight::SEMIBOLD)
+                .child(name.to_owned()),
+        )
+        .child(under);
+    div()
         .id("profile-button")
         .role(Role::Button)
-        .aria_label(SharedString::from(face.said))
-        .when_some(face.tooltip, |d, tip| d.tooltip(Tooltip::builder(tip, *t)))
-        .when(face.interactive, reachable)
+        .aria_label(SharedString::from(said))
+        .when_some(tooltip, |d, tip| d.tooltip(Tooltip::builder(tip, *t)))
         .flex_1()
         .min_w_0()
         .flex()
         .items_center()
         .gap(Theme::space(2))
-        .p(px(PILL_INSET - 1.0))
+        .p(px(INSET))
         .rounded(px(t.radius.lg))
         .border_1()
         .border_color(gpui::transparent_black())
-        .when(face.interactive, |d| {
-            d.cursor_pointer()
+        .when(works, |d| {
+            reachable(d)
+                .cursor_pointer()
                 .hover(|s| s.bg(c.hover))
                 .focus_visible(|s| s.border_color(c.focus_ring))
-                .on_click(on_profile)
+                .on_click(open)
         })
-        // The ring's room: it's drawn here, over the button, by the container below.
-        .child(div().flex_none().size(px(ring_side)))
-        .child(
-            div()
-                .flex_1()
-                .min_w_0()
-                .flex()
-                .flex_col()
-                .child(
-                    div()
-                        .truncate()
-                        .text_size(px(t.size.body))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .child(face.name),
-                )
-                .child(
-                    div()
-                        .truncate()
-                        .text_size(px(t.size.caption))
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(face.caption_color)
-                        .child(face.caption),
-                ),
-        );
-    div()
-        .relative()
-        .flex_1()
-        .min_w_0()
-        .flex()
-        .child(profile)
-        .child(
-            div()
-                .absolute()
-                .top_0()
-                .bottom_0()
-                .left(px(PILL_INSET))
-                .flex()
-                .items_center()
-                .child(ring),
-        )
-        .into_any_element()
-}
-
-/// The status menu: the four statuses, `mine` ticked, then `note` (a problem or a hint),
-/// what it offers for a status `sentence`, and Edit profile. While not `connected` the
-/// statuses and sentences can't be chosen.
-fn status_menu(
-    mine: Presence,
-    connected: bool,
-    note: Option<(String, Hsla)>,
-    sentence: SentenceItems<'_>,
-    t: &Theme,
-) -> Menu<StatusAction> {
-    let ring = t.colors.panel;
-    let menu = Presence::ALL
-        .into_iter()
-        .fold(Menu::new("status-menu", "Status"), |menu, p| {
-            let shown = match p {
-                Presence::Invisible => Status::Offline,
-                p => p.shown(true),
-            };
-            menu.item(
-                MenuItem::new(StatusAction::Choose(p), status::choice_label(p))
-                    .lead(status::badge(shown, 10.0, ring, t))
-                    .detail(status::choice_hint(p))
-                    .checked(p == mine)
-                    .enabled(connected),
-            )
-        })
-        .width(MENU_WIDTH);
-    let menu = match note {
-        Some((text, color)) => menu.note(text, color),
-        None => menu,
-    };
-    let menu = match sentence {
-        SentenceItems::None => menu,
-        SentenceItems::Offered(set) => {
-            let offer = MenuItem::new(StatusAction::SetSentence, "Set a status…")
-                .icon(Icon::Emoji)
-                .enabled(connected);
-            let menu = menu.separator().item(match set {
-                Some(text) => offer.detail(text.to_owned()),
-                None => offer,
-            });
-            match set {
-                Some(_) => menu.item(
-                    MenuItem::new(StatusAction::ClearSentence, "Clear status")
-                        .icon(Icon::Close)
-                        .enabled(connected),
-                ),
-                None => menu,
-            }
-        }
-    };
-    menu.separator()
-        .item(MenuItem::new(StatusAction::EditProfile, "Edit profile").icon(Icon::Edit))
+        .child(ringed)
+        .child(words)
 }
 
 #[cfg(test)]
 mod tests {
-    use std::cell::RefCell;
-    use std::rc::Rc;
-
-    use gpui::{Context, Render, TestAppContext};
+    use gpui::{Modifiers, TestAppContext};
+    use yapp_client_core::call::YourCamera;
+    use yapp_domain::Role as WorkspaceRole;
 
     use super::*;
-    use crate::ui::menu::MenuState;
+    use crate::a11y_tree;
+    use crate::shell_fixture::{Opened, open, workspace};
 
-    struct StatusMenu {
-        connected: bool,
-        /// None: the server has no sentences; Some: the sentence set, if one is.
-        sentence: Option<Option<&'static str>>,
-        keys: MenuState,
-        heard: Rc<RefCell<Vec<MenuEvent<StatusAction>>>>,
-    }
-
-    impl Render for StatusMenu {
-        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-            let t = Theme::load(true);
-            let heard = self.heard.clone();
-            let items = match self.sentence {
-                None => SentenceItems::None,
-                Some(set) => SentenceItems::Offered(set),
-            };
-            div().size_full().child(
-                status_menu(Presence::Online, self.connected, None, items, &t).build(
-                    &self.keys,
-                    |this: &mut Self| &mut this.keys,
-                    move |_, event, _, _| heard.borrow_mut().push(event),
-                    &t,
-                    cx,
-                ),
-            )
-        }
-    }
-
-    type Heard = Rc<RefCell<Vec<MenuEvent<StatusAction>>>>;
-
-    fn menu(cx: &mut TestAppContext, connected: bool) -> (&mut gpui::VisualTestContext, Heard) {
-        menu_with(cx, connected, None)
-    }
-
-    fn menu_with<'a>(
-        cx: &'a mut TestAppContext,
-        connected: bool,
-        sentence: Option<Option<&'static str>>,
-    ) -> (&'a mut gpui::VisualTestContext, Heard) {
-        cx.update(crate::keys::bind_keys);
-        let heard = Heard::default();
-        let log = heard.clone();
-        let (view, cx) = cx.add_window_view(move |_, cx| StatusMenu {
-            connected,
-            sentence,
-            keys: MenuState::new(cx),
-            heard: log,
-        });
-        cx.update(|window, cx| view.update(cx, |v, cx| v.keys.opened(window, cx)));
-        cx.run_until_parked();
-        (cx, heard)
-    }
-
-    /// The pill's face alone, as the bar draws it, with its two buttons.
-    struct Face;
-
-    impl Render for Face {
-        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-            let t = Theme::load(true);
-            let picture = div().size(px(AVATAR.px())).into_any_element();
-            let face = PillFace {
-                name: "Ada".into(),
-                said: "Ada, Online. Your profile".into(),
-                tooltip: None,
-                caption: "Online".into(),
-                caption_color: t.colors.success,
-                ring_label: "Online. Choose a status".into(),
-                interactive: true,
-            };
-            let ringed = crate::avatar::ringed(picture, AVATAR.px(), Some(t.colors.success));
-            div()
-                .w(px(240.0))
-                .child(pill_face(face, ringed, |_, _, _| {}, |_, _, _| {}, &t))
-        }
-    }
-
-    /// Whether `inner` is somewhere under `outer` in the tree.
-    fn is_under(tree: &crate::a11y_tree::A11yTree, outer: &str, inner: &str) -> bool {
-        let mut stack = vec![tree.labelled(outer).clone()];
-        while let Some(node) = stack.pop() {
-            for child in tree.children_of(&node) {
-                if child.label.as_deref() == Some(inner) {
-                    return true;
-                }
-                stack.push(child.clone());
-            }
-        }
-        false
-    }
-
-    #[gpui::test]
-    fn the_status_ring_and_the_profile_are_two_buttons_side_by_side(cx: &mut TestAppContext) {
-        // A screen reader presses a button with a click at its centre: a button inside
-        // another would get the outer one's press.
-        let (_, cx) = cx.add_window_view(|_, _| Face);
-        let tree = crate::a11y_tree::tree(cx);
-        let (profile, ring) = ("Ada, Online. Your profile", "Online. Choose a status");
-        assert!(has_label(&tree, profile) && has_label(&tree, ring));
-        assert_eq!(tree.labelled(profile).role, "Button");
-        assert_eq!(tree.labelled(ring).role, "Button");
-        assert!(
-            !is_under(&tree, profile, ring),
-            "the ring is not inside the profile"
-        );
-        assert!(
-            !is_under(&tree, ring, profile),
-            "nor the profile inside the ring"
-        );
-    }
-
-    fn has_label(tree: &crate::a11y_tree::A11yTree, label: &str) -> bool {
-        tree.nodes.iter().any(|n| n.label.as_deref() == Some(label))
+    fn say(mine: Presence, shown: Status, sentence: Option<&str>) -> (Option<Status>, String) {
+        let t = Theme::load(false);
+        let caption = caption(&ConnectionState::Online, false, mine, shown, sentence, &t);
+        assert_eq!(caption.color, t.colors.soft, "plain text");
+        (caption.shape, caption.text)
     }
 
     #[test]
-    fn the_bar_says_your_status_as_a_word_in_its_colour() {
-        let t = Theme::load(false);
-        let c = t.colors;
-        let online = ConnectionState::Online;
-        let say = |mine, shown| caption(&online, false, mine, shown, None, &t);
+    fn without_a_sentence_the_bar_says_your_status_as_a_shape_and_a_word() {
+        use {Presence as P, Status as S};
+        for (mine, shown, word) in [
+            (P::Online, S::Online, "Online"),
+            (P::Online, S::Idle, "Idle"),
+            (P::Idle, S::Idle, "Idle"),
+            (P::DoNotDisturb, S::DoNotDisturb, "Do not disturb"),
+            (P::Invisible, S::Offline, "Invisible"),
+        ] {
+            assert_eq!(say(mine, shown, None), (Some(shown), word.to_owned()));
+        }
+    }
+
+    #[test]
+    fn what_youre_up_to_takes_the_words_place_and_a_shape_says_you_arent_online() {
+        use {Presence as P, Status as S};
+        let up_to = Some("🎨 Painting");
+        let painting = "🎨 Painting".to_owned();
+        assert_eq!(say(P::Online, S::Online, up_to), (None, painting.clone()));
         assert_eq!(
-            say(Presence::Online, Status::Online),
-            ("Online".into(), c.success)
+            say(P::DoNotDisturb, S::DoNotDisturb, up_to),
+            (Some(S::DoNotDisturb), painting)
         );
         assert_eq!(
-            say(Presence::Online, Status::Idle),
-            ("Idle".into(), c.warning),
-            "idle on its own"
-        );
-        assert_eq!(
-            say(Presence::Idle, Status::Idle),
-            ("Idle".into(), c.warning)
-        );
-        assert_eq!(
-            say(Presence::DoNotDisturb, Status::DoNotDisturb),
-            ("Do not disturb".into(), c.danger)
-        );
-        assert_eq!(
-            say(Presence::Invisible, Status::Offline),
-            ("Invisible".into(), c.muted)
+            say(P::Invisible, S::Offline, up_to),
+            (Some(S::Offline), "Invisible".to_owned()),
+            "no one sees it: the bar says so instead"
         );
     }
 
@@ -736,171 +339,121 @@ mod tests {
     fn a_connection_problem_is_said_before_your_status() {
         let t = Theme::load(true);
         let c = t.colors;
-        let say = |connection: ConnectionState| {
-            caption(
-                &connection,
-                false,
-                Presence::Online,
-                Status::Online,
-                Some("Focusing"),
-                &t,
-            )
+        let say = |connection: ConnectionState, fixture| {
+            let (mine, shown) = (Presence::Online, Status::Online);
+            let said = caption(&connection, fixture, mine, shown, Some("Focusing"), &t);
+            assert_eq!((said.shape, said.word), (None, None));
+            (said.text, said.color)
         };
+        let offline = ConnectionState::Offline { retry_in_ms: 1500 };
+        let retrying = "Offline · retrying in 2 s".to_owned();
         assert_eq!(
-            say(ConnectionState::Connecting),
+            say(ConnectionState::Connecting, false),
             ("Connecting…".into(), c.muted)
         );
+        assert_eq!(say(offline, false), (retrying, c.warning));
         assert_eq!(
-            say(ConnectionState::Offline { retry_in_ms: 1500 }),
-            ("Offline · retrying in 2 s".into(), c.warning)
-        );
-        assert_eq!(
-            say(ConnectionState::AuthExpired),
+            say(ConnectionState::AuthExpired, false),
             ("Session expired".into(), c.danger)
         );
         assert_eq!(
-            caption(
-                &ConnectionState::Online,
-                true,
-                Presence::Online,
-                Status::Offline,
-                None,
-                &t
-            ),
+            say(ConnectionState::Online, true),
             ("Offline fixture".into(), c.muted)
         );
     }
 
-    #[test]
-    fn your_sentence_shows_in_your_status_colour_in_place_of_the_word() {
-        for dark in [false, true] {
-            let t = Theme::load(dark);
-            let c = t.colors;
-            let online = ConnectionState::Online;
-            let say = |mine, shown, sentence| caption(&online, false, mine, shown, sentence, &t);
-            assert_eq!(
-                say(
-                    Presence::DoNotDisturb,
-                    Status::DoNotDisturb,
-                    Some("Focusing until 17:00")
-                ),
-                ("Focusing until 17:00".into(), c.danger)
-            );
-            assert_eq!(
-                say(Presence::DoNotDisturb, Status::DoNotDisturb, None),
-                ("Do not disturb".into(), c.danger),
-                "none: the word"
-            );
-            assert_eq!(
-                say(Presence::Invisible, Status::Offline, Some("Focusing")),
-                ("Invisible".into(), c.muted),
-                "invisible, no one sees it: the bar says so instead"
-            );
+    /// The app online, on a server with statuses in words, with one voice room.
+    fn home(cx: &mut TestAppContext) -> (Opened<'_>, yapp_domain::ChannelId) {
+        let mut home = workspace("Home", WorkspaceRole::Member, &["general", "lounge"]);
+        home.channels[1].medium = yapp_domain::ChannelMedium::Voice;
+        let lounge = home.channels[1].id;
+        let mut o = open(cx, vec![home], Vec::new());
+        o.shell(|s, _, cx| {
+            s.client.pretend_online();
+            s.client.pretend_server_has_profile_extras(true);
+            s.connection = ConnectionState::Online;
+            cx.notify();
+        });
+        (o, lounge)
+    }
+
+    #[gpui::test]
+    fn a_press_anywhere_on_you_opens_your_card(cx: &mut TestAppContext) {
+        let (mut o, _) = home(cx);
+        let bar = o.cx.debug_bounds("user-bar").expect("drawn");
+        // On the picture, where the old status menu opened, and on the words.
+        for from_left in [18.0, 90.0] {
+            let at = gpui::point(bar.left() + px(from_left), bar.center().y);
+            o.cx.simulate_click(at, Modifiers::none());
+            o.cx.run_until_parked();
+            assert!(o.shell(|s, _, _| s.profile_card.is_open()), "{from_left}");
+            o.cx.simulate_click(at, Modifiers::none());
+            o.cx.run_until_parked();
+            assert!(!o.shell(|s, _, _| s.profile_card.is_open()));
         }
     }
 
     #[gpui::test]
-    fn every_status_menu_item_is_named_and_pressable(cx: &mut TestAppContext) {
-        let (cx, _) = menu(cx, true);
-        let tree = crate::a11y_tree::tree(cx);
-        let items: Vec<_> = tree
-            .with_role("MenuItemRadio")
-            .into_iter()
-            .chain(tree.with_role("MenuItem"))
-            .collect();
-        let names: Vec<_> = items.iter().map(|i| i.label.as_deref()).collect();
-        assert_eq!(
-            names,
-            [
-                Some("Online"),
-                Some("Idle"),
-                Some("Do not disturb"),
-                Some("Invisible"),
-                Some("Edit profile"),
-            ]
-        );
-        for item in items {
-            assert!(item.accepts("Click"), "{item:?}");
-        }
-    }
-
-    fn item_names(cx: &mut gpui::VisualTestContext) -> Vec<String> {
-        let tree = crate::a11y_tree::tree(cx);
-        tree.with_role("MenuItemRadio")
-            .into_iter()
-            .chain(tree.with_role("MenuItem"))
-            .map(|i| i.label.clone().unwrap_or_default())
-            .collect()
+    fn you_are_one_button_that_says_your_status_and_what_youre_up_to(cx: &mut TestAppContext) {
+        let (mut o, _) = home(cx);
+        o.shell(|s, _, cx| {
+            let sentence = StatusTextDto {
+                text: "🎨 Painting".into(),
+                clear_at: None,
+            };
+            (s.client).pretend_my_status(Presence::DoNotDisturb, Some(sentence));
+            cx.notify();
+        });
+        let name = o.shell(|s, _, _| s.client.user().display_name.clone());
+        let tree = a11y_tree::tree(o.cx);
+        let you = tree.labelled(&format!(
+            "{name}, Do not disturb, 🎨 Painting. Your profile"
+        ));
+        assert_eq!(you.role, "Button");
+        assert!(tree.children_of(you).iter().all(|n| n.role != "Button"));
     }
 
     #[gpui::test]
-    fn with_sentences_the_menu_offers_to_set_one(cx: &mut TestAppContext) {
-        let (cx, heard) = menu_with(cx, true, Some(None));
-        let names = item_names(cx);
-        assert!(names.contains(&"Set a status…".to_owned()), "{names:?}");
-        assert!(
-            !names.contains(&"Clear status".to_owned()),
-            "nothing to clear: {names:?}"
-        );
-        cx.simulate_keystrokes("up up enter");
-        assert_eq!(
-            heard.borrow().last(),
-            Some(&MenuEvent::Chose(StatusAction::SetSentence))
-        );
+    fn the_bar_says_when_your_status_ends(cx: &mut TestAppContext) {
+        let (mut o, _) = home(cx);
+        let now = OffsetDateTime::now_utc();
+        let lunch = StatusTextDto {
+            text: "Lunch".into(),
+            clear_at: Some(now + time::Duration::hours(1)),
+        };
+        let line = Sentence::line_of(&lunch, now);
+        assert!(line.starts_with("Lunch until "));
+        o.shell(|s, _, cx| {
+            s.client.pretend_my_status(Presence::Online, Some(lunch));
+            cx.notify();
+        });
+        let name = o.shell(|s, _, _| s.client.user().display_name.clone());
+        a11y_tree::tree(o.cx).labelled(&format!("{name}, Online, {line}. Your profile"));
     }
 
     #[gpui::test]
-    fn a_sentence_set_shows_in_the_menu_with_clear_status(cx: &mut TestAppContext) {
-        let (cx, heard) = menu_with(cx, true, Some(Some("Focusing until 17:00")));
-        let names = item_names(cx);
-        assert!(names.contains(&"Clear status".to_owned()), "{names:?}");
-        cx.simulate_keystrokes("up up enter");
-        assert_eq!(
-            heard.borrow().last(),
-            Some(&MenuEvent::Chose(StatusAction::ClearSentence))
-        );
-    }
-
-    #[gpui::test]
-    fn without_sentences_the_menu_is_as_before(cx: &mut TestAppContext) {
-        let (cx, _) = menu_with(cx, true, None);
-        let names = item_names(cx);
-        assert!(!names.iter().any(|n| n.contains("status")), "{names:?}");
-    }
-
-    #[gpui::test]
-    fn the_chosen_status_is_checked(cx: &mut TestAppContext) {
-        let (cx, _) = menu(cx, true);
-        let tree = crate::a11y_tree::tree(cx);
-        assert_eq!(tree.labelled("Online").toggled.as_deref(), Some("True"));
-        assert_eq!(tree.labelled("Idle").toggled.as_deref(), Some("False"));
-    }
-
-    #[gpui::test]
-    fn the_keys_move_through_the_menu_and_choose(cx: &mut TestAppContext) {
-        let (cx, heard) = menu(cx, true);
-        cx.simulate_keystrokes("down down enter");
-        assert_eq!(
-            *heard.borrow(),
-            [MenuEvent::Chose(StatusAction::Choose(Presence::Idle))]
-        );
-        cx.simulate_keystrokes("up up enter");
-        assert_eq!(
-            heard.borrow().last(),
-            Some(&MenuEvent::Chose(StatusAction::EditProfile)),
-            "up from the first wraps round to the last"
-        );
-        cx.simulate_keystrokes("escape");
-        assert_eq!(heard.borrow().last(), Some(&MenuEvent::Dismissed));
-    }
-
-    #[gpui::test]
-    fn offline_the_keys_skip_the_statuses(cx: &mut TestAppContext) {
-        let (cx, heard) = menu(cx, false);
-        cx.simulate_keystrokes("down enter");
-        assert_eq!(
-            *heard.borrow(),
-            [MenuEvent::Chose(StatusAction::EditProfile)]
-        );
+    fn your_call_stands_over_you_in_the_same_frame(cx: &mut TestAppContext) {
+        let (mut o, lounge) = home(cx);
+        assert!(o.cx.debug_bounds("voice-bar-buttons").is_none());
+        o.shell(|s, _, cx| {
+            let me = s.client.user_id();
+            let seat = serde_json::json!({ "user_id": me, "channel_id": lounge });
+            let seat = serde_json::from_value(seat).expect("a seat");
+            (s.client).pretend_in_call(lounge, vec![seat], YourCamera::Off);
+            cx.notify();
+        });
+        let frame = o.cx.debug_bounds("user-bar").expect("drawn");
+        let buttons = o.cx.debug_bounds("voice-bar-buttons").expect("in a call");
+        assert!(frame.contains(&buttons.origin) && frame.contains(&buttons.bottom_right()));
+        let tree = a11y_tree::tree(o.cx);
+        let call = tree.labelled("In voice: lounge");
+        assert_eq!(call.role, "Region");
+        o.tab_to("Leave voice");
+        // Your card rises above all of it.
+        let you = gpui::point(frame.left() + px(60.0), frame.bottom() - px(20.0));
+        o.cx.simulate_click(you, Modifiers::none());
+        o.cx.run_until_parked();
+        let card = o.cx.debug_bounds("profile-card").expect("opened");
+        assert!(card.bottom() < frame.top());
     }
 }

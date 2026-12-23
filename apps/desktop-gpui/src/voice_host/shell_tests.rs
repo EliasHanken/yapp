@@ -575,26 +575,20 @@ fn unmuting_while_muted_by_a_moderator_says_why_it_wont_work(cx: &mut TestAppCon
 
 /// The sidebar is narrow: beside the buttons, the reason ran over six short lines.
 #[gpui::test]
-fn why_nobody_hears_you_stands_over_the_bars_buttons(cx: &mut TestAppContext) {
+fn why_nobody_hears_you_has_the_bars_width_over_its_buttons(cx: &mut TestAppContext) {
     let r = open(cx, Role::Member);
     let mine = seat(r.client.user_id(), r.lounge);
     let off = YourCamera::Off;
     r.client.pretend_in_call(r.lounge, vec![mine], off);
-    r.cx.update(|window, _| window.refresh());
-    r.cx.run_until_parked();
-    let beside = r.cx.debug_bounds("voice-bar-buttons").expect("in a call");
-    let words = r.cx.debug_bounds("voice-bar-words").expect("in a call");
-    assert!(
-        words.right() <= beside.left(),
-        "one line, with the buttons at its end"
-    );
     r.client.pretend_held_back(HeldBack {
         by: HeldBackBy::Mute,
         until: None,
     });
     r.cx.update(|window, _| window.refresh());
     r.cx.run_until_parked();
-    let under = r.cx.debug_bounds("voice-bar-buttons").expect("in a call");
+    let bar = r.cx.debug_bounds("user-bar").expect("drawn");
     let words = r.cx.debug_bounds("voice-bar-words").expect("in a call");
-    assert!(words.bottom() <= under.top());
+    let buttons = r.cx.debug_bounds("voice-bar-buttons").expect("in a call");
+    assert!(words.bottom() <= buttons.top());
+    assert!(words.size.width > bar.size.width - gpui::px(12.0));
 }

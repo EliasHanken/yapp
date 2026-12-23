@@ -1,4 +1,4 @@
-//! A popover opened by a button, such as the status menu over the user card.
+//! A popover opened by a button, such as the Send ▾ menu.
 //!
 //! The popover closes on a press anywhere outside it, and that includes its own button:
 //! one press on the button while the popover is open arrives first as "outside" (closing

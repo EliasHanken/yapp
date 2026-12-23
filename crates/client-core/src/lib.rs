@@ -66,6 +66,7 @@ mod rooms;
 pub mod scheduled;
 mod search;
 mod sections;
+pub mod server_address;
 mod server_version;
 mod session;
 mod sound_prefs;
