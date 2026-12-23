@@ -358,7 +358,7 @@ impl Shell {
                                 MenuEvent::Chose(action) => {
                                     this.run_more(action, pane, &row, at, window, cx)
                                 }
-                                MenuEvent::Dismissed => {
+                                MenuEvent::Back | MenuEvent::Dismissed => {
                                     if let Some(rows) = this.rows_focus(pane).cloned() {
                                         window.focus(&rows, cx)
                                     }

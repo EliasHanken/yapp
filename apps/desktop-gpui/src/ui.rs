@@ -7,7 +7,6 @@
 //! - `fitting`: a row that says less where there's less room.
 //! - `in_view`: a dialog's parts, scrolled to as the keys come into them.
 //! - [`icon_button`]: an action shown as an icon, with a tooltip and its shortcut.
-//! - `back_button`: the way back from a page inside another.
 //! - [`button`]: an action in words: primary, secondary, ghost or danger.
 //! - [`check_box`]: the box of a choice that is on or off.
 //! - `day_grid`: a month to pick a day in, by the keys too.
@@ -29,7 +28,6 @@
 //! - [`qr_code`]: a QR code drawn as squares on white.
 
 pub mod avatar;
-pub(crate) mod back_button;
 pub mod button;
 pub(crate) mod card_parts;
 pub mod check_box;
@@ -41,6 +39,7 @@ pub mod grid;
 pub mod icon_button;
 pub(crate) mod in_view;
 pub mod keycap;
+pub(crate) mod keys_to;
 pub mod load_failed;
 pub mod menu;
 pub mod pill;
@@ -56,3 +55,4 @@ pub mod switch;
 pub mod tabs;
 pub mod toast;
 pub mod tooltip;
+pub(crate) mod way_back;

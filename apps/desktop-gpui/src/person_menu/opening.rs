@@ -2,7 +2,7 @@
 //! or picture, in the channel or a thread), a one-to-one conversation in the sidebar,
 //! someone in a voice list or on a call's stage, or a friend on the Friends page opens it at the pointer; the Menu key or ⇧F10 on the conversation's
 //! sidebar row opens it under the row. It's the shared `ui::menu::ContextMenu`, as the
-//! members panel's and a channel's are. It runs the everyday actions; Block asks first,
+//! People page's and a channel's are. It runs the everyday actions; Block asks first,
 //! as the conversation's Block button does, and so does Remove friend
 //! (`crate::friends::FriendAction`).
 
@@ -13,6 +13,7 @@ use yapp_protocol::http::UserDto;
 
 use super::{
     PersonAction, card_more_actions, everyday_actions, mention_text, person_menu, with_call,
+    with_channel,
 };
 use crate::person_volume::volume_actions;
 use crate::profile_card::Opener;
@@ -130,6 +131,7 @@ impl Shell {
         if let Some(workspace) = self.where_level_counts(user) {
             self.look_again_at(workspace, user, cx);
         }
+        self.look_who_is_kept_out(cx);
     }
 
     /// The workspace where how high `user` stands decides what their menu offers: that of
@@ -158,9 +160,12 @@ impl Shell {
         cx: &mut Context<Self>,
     ) {
         cx.notify();
-        if let MenuEvent::Chose(PersonAction::Voice(action)) = event
-            && let Some(page) = opens(action)
-        {
+        let page = match event {
+            MenuEvent::Back => Some(Page::Main),
+            MenuEvent::Chose(PersonAction::Voice(action)) => opens(action),
+            _ => None,
+        };
+        if let Some(page) = page {
             self.turn_person_menu(page, window, cx);
             return;
         }
@@ -199,13 +204,23 @@ impl Shell {
                     self.ask_to_keep_out(user, channel, name, window, cx);
                 }
             }
+            PersonAction::LetBackIn => {
+                if let Some((channel, name, _)) = self.kept_out_of(user.id, place) {
+                    self.let_back_into(user, channel, name, cx);
+                }
+            }
+            PersonAction::KeepOutFor => {
+                if let Some((channel, name, term)) = self.kept_out_of(user.id, place) {
+                    self.ask_how_long(user, channel, name, term, window, cx);
+                }
+            }
             PersonAction::MuteForMe(mute) => {
                 let volume = self.client.person_volume(user.id).muted(mute);
                 self.client.set_person_volume(user.id, volume);
             }
             // Handled above.
             PersonAction::Volume(_) => {}
-            // Only the members panel offers these: it knows each person's role and
+            // Only the People page offers these: it knows each person's role and
             // workspace.
             PersonAction::Report
             | PersonAction::SetRole(_)
@@ -252,7 +267,7 @@ impl Shell {
             VoiceAction::MuteFor(minutes) => self.mute_for_everyone(user, workspace, minutes, cx),
             VoiceAction::Unmute => self.unmute_for_everyone(user, workspace, cx),
             // They turn the page ([`opens`]).
-            VoiceAction::MoveTo | VoiceAction::Mute | VoiceAction::Back => {}
+            VoiceAction::MoveTo | VoiceAction::Mute => {}
         }
     }
 
@@ -325,7 +340,10 @@ impl Shell {
         let guest = self.guest(user.id);
         actions.extend(guest.iter().flat_map(voice_actions));
         let keeps_out = self.keeps_out_of(user.id, target.place);
-        actions.extend(keeps_out.is_some().then_some(PersonAction::KeepOut));
+        if keeps_out.is_some() {
+            let kept_out = self.kept_out_of(user.id, target.place).is_some();
+            actions = with_channel(actions, kept_out);
+        }
         let here = keeps_out.as_ref().map(|(_, name)| name.as_str());
         let name = crate::blocking::shown_name(user);
         let menu = match (target.page, guest) {

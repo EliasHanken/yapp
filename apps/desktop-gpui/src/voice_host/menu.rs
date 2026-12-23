@@ -1,6 +1,7 @@
 //! What a person's menu offers for someone in voice: Move to…, Disconnect… and Mute for
 //! everyone…, or Unmute for everyone. Only what you may do with that person is there.
-//! Move to… and the mute open a page of their own in the same menu.
+//! Move to… and the mute open a page of their own in the same menu, with the way back at
+//! the top.
 
 use yapp_domain::ChannelId;
 use yapp_protocol::voice_host::VOICE_MUTE_MINUTES;
@@ -24,8 +25,6 @@ pub enum VoiceAction {
     /// Mute them for this many minutes.
     MuteFor(u32),
     Unmute,
-    /// Back to the menu's first page.
-    Back,
 }
 
 /// Which rows the menu shows.
@@ -42,7 +41,6 @@ pub(crate) fn opens(action: VoiceAction) -> Option<Page> {
     match action {
         VoiceAction::MoveTo => Some(Page::MoveTo),
         VoiceAction::Mute => Some(Page::MuteFor),
-        VoiceAction::Back => Some(Page::Main),
         _ => None,
     }
 }
@@ -71,7 +69,6 @@ pub(crate) fn item(action: VoiceAction) -> MenuItem<PersonAction> {
         VoiceAction::Mute => row(Icon::Muted, "Mute for everyone").submenu(),
         VoiceAction::Unmute => row(Icon::Mic, "Unmute for everyone"),
         VoiceAction::Disconnect => row(Icon::LeaveVoice, "Disconnect…").danger(),
-        VoiceAction::Back => row(Icon::Previous, "Back"),
         VoiceAction::Room(_) => row(Icon::Voice, "This room"),
         VoiceAction::MuteFor(minutes) => row(Icon::Pending, mute_length(minutes)),
     }
@@ -88,20 +85,14 @@ pub(crate) fn move_page(name: &str, rooms: Vec<RoomFor>) -> Menu<PersonAction> {
             None => row,
         }
     });
-    rows.fold(menu, Menu::item)
-        .separator()
-        .item(item(VoiceAction::Back))
+    rows.fold(menu, Menu::item).back()
 }
 
 /// How long to mute `name` for everyone.
 pub(crate) fn mute_page(name: &str) -> Menu<PersonAction> {
     let menu = Menu::new("person-menu", format!("Mute {name} for everyone"));
     let lengths = VOICE_MUTE_MINUTES.into_iter().map(VoiceAction::MuteFor);
-    lengths
-        .map(item)
-        .fold(menu, Menu::item)
-        .separator()
-        .item(item(VoiceAction::Back))
+    lengths.map(item).fold(menu, Menu::item).back()
 }
 
 #[cfg(test)]
@@ -147,10 +138,9 @@ mod tests {
     }
 
     #[test]
-    fn move_to_and_the_mute_open_a_page_and_back_returns() {
+    fn move_to_and_the_mute_open_a_page() {
         assert_eq!(opens(VoiceAction::MoveTo), Some(Page::MoveTo));
         assert_eq!(opens(VoiceAction::Mute), Some(Page::MuteFor));
-        assert_eq!(opens(VoiceAction::Back), Some(Page::Main));
         for does in [
             VoiceAction::Room(ChannelId::new()),
             VoiceAction::MuteFor(15),

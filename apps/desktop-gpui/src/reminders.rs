@@ -373,7 +373,9 @@ impl Shell {
                         MenuEvent::Chose(action) => {
                             this.run_remind(action, pane, &row, at, window, cx)
                         }
-                        MenuEvent::Dismissed => window.focus(&this.list_focus, cx),
+                        MenuEvent::Back | MenuEvent::Dismissed => {
+                            window.focus(&this.list_focus, cx)
+                        }
                     }
                     cx.notify();
                 },

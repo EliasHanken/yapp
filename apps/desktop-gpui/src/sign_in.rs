@@ -16,9 +16,9 @@ mod username;
 
 use gpui::{
     AnyElement, App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable,
-    FontWeight, InteractiveElement, IntoElement, ParentElement, Render, Role, SharedString,
-    StatefulInteractiveElement as _, Styled, Subscription, Task, Window, div,
-    prelude::FluentBuilder, px,
+    FontWeight, InteractiveElement, IntoElement, MouseButton, NavigationDirection, ParentElement,
+    Render, Role, SharedString, StatefulInteractiveElement as _, Styled, Subscription, Task,
+    Window, div, prelude::FluentBuilder, px,
 };
 use url::Url;
 use yapp_client_core::server_address::{self, NotAnAddress, is_this_computer};
@@ -38,7 +38,10 @@ use crate::ui::button;
 use crate::ui::focus::reachable;
 use crate::ui::icon_button::IconButton;
 use crate::ui::problem::problem;
+use crate::ui::way_back::GoBack;
 use joining::Joining;
+
+pub(crate) const KEY_CONTEXT: &str = "SignIn";
 
 /// Emitted with the new client once signing in (or creating the account) succeeds.
 pub struct SignedIn {
@@ -279,9 +282,6 @@ impl SignIn {
     }
 
     fn switch_mode(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.mode == Mode::Code {
-            return self.back_to_password(window, cx);
-        }
         let to = match self.mode {
             Mode::SignIn => Mode::Register,
             Mode::Register | Mode::Recover | Mode::Code | Mode::Passkey => Mode::SignIn,
@@ -631,12 +631,8 @@ impl Render for SignIn {
                     "Remembered it? Sign in",
                 ),
                 Mode::Passkey => (passkey_step::TITLE.into(), "".into(), "", ""),
-                Mode::Code => (
-                    "Two-step sign-in".into(),
-                    "Verify".into(),
-                    "Verifying…",
-                    "Back",
-                ),
+                // The way back is at its top.
+                Mode::Code => (code_step::TITLE.into(), "Verify".into(), "Verifying…", ""),
             };
         let code = self.mode == Mode::Code;
         let password_label = match recover {
@@ -656,8 +652,15 @@ impl Render for SignIn {
         }
         let screen =
             screen
-                .key_context(form::KEY_CONTEXT)
+                .key_context(format!("{KEY_CONTEXT} {}", form::KEY_CONTEXT).as_str())
                 .track_focus(&self.focus)
+                .on_action(
+                    cx.listener(|this, _: &GoBack, window, cx| this.back_to_password(window, cx)),
+                )
+                .on_mouse_down(
+                    MouseButton::Navigate(NavigationDirection::Back),
+                    cx.listener(|this, _, window, cx| this.back_to_password(window, cx)),
+                )
                 .on_action(cx.listener(|this, _: &FocusNextField, window, cx| {
                     this.step_focus(true, window, cx)
                 }))
@@ -680,7 +683,10 @@ impl Render for SignIn {
                 .flex()
                 .flex_col()
                 .gap(Theme::space(4))
-                .child(self.render_place_title(title, cx))
+                .child(match code {
+                    true => self.render_code_title(cx),
+                    false => self.render_place_title(title, cx),
+                })
                 .when_some(self.notice.clone(), |d, notice| {
                     d.child(div().text_color(c.muted).child(notice))
                 })
@@ -729,21 +735,24 @@ impl Render for SignIn {
                             ),
                     )
                 })
-                .child(
-                    div()
-                        .id("switch-mode")
-                        .role(Role::Button)
-                        .aria_label(switch)
-                        .map(reachable)
-                        .focus_visible(|s| s.underline())
-                        .text_size(px(t.size.small))
-                        .text_color(c.accent_text)
-                        .cursor_pointer()
-                        .flex()
-                        .justify_center()
-                        .on_click(cx.listener(|this, _, window, cx| this.switch_mode(window, cx)))
-                        .child(switch),
-                )
+                .when(!code, |d| {
+                    let press = cx.listener(|this, _, window, cx| this.switch_mode(window, cx));
+                    d.child(
+                        div()
+                            .id("switch-mode")
+                            .role(Role::Button)
+                            .aria_label(switch)
+                            .map(reachable)
+                            .focus_visible(|s| s.underline())
+                            .text_size(px(t.size.small))
+                            .text_color(c.accent_text)
+                            .cursor_pointer()
+                            .flex()
+                            .justify_center()
+                            .on_click(press)
+                            .child(switch),
+                    )
+                })
                 .when(self.mode == Mode::SignIn || code, |d| {
                     let forgot = match code {
                         true => "Lost your phone? Use a recovery code",

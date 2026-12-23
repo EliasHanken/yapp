@@ -43,8 +43,10 @@ pub struct Confirmation {
     pub on_yes: OnYes,
     /// Another way out: its button, and what it runs.
     pub other: Option<(&'static str, OnYes)>,
-    /// What the button that does nothing says.
+    /// What saying no is called.
     pub no: &'static str,
+    /// No is what most people want: Enter says it.
+    pub stay: bool,
 }
 
 /// What it says unless the action is itself to cancel something.
@@ -62,6 +64,7 @@ impl Confirmation {
             on_yes: on_view(cx, yes),
             other: None,
             no: CANCEL,
+            stay: false,
         }
     }
 
@@ -70,6 +73,14 @@ impl Confirmation {
     pub fn or_not(mut self, no: &'static str) -> Self {
         self.no = no;
         self
+    }
+
+    /// Say no with `label`, and with Enter: yes loses something.
+    pub fn or_stay(self, label: &'static str) -> Self {
+        Confirmation {
+            stay: true,
+            ..self.or_not(label)
+        }
     }
 
     /// Offer `label` too, which runs `other`: something that can be undone.
@@ -113,7 +124,10 @@ pub struct ConfirmDialog {
     focus: FocusHandle,
     /// The other way out's button, if there is one.
     other: Option<&'static str>,
+    /// What saying no is called.
     no: &'static str,
+    /// Enter says it.
+    stay: bool,
     /// Cancel's own handle: Enter on it means No, not the action.
     cancel: FocusHandle,
     /// The action's: with another way out, Enter means the action only there.
@@ -133,6 +147,7 @@ impl ConfirmDialog {
             focus: cx.focus_handle(),
             other: None,
             no: CANCEL,
+            stay: false,
             cancel: cx.focus_handle().tab_stop(true),
             action: cx.focus_handle().tab_stop(true),
         }
@@ -144,18 +159,19 @@ impl ConfirmDialog {
         self
     }
 
-    /// With `no` on the button that does nothing.
-    pub fn or_not(mut self, no: &'static str) -> Self {
-        self.no = no;
+    /// With `no` on the button that does nothing, which Enter presses if it's to `stay`.
+    pub fn or_not(mut self, no: &'static str, stay: bool) -> Self {
+        (self.no, self.stay) = (no, stay);
         self
     }
 
     /// What Enter answers: the button that has focus, and with none of them the action,
-    /// or the other way out when there is one.
+    /// or the other way out or staying when there is one.
     fn enter(&self, window: &Window) -> Answer {
-        if self.cancel.is_focused(window) {
+        let on_action = self.action.is_focused(window);
+        if self.cancel.is_focused(window) || (self.stay && !on_action) {
             Answer::No
-        } else if self.other.is_some() && !self.action.is_focused(window) {
+        } else if self.other.is_some() && !on_action {
             Answer::Other
         } else {
             Answer::Yes
@@ -264,6 +280,22 @@ mod tests {
             window.focus(&dialog.focus_handle(cx), cx);
         });
         (cx, answers)
+    }
+
+    #[gpui::test]
+    fn enter_stays_when_the_action_loses_something(cx: &mut TestAppContext) {
+        cx.update(crate::keys::bind_keys);
+        let (dialog, cx) = cx.add_window_view(|_, cx| {
+            ConfirmDialog::new(ask(), Theme::load(false), cx).or_not("Stay", true)
+        });
+        let action = dialog.read_with(cx, |d, _| d.action.clone());
+        cx.update(|window, cx| {
+            let dialog = dialog.read(cx);
+            assert_eq!(dialog.enter(window), Answer::No);
+            window.focus(&action, cx);
+        });
+        let on_action = cx.update(|window, cx| dialog.read(cx).enter(window));
+        assert_eq!(on_action, Answer::Yes);
     }
 
     #[gpui::test]

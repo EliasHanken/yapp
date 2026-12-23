@@ -294,15 +294,15 @@ fn the_menu_moves_without_a_mouse(cx: &mut TestAppContext) {
     let shell = r.shell.clone();
     r.choose("Mute for everyone");
     let lengths = r.labels("MenuItem");
-    assert_eq!(lengths, ["15 minutes", "1 hour", "1 day", "Back"]);
+    assert_eq!(lengths, ["Back", "15 minutes", "1 hour", "1 day"]);
     r.choose("Back");
     r.choose("Move to");
     let open =
         r.cx.update(|_, cx| shell.read(cx).person_menu.target().is_some());
     assert!(open, "the rooms are a page of the same menu");
     let rooms = r.labels("MenuItem");
-    assert!(rooms[1].starts_with("Studio"), "{rooms:?}");
-    r.cx.simulate_keystrokes("home enter");
+    assert!(rooms[2].starts_with("Studio"), "{rooms:?}");
+    r.cx.simulate_keystrokes("down enter");
     assert!(r.tried_to_move());
 }
 

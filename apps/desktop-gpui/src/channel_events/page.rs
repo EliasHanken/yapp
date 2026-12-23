@@ -35,13 +35,13 @@ use crate::keys;
 use crate::remote::Remote;
 use crate::theme::Theme;
 use crate::ui::avatar::AvatarSize;
-use crate::ui::back_button::back_button;
 use crate::ui::button;
 use crate::ui::empty_state::empty_state;
 use crate::ui::icon_button::IconButton;
 use crate::ui::menu::{MenuEvent, MenuState};
 use crate::ui::pill;
 use crate::ui::problem::problem;
+use crate::ui::way_back::{self, GoBack, back_to};
 
 pub(crate) const LIST_CONTEXT: &str = "Events";
 pub(crate) const PAGE_CONTEXT: &str = "EventsPage";
@@ -376,18 +376,13 @@ impl EventsPage {
         let name: SharedString = listed.event.name.clone().into();
         header
             .child(
-                back_button(
-                    "events-back",
-                    "Events",
-                    &keys::BACK_TO_EVENTS.here(cx),
-                    &self.back,
-                    &t,
-                )
-                .on_click(cx.listener(|this, _, window, cx| {
-                    this.go_back(window, cx);
-                })),
+                back_to("events-back", "Events", Some(keys::BACK.here(cx)), &t)
+                    .track_focus(&self.back)
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.go_back(window, cx);
+                    })),
             )
-            .child(icon(Icon::Disclose, 14.0, c.muted).flex_none())
+            .child(way_back::inside(&t))
             .child(
                 div()
                     .id("events-here")
@@ -785,6 +780,11 @@ impl Render for EventsPage {
                 }),
             )
             .on_action(cx.listener(|this, _: &BackToEvents, window, cx| {
+                if !this.go_back(window, cx) {
+                    cx.propagate();
+                }
+            }))
+            .on_action(cx.listener(|this, _: &GoBack, window, cx| {
                 if !this.go_back(window, cx) {
                     cx.propagate();
                 }

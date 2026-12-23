@@ -2,12 +2,15 @@
 //! name of its own here, for whoever shows it; the others are only listed.
 
 use super::{Key, Place, Sheet};
+use crate::running::roles::keys as roles;
 use crate::shell::{self, CloseTopmost};
+use crate::ui::way_back::GoBack;
 use crate::ui::{day_grid, grid, menu, tabs};
 use crate::{
     activity, call_controls, catch_up, catching_up, channel_events, channel_sections,
-    composer_palette, confirm, dropdown, emoji_picker, form, gif_shelf, message_row, quick_capture,
-    search, settings, tabbing, terminal_screen, text_input, voice_message, watch_and_talk,
+    composer_palette, confirm, dm_requests, dropdown, emoji_picker, form, gif_shelf, message_row,
+    paged, quick_capture, search, settings, sign_in, tabbing, terminal_screen, text_input,
+    voice_message, watch_and_talk,
 };
 
 /// Every key there is, by group.
@@ -40,7 +43,7 @@ const ON_A_GIF: &str = "Gifs > Grid";
 /// Going back. On a Norwegian keyboard `[` needs ⌥ or AltGr, so that key alone is never
 /// ours: macOS moves ⌘[ to a key you can press (⌘Ø there), and Windows and Linux have Alt+←.
 /// macOS doesn't: ⌥← is for moving by a word.
-const BACK: &[&str] = if cfg!(target_os = "macos") {
+const GOES_BACK: &[&str] = if cfg!(target_os = "macos") {
     &["mod-["]
 } else {
     &["alt-left", "mod-["]
@@ -71,36 +74,44 @@ pub const DETAILS: Key = Key::new(&["mod-i"], "Show or hide details", SHELL, || 
 pub const UNDO: Key = Key::new(&["mod-z"], "Undo what you just did", SHELL, || {
     Box::new(shell::UndoToast)
 });
-pub const BACK_TO_ACTIVITY: Key = Key::new(BACK, "Back to Activity", SHELL, || {
-    Box::new(shell::BackToActivity)
+/// Out of an open menu's page first, then out of a request or to Activity.
+pub const BACK: Key = Key::new(GOES_BACK, "Back to where you came from", SHELL, || {
+    Box::new(GoBack)
 });
-pub const BACK_TO_EVENTS: Key = Key::new(
-    BACK,
-    "Back to what's coming, in Events",
-    channel_events::PAGE_CONTEXT,
-    || Box::new(channel_events::BackToEvents),
-);
-pub const BACK_IN_SETTINGS: Key = Key::new(
-    BACK,
+pub const BACK_IN_PAGES: Key = Key::new(
+    GOES_BACK,
     "Back to the page before, in Settings",
-    settings::KEY_CONTEXT,
-    || Box::new(settings::GoBack),
+    paged::KEY_CONTEXT,
+    || Box::new(GoBack),
+);
+/// The sign-in window has no shell around it.
+pub const BACK_SIGNING_IN: Key = Key::new(
+    GOES_BACK,
+    "Back to the password, signing in",
+    sign_in::KEY_CONTEXT,
+    || Box::new(GoBack),
 );
 
 const ANYWHERE: &[Key] = &[
     SEARCH,
     ACTIONS,
     SETTINGS,
-    BACK_TO_ACTIVITY,
-    BACK_TO_EVENTS,
-    BACK_IN_SETTINGS,
+    BACK,
+    BACK_IN_PAGES,
+    BACK_SIGNING_IN,
     DETAILS,
     UNDO,
     Key::new(
         &["mod-s"],
         "Save your changes, in Settings",
-        settings::KEY_CONTEXT,
-        || Box::new(settings::SaveChanges),
+        paged::KEY_CONTEXT,
+        || Box::new(paged::SaveChanges),
+    ),
+    Key::new(
+        &["mod-f"],
+        "Find a page or a setting, in Settings",
+        paged::KEY_CONTEXT,
+        || Box::new(paged::FindOnPages),
     ),
     Key::each(
         &[
@@ -123,17 +134,20 @@ pub const MARK_READ: Key = Key::new(
 )
 .on_sheet(Sheet::Channels, 4);
 
-/// For those who may arrange the list, on a channel's row or a section's name.
-pub const MOVE_UP: Key = Key::new(
-    &["mod-shift-up"],
-    "Move the channel or section up",
-    channel_sections::ARRANGED,
-    || Box::new(channel_sections::MoveUp),
-);
-pub const MOVE_DOWN: Key = Key::new(
+const fn on_arranged(
+    keys: &'static [&'static str],
+    does: &'static str,
+    action: super::Does,
+) -> Key {
+    Key::new(keys, does, channel_sections::ARRANGED, action).goes_on()
+}
+
+pub const MOVE_UP: Key = on_arranged(&["mod-shift-up"], "Move the channel or section up", || {
+    Box::new(channel_sections::MoveUp)
+});
+pub const MOVE_DOWN: Key = on_arranged(
     &["mod-shift-down"],
     "Move the channel or section down",
-    channel_sections::ARRANGED,
     || Box::new(channel_sections::MoveDown),
 );
 
@@ -587,7 +601,15 @@ const fn in_month(keys: &'static [&'static str], does: &'static str, action: sup
 }
 
 const fn in_roles(keys: &'static [&'static str], does: &'static str, action: super::Does) -> Key {
-    Key::new(keys, does, settings::ROLES_CONTEXT, action)
+    Key::new(keys, does, roles::KEY_CONTEXT, action)
+}
+
+const fn in_requests(
+    keys: &'static [&'static str],
+    does: &'static str,
+    action: super::Does,
+) -> Key {
+    Key::new(keys, does, dm_requests::KEY_CONTEXT, action)
 }
 
 /// ↑ in the lists under a search box: what `context` found.
@@ -713,18 +735,30 @@ const USUAL_IN_LISTS: &[Key] = &[
     on_message(&["down"], "Down", || Box::new(message_row::RowDown)).goes_on(),
     on_message(&["home"], "The first", || Box::new(message_row::FirstRow)).goes_on(),
     on_message(&["end"], "The last", || Box::new(message_row::LastRow)).goes_on(),
-    in_roles(&["up"], "Up", || Box::new(settings::PreviousRole)).goes_on(),
-    in_roles(&["down"], "Down", || Box::new(settings::NextRole)).goes_on(),
-    in_roles(&["right"], "Open the role", || Box::new(settings::OpenRole)),
-    in_roles(&["left"], "Back to the role", || {
-        Box::new(settings::AllRoles)
+    in_roles(&["up"], "Up", || Box::new(roles::PreviousRole)).goes_on(),
+    in_roles(&["down"], "Down", || Box::new(roles::NextRole)).goes_on(),
+    in_roles(&["right"], "Open the role", || Box::new(roles::OpenRole)),
+    in_roles(&["left"], "Back to the roles", || Box::new(GoBack)),
+    in_requests(&["up"], "Up", || Box::new(dm_requests::Previous)).goes_on(),
+    in_requests(&["down"], "Down", || Box::new(dm_requests::Next)).goes_on(),
+    in_requests(&["right"], "Open the request", || {
+        Box::new(dm_requests::Open)
+    }),
+    Key::new(
+        &["left"],
+        "Back to the requests",
+        dm_requests::READING,
+        || Box::new(GoBack),
+    ),
+    Key::new(&["escape"], "Back", sign_in::KEY_CONTEXT, || {
+        Box::new(GoBack)
     }),
     found_above(search::KEY_CONTEXT),
     found_below(search::KEY_CONTEXT),
     found_above(crate::forward::KEY_CONTEXT),
     found_below(crate::forward::KEY_CONTEXT),
-    found_above(settings::FINDER_CONTEXT),
-    found_below(settings::FINDER_CONTEXT),
+    found_above(paged::FINDER_CONTEXT),
+    found_below(paged::FINDER_CONTEXT),
     found_above(quick_capture::CARD_CONTEXT),
     found_below(quick_capture::CARD_CONTEXT),
     PALETTE_UP,

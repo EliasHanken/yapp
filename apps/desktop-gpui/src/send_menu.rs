@@ -1,7 +1,8 @@
 //! The Send ▾ menu (#165): send silently, send later (the quick times or "Pick a
 //! time…"), and your scheduled messages, to change or cancel. One menu with pages: the
 //! chevron beside Send opens it on its first page, ⌘J's "Send later" on the times, and
-//! the composer's "Scheduled (n)" on the list. Which items each page has is
+//! the composer's "Scheduled (n)" on the list. A page opened from another starts with the
+//! way back to it. Which items each page has is
 //! [`entries`] (plain data, tested); this view draws them with the menu kit and does
 //! what's chosen (`scheduling`).
 
@@ -16,9 +17,11 @@ use yapp_domain::ScheduledMessageId;
 use yapp_protocol::scheduled::ScheduledMessageDto;
 
 use crate::icons::{Icon, icon};
+use crate::popover::PopoverToggle;
+use crate::scheduling::SENT_ALREADY;
 use crate::shell::Shell;
 use crate::theme::Theme;
-use crate::ui::menu::{self, Menu, MenuEvent, MenuItem};
+use crate::ui::menu::{self, Menu, MenuEvent, MenuItem, MenuState};
 use crate::ui::tooltip::Tooltip;
 
 /// Which page of the menu shows.
@@ -32,6 +35,16 @@ pub(crate) enum SendPage {
     Scheduled,
     /// One of them: change it or cancel it.
     One(ScheduledMessageId),
+}
+
+impl SendPage {
+    /// The page it's opened from inside the menu.
+    fn before(self) -> SendPage {
+        match self {
+            SendPage::Main | SendPage::Later | SendPage::Scheduled => SendPage::Main,
+            SendPage::One(_) => SendPage::Scheduled,
+        }
+    }
 }
 
 /// What an item does.
@@ -119,7 +132,7 @@ pub(crate) fn entries(
                         SendAction::Show(SendPage::Scheduled),
                         format!("Scheduled ({})", scheduled.len()),
                     )
-                    .glyph(Icon::Disclose),
+                    .glyph(Icon::Message),
                 );
             }
             items
@@ -164,9 +177,24 @@ pub(crate) fn entries(
                 danger: true,
                 ..Entry::new(SendAction::Cancel(id), remove).glyph(Icon::Close)
             });
-            items.push(Entry::new(SendAction::Show(SendPage::Scheduled), "Back"));
             items
         }
+    }
+}
+
+/// What `page` is called, and says at its top if it's about one message: which.
+fn title(page: SendPage, scheduled: &[ScheduledMessageDto], seen: &Seen<'_>) -> String {
+    match page {
+        SendPage::Main => "Send options".into(),
+        SendPage::Later => "Send later".into(),
+        SendPage::Scheduled => "Scheduled messages".into(),
+        SendPage::One(id) => match scheduled.iter().find(|m| m.id == id) {
+            Some(m) => {
+                let when = describe((seen.wall_clock)(m.send_at), seen.now);
+                format!("{} · {} · {when}", snippet(&m.body), (seen.place)(m))
+            }
+            None => SENT_ALREADY.into(),
+        },
     }
 }
 
@@ -209,14 +237,29 @@ impl Shell {
         cx.notify();
     }
 
+    /// Show `page` of the open menu.
+    fn turn_send_menu(&mut self, page: SendPage, window: &mut Window, cx: &mut Context<Self>) {
+        self.send_page = page;
+        self.send_menu_keys.turned_page(window, cx);
+        cx.notify();
+    }
+
+    /// The Send, + and Aa menus were closed from somewhere else, with the keys still in them:
+    /// they go to the message box, as when the menus close themselves.
+    pub(crate) fn settle_composer_menus(&self, window: &mut Window, cx: &mut Context<Self>) {
+        let left =
+            |menu: &PopoverToggle, keys: &MenuState| !menu.is_open() && keys.has_focus(window);
+        if left(&self.send_menu, &self.send_menu_keys)
+            || left(&self.add_menu, &self.add_menu_keys)
+            || left(&self.format_menu, &self.format_menu_keys)
+        {
+            self.focus_composer(window, cx);
+        }
+    }
+
     fn send_chose(&mut self, action: SendAction, window: &mut Window, cx: &mut Context<Self>) {
         match action {
-            SendAction::Show(page) => {
-                self.send_page = page;
-                self.send_menu_keys.opened(window, cx);
-                cx.notify();
-                return;
-            }
+            SendAction::Show(page) => self.turn_send_menu(page, window, cx),
             SendAction::Silently => {
                 self.close_send_menu(window, cx);
                 self.submit_as(true, window, cx);
@@ -234,7 +277,9 @@ impl Shell {
                 self.change_scheduled(id, cx);
             }
             SendAction::Cancel(id) => {
-                self.send_page = SendPage::Scheduled;
+                self.turn_send_menu(SendPage::Scheduled, window, cx);
+                // On the one that takes its place in the list.
+                self.send_menu_keys.returned();
                 self.cancel_scheduled(id, cx);
             }
         }
@@ -351,29 +396,33 @@ impl Shell {
             place: &place,
         };
         let items = entries(self.send_page, has_text, &scheduled, &seen);
-        let title = match self.send_page {
-            SendPage::Main => "Send options",
-            SendPage::Later => "Send later",
-            SendPage::Scheduled | SendPage::One(_) => "Scheduled messages",
+        let title = title(self.send_page, &scheduled, &seen);
+        let menu = Menu::new("send-menu", title.clone()).width(300.0);
+        let menu = match self.send_page {
+            SendPage::One(_) => menu.note(title, t.colors.muted),
+            SendPage::Scheduled if items.is_empty() => {
+                menu.note("Nothing scheduled.", t.colors.muted)
+            }
+            _ => menu,
         };
-        let empty = items.is_empty();
-        let menu = items
-            .into_iter()
-            .fold(Menu::new("send-menu", title).width(300.0), |menu, e| {
-                let mut item = MenuItem::new(e.action, e.label);
-                if let Some(detail) = e.detail {
-                    item = item.detail(detail);
-                }
-                if let Some(glyph) = e.glyph {
-                    item = item.icon(glyph);
-                }
-                if e.danger {
-                    item = item.danger();
-                }
-                menu.item(item)
-            });
-        let menu = match empty {
-            true => menu.note("Nothing scheduled.", t.colors.muted),
+        let menu = items.into_iter().fold(menu, |menu, e| {
+            let mut item = MenuItem::new(e.action, e.label);
+            if let Some(detail) = e.detail {
+                item = item.detail(detail);
+            }
+            if let Some(glyph) = e.glyph {
+                item = item.icon(glyph);
+            }
+            if e.danger {
+                item = item.danger();
+            }
+            if matches!(e.action, SendAction::Show(_)) {
+                item = item.submenu();
+            }
+            menu.item(item)
+        });
+        let menu = match self.send_menu_keys.is_inside() {
+            true => menu.back(),
             false => menu,
         };
         let built = menu
@@ -382,6 +431,7 @@ impl Shell {
                 |this: &mut Self| &mut this.send_menu_keys,
                 |this, event, window, cx| match event {
                     MenuEvent::Chose(action) => this.send_chose(action, window, cx),
+                    MenuEvent::Back => this.turn_send_menu(this.send_page.before(), window, cx),
                     MenuEvent::Dismissed => this.close_send_menu(window, cx),
                 },
                 &t,
@@ -404,6 +454,9 @@ impl Shell {
         ))
     }
 }
+
+#[cfg(test)]
+mod shell_tests;
 
 #[cfg(test)]
 mod tests {
@@ -494,12 +547,9 @@ mod tests {
         let all = [waiting(1, None), waiting(2, Some("gone"))];
         assert_eq!(
             labels(&page(SendPage::One(id(1)), false, &all)),
-            ["Change…", "Cancel sending", "Back"]
+            ["Change…", "Cancel sending"]
         );
-        assert_eq!(
-            labels(&page(SendPage::One(id(2)), false, &all)),
-            ["Remove", "Back"]
-        );
+        assert_eq!(labels(&page(SendPage::One(id(2)), false, &all)), ["Remove"]);
         assert!(
             page(SendPage::One(id(3)), false, &all).is_empty(),
             "sent meanwhile"

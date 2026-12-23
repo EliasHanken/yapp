@@ -23,8 +23,8 @@ use yapp_protocol::http::{MemberDto, UserDto};
 
 use crate::friends::FriendAction;
 use crate::icons::Icon;
-use crate::members::actions_for;
 use crate::person_volume;
+use crate::running::actions_for;
 use crate::ui::menu::{Menu, MenuItem};
 use crate::voice_host::{self, VoiceAction};
 
@@ -55,6 +55,10 @@ pub enum PersonAction {
     TimeOut,
     /// Keep them out of the channel their menu was opened in; asks how long first.
     KeepOut,
+    /// End what keeps them out of that channel.
+    LetBackIn,
+    /// Change how long, and why, they're kept out of it.
+    KeepOutFor,
     /// Remove them from the workspace.
     Remove,
     /// Remove them and keep them out.
@@ -113,12 +117,12 @@ pub fn person_actions(
     actions
 }
 
-/// What `viewer` may do with `user` from their name or picture outside the members
-/// panel, in menu order: View profile, Message, Mention (where there's a composer to
+/// What `viewer` may do with `user` from their name or picture outside the People
+/// page, in menu order: View profile, Message, Mention (where there's a composer to
 /// put it in, `can_mention`), Copy username, the friend actions for where you stand
 /// (`friend`, `None` where friends aren't offered), then Block or Unblock (`blocked`
 /// says which). Your own name offers View profile and Copy username. The moderation
-/// actions stay in the members panel, all but Keep out of the channel
+/// actions stay on the People page, all but Keep out of the channel
 /// (`crate::keeping_out`), which is about where you are.
 pub fn everyday_actions(
     viewer: UserId,
@@ -178,6 +182,19 @@ pub fn with_roles(mut actions: Vec<PersonAction>) -> Vec<PersonAction> {
     actions
 }
 
+/// `actions` with those about the open channel, before Remove and Ban: keeping them out of
+/// it, or letting them back in if they're `kept_out` now.
+pub fn with_channel(mut actions: Vec<PersonAction>, kept_out: bool) -> Vec<PersonAction> {
+    let these: &[PersonAction] = match kept_out {
+        true => &[PersonAction::LetBackIn, PersonAction::KeepOutFor],
+        false => &[PersonAction::KeepOut],
+    };
+    let graver = |a: &PersonAction| matches!(a, PersonAction::Remove | PersonAction::Ban);
+    let at = actions.iter().position(graver).unwrap_or(actions.len());
+    actions.splice(at..at, these.iter().copied());
+    actions
+}
+
 /// What to type into a composer to mention `username` with the caret after `before`:
 /// `@username` and a space, with a space in front unless the caret is at the start or
 /// after a space already.
@@ -191,7 +208,7 @@ pub fn mention_text(before: &str, username: &str) -> String {
 /// The menu for `user` with `actions`: everyday actions first, then how you hear them,
 /// what you may do with them in voice and the moderation ones, with a line between.
 /// Blocking, removing and banning are in the danger colour, and each asks first when
-/// chosen. `here` is the channel Keep out is about, if it's among them.
+/// chosen. `here` is the channel Keep out and Let back are about, if one is among them.
 pub fn person_menu(
     user: &UserDto,
     actions: &[PersonAction],
@@ -233,6 +250,8 @@ fn group(action: PersonAction) -> Group {
         | PersonAction::Roles
         | PersonAction::TimeOut
         | PersonAction::KeepOut
+        | PersonAction::LetBackIn
+        | PersonAction::KeepOutFor
         | PersonAction::Remove
         | PersonAction::Ban => Group::Moderation,
         _ => Group::Everyday,
@@ -259,6 +278,11 @@ fn item(action: PersonAction, user: &UserDto, here: Option<&str>) -> MenuItem<Pe
             let label = format!("Keep out of {}…", here.unwrap_or("this channel"));
             return MenuItem::new(action, label).icon(Icon::Ban);
         }
+        PersonAction::LetBackIn => {
+            let label = format!("Let back into {}", here.unwrap_or("this channel"));
+            return MenuItem::new(action, label).icon(Icon::Unblock);
+        }
+        PersonAction::KeepOutFor => (Icon::Limited, "Change how long…"),
         PersonAction::Remove => (Icon::RemovePerson, "Remove from the workspace"),
         PersonAction::Ban => (Icon::Ban, "Ban"),
         // Volume is a slider, not an item ([`person_menu`]): its row's words, if ever.
@@ -354,6 +378,15 @@ mod tests {
         assert!(at(PersonAction::Report) < at(PersonAction::Roles));
         assert!(at(PersonAction::Roles) < at(PersonAction::TimeOut));
         assert_eq!(of(Role::Member).last(), Some(&PersonAction::Roles));
+    }
+
+    #[test]
+    fn someone_kept_out_is_let_back_in_instead() {
+        use PersonAction::*;
+        let menu = |kept_out| with_channel(vec![TimeOut, Remove, Ban], kept_out);
+        assert_eq!(menu(false), [TimeOut, KeepOut, Remove, Ban]);
+        assert_eq!(menu(true), [TimeOut, LetBackIn, KeepOutFor, Remove, Ban]);
+        assert_eq!(with_channel(vec![Message], false), [Message, KeepOut]);
     }
 
     #[test]
@@ -579,11 +612,7 @@ mod tests {
                 true,
                 Some(state),
             );
-            assert_eq!(
-                friend_labels(&panel),
-                want,
-                "{state:?} in the members panel"
-            );
+            assert_eq!(friend_labels(&panel), want, "{state:?} on the People page");
         }
         // Before Block, after Copy username.
         assert_eq!(

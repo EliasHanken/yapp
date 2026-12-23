@@ -7,7 +7,7 @@
 //! Rows follow the design's order: open or go first, then the everyday actions, then
 //! copy and settings, then what can't be undone, in red, after a line. Only what you may
 //! do is listed. Mute and Notify about open a choice in the menu's place, as the Send ▾
-//! menu's pages do; Back or Escape returns. A server without `mute.timed.v1` offers Mute
+//! menu's pages do, with the way back at the top. A server without `mute.timed.v1` offers Mute
 //! as plain on and off.
 //!
 //! Deleting a channel isn't offered: the server has no way to delete one yet. A temporary
@@ -22,6 +22,7 @@ use yapp_domain::{ChannelKind, ChannelMedium, Power, SectionId, Standing};
 
 use crate::channel_sections::Arrange;
 use crate::icons::Icon;
+use crate::keys;
 use crate::rooms::RoomPowers;
 use crate::ui::menu::{Menu, MenuItem};
 
@@ -147,8 +148,6 @@ pub(crate) enum ChannelAction {
     MoveTo(Option<SectionId>),
     /// To a section still to be named.
     MoveToNew,
-    /// Back to the first page.
-    Back,
 }
 
 /// Where you are with a voice channel's call.
@@ -241,19 +240,17 @@ pub(crate) fn channel_actions(f: &ChannelFacts) -> Vec<ChannelAction> {
     rows
 }
 
-/// The rows of `page`, in order.
+/// The rows of `page`, in order; the way back from it is [`channel_menu`]'s.
 pub(crate) fn page_actions(page: Page, f: &ChannelFacts) -> Vec<ChannelAction> {
     match page {
         Page::Main => channel_actions(f),
         Page::MuteFor => MuteFor::ALL
             .into_iter()
             .map(ChannelAction::MuteFor)
-            .chain([ChannelAction::Back])
             .collect(),
         Page::NotifyAbout => vec![
             ChannelAction::Notify(Notify::WithCount),
             ChannelAction::Notify(Notify::Mentions),
-            ChannelAction::Back,
         ],
         Page::Move => move_actions(f.arrange.as_ref()),
     }
@@ -272,7 +269,6 @@ fn move_actions(arrange: Option<&Arrange>) -> Vec<ChannelAction> {
         rows.extend(a.sections.iter().map(|(id, _)| MoveTo(Some(*id))));
         rows.push(MoveToNew);
     }
-    rows.push(Back);
     rows
 }
 
@@ -282,7 +278,6 @@ pub(crate) fn opens(action: ChannelAction, f: &ChannelFacts) -> Option<Page> {
         ChannelAction::Mute if f.timed_mute => Some(Page::MuteFor),
         ChannelAction::NotifyAbout => Some(Page::NotifyAbout),
         ChannelAction::Move => Some(Page::Move),
-        ChannelAction::Back => Some(Page::Main),
         _ => None,
     }
 }
@@ -296,7 +291,6 @@ enum Group {
     /// more lines than rows.
     CopyAndSettings,
     Danger,
-    Back,
 }
 
 fn group(action: ChannelAction) -> Group {
@@ -307,7 +301,6 @@ fn group(action: ChannelAction) -> Group {
         MoveUp | MoveDown => Group::Everyday,
         CopyLink | Edit | KeptOut | Move | MoveTo(_) | MoveToNew => Group::CopyAndSettings,
         Leave | EndRoom => Group::Danger,
-        Back => Group::Back,
     }
 }
 
@@ -334,7 +327,10 @@ pub(crate) fn channel_menu(
         last = Some(g);
         menu = menu.item(item(action, f, now));
     }
-    menu
+    match page {
+        Page::Main => menu,
+        _ => menu.back(),
+    }
 }
 
 fn item(
@@ -371,7 +367,6 @@ fn item(
         MoveDown => (Icon::Unfold, "Down".into()),
         MoveTo(section) => (Icon::Channel, section_label(section, f)),
         MoveToNew => (Icon::Add, "New section".into()),
-        Back => (Icon::Previous, "Back".into()),
     };
     let item = MenuItem::new(action, label).icon(glyph);
     match action {
@@ -395,8 +390,8 @@ fn item(
         },
         Notify(n) => item.checked(n == self::Notify::of(f.muted)),
         Leave | EndRoom => item.danger(),
-        MoveUp => item.shortcut("mod-shift-up"),
-        MoveDown => item.shortcut("mod-shift-down"),
+        MoveUp => item.shortcut(keys::MOVE_UP.shown()),
+        MoveDown => item.shortcut(keys::MOVE_DOWN.shown()),
         MoveTo(section) => item.checked(f.arrange.as_ref().is_some_and(|a| a.section == section)),
         _ => item,
     }
@@ -490,12 +485,11 @@ mod tests {
                 MoveTo(None),
                 MoveTo(Some(work)),
                 MoveTo(Some(fun)),
-                MoveToNew,
-                Back
+                MoveToNew
             ]
         );
         f.arrange.as_mut().unwrap().sections.clear();
-        assert_eq!(page_actions(Page::Move, &f), [MoveDown, MoveToNew, Back]);
+        assert_eq!(page_actions(Page::Move, &f), [MoveDown, MoveToNew]);
     }
 
     #[test]
@@ -586,8 +580,7 @@ mod tests {
                 MuteFor(super::MuteFor::Hour),
                 MuteFor(super::MuteFor::EightHours),
                 MuteFor(super::MuteFor::Day),
-                MuteFor(super::MuteFor::Unmuted),
-                Back
+                MuteFor(super::MuteFor::Unmuted)
             ]
         );
         let older = ChannelFacts {
@@ -610,11 +603,9 @@ mod tests {
             page_actions(Page::NotifyAbout, &f),
             [
                 Notify(super::Notify::WithCount),
-                Notify(super::Notify::Mentions),
-                Back
+                Notify(super::Notify::Mentions)
             ]
         );
-        assert_eq!(opens(Back, &f), Some(Page::Main));
     }
 
     #[test]
@@ -732,11 +723,11 @@ mod tests {
         assert_eq!(
             items(cx),
             [
+                "Back",
                 "For 1 hour",
                 "For 8 hours",
                 "For a day",
-                "Until I turn it back on",
-                "Back"
+                "Until I turn it back on"
             ]
         );
     }
@@ -748,7 +739,7 @@ mod tests {
         let (cx, _) = shown(cx, Page::NotifyAbout, f);
         assert_eq!(
             items(cx),
-            ["Mentions and unread count", "Mentions only", "Back"]
+            ["Back", "Mentions and unread count", "Mentions only"]
         );
     }
 

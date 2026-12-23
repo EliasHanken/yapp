@@ -241,16 +241,16 @@ fn the_keyboard_moves_a_channel_and_a_section(cx: &mut TestAppContext) {
         .collect();
     assert_eq!(menu.len(), 6, "{menu:?}");
     for (row, says) in menu.iter().zip([
+        "Back",
         "Up",
         "In no section",
         "Work",
         "Empty",
         "New section",
-        "Back",
     ]) {
         assert!(row.starts_with(says), "{row}");
     }
-    o.cx.simulate_keystrokes("home down down enter");
+    o.cx.simulate_keystrokes("down down down enter");
     let to_work = Asked::Channel(random, Some(home.work), None);
     assert_eq!(asked(&mut o), [to_work]);
 }

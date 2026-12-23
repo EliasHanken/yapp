@@ -53,6 +53,8 @@ mod peace;
 mod pictures;
 pub mod polls;
 mod presence;
+#[cfg(feature = "testing")]
+mod pretend;
 pub mod profile_extras;
 mod profiles;
 mod reads;

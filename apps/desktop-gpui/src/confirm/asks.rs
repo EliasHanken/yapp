@@ -210,6 +210,15 @@ pub fn new_app_webhook_secret(name: &str) -> Ask {
     }
 }
 
+/// Leaving a secret on screen that's shown only this once.
+pub fn leave_uncopied() -> Ask {
+    Ask {
+        title: "You haven't copied this".into(),
+        detail: "It won't be shown again.".into(),
+        action: "Leave",
+    }
+}
+
 /// Giving the webhook `name` a new URL.
 pub fn new_webhook_url(name: &str) -> Ask {
     Ask {

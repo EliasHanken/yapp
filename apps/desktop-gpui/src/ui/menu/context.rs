@@ -188,7 +188,7 @@ impl<T: PartialEq + 'static> ContextMenu<T> {
     /// The menu shows other rows (another page): the keys start again from the top.
     pub fn turned_page(&mut self, window: &mut Window, cx: &mut App) {
         if self.toggle.is_open() {
-            self.keys.opened(window, cx);
+            self.keys.turned_page(window, cx);
         }
     }
 
@@ -226,7 +226,7 @@ impl<T: PartialEq + 'static> ContextMenu<T> {
     /// The open menu `menu` floating beside its row, if it's open; `slot` finds this
     /// state in the owner `V`, and `on` hears what's chosen (call [`Self::close`] there
     /// before acting, so a question the action asks gives the keys back to the row).
-    pub fn render<V: 'static, A: Clone + 'static>(
+    pub fn render<V: 'static, A: Clone + PartialEq + 'static>(
         &self,
         menu: Menu<A>,
         slot: fn(&mut V) -> &mut ContextMenu<T>,

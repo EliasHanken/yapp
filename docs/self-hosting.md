@@ -115,7 +115,7 @@ address: past that, new links stay plain links until the next hour, and cards ke
 they're from. One person's links may cause 15 of them an hour and a workspace's 30; opening
 channels, which looks again at what's old, 5 and 10 more.
 
-A workspace's owner or admins turn this off in Settings › This workspace › GitHub. To turn
+A workspace's owner or admins turn this off under Run … in its menu, on GitHub. To turn
 it off for the whole server, start it with `--no-link-cards` (or `YAPP_NO_LINK_CARDS=1`).
 
 ### Behind a reverse proxy instead
@@ -239,7 +239,7 @@ run beside the server as a second process of the same program, `yapp-server bots
 user of its own, so a bot that fails can't stop chat. They are **Who's in?**, which gathers
 people for a game or a call (`/whosin Valorant 21:00 5`), and **Game night**, with a duel
 (`/duel`), a quiz (`/quiz`) and scores (`/scores`) in a channel. Without this, the server
-runs as before, and Settings › Apps says it isn't running them.
+runs as before, and a workspace's Apps page says it isn't running them.
 
 At each start the server writes a new key to a file, and the bots' process reads it. The key
 lets its holder act as every one of those bots, so only the two users may read the file.
