@@ -31,7 +31,7 @@ use yapp_client_core::call::{
     CallEngine, CallError, CallEvent, CallEvents, CallPath, CallQuality, CallQuiet, CallState,
     CallStats, ChosenDevice, Connected, DeviceKind, DeviceSelection, HeardSpeaker, MeasuredPerson,
     MeasuredStats, MediaPass, MicrophoneState, NoiseFrames, PersonDelay, PersonStats, PersonVolume,
-    Reception, Speaker, VoiceDelays,
+    PersonVolumes, Reception, Speaker, VoiceDelays,
 };
 use yapp_client_core::{
     ClientConfig, ClientError, ClientEvent, ClientHandle, ConnectionState, NoiseFallback,
@@ -101,7 +101,9 @@ struct Placed {
     hung_up: bool,
     /// Times it was asked to bring the microphone back.
     brought_back: u32,
-    /// How loud it was told to play each person, in order.
+    /// How loud it was told to play whom before it heard anyone.
+    people: Vec<(String, PersonVolume)>,
+    /// The same, and each change.
     volumes: Vec<(String, PersonVolume)>,
     events: CallEvents,
 }
@@ -188,6 +190,7 @@ impl CallEngine for FakeEngine {
         &self,
         pass: MediaPass,
         controls: CallControls,
+        people: PersonVolumes,
         devices: DeviceSelection,
         events: CallEvents,
     ) -> BoxFuture<'_, Result<Connected, CallError>> {
@@ -212,6 +215,10 @@ impl CallEngine for FakeEngine {
             if refused {
                 return Err(CallError::Connect("the fake refuses this one".into()));
             }
+            let people = people
+                .into_iter()
+                .map(|(user, volume)| (user.to_string(), volume));
+            let people: Vec<_> = people.collect();
             let mut calls = self.calls.lock().unwrap();
             calls.push(Placed {
                 pass,
@@ -220,7 +227,8 @@ impl CallEngine for FakeEngine {
                 switches: Vec::new(),
                 hung_up: false,
                 brought_back: 0,
-                volumes: Vec::new(),
+                volumes: people.clone(),
+                people,
                 events,
             });
             let call: Box<dyn Call> = Box::new(FakeCall {
@@ -353,6 +361,12 @@ impl FakeEngine {
     }
 
     /// How loud call `i` was told to play each person, in order.
+    /// How loud call `i` was told to play whom before it heard anyone.
+    fn people(&self, i: usize) -> Vec<(String, PersonVolume)> {
+        let calls = self.calls.lock().unwrap();
+        calls.get(i).map(|c| c.people.clone()).unwrap_or_default()
+    }
+
     fn volumes(&self, i: usize) -> Vec<(String, PersonVolume)> {
         let calls = self.calls.lock().unwrap();
         calls.get(i).map(|c| c.volumes.clone()).unwrap_or_default()

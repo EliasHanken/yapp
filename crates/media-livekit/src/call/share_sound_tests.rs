@@ -222,6 +222,7 @@ impl Heard {
             engine,
             pass(&media, channel, &[MediaSource::Microphone]),
             controls(deafened, false),
+            PersonVolumes::new(),
             DeviceSelection::default(),
             events,
         )
@@ -604,6 +605,7 @@ async fn shares_a_drawn_screen(
         engine,
         pass(&heard.media, heard.channel, sources),
         controls(false, false),
+        PersonVolumes::new(),
         DeviceSelection::default(),
         events,
     )
@@ -856,7 +858,8 @@ async fn shares_with_its_sound_on_its_way(heard: &Heard) -> (LiveKitCall, Stalli
     .with_screens(Arc::new(screen.clone()));
     let (events, _) = CallEvents::channel();
     let devices = DeviceSelection::default();
-    let (bo, _) = LiveKitCall::connect(engine, pass, controls(false, false), devices, events)
+    let (controls, people) = (controls(false, false), PersonVolumes::new());
+    let (bo, _) = LiveKitCall::connect(engine, pass, controls, people, devices, events)
         .await
         .unwrap();
     tokio::spawn(bo.share(ShareTarget::Screen(1)));

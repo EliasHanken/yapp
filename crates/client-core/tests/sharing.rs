@@ -26,8 +26,9 @@ use url::Url;
 use yapp_client_core::call::{
     AudioDeviceLists, BoxFuture, Call, CallControls, CallEnd, CallEngine, CallError, CallEvent,
     CallEvents, CallState, CaptureEnd, Connected, DeviceKind, DeviceSelection, MeasuredStats,
-    MediaPass, Picture, PreviewSize, ScreenShare, ShareError, ShareFrame, ShareFrames,
-    SharePicking, ShareSource, ShareStarted, ShareStop, ShareSupport, ShareTarget, ShareVolume,
+    MediaPass, PersonVolumes, Picture, PreviewSize, ScreenShare, ShareError, ShareFrame,
+    ShareFrames, SharePicking, ShareSource, ShareStarted, ShareStop, ShareSupport, ShareTarget,
+    ShareVolume,
 };
 use yapp_client_core::{ClientConfig, ClientEvent, ClientHandle, ConnectionState};
 use yapp_domain::{ChannelId, ChannelKind, ChannelMedium, UserId};
@@ -149,6 +150,7 @@ impl CallEngine for FakeEngine {
         &self,
         _: MediaPass,
         _: CallControls,
+        _: PersonVolumes,
         _: DeviceSelection,
         events: CallEvents,
     ) -> BoxFuture<'_, Result<Connected, CallError>> {

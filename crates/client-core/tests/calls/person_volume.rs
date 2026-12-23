@@ -188,7 +188,8 @@ async fn someone_blocked_before_is_muted_from_a_calls_start(pool: PgPool) {
     let muted = [(env.s.bob.to_string(), PersonVolume::default().muted(true))];
     alice.block(env.s.bob).await.unwrap();
     alice.join_voice(lounge).await.unwrap();
-    assert!(eventually(T, || async { engine.volumes(0) == muted }).await);
+    assert!(state_becomes(&alice, CallState::Connected).await);
+    assert_eq!(engine.people(0), muted, "before anyone is heard");
 
     // Whom you blocked on another device isn't known yet: it's read before the call is.
     alice.leave_voice().await.unwrap();
@@ -197,7 +198,7 @@ async fn someone_blocked_before_is_muted_from_a_calls_start(pool: PgPool) {
     alice.join_voice(lounge).await.unwrap();
     assert!(state_becomes(&alice, CallState::Connected).await);
     assert!(alice.is_blocked(env.s.bob), "known once connected");
-    assert!(eventually(T, || async { engine.volumes(1) == muted }).await);
+    assert_eq!(engine.people(1), muted);
 }
 
 #[sqlx::test(migrations = "../../apps/server/migrations")]

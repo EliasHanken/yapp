@@ -91,7 +91,7 @@ use tokio::sync::watch;
 use tokio::task::JoinHandle;
 use yapp_client_core::call::{
     CallControls, CallEngine, CallEvent, CallEvents, DeviceSelection, MediaPass, NoiseFallback,
-    NoiseSuppression,
+    NoiseSuppression, PersonVolumes,
 };
 use yapp_domain::{ChannelId, UserId};
 use yapp_media_livekit::{Headless, LiveKitEngine, Pace, SAMPLE_RATE, neteq};
@@ -408,6 +408,7 @@ async fn run(rooms: &Rooms, preset: NoiseSuppression, network: &'static str) -> 
         .connect(
             rooms.pass(room),
             controls,
+            PersonVolumes::new(),
             DeviceSelection::default(),
             events,
         )
@@ -632,6 +633,7 @@ async fn join_once(rooms: &Rooms) -> Timeline {
         .connect(
             pass,
             controls,
+            PersonVolumes::new(),
             DeviceSelection::default(),
             CallEvents::channel().0,
         )
