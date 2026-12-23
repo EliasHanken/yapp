@@ -163,4 +163,28 @@ mod tests {
         let shown = cx.update(|_, cx| shell.read(cx).settings_panel().is_some());
         assert!(shown, "their passkeys");
     }
+
+    /// Added while the app was closed, and opened behind another window: it's asked when
+    /// this one comes to the front, not before.
+    #[gpui::test]
+    fn one_from_before_it_opened_is_asked_about_on_coming_to_the_front(cx: &mut TestAppContext) {
+        let (rt, client, _dir) = offline_client();
+        let mut old_address = passkey("Desk", OffsetDateTime::UNIX_EPOCH);
+        old_address.works = false;
+        client.pretend_passkeys(true, Some(vec![old_address]));
+        let handle = rt.handle().clone();
+        let (shell, cx) = cx.add_window_view(|window, cx| {
+            Shell::new(handle, client, false, None, Rc::default(), window, cx)
+        });
+        let asked = |cx: &mut gpui::VisualTestContext| {
+            cx.run_until_parked();
+            cx.update(|window, cx| {
+                let active = window.is_window_active();
+                (active, shell.read(cx).confirming.is_some())
+            })
+        };
+        assert_eq!(asked(cx), (false, false));
+        cx.update(|window, _| window.activate_window());
+        assert_eq!(asked(cx), (true, true));
+    }
 }
