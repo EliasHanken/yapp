@@ -1,7 +1,8 @@
-//! What the image viewer steps through (#147): the images of the messages loaded around
-//! the one you clicked, in the order the list shows them, and how big to draw one in
-//! the window. No drawing here, so it can be tested on its own.
+//! What the image viewer steps through (#147): the images around the one you clicked, in
+//! the order the list shows them (`image_viewer/beyond.rs` finds more of them as you get
+//! near either end), and how big to draw one in the window. No drawing here, so it can be tested on its own.
 
+use yapp_client_core::Toward;
 use yapp_protocol::http::{AttachmentDto, ImageInfo};
 
 use crate::attachments::fit_within;
@@ -18,6 +19,11 @@ pub struct Gallery {
     at: usize,
 }
 
+/// Those of `files` that are images to step to: no stickers.
+fn pictures(files: impl IntoIterator<Item = AttachmentDto>) -> impl Iterator<Item = AttachmentDto> {
+    (files.into_iter()).filter(|f| f.image.is_some() && !f.sticker)
+}
+
 impl Gallery {
     /// The images among `files` (stickers left out), opened at `opened`. `None` when
     /// `opened` isn't among them, as when it's in a list other than `files`'.
@@ -25,10 +31,7 @@ impl Gallery {
         files: impl IntoIterator<Item = AttachmentDto>,
         opened: &AttachmentDto,
     ) -> Option<Gallery> {
-        let images: Vec<AttachmentDto> = files
-            .into_iter()
-            .filter(|f| f.image.is_some() && !f.sticker)
-            .collect();
+        let images: Vec<AttachmentDto> = pictures(files).collect();
         let at = images.iter().position(|f| f.id == opened.id)?;
         Some(Gallery { images, at })
     }
@@ -56,19 +59,31 @@ impl Gallery {
         moved
     }
 
-    /// Whether there's an image before the shown one.
-    pub fn has_previous(&self) -> bool {
-        self.at > 0
+    /// How many images there are `older or newer than the shown one.
+    pub fn left(&self, toward: Toward) -> usize {
+        match toward {
+            Toward::Older => self.at,
+            Toward::Newer => self.images.len() - 1 - self.at,
+        }
     }
 
-    /// Whether there's an image after the shown one.
-    pub fn has_next(&self) -> bool {
-        self.at + 1 < self.images.len()
+    /// Put the images among `files` at the end that is `toward`, in the list's order.
+    pub fn extend(&mut self, toward: Toward, files: impl IntoIterator<Item = AttachmentDto>) {
+        match toward {
+            Toward::Older => {
+                let before = self.images.len();
+                self.images.splice(0..0, pictures(files));
+                self.at += self.images.len() - before;
+            }
+            Toward::Newer => self.images.extend(pictures(files)),
+        }
     }
 
-    /// "3 of 12", or `None` when there's only one image.
-    pub fn position(&self) -> Option<String> {
-        (self.images.len() > 1).then(|| format!("{} of {}", self.at + 1, self.images.len()))
+    /// "3 of 12", or "3 of 12+" while `more` may turn up; `None` for a lone image.
+    pub fn position(&self, more: bool) -> Option<String> {
+        let and_more = if more { "+" } else { "" };
+        (self.images.len() > 1)
+            .then(|| format!("{} of {}{and_more}", self.at + 1, self.images.len()))
     }
 }
 
@@ -128,6 +143,11 @@ mod tests {
         g.images.iter().map(|f| f.name.clone()).collect()
     }
 
+    /// How many images there are before the shown one, and after it.
+    fn ends(g: &Gallery) -> (usize, usize) {
+        (g.left(Toward::Older), g.left(Toward::Newer))
+    }
+
     #[test]
     fn the_viewer_steps_through_images_but_not_files_or_stickers() {
         let (a, b, c) = (image("a.png"), image("b.png"), image("c.png"));
@@ -141,7 +161,7 @@ mod tests {
         let g = Gallery::open(files, &b).expect("b is among the files");
         assert_eq!(names(&g), ["a.png", "b.png", "c.png"]);
         assert_eq!(g.current(), &b, "it opens at the image clicked");
-        assert_eq!(g.position().as_deref(), Some("2 of 3"));
+        assert_eq!(g.position(false).as_deref(), Some("2 of 3"));
     }
 
     #[test]
@@ -150,22 +170,44 @@ mod tests {
         assert_eq!(Gallery::open(vec![image("a.png")], &elsewhere), None);
         let alone = Gallery::single(elsewhere.clone());
         assert_eq!(alone.current(), &elsewhere);
-        assert_eq!(alone.position(), None, "one image needs no \"1 of 1\"");
-        assert!(!alone.has_previous() && !alone.has_next());
+        assert_eq!(alone.position(true), None, "one image needs no \"1 of 1\"");
+        assert!(ends(&alone) == (0, 0));
+    }
+
+    #[test]
+    fn more_images_go_at_either_end_and_the_shown_one_stays() {
+        let (a, b, c, d) = (
+            image("a.png"),
+            image("b.png"),
+            image("c.png"),
+            image("d.png"),
+        );
+        let mut g = Gallery::single(c.clone());
+        g.extend(Toward::Older, vec![a, file("notes.pdf"), b]);
+        assert_eq!(names(&g), ["a.png", "b.png", "c.png"]);
+        assert_eq!(g.current(), &c);
+        assert_eq!(ends(&g), (2, 0));
+        assert_eq!(g.position(true).as_deref(), Some("3 of 3+"));
+
+        g.extend(Toward::Newer, vec![sticker("wave.png"), d]);
+        assert_eq!(names(&g), ["a.png", "b.png", "c.png", "d.png"]);
+        assert_eq!(g.current(), &c);
+        assert_eq!(ends(&g), (2, 1));
+        assert_eq!(g.position(false).as_deref(), Some("3 of 4"));
     }
 
     #[test]
     fn stepping_stops_at_either_end_without_wrapping() {
         let (a, b, c) = (image("a.png"), image("b.png"), image("c.png"));
         let mut g = Gallery::open(vec![a.clone(), b.clone(), c.clone()], &a).expect("opens");
-        assert!(!g.has_previous() && g.has_next());
+        assert!(ends(&g) == (0, 2));
         assert!(!g.step(-1), "nothing before the first");
         assert_eq!(g.current(), &a);
         assert!(g.step(1));
         assert_eq!(g.current(), &b);
         assert!(g.step(5), "a long step lands on the last");
         assert_eq!(g.current(), &c);
-        assert!(g.has_previous() && !g.has_next());
+        assert!(ends(&g) == (2, 0));
         assert!(!g.step(1), "nothing after the last");
         assert!(g.step(-2));
         assert_eq!(g.current(), &a);
