@@ -29,9 +29,9 @@ use url::Url;
 use yapp_client_core::call::{
     AudioDevice, AudioDeviceId, AudioDeviceLists, BoxFuture, Call, CallControls, CallEnd,
     CallEngine, CallError, CallEvent, CallEvents, CallPath, CallQuality, CallQuiet, CallState,
-    CallStats, ChosenDevice, Connected, DeviceKind, DeviceSelection, HeardSpeaker, MeasuredPerson,
-    MeasuredStats, MediaPass, MicrophoneState, NoiseFrames, PersonDelay, PersonStats, PersonVolume,
-    Reception, Speaker, VoiceDelays,
+    CallStats, ChosenDevice, Connected, DeviceConnection, DeviceKind, DeviceSelection,
+    HeardSpeaker, MeasuredPerson, MeasuredStats, MediaPass, MicrophoneState, NoiseFrames,
+    PersonDelay, PersonStats, PersonVolume, Reception, Speaker, VoiceDelays,
 };
 use yapp_client_core::{
     ClientConfig, ClientError, ClientEvent, ClientHandle, ConnectionState, NoiseFallback,
@@ -399,6 +399,7 @@ fn audio_device(id: &str, name: &str, is_default: bool) -> AudioDevice {
         id: AudioDeviceId::new(id),
         name: name.into(),
         is_default,
+        connection: DeviceConnection::Other,
     }
 }
 

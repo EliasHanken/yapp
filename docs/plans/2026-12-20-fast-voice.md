@@ -226,13 +226,15 @@ for clean paths only, and why it's re-checked on each new path.
 What we already know: a headset's microphone in call mode captures at 16 kHz, which
 Strong already detects to fall back to RNNoise (`noise/mod.rs`, test
 `a_16_khz_headset_gets_rnnoise_through_resampling`), and Settings › Voice already shows a
-macOS-only note about call quality (`settings/voice.rs` `BLUETOOTH_NOTE`).
+macOS-only note about call quality. Since 23 December that note comes only while a
+Bluetooth headset is both microphone and speakers, with a button for the computer's own
+microphone (`AudioDevices::dulled_headset`).
 
 Detecting the transport, with what we link:
 
 | OS | How | Status |
 |---|---|---|
-| macOS | CoreAudio's `kAudioDevicePropertyTransportType` (`Bluetooth`, `BluetoothLE`) on the device's `AudioObjectID`, which is the number libwebrtc lists our devices under (`media-livekit/src/devices.rs` docs). `objc2-core-audio` is already in the tree through cpal's `coreaudio-rs` | Read from docs, not tried; needs `unsafe` for the property call, as `capture/mac.rs` already has |
+| macOS | CoreAudio's `kAudioDevicePropertyTransportType` (`Bluetooth`, `BluetoothLE`) on the device's `AudioObjectID`, which is the number libwebrtc lists our devices under (`media-livekit/src/devices.rs` docs). `objc2-core-audio` is already in the tree through cpal's `coreaudio-rs` | Built for the lists (`media-livekit/src/core_audio.rs`); the delay warning isn't |
 | Windows | cpal 0.18 (already a desktop dependency for sounds and the mic test) fills `DeviceDescription::interface_type` with `Bluetooth` for `BTHENUM` endpoints (`host/wasapi/device.rs`). Matching cpal's device to libwebrtc's by endpoint id | Code read; whether cpal's id is the endpoint id is **to verify** |
 | Linux | cpal here builds ALSA only (no `pulseaudio` or `pipewire` feature), so no transport. v1 uses the 16 kHz capture signal for the microphone; Bluetooth speakers alone go undetected | A cpal feature would be a new dependency: ask first |
 
