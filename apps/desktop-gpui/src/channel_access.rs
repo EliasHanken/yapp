@@ -10,8 +10,8 @@ use std::collections::HashMap;
 use std::rc::Rc;
 
 use gpui::{
-    AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable, Global, Subscription,
-    Task, Window,
+    AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable, Global, ScrollHandle,
+    Subscription, Task, Window,
 };
 use yapp_client_core::{ClientError, ClientHandle, role_rules};
 use yapp_domain::{ChannelId, ChannelMedium, ChannelUse, Level, RoleId, UserId, WorkspaceId};
@@ -90,6 +90,8 @@ pub(crate) struct AccessPage {
     moving: Vec<UserId>,
     /// Counts fetches, so an older answer never replaces a newer one.
     reloads: u64,
+    /// How far the cards are scrolled.
+    scroll: ScrollHandle,
     focus: FocusHandle,
     _subs: Vec<Subscription>,
     _tasks: Vec<Task<()>>,
@@ -132,6 +134,7 @@ impl AccessPage {
             saving: false,
             moving: Vec::new(),
             reloads: 0,
+            scroll: ScrollHandle::new(),
             focus: cx.focus_handle(),
             _subs: subs,
             _tasks: Vec::new(),
