@@ -5,7 +5,9 @@ use gpui::{
     Entity, Focusable, KeyUpEvent, Keystroke, Render, TestAppContext, VisualTestContext, Window,
 };
 use yapp_client_core::cache::DeliveryState;
-use yapp_domain::{MessageId, RecoveryBatchId, Role};
+use yapp_client_core::call::YourCamera;
+use yapp_domain::{ChannelMedium, MessageId, Presence, RecoveryBatchId, Role};
+use yapp_protocol::profile::StatusTextDto;
 
 use crate::a11y_tree::{self, A11yNode, A11yTree};
 use crate::codes_step::{CodesStep, CodesStepDone};
@@ -651,4 +653,185 @@ fn every_dialog_can_be_walked_and_left(cx: &mut TestAppContext) {
         }
     }
     assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// Whether the keys are in #general's message box.
+fn is_writing(o: &mut Opened<'_>) -> bool {
+    o.shell(|s, window, cx| s.composer.input.focus_handle(cx).is_focused(window))
+}
+
+/// [`at_home`], online on a server with statuses in words, yours being `text`.
+fn with_a_status<'a>(cx: &'a mut TestAppContext, text: Option<&str>) -> Opened<'a> {
+    let mut o = at_home(cx);
+    o.shell(|s, _, cx| {
+        s.client.pretend_online();
+        s.connection = yapp_client_core::ConnectionState::Online;
+        s.client.pretend_server_has_profile_extras(true);
+        let status = text.map(|text| StatusTextDto {
+            text: text.into(),
+            clear_at: None,
+        });
+        s.client.pretend_my_status(Presence::Online, status);
+        cx.notify();
+    });
+    o
+}
+
+/// Your card, opened from the bar by keyboard.
+fn open_your_card(o: &mut Opened<'_>, bar: &str) {
+    let name = o.shell(|s, _, _| s.client.user().display_name.clone());
+    o.tab_to(&format!("{name}, {bar}. Your profile"));
+    o.press("enter");
+    o.cx.run_until_parked();
+    assert!(o.shell(|s, _, _| s.profile_card.is_open()));
+}
+
+/// Someone's card and yours, as you have no status, have one, write one and choose its icon:
+/// Tab goes round in it and reaches what can be pressed, and Escape goes back a step at a
+/// time, with the keys back where they were in the end.
+#[gpui::test]
+fn every_card_can_be_walked_and_left(cx: &mut TestAppContext) {
+    type Case = (
+        &'static str,
+        Option<&'static str>,
+        fn(&mut Opened<'_>),
+        usize,
+    );
+    let cases: [Case; 5] = [
+        (
+            "someone's",
+            None,
+            |o| {
+                o.shell(|s, window, cx| {
+                    let (by, at) = (crate::profile_card::Opener::Author, Default::default());
+                    s.open_profile_card(person("Mira"), by, at, window, cx)
+                })
+            },
+            1,
+        ),
+        ("yours", None, |o| open_your_card(o, "Online"), 1),
+        (
+            "yours with a status",
+            Some("Painting"),
+            |o| open_your_card(o, "Online, Painting"),
+            1,
+        ),
+        (
+            "yours while you write",
+            Some("Painting"),
+            |o| {
+                open_your_card(o, "Online, Painting");
+                o.tab_to("Painting. Change your status");
+                o.press("enter");
+            },
+            2,
+        ),
+        (
+            "yours with the icons",
+            Some("Painting"),
+            |o| {
+                open_your_card(o, "Online, Painting");
+                o.tab_to("Painting. Change your status");
+                o.press("enter");
+                o.tab_to("Choose an icon");
+                o.press("enter");
+            },
+            3,
+        ),
+    ];
+    let mut wrong = Vec::new();
+    for (name, status, opens, escapes) in cases {
+        let mut o = with_a_status(cx, status);
+        opens(&mut o);
+        o.cx.run_until_parked();
+        let found = wrongs(o.cx).into_iter();
+        wrong.extend(found.map(|what| format!("{name}: {what}")));
+        for left in (0..escapes).rev() {
+            assert!(o.shell(|s, _, _| s.profile_card.is_open()), "{name}");
+            o.cx.simulate_keystrokes("escape");
+            let open = o.shell(|s, _, _| s.profile_card.is_open());
+            assert_eq!(open, left > 0, "{name}, {left} more to go");
+        }
+        let tree = a11y_tree::tree(o.cx);
+        let back = match name {
+            "someone's" => is_writing(&mut o),
+            // On the bar, where you pressed yourself.
+            _ => (focused(&tree).and_then(|n| n.label.as_ref()))
+                .is_some_and(|label| label.ends_with(". Your profile")),
+        };
+        if !back {
+            wrong.push(format!("{name}: the keys aren't back where they were"));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// The icons are one Tab stop. Arrows go along and up and down them, up from the first row
+/// goes back to the words, and Enter takes the one they're on.
+#[gpui::test]
+fn the_icons_are_one_stop_and_walked_by_arrows(cx: &mut TestAppContext) {
+    let mut o = with_a_status(cx, None);
+    open_your_card(&mut o, "Online");
+    o.tab_to("What are you up to?");
+    o.press("enter");
+    o.tab_to("Choose an icon");
+    o.press("enter");
+    let on = |o: &mut Opened<'_>| {
+        let tree = a11y_tree::tree(o.cx);
+        let role = focused(&tree).map(|n| n.role.clone()).unwrap_or_default();
+        let lit = tree
+            .nodes
+            .iter()
+            .find(|n| Some(&n.key) == tree.active.as_ref());
+        (role, lit.and_then(|n| n.label.clone()).unwrap_or_default())
+    };
+    o.cx.simulate_keystrokes("home");
+    let first = on(&mut o);
+    assert_eq!(first.0, "Grid");
+    o.cx.simulate_keystrokes("down");
+    let below = on(&mut o);
+    assert!(below.0 == "Grid" && below != first, "{below:?}");
+    o.cx.simulate_keystrokes("up");
+    assert_eq!(on(&mut o), first);
+    o.cx.simulate_keystrokes("tab");
+    assert_ne!(on(&mut o).0, "Grid", "on past all of them");
+    o.cx.simulate_keystrokes("shift-tab up");
+    let tree = a11y_tree::tree(o.cx);
+    let words = focused(&tree).and_then(|n| n.label.clone());
+    assert_eq!(words.as_deref(), Some("What you're up to"));
+}
+
+/// The bar under the channels, in a call: Tab reaches all that can be pressed on it, each by
+/// its name, and goes on.
+#[gpui::test]
+fn everything_on_your_bar_is_reached_and_left(cx: &mut TestAppContext) {
+    let mut home = workspace("Home", Role::Owner, &["general", "lounge"]);
+    home.channels[1].medium = ChannelMedium::Voice;
+    let lounge = home.channels[1].id;
+    let mut o = open(cx, vec![home], Vec::new());
+    let name = o.shell(|s, window, cx| {
+        s.client.pretend_online();
+        s.connection = yapp_client_core::ConnectionState::Online;
+        let me = s.client.user();
+        let seat = serde_json::json!({ "user_id": me.id, "channel_id": lounge });
+        let seat = serde_json::from_value(seat).expect("a seat");
+        (s.client).pretend_in_call(lounge, vec![seat], YourCamera::Off);
+        s.focus_composer(window, cx);
+        cx.notify();
+        me.display_name.clone()
+    });
+    let you = format!("{name}, Online. Your profile");
+    let passed = round(o.cx);
+    for wanted in ["Mute", "Deafen", "Leave voice", &you, "Settings"] {
+        assert!(
+            passed.iter().any(|name| name == wanted),
+            "{wanted}: {passed:#?}"
+        );
+    }
+    let tree = a11y_tree::tree(o.cx);
+    let call = tree.labelled("In voice: lounge");
+    for button in pressable(&tree, call) {
+        let label = button.label.clone().expect("a name");
+        assert!(passed.contains(&label), "{label}: {passed:#?}");
+    }
 }

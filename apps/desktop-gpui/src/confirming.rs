@@ -28,6 +28,7 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.card_gives_way(window, cx);
         let (ask, theme) = (confirmation.ask.clone(), self.theme);
         let other = confirmation.other.as_ref().map(|(label, _)| *label);
         let dialog = cx.new(|cx| ConfirmDialog::new(ask, theme, cx).or(other));
