@@ -81,3 +81,27 @@ need:
    **core**: hosted extras add to it, they never fork or degrade it.
 5. Nothing closed may be needed to talk, work or play, and no client-side lock is ever
    used to sell something (the client is open, so it would mean nothing anyway).
+
+## Amendment [date of acceptance]: the contributor agreement is in force (founder)
+
+Rule 6, as changed by point 3 above, is now carried out by [CLA.md](../../CLA.md), version 1.
+
+1. **Contributors keep their copyright** and let the project offer their work under any licence,
+   commercial ones included.
+2. **The project promises back** that a contribution it publishes stays available under the
+   licence it came in under. So nobody's contribution can end up only in something closed.
+3. **It covers earlier contributions** of those who agree. Some came in before the agreement
+   existed. Until their authors agree, the project has them only under the licence of the part they
+   went into, and offers those parts under no other licence.
+4. **One comment signs it.** [CLA-SIGNATURES.md](../../CLA-SIGNATURES.md) lists GitHub names,
+   versions, days and links, and nothing private. The one who merges a first pull request checks
+   the list and adds the line.
+5. **The licence goes to the project, not to everyone**, unlike in the Apache text it follows.
+   Otherwise contributed parts could be used without the AGPL's conditions.
+
+**Not chosen:** taking over the copyright (more than we need, and more than people should give);
+the DCO (doesn't allow other licences); a bot that checks signatures.
+
+**Revisit** when checking by hand is forgotten once, or when more than a few new people contribute
+each month. A bot such as CLA Assistant then asks by itself and blocks the merge until someone has
+agreed. It is an outside service that keeps the signatures in its own database.

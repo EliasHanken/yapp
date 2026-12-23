@@ -23,3 +23,4 @@ section when nothing visible changed. -->
 - [ ] Docs, ADRs or plans updated where this changes them; a line in `whats-new/` if people will
       notice it; its line in `docs/roadmap.md` moved if it was under Now
 - [ ] No secrets, tokens or personal data in code, logs or fixtures
+- [ ] My first pull request here: I agreed to [CLA.md](https://github.com/EliasHanken/yapp/blob/main/CLA.md#how-to-agree) in a comment below
