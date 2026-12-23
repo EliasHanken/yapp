@@ -38,6 +38,7 @@ use crate::share::watch::{Watchers, always_heard, ask_again, hear_everyone};
 use crate::stats::{self, Totals};
 use crate::{Audio, LiveKitEngine};
 
+mod fresh_start;
 mod leaving;
 mod microphone;
 
@@ -808,6 +809,8 @@ fn without(message: &str, secret: &str) -> String {
     message.replace(secret, "<redacted>")
 }
 
+#[cfg(test)]
+mod fresh_start_tests;
 #[cfg(test)]
 mod microphone_tests;
 #[cfg(test)]

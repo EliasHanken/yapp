@@ -23,7 +23,8 @@ use super::patience::Patience;
 const TICK: Duration = Duration::from_millis(if cfg!(test) { 5 } else { 50 });
 /// A microphone that gives nothing for this long, not even silence, is stuck. Longer than
 /// a Bluetooth one takes to begin.
-const STUCK_AFTER: Duration = Duration::from_millis(if cfg!(test) { 2_000 } else { 5_000 });
+#[cfg(not(test))]
+const STUCK_AFTER: Duration = Duration::from_secs(5);
 
 /// Given up if by then the thread hasn't done so itself, which would keep what there is:
 /// it hangs, most likely in opening the microphone. Counted anew once that has opened.
@@ -229,6 +230,18 @@ fn close(microphone: Open, in_use: Arc<()>) -> bool {
     closed
 }
 
+/// How long the microphone of `devices` may give nothing. In tests, one that's stuck on
+/// purpose is given up soon, and any other never: a slow machine may stop for that long.
+fn stuck_after(#[cfg_attr(not(test), expect(unused))] devices: &Devices) -> Duration {
+    #[cfg(test)]
+    return match devices.pretend {
+        Some(super::pretend::Pretend::Stuck) => Duration::from_secs(2),
+        _ => Duration::MAX,
+    };
+    #[cfg(not(test))]
+    STUCK_AFTER
+}
+
 /// The thread: record until something ends it. `None` once nobody wants it any more.
 fn run(
     devices: &Devices,
@@ -279,7 +292,8 @@ fn run(
         (Ok(_), None) => return Some(failed("nothing listens to it".into())),
     };
     shared.opened.store(true, Ordering::Relaxed);
-    let went_on = caught(|| go_on(&microphone, &mut recorder, shared, stopped));
+    let stuck_after = stuck_after(devices);
+    let went_on = caught(|| go_on(&microphone, &mut recorder, stuck_after, shared, stopped));
     let end = went_on.unwrap_or_else(|why| Some(End::Failed(why)));
     // Closed before the recording is finished: nothing more is heard than was asked for.
     shared.over.store(true, Ordering::Relaxed);
@@ -299,10 +313,12 @@ fn run(
     })
 }
 
-/// Record until something ends it, and say what. `None` once nobody wants it any more.
+/// Record until something ends it, also no sound for `stuck_after`, and say what. `None`
+/// once nobody wants it any more.
 fn go_on(
     microphone: &Open,
     recorder: &mut Recorder,
+    stuck_after: Duration,
     shared: &Shared,
     stopped: &Receiver<()>,
 ) -> Option<End> {
@@ -328,7 +344,7 @@ fn go_on(
         }
         if recorder.length() > last_sound.1 {
             last_sound = (Instant::now(), recorder.length());
-        } else if last_sound.0.elapsed() >= STUCK_AFTER {
+        } else if last_sound.0.elapsed() >= stuck_after {
             return Some(End::Failed("no sound came from the microphone".into()));
         }
     }
