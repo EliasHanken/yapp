@@ -10,8 +10,10 @@ use yapp_protocol::roles::{BuiltInRole, RoleDto, StillRoleDto};
 use super::catalog::Category;
 use super::{Open, RolesPage, starting, view};
 use crate::a11y_tree::{self, A11yTree};
+use crate::back_key::GoBack;
 use crate::role_look::tests::{a_member, a_role, built_ins};
 use crate::theme::Theme;
+use crate::ui::keys_to::KeysTo;
 
 mod going_on;
 
@@ -530,7 +532,12 @@ fn the_arrows_go_through_the_roles_and_into_one_and_back(cx: &mut TestAppContext
     let mut page = shown(cx, admin());
     let helper = Open::Role(page.helper);
     let entity = page.page.clone();
-    (page.cx).update(|window, cx| window.focus(&entity.read(cx).focus.clone(), cx));
+    (page.cx).update(|window, cx| {
+        window.focus(&entity.read(cx).focus.clone(), cx);
+        // The way back is the window's around this page, which isn't here.
+        let page = entity.clone();
+        cx.on_action(move |_: &GoBack, cx| page.update(cx, |page, cx| page.go_back(cx)));
+    });
     assert_eq!(page.press("down"), Some(helper), "your own come first");
     assert_eq!(page.press("up"), Some(helper), "and it stops there");
     assert_eq!(page.press("down"), Some(Open::Owner));
@@ -632,7 +639,7 @@ fn a_new_roles_name_has_the_keys_to_type_over(cx: &mut TestAppContext) {
     let helper = page.helper;
     page.update(|p, cx| {
         p.open_a_role(Open::Role(helper), cx);
-        p.keys_to = Some(super::keys::Keys::Name);
+        p.keys_to = Some(KeysTo::place(super::keys::Place::Name));
     });
     page.cx.simulate_input("Host");
     page.cx.run_until_parked();

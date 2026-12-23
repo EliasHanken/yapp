@@ -18,7 +18,7 @@ pub(crate) use page::{RequestsEvent, RequestsPage};
 
 use gpui::{
     App, AppContext as _, Context, Div, Entity, InteractiveElement as _, Role, SharedString,
-    Stateful, StatefulInteractiveElement as _, Subscription, Window,
+    Stateful, StatefulInteractiveElement as _, Window,
 };
 use yapp_domain::{ChannelId, UserId};
 use yapp_protocol::dm_requests::DmRequestDto;
@@ -168,7 +168,6 @@ pub(crate) fn requests_row(
 /// The requests page while it's open, and the shell's ear on it.
 pub(crate) struct OpenRequests {
     pub(crate) page: Entity<RequestsPage>,
-    _sub: Subscription,
 }
 
 impl Shell {
@@ -210,27 +209,43 @@ impl Shell {
         }
         let (rt, client, theme) = (self.rt.clone(), self.client.clone(), self.theme);
         let page = cx.new(|cx| RequestsPage::new(rt, client, theme, cx));
-        let sub = cx.subscribe_in(&page, window, |this, _, event, window, cx| match event {
-            RequestsEvent::Accepted(channel) => this.request_accepted(*channel, window, cx),
-            RequestsEvent::Confirm(confirmation) => this.ask(confirmation.clone(), window, cx),
-            RequestsEvent::Report(subject) => this.open_report(subject.clone(), window, cx),
-            RequestsEvent::ChooseWho => {
-                let who = Found::on(SettingsTab::Privacy, "Who can message me");
-                this.open_setting(who, window, cx)
-            }
-        });
-        // Menus belong to the channel being covered; its thread waits hidden. The
-        // Friends page gives way.
-        self.person_menu.dismiss();
-        self.row_menu = None;
+        // Heard for as long as the page is there, which an answer on its way keeps it when
+        // it's put away.
+        cx.subscribe_in(&page, window, Self::requests_ask).detach();
+        // The channel's thread waits hidden. The Friends page gives way.
+        self.close_menus();
         self.friends = None;
         self.close_activity();
         self.close_caught_up();
         // The keys go to the page, as the Friends page takes them: Tab walks its answers.
         let focus = page.read(cx).focus.clone();
         window.focus(&focus, cx);
-        self.requests = Some(OpenRequests { page, _sub: sub });
+        self.requests = Some(OpenRequests { page });
         cx.notify();
+    }
+
+    /// `page` asks something of the shell, or says what came of an answer.
+    fn requests_ask(
+        &mut self,
+        page: &Entity<RequestsPage>,
+        event: &RequestsEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let here = (self.requests.as_ref()).is_some_and(|open| open.page == *page);
+        match event {
+            RequestsEvent::Accepted(channel) if here => self.request_accepted(*channel, window, cx),
+            RequestsEvent::Failed(why) if !here => self.show_toast(why.clone(), None, cx),
+            // You've gone on since: it's only listed.
+            RequestsEvent::Accepted(_) => self.reload_workspaces(),
+            RequestsEvent::Failed(_) => {}
+            RequestsEvent::Confirm(confirmation) => self.ask(confirmation.clone(), window, cx),
+            RequestsEvent::Report(subject) => self.open_report(subject.clone(), window, cx),
+            RequestsEvent::ChooseWho => {
+                let who = Found::on(SettingsTab::Privacy, "Who can message me");
+                self.open_setting(who, window, cx)
+            }
+        }
     }
 
     /// Read the request `channel` on the requests page, opened for it from elsewhere.

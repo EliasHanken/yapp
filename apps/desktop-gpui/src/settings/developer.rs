@@ -28,6 +28,7 @@ use crate::remote::Remote;
 use crate::running::apps::handover::Handover;
 use crate::running::apps::review::Review;
 use crate::theme::Theme;
+use crate::ui::keys_to::{self, KeysTo};
 
 #[cfg(test)]
 mod tests;
@@ -46,16 +47,9 @@ pub enum DeveloperEvent {
 
 impl EventEmitter<DeveloperEvent> for DeveloperPage {}
 
-/// Where the keys go once the page is drawn anew: what had them went with the old one.
+/// The row in the list of the app whose page was open last, for the keys to go back to.
 #[derive(Clone, Copy)]
-enum Keys {
-    Page,
-    /// The page too, if they were in it: the open app went by itself, and you may be typing
-    /// somewhere else.
-    Stay,
-    /// The app whose page was open last, in the list.
-    Row,
-}
+struct Row;
 
 /// Where on the page an outcome is said: in the card whose control was used, so it's
 /// seen without scrolling back to the top. `Top` is under the app's header (and on the
@@ -115,7 +109,7 @@ pub struct DeveloperPage {
     row: FocusHandle,
     /// The page itself, for the keys.
     focus: FocusHandle,
-    keys_to: Option<Keys>,
+    keys_to: Option<KeysTo<Row>>,
     installations: Remote<Vec<DeveloperInstallationDto>>,
     log: Log,
     /// The workspaces you own or administer, to add the open app to.
@@ -231,7 +225,7 @@ impl DeveloperPage {
                     && !list.iter().any(|a| a.id == open)
                 {
                     this.go_back(cx);
-                    this.keys_to = Some(Keys::Stay);
+                    this.keys_to = Some(KeysTo::page().if_there());
                 }
                 cx.notify();
             });
@@ -257,7 +251,7 @@ impl DeveloperPage {
             self.leave_app_page();
             self.installations = Remote::Loading;
             self.log = Log::new();
-            self.keys_to = Some(Keys::Page);
+            self.keys_to = Some(KeysTo::page());
             cx.emit(DeveloperEvent::Opened);
         }
         self.open = Some(id);
@@ -271,23 +265,25 @@ impl DeveloperPage {
         Some(AppSummary::of(app).name.into())
     }
 
+    /// Whether a secret is on screen that would be lost by leaving: it hasn't been copied.
+    pub(super) fn has_uncopied(&self) -> bool {
+        self.handover.as_ref().is_some_and(|h| !h.is_copied())
+    }
+
     /// Back to the list. The app's secrets, if still on screen, are forgotten.
     pub(super) fn go_back(&mut self, cx: &mut Context<Self>) {
         self.was_open = self.open.take();
-        self.keys_to = Some(Keys::Row);
+        self.keys_to = Some(KeysTo::place(Row));
         self.leave_app_page();
         cx.notify();
     }
 
     /// Give the keys to what should have them by now, if anything.
     fn hand_keys(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let to = match self.keys_to.take() {
-            None => return,
-            Some(Keys::Stay) if !self.focus.contains_focused(window, cx) => return,
-            Some(Keys::Page | Keys::Stay) => &self.focus,
-            Some(Keys::Row) => &self.row,
-        };
-        window.focus(to, cx);
+        if let Some(to) = self.keys_to.take() {
+            let row = self.row.clone();
+            keys_to::hand(to, &self.focus, |Row| Some(row), window, cx);
+        }
     }
 
     /// Settings showed another tab: secrets on screen and a review are forgotten, and
@@ -804,24 +800,28 @@ impl DeveloperPage {
     // ---- the secrets -----------------------------------------------------------------
 
     fn copy_token(&mut self, cx: &mut Context<Self>) {
-        let held = self.handover.as_ref();
-        if let Some((h, token)) = held.and_then(|h| Some((h, h.token()?))) {
-            cx.write_to_clipboard(ClipboardItem::new_string(token.to_owned()));
+        if let Some(h) = &mut self.handover
+            && let Some(token) = h.copy_token()
+        {
+            cx.write_to_clipboard(ClipboardItem::new_string(token));
             self.notice = Some((Said::Workspaces, Ok(format!("{}'s token copied.", h.bot))));
             cx.notify();
         }
     }
 
-    fn copy_webhook_secret(&mut self, cx: &mut Context<Self>) {
-        let secret = self.handover.as_ref().and_then(|h| h.webhook_secret());
+    pub(super) fn copy_webhook_secret(&mut self, cx: &mut Context<Self>) {
+        let secret = self
+            .handover
+            .as_mut()
+            .and_then(Handover::copy_webhook_secret);
         if let Some(secret) = secret {
-            cx.write_to_clipboard(ClipboardItem::new_string(secret.to_owned()));
+            cx.write_to_clipboard(ClipboardItem::new_string(secret));
             self.notice = Some((Said::Secret, Ok("Webhook secret copied.".into())));
             cx.notify();
         }
     }
 
-    fn forget_handover(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn forget_handover(&mut self, cx: &mut Context<Self>) {
         self.handover = None;
         self.notice = None;
         cx.notify();

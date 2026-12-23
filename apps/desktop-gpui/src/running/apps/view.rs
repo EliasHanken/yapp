@@ -382,8 +382,8 @@ pub(crate) fn handover_box<V: 'static>(
     done: fn(&mut V, &mut Context<V>),
 ) -> Stateful<Div> {
     let c = t.colors;
-    let secret = h.webhook_secret().is_some();
-    let token = h.token().is_some();
+    let secret = h.has_webhook_secret();
+    let token = h.has_token();
     let title = match token {
         true => format!("Token for {}", h.bot),
         false => format!("Webhook secret for {}", h.bot),

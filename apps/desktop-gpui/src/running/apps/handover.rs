@@ -10,27 +10,60 @@ use std::fmt;
 pub struct Handover {
     /// The bot it's for, as people see it.
     pub bot: String,
-    token: Option<String>,
-    webhook_secret: Option<String>,
+    token: Option<Secret>,
+    webhook_secret: Option<Secret>,
+}
+
+struct Secret {
+    text: String,
+    copied: bool,
+}
+
+impl Secret {
+    fn new(text: String) -> Self {
+        Secret {
+            text,
+            copied: false,
+        }
+    }
+
+    fn copy(&mut self) -> String {
+        self.copied = true;
+        self.text.clone()
+    }
 }
 
 impl Handover {
     pub fn new(bot: String, token: Option<String>, webhook_secret: Option<String>) -> Self {
         Handover {
             bot,
-            token,
-            webhook_secret,
+            token: token.map(Secret::new),
+            webhook_secret: webhook_secret.map(Secret::new),
         }
     }
 
-    /// For the clipboard only.
-    pub fn token(&self) -> Option<&str> {
-        self.token.as_deref()
+    pub fn has_token(&self) -> bool {
+        self.token.is_some()
     }
 
-    /// For the clipboard only.
-    pub fn webhook_secret(&self) -> Option<&str> {
-        self.webhook_secret.as_deref()
+    pub fn has_webhook_secret(&self) -> bool {
+        self.webhook_secret.is_some()
+    }
+
+    /// The token, for the clipboard only.
+    pub fn copy_token(&mut self) -> Option<String> {
+        self.token.as_mut().map(Secret::copy)
+    }
+
+    /// The webhook secret, for the clipboard only.
+    pub fn copy_webhook_secret(&mut self) -> Option<String> {
+        self.webhook_secret.as_mut().map(Secret::copy)
+    }
+
+    /// Whether all there is to copy has been.
+    pub fn is_copied(&self) -> bool {
+        let mut secrets = self.token.iter().chain(&self.webhook_secret);
+        secrets.all(|s| s.copied)
     }
 }
 
@@ -53,7 +86,7 @@ mod tests {
 
     #[test]
     fn debug_never_shows_the_secrets() {
-        let h = Handover::new(
+        let mut h = Handover::new(
             "Poll".into(),
             Some("yapp_b_secret".into()),
             Some("yapp_whsec_secret".into()),
@@ -61,7 +94,10 @@ mod tests {
         let shown = format!("{h:?}");
         assert!(shown.contains("Poll"));
         assert!(!shown.contains("yapp_b_secret") && !shown.contains("yapp_whsec_secret"));
-        assert_eq!(h.token(), Some("yapp_b_secret"));
-        assert_eq!(h.webhook_secret(), Some("yapp_whsec_secret"));
+        assert_eq!(h.copy_token().as_deref(), Some("yapp_b_secret"));
+        assert!(!h.is_copied(), "one of the two");
+        let secret = h.copy_webhook_secret();
+        assert_eq!(secret.as_deref(), Some("yapp_whsec_secret"));
+        assert!(h.is_copied());
     }
 }

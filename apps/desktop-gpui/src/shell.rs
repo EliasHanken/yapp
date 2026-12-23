@@ -1334,6 +1334,20 @@ impl Shell {
         cx.notify();
     }
 
+    /// Going somewhere else: the menus open belong to what's left or covered.
+    pub(crate) fn close_menus(&mut self) {
+        self.row_menu = None;
+        self.person_menu.dismiss();
+        self.channel_menu.dismiss();
+        for menu in [
+            &mut self.send_menu,
+            &mut self.add_menu,
+            &mut self.format_menu,
+        ] {
+            menu.close();
+        }
+    }
+
     /// Put away what belongs to the channel being left.
     pub(crate) fn leave_place(&mut self, cx: &mut Context<Self>) {
         // An edit belongs to the channel being left.
@@ -1346,9 +1360,8 @@ impl Shell {
         self.pictures.forget();
         self.hovered_row = None;
         self.over_toolbar = None;
-        self.row_menu = None;
         self.kept_unread = None;
-        self.person_menu.dismiss();
+        self.close_menus();
         self.row_cursor = None;
         self.list_error = None;
         self.loading_older = false;
@@ -1516,6 +1529,14 @@ impl Shell {
         self.highlighted = None;
     }
 
+    /// You close the open modal: at once, unless it asks about something first.
+    pub(crate) fn leave_modal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let settings = self.settings_panel();
+        if !settings.is_some_and(|panel| panel.update(cx, |p, cx| p.asks_before_closing(cx))) {
+            self.close_modal(window, cx);
+        }
+    }
+
     pub(crate) fn close_modal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         // The after-crash sheet closed by Escape or a click outside it: Don't send.
         if self.modal_is(ModalKind::CrashReport) {
@@ -1635,7 +1656,7 @@ impl Shell {
 
     pub(crate) fn toggle_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.modal_is(ModalKind::Settings) || self.fixture {
-            return self.close_modal(window, cx);
+            return self.leave_modal(window, cx);
         }
         self.show_settings(window, cx);
     }
@@ -1682,7 +1703,7 @@ impl Shell {
             &panel,
             window,
             |this, _, event: &SettingsEvent, window, cx| match event {
-                SettingsEvent::Dismiss => this.close_modal(window, cx),
+                SettingsEvent::Dismiss => this.leave_modal(window, cx),
                 SettingsEvent::SignOut => this.ask_to_sign_out(window, cx),
                 SettingsEvent::Confirm(confirmation) => this.ask(confirmation.clone(), window, cx),
                 SettingsEvent::RestartToUpdate => {
@@ -3462,7 +3483,7 @@ impl Render for Shell {
                     .occlude()
                     .on_mouse_down(
                         MouseButton::Left,
-                        cx.listener(|this, _, window, cx| this.close_modal(window, cx)),
+                        cx.listener(|this, _, window, cx| this.leave_modal(window, cx)),
                     )
                     .child(
                         div()

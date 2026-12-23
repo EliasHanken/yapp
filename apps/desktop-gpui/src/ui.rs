@@ -32,6 +32,7 @@ pub(crate) mod fitting;
 pub mod focus;
 pub mod icon_button;
 pub mod keycap;
+pub(crate) mod keys_to;
 pub mod load_failed;
 pub mod menu;
 pub mod pill;

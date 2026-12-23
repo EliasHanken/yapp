@@ -77,7 +77,7 @@ fn the_keys_the_mouse_and_its_entry_go_back_too(cx: &mut TestAppContext) {
     // As on a Norwegian Mac, which this may not be.
     (p.cx).update(|_, cx| back_key::bind_to("cmd-ø", KEY_CONTEXT, cx));
     let here = p.cx.update(|_, cx| back_key::here(cx));
-    for keys in ["cmd-[", "ctrl-[", "cmd-ø", &here] {
+    for keys in ["cmd-[", "ctrl-[", "cmd-ø", &here, "left"] {
         p.open_the_first();
         p.cx.simulate_keystrokes(keys);
         assert_eq!(p.inside(), None, "{keys}");

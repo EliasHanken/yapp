@@ -160,9 +160,12 @@ impl Shell {
         cx: &mut Context<Self>,
     ) {
         cx.notify();
-        if let MenuEvent::Chose(PersonAction::Voice(action)) = event
-            && let Some(page) = opens(action)
-        {
+        let page = match event {
+            MenuEvent::Back => Some(Page::Main),
+            MenuEvent::Chose(PersonAction::Voice(action)) => opens(action),
+            _ => None,
+        };
+        if let Some(page) = page {
             self.turn_person_menu(page, window, cx);
             return;
         }
@@ -264,7 +267,7 @@ impl Shell {
             VoiceAction::MuteFor(minutes) => self.mute_for_everyone(user, workspace, minutes, cx),
             VoiceAction::Unmute => self.unmute_for_everyone(user, workspace, cx),
             // They turn the page ([`opens`]).
-            VoiceAction::MoveTo | VoiceAction::Mute | VoiceAction::Back => {}
+            VoiceAction::MoveTo | VoiceAction::Mute => {}
         }
     }
 

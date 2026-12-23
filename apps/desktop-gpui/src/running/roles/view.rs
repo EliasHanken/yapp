@@ -14,7 +14,7 @@ use yapp_protocol::roles::{BuiltInRole, RoleDto};
 
 use super::catalog::{self, Category};
 use super::draft::{self, Draft};
-use super::keys::{self, AllRoles, NextRole, OpenRole, PreviousRole};
+use super::keys::{self, NextRole, OpenRole, PreviousRole};
 use super::worked::{First, Worked, WorkedRole};
 use super::{Doing, Open, RolesPage, categories, preview, starting};
 use crate::avatar::{Paint, colour_name};
@@ -69,7 +69,6 @@ impl Render for RolesPage {
             .on_action(cx.listener(|this, _: &OpenRole, window, cx| {
                 this.open_row_with_keys(window, cx);
             }))
-            .on_action(cx.listener(|this, _: &AllRoles, _, cx| this.go_back(cx)))
             .flex()
             .flex_col()
             .gap(Theme::space(4))

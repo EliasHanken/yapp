@@ -33,6 +33,7 @@ use yapp_domain::{ChannelId, MessageId, WorkspaceId};
 use yapp_protocol::http::MessageDto;
 
 use crate::back_key;
+use crate::escape::topmost;
 use crate::icons::{Icon, icon};
 use crate::search::{Reply, Target};
 use crate::shell::Shell;
@@ -169,9 +170,8 @@ impl Shell {
         if !self.client.server_has_inbox() {
             return;
         }
-        // Menus belong to what's being covered; the other pages give way.
-        self.person_menu.dismiss();
-        self.row_menu = None;
+        // The other pages give way.
+        self.close_menus();
         self.close_requests();
         self.friends = None;
         self.close_caught_up();
@@ -200,10 +200,13 @@ impl Shell {
     }
 
     /// Back to where you opened this from: the list of requests, or Activity, where you
-    /// left it.
+    /// left it. First out of what's open over it.
     pub(crate) fn leave_page(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.window_covered() {
             cx.propagate();
+        } else if let Some(over) = topmost(|l| self.is_open(l, cx)).filter(|l| l.is_over_the_page())
+        {
+            self.close(over, window, cx);
         } else if self.opened_from_the_requests(cx) || !self.activity_aside() {
             self.back_to_requests(cx);
         } else {

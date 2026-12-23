@@ -278,9 +278,8 @@ impl Shell {
             FriendsEvent::DropIn(room) => this.join_voice(*room, cx),
             FriendsEvent::Wave(user) => this.wave_at(*user, cx),
         });
-        // Menus belong to the channel being covered; the requests page gives way.
-        self.person_menu.dismiss();
-        self.row_menu = None;
+        // The requests page gives way.
+        self.close_menus();
         self.close_requests();
         self.close_activity();
         self.close_caught_up();

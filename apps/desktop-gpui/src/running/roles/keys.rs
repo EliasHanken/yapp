@@ -4,8 +4,10 @@
 use gpui::{App, Context, FocusHandle, Focusable as _, KeyBinding, Window, actions};
 
 use super::{Open, RolesPage};
+use crate::back_key::GoBack;
+use crate::ui::keys_to::{self, KeysTo};
 
-actions!(roles_page, [PreviousRole, NextRole, OpenRole, AllRoles]);
+actions!(roles_page, [PreviousRole, NextRole, OpenRole]);
 
 pub(super) const KEY_CONTEXT: &str = "Roles";
 
@@ -15,17 +17,13 @@ pub(in crate::running) fn bind_keys(cx: &mut App) {
         KeyBinding::new("up", PreviousRole, context),
         KeyBinding::new("down", NextRole, context),
         KeyBinding::new("right", OpenRole, context),
-        KeyBinding::new("left", AllRoles, context),
+        KeyBinding::new("left", GoBack, context),
     ]);
 }
 
-/// Where the keys go once the page is drawn anew: what had them went with the old one.
+/// A place on the page for the keys to go to.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum Keys {
-    Page,
-    /// The page too, if they were in it: what was open went by itself, and you may be
-    /// typing somewhere else.
-    Stay,
+pub(super) enum Place {
     /// The button that makes a new role.
     NewRole,
     /// The role's name, to type over.
@@ -95,18 +93,19 @@ impl RolesPage {
 
     /// Give the keys to what should have them by now, if anything.
     pub(super) fn hand_keys(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let to = match self.keys_to.take() {
-            None => return,
-            Some(Keys::Stay) if !self.focus.contains_focused(window, cx) => return,
-            Some(Keys::Page | Keys::Stay) => self.focus.clone(),
-            Some(Keys::NewRole) => self.new_role.clone(),
-            Some(Keys::Name) => {
-                self.name
-                    .update(cx, |name, cx| name.select_everything(window, cx));
-                self.name.focus_handle(cx)
-            }
-            Some(Keys::Row(open)) => self.row(open).unwrap_or(&self.focus).clone(),
+        let Some(to) = self.keys_to.take() else {
+            return;
         };
-        window.focus(&to, cx);
+        if to == KeysTo::place(Place::Name) {
+            self.name
+                .update(cx, |name, cx| name.select_everything(window, cx));
+        }
+        let name = self.name.focus_handle(cx);
+        let find = |place| match place {
+            Place::NewRole => Some(self.new_role.clone()),
+            Place::Name => Some(name),
+            Place::Row(open) => self.row(open).cloned(),
+        };
+        keys_to::hand(to, &self.focus, find, window, cx);
     }
 }

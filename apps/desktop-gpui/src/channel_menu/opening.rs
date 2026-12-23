@@ -129,14 +129,11 @@ impl Shell {
                 self.channel_menu.close(window, cx);
                 return;
             }
+            MenuEvent::Back => return self.turn_channel_menu(Page::Main, window, cx),
             MenuEvent::Chose(action) => action,
         };
         if let Some(page) = opens(action, &facts) {
-            if let Some(open) = self.channel_menu.target_mut() {
-                open.page = page;
-            }
-            self.channel_menu.turned_page(window, cx);
-            return;
+            return self.turn_channel_menu(page, window, cx);
         }
         self.channel_menu.close(window, cx);
         let channel = target.channel;
@@ -167,8 +164,16 @@ impl Shell {
             ChannelAction::MoveTo(section) => self.move_channel_to(channel, section, cx),
             ChannelAction::MoveToNew => self.new_section(Some(channel), window, cx),
             // Pages: handled above.
-            ChannelAction::NotifyAbout | ChannelAction::Move | ChannelAction::Back => {}
+            ChannelAction::NotifyAbout | ChannelAction::Move => {}
         }
+    }
+
+    /// Show `page` of the open menu.
+    fn turn_channel_menu(&mut self, page: Page, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(open) = self.channel_menu.target_mut() {
+            open.page = page;
+        }
+        self.channel_menu.turned_page(window, cx);
     }
 
     /// Mark everything in `channel` read, here and on your other devices.
@@ -258,6 +263,7 @@ impl Shell {
         }
         self.person_menu.settle(window, cx);
         self.settle_workspace_menu(window, cx);
+        self.settle_composer_menus(window, cx);
         self.settle_section_menu(window, cx);
         self.settle_list_keys(window, cx);
     }

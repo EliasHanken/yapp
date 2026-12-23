@@ -147,8 +147,6 @@ pub(crate) enum ChannelAction {
     MoveTo(Option<SectionId>),
     /// To a section still to be named.
     MoveToNew,
-    /// Back to the first page.
-    Back,
 }
 
 /// Where you are with a voice channel's call.
@@ -279,7 +277,6 @@ pub(crate) fn opens(action: ChannelAction, f: &ChannelFacts) -> Option<Page> {
         ChannelAction::Mute if f.timed_mute => Some(Page::MuteFor),
         ChannelAction::NotifyAbout => Some(Page::NotifyAbout),
         ChannelAction::Move => Some(Page::Move),
-        ChannelAction::Back => Some(Page::Main),
         _ => None,
     }
 }
@@ -298,8 +295,7 @@ enum Group {
 fn group(action: ChannelAction) -> Group {
     use ChannelAction::*;
     match action {
-        // Back is no row of a page's own: the menu puts it over all of them.
-        Back | MarkRead | JoinVoice | JoinMuted | LeaveVoice => Group::Open,
+        MarkRead | JoinVoice | JoinMuted | LeaveVoice => Group::Open,
         Mute | MuteFor(_) | Unmute | NotifyAbout | Notify(_) | InvitePeople => Group::Everyday,
         MoveUp | MoveDown => Group::Everyday,
         CopyLink | Edit | KeptOut | Move | MoveTo(_) | MoveToNew => Group::CopyAndSettings,
@@ -332,7 +328,7 @@ pub(crate) fn channel_menu(
     }
     match page {
         Page::Main => menu,
-        _ => menu.back(ChannelAction::Back),
+        _ => menu.back(),
     }
 }
 
@@ -370,7 +366,6 @@ fn item(
         MoveDown => (Icon::Unfold, "Down".into()),
         MoveTo(section) => (Icon::Channel, section_label(section, f)),
         MoveToNew => (Icon::Add, "New section".into()),
-        Back => (Icon::Previous, "Back".into()),
     };
     let item = MenuItem::new(action, label).icon(glyph);
     match action {
@@ -610,7 +605,6 @@ mod tests {
                 Notify(super::Notify::Mentions)
             ]
         );
-        assert_eq!(opens(Back, &f), Some(Page::Main));
     }
 
     #[test]

@@ -408,7 +408,9 @@ impl Shell {
                                 MenuEvent::Chose(action) => {
                                     this.poll_action(action, &row, pane, at, window, cx)
                                 }
-                                MenuEvent::Dismissed => this.focus_composer(window, cx),
+                                MenuEvent::Back | MenuEvent::Dismissed => {
+                                    this.focus_composer(window, cx)
+                                }
                             }
                             cx.notify();
                         },

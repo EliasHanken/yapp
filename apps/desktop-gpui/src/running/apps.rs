@@ -432,18 +432,22 @@ impl AppsPage {
     // ---- the secrets -----------------------------------------------------------------
 
     fn copy_token(&mut self, cx: &mut Context<Self>) {
-        let held = self.handover.as_ref();
-        if let Some((h, token)) = held.and_then(|h| Some((h, h.token()?))) {
-            cx.write_to_clipboard(ClipboardItem::new_string(token.to_owned()));
+        if let Some(h) = &mut self.handover
+            && let Some(token) = h.copy_token()
+        {
+            cx.write_to_clipboard(ClipboardItem::new_string(token));
             self.notice = Some(Ok(format!("{}'s token copied.", h.bot)));
             cx.notify();
         }
     }
 
     fn copy_webhook_secret(&mut self, cx: &mut Context<Self>) {
-        let secret = self.handover.as_ref().and_then(|h| h.webhook_secret());
+        let secret = self
+            .handover
+            .as_mut()
+            .and_then(Handover::copy_webhook_secret);
         if let Some(secret) = secret {
-            cx.write_to_clipboard(ClipboardItem::new_string(secret.to_owned()));
+            cx.write_to_clipboard(ClipboardItem::new_string(secret));
             self.notice = Some(Ok("Webhook secret copied.".into()));
             cx.notify();
         }

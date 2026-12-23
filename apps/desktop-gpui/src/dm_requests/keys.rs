@@ -6,10 +6,14 @@ use gpui::{App, Context, FocusHandle, KeyBinding, Window, actions};
 use yapp_domain::ChannelId;
 
 use super::page::RequestsPage;
+use crate::back_key::GoBack;
+use crate::ui::keys_to::{self, KeysTo};
 
-actions!(requests, [Previous, Next, Open, Leave]);
+actions!(requests, [Previous, Next, Open]);
 
 pub(super) const KEY_CONTEXT: &str = "Requests";
+/// While one is being read.
+pub(super) const WHILE_READING: &str = "Requests ReadingRequest";
 
 pub(crate) fn bind_keys(cx: &mut App) {
     let context = Some(KEY_CONTEXT);
@@ -17,18 +21,16 @@ pub(crate) fn bind_keys(cx: &mut App) {
         KeyBinding::new("up", Previous, context),
         KeyBinding::new("down", Next, context),
         KeyBinding::new("right", Open, context),
-        KeyBinding::new("left", Leave, context),
+        KeyBinding::new("left", GoBack, Some("ReadingRequest")),
     ]);
 }
 
-/// Where the keys go once the page is drawn anew: what had them went with the old one.
+/// A row for the keys to go to.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum Keys {
-    Page,
+pub(super) enum Place {
     Row(ChannelId),
-    /// The row that took this place, once its own is answered, if they were on the page:
-    /// you may be typing somewhere else.
-    After(usize),
+    /// The row that took this place, once its own is answered.
+    At(usize),
 }
 
 impl RequestsPage {
@@ -49,7 +51,9 @@ impl RequestsPage {
         let left = self
             .with_keys(window, cx)
             .filter(|at| gone(self.rows[*at].0));
-        self.keys_to = self.keys_to.or(left.map(Keys::After));
+        self.keys_to = self
+            .keys_to
+            .or(left.map(|at| KeysTo::place(Place::At(at)).if_there()));
         let rows = self.requests.iter().map(|r| {
             let row = self.row(r.id).cloned();
             (
@@ -87,26 +91,32 @@ impl RequestsPage {
 
     /// Give the keys to what should have them by now, if anything.
     pub(super) fn hand_keys(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let row = match self.keys_to.take() {
-            None => return,
-            Some(Keys::After(_)) if !self.focus.contains_focused(window, cx) => return,
-            Some(Keys::Page) => None,
-            Some(Keys::Row(id)) => self.row(id),
-            Some(Keys::After(at)) => {
-                let at = at.min(self.rows.len().saturating_sub(1));
-                self.rows.get(at).map(|(_, row)| row)
+        let Some(to) = self.keys_to.take() else {
+            return;
+        };
+        let find = |place| match place {
+            Place::Row(id) => self.row(id).cloned(),
+            Place::At(at) => {
+                let row = self.rows.get(at).or(self.rows.last());
+                row.map(|(_, row)| row.clone())
             }
         };
-        window.focus(row.unwrap_or(&self.focus), cx);
+        keys_to::hand(to, &self.focus, find, window, cx);
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
     use gpui::{
         Entity, Focusable as _, Modifiers, MouseButton, NavigationDirection, TestAppContext,
     };
 
+    use yapp_protocol::dm_requests::DmRequestDto;
+
+    use super::super::page::Answer;
     use super::*;
     use crate::a11y_tree;
     use crate::back_key;
@@ -235,6 +245,15 @@ mod tests {
         assert_eq!(has_keys(&mut o), "Channel general");
     }
 
+    /// Whether the requests are put away, and the message box has the keys.
+    fn writing(o: &mut Opened<'_>) -> bool {
+        o.shell(|s, window, cx| {
+            assert!(!s.requests_open());
+            let composer = s.composer(ComposeTarget::Channel).expect("a message box");
+            composer.input.focus_handle(cx).is_focused(window)
+        })
+    }
+
     #[gpui::test]
     fn after_accepting_you_can_write_to_them_at_once(cx: &mut TestAppContext) {
         for elsewhere in [false, true] {
@@ -248,13 +267,100 @@ mod tests {
                 let page = s.requests.as_ref().expect("open").page.clone();
                 page.update(cx, |_, cx| cx.emit(RequestsEvent::Accepted(channel)));
             });
-            let writing = o.shell(|s, window, cx| {
-                assert!(!s.requests_open());
-                let composer = s.composer(ComposeTarget::Channel).expect("a message box");
-                composer.input.focus_handle(cx).is_focused(window)
-            });
-            assert_eq!(writing, !elsewhere);
+            assert_eq!(writing(&mut o), !elsewhere);
         }
+    }
+
+    /// Another request comes in above the one whose Accept has the keys.
+    #[gpui::test]
+    fn enter_answers_the_one_you_were_on(cx: &mut TestAppContext) {
+        let mut o = requests(cx);
+        o.cx.simulate_keystrokes("down tab");
+        assert_eq!(has_keys(&mut o), "Accept");
+        let answered: Rc<RefCell<Vec<ChannelId>>> = Rc::default();
+        let log = answered.clone();
+        o.shell(|s, _, cx| {
+            let page = &s.requests.as_ref().expect("open").page;
+            cx.observe(page, move |_, page, cx| {
+                let on_its_way = page.read(cx).answering;
+                log.borrow_mut().extend(on_its_way.map(|(id, _)| id));
+            })
+            .detach();
+        });
+        let mira = on_page(&mut o, |p, _| {
+            let mira = p.requests[0].clone();
+            let me = mira.members.last().expect("you").clone();
+            p.requests.insert(0, request(&me, &[&person("Per")], "hei"));
+            mira.id
+        });
+        assert_eq!(has_keys(&mut o), "Accept");
+        o.press("enter");
+        assert_eq!(answered.borrow().first(), Some(&mira));
+    }
+
+    /// The three requests, as the server has them; the shell has heard of them.
+    fn listed_by_the_server(o: &mut Opened<'_>) -> Vec<DmRequestDto> {
+        let list = on_page(o, |p, _| std::mem::take(&mut p.requests));
+        o.shell(|s, _, _| s.client.pretend_dm_requests(list.clone()));
+        let n = list.len();
+        assert!(o.until(|s| s.client.dm_requests().len() == n));
+        o.run_jobs();
+        list
+    }
+
+    /// Your answer to `id` goes as it does: the server's new list is heard first, then
+    /// that it's done.
+    fn answered(o: &mut Opened<'_>, id: ChannelId, answer: Answer) {
+        on_page(o, |p, _| p.answering = Some((id, answer)));
+        let mut left = o.shell(|s, _, _| s.client.dm_requests());
+        left.retain(|r| r.id != id);
+        o.shell(|s, _, _| s.client.pretend_dm_requests(left));
+        o.run_jobs();
+        o.shell(|s, _, cx| {
+            let page = s.requests.as_ref().expect("open").page.clone();
+            page.update(cx, |p, cx| p.answered(id, answer, Ok(()), cx));
+        });
+    }
+
+    #[gpui::test]
+    fn the_keys_last_until_the_answer_is_there(cx: &mut TestAppContext) {
+        let mut o = requests(cx);
+        let list = listed_by_the_server(&mut o);
+        // Read, then ignored with its button.
+        o.cx.simulate_keystrokes("down down right");
+        o.tab_to("Ignore");
+        answered(&mut o, list[1].id, Answer::Ignore);
+        assert!(!reading(&mut o));
+        assert!(has_keys(&mut o).starts_with("Request from Ida"));
+        // Ignored in the list.
+        o.cx.simulate_keystrokes("up tab tab");
+        assert_eq!(has_keys(&mut o), "Ignore");
+        answered(&mut o, list[0].id, Answer::Ignore);
+        assert!(has_keys(&mut o).starts_with("Request from Ida"));
+        // Read, then accepted.
+        o.cx.simulate_keystrokes("right");
+        o.tab_to("Accept");
+        answered(&mut o, list[2].id, Answer::Accept);
+        assert!(writing(&mut o));
+    }
+
+    /// An answer that fails once you've gone somewhere else.
+    #[gpui::test]
+    fn a_failed_answer_is_said_wherever_you_are(cx: &mut TestAppContext) {
+        let mut o = requests(cx);
+        o.shell(|s, _, cx| {
+            let page = s.requests.as_ref().expect("open").page.clone();
+            page.update(cx, |p, cx| {
+                let first = p.requests[0].id;
+                p.open(first, true, cx);
+                p.answer(first, Answer::Ignore, cx);
+            });
+            let general = s.workspaces[0].channels[0].id;
+            s.select_channel(general, cx);
+        });
+        assert!(o.until(|s| s.toasts.showing().is_some()), "nothing said");
+        let said = o.shell(|s, _, _| s.toasts.showing().map(|(text, _)| text.to_string()));
+        assert!(said.unwrap().starts_with("Couldn't ignore it: "));
     }
 
     #[gpui::test]

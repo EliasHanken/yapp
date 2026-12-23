@@ -251,7 +251,7 @@ impl Shell {
                     this.close_status_menu(window, cx);
                     this.toggle_settings(window, cx)
                 }
-                MenuEvent::Dismissed => this.close_status_menu(window, cx),
+                MenuEvent::Back | MenuEvent::Dismissed => this.close_status_menu(window, cx),
             },
             &self.theme,
             cx,

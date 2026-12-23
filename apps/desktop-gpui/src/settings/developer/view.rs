@@ -341,7 +341,7 @@ impl DeveloperPage {
                 )
                 .into_any_element(),
         };
-        let token = self.handover.as_ref().filter(|h| h.token().is_some());
+        let token = self.handover.as_ref().filter(|h| h.has_token());
         section(&t, "Workspaces")
             .child(list)
             .child(self.render_add(state, cx))
@@ -608,7 +608,7 @@ impl DeveloperPage {
         let secret = self
             .handover
             .as_ref()
-            .filter(|h| h.token().is_none() && h.webhook_secret().is_some());
+            .filter(|h| !h.has_token() && h.has_webhook_secret());
         let overlap = self
             .overlap
             .filter(|(app, _)| Some(*app) == self.open)

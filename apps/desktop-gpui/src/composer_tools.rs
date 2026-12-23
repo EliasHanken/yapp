@@ -480,7 +480,7 @@ impl Shell {
                 |this: &mut Self| &mut this.add_menu_keys,
                 |this, event, window, cx| match event {
                     MenuEvent::Chose(add) => this.add_chose(add, window, cx),
-                    MenuEvent::Dismissed => this.close_add_menu(window, cx),
+                    MenuEvent::Back | MenuEvent::Dismissed => this.close_add_menu(window, cx),
                 },
                 &t,
                 cx,
@@ -521,7 +521,7 @@ impl Shell {
                 |this: &mut Self| &mut this.format_menu_keys,
                 |this, event, window, cx| match event {
                     MenuEvent::Chose(chosen) => this.format_chose(chosen, window, cx),
-                    MenuEvent::Dismissed => this.close_format_menu(window, cx),
+                    MenuEvent::Back | MenuEvent::Dismissed => this.close_format_menu(window, cx),
                 },
                 &t,
                 cx,

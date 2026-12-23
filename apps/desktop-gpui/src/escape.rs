@@ -91,6 +91,14 @@ impl Layer {
         Layer::TryingOut,
     ];
 
+    /// Whether it's over the page or the messages: going back closes it first.
+    pub(crate) fn is_over_the_page(self) -> bool {
+        Layer::TOP_FIRST
+            .iter()
+            .take_while(|l| **l != Layer::Request)
+            .any(|l| *l == self)
+    }
+
     /// Whether it's something the composer holds (what's being written, or about to
     /// be), which Escape from elsewhere mustn't throw away.
     pub(crate) fn in_composer(self) -> bool {
@@ -176,9 +184,9 @@ impl Shell {
     }
 
     /// Close `layer`.
-    fn close(&mut self, layer: Layer, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn close(&mut self, layer: Layer, window: &mut Window, cx: &mut Context<Self>) {
         match layer {
-            Layer::Panel => self.close_modal(window, cx),
+            Layer::Panel => self.leave_modal(window, cx),
             Layer::ImageViewer => self.close_image_viewer(window, cx),
             Layer::Actions => self.close_actions(window, cx),
             Layer::Carried => self.put_back(window, cx),

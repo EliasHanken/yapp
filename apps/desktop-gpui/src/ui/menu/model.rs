@@ -11,6 +11,11 @@ pub struct MenuModel {
 }
 
 impl MenuModel {
+    /// With the keys on `entry`, if any.
+    pub fn on(entry: Option<usize>) -> Self {
+        MenuModel { highlighted: entry }
+    }
+
     /// The entry the keys (or the pointer) are on.
     pub fn highlighted(&self) -> Option<usize> {
         self.highlighted
@@ -50,11 +55,6 @@ impl MenuModel {
         }
     }
 
-    /// Light entry `index`, or none.
-    pub fn light(&mut self, index: Option<usize>) {
-        self.highlighted = index;
-    }
-
     /// End: the last entry that can be chosen.
     pub fn last(&mut self, choosable: &[bool]) {
         self.highlighted = choosable.iter().rposition(|&c| c);
@@ -71,11 +71,6 @@ impl MenuModel {
     pub fn choose(&self, choosable: &[bool]) -> Option<usize> {
         self.highlighted
             .filter(|&i| choosable.get(i).copied().unwrap_or(false))
-    }
-
-    /// The menu closed: it opens with nothing highlighted next time.
-    pub fn reset(&mut self) {
-        self.highlighted = None;
     }
 }
 
@@ -162,14 +157,6 @@ mod tests {
         m.step(1, &[false, false]);
         assert_eq!(m.highlighted(), None);
         m.step(1, &[]);
-        assert_eq!(m.highlighted(), None);
-    }
-
-    #[test]
-    fn closing_forgets_the_highlight() {
-        let mut m = MenuModel::default();
-        m.step(1, &MENU);
-        m.reset();
         assert_eq!(m.highlighted(), None);
     }
 }

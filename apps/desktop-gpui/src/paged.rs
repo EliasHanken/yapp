@@ -150,11 +150,23 @@ pub(crate) trait Paged: Focusable + Render {
     /// Leave that one for the page it's inside.
     fn leave_inner_page(&mut self, _cx: &mut Context<Self>) {}
 
+    /// Go away from what's on screen, as `go` does: at once, or if something there would be
+    /// lost by it, once you've said so.
+    fn leave(
+        &mut self,
+        cx: &mut Context<Self>,
+        go: impl Fn(&mut Self, &mut Context<Self>) + 'static,
+    ) {
+        go(self, cx);
+    }
+
     /// Back to the page the open one is inside, if it's inside one.
     fn go_back(&mut self, cx: &mut Context<Self>) {
         if self.inner_page(cx).is_some() {
-            self.leave_inner_page(cx);
-            cx.notify();
+            self.leave(cx, |this, cx| {
+                this.leave_inner_page(cx);
+                cx.notify();
+            });
         }
     }
 
@@ -167,22 +179,26 @@ pub(crate) trait Paged: Focusable + Render {
     /// A page picked in the list: nothing is being shown any more. The open one's own entry
     /// leads back from the page inside it.
     fn go_to(&mut self, tab: Self::Tab, cx: &mut Context<Self>) {
-        find::forget(cx);
-        if tab == self.frame().tab {
-            self.go_back(cx);
-        }
-        self.select_tab(tab, cx);
+        self.leave(cx, move |this, cx| {
+            find::forget(cx);
+            if tab == this.frame().tab {
+                this.go_back(cx);
+            }
+            this.select_tab(tab, cx);
+        });
     }
 
     /// Open `found`'s page with it in view, marked for a moment.
     fn show_found(&mut self, found: Found<Self::Tab>, cx: &mut Context<Self>) {
-        self.select_tab(found.tab, cx);
-        // It's on the page itself, not on one left open inside it.
-        self.go_back(cx);
-        self.unfold(found, cx);
-        let colour = self.theme().colors.accent;
-        find::seek(found.name, self.frame().scroll.clone(), colour, cx);
-        cx.notify();
+        self.leave(cx, move |this, cx| {
+            this.select_tab(found.tab, cx);
+            // It's on the page itself, not on one left open inside it.
+            this.go_back(cx);
+            this.unfold(found, cx);
+            let colour = this.theme().colors.accent;
+            find::seek(found.name, this.frame().scroll.clone(), colour, cx);
+            cx.notify();
+        });
     }
 }
 

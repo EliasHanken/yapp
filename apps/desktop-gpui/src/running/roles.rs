@@ -33,6 +33,7 @@ use crate::shell::input_colors;
 use crate::text_input::{Changed, TextInput};
 use crate::theme::Theme;
 use crate::trying_out::Trial;
+use crate::ui::keys_to::KeysTo;
 
 mod catalog;
 mod draft;
@@ -46,7 +47,7 @@ mod worked;
 
 use catalog::Category;
 use draft::{Draft, Edits};
-use keys::Keys;
+use keys::Place;
 use worked::Worked;
 
 /// What's changed in the roles of a workspace and not saved, by account, for this run of the
@@ -137,7 +138,7 @@ pub(crate) struct RolesPage {
     rows: HashMap<Open, FocusHandle>,
     /// The button that makes a new role.
     new_role: FocusHandle,
-    keys_to: Option<Keys>,
+    keys_to: Option<KeysTo<Place>>,
     /// What's under way. Each has an answer of its own, so none waits for another.
     doing: Vec<Doing>,
     /// Counts fetches, so an older answer never replaces a newer one.
@@ -293,7 +294,7 @@ impl RolesPage {
         self.keep_rows(cx);
         if open_is_gone {
             self.show_list(cx);
-            self.keys_to = Some(Keys::Stay);
+            self.keys_to = Some(KeysTo::page().if_there());
             if let Some(name) = open {
                 self.say(None, Ok(format!("{name} was deleted.")));
             }
@@ -348,7 +349,7 @@ impl RolesPage {
             None => HashSet::new(),
         };
         self.show_name(cx);
-        self.keys_to = Some(Keys::Page);
+        self.keys_to = Some(KeysTo::page());
         cx.emit(RolesEvent::Opened);
         cx.notify();
     }
@@ -366,7 +367,7 @@ impl RolesPage {
         match self.open {
             Some(_) => self.close_role(cx),
             None if self.starting => {
-                self.keys_to = Some(Keys::NewRole);
+                self.keys_to = Some(KeysTo::place(Place::NewRole));
                 self.show_list(cx);
             }
             None => {}
@@ -377,7 +378,7 @@ impl RolesPage {
     fn show_starting(&mut self, cx: &mut Context<Self>) {
         self.leave_notice();
         (self.open, self.starting) = (None, true);
-        self.keys_to = Some(Keys::Page);
+        self.keys_to = Some(KeysTo::page());
         cx.emit(RolesEvent::Opened);
         cx.notify();
     }
@@ -385,7 +386,7 @@ impl RolesPage {
     /// Back to the list, on the role that was open.
     fn close_role(&mut self, cx: &mut Context<Self>) {
         if let Some(open) = self.open {
-            self.keys_to = Some(Keys::Row(open));
+            self.keys_to = Some(KeysTo::place(Place::Row(open)));
             self.show_list(cx);
         }
     }
@@ -661,7 +662,7 @@ impl RolesPage {
                 // Unless you went on to something else: it's in the list.
                 if (this.open, this.starting) == from {
                     this.open_a_role(Open::Role(id), cx);
-                    this.keys_to = Some(Keys::Name);
+                    this.keys_to = Some(KeysTo::place(Place::Name));
                 }
                 let said = "Your new role is ready. Name it, and choose what it may do.";
                 this.say(Some(id), Ok(said.into()));

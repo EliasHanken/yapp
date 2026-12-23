@@ -1129,6 +1129,20 @@ impl SettingsPanel {
         cx.notify();
     }
 
+    /// Whether a secret is on screen that hasn't been copied: leaving asks first.
+    fn has_uncopied(&self, cx: &App) -> bool {
+        (self.developer.as_ref()).is_some_and(|page| page.read(cx).has_uncopied())
+    }
+
+    /// Whether closing was put off to ask about that; it closes on yes.
+    pub(crate) fn asks_before_closing(&mut self, cx: &mut Context<Self>) -> bool {
+        let asks = self.has_uncopied(cx);
+        if asks {
+            self.leave(cx, |_, cx| cx.emit(SettingsEvent::Dismiss));
+        }
+        asks
+    }
+
     /// Load `tab`'s page again if its last load failed (#117), from its Try again or on
     /// opening the tab. A page that is loading or loaded is left alone.
     fn retry_if_failed(&mut self, tab: SettingsTab, cx: &mut Context<Self>) {
@@ -1262,6 +1276,23 @@ impl Paged for SettingsPanel {
         }
     }
 
+    fn leave(
+        &mut self,
+        cx: &mut Context<Self>,
+        go: impl Fn(&mut Self, &mut Context<Self>) + 'static,
+    ) {
+        if !self.has_uncopied(cx) {
+            return go(self, cx);
+        }
+        let ask = Confirmation::new(asks::leave_uncopied(), cx, move |this: &mut Self, _, cx| {
+            if let Some(developer) = &this.developer {
+                developer.update(cx, |page, cx| page.forget_handover(cx));
+            }
+            go(this, cx);
+        });
+        cx.emit(SettingsEvent::Confirm(ask.or_stay("Stay")));
+    }
+
     fn unfold(&mut self, found: find::Found, _: &mut Context<Self>) {
         if found.name == find::SENSITIVITY {
             self.voice.show_advanced();
@@ -1389,7 +1420,10 @@ pub(crate) fn local_link_note(link: &str) -> &'static str {
 
 #[cfg(test)]
 mod tests {
-    use gpui::{TestAppContext, VisualTestContext, size};
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    use gpui::{MouseButton, TestAppContext, VisualTestContext, size};
 
     use yapp_protocol::http::ProfileDto;
 
@@ -2102,6 +2136,7 @@ mod tests {
             p.developer = Some(cx.new(|cx| {
                 let mut d = developer::DeveloperPage::new(handle, client, Theme::load(false), cx);
                 developer::show_a_secret(&mut d, cx);
+                d.copy_webhook_secret(cx);
                 d
             }));
             p.select_tab(SettingsTab::Developer, cx);
@@ -2120,6 +2155,113 @@ mod tests {
         view.update(cx, |p, cx| p.select_tab(SettingsTab::Profile, cx));
         cx.run_until_parked();
         assert!(cx.debug_bounds("settings-back").is_none());
+    }
+
+    /// Settings on the page of your app Dice, with a new secret of its on screen.
+    fn show_a_secret(panel: &mut SettingsPanel, cx: &mut Context<SettingsPanel>) {
+        let (rt, client) = (panel.rt.clone(), panel.client.clone());
+        panel.developer = Some(cx.new(|cx| {
+            let mut d = developer::DeveloperPage::new(rt, client, Theme::load(false), cx);
+            developer::show_a_secret(&mut d, cx);
+            d
+        }));
+        panel.select_tab(SettingsTab::Developer, cx);
+        cx.notify();
+    }
+
+    #[gpui::test]
+    fn leaving_a_secret_you_havent_copied_asks_once(cx: &mut TestAppContext) {
+        type Leave = fn(&Entity<SettingsPanel>, &mut VisualTestContext);
+        let ways: [(&str, Leave); 6] = [
+            ("the header", |_, cx| {
+                let back = cx.debug_bounds("settings-back").expect("the way back");
+                cx.simulate_click(back.center(), Default::default());
+            }),
+            ("the key", |_, cx| cx.simulate_keystrokes("cmd-[")),
+            ("the mouse", |_, cx| {
+                let back = cx.debug_bounds("settings-back").expect("the way back");
+                let button = MouseButton::Navigate(gpui::NavigationDirection::Back);
+                cx.simulate_mouse_down(back.center(), button, Default::default());
+            }),
+            ("its entry in the list", |view, cx| {
+                view.update(cx, |p, cx| p.go_to(SettingsTab::Developer, cx))
+            }),
+            ("another page", |view, cx| {
+                view.update(cx, |p, cx| p.go_to(SettingsTab::Profile, cx))
+            }),
+            ("a setting found", |view, cx| {
+                let who = find::Found::on(SettingsTab::Privacy, "Who can message me");
+                view.update(cx, |p, cx| p.show_found(who, cx))
+            }),
+        ];
+        let (view, cx, _rt, _client) = panel(cx, SettingsTab::Profile);
+        let asked: Rc<RefCell<Vec<crate::confirm::Confirmation>>> = Rc::default();
+        let log = asked.clone();
+        cx.update(|_, cx| {
+            cx.subscribe(&view, move |_, event: &SettingsEvent, _| {
+                if let SettingsEvent::Confirm(question) = event {
+                    log.borrow_mut().push(question.clone());
+                }
+            })
+            .detach();
+        });
+        const COPY: &str = "Copy webhook secret";
+        for (way, leave) in ways {
+            view.update(cx, show_a_secret);
+            cx.run_until_parked();
+            cx.update(|window, cx| window.focus(&view.focus_handle(cx), cx));
+            leave(&view, cx);
+            cx.run_until_parked();
+            assert_eq!(asked.borrow().len(), 1, "{way}");
+            assert!(has_label(cx, COPY), "{way}: still there");
+            let question = asked.borrow_mut().pop().expect("a question");
+            assert_eq!(question.ask.title, "You haven't copied this");
+            assert_eq!(question.ask.detail, "It won't be shown again.");
+            cx.update(|window, cx| (question.on_yes)(window, cx));
+            cx.run_until_parked();
+            assert!(!has_label(cx, COPY), "{way}: left");
+            assert!(asked.borrow().is_empty(), "{way}: once");
+
+            // Copied: nothing to ask.
+            view.update(cx, show_a_secret);
+            view.update(cx, |p, cx| {
+                let page = p.developer.as_ref().expect("made here");
+                page.update(cx, |page, cx| page.copy_webhook_secret(cx));
+            });
+            cx.run_until_parked();
+            cx.update(|window, cx| window.focus(&view.focus_handle(cx), cx));
+            leave(&view, cx);
+            cx.run_until_parked();
+            assert!(asked.borrow().is_empty(), "{way}: copied");
+            assert!(!has_label(cx, COPY), "{way}: left");
+        }
+    }
+
+    #[gpui::test]
+    fn closing_settings_on_a_secret_you_havent_copied_asks_too(cx: &mut TestAppContext) {
+        let mut o = crate::shell_fixture::open(cx, vec![], vec![]);
+        for close in ["escape", "cmd-,"] {
+            o.shell(|s, window, cx| s.toggle_settings(window, cx));
+            o.shell(|s, _, cx| {
+                let panel = s.settings_panel().expect("open");
+                panel.update(cx, show_a_secret);
+            });
+            o.cx.simulate_keystrokes(close);
+            let tree = a11y_tree::tree(o.cx);
+            let asks = tree.one("AlertDialog").label.clone();
+            assert_eq!(asks.as_deref(), Some("You haven't copied this"));
+            assert_eq!(
+                tree.buttons_in("You haven't copied this"),
+                ["Stay", "Leave"]
+            );
+            // Enter stays, as the first button says.
+            o.cx.simulate_keystrokes("enter");
+            assert!(o.shell(|s, _, _| s.settings_panel().is_some() && s.confirming.is_none()));
+            o.cx.simulate_keystrokes(close);
+            o.tab_to("Leave");
+            o.press("enter");
+            assert!(o.shell(|s, _, _| s.settings_panel().is_none()), "{close}");
+        }
     }
 
     #[gpui::test]

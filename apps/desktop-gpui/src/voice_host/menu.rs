@@ -25,11 +25,7 @@ pub enum VoiceAction {
     /// Mute them for this many minutes.
     MuteFor(u32),
     Unmute,
-    /// Back to the menu's first page.
-    Back,
 }
-
-const BACK: PersonAction = PersonAction::Voice(VoiceAction::Back);
 
 /// Which rows the menu shows.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -45,7 +41,6 @@ pub(crate) fn opens(action: VoiceAction) -> Option<Page> {
     match action {
         VoiceAction::MoveTo => Some(Page::MoveTo),
         VoiceAction::Mute => Some(Page::MuteFor),
-        VoiceAction::Back => Some(Page::Main),
         _ => None,
     }
 }
@@ -74,7 +69,6 @@ pub(crate) fn item(action: VoiceAction) -> MenuItem<PersonAction> {
         VoiceAction::Mute => row(Icon::Muted, "Mute for everyone").submenu(),
         VoiceAction::Unmute => row(Icon::Mic, "Unmute for everyone"),
         VoiceAction::Disconnect => row(Icon::LeaveVoice, "Disconnect…").danger(),
-        VoiceAction::Back => row(Icon::Previous, "Back"),
         VoiceAction::Room(_) => row(Icon::Voice, "This room"),
         VoiceAction::MuteFor(minutes) => row(Icon::Pending, mute_length(minutes)),
     }
@@ -91,14 +85,14 @@ pub(crate) fn move_page(name: &str, rooms: Vec<RoomFor>) -> Menu<PersonAction> {
             None => row,
         }
     });
-    rows.fold(menu, Menu::item).back(BACK)
+    rows.fold(menu, Menu::item).back()
 }
 
 /// How long to mute `name` for everyone.
 pub(crate) fn mute_page(name: &str) -> Menu<PersonAction> {
     let menu = Menu::new("person-menu", format!("Mute {name} for everyone"));
     let lengths = VOICE_MUTE_MINUTES.into_iter().map(VoiceAction::MuteFor);
-    lengths.map(item).fold(menu, Menu::item).back(BACK)
+    lengths.map(item).fold(menu, Menu::item).back()
 }
 
 #[cfg(test)]
@@ -144,10 +138,9 @@ mod tests {
     }
 
     #[test]
-    fn move_to_and_the_mute_open_a_page_and_back_returns() {
+    fn move_to_and_the_mute_open_a_page() {
         assert_eq!(opens(VoiceAction::MoveTo), Some(Page::MoveTo));
         assert_eq!(opens(VoiceAction::Mute), Some(Page::MuteFor));
-        assert_eq!(opens(VoiceAction::Back), Some(Page::Main));
         for does in [
             VoiceAction::Room(ChannelId::new()),
             VoiceAction::MuteFor(15),
