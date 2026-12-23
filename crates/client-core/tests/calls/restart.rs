@@ -131,6 +131,31 @@ async fn a_call_goes_on_through_a_restart_without_a_gap(pool: PgPool) {
     n.over().await;
 }
 
+/// The media server restarted too: his call finds its way back there by itself, a little
+/// later than the app finds the server, which can't give him his seat until then.
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn a_call_still_on_its_way_back_is_waited_for(pool: PgPool) {
+    let mut n = night(pool).await;
+    let mut events = n.bob.events();
+    n.stops().await;
+    let in_their_rooms = std::mem::take(&mut *n.media.present.lock().unwrap());
+    n.engine.report(0, CallEvent::Reconnecting);
+    n.starts(Duration::from_secs(60)).await;
+    let online = || async { n.bob.connection() == ConnectionState::Online };
+    assert!(eventually(BACK_ONLINE, online).await);
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    assert_eq!(n.env.hub.voice_channel_of(n.bob.user().id), None);
+    assert_eq!(n.bob.voice_here(), Some(n.lounge), "he isn't out");
+    *n.media.present.lock().unwrap() = in_their_rooms;
+    n.engine.report(0, CallEvent::Reconnected);
+    assert!(n.bob_is_back().await, "{}", n.bob.voice_debug());
+    assert!(n.never_stopped() && n.bob.mic_open());
+    while let Ok(event) = events.try_recv() {
+        assert!(!matches!(event, ClientEvent::CallLostToRestart { .. }));
+    }
+    n.over().await;
+}
+
 #[sqlx::test(migrations = "../../apps/server/migrations")]
 async fn muted_while_the_server_was_away_stays_muted(pool: PgPool) {
     let mut n = night(pool).await;

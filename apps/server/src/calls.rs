@@ -281,8 +281,8 @@ async fn keep(state: &AppState, call: &CallEnded) -> Result<(), AppError> {
 
 /// Take up the calls kept when the server stopped: their people may take their seats back
 /// for a moment ([`voice::restart`]), and one nobody comes back to is recorded as ending
-/// when the server stopped. They're forgotten once recorded, so a crash meanwhile only
-/// has them taken up again.
+/// when the server stopped. They're forgotten once recorded, or once they go on past that moment
+/// ([`forget_kept`]), so a crash meanwhile only has them taken up again.
 pub(crate) async fn take_up(state: &AppState) -> Result<(), AppError> {
     let kept: Vec<(Uuid, Uuid, OffsetDateTime, OffsetDateTime)> =
         sqlx::query_as("SELECT channel_id, caller_id, started_at, stopped_at FROM calls_kept")
@@ -295,6 +295,17 @@ pub(crate) async fn take_up(state: &AppState) -> Result<(), AppError> {
     if state.media.is_none() {
         state.hub.end_unclaimed_calls();
     }
+    Ok(())
+}
+
+/// The calls in `going_on` go on past the moment for coming back: they end when they end,
+/// and no longer when the server stopped, should it crash later.
+pub(crate) async fn forget_kept(state: &AppState, going_on: &[ChannelId]) -> Result<(), AppError> {
+    let going_on: Vec<Uuid> = going_on.iter().map(|c| c.as_uuid()).collect();
+    sqlx::query("DELETE FROM calls_kept WHERE channel_id = ANY($1)")
+        .bind(going_on)
+        .execute(&state.pool)
+        .await?;
     Ok(())
 }
 

@@ -51,6 +51,9 @@ pub(super) struct Seat {
     /// What the person may send here, and the turn it was read in ([`Hub::rights_turn`]);
     /// `None` until first read, just after sitting down.
     rights: Option<(u64, MediaRights)>,
+    /// Taken back after a restart, and not held to what was read since: what the media
+    /// server lets them send, and what their app believes, may be anything.
+    taken_back: bool,
     /// The owning device's latest round trip to the media server, in milliseconds, as it
     /// told us (already clamped), and when it did.
     rtt_ms: Option<(u32, Instant)>,
@@ -92,6 +95,9 @@ pub enum SeatChange {
     Ended,
     /// What its person may send isn't what it was `before` (`None`: it wasn't read yet).
     Rights { before: Option<MediaRights> },
+    /// It was taken back after a restart, and what its person may send is read: what the
+    /// media server lets them send isn't known here.
+    TakenBack,
 }
 
 /// What became of a change of mute or deafen ([`Hub::update_voice`]).
@@ -200,11 +206,11 @@ impl Seats {
         self.by_user.get(&user).map(|s| (s.channel, s.session))
     }
 
-    /// `user`'s seat counts as having had every right, until they're read: what they may
-    /// not do is then something taken away.
-    pub(super) fn had_all_rights(&mut self, user: UserId) {
+    /// `user` took their seat back after a restart: once what they may send is read, the
+    /// media server and their app are told, whatever that is ([`Hub::hold_to`]).
+    pub(super) fn taken_back(&mut self, user: UserId) {
         if let Some(seat) = self.by_user.get_mut(&user) {
-            seat.rights.get_or_insert((0, MediaRights::ALL));
+            seat.taken_back = true;
         }
     }
 
@@ -422,6 +428,7 @@ impl Hub {
                 camera: false,
                 // Joining again where they are: what they may send is as it was.
                 rights: held.filter(|s| s.channel == channel).and_then(|s| s.rights),
+                taken_back: (held.filter(|s| s.channel == channel)).is_some_and(|s| s.taken_back),
                 rtt_ms: None,
                 dropped: None,
             };
@@ -502,6 +509,7 @@ impl Hub {
             }
             let before = seat.state(user);
             seat.rights = Some((turn, rights));
+            let taken_back = std::mem::take(&mut seat.taken_back);
             seat.silence();
             let now = seat.state(user);
             if now != before {
@@ -509,11 +517,13 @@ impl Hub {
             }
             let before = held.map(|(_, rights)| rights);
             // Why they're held back is said from the start; that nothing is, only when
-            // something was.
-            if before.unwrap_or(MediaRights::ALL).reason() != rights.reason() {
+            // something was, or may have been before a restart.
+            if taken_back || before.unwrap_or(MediaRights::ALL).reason() != rights.reason() {
                 out.rights(&inner, user);
             }
-            if before != Some(rights) {
+            if taken_back {
+                out.changed.push((user, channel, SeatChange::TakenBack));
+            } else if before != Some(rights) {
                 let change = SeatChange::Rights { before };
                 out.changed.push((user, channel, change));
             }
@@ -578,6 +588,7 @@ impl Hub {
                 sharing: None,
                 camera: false,
                 rights: Some((to_do.turn, to_do.rights)),
+                taken_back: false,
                 rtt_ms: None,
                 ..held
             };

@@ -209,8 +209,9 @@ pub const VOICE_MESSAGES: &str = "voice_messages.v1";
 /// run, so an app back online sees that it restarted, and with its call still up asks for
 /// its seat again: `PUT /v1/channels/{id}/voice/reclaim` ([`crate::http::ReclaimVoiceRequest`],
 /// answered as a join, without a pass). It gives the seat back only within a moment after
-/// the server's start, to someone the media server has in that room, who may be there;
-/// anything else is not found. It never starts a call or rings anyone. A server without
+/// the server's start, to someone the media server has in that room, who may be there.
+/// Not in that room yet is `503`: the app asks again while its call goes on. Anything else
+/// is not found, for good. It never starts a call or rings anyone. A server without
 /// it sends no `run`, and takes everyone out when it starts; an app without it is
 /// answered as on an unknown route, and is out when it hears it has no seat.
 pub const VOICE_RECLAIM: &str = "voice.reclaim.v1";

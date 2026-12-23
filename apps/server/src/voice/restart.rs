@@ -17,10 +17,13 @@ use tokio::time::Instant;
 use uuid::Uuid;
 use yapp_domain::{ChannelId, SessionId, UserId};
 use yapp_protocol::http::{JoinVoiceResponse, ReclaimVoiceRequest};
+use yapp_protocol::share::MediaSource;
 
 use super::{Room, refused, rights, room_if_readable};
 use crate::app::AppState;
+use crate::auth::LoginLimiter;
 use crate::authz;
+use crate::calls;
 use crate::error::AppError;
 use crate::media::{MediaBackend, Occupant, Present, every_source, sources, take_out, within};
 
@@ -39,13 +42,20 @@ pub struct Restart {
     /// Held to read while a seat is being taken back, so the moment ends before or after
     /// that, never in the middle.
     open: RwLock<bool>,
+    /// How often each person asks: every time, the media server is asked too.
+    asks: LoginLimiter,
 }
+
+/// How often someone may ask for their seat in a minute: several times what an app does
+/// whose connection comes and goes. One refused asks again a moment later.
+const ASKS: usize = 60;
 
 impl Default for Restart {
     fn default() -> Self {
         Restart {
             run: name(),
             open: RwLock::new(true),
+            asks: LoginLimiter::new(ASKS, Duration::from_secs(60)),
         }
     }
 }
@@ -76,9 +86,16 @@ impl Restart {
     }
 }
 
+/// Someone who may be in the room, but isn't in it on the media server: it restarted too
+/// and their app isn't back there yet, or their call is over. Which it is their app
+/// knows; it asks again for as long as its call goes on and the moment lasts.
+const NOT_THERE_YET: AppError = AppError::Unavailable("you aren't in that call's room yet");
+
 /// Give `user` back the seat in `channel` that `session` held when the server stopped, as
-/// muted and deafened as their app says, and sharing what it still shares. `NotFound` for anyone else: the moment is over,
-/// the media server doesn't have them in that room, or they may not be there any more.
+/// muted and deafened as their app says, and sharing what it still shares. `NotFound` for
+/// good: the moment is over, they sit elsewhere now, the call is over, or they may not be
+/// there any more. While the media server doesn't have them in that room,
+/// [`NOT_THERE_YET`].
 pub async fn reclaim(
     state: &AppState,
     user: UserId,
@@ -87,33 +104,48 @@ pub async fn reclaim(
     req: ReclaimVoiceRequest,
 ) -> Result<JoinVoiceResponse, AppError> {
     let _moment = (state.voice_restart.open().await).ok_or(AppError::NotFound)?;
+    (state.voice_restart.asks)
+        .check(&user.to_string())
+        .map_err(|refused| AppError::RateLimited {
+            retry_after_s: refused.0,
+            limit: None,
+        })?;
     let media = state.media.as_ref().ok_or(AppError::NotFound)?;
     let call = match room_if_readable(state, user, channel).await? {
         Some(Room::Voice) => false,
         Some(Room::Conversation) => true,
         Some(Room::None) | None => return Err(AppError::NotFound),
     };
+    let turn = state.hub.rights_turn();
     let mut conn = state.pool.acquire().await?;
     let may = authz::media_rights(&mut conn, user, channel).await?;
     drop(conn);
-    if !may.join {
+    if !may.join || !state.hub.may_reclaim(user, session, channel, call) {
         return Err(AppError::NotFound);
     }
     let who = Occupant::of(user, channel);
     let there = media.in_room(&who.room).await.map_err(AppError::Internal)?;
     if !there.iter().any(|p| p.who == who) {
-        return Err(AppError::NotFound);
+        return Err(NOT_THERE_YET);
     }
-    // Others never see them unmuted, not even until their rights are read again below.
+    // Others never see them unmuted, not even until they're held to their rights below.
     let flags = (req.self_mute || !may.speak, req.self_deaf);
     (state.hub)
         .reclaim_seat(user, session, channel, flags, call)
         .map_err(refused)?;
+    state.hub.hold_to(user, channel, turn, may);
     // As when joining: something may have changed since, before there was a seat to hold
-    // to it. If that can't be told, the seat goes.
-    if let Err(e) = rights::refresh(state, user, channel).await {
-        state.hub.leave_voice_in(user, channel);
-        return Err(e);
+    // to it. If that can't be read just now, they're held to what was, and read again soon
+    // like everyone in a call: ending the seat would end a call that goes on.
+    match rights::refresh(state, user, channel).await {
+        Err(AppError::NotFound) => {
+            state.hub.leave_voice_in(user, channel);
+            return Err(AppError::NotFound);
+        }
+        Err(e) => {
+            tracing::warn!(error = %e, %user, %channel, "reading again what someone back in a call may do failed");
+        }
+        Ok(_) => {}
     }
     if let Some(share) = req.sharing {
         // The same share as before, so with the time it began; as far as they may share.
@@ -146,7 +178,10 @@ pub(crate) async fn moment(state: &AppState, media: &dyn MediaBackend) {
         }
     }
     state.voice_restart.close().await;
-    state.hub.end_unclaimed_calls();
+    let going_on = state.hub.end_unclaimed_calls();
+    if let Err(e) = calls::forget_kept(state, &going_on).await {
+        tracing::warn!(error = %e, "forgetting the calls kept through the restart failed");
+    }
 }
 
 /// Hold those in a room without a seat there to what the database says they may do now:
@@ -174,7 +209,9 @@ async fn hold(state: &AppState, media: &dyn MediaBackend) -> Result<(), AppError
         if state.hub.voice_channel_of(user) == Some(channel) {
             continue;
         }
-        if !rights.join {
+        // A track that isn't what it says nobody may send, and holding them to their
+        // rights wouldn't take it down.
+        if !rights.join || person.sends.contains(&MediaSource::Unknown) {
             take_out(media, &person.who).await;
             continue;
         }

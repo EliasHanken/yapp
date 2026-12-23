@@ -1362,3 +1362,20 @@ mod skipped_frames_tests {
         assert_eq!(skipped.0.len(), SkippedFrames::MAX);
     }
 }
+
+#[cfg(test)]
+mod way_back_tests {
+    use super::*;
+
+    /// The longest wait between two tries in a call, one try that hangs, and time to sign
+    /// in and ask.
+    #[test]
+    fn the_servers_moment_covers_the_slowest_way_back_into_a_call() {
+        let wait = Duration::from_millis(RECONNECT_CAP_IN_CALL_MS);
+        let hangs =
+            crate::ClientConfig::new(url::Url::parse("http://localhost").unwrap(), PathBuf::new())
+                .request_timeout;
+        let moment = yapp_server::voice::restart::MOMENT;
+        assert!(moment >= wait + hangs + Duration::from_secs(5));
+    }
+}

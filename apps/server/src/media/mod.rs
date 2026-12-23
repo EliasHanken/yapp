@@ -387,6 +387,32 @@ async fn follow_seat(
             older.ended(&who);
             Ok(())
         }
+        SeatChange::TakenBack => {
+            let Some(seat) = hub.seat_rights(user, channel) else {
+                return Ok(());
+            };
+            let (may, all) = (sources(seat.rights), every_source());
+            // Their passes from before the restart may say anything.
+            let less = !within(&all, &may);
+            if less {
+                older.hold(&who, &all, OffsetDateTime::now_utc());
+            }
+            // It may hold them to less than this, too, from before or since.
+            let there = match media.in_room(&who.room).await {
+                Ok(present) => present.into_iter().find(|p| p.who == who),
+                Err(e) => {
+                    tracing::warn!(error = %e, room = %who.room, identity = %who.identity, "looking at what someone back in a call may send failed");
+                    None
+                }
+            };
+            let (can, there) = there.map(|p| (p.may_send, p.connection)).unzip();
+            let can = can.flatten().unwrap_or(all);
+            let held = follow_rights(media, &who, &can, seat).await?;
+            if less {
+                older.told(&who, held.or(there));
+            }
+            Ok(())
+        }
         SeatChange::Rights { before } => {
             // What holds now, which may be newer than this change. Without a seat its
             // end follows.

@@ -173,6 +173,21 @@ impl Outbox {
     }
 }
 
+impl Inner {
+    /// Whether `session` may take `user`'s seat in `channel` back ([`Hub::reclaim_seat`]).
+    fn reclaimable(
+        &self,
+        user: UserId,
+        session: SessionId,
+        channel: ChannelId,
+        call: bool,
+    ) -> bool {
+        let here = |at| at == (channel, session);
+        self.seats.holder(user).is_none_or(here)
+            && (!call || self.calls.by_channel.contains_key(&channel))
+    }
+}
+
 impl Hub {
     /// Seat `user` in the conversation `channel`'s call from `session`, leaving any other
     /// voice room: answering it if one is going on, or starting it, if `may_start`
@@ -232,21 +247,26 @@ impl Hub {
         flags: (bool, bool),
         call: bool,
     ) -> Result<(), JoinRefused> {
-        let allow = |inner: &Inner| {
-            let sat_down = inner.seats.holder(user);
-            let gone = sat_down.is_some_and(|at| at != (channel, session));
-            if gone || call && !inner.calls.by_channel.contains_key(&channel) {
-                return Err(JoinRefused::NothingToReclaim);
-            }
-            Ok(())
+        let allow = |inner: &Inner| match inner.reclaimable(user, session, channel, call) {
+            true => Ok(()),
+            false => Err(JoinRefused::NothingToReclaim),
         };
         self.take_seat(user, session, channel, flags, allow, |inner, out| {
-            // Passes from before the restart may say anything: what's read next is held
-            // against all of it ([`Self::hold_to`]).
-            inner.seats.had_all_rights(user);
+            inner.seats.taken_back(user);
             out.came_in(inner, user, session, channel);
         })
         .map(|_| ())
+    }
+
+    /// Whether [`Self::reclaim_seat`] would give them that seat now.
+    pub fn may_reclaim(
+        &self,
+        user: UserId,
+        session: SessionId,
+        channel: ChannelId,
+        call: bool,
+    ) -> bool {
+        self.read().reclaimable(user, session, channel, call)
     }
 
     /// A call from before the server restarted, started by `caller`, and answered: until
@@ -276,10 +296,10 @@ impl Hub {
     }
 
     /// Nobody can take a seat back any more: calls from before the restart that nobody is
-    /// in ended when the server stopped.
-    pub fn end_unclaimed_calls(&self) {
+    /// in ended when the server stopped. Returns where those that go on are.
+    pub fn end_unclaimed_calls(&self) -> Vec<ChannelId> {
         let mut out = Outbox::default();
-        {
+        let going_on = {
             let mut inner = self.write();
             let inner = &mut *inner;
             let empty: Vec<ChannelId> = (inner.calls.by_channel.keys().copied())
@@ -288,8 +308,10 @@ impl Hub {
             for channel in empty {
                 out.end_call(inner, channel, RingEnd::Ended);
             }
-        }
+            inner.calls.by_channel.keys().copied().collect()
+        };
         self.finish_voice(out);
+        going_on
     }
 
     /// Ring those call `id` in `channel` still rings, now that its start stands. Does

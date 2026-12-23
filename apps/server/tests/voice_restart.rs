@@ -15,6 +15,7 @@ mod support;
 mod voice;
 
 use std::sync::Arc;
+use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use media::{ALL, FakeMedia, eventually};
@@ -30,7 +31,6 @@ use yapp_protocol::gateway::ServerFrame;
 use yapp_protocol::http::{CallRecordDto, JoinVoiceResponse, MediaGrantDto, OpenDirectResponse};
 use yapp_protocol::share::{MediaSource, ShareDto, ShareKind};
 use yapp_server::app::{AppState, Config, spawn};
-use yapp_server::voice::restart::MOMENT;
 
 /// Rooms aren't checked against the seats, but for what the restart itself does.
 const NEVER: Duration = Duration::from_secs(3600);
@@ -294,6 +294,130 @@ async fn a_time_out_or_a_mute_holds_through_the_restart(pool: PgPool) {
     assert!(before_long(|| night.bob_may_send(room) != Some(ALL.to_vec())).await);
 }
 
+/// The end of a mute falls into the restart: the media server still holds bob to it, and
+/// his app still says why he's muted. Back in his seat, both hear that he may speak.
+#[sqlx::test(migrations = "./migrations")]
+async fn a_mute_that_ends_around_the_restart_is_over(pool: PgPool) {
+    let night = Night::new(pool).await;
+    let room = night.room("public").await;
+    let _bob = night.sits(&night.bob, room).await;
+    let night = night.restarts(LONG, &[MUTED]).await;
+    let held = |night: &Night| {
+        night
+            .bob_may_send(room)
+            .is_some_and(|m| m.len() < ALL.len())
+    };
+    assert!(before_long(|| held(&night)).await);
+
+    let night = night.restarts(LONG, &["DELETE FROM voice_mutes"]).await;
+    let mut ws = night.c.gateway_with(&night.bob, APP).await;
+    let muted = json!({ "self_mute": true });
+    let back = night.reclaim(&night.bob, room, muted).await;
+    assert_eq!(back.status(), StatusCode::OK);
+    let told = next_matching(&mut ws, "his rights", |f| match f {
+        ServerFrame::VoiceRights {
+            sources, reason, ..
+        } => Some((sources.clone(), *reason)),
+        _ => None,
+    });
+    assert_eq!(told.await, (ALL.to_vec(), None));
+    assert!(eventually(|| !held(&night)).await, "and he's heard");
+    let bob = night.c.s.bob;
+    let state = night.c.srv.state().hub.voice_states(&[room])[0];
+    assert!(state.user_id == bob && state.self_mute, "once he unmutes");
+}
+
+/// The database fails just after bob's rights were read: he's held to them, and keeps his
+/// seat and his call.
+#[sqlx::test(migrations = "./migrations")]
+async fn a_failing_database_ends_no_call_that_comes_back(pool: PgPool) {
+    let night = Night::new(pool).await;
+    let room = night.room("public").await;
+    let _bob = night.sits(&night.bob, room).await;
+    let night = night.restarts(LONG, &[MUTED]).await;
+    let _ws = night.c.gateway_with(&night.bob, APP).await;
+    // Between the two reads the media server is asked who is there.
+    night.media.slow.store(1500, Ordering::SeqCst);
+    let fails = async {
+        assert!(eventually(|| night.media.looked_into(room)).await);
+        sqlx::raw_sql("ALTER TABLE voice_mutes RENAME TO elsewhere")
+            .execute(&night.c.pool)
+            .await
+            .unwrap();
+    };
+    let (back, ()) = tokio::join!(night.reclaim(&night.bob, room, json!({})), fails);
+    assert_eq!(back.status(), StatusCode::OK);
+    let back: JoinVoiceResponse = back.json().await.unwrap();
+    assert!(back.states[0].self_mute, "no louder than was read");
+    assert_eq!(night.seat_of(night.c.s.bob), Some(room));
+    assert!(night.bob_may_send(room).is_some(), "still in the call");
+}
+
+/// The media server restarted too, and bob's app is back there a little later than it's
+/// back here.
+#[sqlx::test(migrations = "./migrations")]
+async fn someone_not_back_in_the_room_yet_may_ask_again(pool: PgPool) {
+    let night = Night::new(pool).await;
+    let room = night.room("public").await;
+    let (_ws, pass) = night.sits(&night.bob, room).await;
+    let night = night.restarts(LONG, &[]).await;
+    night.media.leave(night.c.s.bob, room);
+    let (_ws, back) = night.comes_back(&night.bob, room).await;
+    assert_eq!(back, StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(night.seat_of(night.c.s.bob), None);
+    assert!(night.media.enter(&pass));
+    let back = night.reclaim(&night.bob, room, json!({})).await;
+    assert_eq!(back.status(), StatusCode::OK);
+
+    let night = night.restarts(Duration::ZERO, &[]).await;
+    night.media.leave(night.c.s.bob, room);
+    let over = || async { night.comes_back(&night.bob, room).await.1 };
+    let mut answer = over().await;
+    for _ in 0..50 {
+        if answer == StatusCode::NOT_FOUND {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        answer = over().await;
+    }
+    panic!("the moment is over, and still {answer}");
+}
+
+/// A track that isn't what it says it is: holding bob to his rights doesn't take it down.
+#[sqlx::test(migrations = "./migrations")]
+async fn someone_sending_what_nobody_may_is_taken_out(pool: PgPool) {
+    let night = Night::new(pool).await;
+    let room = night.room("public").await;
+    let _in_it = (
+        night.sits(&night.alice, room).await,
+        night.sits(&night.bob, room).await,
+    );
+    let (alice, bob) = (night.c.s.alice, night.c.s.bob);
+    (night.media).publishes(alice, room, &[MediaSource::Microphone]);
+    (night.media).publishes(bob, room, &[MediaSource::Unknown]);
+    let night = night.restarts(LONG, &[]).await;
+    assert!(before_long(|| night.bob_may_send(room).is_none()).await);
+    assert!(night.media.may_send(alice, room).is_some(), "she stays");
+}
+
+/// Asking over and over is held up: each time, the media server is asked too.
+#[sqlx::test(migrations = "./migrations")]
+async fn asking_without_end_is_limited(pool: PgPool) {
+    let night = Night::new(pool).await;
+    let room = night.room("public").await;
+    let night = night.restarts(LONG, &[]).await;
+    let _ws = night.c.gateway_with(&night.bob, APP).await;
+    let mut answers = Vec::new();
+    for _ in 0..61 {
+        let asked = night.reclaim(&night.bob, room, json!({})).await;
+        answers.push(asked.status());
+    }
+    let (first, last) = answers.split_at(60);
+    // Far more than an app asks within the moment.
+    assert!(first.iter().all(|s| *s == StatusCode::SERVICE_UNAVAILABLE));
+    assert_eq!(last, [StatusCode::TOO_MANY_REQUESTS]);
+}
+
 /// A share that went on comes back as the same one, since when it began, so those watching
 /// it still are; not for someone who may not share any more.
 #[sqlx::test(migrations = "./migrations")]
@@ -349,7 +473,7 @@ async fn only_someone_in_the_room_takes_a_seat_back(pool: PgPool) {
 
     let night = night.restarts(LONG, &[]).await;
     let (_ws, back) = night.comes_back(&night.bob, room).await;
-    assert_eq!(back, StatusCode::NOT_FOUND);
+    assert_eq!(back, StatusCode::SERVICE_UNAVAILABLE, "he isn't there");
     assert_eq!(night.seat_of(night.c.s.bob), None);
     let (_ws, elsewhere) = night.comes_back(&night.alice, night.c.s.a_general).await;
     assert_eq!(elsewhere, StatusCode::NOT_FOUND, "a text channel");
@@ -468,11 +592,39 @@ async fn a_conversations_call_goes_on_as_the_same_call(pool: PgPool) {
     };
     assert!(!record.missed && record.started_at < restarted);
     assert!(record.ended_at >= restarted, "{record:?}");
-    let kept: i64 = sqlx::query_scalar("SELECT count(*) FROM calls_kept")
-        .fetch_one(&night.c.pool)
-        .await
-        .unwrap();
-    assert_eq!(kept, 0);
+    assert_eq!(kept(&night).await, 0);
+}
+
+async fn kept(night: &Night) -> i64 {
+    let count = sqlx::query_scalar("SELECT count(*) FROM calls_kept");
+    count.fetch_one(&night.c.pool).await.unwrap()
+}
+
+/// Past the moment, the call no longer counts as having ended with the restart: a crash
+/// later would otherwise record it with that length.
+#[sqlx::test(migrations = "./migrations")]
+async fn a_call_that_goes_on_is_no_longer_kept(pool: PgPool) {
+    let night = Night::new(pool).await;
+    let dm = conversation(&night).await;
+    let _in_it = (
+        night.sits(&night.alice, dm).await,
+        night.sits(&night.bob, dm).await,
+    );
+    let night = night.restarts(Duration::from_secs(3), &[]).await;
+    assert_eq!(kept(&night).await, 1);
+    let (_ws, back) = night.comes_back(&night.alice, dm).await;
+    assert_eq!(back, StatusCode::OK);
+    let mut left = 1;
+    for _ in 0..100 {
+        left = kept(&night).await;
+        if left == 0 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert_eq!(left, 0);
+    assert!(night.c.srv.state().hub.call_going(dm));
+    assert!(records(&night).await.is_empty(), "it goes on");
 }
 
 #[sqlx::test(migrations = "./migrations")]
@@ -526,12 +678,4 @@ async fn calling_again_after_the_restart_rings(pool: PgPool) {
         !first[0].missed,
         "the one from before is recorded as it was"
     );
-}
-
-/// The app's longest wait between two tries in a call, one try that hangs, and time to
-/// ask: change one with the other (`crates/client-core/src/engine.rs`).
-#[test]
-fn the_moment_covers_an_apps_slowest_way_back() {
-    let (wait, hangs) = (Duration::from_secs(3), Duration::from_secs(10));
-    assert!(MOMENT >= wait + hangs + Duration::from_secs(5));
 }

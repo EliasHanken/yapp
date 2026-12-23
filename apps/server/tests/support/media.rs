@@ -4,7 +4,7 @@
 #![allow(dead_code)]
 
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -37,7 +37,11 @@ struct Rooms {
     passes: HashMap<String, Pass>,
     /// Who is in, by which connection, and what they may publish.
     present: HashMap<Occupant, (Connection, Vec<MediaSource>)>,
+    /// What those who are in publish.
+    sends: HashMap<Occupant, Vec<MediaSource>>,
     asked: Vec<Asked>,
+    /// The rooms it was asked who is in, one by one.
+    looked_into: Vec<String>,
 }
 
 #[derive(Debug, Default)]
@@ -47,6 +51,8 @@ pub struct FakeMedia {
     pub broken: AtomicBool,
     /// It never answers a request.
     pub silent: AtomicBool,
+    /// It takes this many milliseconds to answer one.
+    pub slow: AtomicU64,
 }
 
 impl FakeMedia {
@@ -79,7 +85,17 @@ impl FakeMedia {
 
     /// Someone's app disconnects by itself.
     pub fn leave(&self, user: UserId, channel: ChannelId) {
-        self.rooms().present.remove(&Occupant::of(user, channel));
+        let who = Occupant::of(user, channel);
+        let mut rooms = self.rooms();
+        rooms.present.remove(&who);
+        rooms.sends.remove(&who);
+    }
+
+    /// Someone who is in publishes `sources`. One that isn't what it says it is
+    /// ([`MediaSource::Unknown`]) stays up whatever they may publish.
+    pub fn publishes(&self, user: UserId, channel: ChannelId, sources: &[MediaSource]) {
+        let who = Occupant::of(user, channel);
+        self.rooms().sends.insert(who, sources.to_vec());
     }
 
     /// What `user` may publish in `channel`'s room; `None` while they aren't in it.
@@ -98,6 +114,11 @@ impl FakeMedia {
         self.rooms().asked.iter().filter(about).cloned().collect()
     }
 
+    /// Whether it was asked who is in `channel`'s room, and no other.
+    pub fn looked_into(&self, channel: ChannelId) -> bool {
+        self.rooms().looked_into.contains(&channel.to_string())
+    }
+
     fn rooms(&self) -> std::sync::MutexGuard<'_, Rooms> {
         self.rooms.lock().unwrap()
     }
@@ -106,6 +127,7 @@ impl FakeMedia {
         if self.silent.load(Ordering::SeqCst) {
             std::future::pending::<()>().await;
         }
+        tokio::time::sleep(Duration::from_millis(self.slow.load(Ordering::SeqCst))).await;
         anyhow::ensure!(!self.broken.load(Ordering::SeqCst), "broken");
         Ok(())
     }
@@ -137,9 +159,18 @@ impl MediaBackend for FakeMedia {
                     who: who.clone(),
                     connection: connection.clone(),
                     may_send: Some(may.clone()),
-                    sends: Vec::new(),
+                    sends: rooms.sends.get(who).cloned().unwrap_or_default(),
                 });
             Ok(present.collect())
+        })
+    }
+
+    fn in_room<'a>(&'a self, room: &'a str) -> BoxFuture<'a, anyhow::Result<Vec<Present>>> {
+        self.rooms().looked_into.push(room.to_owned());
+        Box::pin(async move {
+            let mut present = self.occupants().await?;
+            present.retain(|p| p.who.room == room);
+            Ok(present)
         })
     }
 
@@ -153,6 +184,9 @@ impl MediaBackend for FakeMedia {
             let mut rooms = self.rooms();
             let asked = Asked::Restrict(who.clone(), sources.to_vec());
             rooms.asked.push(asked);
+            if let Some(sends) = rooms.sends.get_mut(who) {
+                sends.retain(|s| *s == MediaSource::Unknown || sources.contains(s));
+            }
             Ok(rooms.present.get_mut(who).map(|(connection, may)| {
                 *may = sources.to_vec();
                 connection.clone()
@@ -166,6 +200,7 @@ impl MediaBackend for FakeMedia {
             let mut rooms = self.rooms();
             rooms.asked.push(Asked::Evict(who.clone()));
             rooms.present.remove(who);
+            rooms.sends.remove(who);
             rooms
                 .passes
                 .retain(|_, p| Occupant::of(p.user, p.channel) != *who);

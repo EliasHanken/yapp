@@ -155,11 +155,20 @@ Until now the new server knew of no seats and took everyone out at once.
   may hang for 10 s, and it signs in and asks. Then the usual check of rooms against seats
   begins, and takes out whoever hasn't asked.
 - **Who gets it.** Someone the media server has in that room now, who may join it now, and
-  who sits nowhere else. Everything is read afresh, as on joining. Whoever was disconnected
-  or moved away isn't in the room any more; the server finishes such changes before it
-  stops. During the moment too, every 2 s, people in rooms without a seat are held to what
-  they may do: out if they may not join, without microphone, camera or share if they may
-  not use them. That only ever takes away.
+  who sits nowhere else. Everything is read afresh, as on joining; if the second reading
+  fails they're held to the first, so a database that stumbles ends no call. Whoever was
+  disconnected or moved away isn't in the room any more; the server finishes such changes
+  before it stops. During the moment too, every 2 s, people in rooms without a seat are
+  held to what they may do: out if they may not join or send a track that isn't what it
+  says, without microphone, camera or share if they may not use them. That only ever takes
+  away. Once they have their seat, their app is always told their rights and the media
+  server holds them to exactly those, so a time-out or a mute that ended around the restart
+  is over.
+- **Not there yet.** The media server may have restarted too (both run on one machine), and
+  a call finds its way back to it by itself. Someone who may take a seat but isn't in the
+  room is answered `503`, and their app asks again, for as long as its call goes on and the
+  moment lasts. Every other no is `404` and final. Asking is limited to 60 times a minute
+  per person, several times what an app does.
 - **What a restart keeps.** In the database: time-outs, mutes for everyone, lockdowns,
   bans, membership, private channels, blocks. Lost: seats, whether someone is muted or
   deafened, that they share or have a camera on, rings, rate limits, and which passes still
@@ -175,7 +184,9 @@ Until now the new server knew of no seats and took everyone out at once.
   not share.
 - **Conversations.** A call someone had answered is kept over a graceful stop
   (`calls_kept`) and goes on as the same call, with one record from its real start; nobody
-  is rung again. If nobody asks for a seat, it's recorded as ended when the server stopped.
+  is rung again. Past the moment it's no longer kept, so a crash later doesn't record it
+  with the length it had at the restart. If nobody asks for a seat, it's recorded as ended
+  when the server stopped.
   An unanswered one ends as "Missed call": its rings are gone.
 - **Stopping.** The server now also stops gracefully on SIGTERM, which is what systemd and
   Docker send. Requests are drained first, then seat changes are carried out and calls dealt
