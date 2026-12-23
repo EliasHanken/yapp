@@ -9,7 +9,10 @@
 //! only copied, and dropped on Done, on leaving the app's page, or when Settings closes.
 //! The server checks every step again; what the page offers is only a convenience.
 
-use gpui::{AppContext as _, ClipboardItem, Context, Entity, EventEmitter, Subscription, Task};
+use gpui::{
+    AppContext as _, ClipboardItem, Context, Entity, EventEmitter, FocusHandle, SharedString,
+    Subscription, Task, Window,
+};
 use jiff::tz::TimeZone;
 use time::OffsetDateTime;
 use yapp_client_core::{ClientError, ClientHandle};
@@ -37,11 +40,23 @@ use words::AppSummary;
 pub enum DeveloperEvent {
     /// Ask this before doing it.
     Confirm(Confirmation),
+    /// An app's page opened: it starts at its top.
+    Opened,
 }
 
 impl EventEmitter<DeveloperEvent> for DeveloperPage {}
 
-/// The open app's delivery log, a page at a time.
+/// Where the keys go once the page is drawn anew: what had them went with the old one.
+#[derive(Clone, Copy)]
+enum Keys {
+    Page,
+    /// The page too, if they were in it: the open app went by itself, and you may be typing
+    /// somewhere else.
+    Stay,
+    /// The app whose page was open last, in the list.
+    Row,
+}
+
 /// Where on the page an outcome is said: in the card whose control was used, so it's
 /// seen without scrolling back to the top. `Top` is under the app's header (and on the
 /// list), for the app's own state and for answers that arrive after their page was left.
@@ -53,6 +68,7 @@ enum Said {
     Secret,
 }
 
+/// The open app's delivery log, a page at a time.
 struct Log {
     rows: Remote<Vec<AppLogEntryDto>>,
     /// Where the next older page starts, when there is one.
@@ -94,6 +110,12 @@ pub struct DeveloperPage {
     may_register: Option<bool>,
     /// The app whose page is open.
     open: Option<AppId>,
+    /// The app whose page was open last, and its row in the list.
+    was_open: Option<AppId>,
+    row: FocusHandle,
+    /// The page itself, for the keys.
+    focus: FocusHandle,
+    keys_to: Option<Keys>,
     installations: Remote<Vec<DeveloperInstallationDto>>,
     log: Log,
     /// The workspaces you own or administer, to add the open app to.
@@ -148,6 +170,10 @@ impl DeveloperPage {
             apps: Remote::Loading,
             may_register: None,
             open: None,
+            was_open: None,
+            row: cx.focus_handle().tab_stop(true),
+            focus: cx.focus_handle(),
+            keys_to: None,
             installations: Remote::Loading,
             log: Log::new(),
             workspaces: Vec::new(),
@@ -204,7 +230,8 @@ impl DeveloperPage {
                 if let (Some(open), Remote::Loaded(list)) = (this.open, &this.apps)
                     && !list.iter().any(|a| a.id == open)
                 {
-                    this.close_app(cx);
+                    this.go_back(cx);
+                    this.keys_to = Some(Keys::Stay);
                 }
                 cx.notify();
             });
@@ -230,17 +257,37 @@ impl DeveloperPage {
             self.leave_app_page();
             self.installations = Remote::Loading;
             self.log = Log::new();
+            self.keys_to = Some(Keys::Page);
+            cx.emit(DeveloperEvent::Opened);
         }
         self.open = Some(id);
         self.reload_app(cx);
         cx.notify();
     }
 
+    /// The page inside this one: an app's.
+    pub(super) fn inner_page(&self) -> Option<SharedString> {
+        let app = self.open_app_dto()?;
+        Some(AppSummary::of(app).name.into())
+    }
+
     /// Back to the list. The app's secrets, if still on screen, are forgotten.
-    fn close_app(&mut self, cx: &mut Context<Self>) {
-        self.open = None;
+    pub(super) fn go_back(&mut self, cx: &mut Context<Self>) {
+        self.was_open = self.open.take();
+        self.keys_to = Some(Keys::Row);
         self.leave_app_page();
         cx.notify();
+    }
+
+    /// Give the keys to what should have them by now, if anything.
+    fn hand_keys(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let to = match self.keys_to.take() {
+            None => return,
+            Some(Keys::Stay) if !self.focus.contains_focused(window, cx) => return,
+            Some(Keys::Page | Keys::Stay) => &self.focus,
+            Some(Keys::Row) => &self.row,
+        };
+        window.focus(to, cx);
     }
 
     /// Settings showed another tab: secrets on screen and a review are forgotten, and

@@ -7,6 +7,27 @@ pub fn label(keys: &str) -> String {
     label_for(keys, names_are_mac())
 }
 
+/// `keys` as a screen reader should say them: "Command S", "Control Shift G".
+pub fn spoken(keys: &str) -> String {
+    spoken_for(keys, names_are_mac())
+}
+
+fn spoken_for(keys: &str, mac: bool) -> String {
+    let word = |key: &str| {
+        let mut letters = key.chars();
+        let first = letters.next().map(|c| c.to_uppercase().to_string());
+        first.unwrap_or_default() + letters.as_str()
+    };
+    let words = keys.split('-').map(|key| match (key, mac) {
+        ("mod" | "cmd", true) => "Command".to_owned(),
+        ("mod" | "ctrl", _) => "Control".to_owned(),
+        ("alt", true) => "Option".to_owned(),
+        (".", _) => "Period".to_owned(),
+        (key, _) => word(key),
+    });
+    words.collect::<Vec<_>>().join(" ")
+}
+
 #[cfg(not(test))]
 fn names_are_mac() -> bool {
     cfg!(target_os = "macos")
@@ -121,6 +142,15 @@ mod tests {
         assert_eq!(label_for("enter", false), "Enter");
         assert_eq!(label_for("alt-up", true), "⌥↑");
         assert_eq!(label_for("mod--", false), "Ctrl+-");
+    }
+
+    #[test]
+    fn a_screen_reader_gets_words_and_no_signs() {
+        assert_eq!(spoken_for("mod-s", true), "Command S");
+        assert_eq!(spoken_for("mod-shift-g", false), "Control Shift G");
+        assert_eq!(spoken_for("ctrl-tab", true), "Control Tab");
+        assert_eq!(spoken_for(".", true), "Period");
+        assert_eq!(spoken_for("enter", false), "Enter");
     }
 
     #[test]

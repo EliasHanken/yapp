@@ -93,11 +93,7 @@ impl<'a> Opened<'a> {
         cx: &'a mut TestAppContext,
         list: impl FnOnce(UserId) -> ListWorkspacesResponse,
     ) -> (Self, ListWorkspacesResponse) {
-        cx.update(|cx| {
-            crate::form::bind_keys(cx);
-            crate::text_input::bind_keys(cx);
-            crate::confirm::bind_keys(cx);
-        });
+        cx.update(crate::keys::bind_keys);
         let (rt, client, dir) = offline_client();
         let list = list(client.user_id());
         let handle = rt.handle().clone();

@@ -4,7 +4,8 @@
 //! (Copyright Zed Industries, Inc., Apache-2.0). Changes from the example:
 //! - optional multi-line mode ([`TextInput::multiline`]): text wraps to the width,
 //!   Shift+Enter inserts a line break, Up/Down move between rows, pasted line breaks
-//!   are kept, and the input grows up to a row limit and then scrolls to the cursor;
+//!   are kept, and the input grows up to a row limit and then scrolls: to the cursor as it
+//!   moves, and with the wheel;
 //! - Enter emits [`Submit`], Escape emits [`Cancel`], edits emit [`Changed`], moving the
 //!   caret or selection without editing emits [`CaretMoved`];
 //! - while a list is open over it ([`TextInput::set_list_open`]), ↑ ↓ Home End and Enter
@@ -30,18 +31,19 @@ use std::path::PathBuf;
 use gpui::{
     App, AvailableSpace, Bounds, ClipboardEntry, ClipboardItem, ContentMask, Context, CursorStyle,
     ElementId, ElementInputHandler, Entity, EntityInputHandler, EventEmitter, FocusHandle,
-    Focusable, GlobalElementId, Hsla, Image, KeyBinding, LayoutId, MouseButton, MouseDownEvent,
-    MouseMoveEvent, MouseUpEvent, PaintQuad, Pixels, Point, SharedString, Size, Style, TextRun,
-    UTF16Selection, Window, actions, div, fill, point, prelude::*, px, relative, size,
+    Focusable, GlobalElementId, Hsla, Image, LayoutId, MouseButton, MouseDownEvent, MouseMoveEvent,
+    MouseUpEvent, PaintQuad, Pixels, Point, SharedString, Size, Style, TextRun, UTF16Selection,
+    Window, actions, div, fill, point, prelude::*, px, relative, size,
 };
 use unicode_segmentation::*;
 
 mod a11y;
+mod scrolling;
 
 use crate::text_layout::{
     LaidLine, Layout, MeasureKey, TextMetrics, block_quad, lay_out, runs_for, selection_quads,
 };
-use crate::text_model::{BULLET, Mask, line_for_offset, line_starts, normalize_pasted, reveal};
+use crate::text_model::{BULLET, Mask, line_for_offset, line_starts, normalize_pasted};
 use yapp_client_core::composer::ListKey;
 use yapp_client_core::format::{self, Format};
 
@@ -139,67 +141,6 @@ pub struct InputColors {
     pub selection: Hsla,
 }
 
-pub fn bind_keys(cx: &mut App) {
-    cx.bind_keys([
-        KeyBinding::new("backspace", Backspace, Some("TextInput")),
-        KeyBinding::new("delete", Delete, Some("TextInput")),
-        KeyBinding::new("left", Left, Some("TextInput")),
-        KeyBinding::new("right", Right, Some("TextInput")),
-        KeyBinding::new("shift-left", SelectLeft, Some("TextInput")),
-        KeyBinding::new("shift-right", SelectRight, Some("TextInput")),
-        KeyBinding::new("cmd-a", SelectAll, Some("TextInput")),
-        KeyBinding::new("cmd-v", Paste, Some("TextInput")),
-        KeyBinding::new("cmd-c", Copy, Some("TextInput")),
-        KeyBinding::new("cmd-x", Cut, Some("TextInput")),
-        KeyBinding::new("ctrl-a", SelectAll, Some("TextInput")),
-        KeyBinding::new("ctrl-v", Paste, Some("TextInput")),
-        KeyBinding::new("ctrl-c", Copy, Some("TextInput")),
-        KeyBinding::new("ctrl-x", Cut, Some("TextInput")),
-        KeyBinding::new("home", Home, Some("TextInput")),
-        KeyBinding::new("end", End, Some("TextInput")),
-        KeyBinding::new("enter", Enter, Some("TextInput")),
-        KeyBinding::new("escape", Escape, Some("TextInput")),
-        KeyBinding::new("ctrl-cmd-space", ShowCharacterPalette, Some("TextInput")),
-        // Multi-line only, so single-line inputs inside other contexts (the search overlay
-        // uses Up/Down for its results) keep their parents' bindings.
-        KeyBinding::new("shift-enter", Newline, Some(MULTILINE)),
-        KeyBinding::new("cmd-enter", SendNow, Some(MULTILINE)),
-        KeyBinding::new("ctrl-enter", SendNow, Some(MULTILINE)),
-        KeyBinding::new("up", Up, Some(MULTILINE)),
-        KeyBinding::new("down", Down, Some(MULTILINE)),
-        KeyBinding::new("shift-up", SelectUp, Some(MULTILINE)),
-        KeyBinding::new("shift-down", SelectDown, Some(MULTILINE)),
-        KeyBinding::new("tab", Tab, Some("TextInput && multiline && takes_tab")),
-        KeyBinding::new("shift-tab", BackTab, Some("TextInput && reports_start")),
-    ]);
-    bind_format_keys(cx);
-}
-
-const MULTILINE: &str = "TextInput && multiline";
-
-/// A formatted input with text selected: only then do ⌘B ⌘I ⌘E ⌘K format, so with
-/// nothing selected ⌘K stays search and ⌘I the inspector.
-const FORMATTING: &str = "TextInput && formatting && selected";
-
-/// A formatted input, selection or not: ⌘⇧C, the Code action, also starts a block.
-const CODE_KEY: &str = "TextInput && formatting";
-
-/// The formatting keys, on both modifier keys like the other editing keys.
-fn bind_format_keys(cx: &mut App) {
-    cx.bind_keys([
-        KeyBinding::new("cmd-shift-c", FormatCode, Some(CODE_KEY)),
-        KeyBinding::new("ctrl-shift-c", FormatCode, Some(CODE_KEY)),
-        KeyBinding::new("cmd-b", FormatBold, Some(FORMATTING)),
-        KeyBinding::new("ctrl-b", FormatBold, Some(FORMATTING)),
-        KeyBinding::new("cmd-i", FormatItalic, Some(FORMATTING)),
-        KeyBinding::new("ctrl-i", FormatItalic, Some(FORMATTING)),
-        KeyBinding::new("cmd-e", FormatCode, Some(FORMATTING)),
-        KeyBinding::new("ctrl-e", FormatCode, Some(FORMATTING)),
-        KeyBinding::new("cmd-k", FormatLink, Some(FORMATTING)),
-        KeyBinding::new("ctrl-k", FormatLink, Some(FORMATTING)),
-    ]);
-}
-
 impl EventEmitter<Submit> for TextInput {}
 impl EventEmitter<Navigate> for TextInput {}
 impl EventEmitter<Cancel> for TextInput {}
@@ -226,6 +167,8 @@ pub struct TextInput {
     masked: bool,
     max_rows: usize,
     scroll_y: Pixels,
+    /// `None` to bring the caret into view at the next frame (see `scrolling.rs`).
+    revealed: Option<scrolling::Revealed>,
     /// Pasting images or files emits [`PastedFiles`] instead of inserting text.
     accepts_files: bool,
     /// What assistive technology calls the field; its placeholder when `None`.
@@ -472,6 +415,7 @@ impl TextInput {
     fn move_to(&mut self, offset: usize, window: &Window, cx: &mut Context<Self>) {
         self.selected_range = offset..offset;
         self.selection_reversed = false;
+        self.revealed = None;
         window.notify_text_selection_changed(&self.focus_handle);
         cx.emit(CaretMoved);
         cx.notify()
@@ -520,6 +464,7 @@ impl TextInput {
             self.selection_reversed = !self.selection_reversed;
             self.selected_range = self.selected_range.end..self.selected_range.start;
         }
+        self.revealed = None;
         window.notify_text_selection_changed(&self.focus_handle);
         cx.emit(CaretMoved);
         cx.notify()
@@ -587,6 +532,7 @@ impl TextInput {
         self.last_bounds = None;
         self.is_selecting = false;
         self.scroll_y = px(0.);
+        self.revealed = None;
         window.notify_text_input_changed(&self.focus_handle);
         cx.notify();
     }
@@ -614,6 +560,7 @@ impl TextInput {
             masked: false,
             max_rows: 1,
             scroll_y: px(0.),
+            revealed: None,
             accepts_files: false,
             label: None,
             a11y_runs: Default::default(),
@@ -752,7 +699,7 @@ impl TextInput {
         }
         let (layout, bounds) = (self.last_layout.as_ref()?, self.last_bounds?);
         let at = layout.position_for(self.shown(self.selected_range.start));
-        let y = (at.y - self.scroll_y).max(px(0.));
+        let y = (at.y - self.scroll_y).min(bounds.size.height).max(px(0.));
         Some(point(bounds.left() + at.x, bounds.top() + y))
     }
 
@@ -1248,16 +1195,15 @@ impl Element for TextElement {
             _ => Vec::new(),
         };
 
-        // Keep the cursor in view when the text is taller than the input.
         let cursor_pos = layout.position_for(cursor);
-        let scroll = reveal(
-            f32::from(input.scroll_y),
-            f32::from(cursor_pos.y),
-            f32::from(cursor_pos.y + line_height),
-            f32::from(bounds.size.height),
-        );
-        let scroll = px(scroll.min(f32::from((content_height - bounds.size.height).max(px(0.)))));
-        self.input.update(cx, |input, _| input.scroll_y = scroll);
+        let now = scrolling::Revealed {
+            caret: cursor,
+            text: input.content.clone(),
+            size: bounds.size,
+        };
+        let scroll = self.input.update(cx, |input, _| {
+            input.scroll_to_show(now, cursor_pos.y, line_height, content_height)
+        });
         let origin = point(bounds.left(), bounds.top() - scroll);
 
         let blocks = (block_rows.into_iter())
@@ -1427,6 +1373,7 @@ impl Render for TextInput {
             .on_mouse_up(MouseButton::Left, cx.listener(Self::on_mouse_up))
             .on_mouse_up_out(MouseButton::Left, cx.listener(Self::on_mouse_up))
             .on_mouse_move(cx.listener(Self::on_mouse_move))
+            .on_scroll(cx.listener(Self::on_scroll))
             .on_action(cx.listener(Self::enter))
             .on_action(cx.listener(Self::send_now))
             .on_action(cx.listener(Self::tab))
@@ -1457,7 +1404,9 @@ impl Focusable for TextInput {
 mod tests {
     use super::*;
     use gpui::accesskit::{ActionData, TextPosition, TextSelection};
-    use gpui::{AccessibleAction, ClipboardString, ExternalPaths, ImageFormat, TestAppContext};
+    use gpui::{
+        AccessibleAction, ClipboardString, ExternalPaths, ImageFormat, KeyBinding, TestAppContext,
+    };
 
     struct Field14 {
         input: Entity<TextInput>,
@@ -1555,7 +1504,7 @@ mod tests {
 
     #[gpui::test]
     fn backspace_at_the_start_goes_to_an_owner_that_asks(cx: &mut TestAppContext) {
-        cx.update(bind_keys);
+        cx.update(crate::keys::bind_keys);
         let (input, cx) = show(cx, |cx| {
             TextInput::new("Message", colors(), cx)
                 .multiline(5)
@@ -1657,7 +1606,7 @@ mod tests {
         cx: &mut TestAppContext,
     ) {
         cx.update(|cx| {
-            bind_keys(cx);
+            crate::keys::bind_keys(cx);
             cx.bind_keys([KeyBinding::new("cmd-k", OuterK, Some("Outer"))]);
         });
         let (outer, cx) = cx.add_window_view(|_, cx| Outer {
@@ -1701,11 +1650,11 @@ mod tests {
     }
 
     /// A formatted multi-line input holding `text`, focused, its caret at the end.
-    fn message_input<'a>(
+    pub(super) fn message_input<'a>(
         cx: &'a mut TestAppContext,
         text: &'static str,
     ) -> (Entity<TextInput>, &'a mut gpui::VisualTestContext) {
-        cx.update(bind_keys);
+        cx.update(crate::keys::bind_keys);
         let (input, cx) = show(cx, move |cx| {
             TextInput::new("Message", colors(), cx)
                 .multiline(5)
@@ -1771,7 +1720,7 @@ mod tests {
 
     #[gpui::test]
     fn a_plain_input_doesnt_format(cx: &mut TestAppContext) {
-        cx.update(bind_keys);
+        cx.update(crate::keys::bind_keys);
         let (input, cx) = show(cx, |cx| {
             TextInput::new("Name", colors(), cx).with_text("big")
         });
@@ -1782,7 +1731,7 @@ mod tests {
 
     #[gpui::test]
     fn with_a_list_open_the_arrows_and_enter_are_the_lists(cx: &mut TestAppContext) {
-        cx.update(bind_keys);
+        cx.update(crate::keys::bind_keys);
         let (input, cx) = show(cx, |cx| {
             TextInput::new("Message", colors(), cx)
                 .multiline(5)
@@ -1811,7 +1760,7 @@ mod tests {
 
     #[gpui::test]
     fn up_in_an_empty_input_still_asks_to_edit_the_last_message(cx: &mut TestAppContext) {
-        cx.update(bind_keys);
+        cx.update(crate::keys::bind_keys);
         let (input, cx) = show(cx, |cx| {
             TextInput::new("Message", colors(), cx).multiline(5)
         });

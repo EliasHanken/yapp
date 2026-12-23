@@ -3,13 +3,14 @@
 //! away.
 
 use anyhow::{Result, bail};
-use url::{Host, Url};
+use url::Url;
+use yapp_client_core::server_address::is_this_computer;
 
 /// The MCP endpoint of the server at `server`, if it's one the token may go to.
 pub fn of(server: &Url) -> Result<Url> {
     match server.scheme() {
         "https" => {}
-        "http" if is_loopback(server) => {}
+        "http" if is_this_computer(server) => {}
         "http" => bail!(
             "YAPP_SERVER must be https:// (plain http:// only to this computer, such as \
              http://127.0.0.1:7171): the token would cross the network unencrypted"
@@ -28,14 +29,4 @@ pub fn of(server: &Url) -> Result<Url> {
     }
     let base = server.as_str().trim_end_matches('/');
     Ok(Url::parse(&format!("{base}/v1/mcp"))?)
-}
-
-/// Whether plain HTTP is allowed: only `localhost` and loopback addresses.
-pub fn is_loopback(url: &Url) -> bool {
-    match url.host() {
-        Some(Host::Ipv4(ip)) => ip.is_loopback(),
-        Some(Host::Ipv6(ip)) => ip.is_loopback(),
-        Some(Host::Domain(d)) => d.eq_ignore_ascii_case("localhost"),
-        None => false,
-    }
 }

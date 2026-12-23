@@ -5,7 +5,7 @@
 
 use std::rc::Rc;
 
-use gpui::{Entity, TestAppContext, VisualTestContext};
+use gpui::{Entity, Focusable as _, TestAppContext, VisualTestContext};
 use yapp_domain::ChannelId;
 
 use super::tests::{incoming, lists, person};
@@ -13,9 +13,11 @@ use super::{FriendAction, OFFLINE};
 use crate::a11y_tree;
 use crate::form::testing::{offline_client_with, run_jobs, run_jobs_until};
 use crate::shell::{ModalKind, Shell};
+use crate::status_sentence::Sentence;
 use yapp_client_core::friends::FriendState;
 use yapp_protocol::friends::FriendsResponse;
 use yapp_protocol::http::UserDto;
+use yapp_protocol::profile::StatusTextDto;
 
 struct Opened<'a> {
     shell: Entity<Shell>,
@@ -32,13 +34,7 @@ fn open(cx: &mut TestAppContext) -> Opened<'_> {
 
 /// The shell for an offline client whose cache kept `kept`.
 fn open_kept(cx: &mut TestAppContext, kept: FriendsResponse) -> Opened<'_> {
-    cx.update(|cx| {
-        crate::form::bind_keys(cx);
-        crate::tabbing::bind_keys(cx);
-        crate::text_input::bind_keys(cx);
-        crate::confirm::bind_keys(cx);
-        crate::ui::menu::bind_keys(cx);
-    });
+    cx.update(crate::keys::bind_keys);
     let (rt, client, dir) = offline_client_with(move |cache| async move {
         cache.store_friends(Some(&kept)).await.expect("kept");
     });
@@ -59,6 +55,33 @@ fn open_page(o: &mut Opened<'_>) {
     let shell = o.shell.clone();
     o.cx.update(|window, cx| shell.update(cx, |s, cx| s.open_friends(window, cx)));
     o.cx.run_until_parked();
+}
+
+#[gpui::test]
+fn a_friends_status_says_when_it_ends_in_the_sidebar_and_on_the_page(cx: &mut TestAppContext) {
+    let mut o = open(cx);
+    let now = time::OffsetDateTime::now_utc();
+    let lunch = StatusTextDto {
+        text: "Lunch".into(),
+        clear_at: Some(now + time::Duration::hours(1)),
+    };
+    let line = Sentence::line_of(&lunch, now);
+    assert!(line.starts_with("Lunch until "));
+    let shell = o.shell.clone();
+    o.cx.update(|_, cx| {
+        shell.update(cx, |s, cx| {
+            let friends = &s.friend_lists.friends;
+            let mira = friends.iter().find(|f| f.user.username == "mira");
+            let mira = mira.expect("a friend").user.id;
+            s.client
+                .pretend_shown(mira, yapp_domain::Status::Online, Some(lunch));
+            cx.notify();
+        })
+    });
+    o.cx.run_until_parked();
+    a11y_tree::tree(o.cx).labelled(&format!("Mira, Online, {line}"));
+    open_page(&mut o);
+    a11y_tree::tree(o.cx).labelled(&format!("Mira (@mira), {line}"));
 }
 
 #[gpui::test]
@@ -231,7 +254,7 @@ fn a_friends_card_says_so_and_its_more_menu_offers_remove(cx: &mut TestAppContex
     });
     o.cx.run_until_parked();
     let tree = a11y_tree::tree(o.cx);
-    assert_eq!(tree.labelled("You and Mira are friends").role, "Group");
+    assert_eq!(tree.labelled("You and Mira are friends").role, "Label");
     // More: what the card has no button for, Remove friend among it.
     o.cx.update(|window, cx| shell.update(cx, |s, cx| s.open_card_more(mira, at, window, cx)));
     o.cx.run_until_parked();
@@ -242,6 +265,33 @@ fn a_friends_card_says_so_and_its_more_menu_offers_remove(cx: &mut TestAppContex
         .filter_map(|n| n.label.clone())
         .collect();
     assert!(items.contains(&"Remove friend".to_owned()), "{items:?}");
+}
+
+/// From the card's More menu by keyboard: the question takes the card's place, and the
+/// keys go to the message box, not back to a card that's gone.
+#[gpui::test]
+fn asking_to_remove_a_friend_closes_their_card(cx: &mut TestAppContext) {
+    let mut o = open(cx);
+    let mira = mira(&mut o);
+    let shell = o.shell.clone();
+    o.cx.update(|window, cx| {
+        shell.update(cx, |s, cx| {
+            s.channel = Some(ChannelId::new());
+            let (author, at) = (crate::profile_card::Opener::Author, Default::default());
+            s.open_profile_card(mira.clone(), author, at, window, cx);
+            s.friend_action(FriendAction::Remove, mira, window, cx)
+        })
+    });
+    o.cx.run_until_parked();
+    let tree = a11y_tree::tree(o.cx);
+    tree.labelled("Remove Mira as a friend?");
+    assert!(!o.cx.update(|_, cx| shell.read(cx).profile_card.is_open()));
+    o.cx.simulate_keystrokes("escape");
+    let writing = o.cx.update(|window, cx| {
+        let input = shell.read(cx).composer.input.clone();
+        input.focus_handle(cx).is_focused(window)
+    });
+    assert!(writing);
 }
 
 #[gpui::test]

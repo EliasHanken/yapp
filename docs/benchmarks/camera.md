@@ -4,7 +4,7 @@ What blur and backgrounds cost on the reference Mac, measured through the real s
 (`crates/media-livekit/src/camera/stage.rs`, the one door to the camera's track) with the
 test camera and generated frames. No real camera, no call, no encoder: this is the
 effect's own cost. Plan: `docs/plans/2026-12-21-camera.md`, slice 5; the spike's numbers:
-[research/camera-effects.md](../research/camera-effects.md).
+in `docs/research/camera-effects.md` on the spike's own branch, not on `main`.
 
 ## Conditions
 

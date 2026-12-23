@@ -6,9 +6,9 @@
 
 use gpui::{
     AnyElement, App, AppContext as _, ClipboardItem, Context, Entity, EventEmitter, FocusHandle,
-    Focusable, FontWeight, InteractiveElement, IntoElement, KeyBinding, ParentElement, Render,
-    Role, SharedString, StatefulInteractiveElement as _, Styled, Subscription, Task, Window,
-    actions, div, prelude::FluentBuilder as _, px,
+    Focusable, FontWeight, InteractiveElement, IntoElement, ParentElement, Render, Role,
+    SharedString, StatefulInteractiveElement as _, Styled, Subscription, Task, Window, actions,
+    div, prelude::FluentBuilder as _, px,
 };
 use jiff::tz::TimeZone;
 use yapp_client_core::ClientHandle;
@@ -25,7 +25,6 @@ use crate::shell::{CloseTopmost, input_colors};
 use crate::text_input::{Cancel, Changed, Submit, TextInput};
 use crate::theme::Theme;
 use crate::ui::button;
-use crate::ui::icon_button::icon_button;
 use crate::ui::load_failed::{load_failed, retry_button};
 use crate::ui::problem::outcome;
 use crate::ui::section_label::section_label;
@@ -43,6 +42,7 @@ mod finder;
 mod friend_requests;
 mod github;
 mod in_view;
+mod inner_page;
 mod messages;
 mod notifications;
 mod passkeys;
@@ -60,22 +60,17 @@ mod your_data;
 
 pub(crate) use ai_tools::day;
 use find::Findable as _;
+pub(crate) use finder::KEY_CONTEXT as FINDER_CONTEXT;
+pub(crate) use inner_page::GoBack;
+pub(crate) use roles::keys::{
+    AllRoles, KEY_CONTEXT as ROLES_CONTEXT, NextRole, OpenRole, PreviousRole,
+};
+pub(crate) use two_factor::{CopySetupKey, KEY_CONTEXT as SETUP_KEY_CONTEXT};
 pub(crate) use voice::devices::device_to_open;
-
-/// The keys of Settings: of the finder, and of the two-step setup key.
-pub(crate) fn bind_keys(cx: &mut App) {
-    two_factor::bind_keys(cx);
-    finder::bind_keys(cx);
-    roles::keys::bind_keys(cx);
-    cx.bind_keys([
-        KeyBinding::new("cmd-s", SaveChanges, Some(KEY_CONTEXT)),
-        KeyBinding::new("ctrl-s", SaveChanges, Some(KEY_CONTEXT)),
-    ]);
-}
 
 actions!(settings, [SaveChanges]);
 
-const KEY_CONTEXT: &str = "Settings";
+pub(crate) const KEY_CONTEXT: &str = "Settings";
 
 /// The settings window's tabs, in order.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -343,6 +338,10 @@ pub struct SettingsPanel {
     tab: SettingsTab,
     /// How far the page is scrolled.
     page_scroll: gpui::ScrollHandle,
+    /// How far the page inside it is.
+    inner_scroll: gpui::ScrollHandle,
+    /// The way back from the page inside it.
+    back: FocusHandle,
     /// The field that finds a setting, over the menu.
     finder: finder::Finder,
     profile: Entity<ProfileEditor>,
@@ -498,16 +497,17 @@ impl SettingsPanel {
             cx.new(|cx| developer::DeveloperPage::new(rt.clone(), client.clone(), theme, cx))
         });
         if let Some(developer) = &developer {
-            subs.push(
-                cx.subscribe(
-                    developer,
-                    |_, _, event: &developer::DeveloperEvent, cx| match event {
-                        developer::DeveloperEvent::Confirm(c) => {
-                            cx.emit(SettingsEvent::Confirm(c.clone()))
-                        }
-                    },
-                ),
-            );
+            subs.push(cx.subscribe(
+                developer,
+                |this, _, event: &developer::DeveloperEvent, cx| match event {
+                    developer::DeveloperEvent::Confirm(c) => {
+                        cx.emit(SettingsEvent::Confirm(c.clone()))
+                    }
+                    developer::DeveloperEvent::Opened => {
+                        this.inner_scroll.set_offset(Default::default())
+                    }
+                },
+            ));
         }
         // Made for everyone, and shown once the server says there's something to show:
         // without `mcp.v1` your tokens can still be listed and revoked (and an admin can
@@ -545,7 +545,7 @@ impl SettingsPanel {
                 cx.subscribe(page, |this, _, event: &roles::RolesEvent, cx| match event {
                     roles::RolesEvent::Confirm(c) => cx.emit(SettingsEvent::Confirm(c.clone())),
                     roles::RolesEvent::TryOut(t) => cx.emit(SettingsEvent::TryOut(t.clone())),
-                    roles::RolesEvent::Turned => this.page_scroll.set_offset(Default::default()),
+                    roles::RolesEvent::Opened => this.inner_scroll.set_offset(Default::default()),
                 }),
             );
         }
@@ -670,6 +670,8 @@ impl SettingsPanel {
             privacy: privacy::PrivacyPage::new(),
             tab: SettingsTab::Profile,
             page_scroll,
+            inner_scroll: gpui::ScrollHandle::default(),
+            back: cx.focus_handle().tab_stop(true),
             finder,
             profile,
             developer,
@@ -1025,6 +1027,7 @@ impl SettingsPanel {
                             div()
                                 .id(("session", i))
                                 .role(Role::Button)
+                                .aria_label(format!("Sign out {}", session_title(s)))
                                 .focusable()
                                 .tab_stop(true)
                                 .text_size(px(t.size.small))
@@ -1084,6 +1087,7 @@ impl SettingsPanel {
                             inv.max_uses,
                             self.local_time(inv.expires_at.unix_timestamp())
                         );
+                        let revoke = format!("Revoke the invite to {place}, {detail}");
                         div()
                             .flex()
                             .items_center()
@@ -1105,6 +1109,7 @@ impl SettingsPanel {
                                 div()
                                     .id(("revoke-invite", i))
                                     .role(Role::Button)
+                                    .aria_label(revoke)
                                     .focusable()
                                     .tab_stop(true)
                                     .text_size(px(t.size.small))
@@ -1313,10 +1318,14 @@ impl SettingsPanel {
         self.video.update(cx, |page, cx| page.start_preview(cx));
     }
 
-    /// A page picked in the menu: nothing is being shown any more.
+    /// A page picked in the menu: nothing is being shown any more. The open one's own tab
+    /// leads back from the page inside it.
     fn go_to(&mut self, tab: SettingsTab, cx: &mut Context<Self>) {
         find::forget(cx);
-        self.select_tab(tab, cx);
+        match tab == self.tab {
+            true => self.go_back(cx),
+            false => self.select_tab(tab, cx),
+        }
     }
 
     pub(crate) fn select_tab(&mut self, tab: SettingsTab, cx: &mut Context<Self>) {
@@ -1341,7 +1350,9 @@ impl SettingsPanel {
             developer.update(cx, |d, cx| d.left(cx));
         }
         self.tab = tab;
-        self.page_scroll.set_offset(Default::default());
+        for scroll in [&self.page_scroll, &self.inner_scroll] {
+            scroll.set_offset(Default::default());
+        }
         if tab == SettingsTab::Voice {
             self.voice_page_opened(cx);
         }
@@ -1558,6 +1569,7 @@ impl SettingsPanel {
                         div()
                             .id("settings-sign-out")
                             .role(Role::Button)
+                            .aria_label("Sign out")
                             .focusable()
                             .tab_stop(true)
                             .px(Theme::space(2))
@@ -1687,7 +1699,12 @@ impl Render for SettingsPanel {
                 None => div().into_any_element(),
             },
         };
-        form::trap_focus(div().id("settings"), &self.focus)
+        self.keep_keys(window, cx);
+        let scroll = match self.inner_page(cx) {
+            Some(_) => &self.inner_scroll,
+            None => &self.page_scroll,
+        };
+        self.goes_back(form::trap_focus(div().id("settings"), &self.focus), cx)
             .key_context(format!("{KEY_CONTEXT} {}", form::KEY_CONTEXT).as_str())
             .on_action(cx.listener(|this, _: &SaveChanges, window, cx| this.save_page(window, cx)))
             .capture_key_down(cx.listener(|this, ev, _, cx| {
@@ -1719,30 +1736,27 @@ impl Render for SettingsPanel {
                     .h_full()
                     .flex()
                     .flex_col()
+                    // Over the page, not in it: Back and Close stay in view.
+                    .child(
+                        div()
+                            .flex_none()
+                            .px(Theme::space(5))
+                            .pt(Theme::space(5))
+                            .pb(Theme::space(3))
+                            .child(self.page_header(cx)),
+                    )
                     .child(
                         div()
                             .id("settings-content")
                             .flex_1()
                             .min_h_0()
                             .overflow_y_scroll()
-                            .track_scroll(&self.page_scroll)
-                            .p(Theme::space(5))
+                            .track_scroll(scroll)
+                            .px(Theme::space(5))
+                            .pt(Theme::space(2))
+                            .pb(Theme::space(5))
                             .flex()
                             .flex_col()
-                            .gap(Theme::space(5))
-                            .child(
-                                crate::form::dialog_header(
-                                    self.tab.label(),
-                                    Some(self.tab.description().into()),
-                                    icon_button("settings-close", Icon::Close, "Close (Esc)", &t)
-                                        .focusable()
-                                        .on_click(cx.listener(|_, _, _, cx| {
-                                            cx.emit(SettingsEvent::Dismiss)
-                                        })),
-                                    &t,
-                                )
-                                .findable(self.tab.label()),
-                            )
                             .child(content),
                     )
                     // Under the page, not in it: Profile's save bar stays in view.
@@ -1772,6 +1786,9 @@ pub(crate) fn local_link_note(link: &str) -> &'static str {
         ""
     }
 }
+
+#[cfg(test)]
+mod walk_tests;
 
 #[cfg(test)]
 mod tests {
@@ -1837,7 +1854,7 @@ mod tests {
     }
 
     /// [`panel`], opened from `workspace` where you have `role`.
-    fn panel_in(
+    pub(super) fn panel_in(
         cx: &mut TestAppContext,
         tab: SettingsTab,
         workspace: Option<(WorkspaceId, String)>,
@@ -1848,11 +1865,7 @@ mod tests {
         tokio::runtime::Runtime,
         ClientHandle,
     ) {
-        cx.update(|cx| {
-            form::bind_keys(cx);
-            crate::text_input::bind_keys(cx);
-            bind_keys(cx);
-        });
+        cx.update(crate::keys::bind_keys);
         let rt = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()

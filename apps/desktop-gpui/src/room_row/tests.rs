@@ -297,14 +297,9 @@ const OVER_THE_SIDEBAR: [Opens; 3] = [
         |s, window, cx| s.close_modal(window, cx),
     ),
     (
-        "the status menu",
-        |o, _| {
-            o.shell(|s, _, cx| {
-                s.status_menu.clicked(None);
-                cx.notify();
-            })
-        },
-        |s, _, _| s.status_menu.close(),
+        "your card",
+        |o, _| o.shell(|s, window, cx| s.write_status(window, cx)),
+        |s, window, cx| s.close_profile_card(window, cx),
     ),
 ];
 

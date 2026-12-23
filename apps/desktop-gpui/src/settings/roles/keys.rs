@@ -1,28 +1,23 @@
 //! The Roles page by keyboard: ↑ ↓ through the roles, → opens one and ← goes back to it.
 //! ⌘S (Ctrl+S) is the save bar's, for every page that has one.
 
-use gpui::{App, Context, FocusHandle, Focusable as _, KeyBinding, Window, actions};
+use gpui::{App, Context, FocusHandle, Focusable as _, Window, actions};
 
 use super::{Open, RolesPage};
 
 actions!(roles_page, [PreviousRole, NextRole, OpenRole, AllRoles]);
 
-pub(super) const KEY_CONTEXT: &str = "Roles";
-
-pub(in crate::settings) fn bind_keys(cx: &mut App) {
-    let context = Some(KEY_CONTEXT);
-    cx.bind_keys([
-        KeyBinding::new("up", PreviousRole, context),
-        KeyBinding::new("down", NextRole, context),
-        KeyBinding::new("right", OpenRole, context),
-        KeyBinding::new("left", AllRoles, context),
-    ]);
-}
+pub(crate) const KEY_CONTEXT: &str = "Roles";
 
 /// Where the keys go once the page is drawn anew: what had them went with the old one.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Keys {
     Page,
+    /// The page too, if they were in it: what was open went by itself, and you may be
+    /// typing somewhere else.
+    Stay,
+    /// The button that makes a new role.
+    NewRole,
     /// The role's name, to type over.
     Name,
     Row(Open),
@@ -92,7 +87,9 @@ impl RolesPage {
     pub(super) fn hand_keys(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let to = match self.keys_to.take() {
             None => return,
-            Some(Keys::Page) => self.focus.clone(),
+            Some(Keys::Stay) if !self.focus.contains_focused(window, cx) => return,
+            Some(Keys::Page | Keys::Stay) => self.focus.clone(),
+            Some(Keys::NewRole) => self.new_role.clone(),
             Some(Keys::Name) => {
                 self.name
                     .update(cx, |name, cx| name.select_everything(window, cx));

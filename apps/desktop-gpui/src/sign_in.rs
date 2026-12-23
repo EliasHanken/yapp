@@ -21,6 +21,7 @@ use gpui::{
     prelude::FluentBuilder, px,
 };
 use url::Url;
+use yapp_client_core::server_address::{self, NotAnAddress, is_this_computer};
 use yapp_client_core::{ClientConfig, ClientHandle, NewAccount, SignedUp};
 use yapp_protocol::invite::AppInvite;
 
@@ -105,11 +106,10 @@ pub struct SignIn {
     code: Entity<TextInput>,
     /// A new account's recovery codes, shown before the chat opens; its client waits.
     codes: Option<(Entity<RecoverySheet>, ClientHandle, Subscription)>,
-    /// The server that said passkeys can sign in there, as its field had it.
-    passkeys_at: Option<String>,
-    /// The server passkeys were asked of, as its field had it, and the address it said
-    /// they work at instead.
-    passkeys_elsewhere: Option<(String, Url)>,
+    /// The server that said passkeys can sign in there.
+    passkeys_at: Option<Url>,
+    /// The server passkeys were asked of, and the address it said they work at instead.
+    passkeys_elsewhere: Option<(Url, Url)>,
     /// The passkey page being waited for (`Mode::Passkey`).
     in_browser: Option<InBrowser>,
     /// How far joining with an invite is (`Mode::Register`).
@@ -141,14 +141,9 @@ impl SignIn {
     ) -> Self {
         let theme = crate::appearance::theme(window, cx);
         let colors = input_colors(&theme);
-        let server_text = config
-            .server_origin
-            .as_str()
-            .trim_end_matches('/')
-            .to_owned();
-        let server = cx.new(|cx| {
-            TextInput::new("https://chat.example.org", colors, cx).with_text(server_text)
-        });
+        let server_text = address(&config.server_origin);
+        let server =
+            cx.new(|cx| TextInput::new("chat.example.org", colors, cx).with_text(server_text));
         let invite = cx.new(|cx| TextInput::new("Paste the invite link", colors, cx));
         let username_known = username.is_some();
         let username = cx.new(|cx| {
@@ -412,19 +407,17 @@ impl SignIn {
         input.read(cx).text().to_owned()
     }
 
-    /// The server as its field has it.
-    fn server_typed(&self, cx: &App) -> String {
-        self.text(&self.server, cx).trim().to_owned()
+    /// The server its field names. Every use of the field reads it here.
+    fn server_typed(&self, cx: &App) -> Result<Url, NotAnAddress> {
+        server_address::read(self.server.read(cx).text())
     }
 
-    /// What to connect to `server` with, or why it can't be one.
-    fn config_for(&self, server: &str) -> Result<ClientConfig, String> {
-        let origin =
-            Url::parse(server).map_err(|_| format!("“{server}” is not a server address."))?;
-        Ok(ClientConfig {
-            server_origin: origin,
+    /// What to connect to `server` with.
+    fn config_for(&self, server: Url) -> ClientConfig {
+        ClientConfig {
+            server_origin: server,
             ..self.config.clone()
-        })
+        }
     }
 
     fn submit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -434,13 +427,13 @@ impl SignIn {
         if self.mode == Mode::Register && !self.at_place() {
             return self.ask_place(window, cx);
         }
-        let server = self.server_typed(cx);
+        let server = match self.server_typed(cx) {
+            Ok(server) => server,
+            Err(why) => return self.fail(why.to_string(), cx),
+        };
         let username = self.text(&self.username, cx).trim().to_owned();
         let password = self.text(&self.password, cx);
-        let config = match self.config_for(&server) {
-            Ok(config) => config,
-            Err(why) => return self.fail(why, cx),
-        };
+        let config = self.config_for(server.clone());
         let job = match self.mode {
             Mode::Passkey => return,
             Mode::SignIn => {
@@ -517,7 +510,7 @@ impl SignIn {
         let step = self.mode.step();
         self._task = Some(cx.spawn_in(window, async move |this, cx| {
             let result = match job.await {
-                Ok(r) => r.map_err(|e| code_step::after_failure(step, &e, &server)),
+                Ok(r) => r.map_err(|e| code_step::after_failure(step, &e, &address(&server))),
                 Err(e) => {
                     let why = format!("Signing in stopped unexpectedly: {e}");
                     Err(match step {
@@ -778,13 +771,17 @@ impl Render for SignIn {
     }
 }
 
+/// `server`'s address in full, as the form and what goes wrong say it.
+fn address(server: &Url) -> String {
+    server.origin().ascii_serialization()
+}
+
 /// Whether a pasted invite link's `server` should replace the server field's `current`
 /// text: always, unless the link names its maker's own computer while the field names
 /// another server.
 fn keeps_link_server(server: &str, current: &str) -> bool {
-    use yapp_protocol::invite::is_loopback;
-    let current = current.trim();
-    !is_loopback(server) || current.is_empty() || is_loopback(current)
+    let is_here = |typed| server_address::read(typed).map(|s| is_this_computer(&s));
+    is_here(server) != Ok(true) || is_here(current) != Ok(false)
 }
 
 #[cfg(test)]
@@ -802,5 +799,11 @@ mod link_server_tests {
             "http://127.0.0.1:7171"
         ));
         assert!(keeps_link_server("http://127.0.0.1:7292", "  "));
+        // Typed without a scheme it's the same server.
+        assert!(!keeps_link_server(
+            "http://127.0.0.1:7292",
+            "host.tail1.ts.net"
+        ));
+        assert!(keeps_link_server("http://127.0.0.1:7292", "localhost:7171"));
     }
 }
