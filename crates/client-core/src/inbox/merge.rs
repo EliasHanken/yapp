@@ -14,7 +14,7 @@ use yapp_protocol::reminders::ReminderDto;
 
 use super::rows::{Inbox, InboxAbout, InboxPlace, InboxRow};
 use crate::cache::{DirectView, MessageView, ThreadNews, UnreadNews};
-use crate::channel_events::is_over;
+use crate::channel_events::{blocked, is_over};
 
 /// Requests shown one by one; more are one row.
 const MAX_REQUEST_ROWS: usize = 3;
@@ -103,7 +103,8 @@ impl Sources {
     fn shown_item(&self, item: &InboxItemDto) -> bool {
         match item.kind {
             InboxKind::Unknown => false,
-            // What became of an event is told whoever made it, and once it's gone.
+            // What became of an event you answered is told whoever made it, and once it's
+            // gone.
             _ if item.event_at.is_some() => self.places.contains_key(&item.message.channel_id),
             _ => self.shown_message(&item.message),
         }
@@ -126,14 +127,28 @@ impl Sources {
             let item = self.items.get(&event.message_id);
             Some(InboxRow {
                 about: InboxAbout::Event {
-                    event: event.clone(),
-                    item: item.filter(|i| self.shown_item(i)).cloned(),
+                    event: blocked::told(event, self.blocked.contains(&event.made_by.id)),
+                    item: item
+                        .filter(|i| self.shown_item(i))
+                        .map(|i| self.told_item(i)),
                 },
                 place: Some(place.clone()),
                 at: Some(reminder.since),
                 count: 1,
             })
         })
+    }
+
+    /// `item` to show in a row: news of an event without the words of whoever made it, if
+    /// you blocked them.
+    fn told_item(&self, item: &Arc<InboxItemDto>) -> Arc<InboxItemDto> {
+        if item.event_at.is_none() || !self.blocked.contains(&item.message.author.id) {
+            return item.clone();
+        }
+        let mut told = InboxItemDto::clone(item);
+        told.message.body.clear();
+        told.message.event = None;
+        Arc::new(told)
     }
 
     /// `m` to show in a row, without the words of anyone you blocked: none of it if
@@ -176,7 +191,7 @@ impl Sources {
             return;
         }
         let row = |count| InboxRow {
-            about: InboxAbout::Message(item.clone()),
+            about: InboxAbout::Message(self.told_item(item)),
             place: self.places.get(&item.message.channel_id).cloned(),
             at: Some(item.since),
             count,
@@ -616,6 +631,42 @@ mod tests {
         let shown = words(&f.merged()).unwrap();
         assert_eq!(shown.body, "Release plan");
         assert_eq!(shown.reply_to.as_ref().unwrap().held, None);
+    }
+
+    #[test]
+    fn your_plans_are_told_of_without_the_words_of_a_maker_you_blocked() {
+        use crate::channel_events::testing::an_event;
+        use yapp_protocol::channel_events::{EventReminderDto, MyEventDto};
+        let mut f = fixture();
+        let mut coming = an_event("Board games", 1);
+        (coming.channel_id, coming.made_by) = (f.channel, f.bob.clone());
+        coming.mine = Some(MyEventDto {
+            interested: true,
+            reminder: Some(EventReminderDto {
+                starts_at: coming.dates[0].starts_at,
+                since: at(60),
+            }),
+            ..MyEventDto::default()
+        });
+        f.s.events.push(Arc::new(coming));
+        let mut news = item(message(f.channel, &f.bob, 1));
+        news.message.body = "Chess, tomorrow".into();
+        (news.kind, news.event_at) = (InboxKind::EventMoved, Some(at(70)));
+        let news = f.add(news);
+        let said = |inbox: &Inbox| {
+            let of = |row: &InboxRow| match &row.about {
+                InboxAbout::Event { event, .. } => event.name.clone(),
+                InboxAbout::Message(item) => item.message.body.clone(),
+                other => panic!("{other:?}"),
+            };
+            let mut said: Vec<String> = inbox.new.iter().map(of).collect();
+            said.sort();
+            said
+        };
+        assert_eq!(said(&f.merged()), ["Board games", "Chess, tomorrow"]);
+        f.s.blocked.insert(f.bob.id);
+        assert_eq!(said(&f.merged()), ["", ""]);
+        assert!(f.merged().new.iter().any(|row| row.key() == news));
     }
 
     #[test]

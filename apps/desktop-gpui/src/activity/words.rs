@@ -118,8 +118,11 @@ fn about(about: &InboxAbout) -> (Face, String, String) {
                 Some(yours) => format!("{when} · {yours}"),
                 None => when,
             };
-            let title = format!("Coming up: {}", event.name);
-            (Face::Icon(Icon::Calendar), title, text)
+            (
+                Face::Icon(Icon::Calendar),
+                event_words::coming_up(&event.name),
+                text,
+            )
         }
         InboxAbout::Conversation {
             with,

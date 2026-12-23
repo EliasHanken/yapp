@@ -453,6 +453,20 @@ fn an_event_coming_up_says_when_and_whether_youre_going() {
 }
 
 #[test]
+fn an_event_without_a_name_is_still_told_of() {
+    let at = OffsetDateTime::now_utc() + time::Duration::minutes(10);
+    let about = InboxAbout::Event {
+        event: Arc::new(crate::channel_events::testing::an_event("", at)),
+        item: None,
+    };
+    let said = said(&row(about, place("design")));
+    assert!(
+        said.starts_with("An event starts soon in # design, Acme. "),
+        "{said}"
+    );
+}
+
+#[test]
 fn a_screen_reader_hears_whether_its_new_and_when() {
     assert_eq!(
         Words::of(&mention("Mira", "hey")).spoken(true, Some("5 minutes ago")),

@@ -184,7 +184,11 @@ fn line(row: &InboxRow) -> Line {
             ("reminder", title, Some(&m.body))
         }
         InboxAbout::Event { event, .. } => {
-            let title = format!("Coming up: {}", event.name);
+            // Without a name, you blocked whoever made it.
+            let title = match event.name.as_str() {
+                "" => "Coming up: an event".to_owned(),
+                name => format!("Coming up: {name}"),
+            };
             ("event", title, None)
         }
         InboxAbout::Conversation {

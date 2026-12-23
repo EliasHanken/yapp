@@ -348,8 +348,8 @@ pub enum ClientEvent {
     },
     /// What's coming changed (`events.v1`): an event, who's going, or what's yours. Read it
     /// with [`ClientHandle::coming_events`]. `newly_due` start soon or are on and this
-    /// device hasn't told of them yet (each is told once per device); the reminders on the
-    /// messages `cleared` are over or put away, so their notifications can go.
+    /// device hasn't told of them yet (each is told once per device), with an empty name if
+    /// you blocked their maker; the reminders on the messages `cleared` are over or put away, so their notifications can go.
     EventsChanged {
         newly_due: Vec<Arc<yapp_protocol::channel_events::EventDto>>,
         cleared: Vec<yapp_domain::MessageId>,

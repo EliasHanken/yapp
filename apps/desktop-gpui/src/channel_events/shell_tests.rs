@@ -3,8 +3,9 @@
 
 use gpui::{Focusable as _, Modifiers, TestAppContext};
 use time::{Duration, OffsetDateTime};
+use yapp_client_core::ClientEvent;
 use yapp_domain::{ChannelId, Role, WorkspaceId};
-use yapp_protocol::channel_events::EventDto;
+use yapp_protocol::channel_events::{EventDto, MyEventDto};
 use yapp_protocol::http::{MessageDto, UserDto};
 
 use super::testing::an_event;
@@ -72,6 +73,18 @@ impl Fx<'_> {
         event
     }
 
+    /// You block whoever made `event`, or (`false`) nobody any more.
+    fn block(&mut self, event: &EventDto, blocked: bool) {
+        self.o.shell(|s, _, cx| {
+            match blocked {
+                true => s.client.pretend_blocked(event.made_by.id),
+                false => s.client.pretend_blocks_unread(),
+            }
+            s.on_event(Some(ClientEvent::BlocksChanged), cx);
+        });
+        self.o.cx.run_until_parked();
+    }
+
     fn click(&mut self, selector: String) {
         let selector: &'static str = selector.leak();
         let at =
@@ -129,6 +142,48 @@ fn your_own_is_changed_and_cancelled_from_its_menu(cx: &mut TestAppContext) {
     f.o.cx.simulate_keystrokes("escape");
     f.o.cx.run_until_parked();
     assert!(!f.o.shell(|s, _, _| s.modal_is(ModalKind::EventForm)));
+}
+
+#[gpui::test]
+fn one_by_someone_you_blocked_is_folded_and_leaves_an_open_page_at_once(cx: &mut TestAppContext) {
+    let mut f = acme(cx, true);
+    let event = f.comes("Board games", 48, false);
+    let going = "Going, Board games";
+    f.block(&event, true);
+    assert!(!f.has("Button", going), "folded in the channel");
+    f.block(&event, false);
+    assert!(f.has("Button", going));
+
+    f.click("open-events".into());
+    f.o.cx.simulate_keystrokes("enter");
+    f.o.cx.run_until_parked();
+    assert!(f.has("Heading", "Board games"));
+    f.block(&event, true);
+    assert!(!f.has("Heading", "Board games"), "open, it closes");
+    let listed = f.o.shell(|s, _, _| s.coming_event(event.message_id));
+    assert!(listed.is_none());
+    f.block(&event, false);
+    f.o.cx.simulate_keystrokes("enter");
+    f.o.cx.run_until_parked();
+    assert!(f.has("Heading", "Board games"), "and it's back in the list");
+}
+
+#[gpui::test]
+fn one_you_answered_stays_though_you_blocked_its_maker(cx: &mut TestAppContext) {
+    let mut f = acme(cx, true);
+    let mut event = f.comes("Board games", 48, false);
+    event.mine = Some(MyEventDto {
+        interested: true,
+        ..MyEventDto::default()
+    });
+    let (ws, held) = (f.ws, event.clone());
+    f.o.shell(|s, _, _| s.client.pretend_events(Some(vec![held]), &[ws]));
+    f.block(&event, true);
+    assert!(f.has("Button", "Going, Board games"), "its card");
+    f.click("open-events".into());
+    f.o.cx.simulate_keystrokes("enter");
+    f.o.cx.run_until_parked();
+    assert!(f.has("Heading", "Board games"), "and in the list");
 }
 
 #[gpui::test]

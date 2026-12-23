@@ -3,6 +3,8 @@
 
 use unicode_segmentation::UnicodeSegmentation as _;
 
+use crate::channel_events::words::coming_up;
+
 /// What a message carries, as far as its preview goes.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Content {
@@ -91,17 +93,17 @@ pub fn reminder(
 }
 
 /// An event you answered that starts soon: the title and the body. With previews off,
-/// neither what it's called nor where it is.
+/// neither what it's called nor where it is. `name` is empty if you blocked its maker.
 pub fn event(name: &str, place: &Where, when: &str, previews: bool) -> (String, String) {
     if !previews {
-        return ("An event starts soon".into(), when.to_owned());
+        return (coming_up(""), when.to_owned());
     }
     let body = match place {
         Where::Direct => when.to_owned(),
         Where::Group(people) => format!("{when}, in {people}"),
         Where::Channel { name, workspace } => format!("{when}, in #{name} ({workspace})"),
     };
-    (format!("Coming up: {name}"), body)
+    (coming_up(name), body)
 }
 
 /// A call ringing you: the title and the body.

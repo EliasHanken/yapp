@@ -121,7 +121,8 @@ pub enum InboxAbout {
         reminder: Arc<ReminderDto>,
         item: Option<Arc<InboxItemDto>>,
     },
-    /// An event you answered starts soon, or is on; `item` if there's news of it too.
+    /// An event you answered starts soon, or is on; `item` if there's news of it too. Its
+    /// name is empty if you blocked whoever made it.
     Event {
         event: Arc<EventDto>,
         item: Option<Arc<InboxItemDto>>,

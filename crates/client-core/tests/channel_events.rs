@@ -232,6 +232,54 @@ async fn a_reminder_is_told_once_a_device_and_put_away_on_all(pool: PgPool) {
     assert_eq!(told(&mut laptop_events).await, (vec![], vec![made]));
 }
 
+/// Bob blocks Alice, having said he's interested in one of her two events.
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn blocking_a_maker_hides_their_events_but_not_your_plans(pool: PgPool) {
+    let env = Env::with_config(pool, quick()).await;
+    let (alice, bob) = (env.client("alice").await, env.client("bob").await);
+    online(&[&alice, &bob]).await;
+    let ch = env.s.a_general;
+    let (plan, other) = (
+        make(&alice, ch, games(2)).await,
+        make(&alice, ch, games(3)).await,
+    );
+    for made in [plan, other] {
+        shows(&bob, ch, made, |_, _| true).await;
+    }
+    let event = card(&bob, ch, plan).unwrap();
+    bob.set_event_interest(&event, true, RemindBefore::Hour)
+        .await
+        .unwrap();
+    bob.block(env.s.alice).await.unwrap();
+    assert!(coming(&bob, plan).is_some() && coming(&bob, other).is_none());
+    let held = card(&bob, ch, other).unwrap();
+    assert!(bob.event_is_hidden(&held));
+
+    let mut events = bob.events();
+    sqlx::query("UPDATE channel_event_reminders SET remind_at = now()")
+        .execute(&env.pool)
+        .await
+        .unwrap();
+    let named = tokio::time::timeout(PATIENCE, async {
+        loop {
+            if let ClientEvent::EventsChanged { newly_due, .. } = events.recv().await.unwrap()
+                && let Some(due) = newly_due.first()
+            {
+                assert_eq!((newly_due.len(), due.message_id), (1, plan));
+                break due.name.clone();
+            }
+        }
+    });
+    assert_eq!(named.await.unwrap(), "", "not in its maker's words");
+    let key = InboxKey::Event(plan);
+    assert!(eventually(PATIENCE, || async { bob.inbox().row(key).is_some() }).await);
+    bob.put_event_reminder_away(&event).await.unwrap();
+    assert_eq!(told(&mut events).await, (vec![], vec![plan]));
+
+    bob.unblock(env.s.alice).await.unwrap();
+    assert!(coming(&bob, other).is_some());
+}
+
 #[sqlx::test(migrations = "../../apps/server/migrations")]
 async fn whats_coming_is_there_before_connecting(pool: PgPool) {
     let mut env = Env::with_config(pool, quick()).await;

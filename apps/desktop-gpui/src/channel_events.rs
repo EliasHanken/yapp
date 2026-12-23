@@ -134,7 +134,7 @@ impl Shell {
     }
 
     /// Give the open page what there is to show.
-    fn show_events(&self, cx: &mut Context<Self>) {
+    pub(crate) fn show_events(&self, cx: &mut Context<Self>) {
         let Some((page, _)) = &self.events.open else {
             return;
         };

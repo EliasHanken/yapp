@@ -356,9 +356,14 @@ impl Shell {
         }
     }
 
-    /// Someone you blocked: their message stays folded until you ask to see it.
+    /// Someone you blocked: their message stays folded until you ask to see it. An event
+    /// you answered is yours too, and isn't.
     pub(crate) fn is_collapsed(&self, row: &MessageView) -> bool {
-        self.client.is_blocked(row.author.id) && !self.shown_anyway.contains(&row.local_id)
+        let hidden = match &row.event {
+            Some(held) => self.client.event_is_hidden(&self.client.event_shown(held)),
+            None => self.client.is_blocked(row.author.id),
+        };
+        hidden && !self.shown_anyway.contains(&row.local_id)
     }
 
     /// What `row` offers in `pane` (the hover bar, More and the keys alike).

@@ -8,8 +8,9 @@
 //! server took them. Times are moments here; the app says them on your clock.
 //!
 //! A reminder is told once a device, across restarts, as a message's is
-//! ([`crate::reminders`]).
+//! ([`crate::reminders`]). What shows of an event whose maker you blocked: [`blocked`].
 
+pub(crate) mod blocked;
 mod held;
 #[cfg(test)]
 pub(crate) mod testing;
@@ -272,7 +273,8 @@ impl Shared {
         let fresh = self.cache.claim_reminder_notices(due, i64::MIN).await?;
         let newly_due = (now.iter())
             .filter(|e| reminder_key(e).is_some_and(|key| fresh.contains(&key)))
-            .cloned()
+            // The server reminds only of events you answered, so none of these is hidden.
+            .map(|e| blocked::told(e, self.blocks.contains(e.made_by.id)))
             .collect();
         self.events_changed(newly_due, no_longer_due(&before, &now));
         Ok(())
@@ -299,11 +301,20 @@ impl ClientHandle {
     }
 
     /// What's coming, or on now, in every channel you read, the soonest first; `None` until
-    /// it was read once. A [`ClientEvent::EventsChanged`] says when it changes.
+    /// it was read once. A [`ClientEvent::EventsChanged`] says when it changes, and
+    /// [`ClientEvent::BlocksChanged`] when some may be [hidden](Self::event_is_hidden).
     pub fn coming_events(&self) -> Option<Vec<Arc<EventDto>>> {
         let events = &self.shared.channel_events;
-        (events.ready.load(Ordering::Acquire))
-            .then(|| events.held.coming(OffsetDateTime::now_utc()))
+        (events.ready.load(Ordering::Acquire)).then(|| {
+            let mut coming = events.held.coming(OffsetDateTime::now_utc());
+            coming.retain(|e| !self.event_is_hidden(e));
+            coming
+        })
+    }
+
+    /// Whether `event` is hidden from you: you blocked whoever made it, and never answered.
+    pub fn event_is_hidden(&self, event: &EventDto) -> bool {
+        blocked::hidden(event, self.is_blocked(event.made_by.id))
     }
 
     /// `held` (a message's event as the cache has it) as it should show: what's coming is

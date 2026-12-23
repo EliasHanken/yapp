@@ -1249,6 +1249,19 @@ async fn a_reminder_comes_when_asked_for_or_at_the_next_time_ahead(pool: PgPool)
     assert_eq!(c.minutes_before(c.s.bob).await, Some(24 * 60));
 }
 
+/// The app counts on it: what it's told is due is something its person answered.
+#[sqlx::test(migrations = "./migrations")]
+async fn a_reminder_that_came_goes_with_the_answer(pool: PgPool) {
+    let c = Ctx::quick(pool).await;
+    let (alice, bob) = (c.login("alice").await, c.login("bob").await);
+    let made = c.make(&alice, c.s.a_general, games_in(HOUR)).await;
+    answer(c.interest(&bob, &made, true, "ten_minutes").await).await;
+    c.moments_shift(&made, 55 * MINUTE).await;
+    c.told(&bob).await;
+    answer(c.interest(&bob, &made, false, "ten_minutes").await).await;
+    assert_eq!(c.mine(&bob).await.reminder, None);
+}
+
 #[sqlx::test(migrations = "./migrations")]
 async fn everyone_coming_is_told_once_also_across_a_restart(pool: PgPool) {
     let c = Ctx::quick(pool).await;

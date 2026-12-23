@@ -60,6 +60,15 @@ fn day(date: Date, today: Date) -> String {
     }
 }
 
+/// What tells you that the event called `name`, one you answered, starts soon. It comes
+/// without a name if you blocked its maker.
+pub(crate) fn coming_up(name: &str) -> String {
+    match name {
+        "" => "An event starts soon".to_owned(),
+        name => format!("Coming up: {name}"),
+    }
+}
+
 /// When `date` of an event of `minutes` is, on the clock of `tz`: "Fri 8 January,
 /// 20:00–23:00", or with both days if it goes on past the night.
 pub(crate) fn when(

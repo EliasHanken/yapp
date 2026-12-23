@@ -989,8 +989,12 @@ impl Shell {
             // Statuses are read while rendering (the open panel redraws with us); yours
             // going Do Not Disturb silences a ring.
             Some(ClientEvent::PresenceChanged) => self.sounds.status_changed(&self.client),
-            // Whose messages are hidden is read while rendering.
-            Some(ClientEvent::BlocksChanged) => self.mind_what_is_heard(cx),
+            // Whose messages are hidden is read while rendering; an open Events page is
+            // given what to show.
+            Some(ClientEvent::BlocksChanged) => {
+                self.mind_what_is_heard(cx);
+                self.show_events(cx);
+            }
             // The Members button's count is read while rendering; an open Members
             // panel fetches its reports again.
             Some(ClientEvent::ReportsChanged { workspace_id }) => {

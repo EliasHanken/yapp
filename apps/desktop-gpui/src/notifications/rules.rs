@@ -1216,6 +1216,24 @@ mod tests {
     }
 
     #[test]
+    fn one_whose_maker_you_blocked_is_told_without_its_name_and_taken_away_again() {
+        let (mut n, _) = online();
+        let nameless = DueEvent {
+            name: String::new(),
+            ..starting(1)
+        };
+        assert_eq!(
+            shown(&n.events(&[nameless], &[], &away())),
+            [(
+                "An event starts soon".to_owned(),
+                "Fri 8 January, 20:00–23:00, in #general (Acme)".to_owned()
+            )]
+        );
+        let gone = MessageId::from_uuid(id(1));
+        assert_eq!(n.events(&[], &[gone], &away()).len(), 1);
+    }
+
+    #[test]
     fn an_events_notification_opens_it() {
         let (channel, message) = (channel(50), MessageId::from_uuid(id(7)));
         let tag = Tag::Event { channel, message };
