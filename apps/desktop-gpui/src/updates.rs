@@ -224,8 +224,8 @@ pub(crate) struct Updates {
     updater: Option<Updater>,
     install: Option<Install>,
     status: UpdateStatus,
-    /// The version that waits for you. A check on the way doesn't take it back: what it
-    /// finds does.
+    /// The version that waits for you. A check on the way, or one that failed, doesn't take
+    /// it back: what one finds does.
     waiting: Option<Waiting>,
     /// The one whose notice you put away, until YAPP starts again.
     put_away: Option<Waiting>,
@@ -233,8 +233,10 @@ pub(crate) struct Updates {
     checked_at: Option<OffsetDateTime>,
     /// A restart is under way: further clicks do nothing.
     restarting: bool,
-    /// Why the last "Restart to update" didn't restart.
+    /// Why the last "Restart to update" didn't restart. Said until what's offered changes.
     restart_error: Option<String>,
+    /// What a restart waits for ([`restart_blocked`]), as last heard.
+    waits_for: Option<&'static str>,
     /// How often a test asked for a check.
     #[cfg(test)]
     pub asked: usize,
@@ -266,6 +268,7 @@ impl Updates {
             checked_at: None,
             restarting: false,
             restart_error: None,
+            waits_for: None,
             #[cfg(test)]
             asked: 0,
             _watch: None,
@@ -284,8 +287,13 @@ impl Updates {
         if self.is_an_answer(&status) {
             self.checked_at = Some(now);
         }
-        if status != UpdateStatus::Checking {
-            self.waiting = waiting(&status);
+        // A check that failed says nothing of the version it found before.
+        if !matches!(status, UpdateStatus::Checking | UpdateStatus::Failed(_)) {
+            let waiting = waiting(&status);
+            if waiting != self.waiting {
+                self.restart_error = None;
+            }
+            self.waiting = waiting;
         }
         self.status = status;
     }
@@ -350,9 +358,20 @@ impl Updates {
         self.restart_error.as_deref()
     }
 
+    /// A call or a share started or ended: a restart waits for `why` now, or for nothing.
+    pub fn waits_for(&mut self, why: Option<&'static str>) {
+        if std::mem::replace(&mut self.waits_for, why) != why {
+            self.restart_error = None;
+        }
+    }
+
     /// Claim the restart: false if one is already under way.
     pub fn begin_restart(&mut self) -> bool {
-        !std::mem::replace(&mut self.restarting, true)
+        if std::mem::replace(&mut self.restarting, true) {
+            return false;
+        }
+        self.restart_error = None;
+        true
     }
 
     /// The restart didn't happen, for `why`: say so, and let it be tried again.
@@ -748,12 +767,17 @@ mod tests {
     }
 
     #[test]
-    fn a_check_on_the_way_doesnt_take_the_waiting_version_back() {
+    fn a_check_on_the_way_or_failed_keeps_the_waiting_version() {
         let now = OffsetDateTime::UNIX_EPOCH;
         let mut updates = Updates::without_updater();
         updates.became(testing::manual("1.4.0"), now);
-        updates.became(UpdateStatus::Checking, now);
-        assert_eq!(updates.waiting(), Some(&Waiting::Download(v("1.4.0"))));
+        for status in [
+            UpdateStatus::Checking,
+            UpdateStatus::Failed(Failure::Unreachable),
+        ] {
+            updates.became(status, now);
+            assert_eq!(updates.waiting(), Some(&Waiting::Download(v("1.4.0"))));
+        }
         updates.became(UpdateStatus::UpToDate, now);
         assert_eq!(updates.waiting(), None, "what the check found does");
     }
@@ -804,6 +828,30 @@ mod tests {
             updates.begin_restart(),
             "a failed restart can be tried again"
         );
+    }
+
+    #[test]
+    fn why_it_didnt_restart_is_said_until_something_changes() {
+        fn says(updates: &mut Updates, version: &str) {
+            updates.became(testing::ready(version), OffsetDateTime::UNIX_EPOCH)
+        }
+        let mut updates = Updates::without_updater();
+        says(&mut updates, "1.4.0");
+        let mut after = |change: fn(&mut Updates)| {
+            updates.begin_restart();
+            updates.restart_failed("no shell".into());
+            change(&mut updates);
+            updates.restart_error().is_some()
+        };
+        let now_in_a_call = |u: &mut Updates| u.waits_for(Some("Restart once you leave."));
+        assert!(!after(now_in_a_call));
+        assert!(after(now_in_a_call), "the same call");
+        assert!(!after(|u| u.waits_for(None)));
+        assert!(!after(|u| {
+            u.begin_restart();
+        }));
+        assert!(after(|u| says(u, "1.4.0")), "the same version");
+        assert!(!after(|u| says(u, "1.5.0")));
     }
 
     #[test]
