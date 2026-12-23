@@ -25,9 +25,9 @@ use yapp_bot::types::{ChannelId, MessageId, UserId};
 use yapp_bot::{Message, Result};
 
 use super::game::{Answer, Game, Person, Refused};
-use super::server::{Server, Trouble, turned_away};
 use super::share::Shares;
 use super::words;
+use crate::kit::server::{Server, Trouble, turned_away};
 
 /// Between two changes of cards in one workspace.
 const PACE: Duration = Duration::from_secs(3);
