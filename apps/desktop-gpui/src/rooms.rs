@@ -4,8 +4,8 @@
 //! you're in it, a room is a voice channel.
 
 use gpui::{
-    Context, Div, ParentElement as _, Role, Stateful, StatefulInteractiveElement as _, Styled as _,
-    Window, div,
+    Context, Div, InteractiveElement as _, ParentElement as _, Role, Stateful,
+    StatefulInteractiveElement as _, Styled as _, Window, div,
 };
 use yapp_client_core::cache::ChannelSummary;
 use yapp_domain::{ChannelId, ChannelKind, Power, WorkspaceId};

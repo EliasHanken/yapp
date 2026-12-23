@@ -3,7 +3,7 @@
 
 use std::sync::{Arc, Mutex};
 
-use gpui::{Entity, TestAppContext, VisualTestContext};
+use gpui::{Entity, TestAppContext, VisualTestContext, px};
 use tokio::net::TcpListener;
 use yapp_domain::Role;
 use yapp_protocol::channel_access::{LimitedTo, SetChannelAccessRequest};
