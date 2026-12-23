@@ -87,6 +87,7 @@ fn message(channel: ChannelId, n: i64, files: Vec<AttachmentDto>) -> MessageDto 
         poll: None,
         silent: false,
         link_cards: None,
+        event: None,
     }
 }
 
@@ -114,6 +115,7 @@ async fn cache() -> (tempfile::TempDir, Cache, ChannelId) {
         muted_until: None,
         slow_mode_s: 0,
         room: None,
+        access: Default::default(),
     };
     let home = WorkspaceDto {
         id: ws,
@@ -126,10 +128,14 @@ async fn cache() -> (tempfile::TempDir, Cache, ChannelId) {
         rules_pending: false,
         everyone_moves: false,
         may_start_rooms: false,
+        may_make_events: false,
+        everyone_starts_rooms: false,
+        everyone_makes_events: false,
         link_cards_off: false,
         kept_out: Vec::new(),
         tone: Default::default(),
         standing: None,
+        sections: Vec::new(),
     };
     cache
         .upsert_directory(vec![home], Vec::new())
