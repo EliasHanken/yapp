@@ -234,18 +234,17 @@ fn shown_name(user: &UserDto) -> String {
 /// The banner, with their picture and the plate bearing their name in it.
 fn scene(content: &CardContent, t: &Theme) -> Div {
     let top = px(t.radius.xl - 1.0);
-    let backdrop = match content.banner.clone() {
-        Some(path) => div().absolute().top_0().left_0().size_full().child(
+    // Under a picture too, which may be see-through. A drawn band needs corners of its own:
+    // GPUI clips to a plain rectangle.
+    let paint = Paint::of(content.user.id, content.extras.colour);
+    let picture_on_it = content.banner.clone().map(|path| {
+        div().absolute().top_0().left_0().size_full().child(
             img(path)
                 .size_full()
                 .rounded_t(top)
                 .object_fit(ObjectFit::Cover),
-        ),
-        None => band(
-            Paint::of(content.user.id, content.extras.colour),
-            BANNER_HEIGHT,
-        ),
-    };
+        )
+    });
     div()
         .relative()
         .flex_none()
@@ -253,7 +252,12 @@ fn scene(content: &CardContent, t: &Theme) -> Div {
         .w_full()
         .rounded_t(top)
         .overflow_hidden()
-        .child(backdrop)
+        .child(
+            band(paint, BANNER_HEIGHT)
+                .rounded_t(top)
+                .debug_selector(|| "card-band".into()),
+        )
+        .children(picture_on_it)
         .child(
             div()
                 .absolute()
@@ -694,6 +698,7 @@ mod tests {
         roles: Vec<RoleLook>,
         explained: Option<usize>,
         sets_roles: bool,
+        banner: Option<PathBuf>,
         dark: bool,
     }
 
@@ -710,6 +715,7 @@ mod tests {
                 roles: Vec::new(),
                 explained: None,
                 sets_roles: false,
+                banner: None,
                 dark: false,
             }
         }
@@ -731,7 +737,7 @@ mod tests {
                 user: self.user.clone(),
                 status: Status::Idle,
                 picture: None,
-                banner: None,
+                banner: shown.banner,
                 bio: shown.bio,
                 in_common: shown.in_common,
                 in_common_open: shown.in_common_open,
@@ -845,6 +851,16 @@ mod tests {
     fn there_is_no_now_line_out_of_voice(cx: &mut TestAppContext) {
         let (cx, _) = draw(cx, Shown::default());
         assert!(cx.debug_bounds("now-line").is_none());
+    }
+
+    #[gpui::test]
+    fn a_see_through_banner_has_the_drawn_one_behind_it(cx: &mut TestAppContext) {
+        let shown = Shown {
+            banner: Some("/no/such/picture.png".into()),
+            ..Shown::default()
+        };
+        let (cx, _) = draw(cx, shown);
+        assert!(cx.debug_bounds("card-band").is_some());
     }
 
     fn labels(cx: &mut gpui::VisualTestContext) -> Vec<String> {
