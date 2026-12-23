@@ -408,6 +408,17 @@ async fn the_last_place_goes_to_one_of_two_added_at_once(pool: PgPool) {
 }
 
 #[sqlx::test(migrations = "./migrations")]
+async fn whoever_is_banned_meanwhile_adds_no_sound(pool: PgPool) {
+    let c = Ctx::new(pool).await;
+    let (alice, ws) = (c.login("alice").await, c.s.ws_a);
+    let (ada_id, ada) = c.joined("ada", ws, "admin").await;
+    let upload = c.upload(&ada, ws, &[("name", "Late")], recording(RATE));
+    let r = c.banned_meanwhile(ws, ada_id, upload).await;
+    assert_eq!(r.status(), StatusCode::NOT_FOUND);
+    assert!(c.sound_names(&alice, ws).await.is_empty());
+}
+
+#[sqlx::test(migrations = "./migrations")]
 async fn a_sound_reaches_the_devices_in_that_call_only(pool: PgPool) {
     let mut p = Party::with(pool, often()).await;
     let c = &p.c;

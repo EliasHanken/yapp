@@ -44,7 +44,7 @@ pub struct SoundDto {
     pub emoji: Option<ReactionEmoji>,
     /// How long it plays, worked out by the server from the file.
     pub duration_ms: u32,
-    /// Who added it (missing once their account is gone).
+    /// Who added it; still them, as "Deleted account", once their account is deleted.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub created_by: Option<UserId>,
 }

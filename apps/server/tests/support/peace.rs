@@ -33,6 +33,51 @@ impl Ctx {
         (id, self.login(name).await)
     }
 
+    /// The answer to `request`, which waits for `ws` while a moderator bans `user` from it:
+    /// the ban is done by the time the request goes on.
+    pub async fn banned_meanwhile(
+        &self,
+        ws: WorkspaceId,
+        user: UserId,
+        request: impl Future<Output = Response>,
+    ) -> Response {
+        let mut ban = self.pool.begin().await.unwrap();
+        sqlx::query("SELECT 1 FROM workspaces WHERE id = $1 FOR NO KEY UPDATE")
+            .bind(ws.as_uuid())
+            .execute(&mut *ban)
+            .await
+            .unwrap();
+        for sql in [
+            "DELETE FROM memberships WHERE workspace_id = $1 AND user_id = $2",
+            "INSERT INTO workspace_bans (workspace_id, user_id) VALUES ($1, $2)",
+        ] {
+            sqlx::query(sql)
+                .bind(ws.as_uuid())
+                .bind(user.as_uuid())
+                .execute(&mut *ban)
+                .await
+                .unwrap();
+        }
+        let banning = async {
+            for _ in 0..200 {
+                let waiting: bool = sqlx::query_scalar(
+                    "SELECT EXISTS (SELECT 1 FROM pg_stat_activity \
+                     WHERE datname = current_database() AND wait_event_type = 'Lock')",
+                )
+                .fetch_one(&self.pool)
+                .await
+                .unwrap();
+                if waiting {
+                    ban.commit().await.unwrap();
+                    return;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            }
+            panic!("the request never waited for the workspace");
+        };
+        tokio::join!(request, banning).0
+    }
+
     pub async fn put_json(&self, token: &str, path: &str, body: &Value) -> Response {
         self.http
             .put(self.url(path))

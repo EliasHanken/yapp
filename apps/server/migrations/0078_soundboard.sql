@@ -1,5 +1,8 @@
 -- The soundboard (docs/plans/2026-12-22-soundboard.md, slice 1): short sounds that belong
 -- to a workspace and that anyone who may speak in one of its voice rooms can play there.
+--
+-- Before merging: custom roles (0077) will likely be in first. The audit list below must
+-- then hold its actions too, or they can't be recorded any more.
 
 -- Whether sounds can be played in a workspace's voice rooms; its owner or an admin changes
 -- it. Off, except in new workspaces from the templates that say otherwise.

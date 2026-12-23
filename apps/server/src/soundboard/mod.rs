@@ -168,12 +168,13 @@ async fn record(pool: &PgPool, actor: UserId, sound: &SoundDto, size: u64) -> Re
     let duration_ms = i32::try_from(sound.duration_ms).map_err(internal)?;
     let workspace = sound.workspace_id;
     let mut tx = pool.begin().await?;
-    // Still allowed now, and one add at a time per workspace so the cap holds.
-    standing::ensure_may(&mut tx, actor, workspace, Power::ManageEmoji).await?;
+    // One add at a time per workspace so the cap holds. Only then whether they still may:
+    // a ban that this waited for counts.
     sqlx::query("SELECT 1 FROM workspaces WHERE id = $1 FOR NO KEY UPDATE")
         .bind(workspace.as_uuid())
         .execute(&mut *tx)
         .await?;
+    standing::ensure_may(&mut tx, actor, workspace, Power::ManageEmoji).await?;
     let count: i64 = sqlx::query_scalar("SELECT count(*) FROM sounds WHERE workspace_id = $1")
         .bind(workspace.as_uuid())
         .fetch_one(&mut *tx)
