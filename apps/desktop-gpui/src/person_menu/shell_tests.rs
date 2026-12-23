@@ -51,7 +51,7 @@ fn mira_stands(o: &mut Opened<'_>, home: &WorkspaceDto, mira: MemberDto) {
 }
 
 /// Whose menu is open, by its name, and its items.
-fn menu(o: &mut Opened<'_>) -> Option<(String, Vec<String>)> {
+pub(super) fn menu(o: &mut Opened<'_>) -> Option<(String, Vec<String>)> {
     let tree = a11y_tree::tree(o.cx);
     let name = tree.with_role("Menu").first()?.label.clone()?;
     let items = tree.with_role("MenuItem");
@@ -71,7 +71,7 @@ fn open_author_menu(o: &mut Opened<'_>) -> Vec<String> {
     menu(o).expect("the author's menu").1
 }
 
-fn choose(o: &mut Opened<'_>, label: &str) {
+pub(super) fn choose(o: &mut Opened<'_>, label: &str) {
     let items = menu(o).expect("a menu").1;
     let ix = (items.iter().position(|i| i == label))
         .unwrap_or_else(|| panic!("{label} isn't in {items:?}"));
@@ -140,7 +140,7 @@ fn the_author_at_the_top_of_a_thread_has_the_menu_by_keyboard(cx: &mut TestAppCo
     assert_eq!(menu(&mut o).expect("a menu").0, "Mira");
 }
 
-fn seat(user_id: UserId, channel_id: ChannelId) -> VoiceStateDto {
+pub(super) fn seat(user_id: UserId, channel_id: ChannelId) -> VoiceStateDto {
     VoiceStateDto {
         user_id,
         channel_id,

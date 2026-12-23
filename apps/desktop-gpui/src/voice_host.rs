@@ -12,7 +12,7 @@ mod menu;
 mod room_members;
 
 pub(crate) use dragging::{Carried, PersonDrag, PersonDragging, far};
-pub(crate) use menu::{Page, VoiceAction, item, move_page, mute_page, opens, voice_actions};
+pub(crate) use menu::{VoiceAction, item, voice_actions};
 pub(crate) use room_members::RoomMembers;
 
 use yapp_client_core::HeldBack;

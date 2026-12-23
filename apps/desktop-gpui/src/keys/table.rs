@@ -73,7 +73,7 @@ pub const DETAILS: Key = Key::new(&["mod-i"], "Show or hide details", SHELL, || 
 pub const UNDO: Key = Key::new(&["mod-z"], "Undo what you just did", SHELL, || {
     Box::new(shell::UndoToast)
 });
-/// Out of an open menu's page first, then out of a request or to Activity.
+/// Out of an open submenu or menu first, then out of a request or to Activity.
 pub const BACK: Key = Key::new(GOES_BACK, "Back to where you came from", SHELL, || {
     Box::new(GoBack)
 });

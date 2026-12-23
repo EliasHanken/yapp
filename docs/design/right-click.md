@@ -9,7 +9,7 @@ Founder, 2026-12-18: "write down right click actions and editable details like f
 1. **One menu, three ways in.** Right-click, the row's ⋯ button and the keyboard (the Menu key or ⇧F10 on the focused row) open the same menu. Nothing is only in the right-click menu.
 2. **Same order everywhere.** Open or go first, then the everyday actions, then copy, then settings, then the dangerous ones last, in red, after a line.
 3. **Only what you may do.** A member doesn't see admin actions; there's no greyed-out row. If an action is off for a reason you can fix (the server is too old, you're offline), it shows with that reason in words.
-4. **Short.** At most about ten rows. A second level only for a choice of options (Mute for…, Notify about…), never for more actions. It starts with Back, which ←, Escape, the back key and a mouse's back button do too, and then the keys are on the row it was opened from. The keys stay on their row while others come and go.
+4. **Short.** At most about ten rows. A second level only for a choice of options (Mute for…, Notify about…), never for more actions. It opens beside the menu, which stays: when the pointer rests on its row, at a click, or with → or Enter. ←, Escape, the back key and a mouse's back button close it, and then the keys are on the row it was opened from. On its way there the pointer may cross other rows. In a window with no room beside the menu, it takes the menu's place and starts with Back. The keys stay on their row while others come and go.
 5. **Each row says its key.** If an action has a shortcut, the menu shows it on the right, so the menu teaches the keys.
 6. **Dangerous means asked.** Delete, Remove, Ban and Leave ask first with what will happen and whether it can be undone. Things that can be undone don't ask; they show Undo in a toast.
 7. **Screen readers.** The menu is a menu with menu items; the row it came from keeps focus when it closes.
@@ -86,6 +86,8 @@ Right-click on someone's tile or row in a call.
 | | Disconnect from the call | moderators |
 
 ## Person (sidebar, member list, a message's name or avatar)
+
+Talking to them comes first, the same wherever the menu opens: Message, ✅ Call (anyone you could call from your messages with them: not yourself, an app, someone you blocked, or someone you're in a call with alone already) and ✅ Join or Switch to the voice room they're in. The People page leaves Join out, as it's not about voice. While Join shows, Mute for me waits until you hear them.
 
 ✅ The person menu already has Message, Copy username, Make admin / Make member, Block / Unblock, Remove from the workspace and Ban. To add: Profile at the top, Mention (puts @name in the composer), and Add a note (a private note only you see). Report goes next to Block once moderation reports land (#265).
 

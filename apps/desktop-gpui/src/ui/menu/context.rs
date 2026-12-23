@@ -14,9 +14,8 @@ use std::cell::Cell;
 use std::rc::Rc;
 
 use gpui::{
-    Anchor, AnyElement, App, ClickEvent, Context, FocusHandle, InteractiveElement as _,
-    IntoElement as _, MouseButton, MouseDownEvent, ParentElement as _, Pixels, Point, Styled as _,
-    Window, actions, canvas, div, point, px,
+    Anchor, AnyElement, App, ClickEvent, Context, FocusHandle, IntoElement as _, MouseDownEvent,
+    ParentElement as _, Pixels, Point, Styled as _, Window, actions, canvas, div, point, px,
 };
 
 use super::{Menu, MenuEvent, MenuState, floating};
@@ -80,14 +79,6 @@ impl<T: PartialEq + 'static> ContextMenu<T> {
     /// What the menu is open for, if it's open.
     pub fn target(&self) -> Option<&T> {
         self.shown().map(|open| &open.target)
-    }
-
-    /// What the menu is open for, to change (the page it shows).
-    pub fn target_mut(&mut self) -> Option<&mut T> {
-        match self.toggle.is_open() {
-            true => self.open.as_mut().map(|open| &mut open.target),
-            false => None,
-        }
     }
 
     /// How the open menu was opened.
@@ -192,13 +183,6 @@ impl<T: PartialEq + 'static> ContextMenu<T> {
         self.keys.opened(window, cx);
     }
 
-    /// The menu shows other rows (another page): the keys start again from the top.
-    pub fn turned_page(&mut self, window: &mut Window, cx: &mut App) {
-        if self.toggle.is_open() {
-            self.keys.turned_page(window, cx);
-        }
-    }
-
     /// Close it where there's no window to hand the keys back in (another channel
     /// opened, or what it was for has gone); [`Self::settle`] gives them back at the
     /// next draw.
@@ -230,6 +214,28 @@ impl<T: PartialEq + 'static> ContextMenu<T> {
         Some(open.target)
     }
 
+    /// The mouse went down at `at`, outside the menu: it closes.
+    fn pressed_outside<V: 'static>(
+        &mut self,
+        at: Point<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<V>,
+    ) {
+        self.toggle.pressed_outside(at);
+        if self.toggle.is_open() {
+            return;
+        }
+        // Give the keys back, unless the press put them somewhere else. What it was for
+        // stays, hidden, so a press on its own ⋯ button keeps it shut.
+        if let Some(open) = &self.open
+            && self.keys.has_focus(window)
+            && let Some(focus) = open.restore.clone()
+        {
+            window.focus(&focus, cx);
+        }
+        cx.notify();
+    }
+
     /// The open menu `menu` floating beside its row, if it's open; `slot` finds this
     /// state in the owner `V`, and `on` hears what's chosen (call [`Self::close`] there
     /// before acting, so a question the action asks gives the keys back to the row).
@@ -256,30 +262,11 @@ impl<T: PartialEq + 'static> ContextMenu<T> {
         cx: &mut Context<V>,
     ) -> Option<AnyElement> {
         let from = self.opener()?;
-        let built = menu
-            .build(&self.keys, move |v: &mut V| &mut slot(v).keys, on, t, cx)
-            // A press on the menu stays in it: a click on an item would otherwise also
-            // reach the row under it.
-            .occlude()
-            .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
-            .on_mouse_down_out(
-                cx.listener(move |this, press: &MouseDownEvent, window, cx| {
-                    let menu = slot(this);
-                    menu.toggle.pressed_outside(press.position);
-                    if menu.toggle.is_open() {
-                        return;
-                    }
-                    // Give the keys back, unless the press put them somewhere else. What it
-                    // was for stays, hidden, so a press on its own ⋯ button keeps it shut.
-                    if let Some(open) = &menu.open
-                        && menu.keys.has_focus(window)
-                        && let Some(focus) = open.restore.clone()
-                    {
-                        window.focus(&focus, cx);
-                    }
-                    cx.notify();
-                }),
-            );
+        let on = move |this: &mut V, event, window: &mut Window, cx: &mut Context<V>| match event {
+            MenuEvent::PressedOutside(at) => slot(this).pressed_outside(at, window, cx),
+            event => on(this, event, window, cx),
+        };
+        let built = menu.build(&self.keys, move |v: &mut V| &mut slot(v).keys, on, t, cx);
         // At the pointer, down and right of it; from the button or the keys, under what
         // it's drawn in, its edges lined up.
         let under = match edge {
@@ -311,8 +298,8 @@ impl<T: PartialEq + 'static> ContextMenu<T> {
 #[cfg(test)]
 mod tests {
     use gpui::{
-        Context, IntoElement, Modifiers, Render, StatefulInteractiveElement as _, TestAppContext,
-        VisualTestContext, Window, div,
+        Context, InteractiveElement as _, IntoElement, Modifiers, MouseButton, Render,
+        StatefulInteractiveElement as _, TestAppContext, VisualTestContext, Window, div,
     };
 
     use super::*;

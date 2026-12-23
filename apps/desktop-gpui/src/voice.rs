@@ -798,13 +798,23 @@ impl Shell {
         job: impl Future<Output = Result<(), ClientError>> + Send + 'static,
         cx: &mut Context<Self>,
     ) {
+        self.voice_job_or(job, |this, e, cx| this.show_failure(None, e, cx), cx)
+    }
+
+    /// [`Self::voice_job`], where `failed` says it in its own words.
+    pub(crate) fn voice_job_or(
+        &mut self,
+        job: impl Future<Output = Result<(), ClientError>> + Send + 'static,
+        failed: impl FnOnce(&mut Self, &ClientError, &mut Context<Self>) + 'static,
+        cx: &mut Context<Self>,
+    ) {
         let job = self.rt.spawn(job);
         cx.spawn(async move |this, cx| {
             let result = job.await;
             let _ = this.update(cx, |this, cx| {
                 match result {
                     Ok(Ok(())) => {}
-                    Ok(Err(e)) => this.show_failure(None, &e, cx),
+                    Ok(Err(e)) => failed(this, &e, cx),
                     Err(e) => this.show_problem(e.to_string()),
                 }
                 cx.notify();

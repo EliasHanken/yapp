@@ -26,7 +26,7 @@ pub(crate) use keyboard::{
     COMPOSER_KIND, EditRow, FirstRow, FocusRows, LastRow, LeaveRows, OpenRow, PlayRow, ReactAgain,
     RowAuthor, RowDown, RowMore, RowUp, keys_hint,
 };
-pub(crate) use model::RowActions;
+pub(crate) use model::{MoreAction, RowActions};
 pub(crate) use toolbar::{
     DeleteMessage, LIST_CONTEXT, PinMessage, ReactToMessage, ReplyToMessage, RowMenu, SaveMessage,
     ThreadOnMessage,

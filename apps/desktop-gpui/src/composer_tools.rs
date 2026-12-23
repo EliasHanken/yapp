@@ -6,7 +6,7 @@
 //! the selection, or starts a format at the caret.
 
 use gpui::{
-    Anchor, AnyElement, ClickEvent, Context, InteractiveElement as _, IntoElement, MouseDownEvent,
+    Anchor, AnyElement, ClickEvent, Context, InteractiveElement as _, IntoElement,
     ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _, Window, div,
     point, prelude::FluentBuilder as _, px,
 };
@@ -481,26 +481,26 @@ impl Shell {
                     .hint(commands.join(" · ")),
             );
         }
-        let built = menu
-            .build(
-                &self.add_menu_keys,
-                |this: &mut Self| &mut this.add_menu_keys,
-                |this, event, window, cx| match event {
-                    MenuEvent::Chose(add) => this.add_chose(add, window, cx),
-                    MenuEvent::Back | MenuEvent::Dismissed => this.close_add_menu(window, cx),
-                },
-                &t,
-                cx,
-            )
-            .on_mouse_down_out(cx.listener(|this, press: &MouseDownEvent, window, cx| {
-                this.add_menu.pressed_outside(press.position);
-                cx.defer_in(window, |this, window, cx| {
-                    if this.add_menu_keys.has_focus(window) {
-                        this.focus_composer(window, cx);
-                    }
-                });
-                cx.notify();
-            }));
+        let built = menu.build(
+            &self.add_menu_keys,
+            |this: &mut Self| &mut this.add_menu_keys,
+            |this, event, window, cx| match event {
+                MenuEvent::Chose(add) => this.add_chose(add, window, cx),
+                MenuEvent::Opened(_) => {}
+                MenuEvent::Dismissed => this.close_add_menu(window, cx),
+                MenuEvent::PressedOutside(at) => {
+                    this.add_menu.pressed_outside(at);
+                    cx.defer_in(window, |this, window, cx| {
+                        if this.add_menu_keys.has_focus(window) {
+                            this.focus_composer(window, cx);
+                        }
+                    });
+                    cx.notify();
+                }
+            },
+            &t,
+            cx,
+        );
         div().absolute().top_0().left_0().child(menu::floating(
             built,
             Anchor::BottomLeft,
@@ -522,26 +522,26 @@ impl Shell {
                 })
             },
         );
-        let built = menu
-            .build(
-                &self.format_menu_keys,
-                |this: &mut Self| &mut this.format_menu_keys,
-                |this, event, window, cx| match event {
-                    MenuEvent::Chose(chosen) => this.format_chose(chosen, window, cx),
-                    MenuEvent::Back | MenuEvent::Dismissed => this.close_format_menu(window, cx),
-                },
-                &t,
-                cx,
-            )
-            .on_mouse_down_out(cx.listener(|this, press: &MouseDownEvent, window, cx| {
-                this.format_menu.pressed_outside(press.position);
-                cx.defer_in(window, |this, window, cx| {
-                    if this.format_menu_keys.has_focus(window) {
-                        this.focus_composer(window, cx);
-                    }
-                });
-                cx.notify();
-            }));
+        let built = menu.build(
+            &self.format_menu_keys,
+            |this: &mut Self| &mut this.format_menu_keys,
+            |this, event, window, cx| match event {
+                MenuEvent::Chose(chosen) => this.format_chose(chosen, window, cx),
+                MenuEvent::Opened(_) => {}
+                MenuEvent::Dismissed => this.close_format_menu(window, cx),
+                MenuEvent::PressedOutside(at) => {
+                    this.format_menu.pressed_outside(at);
+                    cx.defer_in(window, |this, window, cx| {
+                        if this.format_menu_keys.has_focus(window) {
+                            this.focus_composer(window, cx);
+                        }
+                    });
+                    cx.notify();
+                }
+            },
+            &t,
+            cx,
+        );
         div().absolute().top_0().left_0().child(menu::floating(
             built,
             Anchor::BottomLeft,

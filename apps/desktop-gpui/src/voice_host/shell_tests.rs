@@ -1,6 +1,7 @@
 //! Hosting voice inside the shell, on an offline client told what a connection would have
 //! said: dragging someone in the voice list, their menu, and being moved yourself.
 
+mod open_menu;
 mod volume;
 
 use std::rc::Rc;
@@ -191,6 +192,13 @@ impl Rooms<'_> {
         nodes.iter().filter_map(|n| n.label.clone()).collect()
     }
 
+    /// The items of the open menu called `menu`.
+    fn items_in(&mut self, menu: &str) -> Vec<String> {
+        let tree = a11y_tree::tree(self.cx);
+        let items = tree.children_of(tree.labelled(menu)).into_iter();
+        items.filter_map(|item| item.label.clone()).collect()
+    }
+
     /// In the open menu, go to the row that starts with `label` and press Enter.
     fn choose(&mut self, label: &str) {
         let tree = a11y_tree::tree(self.cx);
@@ -293,16 +301,17 @@ fn the_menu_moves_without_a_mouse(cx: &mut TestAppContext) {
     }
     let shell = r.shell.clone();
     r.choose("Mute for everyone");
-    let lengths = r.labels("MenuItem");
-    assert_eq!(lengths, ["Back", "15 minutes", "1 hour", "1 day"]);
-    r.choose("Back");
+    let lengths = r.items_in("Mute Kim for everyone");
+    assert_eq!(lengths, ["15 minutes", "1 hour", "1 day"]);
+    r.cx.simulate_keystrokes("left");
     r.choose("Move to");
     let open =
         r.cx.update(|_, cx| shell.read(cx).person_menu.target().is_some());
-    assert!(open, "the rooms are a page of the same menu");
-    let rooms = r.labels("MenuItem");
-    assert!(rooms[2].starts_with("Studio"), "{rooms:?}");
-    r.cx.simulate_keystrokes("down enter");
+    assert!(open, "the menu stays");
+    let rooms = r.items_in("Move Kim to");
+    assert_eq!(rooms, ["Lounge", "Studio", "Office"]);
+    // The first that can take them: Kim is in the lounge.
+    r.cx.simulate_keystrokes("enter");
     assert!(r.tried_to_move());
 }
 

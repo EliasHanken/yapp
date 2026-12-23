@@ -102,6 +102,8 @@ pub enum RunEvent {
     Report(crate::report_sheet::ReportSubject),
     /// Show the workspace's welcome page (beta slice 6).
     OpenWelcome,
+    /// Call them (from a person's menu).
+    Call(UserDto),
     /// Do this about a friendship with them (from a person's menu).
     Friend(crate::friends::FriendAction, yapp_protocol::http::UserDto),
     /// See the app as someone with only this role would (Roles).
