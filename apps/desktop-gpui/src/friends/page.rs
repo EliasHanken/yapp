@@ -1,11 +1,14 @@
-//! The Friends page, in the main area: your friends online and then the rest (each with
-//! Message and Remove), and the requests you sent (Cancel). Sections, not tabs: one calm
-//! list, read top to bottom, with only the sections that have someone in them. Friend
+//! The Friends page, in the main area: your friends by what they're up for (`up_for`):
+//! in a voice room, with Drop in; around, with Wave; and the rest. Each has Message and
+//! ⋯, their person menu, with Call and Remove friend. Then the requests you sent
+//! (Cancel). Sections, not tabs: one calm list, read top to bottom, with only the sections that have someone in them. Friend
 //! requests waiting on you are answered on the Requests page (slice 4); while any wait,
 //! a quiet line at the top says how many and opens it.
 //!
 //! A request you sent shows only that it went: whether it reached them is theirs
 //! (docs/plans/2026-12-20-friends.md, "Finding someone by username").
+
+use std::collections::HashMap;
 
 use gpui::{
     AnyElement, App, Context, Div, EventEmitter, FocusHandle, Focusable, FontWeight,
@@ -13,24 +16,27 @@ use gpui::{
     StatefulInteractiveElement as _, Styled as _, Task, Window, div, px,
 };
 use jiff::tz::TimeZone;
+use yapp_client_core::waves::Wave;
 use yapp_client_core::{ClientError, ClientHandle, ConnectionState};
-use yapp_domain::{FriendRequestId, UserId};
+use yapp_domain::{ChannelId, FriendRequestId, UserId};
 use yapp_protocol::friends::{FriendsResponse, OutgoingFriendRequestDto};
 use yapp_protocol::http::UserDto;
 
-use super::{by_name, is_online};
+use super::up_for::{InRoom, may_wave, sorted, wave_label, wave_word};
 use crate::avatar::{self, ProfileImages};
 use crate::blocking::shown_name;
-use crate::confirm::{Confirmation, asks};
 use crate::icons::{Icon, icon};
 use crate::message_list::now_ms;
+use crate::room_row::all_of;
 use crate::theme::Theme;
 use crate::thread_summary::{ago, ago_spoken};
 use crate::ui::avatar::AvatarSize;
 use crate::ui::button;
 use crate::ui::empty_state::{empty_state, moves_row};
 use crate::ui::icon_button::icon_button;
+use crate::ui::problem::problem;
 use crate::ui::section_label::section_label;
+use crate::ui::steady::Steady;
 
 /// A picture on the page, in points.
 const PICTURE: f32 = AvatarSize::Message.px();
@@ -43,10 +49,12 @@ pub(crate) enum FriendsEvent {
     AddFriend,
     /// Open the Requests page, where friend requests waiting on you are answered.
     OpenRequests,
-    /// A right-click on a friend: their person menu, at this point in the window.
+    /// A right-click on a friend, or their ⋯: their person menu, at this point in the window.
     PersonMenu(UserDto, gpui::Point<gpui::Pixels>),
-    /// Ask this before doing it (removing a friend).
-    Confirm(Confirmation),
+    /// Join the voice room a friend is in.
+    DropIn(ChannelId),
+    /// Wave at this friend, or back.
+    Wave(UserId),
 }
 
 impl EventEmitter<FriendsEvent> for FriendsPage {}
@@ -55,7 +63,6 @@ impl EventEmitter<FriendsEvent> for FriendsPage {}
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Action {
     Cancel { id: FriendRequestId, to: String },
-    Remove(UserDto),
 }
 
 impl Action {
@@ -63,7 +70,6 @@ impl Action {
     fn failed(&self) -> String {
         match self {
             Action::Cancel { to, .. } => format!("Couldn't cancel your request to {to}"),
-            Action::Remove(u) => format!("Couldn't remove {} as a friend", shown_name(u)),
         }
     }
 }
@@ -75,6 +81,10 @@ pub struct FriendsPage {
     tz: TimeZone,
     /// As the shell last passed them on from client-core.
     pub(super) lists: FriendsResponse,
+    /// Which of them are in a voice room, as the shell last saw.
+    rooms: HashMap<UserId, InRoom>,
+    /// What keeps each one's Drop in from being pressed by accident.
+    drop_ins: HashMap<(UserId, ChannelId), Steady>,
     /// The action on its way: the page's buttons wait for it.
     pub(super) acting: Option<Action>,
     /// Why the last action didn't go through.
@@ -84,7 +94,7 @@ pub struct FriendsPage {
     task: Option<Task<()>>,
     /// Statuses to show instead of client-core's, which an offline client can't be told.
     #[cfg(test)]
-    pub(super) statuses: std::collections::HashMap<UserId, yapp_domain::Status>,
+    pub(super) statuses: HashMap<UserId, yapp_domain::Status>,
 }
 
 impl FriendsPage {
@@ -101,6 +111,8 @@ impl FriendsPage {
             client,
             tz: TimeZone::system(),
             lists: super::no_lists(),
+            rooms: HashMap::new(),
+            drop_ins: HashMap::new(),
             acting: None,
             error: None,
             images: ProfileImages::default(),
@@ -122,6 +134,16 @@ impl FriendsPage {
     pub fn set_lists(&mut self, lists: FriendsResponse, cx: &mut Context<Self>) {
         self.lists = lists;
         self.fetch_pictures(cx);
+        cx.notify();
+    }
+
+    /// Show who is in which voice room.
+    pub(crate) fn set_rooms(&mut self, rooms: HashMap<UserId, InRoom>, cx: &mut Context<Self>) {
+        // One that goes comes back as something new, and so is one to another room.
+        (self.drop_ins).retain(|(user, room), _| {
+            (rooms.get(user)).is_some_and(|there| there.room == *room && there.join.is_some())
+        });
+        self.rooms = rooms;
         cx.notify();
     }
 
@@ -149,38 +171,19 @@ impl FriendsPage {
         self.client.status_of(user)
     }
 
-    /// Do `action`; removing a friend asks first.
-    pub(super) fn act(&mut self, action: Action, window: &mut Window, cx: &mut Context<Self>) {
-        if self.acting.is_some() {
-            return;
-        }
-        if let Action::Remove(user) = &action {
-            let ask = asks::remove_friend(shown_name(user));
-            let confirmation = Confirmation::new(ask, cx, move |this: &mut Self, window, cx| {
-                this.send(action.clone(), window, cx)
-            });
-            cx.emit(FriendsEvent::Confirm(confirmation));
-            return;
-        }
-        self.send(action, window, cx);
-    }
-
     /// Ask client-core to do `action`. Each call reads the lists again before it
     /// returns, so the page shows the change at once.
-    fn send(&mut self, action: Action, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn act(&mut self, action: Action, window: &mut Window, cx: &mut Context<Self>) {
         if self.acting.is_some() {
             return;
         }
         self.acting = Some(action.clone());
         self.error = None;
         let client = self.client.clone();
-        let call = action.clone();
-        let job = self.rt.spawn(async move {
-            match call {
-                Action::Cancel { id, .. } => client.cancel_friend_request(id).await,
-                Action::Remove(u) => client.remove_friend(u.id).await,
-            }
-        });
+        let Action::Cancel { id, .. } = action;
+        let job = self
+            .rt
+            .spawn(async move { client.cancel_friend_request(id).await });
         self.task = Some(cx.spawn_in(window, async move |this, cx| {
             let done = match job.await {
                 Ok(Ok(())) => Ok(()),
@@ -291,16 +294,11 @@ impl FriendsPage {
     fn render_error(&self) -> Option<impl IntoElement + use<>> {
         let t = self.theme;
         self.error.clone().map(|e| {
-            div()
-                .id("friends-error")
-                .role(Role::Alert)
-                .aria_label(SharedString::from(e.clone()))
+            problem(e, &t)
                 .flex_none()
                 .px(Theme::space(4))
                 .py(Theme::space(2))
                 .text_size(px(t.size.small))
-                .text_color(t.colors.danger)
-                .child(e)
         })
     }
 
@@ -361,7 +359,7 @@ impl FriendsPage {
             )
     }
 
-    /// A section's heading ("Online · 3") and its rows; `id` names it for a screen
+    /// A section's heading ("Around · 3") and its rows; `id` names it for a screen
     /// reader.
     fn section(&self, id: &'static str, title: &str, rows: Vec<AnyElement>) -> AnyElement {
         let t = self.theme;
@@ -403,14 +401,83 @@ impl FriendsPage {
         )
     }
 
-    fn render_friend(&self, ix: usize, user: &UserDto, cx: &mut Context<Self>) -> AnyElement {
+    /// Drop in on the friend `ix`, or nothing while you're there yourself.
+    fn render_drop_in(
+        &mut self,
+        ix: usize,
+        user: UserId,
+        cx: &mut Context<Self>,
+    ) -> Option<Stateful<Div>> {
+        let there = self.rooms.get(&user)?;
+        let (room, word) = (there.room, there.join?);
+        let label = match there.with.as_slice() {
+            [] => format!("{word}: {}", there.name),
+            with => format!("{word}: {} with {}", there.name, all_of(with)),
+        };
+        let steady = self.drop_ins.entry((user, room)).or_default().clone();
+        // By the room too: a press begun on one room's button, or keys that are on it,
+        // never do anything for another's.
+        let id = SharedString::from(format!("friend-drop-in-{room}"));
+        let button = button::secondary_button(id, word, &self.theme)
+            .aria_label(SharedString::from(label))
+            .debug_selector(move || format!("friend-drop-in-{ix}"));
+        // Someone coming to a room puts it where another button was.
+        let button = steady
+            .watch(button)
+            .on_click(cx.listener(move |_, click, _, cx| {
+                cx.stop_propagation();
+                if steady.meant(click) {
+                    cx.emit(FriendsEvent::DropIn(room));
+                }
+            }));
+        Some(button)
+    }
+
+    /// Wave at the friend `ix`, or back; where you can't, nothing.
+    fn render_wave(
+        &self,
+        ix: usize,
+        user: &UserDto,
+        cx: &mut Context<Self>,
+    ) -> Option<Stateful<Div>> {
+        let wave = self.client.wave_with(user.id);
+        let in_a_room = self.rooms.contains_key(&user.id) && wave != Wave::Theirs;
+        if in_a_room || !self.client.server_has_waves() || !may_wave(self.status_of(user.id), wave)
+        {
+            return None;
+        }
+        let (t, id) = (&self.theme, user.id);
+        let (key, word) = ("friend-wave", wave_word(wave));
+        let button = match wave {
+            // It keeps its place, and the keys, while it rests.
+            Wave::Yours => button::ghost_button(key, word, t).text_color(t.colors.muted),
+            Wave::None | Wave::Theirs => button::secondary_button(key, word, t),
+        };
+        Some(
+            button
+                .aria_label(SharedString::from(wave_label(wave, shown_name(user))))
+                .debug_selector(move || format!("friend-wave-{ix}"))
+                .on_click(cx.listener(move |_, _, _, cx| {
+                    cx.stop_propagation();
+                    cx.emit(FriendsEvent::Wave(id))
+                })),
+        )
+    }
+
+    /// The row is known by the friend, and its buttons by the row: whoever comes online
+    /// moves rows about, and the keys stay with the person they were on.
+    fn render_friend(&mut self, ix: usize, user: &UserDto, cx: &mut Context<Self>) -> AnyElement {
         let t = self.theme;
         let name = shown_name(user).to_owned();
         let status = self.status_of(user.id);
         let sentence = self.client.status_text_of(user.id).map(|s| s.text);
-        let detail = crate::status_sentence::shown(sentence.as_deref(), status);
+        let detail = match self.rooms.get(&user.id) {
+            _ if self.client.wave_with(user.id) == Wave::Theirs => "Waves at you".to_owned(),
+            Some(there) => there.line(),
+            None => crate::status_sentence::shown(sentence.as_deref(), status),
+        };
         let id = user.id;
-        let message = button::secondary_button(("friend-message", ix), "Message", &t)
+        let message = button::secondary_button("friend-message", "Message", &t)
             .aria_label(SharedString::from(format!("Message {name}")))
             .debug_selector(move || format!("friend-message-{ix}"))
             .on_click(cx.listener(move |_, _, _, cx| {
@@ -418,29 +485,31 @@ impl FriendsPage {
                 cx.stop_propagation();
                 cx.emit(FriendsEvent::Message(id))
             }));
-        let remove = {
-            let action = Action::Remove(user.clone());
-            icon_button(
-                ("friend-remove", ix),
-                Icon::RemovePerson,
-                "Remove friend",
-                &t,
-            )
-            .aria_label(SharedString::from(format!("Remove {name} as a friend")))
-            .debug_selector(move || format!("friend-remove-{ix}"))
-            .on_click(cx.listener(move |this, _, window, cx| {
-                cx.stop_propagation();
-                this.act(action.clone(), window, cx)
-            }))
+        let more = {
+            let user = user.clone();
+            icon_button("friend-more", Icon::More, "More", &t)
+                .aria_label(SharedString::from(format!("More for {name}")))
+                .debug_selector(move || format!("friend-more-{ix}"))
+                .on_click(cx.listener(move |_, click, _, cx| {
+                    cx.stop_propagation();
+                    let at = crate::profile_card::menu_point(click);
+                    cx.emit(FriendsEvent::PersonMenu(user.clone(), at))
+                }))
         };
         let label = format!("{name} (@{}), {detail}", user.username);
+        let buttons = [
+            self.render_drop_in(ix, id, cx),
+            self.render_wave(ix, user, cx),
+            Some(message),
+            Some(more),
+        ];
         self.person_row(
-            format!("page-friend-{ix}").into(),
+            format!("page-friend-{id}").into(),
             label,
             self.picture(user, true),
             name,
             detail,
-            vec![message, remove],
+            buttons.into_iter().flatten().collect(),
         )
         .cursor_pointer()
         .debug_selector(move || format!("page-friend-{ix}"))
@@ -452,6 +521,18 @@ impl FriendsPage {
             })
         })
         .into_any_element()
+    }
+
+    /// `people`'s rows; `before` friends are listed above them.
+    fn render_people(
+        &mut self,
+        people: &[UserDto],
+        before: usize,
+        cx: &mut Context<Self>,
+    ) -> Vec<AnyElement> {
+        (people.iter().enumerate())
+            .map(|(i, user)| self.render_friend(before + i, user, cx))
+            .collect()
     }
 
     fn render_outgoing(
@@ -509,9 +590,9 @@ impl FriendsPage {
         .into_any_element()
     }
 
-    fn render_lists(&self, cx: &mut Context<Self>) -> AnyElement {
+    fn render_lists(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let t = self.theme;
-        let lists = &self.lists;
+        let lists = self.lists.clone();
         let waiting = self.render_waiting(cx);
         if lists.friends.is_empty() && lists.outgoing.is_empty() {
             let empty = empty_state(
@@ -547,38 +628,36 @@ impl FriendsPage {
         }
         let now = now_ms();
         let mut sections: Vec<AnyElement> = waiting.into_iter().collect();
-        let (online, offline) = split_by_presence(lists, |u| self.status_of(u));
-        if !lists.friends.is_empty() {
-            let mut rows: Vec<AnyElement> = online
-                .iter()
-                .enumerate()
-                .map(|(i, u)| self.render_friend(i, u, cx))
-                .collect();
-            if online.is_empty() {
-                rows.push(
-                    div()
-                        .id("friends-none-online")
-                        .role(Role::Status)
-                        .aria_label("None of your friends are online right now.")
-                        .px(Theme::space(3))
-                        .py(Theme::space(2))
-                        .text_size(px(t.size.small))
-                        .text_color(t.colors.muted)
-                        .child("None of your friends are online right now.")
-                        .into_any_element(),
-                );
-            }
-            let title = format!("Online · {}", online.len());
-            sections.push(self.section("friends-online", &title, rows));
+        let up_for = sorted(&lists, &self.rooms, |u| self.status_of(u));
+        let (in_a_room, around) = (up_for.in_a_room.len(), up_for.around.len());
+        if in_a_room > 0 {
+            let rows = self.render_people(&up_for.in_a_room, 0, cx);
+            let title = format!("In a room · {in_a_room}");
+            sections.push(self.section("friends-in-a-room", &title, rows));
         }
-        if !offline.is_empty() {
-            let rows = offline
-                .iter()
-                .enumerate()
-                .map(|(i, u)| self.render_friend(online.len() + i, u, cx))
-                .collect();
-            let title = format!("Offline · {}", offline.len());
-            sections.push(self.section("friends-offline-list", &title, rows));
+        if around > 0 {
+            let rows = self.render_people(&up_for.around, in_a_room, cx);
+            let title = format!("Around · {around}");
+            sections.push(self.section("friends-around", &title, rows));
+        }
+        if in_a_room + around == 0 && !lists.friends.is_empty() {
+            let words = "None of your friends are around right now.";
+            sections.push(
+                div()
+                    .id("friends-none-around")
+                    .role(Role::Status)
+                    .aria_label(words)
+                    .px(Theme::space(3))
+                    .text_size(px(t.size.small))
+                    .text_color(t.colors.muted)
+                    .child(words)
+                    .into_any_element(),
+            );
+        }
+        if !up_for.away.is_empty() {
+            let rows = self.render_people(&up_for.away, in_a_room + around, cx);
+            let title = format!("Away · {}", up_for.away.len());
+            sections.push(self.section("friends-away", &title, rows));
         }
         if !lists.outgoing.is_empty() {
             let rows = lists
@@ -604,21 +683,6 @@ impl FriendsPage {
     }
 }
 
-/// Your friends online and the rest, each by name.
-pub(crate) fn split_by_presence(
-    lists: &FriendsResponse,
-    status_of: impl Fn(UserId) -> yapp_domain::Status,
-) -> (Vec<UserDto>, Vec<UserDto>) {
-    let (mut online, mut offline): (Vec<UserDto>, Vec<UserDto>) = lists
-        .friends
-        .iter()
-        .map(|f| f.user.clone())
-        .partition(|u| is_online(status_of(u.id)));
-    online.sort_by(by_name);
-    offline.sort_by(by_name);
-    (online, offline)
-}
-
 /// `at` in milliseconds since the epoch, as the time words want it.
 fn ms(at: time::OffsetDateTime) -> i64 {
     (at.unix_timestamp_nanos() / 1_000_000) as i64
@@ -637,8 +701,9 @@ impl Render for FriendsPage {
         let offline = self.render_offline();
         let error = self.render_error();
         let body = self.render_lists(cx);
-        // Tab and Shift+Tab walk the page's buttons, going round inside it.
-        crate::form::trap_focus(div().id("friends-page"), &self.focus)
+        div()
+            .id("friends-page")
+            .track_focus(&self.focus)
             .flex_1()
             .min_h_0()
             .size_full()
@@ -667,7 +732,6 @@ mod tests {
         view: Entity<FriendsPage>,
         cx: &'a mut VisualTestContext,
         heard: Rc<RefCell<Vec<String>>>,
-        asked: Rc<RefCell<Vec<Confirmation>>>,
         rt: tokio::runtime::Runtime,
         _dir: tempfile::TempDir,
     }
@@ -681,8 +745,7 @@ mod tests {
             FriendsPage::new(handle, client, Theme::load(false), shown, cx)
         });
         let heard: Rc<RefCell<Vec<String>>> = Rc::default();
-        let asked: Rc<RefCell<Vec<Confirmation>>> = Rc::default();
-        let (log, questions) = (heard.clone(), asked.clone());
+        let log = heard.clone();
         cx.update(|_, cx| {
             cx.subscribe(&view, move |_, event: &FriendsEvent, _| {
                 log.borrow_mut().push(match event {
@@ -690,10 +753,8 @@ mod tests {
                     FriendsEvent::AddFriend => "add".to_owned(),
                     FriendsEvent::OpenRequests => "requests".to_owned(),
                     FriendsEvent::PersonMenu(u, _) => format!("menu: {}", u.username),
-                    FriendsEvent::Confirm(c) => {
-                        questions.borrow_mut().push(c.clone());
-                        format!("confirm: {}", c.ask.title)
-                    }
+                    FriendsEvent::DropIn(_) => "drop in".to_owned(),
+                    FriendsEvent::Wave(_) => "wave".to_owned(),
                 });
             })
             .detach();
@@ -703,7 +764,6 @@ mod tests {
             view,
             cx,
             heard,
-            asked,
             rt,
             _dir: dir,
         }
@@ -763,11 +823,8 @@ mod tests {
         let tree = a11y_tree::tree(o.cx);
         // Nobody is online for an offline client: Online says so, everyone's in Offline.
         // Mira's request is answered on the Requests page: here, only how many wait.
-        assert_eq!(
-            labels(&tree, "List"),
-            ["Online · 0", "Offline · 2", "Sent · 2"]
-        );
-        tree.labelled("None of your friends are online right now.");
+        assert_eq!(labels(&tree, "List"), ["Away · 2", "Sent · 2"]);
+        tree.labelled("None of your friends are around right now.");
         assert_eq!(
             tree.labelled("1 friend request waiting, open Requests")
                 .role,
@@ -790,7 +847,7 @@ mod tests {
         // Each button names the person.
         for button in [
             "Message Ida",
-            "Remove Ida as a friend",
+            "More for Ida",
             "Cancel your request to @zed",
             "Cancel your request to Ola",
         ] {
@@ -805,7 +862,7 @@ mod tests {
     }
 
     #[gpui::test]
-    fn friends_who_are_around_show_under_online_with_their_status(cx: &mut TestAppContext) {
+    fn friends_who_are_here_show_under_around_with_their_status(cx: &mut TestAppContext) {
         let o = open(cx, everyone());
         let (ida, tom) = o.cx.update(|_, cx| {
             let lists = &o.view.read(cx).lists;
@@ -822,7 +879,7 @@ mod tests {
         let tree = a11y_tree::tree(o.cx);
         assert_eq!(
             labels(&tree, "List"),
-            ["Online · 1", "Offline · 1", "Sent · 2"]
+            ["Around · 1", "Away · 1", "Sent · 2"]
         );
         let items = labels(&tree, "ListItem");
         assert_eq!(items[0], "Ida (@ida), Do not disturb");
@@ -831,20 +888,19 @@ mod tests {
             !tree
                 .nodes
                 .iter()
-                .any(|n| n.label.as_deref() == Some("None of your friends are online right now.")),
+                .any(|n| n.label.as_deref() == Some("None of your friends are around right now.")),
             "someone is"
         );
     }
 
     #[gpui::test]
     fn after_an_action_goes_through_the_page_has_the_keys(cx: &mut TestAppContext) {
-        cx.update(crate::form::bind_keys);
         let o = open(cx, everyone());
         let focus = o.cx.update(|_, cx| o.view.read(cx).focus.clone());
         o.cx.update(|window, cx| window.focus(&focus, cx));
-        // To Remove Ida, as a keyboard user would (Add, the requests line, Message, Remove).
-        for _ in 0..4 {
-            o.cx.simulate_keystrokes("tab");
+        // To Cancel, as a keyboard user would: Add, the requests line, Message and ⋯ twice.
+        for _ in 0..7 {
+            crate::form::testing::step(o.cx);
         }
         let tree = a11y_tree::tree(o.cx);
         let on = tree
@@ -853,19 +909,21 @@ mod tests {
             .find(|n| Some(&n.key) == tree.focus.as_ref());
         assert_eq!(
             on.and_then(|n| n.label.as_deref()),
-            Some("Remove Ida as a friend")
+            Some("Cancel your request to @zed")
         );
-        // Removed (the offline client's lists are empty): her row and its button go.
-        let ida =
-            o.cx.update(|_, cx| o.view.read(cx).lists.friends[1].user.clone());
+        // Cancelled (the offline client's lists are empty): its row and button go.
+        let cancelled = Action::Cancel {
+            id: o.cx.update(|_, cx| o.view.read(cx).lists.outgoing[0].id),
+            to: "@zed".into(),
+        };
         o.cx.update(|window, cx| {
             o.view
-                .update(cx, |p, cx| p.done(&Action::Remove(ida), Ok(()), window, cx))
+                .update(cx, |p, cx| p.done(&cancelled, Ok(()), window, cx))
         });
         o.cx.run_until_parked();
         let page_has_it = o.cx.update(|window, _| focus.is_focused(window));
         assert!(page_has_it, "the page took the keys");
-        o.cx.simulate_keystrokes("tab");
+        crate::form::testing::step(o.cx);
         let tree = a11y_tree::tree(o.cx);
         let on = tree
             .nodes
@@ -890,20 +948,6 @@ mod tests {
         assert_eq!(*o.heard.borrow(), ["requests", "add"]);
     }
 
-    #[test]
-    fn friends_online_come_first_by_name() {
-        let (tom, ida, ola) = (person("Tom"), person("ida"), person("Ola"));
-        let all = lists(&[&tom, &ida, &ola]);
-        let around = [tom.id, ida.id];
-        let (online, offline) = split_by_presence(&all, |u| match around.contains(&u) {
-            true => yapp_domain::Status::Idle,
-            false => yapp_domain::Status::Offline,
-        });
-        let names = |v: &[UserDto]| v.iter().map(|u| u.username.clone()).collect::<Vec<_>>();
-        assert_eq!(names(&online), ["ida", "tom"]);
-        assert_eq!(names(&offline), ["ola"]);
-    }
-
     #[gpui::test]
     fn cancel_asks_client_core_to_cancel_by_the_requests_id(cx: &mut TestAppContext) {
         let shown = everyone();
@@ -923,19 +967,41 @@ mod tests {
     }
 
     #[gpui::test]
-    fn remove_asks_first_then_asks_client_core(cx: &mut TestAppContext) {
-        let mut o = open(cx, everyone());
-        click(&mut o, "friend-remove-0");
-        assert_eq!(*o.heard.borrow(), ["confirm: Remove Ida as a friend?"]);
-        assert!(
-            o.cx.update(|_, cx| o.view.read(cx).acting.is_none()),
-            "nothing sent before yes"
+    fn waves_are_offered_to_those_who_are_here_and_take_hellos(cx: &mut TestAppContext) {
+        let names = ["Ada", "Bo", "Cy", "Di"];
+        let people = names.map(person);
+        let mut o = open(cx, lists(&people.each_ref()));
+        let shows = [
+            yapp_domain::Status::Online,
+            yapp_domain::Status::Idle,
+            yapp_domain::Status::DoNotDisturb,
+            yapp_domain::Status::Offline,
+        ];
+        let said = |o: &mut Opened<'_>| -> Vec<String> {
+            o.cx.update(|_, cx| o.view.update(cx, |_, cx| cx.notify()));
+            o.cx.run_until_parked();
+            let buttons = labels(&a11y_tree::tree(o.cx), "Button");
+            (buttons.into_iter())
+                .filter(|b| b.contains("ave"))
+                .collect()
+        };
+        o.cx.update(|_, cx| {
+            o.view.update(cx, |p, _| {
+                p.statuses = people.iter().map(|u| u.id).zip(shows).collect();
+            })
+        });
+        assert!(said(&mut o).is_empty(), "a server without waves");
+        let client = o.cx.update(|_, cx| o.view.read(cx).client.clone());
+        client.pretend_waves();
+        assert_eq!(said(&mut o), ["Wave at Ada", "Wave at Bo"]);
+        // Whoever waves can be answered, however they show.
+        client.pretend_wave(people[3].id);
+        assert_eq!(
+            said(&mut o),
+            ["Wave at Ada", "Wave at Bo", "Di waves at you, wave back"]
         );
-        let yes = o.asked.borrow_mut().pop().expect("the question");
-        o.cx.update(|window, cx| (yes.on_yes)(window, cx));
-        settle(&mut o);
-        let e = error(&mut o).expect("without the feature, client-core says no");
-        assert!(e.starts_with("Couldn't remove Ida as a friend: "), "{e}");
+        click(&mut o, "friend-wave-0");
+        assert_eq!(*o.heard.borrow(), ["wave"], "not also a click on the row");
     }
 
     #[gpui::test]
@@ -957,20 +1023,19 @@ mod tests {
         o.cx.update(|_, cx| o.view.update(cx, |p, cx| p.set_lists(now, cx)));
         o.cx.run_until_parked();
         let tree = a11y_tree::tree(o.cx);
-        assert_eq!(labels(&tree, "List"), ["Online · 0", "Offline · 1"]);
+        assert_eq!(labels(&tree, "List"), ["Away · 1"]);
         tree.labelled("1 friend request waiting, open Requests");
         tree.labelled("Message Mira");
     }
 
     #[gpui::test]
     fn tab_walks_every_button_in_reading_order(cx: &mut TestAppContext) {
-        cx.update(crate::form::bind_keys);
         let o = open(cx, everyone());
         let focus = o.cx.update(|_, cx| o.view.read(cx).focus.clone());
         o.cx.update(|window, cx| window.focus(&focus, cx));
         let mut seen = Vec::new();
         for _ in 0..9 {
-            o.cx.simulate_keystrokes("tab");
+            crate::form::testing::step(o.cx);
             let tree = a11y_tree::tree(o.cx);
             let focused = tree.focus.clone().expect("something has the keys");
             let node = tree
@@ -986,9 +1051,9 @@ mod tests {
                 "Add friend",
                 "1 friend request waiting, open Requests",
                 "Message Ida",
-                "Remove Ida as a friend",
+                "More for Ida",
                 "Message Tom",
-                "Remove Tom as a friend",
+                "More for Tom",
                 "Cancel your request to @zed",
                 "Cancel your request to Ola",
                 "Add friend",

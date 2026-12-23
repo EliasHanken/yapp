@@ -117,6 +117,9 @@ async fn fixture() -> Fx {
                 }],
                 may_start_rooms: false,
                 link_cards_off: false,
+                kept_out: Vec::new(),
+                tone: Default::default(),
+                standing: None,
             }],
             vec![],
         )
@@ -297,6 +300,8 @@ async fn migration_29_to_30_keeps_unsent_messages() {
              ALTER TABLE messages DROP COLUMN link_cards_rev;
              DROP TABLE forum_posts;
              ALTER TABLE messages DROP COLUMN post_title;
+             DROP TABLE voice_played;
+             ALTER TABLE workspaces DROP COLUMN standing;
              PRAGMA user_version = 29;",
         )
         .unwrap();

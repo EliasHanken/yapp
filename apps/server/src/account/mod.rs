@@ -40,6 +40,11 @@ pub(crate) async fn check_password(
 }
 
 impl CheckedPassword {
+    /// Whose it is.
+    pub(crate) fn user(&self) -> UserId {
+        self.user
+    }
+
     /// Lock the account's row until the transaction ends. `WrongPassword` if the password
     /// changed since it was checked: as if the change had come first.
     pub(crate) async fn lock(&self, conn: &mut PgConnection) -> Result<(), AppError> {

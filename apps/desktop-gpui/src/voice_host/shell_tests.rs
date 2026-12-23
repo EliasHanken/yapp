@@ -1,6 +1,8 @@
 //! Hosting voice inside the shell, on an offline client told what a connection would have
 //! said: dragging someone in the voice list, their menu, and being moved yourself.
 
+mod volume;
+
 use std::rc::Rc;
 
 use gpui::{
@@ -10,7 +12,9 @@ use gpui::{
 use yapp_client_core::cache::{ChannelSummary, WorkspaceView};
 use yapp_client_core::call::YourCamera;
 use yapp_client_core::{ClientHandle, HeldBack};
-use yapp_domain::{ChannelId, ChannelKind, ChannelMedium, Role, Seq, UserId, WorkspaceId};
+use yapp_domain::{
+    ChannelId, ChannelKind, ChannelMedium, Level, Role, Seq, Standing, UserId, WorkspaceId,
+};
 use yapp_protocol::http::{UserDto, VoiceStateDto};
 use yapp_protocol::voice_host::HeldBackBy;
 
@@ -44,6 +48,7 @@ fn seat(user_id: UserId, channel_id: ChannelId) -> VoiceStateDto {
         sharing: None,
         camera: false,
         muted_by_staff: false,
+        terminal: None,
     }
 }
 
@@ -56,6 +61,7 @@ fn open(cx: &mut TestAppContext, me: Role) -> Rooms<'_> {
         crate::ui::menu::bind_keys(cx);
         cx.bind_keys([KeyBinding::new("escape", CloseTopmost, Some("Shell"))]);
     });
+    let me = Standing::before_roles(me);
     let kim = UserId::new();
     let person = UserDto {
         id: kim,
@@ -100,11 +106,11 @@ fn open(cx: &mut TestAppContext, me: Role) -> Rooms<'_> {
             s.workspaces = vec![WorkspaceView {
                 id: workspace,
                 name: "Games".into(),
-                role: me,
+                standing: me,
                 channels,
             }];
             s.member_roles
-                .arrived_for_tests(workspace, &[(kim, Role::Member)]);
+                .arrived_for_tests(workspace, &[(kim, Level::Member)]);
             s.room_members
                 .arrived_for_tests(office, &[s.client.user_id()]);
             cx.notify();
@@ -193,6 +199,19 @@ impl Rooms<'_> {
         let nodes = tree.with_role(role);
         nodes.iter().filter_map(|n| n.label.clone()).collect()
     }
+
+    /// In the open menu, go to the row that starts with `label` and press Enter.
+    fn choose(&mut self, label: &str) {
+        let tree = a11y_tree::tree(self.cx);
+        let mut rows = (tree.nodes.iter()).filter(|n| ["MenuItem", "Slider"].contains(&&*n.role));
+        let ix = rows.position(|n| n.label.as_deref().is_some_and(|l| l.starts_with(label)));
+        self.cx.simulate_keystrokes("home");
+        for _ in 0..ix.expect("there") {
+            self.cx.simulate_keystrokes("down");
+        }
+        self.cx.simulate_keystrokes("enter");
+        self.cx.run_until_parked();
+    }
 }
 
 #[gpui::test]
@@ -262,7 +281,8 @@ fn someone_you_may_not_move_cant_be_dragged(cx: &mut TestAppContext) {
     r.let_go(studio);
     assert!(!r.tried_to_move());
     // Until the workspace lets everyone.
-    r.client.pretend_hosting(r.workspace, Role::Member, true);
+    let me = Standing::before_roles(Role::Member);
+    r.client.pretend_hosting(r.workspace, me, true);
     let shell = r.shell.clone();
     r.cx.update(|_, cx| shell.update(cx, |_, cx| cx.notify()));
     r.cx.run_until_parked();
@@ -281,22 +301,11 @@ fn the_menu_moves_without_a_mouse(cx: &mut TestAppContext) {
         assert!(rows.iter().any(|r| r == row), "{row} in {rows:?}");
     }
     let shell = r.shell.clone();
-    let choose = |r: &mut Rooms<'_>, label: &str| {
-        let ix = (r.labels("MenuItem").iter())
-            .position(|l| l.starts_with(label))
-            .expect("there");
-        r.cx.simulate_keystrokes("home");
-        for _ in 0..ix {
-            r.cx.simulate_keystrokes("down");
-        }
-        r.cx.simulate_keystrokes("enter");
-        r.cx.run_until_parked();
-    };
-    choose(&mut r, "Mute for everyone");
+    r.choose("Mute for everyone");
     let lengths = r.labels("MenuItem");
     assert_eq!(lengths, ["15 minutes", "1 hour", "1 day", "Back"]);
-    choose(&mut r, "Back");
-    choose(&mut r, "Move to");
+    r.choose("Back");
+    r.choose("Move to");
     let open =
         r.cx.update(|_, cx| shell.read(cx).person_menu.target().is_some());
     assert!(open, "the rooms are a page of the same menu");
@@ -550,6 +559,7 @@ fn unmuting_while_muted_by_a_moderator_says_why_it_wont_work(cx: &mut TestAppCon
     let mine = VoiceStateDto {
         self_mute: true,
         muted_by_staff: true,
+        terminal: None,
         ..seat(r.client.user_id(), r.lounge)
     };
     r.client.pretend_my_seat(mine);

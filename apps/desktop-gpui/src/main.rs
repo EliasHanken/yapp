@@ -31,6 +31,7 @@ mod camera_choice;
 mod camera_dialog;
 mod camera_pane;
 mod camera_view;
+mod catch_up;
 mod catching_up;
 mod channel_editor;
 mod channel_gone;
@@ -43,9 +44,11 @@ mod command_options;
 mod composer;
 mod composer_notice;
 mod composer_palette;
+mod composer_rest;
 mod composer_tools;
 mod confirm;
 mod confirming;
+mod connection;
 mod crash;
 mod crash_offer;
 mod crash_sheet;
@@ -53,6 +56,8 @@ mod custom_emoji;
 mod details;
 #[cfg(debug_assertions)]
 mod dev_camera;
+#[cfg(debug_assertions)]
+mod dev_screen;
 mod dm_requests;
 mod draft_gif;
 mod drafts;
@@ -72,19 +77,23 @@ mod friends;
 mod gallery;
 mod gif_images;
 mod gif_library;
+mod gif_play;
 mod gif_shelf;
 mod icons;
 mod id_set;
 mod idle;
 mod image_viewer;
 mod image_zoom;
+mod in_browser;
 mod invite_offer;
+mod keeping_out;
 mod leaving;
 mod lifecycle;
 mod link_card;
 mod links;
 mod list_scroll;
 mod lit_faces;
+mod live_call;
 mod local_time;
 mod member_roles;
 mod members;
@@ -105,9 +114,12 @@ mod notifications;
 mod offline_banner;
 mod one_at_a_time;
 mod palette;
+mod passkey_added;
 mod peace;
 mod people;
 mod person_menu;
+mod person_roles;
+mod person_volume;
 mod pins;
 mod poll_card;
 mod popover;
@@ -125,6 +137,7 @@ mod reply_place;
 mod report_sheet;
 mod reporting;
 mod rich_text;
+mod role_look;
 mod room_row;
 mod rooms;
 mod root;
@@ -146,6 +159,7 @@ mod shell;
 #[cfg(test)]
 mod shell_fixture;
 mod sign_in;
+mod small_moves;
 mod sounds;
 mod stage;
 mod status;
@@ -155,6 +169,12 @@ mod sticker_shelves;
 mod sticker_suggestions;
 mod suggestions;
 mod tabbing;
+#[cfg(unix)]
+mod terminal_door;
+mod terminal_grid;
+mod terminal_screen;
+mod terminal_start;
+mod terminals;
 mod text_input;
 mod text_layout;
 mod text_model;
@@ -164,6 +184,8 @@ mod thread_follows;
 mod thread_panel;
 mod thread_summary;
 mod toasting;
+mod tone;
+mod trying_out;
 mod typing;
 mod ui;
 mod ui_font;
@@ -176,6 +198,7 @@ mod views;
 mod voice;
 mod voice_host;
 mod voice_message;
+mod watch_and_talk;
 mod watching;
 mod welcome;
 mod welcome_page;
@@ -284,10 +307,12 @@ fn main() {
         call_controls::bind_keys(cx);
         message_row::bind_keys(cx);
         tabbing::bind_keys(cx);
+        terminal_screen::bind_keys(cx);
         quick_capture::bind_keys(cx);
         install_quick_capture(cx);
         activity::bind_keys(cx);
         quitting::listen(cx);
+        catch_up::bind_keys(cx);
         match bridge::data_dir() {
             Ok(dir) => updates::start(&handle, &dir, cx),
             Err(e) => log::warn!("updates are off: {e}"),
@@ -296,10 +321,16 @@ fn main() {
             lifecycle::no_window(&e);
         }
         screen_lock::watch(cx);
+        #[cfg(unix)]
+        if let bridge::Source::Live { config } = &source {
+            terminal_door::open(config.data_dir.clone(), cx);
+        }
+        terminal_start::install(cx);
         let (display_id, bounds) = lifecycle::placement(size(px(1200.0), px(800.0)), cx);
         let opening = cx.open_window(
             WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
+                window_min_size: Some(size(px(NARROWEST_WINDOW), px(400.0))),
                 display_id,
                 focus: true,
                 ..Default::default()
@@ -320,14 +351,16 @@ fn main() {
     drop(rt);
 }
 
+/// The narrowest the window gets: the sidebar, and a message box you can write in.
+pub(crate) const NARROWEST_WINDOW: f32 = 560.0;
+
 /// Quick capture gets this system's shortcut, and sees the real screen, or in a debug build what `YAPP_TEST_SCREEN` asks
 /// for. Only here: nothing a test runs can reach the screen or take a key.
 fn install_quick_capture(cx: &mut App) {
     #[cfg(debug_assertions)]
     let stills = {
-        use quick_capture::dev;
-        match dev::stills(std::env::var(dev::VAR).ok().as_deref()) {
-            Ok(Some(test)) => Some(test),
+        match dev_screen::mode(std::env::var(dev_screen::VAR).ok().as_deref()) {
+            Ok(Some(test)) => Some(test.stills()),
             Ok(None) => platform_stills(),
             Err(e) => {
                 eprintln!("yapp-gpui: {e}");
@@ -421,6 +454,8 @@ fn bind_keys(cx: &mut App) {
         ),
         KeyBinding::new("cmd-[", BackToActivity, shell),
         KeyBinding::new("ctrl-[", BackToActivity, shell),
+        KeyBinding::new("cmd-shift-f", watch_and_talk::ToggleOnlyPicture, shell),
+        KeyBinding::new("ctrl-shift-f", watch_and_talk::ToggleOnlyPicture, shell),
         KeyBinding::new("cmd-z", UndoToast, shell),
         KeyBinding::new("ctrl-z", UndoToast, shell),
         KeyBinding::new("cmd-c", CopyMessage, Some("MessageList")),

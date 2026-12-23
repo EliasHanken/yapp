@@ -4,17 +4,19 @@
 //!
 //! Which to reach for:
 //! - [`focus::reachable`]: make a control reachable by Tab without clicks moving focus.
+//! - `fitting`: a row that says less where there's less room.
 //! - [`icon_button`]: an action shown as an icon, with a tooltip and its shortcut.
 //! - [`button`]: an action in words: primary, secondary, ghost or danger.
 //! - [`check_box`]: the box of a choice that is on or off.
 //! - [`row`]: one entry in a list: an icon, a label, something at the end.
 //! - [`section_label`]: the small heading over a group of rows.
-//! - [`property_row`]: a key and its value, as in the Details panel.
+//! - [`property_row`]: a key and its value, as in a call's details.
 //! - [`menu`]: a list of actions that opens from a button or (later) a right click.
 //! - [`steady`]: a button that turns up under the pointer and must not be hit by accident.
 //! - [`toast`]: "Done. Undo" after a reversible action.
 //! - [`empty_state`]: what a page shows when it has nothing to show.
 //! - [`load_failed`]: what a page shows when it couldn't load, with Try again.
+//! - [`problem`]: why something didn't work, which a screen reader says too.
 //! - [`pill`]: a count badge or a small tag.
 //! - [`avatar`]: a picture's sizes, with the status badge on its corner.
 //! - [`shortcut`]: a key combination in words, for hints.
@@ -26,17 +28,21 @@ pub mod avatar;
 pub mod button;
 pub mod check_box;
 pub mod empty_state;
+pub(crate) mod fitting;
 pub mod focus;
 pub mod icon_button;
 pub mod keycap;
 pub mod load_failed;
 pub mod menu;
 pub mod pill;
+pub mod problem;
 pub mod property_row;
 pub mod qr_code;
 pub mod row;
+pub mod save_bar;
 pub mod section_label;
 pub mod shortcut;
 pub mod steady;
+pub mod switch;
 pub mod toast;
 pub mod tooltip;

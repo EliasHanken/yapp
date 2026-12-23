@@ -85,21 +85,21 @@ pub fn banner(
 }
 
 impl Shell {
-    /// The open channel's workspace, and your role there; none in a conversation.
-    fn peace_workspace(&self) -> Option<(WorkspaceId, String, yapp_domain::Role)> {
+    /// The open channel's workspace, and where you stand there; none in a conversation.
+    fn peace_workspace(&self) -> Option<(WorkspaceId, String, yapp_domain::Standing)> {
         let channel = self.channel?;
         self.workspaces
             .iter()
             .find(|w| w.channels.iter().any(|c| c.id == channel))
-            .map(|w| (w.id, w.name.clone(), w.role))
+            .map(|w| (w.id, w.name.clone(), w.standing))
     }
 
     /// Under the header while the open channel's workspace is locked down, for everyone;
     /// else the suggestion to lock it down, for those who may.
     pub(crate) fn render_peace_banner(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let (ws, _, role) = self.peace_workspace()?;
+        let (ws, _, standing) = self.peace_workspace()?;
         let t = self.theme;
-        let may = role.may(Power::Lockdown);
+        let may = standing.may(Power::Lockdown);
         if let Some(lockdown) = self.client.lockdown(ws) {
             let lift = may.then(|| {
                 button::secondary_button("lift-lockdown", "Lift lockdown", &t)

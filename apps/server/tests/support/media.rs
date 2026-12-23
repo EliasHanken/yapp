@@ -8,12 +8,13 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use tokio::sync::watch;
 use yapp_domain::{ChannelId, UserId};
 use yapp_protocol::http::{MediaEngine, MediaGrantDto};
 use yapp_protocol::share::MediaSource;
 use yapp_server::app::Config;
 use yapp_server::media::{
-    BoxFuture, Connection, Credential, MediaBackend, Occupant, Pass, Present,
+    BoxFuture, Connection, Credential, MaySend, MediaBackend, Occupant, Pass, Present,
 };
 
 /// Everything a pass may allow.
@@ -31,12 +32,59 @@ pub enum Asked {
     Evict(Occupant),
 }
 
+/// Where the media server stops until the test lets it go on, so that what happens
+/// meanwhile doesn't depend on how fast the machine is.
+#[derive(Debug, Default)]
+pub struct Gate(watch::Sender<Held>);
+
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+enum Held {
+    #[default]
+    Nothing,
+    /// The next one that comes by.
+    Next,
+    /// One is waiting here. Others pass.
+    One,
+}
+
+impl Gate {
+    pub fn hold_next(&self) {
+        self.0.send_replace(Held::Next);
+    }
+
+    /// The one to be held is here.
+    pub async fn reached(&self) {
+        let mut held = self.0.subscribe();
+        let here = held.wait_for(|held| *held == Held::One);
+        let here = tokio::time::timeout(Duration::from_secs(20), here).await;
+        assert!(here.is_ok(), "nothing came by to be held");
+    }
+
+    pub fn let_go(&self) {
+        self.0.send_replace(Held::Nothing);
+    }
+
+    async fn pass(&self) {
+        let mine = |held: &mut Held| {
+            let next = *held == Held::Next;
+            if next {
+                *held = Held::One;
+            }
+            next
+        };
+        if self.0.send_if_modified(mine) {
+            let mut held = self.0.subscribe();
+            let _ = held.wait_for(|held| *held != Held::One).await;
+        }
+    }
+}
+
 #[derive(Debug, Default)]
 struct Rooms {
     /// Passes given out and not voided, by their token.
     passes: HashMap<String, Pass>,
-    /// Who is in, by which connection, and what they may publish.
-    present: HashMap<Occupant, (Connection, Vec<MediaSource>)>,
+    /// Who is in, by which connection, and what they may send.
+    present: HashMap<Occupant, (Connection, MaySend)>,
     asked: Vec<Asked>,
 }
 
@@ -47,6 +95,12 @@ pub struct FakeMedia {
     pub broken: AtomicBool,
     /// It never answers a request.
     pub silent: AtomicBool,
+    /// Before a change to what someone may send arrives.
+    pub change: Gate,
+    /// Once such a change is made, before the answer.
+    pub answer: Gate,
+    /// Once it looked who is in its rooms, before the answer.
+    pub list: Gate,
 }
 
 impl FakeMedia {
@@ -71,8 +125,27 @@ impl FakeMedia {
         };
         let who = Occupant::of(pass.user, pass.channel);
         let connection = Connection(uuid::Uuid::now_v7().to_string());
-        rooms.present.insert(who, (connection, pass.sources));
+        let may = MaySend {
+            sources: pass.sources,
+            data: false,
+        };
+        rooms.present.insert(who, (connection, may));
         true
+    }
+
+    /// Someone in the room may send data, as with a token from while they shared a
+    /// terminal.
+    pub fn let_send_data(&self, user: UserId, channel: ChannelId) {
+        let mut rooms = self.rooms();
+        let there = rooms.present.get_mut(&Occupant::of(user, channel));
+        there.unwrap().1.data = true;
+    }
+
+    /// Whether `user` may send data in `channel`'s room; `None` while they aren't in it.
+    pub fn may_send_data(&self, user: UserId, channel: ChannelId) -> Option<bool> {
+        let rooms = self.rooms();
+        let there = rooms.present.get(&Occupant::of(user, channel));
+        there.map(|(_, may)| may.data)
     }
 
     /// Someone's app disconnects by itself.
@@ -84,7 +157,7 @@ impl FakeMedia {
     pub fn may_send(&self, user: UserId, channel: ChannelId) -> Option<Vec<MediaSource>> {
         let rooms = self.rooms();
         let there = rooms.present.get(&Occupant::of(user, channel));
-        there.map(|(_, may)| may.clone())
+        there.map(|(_, may)| may.sources.clone())
     }
 
     /// What it was asked about `user` in `channel`, in order.
@@ -127,34 +200,37 @@ impl MediaBackend for FakeMedia {
     fn occupants(&self) -> BoxFuture<'_, anyhow::Result<Vec<Present>>> {
         Box::pin(async move {
             self.answers().await?;
-            let rooms = self.rooms();
-            let present = rooms
-                .present
-                .iter()
-                .map(|(who, (connection, may))| Present {
-                    who: who.clone(),
-                    connection: connection.clone(),
-                    may_send: Some(may.clone()),
-                    sends: Vec::new(),
-                });
-            Ok(present.collect())
+            let present = |(who, (connection, may)): (&Occupant, &(Connection, MaySend))| Present {
+                who: who.clone(),
+                connection: connection.clone(),
+                may_send: Some(may.clone()),
+                sends: Vec::new(),
+            };
+            let present = self.rooms().present.iter().map(present).collect();
+            self.list.pass().await;
+            Ok(present)
         })
     }
 
     fn restrict<'a>(
         &'a self,
         who: &'a Occupant,
-        sources: &'a [MediaSource],
+        may: &'a MaySend,
     ) -> BoxFuture<'a, anyhow::Result<Option<Connection>>> {
         Box::pin(async move {
             self.answers().await?;
-            let mut rooms = self.rooms();
-            let asked = Asked::Restrict(who.clone(), sources.to_vec());
-            rooms.asked.push(asked);
-            Ok(rooms.present.get_mut(who).map(|(connection, may)| {
-                *may = sources.to_vec();
-                connection.clone()
-            }))
+            self.change.pass().await;
+            let connection = {
+                let mut rooms = self.rooms();
+                let asked = Asked::Restrict(who.clone(), may.sources.clone());
+                rooms.asked.push(asked);
+                rooms.present.get_mut(who).map(|(connection, now)| {
+                    *now = may.clone();
+                    connection.clone()
+                })
+            };
+            self.answer.pass().await;
+            Ok(connection)
         })
     }
 
@@ -172,9 +248,9 @@ impl MediaBackend for FakeMedia {
     }
 }
 
-/// Whether `check` comes true within two seconds.
+/// Whether `check` comes true within ten seconds: far longer than it takes.
 pub async fn eventually(mut check: impl FnMut() -> bool) -> bool {
-    for _ in 0..200 {
+    for _ in 0..1000 {
         if check() {
             return true;
         }

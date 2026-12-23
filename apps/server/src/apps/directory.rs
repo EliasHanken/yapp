@@ -2,13 +2,14 @@
 //! and not switched off, each with its bot, the approved version's name, description
 //! and commands, who added it and when, and the scopes it was approved for. Managers
 //! see the rest (manifest, delivery, upgrades) in [`super::installs`]; none of it is
-//! read here, apart from the manifest's name, description and commands.
+//! read here, apart from the manifest's name, description and commands. With them come
+//! the bots of YAPP's own apps, those switched off or removed too, for their messages.
 
 use sqlx::{FromRow, PgPool};
 use time::OffsetDateTime;
 use uuid::Uuid;
 use yapp_domain::{UserId, WorkspaceId};
-use yapp_protocol::apps::{AppCommandDto, WorkspaceAppDto};
+use yapp_protocol::apps::{AppCommandDto, WorkspaceAppDto, WorkspaceAppsResponse};
 
 use crate::apps::live::installation_live;
 use crate::apps::registry;
@@ -50,13 +51,16 @@ const WORKING_APPS: &str = concat!(
     " ORDER BY lower(b.display_name), i.id"
 );
 
+/// The most official bots told of: each time one is added again it's another.
+const MOST_OFFICIAL_BOTS: i64 = 200;
+
 /// The apps at work in `workspace`, for `viewer`, who must be a member: to anyone else
 /// it's `NotFound`, as the workspace's members are.
 pub async fn for_members(
     pool: &PgPool,
     viewer: UserId,
     workspace: WorkspaceId,
-) -> Result<Vec<WorkspaceAppDto>, AppError> {
+) -> Result<WorkspaceAppsResponse, AppError> {
     let mut conn = pool.acquire().await?;
     if workspaces::role_of(&mut conn, viewer, workspace)
         .await?
@@ -68,7 +72,18 @@ pub async fn for_members(
         .bind(workspace.as_uuid())
         .fetch_all(&mut *conn)
         .await?;
-    Ok(registry::readable(rows, Row::into_dto))
+    // Ids are made in order, so these are the newest.
+    let official: Vec<Uuid> = sqlx::query_scalar(
+        "SELECT bot_id FROM official_bots WHERE workspace_id = $1 ORDER BY bot_id DESC LIMIT $2",
+    )
+    .bind(workspace.as_uuid())
+    .bind(MOST_OFFICIAL_BOTS)
+    .fetch_all(&mut *conn)
+    .await?;
+    Ok(WorkspaceAppsResponse {
+        apps: registry::readable(rows, Row::into_dto),
+        official_bots: official.into_iter().map(UserId::from_uuid).collect(),
+    })
 }
 
 impl Row {

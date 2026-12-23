@@ -109,8 +109,9 @@ pub fn block(name: &str) -> Ask {
         title: format!("Block {name}?"),
         detail: format!(
             "Neither of you can send direct messages to the other, a call between you ends, \
-             and {name}'s messages elsewhere are folded away for you. You can unblock them \
-             in Settings → Blocked."
+             and {name}'s messages elsewhere are folded away for you. In voice they're \
+             muted for you, but they can still hear you. You can unblock them in Settings → \
+             Blocked."
         ),
         action: "Block",
     }
@@ -200,6 +201,20 @@ pub fn new_webhook_url(name: &str) -> Ask {
                  fails until it has the new ones."
             .into(),
         action: "Make new URL",
+    }
+}
+
+/// Deleting the role `name`, which `holders` people have.
+pub fn delete_role(name: &str, holders: usize) -> Ask {
+    let lose = match holders {
+        0 => "Nobody has it now.".to_owned(),
+        1 => "1 person has it, and loses what it lets them do.".to_owned(),
+        n => format!("{n} people have it, and lose what it lets them do."),
+    };
+    Ask {
+        title: format!("Delete the role {name}?"),
+        detail: lose,
+        action: "Delete role",
     }
 }
 
@@ -360,6 +375,7 @@ mod tests {
                 .contains("#secret")
         );
         assert!(block("Markus").title.contains("Markus"));
+        assert!(block("Markus").detail.contains("still hear you"));
         assert!(leave_workspace("Gamers").title.contains("Gamers"));
         assert!(leave_channel("secret").title.contains("#secret"));
         assert!(revoke_invite(Some("Gamers"), 0, 1).title.contains("Gamers"));

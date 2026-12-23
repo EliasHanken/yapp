@@ -177,11 +177,7 @@ pub(super) fn paint(
     stop: &AtomicBool,
     send: impl Fn(I420Buffer),
 ) {
-    let mut next = Instant::now();
-    for n in 0u64.. {
-        if stop.load(Ordering::SeqCst) {
-            return;
-        }
+    at_pace(every, stop, |n| {
         let FrameSize { width, height } = size();
         let mut buffer = I420Buffer::new(width, height);
         let (stride_y, _, _) = buffer.strides();
@@ -199,6 +195,18 @@ pub(super) fn paint(
         v.fill(128);
         stamp::paint(y, stride_y as usize, width, height, stamp::now());
         send(buffer);
+    });
+}
+
+/// Does `each` every `every`, numbered from 0, until `stop`. One that takes longer isn't
+/// made up for.
+pub(super) fn at_pace(every: Duration, stop: &AtomicBool, mut each: impl FnMut(u64)) {
+    let mut next = Instant::now();
+    for n in 0u64.. {
+        if stop.load(Ordering::SeqCst) {
+            return;
+        }
+        each(n);
         next += every;
         match next.checked_duration_since(Instant::now()) {
             Some(wait) => std::thread::sleep(wait),

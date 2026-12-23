@@ -13,7 +13,9 @@ CREATE TABLE workspaces (
     id       BLOB PRIMARY KEY,
     name     TEXT NOT NULL,
     role     TEXT NOT NULL,
-    position INTEGER NOT NULL
+    position INTEGER NOT NULL,
+    -- What the server last said of your roles there, as JSON; NULL before roles.v1.
+    standing TEXT
 );
 
 CREATE TABLE channels (
@@ -213,6 +215,9 @@ CREATE TABLE reminder_notices (
     remind_at_ms INTEGER NOT NULL,
     PRIMARY KEY (message_id, remind_at_ms)
 ) STRICT;
+
+-- The voice messages you've played on this device: nobody else is told.
+CREATE TABLE voice_played (attachment_id BLOB PRIMARY KEY) STRICT;
 
 -- This device's preferences for the account (M1.5), such as recently used emoji.
 CREATE TABLE prefs (key TEXT PRIMARY KEY, value TEXT NOT NULL) STRICT;

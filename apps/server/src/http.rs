@@ -13,8 +13,8 @@ use axum::response::{IntoResponse, Response};
 use serde::Deserialize;
 use yapp_domain::{
     AttachmentId, ChannelId, ChannelName, ClientMessageId, CustomEmojiId, DisplayName, InviteId,
-    MAX_ATTACHMENTS_PER_MESSAGE, MessageBody, MessageId, NewPassword, PostTitle, Power,
-    ProfileImageId, ReactionEmoji, Role, Seq, SessionId, StickerId, UserId, Username, WorkspaceId,
+    Level, MAX_ATTACHMENTS_PER_MESSAGE, MessageBody, MessageId, NewPassword, PostTitle, Power,
+    ProfileImageId, ReactionEmoji, Seq, SessionId, StickerId, UserId, Username, WorkspaceId,
     WorkspaceName,
 };
 use yapp_protocol::account::{DeleteAccountRequest, DeleteAccountResponse};
@@ -25,19 +25,20 @@ use yapp_protocol::http::{
     ConfirmRecoveryCodesRequest, CreateChannelRequest, CreateChannelResponse, CreateInviteRequest,
     CreateInviteResponse, CreateWorkspaceInviteRequest, CreateWorkspaceRequest,
     CreateWorkspaceResponse, CustomEmojiDto, CustomEmojiListResponse, EditMessageRequest,
-    FollowedThreadsResponse, GifChange, GifChoice, GifPageDto, HistoryResponse, InviteDto,
-    InvitePreviewRequest, InvitePreviewResponse, JoinVoiceRequest, JoinVoiceResponse,
-    JoinWorkspaceRequest, JoinWorkspaceResponse, ListBansResponse, ListBlocksResponse,
-    ListChannelMembersResponse, ListInvitesResponse, ListMembersResponse, ListPeopleResponse,
-    ListSessionsResponse, ListWorkspacesResponse, LoginRequest, LoginResponse, MarkReadRequest,
-    MarkUnreadRequest, MediaGrantDto, MessageDto, MuteRequest, NewRecoveryCodesRequest,
-    OpenDirectRequest, OpenDirectResponse, PinsResponse, PostMessageRequest, ProfileDto,
-    RateLimitHitDto, RateLimitHitsResponse, RateLimitKind, ReactionsResponse, RecoverRequest,
-    RecoveryCodesResponse, RegisterRequest, SavedResponse, SearchResponse, SendGifRequest,
-    SetActivityRequest, SetPresenceRequest, SetRoleRequest, StickerDto, StickerListResponse,
-    ThreadPageResponse, UpdateProfileRequest, UpdateVoiceRequest,
+    FilesAndLinksResponse, FollowedThreadsResponse, GifChange, GifChoice, GifPageDto,
+    HistoryResponse, InviteDto, InvitePreviewRequest, InvitePreviewResponse, JoinVoiceRequest,
+    JoinVoiceResponse, JoinWorkspaceRequest, JoinWorkspaceResponse, ListBansResponse,
+    ListBlocksResponse, ListChannelMembersResponse, ListInvitesResponse, ListMembersResponse,
+    ListPeopleResponse, ListSessionsResponse, ListWorkspacesResponse, LoginRequest, LoginResponse,
+    MarkReadRequest, MarkUnreadRequest, MediaGrantDto, MessageDto, MuteRequest,
+    NewRecoveryCodesRequest, OpenDirectRequest, OpenDirectResponse, PinsResponse,
+    PostMessageRequest, ProfileDto, RateLimitHitDto, RateLimitHitsResponse, RateLimitKind,
+    ReactionsResponse, RecoverRequest, RecoveryCodesResponse, RegisterRequest, SavedResponse,
+    SearchResponse, SendGifRequest, SetActivityRequest, SetPresenceRequest, SetRoleRequest,
+    StickerDto, StickerListResponse, ThreadPageResponse, UpdateProfileRequest, UpdateVoiceRequest,
 };
 use yapp_protocol::ping::VoicePingRequest;
+use yapp_protocol::roles::RolesWentResponse;
 use yapp_protocol::share::StartShareRequest;
 use yapp_protocol::voice_messages::Waveform;
 
@@ -181,6 +182,7 @@ pub async fn login(
         recovery_codes: None,
         deletion_cancelled: cancelled && features.account,
         two_factor_turned_off: false,
+        passkeys_removed: false,
     }))
 }
 
@@ -277,16 +279,20 @@ pub async fn change_password(
             limit: None,
         })?;
     to_the_end(async move {
-        let revoked = auth::change_password(
+        let changed = auth::change_password(
             &state.pool,
             session.user.id,
             session.session_id,
+            &req.keep_passkeys,
             &req.current_password,
             &new,
         )
         .await?;
-        for id in revoked {
+        for id in changed.ended {
             state.hub.revoke_session(id);
+        }
+        if changed.passkeys_removed {
+            crate::passkeys::http::changed(&state, session.user.id);
         }
         Ok(StatusCode::NO_CONTENT)
     })
@@ -378,7 +384,7 @@ pub async fn revoke_invite(
 ) -> Result<StatusCode, AppError> {
     require_instance_admin(&state, &session).await?;
     let id: InviteId = id.parse().map_err(|_| AppError::NotFound)?;
-    invites::revoke(&state.pool, session.user.id, id, None).await?;
+    invites::revoke(&state.pool, id).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -394,7 +400,7 @@ pub async fn create_workspace_invite(
     let workspace = parse_id::<WorkspaceId>(&workspace)?;
     let Json(req) = body.map_err(json_error)?;
     state.limit_change(session.user.id)?;
-    let role = standing::ensure_may(
+    let standing = standing::ensure_may(
         &mut *state.pool.acquire().await?,
         session.user.id,
         workspace,
@@ -410,7 +416,7 @@ pub async fn create_workspace_invite(
         if !state.config.workspace_sign_up {
             return Err(AppError::SignUpOff);
         }
-        if role != Role::Owner {
+        if standing.level() != Level::Owner {
             return Err(AppError::Forbidden);
         }
         // Anyone may make a workspace and own it: an instance admin decides which may
@@ -461,14 +467,7 @@ pub async fn revoke_workspace_invite(
 ) -> Result<StatusCode, AppError> {
     let workspace = parse_id::<WorkspaceId>(&workspace)?;
     let id = parse_id::<InviteId>(&id)?;
-    standing::ensure_may(
-        &mut *state.pool.acquire().await?,
-        session.user.id,
-        workspace,
-        Power::ManageInvites,
-    )
-    .await?;
-    invites::revoke(&state.pool, session.user.id, id, Some(workspace)).await?;
+    invites::revoke_in_workspace(&state.pool, session.user.id, workspace, id).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -571,6 +570,7 @@ pub async fn register(
         recovery_codes: registered.recovery_codes.map(codes_response),
         deletion_cancelled: false,
         two_factor_turned_off: false,
+        passkeys_removed: false,
     }))
 }
 
@@ -640,6 +640,7 @@ pub async fn recover(
             recovery_codes: None,
             deletion_cancelled: cancelled && features.account,
             two_factor_turned_off: recovered.two_factor_turned_off && features.two_factor,
+            passkeys_removed: recovered.passkeys_removed && features.passkeys,
         }))
     })
     .await
@@ -692,6 +693,8 @@ pub async fn list_workspaces(
         moderation: features.moderation,
         welcome: features.welcome,
         voice_host: features.voice_host,
+        channel_bans: features.channel_bans,
+        roles: features.roles,
     };
     let workspaces = messaging::list_workspaces(&state.pool, session.user.id, listing).await?;
     let direct = direct::list(&state.pool, session.user.id).await?;
@@ -836,22 +839,45 @@ pub async fn create_channel(
     Ok(Json(CreateChannelResponse { channel }))
 }
 
+/// The query of `GET /v1/workspaces/{id}/members`.
+#[derive(serde::Deserialize)]
+pub struct MembersQuery {
+    of: Option<String>,
+}
+
+/// The people named in `of`, by id with commas between.
+fn some_members(of: &str) -> Result<Vec<UserId>, AppError> {
+    if of.split(',').count() > yapp_protocol::http::MAX_MEMBERS_NAMED {
+        return Err(AppError::InvalidRequest(
+            "that names too many people".into(),
+        ));
+    }
+    let unread = |_| AppError::InvalidRequest("of takes people's ids".into());
+    let ids = of.split(',').map(parse_id::<UserId>);
+    ids.map(|id| id.map_err(unread)).collect()
+}
+
 pub async fn list_members(
     State(state): State<AppState>,
     session: AuthedSession,
+    features: ClientFeatures,
     Path(workspace): Path<String>,
+    Query(which): Query<MembersQuery>,
 ) -> Result<Json<ListMembersResponse>, AppError> {
     let workspace = parse_id::<WorkspaceId>(&workspace)?;
-    let members = workspaces::members(&state.pool, session.user.id, workspace).await?;
+    let of = which.of.as_deref().map(some_members).transpose()?;
+    let (of, me) = (of.as_deref(), session.user.id);
+    let members = workspaces::members(&state.pool, me, workspace, of, features.roles).await?;
     Ok(Json(ListMembersResponse { members }))
 }
 
 pub async fn set_role(
     State(state): State<AppState>,
     session: AuthedSession,
+    features: ClientFeatures,
     Path((workspace, user)): Path<(String, String)>,
     body: Result<Json<SetRoleRequest>, JsonRejection>,
-) -> Result<StatusCode, AppError> {
+) -> Result<Response, AppError> {
     let workspace = parse_id::<WorkspaceId>(&workspace)?;
     let target = parse_id::<UserId>(&user)?;
     let Json(req) = body.map_err(json_error)?;
@@ -860,13 +886,16 @@ pub async fn set_role(
         let as_of = std::time::Instant::now();
         let changed =
             workspaces::set_role(&state.pool, session.user.id, workspace, target, req.role).await?;
-        // Roles don't change what anyone can read: only the channel list's roles refresh.
-        state.access_grew(&[changed], &[], as_of);
-        // What they may do in a lockdown or before agreeing to the rules does follow it.
-        voice::recheck(&state, &[changed]).await;
-        // Their reports badge follows the role: a count if they now work reports, else none.
-        crate::reports::tell_role_changed(&state, workspace, target).await;
-        Ok(StatusCode::NO_CONTENT)
+        let went = changed.went.clone();
+        crate::roles::http::take_hold(&state, workspace, changed, as_of).await;
+        // An app from before custom roles is answered as it was.
+        Ok(match features.roles {
+            true => {
+                let still = Vec::new();
+                Json(RolesWentResponse { went, still }).into_response()
+            }
+            false => StatusCode::NO_CONTENT.into_response(),
+        })
     })
     .await
 }
@@ -1179,6 +1208,18 @@ pub async fn list_pins(
     let channel = parse_id::<ChannelId>(&channel)?;
     let messages = crate::pins::list(&state.pool, session.user.id, channel, features).await?;
     Ok(Json(PinsResponse { messages }))
+}
+
+pub async fn list_files_and_links(
+    State(state): State<AppState>,
+    session: AuthedSession,
+    features: ClientFeatures,
+    Path(channel): Path<String>,
+) -> Result<Json<FilesAndLinksResponse>, AppError> {
+    let channel = parse_id::<ChannelId>(&channel)?;
+    let me = session.user.id;
+    let messages = crate::files_and_links::list(&state.pool, me, channel, features).await?;
+    Ok(Json(FilesAndLinksResponse { messages }))
 }
 
 pub async fn list_saved(

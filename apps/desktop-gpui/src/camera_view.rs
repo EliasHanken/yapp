@@ -1,6 +1,6 @@
 //! Cameras in your call, drawn (camera slice 6): the stage's camera button, a person's
 //! tile with their camera in place of their face, a camera enlarged to fill the main
-//! area, the camera mark on the voice bar, and why your camera stopped. The decisions
+//! area, the voice bar's camera button, and why your camera stopped. The decisions
 //! are `camera.rs`'s; the frames become pictures as shares' do (`share_video.rs`).
 
 use std::collections::HashSet;
@@ -15,7 +15,7 @@ use yapp_domain::UserId;
 use yapp_protocol::http::{UserDto, VoiceStateDto};
 
 use crate::camera::{
-    CAMERA_TILE_HEIGHT, CAMERA_TILE_WIDTH, CameraAction, camera_button, camera_name, camera_shown,
+    CameraAction, CameraButton, bar_camera_button, camera_button, camera_name, camera_shown,
     camera_view, draws_camera, previews_first, start_error,
 };
 use crate::camera_dialog::{CameraDialog, CameraDialogEvent};
@@ -23,6 +23,7 @@ use crate::icons::{Icon, icon};
 use crate::lifecycle::PutAway;
 use crate::share_video::Fit;
 use crate::shell::{ModalKind, Shell};
+use crate::stage::TileSize;
 use crate::theme::Theme;
 use crate::ui::focus::reachable;
 use crate::ui::icon_button::{IconButton, icon_button};
@@ -71,6 +72,7 @@ impl Shell {
             && self.stage_folded != self.channel
             && self.enlarged_camera.is_none()
             && self.enlarged_share_here().is_none()
+            && self.opened_terminal_here().is_none()
     }
 
     /// The camera filling the main area: one you enlarged in your call, open here,
@@ -86,6 +88,7 @@ impl Shell {
         self.enlarged_camera = user;
         if user.is_some() {
             self.enlarged_share = None;
+            self.terminals.opened = None;
         }
         cx.notify();
     }
@@ -256,14 +259,18 @@ impl Shell {
         self.stop_camera(cx);
     }
 
-    /// The stage's camera button, where there is one (see [`camera_button`]).
-    pub(crate) fn render_camera_button(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let button = camera_button(
+    fn stage_camera_button(&self) -> Option<CameraButton> {
+        camera_button(
             camera_shown(),
             self.client.camera_available(),
             self.client.call_state() == CallState::Connected,
             &self.client.camera(),
-        )?;
+        )
+    }
+
+    /// The stage's camera button, where there is one (see [`camera_button`]).
+    pub(crate) fn render_camera_button(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let button = self.stage_camera_button()?;
         let action = button.action;
         let element = IconButton::new("stage-camera", button.icon, button.label)
             .toggled(button.pressed)
@@ -290,17 +297,16 @@ impl Shell {
         )
     }
 
-    /// On the voice bar until your camera is off, wherever you are in the app: a camera
-    /// mark that turns it off.
+    /// On the voice bar throughout your call, wherever you are in the app: turns your
+    /// camera on and off (see [`bar_camera_button`]).
     pub(crate) fn render_voice_bar_camera(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let label = match self.client.camera() {
-            YourCamera::On | YourCamera::Starting => "Turn off camera",
-            YourCamera::Stopping => "Your camera is turning off…",
-            YourCamera::Off | YourCamera::Stopped(_) => return None,
-        };
-        let element = IconButton::new("voice-bar-camera", Icon::Camera, label)
+        let (action, icon, label) =
+            bar_camera_button(self.stage_camera_button(), &self.client.camera())?;
+        let element = IconButton::new("voice-bar-camera", icon, label)
             .build(&self.theme)
-            .on_click(cx.listener(|this, _, _, cx| this.stop_camera(cx)));
+            .on_click(
+                cx.listener(move |this, _, window, cx| this.press_camera(action, window, cx)),
+            );
         Some(element.into_any_element())
     }
 
@@ -331,10 +337,12 @@ impl Shell {
         state: &VoiceStateDto,
         level: Option<f32>,
         label: String,
+        size: TileSize,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let t = self.theme;
         let c = t.colors;
+        let (width, height) = size.picture();
         let user = person.id;
         let ring = match level.is_some() {
             true => self.voice_ring(user),
@@ -352,7 +360,7 @@ impl Shell {
                 .flex()
                 .items_center()
                 .justify_center()
-                .child(self.render_avatar(&person, WAITING_FACE, cx))
+                .child(self.render_avatar(&person, WAITING_FACE.min(height * 0.5), cx))
                 .into_any_element(),
         };
         let mark = mute_mark(state);
@@ -371,8 +379,9 @@ impl Shell {
             )
             .on_click(cx.listener(move |this, _, _, cx| this.enlarge_camera(Some(user), cx)))
             .relative()
-            .w(px(CAMERA_TILE_WIDTH))
-            .h(px(CAMERA_TILE_HEIGHT))
+            .debug_selector(move || format!("tile-{user}"))
+            .w(px(width))
+            .h(px(height))
             .flex_none()
             .overflow_hidden()
             .rounded(px(t.radius.md))
@@ -387,7 +396,7 @@ impl Shell {
                     .absolute()
                     .left(Theme::space(1))
                     .bottom(Theme::space(1))
-                    .max_w(px(CAMERA_TILE_WIDTH - 16.0))
+                    .max_w(px(width - 8.0))
                     .flex()
                     .items_center()
                     .gap(Theme::space(1))
@@ -399,6 +408,7 @@ impl Shell {
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(c.text)
                     .children(mark.map(|m| icon(m, 12.0, c.muted)))
+                    .children(self.volume_sign("camera", user, 12.0))
                     .child(div().min_w_0().truncate().child(person.display_name)),
             )
             .into_any_element()
@@ -447,7 +457,7 @@ impl Shell {
             .flex()
             .flex_col()
             .bg(c.sidebar)
-            .child(
+            .children((!self.picture_alone()).then(|| {
                 div()
                     .flex_none()
                     .flex()
@@ -468,11 +478,12 @@ impl Shell {
                             .child(title),
                     )
                     .children(size)
+                    .child(self.render_only_picture_button(cx))
                     .child(
                         icon_button("camera-shrink", Icon::Shrink, "Back to the call (Esc)", &t)
                             .on_click(cx.listener(|this, _, _, cx| this.enlarge_camera(None, cx))),
-                    ),
-            )
+                    )
+            }))
             .child(
                 div().flex_1().min_h_0().p(Theme::space(3)).child(
                     div()

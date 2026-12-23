@@ -113,10 +113,7 @@ impl Shell {
         let attachments = match (row.attachments.is_empty() || collapsed, being_edited) {
             (true, _) => None,
             (false, true) => Some(self.render_attachments_editing(&row.attachments, cx)),
-            (false, false) => Some(
-                self.render_attachments(&row.attachments, cx)
-                    .into_any_element(),
-            ),
+            (false, false) => Some(self.render_attachments(&row, pane, cx).into_any_element()),
         };
         let edit_box = being_edited.then(|| self.render_edit_box(cx));
         let gif = match (being_edited, &row.gif, collapsed) {
@@ -125,7 +122,7 @@ impl Shell {
             _ => None,
         };
         let reactions = (!collapsed)
-            .then(|| self.render_reactions(&row, cx))
+            .then(|| self.render_reactions(pane, &row, cx))
             .flatten();
         let quick_reactions = self.render_quick_reactions(&row, cx);
         let components = (!collapsed && !being_edited)
@@ -179,6 +176,7 @@ impl Shell {
         };
         let delivery = self.render_delivery(&state, local_id, cx);
         let text = div()
+            .debug_selector(move || format!("text-{ix}"))
             .text_size(px(t.size.body))
             .line_height(relative(1.45))
             .when(
@@ -285,12 +283,11 @@ impl Shell {
                         )
                     })
                     .hover(|s| s.bg(c.hover))
-                    .on_click(cx.listener(move |this, _, window, cx| {
+                    // The list takes the keys itself when the row is pressed, but not when
+                    // a button in it is: pressing In while you write leaves the caret be.
+                    .on_click(cx.listener(move |this, _, _, cx| {
                         this.highlighted = None;
                         this.clicked_row(pane);
-                        if let Some(rows) = this.rows_focus(pane).cloned() {
-                            window.focus(&rows, cx);
-                        }
                         cx.notify();
                     }))
                     .child(gutter)
@@ -592,7 +589,7 @@ impl Shell {
 }
 
 /// The name a person goes by here.
-fn shown_name(user: &yapp_protocol::http::UserDto) -> &str {
+pub(crate) fn shown_name(user: &yapp_protocol::http::UserDto) -> &str {
     match user.display_name.is_empty() {
         true => &user.username,
         false => &user.display_name,
@@ -614,10 +611,13 @@ fn row_label(row: &MessageView, name: &str, time: &str, collapsed: bool, officia
     if collapsed {
         return format!("{name}, {time}: message from someone you blocked");
     }
-    let files = match row.attachments.len() {
-        0 => String::new(),
-        1 => " (1 file)".to_owned(),
-        n => format!(" ({n} files)"),
+    let files = match row.attachments.as_slice() {
+        [] => String::new(),
+        [file] => match file.voice {
+            Some(voice) => format!(" ({})", crate::voice_message::spoken(voice)),
+            None => " (1 file)".to_owned(),
+        },
+        files => format!(" ({} files)", files.len()),
     };
     let gif = match &row.gif {
         Some(g) if g.title.trim().is_empty() => " (GIF)".to_owned(),

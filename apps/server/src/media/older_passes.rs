@@ -140,7 +140,10 @@ impl OlderPasses {
         match todo {
             Step::Wait => {}
             Step::Tell => {
-                let connection = media.restrict(who, &may.unwrap_or_default()).await?;
+                let connection = match seat {
+                    Some((user, channel)) => super::tell(media, hub, user, channel).await?,
+                    None => None,
+                };
                 self.told(who, connection);
             }
             Step::End => {

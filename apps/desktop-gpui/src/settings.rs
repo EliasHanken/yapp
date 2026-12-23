@@ -6,13 +6,13 @@
 
 use gpui::{
     AnyElement, App, AppContext as _, ClipboardItem, Context, Entity, EventEmitter, FocusHandle,
-    Focusable, FontWeight, InteractiveElement, IntoElement, ParentElement, Render, Role,
-    SharedString, StatefulInteractiveElement as _, Styled, Subscription, Task, Window, div,
-    prelude::FluentBuilder as _, px,
+    Focusable, FontWeight, InteractiveElement, IntoElement, KeyBinding, ParentElement, Render,
+    Role, SharedString, StatefulInteractiveElement as _, Styled, Subscription, Task, Window,
+    actions, div, prelude::FluentBuilder as _, px,
 };
 use jiff::tz::TimeZone;
 use yapp_client_core::ClientHandle;
-use yapp_domain::{InviteId, Power, Role as WorkspaceRole, SessionId, WorkspaceId};
+use yapp_domain::{InviteId, Power, SessionId, Standing, WorkspaceId};
 use yapp_protocol::http::{InviteDto, RateLimitHitDto, SessionDto, UserDto};
 
 use crate::confirm::{Confirmation, asks};
@@ -27,10 +27,11 @@ use crate::theme::Theme;
 use crate::ui::button;
 use crate::ui::icon_button::icon_button;
 use crate::ui::load_failed::{load_failed, retry_button};
+use crate::ui::problem::outcome;
 use crate::ui::section_label::section_label;
 
 mod about;
-mod ai_tools;
+pub(crate) mod ai_tools;
 mod appearance;
 mod apps;
 mod capture;
@@ -41,10 +42,13 @@ pub(crate) mod find;
 mod finder;
 mod friend_requests;
 mod github;
+mod in_view;
 mod messages;
 mod notifications;
+mod passkeys;
 pub(crate) mod privacy;
 mod recovery;
+pub(crate) mod roles;
 mod safety;
 mod sharing;
 mod sounds;
@@ -54,6 +58,7 @@ mod voice;
 mod webhooks;
 mod your_data;
 
+pub(crate) use ai_tools::day;
 use find::Findable as _;
 pub(crate) use voice::devices::device_to_open;
 
@@ -61,7 +66,16 @@ pub(crate) use voice::devices::device_to_open;
 pub(crate) fn bind_keys(cx: &mut App) {
     two_factor::bind_keys(cx);
     finder::bind_keys(cx);
+    roles::keys::bind_keys(cx);
+    cx.bind_keys([
+        KeyBinding::new("cmd-s", SaveChanges, Some(KEY_CONTEXT)),
+        KeyBinding::new("ctrl-s", SaveChanges, Some(KEY_CONTEXT)),
+    ]);
 }
+
+actions!(settings, [SaveChanges]);
+
+const KEY_CONTEXT: &str = "Settings";
 
 /// The settings window's tabs, in order.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -81,6 +95,8 @@ pub enum SettingsTab {
     Sounds,
     Notifications,
     Privacy,
+    /// The open workspace's roles, for those who manage them (`roles.v1`).
+    Roles,
     Apps,
     Webhooks,
     /// The open workspace's AI tools switch and members' tokens (`mcp.v1`).
@@ -179,6 +195,7 @@ impl SettingsTab {
             SettingsTab::Sounds => Icon::Voice,
             SettingsTab::Notifications => Icon::Bell,
             SettingsTab::Privacy => Icon::PrivateChannel,
+            SettingsTab::Roles => Icon::Account,
             SettingsTab::Apps => Icon::Apps,
             SettingsTab::Webhooks => Icon::Link,
             SettingsTab::GitHub => Icon::PullRequest,
@@ -207,6 +224,7 @@ impl SettingsTab {
             SettingsTab::Sounds => "Which sounds play on this device, and how loud.",
             SettingsTab::Notifications => "What notifies you on this device, and what it shows.",
             SettingsTab::Privacy => "Who can message you or ask to be friends, and crash reports.",
+            SettingsTab::Roles => "What people may do here, and who belongs together.",
             SettingsTab::Apps => "The apps in this workspace, and adding new ones.",
             SettingsTab::Webhooks => "Secret URLs that GitHub, CI or a script post to.",
             SettingsTab::WorkspaceAiTools => "Whether members' AI tools may read this workspace.",
@@ -233,6 +251,7 @@ impl SettingsTab {
             SettingsTab::Sounds => "Sounds",
             SettingsTab::Notifications => "Notifications",
             SettingsTab::Privacy => "Privacy",
+            SettingsTab::Roles => "Roles",
             SettingsTab::Apps => "Apps",
             SettingsTab::Webhooks => "Webhooks",
             SettingsTab::GitHub => "GitHub",
@@ -251,6 +270,8 @@ pub enum SettingsEvent {
     Confirm(Confirmation),
     /// Restart into the update that's in place (the shell keeps the drafts first).
     RestartToUpdate,
+    /// See the app as someone with only this role would (Settings › Roles).
+    TryOut(crate::trying_out::Trial),
     /// Show this version's notes again (Settings › About).
     WhatsNew,
     /// Deleting the account was asked for: the server ends this session as it answers,
@@ -298,6 +319,8 @@ pub struct SettingsPanel {
     changing: bool,
     /// Two-step sign-in: whether it's on, and turning it on or off.
     two_factor: two_factor::TwoFactorSection,
+    /// Your passkeys, and which ones a password change keeps.
+    passkeys: Entity<passkeys::PasskeysSection>,
     /// Recovery codes: how many are left, and making new ones.
     recovery: recovery::RecoveryCodesState,
     /// Exporting your data.
@@ -325,6 +348,9 @@ pub struct SettingsPanel {
     profile: Entity<ProfileEditor>,
     /// The apps you made; `None` unless the server has the Developer page.
     developer: Option<Entity<developer::DeveloperPage>>,
+    /// The open workspace's roles; `None` unless you manage them. Its tab shows on a
+    /// server that has them.
+    roles: Option<Entity<roles::RolesPage>>,
     /// The open workspace's apps; `None` unless you own or administer it.
     apps: Option<Entity<apps::AppsPage>>,
     /// The open workspace's webhooks; `None` unless you own or administer it and the
@@ -397,10 +423,11 @@ impl SettingsPanel {
         client: ClientHandle,
         theme: Theme,
         workspace: Option<(WorkspaceId, String)>,
-        role: Option<WorkspaceRole>,
+        standing: Option<Standing>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        let may = |power| standing.is_some_and(|me| me.may(power));
         let colors = input_colors(&theme);
         let current = cx.new(|cx| TextInput::new("Current password", colors, cx).masked());
         let new = cx.new(|cx| TextInput::new("At least 8 characters", colors, cx).masked());
@@ -434,10 +461,10 @@ impl SettingsPanel {
         if let Some(updates) = &updates {
             subs.push(cx.observe(updates, |_, _, cx| cx.notify()));
         }
-        // Owners and admins manage apps, as they do channels (the server checks again).
+        // The server checks again.
         let apps = workspace
             .clone()
-            .filter(|_| role.is_some_and(WorkspaceRole::manages_channels))
+            .filter(|_| may(Power::ManageApps))
             .map(|ws| cx.new(|_| apps::AppsPage::new(rt.clone(), client.clone(), theme, ws)));
         if let Some(apps) = &apps {
             subs.push(
@@ -449,7 +476,7 @@ impl SettingsPanel {
         }
         let webhooks = workspace
             .clone()
-            .filter(|_| role.is_some_and(|r| r.may(Power::ManageWebhooks)))
+            .filter(|_| may(Power::ManageWebhooks))
             .filter(|_| client.server_has_webhooks())
             .map(|ws| {
                 cx.new(|cx| webhooks::WebhooksPage::new(rt.clone(), client.clone(), theme, ws, cx))
@@ -503,13 +530,32 @@ impl SettingsPanel {
             // Its tab shows once the page knows a workspace allows AI tools.
             subs.push(cx.observe(page, |_, _, cx| cx.notify()));
         }
+        let roles = standing
+            .filter(|_| may(Power::ManageRoles))
+            .zip(workspace.clone())
+            .map(|(standing, (ws, _))| {
+                cx.new(|cx| {
+                    roles::RolesPage::new(rt.clone(), client.clone(), theme, ws, standing, cx)
+                })
+            });
+        if let Some(page) = &roles {
+            // The save bar under the page follows what's changed on it.
+            subs.push(cx.observe(page, |_, _, cx| cx.notify()));
+            subs.push(
+                cx.subscribe(page, |this, _, event: &roles::RolesEvent, cx| match event {
+                    roles::RolesEvent::Confirm(c) => cx.emit(SettingsEvent::Confirm(c.clone())),
+                    roles::RolesEvent::TryOut(t) => cx.emit(SettingsEvent::TryOut(t.clone())),
+                    roles::RolesEvent::Turned => this.page_scroll.set_offset(Default::default()),
+                }),
+            );
+        }
         let github = workspace
             .clone()
-            .filter(|_| github::manages(role))
+            .filter(|_| github::manages(standing))
             .map(|ws| cx.new(|_| github::GitHubPage::new(rt.clone(), client.clone(), theme, ws)));
         let workspace_ai = workspace
             .clone()
-            .filter(|_| ai_tools::workspace::manages(role))
+            .filter(|_| ai_tools::workspace::manages(standing))
             .map(|ws| {
                 cx.new(|_| {
                     ai_tools::workspace::WorkspaceAiToolsPage::new(
@@ -559,6 +605,19 @@ impl SettingsPanel {
             window,
             |this, _, _: &Changed, window, cx| this.two_factor_code_changed(window, cx),
         ));
+        let page_scroll = gpui::ScrollHandle::default();
+        let passkeys = cx.new(|cx| {
+            let page = page_scroll.clone();
+            passkeys::PasskeysSection::new(rt.clone(), client.clone(), page, theme, window, cx)
+        });
+        subs.push(cx.subscribe(
+            &passkeys,
+            |_, _, event: &passkeys::PasskeysEvent, cx| match event {
+                passkeys::PasskeysEvent::Dismiss => cx.emit(SettingsEvent::Dismiss),
+            },
+        ));
+        // The password change lists them too.
+        subs.push(cx.observe(&passkeys, |_, _, cx| cx.notify()));
         let delete_account = delete_account::DeleteSection::new(&theme, cx);
         for input in [&delete_account.username, &delete_account.password] {
             subs.push(
@@ -597,6 +656,7 @@ impl SettingsPanel {
             password_result: None,
             changing: false,
             two_factor,
+            passkeys,
             recovery,
             your_data,
             delete_account,
@@ -609,10 +669,11 @@ impl SettingsPanel {
             undo_send_result: None,
             privacy: privacy::PrivacyPage::new(),
             tab: SettingsTab::Profile,
-            page_scroll: Default::default(),
+            page_scroll,
             finder,
             profile,
             developer,
+            roles,
             apps,
             webhooks,
             ai_tools: Some(ai_tools),
@@ -660,10 +721,14 @@ impl SettingsPanel {
             input.update(cx, |i, cx| i.set_colors(colors, cx));
         }
         self.profile.update(cx, |p, cx| p.set_theme(theme, cx));
+        self.passkeys.update(cx, |p, cx| p.set_theme(theme, cx));
         self.voice.set_theme(theme, cx);
         self.video.update(cx, |p, cx| p.set_theme(theme, cx));
         if let Some(developer) = &self.developer {
             developer.update(cx, |d, cx| d.set_theme(theme, cx));
+        }
+        if let Some(page) = &self.roles {
+            page.update(cx, |p, cx| p.set_theme(theme, cx));
         }
         if let Some(apps) = &self.apps {
             apps.update(cx, |a, cx| a.set_theme(theme, cx));
@@ -862,11 +927,21 @@ impl SettingsPanel {
             cx.notify();
             return;
         }
+        let keep_passkeys = match self.passkeys.read(cx).kept() {
+            Ok(keep) => keep,
+            Err(why) => {
+                self.password_result = Some(Err(why.into()));
+                cx.notify();
+                return;
+            }
+        };
         self.changing = true;
         self.password_result = None;
         let client = self.client.clone();
         let job = self.rt.spawn(async move {
-            client.change_password(&current, &new).await?;
+            client
+                .change_password(&current, &new, keep_passkeys)
+                .await?;
             // The server ended the codes the old password could have made.
             Ok(client.recovery_codes_needed().await)
         });
@@ -1044,13 +1119,7 @@ impl SettingsPanel {
                     }),
                 ),
             };
-        let result = self.invite_result.clone().map(|r| match r {
-            Ok(msg) => div().text_color(c.muted).child(msg),
-            Err(e) => div()
-                .text_color(c.danger)
-                .font_weight(FontWeight::MEDIUM)
-                .child(e),
-        });
+        let result = self.invite_result.clone().map(|r| outcome(r, &t));
         // The page's title already says "Invites": no section heading under it.
         Some(
             div()
@@ -1150,19 +1219,12 @@ impl SettingsPanel {
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
         let t = self.theme;
-        let c = t.colors;
         let button: SharedString = if self.changing {
             "Changing…".into()
         } else {
             "Change password".into()
         };
-        let result = self.password_result.clone().map(|r| match r {
-            Ok(msg) => div().text_color(c.muted).child(msg),
-            Err(e) => div()
-                .text_color(c.danger)
-                .font_weight(FontWeight::MEDIUM)
-                .child(e),
-        });
+        let result = self.password_result.clone().map(|r| outcome(r, &t));
         section(&t, "Change password")
             .child(form::field(
                 "Current password",
@@ -1179,6 +1241,7 @@ impl SettingsPanel {
                 window,
                 cx,
             ))
+            .children(self.passkeys.read(cx).keep_list(cx))
             .children(result)
             .child(
                 div().flex().child(
@@ -1206,6 +1269,9 @@ impl SettingsPanel {
     /// The open workspace's pages this person manages, in the menu's order.
     fn workspace_tabs(&self, cx: &App) -> Vec<SettingsTab> {
         let mut tabs = Vec::new();
+        if self.roles.as_ref().is_some_and(|p| p.read(cx).offered()) {
+            tabs.push(SettingsTab::Roles);
+        }
         if self.apps.is_some() {
             tabs.push(SettingsTab::Apps);
         }
@@ -1288,6 +1354,9 @@ impl SettingsPanel {
         if let (SettingsTab::Developer, Some(developer)) = (tab, &self.developer) {
             developer.update(cx, |d, cx| d.reload(cx));
         }
+        if let (SettingsTab::Roles, Some(page)) = (tab, &self.roles) {
+            page.update(cx, |p, cx| p.reload(cx));
+        }
         if let (SettingsTab::Apps, Some(apps)) = (tab, &self.apps) {
             apps.update(cx, |a, cx| a.reload(cx));
         }
@@ -1338,6 +1407,7 @@ impl SettingsPanel {
             | SettingsTab::Sounds
             | SettingsTab::Notifications
             | SettingsTab::Privacy
+            | SettingsTab::Roles
             | SettingsTab::Apps
             | SettingsTab::Webhooks
             | SettingsTab::AiTools
@@ -1508,12 +1578,46 @@ impl SettingsPanel {
     }
 }
 
+impl SettingsPanel {
+    /// Shown again after being put aside, as it was left.
+    pub(crate) fn came_back(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        window.focus(&self.focus, cx);
+        if let Some(page) = &self.roles {
+            page.update(cx, |page, cx| page.reload(cx));
+        }
+    }
+
+    /// The list of workspaces came again, and with it where you stand.
+    pub(crate) fn follow_standing(&mut self, cx: &mut Context<Self>) {
+        if let Some(page) = &self.roles {
+            page.update(cx, |page, cx| page.follow_standing(cx));
+        }
+    }
+
+    /// ⌘S: what the save bar of the page on screen would do.
+    fn save_page(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        match (self.tab, &self.roles) {
+            (SettingsTab::Profile, _) => {
+                self.profile
+                    .update(cx, |profile, cx| profile.save_by_key(window, cx));
+            }
+            (SettingsTab::Roles, Some(page)) => {
+                page.update(cx, |page, cx| page.save_by_key(window, cx));
+            }
+            _ => {}
+        }
+    }
+}
+
 impl Render for SettingsPanel {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = self.theme;
         let c = t.colors;
         let footer = match self.tab {
             SettingsTab::Profile => self.profile.update(cx, |profile, cx| profile.save_bar(cx)),
+            SettingsTab::Roles => {
+                (self.roles.as_ref()).and_then(|page| page.update(cx, |page, cx| page.save_bar(cx)))
+            }
             _ => None,
         };
         let content: AnyElement = match self.tab {
@@ -1524,6 +1628,10 @@ impl Render for SettingsPanel {
                 .gap(Theme::space(4))
                 .child(self.render_password(window, cx))
                 .children(self.render_two_factor(window, cx))
+                .children(
+                    find::available(&self.client, SettingsTab::Account, "Passkeys")
+                        .then(|| self.passkeys.clone()),
+                )
                 .child(self.render_recovery(window, cx))
                 .child(self.render_your_data(window, cx))
                 .child(self.render_delete_account(window, cx))
@@ -1548,6 +1656,10 @@ impl Render for SettingsPanel {
             SettingsTab::About => self.render_about(cx).into_any_element(),
             SettingsTab::Developer => match &self.developer {
                 Some(developer) => developer.clone().into_any_element(),
+                None => div().into_any_element(),
+            },
+            SettingsTab::Roles => match &self.roles {
+                Some(page) => page.clone().into_any_element(),
                 None => div().into_any_element(),
             },
             SettingsTab::Apps => match &self.apps {
@@ -1576,6 +1688,8 @@ impl Render for SettingsPanel {
             },
         };
         form::trap_focus(div().id("settings"), &self.focus)
+            .key_context(format!("{KEY_CONTEXT} {}", form::KEY_CONTEXT).as_str())
+            .on_action(cx.listener(|this, _: &SaveChanges, window, cx| this.save_page(window, cx)))
             .capture_key_down(cx.listener(|this, ev, _, cx| {
                 this.capture_talk_key(ev, cx);
                 this.pick_capture_keys(ev, cx);
@@ -1663,12 +1777,13 @@ pub(crate) fn local_link_note(link: &str) -> &'static str {
 mod tests {
     use gpui::{TestAppContext, VisualTestContext};
 
+    use yapp_domain::Role as WorkspaceRole;
     use yapp_protocol::http::ProfileDto;
 
     use super::*;
     use crate::a11y_tree;
 
-    pub(super) const ALL_TABS: [SettingsTab; 21] = [
+    pub(super) const ALL_TABS: [SettingsTab; 22] = [
         SettingsTab::Profile,
         SettingsTab::Account,
         SettingsTab::Devices,
@@ -1683,6 +1798,7 @@ mod tests {
         SettingsTab::Sounds,
         SettingsTab::Notifications,
         SettingsTab::Privacy,
+        SettingsTab::Roles,
         SettingsTab::Apps,
         SettingsTab::Webhooks,
         SettingsTab::WorkspaceAiTools,
@@ -1755,7 +1871,7 @@ mod tests {
                 panel_client,
                 Theme::load(false),
                 workspace,
-                role,
+                role.map(Standing::before_roles),
                 window,
                 cx,
             )
@@ -1786,6 +1902,24 @@ mod tests {
             assert_eq!(tile.role, "RadioButton", "{theme}");
             assert!(tile.accepts("Click"), "{theme}");
         }
+    }
+
+    #[gpui::test]
+    fn cmd_s_saves_the_page_with_something_to_save(cx: &mut TestAppContext) {
+        let workspace = Some((WorkspaceId::new(), "Gamers".to_owned()));
+        let owner = Some(WorkspaceRole::Owner);
+        let (view, cx, _rt, _client) = panel_in(cx, SettingsTab::Roles, workspace, owner);
+        let page = view.read_with(cx, |p, _| p.roles.clone()).expect("theirs");
+        cx.update(|window, cx| window.focus(&view.read(cx).focus.clone(), cx));
+        cx.simulate_keystrokes("cmd-s");
+        assert!(
+            !page.read_with(cx, |p, _| roles::tests::is_saving(p)),
+            "nothing to save"
+        );
+        page.update(cx, roles::tests::change_a_role);
+        cx.run_until_parked();
+        cx.simulate_keystrokes("cmd-s");
+        assert!(page.read_with(cx, |p, _| roles::tests::is_saving(p)));
     }
 
     #[gpui::test]
@@ -2005,6 +2139,7 @@ mod tests {
     ) {
         client.pretend_server_has(has.friends, has.dm_requests);
         client.pretend_server_has_two_factor(has.two_factor);
+        client.pretend_passkeys(has.passkeys, Some(Vec::new()));
         client.pretend_server_has_profile_extras(has.profile_extras);
         client.pretend_audio_devices(has.devices());
         has.pretend_camera(client, cx);
@@ -2016,6 +2151,7 @@ mod tests {
         cx.update(|_, cx| {
             view.update(cx, |p, cx| {
                 p.two_factor.pretend_off();
+                p.passkeys.update(cx, |p, cx| p.pretend_read(cx));
                 p.profile.update(cx, |e, cx| e.pretend_saved(me, cx));
                 p.privacy.requests_from = (has.friends)
                     .then_some(Remote::Loaded(yapp_domain::FriendRequestsFrom::Everyone));
@@ -2755,7 +2891,7 @@ mod tests {
         let tree = a11y_tree::tree(cx);
         let switch = tree.labelled("Show cards for GitHub links in Friends");
         assert!(switch.accepts("Click"));
-        assert!(!github::manages(Some(WorkspaceRole::Moderator)));
-        assert!(github::manages(Some(WorkspaceRole::Admin)));
+        let manages = |role| github::manages(Some(Standing::before_roles(role)));
+        assert!(!manages(WorkspaceRole::Moderator) && manages(WorkspaceRole::Admin));
     }
 }

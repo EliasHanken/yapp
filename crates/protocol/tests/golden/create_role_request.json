@@ -1,0 +1,9 @@
+{
+  "colour": "rose",
+  "icon": "shield",
+  "mentionable": false,
+  "name": "Helper",
+  "switches": [
+    "time_out"
+  ]
+}

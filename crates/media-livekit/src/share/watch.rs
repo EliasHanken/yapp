@@ -618,6 +618,39 @@ mod tests {
         }
     }
 
+    /// macOS gives a share's decoder no new buffers once 16,384 of them are held.
+    #[cfg(target_os = "macos")]
+    #[test]
+    #[allow(unsafe_code)] // Making a CVPixelBuffer, and handing over a reference on it.
+    fn a_picture_is_let_go_while_the_thread_that_read_it_lives_on() {
+        use std::ptr::NonNull;
+
+        use livekit::webrtc::video_frame::native::NativeBuffer;
+        use objc2_core_foundation::CFRetained;
+        use objc2_core_video::{
+            CVPixelBufferCreate, kCVPixelFormatType_420YpCbCr8BiPlanarFullRange,
+        };
+
+        let mut made = std::ptr::null_mut();
+        // SAFETY: `made` is writable, and the size and format are valid.
+        let status = unsafe {
+            let format = kCVPixelFormatType_420YpCbCr8BiPlanarFullRange;
+            CVPixelBufferCreate(None, 64, 64, format, None, NonNull::from(&mut made))
+        };
+        assert_eq!(status, 0);
+        // SAFETY: made above, with the one reference taken here.
+        let made = unsafe { CFRetained::from_raw(NonNull::new(made).expect("a buffer")) };
+
+        let held = made.retain_count();
+        for _ in 0..1000 {
+            let handed = CFRetained::into_raw(made.clone());
+            // SAFETY: a valid CVPixelBuffer whose +1 reference we hand over.
+            let frame = unsafe { NativeBuffer::from_cv_pixel_buffer(handed.as_ptr().cast()) };
+            assert!(PixelBuffer::of(&frame).is_some());
+        }
+        assert_eq!(made.retain_count(), held, "pictures still held");
+    }
+
     #[test]
     fn a_track_is_what_it_says_only_as_the_right_kind() {
         use TrackSource::{Camera, Microphone, Screenshare, ScreenshareAudio, Unknown};

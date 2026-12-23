@@ -99,6 +99,7 @@ impl ClientHandle {
     /// them. They can't be taken back from then on. Offline there's nothing to wait
     /// for: what goes at once can't go either, and the holds stay.
     pub(crate) async fn let_holds_go(&self, channel: ChannelId) -> Result<(), ClientError> {
+        self.ensure_not_trying_out()?;
         if self.connection() != crate::ConnectionState::Online {
             return Ok(());
         }

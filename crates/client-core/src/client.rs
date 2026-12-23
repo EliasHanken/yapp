@@ -1,5 +1,6 @@
 //! The public client API that UIs and the CLI use.
 
+use std::collections::HashSet;
 use std::net::IpAddr;
 use std::ops::RangeInclusive;
 use std::path::{Path, PathBuf};
@@ -14,7 +15,7 @@ use url::{Host, Url};
 use yapp_domain::{
     AttachmentId, BodyError, ChannelId, ChannelKind, ChannelMedium, ChannelName, ClientMessageId,
     DisplayName, InviteId, MAX_ATTACHMENTS_PER_MESSAGE, MessageBody, MessageId, NewPassword,
-    ReactionEmoji, RecoveryBatchId, Role, Seq, SessionId, UserId, Username, WorkspaceId,
+    PasskeyId, ReactionEmoji, RecoveryBatchId, Role, Seq, SessionId, UserId, Username, WorkspaceId,
     WorkspaceName,
 };
 use yapp_protocol::http::{
@@ -22,6 +23,7 @@ use yapp_protocol::http::{
     GifChange, InviteDto, InvitePreviewRequest, InvitePreviewResponse, LoginResponse, MemberDto,
     MessageDto, RecoverRequest, RegisterRequest, SessionDto, UserDto,
 };
+use yapp_protocol::roles::WentRoleDto;
 
 use crate::api::{self, Api, ApiError, Page, Token, Upload};
 use crate::cache::{
@@ -270,9 +272,21 @@ pub enum ClientEvent {
     /// Your choice to make everyone equally loud changed (see
     /// [`ClientHandle::even_voices`]).
     EvenVoicesChanged,
+    /// How loud someone is for you changed, or whether you've muted them for yourself
+    /// (see [`ClientHandle::person_volume`]).
+    PersonVolumesChanged,
     /// Your own screen share started, stopped or changed (see
     /// [`ClientHandle::screen_share`]).
     ShareChanged,
+    /// Sharing your terminal got further, or who watches it changed
+    /// ([`ClientHandle::your_terminal`]).
+    TerminalChanged,
+    /// The terminal you watch of `user_id` shows something else, or how watching it goes
+    /// changed ([`ClientHandle::with_terminal`], [`ClientHandle::terminal_watch`]). Said
+    /// again only once you looked.
+    TerminalScreen {
+        user_id: UserId,
+    },
     /// A new frame of a share you watch is waiting (see [`ClientHandle::share_frame`]).
     /// Said once until it's taken, however many frames come meanwhile.
     ShareFrame {
@@ -341,6 +355,17 @@ pub enum ClientEvent {
     /// by the other person), or the lists were fetched on connecting. Read them with
     /// [`ClientHandle::friend_lists`].
     FriendsChanged,
+    /// The friend `from` waves at you. `answers`: it answers a wave of yours, so it wants
+    /// none back.
+    Waved {
+        from: UserId,
+        answers: bool,
+    },
+    /// Your passkeys changed (`passkeys.v1`): one was added, named, used or removed, here
+    /// or on another device, or the list was read for the first time. Read them with
+    /// [`ClientHandle::passkeys`]; [`ClientHandle::take_passkeys_added`] says whether to
+    /// tell of a new one.
+    PasskeysChanged,
     /// What needs you changed ([`ClientHandle::inbox`]): something came, was finished,
     /// put back, seen or taken away, on any of your devices.
     InboxChanged,
@@ -407,7 +432,7 @@ pub struct ClientHandle {
 
 /// HTTPS to any server; plain HTTP only to this computer, since a bearer token must
 /// never cross a network in cleartext.
-fn check_origin(origin: &Url) -> Result<()> {
+pub(crate) fn check_origin(origin: &Url) -> Result<()> {
     let loopback = match origin.host() {
         Some(Host::Ipv4(a)) => IpAddr::V4(a).is_loopback(),
         Some(Host::Ipv6(a)) => IpAddr::V6(a).is_loopback(),
@@ -453,7 +478,7 @@ fn remove_cache_files(cache_path: &Path) -> Result<()> {
     }
 }
 
-fn http_client(config: &ClientConfig) -> Result<api::Http> {
+pub(crate) fn http_client(config: &ClientConfig) -> Result<api::Http> {
     api::http_client(
         config.request_timeout,
         &api::user_agent(&config.client_name),
@@ -591,7 +616,7 @@ impl ClientHandle {
 
     /// Save a new session and start syncing with it. `codes_unsaved`: it just signed up,
     /// and the recovery codes it was given aren't confirmed as saved yet.
-    async fn signed_in(
+    pub(crate) async fn signed_in(
         config: ClientConfig,
         http: api::Http,
         resp: LoginResponse,
@@ -600,6 +625,7 @@ impl ClientHandle {
         let landing = resp.landing_channel_id;
         let deletion_cancelled = resp.deletion_cancelled;
         let two_factor_turned_off = resp.two_factor_turned_off;
+        let passkeys_removed = resp.passkeys_removed;
         let saved = SavedSession {
             token: resp.token,
             user: resp.user,
@@ -622,6 +648,11 @@ impl ClientHandle {
             .shared
             .two_factor_turned_off
             .store(two_factor_turned_off, std::sync::atomic::Ordering::Release);
+        handle
+            .shared
+            .passkeys
+            .removed
+            .store(passkeys_removed, std::sync::atomic::Ordering::Release);
         session_storage(&config).save(&saved)?;
         Ok(handle)
     }
@@ -709,6 +740,7 @@ impl ClientHandle {
                 call_engine,
                 commands,
             )));
+            tasks.extend(crate::call::terminals::start(&shared));
         }
         Ok(ClientHandle {
             shared,
@@ -731,6 +763,7 @@ impl ClientHandle {
         let (events, _) = broadcast::channel(1024);
         let (state, _) = watch::channel(initial);
         let friends = crate::friends::Friends::restored(&cache);
+        let passkeys = crate::passkeys::Passkeys::restored(&cache);
         let cancel = CancellationToken::new();
         let inbox = crate::inbox::InboxState::restored(&cache);
         let blocks = crate::moderation::Blocks::restored(&cache);
@@ -757,7 +790,10 @@ impl ClientHandle {
             peace: Default::default(),
             welcome: Default::default(),
             rooms: Default::default(),
+            tones: Default::default(),
+            waves: Default::default(),
             link_cards: Default::default(),
+            kept_out: Default::default(),
             scheduled: Default::default(),
             reminders: Default::default(),
             voice: Default::default(),
@@ -769,6 +805,7 @@ impl ClientHandle {
             server_threads: Default::default(),
             server_threads_also: Default::default(),
             server_timed_mute: Default::default(),
+            server_files_and_links: Default::default(),
             server_mark_unread: Default::default(),
             server_thread_follows: Default::default(),
             server_forward: Default::default(),
@@ -781,11 +818,14 @@ impl ClientHandle {
             extras: Default::default(),
             server_welcome: Default::default(),
             server_two_factor: Default::default(),
+            passkeys,
             server_webhooks: Default::default(),
+            server_roles: Default::default(),
             server_rooms: Default::default(),
             server_dm_requests: Default::default(),
             server_voice_ping: Default::default(),
             server_camera: Default::default(),
+            server_terminal: Default::default(),
             server_mcp: Default::default(),
             server_apps_dev: Default::default(),
             server_official_apps: Default::default(),
@@ -818,6 +858,13 @@ impl ClientHandle {
         let nowhere = Url::parse("http://offline.invalid")
             .map_err(|e| ClientError::Corrupt(e.to_string()))?;
         Self::without_tasks(cache_path, user, nowhere)
+    }
+
+    /// [`open_offline`](Self::open_offline), whose requests go to `origin`: for an app's
+    /// tests with a small server of their own.
+    #[cfg(feature = "testing")]
+    pub fn open_offline_at(cache_path: &Path, user: UserId, origin: Url) -> Result<ClientHandle> {
+        Self::without_tasks(cache_path, user, origin)
     }
 
     /// A client for `origin` that nothing runs for: no gateway, outbox or other task.
@@ -876,7 +923,9 @@ impl ClientHandle {
 
     pub fn workspaces(&self) -> Result<Vec<WorkspaceView>> {
         let me = &self.shared.user;
-        self.shared.cache.workspaces(me.id, &me.username)
+        let mut all = self.shared.cache.workspaces(me.id, &me.username)?;
+        self.shared.api.trying_out().show_in(&mut all);
+        Ok(all)
     }
 
     pub fn open_channel(&self, channel: ChannelId) -> Result<TimelineView> {
@@ -900,6 +949,16 @@ impl ClientHandle {
     /// The cached message with server id `id`.
     pub fn message(&self, id: MessageId) -> Result<Option<MessageView>> {
         self.shared.cache.message(id)
+    }
+
+    /// Which of `messages` were deleted, as this device knows.
+    pub fn deleted_among(&self, messages: &[MessageId]) -> Result<HashSet<MessageId>> {
+        self.shared.cache.deleted_among(messages)
+    }
+
+    /// The cached message at row `local_id`, sent or not.
+    pub fn message_at(&self, local_id: i64) -> Result<Option<MessageView>> {
+        self.shared.cache.message_at(local_id)
     }
 
     /// Whether the server has threads (`threads.v1`), as of the last connection; false
@@ -1157,11 +1216,25 @@ impl ClientHandle {
 
     /// A local copy of `file`, downloaded the first time and kept after that.
     pub async fn attachment_file(&self, file: &AttachmentDto) -> Result<PathBuf> {
+        let what = UploadKind::File;
+        self.attachment_file_within(file, what, None).await
+    }
+
+    /// [`Self::attachment_file`], refused as too large a `what` if it's longer than
+    /// `max_bytes`.
+    pub(crate) async fn attachment_file_within(
+        &self,
+        file: &AttachmentDto,
+        what: UploadKind,
+        max_bytes: Option<u64>,
+    ) -> Result<PathBuf> {
         let path = self.attachment_path(file);
         if tokio::fs::try_exists(&path).await? {
             return Ok(path);
         }
-        let bytes = self.shared.api.download_attachment(file.id).await?;
+        let api = &self.shared.api;
+        let bytes = (api.download_attachment(file.id, max_bytes).await?)
+            .ok_or(ClientError::FileTooLarge { what, max_bytes })?;
         self.keep_attachment(file, bytes).await
     }
 
@@ -1189,7 +1262,11 @@ impl ClientHandle {
     }
 
     /// Write `bytes` as `file`'s local copy, whole or not at all.
-    async fn keep_attachment(&self, file: &AttachmentDto, bytes: Vec<u8>) -> Result<PathBuf> {
+    pub(crate) async fn keep_attachment(
+        &self,
+        file: &AttachmentDto,
+        bytes: Vec<u8>,
+    ) -> Result<PathBuf> {
         let path = self.attachment_path(file);
         self.shared.kept_files.write(&path, bytes).await?;
         Ok(path)
@@ -1427,6 +1504,8 @@ impl ClientHandle {
         channel: ChannelId,
         draft: crate::cache::Draft,
     ) -> Result<ClientMessageId> {
+        // It would only wait here, and go out once you stop.
+        self.ensure_not_trying_out()?;
         let key = ClientMessageId::new();
         let (thread_root, also) = (draft.thread_root, draft.also_in_channel);
         self.shared
@@ -1553,6 +1632,7 @@ impl ClientHandle {
 
     /// Queue a failed message again.
     pub async fn retry(&self, local_id: i64) -> Result<()> {
+        self.ensure_not_trying_out()?;
         self.shared.cache.requeue(local_id, now_ms()).await?;
         self.shared.outbox_wake.notify_one();
         Ok(())
@@ -1698,9 +1778,29 @@ impl ClientHandle {
         Ok(self.shared.api.members(workspace).await?)
     }
 
-    /// Make a member an admin or a member again (the owner only).
-    pub async fn set_role(&self, workspace: WorkspaceId, user: UserId, role: Role) -> Result<()> {
-        Ok(self.shared.api.set_role(workspace, user, role).await?)
+    /// Those of `people` who are members of `workspace`, asking for no more than them.
+    pub async fn members_among(
+        &self,
+        workspace: WorkspaceId,
+        people: &[UserId],
+    ) -> Result<Vec<MemberDto>> {
+        let mut found = Vec::new();
+        for some in people.chunks(yapp_protocol::http::MAX_MEMBERS_NAMED) {
+            let members = self.shared.api.members_among(workspace, some).await?;
+            found.extend(members.into_iter().filter(|m| some.contains(&m.user.id)));
+        }
+        Ok(found)
+    }
+
+    /// Give a member another built-in role. Answers which of their custom roles went with
+    /// it: someone made less than they were keeps none that turns anything on.
+    pub async fn set_role(
+        &self,
+        workspace: WorkspaceId,
+        user: UserId,
+        role: Role,
+    ) -> Result<Vec<WentRoleDto>> {
+        Ok(self.shared.api.set_role(workspace, user, role).await?.went)
     }
 
     /// Remove someone from a workspace, or leave it by naming yourself. Their devices
@@ -2064,13 +2164,18 @@ impl ClientHandle {
 
     /// Change the password. Every other session is signed out; this one stays. The
     /// server ends unused recovery codes too: [`Self::recovery_codes_needed`] then says
-    /// whether to make new ones.
-    pub async fn change_password(&self, current: &str, new: &str) -> Result<()> {
+    /// whether to make new ones. And it removes your passkeys, except `keep_passkeys`.
+    pub async fn change_password(
+        &self,
+        current: &str,
+        new: &str,
+        keep_passkeys: Vec<PasskeyId>,
+    ) -> Result<()> {
         let new =
             NewPassword::parse(new).map_err(|e| ClientError::InvalidPassword(e.to_string()))?;
         self.shared
             .api
-            .change_password(current, new.as_str())
+            .change_password(current, new.as_str(), keep_passkeys)
             .await
             .map_err(|e| match e {
                 ApiError::Status {

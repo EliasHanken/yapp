@@ -7,8 +7,8 @@
 use gpui::{
     Anchor, AnyElement, App, AppContext as _, ClickEvent, Context, Div, FontWeight, Hsla,
     InteractiveElement as _, IntoElement, MouseDownEvent, ParentElement as _, Role, SharedString,
-    StatefulInteractiveElement as _, Styled as _, Window, div, point, prelude::FluentBuilder as _,
-    px,
+    Stateful, StatefulInteractiveElement as _, Styled as _, Window, div, point,
+    prelude::FluentBuilder as _, px,
 };
 use yapp_client_core::ConnectionState;
 use yapp_domain::{Presence, Status};
@@ -174,7 +174,7 @@ impl Shell {
             .when(open, |d| {
                 let menu = match self.render_status_editor(cx) {
                     Some(editor) => editor,
-                    None => self.render_status_menu(connected, cx).into_any_element(),
+                    None => self.render_status_menu(connected, cx),
                 };
                 d.child(
                     div()
@@ -221,7 +221,7 @@ impl Shell {
     }
 
     /// Above the bar: the four statuses, the one you chose ticked, and Edit profile.
-    fn render_status_menu(&self, connected: bool, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_status_menu(&self, connected: bool, cx: &mut Context<Self>) -> Stateful<Div> {
         let c = self.theme.colors;
         let note = match (&self.presence_error, connected) {
             (Some(e), _) => Some((e.clone(), c.danger)),
@@ -304,7 +304,7 @@ impl Shell {
     }
 
     /// The sentence's editor where the menu was, closing on a press outside it.
-    fn render_status_editor(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+    fn render_status_editor(&self, cx: &mut Context<Self>) -> Option<Stateful<Div>> {
         let (editor, _) = self.status_editor.as_ref()?;
         Some(
             div()
@@ -313,8 +313,7 @@ impl Shell {
                 .child(editor.clone())
                 .on_mouse_down_out(cx.listener(|this, _: &MouseDownEvent, window, cx| {
                     this.close_status_editor(window, cx)
-                }))
-                .into_any_element(),
+                })),
         )
     }
 

@@ -17,6 +17,8 @@
 //! server before it's published, and others' cameras received without a click, bounded
 //! to what the app draws.
 //!
+//! A shared terminal rides on it as packets of text ([`terminals`]).
+//!
 //! Each person's delay (fast voice slice 2a) comes from the call's samples and the round
 //! trips the others' apps report through the server ([`delay`]).
 //!
@@ -36,6 +38,7 @@ mod effects;
 mod even_voices;
 mod microphone;
 mod noise;
+pub(crate) mod person_volume;
 #[cfg(feature = "testing")]
 mod pretend;
 mod quiet;
@@ -43,6 +46,7 @@ mod report;
 mod share;
 mod speaking;
 mod stats;
+pub(crate) mod terminals;
 
 use std::collections::HashSet;
 use std::fmt;
@@ -78,6 +82,8 @@ pub use effects::{
 };
 pub use microphone::MicrophoneState;
 pub use noise::{NoiseFallback, NoiseSuppression, NoiseSuppressionState};
+use person_volume::Choices;
+pub use person_volume::PersonVolume;
 #[cfg(feature = "testing")]
 pub use pretend::PretendCall;
 pub use quiet::{CallQuiet, QuietCall};
@@ -89,6 +95,9 @@ pub use stats::{
     CallQuality, CallStats, MeasuredPerson, MeasuredShare, MeasuredStats, NoiseFrames, PersonStats,
     Reception, ShareRecovery, ShareStats, ShareVideo,
 };
+#[cfg(all(feature = "testing", unix))]
+pub use terminals::PretendAnswers;
+pub use terminals::{PacketLine, TerminalStop, TerminalWatch, YourTerminal};
 
 use crate::client::ClientHandle;
 
@@ -207,6 +216,13 @@ pub trait Call: Send {
     /// ([`CallEvent::Microphone`] says how that goes). Fine if it is.
     fn bring_microphone_back(&self) {}
 
+    /// The way to send packets of a terminal ([`terminals`]) to people in the call. What
+    /// others send comes as [`CallEvent::Packet`]. `None` where the engine can't (the
+    /// default).
+    fn packets(&self) -> Option<Arc<dyn PacketLine>> {
+        None
+    }
+
     /// Leave the room and release the microphone and speakers. Stops any share.
     fn hang_up(self: Box<Self>) -> BoxFuture<'static, ()>;
 
@@ -235,6 +251,14 @@ pub trait Call: Send {
     /// Stop receiving the screen share of `identity`.
     fn unwatch(&self, identity: &str) {
         let _ = identity;
+    }
+
+    /// Play the voice of `identity` (the media server's name for them) at `volume`, now
+    /// and whenever they're in this call: after [`CallControls::even_voices`], which
+    /// would undo it otherwise. Silent, they aren't received either. The usual until
+    /// told.
+    fn set_person_volume(&self, identity: &str, volume: PersonVolume) {
+        let _ = (identity, volume);
     }
 
     /// Open the camera `setup` says and publish it into the call. A picked camera that
@@ -380,6 +404,12 @@ pub enum CallEvent {
     /// Why your camera's effect isn't running as chosen (`None`: it is again), as it
     /// changes. Your camera stays on.
     CameraEffect(Option<CameraEffectFallback>),
+    /// A packet of a terminal that `from` shares, by the media server's own word for who
+    /// sent it ([`PacketLine`]).
+    Packet {
+        from: String,
+        packet: Arc<Vec<u8>>,
+    },
 }
 
 /// Someone speaking, as the engine names them: for our rooms the identity is a user id.
@@ -438,6 +468,9 @@ pub enum CallError {
     /// The system doesn't let this app use the camera.
     #[error("this app may not use the camera")]
     CameraDenied,
+    /// A packet of a terminal couldn't be sent.
+    #[error("couldn't send a packet: {0}")]
+    Packet(String),
 }
 
 /// The audio connection for the voice seat this device holds.
@@ -485,6 +518,8 @@ pub(crate) struct Calls {
     pub(crate) camera_frames: Arc<share::FrameSlots>,
     /// Each person's delay in the call, and what it's worked out from.
     pub(crate) delays: delay::Delays,
+    /// Terminals shared in the call.
+    pub(crate) terminals: terminals::Terminals,
     /// Whether the app keeps the call quiet on this device for now.
     pub(crate) quiet: quiet::Quiet,
 }
@@ -519,6 +554,8 @@ struct CallsInner {
     noise: Option<NoiseSuppressionState>,
     /// Whether everyone is made equally loud, once read or set; `None` until then.
     even_voices: Option<bool>,
+    /// How loud you chose people to be, once read; `None` until then.
+    person_volumes: Option<Arc<Choices>>,
     /// Your own share.
     share: ScreenShare,
     /// Whose shares you asked to watch (see [`share::still_watchable`]).
@@ -635,6 +672,23 @@ impl Calls {
     /// Keeps the choice as read from the preferences, unless one was set meanwhile.
     pub(crate) fn remember_even_voices(&self, on: bool) {
         self.lock().even_voices.get_or_insert(on);
+    }
+
+    pub(crate) fn person_volumes(&self) -> Option<Arc<Choices>> {
+        self.lock().person_volumes.clone()
+    }
+
+    /// Changes how loud you chose people to be, one change at a time.
+    pub(crate) fn change_person_volumes<T>(&self, change: impl FnOnce(&mut Choices) -> T) -> T {
+        let mut inner = self.lock();
+        change(Arc::make_mut(inner.person_volumes.get_or_insert_default()))
+    }
+
+    /// Keeps `choices` as read from the preferences, unless some were made meanwhile.
+    /// Returns those that stand.
+    pub(crate) fn remember_person_volumes(&self, choices: Arc<Choices>) -> Arc<Choices> {
+        let mut inner = self.lock();
+        inner.person_volumes.get_or_insert(choices).clone()
     }
 
     /// The engine, and where the driver hears about sharing from now on.
@@ -775,6 +829,7 @@ impl ClientHandle {
     /// stops when you stop it, leave or move, the call drops, or the window closes;
     /// [`Self::screen_share`] says which ([`crate::ClientEvent::ShareChanged`]).
     pub async fn share_screen(&self, target: ShareTarget) -> Result<(), ShareError> {
+        (self.ensure_not_trying_out()).map_err(|_| ShareError::TryingOut)?;
         let (reply, answer) = oneshot::channel();
         if !self.shared.calls.command(CallCommand::Start(target, reply)) {
             return Err(ShareError::Failed("this app can't share a screen".into()));
@@ -928,6 +983,7 @@ impl ClientHandle {
         &self,
         setup: CameraSetup,
     ) -> Result<oneshot::Receiver<Result<(), CameraError>>, CameraError> {
+        (self.ensure_not_trying_out()).map_err(|_| CameraError::TryingOut)?;
         if !self.camera_available() {
             return Err(CameraError::Unavailable);
         }

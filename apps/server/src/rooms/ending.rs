@@ -19,7 +19,7 @@ use super::{Room, ensure_runs, find};
 use crate::app::AppState;
 use crate::apps::outbox;
 use crate::attachments;
-use crate::channel_settings;
+use crate::authz;
 use crate::db;
 use crate::error::AppError;
 use crate::inbox;
@@ -79,18 +79,16 @@ async fn delete(tx: &mut PgConnection, channel: ChannelId) -> Result<Option<Ende
     if !db::lock_channel(&mut *tx, channel).await? {
         return Ok(None);
     }
-    let found: Option<(Uuid, bool)> = sqlx::query_as(
-        "SELECT c.workspace_id, c.kind = 'public' FROM channels c \
-         JOIN temporary_rooms r ON r.channel_id = c.id WHERE c.id = $1",
-    )
-    .bind(channel.as_uuid())
-    .fetch_optional(&mut *tx)
-    .await?;
-    let Some((workspace, public)) = found else {
+    let found: Option<Uuid> =
+        sqlx::query_scalar("SELECT workspace_id FROM temporary_rooms WHERE channel_id = $1")
+            .bind(channel.as_uuid())
+            .fetch_optional(&mut *tx)
+            .await?;
+    let Some(workspace) = found else {
         return Ok(None);
     };
     let workspace = WorkspaceId::from_uuid(workspace);
-    let readers = channel_settings::audience(&mut *tx, channel, workspace, public).await?;
+    let readers = authz::readers_of(&mut *tx, channel).await?;
     let files: Vec<Uuid> = sqlx::query_scalar("SELECT id FROM attachments WHERE channel_id = $1")
         .bind(channel.as_uuid())
         .fetch_all(&mut *tx)

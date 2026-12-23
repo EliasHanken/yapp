@@ -1,9 +1,12 @@
 //! Voice messages through the shell, over an offline client. The microphone and speakers
 //! are the pretend ones, at work in real time.
 
+mod asking;
 mod by_itself;
 mod in_a_call;
 mod leaving;
+mod listening;
+mod narrow;
 mod on_its_way;
 mod out_of_sight;
 
@@ -13,7 +16,8 @@ use std::time::{Duration, Instant};
 use gpui::{Entity, TestAppContext, VisualTestContext};
 use yapp_client_core::cache::Timeline;
 use yapp_client_core::{ClientHandle, UndoSend};
-use yapp_domain::{ChannelId, Role, WorkspaceId};
+use yapp_domain::{ChannelId, Role, Standing, WorkspaceId};
+use yapp_protocol::http::MessageDto;
 
 use super::{HELD, Stage, TICK};
 use crate::a11y_tree;
@@ -36,11 +40,22 @@ struct Opened<'a> {
 
 /// A chat with a channel open, on a server with voice messages, connected or not.
 fn open(cx: &mut TestAppContext, online: bool) -> Opened<'_> {
+    open_with(cx, online, |_| Vec::new())
+}
+
+/// [`open`], with the messages `said` makes for its channel.
+fn open_with(
+    cx: &mut TestAppContext,
+    online: bool,
+    said: impl FnOnce(ChannelId) -> Vec<MessageDto>,
+) -> Opened<'_> {
     let here = workspace("Acme", Role::Member, &["general", "design"]);
     let (workspace, channel, elsewhere) = (here.id, here.channels[0].id, here.channels[1].id);
+    let said = said(channel);
     let (rt, client, dir) = offline_client_with(|cache| async move {
         let kept = cache.upsert_directory(vec![here], Vec::new()).await;
         kept.expect("workspaces kept");
+        cache.apply_messages(said).await.expect("messages kept");
     });
     client.pretend_server_has_voice_messages(true);
     if online {
@@ -50,6 +65,8 @@ fn open(cx: &mut TestAppContext, online: bool) -> Opened<'_> {
         crate::form::bind_keys(cx);
         crate::text_input::bind_keys(cx);
         crate::confirm::bind_keys(cx);
+        crate::message_row::bind_keys(cx);
+        crate::tabbing::bind_keys(cx);
         crate::bind_keys(cx);
     });
     let (handle, for_shell) = (rt.handle().clone(), client.clone());
@@ -80,6 +97,7 @@ fn open(cx: &mut TestAppContext, online: bool) -> Opened<'_> {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Now {
     Nothing,
+    Asking,
     Recording,
     Ready,
     Held,
@@ -101,6 +119,7 @@ impl Opened<'_> {
         self.update(
             |s, _, _| match s.voice_messages.now.as_ref().map(|v| &v.stage) {
                 None => Now::Nothing,
+                Some(Stage::Asking(_)) => Now::Asking,
                 Some(Stage::Recording(_)) => Now::Recording,
                 Some(Stage::Ready { .. }) => Now::Ready,
                 Some(Stage::Going(going)) if going.is_uploading() => Now::Uploading,
@@ -114,13 +133,25 @@ impl Opened<'_> {
     fn wait_until(&mut self, what: &str, mut done: impl FnMut(&mut Self) -> bool) {
         let start = Instant::now();
         while !done(self) {
-            // Patient: on a busy machine five minutes of sound take a while to encode.
-            assert!(start.elapsed() < Duration::from_secs(120), "never: {what}");
+            // Far longer than any of it takes, for a busy machine.
+            if start.elapsed() >= Duration::from_secs(120) {
+                panic!("never: {what}. {}", self.as_it_is());
+            }
             self.rt
                 .block_on(async { tokio::time::sleep(Duration::from_millis(10)).await });
             self.cx.executor().advance_clock(TICK);
             self.cx.run_until_parked();
         }
+    }
+
+    /// What there is now, for a test that gives up to say.
+    fn as_it_is(&mut self) -> String {
+        let (now, length) = (self.now(), self.length());
+        let (ending, problem, toast) = (self.is_ending(), self.problem(), self.toast());
+        format!(
+            "It's {now:?}, {length:?} recorded, ending: {ending}, problem: {problem:?}, \
+             toast: {toast:?}"
+        )
     }
 
     /// How much has been recorded so far; zero when nothing is being.
@@ -159,6 +190,11 @@ impl Opened<'_> {
     fn clear(&mut self) {
         self.update(|s, window, cx| s.delete_voice_message(window, cx));
         self.wait_until("it's gone", |o| o.now() == Now::Nothing);
+    }
+
+    /// As if a microphone that hangs for good did let go.
+    fn unstick(&mut self) {
+        self.update(|s, _, _| s.voice_messages.microphone = Default::default());
     }
 
     /// What a screen reader is told as it happens.
@@ -217,6 +253,21 @@ fn holding_the_button_records_until_you_let_go_and_sends_nothing(cx: &mut TestAp
 }
 
 #[gpui::test]
+fn while_trying_out_a_role_the_microphone_stays_closed(cx: &mut TestAppContext) {
+    let mut o = open(cx, true);
+    let workspace = o.workspace;
+    o.client
+        .try_out(workspace, Standing::built_in(Role::Member));
+    o.update(|s, window, cx| s.toggle_voice_message(window, cx));
+    assert_eq!(o.now(), Now::Nothing);
+    let why = o.problem();
+    assert!(why.contains("trying out"), "{why}");
+    o.client.stop_trying_out();
+    o.record();
+    o.clear();
+}
+
+#[gpui::test]
 fn the_button_beside_send_starts_and_a_press_records_hands_free(cx: &mut TestAppContext) {
     let mut o = open(cx, true);
     let at =
@@ -242,6 +293,8 @@ fn the_button_beside_send_starts_and_a_press_records_hands_free(cx: &mut TestApp
             .expect("the button")
             .center();
     o.cx.simulate_mouse_down(at, gpui::MouseButton::Left, gpui::Modifiers::none());
+    // With nothing recorded yet, letting go would end it as too short.
+    o.wait_until("the microphone", |o| !o.length().is_zero());
     std::thread::sleep(HELD);
     let elsewhere = gpui::point(gpui::px(2.0), gpui::px(2.0));
     o.cx.simulate_mouse_up(elsewhere, gpui::MouseButton::Left, gpui::Modifiers::none());
