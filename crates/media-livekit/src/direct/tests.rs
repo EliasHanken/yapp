@@ -9,6 +9,7 @@ mod wire;
 use livekit::rtc_engine::lk_runtime::LkRuntime;
 use livekit::webrtc::audio_source::AudioSourceOptions;
 use livekit::webrtc::audio_source::native::NativeAudioSource;
+use livekit::webrtc::data_channel::DataChannelInit;
 use livekit::webrtc::media_stream_track::MediaStreamTrack;
 use livekit::webrtc::native::playout_processing::OnlyProcessed;
 use livekit::webrtc::peer_connection::{AnswerOptions, OfferOptions, PeerConnection};
@@ -628,6 +629,31 @@ async fn an_offer_given_up_meanwhile_isnt_handed_out() {
     let offer = call.ada.offer(TRY, "bob");
     let (offered, ()) = tokio::join!(offer, async { call.ada.close() });
     assert!(offered.is_err());
+    call.end();
+}
+
+/// One channel is agreed on, for the beats. Whoever opens another could fill this
+/// device's memory with it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_channel_nobody_asked_for_ends_the_connection() {
+    let mut call = Call::connected().await;
+    let hers = call.ada.lock().current.as_ref().unwrap().path.clone();
+    let _more = (hers.peer())
+        .create_data_channel("more", DataChannelInit::default())
+        .unwrap();
+    over(&mut call.bob_news).await;
+    drop(hers);
+    call.end();
+}
+
+/// The same through the channel there is: a beat is one byte.
+#[tokio::test(flavor = "multi_thread")]
+async fn anything_but_a_beat_ends_the_connection() {
+    let mut call = Call::connected().await;
+    let hers = call.ada.lock().current.as_ref().unwrap().path.clone();
+    hers.say(&[b'+'; 16_000]);
+    over(&mut call.bob_news).await;
+    drop(hers);
     call.end();
 }
 

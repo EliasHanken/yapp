@@ -36,7 +36,8 @@ use crate::headless::{self, Hear};
 /// for longer.
 const GATHERING: Duration = Duration::from_secs(2);
 
-/// What the data channel carries: that this side is there, or that it's leaving.
+/// What the data channel carries: that this side is there, or that it's leaving. Nothing
+/// else is taken from it.
 const HERE: &[u8] = b"+";
 const LEAVING: &[u8] = b"-";
 
@@ -61,7 +62,9 @@ pub(super) struct Path {
 #[derive(Default)]
 struct Heard {
     last_beat: Mutex<Option<Instant>>,
-    leaving: AtomicBool,
+    /// They're leaving, or sent something a call has no use for: anyone could fill this
+    /// device's memory with that.
+    over: AtomicBool,
 }
 
 impl Path {
@@ -129,13 +132,17 @@ impl Path {
         beats.on_message(Some(Box::new({
             let heard = heard.clone();
             move |message| {
-                if message.data == LEAVING {
-                    heard.leaving.store(true, Ordering::SeqCst);
+                if message.data == HERE {
+                    *lock(&heard.last_beat) = Some(Instant::now());
                 } else {
-                    let mut last = lock(&heard.last_beat);
-                    *last = Some(Instant::now());
+                    heard.over.store(true, Ordering::SeqCst);
                 }
             }
+        })));
+        // The one above is agreed on without this; it's for any other they open.
+        peer.on_data_channel(Some(Box::new({
+            let heard = heard.clone();
+            move |_| heard.over.store(true, Ordering::SeqCst)
         })));
         Ok(Path {
             peer,
@@ -234,6 +241,11 @@ impl Path {
         }
     }
 
+    #[cfg(test)]
+    pub(super) fn peer(&self) -> &PeerConnection {
+        &self.peer
+    }
+
     pub(super) fn ours(&self) -> &LocalAudioTrack {
         &self.ours
     }
@@ -244,23 +256,28 @@ impl Path {
     }
 
     pub(super) fn beat(&self) {
+        self.say(HERE);
+    }
+
+    pub(super) fn say(&self, what: &[u8]) {
         // Not open yet, or not any more: they'll notice.
-        let _ = self.beats.send(HERE, true);
+        let _ = self.beats.send(what, true);
     }
 
     /// Tells them this side is leaving, so they needn't find out.
     pub(super) fn say_leaving(&self) {
-        let _ = self.beats.send(LEAVING, true);
+        self.say(LEAVING);
     }
 
     pub(super) fn last_beat(&self) -> Option<Instant> {
         *lock(&self.heard.last_beat)
     }
 
-    /// Whether it won't come back: they're leaving, or nothing connects them any more.
+    /// Whether it won't come back: they're leaving, sent what they shouldn't, or nothing
+    /// connects them any more.
     pub(super) fn is_over(&self) -> bool {
         use PeerConnectionState::{Closed, Failed};
-        self.heard.leaving.load(Ordering::SeqCst)
+        self.heard.over.load(Ordering::SeqCst)
             || matches!(self.peer.connection_state(), Closed | Failed)
     }
 
