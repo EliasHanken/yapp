@@ -824,6 +824,32 @@ async fn bots_go_by_the_same_and_a_webhook_stays(pool: PgPool) {
     assert_eq!(c.bot_heard(&app.token).await, [with_it.id]);
 }
 
+/// A report from a private channel stays with the moderators inside, also one a role let in;
+/// an admin who can't read it is shown it only when there's none.
+#[sqlx::test(migrations = "./migrations")]
+async fn a_report_stays_with_a_moderator_a_role_let_in(pool: PgPool) {
+    let crew = Crew::new(pool).await;
+    let (c, alice, ws) = (&crew.c, &crew.alice, crew.c.s.ws_a);
+    let plans = crew.plans().await;
+    let (_, ann) = c.joined("ann", ws, "admin").await;
+    let (mira_id, mira) = c.joined("mira", ws, "moderator").await;
+    crew.bob_gets(crew.raids).await;
+    assert_eq!(c.give(alice, mira_id, crew.raids).await, DONE);
+    let said = c.says(&crew.bob, plans, json!({ "body": "rude" })).await;
+    let report = json!({ "message": { "channel_id": plans, "message_id": said.id },
+                         "reason": "spam" });
+    let r = c.ask(alice, Method::POST, "/v1/reports", &report).await;
+    assert!(r.status().is_success(), "{:?}", r.text().await);
+    let sees = async |token: &str| {
+        let path = format!("/v1/workspaces/{ws}/reports");
+        let r = c.get(token, &path).await;
+        r.text().await.unwrap().contains(&said.id.to_string())
+    };
+    assert!(sees(&mira).await && !sees(&ann).await);
+    assert_eq!(c.take(alice, mira_id, crew.raids).await, StatusCode::OK);
+    assert!(!sees(&mira).await && sees(&ann).await);
+}
+
 /// Where a forward says it's from is told only if everyone who gets it knows that channel.
 #[sqlx::test(migrations = "./migrations")]
 async fn a_forward_names_its_channel_only_where_a_role_lets_nobody_new_in(pool: PgPool) {

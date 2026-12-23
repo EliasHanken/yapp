@@ -311,8 +311,8 @@ macro_rules! about_a_member {
 ///   admins and the owner;
 /// - a report about a message only to those who can read its channel, or, when no
 ///   moderator is shown it, to the admins and the owner, except one kept out of it.
-///   That's looked for among the channel's own people: a public one is read by whoever
-///   works the queue.
+///   That's looked for only in a private channel: a public one is read by whoever works
+///   the queue.
 macro_rules! shown_to {
     ($v:literal, $s:literal) => {
         concat!(
@@ -329,10 +329,9 @@ macro_rules! shown_to {
             $s,
             "::boolean AND NOT (",
             about_a_member!(),
-            " AND EXISTS (SELECT 1 FROM channel_members among ",
-            "JOIN memberships mo ON mo.workspace_id = r.workspace_id AND mo.user_id = among.user_id ",
-            "JOIN channels c ON c.id = among.channel_id ",
-            "WHERE among.channel_id = r.channel_id AND ",
+            " AND EXISTS (SELECT 1 FROM channels c ",
+            "JOIN memberships mo ON mo.workspace_id = c.workspace_id ",
+            "WHERE c.id = r.channel_id AND c.kind = 'private' AND ",
             $crate::standing::holds!("mo", "'handle_reports'"),
             " AND mo.role NOT IN ('owner', 'admin') AND ",
             crate::authz::readable_predicate!("mo.user_id"),
