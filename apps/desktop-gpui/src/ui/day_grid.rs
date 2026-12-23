@@ -1,6 +1,7 @@
-//! A month to pick a day in. One stop for Tab: arrows go by day and week, Page Up and Page
-//! Down by month, Home and End to the ends of the week, Enter picks. Days gone by can't be
-//! picked. It holds only where you are; whoever shows it has the keys and the pick.
+//! A month to pick a day in. The days are one stop for Tab: arrows go by day and week,
+//! Page Up and Page Down by month, Home and End to the ends of the week, Enter picks. Days
+//! gone by can't be picked. It holds only where you are; whoever shows it has the keys and
+//! the pick.
 
 use gpui::{
     App, Context, EventEmitter, FocusHandle, Focusable, FontWeight, InteractiveElement as _,
@@ -30,6 +31,8 @@ actions!(
 );
 
 pub(crate) const KEY_CONTEXT: &str = "DayGrid";
+/// The whole month: the days and the buttons over them.
+pub(crate) const MONTH_CONTEXT: &str = "Month";
 const CELL: f32 = 36.0;
 const WEEK: [&str; 7] = ["Mo", "Tu", "We", "Th", "Fr", "Sa", "Su"];
 
@@ -174,8 +177,7 @@ impl Render for DayGrid {
             (m.year(), u8::from(m.month())) >= (self.today.year(), u8::from(self.today.month()))
         });
         let turn = |id: &'static str, glyph: Icon, name: &'static str| {
-            // The grid's own Page Up and Page Down do it, so Tab needn't stop here.
-            IconButton::new(id, glyph, name).build(&t).tab_stop(false)
+            IconButton::new(id, glyph, name).build(&t)
         };
         let rows: Vec<_> = weeks(self.at)
             .into_iter()
@@ -186,6 +188,8 @@ impl Render for DayGrid {
             })
             .collect();
         div()
+            .key_context(MONTH_CONTEXT)
+            .on_action(cx.listener(|_, _: &PutAway, _, cx| cx.emit(GridEvent::PutAway)))
             .flex()
             .flex_col()
             .gap(Theme::space(1))
@@ -248,7 +252,6 @@ impl Render for DayGrid {
                         this.days(i64::from(on), cx)
                     }))
                     .on_action(cx.listener(|this, _: &PickDay, _, cx| this.pick(this.at, cx)))
-                    .on_action(cx.listener(|_, _: &PutAway, _, cx| cx.emit(GridEvent::PutAway)))
                     .children(rows),
             )
     }

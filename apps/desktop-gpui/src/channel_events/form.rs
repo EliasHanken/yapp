@@ -598,10 +598,13 @@ mod tests {
                 heard.set(matches!(event, EventFormEvent::Dismiss))
             })
         });
-        view.update_in(cx, |f, window, cx| f.toggle_month(window, cx));
-        cx.run_until_parked();
-        cx.simulate_keystrokes("escape");
-        assert!(view.read_with(cx, |f, _| f.month.is_none()) && !gone.get());
+        // From its days, and from a button over them.
+        for keys in ["escape", "shift-tab escape"] {
+            view.update_in(cx, |f, window, cx| f.toggle_month(window, cx));
+            cx.run_until_parked();
+            cx.simulate_keystrokes(keys);
+            assert!(view.read_with(cx, |f, _| f.month.is_none()) && !gone.get());
+        }
         cx.simulate_keystrokes("escape");
         assert!(gone.get(), "then the dialog");
     }
