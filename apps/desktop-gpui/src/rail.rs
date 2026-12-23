@@ -43,10 +43,10 @@ impl Rail {
     fn settle(&mut self, icons: usize, open: usize, window: &Window, cx: &mut App) {
         (self.keys).resize_with(icons + 1, || cx.focus_handle().tab_stop(true));
         let keyed = self.keys.iter().position(|k| k.is_focused(window));
-        let show = Some(keyed.unwrap_or(open));
-        if self.shown != show {
-            self.shown = show;
-            self.scroll.scroll_to_item(show.unwrap_or_default());
+        let show = keyed.unwrap_or(open);
+        if self.shown != Some(show) {
+            self.shown = Some(show);
+            self.scroll.scroll_to_item(show);
         }
     }
 }
