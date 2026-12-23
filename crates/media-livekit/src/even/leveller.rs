@@ -1,7 +1,8 @@
 //! One person's volume.
 
-use super::limiter::{Limiter, STEPS, ceiling};
+use super::limiter::STEPS;
 use super::speech::Hearing;
+use super::turn::Turn;
 
 /// How loud everyone's speech ends up, in dBFS (as [`Hearing`] measures it).
 const TARGET: f32 = -22.0;
@@ -40,7 +41,7 @@ pub(super) struct Leveller {
     gain_db: f32,
     /// The volume in use, in dB: the learned one, once eased in.
     playing_db: f32,
-    limiter: Limiter,
+    turn: Turn,
 }
 
 impl Leveller {
@@ -62,10 +63,11 @@ impl Leveller {
         let from = self.playing_db;
         let to = if on { self.gain_db } else { 0.0 };
         self.playing_db = from + (to - from).clamp(-EASE, EASE);
-        if from == 0.0 && self.playing_db == 0.0 && self.limiter.is_idle() {
+        if from == 0.0 && self.playing_db == 0.0 && self.turn.is_idle() {
             return;
         }
-        self.turn(gain(from), gain(self.playing_db), channels, samples);
+        let to = gain(self.playing_db);
+        self.turn.turn(gain(from), to, channels, samples);
     }
 
     /// A frame of their voice was this loud, in dBFS.
@@ -76,34 +78,6 @@ impl Leveller {
             let loudness = 10.0 * self.power.log10();
             let wanted = (TARGET - loudness).clamp(-MOST_DOWN, MOST_UP);
             self.gain_db += (wanted - self.gain_db).clamp(-DOWN, UP);
-        }
-    }
-
-    /// Turns the frame's volume evenly from one gain to the other, holding back peaks.
-    fn turn(&mut self, from: f32, to: f32, channels: usize, samples: &mut [i16]) {
-        let per_channel = samples.len() / channels;
-        let edge = |step: usize| step * per_channel / STEPS;
-        let volume = |step: usize| from + (to - from) * step as f32 / STEPS as f32;
-        let (mut peaks, mut boosts) = ([0.0; STEPS], [0.0; STEPS]);
-        for step in 0..STEPS {
-            let part = &samples[edge(step) * channels..edge(step + 1) * channels];
-            let peak = part.iter().map(|s| s.unsigned_abs()).max().unwrap_or(0);
-            peaks[step] = f32::from(peak) / 32_768.0;
-            boosts[step] = volume(step).max(volume(step + 1));
-        }
-        let held = self.limiter.follow(&peaks, &boosts);
-        for step in 0..STEPS {
-            let part = &mut samples[edge(step) * channels..edge(step + 1) * channels];
-            let (first, last) = (volume(step) * held[step], volume(step + 1) * held[step + 1]);
-            let slope = (last - first) / (part.len() / channels) as f32;
-            let most = ceiling(peaks[step]) * 32_768.0;
-            for (i, frame) in part.chunks_exact_mut(channels).enumerate() {
-                let gain = first + slope * i as f32;
-                for sample in frame {
-                    // In range, but for full scale itself, which the cast saturates.
-                    *sample = (f32::from(*sample) * gain).clamp(-most, most).round() as i16;
-                }
-            }
         }
     }
 }

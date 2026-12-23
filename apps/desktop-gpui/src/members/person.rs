@@ -83,10 +83,12 @@ impl MembersPanel {
             PersonAction::Remove => self.remove(&user, cx),
             PersonAction::Ban => self.ban(&user, cx),
             // Not offered in the panel: its rows have no profile card or composer.
-            // Voice is hosted from the voice lists and the call, and someone is kept out of
-            // a channel from the channel.
+            // How you hear them, and hosting voice, are in the voice lists and the call; someone
+            // is kept out of a channel from the channel.
             PersonAction::ViewProfile
             | PersonAction::Mention
+            | PersonAction::Volume(_)
+            | PersonAction::MuteForMe(_)
             | PersonAction::Voice(_)
             | PersonAction::KeepOut => {}
         }

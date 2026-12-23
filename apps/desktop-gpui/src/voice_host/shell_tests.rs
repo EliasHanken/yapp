@@ -1,6 +1,8 @@
 //! Hosting voice inside the shell, on an offline client told what a connection would have
 //! said: dragging someone in the voice list, their menu, and being moved yourself.
 
+mod volume;
+
 use std::rc::Rc;
 
 use gpui::{
@@ -193,6 +195,19 @@ impl Rooms<'_> {
         let nodes = tree.with_role(role);
         nodes.iter().filter_map(|n| n.label.clone()).collect()
     }
+
+    /// In the open menu, go to the row that starts with `label` and press Enter.
+    fn choose(&mut self, label: &str) {
+        let tree = a11y_tree::tree(self.cx);
+        let mut rows = (tree.nodes.iter()).filter(|n| ["MenuItem", "Slider"].contains(&&*n.role));
+        let ix = rows.position(|n| n.label.as_deref().is_some_and(|l| l.starts_with(label)));
+        self.cx.simulate_keystrokes("home");
+        for _ in 0..ix.expect("there") {
+            self.cx.simulate_keystrokes("down");
+        }
+        self.cx.simulate_keystrokes("enter");
+        self.cx.run_until_parked();
+    }
 }
 
 #[gpui::test]
@@ -281,22 +296,11 @@ fn the_menu_moves_without_a_mouse(cx: &mut TestAppContext) {
         assert!(rows.iter().any(|r| r == row), "{row} in {rows:?}");
     }
     let shell = r.shell.clone();
-    let choose = |r: &mut Rooms<'_>, label: &str| {
-        let ix = (r.labels("MenuItem").iter())
-            .position(|l| l.starts_with(label))
-            .expect("there");
-        r.cx.simulate_keystrokes("home");
-        for _ in 0..ix {
-            r.cx.simulate_keystrokes("down");
-        }
-        r.cx.simulate_keystrokes("enter");
-        r.cx.run_until_parked();
-    };
-    choose(&mut r, "Mute for everyone");
+    r.choose("Mute for everyone");
     let lengths = r.labels("MenuItem");
     assert_eq!(lengths, ["15 minutes", "1 hour", "1 day", "Back"]);
-    choose(&mut r, "Back");
-    choose(&mut r, "Move to");
+    r.choose("Back");
+    r.choose("Move to");
     let open =
         r.cx.update(|_, cx| shell.read(cx).person_menu.target().is_some());
     assert!(open, "the rooms are a page of the same menu");

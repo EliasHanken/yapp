@@ -239,7 +239,8 @@ impl Shell {
     }
 
     /// Before each draw: a channel's menu whose channel has gone (left, or removed from
-    /// the lists) closes, and a closed menu still holding the keys gives them back.
+    /// the lists) closes, as does a person's whose row has, and a closed menu still
+    /// holding the keys gives them back.
     pub(crate) fn settle_menus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let gone = self
             .channel_menu
@@ -249,6 +250,9 @@ impl Shell {
             self.channel_menu.dismiss();
         }
         self.channel_menu.settle(window, cx);
+        if self.person_menu_lost_its_row() {
+            self.person_menu.dismiss();
+        }
         self.person_menu.settle(window, cx);
         self.settle_workspace_menu(window, cx);
     }
