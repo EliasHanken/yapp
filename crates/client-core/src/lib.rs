@@ -105,7 +105,7 @@ pub use input_sensitivity::{InputSensitivity, THRESHOLD_MAX_DB, THRESHOLD_MIN_DB
 pub use left_at::LeftAt;
 pub use look::LookPlace;
 pub use notification_prefs::NotificationPrefs;
-pub use picture_notes::StuckNotes;
+pub use picture_notes::{name_of, names_of};
 pub use pictures::{Picture, PictureHold, PictureSent, PictureTo};
 pub use profiles::ProfileImage;
 pub use recovery_codes::RecoveryCodes;

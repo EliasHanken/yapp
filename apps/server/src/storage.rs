@@ -14,7 +14,11 @@ use axum::body::Bytes;
 use futures_util::{Stream, StreamExt as _};
 use tokio::io::AsyncWriteExt as _;
 
+mod replacing;
+pub use replacing::Replacing;
+
 /// Where objects live.
+#[derive(Debug, Clone)]
 pub enum ObjectStore {
     /// Files under a directory on this machine (single-machine self-hosting).
     Local { root: PathBuf },

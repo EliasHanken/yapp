@@ -123,10 +123,13 @@ pub enum ClientError {
         what: UploadKind,
         max_bytes: Option<u64>,
     },
-    /// Pictures called `names` can carry hidden notes, and they can't be taken out: none
-    /// was sent.
-    #[error("the hidden notes in {} can't be taken out, such as where it was taken", names.join(", "))]
-    NotesStay { names: Vec<String> },
+    /// The pictures `files` can carry hidden notes, and they can't be taken out: nothing was
+    /// sent.
+    #[error(
+        "the hidden notes in {} can't be taken out, such as where it was taken",
+        crate::picture_notes::names_of(files)
+    )]
+    NotesStay { files: Vec<std::path::PathBuf> },
     #[error("keychain error: {0}")]
     Keychain(String),
     #[error("{0}")]

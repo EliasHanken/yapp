@@ -134,6 +134,44 @@ fn an_animation_still_moves() {
     assert_eq!(decoder.into_frames().collect_frames().unwrap().len(), 2);
 }
 
+/// Some programs leave bytes between the parts, the end out, or stop in the middle of a
+/// frame: what was drawn so far still shows.
+#[test]
+fn a_gif_that_breaks_off_ends_after_what_it_drew() {
+    let whole = plain(Kind::Gif);
+    let (all, end) = whole.split_at(whole.len() - 1);
+    assert_eq!(end, b";");
+    let more = [all, b"\0\0", PLACE.as_bytes(), end].concat();
+    for (gif, why) in [(all, "no end"), (&more[..], "bytes that are no part")] {
+        assert_eq!(cleaned(gif), whole, "{why}");
+    }
+    let clean = cleaned(&whole[..whole.len() - 6]);
+    let decoder = image::codecs::gif::GifDecoder::new(Cursor::new(&clean)).unwrap();
+    let frames = decoder.into_frames().collect_frames().unwrap();
+    assert_eq!(frames.len(), 1, "cut off in the second");
+    assert!(clean.ends_with(end));
+    let head = &whole[..13 + 768 + 4];
+    assert_eq!(without_notes(head), Err(Error::Damaged), "nothing drawn");
+}
+
+/// What a PNG says of its size comes first and once, where readers look for it.
+#[test]
+fn a_png_begins_with_its_size() {
+    let whole = plain(Kind::Png);
+    let (start, size, rest) = (&whole[..8], &whole[8..33], &whole[33..]);
+    let note = png_chunk(b"teXt", b"0123456789");
+    for (photo, why) in [
+        ([start, &note, size, rest], "a note first"),
+        (
+            [start, &png_chunk(b"gAMA", &[0; 4]), size, rest],
+            "colours first",
+        ),
+        ([start, size, size, rest], "twice"),
+    ] {
+        assert_eq!(without_notes(&photo.concat()), Err(Error::Damaged), "{why}");
+    }
+}
+
 #[test]
 fn a_file_that_is_no_picture_or_another_kind_says_so() {
     assert_eq!(without_notes(b"hello"), Err(Error::NotAPicture));
@@ -178,7 +216,8 @@ fn odd_files_are_no_trouble() {
         let mut photo = random.choice(&photos).unwrap().clone();
         for _ in 0..random.usize(1..6) {
             let at = random.usize(..photo.len());
-            photo[at] = *random.choice(&[0, 1, 0x7F, 0xFF, random.u8(..)]).unwrap();
+            let any = random.u8(..);
+            photo[at] = *random.choice(&[0, 1, 0x7F, 0xFF, any]).unwrap();
         }
         check_answer(&photo, &format!("round {round}"));
     }

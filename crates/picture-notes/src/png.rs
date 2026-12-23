@@ -15,7 +15,7 @@ pub(crate) fn clean(bytes: &[u8]) -> Result<Vec<u8>, Error> {
     let mut reader = Reader::new(bytes);
     let mut out = Vec::with_capacity(bytes.len());
     out.extend(reader.take(8)?);
-    let (mut turned, mut drawn) = (false, false);
+    let (mut first, mut turned, mut drawn) = (true, false, false);
     loop {
         let whole = reader.rest();
         let length = u32::from_be_bytes(reader.array()?);
@@ -23,6 +23,11 @@ pub(crate) fn clean(bytes: &[u8]) -> Result<Vec<u8>, Error> {
         let inside = reader.take(usize::try_from(length).map_err(|_| Error::Damaged)?)?;
         reader.take(4)?;
         let whole = &whole[..inside.len() + 12];
+        // It says how large the picture is, so readers look for it here.
+        if (&name == b"IHDR") != first {
+            return Err(Error::Damaged);
+        }
+        first = false;
         if DRAWS.contains(&&name) {
             out.extend(whole);
             drawn |= &name == b"IDAT";
