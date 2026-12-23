@@ -25,6 +25,8 @@ pub(super) const GONE: &str = "No longer needs you";
 const WORDLESS: &str = "Open it to see it";
 /// Of a conversation whose newest message isn't held here.
 const NOT_HELD: &str = "Open it to read what's new";
+/// Of an event that moved.
+const EVENT_MOVED: &str = "Open it to say whether you’re still coming";
 /// Of an event someone took away.
 const EVENT_GONE: &str = "There’s nothing you need to do";
 /// Of a thread whose first message can't be shown.
@@ -175,22 +177,23 @@ fn about(about: &InboxAbout) -> (Face, String, String) {
     }
 }
 
-/// News of an event you had answered: what became of it, and when it is or was, on your
-/// clock. Nobody's face: it's the event's news, not its maker's words.
+/// News of an event you had answered: which one, and what became of it.
+/// Nobody's face: it's the event's news, not its maker's words.
 fn event_news(item: &InboxItemDto) -> (Face, String, String) {
     let (now, tz) = (OffsetDateTime::now_utc(), TimeZone::system());
     let at = (item.event_at).map_or_else(String::new, |at| event_words::moment(at, now, &tz));
-    let title = match item.kind {
-        InboxKind::EventMoved => format!("An event moved to {at}"),
-        InboxKind::EventCancelled => format!("An event on {at} is cancelled"),
-        InboxKind::EventRemoved => format!("An event you were going to on {at} was removed"),
+    let event = item.message.event.as_deref();
+    let name = event.map_or("An event", |e| e.name.as_str());
+    let (title, text) = match item.kind {
+        InboxKind::EventMoved => (format!("{name} moved to {at}"), EVENT_MOVED.to_owned()),
+        InboxKind::EventCancelled => (format!("{name} is cancelled"), format!("It was {at}")),
+        InboxKind::EventRemoved => (
+            format!("An event you were going to on {at} was removed"),
+            EVENT_GONE.to_owned(),
+        ),
         InboxKind::Mention | InboxKind::Reply | InboxKind::Unknown => {
-            format!("An event on {at} changed")
+            (format!("{name} changed"), at)
         }
-    };
-    let text = match item.message.deleted {
-        true => EVENT_GONE.into(),
-        false => words_of(&item.message),
     };
     (Face::Icon(Icon::Calendar), title, text)
 }

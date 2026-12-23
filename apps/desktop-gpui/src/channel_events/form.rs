@@ -27,6 +27,7 @@ use crate::theme::Theme;
 use crate::ui::button;
 use crate::ui::day_grid::{DayGrid, GridEvent};
 use crate::ui::icon_button::icon_button;
+use crate::ui::in_view::in_view;
 use crate::ui::problem::{not_yet, problem};
 
 /// How long a new one is.
@@ -456,16 +457,23 @@ impl Render for EventForm {
             .bg(c.bg)
             .text_color(c.text)
             .text_size(px(t.size.small))
-            .child(form::dialog_header(
-                title,
-                Some(subtitle.into()),
-                icon_button("event-form-close", Icon::Close, "Close (Esc)", &t)
-                    .focusable()
-                    .on_click(cx.listener(|_, _, _, cx| cx.emit(EventFormEvent::Dismiss))),
-                &t,
+            .child(in_view(
+                "event-form-top",
+                form::dialog_header(
+                    title,
+                    Some(subtitle.into()),
+                    icon_button("event-form-close", Icon::Close, "Close (Esc)", &t)
+                        .focusable()
+                        .on_click(cx.listener(|_, _, _, cx| cx.emit(EventFormEvent::Dismiss))),
+                    &t,
+                ),
             ))
-            .child(form::field("Name", &self.name, &t, window, cx))
-            .child(
+            .child(in_view(
+                "event-form-name",
+                form::field("Name", &self.name, &t, window, cx),
+            ))
+            .child(in_view(
+                "event-form-starts",
                 div()
                     .flex()
                     .flex_col()
@@ -473,21 +481,28 @@ impl Render for EventForm {
                     .child(form::field_ending(
                         "Starts", &self.when, pick, &t, window, cx,
                     ))
-                    .child(self.render_reading(cx))
-                    .children(self.month.as_ref().map(|(grid, _)| grid.clone())),
+                    .child(self.render_reading(cx)),
+            ))
+            .children(
+                (self.month.as_ref()).map(|(grid, _)| in_view("event-form-month", grid.clone())),
             )
-            .child(
+            .child(in_view(
+                "event-form-choices",
                 div()
                     .flex()
                     .gap(Theme::space(3))
                     .child(labelled("How long", &self.length))
                     .children(voices),
-            )
-            .child(form::field("About (optional)", &self.text, &t, window, cx))
+            ))
+            .child(in_view(
+                "event-form-about",
+                form::field("About (optional)", &self.text, &t, window, cx),
+            ))
             .children(missing.map(|why| not_yet(why, &t)))
             .children(self.changed_meanwhile.clone().map(|why| not_yet(why, &t)))
             .children(self.error.clone().map(|e| problem(e, &t)))
-            .child(
+            .child(in_view(
+                "event-form-end",
                 div()
                     .flex()
                     .items_center()
@@ -502,7 +517,7 @@ impl Render for EventForm {
                             .debug_selector(|| "event-form-save".into())
                             .on_click(cx.listener(|this, _, _, cx| this.save(cx))),
                     ),
-            )
+            ))
     }
 }
 

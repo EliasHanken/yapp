@@ -372,7 +372,8 @@ impl Shell {
                 let ask = asks::cancel_event(&event.name);
                 let sure = Confirmation::new(ask, cx, move |this: &mut Self, _, cx| {
                     this.ask_server(event.clone(), Act::Cancel, cx)
-                });
+                })
+                .or_not("Keep it");
                 self.ask(sure, window, cx);
             }
             Act::Delete => {
@@ -534,7 +535,7 @@ impl Shell {
             }));
         let menu = open.then(|| {
             let about = event.clone();
-            let built = card::menu(event, change, delete, now)
+            let built = card::menu(event, change, delete, now, &t)
                 .build(
                     &self.events.menu_keys,
                     |this: &mut Self| &mut this.events.menu_keys,

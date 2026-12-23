@@ -1,7 +1,7 @@
 //! Events inside the shell: the card on a message, its menu, the dialog, the page and the
 //! ways to them, for an offline client that holds an event.
 
-use gpui::{Focusable as _, Modifiers, TestAppContext};
+use gpui::{Focusable as _, Modifiers, ScrollDelta, ScrollEvent, TestAppContext, point, px, size};
 use time::{Duration, OffsetDateTime};
 use yapp_client_core::ClientEvent;
 use yapp_domain::{ChannelId, Role, WorkspaceId};
@@ -26,6 +26,7 @@ fn acme(cx: &mut TestAppContext, may: bool) -> Fx<'_> {
     cx.update(|cx| {
         super::bind_keys(cx);
         crate::dropdown::bind_keys(cx);
+        crate::form::bind_keys(cx);
     });
     let acme = workspace("Acme", Role::Member, &["general"]);
     let (ws, general) = (acme.id, acme.channels[0].id);
@@ -133,6 +134,7 @@ fn your_own_is_changed_and_cancelled_from_its_menu(cx: &mut TestAppContext) {
     f.o.cx.run_until_parked();
     let asked = f.o.shell(|s, _, _| s.confirming.is_some());
     assert!(asked, "cancelling asks first");
+    assert!(f.has("Button", "Keep it") && !f.has("Button", "Cancel"));
     f.o.cx.simulate_keystrokes("escape");
     f.o.cx.run_until_parked();
     f.click(more);
@@ -273,6 +275,53 @@ fn one_is_offered_only_where_you_may_make_it(cx: &mut TestAppContext) {
     assert!(!f.o.shell(|s, _, _| s.may_make_event_in(ComposeTarget::Thread)));
     f.o.shell(|s, window, cx| s.new_event(ComposeTarget::Channel, window, cx));
     assert!(f.has("Dialog", "New event"));
+}
+
+/// As low as the window gets, with the month open.
+#[gpui::test]
+fn in_a_low_window_all_of_the_dialog_is_reached(cx: &mut TestAppContext) {
+    let mut f = acme(cx, true);
+    f.o.cx.simulate_resize(size(px(720.0), px(400.0)));
+    f.o.shell(|s, window, cx| s.new_event(ComposeTarget::Channel, window, cx));
+    f.o.cx.run_until_parked();
+    let seen = |f: &mut Fx<'_>, what: &'static str| {
+        let bounds = f.o.cx.debug_bounds(what).unwrap();
+        bounds.top() >= px(0.0) && bounds.bottom() <= px(400.0)
+    };
+    f.o.cx.simulate_keystrokes("tab");
+    f.click("event-month".into());
+    assert!(seen(&mut f, "day-grid"), "it opens in sight");
+    assert!(!seen(&mut f, "event-form-save"));
+    let wheel = |f: &mut Fx<'_>, by: f32| {
+        f.o.cx.simulate_event(ScrollEvent {
+            position: point(px(360.0), px(200.0)),
+            delta: ScrollDelta::Pixels(point(px(0.0), px(by))),
+            ..ScrollEvent::default()
+        });
+        f.o.cx.run_until_parked();
+    };
+    wheel(&mut f, -2000.0);
+    assert!(seen(&mut f, "event-form-save"), "by the wheel");
+    wheel(&mut f, 2000.0);
+    assert!(!seen(&mut f, "event-form-save"));
+    let on = |f: &mut Fx<'_>| {
+        let tree = a11y_tree::tree(f.o.cx);
+        let key = tree.focus.clone();
+        let node = tree.nodes.iter().find(|n| Some(&n.key) == key.as_ref());
+        node.and_then(|n| n.label.clone()).unwrap_or_default()
+    };
+    let mut steps = 0;
+    while on(&mut f) != "Create event" {
+        f.o.cx.simulate_keystrokes("tab");
+        f.o.cx.run_until_parked();
+        steps += 1;
+        assert!(steps < 12, "Tab never gets there");
+    }
+    assert!(seen(&mut f, "event-form-save"), "by Tab");
+    f.o.cx.simulate_keystrokes("tab tab");
+    f.o.cx.run_until_parked();
+    assert_eq!(on(&mut f), "Name");
+    assert!(!seen(&mut f, "event-form-save"), "and back up");
 }
 
 #[gpui::test]

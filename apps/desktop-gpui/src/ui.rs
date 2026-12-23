@@ -5,6 +5,7 @@
 //! Which to reach for:
 //! - [`focus::reachable`]: make a control reachable by Tab without clicks moving focus.
 //! - `fitting`: a row that says less where there's less room.
+//! - `in_view`: a dialog's parts, scrolled to as the keys come into them.
 //! - [`icon_button`]: an action shown as an icon, with a tooltip and its shortcut.
 //! - `back_button`: the way back from a page inside another.
 //! - [`button`]: an action in words: primary, secondary, ghost or danger.
@@ -35,6 +36,7 @@ pub mod empty_state;
 pub(crate) mod fitting;
 pub mod focus;
 pub mod icon_button;
+pub(crate) mod in_view;
 pub mod keycap;
 pub mod load_failed;
 pub mod menu;

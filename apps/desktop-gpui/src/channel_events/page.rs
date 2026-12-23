@@ -1,7 +1,8 @@
 //! The Events page: what's coming in every channel you read, the soonest first. ↑ ↓ Home
 //! End move, Enter opens one, G says you're going (or takes it back), I that you're
-//! interested. An open event is a page inside this one ("‹ Events › Board games"), with
-//! everyone who's going; Escape, the back key and its first half lead back to the row.
+//! interested, also in the one that's open. An open event is a page
+//! inside this one ("‹ Events › Board games"), with everyone who's going; Escape, the back
+//! key and its first half lead back to the row.
 //!
 //! The page decides nothing: what's pressed goes to the shell ([`super`]).
 
@@ -324,16 +325,17 @@ impl EventsPage {
         cx.notify();
     }
 
-    /// The event the keys are on, while you may answer it.
-    fn at_cursor(&self) -> Option<Arc<EventDto>> {
-        let at = self.place_of(self.cursor?)?;
+    /// The event that's open, or the one the keys are on, while you may answer it.
+    fn at_keys(&self) -> Option<Arc<EventDto>> {
+        let open = self.inside.as_ref().map(|i| i.message);
+        let at = self.place_of(open.or(self.cursor)?)?;
         let event = self.all()[at].event.clone();
         let free = !self.busy.contains(&event.message_id);
         (free && card::answerable(&event, OffsetDateTime::now_utc())).then_some(event)
     }
 
     fn toggle_going(&mut self, cx: &mut Context<Self>) {
-        if let Some(event) = self.at_cursor()
+        if let Some(event) = self.at_keys()
             && let Some(act) = card::going_act(&event)
         {
             cx.emit(EventsAsk::Act(event, act));
@@ -341,7 +343,7 @@ impl EventsPage {
     }
 
     fn toggle_interested(&mut self, cx: &mut Context<Self>) {
-        if let Some(event) = self.at_cursor() {
+        if let Some(event) = self.at_keys() {
             let act = card::interested_act(&event);
             cx.emit(EventsAsk::Act(event, act));
         }
@@ -553,18 +555,15 @@ impl EventsPage {
             }))
             .on_action(cx.listener(|this, _: &FirstEvent, _, cx| this.step(|_, _| 0, cx)))
             .on_action(cx.listener(|this, _: &LastEvent, _, cx| this.step(|_, last| last, cx)))
-            // Not actions: the page is told of a key held down only as a key.
             .on_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
-                if ev.keystroke.modifiers.modified() {
-                    return;
+                let key = &ev.keystroke;
+                if key.key == "enter"
+                    && !key.modifiers.modified()
+                    && let Some(message) = this.cursor
+                {
+                    this.open(message, window, cx);
+                    cx.stop_propagation();
                 }
-                match (ev.keystroke.key.as_str(), this.cursor) {
-                    ("enter", Some(message)) => this.open(message, window, cx),
-                    ("g", _) => this.toggle_going(cx),
-                    ("i", _) => this.toggle_interested(cx),
-                    _ => return,
-                }
-                cx.stop_propagation();
             }))
             .child(body)
             .into_any_element()
@@ -594,7 +593,7 @@ impl EventsPage {
             }));
         let open = self.menu_open.then(|| {
             let about = event.clone();
-            let built = card::menu(event, may, false, now)
+            let built = card::menu(event, may, false, now, &t)
                 .build(
                     &self.menu_keys,
                     |this: &mut Self| &mut this.menu_keys,
@@ -792,6 +791,18 @@ impl Render for EventsPage {
                     cx.stop_propagation();
                 }
             }))
+            // Not actions: those don't tell a key held down from one pressed.
+            .on_key_down(cx.listener(|this, ev: &KeyDownEvent, _, cx| {
+                if ev.keystroke.modifiers.modified() || this.menu_open {
+                    return;
+                }
+                match ev.keystroke.key.as_str() {
+                    "g" => this.toggle_going(cx),
+                    "i" => this.toggle_interested(cx),
+                    _ => return,
+                }
+                cx.stop_propagation();
+            }))
             .on_action(cx.listener(|this, _: &BackToEvents, window, cx| {
                 if !this.go_back(window, cx) {
                     cx.propagate();
@@ -888,9 +899,16 @@ mod tests {
         let tree = a11y_tree::tree(f.cx);
         assert!(tree.has("Button", "Back to Events") && tree.has("Heading", "Film"));
         assert!(tree.has("Button", "Going, Film"), "it says whose");
-        // Letters are the list's alone.
-        f.cx.simulate_keystrokes("g");
-        assert_eq!(f.asked.borrow().len(), 2);
+        hold(f.cx, "g");
+        hold(f.cx, "i");
+        assert_eq!(
+            f.asked.borrow()[2..],
+            [
+                ("Film".to_owned(), Act::Going(day, true)),
+                ("Film".to_owned(), Act::Interested(true))
+            ],
+            "it's answered inside too, once a press"
+        );
         f.cx.simulate_keystrokes("escape");
         assert!(a11y_tree::tree(f.cx).has("Heading", "Events"));
         f.cx.simulate_keystrokes("home enter");
