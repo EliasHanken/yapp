@@ -124,6 +124,7 @@ impl Shell {
 mod tests {
     use super::*;
     use crate::a11y_tree;
+    use crate::servers::Servers;
 
     const SERVER: &str = "http://127.0.0.1:7292";
 
@@ -135,14 +136,17 @@ mod tests {
     #[gpui::test]
     fn the_way_back_is_at_the_top_and_leads_to_the_password(cx: &mut gpui::TestAppContext) {
         cx.update(crate::keys::bind_keys);
-        let rt = tokio::runtime::Runtime::new().unwrap();
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
         let dir = tempfile::tempdir().unwrap();
         // Nothing listens there: this form asks nobody.
         let nobody = "http://127.0.0.1:9".parse().unwrap();
-        let config = yapp_client_core::ClientConfig::new(nobody, dir.path().into());
+        let servers = Servers::new(Some(nobody), dir.path().into());
         let handle = rt.handle().clone();
         let (form, cx) =
-            cx.add_window_view(|window, cx| SignIn::new(handle, config, None, None, window, cx));
+            cx.add_window_view(|window, cx| SignIn::new(handle, servers, None, None, window, cx));
         let ask = |cx: &mut gpui::VisualTestContext| {
             cx.update(|window, cx| form.update(cx, |f, cx| f.ask_code(window, cx)));
             cx.run_until_parked();

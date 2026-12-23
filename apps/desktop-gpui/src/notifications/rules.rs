@@ -514,6 +514,7 @@ mod tests {
                 tag,
                 title: "Bob".into(),
                 body: "hi".into(),
+                joins: false,
             })]
         };
         let ring = RingId {

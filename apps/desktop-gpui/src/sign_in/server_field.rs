@@ -82,7 +82,7 @@ impl SignIn {
                     MenuEvent::Chose(Choice::Forget(server)) => {
                         this.forget_server(&server, window, cx)
                     }
-                    MenuEvent::Dismissed => {}
+                    MenuEvent::Opened(_) | MenuEvent::Dismissed | MenuEvent::PressedOutside(_) => {}
                 }
                 cx.notify();
             },
