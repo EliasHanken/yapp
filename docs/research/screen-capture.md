@@ -146,6 +146,9 @@ about 2 Mbit/s for this content.
   atlas. Reading a native buffer on the CPU also made the watcher's RSS climb to about
   2 GB while its physical footprint stayed at 95–97 MB: the IOSurface pages were mapped
   into the process, not leaked. Footprint is the number to watch on macOS.
+  (Corrected 2026-12-23: they were leaked, one a frame, by an autoreleased wrapper in the
+  SDK, and a share froze after 16,384 of them. Fixed in our copy; watch the number of
+  IOSurface regions in `footprint` as well.)
 - **Frame-rate limits in GPUI to know about.** A window that isn't focused draws at most
   30 fps by default (`WindowOptions::inactive_frame_interval`; low power mode the same).
   A share viewer must set it to `None` or the share plays at 30 fps whenever YAPP isn't

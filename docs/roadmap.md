@@ -50,23 +50,29 @@ and a recording that always ends well (#426); the call card, watching and talkin
 your microphone heard again after a stuck connection (#422, #435); buttons that leave your text
 alone (#432).
 
-**Being checked, for app 0.0.4 and server 0.0.5:** volume for each person (#428), a bot with small
-games, terminal sharing (reviewed, and tried on screen on a Mac), channel bans, and five more UX
-ideas.
+**Ready for app 0.0.4 and server 0.0.5** (waits for the founder's try and the signing): volume
+for each person (#428), a bot with small games, passkeys, terminal sharing, custom roles, channel
+bans, five more UX ideas, and a share watched on a Mac that no longer freezes (#452).
 
-**Being built, after that:** passkeys, custom roles, calls that go on through a server restart,
-channel sections, the listening side of sound in screen shares, the soundboard, side talk and
-direct calls.
+**Built, being tested or reviewed, for the update after:** nothing goes out once you mute or
+leave (#450), hearing a share's sound (#442), channel sections, the moderators' page, the
+soundboard, calls that go on through a server restart, direct calls, and who may see and use
+each channel.
 
-**Next, in order** (founder 2026-12-22):
+**Being built:** events, sending a share's sound (macOS, then Windows), and video that comes back
+after a dropped connection.
 
-1. Finish the camera, make CI faster, and audit the code and its security before strangers
-   join.
-2. **Everyone equally loud**, **quick capture**, **terminal sharing**, **temporary rooms**,
-   **roles and permissions**, and the **Who's in?** bot (see
-   [the picks](#the-founders-picks-2026-12-22)).
-3. Beta slice 10: measure on the server and rehearse a restore. (0.0.3 went out on 2026-12-22.)
-4. The rest of the picks, direct calls, events and Send a file directly.
+**Next, in order** (founder 2026-12-22, dates are guesses from 2026-12-23):
+
+1. **This week:** release 0.0.4, then finish what is started. No new big feature before that.
+2. **Early January:** the first keyboard slices; events with reminders and Join; side talk, after a short try with a real
+   microphone; the plan for **custom views** (App panels, see
+   [Build anything inside YAPP](#build-anything-inside-yapp-founder-idea-2026-12-18)); beta
+   slice 10 (measure on the server, rehearse a restore).
+3. **Later in January:** the first custom view a bot can own in a channel, the calendar feed for Google and Apple Calendar, Send a file directly,
+   games mode for shares, guests in a meeting (see [Meetings](#meetings-and-two-calls-at-once-2026-12-23)).
+4. **After that:** two calls at once, the full calendar, "Clip that", LAN mode and hosting from
+   your own computer.
 
 The rest of the 20 UX ideas run beside this, not after it (founder 2026-12-22).
 
@@ -192,15 +198,15 @@ and are added with one click.
 | M3 | Extensibility foundation: scoped bot installs, versioned events, declarative widget, package manifest, permission and quota tests. [Plan](plans/2026-12-15-m3.md), [ADR-0016](adr/0016-extensions.md). | **Slices 0–9 and 11 merged**: manifests and installs, the bot gateway and events, commands, buttons and forms, widgets, the Rust SDK, CLI and demo bot (/roll, /standup, /remind) with a TypeScript example, the Apps page and Bot badge, security and load tests, apps in the member panel, and the new composer with typed command options and replies that update in place. **Left:** slice 10 (the demo bot on the shared server, used from another computer) and the report (#211) |
 | M3+ | **Custom bots anyone can code** (founder 2026-12-17): a Developer page in the app (create an app, get its token once, add it to a test server, see deliveries and errors), starter templates in Rust, TypeScript and Python (`yapp app new --template`), a local test mode that replays events. Later: we run small bots in a WASM sandbox (M7) so nobody needs their own server. | Planned |
 | **Beta** | **Community beta** (founder 2026-12-17, before M4): strangers can join and stay. A public server with TLS (#10: threat-model review first) on **one Hetzner Cloud server** (founder 2026-12-17 approved about $5–10 a month; see the decision log), run from the `hcloud` CLI; signed builds (Apple notarization with the founder's existing developer account, Windows signing) and an **auto-updater** with stable and beta channels; invite links that work for someone new (download, sign up, land in the right channel); moderation for strangers (word filter, slow mode, raid lockdown, report queue, audit-log view); server templates and a welcome/rules page; account export and deletion; opt-in crash reports; a "What's new" panel. | **In progress**: slices 0–2 merged, 3–5a in review or being built; see the table at the top |
-| M4 | **Events first, then the full calendar** (reshaped 2026-12-17). Slice 1: events in a channel, one-off and weekly, Interested/Going, a reminder, and Join opening the linked voice channel at the start time. Slice 2: a personal iCal feed so events show in Google and Apple Calendar. Then AGENT.md's calendar: recurrence and exceptions, DST tests, personal calendars, meeting links, workspace templates. Notion Calendar's touches: Join at the right moment, a time-zone overlay, sharing free time. | Not started |
-| **Connect** | Brought forward from M8/M9 (founder 2026-12-17): **incoming webhooks** (a secret URL per channel that GitHub and others post to, rate limited, shown as an app) and a **YAPP MCP server** for AI tools (read-only first: search messages you can read, list channels and events; posting needs approval). Both reuse M3's scopes, audit log and kill switch. AI stays optional. | Incoming webhooks: [plan](plans/2026-12-19-webhooks.md), in review |
+| M4 | **Events first, then the full calendar** (reshaped 2026-12-17). Slice 1: events in a channel, one-off and weekly, Interested/Going, a reminder, and Join opening the linked voice channel at the start time. Slice 2: a personal iCal feed so events show in Google and Apple Calendar. Then AGENT.md's calendar: recurrence and exceptions, DST tests, personal calendars, meeting links, workspace templates. Notion Calendar's touches: Join at the right moment, a time-zone overlay, sharing free time. | **In progress**: slice 1 being built ([plan](plans/2026-12-22-events.md)), slice 2 right after |
+| **Connect** | Brought forward from M8/M9 (founder 2026-12-17): **incoming webhooks** (a secret URL per channel that GitHub and others post to, rate limited, shown as an app) and a **YAPP MCP server** for AI tools (read-only first: search messages you can read, list channels and events; posting needs approval). Both reuse M3's scopes, audit log and kill switch. AI stays optional. | **Mostly done**: webhooks, the Developer page, live GitHub cards and the read-only MCP server are merged. Left: a week of the founder's own use before AI tools go on for everyone; events in what AI tools can read |
 | **E2EE** | **End-to-end encryption** (founder 2026-12-17: "definitely"), its own threat-modelled milestone as AGENT.md §11 requires. Phase 1: encrypted DM and group calls through LiveKit's E2EE (frame keys never on the server). Phase 2: encrypted DMs and group DMs on MLS (IETF RFC 9420) with a reviewed library such as OpenMLS; no home-made crypto. Device verification, adding devices, key backup and recovery. An ADR states the trade-offs (server search, bots and AI can't read encrypted conversations; moderation through reports). **No "encrypted" claim before an independent review.** | Planned |
 | M5 | Studio custom-page vertical slice (leaderboard or event dashboard). **Templates first**: a welcome and rules page (onboarding: pick your roles and channels), an event page, a leaderboard, a poll results board, server stats. Figma's lessons for co-editing later: live cursors, Follow mode, plugins in a sandbox. | Not started |
 | **Mobile** | **Phone companion**, after the desktop app is finished and stable (founder 2026-12-17: "finish this off then mobile later", so we don't maintain two front ends while the app still changes a lot). Read, reply, push notifications (no message content in the push) and join voice, with native SwiftUI and Compose front ends on our Rust client-core. Until then the only rule: client-core stays free of desktop-only code, so the phone can reuse it. | Later, after M5 at the earliest |
 | M6 | Play vertical slice: isolated 2D runtime, authoritative multiplayer Pong. A short guide so games written in Rust (Bevy, macroquad) compile to our WASM interface; then two first-party games people play in voice (a drawing and guessing game, a turn-based board game). | Not started |
 | M7 | Shared Library and collaborative Studio. Run it like Raycast's store: open review, clear guidelines, the permission diff shown on every update. | Not started |
 | M8 | Connectors and workflows, **template-first** like Slack's Workflow Builder ("welcome new members", "weekly stand-up") before any node editor. | Not started |
-| M9 | Optional AI + MCP. Slack's rule, which matches ours: admins turn it on, it sees only what the user can see, never a hidden call. "Catch me up" on unread is the first feature; a local model is an option. | Not started |
+| M9 | Optional AI + MCP. Slack's rule, which matches ours: admins turn it on, it sees only what the user can see, never a hidden call. "Catch me up" on unread is the first feature; a local model is an option. | MCP is built (see Connect). **Set aside by the founder 2026-12-23**: YAPP builds what others can build on, and people bring their own AI |
 | M10 | Expand video, productivity, visual scripting, richer games by adoption. | Not started |
 | Later | Federation, private E2EE, 3D worlds, multi-region, commercial hosting — each a separate spec. | — |
 
@@ -287,6 +293,10 @@ The founder lets me pick the recommended option at each fork (2026-12-17), as lo
 | Intel Macs in the beta | Apple silicon only: the macOS release is built for arm64 (docs/ops/releasing.md) | A universal build needs two extra downloads (the `x86_64-apple-darwin` Rust target and libwebrtc for it) and more build time per release; beta testers are likely on M-series Macs | A tester on an Intel Mac can't join | A tester asks |
 | Composer look | "Composer, ours": a calm raised surface, YAPP's keyboard character kept | The founder found the outline cheap and the pure AI look not ours | Every extra tool in the row costs calm. If people don't use a tool, it should move into + | After 2 weeks of use |
 | Media stack | LiveKit now; our own SFU (str0m) stays research | Working voice and screen share fast | A dependency we don't control; self-hosters run two services | When self-hosting feedback arrives |
+| App panels (founder, 2026-12-23) | A tab in the channel, Game night's Scores first, added by whoever may manage the channel; slices 1 to 3, then two weeks of use. [Plan](plans/2026-12-23-app-panels.md) | Room for a page without changing channels that have none, and useful before anyone writes a bot | Chat and panel can't be seen together at first; every panel looks like YAPP | Nobody opens Scores unprompted, or no friend makes a panel, in those two weeks |
+| Everything by keyboard (founder, 2026-12-23) | The whole app works without a mouse, in small slices: no dead ends first (the GIF, sticker and emoji picker), then seeing where you are, screen readers, typing keys, keys you can find, jump letters, text size. Enter puts a GIF in the message, ⌘Enter sends it. A Shortcuts page in Settings, a short key sheet on ⌘/ that opens low, "Learn YAPP" as one sidebar row that can be put away, and a hint after three mouse clicks on the same thing. The plan comes with the first slice | People love it, some depend on it, and most of the app is there already: by reading the code, 236 of 376 mouse actions have a key | Many screens change a little, and every new one has to keep up; a test that Tabs through all of them is part of the first slice. Hints can annoy, so they stop for good after two | People turn the hints off, or ask for keys of their own |
+| Profile card (founder, 2026-12-23) | "The person": a banner nothing covers, a big name and picture, status set on your own card and ended by what you write ("until 17:00"). "Here since" goes | It fixes what the founder ran into, and looks whole when someone is offline without a picture | What someone is doing comes third; times are read in English first | People miss what someone is doing, or set statuses in other languages |
+| AI (founder, 2026-12-23) | YAPP makes the system: MCP, bots, components and custom views. No finished AI workflows of our own; "Catch me up", agents in threads and drafts are set aside | People want very different things from AI, and bots and views let each server choose | Someone without a bot gets no AI at all, and rivals show it off | A bot made by someone else is used so much that people expect it built in |
 | AI | An AI decision record before any AI feature (M9) | Privacy and trust come first; it needs admin opt-in | Rivals ship AI now; the ⌘J Actions spot is reserved so it slots in without a redesign | When Connect's MCP server ships |
 | Who makes sign-up links | **Owners of workspaces an instance admin allowed** (`yapp-server admin allow-sign-up`), while the operator runs `--workspace-sign-up`. Corrects 2026-12-17's "workspace owners only" after review of #239. Admins keep join-only links | Anyone with an account may make a workspace and own it, so "owner" alone let any account mint accounts, and everyone they invited could do the same: invite-only became open. An instance admin's leave is the real trust boundary; the owner check stays so the right person in an allowed workspace holds the power | The operator runs a CLI command per workspace, with no admin UI yet. **Self-critique:** the design treated workspace roles as trust without asking how one gets the role; the threat row named "an owner adds accounts" but never "who can become an owner". Ask that of every role-gated power | An admin UI for instance settings arrives, or many workspaces ask |
 | Slice 4 in five PRs | 1. Sign-up links and landing channels on the server; 2. the app (invite form, landing); 3. the invite page; 4. recovery codes; 5. `yapp://` links and installers | Each one is reviewable alone and lands working: the server's rules first, each behind `onboarding.v1` | Until PR 2, owners can't make sign-up links from the app (only the API), and recovery codes come after people can sign up through owners' links | Never: the order follows what depends on what |
@@ -473,6 +483,47 @@ encrypted bytes). It saves self-hosters disk space too. Risks: malware travels a
 as anything else (the same warnings as attachments), and it shows each side's IP address
 to the other unless the relay is forced, so it's DMs with people you know, with a "use the
 relay" switch.
+
+### See a share before you open it (founder, 2026-12-23: nice to have)
+
+Your own share shows you what you send, and macOS and Wayland show pictures when you pick
+what to share. Two places have none yet:
+
+| | What | How | Cost |
+|---|---|---|---|
+| 1. Before you press Watch | A small, still picture on the tile of someone's share, renewed now and then | The sharer's app sends a small still through the server, only to people in the room, who may open the share anyway. Never kept after the share ends. Nothing for a share that isn't on, and none when the sharer turns it off | S–M |
+| 2. When you pick what to share, on Windows and Linux with X11 | A small picture beside each screen and window, as they only have names today | One still of each when the list opens, on this computer only. The engine reads names only today | S–M |
+
+First 1, as everyone in a call sees it. It has to stay a still: a live one would bring back
+the video for people who don't watch, which opening on demand took away.
+
+### Meetings, and two calls at once (2026-12-23)
+
+The idea came from the founder's father, who works in tech: be in two meetings at the same time,
+and choose which one hears you, with the voice we already have.
+
+**Two calls at once.** You hear both. Your microphone goes to one, the other plays quieter, and a
+key or a click switches. Today an account can be in one voice room at a time.
+
+| | |
+|---|---|
+| What you see | Two call cards. One says "You speak here", the other "Listening". People in the second see that you only listen |
+| How | A second connection to the media server, which may only receive. The microphone moves by going silent in one call before it opens in the other, as in side talk. The server lets an account hold one speaking seat and one listening seat |
+| **A failure if** | One word meant for one meeting reaches the other. Silence is the better mistake |
+| The weak side | Nobody can follow two conversations. It helps while one of them is mostly waiting. What would help more is being told when your name is said, but that needs speech turned into text on your own computer, which waits with captions |
+| Only YAPP | Both calls must be in YAPP. We can't join a Teams or Zoom meeting |
+| Order | After side talk (the same silent switch) and direct calls (the same second connection). M |
+
+**Meetings**, in small steps. Each is useful alone, and none needs the full calendar first:
+
+| Order | What | Builds on | Size |
+|---|---|---|---|
+| 1 | A meeting is an event with a voice room: reminder, then Join | Events, being built | in events |
+| 2 | Your YAPP events in Google or Apple Calendar | Events | S |
+| 3 | A link a guest can join with, for one meeting only, let in by someone inside | Roles, slice 10 (guests) | M |
+| 4 | Two calls at once | Side talk, direct calls | M |
+| 5 | The full calendar: monthly, inviting by name, sharing when you're free | M4 | L |
+| 6 | Notes from a call, only from people who said yes | Captions, the AI decision record | L |
 
 ### Share, together (founder idea, 2026-12-18)
 
