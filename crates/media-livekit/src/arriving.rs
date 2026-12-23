@@ -90,15 +90,15 @@ fn not_here(
 struct Missing(HashMap<TrackSid, (Instant, u32)>);
 
 impl Missing {
-    /// `not_here` hasn't come by `now`; gives back what to ask for anew. That's only if sound
-    /// comes that nobody was told of (`unclaimed`): else it isn't sent yet, as someone's
-    /// who is muted.
+    /// `not_here` hasn't come by `now`; gives back what to ask for anew. At first that's only
+    /// if sound comes that nobody was told of (`unclaimed`): else it isn't sent yet, as
+    /// someone's who is muted. One we gave back is asked for until it comes.
     fn look(&mut self, now: Instant, not_here: Vec<TrackSid>, unclaimed: bool) -> Vec<TrackSid> {
         self.0.retain(|sid, _| not_here.contains(sid));
         let mut overdue = Vec::new();
         for sid in not_here {
             let (since, asked) = self.0.entry(sid.clone()).or_insert((now, 0));
-            if unclaimed && now - *since >= PATIENCE * 2_u32.pow(*asked) {
+            if (unclaimed || *asked > 0) && now - *since >= PATIENCE * 2_u32.pow(*asked) {
                 *since = now + UNTIL_GONE;
                 *asked = (*asked + 1).min(DOUBLINGS);
                 overdue.push(sid);
@@ -174,6 +174,24 @@ pub(crate) mod witness {
         }
     }
 
+    /// `track` goes and comes back without a word of it: its sound comes, and nobody is told.
+    /// Going and coming are told to the media server apart: at times the second gets there
+    /// first, and nothing comes. That's another matter, so then it's done over.
+    pub(crate) async fn comes_without_a_word(track: &RemoteTrackPublication) {
+        for _ in 0..10 {
+            let before = OnlyProcessed::silenced();
+            track.set_subscribed(false);
+            track.set_subscribed(true);
+            tokio::time::sleep(LOOK).await;
+            if !track.is_subscribed() && OnlyProcessed::silenced() > before {
+                return;
+            }
+            track.set_subscribed(true);
+            tokio::time::sleep(LOOK).await;
+        }
+        panic!("it never came without a word");
+    }
+
     pub(crate) fn loudest(samples: &[i16]) -> u16 {
         samples.iter().map(|s| s.unsigned_abs()).max().unwrap_or(0)
     }
@@ -222,6 +240,22 @@ mod tests {
     #[test]
     fn one_that_isnt_sent_yet_is_waited_for() {
         assert!(asked_anew(&sid(1), false, Duration::from_secs(300)).is_empty());
+    }
+
+    /// Giving a track back and asking for it are two messages, and the second may get lost or
+    /// come first: then no sound comes at all.
+    #[test]
+    fn one_that_was_asked_for_anew_is_asked_for_until_it_comes() {
+        let (now, mut missing) = (Instant::now(), Missing::default());
+        assert!(missing.look(now, vec![sid(1)], true).is_empty());
+        let mut at = now + PATIENCE;
+        assert_eq!(missing.look(at, vec![sid(1)], true), [sid(1)]);
+        at += UNTIL_GONE + PATIENCE * 2;
+        assert_eq!(missing.look(at, vec![sid(1)], false), [sid(1)]);
+        at += UNTIL_GONE + PATIENCE * 4;
+        assert!(missing.look(at, vec![], false).is_empty(), "it came");
+        at += PATIENCE * 64;
+        assert!(missing.look(at, vec![sid(1)], false).is_empty(), "as new");
     }
 
     #[test]
