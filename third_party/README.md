@@ -49,7 +49,8 @@ webrtc-sys (C++ glue and its cxx bridges):
   outside a call (voice messages): an encoder and a decoder, mono, 48 kHz. It uses only
   libopus's public functions, and no libwebrtc code. Sizes are checked before and after
   each call, failures are thrown, and the state is owned by a `unique_ptr`.
-- `build.rs`, `lib.rs`: the new files.
+- `build.rs`, `lib.rs`: the new files. `build.rs` also stops when there's no libwebrtc,
+  where upstream downloads one without checking it.
 - The audio jitter buffer's tuning (Fast voice slice 4), **off unless
   `YAPP_VOICE_NETEQ_TUNING=1`** is set when the process makes its first factory (read
   once, there): `peer_connection_factory.cpp`'s `YappAudioFieldTrials` then answers

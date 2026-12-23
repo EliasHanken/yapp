@@ -115,8 +115,13 @@ fn main() {
     let webrtc_include = webrtc_dir.join("include");
     let webrtc_lib = webrtc_dir.join("lib");
 
+    // YAPP: upstream downloads it here, without checking it.
     if !webrtc_dir.exists() {
-        webrtc_sys_build::download_webrtc().unwrap();
+        panic!(
+            "There's no libwebrtc in {}. Run scripts/libwebrtc.sh: it downloads it once and \
+             checks it.",
+            webrtc_dir.display()
+        );
     }
 
     builder.includes(&[
