@@ -119,6 +119,8 @@ pub async fn remove(
     super::remove(&state.pool, session.user.id, other)
         .await?
         .announce(&state);
+    // Their call may have been direct only because they were friends.
+    crate::direct_calls::recheck(&state, session.user.id).await;
     Ok(StatusCode::NO_CONTENT)
 }
 

@@ -3701,7 +3701,24 @@ fn direct_call_types() {
             signal: "v=0".into(),
         },
     );
+    check(
+        "frame_call_direct_withdrawn",
+        &ServerFrame::CallDirect {
+            channel_id: ChannelId::from_uuid(uid(3)),
+            direct: DirectOffer::Withdrawn,
+        },
+    );
     check("rate_limit_call_signals", &RateLimitKind::CallSignals);
+}
+
+#[test]
+fn a_signal_is_never_printed() {
+    use yapp_protocol::direct_calls::CallSignalRequest;
+    let signal = "candidate 192.0.2.7";
+    let request = CallSignalRequest {
+        signal: signal.into(),
+    };
+    assert!(!format!("{request:?}").contains("192.0.2.7"));
 }
 
 #[test]

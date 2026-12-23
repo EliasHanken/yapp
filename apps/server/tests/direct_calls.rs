@@ -187,6 +187,18 @@ async fn offered(ws: &mut Ws, ch: ChannelId, why: &str) {
     );
 }
 
+/// The device is told the direct connection it was offered is over.
+async fn withdrawn(ws: &mut Ws, ch: ChannelId, why: &str) {
+    assert_eq!(
+        direct_frame_within(ws, WAIT).await,
+        Some(ServerFrame::CallDirect {
+            channel_id: ch,
+            direct: DirectOffer::Withdrawn,
+        }),
+        "{why}"
+    );
+}
+
 async fn signalled(ws: &mut Ws, ch: ChannelId, from: UserId, signal: &str, why: &str) {
     assert_eq!(
         direct_frame_within(ws, WAIT).await,
@@ -809,4 +821,127 @@ async fn direct_connections_default_to_people_you_talk_to_and_are_yours_to_chang
         .await
         .unwrap();
     assert_eq!(r.status(), StatusCode::UNAUTHORIZED);
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn an_offer_is_withdrawn_from_both_once_the_rule_stops_holding(pool: PgPool) {
+    let c = Ctx::with_config(pool, config()).await;
+    let (alice, bob, mut alice_ws, mut bob_ws, dm) = c.two_who_talk().await;
+    // Another device of bob's is never told anything of it.
+    let phone = c.login("bob").await;
+    let mut phone_ws = c.gateway_with(&phone, FEATURES).await;
+    let offer = async |alice_ws: &mut Ws| {
+        c.leave(&bob).await;
+        c.join(&alice, dm).await;
+        assert_eq!(c.join(&bob, dm).await, Some(DirectOffer::Offered));
+        offered(alice_ws, dm, "both are in it").await;
+    };
+
+    // Never, whoever of the two chose it, and from any device of theirs.
+    offer(&mut alice_ws).await;
+    c.set_direct(&phone, "never").await;
+    withdrawn(&mut alice_ws, dm, "bob chose never").await;
+    withdrawn(&mut bob_ws, dm, "bob chose never, on the phone").await;
+    // Said once.
+    c.set_direct(&bob, "never").await;
+    nothing_direct(&mut alice_ws, "nothing is offered any more").await;
+    // Allowed again: nothing by itself, the next join is offered.
+    c.set_direct(&bob, "talk").await;
+    nothing_direct(&mut bob_ws, "not by itself").await;
+
+    // Friends only, between two who only talk.
+    offer(&mut alice_ws).await;
+    c.set_direct(&alice, "friends").await;
+    withdrawn(&mut alice_ws, dm, "they aren't friends").await;
+    withdrawn(&mut bob_ws, dm, "they aren't friends").await;
+
+    // Friends, while that lasts.
+    c.friends_already(c.s.alice, c.s.bob).await;
+    offer(&mut alice_ws).await;
+    let r = c
+        .http
+        .delete(c.url(&format!("/v1/friends/{}", c.s.alice)))
+        .bearer_auth(&bob)
+        .header("yapp-features", "friends.v1")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), StatusCode::NO_CONTENT);
+    withdrawn(&mut alice_ws, dm, "bob ended the friendship").await;
+    withdrawn(&mut bob_ws, dm, "bob ended the friendship").await;
+    nothing_direct(&mut phone_ws, "it isn't in the call").await;
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn a_change_that_ends_nothing_says_nothing(pool: PgPool) {
+    let c = Ctx::with_config(pool, config()).await;
+    let (alice, bob, mut alice_ws, mut bob_ws, dm) = c.two_who_talk().await;
+
+    // Never offered: hearing it "withdrawn" would tell alice that bob changed something.
+    c.set_direct(&alice, "friends").await;
+    c.join(&alice, dm).await;
+    assert_eq!(c.join(&bob, dm).await, None);
+    c.set_direct(&bob, "never").await;
+    nothing_direct(&mut alice_ws, "nothing was offered").await;
+    nothing_direct(&mut bob_ws, "nothing was offered").await;
+
+    // Offered, and the rule goes on holding: they talk.
+    c.set_direct(&alice, "talk").await;
+    c.set_direct(&bob, "talk").await;
+    c.friends_already(c.s.alice, c.s.bob).await;
+    c.leave(&bob).await;
+    assert_eq!(c.join(&bob, dm).await, Some(DirectOffer::Offered));
+    offered(&mut alice_ws, dm, "both are in it").await;
+    c.set_direct(&bob, "friends").await;
+    nothing_direct(&mut alice_ws, "they're friends").await;
+
+    // Offered in a call that is over: that offer went with it.
+    c.leave(&alice).await;
+    c.leave(&bob).await;
+    c.join(&alice, dm).await;
+    c.set_direct(&bob, "never").await;
+    nothing_direct(&mut alice_ws, "that call is over").await;
+}
+
+/// Who the server says is in `ch`'s call, to someone who joins it again.
+async fn in_the_call(c: &Ctx, token: &str, ch: ChannelId) -> Vec<UserId> {
+    let r = c.join_naming(token, ch, Some(HEADER)).await;
+    assert_eq!(r.status(), StatusCode::OK);
+    let joined = r.json::<JoinVoiceResponse>().await.unwrap();
+    joined.states.iter().map(|s| s.user_id).collect()
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn a_ban_or_a_removed_account_does_to_a_direct_call_what_it_does_to_any(pool: PgPool) {
+    let c = Ctx::with_config(pool, config()).await;
+    let (alice, bob, mut alice_ws, mut bob_ws, dm) = c.two_who_talk().await;
+    c.join(&alice, dm).await;
+    assert_eq!(c.join(&bob, dm).await, Some(DirectOffer::Offered));
+    offered(&mut alice_ws, dm, "both are in it").await;
+
+    // Out of the workspace, bob keeps the conversation, which is in none, and its call.
+    let ban = format!("/v1/workspaces/{}/bans/{}", c.s.ws_a, c.s.bob);
+    let r = c.put_json(&alice, &ban, &json!({ "reason": "" })).await;
+    assert_eq!(r.status(), StatusCode::NO_CONTENT);
+    assert!(in_the_call(&c, &alice, dm).await.contains(&c.s.bob));
+
+    // Bob's account goes: signed out everywhere and out of the call, so no signal passes.
+    let r = c
+        .http
+        .post(c.url("/v1/account/delete"))
+        .bearer_auth(&bob)
+        .header("yapp-features", "account.v1")
+        .json(&json!({ "password": support::PW, "username": "bob" }))
+        .send()
+        .await
+        .unwrap();
+    assert!(r.status().is_success(), "{}", r.status());
+    refused(c.signal(&alice, dm, "offer").await, "bob is gone").await;
+    assert_eq!(in_the_call(&c, &alice, dm).await, [c.s.alice]);
+    while let Some(frame) = direct_frame_within(&mut bob_ws, QUIET).await {
+        assert!(
+            !matches!(frame, ServerFrame::CallSignal { .. }),
+            "bob is gone: {frame:?}"
+        );
+    }
 }

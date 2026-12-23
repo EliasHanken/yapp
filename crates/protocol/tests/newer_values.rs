@@ -396,13 +396,13 @@ fn direct_call_choices_and_offers_from_a_newer_server_are_unknown() {
     let joined: JoinVoiceResponse = decode(golden_with(
         "join_voice_response_direct",
         "/direct",
-        "withdrawn".into(),
+        "through_a_tunnel".into(),
     ));
     assert_eq!(joined.direct, Some(DirectOffer::Unknown));
     let offer = frame(golden_with(
         "frame_call_direct",
         "/d/direct",
-        "withdrawn".into(),
+        "through_a_tunnel".into(),
     ));
     assert!(matches!(
         offer,

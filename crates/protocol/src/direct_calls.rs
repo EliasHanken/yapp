@@ -11,6 +11,10 @@
 //!   the answer to the second join says `direct: offered` ([`DirectOffer`]), and the
 //!   device holding the other seat is sent `call.direct`. Ringing someone says nothing.
 //!   Whoever has the lower user id makes the offer.
+//! - Once an offer stands, a change that ends the rule (someone's choice, a friendship
+//!   that ended) is told to both seats as `call.direct` with `withdrawn`: each app closes
+//!   its direct connection at once and the call goes on through the relay. It doesn't say
+//!   who changed what. Nothing is said where nothing was offered.
 //! - `POST /v1/calls/{conversation}/signal` ([`CallSignalRequest`]) from the device
 //!   holding your seat: relayed as `call.signal` to the device holding the other seat,
 //!   and to nothing else. At most [`MAX_SIGNAL_BYTES`] each, and
@@ -63,6 +67,8 @@ pub struct UpdateDirectSettingsRequest {
 pub enum DirectOffer {
     /// It may: both of you are in the call and the rule holds.
     Offered,
+    /// It may not any more: close the direct connection, stay on the relay.
+    Withdrawn,
     /// Something a newer server says: stay on the relay.
     #[serde(other)]
     Unknown,
@@ -70,9 +76,16 @@ pub enum DirectOffer {
 
 /// Body of `POST /v1/calls/{conversation}/signal`: one signal for the device holding
 /// the other seat in the call (an offer or an answer, as the apps agree between them).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct CallSignalRequest {
     /// Opaque to the server; at most [`MAX_SIGNAL_BYTES`] bytes.
     pub signal: String,
+}
+
+/// Without the signal, which carries network addresses: only how long it is.
+impl std::fmt::Debug for CallSignalRequest {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "CallSignalRequest({} bytes)", self.signal.len())
+    }
 }

@@ -8,6 +8,7 @@
 //! name the feature, and nobody while one of the two is only being rung.
 
 use yapp_domain::{ChannelId, SessionId, UserId};
+use yapp_protocol::direct_calls::DirectOffer;
 use yapp_protocol::gateway::ServerFrame;
 
 use super::voice::Outbox;
@@ -43,6 +44,26 @@ impl Inner {
         };
         (self.speaks_direct(user, session) && self.speaks_direct(peer.0, peer.1)).then_some(peer)
     }
+
+    /// Queue `frame` for `user`'s device `session`, on its connections that speak
+    /// `calls.direct.v1`.
+    fn tell_direct(
+        &self,
+        out: &mut Outbox,
+        (user, session): (UserId, SessionId),
+        frame: &ServerFrame,
+    ) {
+        let (Some(conns), Some(text)) = (self.by_user.get(&user), encode(frame)) else {
+            return;
+        };
+        let on_device = |id| self.conns.get(id).is_some_and(|e| e.session == session);
+        out.deliver(
+            conns
+                .iter()
+                .filter(|(id, c)| c.direct_calls && on_device(id)),
+            &text,
+        );
+    }
 }
 
 impl Hub {
@@ -60,6 +81,66 @@ impl Hub {
         inner.direct_peer(user, session, channel).map(|(u, _)| u)
     }
 
+    /// The call in `channel` may go direct: tell the device holding `to`'s seat there, with
+    /// `session` the device holding `user`'s, which hears it in its join's answer. The offer
+    /// stands from then on ([`Hub::offered_direct`]). Decided again under one lock: false,
+    /// with nothing sent, unless `to` is still [`Hub::direct_peer`] of that seat.
+    pub fn offer_direct(
+        &self,
+        user: UserId,
+        session: SessionId,
+        channel: ChannelId,
+        to: UserId,
+    ) -> bool {
+        let mut out = Outbox::default();
+        {
+            let mut inner = self.write();
+            let peer = inner.direct_peer(user, session, channel);
+            let Some(peer) = peer.filter(|(peer, _)| *peer == to) else {
+                return false;
+            };
+            inner.seats.offer_direct((user, session), peer);
+            let offered = ServerFrame::CallDirect {
+                channel_id: channel,
+                direct: DirectOffer::Offered,
+            };
+            inner.tell_direct(&mut out, peer, &offered);
+        }
+        self.finish_voice(out);
+        true
+    }
+
+    /// The call `user` is in and the other person in it, if they were offered a direct
+    /// connection and that still stands.
+    pub fn offered_direct(&self, user: UserId) -> Option<(ChannelId, UserId)> {
+        let offered = self.read().seats.offered_direct(user);
+        offered.map(|(channel, _, (other, _))| (channel, other))
+    }
+
+    /// The call in `channel` between `user` and `other` may not be direct any more: the
+    /// devices holding the two seats are told, once, if they were offered it.
+    pub fn withdraw_direct(&self, user: UserId, channel: ChannelId, other: UserId) {
+        let mut out = Outbox::default();
+        {
+            let mut inner = self.write();
+            let Some((at, session, peer)) = inner.seats.offered_direct(user) else {
+                return;
+            };
+            if at != channel || peer.0 != other {
+                return;
+            }
+            inner.seats.withdraw_direct(user);
+            let withdrawn = ServerFrame::CallDirect {
+                channel_id: channel,
+                direct: DirectOffer::Withdrawn,
+            };
+            for seat in [(user, session), peer] {
+                inner.tell_direct(&mut out, seat, &withdrawn);
+            }
+        }
+        self.finish_voice(out);
+    }
+
     /// Send `frame` from `session`, the device holding `user`'s seat in `channel`'s
     /// call, to the device holding `to`'s seat there, on its connections that speak
     /// `calls.direct.v1`, and to nothing else. Decided again and queued under one lock:
@@ -72,28 +153,14 @@ impl Hub {
         to: UserId,
         frame: &ServerFrame,
     ) -> bool {
-        let Some(text) = encode(frame) else {
-            return false;
-        };
         let mut out = Outbox::default();
         {
             let inner = self.read();
-            let Some((peer, device)) = inner.direct_peer(user, session, channel) else {
+            let peer = inner.direct_peer(user, session, channel);
+            let Some(peer) = peer.filter(|(peer, _)| *peer == to) else {
                 return false;
             };
-            if peer != to {
-                return false;
-            }
-            let Some(conns) = inner.by_user.get(&peer) else {
-                return false;
-            };
-            let on_device = |id| inner.conns.get(id).is_some_and(|e| e.session == device);
-            out.deliver(
-                conns
-                    .iter()
-                    .filter(|(id, c)| c.direct_calls && on_device(id)),
-                &text,
-            );
+            inner.tell_direct(&mut out, peer, frame);
         }
         self.finish_voice(out);
         true

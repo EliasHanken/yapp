@@ -12,6 +12,11 @@
 //! person, so neither rejoining nor signalling can flood the other device. A signal is opaque here: never parsed, stored
 //! or logged.
 //!
+//! An offer stands until one of the two seats goes or the rule stops holding. A change
+//! that may end the rule looks again ([`recheck`]): someone's choice, or a friendship that
+//! ended. If it did, both seats are told (`withdrawn`) and close their connection. A block
+//! needs none of that: it ends the call.
+//!
 //! A refusal is the same `404` whatever the reason, so it never tells one person about
 //! the other's blocks, settings or friends.
 
@@ -35,10 +40,10 @@ pub async fn connections(pool: &PgPool, user: UserId) -> Result<DirectConnection
     stored(&choice)
 }
 
-/// `user` chooses who their calls may connect to directly. It holds from the next
-/// offer and the next signal on, a call going on included.
+/// `user` chooses who their calls may connect to directly. A call going on that may not
+/// be direct any more stops being; one that may be now is offered it at the next join.
 pub async fn set_connections(
-    pool: &PgPool,
+    state: &AppState,
     user: UserId,
     choice: DirectConnections,
 ) -> Result<(), AppError> {
@@ -50,9 +55,27 @@ pub async fn set_connections(
     sqlx::query("UPDATE users SET direct_connections = $2 WHERE id = $1")
         .bind(user.as_uuid())
         .bind(choice.as_str())
-        .execute(pool)
+        .execute(&state.pool)
         .await?;
+    recheck(state, user).await;
     Ok(())
+}
+
+/// Something the rule reads about `user` changed: if they're in a call that was offered a
+/// direct connection and may not have one now, both sides are told.
+///
+/// A call that was offered none hears nothing: that would tell the other person that
+/// something changed. One that can't be checked is withdrawn, failing closed.
+pub(crate) async fn recheck(state: &AppState, user: UserId) {
+    let Some((channel, other)) = state.hub.offered_direct(user) else {
+        return;
+    };
+    match may_connect(state, channel, user, other).await {
+        Ok(true) => return,
+        Ok(false) => {}
+        Err(e) => tracing::warn!(error = %e, "checking whether a call may stay direct failed"),
+    }
+    state.hub.withdraw_direct(user, channel, other);
 }
 
 /// A stored choice; a CHECK keeps out anything else.
@@ -197,15 +220,14 @@ pub(crate) async fn offer(
     }
     // Over the limit: the join stands, on the relay.
     state.limit(RateLimitKind::CallSignals, user).ok()?;
-    let frame = ServerFrame::CallDirect {
-        channel_id: channel,
-        direct: DirectOffer::Offered,
-    };
     // The seats may have changed while the rule was read: the hub looks again.
-    state
-        .hub
-        .send_direct(user, session, channel, peer, &frame)
-        .then_some(DirectOffer::Offered)
+    if !state.hub.offer_direct(user, session, channel, peer) {
+        return None;
+    }
+    // And so may the rule, with nothing standing yet to withdraw.
+    recheck(state, user).await;
+    let stands = state.hub.offered_direct(user) == Some((channel, peer));
+    stands.then_some(DirectOffer::Offered)
 }
 
 /// Relay a signal from `session`, the device holding `user`'s seat in the conversation
