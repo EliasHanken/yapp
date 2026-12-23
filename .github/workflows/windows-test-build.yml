@@ -13,6 +13,8 @@ name: windows-test-build
 
 on:
   workflow_dispatch:
+  push: # TEMPORARY, to try it before it's on main; removed before review
+    branches: [claude/project-thread-d622b5]
 
 permissions:
   contents: read
