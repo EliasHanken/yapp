@@ -8,8 +8,9 @@ use std::time::Duration;
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use yapp_domain::UserId;
-use yapp_protocol::friends::WAVE_RESTS_MINUTES;
+use yapp_protocol::friends::WAVE_WAITS_MINUTES;
 use yapp_protocol::gateway::ServerFrame;
+use yapp_protocol::http::RateLimitKind;
 
 use super::friends;
 use super::http::require;
@@ -22,7 +23,7 @@ use crate::hub::Audience;
 
 /// Holds one wave per pair and direction.
 pub(crate) fn limiter() -> LoginLimiter {
-    LoginLimiter::new(1, Duration::from_secs(u64::from(WAVE_RESTS_MINUTES) * 60))
+    LoginLimiter::new(1, Duration::from_secs(u64::from(WAVE_WAITS_MINUTES) * 60))
 }
 
 /// `POST /v1/friends/{user_id}/wave`.
@@ -51,7 +52,7 @@ pub async fn wave(
         let mine = state.wave_limiter.check(&format!("{me} {to}"));
         mine.map_err(|r| AppError::RateLimited {
             retry_after_s: r.0,
-            limit: None,
+            limit: Some(RateLimitKind::Waves),
         })?;
     }
     if state.hub.takes_waves(to) {

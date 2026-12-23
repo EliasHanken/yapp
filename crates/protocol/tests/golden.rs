@@ -3586,6 +3586,7 @@ fn friends_types_are_frozen() {
             from: UserId::from_uuid(uid(1)),
         },
     );
+    check("rate_limit_waves", &RateLimitKind::Waves);
     check(
         "dm_settings_friends_only",
         &DmSettingsDto {

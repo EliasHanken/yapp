@@ -8,16 +8,16 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use yapp_domain::UserId;
-use yapp_protocol::friends::WAVE_RESTS_MINUTES;
+use yapp_protocol::friends::WAVE_WAITS_MINUTES;
+use yapp_protocol::http::RateLimitKind;
 
 use crate::client::{ClientEvent, ClientHandle};
 use crate::engine::Shared;
 use crate::error::{ClientError, Result};
 
-/// How long a wave you haven't answered shows.
-const SHOWS_FOR: Duration = Duration::from_secs(60 * 60);
-/// How long until you can wave at the same person again, unless they wave back.
-const RESTS_FOR: Duration = Duration::from_secs(WAVE_RESTS_MINUTES as u64 * 60);
+/// How long a wave waits for its answer, either way, as on the server: a wave back after
+/// that would begin another there.
+const WAITS_FOR: Duration = Duration::from_secs(WAVE_WAITS_MINUTES as u64 * 60);
 
 /// Where you two stand with waves.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -44,13 +44,10 @@ struct Known {
 
 impl Known {
     fn with(&self, user: UserId, now: Instant) -> Wave {
-        let lately = |of: &HashMap<UserId, Instant>, lasts| {
-            (of.get(&user)).is_some_and(|at| now.saturating_duration_since(*at) < lasts)
+        let waits = |of: &HashMap<UserId, Instant>| {
+            (of.get(&user)).is_some_and(|at| now.saturating_duration_since(*at) < WAITS_FOR)
         };
-        match (
-            lately(&self.theirs, SHOWS_FOR),
-            lately(&self.yours, RESTS_FOR),
-        ) {
+        match (waits(&self.theirs), waits(&self.yours)) {
             (true, _) => Wave::Theirs,
             (false, true) => Wave::Yours,
             (false, false) => Wave::None,
@@ -113,8 +110,13 @@ impl ClientHandle {
             .send_json(reqwest::Method::POST, &path, &serde_json::json!({}))
             .await;
         match sent.map_err(ClientError::from) {
-            // Another device of yours waved already: it rests here too.
-            Ok(_) | Err(ClientError::RateLimited { .. }) => {
+            // By the wave's own limit, another device of yours waved already: it rests
+            // here too. Any other limit means nothing was sent.
+            Ok(_)
+            | Err(ClientError::RateLimited {
+                limit: Some(RateLimitKind::Waves),
+                ..
+            }) => {
                 self.shared.waves.lock().went(user, Instant::now());
                 Ok(())
             }
@@ -160,8 +162,8 @@ mod tests {
         let (mira, start) = (UserId::new(), Instant::now());
         let mut known = Known::default();
         known.went(mira, start);
-        assert_eq!(known.with(mira, start + RESTS_FOR), Wave::None);
-        known.came(mira, start + RESTS_FOR);
-        assert_eq!(known.with(mira, start + RESTS_FOR + SHOWS_FOR), Wave::None);
+        assert_eq!(known.with(mira, start + WAITS_FOR), Wave::None);
+        known.came(mira, start + WAITS_FOR);
+        assert_eq!(known.with(mira, start + WAITS_FOR * 2), Wave::None);
     }
 }

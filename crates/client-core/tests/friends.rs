@@ -10,13 +10,14 @@ mod support;
 use std::time::Duration;
 
 use sqlx::PgPool;
-use support::{Env, PW, eventually};
+use support::{Env, PW, eventually, server_config};
 use yapp_client_core::friends::{FriendState, REFUSED, REQUEST_GONE};
 use yapp_client_core::waves::Wave;
 use yapp_client_core::{ClientError, ClientEvent, ClientHandle, ConnectionState};
 use yapp_domain::{DmFrom, FriendRequestsFrom};
 use yapp_protocol::friends::FriendRequestOutcome;
 use yapp_protocol::reports::ReportReason;
+use yapp_server::app::Config;
 
 const T: Duration = Duration::from_secs(10);
 
@@ -468,4 +469,42 @@ async fn a_wave_shows_at_the_friends_app_and_is_answered_once(pool: PgPool) {
     });
     assert_eq!(answered.await.unwrap(), (c, true));
     assert_eq!(alice.wave_with(c), Wave::None, "nobody owes one");
+}
+
+/// Another device's wave rests here too; a refusal for doing too much at once is one.
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn only_the_waves_own_limit_means_it_was_waved(pool: PgPool) {
+    let env = Env::with_config(
+        pool,
+        Config {
+            changes: (2, Duration::from_secs(3600)),
+            ..server_config()
+        },
+    )
+    .await;
+    let alice = env.client("alice").await;
+    let tablet = env.config(env.origin(), "alice-tablet");
+    let tablet = ClientHandle::login(tablet, "alice", PW, None)
+        .await
+        .unwrap();
+    let carol = env.client("carol").await;
+    let bob = env.client("bob").await;
+    for c in [&alice, &tablet, &carol, &bob] {
+        online(c).await;
+    }
+    let (a, c) = (env.s.alice, env.s.carol);
+    alice.send_friend_request("carol").await.unwrap();
+    carol.accept_friend_request(a).await.unwrap();
+    alice.send_friend_request("bob").await.unwrap();
+    bob.accept_friend_request(a).await.unwrap();
+
+    alice.wave(c).await.unwrap();
+    tablet.wave(c).await.unwrap();
+    assert_eq!(tablet.wave_with(c), Wave::Yours);
+    let refused = alice.wave(env.s.bob).await;
+    assert!(
+        matches!(refused, Err(ClientError::RateLimited { limit: None, .. })),
+        "{refused:?}"
+    );
+    assert_eq!(alice.wave_with(env.s.bob), Wave::None);
 }

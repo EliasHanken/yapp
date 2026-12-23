@@ -1495,6 +1495,8 @@ pub enum RateLimitKind {
     VoiceHost,
     /// Making and renaming temporary rooms (`rooms.v1`).
     Rooms,
+    /// Waving at a friend who hasn't answered your last wave yet (`waves.v1`).
+    Waves,
     /// A kind a newer server knows.
     #[serde(other)]
     Unknown,

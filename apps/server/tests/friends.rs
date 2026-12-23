@@ -705,7 +705,10 @@ async fn a_wave_reaches_a_friend_once_until_they_wave_back(pool: PgPool) {
 
     assert_eq!(c.wave(&alice, c.s.bob).await, StatusCode::NO_CONTENT);
     assert_eq!(waves(&mut bobs).await, [c.s.alice]);
-    assert_eq!(c.wave(&alice, c.s.bob).await, StatusCode::TOO_MANY_REQUESTS);
+    let path = format!("/v1/friends/{}/wave", c.s.bob);
+    let (status, again) = body_of(c.act(&alice, Method::POST, &path).await).await;
+    assert_eq!(status, StatusCode::TOO_MANY_REQUESTS);
+    assert_eq!(again["error"]["limit"], "waves", "its own: {again}");
     assert_eq!(waves(&mut bobs).await, [], "one at a time");
     assert_eq!(c.wave(&bob, c.s.alice).await, StatusCode::NO_CONTENT);
     assert_eq!(waves(&mut alices).await, [c.s.bob]);
