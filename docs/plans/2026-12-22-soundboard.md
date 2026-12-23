@@ -139,13 +139,44 @@ routes):
   the room without a microphone doesn't make a track, so echo isn't cancelled between the two
   of you then. A sound playing as the last person leaves is cut off.
 - A sound stops when you turn sounds off, deafen, start recording a voice message, mute or
-  block its player, or leave; when the next one starts; and when it's removed.
+  block its player, or leave; when its player leaves or is put out; when the next one
+  starts; and when it's removed.
 - "Mute all" and the volume are in Settings › Sounds, muting one person in their menu while
   they're in your call. All are kept on the device, and nobody is told.
 - To check with real speakers: that a sound doesn't come back through the microphone, and
   that the first one in a call, where nobody has spoken yet, does no harm. It may move the
   mix to 48 kHz, which would have echo cancellation start over.
-- Not yet: the panel, playing from the app, and who played what (slice 3).
+
+**Slice 3 as built** (`apps/desktop-gpui/src/soundboard.rs`):
+- **Sounds** is among the call's buttons, on ⌘⇧S (Ctrl+Shift+S), and in ⌘K as "Play a sound to
+  your call". From elsewhere in the app both go to the call first. Where the workspace has
+  sounds off, in a conversation's call and on an older server there's no button.
+- The panel is a list, not the grid drawn above: names are never cut, and ↑ ↓ Enter work as
+  in the app's other lists. The keys stay in the search field, and the panel stays open for
+  the next sound. Escape, a click elsewhere or leaving the call closes it.
+- While another sound plays, for 10 seconds after your own and while reconnecting, the list is
+  grey, with "Next in 4 s" at the top. The app works that out itself; the server decides.
+- Someone who may not speak sees why in place of the list, and can still turn sounds down or
+  off: they hear them too.
+- Who played what shows for 3 seconds beside them: on their tile, in the folded call and in
+  the voice list. It shows with sounds off or deafened too, but not of someone you've muted
+  or blocked. A screen reader reads it with the person, and never speaks up by itself.
+- Not built: announcing each sound to screen readers for those who want it. It needs a
+  setting of its own.
+
+**To walk on screen,** in both themes and in the narrowest window (560 points):
+1. In a voice room with sounds on: ⌘⇧S, type part of a name, Enter. The name shows beside you
+   for 3 seconds, and the count at the top runs down from 10.
+2. ↑ ↓ past the end of a list long enough to scroll; Tab to the volume and "Mute all"; Escape,
+   and typing goes on in the message box.
+3. The button opens it and closes it again, and a click elsewhere closes it.
+4. From a text channel: ⌘⇧S goes to the call. With a share enlarged, the panel opens upwards
+   from the buttons under it.
+5. The other person's name shows on their tile, with the call folded, in the voice list and
+   on their camera.
+6. Turn the soundboard off as an admin while someone has the panel open: panel and button go.
+7. Mute someone as a moderator: their panel says why, with the volume still there.
+8. A right-click on someone, then the arrow keys and Enter, in the voice list.
 
 **Tests:** a full-scale square wave and a whisper-quiet clip end at the same loudness; two presses
 at once give one sound; someone muted for everyone is refused; a blocked pair gets no frame.
