@@ -19,6 +19,7 @@ mod calls;
 mod direct;
 mod friends;
 mod rooms;
+mod turns;
 mod typing;
 mod voice;
 
