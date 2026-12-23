@@ -602,8 +602,9 @@ and when to look again:
    has to try again afterwards.
 
 9. **A try that can't begin leaves the connection there is as it was**; one that begins ends
-   the one before without news of its own. *Weak spot:* client-core still closes the one it
-   has when the other side offers anew, as they have given up theirs by then.
+   the one before without news of its own. client-core closes the one it has when the other
+   side offers anew, as they have given up theirs by then, but not while the room
+   reconnects: the offer waits until it's back.
 10. **You close, and your voice goes on for 100 ms**, so they can change to the relay's copy
     without a gap; someone who left or was removed gets silence at once. *Weak spot:* a
     block closes too, so it has those 100 ms; the relay's copy goes to them until the server
@@ -650,8 +651,8 @@ the connection for a moment, and someone who keeps offering anew.
 5. **10 seconds without the room.** While the room reconnects the direct connection may be
    the only way to be heard, but nobody can tell this device of a removal, a block or a mute.
    The server ends a lost device's call after 30 s; most reconnects take a few. After 10 s
-   it ends, and it's silent until the room is back. *Revisit* with numbers from real
-   networks.
+   it ends, and it's silent until the room is back. The 10 s count from when the SDK notices
+   the break, not from the break. *Revisit* with numbers from real networks.
 6. **A try waits up to 10 s for someone who has a seat but isn't in the room yet**, instead of
    failing and waiting its turn. Most calls would otherwise go direct 5 s late.
 7. **Deafened, their voice still arrives directly and nothing of it is played** (7a's
@@ -661,6 +662,20 @@ the connection for a moment, and someone who keeps offering anew.
 9. **Call details has a row "Connection"**: "Through the server", "Direct, on the same
    network" or "Direct". It's about what you hear; the other person may hear you the other
    way.
+10. **A withdrawal always reaches the other seat.** A seat remembers that it was offered a
+    direct connection. Replaced without a new offer, however the join ended, the other seat
+    hears `withdrawn`; and a device whose gateway connection comes back is told
+    `still_offered` or `withdrawn`. *Why a third word:* `offered` starts a connection
+    again, which every short loss of the gateway would do. *Weak spot:* a join's answer
+    that is lost on the way leaves that app with a connection the other side has closed;
+    it ends by itself once nothing comes.
+11. **A signal that finds nobody is tried again** after the usual wait. The server's 404
+    says nothing about why, and the other device may only be offline for a moment; what
+    ends it for good is `withdrawn`. *Weak spot:* where the rule ended without a word
+    (decision 4) an app goes on trying, every 5 minutes at the slowest.
+
+**Release notes:** the server before the app. A server with slice 6 alone offers a direct
+connection to any app that names the feature, and never says when that is over.
 
 A ban from a workspace doesn't end a call in a conversation, direct or not: a conversation is
 in no workspace. A removed account does.
