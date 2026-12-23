@@ -49,6 +49,7 @@ impl Shell {
         });
         self.reload_workspaces();
         self.leave_hidden_channel(cx);
+        self.load_levels(cx);
         self.focus_composer(window, cx);
         cx.notify();
     }
@@ -66,6 +67,7 @@ impl Shell {
         {
             self.select_channel(channel, cx);
         }
+        self.load_levels(cx);
         if let Some(settings) = tried.settings {
             self.bring_modal_back(settings, window, cx);
         }
@@ -288,6 +290,35 @@ mod tests {
         assert_eq!(opened.shows(), (Some(private), true, false));
         let back = opened.shell.read_with(opened.cx, |s, _| s.settings_panel());
         assert_eq!(back, settings, "the first, with what wasn't saved");
+    }
+
+    /// Delete on others' messages waits for how high their authors stand: what the role may
+    /// is asked for when it starts, and what you may when it's over.
+    #[gpui::test]
+    fn levels_are_asked_for_again_at_both_ends(cx: &mut TestAppContext) {
+        let mut opened = opened(cx);
+        let workspace = opened.workspace;
+        // A channel that stays open throughout.
+        opened.shell.update(opened.cx, |s, cx| {
+            let channels = s.workspaces[0].channels.iter();
+            let public = channels.map(|c| c.id).find(|c| Some(*c) != s.channel);
+            s.select_channel(public.unwrap(), cx);
+        });
+        let mut turn = |on: bool| {
+            let shell = opened.shell.clone();
+            opened.cx.update(|window, cx| {
+                shell.update(cx, |s, cx| {
+                    s.member_roles.forget();
+                    match on {
+                        true => s.try_out(helper(workspace), window, cx),
+                        false => s.stop_trying_out(window, cx),
+                    }
+                    s.member_roles.has_all_for_tests(workspace)
+                })
+            })
+        };
+        assert!(turn(true), "a moderator deletes too");
+        assert!(turn(false));
     }
 
     #[gpui::test]

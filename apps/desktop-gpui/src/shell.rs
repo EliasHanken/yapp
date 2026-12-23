@@ -1110,11 +1110,7 @@ impl Shell {
                 self.channels_changed(cx);
                 self.mind_what_is_heard(cx);
                 self.channel_people_changed(cx);
-                if let Some(channel) = self.channel {
-                    self.load_member_roles(channel, cx);
-                }
-                self.load_card_roles(cx);
-                self.load_roles_in_voice(cx);
+                self.load_levels(cx);
                 self.observe_sounds(cx);
                 self.tell_of_move(cx);
                 self.notify_rings(cx);
