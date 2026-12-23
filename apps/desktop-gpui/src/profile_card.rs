@@ -135,6 +135,7 @@ pub fn card(content: CardContent, focus: &FocusHandle, on: OnAction, t: &Theme) 
         .child(scene(&content, t))
         .child(
             div()
+                .flex_none()
                 .p(Theme::space(4))
                 .flex()
                 .flex_col()

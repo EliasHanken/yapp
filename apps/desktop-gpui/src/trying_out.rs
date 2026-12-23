@@ -296,7 +296,7 @@ mod tests {
     /// is asked for when it starts, and what you may when it's over.
     #[gpui::test]
     fn levels_are_asked_for_again_at_both_ends(cx: &mut TestAppContext) {
-        let mut opened = opened(cx);
+        let opened = opened(cx);
         let workspace = opened.workspace;
         // A channel that stays open throughout.
         opened.shell.update(opened.cx, |s, cx| {
