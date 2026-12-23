@@ -1082,8 +1082,12 @@ concretely, and it needs only today's four roles. The audit runs after 2, 5, 6 a
   joining both, as before.
 - **Where you can't post** (a limit or a time-out) the app offers no edit, takes no dropped
   files, and says why in place of the composer, in a thread too.
-- **A closed channel opens again** only while its last message, edit and reaction are those it
-  was closed with. Otherwise it stays private.
+- **A closed channel opens again** only while its last message, edit, reaction and answer to an
+  event are those it was closed with. Otherwise it stays private. That an event's card counts
+  without those who lost the channel is nothing anyone did there.
+- **Those who stay in a channel** hear that someone came or went (`directory.changed`, a few
+  people at a time), so lists of its people are asked for again. Someone who joins or leaves the
+  whole workspace isn't told of this way.
 - **The app** keeps what's limited in memory only, so nothing is held back before the first
   connection: the server refuses it then.
 - **"Why can or can't they?"** waits until after guests.

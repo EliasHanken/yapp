@@ -13,6 +13,7 @@ use yapp_protocol::gateway::ServerFrame;
 use super::reminders::{self, Again};
 use super::{store, times};
 use crate::app::AppState;
+use crate::channel_access;
 use crate::error::AppError;
 use crate::hub::Audience;
 use crate::messaging;
@@ -180,6 +181,8 @@ async fn try_count_again(
         let channel = ChannelId::from_uuid(channel);
         let mut tx = state.pool.begin().await?;
         let rev = messaging::next_rev(&mut tx, channel).await?;
+        // Closing it may be what took it from them: it can still be opened again.
+        channel_access::nothing_happened(&mut tx, channel, rev).await?;
         say_anew(state, tx, channel, MessageId::from_uuid(message), rev).await?;
     }
     Ok(())

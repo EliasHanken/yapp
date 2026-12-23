@@ -228,6 +228,22 @@ async fn told_to_look(ws: &mut Ws) {
     .await;
 }
 
+/// As [`told_to_look`], and not again in the next moment. `why` is what was done.
+async fn told_once(ws: &mut Ws, why: &str) {
+    let mut told = 0;
+    let mut end = tokio::time::Instant::now() + Duration::from_secs(2);
+    while let Ok(Some(Ok(frame))) = tokio::time::timeout_at(end, ws.next()).await {
+        let Ok(text) = frame.into_text() else {
+            continue;
+        };
+        if let Ok(Some(ServerFrame::DirectoryChanged)) = ServerFrame::decode(&text) {
+            told += 1;
+            end = tokio::time::Instant::now() + Duration::from_millis(150);
+        }
+    }
+    assert_eq!(told, 1, "{why}");
+}
+
 /// Alice, the owner, and bob, a member, in workspace A with its public #general.
 struct Crew {
     c: Ctx,
@@ -1479,6 +1495,66 @@ async fn an_open_event_says_at_once_that_someone_lost_its_channel(pool: PgPool) 
     // By the channel's own page, too.
     c.set_access(alice, plans, closed_to(&[])).await;
     assert_eq!(going().await, 0);
+}
+
+/// The card counts without those it was closed to, which nobody did there: a slip is still
+/// put right. An answer is something someone did.
+#[sqlx::test(migrations = "./migrations")]
+async fn closing_a_channel_with_an_event_can_be_undone_until_someone_answers(pool: PgPool) {
+    let crew = Crew::new(pool).await;
+    let (c, alice, bob, here) = (&crew.c, &crew.alice, &crew.bob, crew.c.s.a_general);
+    let evening = c.holds_event(alice, here, an_evening()).await;
+    assert_eq!(c.goes(bob, &evening, true).await, StatusCode::OK);
+    let mut alices = c.gateway_with(alice, &["resume.v1", "events.v1"]).await;
+    assert!(c.set_access(alice, here, closed_to(&[])).await.may_open);
+    let counted = next_matching(&mut alices, "event.changed", |f| match f {
+        ServerFrame::EventChanged(change) => Some(change.event.dates[0].going_count),
+        _ => None,
+    });
+    assert_eq!(counted.await, 0);
+    let opened = c.set_access(alice, here, json!({ "everyone": true })).await;
+    assert!(opened.everyone);
+
+    assert!(c.set_access(alice, here, closed_to(&[])).await.may_open);
+    assert_eq!(c.goes(alice, &evening, true).await, StatusCode::OK);
+    let now: ChannelAccessResponse = c.access(alice, here).await.json().await.unwrap();
+    assert!(!now.may_open);
+}
+
+/// Whoever stays in a channel hears of each who comes or goes, however that happens, or their
+/// list of its people would go on naming them. Once each time: they fetch the list then.
+#[sqlx::test(migrations = "./migrations")]
+async fn those_who_stay_hear_who_came_and_who_went(pool: PgPool) {
+    let crew = Crew::new(pool).await;
+    let (c, alice, bob) = (&crew.c, &crew.alice, crew.bob_id);
+    let plans = crew.plans().await;
+    let nothing = json!({});
+    let member = format!("/v1/channels/{plans}/members/{bob}");
+    let ban = format!("/v1/channels/{plans}/bans/{bob}");
+    let mut alices = c.gateway_with(alice, OLDER).await;
+    let by_name = async |how: Method| {
+        let r = c.ask(alice, how, &member, &nothing).await;
+        assert_eq!(r.status(), DONE);
+    };
+
+    crew.bob_gets(crew.raids).await;
+    told_once(&mut alices, "came by a role").await;
+    assert_eq!(c.take(alice, bob, crew.raids).await, StatusCode::OK);
+    told_once(&mut alices, "went by a role").await;
+    by_name(Method::PUT).await;
+    told_once(&mut alices, "came by name").await;
+    let r = c.ask(alice, Method::PUT, &ban, &nothing).await;
+    assert_eq!(r.status(), DONE, "{}", r.text().await.unwrap());
+    told_once(&mut alices, "is kept out").await;
+    let r = c.ask(alice, Method::DELETE, &ban, &nothing).await;
+    assert_eq!(r.status(), DONE);
+    told_once(&mut alices, "is let back in").await;
+    by_name(Method::DELETE).await;
+    told_once(&mut alices, "went by name").await;
+    crew.bob_gets(crew.raids).await;
+    told_once(&mut alices, "came again").await;
+    assert_eq!(c.delete_role(alice, crew.raids).await, DONE);
+    told_once(&mut alices, "went with the role").await;
 }
 
 /// Reading is enough to answer one. Making, changing and cancelling one is writing.

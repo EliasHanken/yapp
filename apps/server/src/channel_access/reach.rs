@@ -7,7 +7,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::Instant;
 
-use sqlx::PgConnection;
+use sqlx::{PgConnection, PgPool};
 use uuid::Uuid;
 use yapp_domain::{ChannelId, Role, RoleId, UserId, WorkspaceId};
 
@@ -105,7 +105,7 @@ pub struct Moved {
 }
 
 impl Moved {
-    pub(super) fn in_one(channel: ChannelId, gained: Vec<UserId>, lost: Vec<UserId>) -> Moved {
+    pub(crate) fn in_one(channel: ChannelId, gained: Vec<UserId>, lost: Vec<UserId>) -> Moved {
         let group = |users: Vec<UserId>| match users.is_empty() {
             true => Vec::new(),
             false => vec![(users, vec![channel])],
@@ -116,10 +116,16 @@ impl Moved {
         }
     }
 
-    /// Make it count at once in open apps: what someone lost is cut from their connections
-    /// and they leave its call; what they gained is in their list. `as_of` was taken before
-    /// the change.
+    /// Make it count at once in open apps: for those it's about, and for the others in those
+    /// channels. `as_of` was taken before the change.
     pub(crate) async fn take_hold(&self, state: &AppState, as_of: Instant) {
+        self.for_them(state, as_of).await;
+        self.for_the_others(state).await;
+    }
+
+    /// What someone lost is cut from their connections and they leave its call; what they
+    /// gained is in their list.
+    pub(super) async fn for_them(&self, state: &AppState, as_of: Instant) {
         for (users, channels) in &self.lost {
             state.hub.channels_lost(users, channels);
             // For one who was joining its call meanwhile.
@@ -128,16 +134,47 @@ impl Moved {
         for (users, channels) in &self.gained {
             state.access_grew(users, channels, as_of);
         }
-        for (users, channels) in self.lost.iter().chain(&self.gained) {
+        for (users, _) in self.groups() {
             inbox::announce(state, users);
+        }
+    }
+
+    /// Who reads the channels is others than before, for those who read them before and after:
+    /// their apps ask for the lists of people again, and hear who's going to what's ahead.
+    pub(crate) async fn for_the_others(&self, state: &AppState) {
+        self.count_events(state).await;
+        match self.others(&state.pool).await {
+            Ok(others) => state.hub.directory_changed_in_turns(others),
+            Err(e) => tracing::warn!(error = %e, "telling who reads a channel now failed"),
+        }
+    }
+
+    pub(super) async fn count_events(&self, state: &AppState) {
+        for (users, channels) in self.groups() {
             channel_events::count_again(state, users, channels).await;
         }
     }
 
+    async fn others(&self, pool: &PgPool) -> Result<Vec<UserId>, AppError> {
+        let channels: BTreeSet<ChannelId> = self.groups().flat_map(|(_, c)| c).copied().collect();
+        let mut others = BTreeSet::new();
+        if !channels.is_empty() {
+            let mut conn = pool.acquire().await?;
+            for channel in channels {
+                others.extend(authz::readers_of(&mut conn, channel).await?);
+            }
+        }
+        others.retain(|user| !self.tells(*user));
+        Ok(others.into_iter().collect())
+    }
+
+    fn groups(&self) -> impl Iterator<Item = &(Vec<UserId>, Vec<ChannelId>)> {
+        self.lost.iter().chain(&self.gained)
+    }
+
     /// Whether `user` hears of it by [`Self::take_hold`].
     pub(crate) fn tells(&self, user: UserId) -> bool {
-        let mut groups = self.lost.iter().chain(&self.gained);
-        groups.any(|(users, _)| users.contains(&user))
+        self.groups().any(|(users, _)| users.contains(&user))
     }
 }
 
