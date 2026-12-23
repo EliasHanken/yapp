@@ -215,6 +215,11 @@ AudioTrackSource::InternalSource::InternalSource(
 }
 
 AudioTrackSource::InternalSource::~InternalSource() {
+  // YAPP patch: stop the queue while all that its task uses is still there. As
+  // members go in reverse order, buffer_ and sinks_ would be freed before the
+  // queue stops, and a task running just then writes into freed memory. Not
+  // under mutex_: this waits for that task, which takes it.
+  audio_queue_ = nullptr;
 }
 
 bool AudioTrackSource::InternalSource::capture_frame(
