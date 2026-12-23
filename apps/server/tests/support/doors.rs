@@ -1,0 +1,210 @@
+//! Every door into a channel: each route that reads it, writes in it or lists what's in it,
+//! for the tests that shut someone out. Included with `#[path]`, next to `support/voice.rs`,
+//! whose `ask` it uses.
+#![allow(dead_code)]
+
+use reqwest::{Method, StatusCode};
+use serde_json::{Value, json};
+use yapp_domain::{ChannelId, ClientMessageId, MessageId};
+use yapp_protocol::http::{AttachmentDto, MessageDto};
+
+use super::support::Ctx;
+
+/// The lists something in the channel is in, and what each answer calls them.
+const LISTS: [(&str, &str); 4] = [
+    ("/v1/search?q=zebra", "messages"),
+    ("/v1/inbox", "items"),
+    ("/v1/account/saved", "messages"),
+    ("/v1/reminders", "reminders"),
+];
+
+pub struct Doors(Vec<(Method, String, Value)>);
+
+impl Doors {
+    /// The doors to `here`, a channel `alice` and `bob` can both read and pin in, and to the
+    /// voice room `lounge`; `elsewhere` is one bob keeps. Going through them all as bob puts
+    /// something of `here` in each of the [`LISTS`]. His app has to be connected.
+    pub async fn of(
+        c: &Ctx,
+        (alice, bob): (&str, &str),
+        here: ChannelId,
+        elsewhere: ChannelId,
+        lounge: ChannelId,
+    ) -> Doors {
+        let r = (c.http)
+            .post(c.url(&format!("/v1/channels/{here}/attachments")))
+            .query(&[("name", "notes.txt")])
+            .bearer_auth(alice)
+            .body("a file")
+            .send()
+            .await
+            .unwrap();
+        let file: AttachmentDto = r.json().await.unwrap();
+        let said = json!({ "body": "@bob the zebra file", "attachment_ids": [file.id] });
+        let said = c.says(alice, here, said).await;
+        let mine = c.says(bob, here, json!({ "body": "my zebra" })).await;
+        let reply = json!({ "body": "in a thread", "thread_root": said.id });
+        c.says(alice, here, reply).await;
+        let poll = json!({ "question": "Which?", "options": ["this", "that"] });
+        let poll = c
+            .says(alice, here, json!({ "body": "", "poll": poll }))
+            .await;
+        let option = poll.poll.as_ref().unwrap().options[0].id;
+        let nearby = c.says(bob, elsewhere, json!({ "body": "nearby" })).await;
+        let later = "2027-06-01T12:00:00Z";
+        let key = ClientMessageId::new;
+
+        let (at, m) = (format!("/v1/channels/{here}"), said.id);
+        let forward = |from: ChannelId, message: MessageId| json!({ "client_message_id": key(), "channel_id": from, "message_id": message });
+        let doors = vec![
+            (Method::GET, format!("{at}/messages"), json!({})),
+            (
+                Method::POST,
+                format!("{at}/messages"),
+                json!({ "client_message_id": key(), "body": "hi" }),
+            ),
+            (
+                Method::PATCH,
+                format!("{at}/messages/{}", mine.id),
+                json!({ "body": "mine, edited" }),
+            ),
+            (Method::GET, format!("{at}/members"), json!({})),
+            (Method::PUT, format!("{at}/read"), json!({ "seq": 1 })),
+            (Method::PUT, format!("{at}/unread"), json!({ "from": 1 })),
+            (Method::POST, format!("{at}/typing"), json!({})),
+            (Method::PUT, format!("{at}/mute"), json!({})),
+            (Method::PUT, format!("{at}/place"), json!({})),
+            (
+                Method::PUT,
+                format!("/v1/channels/{elsewhere}/place"),
+                json!({ "before": here }),
+            ),
+            (Method::GET, format!("{at}/pins"), json!({})),
+            (Method::GET, format!("{at}/files-and-links"), json!({})),
+            (Method::GET, format!("{at}/commands"), json!({})),
+            (Method::GET, format!("{at}/widgets"), json!({})),
+            (
+                Method::PUT,
+                format!("{at}/messages/{m}/reactions/%F0%9F%91%8D"),
+                json!({}),
+            ),
+            (Method::PUT, format!("{at}/messages/{m}/pin"), json!({})),
+            (Method::PUT, format!("{at}/messages/{m}/saved"), json!({})),
+            (
+                Method::PUT,
+                format!("{at}/messages/{m}/reminder"),
+                json!({ "remind_at": later }),
+            ),
+            (Method::GET, format!("{at}/threads/{m}/messages"), json!({})),
+            (Method::PUT, format!("{at}/threads/{m}/follow"), json!({})),
+            (
+                Method::PUT,
+                format!("{at}/threads/{m}/read"),
+                json!({ "seq": 1 }),
+            ),
+            (
+                Method::PUT,
+                format!("{at}/messages/{}/poll/votes/{option}", poll.id),
+                json!({}),
+            ),
+            (
+                Method::GET,
+                format!("{at}/messages/{}/poll/voters", poll.id),
+                json!({}),
+            ),
+            (
+                Method::POST,
+                format!("{at}/scheduled"),
+                json!({ "client_message_id": key(), "body": "hi", "send_at": later }),
+            ),
+            (
+                Method::POST,
+                format!("{at}/forwards"),
+                forward(elsewhere, nearby.id),
+            ),
+            (
+                Method::POST,
+                format!("/v1/channels/{elsewhere}/forwards"),
+                forward(here, mine.id),
+            ),
+            (
+                Method::POST,
+                format!("{at}/attachments?name=a.txt"),
+                json!({}),
+            ),
+            (
+                Method::GET,
+                format!("/v1/attachments/{}", file.id),
+                json!({}),
+            ),
+            (
+                Method::POST,
+                "/v1/reports".into(),
+                json!({ "message": { "channel_id": here, "message_id": m }, "reason": "spam" }),
+            ),
+            (
+                Method::PUT,
+                format!("/v1/channels/{lounge}/voice"),
+                json!({}),
+            ),
+        ];
+        Doors(doors)
+    }
+
+    pub async fn are_open(&self, c: &Ctx, token: &str) {
+        let closed = self
+            .other_than(c, token, |answer| answer.is_success())
+            .await;
+        assert!(closed.is_empty(), "{closed:#?}");
+        for (path, key) in LISTS {
+            assert_ne!(found(c, token, path, key).await, 0, "before: {path}");
+        }
+    }
+
+    /// As if there were no such channel, for each of them.
+    pub async fn are_shut(&self, c: &Ctx, token: &str) {
+        let shut = |answer| answer == StatusCode::NOT_FOUND;
+        let still_open = self.other_than(c, token, shut).await;
+        assert!(still_open.is_empty(), "{still_open:#?}");
+        for (path, key) in LISTS {
+            assert_eq!(found(c, token, path, key).await, 0, "{path}");
+        }
+    }
+
+    /// Each door that doesn't answer as `wanted`.
+    async fn other_than(
+        &self,
+        c: &Ctx,
+        token: &str,
+        wanted: fn(StatusCode) -> bool,
+    ) -> Vec<String> {
+        let mut other = Vec::new();
+        for (method, path, body) in &self.0 {
+            let r = c.ask(token, method.clone(), path, body).await;
+            let status = r.status();
+            if !wanted(status) {
+                other.push(format!("{method} {path}: {status} {:?}", r.text().await));
+            }
+        }
+        other
+    }
+}
+
+async fn found(c: &Ctx, token: &str, path: &str, key: &str) -> usize {
+    let answer = c.ask(token, Method::GET, path, &json!({})).await;
+    assert_eq!(answer.status(), StatusCode::OK, "{path}");
+    let answer: Value = answer.json().await.unwrap();
+    let list = answer[key].as_array();
+    list.unwrap_or_else(|| panic!("{path}: {answer}")).len()
+}
+
+impl Ctx {
+    pub async fn says(&self, token: &str, ch: ChannelId, body: Value) -> MessageDto {
+        let mut body = body;
+        body["client_message_id"] = json!(ClientMessageId::new());
+        let path = format!("/v1/channels/{ch}/messages");
+        let r = self.ask(token, Method::POST, &path, &body).await;
+        assert_eq!(r.status(), StatusCode::CREATED, "{:?}", r.text().await);
+        r.json().await.unwrap()
+    }
+}

@@ -534,7 +534,9 @@ async fn post_within(
             "only a reply in a thread can also go to the channel".to_owned(),
         )));
     }
-    ensure_can_post(&mut *tx, author, channel)
+    // Before the channel's row lock, so nobody who may not holds it up, and again once it's
+    // held: that may have been taken from them while they waited.
+    authz::ensure_can_post(&mut *tx, author, channel)
         .await
         .map_err(PostError::App)?;
     // Serializes writers per channel (thread replies included); seq order == commit
@@ -546,7 +548,7 @@ async fn post_within(
             .await?
             // A temporary room may have ended since.
             .ok_or(PostError::App(AppError::NotFound))?;
-    ensure_can_post(&mut *tx, author, channel)
+    authz::ensure_can_post(&mut *tx, author, channel)
         .await
         .map_err(PostError::App)?;
     let forum = medium == ChannelMedium::Forum.as_str();
@@ -949,31 +951,19 @@ pub(crate) struct Changing {
 }
 
 /// Lock `channel` (serializing changes with posts) and find `message` in it, if `actor`
-/// can still post there. Anyone else gets `NotFound`.
+/// can still read it: reacting, voting and deleting your own need no more. Anyone else gets
+/// `NotFound`. Asked before the channel's row lock, so nobody outside holds it up, and again
+/// once it's held: they may have been kept out while they waited.
 pub(crate) async fn lock_for_change(
     tx: &mut PgConnection,
     actor: UserId,
     channel: ChannelId,
     message: MessageId,
 ) -> Result<Changing, AppError> {
-    ensure_can_post(tx, actor, channel).await?;
+    authz::ensure_can_read(tx, actor, channel).await?;
     let found = lock_message(tx, channel, message).await?;
-    ensure_can_post(tx, actor, channel).await?;
+    authz::ensure_can_read(tx, actor, channel).await?;
     Ok(found)
-}
-
-/// `user` may post in `channel` now, or the refusal for them. Asked before the channel's
-/// row lock, so nobody outside holds it up, and again once it's held: they may have been
-/// kept out while they waited.
-async fn ensure_can_post(
-    tx: &mut PgConnection,
-    user: UserId,
-    channel: ChannelId,
-) -> Result<(), AppError> {
-    if authz::can_post(tx, user, channel).await? {
-        return Ok(());
-    }
-    Err(authz::refusal(tx, user, channel).await)
 }
 
 /// Lock `channel` and read `message` in it for a change, with no check of who's asking.
@@ -1152,8 +1142,9 @@ pub async fn edit_message(
             "a forwarded message can't be edited".into(),
         ));
     }
-    // Rewriting an old message is saying something new: a block stops it too, and so
-    // do a time-out and a lockdown's read-only hour (beta slice 5b).
+    // Rewriting an old message is saying something new: it takes what posting does, a block
+    // stops it too, and so do a time-out and a lockdown's read-only hour (beta slice 5b).
+    authz::ensure_can_post(&mut tx, actor, channel).await?;
     if blocks::blocks_direct(&mut tx, actor, channel).await? {
         return Err(AppError::Forbidden);
     }
@@ -1545,6 +1536,8 @@ pub struct Listing {
     pub roles: bool,
     /// The app speaks `sections.v1`: the sections channels are in.
     pub sections: bool,
+    /// The app speaks `channel.access.v1`: what roles have to do with each channel.
+    pub channel_access: bool,
 }
 
 /// Workspaces `viewer` belongs to, each with only the channels `viewer` may read, and
@@ -1562,6 +1555,7 @@ pub async fn list_workspaces(
         channel_bans,
         roles,
         sections,
+        channel_access,
     } = listing;
     let workspaces: Vec<WorkspaceRow> = sqlx::query_as(concat!(
         "SELECT w.id, w.name, w.sign_up_allowed, l.started_at AS lockdown_since, \
@@ -1615,6 +1609,10 @@ pub async fn list_workspaces(
         true => crate::sections::of_workspaces_of(pool, viewer).await?,
         false => Default::default(),
     };
+    let access = match channel_access {
+        true => crate::channel_access::of_channels_of(pool, viewer).await?,
+        false => Default::default(),
+    };
 
     workspaces
         .into_iter()
@@ -1654,6 +1652,7 @@ pub async fn list_workspaces(
                         room: c.is_room.then(|| yapp_protocol::rooms::RoomDto {
                             made_by: c.room_maker.map(UserId::from_uuid),
                         }),
+                        access: access.get(&c.id).cloned().unwrap_or_default(),
                     })
                 })
                 .collect::<Result<Vec<_>, AppError>>()?;

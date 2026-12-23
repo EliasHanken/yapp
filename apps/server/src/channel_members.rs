@@ -1,7 +1,8 @@
 //! Who is in a private channel (M1 slice 4c). Anyone in a private channel may add people
 //! from its workspace; the owner and admins (when in the channel) may remove them, and so
 //! may a temporary room's maker ([`crate::rooms`]); anyone may leave. While timed out you
-//! may only leave. Public channels include the whole workspace, and a direct-message
+//! may only leave. Someone who sees it by a role ([`crate::channel_access`]) is in it as long
+//! as they have that role. Public channels include the whole workspace, and a direct-message
 //! conversation's people are fixed (another set of people is another conversation).
 
 use sqlx::{PgConnection, PgPool};
@@ -111,7 +112,15 @@ pub async fn remove(
         .bind(target.as_uuid())
         .execute(&mut *tx)
         .await?;
-    if done.rows_affected() == 0 {
+    let was_added = done.rows_affected() > 0;
+    // Only someone kept in: whoever else isn't there is as unknown as a wrong id.
+    if authz::can_read(&mut tx, target, channel).await? {
+        return Err(AppError::Conflict(match target == actor {
+            true => "a role of yours opens this channel: put it down to leave",
+            false => "a role of theirs opens this channel: take it from them instead",
+        }));
+    }
+    if !was_added {
         return Err(AppError::NotFound);
     }
     tx.commit().await?;

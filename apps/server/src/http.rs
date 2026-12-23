@@ -694,6 +694,7 @@ pub async fn list_workspaces(
         welcome: features.welcome,
         voice_host: features.voice_host,
         channel_bans: features.channel_bans,
+        channel_access: features.channel_access,
         roles: features.roles,
         sections: features.sections,
     };
@@ -2014,11 +2015,8 @@ async fn send(
                 .ok_or_else(|| AppError::InvalidRequest("this server has no GIFs".into()))?;
             // Someone who can't post here learns nothing, and costs the provider nothing.
             let mut conn = state.pool.acquire().await?;
-            let may_post = crate::authz::can_post(&mut conn, session.user.id, channel).await?;
+            crate::authz::ensure_can_post(&mut conn, session.user.id, channel).await?;
             drop(conn);
-            if !may_post {
-                return Err(AppError::NotFound);
-            }
             let gif = gifs.resolve(&choice.gif_id).await?;
             (content.with_gif(gif), Some((gifs, choice)))
         }

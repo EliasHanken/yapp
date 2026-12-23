@@ -1193,6 +1193,10 @@ pub fn router(state: AppState) -> Router {
             get(crate::direct_calls::http::settings).put(crate::direct_calls::http::set_settings),
         )
         .route(
+            "/v1/channels/{id}/access",
+            get(crate::channel_access::http::get).put(crate::channel_access::http::set),
+        )
+        .route(
             "/v1/channels/{id}/bans",
             get(crate::channel_bans::http::list),
         )

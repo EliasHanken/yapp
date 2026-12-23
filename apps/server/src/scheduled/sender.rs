@@ -180,6 +180,7 @@ async fn post(tx: &mut PgConnection, row: &Row) -> Result<Attempt, AppError> {
 fn refusal(e: &AppError) -> Option<String> {
     match e {
         AppError::NotFound => Some("You can no longer post there.".into()),
+        AppError::LimitedHere(_) => Some("Only some roles may post there now.".into()),
         AppError::Forbidden => Some("You can't send messages to this person now.".into()),
         AppError::InvalidRequest(why) => Some(format!("It couldn't be sent: {why}.")),
         AppError::TimedOut(_) => Some("You were timed out here when it was due.".into()),

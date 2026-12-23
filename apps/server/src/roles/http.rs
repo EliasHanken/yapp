@@ -184,8 +184,14 @@ pub(crate) async fn take_hold(
     if changed.lowered {
         state.access_changed(&changed.people).await;
     } else {
-        // Roles don't change what anyone can read yet (roles slice 7).
-        state.access_grew(&changed.people, &[], as_of);
+        changed.moved.take_hold(state, as_of).await;
+        // Whoever that didn't reach still has to hear that their role changed.
+        let told = |user: &&UserId| changed.moved.tells(**user);
+        let untold: Vec<UserId> = (changed.people.iter())
+            .filter(|u| !told(u))
+            .copied()
+            .collect();
+        state.access_grew(&untold, &[], as_of);
         crate::voice::recheck(state, &changed.people).await;
     }
     if changed.reports {

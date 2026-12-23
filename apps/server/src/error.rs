@@ -29,6 +29,9 @@ pub enum AppError {
     WrongPassword,
     #[error("forbidden")]
     Forbidden,
+    /// They see the channel, and this is only for some roles there (`channel.access.v1`).
+    #[error("only some roles may {} here", .0.words())]
+    LimitedHere(yapp_domain::ChannelUse),
     #[error("invite is invalid, used or expired")]
     InvalidInvite,
     /// One answer for an unknown user, a wrong code and a used one.
@@ -199,7 +202,7 @@ impl AppError {
             AppError::UnsupportedMediaType(_) => ErrorCode::InvalidRequest,
             AppError::RateLimited { .. } => ErrorCode::RateLimited,
             AppError::WrongPassword => ErrorCode::WrongPassword,
-            AppError::Forbidden => ErrorCode::Forbidden,
+            AppError::Forbidden | AppError::LimitedHere(_) => ErrorCode::Forbidden,
             AppError::InvalidInvite => ErrorCode::InvalidInvite,
             AppError::InvalidRecovery => ErrorCode::InvalidRecovery,
             AppError::RecoveryCodesExpired => ErrorCode::RecoveryCodesExpired,
@@ -251,6 +254,7 @@ impl AppError {
             AppError::RateLimited { .. } => StatusCode::TOO_MANY_REQUESTS,
             AppError::WrongPassword
             | AppError::Forbidden
+            | AppError::LimitedHere(_)
             | AppError::YouBlockedThem
             | AppError::TimedOut(_)
             | AppError::VoiceMuted(_)

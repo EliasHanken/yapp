@@ -61,17 +61,13 @@ async fn may_read(
     }
 }
 
-/// Step 4, for writing in a channel: what people need to post, edit, delete or react.
+/// Step 4, for writing in a channel: what people need to post or edit.
 pub(crate) async fn may_post(
     conn: &mut PgConnection,
     bot: &BotPrincipal,
     channel: ChannelId,
 ) -> Result<(), AppError> {
-    if authz::can_post(conn, bot.user.id, channel).await? {
-        Ok(())
-    } else {
-        Err(AppError::NotFound)
-    }
+    authz::ensure_can_post(conn, bot.user.id, channel).await
 }
 
 /// Step 5 for edits and deletes: `message` is in `channel` (`404` if not) and the bot's
@@ -201,7 +197,7 @@ pub async fn delete(
     require(bot, Scope::MessagesWrite)?;
     {
         let mut conn = state.pool.acquire().await?;
-        may_post(&mut conn, bot, channel).await?;
+        may_read(&mut conn, bot, channel).await?;
         own_message(&mut conn, bot, channel, message).await?;
     }
     let tombstone = chat::delete(state, bot.user.id, channel, message).await?;
@@ -219,7 +215,7 @@ pub async fn react(
 ) -> Result<(), AppError> {
     count(state, bot, Use::Write(channel))?;
     require(bot, Scope::ReactionsWrite)?;
-    may_post(&mut *state.pool.acquire().await?, bot, channel).await?;
+    may_read(&mut *state.pool.acquire().await?, bot, channel).await?;
     let emoji = ReactionEmoji::parse(emoji).map_err(|e| AppError::InvalidRequest(e.to_string()))?;
     chat::react(state, bot.user.id, channel, message, emoji, on).await?;
     Ok(())

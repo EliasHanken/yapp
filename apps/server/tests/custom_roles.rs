@@ -627,7 +627,7 @@ async fn someone_losing_a_role_gives_nothing_more_with_it(pool: PgPool) {
 }
 
 #[sqlx::test(migrations = "./migrations")]
-async fn no_role_opens_a_private_channel(pool: PgPool) {
+async fn no_switch_opens_a_private_channel(pool: PgPool) {
     let crew = Crew::new(pool).await;
     let (c, alice, bob, erin) = (&crew.c, &crew.alice, &crew.bob, &crew.erin);
     let den = c.room(&erin.token, c.s.ws_a, "den", "private").await;

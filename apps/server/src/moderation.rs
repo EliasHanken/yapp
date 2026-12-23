@@ -86,6 +86,7 @@ pub(crate) fn action_name(action: AuditAction) -> &'static str {
         AuditAction::SectionRenamed => "section_renamed",
         AuditAction::SectionDeleted => "section_deleted",
         AuditAction::ChannelMoved => "channel_moved",
+        AuditAction::ChannelAccessChanged => "channel_access_changed",
         AuditAction::Unknown => "unknown",
     }
 }
@@ -496,7 +497,8 @@ pub async fn audit_log(
          AND ($8::timestamptz IS NULL OR l.created_at <= $8) \
          AND (l.action NOT IN ('channel_ban_added', 'channel_ban_lifted') \
            OR l.target_user_id IS DISTINCT FROM $9) \
-         AND (($10 AND l.action NOT IN ('voice_moved', 'voice_disconnected', 'channel_moved') \
+         AND (($10 AND l.action NOT IN ('voice_moved', 'voice_disconnected', 'channel_moved', \
+               'channel_access_changed') \
              AND EXISTS (SELECT 1 FROM channels c WHERE c.id = l.channel_id AND ",
         crate::authz::kept_out_predicate!("$9"),
         ") IS NOT TRUE) \
@@ -525,7 +527,7 @@ pub async fn audit_log(
     // text, so it stays hidden. Who was in
     // a voice room is for those who can read it, whatever they manage; a move, for those
     // who can read both. Nobody reads of a channel they're kept out of, nor, then or
-    // later, who kept them out or why.
+    // later, who kept them out or why. Nor of who sees a channel they can't.
     .bind(standing.level().is_at_least(Level::Admin))
     // A section can be one the reader isn't shown, for the channels in it: its entries are
     // for those who manage channels, who see all sections, and a channel's move into one,
