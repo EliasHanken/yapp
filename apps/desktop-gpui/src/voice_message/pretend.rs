@@ -39,6 +39,9 @@ pub(super) enum Pretend {
     /// Speech, and all but the last second of a whole recording is there from the start.
     #[cfg(test)]
     NearlyFull,
+    /// Speech, and encoding it takes longer than saying it.
+    #[cfg(test)]
+    SlowToEncode,
     /// Speakers at a tenth of the speed: what plays on them outlasts a slow machine's test.
     #[cfg(test)]
     Slow,
@@ -258,11 +261,13 @@ impl Pretend {
                 if self.broken_after().is_some_and(|after| done >= after) {
                     return broken.store(true, Ordering::Relaxed);
                 }
-                while done <= start.elapsed() {
+                // One at a time: a slow computer may never catch up.
+                if done <= start.elapsed() {
                     block();
                     done += BLOCK_TIME;
+                } else {
+                    std::thread::sleep(BLOCK_TIME);
                 }
-                std::thread::sleep(BLOCK_TIME);
             }
         };
         (std::thread::Builder::new().name(name.into()))
@@ -294,6 +299,32 @@ fn speech(at: usize) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Where each block takes longer than its 10 ms, there's always one more to catch up on.
+    #[test]
+    fn a_slow_computer_can_still_unplug_and_close_it() {
+        let wait_until = |done: &dyn Fn() -> bool| {
+            let start = Instant::now();
+            while !done() {
+                assert!(start.elapsed() < Duration::from_secs(20), "it goes on");
+                std::thread::sleep(BLOCK_TIME);
+            }
+        };
+        let slow = || std::thread::sleep(BLOCK_TIME * 3 / 2);
+        let unplugged = Pretend::PanickingLater.run("unplugged", slow);
+        let unplugged = unplugged.expect("a thread");
+        wait_until(&|| unplugged.broken.load(Ordering::Relaxed));
+
+        let in_use = Arc::new(());
+        let user = in_use.clone();
+        let closed = Pretend::Speech.run("closed", move || {
+            let _ = &user;
+            slow();
+        });
+        std::thread::sleep(BLOCK_TIME * 5);
+        drop(closed.expect("a thread"));
+        wait_until(&|| Arc::strong_count(&in_use) == 1);
+    }
 
     #[test]
     fn a_typing_error_never_opens_the_real_microphone() {
