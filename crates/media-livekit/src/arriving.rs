@@ -7,7 +7,8 @@
 //! (0.13) tells of each place in the connection and the stream in it once (`rtc_session.rs`,
 //! `dispatched_streams`): a track that takes the place of one just gone, in the same stream,
 //! comes without a word. So [`keep_claimed`] asks anew for sound we want that comes to
-//! nobody.
+//! nobody. That means giving it back first, which must never be the end of it: whatever
+//! happens meanwhile, nobody stays silent whom you didn't mute (`room_tests`).
 
 use std::collections::HashMap;
 use std::sync::{Arc, OnceLock};
@@ -27,6 +28,10 @@ const PATIENCE: Duration = Duration::from_secs(1);
 /// The most times that doubles.
 const DOUBLINGS: u32 = 5;
 
+/// So many looks in a row must find sound that is nobody's, before one is asked for anew:
+/// some always is as a voice comes or goes.
+const FOR_SURE: u32 = 3;
+
 /// Between giving a track back and asking for it anew: long enough for the connection to be
 /// without it, or it would come without a word again.
 const UNTIL_GONE: Duration = Duration::from_secs(1);
@@ -38,73 +43,147 @@ pub(crate) fn silent_until_ours() {
     HELD.get_or_init(OnlyProcessed::new);
 }
 
-/// Asks anew for each sound in `room` that `is_wanted`, comes, and nobody was told of; until
-/// aborted.
-pub(crate) async fn keep_claimed(
-    room: Arc<Room>,
-    is_wanted: impl Fn(&RemoteParticipant, &RemoteTrackPublication) -> bool,
-) {
-    let mut missing = Missing::default();
-    let mut silenced = OnlyProcessed::silenced();
-    loop {
-        tokio::time::sleep(LOOK).await;
-        let before = std::mem::replace(&mut silenced, OnlyProcessed::silenced());
-        let not_here = not_here(&room, &is_wanted);
-        let sids = not_here.iter().map(RemoteTrackPublication::sid).collect();
-        let overdue = missing.look(Instant::now(), sids, silenced > before);
-        if overdue.is_empty() {
-            continue;
-        }
-        tracing::warn!(tracks = ?overdue, "sound comes that we weren't told of: asking anew");
-        let is_overdue = |track: &&RemoteTrackPublication| overdue.contains(&track.sid());
-        for track in not_here.iter().filter(is_overdue) {
-            track.set_subscribed(false);
-        }
-        tokio::time::sleep(UNTIL_GONE).await;
-        // As it is by then: it may have gone, or not be wanted any more.
-        for track in self::not_here(&room, &is_wanted).iter().filter(is_overdue) {
-            track.set_subscribed(true);
-        }
+/// How many frames were kept silent so far, in this process.
+pub(crate) fn silenced() -> u64 {
+    OnlyProcessed::silenced()
+}
+
+/// A sound in the room, as far as the SDK tells.
+pub(crate) trait Sound {
+    fn sid(&self) -> TrackSid;
+    /// It has come: a track is attached. The SDK attaches one that comes late even if it was
+    /// given back meanwhile.
+    fn is_here(&self) -> bool;
+    /// It was asked for last, and not given back.
+    fn is_desired(&self) -> bool;
+    fn is_muted(&self) -> bool;
+    fn set_subscribed(&self, subscribed: bool);
+}
+
+impl Sound for RemoteTrackPublication {
+    fn sid(&self) -> TrackSid {
+        self.sid()
+    }
+
+    fn is_here(&self) -> bool {
+        self.is_subscribed()
+    }
+
+    fn is_desired(&self) -> bool {
+        self.is_desired()
+    }
+
+    fn is_muted(&self) -> bool {
+        self.is_muted()
+    }
+
+    fn set_subscribed(&self, subscribed: bool) {
+        self.set_subscribed(subscribed);
     }
 }
 
-/// The sound in `room` that `is_wanted` and hasn't come, as far as we were told.
-fn not_here(
+/// The sound in `room` that `is_wanted`; `None` while reconnecting, when nothing can be asked
+/// for.
+pub(crate) fn wanted(
     room: &Room,
     is_wanted: impl Fn(&RemoteParticipant, &RemoteTrackPublication) -> bool,
-) -> Vec<RemoteTrackPublication> {
-    // While reconnecting, nothing is.
+) -> Option<Vec<RemoteTrackPublication>> {
     if room.connection_state() != ConnectionState::Connected {
-        return Vec::new();
+        return None;
     }
-    let mut not_here = Vec::new();
-    for person in room.remote_participants().values() {
+    let mut sounds = Vec::new();
+    for person in room.remote_participants().into_values() {
         let tracks = person.track_publications().into_values();
-        not_here.extend(tracks.filter(|track| !track.is_subscribed() && is_wanted(person, track)));
+        sounds.extend(
+            tracks.filter(|track| track.kind() == TrackKind::Audio && is_wanted(&person, track)),
+        );
     }
-    not_here
+    Some(sounds)
 }
 
-/// What hasn't come, since when, and how often it was asked for anew.
-#[derive(Debug, Default)]
-struct Missing(HashMap<TrackSid, (Instant, u32)>);
-
-impl Missing {
-    /// `not_here` hasn't come by `now`; gives back what to ask for anew. At first that's only
-    /// if sound comes that nobody was told of (`unclaimed`): else it isn't sent yet, as
-    /// someone's who is muted. One we gave back is asked for until it comes.
-    fn look(&mut self, now: Instant, not_here: Vec<TrackSid>, unclaimed: bool) -> Vec<TrackSid> {
-        self.0.retain(|sid, _| not_here.contains(sid));
-        let mut overdue = Vec::new();
-        for sid in not_here {
-            let (since, asked) = self.0.entry(sid.clone()).or_insert((now, 0));
-            if (unclaimed || *asked > 0) && now - *since >= PATIENCE * 2_u32.pow(*asked) {
-                *since = now + UNTIL_GONE;
-                *asked = (*asked + 1).min(DOUBLINGS);
-                overdue.push(sid);
-            }
+/// Looks after the `sounds` we want until aborted, so that each is heard: asks anew for one
+/// that comes and that nobody was told of. `silenced` says how much was kept silent so far.
+pub(crate) async fn keep_claimed<S: Sound>(
+    sounds: impl Fn() -> Option<Vec<S>>,
+    silenced: impl Fn() -> u64,
+) {
+    let mut watch = Watch::new(silenced());
+    loop {
+        tokio::time::sleep(LOOK).await;
+        // Nothing is forgotten meanwhile: what was given back is still to be asked for.
+        if let Some(sounds) = sounds() {
+            watch.look(Instant::now(), &sounds, silenced());
         }
-        overdue
+    }
+}
+
+/// Gives back what doesn't come, and asks for it again. Each look goes by how things stand
+/// then, not by what the last one meant to do: so whatever goes wrong in between, a sound we
+/// want is asked for again and again until it's here.
+#[derive(Debug)]
+struct Watch {
+    /// What hasn't come: since when it stands as it does, and how often it was given back.
+    missing: HashMap<TrackSid, (Instant, u32)>,
+    silenced: u64,
+    /// Looks in a row that found more sound kept silent.
+    unclaimed: u32,
+}
+
+impl Watch {
+    fn new(silenced: u64) -> Self {
+        Watch {
+            missing: HashMap::new(),
+            silenced,
+            unclaimed: 0,
+        }
+    }
+
+    fn look(&mut self, now: Instant, sounds: &[impl Sound], silenced: u64) {
+        self.unclaimed = match silenced > self.silenced {
+            true => self.unclaimed + 1,
+            false => 0,
+        };
+        self.silenced = silenced;
+        self.missing
+            .retain(|sid, _| sounds.iter().any(|sound| sound.sid() == *sid));
+        for sound in sounds {
+            self.look_at(sound, now);
+        }
+    }
+
+    fn look_at(&mut self, sound: &impl Sound, now: Instant) {
+        let (desired, here) = (sound.is_desired(), sound.is_here());
+        if desired && here {
+            // Once more if it was given back: that may have reached the server last.
+            if self.missing.remove(&sound.sid()).is_some_and(|m| m.1 > 0) {
+                sound.set_subscribed(true);
+            }
+            return;
+        }
+        let (since, times) = self.missing.entry(sound.sid()).or_insert((now, 0));
+        if desired && sound.is_muted() {
+            // Nothing is sent, so there's nothing to wait for yet.
+            *since = now;
+            return;
+        }
+        let waited = now.saturating_duration_since(*since);
+        let give_back = if desired {
+            // One that was never given back may just be slow, so then only if sound comes
+            // that is nobody's.
+            let is_lost = *times > 0 || self.unclaimed >= FOR_SURE;
+            is_lost && waited >= PATIENCE * 2_u32.pow(*times)
+        } else {
+            // It came after all, but the server has stopped sending it.
+            here
+        };
+        if give_back {
+            tracing::warn!(track = %sound.sid(), "sound that we weren't told of in time: asking anew");
+            sound.set_subscribed(false);
+            (*since, *times) = (now, (*times + 1).min(DOUBLINGS));
+        } else if !desired && waited >= UNTIL_GONE {
+            sound.set_subscribed(true);
+            (*since, *times) = (now, (*times).max(1));
+        }
     }
 }
 
@@ -200,72 +279,4 @@ pub(crate) mod witness {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn sid(n: usize) -> TrackSid {
-        format!("TR_{n}").try_into().unwrap()
-    }
-
-    /// Looks every [`LOOK`] for `long`; gives back when `what` was asked for anew.
-    fn asked_anew(what: &TrackSid, unclaimed: bool, long: Duration) -> Vec<Duration> {
-        let (began, mut missing) = (Instant::now(), Missing::default());
-        let mut asked = Vec::new();
-        let mut at = Duration::ZERO;
-        while at < long {
-            if !missing
-                .look(began + at, vec![what.clone()], unclaimed)
-                .is_empty()
-            {
-                asked.push(at);
-                at += UNTIL_GONE;
-            }
-            at += LOOK;
-        }
-        asked
-    }
-
-    #[test]
-    fn sound_that_comes_to_nobody_is_asked_for_anew_soon_and_then_less_and_less_often() {
-        let asked = asked_anew(&sid(1), true, Duration::from_secs(300));
-        assert_eq!(asked[0], PATIENCE);
-        let gaps: Vec<_> = asked.windows(2).map(|two| two[1] - two[0]).collect();
-        assert!(gaps.is_sorted(), "{gaps:?}");
-        let most = PATIENCE * 2_u32.pow(DOUBLINGS) + UNTIL_GONE + LOOK;
-        assert!(
-            gaps.iter().all(|gap| *gap <= most),
-            "and never gives up: {gaps:?}"
-        );
-        assert!(asked.len() < 15, "{asked:?}");
-    }
-
-    #[test]
-    fn one_that_isnt_sent_yet_is_waited_for() {
-        assert!(asked_anew(&sid(1), false, Duration::from_secs(300)).is_empty());
-    }
-
-    /// Giving a track back and asking for it are two messages, and the second may get lost or
-    /// come first: then no sound comes at all.
-    #[test]
-    fn one_that_was_asked_for_anew_is_asked_for_until_it_comes() {
-        let (now, mut missing) = (Instant::now(), Missing::default());
-        assert!(missing.look(now, vec![sid(1)], true).is_empty());
-        let mut at = now + PATIENCE;
-        assert_eq!(missing.look(at, vec![sid(1)], true), [sid(1)]);
-        at += UNTIL_GONE + PATIENCE * 2;
-        assert_eq!(missing.look(at, vec![sid(1)], false), [sid(1)]);
-        at += UNTIL_GONE + PATIENCE * 4;
-        assert!(missing.look(at, vec![], false).is_empty(), "it came");
-        at += PATIENCE * 64;
-        assert!(missing.look(at, vec![sid(1)], false).is_empty(), "as new");
-    }
-
-    #[test]
-    fn one_that_came_is_forgotten() {
-        let (now, mut missing) = (Instant::now(), Missing::default());
-        assert!(missing.look(now, vec![sid(1)], true).is_empty());
-        assert!(missing.look(now + PATIENCE, vec![sid(2)], true).is_empty());
-        let again = missing.look(now + PATIENCE * 2, vec![sid(1), sid(2)], true);
-        assert_eq!(again, [sid(2)], "the first is new again");
-    }
-}
+mod room_tests;
