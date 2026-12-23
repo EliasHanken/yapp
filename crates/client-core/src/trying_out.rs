@@ -59,7 +59,7 @@ impl TryingOut {
 }
 
 /// What someone hears who tries to do something meanwhile.
-pub(crate) const REFUSAL: &str = "You're trying out a role, so nothing you press does anything";
+pub const REFUSAL: &str = "You're trying out a role, so nothing you press does anything";
 
 pub(crate) fn refusal() -> ClientError {
     ClientError::Refused(REFUSAL.into())

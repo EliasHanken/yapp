@@ -6,6 +6,7 @@
 use gpui::{AnyElement, Context, StatefulInteractiveElement as _, Window};
 use yapp_domain::{ChannelId, Standing, WorkspaceId};
 
+use crate::composer::ComposeTarget;
 use crate::peace::banner;
 use crate::shell::{Modal, Shell};
 use crate::ui::button;
@@ -60,6 +61,8 @@ impl Shell {
             return;
         };
         self.client.stop_trying_out();
+        self.drop_problem_in(ComposeTarget::Channel);
+        self.drop_problem_in(ComposeTarget::Thread);
         self.reload_workspaces();
         if let Some(channel) = tried.channel
             && self.channel != Some(channel)
@@ -273,6 +276,32 @@ mod tests {
         assert_eq!(opened.shows(), (Some(private), true, false));
         let back = opened.shell.read_with(opened.cx, |s, _| s.settings_panel());
         assert_eq!(back, settings, "the same, with what wasn't saved");
+    }
+
+    /// Enter says why nothing was sent, and that goes when it's over.
+    #[gpui::test]
+    fn what_you_write_meanwhile_stays_unsent(cx: &mut TestAppContext) {
+        let mut opened = opened(cx);
+        opened.try_a_helper();
+        opened.cx.simulate_input("half a thought");
+        opened.cx.simulate_keystrokes("enter");
+        opened.cx.run_until_parked();
+        let now = |opened: &mut Opened<'_>| {
+            opened.shell.read_with(opened.cx, |s, cx| {
+                let notice = s.composer_notice.as_ref();
+                let line = notice.and_then(|n| n.line(std::time::Instant::now()));
+                (s.composer.draft_text(cx), line)
+            })
+        };
+        let (draft, line) = now(&mut opened);
+        assert_eq!(draft, "half a thought");
+        assert!(line.is_some_and(|l| l.contains("trying out a role")));
+        let shell = opened.shell.clone();
+        opened.cx.update(|window, cx| {
+            shell.update(cx, |s, cx| s.stop_trying_out(window, cx));
+        });
+        opened.cx.run_until_parked();
+        assert_eq!(now(&mut opened).1, None);
     }
 
     /// From Settings opened during it, with their own unsaved changes.
