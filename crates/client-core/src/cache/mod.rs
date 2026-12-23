@@ -27,7 +27,7 @@ use std::ops::RangeInclusive;
 use std::path::Path;
 use std::sync::Arc;
 
-use rusqlite::{Connection, OptionalExtension, Transaction, params};
+use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 use time::OffsetDateTime;
 use yapp_domain::{
     AttachmentId, ChannelId, ChannelKind, ChannelMedium, ClientMessageId, MessageBody, MessageId,
@@ -993,8 +993,11 @@ impl Cache {
     /// Open (creating if needed, with user-only permissions) the cache at `path`.
     pub fn open(path: &Path) -> Result<Cache> {
         create_private_file(path)?;
-        let conn = Connection::open(path)?;
+        let mut conn = Connection::open(path)?;
         conn.busy_timeout(std::time::Duration::from_secs(5))?;
+        // Ask to write from the start: a transaction that reads first and then writes is
+        // refused at once, without waiting, if another program is writing by then.
+        conn.set_transaction_behavior(TransactionBehavior::Immediate);
         conn.pragma_update(None, "journal_mode", "WAL")?;
         conn.pragma_update(None, "synchronous", "NORMAL")?;
         conn.pragma_update(None, "foreign_keys", "ON")?;

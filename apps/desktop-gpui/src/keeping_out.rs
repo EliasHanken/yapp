@@ -33,7 +33,7 @@ const FOR: [(Option<u32>, &str); 4] = [
     (Some(60), "1 hour"),
     (Some(24 * 60), "1 day"),
     (Some(7 * 24 * 60), "1 week"),
-    (None, "Until I let them in"),
+    (None, "No end"),
 ];
 
 /// When it ends, as you'd read it now: "today 17:00".

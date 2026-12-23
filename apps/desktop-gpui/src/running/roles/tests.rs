@@ -1,7 +1,7 @@
 //! The Roles page as assistive technology and the keyboard get it: the list, a role with
 //! its cards, its preview and who has it, and that it offers nothing the server refuses.
 
-use gpui::{Entity, TestAppContext, VisualTestContext};
+use gpui::{AppContext as _, Entity, TestAppContext, VisualTestContext};
 use yapp_client_core::{ClientHandle, role_rules};
 use yapp_domain::{Level, Role, RoleIcon, RoleId, Standing, Switch, Switches, UserId, WorkspaceId};
 use yapp_protocol::http::MemberDto;
@@ -174,6 +174,50 @@ fn turning_a_switch_changes_the_preview_and_brings_the_save_bar(cx: &mut TestApp
     page.update(|p, cx| p.undo(cx));
     assert!(!bar(&mut page));
     assert!(!says(&page.tree()).contains("Move people"));
+}
+
+#[gpui::test]
+fn what_isnt_saved_is_still_there_when_the_page_opens_again(cx: &mut TestAppContext) {
+    let page = shown(cx, admin());
+    let helper = page.helper;
+    let (rt, client, workspace, roles, people) = page.page.read_with(page.cx, |p, _| {
+        let (rt, client) = (p.rt.clone(), p.client.clone());
+        (
+            rt,
+            client,
+            p.workspace,
+            p.roles().to_vec(),
+            p.people().to_vec(),
+        )
+    });
+    // The page is made anew each time it opens.
+    let open_in = |workspace, cx: &mut VisualTestContext| {
+        let (rt, client, theme) = (rt.clone(), client.clone(), Theme::load(false));
+        let (roles, people) = (roles.clone(), people.clone());
+        let page = cx.new(|cx| RolesPage::new(rt, client, theme, workspace, admin(), cx));
+        page.update(cx, |p, cx| {
+            p.arrived(roles, people, cx);
+            p.open_a_role(Open::Role(helper), cx);
+        });
+        page
+    };
+    let left = |page: &Entity<RolesPage>, cx: &VisualTestContext| {
+        page.read_with(cx, |p, _| p.drafts.contains_key(&helper))
+    };
+    let first = open_in(workspace, page.cx);
+    first.update(page.cx, |p, cx| p.flip(Switch::MovePeople, cx));
+    drop(first);
+    page.cx.run_until_parked();
+
+    let elsewhere = open_in(WorkspaceId::new(), page.cx);
+    assert!(!left(&elsewhere, page.cx), "another workspace's roles");
+    let again = open_in(workspace, page.cx);
+    assert!(left(&again, page.cx));
+    again.update(page.cx, |p, cx| p.undo(cx));
+    drop(again);
+    page.cx.run_until_parked();
+    let last = open_in(workspace, page.cx);
+    assert!(!left(&last, page.cx), "undone is undone");
 }
 
 #[gpui::test]
