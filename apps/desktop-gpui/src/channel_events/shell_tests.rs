@@ -609,7 +609,11 @@ fn one_in_a_voice_channel_you_cant_see_offers_no_way_in(cx: &mut TestAppContext)
     let mut f = acme(cx, true);
     f.lounge = ChannelId::new();
     f.gathers(5);
-    assert!(a11y_tree::tree(f.o.cx).buttons_in("Join").is_empty());
+    assert!(f.has("Button", "Going, Games"), "its card is there");
+    let tree = a11y_tree::tree(f.o.cx);
+    let mut buttons = tree.with_role("Button").into_iter();
+    let joins = |label: &str| label.starts_with("Join ") && label.ends_with(", Games");
+    assert!(!buttons.any(|b| b.label.as_deref().is_some_and(joins)));
 }
 
 #[gpui::test]

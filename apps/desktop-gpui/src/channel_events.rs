@@ -33,7 +33,7 @@ use gpui::{
 use time::OffsetDateTime;
 use yapp_client_core::cache::{ChannelSummary, MessageView, WorkspaceView};
 use yapp_client_core::{ClientError, ConnectionState};
-use yapp_domain::{ChannelId, ChannelKind, ChannelMedium, MessageId, Power, RemindBefore};
+use yapp_domain::{ChannelKind, ChannelMedium, MessageId, Power, RemindBefore};
 use yapp_protocol::channel_events::EventDto;
 
 use self::card::{Act, Around, CARD_WIDTH, OnAct};
