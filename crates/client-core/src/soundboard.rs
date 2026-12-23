@@ -148,6 +148,12 @@ pub(crate) fn follow(sh: &Arc<Shared>, room: Option<ChannelId>) {
     }
 }
 
+/// Your call is about to end: the sound that plays ends before it. What is known stays, as
+/// the next call may be in the same workspace: see [`follow`].
+pub(crate) fn stop(sh: &Shared) {
+    sh.soundboard.lock().stop();
+}
+
 /// `workspace`'s sounds changed.
 pub(crate) fn changed(sh: &Arc<Shared>, workspace: WorkspaceId) {
     let _ = sh.events.send(ClientEvent::SoundsChanged {
@@ -220,7 +226,7 @@ async fn fetched(sh: &Shared, sound: SoundId, round: u64) -> Result<Arc<[u8]>> {
 
 /// `by` played `sound` in `room`: play it, if that's your call and you want to hear it.
 pub(crate) fn played(sh: &Arc<Shared>, room: ChannelId, by: UserId, sound: SoundId) {
-    let came = tokio::time::Instant::now();
+    let latest = tokio::time::Instant::now() + LATE;
     let prefs = chosen(sh);
     let stop = StopSound::default();
     let round = {
@@ -240,11 +246,13 @@ pub(crate) fn played(sh: &Arc<Shared>, room: ChannelId, by: UserId, sound: Sound
     };
     let sh = sh.clone();
     tokio::spawn(async move {
-        let file = tokio::time::timeout_at(came + LATE, fetched(&sh, sound, round)).await;
+        let file = tokio::time::timeout_at(latest, fetched(&sh, sound, round)).await;
         match file {
             Ok(Ok(file)) if !stop.is_stopped() => {
                 let volume = prefs.gain();
-                sh.calls.play_sound(SoundToPlay { file, volume, stop });
+                let sound = SoundToPlay { file, volume, stop };
+                // The call may be connecting, and get to it only then.
+                sh.calls.play_sound(sound, latest);
             }
             Ok(Ok(_)) => {}
             Ok(Err(e)) => tracing::debug!(error = %e, "fetching a sound that was played failed"),

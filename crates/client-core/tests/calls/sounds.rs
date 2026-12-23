@@ -81,7 +81,7 @@ struct Party {
     lounge: ChannelId,
     board: Board,
     horn: SoundDto,
-    _env: Env,
+    env: Env,
 }
 
 impl Party {
@@ -104,7 +104,7 @@ impl Party {
             alice,
             bob,
             board,
-            _env: env,
+            env,
         };
         party.join().await;
         party.bob.join_voice(party.lounge).await.unwrap();
@@ -149,8 +149,23 @@ impl Party {
         assert_eq!(self.given().len(), before, "{why}");
     }
 
+    /// Whether a sound of alice's call `i` still went on when it was hung up.
+    async fn hung_up_sounding(&self, i: usize) -> bool {
+        let hung_up = || async { self.engine.calls.lock().unwrap()[i].hung_up };
+        assert!(eventually(T, hung_up).await);
+        self.engine.calls.lock().unwrap()[i].left_sounding
+    }
+
     fn change(&self, change: impl FnOnce(&mut SoundboardPrefs)) {
         self.alice.change_soundboard_prefs(change).unwrap();
+    }
+}
+
+/// An engine in whose calls nobody else is heard.
+fn alone() -> FakeEngine {
+    FakeEngine {
+        alone: AtomicBool::new(true),
+        ..FakeEngine::default()
     }
 }
 
@@ -246,11 +261,7 @@ async fn what_you_dont_want_to_hear_stops_and_the_next_doesnt_start(pool: PgPool
 
 #[sqlx::test(migrations = "../../apps/server/migrations")]
 async fn alone_the_app_is_handed_the_sound_to_play_itself(pool: PgPool) {
-    let engine = FakeEngine {
-        alone: AtomicBool::new(true),
-        ..FakeEngine::default()
-    };
-    let p = Party::new(pool, engine).await;
+    let p = Party::new(pool, alone()).await;
     let mut events = p.alice.events();
     let given = p.hears_the_horn().await;
     let handed = async {
@@ -264,6 +275,58 @@ async fn alone_the_app_is_handed_the_sound_to_play_itself(pool: PgPool) {
     assert_eq!(handed, given);
     p.alice.leave_voice().await.unwrap();
     assert!(stops(&handed).await, "the same one: it ends with the call");
+}
+
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn a_sound_ends_before_its_call_is_hung_up(pool: PgPool) {
+    let p = Party::new(pool, alone()).await;
+
+    p.hears_the_horn().await;
+    let den = voice_channel_called(&p.env, &p.alice, "den").await;
+    p.alice.join_voice(den).await.unwrap();
+    assert!(!p.hung_up_sounding(0).await, "another room");
+
+    p.join().await;
+    p.hears_the_horn().await;
+    p.alice.leave_voice().await.unwrap();
+    let last = p.engine.placed() - 1;
+    assert!(!p.hung_up_sounding(last).await, "no room");
+}
+
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn a_sound_still_read_as_you_leave_isnt_handed_to_the_app(pool: PgPool) {
+    let p = Party::new(pool, alone()).await;
+    // Hanging up takes its time, and reading is over before that is.
+    p.engine.slow_sounds.store(true, Ordering::SeqCst);
+    p.engine.hang_up_forever.store(true, Ordering::SeqCst);
+    p.hears_the_horn().await;
+    let mut events = p.alice.events();
+    p.alice.leave_voice().await.unwrap();
+    p.hung_up_sounding(0).await;
+    tokio::time::sleep(QUIET).await;
+    let handed = std::iter::from_fn(|| events.try_recv().ok())
+        .any(|event| matches!(event, ClientEvent::PlaySound(_)));
+    assert!(!handed, "read too late for the speakers");
+}
+
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn a_sound_the_call_gets_to_over_a_second_later_isnt_played(pool: PgPool) {
+    let p = Party::new(pool, FakeEngine::default()).await;
+    p.alice.leave_voice().await.unwrap();
+    assert!(state_becomes(&p.alice, CallState::Idle).await);
+    let (calls, attempts) = (p.engine.placed(), p.engine.attempts());
+    p.engine.hold.store(true, Ordering::SeqCst);
+    p.alice.join_voice(p.lounge).await.unwrap();
+    assert!(eventually(T, || async { p.engine.attempts() > attempts }).await);
+
+    p.bob_plays(&p.horn).await;
+    tokio::time::sleep(QUIET * 2 + Duration::from_secs(1)).await;
+    p.engine.release();
+    assert!(eventually(T, || async { p.engine.placed() > calls }).await);
+    assert!(state_becomes(&p.alice, CallState::Connected).await);
+    tokio::time::sleep(QUIET).await;
+    assert_eq!(p.given().len(), 0, "too late");
+    p.hears_the_horn().await;
 }
 
 #[sqlx::test(migrations = "../../apps/server/migrations")]

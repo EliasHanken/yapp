@@ -164,7 +164,9 @@ impl CallSounds {
 
     /// Take out sound `number`, if it's still the one in the slot.
     fn take_out(&self, number: u64) {
-        if *played() == number {
+        // Held by name: in the condition itself it would be let go of before the block.
+        let played = played();
+        if *played == number {
             self.slot.clear();
         }
     }

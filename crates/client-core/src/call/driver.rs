@@ -534,7 +534,7 @@ impl Driver {
                     live.call.bring_microphone_back();
                 }
             }
-            CallCommand::PlaySound(sound) => self.play_sound(sound),
+            CallCommand::PlaySound(sound, latest) => self.play_sound(sound, latest),
             CallCommand::CameraOn(ask, reply) => self.start_camera(ask, reply),
             CallCommand::CameraOff(reply) => {
                 self.stop_camera(CameraStop::You);
@@ -544,10 +544,14 @@ impl Driver {
     }
 
     /// Whether it's still wanted is looked at right after ([`crate::soundboard::follow`]).
-    fn play_sound(&self, sound: SoundToPlay) {
+    fn play_sound(&self, sound: SoundToPlay, latest: Instant) {
         let Some(live) = &self.live else {
             return;
         };
+        // It waited here while the call connected, or was for the room before.
+        if sound.stop.is_stopped() || Instant::now() > latest {
+            return;
+        }
         let playing = live.call.play_sound(sound.clone());
         let events = self.sh.events.clone();
         tokio::spawn(async move {
@@ -919,6 +923,9 @@ fn switch_failed(sh: &Shared, kind: DeviceKind, why: Option<String>) {
 
 /// Hang `live` up; a share in it stops for `why`.
 async fn hang_up(sh: &Arc<Shared>, live: Option<Live>, why: ShareStop) {
+    // First: one on the speakers isn't the call's to end, and one still being read would
+    // be sent there once the call is over.
+    crate::soundboard::stop(sh);
     if let Some(mut live) = live {
         camera::leave(sh, &mut live, &why);
         let shared = match live.share {

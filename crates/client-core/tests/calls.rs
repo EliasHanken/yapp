@@ -100,6 +100,8 @@ struct Placed {
     /// Each switch asked for, whether it worked or not.
     switches: Vec<(DeviceKind, Option<String>)>,
     hung_up: bool,
+    /// A sound of its own wasn't stopped when it was hung up.
+    left_sounding: bool,
     /// Times it was asked to bring the microphone back.
     brought_back: u32,
     /// The soundboard's sounds it was given.
@@ -138,6 +140,8 @@ struct FakeEngine {
     switches_finish: Arc<Notify>,
     /// While set, nobody else is heard in calls.
     alone: AtomicBool,
+    /// While set, a sound is still being read when its call is hung up.
+    slow_sounds: Arc<AtomicBool>,
     /// What calls measure; see [`Stats`].
     stats: Arc<Stats>,
 }
@@ -224,6 +228,7 @@ impl CallEngine for FakeEngine {
                 devices: vec![ids_of(&devices)],
                 switches: Vec::new(),
                 hung_up: false,
+                left_sounding: false,
                 brought_back: 0,
                 sounds: Vec::new(),
                 volumes: Vec::new(),
@@ -237,6 +242,7 @@ impl CallEngine for FakeEngine {
                 slow_switches: self.slow_switches.clone(),
                 switches_finish: self.switches_finish.clone(),
                 alone: self.alone.load(Ordering::SeqCst),
+                slow_sounds: self.slow_sounds.clone(),
                 stats: self.stats.clone(),
             });
             Ok(Connected {
@@ -256,6 +262,7 @@ struct FakeCall {
     slow_switches: Arc<AtomicBool>,
     switches_finish: Arc<Notify>,
     alone: bool,
+    slow_sounds: Arc<AtomicBool>,
     stats: Arc<Stats>,
 }
 
@@ -307,7 +314,14 @@ impl Call for FakeCall {
             true => SoundRoute::Speakers,
             false => SoundRoute::Call,
         };
-        Box::pin(async move { Ok(route) })
+        let slow = self.slow_sounds.load(Ordering::SeqCst);
+        let (calls, index) = (self.calls.clone(), self.index);
+        Box::pin(async move {
+            while slow && !calls.lock().unwrap()[index].hung_up {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+            Ok(route)
+        })
     }
 
     fn bring_microphone_back(&self) {
@@ -330,7 +344,11 @@ impl Call for FakeCall {
     }
 
     fn hang_up(self: Box<Self>) -> BoxFuture<'static, ()> {
-        self.calls.lock().unwrap()[self.index].hung_up = true;
+        let mut calls = self.calls.lock().unwrap();
+        let placed = &mut calls[self.index];
+        placed.hung_up = true;
+        placed.left_sounding = placed.sounds.iter().any(|s| !s.stop.is_stopped());
+        drop(calls);
         let forever = self.hang_up_forever.load(Ordering::SeqCst);
         Box::pin(async move {
             if forever {

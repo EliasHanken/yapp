@@ -14,6 +14,9 @@ use crate::noise::resample::Resampler;
 /// How loud each ends up, in dBFS: 6 dB under everyone's voice (`crate::even`), measured
 /// the same way.
 const TARGET: f32 = -28.0;
+/// The most its loudest 50 ms may be over [`TARGET`], in dB: a burst in a sound that's
+/// quieter otherwise stays under the voices too.
+const BURST: f32 = 3.0;
 /// The highest peak one may have, in dBFS. A sound that's mostly peak, such as a clap,
 /// stays quieter instead.
 const HIGHEST: f32 = -10.0;
@@ -89,25 +92,36 @@ impl EvenSound {
     }
 }
 
-/// How loud `sound` is where it's loud, as power (full scale is 1).
-pub(super) fn loudness(sound: &[f32]) -> f32 {
-    let power = |block: &[f32]| block.iter().map(|s| s * s).sum::<f32>() / block.len() as f32;
-    let blocks: Vec<f32> = sound.chunks(BLOCK).map(power).collect();
-    let loudest = blocks.iter().copied().fold(0.0, f32::max);
-    let counts = blocks
-        .iter()
-        .filter(|p| **p >= loudest * from_db(-COUNTS).powi(2));
-    let (sum, count) = counts.fold((0.0, 0), |(sum, n), p| (sum + p, n + 1));
-    if count == 0 { 0.0 } else { sum / count as f32 }
+/// How loud a sound is, as power (full scale is 1).
+pub(super) struct Loudness {
+    /// Where it's loud, taken together.
+    pub(super) usual: f32,
+    /// In its loudest block.
+    pub(super) loudest: f32,
+}
+
+impl Loudness {
+    pub(super) fn of(sound: &[f32]) -> Loudness {
+        let power = |block: &[f32]| block.iter().map(|s| s * s).sum::<f32>() / block.len() as f32;
+        let blocks: Vec<f32> = sound.chunks(BLOCK).map(power).collect();
+        let loudest = blocks.iter().copied().fold(0.0, f32::max);
+        let counts = blocks
+            .iter()
+            .filter(|p| **p >= loudest * from_db(-COUNTS).powi(2));
+        let (sum, count) = counts.fold((0.0, 0), |(sum, n), p| (sum + p, n + 1));
+        let usual = if count == 0 { 0.0 } else { sum / count as f32 };
+        Loudness { usual, loudest }
+    }
 }
 
 fn even_out(sound: &mut [f32]) {
-    let loud = loudness(sound).sqrt();
+    let loud = Loudness::of(sound);
     let peak = sound.iter().fold(0.0f32, |peak, s| peak.max(s.abs()));
-    if loud <= 0.0 {
+    if loud.usual <= 0.0 {
         return;
     }
-    let gain = (from_db(TARGET) / loud)
+    let gain = (from_db(TARGET) / loud.usual.sqrt())
+        .min(from_db(TARGET + BURST) / loud.loudest.sqrt())
         .min(from_db(HIGHEST) / peak)
         .min(from_db(MOST_UP));
     for sample in sound {

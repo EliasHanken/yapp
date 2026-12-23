@@ -527,7 +527,8 @@ pub(crate) enum CallCommand {
     CameraOn(CameraAsk, oneshot::Sender<Result<(), CameraError>>),
     CameraOff(oneshot::Sender<()>),
     BringMicrophoneBack,
-    PlaySound(SoundToPlay),
+    /// Play it, if that's no later than this.
+    PlaySound(SoundToPlay, tokio::time::Instant),
 }
 
 #[derive(Debug, Default)]
@@ -696,9 +697,9 @@ impl Calls {
         rx
     }
 
-    /// Have the call that is up play `sound`; without one, nothing plays.
-    pub(crate) fn play_sound(&self, sound: SoundToPlay) {
-        self.command(CallCommand::PlaySound(sound));
+    /// Have the call that is up play `sound`, by `latest`; without one, nothing plays.
+    pub(crate) fn play_sound(&self, sound: SoundToPlay, latest: tokio::time::Instant) {
+        self.command(CallCommand::PlaySound(sound, latest));
     }
 
     /// Hand `command` to the driver; false without one.

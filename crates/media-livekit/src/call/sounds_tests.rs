@@ -1,6 +1,7 @@
 //! A soundboard's sound plays in the call once someone is heard there, not before.
 //! Against a real LiveKit; skipped unless one is running (tests/calls.rs's header says how).
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use livekit::webrtc::native::playout_source::PlayoutSource;

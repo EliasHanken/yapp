@@ -7,7 +7,7 @@ use livekit::webrtc::native::opus::OpusEncoder;
 use livekit::webrtc::native::playout_source::PlayoutMix;
 use yapp_ogg_opus::Writer;
 
-use super::even::loudness;
+use super::even::Loudness;
 use super::*;
 
 const RATE: usize = 48_000;
@@ -50,7 +50,7 @@ fn db(power: f32) -> f32 {
 }
 
 fn loud(sound: &EvenSound) -> f32 {
-    db(loudness(sound.samples()))
+    db(Loudness::of(sound.samples()).usual)
 }
 
 fn peak(sound: &EvenSound) -> f32 {
@@ -73,6 +73,17 @@ fn a_file_made_as_loud_as_can_be_plays_no_louder_than_a_whisper() {
         let loud = loud(sound);
         assert!((loud - -28.0).abs() < 1.0, "{what}: {loud} dBFS");
         assert!(peak(sound) < -9.9, "{what}");
+    }
+}
+
+#[test]
+fn a_burst_in_a_quieter_sound_stays_under_the_voices_too() {
+    for burst in [0.05, 0.1] {
+        let mut sound = tone(burst, 0.5);
+        // 9 dB less: just loud enough to count, so nearly all of what is measured.
+        sound.extend(tone(4.0, 0.5 * 10.0f32.powf(-9.0 / 20.0)));
+        let loudest = db(Loudness::of(even(&sound).samples()).loudest);
+        assert!((loudest - -25.0).abs() < 0.5, "{burst} s: {loudest} dBFS");
     }
 }
 
@@ -163,6 +174,21 @@ fn to_play(volume: f32) -> SoundToPlay {
     }
 }
 
+/// Says, as it's taken out, whether the count of what was played was held meanwhile.
+struct TakenOut(Arc<Mutex<Option<bool>>>);
+
+impl PlayoutSource for TakenOut {
+    fn fill(&mut self, _: &mut [i16]) -> bool {
+        true
+    }
+}
+
+impl Drop for TakenOut {
+    fn drop(&mut self) {
+        *self.0.lock().unwrap() = Some(PLAYED.try_lock().is_err());
+    }
+}
+
 fn sounds(mix: &PlayoutMix) -> bool {
     (0..5).any(|_| mix.mix(1).iter().any(|s| *s != 0))
 }
@@ -209,6 +235,13 @@ async fn a_calls_sound_is_in_its_mix_until_it_ends_is_stopped_or_the_call_is_ove
         ..to_play(1.0)
     };
     assert!(call.clone().play(bad).await.is_err());
+
+    // Nobody's next sound can come between looking whose is in the slot and clearing it.
+    let held = Arc::new(Mutex::new(None));
+    assert!(slot.set(Box::new(TakenOut(held.clone()))));
+    let last = *played();
+    call.take_out(last);
+    assert_eq!(*held.lock().unwrap(), Some(true));
 
     // The next call's sound isn't the last one's to end.
     let next = CallSounds::with(slot);

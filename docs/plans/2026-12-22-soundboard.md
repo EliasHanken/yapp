@@ -127,7 +127,11 @@ routes):
   engine (`crates/media-livekit/src/soundboard/`) decides how.
 - Every sound is measured where it's loud, as voices are, and brought to -28 dBFS: 6 dB under
   what voices are evened to. One that's mostly peak, such as a clap, stops at a peak of
-  -10 dBFS and is quieter. Your volume only goes down from there.
+  -10 dBFS and is quieter, and so is one with a short burst in something quieter: its loudest
+  50 ms stay 3 dB under the voices. Frequencies aren't weighed, so a shrill sound seems louder
+  at the same number. Your volume only goes down from there.
+- "Over a second late" goes for all of it until the call is given the sound: fetching it, and
+  waiting for a call that is still connecting.
 - It goes into the call's mix through a source of our own there (`PlayoutSourceSlot`,
   `third_party/README.md`).
 - **Alone in a room the mixer doesn't run,** as libwebrtc plays out only while it receives a
