@@ -160,15 +160,6 @@ impl UnderWay {
     }
 }
 
-/// Work for the server, stopped when this is dropped, as signing out does.
-struct Job(tokio::task::AbortHandle);
-
-impl Drop for Job {
-    fn drop(&mut self) {
-        self.0.abort();
-    }
-}
-
 impl VoiceMessages {
     pub(crate) fn new(client: &ClientHandle, main_button: FocusHandle) -> VoiceMessages {
         VoiceMessages {
