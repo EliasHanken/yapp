@@ -24,7 +24,7 @@ async fn a_new_workspace_and_channel_show_up_at_once_here_and_live_elsewhere(poo
     let mine = alice.workspaces().unwrap();
     let new = mine.iter().find(|w| w.id == ws).unwrap();
     assert_eq!(
-        (new.role, new.channels[0].name.as_str()),
+        (new.standing.role(), new.channels[0].name.as_str()),
         (Role::Owner, "general")
     );
 
@@ -109,7 +109,7 @@ async fn the_owner_promotes_a_member_who_then_sees_the_new_role(pool: PgPool) {
         bob.workspaces()
             .unwrap()
             .iter()
-            .any(|w| w.id == ws && w.role == Role::Admin)
+            .any(|w| w.id == ws && w.standing.role() == Role::Admin)
     };
     assert!(
         eventually(Duration::from_secs(5), bob_role).await,

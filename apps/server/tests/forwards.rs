@@ -14,7 +14,7 @@ use support::{Ctx, error_code};
 use yapp_domain::{ChannelId, ClientMessageId, MessageId, UserId};
 use yapp_protocol::forward::ForwardedDto;
 use yapp_protocol::http::{AttachmentDto, HistoryResponse, MessageDto, OpenDirectResponse};
-use yapp_server::testing::add_member;
+use yapp_server::testing::{add_member, insert_channel};
 
 /// A valid 1×1 PNG.
 const PNG: &[u8] = &[
@@ -182,6 +182,25 @@ async fn a_forward_reveals_nothing_a_reader_of_the_target_could_not_see(pool: Pg
     // From a conversation: never named, as it has no name.
     let copy = created(c.forward(&alice, &copy, with_bob).await).await;
     assert_eq!(copy.forwarded, Some(ForwardedDto { from: None }));
+}
+
+/// Someone kept out of a channel knows of it (they're told where), so one of them doesn't
+/// take its name off everyone's forwards.
+#[sqlx::test(migrations = "./migrations")]
+async fn a_forward_is_named_though_someone_is_kept_out_of_where_it_came_from(pool: PgPool) {
+    let c = Ctx::new(pool).await;
+    let alice = c.login("alice").await;
+    let random = insert_channel(&c.pool, c.s.ws_a, "random", "public").await;
+    let news = c.say(&alice, c.s.a_general, json!({"body": "news"})).await;
+    sqlx::query("INSERT INTO channel_bans (channel_id, user_id) VALUES ($1, $2)")
+        .bind(c.s.a_general.as_uuid())
+        .bind(c.s.bob.as_uuid())
+        .execute(&c.pool)
+        .await
+        .unwrap();
+    let copy = created(c.forward(&alice, &news, random).await).await;
+    let from = Some("general".into());
+    assert_eq!(copy.forwarded, Some(ForwardedDto { from }));
 }
 
 #[sqlx::test(migrations = "./migrations")]

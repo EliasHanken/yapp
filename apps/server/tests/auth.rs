@@ -305,7 +305,7 @@ async fn a_login_verified_against_a_since_changed_password_gets_no_session(pool:
         .await
         .unwrap();
     let new = NewPassword::parse("a brand new password").unwrap();
-    change_password(&pool, s.alice, keep.id, "correct horse", &new)
+    change_password(&pool, s.alice, keep.id, &[], "correct horse", &new)
         .await
         .unwrap();
     let key = yapp_server::two_factor::Key::random().unwrap();
@@ -428,7 +428,7 @@ async fn signing_out_a_device_or_changing_the_password_ends_that_networks_trust(
     assert!(trusted("phone-net").await);
 
     let new = NewPassword::parse("a brand new password").unwrap();
-    change_password(&pool, s.alice, desk.id, "correct horse", &new)
+    change_password(&pool, s.alice, desk.id, &[], "correct horse", &new)
         .await
         .unwrap();
     assert!(

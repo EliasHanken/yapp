@@ -1,0 +1,115 @@
+//! A switch in a row: what it is on the left, and whether it's on at the right. For things
+//! that are on or off for others, such as what a role may do; a choice of your own in
+//! Settings is a check row ([`crate::ui::check_box`]).
+
+use gpui::{
+    Div, ElementId, InteractiveElement as _, IntoElement, ParentElement as _, Role, SharedString,
+    Stateful, StatefulInteractiveElement as _, Styled as _, Toggled, div,
+    prelude::FluentBuilder as _, px,
+};
+
+use crate::theme::Theme;
+use crate::ui::focus::reachable;
+
+/// The row: `lead` (an icon) before `name`, `detail` in small under it. One that isn't
+/// `enabled` can't be reached with the keyboard, and shows how it stands.
+pub fn switch_row(
+    id: impl Into<ElementId>,
+    lead: impl IntoElement,
+    name: impl Into<SharedString>,
+    detail: Option<SharedString>,
+    on: bool,
+    enabled: bool,
+    t: &Theme,
+) -> Stateful<Div> {
+    let c = t.colors;
+    let name = name.into();
+    let said = match &detail {
+        Some(detail) => SharedString::from(format!("{name}. {detail}")),
+        None => name.clone(),
+    };
+    div()
+        .id(id)
+        .role(Role::Switch)
+        .aria_label(said)
+        .aria_toggled(if on { Toggled::True } else { Toggled::False })
+        .when(enabled, |d| {
+            reachable(d)
+                .cursor_pointer()
+                .hover(|s| s.bg(c.hover))
+                .focus_visible(|s| s.bg(c.hover))
+        })
+        .when(!enabled, |d| d.opacity(0.6))
+        .flex()
+        .items_center()
+        .gap(Theme::space(3))
+        .px(Theme::space(2))
+        .py(px(6.0))
+        .rounded(px(t.radius.md))
+        .child(lead)
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .child(div().text_color(c.text).child(name))
+                .children(detail.map(|detail| {
+                    div()
+                        .text_size(px(t.size.caption))
+                        .text_color(c.muted)
+                        .child(detail)
+                })),
+        )
+        .child(switch(on, t))
+}
+
+/// The switch itself, 32 by 18.
+fn switch(on: bool, t: &Theme) -> Div {
+    let c = t.colors;
+    div()
+        .flex_none()
+        .w(px(32.0))
+        .h(px(18.0))
+        .p(px(2.0))
+        .rounded_full()
+        .border_1()
+        .border_color(if on { c.accent_strong } else { c.muted })
+        .when(on, |d| d.bg(c.accent_strong))
+        .flex()
+        .items_center()
+        .when(on, |d| d.justify_end())
+        .child(
+            div()
+                .size(px(12.0))
+                .rounded_full()
+                .bg(if on { c.on_strong } else { c.muted }),
+        )
+}
+
+#[cfg(test)]
+mod tests {
+    use gpui::{Context, IntoElement, Render, TestAppContext, Window};
+
+    use super::*;
+
+    struct Row(bool);
+
+    impl Render for Row {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let detail = Some("They can read, but not write".into());
+            let t = Theme::load(false);
+            switch_row("s", div(), "Time people out", detail, self.0, true, &t)
+        }
+    }
+
+    #[gpui::test]
+    fn a_switch_says_what_it_is_and_whether_its_on(cx: &mut TestAppContext) {
+        for (on, said) in [(true, "True"), (false, "False")] {
+            let (_, cx) = cx.add_window_view(|_, _| Row(on));
+            let tree = crate::a11y_tree::tree(cx);
+            let row = tree.one("Switch");
+            let label = row.label.as_deref();
+            assert_eq!(label, Some("Time people out. They can read, but not write"));
+            assert_eq!(row.toggled.as_deref(), Some(said));
+        }
+    }
+}

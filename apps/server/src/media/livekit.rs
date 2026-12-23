@@ -16,7 +16,7 @@ use time::OffsetDateTime;
 use yapp_protocol::http::MediaEngine;
 use yapp_protocol::share::MediaSource;
 
-use super::{BoxFuture, Connection, Credential, MediaBackend, Occupant, Pass, Present};
+use super::{BoxFuture, Connection, Credential, MaySend, MediaBackend, Occupant, Pass, Present};
 
 /// How long the server's own token for one call to LiveKit lasts.
 const ADMIN_TTL: Duration = Duration::from_secs(60);
@@ -231,10 +231,11 @@ impl MediaBackend for LiveKit {
     fn restrict<'a>(
         &'a self,
         who: &'a Occupant,
-        sources: &'a [MediaSource],
+        may: &'a MaySend,
     ) -> BoxFuture<'a, anyhow::Result<Option<Connection>>> {
         Box::pin(async move {
-            let sources: Vec<String> = sources
+            let sources: Vec<String> = may
+                .sources
                 .iter()
                 .filter_map(|s| track_source(*s))
                 .map(str::to_uppercase)
@@ -242,11 +243,12 @@ impl MediaBackend for LiveKit {
             let body = json!({
                 "room": who.room,
                 "identity": who.identity,
+                // All of it, each time: what's left out goes off.
                 "permission": {
                     "canSubscribe": true,
                     // An empty list of sources would allow them all.
                     "canPublish": !sources.is_empty(),
-                    "canPublishData": false,
+                    "canPublishData": may.data,
                     "canPublishSources": sources,
                 },
             });
@@ -303,8 +305,8 @@ fn connection(person: &Value) -> Connection {
     Connection(person["sid"].as_str().unwrap_or_default().to_owned())
 }
 
-/// What a participant's `permission` lets them publish; `None` if LiveKit doesn't say.
-fn may_send(permission: &Value) -> Option<Vec<MediaSource>> {
+/// What a participant's `permission` lets them send; `None` if LiveKit doesn't say.
+fn may_send(permission: &Value) -> Option<MaySend> {
     let permission = permission.as_object()?;
     let may = |what: &str| permission.get(what).and_then(Value::as_bool) == Some(true);
     // Everyone we let in may listen: without that, this isn't written as we read it, and
@@ -313,18 +315,20 @@ fn may_send(permission: &Value) -> Option<Vec<MediaSource>> {
         return None;
     }
     // Protobuf's JSON leaves out a field at its default: false, or an empty list.
+    let data = may("can_publish_data");
+    let may_publish = |sources| Some(MaySend { sources, data });
     if !may("can_publish") {
-        return Some(Vec::new());
+        return may_publish(Vec::new());
     }
     let listed = permission
         .get("can_publish_sources")
         .and_then(Value::as_array);
     let Some(listed) = listed.filter(|l| !l.is_empty()) else {
         // To LiveKit, no list means everything.
-        return Some(super::SOURCES.map(|(source, _)| source).to_vec());
+        return may_publish(super::SOURCES.map(|(source, _)| source).to_vec());
     };
     let names = listed.iter().filter_map(Value::as_str);
-    Some(names.filter_map(media_source).collect())
+    may_publish(names.filter_map(media_source).collect())
 }
 
 /// The source LiveKit calls `name` in its replies: [`track_source`]'s, in capitals.

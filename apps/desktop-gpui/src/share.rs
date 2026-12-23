@@ -172,6 +172,7 @@ pub(crate) fn start_error(e: &ShareError) -> Option<String> {
         ShareError::Busy => {
             Some("A share is still starting or stopping. Try again in a moment.".to_owned())
         }
+        ShareError::TryingOut => Some(crate::errors::sentence(&e.to_string())),
         ShareError::Cancelled | ShareError::Stopped | ShareError::Failed(_) => None,
     }
 }
@@ -556,6 +557,8 @@ mod tests {
             "you closed the picker"
         );
         assert_eq!(start_error(&ShareError::Stopped), None, "you stopped it");
+        let trying = start_error(&ShareError::TryingOut);
+        assert!(trying.is_some_and(|says| says.starts_with("You're trying out a role")));
         assert_eq!(
             start_error(&ShareError::NotInCall).as_deref(),
             Some("You can share once the call is connected.")

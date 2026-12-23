@@ -2,8 +2,9 @@
 //! (`form::trap_focus`, which keeps them to itself). A message box takes them first: Tab
 //! for its suggestions, ⇧Tab to go to the messages.
 
-use gpui::{App, ClickEvent, Context, KeyBinding, Window, actions};
+use gpui::{App, ClickEvent, Context, Focusable as _, KeyBinding, Window, actions};
 
+use crate::composer::ComposeTarget;
 use crate::escape::Layer;
 use crate::shell::Shell;
 
@@ -55,8 +56,11 @@ impl Shell {
         }
     }
 
-    /// The same for a row that was pressed. Not with Enter: the keys stay on the row, as
-    /// a second Enter in the message box would send what's already written there.
+    /// Go somewhere from a row that was pressed. A click puts the caret in the message box
+    /// there, wherever the keys were: on a button in a message, say. Not when something
+    /// covers the messages, or while an edit or a thread's reply box that's still open has
+    /// it. Not with Enter either: the keys stay on the row, as a second Enter in the
+    /// message box would send what's already written there.
     pub(crate) fn go_and_write_unless_keyed(
         &mut self,
         pressed: &ClickEvent,
@@ -64,10 +68,18 @@ impl Shell {
         cx: &mut Context<Self>,
         open: impl FnOnce(&mut Self, &mut Context<Self>),
     ) {
-        match pressed.is_keyboard() {
-            true => open(self, cx),
-            false => self.go_and_write(window, cx, open),
+        open(self, cx);
+        let stays = self.channel_covered(cx) || self.writing_beside(window, cx);
+        if !pressed.is_keyboard() && !stays {
+            self.focus_composer(window, cx);
         }
+    }
+
+    /// Whether the caret is in an edit or a thread's reply box.
+    fn writing_beside(&self, window: &Window, cx: &App) -> bool {
+        let edit = self.editing.as_ref().map(|edit| &edit.input);
+        let reply = self.composer(ComposeTarget::Thread).map(|c| &c.input);
+        (edit.into_iter().chain(reply)).any(|input| input.focus_handle(cx).is_focused(window))
     }
 
     /// What had the keys is gone from the window: a button that did its job, a row whose
@@ -90,6 +102,7 @@ impl Shell {
 mod tests {
     use gpui::{Context, FocusHandle, Focusable as _, Modifiers, TestAppContext, Window};
     use yapp_domain::Role;
+    use yapp_protocol::interactions::{ButtonDto, ButtonStyle, ComponentDto};
 
     use crate::a11y_tree;
     use crate::composer::ComposeTarget;
@@ -215,6 +228,85 @@ mod tests {
             o.cx.simulate_input("!");
             assert_eq!(draft(o), before + "!", "after {page}");
         });
+    }
+
+    /// A bot's message with a button, in Home's #general, and the caret in the message box.
+    fn with_a_button(cx: &mut TestAppContext) -> Opened<'_> {
+        let home = workspace("Home", Role::Member, &["general", "plans"]);
+        let mut sent = message(home.channels[0].id, 1, &person("Mira"), "Lunch?");
+        sent.author.bot = true;
+        sent.components = vec![ComponentDto::Button(ButtonDto {
+            custom_id: "in".into(),
+            label: "In".into(),
+            style: ButtonStyle::Primary,
+        })];
+        let mut o = open(cx, vec![home], vec![sent]);
+        o.shell(|s, window, cx| s.focus_composer(window, cx));
+        o
+    }
+
+    fn click(o: &mut Opened<'_>, what: &'static str) {
+        let at = o.cx.debug_bounds(what).expect(what).center();
+        o.cx.simulate_click(at, Modifiers::none());
+        o.cx.run_until_parked();
+    }
+
+    #[gpui::test]
+    fn a_click_on_a_messages_button_leaves_the_caret_where_it_was(cx: &mut TestAppContext) {
+        let mut o = with_a_button(cx);
+        click(&mut o, "component-in");
+        o.cx.simulate_input("yes");
+        assert_eq!(draft(&mut o), "yes");
+    }
+
+    /// Tab and screen readers do put the keys on a button. A click on a channel, this one
+    /// too, brings them back.
+    #[gpui::test]
+    fn a_click_on_a_channel_brings_the_caret_back_from_a_button(cx: &mut TestAppContext) {
+        let mut o = with_a_button(cx);
+        for row in ["row-general", "row-plans"] {
+            o.shell(|s, _, cx| s.select_channel(s.workspaces[0].channels[0].id, cx));
+            o.tab_to("In");
+            o.press("enter");
+            // Its label may say by now what became of the press.
+            let on = focused(&mut o).expect("the button");
+            assert!(on.starts_with("In"), "it keeps its place, not {on}");
+            click(&mut o, row);
+            let before = draft(&mut o);
+            o.cx.simulate_input("!");
+            assert_eq!(draft(&mut o), before + "!", "after {row}");
+        }
+    }
+
+    /// The channel that's open already is clicked: nothing you write in goes.
+    #[gpui::test]
+    fn a_click_on_the_open_channel_leaves_an_edit_and_a_reply_be(cx: &mut TestAppContext) {
+        let mut o = with_a_button(cx);
+        type Write = fn(&mut Shell, &mut Window, &mut Context<Shell>);
+        let writing: [(&str, Write); 2] = [
+            ("the edit", |s, window, cx| {
+                let row = s.list.as_mut().unwrap().row(0).unwrap().clone();
+                s.start_edit(ComposeTarget::Channel, &row, window, cx);
+            }),
+            ("the reply", |s, window, cx| {
+                s.client.pretend_server_has_threads(true);
+                let row = s.list.as_mut().unwrap().row(0).unwrap().clone();
+                s.open_thread(&row, window, cx);
+                s.focus_composer_of(ComposeTarget::Thread, window, cx);
+            }),
+        ];
+        for (what, write) in writing {
+            o.shell(write);
+            let had = o.cx.update(|window, cx| window.focused(cx));
+            click(&mut o, "row-general");
+            let has = o.cx.update(|window, cx| window.focused(cx));
+            assert_eq!(had, has, "{what} keeps the caret");
+            o.shell(|s, _, _| s.editing = None);
+        }
+        // Another channel puts both away.
+        click(&mut o, "row-plans");
+        o.cx.simulate_input("hi");
+        assert_eq!(draft(&mut o), "hi");
     }
 
     /// Enter pressed twice on a row opens the channel, and sends nothing written there.

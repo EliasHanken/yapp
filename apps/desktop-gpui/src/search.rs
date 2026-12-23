@@ -20,7 +20,7 @@ use std::time::Duration;
 
 use yapp_client_core::composer::sources::{Builtin, START_PRIVATE_ROOM, START_ROOM};
 use yapp_client_core::{ClientHandle, ConnectionState, ParsedQuery, SearchScope};
-use yapp_domain::{ChannelId, MessageId, Role as WorkspaceRole, Seq, UserId, WorkspaceId};
+use yapp_domain::{ChannelId, MessageId, Seq, Standing, UserId, WorkspaceId};
 use yapp_protocol::http::UserDto;
 
 use crate::avatar::{self, ProfileImages};
@@ -313,7 +313,7 @@ pub struct SearchOverlay {
     /// The settings pages you have; what's on them is found too.
     settings_pages: Vec<SettingsTab>,
     /// The workspace on screen, where an action works, and what you are there.
-    workspace: Option<(WorkspaceId, WorkspaceRole)>,
+    workspace: Option<(WorkspaceId, Standing)>,
     /// What the composer you were writing in offers.
     in_composer: Vec<Builtin>,
     /// Where you were, last first.
@@ -349,7 +349,7 @@ impl SearchOverlay {
         client: ClientHandle,
         rt: tokio::runtime::Handle,
         channels: Vec<ChannelEntry>,
-        workspace: Option<(WorkspaceId, WorkspaceRole)>,
+        workspace: Option<(WorkspaceId, Standing)>,
         theme: Theme,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -1491,13 +1491,31 @@ mod tests {
     #[gpui::test]
     fn someone_who_cant_manage_webhooks_isnt_offered_them(cx: &mut gpui::TestAppContext) {
         use crate::shell_fixture::{open, workspace};
+        let as_a = |role| Some(Standing::before_roles(role));
         let home = workspace("Home", yapp_domain::Role::Member, &["general"]);
         let mut o = open(cx, vec![home], Vec::new());
         o.shell(|s, _, _| {
-            let pages = find::known_pages(&s.client, Some(yapp_domain::Role::Member));
+            let pages = find::known_pages(&s.client, as_a(yapp_domain::Role::Member));
             assert!(!pages.contains(&SettingsTab::Apps) && !pages.contains(&SettingsTab::Webhooks));
-            let pages = find::known_pages(&s.client, Some(yapp_domain::Role::Owner));
+            let pages = find::known_pages(&s.client, as_a(yapp_domain::Role::Owner));
             assert!(pages.contains(&SettingsTab::Apps));
+        });
+    }
+
+    #[gpui::test]
+    fn the_roles_page_is_found_by_whoever_manages_them(cx: &mut gpui::TestAppContext) {
+        use crate::shell_fixture::{open, workspace};
+        let home = workspace("Home", yapp_domain::Role::Member, &["general"]);
+        let mut o = open(cx, vec![home], Vec::new());
+        o.shell(|s, _, _| {
+            let found = |s: &crate::shell::Shell, role| {
+                let standing = Some(yapp_domain::Standing::built_in(role));
+                find::known_pages(&s.client, standing).contains(&SettingsTab::Roles)
+            };
+            assert!(!found(s, yapp_domain::Role::Admin), "a server without them");
+            s.client.pretend_roles();
+            assert!(found(s, yapp_domain::Role::Admin));
+            assert!(!found(s, yapp_domain::Role::Member));
         });
     }
 }

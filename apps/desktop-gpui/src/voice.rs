@@ -124,6 +124,9 @@ pub(crate) fn describe(name: &str, state: &VoiceStateDto) -> String {
     if state.camera {
         heard.push_str(", camera on");
     }
+    if state.terminal.is_some() {
+        heard.push_str(", sharing a terminal");
+    }
     let Some(share) = state.sharing else {
         return heard;
     };
@@ -424,6 +427,9 @@ impl Shell {
             )
             .when(state.sharing.is_some(), |d| {
                 d.child(icon(Icon::Share, 13.0, c.accent_text))
+            })
+            .when(state.terminal.is_some(), |d| {
+                d.child(icon(Icon::Terminal, 13.0, c.accent_text))
             })
             .when(state.camera, |d| d.child(icon(Icon::Camera, 13.0, c.muted)))
             .children(self.volume_sign("list", person.id, 13.0))
@@ -817,6 +823,7 @@ mod tests {
             sharing: None,
             camera: false,
             muted_by_staff: true,
+            terminal: None,
         };
         assert_eq!(describe("Kim", &seat(false)), "Kim, muted by a moderator");
         assert_eq!(
@@ -1006,6 +1013,7 @@ mod tests {
             sharing: None,
             camera: false,
             muted_by_staff: false,
+            terminal: None,
         };
         assert_eq!(describe("Ada", &state(false, false)), "Ada");
         assert_eq!(describe("Ada", &state(true, false)), "Ada, muted");

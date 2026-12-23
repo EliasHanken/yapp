@@ -54,6 +54,10 @@ macro_rules! id_type {
 }
 
 id_type!(
+    /// A workspace's role, built-in or custom: it never changes.
+    RoleId
+);
+id_type!(
     /// A user, scoped to one instance.
     UserId
 );
@@ -80,6 +84,10 @@ id_type!(
 id_type!(
     /// One set of new recovery codes, confirmed together once they're saved.
     RecoveryBatchId
+);
+id_type!(
+    /// One share of a terminal in a call, from its start to its end.
+    TerminalId
 );
 id_type!(
     /// A file uploaded to be sent with a message.
@@ -155,4 +163,9 @@ id_type!(
     /// A personal AI token: lets one person's AI tool read one workspace through MCP
     /// (ADR-0020). Not the token itself, which is never kept.
     AccessTokenId
+);
+id_type!(
+    /// One of a person's passkeys (`passkeys.v1`), as our own lists name it. Not the
+    /// credential id its authenticator knows it by.
+    PasskeyId
 );

@@ -257,6 +257,98 @@ async fn killed_in_the_middle_a_duel_goes_on_where_people_see_it() {
     }
 }
 
+impl Running {
+    /// Wait until `message` says `what`.
+    async fn comes_to_say(&self, message: MessageId, what: &str) {
+        let said = async {
+            while !(self.server.card(message)).is_some_and(|m| m.body.contains(what)) {
+                tokio::time::sleep(SECOND / 100).await;
+            }
+        };
+        tokio::time::timeout(MINUTE, said).await.unwrap();
+    }
+
+    /// A duel in `here` that Bo wins with one more move, which is this.
+    async fn nearly_won(&self, here: ChannelId) -> (MessageId, Person, Press) {
+        let (ada, bo) = (person("Ada"), person("Bo"));
+        let duel = self.start(Kind::Duel, &ada, here).await.unwrap();
+        self.press(duel, &bo, Join).await;
+        tokio::time::sleep(SECOND).await;
+        let turn = WINS.len() - 1;
+        self.play(duel, &bo, &ada, &WINS[..turn]).await;
+        let column = WINS[turn];
+        (duel, bo, Disc { turn, column })
+    }
+}
+
+const WON: &str = "Bo wins in 7 moves.";
+
+fn a_win(bo: &Person) -> Vec<(String, UserId)> {
+    vec![("1. 3 points, 1 win".to_owned(), bo.id)]
+}
+
+/// Whoever asks for the scores as soon as they see who won finds it there.
+#[tokio::test(start_paused = true)]
+async fn once_a_duel_shows_who_won_it_has_counted() {
+    let (bot, here) = (run(&Fake::new()), ChannelId::new());
+    let (duel, bo, last) = bot.nearly_won(here).await;
+    bot.server.state().slow = SECOND;
+    bot.press(duel, &bo, last).await;
+    bot.comes_to_say(duel, WON).await;
+    bot.server.state().slow = Duration::ZERO;
+    assert_eq!(bot.scores(here).await, a_win(&bo));
+}
+
+#[tokio::test(start_paused = true)]
+async fn once_a_quiz_shows_who_won_it_has_counted() {
+    let (bot, here) = (run(&Fake::new()), ChannelId::new());
+    let who: Vec<Person> = ["Ada", "Bo", "Cy", "Di"].map(person).to_vec();
+    let quiz = bot.start(Kind::Quiz, &who[0], here).await.unwrap();
+    tokio::time::sleep(21 * SECOND).await;
+    bot.server.state().slow = SECOND;
+    tokio::join!(answer_all(&bot, quiz, 1, &who, SECOND), async {
+        bot.comes_to_say(quiz, "points.").await;
+        bot.server.state().slow = Duration::ZERO;
+        assert_eq!(bot.scores(here).await[0].0, "1. 3 points, 1 win");
+    });
+}
+
+/// Who won is no secret for as long as the scores can't be kept, and it counts later.
+#[tokio::test(start_paused = true)]
+async fn a_win_shows_though_the_scores_cant_be_kept_and_counts_once_they_can() {
+    for broken in ["scores:", "channels"] {
+        let (bot, here) = (run(&Fake::new()), ChannelId::new());
+        let (duel, bo, last) = bot.nearly_won(here).await;
+        bot.server.state().broken = Some(broken);
+        bot.press(duel, &bo, last).await;
+        tokio::time::sleep(2 * SECOND).await;
+        assert!(bot.says(duel).contains(WON), "{}", bot.says(duel));
+        tokio::time::sleep(MINUTE).await;
+        bot.server.state().broken = None;
+        tokio::time::sleep(10 * SECOND).await;
+        assert_eq!(bot.scores(here).await, a_win(&bo));
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn killed_before_the_win_shows_it_still_counts_once() {
+    let (server, here) = (Fake::new(), ChannelId::new());
+    let bot = run(&server);
+    let (duel, bo, last) = bot.nearly_won(here).await;
+    server.state().no_edits = true;
+    // Twice at once, as an app that tries again may.
+    tokio::join!(bot.press(duel, &bo, last), bot.press(duel, &bo, last));
+    tokio::time::sleep(20 * SECOND).await;
+    assert!(!bot.says(duel).contains(WON));
+    assert_eq!(bot.scores(here).await, a_win(&bo), "counted already");
+    drop(bot);
+    server.state().no_edits = false;
+    let bot = run(&server);
+    bot.comes_to_say(duel, WON).await;
+    tokio::time::sleep(MINUTE).await;
+    assert_eq!(bot.scores(here).await, a_win(&bo));
+}
+
 #[tokio::test(start_paused = true)]
 async fn while_the_server_is_away_nobody_loses_time() {
     let bot = run(&Fake::new());

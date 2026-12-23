@@ -10,7 +10,7 @@ use gpui::{
 };
 use jiff::tz::TimeZone;
 use yapp_client_core::{ClientError, ClientHandle};
-use yapp_domain::{AccessTokenId, Power, Role as WorkspaceRole, WorkspaceId};
+use yapp_domain::{AccessTokenId, Power, Standing, WorkspaceId};
 use yapp_protocol::ai_tokens::{AiToolsResponse, MemberAiTokenDto};
 
 use super::{card, day, last_used, loading, notice_line, what_it_reads, when};
@@ -41,8 +41,8 @@ pub const NO_SWITCHING_ON: &str = "Turning AI tools on needs this server's AI to
 /// Whether this person may manage the workspace's AI tools: owners and admins
 /// (`ManageSettings`). The server checks again; [`WorkspaceAiToolsPage::offered`] says
 /// whether the server has anything to show.
-pub fn manages(role: Option<WorkspaceRole>) -> bool {
-    role.is_some_and(|r| r.may(Power::ManageSettings))
+pub fn manages(standing: Option<Standing>) -> bool {
+    standing.is_some_and(|me| me.may(Power::ManageSettings))
 }
 
 /// What the page asks of the settings panel around it.

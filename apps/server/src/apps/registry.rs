@@ -318,16 +318,20 @@ pub async fn upload(
 
 /// Who may see app `a`'s manifest, and install it (`$2` is the viewer): its developer
 /// and instance admins; and, once its developer shared it, those who may install apps
-/// anywhere, a workspace's owner or admin. To anyone else it doesn't exist, so a
+/// anywhere ([`Power::ManageApps`](yapp_domain::Power::ManageApps)). To anyone else it doesn't exist, so a
 /// stranger can't learn which apps (or webhook endpoints and settings) an instance has.
 /// [`installs::install`] checks it too: an app's id shows in every installation list
 /// it's in, so hiding the app isn't enough.
 macro_rules! may_see {
     () => {
-        "(a.developer_id = $2 \
+        concat!(
+            "(a.developer_id = $2 \
           OR EXISTS (SELECT 1 FROM users u WHERE u.id = $2 AND u.instance_admin) \
           OR (a.shared AND EXISTS (SELECT 1 FROM memberships m WHERE m.user_id = $2 \
-                     AND m.role IN ('owner', 'admin'))))"
+                     AND ",
+            $crate::standing::holds!("m", "'manage_apps'"),
+            ")))"
+        )
     };
 }
 pub(crate) use may_see;

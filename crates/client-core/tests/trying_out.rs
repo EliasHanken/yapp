@@ -1,0 +1,117 @@
+//! Trying out a role, against the real server: you see what someone with it would, nothing
+//! you do meanwhile gets there or waits to, and it's all back after.
+
+#[path = "support/mod.rs"]
+mod support;
+
+use std::time::Duration;
+
+use sqlx::PgPool;
+use support::{Env, eventually};
+use yapp_client_core::cache::DeliveryState;
+use yapp_client_core::{ClientError, ClientHandle, ConnectionState, SendOptions};
+use yapp_domain::{ChannelKind, Level, Power, Role, RoleIcon, Standing, Switch, Switches};
+use yapp_protocol::roles::CreateRoleRequest;
+
+fn channels(c: &ClientHandle, kind: ChannelKind) -> usize {
+    let all = c.workspaces().unwrap();
+    let channels = all.iter().flat_map(|w| &w.channels);
+    channels.filter(|c| c.kind == kind).count()
+}
+
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn you_see_what_they_would_and_nothing_you_do_counts(pool: PgPool) {
+    let env = Env::new(pool.clone()).await;
+    let alice = env.client("alice").await;
+    let there = || async { alice.connection() == ConnectionState::Online };
+    assert!(eventually(Duration::from_secs(10), there).await);
+    let (ws, general) = (env.s.ws_a, env.s.a_general);
+    let standing = |c: &ClientHandle| {
+        let all = c.workspaces().unwrap();
+        all.into_iter().find(|w| w.id == ws).unwrap().standing
+    };
+    let (yours, private) = (standing(&alice), channels(&alice, ChannelKind::Private));
+    assert!(private > 0 && yours.level() == Level::Owner);
+    let messages = async || -> i64 {
+        let count = sqlx::query_scalar("SELECT count(*) FROM messages WHERE channel_id = $1");
+        count
+            .bind(general.as_uuid())
+            .fetch_one(&pool)
+            .await
+            .unwrap()
+    };
+    let before = messages().await;
+    assert!(alice.may_start_rooms(ws));
+
+    let helper = Switches::of(&[Switch::TimeOut]);
+    let helper = Standing::said(Role::Member, Level::Staff, helper);
+    alice.try_out(ws, helper);
+    assert_eq!(standing(&alice), helper);
+    assert!(
+        !alice.may_start_rooms(ws),
+        "only who hosts them may for sure"
+    );
+    assert!(alice.is_trying_out() && !standing(&alice).may(Power::ManageRoles));
+    assert_eq!(channels(&alice, ChannelKind::Private), 0);
+    assert!(channels(&alice, ChannelKind::Public) > 0);
+    let role = CreateRoleRequest {
+        name: "Host".into(),
+        icon: RoleIcon::Smile,
+        colour: None,
+        mentionable: false,
+        switches: Vec::new(),
+    };
+    let refused = alice.create_role(ws, &role).await;
+    assert!(
+        matches!(refused, Err(ClientError::Refused(_))),
+        "{refused:?}"
+    );
+    let refused = alice.send_message(general, "hello").await;
+    assert!(
+        matches!(refused, Err(ClientError::Refused(_))),
+        "{refused:?}"
+    );
+    let refused = alice.retry(1).await;
+    assert!(
+        matches!(refused, Err(ClientError::Refused(_))),
+        "{refused:?}"
+    );
+    alice.roles(ws).await.expect("looking is fine");
+
+    alice.stop_trying_out();
+    assert_eq!(standing(&alice), yours);
+    assert_eq!(channels(&alice, ChannelKind::Private), private);
+    let roles = alice.roles(ws).await.unwrap();
+    assert!(roles.iter().all(|r| r.name != "Host"));
+    alice.send_message(general, "back").await.unwrap();
+    let sent = || async { messages().await > before };
+    assert!(eventually(Duration::from_secs(5), sent).await);
+    assert_eq!(messages().await, before + 1, "nothing had waited");
+}
+
+/// What you wrote before is yours: it waits, and goes as soon as you stop.
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn what_was_held_for_undo_waits_until_you_stop(pool: PgPool) {
+    let env = Env::new(pool.clone()).await;
+    let alice = env.client("alice").await;
+    let there = || async { alice.connection() == ConnectionState::Online };
+    assert!(eventually(Duration::from_secs(10), there).await);
+    let options = SendOptions {
+        hold: Some(Duration::from_secs(3)),
+        ..SendOptions::default()
+    };
+    let queued = alice.send_with(env.s.a_general, "before", Vec::new(), options);
+    let key = queued.await.unwrap().message;
+    alice.try_out(env.s.ws_a, Standing::built_in(Role::Member));
+    tokio::time::sleep(Duration::from_secs(6)).await;
+    let state = || alice.sent_message(key).unwrap().unwrap().state;
+    assert_eq!(state(), DeliveryState::Pending);
+
+    alice.stop_trying_out();
+    let went = || async { state() == DeliveryState::Sent };
+    // Left alone, the outbox looks again only after a minute.
+    assert!(
+        eventually(Duration::from_secs(20), went).await,
+        "by stopping"
+    );
+}

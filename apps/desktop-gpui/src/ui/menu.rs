@@ -19,9 +19,9 @@ use std::rc::Rc;
 
 use gpui::{
     Anchor, AnyElement, App, Context, Div, FocusHandle, Hsla, InteractiveElement as _, IntoElement,
-    KeyBinding, ParentElement as _, Pixels, Point, Role, SharedString, Stateful,
-    StatefulInteractiveElement as _, Styled as _, Toggled, Window, actions, anchored, deferred,
-    div, prelude::FluentBuilder as _, px,
+    KeyBinding, ParentElement as _, Pixels, Point, RenderOnce, Role, ScrollHandle, SharedString,
+    Stateful, StatefulInteractiveElement as _, Styled as _, Toggled, Window, actions, anchored,
+    deferred, div, prelude::FluentBuilder as _, px,
 };
 
 pub use context::{ContextMenu, ShowMenu};
@@ -66,6 +66,8 @@ pub fn bind_keys(cx: &mut App) {
 pub struct MenuState {
     model: MenuModel,
     focus: FocusHandle,
+    /// Where it's scrolled to, in a window too low for all of it.
+    scroll: ScrollHandle,
 }
 
 impl MenuState {
@@ -73,6 +75,14 @@ impl MenuState {
         MenuState {
             model: MenuModel::default(),
             focus: cx.focus_handle(),
+            scroll: ScrollHandle::new(),
+        }
+    }
+
+    /// The highlighted entry is one you can see.
+    fn show_highlighted(&self) {
+        if let Some(i) = self.model.highlighted() {
+            self.scroll.scroll_to_item(i);
         }
     }
 
@@ -80,6 +90,7 @@ impl MenuState {
     /// (and nothing drawn lit: the first Down lights the first entry).
     pub fn opened(&mut self, window: &mut Window, cx: &mut App) {
         self.model.reset();
+        self.scroll.set_offset(Point::default());
         window.focus(&self.focus, cx);
     }
 
@@ -300,6 +311,7 @@ impl<A: Clone + 'static> Menu<A> {
             let choosable = choosable.clone();
             move |this: &mut V, cx: &mut Context<V>| {
                 slot(this).model.step(by, &choosable);
+                slot(this).show_highlighted();
                 cx.notify();
             }
         };
@@ -317,6 +329,7 @@ impl<A: Clone + 'static> Menu<A> {
                 } else {
                     model.first(&choosable)
                 }
+                slot(this).show_highlighted();
                 cx.notify();
             }
         };
@@ -340,7 +353,10 @@ impl<A: Clone + 'static> Menu<A> {
             .into_iter()
             .enumerate()
             .map(|(i, entry)| match entry {
-                Entry::Separator => div().my(px(3.0)).h(px(1.0)).bg(c.line).into_any_element(),
+                Entry::Separator => {
+                    let line = div().flex_none().my(px(3.0)).h(px(1.0));
+                    line.bg(c.line).into_any_element()
+                }
                 Entry::Note(text, color) => div()
                     .px(Theme::space(2))
                     .py(px(4.0))
@@ -387,6 +403,7 @@ impl<A: Clone + 'static> Menu<A> {
             .id(self.id)
             .key_context(KEY_CONTEXT)
             .track_focus(&state.focus)
+            .track_scroll(&state.scroll)
             .role(Role::Menu)
             .aria_label(self.name)
             .on_action(cx.listener(move |this, _: &Down, _, cx| down(this, cx)))
@@ -505,22 +522,46 @@ fn item_row<A>(item: MenuItem<A>, id: SharedString, lit: bool, t: &Theme) -> Sta
 /// `menu` floating over the window, kept inside it: from its owner's corner (`anchor`)
 /// when `at` is `None` (a menu from a button; put it in the owner's tree where it opens
 /// from), or with that corner at the point `at` in the window (a context menu, at the
-/// pointer). `offset` moves it from there.
+/// pointer). `offset` moves it from there. In a window too low for it, it scrolls.
 pub fn floating(
-    menu: impl IntoElement,
+    menu: Stateful<Div>,
     anchor: Anchor,
     offset: Point<Pixels>,
     at: Option<Point<Pixels>>,
 ) -> impl IntoElement {
-    deferred(
-        anchored()
-            .anchor(anchor)
-            .when_some(at, |a, at| a.position(at))
-            .offset(offset)
-            .snap_to_window_with_margin(px(8.0))
-            .child(menu),
-    )
-    .with_priority(1)
+    Floating {
+        menu,
+        anchor,
+        offset,
+        at,
+    }
+}
+
+/// Room left between what floats and the window's edges.
+const MARGIN: Pixels = px(8.0);
+
+/// [`floating`]: how high it may be is known only once there's a window to draw it in.
+#[derive(IntoElement)]
+struct Floating {
+    menu: Stateful<Div>,
+    anchor: Anchor,
+    offset: Point<Pixels>,
+    at: Option<Point<Pixels>>,
+}
+
+impl RenderOnce for Floating {
+    fn render(self, window: &mut Window, _: &mut App) -> impl IntoElement {
+        let room = window.viewport_size().height - MARGIN * 2.0;
+        deferred(
+            anchored()
+                .anchor(self.anchor)
+                .when_some(self.at, |a, at| a.position(at))
+                .offset(self.offset)
+                .snap_to_window_with_margin(MARGIN)
+                .child(self.menu.max_h(room).overflow_y_scroll()),
+        )
+        .with_priority(1)
+    }
 }
 
 #[cfg(test)]
@@ -574,6 +615,50 @@ mod tests {
         cx.update(|window, cx| view.update(cx, |v, cx| v.keys.opened(window, cx)));
         cx.run_until_parked();
         (cx, heard)
+    }
+
+    /// More than fits in a low window.
+    struct Long(MenuState);
+
+    impl Render for Long {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let t = Theme::load(false);
+            let mut menu = Menu::new("long", "Tom");
+            for i in 0..30 {
+                let row = div()
+                    .size(px(4.0))
+                    .debug_selector(move || format!("row-{i}"));
+                menu = menu.item(MenuItem::new(i, format!("Item {i}")).lead(row));
+            }
+            let menu = menu.build(&self.0, |v: &mut Self| &mut v.0, |_, _, _, _| {}, &t, cx);
+            div()
+                .size_full()
+                .child(floating(menu, Anchor::TopLeft, Point::default(), None))
+        }
+    }
+
+    /// In a window as low as it goes, the wheel and the keys reach what's below.
+    #[gpui::test]
+    fn a_menu_too_high_for_the_window_scrolls(cx: &mut TestAppContext) {
+        cx.update(bind_keys);
+        let (view, cx) = cx.add_window_view(|_, cx| Long(MenuState::new(cx)));
+        cx.simulate_resize(gpui::size(px(700.0), px(400.0)));
+        cx.update(|window, cx| view.update(cx, |v, cx| v.0.opened(window, cx)));
+        cx.run_until_parked();
+        let shows = |cx: &mut VisualTestContext, row: &'static str| {
+            let row = cx.debug_bounds(row).expect("drawn");
+            row.top() >= MARGIN && row.bottom() <= px(400.0) - MARGIN
+        };
+        assert!(shows(cx, "row-0") && !shows(cx, "row-29"));
+        cx.simulate_keystrokes("end");
+        cx.run_until_parked();
+        assert!(shows(cx, "row-29"), "by the keys");
+        cx.simulate_event(gpui::ScrollEvent {
+            position: gpui::point(px(60.0), px(200.0)),
+            delta: gpui::ScrollDelta::Pixels(gpui::point(px(0.0), px(2000.0))),
+            ..Default::default()
+        });
+        assert!(shows(cx, "row-0"), "by the wheel");
     }
 
     #[gpui::test]

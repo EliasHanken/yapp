@@ -21,16 +21,16 @@ mod unsent;
 mod view;
 mod writer;
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::ops::RangeInclusive;
 use std::path::Path;
 use std::sync::Arc;
 
-use rusqlite::{Connection, OptionalExtension, Transaction, params};
+use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 use time::OffsetDateTime;
 use yapp_domain::{
     AttachmentId, ChannelId, ChannelKind, ChannelMedium, ClientMessageId, MessageBody, MessageId,
-    ProfileImageId, ReactionEmoji, Role, Seq, UserId, WorkspaceId,
+    ProfileImageId, ReactionEmoji, Seq, Standing, UserId, WorkspaceId,
 };
 use yapp_protocol::gateway::ReactionChange;
 use yapp_protocol::http::{
@@ -49,7 +49,7 @@ pub use view::{DeliveryState, MessageView, Quote, Quoted, ThreadSummary, Timelin
 
 /// v1 (unreleased, commit c823be9) made client_message_id globally unique; v2 makes it
 /// unique per author. Pre-release versions are rebuilt from the server, not migrated.
-const SCHEMA_VERSION: i64 = 35;
+const SCHEMA_VERSION: i64 = 36;
 
 /// Every table that holds this account's data on this device, children first:
 /// [`Cache::delete_all`] empties them all, so a logout whose file removal fails leaves
@@ -154,7 +154,8 @@ pub struct DirectView {
 pub struct WorkspaceView {
     pub id: WorkspaceId,
     pub name: String,
-    pub role: Role,
+    /// What you may do there and how high you stand, as the server last said.
+    pub standing: Standing,
     pub channels: Vec<ChannelSummary>,
 }
 
@@ -437,6 +438,18 @@ fn migrate_from(conn: &Connection, version: i64) -> Result<()> {
         0 => {
             conn.execute_batch(include_str!("schema.sql"))?;
             conn.pragma_update(None, "user_version", SCHEMA_VERSION)?;
+            Ok(())
+        }
+        35 => {
+            // v36: where you stand in each workspace, custom roles included (roles, slice
+            // 8). Until the next list, your built-in role says. No row is read here, so
+            // none can keep the cache from opening.
+            conn.execute_batch(
+                "BEGIN;
+                 ALTER TABLE workspaces ADD COLUMN standing TEXT;
+                 PRAGMA user_version = 36;
+                 COMMIT;",
+            )?;
             Ok(())
         }
         34 => {
@@ -967,8 +980,11 @@ impl Cache {
     /// Open (creating if needed, with user-only permissions) the cache at `path`.
     pub fn open(path: &Path) -> Result<Cache> {
         create_private_file(path)?;
-        let conn = Connection::open(path)?;
+        let mut conn = Connection::open(path)?;
         conn.busy_timeout(std::time::Duration::from_secs(5))?;
+        // Ask to write from the start: a transaction that reads first and then writes is
+        // refused at once, without waiting, if another program is writing by then.
+        conn.set_transaction_behavior(TransactionBehavior::Immediate);
         conn.pragma_update(None, "journal_mode", "WAL")?;
         conn.pragma_update(None, "synchronous", "NORMAL")?;
         conn.pragma_update(None, "foreign_keys", "ON")?;
@@ -1646,14 +1662,15 @@ impl Cache {
     pub fn workspaces(&self, me: UserId, username: &str) -> Result<Vec<WorkspaceView>> {
         let me = blob(me.as_uuid());
         self.inner.reads.with(|conn| {
-            let mut ws_stmt =
-                conn.prepare_cached("SELECT id, name, role FROM workspaces ORDER BY position")?;
+            let mut ws_stmt = conn.prepare_cached(
+                "SELECT id, name, role, standing FROM workspaces ORDER BY position",
+            )?;
             let mut out: Vec<WorkspaceView> = ws_stmt
                 .query_map([], |r| {
                     Ok(WorkspaceView {
                         id: WorkspaceId::from_uuid(uuid_at(r, 0)?),
                         name: r.get(1)?,
-                        role: Role::parse(&r.get::<_, String>(2)?).unwrap_or(Role::Member),
+                        standing: codec::standing(&r.get::<_, String>(2)?, r.get(3)?),
                         channels: Vec::new(),
                     })
                 })?
@@ -1962,6 +1979,23 @@ impl Cache {
             Ok(stmt
                 .query_row([blob(message.as_uuid())], view::map_row)
                 .optional()?)
+        })
+    }
+
+    /// Which of `messages` were deleted, in one read.
+    pub fn deleted_among(&self, messages: &[MessageId]) -> Result<HashSet<MessageId>> {
+        if messages.is_empty() {
+            return Ok(HashSet::new());
+        }
+        let places = vec!["?"; messages.len()].join(",");
+        let sql = format!("SELECT id FROM messages WHERE deleted AND id IN ({places})");
+        self.inner.reads.with(|conn| {
+            let ids = messages.iter().map(|id| blob(id.as_uuid()));
+            let mut stmt = conn.prepare_cached(&sql)?;
+            let rows = stmt.query_map(rusqlite::params_from_iter(ids), |r| uuid_at(r, 0))?;
+            Ok(rows
+                .map(|id| id.map(MessageId::from_uuid))
+                .collect::<rusqlite::Result<_>>()?)
         })
     }
 
@@ -2284,14 +2318,16 @@ fn upsert_workspaces_in_tx(
     for (wpos, ws) in workspaces.iter().enumerate() {
         keep_ws.insert(blob(ws.id.as_uuid()));
         tx.execute(
-            "INSERT INTO workspaces (id, name, role, position) VALUES (?1, ?2, ?3, ?4)
+            "INSERT INTO workspaces (id, name, role, position, standing)
+             VALUES (?1, ?2, ?3, ?4, ?5)
              ON CONFLICT (id) DO UPDATE SET name = excluded.name, role = excluded.role,
-             position = excluded.position",
+             position = excluded.position, standing = excluded.standing",
             params![
                 blob(ws.id.as_uuid()),
                 ws.name,
                 ws.role.as_str(),
-                wpos as i64
+                wpos as i64,
+                codec::standing_text(ws.standing.as_ref())?
             ],
         )?;
         for (cpos, ch) in ws.channels.iter().enumerate() {

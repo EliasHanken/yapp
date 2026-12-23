@@ -8,7 +8,7 @@ use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use time::OffsetDateTime;
-use yapp_domain::{ChannelId, Power, Role, UserId, WorkspaceId};
+use yapp_domain::{ChannelId, Power, Standing, UserId, WorkspaceId};
 use yapp_protocol::http::ListWorkspacesResponse;
 use yapp_protocol::peace::{
     LOCKDOWN_SLOW_MODE_S, LockdownDto, LockdownRequest, SetSlowModeRequest, TimeOutRequest,
@@ -24,8 +24,8 @@ pub(crate) struct Peace(Mutex<Known>);
 
 #[derive(Default)]
 struct Known {
-    /// Your role in each workspace: those who may set slow mode are exempt from it.
-    roles: HashMap<WorkspaceId, Role>,
+    /// Where you stand in each workspace: those who may set slow mode are exempt from it.
+    standings: HashMap<WorkspaceId, Standing>,
     lockdowns: HashMap<WorkspaceId, LockdownDto>,
     timed_out: HashMap<WorkspaceId, OffsetDateTime>,
     /// Each channel's own slow mode, and its workspace.
@@ -42,9 +42,9 @@ impl Known {
             return 0;
         };
         if self
-            .roles
+            .standings
             .get(&ws)
-            .is_some_and(|r| r.may(Power::SetSlowMode))
+            .is_some_and(|me| me.may(Power::SetSlowMode))
         {
             return 0;
         }
@@ -68,10 +68,10 @@ impl Peace {
         let mut known = self.lock();
         let mut changed = Vec::new();
         let listed: Vec<WorkspaceId> = dir.workspaces.iter().map(|w| w.id).collect();
-        known.roles.clear();
+        known.standings.clear();
         known.channels.clear();
         for ws in &dir.workspaces {
-            known.roles.insert(ws.id, ws.role);
+            known.standings.insert(ws.id, ws.my_standing());
             for ch in &ws.channels {
                 known.channels.insert(ch.id, (ws.id, ch.slow_mode_s));
             }
@@ -288,7 +288,7 @@ pub(crate) fn changed(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use yapp_domain::{ChannelKind, ChannelMedium, Seq};
+    use yapp_domain::{ChannelKind, ChannelMedium, Level, Role, Seq, Switch};
     use yapp_protocol::http::{ChannelDto, WorkspaceDto};
 
     fn dir(role: Role, slow: u32, lockdown: bool) -> (ListWorkspacesResponse, ChannelId) {
@@ -323,6 +323,9 @@ mod tests {
             everyone_moves: false,
             may_start_rooms: false,
             link_cards_off: false,
+            kept_out: Vec::new(),
+            tone: Default::default(),
+            standing: None,
         };
         let list = ListWorkspacesResponse {
             workspaces: vec![workspace],
@@ -349,6 +352,27 @@ mod tests {
         peace.take_directory(&list);
         peace.posted(ch, now);
         assert_eq!(peace.wait(ch, now), None);
+    }
+
+    #[test]
+    fn a_role_that_sets_slow_mode_is_exempt_from_it_too() {
+        let peace = Peace::default();
+        let (mut list, ch) = dir(Role::Member, 10, false);
+        let said = |switches| {
+            Some(yapp_protocol::roles::StandingDto {
+                level: Level::Staff,
+                switches,
+                roles: Vec::new(),
+            })
+        };
+        list.workspaces[0].standing = said(vec![Switch::SlowDown]);
+        peace.take_directory(&list);
+        assert_eq!(peace.lock().slow_mode(ch), 0);
+        list.workspaces[0].role = Role::Moderator;
+        list.workspaces[0].standing = said(vec![Switch::TimeOut]);
+        peace.take_directory(&list);
+        let slowed = peace.lock().slow_mode(ch);
+        assert_eq!(slowed, 10, "a moderator whose role no longer sets it");
     }
 
     #[test]
