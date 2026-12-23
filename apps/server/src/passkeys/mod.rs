@@ -106,18 +106,30 @@ pub(crate) struct Proven {
     password: CheckedPassword,
     /// When two-step sign-in was turned on; `None` if no code was asked.
     two_factor: Option<OffsetDateTime>,
+    /// Their handle then. The operator removing their passkeys gives them another.
+    handle: Uuid,
 }
 
 impl Proven {
     /// Lock the account until the transaction ends, if all of it still holds: a new
-    /// password, or two-step sign-in turned on since, ends an adding under way. Without
-    /// that, one started with only the password would sign in without the code from now on.
+    /// password, two-step sign-in turned on or the operator removing their passkeys since
+    /// ends an adding under way. Without that, one started with only the password would
+    /// sign in without the code from now on, and one started by whoever took the device
+    /// would be there right after they were all removed.
     async fn lock(&self, conn: &mut PgConnection) -> Result<(), AppError> {
         self.password.lock(conn).await.map_err(|e| match e {
             AppError::WrongPassword => REFUSED_ADDING,
             other => other,
         })?;
         let user = self.password.user();
+        let handle: Option<Uuid> =
+            sqlx::query_scalar("SELECT passkey_handle FROM users WHERE id = $1")
+                .bind(user.as_uuid())
+                .fetch_one(&mut *conn)
+                .await?;
+        if handle != Some(self.handle) {
+            return Err(REFUSED_ADDING);
+        }
         match two_factor::status(conn, user).await? {
             Some(on) if self.two_factor != Some(on) => Err(REFUSED_ADDING),
             _ => Ok(()),
@@ -144,10 +156,6 @@ pub(crate) async fn start_adding(
             AppError::InvalidTwoFactor { .. } => AppError::InvalidTwoFactor { signing_in: false },
             other => other,
         })?;
-    let proven = Proven {
-        password: checked,
-        two_factor: two_factor::status(&mut *tx, user.id).await?,
-    };
     let mut random = [0u8; 16];
     getrandom::fill(&mut random).map_err(|e| anyhow::anyhow!("os rng failed: {e}"))?;
     let handle: Uuid = sqlx::query_scalar(
@@ -158,6 +166,11 @@ pub(crate) async fn start_adding(
     .bind(Uuid::from_bytes(random))
     .fetch_one(&mut *tx)
     .await?;
+    let proven = Proven {
+        password: checked,
+        two_factor: two_factor::status(&mut *tx, user.id).await?,
+        handle,
+    };
     // So a device that has one says so, instead of making a second.
     let has: Vec<Vec<u8>> =
         sqlx::query_scalar("SELECT credential_id FROM passkeys WHERE user_id = $1 AND domain = $2")
@@ -293,7 +306,8 @@ pub(crate) async fn remove_except(
 }
 
 /// `yapp-server admin passkeys-off`: remove every passkey of `username`'s, for someone
-/// whose device was taken. The account and how many; `None` when there's no such account.
+/// whose device was taken, and end an adding under way. The account and how many; `None`
+/// when there's no such account.
 pub async fn remove_all_by_operator(
     pool: &PgPool,
     username: &Username,
@@ -309,6 +323,12 @@ pub async fn remove_all_by_operator(
         return Ok(None);
     };
     let removed = remove_except(&mut tx, user, &[]).await?;
+    // The server that runs holds the pages under way, and this is another process: they
+    // were started for this handle ([`Proven::lock`]).
+    sqlx::query("UPDATE users SET passkey_handle = NULL WHERE id = $1")
+        .bind(user.as_uuid())
+        .execute(&mut *tx)
+        .await?;
     tx.commit().await?;
     tracing::info!(%user, removed, "passkeys removed by the operator");
     Ok(Some((user, removed)))

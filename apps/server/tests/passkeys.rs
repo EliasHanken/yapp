@@ -970,6 +970,31 @@ async fn the_operator_can_remove_someones(pool: PgPool) {
 }
 
 #[sqlx::test(migrations = "./migrations")]
+async fn the_operator_removing_them_ends_an_adding_under_way(pool: PgPool) {
+    let c = Ctx::passkeys(pool).await;
+    let bob = c.login("bob").await;
+    c.add(&bob).await;
+    // One is answered already, the other still open in the browser.
+    let answered = c.answered_adding(&bob).await;
+    let open = c.open(c.start_adding(&bob, PW, None).await).await;
+    let name = yapp_domain::Username::parse("bob").unwrap();
+    let done = yapp_server::passkeys::remove_all_by_operator(&c.pool, &name).await;
+    assert_eq!(done.unwrap(), Some((c.s.bob, 1)));
+
+    let r = c.finish(Some(&bob), &answered, SECRET).await;
+    refused(r, StatusCode::BAD_REQUEST).await;
+    let (_, answer) = SoftPasskey::create(&open.options, &open.origin);
+    let code = c.code(&open, &answer).await;
+    let r = c.finish(Some(&bob), &code, SECRET).await;
+    refused(r, StatusCode::BAD_REQUEST).await;
+    assert!(c.list(&bob).await.is_empty());
+
+    // From here on they add one as before, and it signs in.
+    let (mut key, _) = c.add(&bob).await;
+    assert_eq!(c.sign_in_with(&mut key).await.status(), StatusCode::OK);
+}
+
+#[sqlx::test(migrations = "./migrations")]
 async fn one_can_be_renamed(pool: PgPool) {
     let c = Ctx::passkeys(pool).await;
     let bob = c.login("bob").await;
