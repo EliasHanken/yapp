@@ -322,14 +322,8 @@ pub async fn revoke_in_workspace(
     .fetch_optional(&mut *tx)
     .await?;
     let made_by = made_by.ok_or(AppError::NotFound)?.map(UserId::from_uuid);
-    if made_by != Some(actor) {
-        let maker = match made_by {
-            Some(maker) => standing::level_of(&mut tx, maker, workspace).await?,
-            None => None,
-        };
-        if !standing.level().outranks(maker) {
-            return Err(AppError::Forbidden);
-        }
+    if !standing::may_undo(&mut tx, workspace, (actor, &standing), made_by).await? {
+        return Err(AppError::Forbidden);
     }
     let action = AuditAction::InviteRevoked;
     moderation::record(&mut tx, workspace, actor, action, made_by, "").await?;
@@ -531,6 +525,15 @@ pub async fn join(
 ) -> Result<Joined, AppError> {
     let hash = auth::token_hash(code);
     let mut tx = pool.begin().await?;
+    // Its workspace before the link, as ending links takes them: what's found below holds
+    // until this commits.
+    let into: Option<Option<Uuid>> =
+        sqlx::query_scalar("SELECT workspace_id FROM invites WHERE token_hash = $1")
+            .bind(&hash)
+            .fetch_optional(&mut *tx)
+            .await?;
+    let into = into.flatten().ok_or(AppError::InvalidInvite)?;
+    moderation::lock_bans(&mut tx, WorkspaceId::from_uuid(into), BanLock::Check).await?;
     const FIND: &str = concat!(
         "SELECT i.id, i.workspace_id, ",
         landing_now!(),
@@ -553,7 +556,6 @@ pub async fn join(
     else {
         return Err(AppError::InvalidInvite);
     };
-    moderation::lock_bans(&mut tx, WorkspaceId::from_uuid(workspace), BanLock::Check).await?;
     if moderation::is_banned(&mut tx, workspace, user).await? {
         // Like any other unusable code: a link doesn't say who is kept out.
         return Err(AppError::InvalidInvite);

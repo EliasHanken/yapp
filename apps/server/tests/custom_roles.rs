@@ -22,8 +22,8 @@ use serde_json::{Value, json};
 use sqlx::PgPool;
 use support::{Ctx, error_code, next_matching};
 use yapp_domain::{
-    Level, MAX_CUSTOM_ROLES, MAX_ROLES_PER_PERSON, ProfileColour, Role, RoleIcon, RoleId, Switch,
-    Switches, UserId,
+    Level, MAX_CUSTOM_ROLES, MAX_ROLES_PER_PERSON, Power, ProfileColour, Role, RoleIcon, RoleId,
+    Standing, Switch, Switches, UserId,
 };
 use yapp_protocol::gateway::ServerFrame;
 use yapp_protocol::http::AuditAction;
@@ -1296,6 +1296,264 @@ async fn everyone_may_move_people_is_one_setting_however_its_asked(pool: PgPool)
     assert_eq!(r.status(), NO);
 }
 
+/// A valid 1×1 PNG.
+const PNG: &[u8] = &[
+    0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D, 0x49, 0x48, 0x44, 0x52,
+    0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x06, 0x00, 0x00, 0x00, 0x1F, 0x15, 0xC4,
+    0x89, 0x00, 0x00, 0x00, 0x0A, 0x49, 0x44, 0x41, 0x54, 0x78, 0x9C, 0x63, 0x00, 0x01, 0x00, 0x00,
+    0x05, 0x00, 0x01, 0x0D, 0x0A, 0x2D, 0xB4, 0x00, 0x00, 0x00, 0x00, 0x49, 0x45, 0x4E, 0x44, 0xAE,
+    0x42, 0x60, 0x82,
+];
+
+/// Handed on by someone below an admin, it would stay when it's taken from them, and come
+/// back to them.
+#[sqlx::test(migrations = "./migrations")]
+async fn only_admins_hand_on_managing_roles(pool: PgPool) {
+    let crew = Crew::new(pool).await;
+    let (c, erin, bob, kim) = (&crew.c, &crew.erin, &crew.bob, &crew.kim);
+    assert_eq!(c.give(&bob.token, kim.id, crew.lead).await, NO);
+    assert_eq!(crew.holds(kim).await, []);
+    let second = [Switch::ManageRoles, Switch::TimeOut];
+    let second = c.role(&erin.token, "Second", &second).await;
+    assert_eq!(c.give(&bob.token, kim.id, second).await, NO);
+    assert_eq!(c.give(&bob.token, bob.id, second).await, DONE, "himself");
+    assert_eq!(c.give(&erin.token, kim.id, crew.lead).await, DONE);
+}
+
+/// A row held by the test, until it's committed: what comes for it waits.
+async fn holding(c: &Ctx, sql: &'static str, id: uuid::Uuid) -> sqlx::PgTransaction<'static> {
+    let mut held = c.pool.begin().await.unwrap();
+    sqlx::query(sql).bind(id).execute(&mut *held).await.unwrap();
+    held
+}
+
+const WORKSPACE: &str = "SELECT 1 FROM workspaces WHERE id = $1 FOR NO KEY UPDATE";
+
+/// Whoever uses a link and whoever ends it take the workspace and the link in one order.
+#[sqlx::test(migrations = "./migrations")]
+async fn joining_and_ending_the_link_dont_wait_for_each_other(pool: PgPool) {
+    let crew = Crew::new(pool).await;
+    let (c, alice, kim, ws) = (&crew.c, &crew.alice.token, &crew.kim, crew.c.s.ws_a);
+    let carol = c.login("carol").await;
+    let everyone = c.built_in(alice, BuiltInRole::Everyone).await;
+    for how in ["turned off for everyone", "removed"] {
+        let on = just(&[Switch::InvitePeople]);
+        assert_eq!(c.edit_role(alice, everyone, on).await, DONE);
+        let path = format!("/v1/workspaces/{ws}/invites");
+        let r = c.ask(&kim.token, Method::POST, &path, &json!({})).await;
+        let link: Value = r.json().await.unwrap();
+        // Ending it stops halfway, with the workspace its own.
+        let held = match how {
+            "removed" => {
+                let member = "SELECT 1 FROM memberships WHERE user_id = $1 FOR UPDATE";
+                holding(c, member, kim.id.as_uuid()).await
+            }
+            _ => {
+                let role = "SELECT 1 FROM workspace_roles WHERE id = $1 FOR UPDATE";
+                holding(c, role, everyone.as_uuid()).await
+            }
+        };
+        let ending = async {
+            match how {
+                "removed" => {
+                    let member = format!("/v1/workspaces/{ws}/members/{}", kim.id);
+                    c.delete(alice, &member).await.status()
+                }
+                _ => c.edit_role(alice, everyone, just(&[])).await,
+            }
+        };
+        let joining = async {
+            c.someone_waits().await;
+            let code = json!({ "code": link["code"] });
+            c.post_json(&carol, "/v1/invites/join", &code).await
+        };
+        let (ended, joined, ()) = tokio::join!(ending, joining, async {
+            c.so_many_wait(2).await;
+            held.commit().await.unwrap();
+        });
+        assert!(ended.is_success(), "{how}: {ended}");
+        assert_eq!(joined.status(), StatusCode::BAD_REQUEST, "{how}");
+        assert_eq!(error_code(joined).await, "invalid_invite", "{how}");
+    }
+}
+
+/// Something that may be kept only so many of in a workspace is made one at a time, by
+/// someone who still may when it's their turn.
+#[sqlx::test(migrations = "./migrations")]
+async fn a_role_taken_meanwhile_counts_when_adding_something(pool: PgPool) {
+    let crew = Crew::new(pool).await;
+    let (c, kim, ws) = (&crew.c, &crew.kim, crew.c.s.ws_a);
+    let all = [
+        Switch::AddEmoji,
+        Switch::ManageApps,
+        Switch::ManageWorkspace,
+    ];
+    let keeper = c.role(&crew.alice.token, "Keeper", &all).await;
+    let mut answers = Vec::new();
+    let doors = ["emoji", "sticker", "webhook", "word", "note"];
+    for door in doors {
+        assert_eq!(c.give(&crew.alice.token, kim.id, keeper).await, DONE);
+        let mut taking = holding(c, WORKSPACE, ws.as_uuid()).await;
+        sqlx::query("DELETE FROM member_roles WHERE user_id = $1")
+            .bind(kim.id.as_uuid())
+            .execute(&mut *taking)
+            .await
+            .unwrap();
+        let adding = async {
+            let at = |path: &str| format!("/v1/workspaces/{ws}/{path}");
+            let put = Method::PUT;
+            let r = match door {
+                "emoji" => c.send_png(kim, put, &at("emoji/blob")).await,
+                "sticker" => {
+                    let path = at("stickers?name=blob");
+                    c.send_png(kim, Method::POST, &path).await
+                }
+                "webhook" => {
+                    let body = json!({ "name": "Deploys", "channel_id": c.s.a_general });
+                    c.post_json(&kim.token, &at("webhooks"), &body).await
+                }
+                "word" => {
+                    let body = json!({ "pattern": "drat", "action": "hold" });
+                    c.post_json(&kim.token, &at("word-filter"), &body).await
+                }
+                _ => {
+                    let body = json!({ "note": "Be kind" });
+                    c.put_json(&kim.token, &at("word-filter/note"), &body).await
+                }
+            };
+            r.status()
+        };
+        let (did, ()) = tokio::join!(adding, async {
+            c.someone_waits().await;
+            taking.commit().await.unwrap();
+        });
+        answers.push((door, did));
+    }
+    assert_eq!(answers, doors.map(|door| (door, NO)));
+}
+
+impl Ctx {
+    /// Send [`PNG`] as `who`.
+    async fn send_png(&self, who: &Person, how: Method, path: &str) -> reqwest::Response {
+        let request = self.http.request(how, self.url(path));
+        let request = request.bearer_auth(&who.token).body(PNG);
+        request.send().await.unwrap()
+    }
+}
+
+/// "Add emoji and stickers" may be everyone's: it removes your own and those of people below
+/// you. Whoever manages the workspace removes any.
+#[sqlx::test(migrations = "./migrations")]
+async fn emoji_and_stickers_are_their_makers_and_of_those_above_them_to_remove(pool: PgPool) {
+    let crew = Crew::new(pool).await;
+    let (c, alice, ws) = (&crew.c, &crew.alice, crew.c.s.ws_a);
+    let everyone = c.built_in(&alice.token, BuiltInRole::Everyone).await;
+    let on = just(&[Switch::AddEmoji]);
+    assert_eq!(c.edit_role(&alice.token, everyone, on).await, DONE);
+    let manages = c.role(&alice.token, "Keeper", &[Switch::ManageWorkspace]);
+    let manages = manages.await;
+    let mut count = 0;
+    let mut add = async |by: &Person, kind: &str| {
+        count += 1;
+        let (how, path) = match kind {
+            "emoji" => (Method::PUT, format!("emoji/n{count}")),
+            _ => (Method::POST, format!("stickers?name=n{count}")),
+        };
+        let path = format!("/v1/workspaces/{ws}/{path}");
+        let r = c.send_png(by, how, &path).await;
+        assert!(r.status().is_success(), "{kind}: {}", r.status());
+        let made: Value = r.json().await.unwrap();
+        format!(
+            "/v1/workspaces/{ws}/{kind}/{}",
+            made["id"].as_str().unwrap()
+        )
+    };
+    let remove = async |by: &Person, path: &str| {
+        let r = c.ask(&by.token, Method::DELETE, path, &json!({})).await;
+        r.status()
+    };
+    let (bob, dave, erin, kim) = (&crew.bob, &crew.dave, &crew.erin, &crew.kim);
+    for kind in ["emoji", "stickers"] {
+        let kims = add(kim, kind).await;
+        assert_eq!(remove(kim, &kims).await, DONE, "her own");
+        for (maker, who, may) in [
+            (alice, kim, NO),
+            (dave, bob, NO),
+            (erin, dave, NO),
+            (kim, dave, DONE),
+            (kim, bob, DONE),
+            (alice, erin, DONE),
+        ] {
+            let made = add(maker, kind).await;
+            let answer = remove(who, &made).await;
+            assert_eq!(answer, may, "{kind}: {} by {}", maker.id, who.id);
+        }
+        // Nobody's any more, and one of someone level with her.
+        let (gone, bobs) = (add(bob, kind).await, add(bob, kind).await);
+        let id = gone.rsplit('/').next().unwrap();
+        let table = if kind == "emoji" {
+            "custom_emoji"
+        } else {
+            "stickers"
+        };
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            "UPDATE {table} SET created_by = NULL WHERE id::text = '{id}'"
+        )))
+        .execute(&c.pool)
+        .await
+        .unwrap();
+        assert_eq!(remove(kim, &gone).await, NO);
+        assert_eq!(remove(kim, &bobs).await, NO);
+        assert_eq!(c.give(&alice.token, kim.id, manages).await, DONE);
+        assert_eq!(remove(kim, &gone).await, DONE);
+        assert_eq!(remove(kim, &bobs).await, DONE, "any");
+        assert_eq!(c.take(&alice.token, kim.id, manages).await, TAKEN);
+    }
+}
+
+/// "Mute people" reaches those level with you, but a mute from above isn't yours to undo,
+/// nor to put a shorter one in its place.
+#[sqlx::test(migrations = "./migrations")]
+async fn a_mute_from_above_stays(pool: PgPool) {
+    let crew = Crew::new(pool).await;
+    let (c, erin, dave, kim, ws) = (&crew.c, &crew.erin, &crew.dave, &crew.kim, crew.c.s.ws_a);
+    let host = c.role(&crew.alice.token, "Host", &[Switch::MutePeople]);
+    let host = host.await;
+    let (pia, pias) = c.joined("pia", ws, "member").await;
+    assert_eq!(c.give(&crew.alice.token, pia, host).await, DONE);
+    let mute = async |by: &str, minutes: u32| {
+        let path = format!("/v1/workspaces/{ws}/voice-mutes/{}", kim.id);
+        let body = json!({ "minutes": minutes });
+        let (how, body) = match minutes {
+            0 => (Method::DELETE, json!({})),
+            _ => (Method::PUT, body),
+        };
+        c.ask(by, how, &path, &body).await.status()
+    };
+    let lift = async |by: &str| mute(by, 0).await;
+    for above in [&erin.token, &dave.token] {
+        assert_eq!(mute(above, 60).await, DONE);
+        assert_eq!(lift(&pias).await, NO);
+        assert_eq!(mute(&pias, 15).await, NO);
+        assert_eq!(lift(&crew.alice.token).await, DONE);
+    }
+    // Her own, and one of someone level with her.
+    assert_eq!(mute(&pias, 60).await, DONE);
+    assert_eq!(lift(&pias).await, DONE);
+    let (ola, olas) = c.joined("ola", ws, "member").await;
+    assert_eq!(c.give(&crew.alice.token, ola, host).await, DONE);
+    assert_eq!(mute(&olas, 60).await, DONE);
+    assert_eq!(mute(&pias, 15).await, DONE);
+    assert_eq!(lift(&pias).await, DONE);
+    // One that has run out holds nobody back.
+    assert_eq!(mute(&erin.token, 60).await, DONE);
+    sqlx::query("UPDATE voice_mutes SET until = now() - interval '1 minute'")
+        .execute(&c.pool)
+        .await
+        .unwrap();
+    assert_eq!(mute(&pias, 15).await, DONE);
+}
+
 /// The workspaces there before roles: everyone may do, and read, what they could.
 #[sqlx::test(migrations = false)]
 async fn the_migration_changes_nothing_for_anyone(pool: PgPool) {
@@ -1329,20 +1587,41 @@ async fn the_migration_changes_nothing_for_anyone(pool: PgPool) {
     .await
     .unwrap();
     assert_eq!(rows.len(), 6);
-    for (id, builtin, switches, staff, held_by) in rows {
+    for (id, builtin, switches, staff, held_by) in &rows {
         let expected = match builtin.as_str() {
-            "everyone" if id == lively => Switches::of(&[Switch::MovePeople]),
+            "everyone" if *id == lively => Switches::of(&[Switch::MovePeople]),
             "moderator" => Role::Moderator.switches(),
             _ => Switches::NONE,
         };
-        assert_eq!(Switches::from_names(&switches), expected, "{builtin}");
-        assert_eq!(staff, builtin != "everyone");
+        assert_eq!(Switches::from_names(switches), expected, "{builtin}");
+        assert_eq!(*staff, builtin != "everyone");
         let holders = match builtin.as_str() {
             "everyone" => 4,
             "moderator" => 3,
             _ => 2,
         };
         assert_eq!(held_by.len(), holders, "{builtin}");
+    }
+    // What each could do before, they can now, and no more: but for moving people, which
+    // the switch from before says, and setting roles, which admins may since.
+    for (id, moves) in [(calm, false), (lively, true)] {
+        for role in [Role::Owner, Role::Admin, Role::Moderator, Role::Member] {
+            let on = |everyone: bool| {
+                let theirs = rows.iter().filter(|(of, builtin, _, _, held_by)| {
+                    let held = held_by.iter().any(|r| r == role.as_str());
+                    *of == id && held && (builtin == "everyone") == everyone
+                });
+                let names: Vec<String> = theirs.flat_map(|r| r.2.clone()).collect();
+                Switches::from_names(&names)
+            };
+            let now = Standing::new(role, on(false), on(true));
+            for power in Power::ALL {
+                let could = role.may(power)
+                    || (moves && power == Power::MovePeople)
+                    || (role == Role::Admin && power == Power::ManageRoles);
+                assert_eq!(now.may(power), could, "{role:?} {power:?}");
+            }
+        }
     }
     // A workspace made since has the same rows as one from before.
     let fresh = insert_workspace(&pool, "Fresh").await;

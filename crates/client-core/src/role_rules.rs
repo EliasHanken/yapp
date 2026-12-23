@@ -155,12 +155,19 @@ pub fn may_make(standing: Standing, switches: Switches) -> bool {
     standing.covers(switches) && passes_on
 }
 
-/// Whether you may give the custom role `role` to `to`.
+/// Whether you may give the custom role `role` to `to`. One that manages roles is an
+/// admin's or the owner's to give to someone else.
 pub fn may_give(me: UserId, standing: Standing, role: &RoleDto, to: &MemberDto) -> bool {
+    let turns_on = turns_on(role);
+    let to_another = || {
+        let hands_on = turns_on.has(Switch::ManageRoles);
+        standing.level().outranks(Some(to.stands_at()))
+            && (!hands_on || standing.level().is_at_least(Level::Admin))
+    };
     role.built_in.is_none()
         && !to.user.bot
-        && standing.covers(turns_on(role))
-        && (to.user.id == me || standing.level().outranks(Some(to.stands_at())))
+        && standing.covers(turns_on)
+        && (to.user.id == me || to_another())
 }
 
 /// Whether you may take the custom role `role`, which they have, from `from`: whom you may
@@ -223,6 +230,19 @@ mod tests {
 
     fn helper_with(switches: &[Switch]) -> Standing {
         Standing::said(Role::Member, Level::Staff, Switches::of(switches))
+    }
+
+    #[test]
+    fn only_admins_give_someone_else_a_role_that_manages_roles() {
+        let me = UserId::new();
+        let role = a_role(&[Switch::ManageRoles]);
+        let mut kim = a_member(Level::Member, &[]);
+        let manager = helper_with(&[Switch::ManageRoles]);
+        let admin = Standing::built_in(Role::Admin);
+        assert!(!may_give(me, manager, &role, &kim) && may_give(me, admin, &role, &kim));
+        assert!(may_give(me, manager, &a_role(&[]), &kim));
+        kim.user.id = me;
+        assert!(may_give(me, manager, &role, &kim), "yourself");
     }
 
     #[test]

@@ -1058,6 +1058,23 @@ concretely, and it needs only today's four roles. The audit runs after 2, 5, 6 a
 - **Names that look like a built-in role's** are refused, not only the same name.
 - **Join links** are ended by their maker or someone above them, and **a held message** is
   decided on by someone above its author.
+- **Handing on "Manage roles"** is for admins and the owner: given to a friend by someone
+  below them, it would outlast being taken from the one who gave it. Giving it to yourself
+  changes nothing, and goes when you may no longer manage roles.
+- **Emoji and stickers** are removed by whoever added them, by someone above that person, and
+  by whoever manages the workspace: "Add emoji and stickers" may be everyone's.
+- **A mute** is lifted by whoever made it, someone level with them or above. Nobody below
+  puts a shorter one in its place either.
+- **Webhooks in the audit log** are entries of their channel, so a private one's name shows
+  as for any entry made there. Entries from before that don't say which channel and many of
+  their webhooks are gone, so they're shown to admins and the owner only, not filled in.
+- **"Lift bans" lifts any ban**, the owner's too: it's what the switch says, and a ban keeps
+  out someone who has no place here to be above or below.
+- **100 join links a workspace** stay the limit, also when everyone may invite. Whoever
+  reaches it is told; moderators and up end links of people below them.
+- **A held message costs a look at its author's level** for each one listed. Not measured
+  yet with a full list and 10,000 members: to do before many people
+  have "Handle reports".
 - **Export**: your workspaces, your role in each and your custom roles, by name.
 - **A role's icon, colour and "everyone may mention it"** are kept and checked against the
   server's lists; mentioning is slice 9c. So is what a role is mentioned as, which no two

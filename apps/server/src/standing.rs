@@ -14,6 +14,7 @@ use uuid::Uuid;
 use yapp_domain::{Level, Power, Role, Switches, UserId, WorkspaceId};
 
 use crate::error::AppError;
+use crate::moderation::{BanLock, lock_bans};
 use crate::peace::Gate;
 
 /// SQL predicate: the person of the `memberships` row `$m` holds the `workspace_roles` row
@@ -370,6 +371,55 @@ pub(crate) async fn ensure_may(
     let standing = Standing::of(db, actor, workspace).await?;
     standing.may(power)?;
     Ok(standing)
+}
+
+/// [`ensure_may`], and the only one changing something in `workspace` until `tx` ends: what
+/// they may do is read once it's their turn, so what was taken from them meanwhile is gone.
+/// The workspace is locked before anything in it, everywhere, or two would wait for each
+/// other.
+pub(crate) async fn take_turn(
+    tx: &mut PgConnection,
+    actor: UserId,
+    workspace: WorkspaceId,
+    power: Power,
+) -> Result<Standing, AppError> {
+    // First without waiting: only those who may change something hold others up.
+    ensure_may(&mut *tx, actor, workspace, power).await?;
+    lock_bans(&mut *tx, workspace, BanLock::Change).await?;
+    ensure_may(tx, actor, workspace, power).await
+}
+
+/// Whether `actor`, who stands at `standing` in `workspace`, may undo what `maker` made
+/// there: their own, or that of someone below them (or of nobody there any more).
+pub(crate) async fn may_undo(
+    db: &mut PgConnection,
+    workspace: WorkspaceId,
+    (actor, standing): (UserId, &Standing),
+    maker: Option<UserId>,
+) -> Result<bool, AppError> {
+    if maker == Some(actor) {
+        return Ok(true);
+    }
+    let level = match maker {
+        Some(maker) => level_of(db, maker, workspace).await?,
+        None => None,
+    };
+    Ok(standing.level().outranks(level))
+}
+
+/// `actor` may remove an emoji or a sticker `maker` added to `workspace`: as [`may_undo`]
+/// has it, since adding them may be everyone's; whoever manages the workspace, any.
+pub(crate) async fn ensure_may_tidy(
+    db: &mut PgConnection,
+    workspace: WorkspaceId,
+    (actor, standing): (UserId, &Standing),
+    maker: Option<UserId>,
+) -> Result<(), AppError> {
+    let any = standing.may(Power::ManageSettings).is_ok();
+    match any || may_undo(db, workspace, (actor, standing), maker).await? {
+        true => Ok(()),
+        false => Err(AppError::Forbidden),
+    }
 }
 
 /// `actor` may see what `power` manages in `workspace`, which a time-out leaves them:
