@@ -126,6 +126,8 @@ impl<T: PartialEq + 'static> ContextMenu<T> {
         cx: &mut App,
     ) {
         self.open_at(target, press.position, window, cx);
+        // Or a row the keyboard can reach would take the keys from the menu.
+        window.prevent_default();
     }
 
     /// Open `target`'s menu at `at` in the window, as a right-click there would: for a

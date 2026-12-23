@@ -49,11 +49,11 @@ impl Piece {
     }
 }
 
-/// What a notice says: that the channel whose `call` you were in went, and what you hadn't
+/// What a notice says: `why` a channel went, if there's a reason to, and what you hadn't
 /// sent in those you weren't looking at. `None` for neither.
-pub(crate) fn notice(call: Option<&str>, left: &[LeftBehind]) -> Option<String> {
-    let went = match (call, left) {
-        (Some(channel), _) => format!("Your call ended: {channel} isn't there any more"),
+pub(crate) fn notice(why: Option<String>, left: &[LeftBehind]) -> Option<String> {
+    let went = match (why, left) {
+        (Some(why), _) => why,
         (None, []) => return None,
         (None, [one]) if one.name.is_empty() => "A conversation isn't there any more".into(),
         (None, [one]) => format!("{} isn't there any more", one.name),
@@ -70,6 +70,11 @@ pub(crate) fn notice(call: Option<&str>, left: &[LeftBehind]) -> Option<String> 
         excerpt.push('…');
     }
     Some(format!("{went}. You hadn't sent: “{excerpt}”"))
+}
+
+/// Why a channel went, where you were in its call.
+pub(crate) fn call_ended(channel: &str) -> String {
+    format!("Your call ended: {channel} isn't there any more")
 }
 
 impl Shell {
@@ -180,7 +185,7 @@ mod tests {
     fn a_notice_says_what_went_and_how_what_you_wrote_began() {
         assert_eq!(notice(None, &[]), None);
         assert_eq!(
-            notice(Some("adas-room"), &[]).unwrap(),
+            notice(Some(call_ended("adas-room")), &[]).unwrap(),
             "Your call ended: adas-room isn't there any more"
         );
         let one = [left("adas-room", "see you\nthere")];
@@ -189,7 +194,7 @@ mod tests {
             "adas-room isn't there any more. You hadn't sent: “see you there”"
         );
         assert!(
-            notice(Some("adas-room"), &one)
+            notice(Some(call_ended("adas-room")), &one)
                 .unwrap()
                 .ends_with("“see you there”")
         );

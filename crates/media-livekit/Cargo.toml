@@ -66,7 +66,8 @@ objc2-screen-capture-kit = { version = "0.3", default-features = false, features
 windows = { version = "0.62", default-features = false, features = ["std", "Win32_Foundation", "Win32_Media_MediaFoundation", "Win32_System_Com", "Win32_System_LibraryLoader", "Win32_System_Power", "Win32_System_SystemServices", "Win32_System_Threading"] }
 
 [features]
-# Hooks for the app's tests (`Recorder::pretend_recorded`); never in a build people get.
+# For the app's tests: hooks (`Recorder::pretend_recorded`), and nothing that could look at
+# or ask for the real microphone's permission. Never in a build people get.
 testing = []
 
 [dev-dependencies]
@@ -74,9 +75,15 @@ testing = []
 # this crate's distributed form, so its licence is unaffected (ADR-0001).
 yapp-server = { path = "../../apps/server", features = ["testing"] }
 yapp-domain = { path = "../domain" }
+yapp-terminal = { path = "../terminal" }
 anyhow = "1"
 fastrand = "2"
 hound = "3.5"
+# For the server's own test helpers (apps/server/tests/support), as the server has them.
+reqwest = { version = "0.13", default-features = false, features = ["json", "query", "rustls-no-provider"] }
+rustls = { version = "0.23", default-features = false }
+serde_json = "1"
+tokio-tungstenite = "0.30"
 sha2 = "0.10"
 sqlx = { version = "0.9", default-features = false, features = ["runtime-tokio", "postgres", "macros", "migrate"] }
 tempfile = "3"

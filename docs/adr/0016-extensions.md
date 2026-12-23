@@ -59,9 +59,12 @@ details later slices build on, so they can be built in parallel without guessing
    that returns a user says `bot: true` for it, and the app shows a **Bot** badge wherever
    its name appears.
 6. **Its membership is an ordinary `member` row** in the one workspace, never `owner` or
-   `admin`: the server refuses to give a bot a role. So the bot reads by the same rule as
-   a member (public channels, plus private channels someone adds it to), and nothing
-   else. A bot can't be in a direct or group conversation in M3: starting one with a bot,
+   `admin`: the server refuses to give a bot a built-in role. So the bot reads by the same
+   rule as a member (public channels, plus private channels someone adds it to), and
+   nothing else. *Amended 2026-12-22 (custom roles, T105):* a bot may be given a custom
+   role, to let it into the channels that list one (roles slice 7). What the role turns on
+   counts for nothing on a bot, unless the switch is on a short list for bots **and** the
+   app has the matching scope. That list is empty: no scope covers anything a switch does. A bot can't be in a direct or group conversation in M3: starting one with a bot,
    or adding one, is refused. Removing or banning a bot as a member is refused with
    `409 uninstall_app`: uninstalling is how a bot leaves.
 7. **Its token** is `yapp_b_` and 256 random bits, base64url (like a session's, with its
@@ -185,7 +188,8 @@ AND the action's own rule (only its own messages and reactions, blocks, limits)
 - `authz.rs` is not changed and learns nothing about scopes. Scope checks live in the
   apps module and are called **in addition to** the authz functions, never instead of
   them; no code path takes a scope as an alternative to membership.
-- No scope reaches anything a member couldn't: admin actions, roles, invites, other
+- No scope reaches anything a member couldn't, whatever role the bot was given: admin
+  actions, roles, invites, other
   workspaces, conversations, presence and typing are out of reach whatever is approved.
 - A channel the bot can't read is the same `404` as one that doesn't exist; a missing
   scope is `403 missing_scope` naming the scope (the bot knows its own scopes, so this
@@ -644,7 +648,8 @@ use the SDK, the bot API and the bot gateway as every bot does.
 - **Known by `official`** on the member-readable app list, never by a name. Official names
   are still refused, with their lookalikes, to other developers' apps and to webhooks.
   The app draws **Official**, with a tick, for the authors that list names, and says which
-  server it runs on; anything it can't tell is a Bot. Its admins see `official` on the
+  server it runs on; anything it can't tell is a Bot. The list also names the official
+  bots that were switched off or removed (migration 0074): what they wrote stays theirs. Its admins see `official` on the
   installation too, and there no token to make.
 - **Installed as any app**, by an admin who approves its scopes, but nobody gets a token:
   the answer's `token` is empty and rotating is refused.

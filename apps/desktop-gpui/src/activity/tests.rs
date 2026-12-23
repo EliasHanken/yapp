@@ -471,10 +471,7 @@ impl Opened<'_> {
 
 /// The page with `inbox`, the keys on its list.
 fn open(cx: &mut TestAppContext, inbox: Arc<Inbox>) -> Opened<'_> {
-    cx.update(|cx| {
-        crate::form::bind_keys(cx);
-        bind_keys(cx);
-    });
+    cx.update(bind_keys);
     let (rt, client, dir) = offline_client();
     let handle = rt.handle().clone();
     let (page, cx) = cx.add_window_view(move |_, cx| {
@@ -817,7 +814,7 @@ fn holding_e_finishes_one(cx: &mut TestAppContext) {
 fn e_and_enter_act_only_on_a_row_drawn_as_chosen(cx: &mut TestAppContext) {
     let (a, b) = (mention("Mira", "a"), mention("Ida", "b"));
     let mut o = open(cx, inbox(&[&a], &[&b], &[]));
-    o.press("tab");
+    crate::form::testing::step(o.cx);
     let tree = o.tree();
     let button = tree.labelled("Done with all seen").key.clone();
     assert_eq!(tree.focus, Some(button));

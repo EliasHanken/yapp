@@ -10,6 +10,7 @@ use yapp_domain::{UserId, WorkspaceId};
 use yapp_protocol::http::{AuditAction, AuditLogResponse, BanDto, RateLimitHitDto};
 
 use crate::cache::Cache;
+use crate::call::person_volume;
 use crate::client::{ClientEvent, ClientHandle};
 use crate::engine::Shared;
 use crate::error::ClientError;
@@ -31,6 +32,8 @@ struct Held {
     /// How many changes were made here: a read of the server's list that began before
     /// one may not have it, so it's read again.
     changes: u64,
+    /// The server's list was read, now or kept from last time.
+    known: bool,
 }
 
 impl Blocks {
@@ -40,9 +43,10 @@ impl Blocks {
             tracing::warn!(error = %e, "reading the people you blocked failed");
             None
         });
-        let users = kept.and_then(|json| serde_json::from_str(&json).ok());
+        let users: Option<_> = kept.and_then(|json| serde_json::from_str(&json).ok());
         Blocks {
             held: Mutex::new(Held {
+                known: users.is_some(),
                 users: users.unwrap_or_default(),
                 changes: 0,
             }),
@@ -56,6 +60,11 @@ impl Blocks {
 
     pub(crate) fn contains(&self, user: UserId) -> bool {
         self.lock().users.contains(&user)
+    }
+
+    /// Whether the list was ever read on this device: until then nobody seems blocked.
+    pub(crate) fn known(&self) -> bool {
+        self.lock().known
     }
 
     pub(crate) fn all(&self) -> HashSet<UserId> {
@@ -78,6 +87,7 @@ impl Shared {
         if let Err(e) = kept {
             tracing::warn!(error = %e, "keeping the people you blocked failed");
         }
+        person_volume::blocks_changed(self);
         let _ = self.events.send(ClientEvent::BlocksChanged);
     }
 
@@ -101,6 +111,7 @@ impl Shared {
             let mut newer_here = false;
             self.change_blocks(|held| {
                 newer_here = held.changes != began;
+                held.known |= !newer_here;
                 let changed = !newer_here && held.users != users;
                 if changed {
                     held.users = users;
@@ -127,8 +138,16 @@ impl ClientHandle {
         self.shared.blocks.lock().users.insert(user);
     }
 
+    /// Pretend the people you've blocked were never read on this device, as on a new one
+    /// that is only just connecting.
+    #[cfg(feature = "testing")]
+    pub fn pretend_blocks_unread(&self) {
+        *self.shared.blocks.lock() = Held::default();
+    }
+
     /// Block `user`: a one-to-one conversation with them takes no new messages either
-    /// way, and your app hides their messages elsewhere. Only you know.
+    /// way, and your app hides their messages elsewhere and mutes them for you in calls
+    /// ([`Self::person_volume`]). Only you know, and they still hear you.
     pub async fn block(&self, user: UserId) -> Result<(), ClientError> {
         self.shared.api.set_block(user, true).await?;
         self.shared.set_blocked(user, true);

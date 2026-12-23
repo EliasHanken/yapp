@@ -9,6 +9,8 @@ use time::{Date, Duration, PrimitiveDateTime, Time, Weekday};
 /// The hour a "later" choice lands on in the morning, and late in the day.
 const MORNING: Time = on_the_hour(9);
 const AFTERNOON: Time = on_the_hour(17);
+/// "Tonight" without an hour.
+const EVENING: Time = on_the_hour(20);
 
 const fn on_the_hour(hour: u8) -> Time {
     match Time::from_hms(hour, 0, 0) {
@@ -69,8 +71,10 @@ pub enum WhenError {
 }
 
 /// A time typed for "Pick a time…", read at `now`:
-/// - `14:30` (today, or tomorrow once it has passed today), `9` (9:00), `9am`, `5pm`;
+/// - `14:30` or `at 14:30` (today, or tomorrow once it has passed today), `9` (9:00),
+///   `9am`, `5pm`;
 /// - `tomorrow 9:00`, `today 17:00`;
+/// - `tonight` (20:00), `tonight at 9` (21:00), `tonight at 1` (01:00, after midnight);
 /// - a weekday, `fri 14:30` or `friday` (the next one, 09:00 if no time);
 /// - a date, `2026-12-24 10:00` or `24.12. 10:00` / `24.12.2026 10:00`;
 /// - `in 30 min`, `in 2 h`, `in 3 days`.
@@ -80,11 +84,12 @@ pub fn parse_when(text: &str, now: PrimitiveDateTime) -> Result<PrimitiveDateTim
     let at = match words.as_slice() {
         [] => return Err(WhenError::Unclear),
         ["in", rest @ ..] => in_from(rest, now)?,
+        ["tonight", rest @ ..] => tonight(rest, now)?,
         [day, rest @ ..] if day_of(day, now).is_some() => {
             let date = day_of(day, now).ok_or(WhenError::Unclear)?;
             date.with_time(time_of(rest)?.unwrap_or(MORNING))
         }
-        [one] => {
+        ["at", one] | [one] => {
             let time = clock_of(one).ok_or(WhenError::Unclear)?;
             let today = now.date().with_time(time);
             if today > now {
@@ -151,6 +156,25 @@ fn in_from(words: &[&str], now: PrimitiveDateTime) -> Result<PrimitiveDateTime, 
     };
     now.checked_add(step * n.min(400 * 24 * 60) as i32)
         .ok_or(WhenError::Unclear)
+}
+
+/// The evening of today, or the night after it: an hour said without am or pm is the one
+/// that's at night.
+fn tonight(rest: &[&str], now: PrimitiveDateTime) -> Result<PrimitiveDateTime, WhenError> {
+    let (Some(time), Some(word)) = (time_of(rest)?, rest.last()) else {
+        return Ok(now.date().with_time(EVENING));
+    };
+    let (hour, bare) = (time.hour(), !word.ends_with('m'));
+    let (days, hour) = match hour {
+        0..=4 => (1, hour),
+        12 if bare => (1, 0),
+        5..=11 if bare => (0, hour + 12),
+        5..=12 => return Err(WhenError::Unclear),
+        _ => (0, hour),
+    };
+    let time = time.replace_hour(hour).map_err(|_| WhenError::Unclear)?;
+    let day = now.date().checked_add(Duration::days(days));
+    Ok(day.ok_or(WhenError::Unclear)?.with_time(time))
 }
 
 /// A day word: today, tomorrow, a weekday (the next one, never today), or a date.
@@ -333,6 +357,20 @@ mod tests {
         assert_eq!(read("2027-01-04 10:00"), Ok(datetime!(2027-01-04 10:00)));
         assert_eq!(read("24.12. 10:00"), Ok(datetime!(2026-12-24 10:00)));
         assert_eq!(read("1.3."), Ok(datetime!(2027-03-01 9:00)), "next year's");
+        assert_eq!(read("at 20:00"), Ok(datetime!(2026-12-16 20:00)));
+        assert_eq!(read("at 9"), Ok(datetime!(2026-12-17 9:00)));
+        for (typed, at) in [
+            ("tonight", datetime!(2026-12-16 20:00)),
+            ("tonight 20:30", datetime!(2026-12-16 20:30)),
+            ("Tonight at 20:30", datetime!(2026-12-16 20:30)),
+            ("tonight at 9", datetime!(2026-12-16 21:00)),
+            ("tonight at 9:30pm", datetime!(2026-12-16 21:30)),
+            ("tonight at 12", datetime!(2026-12-17 0:00)),
+            ("tonight at 1am", datetime!(2026-12-17 1:00)),
+            ("tonight at 00:30", datetime!(2026-12-17 0:30)),
+        ] {
+            assert_eq!(read(typed), Ok(at), "{typed}");
+        }
         assert_eq!(read("in 30 min"), Ok(datetime!(2026-12-16 14:40)));
         assert_eq!(read("in 2h"), Ok(datetime!(2026-12-16 16:10)));
         assert_eq!(read("in 3 days"), Ok(datetime!(2026-12-19 14:10)));
@@ -350,6 +388,8 @@ mod tests {
             "fr 9:00",
             "in two hours",
             "tomorrow at",
+            "tonight at",
+            "tonight at 9am",
         ] {
             assert_eq!(read(unclear), Err(WhenError::Unclear), "{unclear:?}");
         }

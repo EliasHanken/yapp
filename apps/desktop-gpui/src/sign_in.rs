@@ -5,10 +5,11 @@
 //! weren't (they waited too long), the client says so and the root asks for new ones.
 //! An account with two-step sign-in is asked for its code after the password
 //! (`code_step`). Joining with an invite asks for the link, then a name and a password
-//! (`joining`).
+//! (`joining`). Where the server offers it, a passkey signs in instead (`passkey_step`).
 
 mod code_step;
 mod joining;
+mod passkey_step;
 #[cfg(test)]
 mod tests;
 mod username;
@@ -23,6 +24,7 @@ use url::Url;
 use yapp_client_core::{ClientConfig, ClientHandle, NewAccount, SignedUp};
 use yapp_protocol::invite::AppInvite;
 
+use crate::in_browser::InBrowser;
 use crate::invite_offer::FormFill;
 
 use crate::form::{self, FocusNextField, FocusPrevField};
@@ -34,6 +36,7 @@ use crate::theme::Theme;
 use crate::ui::button;
 use crate::ui::focus::reachable;
 use crate::ui::icon_button::IconButton;
+use crate::ui::problem::problem;
 use joining::Joining;
 
 /// Emitted with the new client once signing in (or creating the account) succeeds.
@@ -64,6 +67,8 @@ enum Mode {
     Recover,
     /// The two-step code, after a right password (held in its field until this ends).
     Code,
+    /// A passkey's page is open in the browser: waiting, with no fields.
+    Passkey,
 }
 
 impl Mode {
@@ -71,7 +76,9 @@ impl Mode {
     fn step(self) -> code_step::Step {
         match self {
             Mode::Code => code_step::Step::Code,
-            Mode::SignIn | Mode::Register | Mode::Recover => code_step::Step::Password,
+            Mode::SignIn | Mode::Register | Mode::Recover | Mode::Passkey => {
+                code_step::Step::Password
+            }
         }
     }
 }
@@ -98,6 +105,13 @@ pub struct SignIn {
     code: Entity<TextInput>,
     /// A new account's recovery codes, shown before the chat opens; its client waits.
     codes: Option<(Entity<RecoverySheet>, ClientHandle, Subscription)>,
+    /// The server that said passkeys can sign in there, as its field had it.
+    passkeys_at: Option<String>,
+    /// The server passkeys were asked of, as its field had it, and the address it said
+    /// they work at instead.
+    passkeys_elsewhere: Option<(String, Url)>,
+    /// The passkey page being waited for (`Mode::Passkey`).
+    in_browser: Option<InBrowser>,
     /// How far joining with an invite is (`Mode::Register`).
     joining: Joining,
     /// "Change" was pressed on the server's or the username's line: its field shows.
@@ -112,6 +126,8 @@ pub struct SignIn {
     focus: FocusHandle,
     _subs: Vec<Subscription>,
     _task: Option<Task<()>>,
+    /// Asking the server whether it offers passkeys.
+    _asking: Option<Task<()>>,
 }
 
 impl SignIn {
@@ -198,9 +214,12 @@ impl SignIn {
                 }),
             );
         }
+        subs.push(cx.on_blur(&server.focus_handle(cx), window, |this, _, cx| {
+            this.ask_for_passkeys(cx)
+        }));
         let first = if username_known { &password } else { &username };
         window.focus(&first.focus_handle(cx), cx);
-        SignIn {
+        let mut form = SignIn {
             theme,
             rt,
             config,
@@ -214,6 +233,9 @@ impl SignIn {
             recovery_code,
             code,
             codes: None,
+            passkeys_at: None,
+            passkeys_elsewhere: None,
+            in_browser: None,
             joining: Joining::default(),
             server_open: false,
             username_open: false,
@@ -224,7 +246,10 @@ impl SignIn {
             focus: cx.focus_handle(),
             _subs: subs,
             _task: None,
-        }
+            _asking: None,
+        };
+        form.ask_for_passkeys(cx);
+        form
     }
 
     fn all_inputs(&self) -> [Entity<TextInput>; 8] {
@@ -241,13 +266,15 @@ impl SignIn {
     }
 
     /// Where the caret starts in the current mode.
-    fn first_field(&self) -> &Entity<TextInput> {
-        match self.mode {
+    fn first_field(&self) -> Option<&Entity<TextInput>> {
+        let first = match self.mode {
+            Mode::Passkey => return None,
             Mode::SignIn | Mode::Recover => &self.server,
             Mode::Register if self.at_place() => &self.display_name,
             Mode::Register => &self.invite,
             Mode::Code => &self.code,
-        }
+        };
+        Some(first)
     }
 
     /// Tab, through the fields and then the buttons.
@@ -262,7 +289,7 @@ impl SignIn {
         }
         let to = match self.mode {
             Mode::SignIn => Mode::Register,
-            Mode::Register | Mode::Recover | Mode::Code => Mode::SignIn,
+            Mode::Register | Mode::Recover | Mode::Code | Mode::Passkey => Mode::SignIn,
         };
         self.set_mode(to, window, cx);
     }
@@ -294,6 +321,7 @@ impl SignIn {
             }
             _ => {
                 self.notice = Some(fill.notice.clone());
+                self.ask_for_passkeys(cx);
                 window.focus(&self.username.focus_handle(cx), cx);
             }
         }
@@ -309,6 +337,8 @@ impl SignIn {
             self.end_code_step(window, cx);
         }
         self.mode = mode;
+        // Leaving the wait for the browser stops it.
+        self.in_browser = None;
         if std::mem::take(&mut self.joining).is_asking() {
             self._task = None;
             self.busy = false;
@@ -318,8 +348,10 @@ impl SignIn {
         // A typed code or new password isn't kept for another form.
         self.recovery_code.update(cx, |i, cx| i.clear(window, cx));
         self.error = None;
+        self.passkeys_elsewhere = None;
         self.notice = None;
-        window.focus(&self.first_field().focus_handle(cx), cx);
+        let first = (self.first_field()).map_or(self.focus.clone(), |f| f.focus_handle(cx));
+        window.focus(&first, cx);
         cx.notify();
     }
 
@@ -380,6 +412,21 @@ impl SignIn {
         input.read(cx).text().to_owned()
     }
 
+    /// The server as its field has it.
+    fn server_typed(&self, cx: &App) -> String {
+        self.text(&self.server, cx).trim().to_owned()
+    }
+
+    /// What to connect to `server` with, or why it can't be one.
+    fn config_for(&self, server: &str) -> Result<ClientConfig, String> {
+        let origin =
+            Url::parse(server).map_err(|_| format!("“{server}” is not a server address."))?;
+        Ok(ClientConfig {
+            server_origin: origin,
+            ..self.config.clone()
+        })
+    }
+
     fn submit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.busy {
             return;
@@ -387,15 +434,15 @@ impl SignIn {
         if self.mode == Mode::Register && !self.at_place() {
             return self.ask_place(window, cx);
         }
-        let server = self.text(&self.server, cx).trim().to_owned();
+        let server = self.server_typed(cx);
         let username = self.text(&self.username, cx).trim().to_owned();
         let password = self.text(&self.password, cx);
-        let Ok(origin) = Url::parse(&server) else {
-            return self.fail(format!("“{server}” is not a server address."), cx);
+        let config = match self.config_for(&server) {
+            Ok(config) => config,
+            Err(why) => return self.fail(why, cx),
         };
-        let mut config = self.config.clone();
-        config.server_origin = origin;
         let job = match self.mode {
+            Mode::Passkey => return,
             Mode::SignIn => {
                 if username.is_empty() || password.is_empty() {
                     return self.fail("Enter your username and password.".into(), cx);
@@ -466,6 +513,7 @@ impl SignIn {
         };
         self.busy = true;
         self.error = None;
+        self.passkeys_elsewhere = None;
         let step = self.mode.step();
         self._task = Some(cx.spawn_in(window, async move |this, cx| {
             let result = match job.await {
@@ -589,6 +637,7 @@ impl Render for SignIn {
                     "Setting…",
                     "Remembered it? Sign in",
                 ),
+                Mode::Passkey => (passkey_step::TITLE.into(), "".into(), "", ""),
                 Mode::Code => (
                     "Two-step sign-in".into(),
                     "Verify".into(),
@@ -601,137 +650,131 @@ impl Render for SignIn {
             true => "New password",
             false => "Password",
         };
-        if let Some((sheet, _, _)) = &self.codes {
-            return div()
-                .size_full()
-                .flex()
-                .items_center()
-                .justify_center()
-                .bg(c.bg)
-                .text_color(c.text)
-                .text_size(px(t.size.body))
-                .child(div().w(px(420.0)).child(sheet.clone()));
-        }
-        let button = match self.busy {
-            true => busy_label.into(),
-            false => action,
-        };
-        div()
-            .key_context(form::KEY_CONTEXT)
-            .track_focus(&self.focus)
-            .on_action(
-                cx.listener(|this, _: &FocusNextField, window, cx| {
-                    this.step_focus(true, window, cx)
-                }),
-            )
-            .on_action(cx.listener(|this, _: &FocusPrevField, window, cx| {
-                this.step_focus(false, window, cx)
-            }))
+        let screen = div()
             .size_full()
             .flex()
             .items_center()
             .justify_center()
             .bg(c.bg)
             .text_color(c.text)
-            .text_size(px(t.size.body))
-            .child(
-                div()
-                    .id("sign-in")
-                    .role(Role::Form)
-                    .aria_label(title.clone())
-                    .w(px(340.0))
-                    .flex()
-                    .flex_col()
-                    .gap(Theme::space(4))
-                    .child(self.render_place_title(title, cx))
-                    .when_some(self.notice.clone(), |d, notice| {
-                        d.child(div().text_color(c.muted).child(notice))
-                    })
-                    .when(code, |d| {
-                        d.child(
-                            div()
-                                .text_color(c.muted)
-                                .child("Enter the 6-digit code from your authenticator app."),
-                        )
-                        .child(form::field("Code", &self.code, &t, window, cx))
-                    })
-                    .when(register, |d| d.children(self.render_joining(window, cx)))
-                    .when(!code && !register, |d| {
-                        d.child(form::field("Server", &self.server, &t, window, cx))
-                            .child(form::field("Username", &self.username, &t, window, cx))
-                    })
-                    .when(recover, |d| {
-                        d.child(form::field(
-                            "Recovery code",
-                            &self.recovery_code,
-                            &t,
-                            window,
-                            cx,
-                        ))
-                    })
-                    .when(!code && !register, |d| {
-                        d.child(self.render_password(password_label, window, cx))
-                    })
-                    .when(recover, |d| {
-                        let label = "Repeat new password";
-                        d.child(form::field(label, &self.confirm, &t, window, cx))
-                    })
-                    .when_some(self.error.clone(), |d, e| {
-                        d.child(
-                            div()
-                                .id("sign-in-error")
-                                .role(Role::Alert)
-                                .aria_label(SharedString::from(e.clone()))
-                                .text_color(c.danger)
-                                .font_weight(FontWeight::MEDIUM)
-                                .child(e),
-                        )
-                    })
-                    .child(
-                        button::primary_button("sign-in-button", button, !self.busy, &t)
-                            .on_click(cx.listener(|this, _, window, cx| this.submit(window, cx))),
-                    )
-                    .child(
+            .text_size(px(t.size.body));
+        if let Some((sheet, _, _)) = &self.codes {
+            return screen.child(div().w(px(420.0)).child(sheet.clone()));
+        }
+        let screen =
+            screen
+                .key_context(form::KEY_CONTEXT)
+                .track_focus(&self.focus)
+                .on_action(cx.listener(|this, _: &FocusNextField, window, cx| {
+                    this.step_focus(true, window, cx)
+                }))
+                .on_action(cx.listener(|this, _: &FocusPrevField, window, cx| {
+                    this.step_focus(false, window, cx)
+                }));
+        if self.mode == Mode::Passkey {
+            return screen.child(self.render_passkey_step(cx));
+        }
+        let button = match self.busy {
+            true => busy_label.into(),
+            false => action,
+        };
+        screen.child(
+            div()
+                .id("sign-in")
+                .role(Role::Form)
+                .aria_label(title.clone())
+                .w(px(340.0))
+                .flex()
+                .flex_col()
+                .gap(Theme::space(4))
+                .child(self.render_place_title(title, cx))
+                .when_some(self.notice.clone(), |d, notice| {
+                    d.child(div().text_color(c.muted).child(notice))
+                })
+                .when(code, |d| {
+                    d.child(
                         div()
-                            .id("switch-mode")
+                            .text_color(c.muted)
+                            .child("Enter the 6-digit code from your authenticator app."),
+                    )
+                    .child(form::field("Code", &self.code, &t, window, cx))
+                })
+                .when(register, |d| d.children(self.render_joining(window, cx)))
+                .when(!code && !register, |d| {
+                    d.child(form::field("Server", &self.server, &t, window, cx))
+                        .child(form::field("Username", &self.username, &t, window, cx))
+                })
+                .when(recover, |d| {
+                    d.child(form::field(
+                        "Recovery code",
+                        &self.recovery_code,
+                        &t,
+                        window,
+                        cx,
+                    ))
+                })
+                .when(!code && !register, |d| {
+                    d.child(self.render_password(password_label, window, cx))
+                })
+                .when(recover, |d| {
+                    let label = "Repeat new password";
+                    d.child(form::field(label, &self.confirm, &t, window, cx))
+                })
+                .when_some(self.error.clone(), |d, e| {
+                    d.child(problem(e, &t).font_weight(FontWeight::MEDIUM))
+                })
+                .children(self.render_passkeys_elsewhere(cx))
+                .child(
+                    button::primary_button("sign-in-button", button, !self.busy, &t)
+                        .on_click(cx.listener(|this, _, window, cx| this.submit(window, cx))),
+                )
+                .when(self.offers_passkeys(cx), |d| {
+                    d.child(
+                        button::secondary_button("sign-in-passkey", passkey_step::TITLE, &t)
+                            .on_click(
+                                cx.listener(|this, _, window, cx| this.start_passkey(window, cx)),
+                            ),
+                    )
+                })
+                .child(
+                    div()
+                        .id("switch-mode")
+                        .role(Role::Button)
+                        .aria_label(switch)
+                        .map(reachable)
+                        .focus_visible(|s| s.underline())
+                        .text_size(px(t.size.small))
+                        .text_color(c.accent_text)
+                        .cursor_pointer()
+                        .flex()
+                        .justify_center()
+                        .on_click(cx.listener(|this, _, window, cx| this.switch_mode(window, cx)))
+                        .child(switch),
+                )
+                .when(self.mode == Mode::SignIn || code, |d| {
+                    let forgot = match code {
+                        true => "Lost your phone? Use a recovery code",
+                        false => "Forgot password? Use a recovery code",
+                    };
+                    d.child(
+                        div()
+                            .id("forgot-password")
                             .role(Role::Button)
-                            .aria_label(switch)
+                            .aria_label(forgot)
                             .map(reachable)
                             .focus_visible(|s| s.underline())
                             .text_size(px(t.size.small))
-                            .text_color(c.accent_text)
+                            .text_color(c.muted)
                             .cursor_pointer()
                             .flex()
                             .justify_center()
-                            .on_click(
-                                cx.listener(|this, _, window, cx| this.switch_mode(window, cx)),
-                            )
-                            .child(switch),
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.set_mode(Mode::Recover, window, cx)
+                            }))
+                            .child(forgot),
                     )
-                    .when(self.mode == Mode::SignIn || code, |d| {
-                        let forgot = match code {
-                            true => "Lost your phone? Use a recovery code",
-                            false => "Forgot password? Use a recovery code",
-                        };
-                        d.child(
-                            div()
-                                .id("forgot-password")
-                                .role(Role::Button)
-                                .aria_label(forgot)
-                                .map(reachable)
-                                .focus_visible(|s| s.underline())
-                                .text_size(px(t.size.small))
-                                .text_color(c.muted)
-                                .cursor_pointer()
-                                .flex()
-                                .justify_center()
-                                .on_click(cx.listener(|this, _, window, cx| {
-                                    this.set_mode(Mode::Recover, window, cx)
-                                }))
-                                .child(forgot),
-                        )
-                    }),
-            )
+                }),
+        )
     }
 }
 

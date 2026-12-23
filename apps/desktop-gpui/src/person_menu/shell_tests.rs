@@ -2,12 +2,15 @@
 //! the faces in a call, and what an author's menu lets a moderator do.
 
 use gpui::TestAppContext;
-use yapp_domain::{ChannelId, ChannelMedium, Role, UserId};
-use yapp_protocol::http::{UserDto, VoiceStateDto, WorkspaceDto};
+use yapp_domain::{
+    ChannelId, ChannelMedium, Level, Role, RoleId, Standing, Switch, Switches, UserId,
+};
+use yapp_protocol::http::{MemberDto, UserDto, VoiceStateDto, WorkspaceDto};
 
 use super::MenuPlace;
 use crate::a11y_tree;
 use crate::composer::ComposeTarget;
+use crate::role_look::tests::a_member;
 use crate::shell::{ModalKind, Shell};
 use crate::shell_fixture::{Opened, message, open, person, workspace};
 
@@ -32,9 +35,17 @@ fn with_mira(cx: &mut TestAppContext, me: Role) -> (Opened<'_>, WorkspaceDto, Us
 
 /// Mira's role arrives.
 fn mira_is(o: &mut Opened<'_>, home: &WorkspaceDto, mira: &UserDto, role: Role) {
+    let member = MemberDto {
+        user: mira.clone(),
+        ..a_member("Mira", role, &[])
+    };
+    mira_stands(o, home, member);
+}
+
+/// How Mira stands arrives.
+fn mira_stands(o: &mut Opened<'_>, home: &WorkspaceDto, mira: MemberDto) {
     o.shell(|s, _, cx| {
-        s.member_roles
-            .arrived_for_tests(home.id, &[(mira.id, role)]);
+        (s.member_roles).one_arrived_for_tests(home.id, mira, Vec::new());
         cx.notify();
     });
 }
@@ -138,6 +149,7 @@ fn seat(user_id: UserId, channel_id: ChannelId) -> VoiceStateDto {
         sharing: None,
         camera: false,
         muted_by_staff: false,
+        terminal: None,
     }
 }
 
@@ -231,6 +243,52 @@ fn an_author_s_menu_offers_no_moderation_you_may_not_do(cx: &mut TestAppContext)
             );
         }
     }
+}
+
+/// A role of the workspace's own may turn on one thing alone, and makes who has it staff.
+#[gpui::test]
+fn roles_of_your_own_decide_what_an_author_s_menu_has(cx: &mut TestAppContext) {
+    let (mut o, home, mira) = with_mira(cx, Role::Member);
+    o.shell(|s, _, cx| {
+        s.client.pretend_server_has_moderation(true);
+        let time_out = Switches::of(&[Switch::TimeOut]);
+        s.workspaces[0].standing = Standing::said(Role::Member, Level::Staff, time_out);
+        cx.notify();
+    });
+    let of_these = |items: Vec<String>| -> Vec<String> {
+        let moderation = |i: &String| MODERATION.contains(&i.as_str());
+        items.into_iter().filter(moderation).collect()
+    };
+    mira_is(&mut o, &home, &mira, Role::Member);
+    assert_eq!(of_these(open_author_menu(&mut o)), ["Time out…"]);
+    o.cx.simulate_keystrokes("escape");
+    // Mira is staff as well now: level with you.
+    let staff = MemberDto {
+        user: mira,
+        ..a_member("Mira", Role::Member, &[RoleId::new()])
+    };
+    mira_stands(&mut o, &home, staff);
+    assert!(of_these(open_author_menu(&mut o)).is_empty());
+}
+
+#[gpui::test]
+fn keeping_an_author_out_of_the_channel_is_offered_by_keyboard_too(cx: &mut TestAppContext) {
+    let (mut o, home, mira) = with_mira(cx, Role::Moderator);
+    o.shell(|s, _, _| {
+        s.client.pretend_server_has_moderation(true);
+        s.client.channel_bans_for_tests(true);
+    });
+    mira_is(&mut o, &home, &mira, Role::Member);
+    let items = open_author_menu(&mut o);
+    let last = [
+        "Time out…",
+        "Keep out of #general…",
+        "Remove from the workspace",
+        "Ban",
+    ];
+    assert!(items.ends_with(&last.map(String::from)), "{items:?}");
+    choose(&mut o, "Keep out of #general…");
+    assert!(o.shell(|s: &mut Shell, _, _| s.modal_is(ModalKind::KeepOut)));
 }
 
 #[gpui::test]

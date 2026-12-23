@@ -59,6 +59,8 @@
 //! [`LiveKitEngine::with_cameras`]), through one stage to
 //! a simulcast `camera` track ([`camera`]). Others' cameras are received only while
 //! watched, at the size they're drawn, as shares are.
+//!
+//! A shared terminal's text ([`packets`]) goes as data, to the people it's addressed to.
 
 mod awake;
 mod call;
@@ -71,6 +73,8 @@ mod headless;
 mod meter;
 pub mod neteq;
 mod noise;
+mod own_volumes;
+mod packets;
 mod receiving;
 mod reception;
 mod sent;

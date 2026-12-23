@@ -10,7 +10,7 @@ use yapp_client_core::call::NoiseSuppression;
 use yapp_domain::{ChannelId, UserId};
 use yapp_protocol::share::MediaSource;
 use yapp_server::media::livekit::{ApiSecret, LiveKit, LiveKitConfig};
-use yapp_server::media::{MediaBackend as _, Occupant, Pass};
+use yapp_server::media::{MaySend, MediaBackend as _, Occupant, Pass};
 
 use super::*;
 use crate::{Headless, Pace};
@@ -82,13 +82,25 @@ pub(super) fn pass(media: &LiveKit, channel: ChannelId, sources: &[MediaSource])
 
 /// A call in `channel` that says and hears as `audio` does.
 pub(super) async fn placed_in(channel: ChannelId, audio: Headless) -> Option<Placed> {
+    placed_through(None, channel, audio).await
+}
+
+/// As [`placed_in`], with LiveKit's signalling at `url` for this call.
+pub(super) async fn placed_through(
+    url: Option<&str>,
+    channel: ChannelId,
+    audio: Headless,
+) -> Option<Placed> {
     let media = livekit()?;
     let sources = [
         MediaSource::Microphone,
         MediaSource::ScreenShare,
         MediaSource::Camera,
     ];
-    let pass = pass(&media, channel, &sources);
+    let mut pass = pass(&media, channel, &sources);
+    if let Some(url) = url {
+        pass.url = url.to_owned();
+    }
     Some(placed_with(media, channel, pass, audio).await)
 }
 
@@ -136,17 +148,21 @@ impl Placed {
             room: self.channel.clone(),
             identity: self.call.room.local_participant().identity().to_string(),
         };
-        let there = self.media.restrict(&who, sources).await.unwrap();
+        let may = MaySend {
+            sources: sources.to_vec(),
+            data: false,
+        };
+        let there = self.media.restrict(&who, &may).await.unwrap();
         assert!(there.is_some(), "in the room");
     }
 
     /// Whether LiveKit carries a track of `source` (its name for it) from this call.
-    async fn carried(&self, source: &str) -> bool {
+    pub(super) async fn carried(&self, source: &str) -> bool {
         let tracks = self.media.published(&self.channel).await.unwrap();
         tracks.iter().any(|(_, s)| s == source)
     }
 
-    async fn comes_to_carry(&self, source: &str, wanted: bool) -> bool {
+    pub(super) async fn comes_to_carry(&self, source: &str, wanted: bool) -> bool {
         let until = Instant::now() + T;
         while Instant::now() < until {
             if self.carried(source).await == wanted {
@@ -255,8 +271,8 @@ impl Placed {
 }
 
 /// What a call sends and stops: your share, or your camera.
-#[derive(Clone, Copy)]
-enum Video {
+#[derive(Debug, Clone, Copy)]
+pub(super) enum Video {
     Share,
     Camera,
 }
@@ -270,14 +286,14 @@ impl Video {
     }
 
     /// LiveKit's name for it.
-    fn name(self) -> &'static str {
+    pub(super) fn name(self) -> &'static str {
         match self {
             Video::Share => "SCREEN_SHARE",
             Video::Camera => "CAMERA",
         }
     }
 
-    async fn start(self, call: &LiveKitCall) {
+    pub(super) async fn start(self, call: &LiveKitCall) {
         match self {
             Video::Share => call.share(ShareTarget::Screen(1)).await.map(drop),
             Video::Camera => call.start_camera(CameraSetup::default()).await,

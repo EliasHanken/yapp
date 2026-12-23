@@ -210,6 +210,10 @@ impl Shared {
     /// Send what you finished or put back, one request's worth. Returns whether there
     /// was any.
     async fn send_inbox_changes(&self) -> Result<bool, Failed> {
+        // They wait while you try out a role; stopping wakes this.
+        if self.api.trying_out().is_on() {
+            return Ok(false);
+        }
         let Some(changes) = self.cache.next_inbox_changes()? else {
             return Ok(false);
         };

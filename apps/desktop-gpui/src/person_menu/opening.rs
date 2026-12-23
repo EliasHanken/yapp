@@ -8,11 +8,15 @@
 //! (`crate::friends::FriendAction`).
 
 use gpui::{AnyElement, ClipboardItem, Context, MouseDownEvent, Pixels, Point, Window};
+use yapp_client_core::friends::FriendState;
 use yapp_domain::{ChannelId, UserId, WorkspaceId};
 use yapp_protocol::http::UserDto;
 
-use super::{PersonAction, card_more_actions, everyday_actions, mention_text, person_menu};
+use super::{
+    PersonAction, card_more_actions, everyday_actions, mention_text, person_menu, with_call,
+};
 use crate::composer::ComposeTarget;
+use crate::person_volume::volume_actions;
 use crate::profile_card::Opener;
 use crate::shell::Shell;
 use crate::ui::menu::{Edge, MenuEvent};
@@ -93,6 +97,7 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.look_again_for_menu(user.id, cx);
         let target = PersonMenuTarget::new(user, place);
         self.person_menu.right_clicked(target, press, window, cx);
         cx.notify();
@@ -107,6 +112,7 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.look_again_for_menu(user.id, cx);
         let target = PersonMenuTarget::new(user, MenuPlace::Window);
         self.person_menu.open_at(target, at, window, cx);
         cx.notify();
@@ -120,6 +126,7 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.look_again_for_menu(user.id, cx);
         let target = PersonMenuTarget {
             from_card: true,
             ..PersonMenuTarget::new(user, MenuPlace::Window)
@@ -136,9 +143,25 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.look_again_for_menu(user.id, cx);
         let target = PersonMenuTarget::new(user, place);
         self.person_menu.keyed(target, window, cx);
         cx.notify();
+    }
+
+    /// `user`'s menu opens: how high they stand now decides what's in it.
+    fn look_again_for_menu(&mut self, user: UserId, cx: &mut Context<Self>) {
+        if let Some(workspace) = self.where_level_counts(user) {
+            self.look_again_at(workspace, user, cx);
+        }
+    }
+
+    /// The workspace where how high `user` stands decides what their menu offers: that of
+    /// the voice room they're in, or else of the open channel, if you may keep people out.
+    pub(crate) fn where_level_counts(&self, user: UserId) -> Option<WorkspaceId> {
+        let room = self.client.voice_channel_of(user);
+        let here = || self.channel.filter(|c| self.sees_kept_out(*c));
+        self.workspace_of(room.or_else(here)?)
     }
 
     /// Whether Mention has somewhere to put the name: a channel or conversation is open
@@ -165,6 +188,13 @@ impl Shell {
             self.turn_person_menu(page, window, cx);
             return;
         }
+        // Set in place: the menu stays, to go on until it sounds right.
+        if let MenuEvent::Chose(PersonAction::Volume(volume)) = event
+            && let Some(target) = self.person_menu.target()
+        {
+            self.client.set_person_volume(target.user.id, volume);
+            return;
+        }
         // Where the menu was, for the card View profile opens beside it.
         let at = self.person_menu.point();
         let target = self.person_menu.close(window, cx);
@@ -172,7 +202,10 @@ impl Shell {
             return;
         };
         let PersonMenuTarget {
-            user, workspace, ..
+            user,
+            place,
+            workspace,
+            ..
         } = target;
         match action {
             PersonAction::ViewProfile => {
@@ -180,6 +213,7 @@ impl Shell {
                 self.open_profile_card(user, Opener::Author, at, window, cx)
             }
             PersonAction::Message => self.open_conversation_with(user.id, cx),
+            PersonAction::Call => self.call_person(user.id, cx),
             PersonAction::Mention => self.mention(&user, window, cx),
             PersonAction::CopyUsername => {
                 cx.write_to_clipboard(ClipboardItem::new_string(user.username))
@@ -188,6 +222,17 @@ impl Shell {
             PersonAction::Block => self.ask_to_block(&user, window, cx),
             PersonAction::Unblock => self.toggle_block(user.id, cx),
             PersonAction::Voice(action) => self.voice_chose(action, &user, window, cx),
+            PersonAction::KeepOut => {
+                if let Some((channel, name)) = self.keeps_out_of(user.id, place) {
+                    self.ask_to_keep_out(user, channel, name, window, cx);
+                }
+            }
+            PersonAction::MuteForMe(mute) => {
+                let volume = self.client.person_volume(user.id).muted(mute);
+                self.client.set_person_volume(user.id, volume);
+            }
+            // Handled above.
+            PersonAction::Volume(_) => {}
             PersonAction::SetRole(_)
             | PersonAction::TimeOut
             | PersonAction::Remove
@@ -196,8 +241,8 @@ impl Shell {
                     self.moderate(action, user, workspace, window, cx)
                 }
             }
-            // Only the members panel offers it.
-            PersonAction::Report => {}
+            // Only the members panel offers these.
+            PersonAction::Report | PersonAction::Roles => {}
         }
     }
 
@@ -259,6 +304,38 @@ impl Shell {
         self.focus_composer_of(target, window, cx);
     }
 
+    /// Whether the open menu hangs from a sidebar row that has gone: they left voice or
+    /// this workspace's rooms, or the conversation did.
+    pub(crate) fn person_menu_lost_its_row(&self) -> bool {
+        match self.person_menu.target().map(|target| target.place) {
+            None
+            | Some(
+                MenuPlace::Window
+                | MenuPlace::Author(..)
+                | MenuPlace::ThreadAuthor
+                | MenuPlace::Stage(_),
+            ) => false,
+            Some(MenuPlace::Conversation(id)) => !self.directs.iter().any(|d| d.id == id),
+            Some(MenuPlace::VoiceList(user)) => {
+                let room = self.client.voice_channel_of(user);
+                let shown = self.workspaces.get(self.ws_ix);
+                let mut rooms = shown.into_iter().flat_map(|w| &w.channels);
+                !rooms.any(|c| Some(c.id) == room)
+            }
+        }
+    }
+
+    /// Whether `target`'s menu has how loud they are for you: for anyone else in voice,
+    /// a room you aren't in too (you may be about to join). Their card is about more than
+    /// voice, so More has it only while you share a call.
+    fn offers_volume(&self, target: &PersonMenuTarget) -> bool {
+        let user = target.user.id;
+        let room = self.client.voice_channel_of(user);
+        user != self.client.user_id()
+            && room.is_some()
+            && (!target.from_card || room == self.client.my_voice_channel())
+    }
+
     /// The open menu, if it hangs from `place` (a sidebar row must be `relative`).
     pub(crate) fn render_person_menu(
         &self,
@@ -274,17 +351,34 @@ impl Shell {
             true => card_more_actions(me, user, blocked, can_mention, friend),
             false => everyday_actions(me, user, blocked, can_mention, friend),
         };
+        // The card has a button for it.
+        if friend == Some(FriendState::Friends) && !target.from_card && self.can_call() {
+            actions = with_call(actions);
+        }
+        if self.offers_volume(target) {
+            actions.extend(volume_actions(self.client.person_volume(user.id)));
+        }
         let guest = self.guest(user.id);
         actions.extend(guest.iter().flat_map(voice_actions));
-        if let Some(workspace) = target.workspace {
-            actions.extend(self.may_moderate(user, workspace));
+        let keeps_out = self.keeps_out_of(user.id, target.place);
+        let mut moderating = match target.workspace {
+            Some(workspace) => self.may_moderate(user, workspace),
+            None => Vec::new(),
+        };
+        if keeps_out.is_some() {
+            // Before Remove and Ban: it's about this channel only.
+            let last = |a: &PersonAction| matches!(a, PersonAction::Remove | PersonAction::Ban);
+            let at = moderating.iter().position(last).unwrap_or(moderating.len());
+            moderating.insert(at, PersonAction::KeepOut);
         }
+        actions.extend(moderating);
+        let here = keeps_out.as_ref().map(|(_, name)| name.as_str());
         let name = crate::blocking::shown_name(user);
         let menu = match (target.page, guest) {
             (Page::MoveTo, Some(guest)) => move_page(name, self.rooms_for(user.id, guest.room)),
             (Page::MuteFor, Some(_)) => mute_page(name),
             // Also once they've left voice, whatever the page.
-            _ => person_menu(user, &actions),
+            _ => person_menu(user, &actions, here),
         };
         let edge = match place {
             MenuPlace::Author(..) | MenuPlace::ThreadAuthor | MenuPlace::Stage(_) => Edge::Left,

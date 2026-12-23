@@ -13,6 +13,8 @@
 
 #[path = "support/apps.rs"]
 mod app_support;
+#[path = "support/peace.rs"]
+mod peace;
 #[path = "support/mod.rs"]
 mod support;
 
@@ -898,6 +900,35 @@ async fn a_token_made_while_leaving_doesnt_survive_it(pool: PgPool) {
         );
         rejoin(&c, c.s.ws_a, c.s.bob).await;
     }
+}
+
+/// Being removed takes the workspace, and then writes of the person in the log: making a
+/// token takes both in that order too, or each would wait for the other.
+#[sqlx::test(migrations = "./migrations")]
+async fn making_a_token_and_being_removed_dont_wait_for_each_other(pool: PgPool) {
+    let c = Ai::new(pool).await;
+    let alice = c.login("alice").await;
+    c.switch_on(&alice, c.s.ws_a).await;
+    let bob = c.login("bob").await;
+    let mut held = c.pool.begin().await.unwrap();
+    sqlx::query("SELECT 1 FROM memberships WHERE user_id = $1 FOR UPDATE")
+        .bind(c.s.bob.as_uuid())
+        .execute(&mut *held)
+        .await
+        .unwrap();
+    let member = format!("/v1/workspaces/{}/members/{}", c.s.ws_a, c.s.bob);
+    let minting = async {
+        c.someone_waits().await;
+        let mint = json!({ "workspace_id": c.s.ws_a, "name": "Race", "password": PW });
+        c.mint(&bob, mint).await.status()
+    };
+    let (removed, minted, ()) = tokio::join!(c.delete(&alice, &member), minting, async {
+        c.so_many_wait(2).await;
+        held.commit().await.unwrap();
+    });
+    assert_eq!(removed.status(), StatusCode::NO_CONTENT);
+    assert_eq!(minted, StatusCode::NOT_FOUND);
+    assert_eq!(live_tokens(&c, c.s.bob).await, 0);
 }
 
 // ---- Every way a token ends ----------------------------------------------------------

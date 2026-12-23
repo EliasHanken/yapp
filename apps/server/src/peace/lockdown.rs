@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 
 use sqlx::{PgConnection, PgPool};
 use time::OffsetDateTime;
-use yapp_domain::{Power, Role, UserId, WorkspaceId};
+use yapp_domain::{Power, UserId, WorkspaceId};
 use yapp_protocol::gateway::ServerFrame;
 use yapp_protocol::http::AuditAction;
 use yapp_protocol::peace::{LockdownDto, MAX_PEACE_REASON_CHARS};
@@ -193,21 +193,15 @@ async fn suggest(state: &AppState, workspace: WorkspaceId) -> Result<(), AppErro
     {
         return Ok(());
     }
-    let roles: Vec<(uuid::Uuid, String)> =
-        sqlx::query_as("SELECT user_id, role FROM memberships WHERE workspace_id = $1")
-            .bind(workspace.as_uuid())
-            .fetch_all(&state.pool)
-            .await?;
+    let holders = standing::holders(&state.pool, workspace, Power::Lockdown).await?;
     let frame = ServerFrame::SuggestLockdown {
         workspace_id: workspace,
         joins: u32::try_from(recent).unwrap_or(u32::MAX),
     };
-    for (user, role) in roles {
-        if Role::parse(&role).is_some_and(|r| r.may(Power::Lockdown)) {
-            state
-                .hub
-                .send_to_user_as(UserId::from_uuid(user), &frame, Audience::Moderation);
-        }
+    for (user, _) in holders {
+        state
+            .hub
+            .send_to_user_as(user, &frame, Audience::Moderation);
     }
     Ok(())
 }

@@ -10,12 +10,14 @@ use yapp_domain::{ChannelId, Power, UserId, WorkspaceId};
 use yapp_protocol::http::UserDto;
 
 use crate::authz;
+use crate::channel_bans;
 use crate::error::AppError;
 use crate::profiles::user_dto;
 use crate::rooms;
 use crate::standing::{self, Standing};
 
-/// The people who can read `channel`, by username.
+/// The people who can read `channel`, by username; everyone in it, for a conversation,
+/// also those it still waits on.
 pub async fn list(
     pool: &PgPool,
     viewer: UserId,
@@ -25,13 +27,14 @@ pub async fn list(
     if !authz::can_read(&mut conn, viewer, channel).await? {
         return Err(AppError::NotFound);
     }
-    let rows: Vec<(Uuid, String, String, Option<Uuid>, bool)> = sqlx::query_as(
+    let rows: Vec<(Uuid, String, String, Option<Uuid>, bool)> = sqlx::query_as(concat!(
         "SELECT u.id, u.username, u.display_name, u.avatar_id, u.kind = 'bot' \
-         FROM channels c JOIN users u ON \
-         (c.kind = 'public' AND u.id IN (SELECT user_id FROM memberships WHERE workspace_id = c.workspace_id)) \
-         OR (c.kind <> 'public' AND u.id IN (SELECT user_id FROM channel_members WHERE channel_id = c.id)) \
-         WHERE c.id = $1 ORDER BY lower(u.username)",
-    )
+         FROM users u WHERE u.id IN (",
+        authz::readers!("$1"),
+        " UNION SELECT dm.user_id FROM channel_members dm JOIN channels d \
+         ON d.id = dm.channel_id WHERE d.id = $1 AND d.kind = 'direct') \
+         ORDER BY lower(u.username)",
+    ))
     .bind(channel.as_uuid())
     .fetch_all(&mut *conn)
     .await?;
@@ -69,6 +72,11 @@ pub async fn add(
     .await?;
     if member.is_none() {
         return Err(AppError::NotFound);
+    }
+    if channel_bans::is_kept_out(&mut tx, target, channel).await? {
+        return Err(AppError::Conflict(
+            "a moderator is keeping them out of this channel",
+        ));
     }
     sqlx::query(
         "INSERT INTO channel_members (channel_id, user_id) VALUES ($1, $2) ON CONFLICT DO NOTHING",

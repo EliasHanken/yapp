@@ -20,8 +20,8 @@ use changes::{Changed, ImageChange, Shown, StatusChange};
 use gpui::{
     AnyElement, App, AppContext as _, Context, Div, Entity, EventEmitter, Focusable as _,
     FontWeight, Global, InteractiveElement as _, IntoElement, ObjectFit, ParentElement,
-    PathPromptOptions, Render, Role, SharedString, StatefulInteractiveElement as _, Styled,
-    StyledImage as _, Subscription, Task, Window, div, img, prelude::FluentBuilder as _, px,
+    PathPromptOptions, Render, Role, StatefulInteractiveElement as _, Styled, StyledImage as _,
+    Subscription, Task, Window, div, img, prelude::FluentBuilder as _, px,
 };
 use yapp_client_core::{ClientError, ClientHandle, ProfileImage};
 use yapp_domain::{ProfileColour, ProfileImageId, UserId};
@@ -30,7 +30,6 @@ use yapp_protocol::profile::StatusTextDto;
 
 use crate::avatar::{self, Paint, ProfileImages, Ring, corner};
 use crate::errors;
-use crate::form;
 use crate::icons::{Icon, icon};
 use crate::remote::Remote;
 use crate::settings::SettingsTab;
@@ -42,6 +41,8 @@ use crate::theme::Theme;
 use crate::ui::button;
 use crate::ui::focus::reachable;
 use crate::ui::load_failed::{load_failed, retry_button};
+use crate::ui::problem::outcome;
+use crate::ui::save_bar::{SaveBarIds, save_bar};
 
 /// Escape was pressed in a field: the settings window closes.
 pub struct Dismiss;
@@ -306,8 +307,6 @@ impl ProfileEditor {
             subs.push(cx.subscribe(input, |_, _, _: &Cancel, cx| cx.emit(Dismiss)));
             subs.push(cx.subscribe(input, |this, _, _: &TextChanged, cx| this.edited(cx)));
         }
-        // Tab out of the bio to the next control, as from every other field (#118).
-        subs.push(form::tab_moves_on_from(&bio, window, cx));
         let mut editor = ProfileEditor {
             status,
             status_end: None,
@@ -929,67 +928,26 @@ impl ProfileEditor {
         Some(self.render_save_bar(summary, cx).into_any_element())
     }
 
+    /// Save, from the bar or by ⌘S. The bar goes with its button: the keys go to the name.
+    pub fn save_by_key(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.changed(cx).any() {
+            self.save(window, cx);
+            window.focus(&self.name.focus_handle(cx), cx);
+        }
+    }
+
     fn render_save_bar(&self, summary: String, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let t = self.theme;
-        let c = t.colors;
-        let saving: SharedString = match self.busy {
-            true => "Saving…".into(),
-            false => "Save".into(),
+        let ids = SaveBarIds {
+            undo: "profile-undo",
+            save: "save-profile",
         };
-        let action = |id: &'static str, label: SharedString| {
-            div()
-                .id(id)
-                .role(Role::Button)
-                .aria_label(label.clone())
-                .map(reachable)
-                .debug_selector(move || id.to_owned())
-                .px(Theme::space(3))
-                .py(px(6.0))
-                .rounded(px(t.radius.md))
-                .border_1()
-                .border_color(gpui::transparent_black())
-                .cursor_pointer()
-                .focus_visible(|s| s.border_color(c.focus_ring))
-                .child(label)
-        };
-        div()
-            .id("save-bar")
-            .role(Role::Status)
-            .aria_label(SharedString::from(summary.clone()))
-            .flex()
-            .items_center()
-            .gap(Theme::space(2))
-            .pl(Theme::space(4))
-            .pr(px(6.0))
-            .py(px(6.0))
-            .rounded(px(t.radius.xl))
-            .bg(c.toast)
-            .text_color(c.toast_text)
-            .shadow_md()
-            .child(div().flex_1().min_w_0().child(summary))
-            .child(
-                action("profile-undo", "Undo".into())
-                    .text_color(c.toast_action)
-                    .hover(|s| s.bg(c.toast_line))
-                    .when(self.busy, |d| d.opacity(0.6).cursor_default())
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        this.undo(cx);
-                        // The bar goes away with its buttons: keep the keyboard on the card.
-                        window.focus(&this.name.focus_handle(cx), cx);
-                    })),
-            )
-            .child(
-                action("save-profile", saving)
-                    .bg(c.toast_text)
-                    .text_color(c.toast)
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .hover(|s| s.opacity(0.9))
-                    .when(self.busy, |d| d.opacity(0.6).cursor_default())
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        this.save(window, cx);
-                        window.focus(&this.name.focus_handle(cx), cx);
-                    })),
-            )
+        // The bar goes away with its buttons: keep the keyboard on the card.
+        let undo = cx.listener(|this: &mut Self, _, window, cx| {
+            this.undo(cx);
+            window.focus(&this.name.focus_handle(cx), cx);
+        });
+        let save = cx.listener(|this: &mut Self, _, window, cx| this.save_by_key(window, cx));
+        save_bar(ids, summary, self.busy, undo, save, &self.theme)
     }
 }
 
@@ -1025,13 +983,7 @@ impl Render for ProfileEditor {
         let card = self.render_card(&profile, window, cx);
         let extras = self.render_extras(&profile, window, cx);
         let removals = self.render_removals(&profile, cx);
-        let result = self.result.clone().map(|r| match r {
-            Ok(msg) => div().text_color(c.muted).child(msg),
-            Err(e) => div()
-                .text_color(c.danger)
-                .font_weight(FontWeight::MEDIUM)
-                .child(e),
-        });
+        let result = self.result.clone().map(|r| outcome(r, &t));
         let bar = match self.save_bar_pinned {
             true => None,
             false => self.save_bar(cx),
@@ -1074,6 +1026,7 @@ mod tests {
 
     use super::*;
     use crate::a11y_tree;
+    use crate::form;
 
     fn saved() -> ProfileDto {
         ProfileDto {

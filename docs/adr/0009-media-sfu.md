@@ -4,7 +4,8 @@
   [docs/research/livekit-spike.md](../research/livekit-spike.md)). LiveKit for M2a and
   M2b; our own SFU on str0m stays a research track
   ([docs/research/own-sfu.md](../research/own-sfu.md)). Carried open: echo cancellation
-  quality on a real microphone, and per-person volume (not in the SDK).
+  quality on a real microphone. Per-person volume isn't in the SDK; built since in our own
+  playout hook ([plan](../plans/2026-12-22-person-volume.md)).
 - Date: 2026-12-13
 
 ## Direction
@@ -28,6 +29,11 @@
   server names the next second: whoever is let back in the same one is refused until it
   has passed, and the call gets in by itself on its next try. So whoever stays connected
   is left alone, and once they're gone or connect anew their older tokens are voided.
+- Data messages in a room are for shared terminals only (`terminal.v1`, T91). No token
+  allows them. The app server lets one person send them while they share, by the same
+  `UpdateParticipant`, always with the full set: LiveKit switches off what is left out.
+  It counts as shared only once LiveKit has said yes. The sharer addresses each message to
+  those the app server lists, and LiveKit hands it to nobody else.
 - Transport encryption (DTLS-SRTP) is not E2EE, and we will not describe it as such.
 - No recording by default.
 - **str0m** (MIT OR Apache-2.0, sans-IO) is a research track for a custom Rust SFU,

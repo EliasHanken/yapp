@@ -6,14 +6,15 @@ use std::time::Duration;
 
 use crate::error::{ClientError, UploadKind};
 use crate::search::SearchScope;
-use reqwest::{Response, StatusCode};
+use crate::trying_out::{self, TryingOut};
+use reqwest::{Method, RequestBuilder, Response, StatusCode};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use url::Url;
 use yapp_domain::{
     AttachmentId, ChannelId, ChannelKind, ChannelMedium, CustomEmojiId, CustomEmojiName, InviteId,
-    MessageId, ProfileImageId, ReactionEmoji, RecoveryBatchId, Role, Seq, SessionId, StickerId,
-    StickerName, UserId, WorkspaceId,
+    MessageId, ProfileImageId, ReactionEmoji, RecoveryBatchId, Role, RoleId, Seq, SessionId,
+    StickerId, StickerName, UserId, WorkspaceId,
 };
 use yapp_protocol::http::{
     AccountDto, AttachmentDto, AuditAction, AuditLogResponse, BanDto, BanRequest,
@@ -32,6 +33,7 @@ use yapp_protocol::http::{
     StickerListResponse, ThreadPageResponse, UpdateProfileRequest, UpdateVoiceRequest, UserDto,
     WorkspaceDto,
 };
+use yapp_protocol::roles::RolesWentResponse;
 use yapp_protocol::share::StartShareRequest;
 use yapp_protocol::version::{FEATURES_HEADER, app_features};
 use yapp_protocol::voice_messages::{self, Waveform};
@@ -85,6 +87,8 @@ pub(crate) enum Sent {
 
 #[derive(Debug)]
 pub(crate) enum ApiError {
+    /// You're trying out a role, so it wasn't asked.
+    TryingOut,
     /// Connection failure or timeout: the request may or may not have reached the server.
     Transport(String),
     Status {
@@ -100,6 +104,7 @@ pub(crate) enum ApiError {
 impl fmt::Display for ApiError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            ApiError::TryingOut => f.write_str("not while trying out a role"),
             ApiError::Transport(e) => write!(f, "network error: {e}"),
             ApiError::Status {
                 status,
@@ -209,6 +214,15 @@ const TRANSFER_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(300
 /// An export can hold gigabytes: downloading it may take a while on a slow line.
 const EXPORT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(3 * 3600);
 
+/// Which roles went with a change to someone's: an older server answers without saying,
+/// and nothing goes there.
+async fn roles_that_went(answer: Response) -> Result<RolesWentResponse, ApiError> {
+    if answer.status() == reqwest::StatusCode::NO_CONTENT {
+        return Ok(RolesWentResponse::default());
+    }
+    answer.json().await.map_err(transport)
+}
+
 async fn check(resp: Response) -> Result<Response, ApiError> {
     let status = resp.status();
     if status.is_success() {
@@ -270,6 +284,32 @@ pub(crate) async fn register(
     check(resp).await?.json().await.map_err(transport)
 }
 
+/// `GET path`, with no session.
+pub(crate) async fn get<T: DeserializeOwned>(
+    http: &reqwest::Client,
+    base: &Url,
+    path: &str,
+) -> Result<T, ApiError> {
+    let resp = http.get(join(base, path)).send().await.map_err(transport)?;
+    check(resp).await?.json().await.map_err(transport)
+}
+
+/// `POST path` with `req`, with no session.
+pub(crate) async fn post<T: DeserializeOwned>(
+    http: &reqwest::Client,
+    base: &Url,
+    path: &str,
+    req: &impl Serialize,
+) -> Result<T, ApiError> {
+    let resp = http
+        .post(join(base, path))
+        .json(req)
+        .send()
+        .await
+        .map_err(transport)?;
+    check(resp).await?.json().await.map_err(transport)
+}
+
 /// `POST /v1/invites/preview`, with no session.
 pub(crate) async fn preview_invite(
     http: &reqwest::Client,
@@ -315,9 +355,30 @@ fn join(base: &Url, path: &str) -> Url {
     u
 }
 
+/// Where requests go out: reading has its own way, and everything else goes through
+/// [`Door::change`], which is shut while someone tries out a role
+/// ([`crate::trying_out`]). So a request added later can't get past it.
+struct Door {
+    client: reqwest::Client,
+    trying_out: Arc<TryingOut>,
+}
+
+impl Door {
+    fn get(&self, url: Url) -> RequestBuilder {
+        self.client.get(url)
+    }
+
+    fn change(&self, method: Method, url: Url) -> Result<RequestBuilder, ApiError> {
+        if self.trying_out.is_on() && !trying_out::goes_anyway(&method, url.path()) {
+            return Err(ApiError::TryingOut);
+        }
+        Ok(self.client.request(method, url))
+    }
+}
+
 /// An authenticated API client.
 pub(crate) struct Api {
-    http: reqwest::Client,
+    http: Door,
     tls: Arc<rustls::ClientConfig>,
     base: Url,
     token: Token,
@@ -326,11 +387,19 @@ pub(crate) struct Api {
 impl Api {
     pub(crate) fn new(http: Http, base: Url, token: Token) -> Self {
         Self {
-            http: http.client,
+            http: Door {
+                client: http.client,
+                trying_out: Arc::default(),
+            },
             tls: http.tls,
             base,
             token,
         }
+    }
+
+    /// The role you're trying out, if you are.
+    pub(crate) fn trying_out(&self) -> &TryingOut {
+        &self.http.trying_out
     }
 
     /// For the gateway's WebSocket: the same trust as requests.
@@ -363,9 +432,7 @@ impl Api {
         let req = OpenDirectRequest {
             user_ids: users.to_vec(),
         };
-        let resp = self
-            .send_json(reqwest::Method::POST, "/v1/dms", &req)
-            .await?;
+        let resp = self.send_json(Method::POST, "/v1/dms", &req).await?;
         let body: OpenDirectResponse = resp.json().await.map_err(transport)?;
         Ok(body.direct.id)
     }
@@ -455,7 +522,7 @@ impl Api {
         req: &PostMessageRequest,
     ) -> Result<Sent, ApiError> {
         let path = format!("/v1/channels/{channel}/messages");
-        let resp = self.send_json(reqwest::Method::POST, &path, req).await?;
+        let resp = self.send_json(Method::POST, &path, req).await?;
         if resp.status() == reqwest::StatusCode::ACCEPTED {
             return Ok(Sent::Held);
         }
@@ -491,7 +558,7 @@ impl Api {
         req: &yapp_protocol::forum::CreatePostRequest,
     ) -> Result<MessageDto, ApiError> {
         let path = format!("/v1/channels/{channel}/posts");
-        let resp = self.send_json(reqwest::Method::POST, &path, req).await?;
+        let resp = self.send_json(Method::POST, &path, req).await?;
         resp.json().await.map_err(transport)
     }
 
@@ -544,7 +611,7 @@ impl Api {
     ) -> Result<CreateInviteResponse, ApiError> {
         let resp = self
             .http
-            .post(join(&self.base, "/v1/invites"))
+            .change(Method::POST, join(&self.base, "/v1/invites"))?
             .bearer_auth(self.token.expose())
             .json(req)
             .send()
@@ -566,20 +633,25 @@ impl Api {
     }
 
     pub(crate) async fn revoke_invite(&self, id: InviteId) -> Result<(), ApiError> {
-        self.send(reqwest::Method::DELETE, &format!("/v1/invites/{id}"))
+        self.send(Method::DELETE, &format!("/v1/invites/{id}"))
             .await
     }
 
     /// A request with no body whose answer has none either.
-    pub(crate) async fn send(&self, method: reqwest::Method, path: &str) -> Result<(), ApiError> {
+    pub(crate) async fn send(&self, method: Method, path: &str) -> Result<(), ApiError> {
+        self.request(method, path).await.map(drop)
+    }
+
+    /// [`Api::send`], with the answer.
+    pub(crate) async fn request(&self, method: Method, path: &str) -> Result<Response, ApiError> {
         let resp = self
             .http
-            .request(method, join(&self.base, path))
+            .change(method, join(&self.base, path))?
             .bearer_auth(self.token.expose())
             .send()
             .await
             .map_err(transport)?;
-        check(resp).await.map(drop)
+        check(resp).await
     }
 
     /// Authenticated GET of `path`, decoding the JSON reply.
@@ -612,7 +684,7 @@ impl Api {
     pub(crate) async fn post_json_bytes(&self, path: &str, body: Vec<u8>) -> Result<(), ApiError> {
         let resp = self
             .http
-            .post(join(&self.base, path))
+            .change(Method::POST, join(&self.base, path))?
             .bearer_auth(self.token.expose())
             .header(reqwest::header::CONTENT_TYPE, "application/json")
             .body(body)
@@ -625,7 +697,7 @@ impl Api {
     /// [`Self::send_json`], decoding the JSON reply.
     pub(crate) async fn ask_json<T: DeserializeOwned>(
         &self,
-        method: reqwest::Method,
+        method: Method,
         path: &str,
         body: &impl Serialize,
     ) -> Result<T, ApiError> {
@@ -636,13 +708,13 @@ impl Api {
     /// Authenticated request with a JSON body.
     pub(crate) async fn send_json(
         &self,
-        method: reqwest::Method,
+        method: Method,
         path: &str,
         body: &impl Serialize,
     ) -> Result<Response, ApiError> {
         let resp = self
             .http
-            .request(method, join(&self.base, path))
+            .change(method, join(&self.base, path))?
             .bearer_auth(self.token.expose())
             .json(body)
             .send()
@@ -661,13 +733,13 @@ impl Api {
             reason: reason.into(),
         };
         let path = format!("/v1/workspaces/{workspace}/bans/{user}");
-        self.send_json(reqwest::Method::PUT, &path, &req).await?;
+        self.send_json(Method::PUT, &path, &req).await?;
         Ok(())
     }
 
     pub(crate) async fn unban(&self, workspace: WorkspaceId, user: UserId) -> Result<(), ApiError> {
         let path = format!("/v1/workspaces/{workspace}/bans/{user}");
-        self.send(reqwest::Method::DELETE, &path).await
+        self.send(Method::DELETE, &path).await
     }
 
     pub(crate) async fn bans(&self, workspace: WorkspaceId) -> Result<Vec<BanDto>, ApiError> {
@@ -697,11 +769,7 @@ impl Api {
     }
 
     pub(crate) async fn set_block(&self, user: UserId, on: bool) -> Result<(), ApiError> {
-        let method = if on {
-            reqwest::Method::PUT
-        } else {
-            reqwest::Method::DELETE
-        };
+        let method = if on { Method::PUT } else { Method::DELETE };
         self.send(method, &format!("/v1/account/blocks/{user}"))
             .await
     }
@@ -725,14 +793,10 @@ impl Api {
             .map(|b| format!("%{b:02X}"))
             .collect();
         let path = format!("/v1/channels/{channel}/messages/{message}/reactions/{encoded}");
-        let method = if on {
-            reqwest::Method::PUT
-        } else {
-            reqwest::Method::DELETE
-        };
+        let method = if on { Method::PUT } else { Method::DELETE };
         let resp = self
             .http
-            .request(method, join(&self.base, &path))
+            .change(method, join(&self.base, &path))?
             .bearer_auth(self.token.expose())
             .send()
             .await
@@ -747,7 +811,7 @@ impl Api {
         req: &JoinVoiceRequest,
     ) -> Result<JoinVoiceResponse, ApiError> {
         let path = format!("/v1/channels/{channel}/voice");
-        let resp = self.send_json(reqwest::Method::PUT, &path, req).await?;
+        let resp = self.send_json(Method::PUT, &path, req).await?;
         resp.json().await.map_err(transport)
     }
 
@@ -783,7 +847,7 @@ impl Api {
     pub(crate) async fn voice_media_token(&self) -> Result<MediaGrantDto, ApiError> {
         let resp = self
             .http
-            .post(join(&self.base, "/v1/voice/media-token"))
+            .change(Method::POST, join(&self.base, "/v1/voice/media-token"))?
             .bearer_auth(self.token.expose())
             .send()
             .await
@@ -792,17 +856,17 @@ impl Api {
     }
 
     pub(crate) async fn update_voice(&self, req: &UpdateVoiceRequest) -> Result<(), ApiError> {
-        self.send_json(reqwest::Method::PATCH, "/v1/voice", req)
+        self.send_json(Method::PATCH, "/v1/voice", req)
             .await
             .map(drop)
     }
 
     pub(crate) async fn leave_voice(&self) -> Result<(), ApiError> {
-        self.send(reqwest::Method::DELETE, "/v1/voice").await
+        self.send(Method::DELETE, "/v1/voice").await
     }
 
     pub(crate) async fn start_share(&self, req: &StartShareRequest) -> Result<(), ApiError> {
-        self.send_json(reqwest::Method::PUT, "/v1/voice/share", req)
+        self.send_json(Method::PUT, "/v1/voice/share", req)
             .await
             .map(drop)
     }
@@ -812,28 +876,64 @@ impl Api {
         &self,
         req: &yapp_protocol::ping::VoicePingRequest,
     ) -> Result<(), ApiError> {
-        self.send_json(reqwest::Method::PUT, "/v1/voice/ping", req)
+        self.send_json(Method::PUT, "/v1/voice/ping", req)
             .await
             .map(drop)
     }
 
     pub(crate) async fn stop_share(&self) -> Result<(), ApiError> {
-        self.send(reqwest::Method::DELETE, "/v1/voice/share").await
+        self.send(Method::DELETE, "/v1/voice/share").await
+    }
+
+    /// You share a terminal in the call this device holds (`terminal.v1`). Not on Windows
+    /// yet: `yapp-term` isn't there.
+    #[cfg(unix)]
+    pub(crate) async fn share_terminal(
+        &self,
+    ) -> Result<yapp_protocol::terminal::TerminalShareDto, ApiError> {
+        let resp = self.request(Method::PUT, "/v1/voice/terminal").await?;
+        resp.json().await.map_err(transport)
+    }
+
+    /// You go on with your share `id`, on a new connection to the call. Never begins one.
+    #[cfg(unix)]
+    pub(crate) async fn go_on_with_terminal(
+        &self,
+        id: yapp_domain::TerminalId,
+    ) -> Result<(), ApiError> {
+        let path = format!("/v1/voice/terminal/shares/{id}");
+        self.send(Method::PUT, &path).await
+    }
+
+    #[cfg(unix)]
+    pub(crate) async fn stop_terminal(&self) -> Result<(), ApiError> {
+        self.send(Method::DELETE, "/v1/voice/terminal").await
+    }
+
+    /// You watch `user`'s terminal, or need a fresh screen of it.
+    pub(crate) async fn watch_terminal(&self, user: UserId) -> Result<(), ApiError> {
+        let path = format!("/v1/voice/terminal/{user}/watch");
+        self.send(Method::PUT, &path).await
+    }
+
+    pub(crate) async fn unwatch_terminal(&self, user: UserId) -> Result<(), ApiError> {
+        let path = format!("/v1/voice/terminal/{user}/watch");
+        self.send(Method::DELETE, &path).await
     }
 
     /// Your camera is on, in the call this device holds (`camera.v1`).
     pub(crate) async fn start_camera(&self) -> Result<(), ApiError> {
-        self.send(reqwest::Method::PUT, "/v1/voice/camera").await
+        self.send(Method::PUT, "/v1/voice/camera").await
     }
 
     pub(crate) async fn stop_camera(&self) -> Result<(), ApiError> {
-        self.send(reqwest::Method::DELETE, "/v1/voice/camera").await
+        self.send(Method::DELETE, "/v1/voice/camera").await
     }
 
     /// Stop the conversation's call ringing you, on all your devices.
     pub(crate) async fn decline_call(&self, channel: ChannelId) -> Result<(), ApiError> {
         let path = format!("/v1/channels/{channel}/call/decline");
-        self.send(reqwest::Method::POST, &path).await
+        self.send(Method::POST, &path).await
     }
 
     pub(crate) async fn rate_limit_hits(&self) -> Result<Vec<RateLimitHitDto>, ApiError> {
@@ -846,9 +946,7 @@ impl Api {
             name: name.into(),
             template: None,
         };
-        let resp = self
-            .send_json(reqwest::Method::POST, "/v1/workspaces", &req)
-            .await?;
+        let resp = self.send_json(Method::POST, "/v1/workspaces", &req).await?;
         let body: CreateWorkspaceResponse = resp.json().await.map_err(transport)?;
         Ok(body.workspace)
     }
@@ -866,7 +964,7 @@ impl Api {
             medium,
         };
         let path = format!("/v1/workspaces/{workspace}/channels");
-        let resp = self.send_json(reqwest::Method::POST, &path, &req).await?;
+        let resp = self.send_json(Method::POST, &path, &req).await?;
         let body: CreateChannelResponse = resp.json().await.map_err(transport)?;
         Ok(body.channel.id)
     }
@@ -878,16 +976,47 @@ impl Api {
         Ok(body.members)
     }
 
+    /// Those of `people` who are members of `workspace`: few enough for one request
+    /// ([`yapp_protocol::http::MAX_MEMBERS_NAMED`]). An older server answers with everyone.
+    pub(crate) async fn members_among(
+        &self,
+        workspace: WorkspaceId,
+        people: &[UserId],
+    ) -> Result<Vec<MemberDto>, ApiError> {
+        let ids: Vec<String> = people.iter().map(UserId::to_string).collect();
+        let path = format!("/v1/workspaces/{workspace}/members");
+        let body: ListMembersResponse =
+            self.get_json_query(&path, &[("of", ids.join(","))]).await?;
+        Ok(body.members)
+    }
+
     pub(crate) async fn set_role(
         &self,
         workspace: WorkspaceId,
         user: UserId,
         role: Role,
-    ) -> Result<(), ApiError> {
+    ) -> Result<RolesWentResponse, ApiError> {
         let path = format!("/v1/workspaces/{workspace}/members/{user}/role");
-        self.send_json(reqwest::Method::PUT, &path, &SetRoleRequest { role })
-            .await
-            .map(drop)
+        let answer = self
+            .send_json(Method::PUT, &path, &SetRoleRequest { role })
+            .await?;
+        roles_that_went(answer).await
+    }
+
+    /// Give `user` the custom role `role` (`held`), or take it: what else that did.
+    pub(crate) async fn set_role_held(
+        &self,
+        workspace: WorkspaceId,
+        user: UserId,
+        role: RoleId,
+        held: bool,
+    ) -> Result<RolesWentResponse, ApiError> {
+        let path = format!("/v1/workspaces/{workspace}/members/{user}/roles/{role}");
+        let method = match held {
+            true => Method::PUT,
+            false => Method::DELETE,
+        };
+        roles_that_went(self.request(method, &path).await?).await
     }
 
     pub(crate) async fn remove_member(
@@ -896,7 +1025,7 @@ impl Api {
         user: UserId,
     ) -> Result<(), ApiError> {
         let path = format!("/v1/workspaces/{workspace}/members/{user}");
-        self.send(reqwest::Method::DELETE, &path).await
+        self.send(Method::DELETE, &path).await
     }
 
     pub(crate) async fn commands(
@@ -925,7 +1054,7 @@ impl Api {
         req: &yapp_protocol::interactions::InteractRequest,
     ) -> Result<yapp_protocol::interactions::InteractResponse, ApiError> {
         let path = format!("/v1/channels/{channel}/interactions");
-        self.send_json(reqwest::Method::POST, &path, req)
+        self.send_json(Method::POST, &path, req)
             .await?
             .json()
             .await
@@ -948,11 +1077,7 @@ impl Api {
         user: UserId,
         member: bool,
     ) -> Result<(), ApiError> {
-        let method = if member {
-            reqwest::Method::PUT
-        } else {
-            reqwest::Method::DELETE
-        };
+        let method = if member { Method::PUT } else { Method::DELETE };
         self.send(method, &format!("/v1/channels/{channel}/members/{user}"))
             .await
     }
@@ -963,7 +1088,7 @@ impl Api {
         req: &CreateWorkspaceInviteRequest,
     ) -> Result<CreateInviteResponse, ApiError> {
         let path = format!("/v1/workspaces/{workspace}/invites");
-        let resp = self.send_json(reqwest::Method::POST, &path, req).await?;
+        let resp = self.send_json(Method::POST, &path, req).await?;
         resp.json().await.map_err(transport)
     }
 
@@ -983,7 +1108,7 @@ impl Api {
         id: InviteId,
     ) -> Result<(), ApiError> {
         let path = format!("/v1/workspaces/{workspace}/invites/{id}");
-        self.send(reqwest::Method::DELETE, &path).await
+        self.send(Method::DELETE, &path).await
     }
 
     pub(crate) async fn join_workspace(
@@ -992,7 +1117,7 @@ impl Api {
     ) -> Result<JoinWorkspaceResponse, ApiError> {
         let req = JoinWorkspaceRequest { code: code.into() };
         let resp = self
-            .send_json(reqwest::Method::POST, "/v1/invites/join", &req)
+            .send_json(Method::POST, "/v1/invites/join", &req)
             .await?;
         resp.json().await.map_err(transport)
     }
@@ -1013,10 +1138,10 @@ impl Api {
         };
         let resp = self
             .http
-            .post(join(
-                &self.base,
-                &format!("/v1/channels/{channel}/attachments"),
-            ))
+            .change(
+                Method::POST,
+                join(&self.base, &format!("/v1/channels/{channel}/attachments")),
+            )?
             .query(&query)
             .bearer_auth(self.token.expose())
             .timeout(TRANSFER_TIMEOUT)
@@ -1060,11 +1185,7 @@ impl Api {
         message: MessageId,
         on: bool,
     ) -> Result<(), ApiError> {
-        let method = if on {
-            reqwest::Method::PUT
-        } else {
-            reqwest::Method::DELETE
-        };
+        let method = if on { Method::PUT } else { Method::DELETE };
         self.send(
             method,
             &format!("/v1/channels/{channel}/messages/{message}/saved"),
@@ -1073,11 +1194,7 @@ impl Api {
     }
 
     pub(crate) async fn set_muted(&self, channel: ChannelId, on: bool) -> Result<(), ApiError> {
-        let method = if on {
-            reqwest::Method::PUT
-        } else {
-            reqwest::Method::DELETE
-        };
+        let method = if on { Method::PUT } else { Method::DELETE };
         self.send(method, &format!("/v1/channels/{channel}/mute"))
             .await
     }
@@ -1088,7 +1205,7 @@ impl Api {
             for_seconds: Some(seconds),
         };
         let path = format!("/v1/channels/{channel}/mute");
-        self.send_json(reqwest::Method::PUT, &path, &body).await?;
+        self.send_json(Method::PUT, &path, &body).await?;
         Ok(())
     }
 
@@ -1101,7 +1218,7 @@ impl Api {
             name: name.to_owned(),
         };
         let path = format!("/v1/channels/{channel}/name");
-        self.send_json(reqwest::Method::PUT, &path, &body).await?;
+        self.send_json(Method::PUT, &path, &body).await?;
         Ok(())
     }
 
@@ -1110,7 +1227,7 @@ impl Api {
             topic: topic.to_owned(),
         };
         let path = format!("/v1/channels/{channel}/topic");
-        self.send_json(reqwest::Method::PUT, &path, &body).await?;
+        self.send_json(Method::PUT, &path, &body).await?;
         Ok(())
     }
 
@@ -1120,11 +1237,7 @@ impl Api {
         message: MessageId,
         on: bool,
     ) -> Result<(), ApiError> {
-        let method = if on {
-            reqwest::Method::PUT
-        } else {
-            reqwest::Method::DELETE
-        };
+        let method = if on { Method::PUT } else { Method::DELETE };
         self.send(
             method,
             &format!("/v1/channels/{channel}/messages/{message}/pin"),
@@ -1138,17 +1251,23 @@ impl Api {
         Ok(r.messages)
     }
 
+    pub(crate) async fn files_and_links(
+        &self,
+        channel: ChannelId,
+    ) -> Result<Vec<MessageDto>, ApiError> {
+        let path = format!("/v1/channels/{channel}/files-and-links");
+        let r: yapp_protocol::http::FilesAndLinksResponse = self.get_json(&path).await?;
+        Ok(r.messages)
+    }
+
     pub(crate) async fn saved(&self) -> Result<Vec<MessageDto>, ApiError> {
         let r: yapp_protocol::http::SavedResponse = self.get_json("/v1/account/saved").await?;
         Ok(r.messages)
     }
 
     pub(crate) async fn typing(&self, channel: ChannelId) -> Result<(), ApiError> {
-        self.send(
-            reqwest::Method::POST,
-            &format!("/v1/channels/{channel}/typing"),
-        )
-        .await
+        self.send(Method::POST, &format!("/v1/channels/{channel}/typing"))
+            .await
     }
 
     /// Follow (`on`) or unfollow the thread under `root`.
@@ -1158,11 +1277,7 @@ impl Api {
         root: MessageId,
         on: bool,
     ) -> Result<(), ApiError> {
-        let method = if on {
-            reqwest::Method::PUT
-        } else {
-            reqwest::Method::DELETE
-        };
+        let method = if on { Method::PUT } else { Method::DELETE };
         self.send(
             method,
             &format!("/v1/channels/{channel}/threads/{root}/follow"),
@@ -1177,7 +1292,7 @@ impl Api {
         seq: Seq,
     ) -> Result<(), ApiError> {
         let path = format!("/v1/channels/{channel}/threads/{root}/read");
-        self.send_json(reqwest::Method::PUT, &path, &MarkReadRequest { seq })
+        self.send_json(Method::PUT, &path, &MarkReadRequest { seq })
             .await
             .map(drop)
     }
@@ -1192,7 +1307,7 @@ impl Api {
 
     pub(crate) async fn mark_read(&self, channel: ChannelId, seq: Seq) -> Result<(), ApiError> {
         let path = format!("/v1/channels/{channel}/read");
-        self.send_json(reqwest::Method::PUT, &path, &MarkReadRequest { seq })
+        self.send_json(Method::PUT, &path, &MarkReadRequest { seq })
             .await
             .map(drop)
     }
@@ -1200,9 +1315,7 @@ impl Api {
     pub(crate) async fn mark_unread(&self, channel: ChannelId, from: Seq) -> Result<(), ApiError> {
         let path = format!("/v1/channels/{channel}/unread");
         let body = yapp_protocol::http::MarkUnreadRequest { from };
-        self.send_json(reqwest::Method::PUT, &path, &body)
-            .await
-            .map(drop)
+        self.send_json(Method::PUT, &path, &body).await.map(drop)
     }
 
     pub(crate) async fn edit_message(
@@ -1219,7 +1332,7 @@ impl Api {
             gif,
         };
         let path = format!("/v1/channels/{channel}/messages/{message}");
-        let resp = self.send_json(reqwest::Method::PATCH, &path, &req).await?;
+        let resp = self.send_json(Method::PATCH, &path, &req).await?;
         resp.json().await.map_err(transport)
     }
 
@@ -1230,10 +1343,13 @@ impl Api {
     ) -> Result<MessageDto, ApiError> {
         let resp = self
             .http
-            .delete(join(
-                &self.base,
-                &format!("/v1/channels/{channel}/messages/{message}"),
-            ))
+            .change(
+                Method::DELETE,
+                join(
+                    &self.base,
+                    &format!("/v1/channels/{channel}/messages/{message}"),
+                ),
+            )?
             .bearer_auth(self.token.expose())
             .send()
             .await
@@ -1260,7 +1376,10 @@ impl Api {
     pub(crate) async fn revoke_session(&self, id: SessionId) -> Result<(), ApiError> {
         let resp = self
             .http
-            .delete(join(&self.base, &format!("/v1/sessions/{id}")))
+            .change(
+                Method::DELETE,
+                join(&self.base, &format!("/v1/sessions/{id}")),
+            )?
             .bearer_auth(self.token.expose())
             .send()
             .await
@@ -1274,7 +1393,7 @@ impl Api {
     ) -> Result<RecoveryCodesResponse, ApiError> {
         let resp = self
             .http
-            .post(join(&self.base, "/v1/account/recovery-codes"))
+            .change(Method::POST, join(&self.base, "/v1/account/recovery-codes"))?
             .bearer_auth(self.token.expose())
             .json(&NewRecoveryCodesRequest {
                 password: password.to_owned(),
@@ -1291,7 +1410,10 @@ impl Api {
     ) -> Result<(), ApiError> {
         let resp = self
             .http
-            .post(join(&self.base, "/v1/account/recovery-codes/confirm"))
+            .change(
+                Method::POST,
+                join(&self.base, "/v1/account/recovery-codes/confirm"),
+            )?
             .bearer_auth(self.token.expose())
             .json(&ConfirmRecoveryCodesRequest { batch })
             .send()
@@ -1306,7 +1428,7 @@ impl Api {
     ) -> Result<yapp_protocol::account::DeleteAccountResponse, ApiError> {
         let resp = self
             .http
-            .post(join(&self.base, "/v1/account/delete"))
+            .change(Method::POST, join(&self.base, "/v1/account/delete"))?
             .bearer_auth(self.token.expose())
             .json(req)
             .send()
@@ -1321,7 +1443,7 @@ impl Api {
     ) -> Result<yapp_protocol::account::AccountExportResponse, ApiError> {
         let resp = self
             .http
-            .post(join(&self.base, "/v1/account/export"))
+            .change(Method::POST, join(&self.base, "/v1/account/export"))?
             .bearer_auth(self.token.expose())
             .json(req)
             .send()
@@ -1356,7 +1478,7 @@ impl Api {
         req: &yapp_protocol::two_factor::TwoFactorSetupRequest,
     ) -> Result<yapp_protocol::two_factor::TwoFactorSetup, ApiError> {
         let path = "/v1/account/two-factor/setup";
-        let resp = self.send_json(reqwest::Method::POST, path, req).await?;
+        let resp = self.send_json(Method::POST, path, req).await?;
         resp.json().await.map_err(transport)
     }
 
@@ -1366,9 +1488,7 @@ impl Api {
         req: &yapp_protocol::two_factor::TwoFactorEnableRequest,
     ) -> Result<(), ApiError> {
         let path = "/v1/account/two-factor/enable";
-        self.send_json(reqwest::Method::POST, path, req)
-            .await
-            .map(drop)
+        self.send_json(Method::POST, path, req).await.map(drop)
     }
 
     /// `POST /v1/account/two-factor/disable`; what it answers isn't needed.
@@ -1377,9 +1497,7 @@ impl Api {
         req: &yapp_protocol::two_factor::TwoFactorDisableRequest,
     ) -> Result<(), ApiError> {
         let path = "/v1/account/two-factor/disable";
-        self.send_json(reqwest::Method::POST, path, req)
-            .await
-            .map(drop)
+        self.send_json(Method::POST, path, req).await.map(drop)
     }
 
     /// The export's zip, streamed into `out` as it comes (it can be large).
@@ -1404,14 +1522,20 @@ impl Api {
         Ok(())
     }
 
-    pub(crate) async fn change_password(&self, current: &str, new: &str) -> Result<(), ApiError> {
+    pub(crate) async fn change_password(
+        &self,
+        current: &str,
+        new: &str,
+        keep_passkeys: Vec<yapp_domain::PasskeyId>,
+    ) -> Result<(), ApiError> {
         let resp = self
             .http
-            .post(join(&self.base, "/v1/account/password"))
+            .change(Method::POST, join(&self.base, "/v1/account/password"))?
             .bearer_auth(self.token.expose())
             .json(&ChangePasswordRequest {
                 current_password: current.to_owned(),
                 new_password: new.to_owned(),
+                keep_passkeys,
             })
             .send()
             .await
@@ -1433,7 +1557,7 @@ impl Api {
     pub(crate) async fn set_activity(&self, req: &SetActivityRequest) -> Result<(), ApiError> {
         let resp = self
             .http
-            .put(join(&self.base, "/v1/account/activity"))
+            .change(Method::PUT, join(&self.base, "/v1/account/activity"))?
             .bearer_auth(self.token.expose())
             .json(req)
             .send()
@@ -1446,7 +1570,7 @@ impl Api {
     pub(crate) async fn set_presence(&self, req: &SetPresenceRequest) -> Result<(), ApiError> {
         let resp = self
             .http
-            .put(join(&self.base, "/v1/account/presence"))
+            .change(Method::PUT, join(&self.base, "/v1/account/presence"))?
             .bearer_auth(self.token.expose())
             .json(req)
             .send()
@@ -1462,7 +1586,7 @@ impl Api {
     ) -> Result<ProfileDto, ApiError> {
         let resp = self
             .http
-            .patch(join(&self.base, "/v1/account/profile"))
+            .change(Method::PATCH, join(&self.base, "/v1/account/profile"))?
             .bearer_auth(self.token.expose())
             .json(req)
             .send()
@@ -1479,8 +1603,12 @@ impl Api {
     ) -> Result<ProfileDto, ApiError> {
         let url = join(&self.base, &format!("/v1/account/{kind}"));
         let req = match bytes {
-            Some(bytes) => self.http.put(url).body(bytes).timeout(TRANSFER_TIMEOUT),
-            None => self.http.delete(url),
+            Some(bytes) => self
+                .http
+                .change(Method::PUT, url)?
+                .body(bytes)
+                .timeout(TRANSFER_TIMEOUT),
+            None => self.http.change(Method::DELETE, url)?,
         };
         let resp = req
             .bearer_auth(self.token.expose())
@@ -1512,7 +1640,7 @@ impl Api {
         );
         let resp = self
             .http
-            .put(url)
+            .change(Method::PUT, url)?
             .body(image)
             .timeout(TRANSFER_TIMEOUT)
             .bearer_auth(self.token.expose())
@@ -1528,7 +1656,7 @@ impl Api {
         id: CustomEmojiId,
     ) -> Result<(), ApiError> {
         let path = format!("/v1/workspaces/{workspace}/emoji/{id}");
-        self.send(reqwest::Method::DELETE, &path).await
+        self.send(Method::DELETE, &path).await
     }
 
     pub(crate) async fn custom_emoji_image(&self, id: CustomEmojiId) -> Result<Vec<u8>, ApiError> {
@@ -1549,7 +1677,7 @@ impl Api {
     ) -> Result<StickerDto, ApiError> {
         let resp = self
             .http
-            .post(join(&self.base, path))
+            .change(Method::POST, join(&self.base, path))?
             .query(&[("name", name.as_str())])
             .body(image)
             .timeout(TRANSFER_TIMEOUT)
@@ -1561,8 +1689,7 @@ impl Api {
     }
 
     pub(crate) async fn remove_sticker(&self, path: &str, id: StickerId) -> Result<(), ApiError> {
-        self.send(reqwest::Method::DELETE, &format!("{path}/{id}"))
-            .await
+        self.send(Method::DELETE, &format!("{path}/{id}")).await
     }
 
     pub(crate) async fn sticker_image(&self, id: StickerId) -> Result<Vec<u8>, ApiError> {
@@ -1577,10 +1704,10 @@ impl Api {
     ) -> Result<AttachmentDto, ApiError> {
         let resp = self
             .http
-            .post(join(
-                &self.base,
-                &format!("/v1/channels/{channel}/stickers/{id}"),
-            ))
+            .change(
+                Method::POST,
+                join(&self.base, &format!("/v1/channels/{channel}/stickers/{id}")),
+            )?
             .timeout(TRANSFER_TIMEOUT)
             .bearer_auth(self.token.expose())
             .send()
@@ -1630,7 +1757,7 @@ impl Api {
     pub(crate) async fn logout(&self) -> Result<(), ApiError> {
         let resp = self
             .http
-            .delete(join(&self.base, "/v1/sessions/current"))
+            .change(Method::DELETE, join(&self.base, "/v1/sessions/current"))?
             .bearer_auth(self.token.expose())
             .send()
             .await

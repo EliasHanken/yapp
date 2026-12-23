@@ -8,7 +8,7 @@ use std::collections::{HashMap, VecDeque};
 use std::time::Instant;
 
 use time::OffsetDateTime;
-use yapp_domain::UserId;
+use yapp_domain::{Status, UserId};
 
 use super::{Hub, PublishStats, REVOCATION_MEMORY, Watchers, merge};
 
@@ -104,6 +104,12 @@ impl Hub {
             merge(inner.show_to(a, b, !on, at), inner.show_to(b, a, !on, at))
         };
         self.finish(stats, dead)
+    }
+
+    /// Whether a wave reaches `user`: they're here, as others see it, and don't ask to be
+    /// left alone.
+    pub fn takes_waves(&self, user: UserId) -> bool {
+        matches!(self.read().status_of(user), Status::Online | Status::Idle)
     }
 }
 

@@ -11,14 +11,15 @@
 //! Both show only on a server that has them; the server checks every step again.
 
 use gpui::{
-    Div, FontWeight, InteractiveElement as _, IntoElement as _, ParentElement as _, Role,
-    SharedString, Stateful, StatefulInteractiveElement as _, Styled as _, div, px,
+    AnyElement, Div, InteractiveElement as _, IntoElement as _, ParentElement as _, Role,
+    StatefulInteractiveElement as _, Styled as _, div, px,
 };
 use jiff::tz::TimeZone;
 use time::OffsetDateTime;
 use yapp_protocol::ai_tokens::{AiScope, AiTokenDto};
 
 use crate::theme::Theme;
+use crate::ui::problem::outcome;
 
 pub(super) mod mine;
 mod mine_view;
@@ -97,25 +98,10 @@ fn loading(id: &'static str, said: &'static str, t: &Theme) -> gpui::AnyElement 
 
 /// The outcome of the last action, said aloud as it changes: a confirmation as a status,
 /// a failure as an alert.
-pub(super) fn notice_line(
+pub(crate) fn notice_line(
     id: &'static str,
     notice: Option<Result<String, String>>,
     t: &Theme,
-) -> Option<Stateful<Div>> {
-    let c = t.colors;
-    notice.map(|n| match n {
-        Ok(said) => div()
-            .id(id)
-            .role(Role::Status)
-            .aria_label(SharedString::from(said.clone()))
-            .text_color(c.muted)
-            .child(said),
-        Err(why) => div()
-            .id(id)
-            .role(Role::Alert)
-            .aria_label(SharedString::from(why.clone()))
-            .text_color(c.danger)
-            .font_weight(FontWeight::MEDIUM)
-            .child(why),
-    })
+) -> Option<AnyElement> {
+    notice.map(|n| outcome(n, t).id(id).into_any_element())
 }

@@ -68,7 +68,7 @@ impl MediaBackend for FakeMediaServer {
     fn restrict<'a>(
         &'a self,
         _: &'a Occupant,
-        _: &'a [yapp_protocol::share::MediaSource],
+        _: &'a yapp_server::media::MaySend,
     ) -> yapp_server::media::BoxFuture<'a, anyhow::Result<Option<yapp_server::media::Connection>>>
     {
         Box::pin(async { Ok(None) })

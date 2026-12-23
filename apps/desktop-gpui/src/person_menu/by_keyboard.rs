@@ -18,19 +18,22 @@ use crate::ui::menu::ShowMenu;
 
 impl Shell {
     /// The menu of `user`, who wrote a message in the open channel: with what you may do
-    /// about them in its workspace, once their role is known.
+    /// about them in its workspace, once how they stand there is known.
     pub(super) fn author_target(
         &mut self,
         user: UserDto,
         place: MenuPlace,
         cx: &mut Context<Self>,
     ) -> PersonMenuTarget {
-        if let Some(channel) = self.channel {
-            // Here already, unless fetching them failed.
-            self.load_member_roles(channel, cx);
+        let workspace = self.channel.and_then(|c| self.workspace_of(c));
+        let counts = self.where_level_counts(user.id);
+        let here = workspace.filter(|w| self.moderates(*w) && counts != Some(*w));
+        // In voice elsewhere, how they stand there counts too.
+        for place in counts.into_iter().chain(here) {
+            self.look_again_at(place, user.id, cx);
         }
         PersonMenuTarget {
-            workspace: self.channel.and_then(|c| self.workspace_of(c)),
+            workspace,
             ..PersonMenuTarget::new(user, place)
         }
     }

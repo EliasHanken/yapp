@@ -15,7 +15,7 @@ use gpui::{
     prelude::FluentBuilder as _, px,
 };
 use yapp_client_core::{ClientError, ClientHandle, Stickers};
-use yapp_domain::WorkspaceId;
+use yapp_domain::{Power, WorkspaceId};
 use yapp_protocol::http::StickerDto;
 
 use crate::confirm::{Confirmation, asks};
@@ -26,6 +26,7 @@ use crate::shell::Shell;
 use crate::theme::Theme;
 use crate::ui::focus::reachable;
 use crate::ui::icon_button::danger_icon_button;
+use crate::ui::problem::problem;
 use crate::ui::tooltip::Tooltip;
 
 const CELL: f32 = 76.0;
@@ -319,9 +320,8 @@ impl StickerShelves {
                 .text_color(c.muted)
                 .child("Loading…")
                 .into_any_element(),
-            Remote::Failed(e) => div()
-                .text_color(c.danger)
-                .child(e.clone())
+            Remote::Failed(e) => problem(e.clone(), &t)
+                .id(("shelf-problem", i))
                 .into_any_element(),
             Remote::Loaded(list) => match shelf_note(
                 shelf.empty,
@@ -484,12 +484,12 @@ impl Render for StickerShelves {
                         ),
                     ),
             )
-            .children(self.header.error.clone().map(|e| {
-                div()
-                    .text_size(px(t.size.caption))
-                    .text_color(c.danger)
-                    .child(e)
-            }))
+            .children(
+                self.header
+                    .error
+                    .clone()
+                    .map(|e| problem(e, &t).text_size(px(t.size.caption))),
+            )
             .children(shelves)
     }
 }
@@ -504,7 +504,7 @@ impl Shell {
                 .workspaces
                 .iter()
                 .find(|w| w.id == ws)
-                .is_some_and(|w| w.role.manages_channels());
+                .is_some_and(|w| w.standing.may(Power::ManageEmoji));
             (ws, keeps)
         });
         let (client, rt, theme) = (self.client.clone(), self.rt.clone(), self.theme);
