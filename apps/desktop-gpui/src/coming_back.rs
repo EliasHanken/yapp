@@ -60,9 +60,10 @@ impl Shell {
     }
 
     /// ⌃Tab: the last place you were, and from there back again. From a page over the
-    /// channel (Activity, Friends), that channel. Not while something covers the window.
+    /// channel (Activity, Friends), that channel. Not while something covers the window, or
+    /// ⌘J's list is open.
     pub(crate) fn go_to_last_place(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.window_covered() {
+        if self.window_covered() || self.actions.is_some() {
             return cx.propagate();
         }
         let under_a_page = self.channel.filter(|_| self.page_open());

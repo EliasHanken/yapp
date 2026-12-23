@@ -6,7 +6,11 @@
 //! It holds the keys made since that plan. The older ones are still bound where they're
 //! used, and move here next.
 
+mod held;
+
 use gpui::{Action, App, KeyBinding, KeyBindingContextPredicate};
+
+pub use held::tells;
 
 use crate::emoji_picker::{ClosePicker, IntoGrid, PICKER_CONTEXT, PickKind};
 use crate::gif_shelf::{SendGif, StarGif};
@@ -40,6 +44,8 @@ pub struct Key {
     pub on_sheet: Option<u8>,
     /// The key context it works in.
     context: &'static str,
+    /// Held down, it goes on: for moving. What acts is done once a press ([`held`]).
+    repeats: bool,
     action: fn() -> Box<dyn Action>,
 }
 
@@ -56,6 +62,7 @@ pub const LAST_PLACE: Key = Key {
     place: Place::Channels,
     on_sheet: Some(3),
     context: "Shell",
+    repeats: false,
     action: || Box::new(LastPlace),
 };
 
@@ -65,6 +72,7 @@ pub const REACT_AGAIN: Key = Key {
     place: Place::Message,
     on_sheet: None,
     context: LIST_CONTEXT,
+    repeats: false,
     action: || Box::new(ReactAgain),
 };
 
@@ -74,15 +82,20 @@ pub const GIFS: Key = Key {
     place: Place::Writing,
     on_sheet: Some(4),
     context: "Shell",
+    repeats: false,
     action: || Box::new(OpenGifs),
 };
+
+/// The GIFs' grid only: other grids have keys of their own.
+const ON_A_GIF: &str = "Gifs > Grid";
 
 pub const SEND_GIF: Key = Key {
     keys: &["mod-enter"],
     does: "Send the GIF at once",
     place: Place::Writing,
     on_sheet: None,
-    context: grid::KEY_CONTEXT,
+    context: ON_A_GIF,
+    repeats: false,
     action: || Box::new(SendGif),
 };
 
@@ -91,7 +104,8 @@ pub const STAR_GIF: Key = Key {
     does: "Keep the GIF as a favorite, or not",
     place: Place::Writing,
     on_sheet: None,
-    context: grid::KEY_CONTEXT,
+    context: ON_A_GIF,
+    repeats: false,
     action: || Box::new(StarGif),
 };
 
@@ -115,6 +129,7 @@ const fn picker_kind(
         place: Place::Writing,
         on_sheet: None,
         context: PICKER_CONTEXT,
+        repeats: false,
         action,
     }
 }
@@ -125,6 +140,7 @@ const INTO_GRID: Key = Key {
     place: Place::Lists,
     on_sheet: None,
     context: PICKER_CONTEXT,
+    repeats: true,
     action: || Box::new(IntoGrid),
 };
 
@@ -134,10 +150,14 @@ const CLOSE_PICKER: Key = Key {
     place: Place::Lists,
     on_sheet: None,
     context: PICKER_CONTEXT,
+    repeats: false,
     action: || Box::new(ClosePicker),
 };
 
-pub const PICK: Key = in_grid(&["enter", "space"], "Pick it", || Box::new(grid::Pick));
+pub const PICK: Key = Key {
+    repeats: false,
+    ..in_grid(&["enter", "space"], "Pick it", || Box::new(grid::Pick))
+};
 
 const GRID: [Key; 9] = [
     PICK,
@@ -162,6 +182,7 @@ const fn in_grid(
         place: Place::Lists,
         on_sheet: None,
         context: grid::KEY_CONTEXT,
+        repeats: true,
         action,
     }
 }
@@ -176,6 +197,7 @@ pub fn all() -> impl Iterator<Item = Key> {
 }
 
 pub fn bind_keys(cx: &mut App) {
+    held::listen(cx);
     for key in all() {
         let context = KeyBindingContextPredicate::parse(key.context).expect("a context");
         let context = std::rc::Rc::new(context);

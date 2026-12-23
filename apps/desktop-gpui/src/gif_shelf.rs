@@ -523,6 +523,7 @@ impl Render for GifShelf {
             cx.listener(Self::grid_key),
         );
         div()
+            .key_context("Gifs")
             .on_action(cx.listener(Self::send_lit))
             .on_action(cx.listener(Self::star_lit))
             .flex_1()

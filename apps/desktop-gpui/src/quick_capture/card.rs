@@ -558,7 +558,7 @@ impl Render for Card {
                     .map(|why| problem(why, &t).text_size(px(t.size.small))),
             )
             .child(step);
-        div()
+        crate::keys::tells(div())
             .key_context(KEY_CONTEXT)
             .on_action(cx.listener(|this, _: &SelectNext, _, cx| this.select(1, cx)))
             .on_action(cx.listener(|this, _: &SelectPrev, _, cx| this.select(-1, cx)))

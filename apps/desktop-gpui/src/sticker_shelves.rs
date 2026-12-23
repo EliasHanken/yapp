@@ -249,13 +249,31 @@ impl StickerShelves {
         cx.notify();
     }
 
+    /// The stickers shown, in order, and where each is kept.
+    fn in_order(&self) -> impl Iterator<Item = (Stickers, &StickerDto)> {
+        (0..self.shelves.len()).flat_map(|i| {
+            let kept_in = self.shelves[i].0;
+            self.matching(i).map(move |(sticker, _)| (kept_in, sticker))
+        })
+    }
+
     /// The sticker the keys are on, and where it's kept.
     fn lit(&self) -> Option<(Stickers, StickerDto)> {
-        let on = |i: usize| {
-            let kept_in = self.shelves[i].0;
-            (self.matching(i)).map(move |(sticker, _)| (kept_in, sticker.clone()))
-        };
-        (0..self.shelves.len()).flat_map(on).nth(self.grid.lit()?)
+        let (kept_in, sticker) = self.in_order().nth(self.grid.lit()?)?;
+        Some((kept_in, sticker.clone()))
+    }
+
+    /// `kept_in`'s stickers arrived, before or after the other shelf's: the keys stay on
+    /// the sticker they're on.
+    fn arrived(&mut self, kept_in: Stickers, list: Remote<Vec<Listed>>, cx: &mut Context<Self>) {
+        let lit = self.lit().map(|(shelf, sticker)| (shelf, sticker.id));
+        if let Some(shelf) = self.shelves.iter_mut().find(|s| s.0 == kept_in) {
+            shelf.1 = list;
+        }
+        let is_lit = |(shelf, s): (Stickers, &StickerDto)| Some((shelf, s.id)) == lit;
+        let (now, count) = (self.in_order().position(is_lit), self.in_order().count());
+        self.grid.moved(now, count);
+        cx.notify();
     }
 
     /// Send the sticker the keys are on, or while editing ask to delete it.
@@ -285,10 +303,7 @@ impl StickerShelves {
             self.loads.push(cx.spawn(async move |this, cx| {
                 let result = job.await;
                 let _ = this.update(cx, |this, cx| {
-                    if let Some(shelf) = this.shelves.iter_mut().find(|s| s.0 == collection) {
-                        shelf.1 = Remote::from_result(result);
-                    }
-                    cx.notify();
+                    this.arrived(collection, Remote::from_result(result), cx)
                 });
             }));
         }
@@ -624,6 +639,18 @@ pub(crate) mod testing {
         /// Each shelf's stickers arrived: these names, a list for each shelf as shown.
         pub(crate) fn pretend_stickers(&mut self, names: &[&[&str]], cx: &mut Context<Self>) {
             self.loads.clear();
+            for (shelf, names) in names.iter().enumerate() {
+                self.pretend_arrived(shelf, names, cx);
+            }
+        }
+
+        /// The stickers of one shelf arrived.
+        pub(crate) fn pretend_arrived(
+            &mut self,
+            shelf: usize,
+            names: &[&str],
+            cx: &mut Context<Self>,
+        ) {
             let sticker = |name: &&str| {
                 let sticker = StickerDto {
                     id: StickerId::new(),
@@ -636,10 +663,8 @@ pub(crate) mod testing {
                 };
                 (sticker, None)
             };
-            for (shelf, names) in self.shelves.iter_mut().zip(names) {
-                shelf.1 = Remote::Loaded(names.iter().map(sticker).collect());
-            }
-            cx.notify();
+            let list = Remote::Loaded(names.iter().map(sticker).collect());
+            self.arrived(self.shelves[shelf].0, list, cx);
         }
     }
 }

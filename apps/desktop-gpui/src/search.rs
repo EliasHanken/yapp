@@ -1041,6 +1041,7 @@ impl Render for SearchOverlay {
             let row = self
                 .hit_row(i, hit)
                 .role(Role::ListItem)
+                .aria_selected(i == self.selected)
                 .on_click(cx.listener(move |this, _, _, cx| this.open(i, cx)));
             rows.push(row.into_any_element());
         }

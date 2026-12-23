@@ -1,5 +1,5 @@
 //! No dead ends: whatever covers the app can be walked and left with the keys only. A new
-//! dialog doesn't compile until it says here how it opens ([`opening`]).
+//! dialog doesn't compile until it says here how it opens ([`openings`]).
 
 use gpui::{
     Entity, Focusable, KeyUpEvent, Keystroke, Render, TestAppContext, VisualTestContext, Window,
@@ -19,6 +19,8 @@ use crate::search::Target;
 use crate::shell::{ModalKind, Shell};
 use crate::shell_fixture::{Opened, message, open, person, workspace};
 use crate::theme::Theme;
+
+use Opening::{By, OnScreen};
 
 /// The most Tabs any of them needs to come round.
 const ROUND: usize = 120;
@@ -321,6 +323,11 @@ fn a_dot_on_a_message_repeats_the_last_reaction(cx: &mut TestAppContext) {
     assert!(o.shell(|s, _, _| s.reacting.is_none()));
     // Offline, so the reaction itself can't arrive: that it was asked for is said.
     assert!(o.until(|s| s.composer_notice.is_some()));
+    // Held, it isn't asked for again.
+    o.shell(|s, _, _| s.composer_notice = None);
+    o.goes_on(".", 2);
+    o.run_jobs();
+    assert!(o.shell(|s, _, _| s.composer_notice.is_none()));
 }
 
 /// How each dialog opens here, or why it can't in a test.
@@ -330,108 +337,176 @@ enum Opening {
     OnScreen,
 }
 
-fn opening(kind: ModalKind) -> Opening {
-    use Opening::{By, OnScreen};
-    match kind {
-        ModalKind::Emoji => By(|s, window, cx| {
-            let into = s.writing_target();
-            s.open_emoji_picker(into, window, cx)
-        }),
-        ModalKind::Search => By(|s, window, cx| s.toggle_search(window, cx)),
-        ModalKind::Settings => By(|s, window, cx| s.toggle_settings(window, cx)),
-        ModalKind::NewItem => By(|s, window, cx| s.new_channel(window, cx)),
-        ModalKind::NewDirect => By(|s, window, cx| s.new_direct(window, cx)),
-        ModalKind::AddFriend => By(|s, window, cx| s.add_friend(window, cx)),
-        ModalKind::Members => By(|s, window, cx| s.open_members_with(0, None, None, window, cx)),
-        ModalKind::Mentions => By(|s, window, cx| s.open_mentions(window, cx)),
-        ModalKind::Saved => By(|s, window, cx| s.open_saved(window, cx)),
-        ModalKind::Threads => By(|s, window, cx| s.open_threads(window, cx)),
-        ModalKind::Pins => By(|s, window, cx| s.open_pins(window, cx)),
-        ModalKind::Reminders => By(|s, window, cx| s.open_reminders(window, cx)),
-        ModalKind::ChannelEditor => By(|s, window, cx| {
-            let channel = s.channel.expect("open");
-            s.open_channel_editor_for(channel, false, window, cx)
-        }),
-        ModalKind::SharePicker => {
-            By(|s, window, cx| s.press_share(crate::share::ShareAction::OurPicker, window, cx))
+/// [`opening`] and [`KINDS`] from one list, so a kind that isn't in it doesn't compile, and
+/// one that is, is walked.
+macro_rules! openings {
+    ($($kind:ident => $how:expr,)+) => {
+        fn opening(kind: ModalKind) -> Opening {
+            match kind {
+                $(ModalKind::$kind => $how,)+
+            }
         }
-        ModalKind::Forward => By(|s, window, cx| {
-            let row = s.newest_answerable(crate::composer::ComposeTarget::Channel);
-            s.open_forward(&row.expect("a message"), window, cx)
-        }),
-        ModalKind::Report => By(|s, window, cx| {
-            let mira = person("Mira");
-            let subject = ReportSubject::Person {
-                workspace: s.workspaces[0].id,
-                user: mira.id,
-                name: mira.display_name,
-            };
-            s.open_report(subject, window, cx)
-        }),
-        ModalKind::WhatsNew => By(|s, window, cx| s.open_whats_new(window, cx)),
-        ModalKind::Welcome => By(|s, window, cx| s.open_welcome(window, cx)),
-        ModalKind::KeepOut => By(|s, window, cx| {
-            let channel = s.channel.expect("open");
-            s.ask_to_keep_out(person("Mira"), channel, "general".into(), window, cx)
-        }),
-        ModalKind::KeptOut => By(|s, window, cx| {
-            let channel = s.channel.expect("open");
-            s.open_kept_out(channel, window, cx)
-        }),
-        ModalKind::StartTerminal | ModalKind::Camera | ModalKind::CrashReport => OnScreen,
-    }
+
+        const KINDS: &[ModalKind] = &[$(ModalKind::$kind),+];
+    };
 }
 
-/// Every kind; [`opening`]'s match says when one is missing.
-const KINDS: [ModalKind; 23] = [
-    ModalKind::Emoji,
-    ModalKind::Search,
-    ModalKind::Settings,
-    ModalKind::NewItem,
-    ModalKind::NewDirect,
-    ModalKind::AddFriend,
-    ModalKind::Members,
-    ModalKind::Mentions,
-    ModalKind::Saved,
-    ModalKind::Threads,
-    ModalKind::Pins,
-    ModalKind::ChannelEditor,
-    ModalKind::SharePicker,
-    ModalKind::StartTerminal,
-    ModalKind::Camera,
-    ModalKind::Forward,
-    ModalKind::Report,
-    ModalKind::Reminders,
-    ModalKind::WhatsNew,
-    ModalKind::CrashReport,
-    ModalKind::Welcome,
-    ModalKind::KeepOut,
-    ModalKind::KeptOut,
-];
+openings! {
+    Emoji => By(|s, window, cx| {
+        let into = s.writing_target();
+        s.open_emoji_picker(into, window, cx)
+    }),
+    Search => By(|s, window, cx| s.toggle_search(window, cx)),
+    Settings => By(|s, window, cx| s.toggle_settings(window, cx)),
+    NewItem => By(|s, window, cx| s.new_channel(window, cx)),
+    NewDirect => By(|s, window, cx| s.new_direct(window, cx)),
+    AddFriend => By(|s, window, cx| s.add_friend(window, cx)),
+    Members => By(|s, window, cx| s.open_members_with(0, None, None, window, cx)),
+    Mentions => By(|s, window, cx| s.open_mentions(window, cx)),
+    Saved => By(|s, window, cx| s.open_saved(window, cx)),
+    Threads => By(|s, window, cx| s.open_threads(window, cx)),
+    Pins => By(|s, window, cx| s.open_pins(window, cx)),
+    Reminders => By(|s, window, cx| s.open_reminders(window, cx)),
+    ChannelEditor => By(|s, window, cx| {
+        let channel = s.channel.expect("open");
+        s.open_channel_editor_for(channel, false, window, cx)
+    }),
+    SharePicker => By(|s, window, cx| s.press_share(crate::share::ShareAction::OurPicker, window, cx)),
+    Forward => By(|s, window, cx| {
+        let row = s.newest_answerable(crate::composer::ComposeTarget::Channel);
+        s.open_forward(&row.expect("a message"), window, cx)
+    }),
+    Report => By(|s, window, cx| {
+        let mira = person("Mira");
+        let subject = ReportSubject::Person {
+            workspace: s.workspaces[0].id,
+            user: mira.id,
+            name: mira.display_name,
+        };
+        s.open_report(subject, window, cx)
+    }),
+    WhatsNew => By(|s, window, cx| s.open_whats_new(window, cx)),
+    Welcome => By(|s, window, cx| s.open_welcome(window, cx)),
+    KeepOut => By(|s, window, cx| {
+        let channel = s.channel.expect("open");
+        s.ask_to_keep_out(person("Mira"), channel, "general".into(), window, cx)
+    }),
+    KeptOut => By(|s, window, cx| {
+        let channel = s.channel.expect("open");
+        s.open_kept_out(channel, window, cx)
+    }),
+    StartTerminal => OnScreen,
+    Camera => OnScreen,
+    CrashReport => OnScreen,
+}
+
+/// What the arrows go to from Tab's first `stops` stops, where a list or a box over one has
+/// the keys: a few steps, to see that they go from row to row.
+fn by_arrows(cx: &mut VisualTestContext, stops: usize) -> Vec<String> {
+    let mut names = Vec::new();
+    for _ in 0..stops {
+        cx.simulate_keystrokes("tab");
+        let role = focused(&a11y_tree::tree(cx)).map(|n| n.role.clone());
+        if !role.is_some_and(|r| r.ends_with("Input") || is_list(&r)) {
+            continue;
+        }
+        for key in ["down", "down", "right", "up"] {
+            cx.simulate_keystrokes(key);
+            let tree = a11y_tree::tree(cx);
+            let on = [tree.active.as_ref(), tree.focus.as_ref()];
+            let lit = |n: &&A11yNode| on.contains(&Some(&n.key)) || n.selected == Some(true);
+            names.extend(
+                tree.nodes
+                    .iter()
+                    .filter(lit)
+                    .filter_map(|n| n.label.clone()),
+            );
+        }
+    }
+    names
+}
+
+fn is_list(role: &str) -> bool {
+    ["Grid", "List", "ListBox"].contains(&role)
+}
+
+/// What's in `node` that can be pressed.
+fn pressable<'a>(tree: &'a A11yTree, node: &'a A11yNode) -> Vec<&'a A11yNode> {
+    let mut found = Vec::new();
+    for child in tree.children_of(node) {
+        if child.accepts("Click") {
+            found.push(child);
+        }
+        found.extend(pressable(tree, child));
+    }
+    found
+}
+
+/// The names of the rows in `tree`'s lists that the arrows go through, as `walked` says:
+/// those of a list they went to two of, or to its only one.
+fn rows_walked(tree: &A11yTree, walked: &[String]) -> Vec<String> {
+    let lists = tree.nodes.iter().filter(|n| is_list(&n.role));
+    let rows = lists.map(|list| {
+        let rows = pressable(tree, list).into_iter();
+        rows.filter_map(|n| n.label.clone()).collect::<Vec<_>>()
+    });
+    rows.filter(|rows| {
+        let went = rows.iter().filter(|row| walked.contains(row)).count();
+        went >= rows.len().min(2)
+    })
+    .flatten()
+    .collect()
+}
 
 /// What can be pressed in the dialog of `tree` and isn't among `reached`, or has no name.
 fn dead_ends(tree: &A11yTree, reached: &[String]) -> Vec<String> {
-    let mut found = Vec::new();
-    let mut inside: Vec<(&A11yNode, bool)> = (tree.with_role("Dialog").into_iter())
-        .map(|d| (d, false))
+    let dialogs = tree.with_role("Dialog").into_iter();
+    let mut found: Vec<String> = dialogs
+        .flat_map(|d| pressable(tree, d))
+        .filter(|n| n.role != "Dialog")
+        .filter_map(|n| match &n.label {
+            None => Some(format!("a {} without a name", n.role)),
+            Some(name) => (!reached.contains(name)).then(|| format!("{} “{name}”", n.role)),
+        })
         .collect();
-    while let Some((node, in_list)) = inside.pop() {
-        // In a list or a grid the arrows go from one to the next.
-        let in_list = in_list || ["Grid", "List", "ListBox"].contains(&node.role.as_str());
-        inside.extend(tree.children_of(node).into_iter().map(|n| (n, in_list)));
-        if node.role == "Dialog" || !node.accepts("Click") {
-            continue;
-        }
-        match &node.label {
-            None => found.push(format!("a {} without a name", node.role)),
-            Some(name) if !in_list && !reached.contains(name) => {
-                found.push(format!("{} “{name}”", node.role))
-            }
-            Some(_) => {}
-        }
-    }
     found.sort();
+    found.dedup();
     found
+}
+
+#[gpui::test]
+fn a_list_the_arrows_dont_walk_is_a_dead_end(_: &mut TestAppContext) {
+    let node = |key: &str, role: &str, children: &[&str]| A11yNode {
+        key: key.into(),
+        role: role.into(),
+        label: Some(key.into()),
+        description: None,
+        value: None,
+        placeholder: None,
+        toggled: None,
+        selected: None,
+        actions: (children.is_empty().then(|| "Click".into()))
+            .into_iter()
+            .collect(),
+        children: children.iter().map(|c| (*c).into()).collect(),
+    };
+    let tree = A11yTree {
+        nodes: vec![
+            node("dialog", "Dialog", &["list"]),
+            node("list", "List", &["one", "two", "three"]),
+            node("one", "ListItem", &[]),
+            node("two", "ListItem", &[]),
+            node("three", "ListItem", &[]),
+        ],
+        focus: None,
+        active: None,
+    };
+    let ends = |walked: &[&str]| {
+        let walked: Vec<String> = walked.iter().map(|w| (*w).into()).collect();
+        dead_ends(&tree, &rows_walked(&tree, &walked)).len()
+    };
+    assert_eq!(ends(&["one"]), 3, "the arrows stay on the first");
+    assert_eq!(ends(&["one", "two"]), 0);
 }
 
 /// Every dialog: Tab goes round in it and reaches what can be pressed, and Escape closes it
@@ -439,8 +514,7 @@ fn dead_ends(tree: &A11yTree, reached: &[String]) -> Vec<String> {
 #[gpui::test]
 fn every_dialog_can_be_walked_and_left(cx: &mut TestAppContext) {
     let mut wrong = Vec::new();
-    for (i, kind) in KINDS.into_iter().enumerate() {
-        assert_eq!(kind as usize, i, "KINDS has every kind, in order");
+    for (i, &kind) in KINDS.iter().enumerate() {
         let Opening::By(open_it) = opening(kind) else {
             continue;
         };
@@ -452,8 +526,13 @@ fn every_dialog_can_be_walked_and_left(cx: &mut TestAppContext) {
             wrong.push(named("didn't open"));
             continue;
         }
-        let reached = round(o.cx);
-        let tree = a11y_tree::tree(o.cx);
+        let mut reached = round(o.cx);
+        let mut tree = a11y_tree::tree(o.cx);
+        if !dead_ends(&tree, &reached).is_empty() {
+            let walked = by_arrows(o.cx, reached.len() + 1);
+            tree = a11y_tree::tree(o.cx);
+            reached.extend(rows_walked(&tree, &walked));
+        }
         if tree.with_role("Dialog").is_empty() {
             wrong.push(named("isn't called a dialog"));
         }

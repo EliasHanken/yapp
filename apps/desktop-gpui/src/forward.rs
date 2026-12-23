@@ -152,6 +152,7 @@ impl Render for ForwardPicker {
                 // The field keeps the focus; ↑ and ↓ move the choice.
                 .tab_stop(false)
                 .role(Role::ListItem)
+                .aria_selected(ix == self.selected)
                 .aria_label(aria)
                 .on_click(cx.listener(move |this, _, _, cx| this.choose(ix, cx)))
         });

@@ -695,14 +695,11 @@ impl Shell {
             EmojiTarget::Edit => EmojiTarget::Edit,
             _ => EmojiTarget::Composer(self.writing_in()),
         };
-        // Only where a message box to put one in is in view.
-        let covered = match self.writing_in() {
-            ComposeTarget::Channel => self.channel_covered(cx),
-            ComposeTarget::Thread => self.window_covered() || self.page_open(),
-        };
-        match self.timeline_of(self.writing_in()) {
-            Some(_) if !covered => self.open_gif_picker_for(target, window, cx),
-            _ => cx.propagate(),
+        // Only over a message box you may write in, and not over ⌘J's list.
+        let writing = self.composer_is_shown(self.writing_in(), window, cx);
+        match writing && self.actions.is_none() {
+            true => self.open_gif_picker_for(target, window, cx),
+            false => cx.propagate(),
         }
     }
 

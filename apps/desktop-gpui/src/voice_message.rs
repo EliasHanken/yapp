@@ -272,7 +272,12 @@ impl Shell {
     /// Whether `target`'s composer is there to see: in a window that shows, with no dialog,
     /// page or enlarged share over it, and not replaced by a note saying why you can't
     /// write.
-    fn composer_is_shown(&self, target: ComposeTarget, window: &Window, cx: &App) -> bool {
+    pub(crate) fn composer_is_shown(
+        &self,
+        target: ComposeTarget,
+        window: &Window,
+        cx: &App,
+    ) -> bool {
         let Some(timeline) = self.timeline_of(target) else {
             return false;
         };

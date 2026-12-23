@@ -105,6 +105,15 @@ impl Grid {
         self.places.borrow_mut().resize(count, Bounds::default());
     }
 
+    /// Its cells came or went around the lit one, which is cell `now` of `count`. The keys
+    /// stay on it if they're in the grid; else it still begins where it would.
+    pub fn moved(&mut self, now: Option<usize>, count: usize) {
+        self.holds(count);
+        if let Some(now) = now.filter(|_| self.had_keys.get()) {
+            self.light(now);
+        }
+    }
+
     /// Other things are in it: begin at the first.
     pub fn begin(&mut self) {
         self.lit = 0;

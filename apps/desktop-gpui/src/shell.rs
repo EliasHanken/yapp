@@ -3042,7 +3042,7 @@ impl Render for Shell {
         self.return_keys(window, cx);
         let t = self.theme;
         let c = t.colors;
-        let root = div()
+        let root = crate::keys::tells(div())
             .key_context("Shell")
             .track_focus(&self.focus)
             .capture_key_down(cx.listener(|this, ev, _, cx| this.talk_key_down(ev, cx)))

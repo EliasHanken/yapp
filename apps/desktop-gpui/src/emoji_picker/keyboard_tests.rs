@@ -230,3 +230,100 @@ fn command_enter_sends_the_gif_with_whats_written(cx: &mut TestAppContext) {
     let written = o.shell(|s, _, cx| s.composer.input.read(cx).text().to_owned());
     assert_eq!(written, "look");
 }
+
+/// What's in the message box.
+fn written(o: &mut Opened<'_>) -> String {
+    o.shell(|s, _, cx| s.composer.input.read(cx).text().to_owned())
+}
+
+#[gpui::test]
+fn enter_held_on_a_gif_only_puts_it_in_the_message(cx: &mut TestAppContext) {
+    let mut o = picking_gifs(cx);
+    walk(&mut o, &["down"]);
+    o.hold("enter", 3);
+    o.run_jobs();
+    assert_eq!(drafted(&mut o).as_deref(), Some("Cat"));
+    let said = o.shell(|s, _, _| s.composer_notice.clone());
+    assert_eq!(said, None, "nothing was sent");
+}
+
+/// The picker's stickers have arrived, over a message that says "look".
+fn picking_stickers<'a>(cx: &'a mut TestAppContext, names: &[&[&str]]) -> Opened<'a> {
+    let mut o = picking(cx, Kind::Stickers);
+    let shelves = picker(&mut o).read_with(o.cx, |p, _| p.stickers.clone().expect("stickers"));
+    shelves.update(o.cx, |s, cx| s.pretend_stickers(names, cx));
+    o.shell(|s, _, cx| {
+        let input = s.composer.input.clone();
+        input.update(cx, |input, cx| input.set_text("look", cx))
+    });
+    o
+}
+
+#[gpui::test]
+fn enter_held_on_a_sticker_sends_it_and_not_whats_written(cx: &mut TestAppContext) {
+    let mut o = picking_stickers(cx, &[&["Hi"], &[]]);
+    walk(&mut o, &["down"]);
+    o.hold("enter", 3);
+    assert!(!o.shell(|s, _, _| s.has_modal()), "sent, and closed");
+    assert_eq!(written(&mut o), "look");
+}
+
+#[gpui::test]
+fn enter_held_in_the_search_box_picks_one_emoji(cx: &mut TestAppContext) {
+    let mut o = picking(cx, Kind::Emoji);
+    walk(&mut o, &["p", "a", "r", "t", "y"]);
+    o.hold("enter", 3);
+    assert!(!o.shell(|s, _, _| s.has_modal()));
+    assert!(!written(&mut o).is_empty(), "it waits in the message");
+}
+
+#[gpui::test]
+fn command_s_held_stars_once_and_the_arrows_go_on(cx: &mut TestAppContext) {
+    let mut o = picking_gifs(cx);
+    walk(&mut o, &["down"]);
+    o.hold("cmd-s", 1);
+    assert_eq!(on(&mut o), "Cat, starred");
+    // macOS doesn't say that S came up while ⌘ is still down.
+    walk(&mut o, &["cmd-s"]);
+    assert_eq!(on(&mut o), "Cat", "pressed again is a press");
+    walk(&mut o, &["up"]);
+    o.hold("down", 1);
+    assert_eq!(on(&mut o), "Owl", "from the box, and on");
+}
+
+#[gpui::test]
+fn the_keys_stay_on_a_sticker_when_the_other_shelf_arrives(cx: &mut TestAppContext) {
+    let mut o = picking_stickers(cx, &[&[], &["Mine", "Ours"]]);
+    let shelves = picker(&mut o).read_with(o.cx, |p, _| p.stickers.clone().expect("stickers"));
+    assert_eq!(walk(&mut o, &["down", "right"]), ["Mine", "Ours"]);
+    shelves.update(o.cx, |s, cx| s.pretend_arrived(0, &["Hi", "Bye"], cx));
+    o.cx.run_until_parked();
+    assert_eq!(on(&mut o), "Ours");
+}
+
+#[gpui::test]
+fn command_shift_g_does_nothing_where_you_may_not_write(cx: &mut TestAppContext) {
+    let why: [fn(&mut crate::shell::Shell); 2] = [
+        |s| s.client.pretend_rules_pending(s.workspaces[0].id),
+        |s| {
+            let channel = s.channel.expect("open");
+            s.client.pretend_timed_out(s.workspaces[0].id, channel)
+        },
+    ];
+    for keep_out in why {
+        let mut o = writing(cx);
+        o.shell(|s, _, cx| {
+            keep_out(s);
+            cx.notify();
+        });
+        o.cx.simulate_keystrokes("cmd-shift-g");
+        assert!(!o.shell(|s, _, _| s.has_modal()));
+    }
+}
+
+#[gpui::test]
+fn command_shift_g_does_nothing_over_the_actions(cx: &mut TestAppContext) {
+    let mut o = writing(cx);
+    walk(&mut o, &["cmd-j", "cmd-shift-g"]);
+    assert!(o.shell(|s, _, _| s.actions.is_some() && !s.has_modal()));
+}

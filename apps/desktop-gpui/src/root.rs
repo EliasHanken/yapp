@@ -446,7 +446,7 @@ impl Render for Root {
             Screen::Codes { view, .. } => view.clone().into_any_element(),
             Screen::Chat { view, .. } => view.clone().into_any_element(),
         };
-        div()
+        crate::keys::tells(div())
             .size_full()
             .relative()
             .bg(t.colors.bg)
