@@ -803,6 +803,7 @@ impl RunPanel {
             }
         };
         section(format!("People in {}", self.target.workspace_name), &t)
+            .children(self.render_time_out(None, cx))
             .child(body)
             .when(self.target.standing.level() != Level::Owner, |d| {
                 d.child(
@@ -878,7 +879,7 @@ impl RunPanel {
             .flex_col()
             .gap(Theme::space(2))
             .child(row)
-            .children(self.render_time_out(id, cx))
+            .children(self.render_time_out(Some(id), cx))
             .children(self.render_roles_of(id, cx))
             .into_any_element()
     }

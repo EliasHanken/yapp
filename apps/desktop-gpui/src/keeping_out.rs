@@ -102,7 +102,10 @@ impl Shell {
     ) -> Option<(ChannelId, String)> {
         let channel = match place {
             MenuPlace::Window if self.page_open() => None,
-            MenuPlace::Window => self.channel,
+            MenuPlace::Window
+            | MenuPlace::Author(..)
+            | MenuPlace::ThreadAuthor
+            | MenuPlace::Stage(_) => self.channel,
             MenuPlace::VoiceList(_) => self.client.voice_channel_of(user),
             MenuPlace::Conversation(_) => None,
         }?;

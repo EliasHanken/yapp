@@ -31,7 +31,7 @@ use gpui::{
     px,
 };
 
-pub use context::{ContextMenu, ShowMenu};
+pub use context::{ContextMenu, Edge, ShowMenu};
 pub use model::MenuModel;
 pub use slider::{MenuSlider, Scale};
 

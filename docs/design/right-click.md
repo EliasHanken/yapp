@@ -89,6 +89,8 @@ Right-click on someone's tile or row in a call.
 
 ✅ The person menu already has Message, Copy username, Make admin / Make member, Block / Unblock, Remove from the workspace and Ban. To add: Profile at the top, Mention (puts @name in the composer), and Add a note (a private note only you see). Report goes next to Block once moderation reports land (#265).
 
+✅ From a message's author it has the moderation rows too (the built-in roles, Time out…, Remove, Ban), once how they stand in the workspace is known; the workspace's own roles are given from their profile card. By keyboard: the Menu key or ⇧F10 on the author's name, or A on the message the keyboard is on (its own Menu key opens the message's menu); in a call, the Menu key or ⇧F10 on a focused tile or face, or Enter where the tile has nothing else to do.
+
 **Editable details** (your own profile, Settings › Account):
 
 | Detail | Today |

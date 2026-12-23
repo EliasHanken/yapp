@@ -240,6 +240,9 @@ const ON_A_MESSAGE: &[Key] = &[
         Box::new(message_row::PlayRow)
     }),
     on_message(&["m"], "More", || Box::new(message_row::RowMore)).on_sheet(Sheet::Messages, 8),
+    on_message(&["a"], "The author's menu", || {
+        Box::new(message_row::RowAuthor)
+    }),
     on_message(&["escape"], "Back to writing", || {
         Box::new(message_row::LeaveRows)
     }),

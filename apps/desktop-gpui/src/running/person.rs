@@ -85,7 +85,7 @@ impl RunPanel {
             })),
             PersonAction::SetRole(role) => self.set_role(&user, role, cx),
             PersonAction::Roles => self.show_roles_of(user.id, None, cx),
-            PersonAction::TimeOut => self.start_time_out(user, cx),
+            PersonAction::TimeOut => self.start_time_out(user, false, cx),
             PersonAction::Remove => self.remove(&user, cx),
             PersonAction::Ban => self.ban(&user, cx),
             PersonAction::LetBackIn => {
