@@ -10,6 +10,8 @@ pub(super) mod windows;
 use std::collections::BTreeSet;
 use std::sync::{Mutex, MutexGuard};
 
+use super::CaptureError;
+
 /// One of this app's windows, by the system's number for it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) struct OurWindow {
@@ -20,7 +22,9 @@ pub(super) struct OurWindow {
 
 /// This app's windows, and the system's switch for each.
 pub(super) trait OurWindows {
-    fn all(&self) -> Vec<OurWindow>;
+    fn all(&self) -> Result<Vec<OurWindow>, CaptureError>;
+    /// Whether the system keeps it out of captures now.
+    fn is_left_out(&self, id: isize) -> bool;
     /// Keep it out of captures; whether the system did.
     fn leave_out(&self, id: isize) -> bool;
     /// Let captures show it again. One that closed is no error.
@@ -59,20 +63,25 @@ impl<'a, W: OurWindows> LeftOut<'a, W> {
     }
 
     /// Leave out the windows opened since the last look too. Returns whether no window on
-    /// screen is still captured.
+    /// screen is still captured; not, if that can't be told.
     pub(super) fn look_again(&self) -> bool {
         let mut shares = self.lock();
-        let open = self.windows.all();
+        let open = match self.windows.all() {
+            Ok(open) => open,
+            Err(e) => {
+                // At each look, ten times a second: too often for `debug`.
+                tracing::trace!(error = %e, "couldn't list this app's windows");
+                return false;
+            }
+        };
         // A closed window's number may come back as another window's.
         (shares.left_out).retain(|id| open.iter().any(|window| window.id == *id));
         let mut none_captured = true;
         for window in open {
-            if shares.left_out.contains(&window.id) {
-                continue;
-            }
-            if self.windows.leave_out(window.id) {
+            if !self.windows.is_left_out(window.id) && self.windows.leave_out(window.id) {
                 shares.left_out.insert(window.id);
-            } else if window.visible {
+            }
+            if window.visible && !self.windows.is_left_out(window.id) {
                 none_captured = false;
             }
         }
@@ -98,7 +107,7 @@ impl<W: OurWindows> Drop for LeftOut<'_, W> {
 
 #[cfg(test)]
 mod tests {
-    use std::cell::RefCell;
+    use std::cell::{Cell, RefCell};
     use std::collections::BTreeMap;
 
     use super::*;
@@ -109,6 +118,8 @@ mod tests {
         windows: RefCell<BTreeMap<isize, (bool, bool)>>,
         /// The system refuses to leave this one out.
         stubborn: Option<isize>,
+        /// The system doesn't say which windows there are.
+        unlisted: Cell<bool>,
     }
 
     impl Desk {
@@ -130,11 +141,19 @@ mod tests {
     }
 
     impl OurWindows for &Desk {
-        fn all(&self) -> Vec<OurWindow> {
+        fn all(&self) -> Result<Vec<OurWindow>, CaptureError> {
+            if self.unlisted.get() {
+                return Err(CaptureError::Failed("no list".into()));
+            }
             let windows = self.windows.borrow();
             let all = windows.iter();
-            all.map(|(&id, &(visible, _))| OurWindow { id, visible })
-                .collect()
+            Ok(all
+                .map(|(&id, &(visible, _))| OurWindow { id, visible })
+                .collect())
+        }
+
+        fn is_left_out(&self, id: isize) -> bool {
+            self.left_out().contains(&id)
         }
 
         fn leave_out(&self, id: isize) -> bool {
@@ -192,6 +211,29 @@ mod tests {
         desk.open(2, true);
         assert!(!share.look_again());
         assert_eq!(desk.left_out(), [1], "the others are still left out");
+    }
+
+    #[test]
+    fn a_look_that_finds_no_list_counts_as_captured_and_forgets_none() {
+        let (desk, shares) = (Desk::default(), Mutex::new(Shares::none()));
+        desk.open(1, true);
+        let share = LeftOut::new(&shares, &desk);
+        assert!(share.look_again());
+        desk.unlisted.set(true);
+        assert!(!share.look_again(), "it can't be told");
+        drop(share);
+        assert!(desk.left_out().is_empty(), "put back all the same");
+    }
+
+    #[test]
+    fn a_window_captures_show_again_is_left_out_again_at_the_next_look() {
+        let (desk, shares) = (Desk::default(), Mutex::new(Shares::none()));
+        desk.open(1, true);
+        let share = LeftOut::new(&shares, &desk);
+        share.look_again();
+        desk.set(1, false);
+        assert!(share.look_again());
+        assert_eq!(desk.left_out(), [1]);
     }
 
     #[test]
