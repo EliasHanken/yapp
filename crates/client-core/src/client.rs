@@ -280,6 +280,14 @@ pub enum ClientEvent {
     /// A sound for the app to play on the speakers chosen for calls: someone played it in
     /// your call, and nobody else is heard there now. Evened out as the call would.
     PlaySound(crate::call::SoundToPlay),
+    /// Someone in your call played a sound, whether or not you hear it: show who and what.
+    SoundPlayed {
+        by: UserId,
+        /// `None` for one this device doesn't know yet.
+        name: Option<yapp_domain::SoundName>,
+    },
+    /// What [`ClientHandle::call_sounds`] says changed.
+    CallSoundsChanged,
     /// A workspace's sounds changed: ask for them again with [`ClientHandle::sounds`].
     SoundsChanged {
         workspace_id: WorkspaceId,

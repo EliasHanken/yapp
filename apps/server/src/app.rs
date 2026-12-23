@@ -271,7 +271,7 @@ impl Default for Config {
             friend_requests_per_user: (10, Duration::from_secs(60 * 60)),
             voice_hosting_per_user: (30, Duration::from_secs(60)),
             voice_moves_per_person: (3, Duration::from_secs(60)),
-            sounds_per_user: (1, Duration::from_secs(10)),
+            sounds_per_user: (1, yapp_protocol::soundboard::ONE_EVERY),
             sounds_per_room: (6, Duration::from_secs(60)),
             crash_reports_per_user: (10, Duration::from_secs(60 * 60)),
             crash_reports_per_user_per_day: 20,

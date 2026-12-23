@@ -100,7 +100,7 @@ pub use rings::IncomingCall;
 pub use search::{MAX_REVEAL_PAGES, ParsedQuery, Revealed, SearchScope, Sent};
 pub use session::TokenStore;
 pub use sound_prefs::{SoundGroup, SoundPrefs};
-pub use soundboard::{SoundList, SoundboardPrefs};
+pub use soundboard::{CallSounds, KnownSounds, SoundList, SoundboardPrefs};
 pub use stickers::Stickers;
 pub use tls::client_config as tls_client_config;
 pub use undo_send::{TakeBack, UndoSend};

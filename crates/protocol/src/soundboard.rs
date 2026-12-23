@@ -33,6 +33,10 @@ pub const LONGEST: Duration = Duration::from_secs(5);
 /// for a sound this short.
 pub const MAX_BYTES: u64 = 64 * 1024;
 
+/// One person plays one sound in this time, unless the server's operator says otherwise:
+/// for an app to say when the next one can be played. The server decides.
+pub const ONE_EVERY: Duration = Duration::from_secs(10);
+
 /// One of a workspace's sounds.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SoundDto {

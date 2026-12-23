@@ -2,8 +2,9 @@
 //! which are played, how loud, and what stops one.
 
 use reqwest::Method;
-use yapp_client_core::SoundboardPrefs;
-use yapp_domain::WorkspaceId;
+use tokio::sync::broadcast;
+use yapp_client_core::{KnownSounds, SoundList, SoundboardPrefs};
+use yapp_domain::{UserId, WorkspaceId};
 use yapp_ogg_opus::Writer;
 use yapp_protocol::http::{LoginRequest, LoginResponse};
 use yapp_protocol::soundboard::SoundDto;
@@ -47,10 +48,14 @@ impl Board {
             token: session.token,
             workspace: env.s.ws_a,
         };
-        let on = serde_json::json!({ "enabled": true });
-        let r = board.ask(Method::PUT, "soundboard").json(&on).send().await;
-        assert!(r.unwrap().status().is_success());
+        board.turn(true).await;
         board
+    }
+
+    async fn turn(&self, on: bool) {
+        let on = serde_json::json!({ "enabled": on });
+        let r = self.ask(Method::PUT, "soundboard").json(&on).send().await;
+        assert!(r.unwrap().status().is_success());
     }
 
     fn ask(&self, method: Method, path: &str) -> reqwest::RequestBuilder {
@@ -169,6 +174,16 @@ fn alone() -> FakeEngine {
     }
 }
 
+/// Who played what since `events` was last looked at.
+fn said(events: &mut broadcast::Receiver<ClientEvent>) -> Vec<(UserId, Option<String>)> {
+    std::iter::from_fn(|| events.try_recv().ok())
+        .filter_map(|event| match event {
+            ClientEvent::SoundPlayed { by, name } => Some((by, name.map(|n| n.to_string()))),
+            _ => None,
+        })
+        .collect()
+}
+
 async fn stops(sound: &SoundToPlay) -> bool {
     eventually(T, || async { sound.stop.is_stopped() }).await
 }
@@ -257,6 +272,64 @@ async fn what_you_dont_want_to_hear_stops_and_the_next_doesnt_start(pool: PgPool
     let playing = p.hears_the_horn().await;
     p.board.take_down(&p.horn).await;
     assert!(stops(&playing).await, "taken down");
+}
+
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn who_played_what_is_said_whether_or_not_you_hear_it(pool: PgPool) {
+    let p = Party::new(pool, FakeEngine::default()).await;
+    let bob = p.bob.user().id;
+    let mut events = p.alice.events();
+    let horn = vec![(bob, Some("horn".to_owned()))];
+
+    p.change(|prefs| prefs.on = false);
+    let knows = || async { known(&p.alice).is_some_and(|s| s.len() == 1) };
+    assert!(eventually(T, knows).await, "also with sounds off");
+    said(&mut events);
+    p.doesnt_hear_the_horn("sounds off").await;
+    assert_eq!(said(&mut events), horn);
+    p.change(|prefs| prefs.on = true);
+
+    p.alice.set_self_deaf(true).await.unwrap();
+    p.doesnt_hear_the_horn("deafened").await;
+    assert_eq!(said(&mut events), horn);
+    p.alice.set_self_deaf(false).await.unwrap();
+
+    p.alice.hear_sounds_of(bob, false).unwrap();
+    p.doesnt_hear_the_horn("bob's muted").await;
+    assert_eq!(said(&mut events), [], "nor do you want to know");
+}
+
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn the_calls_soundboard_is_there_while_it_can_be_used(pool: PgPool) {
+    let p = Party::new(pool, FakeEngine::default()).await;
+    let knows = || async { known(&p.bob).is_some_and(|s| *s == [p.horn.clone()]) };
+    assert!(eventually(T, knows).await);
+    let wait = |of: &ClientHandle| of.call_sounds().and_then(|s| s.wait);
+    assert_eq!(wait(&p.bob), None);
+    p.bob_plays(&p.horn).await;
+    assert!(
+        wait(&p.bob).is_some_and(|w| w > Duration::from_secs(9)),
+        "bob's own"
+    );
+    assert!(
+        wait(&p.alice).is_none_or(|w| w < Duration::from_secs(1)),
+        "not hers"
+    );
+
+    p.board.turn(false).await;
+    assert!(eventually(T, || async { p.bob.call_sounds().is_none() }).await);
+    p.board.turn(true).await;
+    assert!(eventually(T, knows).await);
+    p.bob.leave_voice().await.unwrap();
+    assert_eq!(p.bob.call_sounds(), None, "in no call");
+}
+
+/// The sounds `of`'s call has, once known.
+fn known(of: &ClientHandle) -> Option<SoundList> {
+    match of.call_sounds()?.sounds {
+        KnownSounds::Known(sounds) => Some(sounds),
+        KnownSounds::Loading | KnownSounds::Failed => None,
+    }
 }
 
 #[sqlx::test(migrations = "../../apps/server/migrations")]
