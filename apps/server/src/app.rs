@@ -755,6 +755,17 @@ pub fn router(state: AppState) -> Router {
         )
         .route("/v1/rooms/{id}", delete(crate::rooms::http::end))
         .route("/v1/rooms/{id}/name", put(crate::rooms::http::rename))
+        .route(
+            "/v1/workspaces/{id}/sections",
+            post(crate::sections::http::create),
+        )
+        .route("/v1/sections/{id}", delete(crate::sections::http::delete))
+        .route("/v1/sections/{id}/name", put(crate::sections::http::rename))
+        .route("/v1/sections/{id}/place", put(crate::sections::http::place))
+        .route(
+            "/v1/channels/{id}/place",
+            put(crate::sections::http::place_channel),
+        )
         .route("/v1/dms", post(http::open_direct))
         .route("/v1/dms/requests", get(crate::dm_requests::http::list))
         .route(

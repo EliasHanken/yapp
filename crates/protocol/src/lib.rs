@@ -41,6 +41,7 @@ pub mod reminders;
 pub mod reports;
 pub mod rooms;
 pub mod scheduled;
+pub mod sections;
 pub mod share;
 pub mod strict;
 pub mod two_factor;

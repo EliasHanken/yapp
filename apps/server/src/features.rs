@@ -9,8 +9,8 @@ use axum::http::HeaderMap;
 use axum::http::request::Parts;
 use yapp_protocol::version::{
     ACCOUNT, CALLS_DIRECT, CAMERA, DM_REQUESTS, FEATURES_HEADER, FORUM, FRIENDS, INBOX, MODERATION,
-    ONBOARDING, PROFILE_EXTRAS, ROOMS, THREADS, TWO_FACTOR, VOICE_HOST, VOICE_PING, WELCOME,
-    header_names,
+    ONBOARDING, PROFILE_EXTRAS, ROOMS, SECTIONS, THREADS, TWO_FACTOR, VOICE_HOST, VOICE_PING,
+    WELCOME, header_names,
 };
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -55,6 +55,8 @@ pub struct ClientFeatures {
     pub voice_host: bool,
     /// `rooms.v1`: it makes and runs temporary rooms.
     pub rooms: bool,
+    /// `sections.v1`: it shows channels in sections, and may arrange them.
+    pub sections: bool,
 }
 
 impl ClientFeatures {
@@ -83,6 +85,7 @@ impl ClientFeatures {
             inbox: named(INBOX),
             voice_host: named(VOICE_HOST),
             rooms: named(ROOMS),
+            sections: named(SECTIONS),
         }
     }
 }

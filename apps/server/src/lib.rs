@@ -64,6 +64,7 @@ pub mod rooms;
 pub mod saved;
 pub mod scheduled;
 pub mod search;
+pub mod sections;
 pub mod seed;
 pub mod server_keys;
 pub mod sign_up_ceiling;

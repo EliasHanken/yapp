@@ -434,6 +434,11 @@ pub fn describe(entry: &AuditEntryDto) -> String {
         AuditAction::RoomEnded => {
             format!("{actor} ended {target}'s voice room {}", entry.detail)
         }
+        // Sections: the detail of a move is "#<channel> to <section>" or "… out of <section>".
+        AuditAction::SectionCreated => format!("{actor} made the section {}", entry.detail),
+        AuditAction::SectionRenamed => format!("{actor} renamed the section {}", entry.detail),
+        AuditAction::SectionDeleted => format!("{actor} deleted the section {}", entry.detail),
+        AuditAction::ChannelMoved => format!("{actor} moved {}", entry.detail),
         AuditAction::RoleChanged => {
             let role = match entry.detail.as_str() {
                 "admin" => "an admin",
@@ -585,6 +590,14 @@ mod tests {
             (
                 entry(RoomEnded, Some("Bob"), A_PRIVATE_ROOM),
                 "Alice ended Bob's private voice room",
+            ),
+            (
+                entry(SectionRenamed, None, "Work to Projects"),
+                "Alice renamed the section Work to Projects",
+            ),
+            (
+                entry(ChannelMoved, None, "#design to Work"),
+                "Alice moved #design to Work",
             ),
             (entry(InviteCreated, None, ""), "Alice made a join link"),
             (

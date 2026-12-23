@@ -204,6 +204,12 @@ pub const LINK_CARDS: &str = "link_cards.v1";
 /// ignores the field and shows a file to save.
 pub const VOICE_MESSAGES: &str = "voice_messages.v1";
 
+/// Channels in sections ([`crate::sections`]): `sections` in `WorkspaceDto`, the
+/// `/v1/workspaces/{id}/sections` and `/v1/sections/…` routes and
+/// `PUT /v1/channels/{id}/place`. A server without it has none of these; an app without it
+/// is sent no sections and shows one flat list.
+pub const SECTIONS: &str = "sections.v1";
+
 /// Optional capabilities this build supports. The effective set is the intersection.
 pub const FEATURES: &[&str] = &[
     "resume.v1",
@@ -243,6 +249,7 @@ pub const FEATURES: &[&str] = &[
     LINK_CARDS,
     OFFICIAL_APPS,
     VOICE_MESSAGES,
+    SECTIONS,
 ];
 
 /// Features of [`FEATURES`] that only the server has so far: the app can't do its part

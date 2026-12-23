@@ -85,6 +85,7 @@ fn belongs(
         everyone_moves: false,
         may_start_rooms: false,
         link_cards_off: false,
+        sections: Vec::new(),
     };
     let cache = Cache::open(path).unwrap();
     rt.block_on(cache.upsert_directory(vec![workspace], directs))

@@ -178,6 +178,7 @@ fn golden_workspaces() {
                 everyone_moves: false,
                 may_start_rooms: false,
                 link_cards_off: false,
+                sections: Vec::new(),
             }],
             direct: vec![DirectDto {
                 id: ChannelId::from_uuid(uid(6)),
@@ -482,7 +483,7 @@ fn negotiation() {
     );
     assert_eq!(
         yapp_protocol::version::FEATURES.last(),
-        Some(&yapp_protocol::version::VOICE_MESSAGES),
+        Some(&yapp_protocol::version::SECTIONS),
         "new features go at the end"
     );
     assert_eq!(yapp_protocol::version::WEBHOOKS, "webhooks.v1");
@@ -792,6 +793,7 @@ fn workspace_management_types() {
                 everyone_moves: false,
                 may_start_rooms: false,
                 link_cards_off: false,
+                sections: Vec::new(),
             },
         },
     );
@@ -809,6 +811,7 @@ fn workspace_management_types() {
             everyone_moves: false,
             may_start_rooms: false,
             link_cards_off: false,
+            sections: Vec::new(),
         },
     );
     check(
@@ -2858,6 +2861,7 @@ fn keep_the_peace_types() {
             everyone_moves: false,
             may_start_rooms: false,
             link_cards_off: false,
+            sections: Vec::new(),
         },
     );
 }
@@ -3067,6 +3071,7 @@ fn golden_welcome() {
             everyone_moves: false,
             may_start_rooms: false,
             link_cards_off: false,
+            sections: Vec::new(),
         },
     );
     check(
@@ -3947,4 +3952,60 @@ fn a_card_says_the_same_whenever_it_was_looked_at() {
         ..later
     };
     assert!(!link_card().says_the_same(&merged));
+}
+
+/// Channels in sections (`sections.v1`).
+#[test]
+fn golden_sections() {
+    use yapp_domain::SectionId;
+    use yapp_protocol::sections::{
+        PlaceChannelRequest, PlaceSectionRequest, SectionDto, SectionNameRequest,
+    };
+    let work = SectionId::from_uuid(uid(7));
+    let channel = |n| ChannelId::from_uuid(uid(n));
+    check(
+        "section",
+        &SectionDto {
+            id: work,
+            name: "Work".into(),
+            channels: vec![channel(3), channel(4)],
+        },
+    );
+    check(
+        "section_name_request",
+        &SectionNameRequest {
+            name: "Work".into(),
+        },
+    );
+    check(
+        "place_section_request",
+        &PlaceSectionRequest { before: Some(work) },
+    );
+    check(
+        "place_channel_request",
+        &PlaceChannelRequest {
+            section: Some(work),
+            before: Some(channel(4)),
+        },
+    );
+    // To the end of those in no section.
+    check(
+        "place_channel_request_last",
+        &PlaceChannelRequest::default(),
+    );
+    check(
+        "audit_actions_sections",
+        &[
+            AuditAction::SectionCreated,
+            AuditAction::SectionRenamed,
+            AuditAction::SectionDeleted,
+            AuditAction::ChannelMoved,
+        ],
+    );
+    // A mistyped field isn't taken for "to the end".
+    assert!(serde_json::from_str::<PlaceChannelRequest>(r#"{"befor": null}"#).is_err());
+    // An older server says nothing of sections; an empty one says only its name.
+    let empty: SectionDto =
+        serde_json::from_value(serde_json::json!({ "id": work, "name": "Work" })).unwrap();
+    assert!(empty.channels.is_empty());
 }

@@ -529,6 +529,10 @@ pub struct WorkspaceDto {
     /// The workspace's owner or an admin turned link cards off (`link_cards.v1`).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub link_cards_off: bool,
+    /// Its sections of channels, in order, each with those of its channels you can see.
+    /// Only to apps with `sections.v1`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sections: Vec<crate::sections::SectionDto>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1361,6 +1365,15 @@ pub enum AuditAction {
     /// A moderator left only the links on someone's message; `target` is its author,
     /// `detail` the channel.
     LinkCardsHidden,
+    /// A section of channels was made, renamed ("Work to Projects") or deleted; `detail` is
+    /// its name (`sections.v1`). Only those who manage channels see these: a section can
+    /// hold nothing but channels the reader can't see.
+    SectionCreated,
+    SectionRenamed,
+    SectionDeleted,
+    /// A channel was moved to another section, or out of one ("#design to Work"). Only
+    /// those who can read it see it.
+    ChannelMoved,
     /// Recorded by a newer server.
     #[serde(other)]
     Unknown,

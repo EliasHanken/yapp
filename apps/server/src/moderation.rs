@@ -75,6 +75,10 @@ fn action_name(action: AuditAction) -> &'static str {
         AuditAction::LinkCardsEnabled => "link_cards_enabled",
         AuditAction::LinkCardsDisabled => "link_cards_disabled",
         AuditAction::LinkCardsHidden => "link_cards_hidden",
+        AuditAction::SectionCreated => "section_created",
+        AuditAction::SectionRenamed => "section_renamed",
+        AuditAction::SectionDeleted => "section_deleted",
+        AuditAction::ChannelMoved => "channel_moved",
         AuditAction::Unknown => "unknown",
     }
 }
@@ -483,8 +487,9 @@ pub async fn audit_log(
          AND ($6::uuid IS NULL OR l.target_user_id = $6) \
          AND ($7::timestamptz IS NULL OR l.created_at >= $7) \
          AND ($8::timestamptz IS NULL OR l.created_at <= $8) \
-         AND (($10 AND l.action NOT IN ('voice_moved', 'voice_disconnected')) \
-           OR (l.channel_id IS NULL AND l.action <> 'message_deleted') \
+         AND (($10 AND l.action NOT IN ('voice_moved', 'voice_disconnected', 'channel_moved')) \
+           OR (l.channel_id IS NULL AND l.action NOT IN ('message_deleted', \
+             'section_created', 'section_renamed', 'section_deleted')) \
            OR EXISTS (SELECT 1 FROM channels c WHERE c.id = l.channel_id AND ",
         crate::authz::readable_predicate!("$9"),
         ")) AND (l.to_channel_id IS NULL \
@@ -505,7 +510,9 @@ pub async fn audit_log(
     // made in a channel only if they can read it; a deleted message's entry from before
     // entries kept their channel names it only in its text, so it stays hidden. Who was in
     // a voice room is for those who can read it, whatever they manage; a move, for those
-    // who can read both.
+    // who can read both. A section can be one the reader isn't shown, for the channels in
+    // it: its entries are for those who manage channels, who see all sections, and a
+    // channel's move into one, which they may not see happen, for those who can read it.
     .bind(role.manages_channels())
     .fetch_all(&mut *conn)
     .await?;
