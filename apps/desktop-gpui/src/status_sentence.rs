@@ -175,7 +175,7 @@ fn chip(
         .id(id)
         .role(Role::RadioButton)
         .aria_label(label.clone())
-        .aria_selected(chosen)
+        .aria_toggled(chosen.into())
         .px(px(9.0))
         .py(px(3.0))
         .rounded(px(t.radius.sm))

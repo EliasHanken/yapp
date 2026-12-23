@@ -19,6 +19,7 @@ use yapp_client_core::composer::{
 use crate::app_commands::Chosen;
 use crate::command_chip::looking_for;
 use crate::composer::{ComposeTarget, ComposerState};
+use crate::keys;
 use crate::shell::Shell;
 use crate::theme::Theme;
 use crate::ui::focus::reachable;
@@ -365,7 +366,7 @@ impl Shell {
             Empty::NoCommands => {
                 format!(
                     "No commands here yet · {} for actions",
-                    shortcut::label("mod-j")
+                    shortcut::label(keys::ACTIONS.shown())
                 )
             }
             Empty::NoSuchCommand(name) => format!("No command /{name} · // sends a slash"),
@@ -471,12 +472,12 @@ fn command_list_footer(t: &Theme) -> AnyElement {
         .border_t_1()
         .border_color(t.colors.line)
         .child(
-            key_hint("up", "", t)
-                .child(keycap("down", t))
+            key_hint(keys::PALETTE_UP.shown(), "", t)
+                .child(keycap(keys::PALETTE_DOWN.shown(), t))
                 .child("choose"),
         )
-        .child(key_hint("tab", "fill in", t))
-        .child(key_hint("enter", "run", t))
-        .child(key_hint("escape", "close", t))
+        .child(key_hint(keys::FILL_IN.shown(), "fill in", t))
+        .child(key_hint(keys::SEND.shown(), "run", t))
+        .child(key_hint(keys::LEAVE_TEXT.shown(), "close", t))
         .into_any_element()
 }

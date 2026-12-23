@@ -12,11 +12,11 @@
 mod tests;
 
 use gpui::{
-    AnyElement, App, AppContext as _, Context, Div, Entity, EventEmitter, FocusHandle,
-    Focusable as _, FontWeight, HighlightStyle, InteractiveElement as _, IntoElement, KeyDownEvent,
-    ParentElement as _, Render, Role, SharedString, Stateful, StatefulInteractiveElement as _,
-    Styled as _, StyledText, Subscription, Task, Toggled, Window, div, prelude::FluentBuilder as _,
-    px,
+    AnyElement, App, AppContext as _, ClickEvent, Context, Div, Entity, EventEmitter, FocusHandle,
+    Focusable as _, FontWeight, HighlightStyle, InteractiveElement as _, IntoElement,
+    ParentElement as _, Render, Role, ScrollHandle, SharedString, Stateful,
+    StatefulInteractiveElement as _, Styled as _, StyledText, Subscription, Task, Window, div,
+    prelude::FluentBuilder as _, px,
 };
 use time::OffsetDateTime;
 use tokio::task::JoinHandle;
@@ -34,6 +34,7 @@ use crate::text_input::{Cancel, Changed, Submit, TextInput};
 use crate::theme::Theme;
 use crate::ui::button::{ghost_button, primary_button};
 use crate::ui::focus::reachable;
+use crate::ui::grid::{Grid, GridKey, Went};
 use crate::ui::icon_button::icon_button;
 use crate::ui::problem::problem;
 use crate::ui::tooltip::Tooltip;
@@ -67,6 +68,8 @@ pub struct StatusLine {
     input: Entity<TextInput>,
     /// While you're writing one.
     draft: Option<Draft>,
+    /// The icons to choose from.
+    icons: Grid,
     busy: bool,
     /// Why the last change didn't take.
     problem: Option<String>,
@@ -114,12 +117,15 @@ impl StatusLine {
             }),
             cx.subscribe(&input, |this, _, _: &Changed, cx| this.typed(cx)),
         ];
+        let mut icons = Grid::new(ScrollHandle::new(), cx);
+        icons.holds(offered_icons().count());
         StatusLine {
             theme,
             rt,
             client,
             input,
             draft: None,
+            icons,
             busy: false,
             problem: None,
             line: cx.focus_handle().tab_stop(true),
@@ -282,6 +288,41 @@ impl StatusLine {
             window.focus(&self.input.focus_handle(cx), cx);
             cx.notify();
         }
+    }
+
+    /// Show the icons, on the one you have, or put them away. Opened by keyboard they take
+    /// the keys; a press leaves those in the field.
+    fn toggle_icons(&mut self, by_keyboard: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(draft) = &mut self.draft else {
+            return;
+        };
+        draft.choosing_icon = !draft.choosing_icon;
+        if draft.choosing_icon {
+            let has = offered_icons().position(|icon| icon == draft.icon.as_deref());
+            self.icons.light(has.unwrap_or_default());
+            if by_keyboard {
+                self.icons.enter(window, cx);
+            }
+        }
+        cx.notify();
+    }
+
+    /// A key on the icons.
+    fn icon_key(&mut self, key: &GridKey, window: &mut Window, cx: &mut Context<Self>) {
+        match key {
+            GridKey::Pick => {
+                let lit = self.icons.lit().and_then(|i| offered_icons().nth(i));
+                if let Some(choice) = lit {
+                    self.pick_icon(choice, window, cx);
+                }
+            }
+            GridKey::Go(step) => {
+                if self.icons.step(*step) == Went::Above {
+                    window.focus(&self.input.focus_handle(cx), cx);
+                }
+            }
+        }
+        cx.notify();
     }
 
     /// Set what's written; nothing written clears the status you have.
@@ -485,7 +526,11 @@ impl StatusLine {
             .flex_col()
             .gap(Theme::space(3))
             .child(self.render_field(draft, window, cx))
-            .children(draft.choosing_icon.then(|| self.render_icons(draft, cx)))
+            .children(
+                draft
+                    .choosing_icon
+                    .then(|| self.render_icons(draft, window, cx)),
+            )
             .child(status_sentence::ends(
                 "status-end",
                 &marked,
@@ -513,11 +558,9 @@ impl StatusLine {
         };
         let choose = icon_choice("status-icon", shown, said, draft.choosing_icon, &t)
             .aria_expanded(draft.choosing_icon)
-            .on_click(cx.listener(|this, _, _, cx| {
-                if let Some(draft) = &mut this.draft {
-                    draft.choosing_icon = !draft.choosing_icon;
-                    cx.notify();
-                }
+            .map(reachable)
+            .on_click(cx.listener(|this, click: &ClickEvent, window, cx| {
+                this.toggle_icons(click.is_keyboard(), window, cx)
             }));
         div()
             .debug_selector(|| "status-field".to_owned())
@@ -536,11 +579,15 @@ impl StatusLine {
     }
 
     /// The icons to choose from, then none.
-    fn render_icons(&self, draft: &Draft, cx: &mut Context<Self>) -> Stateful<Div> {
+    fn render_icons(
+        &self,
+        draft: &Draft,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
         let t = self.theme;
         let c = t.colors;
-        let offered: Vec<Option<&'static str>> =
-            ICONS.into_iter().map(Some).chain([None]).collect();
+        let offered: Vec<_> = offered_icons().collect();
         let rows = offered.chunks(IN_A_ROW).enumerate().map(|(row, icons)| {
             let icons = icons.iter().enumerate().map(|(n, &choice)| {
                 let (shown, said) = match choice {
@@ -550,18 +597,17 @@ impl StatusLine {
                         "No icon",
                     ),
                 };
-                let id = format!("status-icon-{}", row * IN_A_ROW + n);
+                let place = row * IN_A_ROW + n;
+                let id = format!("status-icon-{place}");
                 let chosen = draft.icon.as_deref() == choice;
-                icon_choice(id, shown, said.to_owned(), chosen, &t)
-                    .aria_toggled(if chosen {
-                        Toggled::True
-                    } else {
-                        Toggled::False
-                    })
+                let cell = icon_choice(id, shown, said.to_owned(), chosen, &t)
+                    .relative()
+                    .flex_1()
+                    .aria_toggled(chosen.into())
                     .on_click(
                         cx.listener(move |this, _, window, cx| this.pick_icon(choice, window, cx)),
-                    )
-                    .flex_1()
+                    );
+                self.icons.cell(place, cell, window, &t)
             });
             div()
                 .flex()
@@ -569,10 +615,9 @@ impl StatusLine {
                 .children(icons.collect::<Vec<_>>())
         });
         let rows: Vec<_> = rows.collect();
-        div()
-            .id("status-icons")
-            .role(Role::Group)
-            .aria_label("Icon")
+        let frame = div().id("status-icons").aria_label("Icon");
+        (self.icons)
+            .frame(frame, window, cx.listener(Self::icon_key))
             .flex()
             .flex_col()
             .gap(px(2.0))
@@ -583,6 +628,11 @@ impl StatusLine {
             .bg(c.sidebar)
             .children(rows)
     }
+}
+
+/// The icons to choose from, then none.
+fn offered_icons() -> impl Iterator<Item = Option<&'static str>> {
+    ICONS.into_iter().map(Some).chain([None])
 }
 
 /// A button as small as those in the card's last row.
@@ -609,7 +659,6 @@ fn icon_choice(
         .debug_selector(move || selector.clone())
         .role(Role::Button)
         .aria_label(SharedString::from(said.clone()))
-        .map(reachable)
         .tooltip(Tooltip::builder(said, *t))
         .h(px(ICON_BUTTON))
         .flex()
@@ -639,12 +688,6 @@ impl Render for StatusLine {
         };
         div()
             .track_focus(&self.within)
-            // Enter still held from setting it isn't a press of the line it leaves.
-            .capture_key_down(cx.listener(|this, key: &KeyDownEvent, window, _| {
-                if key.is_held && this.line.is_focused(window) {
-                    window.prevent_default();
-                }
-            }))
             .flex()
             .flex_col()
             .gap(Theme::space(2))

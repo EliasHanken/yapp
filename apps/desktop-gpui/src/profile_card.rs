@@ -544,7 +544,7 @@ mod tests {
     type Heard = Rc<RefCell<Vec<CardAction>>>;
 
     fn draw(cx: &mut TestAppContext, shown: Shown) -> (&mut gpui::VisualTestContext, Heard) {
-        cx.update(form::bind_keys);
+        cx.update(crate::keys::bind_keys);
         let heard = Heard::default();
         let log = heard.clone();
         let (view, cx) = cx.add_window_view(move |_, cx| Card {
@@ -613,7 +613,7 @@ mod tests {
         (tree.children_of(tree.labelled("Show me as")).iter())
             .map(|way| {
                 assert_eq!(way.role, "RadioButton");
-                let chosen = way.selected == Some(true);
+                let chosen = way.toggled.as_deref() == Some("True");
                 (way.label.clone().unwrap_or_default(), chosen)
             })
             .collect()

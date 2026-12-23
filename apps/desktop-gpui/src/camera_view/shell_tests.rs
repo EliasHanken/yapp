@@ -29,7 +29,7 @@ use crate::shell::{CloseTopmost, ModalKind, OpenSettings, Shell};
 
 /// An engine with one camera, which counts how often it's open now and was opened.
 #[derive(Debug, Clone, Default)]
-struct OneCamera {
+pub(crate) struct OneCamera {
     open: Arc<AtomicUsize>,
     opened: Arc<AtomicUsize>,
     /// Where its pictures go now.

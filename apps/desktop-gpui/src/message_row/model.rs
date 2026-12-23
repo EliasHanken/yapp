@@ -3,6 +3,7 @@
 //! a hairline separates one group of messages from the next.
 
 use crate::icons::Icon;
+use crate::keys;
 
 /// Which hover actions a message row offers.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -95,6 +96,7 @@ pub enum ToolKey {
 }
 
 impl ToolKey {
+    #[cfg(test)]
     pub const ALL: [ToolKey; 5] = [
         ToolKey::React,
         ToolKey::Reply,
@@ -106,17 +108,15 @@ impl ToolKey {
     /// As GPUI writes key bindings.
     pub fn keys(self) -> &'static str {
         match self {
-            ToolKey::React => "e",
-            ToolKey::Reply => "r",
-            ToolKey::Thread => "t",
-            ToolKey::Save => "s",
-            ToolKey::Pin => "p",
+            ToolKey::React => keys::REACT,
+            ToolKey::Reply => keys::REPLY,
+            ToolKey::Thread => keys::THREAD,
+            ToolKey::Save => keys::SAVE,
+            ToolKey::Pin => keys::PIN,
         }
+        .shown()
     }
 }
-
-/// The key that deletes the row whose bar is shown (it asks first).
-pub const DELETE_KEY: &str = "backspace";
 
 /// The tool `key` presses on a row offering `tools`, if it offers one.
 pub fn pressed(key: ToolKey, tools: &[Tool]) -> Option<Tool> {

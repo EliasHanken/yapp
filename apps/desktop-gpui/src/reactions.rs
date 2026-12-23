@@ -1,10 +1,14 @@
 //! Reactions on messages (M1.5 slice 1). Under a message, its reactions with counts,
 //! yours outlined; click one to add or take back yours. React, among a message's hover
-//! actions, opens a row of quick emoji under it. The full picker is slice 2.
+//! actions, opens a row of quick emoji under it (`reactions/quick.rs`).
+
+#[cfg(test)]
+mod keyboard_tests;
+mod quick;
 
 use gpui::{
     AnyElement, Context, InteractiveElement as _, IntoElement as _, ParentElement as _, Role,
-    SharedString, StatefulInteractiveElement as _, Styled as _, div, img,
+    SharedString, StatefulInteractiveElement as _, Styled as _, Window, div, img,
     prelude::FluentBuilder as _, px,
 };
 use yapp_client_core::cache::MessageView;
@@ -12,20 +16,16 @@ use yapp_domain::{ChannelId, MessageId, ReactionEmoji};
 use yapp_protocol::http::ReactionDto;
 
 use crate::composer::ComposeTarget;
-use crate::emoji_picker::EmojiTarget;
 use crate::flags;
-use crate::icons::Icon;
 use crate::shell::Shell;
 use crate::small_moves;
 use crate::theme::Theme;
 use crate::ui::focus::reachable;
-use crate::ui::icon_button::icon_button;
+
+pub(crate) use quick::QuickReactions;
 
 /// A count's line height, in its text's size: what it rolls by when it changes.
 const LINE: f32 = 1.4;
-
-/// The quick set offered by React.
-pub(crate) const QUICK: [&str; 8] = ["👍", "❤️", "😂", "🎉", "😮", "😢", "🙏", "👀"];
 
 /// How a reaction is read out: "👍 2, including you".
 pub(crate) fn describe(r: &ReactionDto) -> String {
@@ -120,93 +120,29 @@ impl Shell {
         )
     }
 
-    /// The quick emoji under `row` while React is open for it.
-    pub(crate) fn render_quick_reactions(
-        &self,
+    /// `.` on `row`: your last reaction, or taken back if it has that from you. The quick
+    /// emoji while there's none to repeat, or it's another workspace's own.
+    pub(crate) fn react_again(
+        &mut self,
+        pane: ComposeTarget,
         row: &MessageView,
+        window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> Option<AnyElement> {
-        if self.reacting != Some(row.local_id) {
-            return None;
+    ) {
+        let known = |emoji: &ReactionEmoji| match emoji.custom_name() {
+            Some(name) => {
+                (self.emoji_here()).is_some_and(|e| e.by_name.contains_key(name.as_str()))
+            }
+            None => true,
+        };
+        let again = self.last_reaction.clone().filter(known);
+        match (again, self.channel, row.id) {
+            (Some(emoji), Some(channel), Some(message)) => {
+                let had = row.reactions.iter().any(|r| r.me && r.emoji == emoji);
+                self.react(channel, message, emoji, !had, cx);
+            }
+            _ => self.open_quick_reactions(pane, row.local_id, true, window, cx),
         }
-        let (channel, message) = (self.channel?, row.id?);
-        let t = self.theme;
-        let c = t.colors;
-        let local_id = row.local_id;
-        let mine = |emoji: &ReactionEmoji| row.reactions.iter().any(|r| r.emoji == *emoji && r.me);
-        let choices = QUICK
-            .iter()
-            .filter_map(|s| ReactionEmoji::parse(s).ok())
-            .map(|emoji| {
-                let had = mine(&emoji);
-                div()
-                    .id(SharedString::from(format!("quick-{local_id}-{emoji}")))
-                    .role(Role::Button)
-                    .aria_label(SharedString::from(format!("React with {emoji}")))
-                    .map(reachable)
-                    .size(px(30.0))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .rounded(px(t.radius.sm))
-                    .text_size(px(t.size.title))
-                    .cursor_pointer()
-                    .hover(|s| s.bg(c.hover))
-                    .focus_visible(|s| s.border_1().border_color(c.focus_ring))
-                    .child(emoji.to_string())
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.reacting = None;
-                        this.react(channel, message, emoji.clone(), !had, cx)
-                    }))
-            });
-        Some(
-            div()
-                .id(SharedString::from(format!("quick-reactions-{local_id}")))
-                .role(Role::Toolbar)
-                .aria_label("Quick reactions")
-                .flex()
-                .items_center()
-                .gap(px(2.0))
-                .mt(Theme::space(1))
-                .p(px(2.0))
-                .rounded(px(t.radius.md))
-                .border_1()
-                .border_color(c.line)
-                .bg(c.bg)
-                .children(choices)
-                .child(
-                    icon_button(
-                        SharedString::from(format!("quick-more-{local_id}")),
-                        Icon::Emoji,
-                        "More emoji",
-                        &t,
-                    )
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        this.reacting = None;
-                        let target = EmojiTarget::Reaction { channel, message };
-                        this.open_emoji_picker(target, window, cx)
-                    })),
-                )
-                .child(
-                    icon_button(
-                        SharedString::from(format!("quick-close-{local_id}")),
-                        Icon::Close,
-                        "Close",
-                        &t,
-                    )
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.reacting = None;
-                        cx.notify();
-                    })),
-                )
-                .into_any_element(),
-        )
-    }
-
-    /// Open or close the quick emoji under the row `local_id`.
-    pub(crate) fn toggle_quick_reactions(&mut self, local_id: i64, cx: &mut Context<Self>) {
-        self.reacting = (self.reacting != Some(local_id)).then_some(local_id);
-        cx.notify();
     }
 
     pub(crate) fn react(
@@ -217,6 +153,9 @@ impl Shell {
         on: bool,
         cx: &mut Context<Self>,
     ) {
+        if on {
+            self.last_reaction = Some(emoji.clone());
+        }
         let client = self.client.clone();
         let job = self
             .rt
@@ -239,13 +178,6 @@ impl Shell {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn the_quick_set_is_all_valid_reactions() {
-        for s in QUICK {
-            assert!(ReactionEmoji::parse(s).is_ok(), "{s}");
-        }
-    }
 
     #[test]
     fn reactions_are_read_out_with_counts_and_yours() {

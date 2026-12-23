@@ -3,7 +3,7 @@
 
 use std::time::Instant;
 
-use gpui::{KeyUpEvent, Keystroke, Modifiers, TestAppContext};
+use gpui::{Modifiers, TestAppContext};
 use time::Duration;
 use tokio::sync::oneshot;
 use yapp_domain::{Presence, Role as WorkspaceRole};
@@ -136,8 +136,22 @@ fn an_icon_is_chosen_by_keyboard_and_stands_before_the_words(cx: &mut TestAppCon
     o.cx.simulate_input("Lunch");
     o.tab_to("Choose an icon");
     o.press("enter");
-    o.tab_to("steaming bowl");
-    o.press("enter");
+    let lit = |o: &mut Opened<'_>| {
+        let tree = a11y_tree::tree(o.cx);
+        let lit = tree
+            .nodes
+            .iter()
+            .find(|n| Some(&n.key) == tree.active.as_ref());
+        lit.and_then(|n| n.label.clone())
+    };
+    assert_eq!(lit(&mut o).as_deref(), Some("No icon"), "what's chosen now");
+    // Up a row, to the first of it, and along to the third.
+    o.cx.simulate_keystrokes("home right right");
+    assert_eq!(lit(&mut o).as_deref(), Some("steaming bowl"));
+    // Held, it picks once, and doesn't go on to set the status.
+    o.hold("enter", 2);
+    o.comes_up("enter");
+    assert_eq!(is_open(&mut o, &status), (true, true));
     assert_eq!(at_keys(&mut o).as_deref(), Some("What you're up to"));
     assert_eq!(planned(&mut o, &status).text, "🍜 Lunch");
     assert!(says(&mut o, "Choose an icon, now steaming bowl"));
@@ -351,13 +365,8 @@ fn enter_held_from_setting_it_doesnt_open_the_line_again(cx: &mut TestAppContext
     click(&mut o, "status-line");
     o.cx.simulate_keystrokes("enter");
     assert_eq!(is_open(&mut o, &status), (true, false));
-    let keystroke = Keystroke::parse("enter").expect("a key");
-    o.cx.simulate_event(KeyDownEvent {
-        keystroke: keystroke.clone(),
-        is_held: true,
-        prefer_character_input: false,
-    });
-    o.cx.simulate_event(KeyUpEvent { keystroke });
+    o.goes_on("enter", 2);
+    o.comes_up("enter");
     assert_eq!(is_open(&mut o, &status), (true, false));
     o.press("enter");
     assert_eq!(is_open(&mut o, &status), (true, true), "pressed again");
@@ -477,7 +486,7 @@ fn choosing_how_youre_shown_says_on_the_card_if_it_didnt_take(cx: &mut TestAppCo
     let chosen = |o: &mut Opened<'_>| {
         let tree = a11y_tree::tree(o.cx);
         let mut ways = tree.children_of(tree.labelled("Show me as")).into_iter();
-        let chosen = ways.find(|way| way.selected == Some(true));
+        let chosen = ways.find(|way| way.toggled.as_deref() == Some("True"));
         chosen.and_then(|way| way.label.clone())
     };
     assert_eq!(chosen(&mut o).as_deref(), Some("Online"));

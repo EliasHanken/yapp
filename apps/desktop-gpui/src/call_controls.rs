@@ -4,8 +4,8 @@
 //! palette and the keys, so they all do the same thing.
 
 use gpui::{
-    AnyElement, App, Context, Div, Hsla, InteractiveElement as _, IntoElement as _, KeyBinding,
-    ParentElement as _, Role, Stateful, StatefulInteractiveElement as _, Styled as _, actions, div,
+    AnyElement, Context, Div, Hsla, InteractiveElement as _, IntoElement as _, ParentElement as _,
+    Role, Stateful, StatefulInteractiveElement as _, Styled as _, actions, div,
     prelude::FluentBuilder as _, px,
 };
 use yapp_client_core::call::CallState;
@@ -28,20 +28,6 @@ actions!(
         ToggleDeafen
     ]
 );
-
-/// The shortcuts, as the tooltips spell them.
-pub const MUTE_KEYS: &str = "mod-shift-m";
-pub const DEAFEN_KEYS: &str = "mod-shift-d";
-
-pub fn bind_keys(cx: &mut App) {
-    let shell = Some("Shell");
-    cx.bind_keys([
-        KeyBinding::new("cmd-shift-m", ToggleMicrophone, shell),
-        KeyBinding::new("ctrl-shift-m", ToggleMicrophone, shell),
-        KeyBinding::new("cmd-shift-d", ToggleDeafen, shell),
-        KeyBinding::new("ctrl-shift-d", ToggleDeafen, shell),
-    ]);
-}
 
 /// The microphone control while `muted`: its icon and its words. The words stay
 /// "Mute" either way; whether it's on is said as pressed.
@@ -121,7 +107,7 @@ impl Shell {
                 IconButton::new((place, 0usize), mic, mic_label),
                 choice.self_mute,
             )
-            .shortcut(MUTE_KEYS)
+            .shortcut(crate::keys::MUTE.shown())
             .toggled(choice.self_mute)
             .build(&t)
             .on_click(cx.listener(|this, _, _, cx| this.toggle_microphone(cx))),
@@ -129,7 +115,7 @@ impl Shell {
                 IconButton::new((place, 1usize), ears, ears_label),
                 choice.self_deaf,
             )
-            .shortcut(DEAFEN_KEYS)
+            .shortcut(crate::keys::DEAFEN.shown())
             .toggled(choice.self_deaf)
             .build(&t)
             .on_click(cx.listener(|this, _, _, cx| this.toggle_deafen(cx))),

@@ -109,7 +109,7 @@ impl Shell {
             false => "Settings",
         };
         let gear = IconButton::new("open-settings", Icon::Settings, name)
-            .shortcut("mod-,")
+            .shortcut(crate::keys::SETTINGS.shown())
             .build(&t)
             .on_click(cx.listener(|this, _, window, cx| this.toggle_settings(window, cx)));
         div().relative().child(gear).when(dot, |d| {

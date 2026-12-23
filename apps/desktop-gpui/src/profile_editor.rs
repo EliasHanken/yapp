@@ -1043,10 +1043,7 @@ mod tests {
         &mut VisualTestContext,
         tokio::runtime::Runtime,
     ) {
-        cx.update(|cx| {
-            form::bind_keys(cx);
-            crate::text_input::bind_keys(cx);
-        });
+        cx.update(crate::keys::bind_keys);
         let rt = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()

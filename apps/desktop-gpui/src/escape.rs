@@ -184,7 +184,7 @@ impl Shell {
             Layer::CallDetails => self.call_details.close(),
             Layer::EnlargedShare | Layer::EnlargedBesideChat => self.close_large(cx),
             Layer::Edit => self.cancel_edit(window, cx),
-            Layer::QuickReactions => self.reacting = None,
+            Layer::QuickReactions => self.close_quick_reactions(window, cx),
             Layer::Confirm => self.answered(crate::confirm::Answer::No, window, cx),
             Layer::Recording => self.stop_voice_message(cx),
             Layer::Suggestions => {

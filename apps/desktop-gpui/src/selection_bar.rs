@@ -11,6 +11,7 @@ use gpui::{
 use yapp_client_core::format::Format;
 
 use crate::icons::Icon;
+use crate::keys;
 use crate::shell::Shell;
 use crate::text_input::TextInput;
 use crate::theme::Theme;
@@ -19,10 +20,10 @@ use crate::ui::menu::floating;
 
 /// The bar's buttons: what each does, its icon, words and keys.
 const BUTTONS: [(Format, Icon, &str, &str); 4] = [
-    (Format::Bold, Icon::Bold, "Bold", "mod-b"),
-    (Format::Italic, Icon::Italic, "Italic", "mod-i"),
-    (Format::Code, Icon::Code, "Code", "mod-shift-c"),
-    (Format::Link, Icon::Link, "Link", "mod-k"),
+    (Format::Bold, Icon::Bold, "Bold", keys::BOLD.shown()),
+    (Format::Italic, Icon::Italic, "Italic", keys::ITALIC.shown()),
+    (Format::Code, Icon::Code, "Code", keys::CODE.shown()),
+    (Format::Link, Icon::Link, "Link", keys::LINK.shown()),
 ];
 
 /// One of the bar's buttons, formatting what's selected in `input`. Pressing it leaves
@@ -126,7 +127,7 @@ mod tests {
 
     #[gpui::test]
     fn pressing_bold_formats_the_selection_and_keeps_the_focus(cx: &mut TestAppContext) {
-        cx.update(crate::text_input::bind_keys);
+        cx.update(crate::keys::bind_keys);
         let t = Theme::load(false);
         let colors = crate::shell::input_colors(&t);
         let rich = RichColors::of(&t, t.colors.text);

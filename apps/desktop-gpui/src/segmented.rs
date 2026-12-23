@@ -85,7 +85,7 @@ fn choice(
         .id(id)
         .role(Role::RadioButton)
         .aria_label(label)
-        .aria_selected(chosen)
+        .aria_toggled(chosen.into())
         .focusable()
         .tab_stop(true)
         .rounded(px(t.radius.sm))
