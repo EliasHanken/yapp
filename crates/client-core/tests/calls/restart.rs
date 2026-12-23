@@ -71,7 +71,9 @@ impl Night {
         assert!(eventually(BACK_ONLINE, muted).await);
         assert_eq!(self.engine.call(0).unwrap().1, MUTED);
         self.bob.set_self_mute(false).await.unwrap();
-        assert!(self.bob.mic_open(), "a fresh press");
+        // The server's older word, that he's back and muted, may still be on its way.
+        let open = || async { self.bob.mic_open() };
+        assert!(eventually(T, open).await, "a fresh press");
     }
 
     /// Only one call was ever placed, and it's still up.
