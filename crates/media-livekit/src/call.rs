@@ -889,7 +889,7 @@ mod microphone_tests;
 #[cfg(test)]
 mod receiving_tests;
 #[cfg(test)]
-mod reconnect_tests;
+pub(crate) mod reconnect_tests;
 #[cfg(test)]
 mod voices_tests;
 

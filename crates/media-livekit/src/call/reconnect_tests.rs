@@ -21,12 +21,12 @@ pub(super) const T: Duration = Duration::from_secs(20);
 /// A test's turn to have its calls on, while held. Each call encodes and decodes, which is
 /// much for a small machine to do several times over. A test takes one turn for all its
 /// calls: two would wait for each other.
-pub(super) async fn turn() -> Turn {
+pub(crate) async fn turn() -> Turn {
     static TURN: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
     TURN.lock().await
 }
 
-pub(super) type Turn = tokio::sync::MutexGuard<'static, ()>;
+pub(crate) type Turn = tokio::sync::MutexGuard<'static, ()>;
 
 /// One call through the LiveKit under test.
 pub(super) struct Placed {

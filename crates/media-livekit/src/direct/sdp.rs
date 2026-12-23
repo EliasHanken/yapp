@@ -8,15 +8,23 @@
 //! (host candidates) over UDP pass, written out anew without the rest libwebrtc says of
 //! them (which kind of network it is, what it costs). Never a name to look up, this
 //! computer itself, or an address of one cable only (link-local); and theirs only up to
-//! [`MAX_CANDIDATES`], over all the tries of a call.
+//! [`MAX_CANDIDATES`], with [`MAX_PORTS`] on them, over all the tries of a call.
+//!
+//! libwebrtc writes a line it can't read into the log, so each has to be in the shape it
+//! reads ([`is_well_formed`]); and it sends what the other side says it takes, so that can
+//! only be Opus ([`voice_format`]).
 
 use std::collections::HashSet;
-use std::net::IpAddr;
+use std::net::{IpAddr, SocketAddr};
 
 use yapp_protocol::direct_calls::{MAX_CANDIDATES, MAX_SIGNAL_BYTES};
 
 /// Nothing listens below this but services, which are no business of a call's.
 const FIRST_PORT: u16 = 1024;
+
+/// How many ports the other side may name in a call, on all their addresses together: each
+/// try has new ones. Enough for hours of a network that comes and goes.
+const MAX_PORTS: usize = 200;
 
 /// The attributes a call's description has; others are left out.
 const ATTRIBUTES: [&str; 27] = [
@@ -57,16 +65,31 @@ pub(super) enum Unusable {
     NotACall,
     #[error("it names no address to connect to")]
     NoAddress,
+    #[error("its voice isn't in Opus")]
+    Codec,
+    #[error("it has a line that makes no sense")]
+    Garbled,
 }
 
 /// The addresses the other person has named in a call.
 #[derive(Debug, Default)]
-pub(super) struct Addresses(HashSet<IpAddr>);
+pub(super) struct Addresses {
+    hosts: HashSet<IpAddr>,
+    ports: HashSet<SocketAddr>,
+}
 
 impl Addresses {
     /// Whether `address` is one of theirs, or can still become one.
-    fn take(&mut self, address: IpAddr) -> bool {
-        self.0.contains(&address) || (self.0.len() < MAX_CANDIDATES && self.0.insert(address))
+    fn take(&mut self, address: SocketAddr) -> bool {
+        let host = address.ip();
+        let known = self.ports.contains(&address);
+        let room = self.ports.len() < MAX_PORTS
+            && (self.hosts.contains(&host) || self.hosts.len() < MAX_CANDIDATES);
+        if !known && room {
+            self.hosts.insert(host);
+            self.ports.insert(address);
+        }
+        known || room
     }
 }
 
@@ -111,7 +134,7 @@ struct Described {
 
 impl Described {
     /// Reads `text`, keeping the addresses that may be used and that `take` takes.
-    fn read(text: &str, mut take: impl FnMut(IpAddr) -> bool) -> Result<Described, Unusable> {
+    fn read(text: &str, mut take: impl FnMut(SocketAddr) -> bool) -> Result<Described, Unusable> {
         let mut said = Described {
             lines: Vec::new(),
             at: 0,
@@ -120,8 +143,35 @@ impl Described {
         };
         let mut parts = Vec::new();
         let mut sources = HashSet::new();
-        // Judged as it will be passed on, not as it came.
-        for line in text.lines().filter_map(without_addresses) {
+        // The numbers the voice may come by, those said to be a codec of it, and those
+        // something more is said of.
+        let (mut numbers, mut codecs) = (HashSet::new(), HashSet::new());
+        let mut detailed = HashSet::new();
+        for line in text.lines() {
+            // Judged as it will be passed on, not as it came.
+            let Some(line) = without_addresses(line)? else {
+                continue;
+            };
+            if !is_in_its_place(&line, said.lines.len(), parts.is_empty()) {
+                return Err(Unusable::Garbled);
+            }
+            if let Some(voice) = line.strip_prefix("m=audio ") {
+                // After its port and the protocol.
+                numbers.extend(voice.split(' ').skip(2).map(str::to_owned));
+            }
+            if let Some(format) = line.strip_prefix("a=rtpmap:") {
+                if parts != ["m=audio"] {
+                    return Err(Unusable::NotACall);
+                }
+                let number = voice_format(format).ok_or(Unusable::Codec)?;
+                if !codecs.insert(number.to_owned()) {
+                    return Err(Unusable::Codec);
+                }
+            }
+            let detail = line.strip_prefix("a=fmtp:");
+            if let Some(detail) = detail.or_else(|| line.strip_prefix("a=rtcp-fb:")) {
+                detailed.extend(detail.split(' ').next().map(str::to_owned));
+            }
             if line.starts_with("m=") {
                 parts.push(line.split(' ').next().unwrap_or_default().to_owned());
                 said.at = said.lines.len();
@@ -135,7 +185,7 @@ impl Described {
             }
             if let Some(source) = line.strip_prefix("a=ssrc:") {
                 // A voice announced anywhere else, libwebrtc might take for another one.
-                let source = source.split(' ').next().and_then(|s| s.parse().ok());
+                let source = source.split(' ').next().and_then(digits);
                 let source = source.filter(|s| *s != 0 && parts == ["m=audio"]);
                 sources.insert(source.ok_or(Unusable::NotACall)?);
             }
@@ -149,15 +199,19 @@ impl Described {
             return Err(Unusable::NotACall);
         }
         said.source = source.ok_or(Unusable::NotACall)?;
+        // Some numbers stand for a codec without being said to.
+        if numbers.is_empty() || numbers != codecs || !detailed.is_subset(&codecs) {
+            return Err(Unusable::Codec);
+        }
         Ok(said)
     }
 
     /// Adds a `candidate` (what follows its name), if it may be used and `take` takes it.
-    fn add(&mut self, candidate: Option<&str>, mut take: impl FnMut(IpAddr) -> bool) {
+    fn add(&mut self, candidate: Option<&str>, mut take: impl FnMut(SocketAddr) -> bool) {
         if self.candidates.len() < MAX_CANDIDATES
             && let Some(candidate) = candidate.and_then(Candidate::read)
             && !self.candidates.contains(&candidate)
-            && take(candidate.address)
+            && take(SocketAddr::new(candidate.address, candidate.port))
         {
             self.candidates.push(candidate);
         }
@@ -206,28 +260,156 @@ impl Described {
     }
 }
 
+/// The number of a voice's `format` (what follows `a=rtpmap:`), if it's Opus, or RED around
+/// it, by a number free for it.
+fn voice_format(format: &str) -> Option<&str> {
+    let (number, codec) = format.split_once(' ')?;
+    let known = ["opus/48000/2", "red/48000/2"]
+        .iter()
+        .any(|known| known.eq_ignore_ascii_case(codec));
+    let free = matches!(digits(number)?, 35..=65 | 96..=127);
+    (known && free).then_some(number)
+}
+
+/// `text` as a number, if it's written as numbers are: no sign, and no zeros before it.
+fn digits(text: &str) -> Option<u32> {
+    let plain = text.bytes().all(|b| b.is_ascii_digit()) && (text == "0" || !text.starts_with('0'));
+    text.parse().ok().filter(|_| plain)
+}
+
+/// Whether `text` can name something in a description.
+fn is_a_name(text: &str) -> bool {
+    let plain = |b: u8| b.is_ascii_alphanumeric() || b"-_.".contains(&b);
+    !text.is_empty() && text.bytes().all(plain)
+}
+
+/// Whether `line` may come after so many `before` it: a description begins with the same
+/// four, once each, and says where to connect to only in a part.
+fn is_in_its_place(line: &str, before: usize, no_part_yet: bool) -> bool {
+    match ["v=", "o=", "s=", "t="]
+        .iter()
+        .position(|first| line.starts_with(first))
+    {
+        Some(place) => place == before,
+        None => before >= 4 && !(no_part_yet && line.starts_with("c=")),
+    }
+}
+
+/// Whether the attribute `name` with this `value` is as libwebrtc reads it. What codec it
+/// is, and whose voice, is looked at where they're read.
+fn is_well_formed(name: &str, value: Option<&str>) -> bool {
+    let Some(value) = value else {
+        return matches!(
+            name,
+            "extmap-allow-mixed"
+                | "inactive"
+                | "recvonly"
+                | "sendonly"
+                | "sendrecv"
+                | "rtcp-mux"
+                | "rtcp-rsize"
+        );
+    };
+    let words: Vec<&str> = value.split(' ').collect();
+    let secret = |of: std::ops::RangeInclusive<usize>| {
+        let plain = |b: u8| b.is_ascii_alphanumeric() || b == b'+' || b == b'/';
+        of.contains(&value.len()) && value.bytes().all(plain)
+    };
+    match (name, words.as_slice()) {
+        ("fingerprint", ["sha-256", print]) => is_sha_256(print),
+        ("ice-ufrag", _) => secret(4..=256),
+        ("ice-pwd", _) => secret(22..=256),
+        ("setup", [role]) => ["active", "passive", "actpass"].contains(role),
+        ("fmtp" | "rtcp-fb", [number, says, ..]) => {
+            digits(number).is_some_and(|n| n < 128) && !says.is_empty()
+        }
+        ("extmap", [id, what, ..]) => {
+            digits(id).is_some_and(|n| (1..=255).contains(&n)) && !what.is_empty()
+        }
+        ("sctp-port", [port]) => digits(port).is_some_and(is_a_port),
+        ("max-message-size" | "maxptime" | "ptime", [number]) => {
+            digits(number).is_some_and(|n| n <= 1 << 20)
+        }
+        ("mid", [mid]) => is_a_name(mid),
+        ("msid", [stream]) => !stream.is_empty(),
+        ("msid", [stream, track]) => !stream.is_empty() && !track.is_empty(),
+        ("group", all) => all.iter().all(|word| is_a_name(word)),
+        // What it says of the voice: a name and a value.
+        ("ssrc", [_, says] | [_, says, _]) if !words.contains(&"") => {
+            (says.split_once(':')).is_some_and(|(name, _)| !name.is_empty())
+        }
+        ("ice-options" | "msid-semantic" | "rtpmap", _) => true,
+        _ => false,
+    }
+}
+
+/// Whether `part` (what follows `m=`) is as a call has it, or of a kind it hasn't, which is
+/// looked at where the parts are.
+fn is_a_part(part: &str) -> bool {
+    let words: Vec<&str> = part.split(' ').collect();
+    let port = |port: &str| digits(port).is_some_and(is_a_port);
+    match words.as_slice() {
+        ["audio", at, "UDP/TLS/RTP/SAVPF", numbers @ ..] => {
+            port(at) && numbers.iter().all(|number| digits(number).is_some())
+        }
+        ["application", at, "UDP/DTLS/SCTP", "webrtc-datachannel"] => port(at),
+        [kind, ..] => !["audio", "application"].contains(kind),
+        [] => false,
+    }
+}
+
+fn is_a_port(number: u32) -> bool {
+    number <= u32::from(u16::MAX)
+}
+
+/// Whether `print` is a SHA-256 fingerprint: 32 bytes in capitals, with colons.
+fn is_sha_256(print: &str) -> bool {
+    let hex = |b: u8| matches!(b, b'0'..=b'9' | b'A'..=b'F');
+    let bytes: Vec<&str> = print.split(':').collect();
+    bytes.len() == 32 && (bytes.iter()).all(|b| b.len() == 2 && b.bytes().all(hex))
+}
+
 /// `line` with no address in it, or nothing if a call has no use for it.
-fn without_addresses(line: &str) -> Option<String> {
-    let (kind, value) = line.split_once('=')?;
+fn without_addresses(line: &str) -> Result<Option<String>, Unusable> {
     let plain = line.chars().all(|c| c.is_ascii_graphic() || c == ' ');
-    match kind {
-        _ if !plain => None,
-        "c" => Some("c=IN IP4 0.0.0.0".into()),
+    let Some((kind, value)) = line.split_once('=').filter(|_| plain) else {
+        return Ok(None);
+    };
+    let line = match kind {
+        "c" => "c=IN IP4 0.0.0.0".into(),
         "o" => {
             // The name, the session and its version; then the address.
-            let said: Vec<&str> = value.split(' ').take(3).collect();
-            Some(format!("o={} IN IP4 127.0.0.1", said.join(" ")))
+            let mut said = value.split(' ').skip(1);
+            let mut number = || {
+                said.next()
+                    .filter(|n| !n.starts_with('+') && n.parse::<u64>().is_ok())
+            };
+            let (Some(session), Some(version)) = (number(), number()) else {
+                return Err(Unusable::Garbled);
+            };
+            format!("o=- {session} {version} IN IP4 127.0.0.1")
         }
         "a" => {
-            let name = value.split(':').next().unwrap_or(value);
+            let (name, value) = match value.split_once(':') {
+                Some((name, value)) => (name, Some(value)),
+                None => (value, None),
+            };
             match name {
-                "rtcp" => Some("a=rtcp:9 IN IP4 0.0.0.0".into()),
-                _ => ATTRIBUTES.contains(&name).then(|| line.to_owned()),
+                "rtcp" => "a=rtcp:9 IN IP4 0.0.0.0".into(),
+                "candidate" if value.is_some() => line.to_owned(),
+                _ if !ATTRIBUTES.contains(&name) => return Ok(None),
+                _ if is_well_formed(name, value) => line.to_owned(),
+                _ => return Err(Unusable::Garbled),
             }
         }
-        "v" | "s" | "t" | "m" => Some(line.to_owned()),
-        _ => None,
-    }
+        "v" if value == "0" => line.to_owned(),
+        "s" => "s=-".into(),
+        "t" if value == "0 0" => line.to_owned(),
+        "m" if is_a_part(value) => line.to_owned(),
+        "v" | "t" | "m" => return Err(Unusable::Garbled),
+        _ => return Ok(None),
+    };
+    Ok(Some(line))
 }
 
 /// An address of a device's own to connect to over UDP.
@@ -305,10 +487,16 @@ fn is_a_devices_own(address: IpAddr) -> bool {
 
 #[cfg(test)]
 mod tests {
+    use livekit::webrtc::session_description::{SdpType, SessionDescription};
+
     use super::*;
 
     const HOST: &str = "a=candidate:1 1 udp 2122260223 192.168.1.20 50123 typ host \
                         generation 0 network-id 1 network-cost 10";
+
+    const FINGERPRINT: &str = "a=fingerprint:sha-256 \
+        00:11:22:33:44:55:66:77:88:99:AA:BB:CC:DD:EE:FF:\
+        00:11:22:33:44:55:66:77:88:99:AA:BB:CC:DD:EE:FF";
 
     /// A description with `voice` lines in the voice's part.
     fn sdp(voice: &[&str]) -> String {
@@ -326,7 +514,9 @@ mod tests {
         lines.extend(voice);
         lines.extend([
             "a=ice-ufrag:abcd",
-            "a=fingerprint:sha-256 AA:BB",
+            "a=ice-pwd:0123456789abcdefghijkl",
+            FINGERPRINT,
+            "a=setup:actpass",
             "a=mid:0",
             "a=rtpmap:111 opus/48000/2",
             "a=fmtp:111 minptime=10;useinbandfec=1",
@@ -455,6 +645,116 @@ mod tests {
         assert_eq!(candidates(&take(&text).unwrap()).len(), MAX_CANDIDATES);
     }
 
+    /// Each try may name other ports; one computer's can't all be knocked at that way.
+    #[test]
+    fn they_name_two_hundred_ports_in_a_call_at_most() {
+        let mut addresses = Addresses::default();
+        let mut try_from = |port: usize| {
+            let line = format!("a=candidate:1 1 udp 1 10.0.0.1 {port} typ host");
+            received(&sdp(&[&line]), &mut addresses).map(|_| ())
+        };
+        for i in 0..200 {
+            assert_eq!(try_from(50_000 + i), Ok(()), "{i}");
+        }
+        assert_eq!(try_from(50_200), Err(Unusable::NoAddress));
+        assert_eq!(try_from(50_199), Ok(()), "one named before");
+    }
+
+    /// What we send is encoded as they say: it's Opus, whatever they say.
+    #[test]
+    fn the_voice_is_in_opus_and_nothing_else() {
+        let good = sdp(&[HOST]);
+        for (from, to) in [
+            ("opus/48000/2", "L16/48000/2"),
+            ("opus/48000/2", "PCMU/8000"),
+            ("opus/48000/2", "opus/48000"),
+            ("red/48000/2", "red/8000"),
+            ("red/48000/2", "telephone-event/8000"),
+            // Numbers that stand for a codec by themselves.
+            ("SAVPF 63 111", "SAVPF 63 111 0"),
+            ("SAVPF 63 111", "SAVPF 8"),
+            ("SAVPF 63 111", "SAVPF 63 111 112"),
+            ("SAVPF 63 111", "SAVPF"),
+            ("a=rtpmap:111 ", "a=rtpmap:0 "),
+            ("a=rtpmap:111 ", "a=rtpmap:63 "),
+            ("a=fmtp:111 ", "a=fmtp:112 "),
+        ] {
+            let bad = good.replace(from, to);
+            assert_ne!(bad, good, "{from}");
+            assert_eq!(take(&bad), Err(Unusable::Codec), "{to}");
+        }
+        assert!(take(&good.replace("opus/48000/2", "OPUS/48000/2")).is_ok());
+    }
+
+    /// libwebrtc writes a line it can't read into the log, whatever is in it.
+    #[test]
+    fn a_line_that_isnt_as_it_should_be_doesnt_reach_libwebrtc() {
+        let good = sdp(&[HOST]);
+        let said = "SAID-BY-A-FRIEND-192.0.2.7";
+        for (from, to) in [
+            ("sha-256 00", "sha-256 0"),
+            ("sha-256 00", "sha-256 0g"),
+            ("sha-256 00", "sha-256 aa"),
+            ("sha-256 00:11:", "sha-256 "),
+            ("sha-256 ", said),
+            ("a=ice-ufrag:abcd", "a=ice-ufrag:abc"),
+            ("a=ice-ufrag:abcd", "a=ice-ufrag"),
+            ("a=ice-ufrag:", "a=ice-ufrag:192.0.2.7 "),
+            ("a=ice-pwd:01", "a=ice-pwd:"),
+            ("a=ice-pwd:", "a=ice-pwd:192.0.2.7"),
+            ("actpass", said),
+            ("a=sctp-port:5000", "a=sctp-port:SAID-BY-A-FRIEND"),
+            ("a=fmtp:111 ", "a=fmtp:SAID-BY-A-FRIEND "),
+            ("a=fmtp:111 ", "a=fmtp:+111 "),
+            ("a=mid:0", "a=rtcp-mux:SAID-BY-A-FRIEND"),
+            ("a=mid:0", "a=extmap:SAID BY-A-FRIEND"),
+            ("t=0 0", "t=SAID-BY-A-FRIEND"),
+            ("v=0", "v=SAID-BY-A-FRIEND"),
+            ("o=- 4611 2", "o=- SAID-BY A-FRIEND"),
+            ("m=audio 50123", "m=audio SAID-BY-A-FRIEND"),
+            ("UDP/TLS/RTP/SAVPF", "RTP/AVP"),
+            ("webrtc-datachannel", "5000"),
+            ("s=-", "s=-\r\ns=-"),
+            ("o=- 4611 2 IN IP4 192.168.1.20\r\n", ""),
+            ("a=mid:0", "a=mid:<0"),
+            ("BUNDLE 0 1", "BUNDLE 0 <1"),
+            ("a=mid:0", "a=candidate"),
+            ("a=ssrc:77 cname:x", "a=ssrc:77 SAID-BY-A-FRIEND"),
+        ] {
+            let bad = good.replacen(from, to, 1);
+            assert_ne!(bad, good, "{from}");
+            assert_eq!(take(&bad), Err(Unusable::Garbled), "{to}");
+        }
+    }
+
+    /// So there's nothing of theirs for it to quote.
+    #[test]
+    fn libwebrtc_can_read_whatever_gets_through() {
+        let mut rng = fastrand::Rng::with_seed(0x0DD_1155);
+        let good = sdp(&[HOST, "a=extmap:1 urn:x", "a=rtcp-fb:111 transport-cc"]);
+        let (mut through, mut unread) = (0, HashSet::new());
+        for _ in 0..30_000 {
+            let mut bytes = good.clone().into_bytes();
+            for _ in 0..rng.usize(1..4) {
+                let at = rng.usize(..bytes.len());
+                match rng.u8(..4) {
+                    0 => bytes[at] = rng.u8(b' '..=b'~'),
+                    1 => drop(bytes.remove(at)),
+                    2 => bytes.insert(at, rng.u8(b' '..=b'~')),
+                    // A line's end, so the rest is one of its own.
+                    _ => bytes.splice(at..at, *b"\r\n").for_each(drop),
+                }
+            }
+            if let Ok(text) = take(&String::from_utf8(bytes).unwrap()) {
+                through += 1;
+                let read = SessionDescription::parse(&text, SdpType::Offer);
+                unread.extend(read.err().map(|e| (e.line, e.description)));
+            }
+        }
+        assert!(unread.is_empty(), "{unread:?}");
+        assert!(through > 1_000, "{through}");
+    }
+
     #[test]
     fn only_one_voice_and_a_data_channel_is_a_call() {
         let good = sdp(&[HOST]);
@@ -471,7 +771,9 @@ mod tests {
             good.replace("a=group:BUNDLE 0 1\r\n", ""),
             // Two voices in one, and one that doesn't say which it is.
             good.replace("a=ssrc:77 msid", "a=ssrc:78 msid"),
-            good.replace("a=ssrc:77", "a=mid:0"),
+            good.replace("a=ssrc:77", "a=x-made-up:77"),
+            // A codec named where it doesn't count.
+            good.replace("a=mid:1", "a=rtpmap:112 opus/48000/2"),
         ] {
             assert_eq!(take(&bad), Err(Unusable::NotACall), "{bad}");
         }
@@ -518,7 +820,7 @@ mod tests {
         for never in ["crypto", "remote-candidates", "\u{202e}", "b=AS", "k=clear"] {
             assert!(!text.contains(never), "{never} in {text}");
         }
-        assert!(text.contains("a=fingerprint:sha-256 AA:BB\r\n"));
+        assert!(text.contains(&format!("{FINGERPRINT}\r\n")));
     }
 
     #[test]

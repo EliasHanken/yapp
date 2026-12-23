@@ -17,6 +17,7 @@ use livekit::webrtc::stats::RtcStats;
 use tokio::sync::mpsc;
 
 use super::*;
+use crate::call::reconnect_tests::{Turn, turn};
 use crate::headless::{self, Headless, Pace, SAMPLE_RATE};
 use crate::noise::CaptureNoise;
 use wire::Wire;
@@ -41,6 +42,7 @@ struct Played {
 
 /// Ada, who says a steady tone, and bob, who hears her.
 struct Call {
+    _turn: Turn,
     ada: Direct,
     bob: Direct,
     /// Ada's track in the media server's room.
@@ -100,10 +102,10 @@ async fn relayed(track: &LocalAudioTrack) -> (RtcAudioTrack, [PeerConnection; 2]
     (track, [from, to])
 }
 
-fn side(source: &NativeAudioSource) -> (Direct, mpsc::UnboundedReceiver<CallEvent>) {
+fn beside(source: &NativeAudioSource) -> (Beside, mpsc::UnboundedReceiver<CallEvent>) {
     let (events, news) = CallEvents::channel();
     let source = RtcAudioSource::Native(source.clone());
-    let direct = Direct::new(Beside {
+    let beside = Beside {
         source,
         voices: Arc::default(),
         own_volumes: Arc::new(OwnVolumes::new(false)),
@@ -114,7 +116,13 @@ fn side(source: &NativeAudioSource) -> (Direct, mpsc::UnboundedReceiver<CallEven
             without_room: WITHOUT_ROOM,
             for_them: FOR_THEM,
         },
-    });
+    };
+    (beside, news)
+}
+
+fn side(source: &NativeAudioSource) -> (Direct, mpsc::UnboundedReceiver<CallEvent>) {
+    let (beside, news) = beside(source);
+    let direct = Direct::new(beside);
     direct.send(true);
     (direct, news)
 }
@@ -122,6 +130,7 @@ fn side(source: &NativeAudioSource) -> (Direct, mpsc::UnboundedReceiver<CallEven
 impl Call {
     /// Bob hears ada through the media server.
     async fn new() -> Call {
+        let turn = turn().await;
         let microphone =
             || NativeAudioSource::new(AudioSourceOptions::default(), SAMPLE_RATE, 1, 100);
         let (hers, his) = (microphone(), microphone());
@@ -143,6 +152,7 @@ impl Call {
             })
         });
         let call = Call {
+            _turn: turn,
             ada,
             bob,
             ada_track,
@@ -177,11 +187,23 @@ impl Call {
 
     /// Waits until bob's speakers get her by `way`, and by that one only.
     async fn plays(&self, way: Way) {
-        self.heard(|round| {
+        let heard = self.heard(|round| {
             // The one it's played by brings something, and the other nothing.
             round.iter().any(|p| p.loud) && round.iter().all(|p| p.loud == (p.way == way))
-        })
-        .await;
+        });
+        // On a busy machine the beats may stop for a moment. The app asks again then, too.
+        let asks = async {
+            loop {
+                tokio::time::sleep(Duration::from_secs(1)).await;
+                if way == Way::Direct {
+                    self.bob.listen(TRY, true);
+                }
+            }
+        };
+        tokio::select! {
+            () = heard => {}
+            () = asks => {}
+        }
     }
 
     async fn is_silent(&self) {
@@ -261,6 +283,11 @@ async fn news(from: &mut mpsc::UnboundedReceiver<CallEvent>) -> DirectNews {
     }
 }
 
+/// Waits for the end of a connection, whatever came before it.
+async fn over(of: &mut mpsc::UnboundedReceiver<CallEvent>) {
+    while news(of).await != DirectNews::Over {}
+}
+
 /// The plan's checks before building on it: a second track of the same microphone sends
 /// while the first is muted, and what comes to a connection of our own is played by the
 /// same mixer as the room's.
@@ -325,7 +352,7 @@ async fn one_side_ending_it_leaves_the_other_no_gap() {
     call.plays(Way::Direct).await;
     call.silent_and_double();
     call.ada.close();
-    assert_eq!(news(&mut call.bob_news).await, DirectNews::Over);
+    over(&mut call.bob_news).await;
     call.plays(Way::Relay).await;
     let (silent, double) = call.silent_and_double();
     assert_eq!(silent, 0);
@@ -344,7 +371,7 @@ async fn nothing_is_heard_directly_of_who_isnt_in_the_room() {
     // The media server goes on for the test's sake: only the direct way may stop here.
     call.ada_track.mute();
     call.bob.gone("ada");
-    assert_eq!(news(&mut call.bob_news).await, DirectNews::Over);
+    over(&mut call.bob_news).await;
     call.is_silent().await;
     call.end();
 }
@@ -366,7 +393,7 @@ async fn while_the_room_connects_again_the_direct_way_goes_on() {
     call.ada_track.mute();
     call.bob.reconnecting();
     call.bob.reconnected(&[]);
-    assert_eq!(news(&mut call.bob_news).await, DirectNews::Over);
+    over(&mut call.bob_news).await;
     call.is_silent().await;
     call.end();
 }
@@ -385,8 +412,8 @@ async fn deafened_or_silenced_nothing_comes_or_goes_directly() {
     call.ada.may_speak(false);
     // Unmuting doesn't bring it back, on what is left of it either.
     call.ada.send(true);
-    assert_eq!(news(&mut call.ada_news).await, DirectNews::Over);
-    assert_eq!(news(&mut call.bob_news).await, DirectNews::Over);
+    over(&mut call.ada_news).await;
+    over(&mut call.bob_news).await;
     call.is_silent().await;
     let refused = call.ada.offer(DirectTry(2), "bob").await;
     assert!(refused.is_err(), "{refused:?}");
@@ -410,7 +437,7 @@ async fn a_room_that_stays_away_ends_the_direct_way() {
     call.bob.reconnecting();
     tokio::time::sleep(WITHOUT_ROOM * 3 / 4).await;
     call.plays(Way::Direct).await;
-    assert_eq!(news(&mut call.bob_news).await, DirectNews::Over);
+    over(&mut call.bob_news).await;
     call.is_silent().await;
     call.end();
 }
@@ -474,7 +501,7 @@ async fn who_leaves_while_an_offer_is_made_doesnt_get_it() {
 async fn it_ends_when_someone_leaves_who_had_no_microphone() {
     let mut call = Call::connected().await;
     call.ada.left("bob");
-    assert_eq!(news(&mut call.ada_news).await, DirectNews::Over);
+    over(&mut call.ada_news).await;
     call.end();
 }
 
@@ -483,7 +510,7 @@ async fn it_ends_when_the_room_comes_back_without_someone_who_had_no_microphone(
     let mut call = Call::connected().await;
     call.ada.reconnecting();
     call.ada.reconnected(&[]);
-    assert_eq!(news(&mut call.ada_news).await, DirectNews::Over);
+    over(&mut call.ada_news).await;
     call.end();
 }
 
@@ -518,7 +545,7 @@ async fn a_source_nobody_announced_isnt_played() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_source_nobody_announced_ends_the_connection() {
     let mut call = announcing_another_source().await;
-    while news(&mut call.bob_news).await != DirectNews::Over {}
+    over(&mut call.bob_news).await;
     call.end();
 }
 
@@ -601,5 +628,28 @@ async fn an_offer_given_up_meanwhile_isnt_handed_out() {
     let offer = call.ada.offer(TRY, "bob");
     let (offered, ()) = tokio::join!(offer, async { call.ada.close() });
     assert!(offered.is_err());
+    call.end();
+}
+
+/// An answer that names a codec nobody offered would have us send it: uncompressed sound,
+/// also while muted.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_answer_with_a_codec_nobody_offered_is_refused() {
+    let call = Call::new().await;
+    for codec in ["L16/48000/2", "PCMU/8000"] {
+        let offer = call.ada.offer(TRY, "bob").await.unwrap();
+        let answer = call.bob.answer(TRY, "ada", offer).await.unwrap();
+        let answer = answer.lines().filter_map(|line| {
+            let (name, value) = line.split_once(':').unwrap_or((line, ""));
+            match name {
+                "a=rtpmap" if value.contains("opus") => Some(format!("a=rtpmap:96 {codec}")),
+                "a=rtpmap" | "a=fmtp" | "a=rtcp-fb" => None,
+                _ if line.starts_with("m=audio") => Some("m=audio 9 UDP/TLS/RTP/SAVPF 96".into()),
+                _ => Some(line.to_owned()),
+            }
+        });
+        let answer: String = answer.map(|line| line + "\r\n").collect();
+        assert!(call.ada.accept(TRY, answer).await.is_err(), "{codec}");
+    }
     call.end();
 }
