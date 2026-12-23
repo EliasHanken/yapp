@@ -137,7 +137,7 @@ pub(crate) fn settings_on(tab: SettingsTab) -> &'static [Setting] {
             ("Volume", "louder quieter loud quiet"),
             (
                 SOUNDBOARD,
-                "effects memes funny people play call turn off mute loud volume",
+                "effects memes funny people play call turn off mute",
             ),
             ("Calls", "ring ringtone ringing sound"),
             ("People in your call", "join leave sound"),

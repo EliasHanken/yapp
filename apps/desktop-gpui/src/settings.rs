@@ -2295,7 +2295,8 @@ mod tests {
     fn the_sounds_people_play_can_be_quieter_or_off_on_their_own(cx: &mut TestAppContext) {
         let (_view, cx, _rt, client) = panel(cx, SettingsTab::Sounds);
         client.pretend_server_has_soundboard(true);
-        cx.update(|window, _| window.refresh());
+        // It's the last card: all of the page, without scrolling.
+        cx.simulate_resize(gpui::size(px(1000.0), px(1600.0)));
         cx.run_until_parked();
         let apps_own = client.sound_prefs();
         click_at(cx, "soundboard-volume-50");
