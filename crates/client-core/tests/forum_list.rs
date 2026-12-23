@@ -119,6 +119,8 @@ async fn fixture() -> Fx {
                 }],
                 may_start_rooms: false,
                 may_make_events: false,
+                everyone_starts_rooms: false,
+                everyone_makes_events: false,
                 link_cards_off: false,
                 kept_out: Vec::new(),
                 tone: Default::default(),

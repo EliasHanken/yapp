@@ -67,6 +67,8 @@ pub(crate) struct ChannelEvents {
 #[derive(Default)]
 struct Known {
     may_make: HashSet<WorkspaceId>,
+    /// Where everyone may.
+    everyone_makes: HashSet<WorkspaceId>,
     channels: HashSet<ChannelId>,
 }
 
@@ -110,8 +112,10 @@ impl ChannelEvents {
             .collect();
         let gone = self.held.only_in(|channel| channels.contains(&channel));
         let may_make = dir.workspaces.iter().filter(|w| w.may_make_events);
+        let everyone = (dir.workspaces.iter()).filter(|w| w.everyone_makes_events);
         let mut known = self.known();
         known.may_make = may_make.map(|w| w.id).collect();
+        known.everyone_makes = everyone.map(|w| w.id).collect();
         let before = std::mem::replace(&mut known.channels, channels);
         Taken {
             gone,
@@ -331,17 +335,14 @@ impl ClientHandle {
 
     /// Whether you may make an event in `workspace`'s channels, where you may write.
     pub fn may_make_events(&self, workspace: WorkspaceId) -> bool {
-        // Trying out a role, it's known only of those who manage events: whether everyone
-        // may is for the server to say.
         let trying = self.shared.api.trying_out().standing_in(workspace);
-        trying.is_none_or(|standing| standing.may(Power::ManageEvents))
-            && self.server_has_events()
-            && self
-                .shared
-                .channel_events
-                .known()
-                .may_make
-                .contains(&workspace)
+        let known = self.shared.channel_events.known();
+        // Trying out a role, those who manage events may where you may, and anyone where
+        // everyone may.
+        let holds = trying.is_none_or(|standing| standing.may(Power::ManageEvents));
+        self.server_has_events()
+            && (holds && known.may_make.contains(&workspace)
+                || trying.is_some() && known.everyone_makes.contains(&workspace))
     }
 
     /// Make `event` in `channel`: the message that shows it, once the server has it. Asked

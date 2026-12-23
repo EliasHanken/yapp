@@ -7,9 +7,9 @@ use sqlx::{FromRow, PgConnection, PgPool};
 use time::OffsetDateTime;
 use uuid::Uuid;
 use yapp_domain::{
-    AttachmentId, BodyError, ChannelId, ChannelKind, ChannelMedium, ClientMessageId, Level,
-    MAX_ATTACHMENTS_PER_MESSAGE, MessageBody, MessageId, PollOptions, PostTitle, Power, RoleId,
-    Seq, Switch, Tone, UserId, WorkspaceId,
+    AttachmentId, BodyError, ChannelId, ChannelKind, ChannelMedium, ClientMessageId, EventMakers,
+    Level, MAX_ATTACHMENTS_PER_MESSAGE, MessageBody, MessageId, PollOptions, PostTitle, Power,
+    RoleId, RoomMakers, Seq, Switch, Tone, UserId, WorkspaceId,
 };
 use yapp_protocol::forward::ForwardedDto;
 use yapp_protocol::http::{
@@ -1679,6 +1679,9 @@ pub async fn list_workspaces(
     workspaces
         .into_iter()
         .map(|w| {
+            // One this server doesn't know can't be stored (a CHECK).
+            let room_makers = RoomMakers::parse(&w.room_makers);
+            let event_makers = EventMakers::parse(&w.event_makers);
             let who = w.standing.standing().ok_or_else(|| {
                 AppError::Internal(anyhow::anyhow!(
                     "unknown role in database: {:?}",
@@ -1745,10 +1748,10 @@ pub async fn list_workspaces(
                         u32::try_from(w.rules_accepted).unwrap_or(0),
                     ),
                 everyone_moves: voice_host && who.everyone().has(Switch::MovePeople),
-                may_start_rooms: yapp_domain::RoomMakers::parse(&w.room_makers)
-                    .is_some_and(|makers| makers.include(&who)),
-                may_make_events: yapp_domain::EventMakers::parse(&w.event_makers)
-                    .is_some_and(|makers| makers.include(&who)),
+                may_start_rooms: room_makers.is_some_and(|makers| makers.include(&who)),
+                may_make_events: event_makers.is_some_and(|makers| makers.include(&who)),
+                everyone_starts_rooms: room_makers == Some(RoomMakers::Everyone),
+                everyone_makes_events: event_makers == Some(EventMakers::Everyone),
                 link_cards_off: !w.link_cards,
                 kept_out: (kept_out.remove(&WorkspaceId::from_uuid(id))).unwrap_or_default(),
                 // An unknown spelling can't be stored (a CHECK).

@@ -167,9 +167,9 @@ pub const INBOX: &str = "inbox.v1";
 /// Temporary voice rooms (docs/plans/2026-12-22-temporary-rooms.md, see
 /// [`crate::rooms`]): `POST /v1/workspaces/{id}/rooms`, `PUT /v1/rooms/{channel}/name`,
 /// `DELETE /v1/rooms/{channel}`, `GET`/`PUT /v1/workspaces/{id}/room-settings`, `room` on
-/// channels and `may_start_rooms` on workspaces. A server without it has none of these; an
-/// app without it is answered as on an unknown route, and shows a room as the voice
-/// channel it is.
+/// channels, `may_start_rooms` and `everyone_starts_rooms` on workspaces. A server without
+/// it has none of these; an app without it is answered as on an unknown route, and shows a
+/// room as the voice channel it is.
 pub const ROOMS: &str = "rooms.v1";
 
 /// Hosting voice ([`crate::voice_host`]): moving people between a workspace's voice
@@ -199,10 +199,10 @@ pub const MESSAGE_CARDS: &str = "message_cards.v1";
 
 /// Events in channels ([`crate::channel_events`]): the routes under
 /// `/v1/channels/{id}/events`, `GET /v1/events`, `/v1/workspaces/{id}/event-settings`,
-/// `event` on messages, `may_make_events` on workspaces, the `event.changed` and
-/// `events.changed` frames, and three kinds of Activity. A server without it has none of
-/// these; an app without it is answered as on an unknown route, and shows an event's
-/// message as its text.
+/// `event` on messages, `may_make_events` and `everyone_makes_events` on workspaces, the
+/// `event.changed` and `events.changed` frames, and three kinds of Activity. A server
+/// without it has none of these; an app without it is answered as on an unknown route, and
+/// shows an event's message as its text.
 pub const EVENTS: &str = "events.v1";
 
 /// Link cards ([`crate::link_cards`]): `link_cards` on `MessageDto`, the

@@ -541,6 +541,13 @@ pub struct WorkspaceDto {
     /// the workspace's choice and your role. Older apps ignore it.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub may_make_events: bool,
+    /// Every member may make a temporary room here: an app that shows the workspace as
+    /// another role would see it goes by this, not by what you may.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub everyone_starts_rooms: bool,
+    /// Everyone may make an event here, in a channel they may write in; for the same.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub everyone_makes_events: bool,
     /// The workspace's owner or an admin turned link cards off (`link_cards.v1`).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub link_cards_off: bool,
