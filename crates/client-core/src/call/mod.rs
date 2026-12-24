@@ -104,6 +104,7 @@ pub use terminals::{PacketLine, TerminalStop, TerminalWatch, YourTerminal};
 pub use voice_level::{VoiceLevel, VoiceSetup};
 
 use crate::client::ClientHandle;
+use crate::input_sensitivity::InputSensitivity;
 
 /// The preference that keeps your own share hidden from your call's stage.
 const HIDE_YOUR_SHARE: &str = "share.hide_your_own";
@@ -591,6 +592,9 @@ struct CallsInner {
     noise: Option<NoiseSuppressionState>,
     /// Whether everyone is made equally loud, once read or set; `None` until then.
     even_voices: Option<bool>,
+    /// When your microphone counts as you speaking ([`crate::input_sensitivity`]), once
+    /// read or set; `None` until then.
+    sensitivity: Option<InputSensitivity>,
     /// How loud you are at each microphone ([`voice_level`]), once learned this run.
     voice_levels: Option<Vec<(String, VoiceLevel)>>,
     /// How loud you chose people to be, once read; `None` until then.
@@ -719,6 +723,19 @@ impl Calls {
 
     fn set_voice_levels(&self, levels: Vec<(String, VoiceLevel)>) {
         self.lock().voice_levels = Some(levels);
+    }
+
+    pub(crate) fn sensitivity(&self) -> Option<InputSensitivity> {
+        self.lock().sensitivity
+    }
+
+    pub(crate) fn set_sensitivity(&self, chosen: InputSensitivity) {
+        self.lock().sensitivity = Some(chosen);
+    }
+
+    /// Keeps it as read from the preferences, unless one was set meanwhile.
+    pub(crate) fn remember_sensitivity(&self, read: InputSensitivity) -> InputSensitivity {
+        *self.lock().sensitivity.get_or_insert(read)
     }
 
     pub(crate) fn even_voices(&self) -> Option<bool> {

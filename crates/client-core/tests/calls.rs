@@ -2517,6 +2517,61 @@ async fn the_line_you_set_goes_to_a_call_that_is_up_and_automatic_takes_it_away(
     assert!(eventually(T, || async { engine.call(0).unwrap().1 == OPEN }).await);
 }
 
+/// The setting can't be read or kept any more: the line stays, in the call that's up and
+/// in the next.
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn a_store_that_fails_doesnt_take_the_line_you_set_away(pool: PgPool) {
+    let (env, _) = env_with_media(pool).await;
+    let engine = Arc::new(FakeEngine::default());
+    let alice = device(&env, "alice", "alice", &engine).await;
+    let lounge = voice_channel(&env, &alice).await;
+    let line = |threshold_db| InputSensitivity {
+        automatic: false,
+        threshold_db,
+    };
+    alice.set_input_sensitivity(line(-38)).await.unwrap();
+    alice.join_voice(lounge).await.unwrap();
+    assert!(state_becomes(&alice, CallState::Connected).await);
+    let at = |db| CallControls {
+        silent_below: Some(db),
+        ..OPEN
+    };
+    assert_eq!(engine.call(0).unwrap().1, at(-38));
+
+    let file = files_under(env.dir.path())
+        .into_iter()
+        .find(|p| p.extension().is_some_and(|e| e == "sqlite3"))
+        .unwrap();
+    let store = rusqlite::Connection::open(file).unwrap();
+    store
+        .execute_batch("ALTER TABLE prefs RENAME TO gone")
+        .unwrap();
+    alice.set_even_voices(false);
+    let uneven = CallControls {
+        even_voices: false,
+        ..at(-38)
+    };
+    assert!(eventually(T, || async { engine.call(0).unwrap().1 == uneven }).await);
+    assert_eq!(alice.input_sensitivity(), line(-38));
+
+    // Moved meanwhile: it can't be kept, which is said, and holds all the same.
+    assert!(alice.set_input_sensitivity(line(-20)).await.is_err());
+    let moved = CallControls {
+        silent_below: Some(-20),
+        ..uneven
+    };
+    assert!(eventually(T, || async { engine.call(0).unwrap().1 == moved }).await);
+}
+
+fn files_under(dir: &std::path::Path) -> Vec<std::path::PathBuf> {
+    (std::fs::read_dir(dir).unwrap())
+        .flat_map(|entry| match entry.unwrap().path() {
+            dir if dir.is_dir() => files_under(&dir),
+            file => vec![file],
+        })
+        .collect()
+}
+
 #[sqlx::test(migrations = "../../apps/server/migrations")]
 async fn changing_noise_suppression_in_a_call_applies_live_and_shows_what_runs(pool: PgPool) {
     let (env, _) = env_with_media(pool).await;

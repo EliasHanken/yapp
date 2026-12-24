@@ -37,7 +37,7 @@ use super::{
 use crate::api::ApiError;
 use crate::client::ClientEvent;
 use crate::engine::Shared;
-use crate::input_sensitivity::InputSensitivity;
+use crate::input_sensitivity;
 use crate::voice;
 
 /// Connecting takes a few round trips; past this the media server isn't answering.
@@ -1112,7 +1112,7 @@ fn controls(sh: &Shared) -> CallControls {
         deafened: sh.voice.choice().self_deaf
             || sh.calls.quiet.now() == Some(CallQuiet::Everything),
         noise_suppression: noise::chosen(sh),
-        silent_below: InputSensitivity::load(&sh.cache).line(),
+        silent_below: input_sensitivity::chosen(sh).line(),
         even_voices: even_voices::chosen(sh),
     }
 }

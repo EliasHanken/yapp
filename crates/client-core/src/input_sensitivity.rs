@@ -8,6 +8,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::cache::Cache;
 use crate::client::{ClientEvent, ClientHandle};
+use crate::engine::Shared;
 use crate::error::ClientError;
 
 const KEY: &str = "voice.input_sensitivity";
@@ -52,18 +53,40 @@ impl InputSensitivity {
         (!self.automatic).then_some(self.threshold_db)
     }
 
-    /// The setting as stored: anything unreadable is the default, and a threshold out
-    /// of range is brought into it.
-    fn parse(stored: Option<&str>) -> Self {
-        let read: InputSensitivity = stored
-            .and_then(|json| serde_json::from_str(json).ok())
-            .unwrap_or_default();
-        read.with_threshold(read.threshold_db)
+    /// Your own line, where one may have been set but can't be read: nobody who set one is
+    /// heard under it without having chosen that, and Settings shows it.
+    fn unknown() -> Self {
+        InputSensitivity {
+            automatic: false,
+            ..InputSensitivity::default()
+        }
     }
 
-    pub(crate) fn load(cache: &Cache) -> Self {
-        let stored = cache.pref(KEY).ok().flatten();
-        InputSensitivity::parse(stored.as_deref())
+    /// The setting as stored. Automatic only if it says so: what can't be read of it is as
+    /// in [`InputSensitivity::unknown`], and a threshold out of range is brought into it.
+    fn parse(json: &str) -> Self {
+        let read: serde_json::Value = serde_json::from_str(json).unwrap_or_default();
+        let automatic = read["automatic"].as_bool();
+        let threshold = read["threshold_db"].as_f64();
+        if automatic.is_none() || threshold.is_none() {
+            tracing::warn!(pref = KEY, "the input sensitivity kept isn't all readable");
+        }
+        let unknown = InputSensitivity::unknown();
+        let (least, most) = (f64::from(THRESHOLD_MIN_DB), f64::from(THRESHOLD_MAX_DB));
+        InputSensitivity {
+            automatic: automatic.unwrap_or(unknown.automatic),
+            threshold_db: threshold.map_or(unknown.threshold_db, |db| {
+                db.ceil().clamp(least, most) as i8
+            }),
+        }
+    }
+
+    /// As kept on this device; automatic only if nothing is.
+    fn load(cache: &Cache) -> Result<Self, ClientError> {
+        let stored = cache.pref(KEY)?;
+        Ok(stored.map_or_else(InputSensitivity::default, |json| {
+            InputSensitivity::parse(&json)
+        }))
     }
 
     async fn save(self, cache: &Cache) -> Result<(), ClientError> {
@@ -72,21 +95,37 @@ impl InputSensitivity {
     }
 }
 
+/// Your choice, as set this run or kept from an earlier one. If it can't be read, that's
+/// tried again the next time, and until then it's [`InputSensitivity::unknown`].
+pub(crate) fn chosen(sh: &Shared) -> InputSensitivity {
+    if let Some(chosen) = sh.calls.sensitivity() {
+        return chosen;
+    }
+    match InputSensitivity::load(&sh.cache) {
+        Ok(read) => sh.calls.remember_sensitivity(read),
+        Err(e) => {
+            tracing::warn!(error = %e, "couldn't read the input sensitivity");
+            InputSensitivity::unknown()
+        }
+    }
+}
+
 impl ClientHandle {
     /// This device's input sensitivity (automatic until changed).
     pub fn input_sensitivity(&self) -> InputSensitivity {
-        InputSensitivity::load(&self.shared.cache)
+        chosen(&self.shared)
     }
 
-    /// Kept on this device, and applied at once to a call that is up.
+    /// Kept on this device, and applied at once to a call that is up, also if it couldn't
+    /// be kept: it then holds until the app closes.
     /// [`ClientEvent::InputSensitivityChanged`] follows.
     pub async fn set_input_sensitivity(
         &self,
         sensitivity: InputSensitivity,
     ) -> Result<(), ClientError> {
-        sensitivity.save(&self.shared.cache).await?;
+        self.shared.calls.set_sensitivity(sensitivity);
         let _ = (self.shared.events).send(ClientEvent::InputSensitivityChanged);
-        Ok(())
+        sensitivity.save(&self.shared.cache).await
     }
 }
 
@@ -94,25 +133,31 @@ impl ClientHandle {
 mod tests {
     use super::*;
 
+    /// Not silently looser than what may have been there.
     #[test]
-    fn it_is_automatic_until_you_change_it() {
-        assert_eq!(InputSensitivity::parse(None), InputSensitivity::default());
-        assert!(InputSensitivity::default().automatic);
-    }
-
-    #[test]
-    fn an_unreadable_setting_is_the_default_and_a_missing_field_its_default() {
-        assert_eq!(
-            InputSensitivity::parse(Some("not json")),
-            InputSensitivity::default()
-        );
-        assert_eq!(
-            InputSensitivity::parse(Some(r#"{"automatic":false}"#)),
-            InputSensitivity {
-                automatic: false,
-                threshold_db: -45
-            }
-        );
+    fn what_cant_be_read_is_a_line_and_not_automatic() {
+        let line = |automatic, threshold_db| InputSensitivity {
+            automatic,
+            threshold_db,
+        };
+        for (stored, read) in [
+            ("not json", line(false, -45)),
+            ("{}", line(false, -45)),
+            (r#"{"automatic":false}"#, line(false, -45)),
+            (r#"{"automatic":"no","threshold_db":-30}"#, line(false, -30)),
+            (
+                r#"{"automatic":false,"threshold_db":-30.5}"#,
+                line(false, -30),
+            ),
+            (r#"{"automatic":false,"threshold_db":900}"#, line(false, 0)),
+            (r#"{"automatic":true}"#, line(true, -45)),
+            (
+                r#"{"automatic":true,"threshold_db":-30,"new":1}"#,
+                line(true, -30),
+            ),
+        ] {
+            assert_eq!(InputSensitivity::parse(stored), read, "{stored}");
+        }
     }
 
     #[test]
@@ -122,8 +167,7 @@ mod tests {
         assert_eq!(s.with_threshold(6).threshold_db, THRESHOLD_MAX_DB);
         assert_eq!(s.with_threshold(-38).threshold_db, -38);
         assert_eq!(
-            InputSensitivity::parse(Some(r#"{"automatic":false,"threshold_db":-100}"#))
-                .threshold_db,
+            InputSensitivity::parse(r#"{"automatic":false,"threshold_db":-100}"#).threshold_db,
             THRESHOLD_MIN_DB,
             "a stored one too"
         );
@@ -133,14 +177,17 @@ mod tests {
     async fn it_is_kept_on_this_device() {
         let dir = tempfile::tempdir().expect("a temporary folder");
         let cache = Cache::open(&dir.path().join("cache.db")).expect("a cache");
-        assert_eq!(InputSensitivity::load(&cache), InputSensitivity::default());
+        assert_eq!(
+            InputSensitivity::load(&cache).expect("read"),
+            InputSensitivity::default()
+        );
 
         let manual = InputSensitivity {
             automatic: false,
             threshold_db: -38,
         };
         manual.save(&cache).await.expect("saved");
-        assert_eq!(InputSensitivity::load(&cache), manual);
+        assert_eq!(InputSensitivity::load(&cache).expect("read"), manual);
 
         let back = InputSensitivity {
             automatic: true,
@@ -148,9 +195,19 @@ mod tests {
         };
         back.save(&cache).await.expect("saved");
         assert_eq!(
-            InputSensitivity::load(&cache),
+            InputSensitivity::load(&cache).expect("read"),
             back,
             "the threshold is kept while automatic"
         );
+    }
+
+    #[test]
+    fn a_store_that_cant_be_read_isnt_one_with_nothing_in_it() {
+        let dir = tempfile::tempdir().expect("a temporary folder");
+        let path = dir.path().join("cache.db");
+        let cache = Cache::open(&path).expect("a cache");
+        let store = rusqlite::Connection::open(&path).expect("the same");
+        (store.execute_batch("ALTER TABLE prefs RENAME TO gone")).expect("gone");
+        assert!(InputSensitivity::load(&cache).is_err());
     }
 }
