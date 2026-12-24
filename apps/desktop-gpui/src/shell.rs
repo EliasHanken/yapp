@@ -17,7 +17,7 @@ use gpui::{
 use jiff::tz::TimeZone;
 use tokio::sync::broadcast::error::RecvError;
 use yapp_client_core::cache::{ChannelSummary, DirectView, Timeline, TimelineView, WorkspaceView};
-use yapp_client_core::{ClientEvent, ClientHandle, ConnectionState, Revealed, format};
+use yapp_client_core::{ClientError, ClientEvent, ClientHandle, ConnectionState, Revealed, format};
 use yapp_domain::{
     AttachmentId, ChannelId, ChannelKind, ChannelMedium, MessageId, Seq, UserId, WorkspaceId,
 };
@@ -316,6 +316,8 @@ pub struct Shell {
     invite_over: bool,
     /// Counts a wait under the composer down, and clears it when it's over.
     pub(crate) notice_ticker: Option<Task<()>>,
+    /// Counts down the last seconds alone in a call (`alone.rs`).
+    pub(crate) alone_ticker: Option<Task<()>>,
     /// Redraws while slow mode counts down or a time-out is due to end (beta slice 5b).
     pub(crate) peace_ticker: Option<Task<()>>,
     /// A workspace whose joins spiked, and how many joined: a lockdown is suggested
@@ -705,6 +707,7 @@ impl Shell {
             welcome_shown: Default::default(),
             invite_over: false,
             notice_ticker: None,
+            alone_ticker: None,
             peace_ticker: None,
             lockdown_suggested: None,
             typing_ticker: None,
@@ -906,7 +909,8 @@ impl Shell {
 
     /// Delete this device's session and data, then hand back to the sign-in screen. Also
     /// used when the server ends the session (signed out elsewhere, password changed):
-    /// a device that was signed out remotely keeps nothing.
+    /// a device that was signed out remotely keeps nothing, but for another copy of the
+    /// app that still uses it.
     pub(crate) fn end_session(&mut self, notice: Option<String>, cx: &mut Context<Self>) {
         if self.signing_out || self.fixture {
             return;
@@ -923,9 +927,11 @@ impl Shell {
             .take_if(|modal| matches!(modal.kind, ModalKind::Settings | ModalKind::Camera));
         let job = self.rt.spawn(client.logout());
         cx.spawn(async move |this, cx| {
-            if let Ok(Err(e)) = job.await {
-                eprintln!("yapp-gpui: deleting local data on sign-out failed: {e}");
+            let left = job.await.unwrap_or(Err(ClientError::Closed));
+            if let Err(e) = &left {
+                eprintln!("yapp-gpui: signing out didn't delete everything here: {e}");
             }
+            let notice = crate::leaving::notice(notice, &left);
             let _ = this.update(cx, |_, cx| cx.emit(SignedOut { username, notice }));
         })
         .detach();
@@ -1087,6 +1093,7 @@ impl Shell {
             // Who is in voice is read while rendering; it may call for a sound. A share
             // that ended isn't watched any more: its last picture goes.
             Some(ClientEvent::VoiceChanged) => {
+                self.follow_time_alone(cx);
                 (self.last_call).observe(self.client.voice_here(), Instant::now());
                 self.tell_if_shut_out(cx);
                 self.observe_sounds(cx);
@@ -1237,6 +1244,7 @@ impl Shell {
                 self.mind_what_is_heard(cx);
                 self.channel_people_changed(cx);
                 self.load_levels(cx);
+                self.follow_time_alone(cx);
                 self.observe_sounds(cx);
                 self.tell_of_move(cx);
                 self.notify_rings(cx);

@@ -10,6 +10,7 @@
 #[cfg(test)]
 mod a11y_tree;
 mod activity;
+mod alone;
 mod app_card;
 mod app_commands;
 mod app_components;
@@ -61,6 +62,8 @@ mod crash_offer;
 mod crash_sheet;
 mod custom_emoji;
 mod details;
+#[cfg(debug_assertions)]
+mod dev_alone;
 #[cfg(debug_assertions)]
 mod dev_camera;
 #[cfg(debug_assertions)]
@@ -191,6 +194,7 @@ mod sounds;
 mod stage;
 mod status;
 mod status_sentence;
+mod staying;
 mod sticker_shelves;
 mod sticker_suggestions;
 mod suggestions;
@@ -330,6 +334,7 @@ fn main() {
             lifecycle::no_window(&e);
         }
         screen_lock::watch(cx);
+        staying::start(cx);
         if let bridge::Source::Live { servers } = &source {
             terminal_door::open(servers.data_dir().to_owned(), cx);
         }
