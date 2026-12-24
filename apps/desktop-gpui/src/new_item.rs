@@ -23,6 +23,7 @@ use crate::theme::Theme;
 use crate::ui::button;
 use crate::ui::focus::reachable;
 use crate::ui::icon_button::icon_button;
+use crate::ui::in_view::in_view;
 use crate::ui::problem::{not_yet, problem};
 
 mod icons;
@@ -262,6 +263,8 @@ impl NewItemDialog {
                 cx.notify();
             }))
         });
+        let cards = cards.enumerate();
+        let cards = cards.map(|(at, card)| in_view(("new-item-template", at), card));
         Some(
             div()
                 .id("workspace-template")
@@ -347,14 +350,18 @@ impl Render for NewItemDialog {
             .bg(c.bg)
             .text_color(c.text)
             .text_size(px(t.size.small))
-            .child(form::dialog_header(
-                title,
-                Some(subtitle.into()),
-                icon_button("new-item-close", Icon::Close, "Close (Esc)", &t)
-                    .on_click(cx.listener(|_, _, _, cx| cx.emit(NewItemEvent::Dismiss))),
-                &t,
+            .child(in_view(
+                "new-item-top",
+                form::dialog_header(
+                    title,
+                    Some(subtitle.into()),
+                    icon_button("new-item-close", Icon::Close, "Close (Esc)", &t)
+                        .on_click(cx.listener(|_, _, _, cx| cx.emit(NewItemEvent::Dismiss))),
+                    &t,
+                ),
             ))
-            .child(
+            .child(in_view(
+                "new-item-name",
                 div()
                     .flex()
                     .items_end()
@@ -367,9 +374,9 @@ impl Render for NewItemDialog {
                         window,
                         cx,
                     ))),
-            )
+            ))
             .children(preview)
-            .children(self.has_icons().then(|| self.render_icons(cx)))
+            .children((self.has_icons()).then(|| in_view("new-item-icons", self.render_icons(cx))))
             .children(self.render_templates(cx))
             .when_some(audience, |d, workspace_name| {
                 let choose = |private: bool| {
@@ -384,7 +391,8 @@ impl Render for NewItemDialog {
                         cx.notify();
                     })
                 };
-                d.child(
+                d.child(in_view(
+                    "new-item-medium",
                     div()
                         .id("channel-medium")
                         .role(Role::RadioGroup)
@@ -427,8 +435,9 @@ impl Render for NewItemDialog {
                                 .on_click(choose_medium(ChannelMedium::Forum)),
                             )
                         }),
-                )
-                .child(
+                ))
+                .child(in_view(
+                    "new-item-access",
                     div()
                         .id("channel-access")
                         .role(Role::RadioGroup)
@@ -457,12 +466,13 @@ impl Render for NewItemDialog {
                             )
                             .on_click(choose(true)),
                         ),
-                )
+                ))
             })
             .when_some(self.error.clone(), |d, e| {
                 d.child(problem(e, &t).font_weight(FontWeight::MEDIUM))
             })
-            .child(
+            .child(in_view(
+                "new-item-buttons",
                 div()
                     .flex()
                     .items_center()
@@ -494,19 +504,21 @@ impl Render for NewItemDialog {
                         button::primary_button("new-item-create", button, !self.busy, &t)
                             .on_click(cx.listener(|this, _, window, cx| this.submit(window, cx))),
                     ),
-            )
+            ))
     }
 }
 
 #[cfg(test)]
 mod tests {
     use gpui::{TestAppContext, VisualTestContext};
-    use yapp_domain::WorkspaceId;
+    use yapp_domain::{Role, WorkspaceId};
     use yapp_protocol::look::{IconDto, LookDto};
 
     use super::*;
     use crate::a11y_tree;
     use crate::form::testing::{distinct, offline_client, tab_stops};
+    use crate::shell_fixture::{self, workspace};
+    use crate::ui::in_view::place_of_focused;
 
     fn open(
         item: NewItem,
@@ -535,6 +547,38 @@ mod tests {
         let stops = tab_stops(cx, &dialog, presses);
         assert_eq!(stops.last(), Some(&name), "and Tab wraps back to it");
         stops
+    }
+
+    /// In a low window the dialog is higher than it: each stop of Tab is scrolled to.
+    #[gpui::test]
+    fn the_keys_stay_in_sight_in_a_low_window(cx: &mut TestAppContext) {
+        let ours = vec![workspace("Gamers", Role::Owner, &["general"])];
+        let mut o = shell_fixture::open(cx, ours, Vec::new());
+        let low = gpui::size(px(crate::NARROWEST_WINDOW), px(400.0));
+        o.cx.simulate_resize(low);
+        o.shell(|s, window, cx| {
+            let (id, me) = (s.workspaces[0].id, s.workspaces[0].standing);
+            s.client.pretend_all_to_run(id, me);
+            s.open_new_item(NewItem::Workspace, window, cx);
+        });
+        let mut names = Vec::new();
+        for _ in 0..20 {
+            o.cx.simulate_keystrokes("tab");
+            o.cx.run_until_parked();
+            let tree = a11y_tree::tree(o.cx);
+            let on = (tree.nodes.iter()).find(|n| Some(&n.key) == tree.focus.as_ref());
+            let name = on.and_then(|n| n.label.clone()).unwrap_or_default();
+            let at = o.cx.update(|window, cx| place_of_focused(window, cx));
+            let at = at.unwrap_or_else(|| panic!("where {name} is isn't known"));
+            assert!(
+                at.top() >= px(0.0) && at.bottom() <= low.height,
+                "{name}: {at:?}"
+            );
+            names.push(name);
+        }
+        for name in ["Shuffle", "Create", "Close (Esc)", "Name"] {
+            assert!(names.iter().any(|n| n == name), "{name}: {names:?}");
+        }
     }
 
     #[gpui::test]
