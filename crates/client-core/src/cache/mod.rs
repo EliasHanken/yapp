@@ -58,7 +58,7 @@ pub use view::{DeliveryState, MessageView, Quote, Quoted, ThreadSummary, Timelin
 const SCHEMA_VERSION: i64 = 38;
 
 /// Every table that holds this account's data on this device, children first:
-/// [`Cache::delete_all`] empties them all, so a logout whose file removal fails leaves
+/// [`Cache::empty`] empties them all, so a logout whose file removal fails leaves
 /// nothing behind. `messages_fts` follows `messages` through its trigger. A test checks
 /// this list against the schema, so a new table can't be missed.
 const DEVICE_TABLES: &[&str] = &[
@@ -1644,20 +1644,15 @@ impl Cache {
         self.inner.writer.close().await;
     }
 
-    /// Delete every row of every table in [`DEVICE_TABLES`], in one transaction
-    /// (before deleting the file on logout).
-    pub async fn delete_all(&self) -> Result<()> {
-        self.inner
-            .writer
-            .run(|conn| {
-                let tx = conn.transaction()?;
-                for table in DEVICE_TABLES {
-                    tx.execute(&format!("DELETE FROM {table}"), [])?;
-                }
-                tx.commit()?;
-                Ok(())
-            })
-            .await
+    /// Delete every row of every table in [`DEVICE_TABLES`] of the closed cache at `path`,
+    /// in one transaction: for when its file can't be deleted.
+    pub fn empty(path: &Path) -> Result<()> {
+        let mut conn = Connection::open(path)?;
+        let tx = conn.transaction()?;
+        for table in DEVICE_TABLES {
+            tx.execute(&format!("DELETE FROM {table}"), [])?;
+        }
+        Ok(tx.commit()?)
     }
 
     // ---- reads --------------------------------------------------------------------
@@ -2801,14 +2796,14 @@ mod forget_tests {
             )
             .unwrap();
         }
-        cache.delete_all().await.unwrap();
+        cache.close().await;
+        Cache::empty(&path).unwrap();
         let conn = rusqlite::Connection::open(&path).unwrap();
         for table in DEVICE_TABLES {
             let n: i64 = conn
                 .query_row(&format!("SELECT count(*) FROM {table}"), [], |r| r.get(0))
                 .unwrap();
-            assert_eq!(n, 0, "{table} kept rows after delete_all");
+            assert_eq!(n, 0, "{table} kept rows");
         }
-        cache.close().await;
     }
 }

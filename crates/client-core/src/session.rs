@@ -129,6 +129,14 @@ impl SessionStorage {
             .map_err(|_| ClientError::Corrupt("unreadable saved session".into()))
     }
 
+    /// The same, with a corrupt one as none: it's no use to anyone.
+    pub(crate) fn load_unless_corrupt(&self) -> Result<Option<SavedSession>> {
+        match self.load() {
+            Err(ClientError::Corrupt(_)) => Ok(None),
+            saved => saved,
+        }
+    }
+
     /// Forget the saved session. Missing is fine.
     pub(crate) fn delete(&self) -> Result<()> {
         match self {

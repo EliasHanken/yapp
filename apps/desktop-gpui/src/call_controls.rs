@@ -170,7 +170,7 @@ impl Shell {
 
     /// What people get from you besides your voice: your camera, screen and terminal, each
     /// on or on its way.
-    fn sending(&self) -> [bool; 3] {
+    pub(crate) fn sending(&self) -> [bool; 3] {
         let camera = matches!(self.client.camera(), YourCamera::On | YourCamera::Starting);
         let screen = self.client.screen_share().target().is_some();
         [camera, screen, self.terminal_runs()]

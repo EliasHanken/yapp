@@ -270,7 +270,7 @@ impl Shell {
                 }
             }
             // Its ring card shows over whatever is open.
-            Click::ShowCall(_) => {}
+            Click::Show | Click::ShowCall(_) => {}
             Click::Answer(ring) => self.join_voice(ring.channel, cx),
             Click::Decline(ring) => {
                 let client = self.client.clone();
