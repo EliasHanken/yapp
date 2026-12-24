@@ -5,7 +5,7 @@
 
 use std::rc::Rc;
 
-use gpui::{ClickEvent, Context, Div, FocusHandle, Stateful, Window};
+use gpui::{ClickEvent, Context, Div, FocusHandle, Pixels, Point, Stateful, Window};
 use yapp_protocol::apps::WorkspaceAppDto;
 
 use super::OpenCard;
@@ -29,6 +29,18 @@ impl Shell {
         let Some(at) = self.should_open_card(app.bot.id, click, window, cx) else {
             return;
         };
+        self.open_app_card(app, opener, at, window, cx);
+    }
+
+    /// `app`'s card at `at`.
+    pub(crate) fn open_app_card(
+        &mut self,
+        app: WorkspaceAppDto,
+        opener: Opener,
+        at: Point<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let (focus, return_focus) = self.take_keys_for_card(window, cx);
         self.profile_card.open = Some(OpenCard {
             user: app.bot.clone(),

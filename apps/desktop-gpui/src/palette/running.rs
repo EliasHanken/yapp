@@ -14,8 +14,9 @@ impl Shell {
     /// What the composer you're writing in offers, while it's on screen and you may
     /// write there.
     pub(crate) fn composers_actions(&mut self, cx: &mut Context<Self>) -> Vec<Builtin> {
-        let covered =
-            self.page_open() || self.gone.is_some() || (self.watching_large() && !self.chat_beside);
+        let covered = self.chat_put_away()
+            || self.gone.is_some()
+            || (self.watching_large() && !self.chat_beside);
         let target = self.writing_in();
         if covered || self.timeline_of(target).is_none() || self.composer_note(cx).is_some() {
             return Vec::new();

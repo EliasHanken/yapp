@@ -35,6 +35,8 @@ pub(crate) enum Layer {
     Request,
     /// A share or a camera filling the main area, the messages out of sight.
     EnlargedShare,
+    /// A bot's panel in the chat's place (`panels.rs`): back to the chat.
+    AppPanel,
     Edit,
     QuickReactions,
     /// A voice message being recorded: stopped, not deleted.
@@ -61,7 +63,7 @@ pub(crate) enum Layer {
 }
 
 impl Layer {
-    const TOP_FIRST: [Layer; 28] = [
+    const TOP_FIRST: [Layer; 29] = [
         Layer::Carried,
         Layer::Confirm,
         Layer::Panel,
@@ -75,6 +77,7 @@ impl Layer {
         Layer::Sounds,
         Layer::Request,
         Layer::EnlargedShare,
+        Layer::AppPanel,
         Layer::Edit,
         Layer::QuickReactions,
         Layer::Recording,
@@ -137,11 +140,11 @@ impl Shell {
     }
 
     /// Whether the open channel's messages are out of sight: behind any of those, under a
-    /// page, or with something enlarged or a thread in their place. Nothing there is read
+    /// page, or with something enlarged, a panel or a thread in their place. Nothing there is read
     /// meanwhile.
     pub(crate) fn channel_covered(&self, cx: &gpui::App) -> bool {
         self.window_covered()
-            || self.page_open()
+            || self.chat_put_away()
             || self.thread_covers_the_chat()
             || self.is_open(Layer::EnlargedShare, cx)
     }
@@ -202,6 +205,7 @@ impl Shell {
             Layer::Sounds => self.close_sounds(window, cx),
             Layer::Request => self.leave_page(window, cx),
             Layer::EnlargedShare | Layer::EnlargedBesideChat => self.close_large(cx),
+            Layer::AppPanel => self.go_to_chat(window, cx),
             Layer::Edit => self.cancel_edit(window, cx),
             Layer::QuickReactions => self.close_quick_reactions(window, cx),
             Layer::Confirm => self.answered(crate::confirm::Answer::No, window, cx),

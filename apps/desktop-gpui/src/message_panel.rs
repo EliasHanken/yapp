@@ -376,8 +376,8 @@ impl Shell {
         cx: &mut Context<Self>,
     ) {
         let theme = self.theme;
-        // Not while a page covers the messages.
-        let pickable = !self.page_open() && self.list.as_ref().is_some_and(|l| l.len() > 0);
+        // Not while a page or a panel covers the messages.
+        let pickable = !self.chat_put_away() && self.list.as_ref().is_some_and(|l| l.len() > 0);
         let panel = cx.new(|cx| MessagePanel::new(kind, pickable, load, theme, cx));
         let sub = cx.subscribe_in(
             &panel,

@@ -8,15 +8,32 @@ use gpui::{
     Role, SharedString, StatefulInteractiveElement as _, Styled as _, div,
     prelude::FluentBuilder as _, px,
 };
-use yapp_client_core::interactions::{InteractionState, InteractionTarget};
+use yapp_client_core::cards;
+use yapp_client_core::interactions::{InteractionState, InteractionTarget, WidgetButton};
 use yapp_domain::ChannelId;
+use yapp_protocol::http::UserDto;
 use yapp_protocol::interactions::ButtonStyle;
 use yapp_protocol::widgets::WidgetDto;
 
 use crate::app_components::chip;
 use crate::app_nodes::Place;
+use crate::icons::{Icon, icon};
 use crate::shell::Shell;
 use crate::theme::Theme;
+
+/// A button in a widget or on a panel, to draw.
+pub(crate) struct BotButton<'a> {
+    pub id: SharedString,
+    /// What a press is on.
+    pub at: WidgetButton,
+    pub bot: &'a UserDto,
+    pub label: &'a str,
+    pub style: ButtonStyle,
+    /// It's on for you ("I'm in"): drawn as pressed in.
+    pub on: bool,
+    /// You're offline: it can't be pressed.
+    pub off: bool,
+}
 
 impl Shell {
     /// Fetch what apps' widgets show in `channel`. Kept from the last fetch meanwhile.
@@ -122,46 +139,51 @@ impl Shell {
             .into_any_element()
     }
 
-    #[allow(clippy::too_many_arguments)]
-    pub(crate) fn render_widget_button(
+    pub(crate) fn render_bot_button(
         &self,
-        channel: ChannelId,
-        id: SharedString,
-        widget: &WidgetDto,
-        custom_id: &str,
-        label: &str,
-        style: ButtonStyle,
+        button: BotButton<'_>,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let t = self.theme;
-        let target = InteractionTarget::WidgetButton {
-            channel,
-            installation: widget.installation_id,
-            widget: widget.widget_id.clone(),
-            custom_id: custom_id.to_owned(),
-        };
+        let c = t.colors;
+        let BotButton {
+            id,
+            at,
+            bot,
+            label,
+            style,
+            on,
+            off,
+        } = button;
+        let bot = cards::name(bot).to_owned();
+        let target = InteractionTarget::WidgetButton(at.clone());
         let state = self.client.interaction(&target).map(|p| p.state);
-        let (pressed, custom_id, said) = (widget.clone(), custom_id.to_owned(), label.to_owned());
-        div()
-            .flex()
-            .child(
-                chip(id, label, style, state, &widget.bot.display_name, &t).when(
-                    state != Some(InteractionState::Waiting),
-                    |d| {
-                        d.on_click(cx.listener(move |this, _, _, cx| {
-                            let client = this.client.clone();
-                            let (widget, custom_id, said) =
-                                (pressed.clone(), custom_id.clone(), said.clone());
-                            let job = this.rt.spawn(async move {
-                                client
-                                    .press_widget(channel, &widget, &custom_id, &said)
-                                    .await
-                            });
-                            this.sent_to_app(job, cx);
-                        }))
-                    },
-                ),
-            )
-            .into_any_element()
+        let style = if on { ButtonStyle::Secondary } else { style };
+        let said = label.to_owned();
+        let works = !off && state != Some(InteractionState::Waiting);
+        let chip = chip(id, label, style, state, &bot, &t)
+            .when(on, |d| {
+                d.aria_toggled(true.into())
+                    .bg(c.accent_pill)
+                    .border_color(c.accent)
+                    .child(icon(Icon::Check, 12.0, c.accent_text))
+            })
+            .when(off, |d| {
+                d.aria_label(SharedString::from(format!(
+                    "{label}, not while you're offline"
+                )))
+                .opacity(0.5)
+                .cursor_default()
+            })
+            .when(works, |d| {
+                d.on_click(cx.listener(move |this, _, _, cx| {
+                    let client = this.client.clone();
+                    let (at, bot, said) = (at.clone(), bot.clone(), said.clone());
+                    let job =
+                        (this.rt).spawn(async move { client.press_widget(at, &bot, &said).await });
+                    this.sent_to_app(job, cx);
+                }))
+            });
+        div().flex().child(chip).into_any_element()
     }
 }

@@ -18,6 +18,7 @@ use gpui::{
 };
 use std::time::Duration;
 
+use yapp_client_core::panels::PanelKey;
 use yapp_client_core::{ClientHandle, ConnectionState, ParsedQuery, SearchScope};
 use yapp_domain::{ChannelId, MessageId, Seq, Standing, UserId};
 use yapp_protocol::http::UserDto;
@@ -76,6 +77,15 @@ pub struct ChannelEntry {
     pub context: String,
     /// A channel or a conversation, which decides its group and what's drawn beside it.
     pub kind: EntryKind,
+}
+
+/// A panel of the open channel.
+#[derive(Clone)]
+pub struct PanelEntry {
+    pub key: PanelKey,
+    pub title: String,
+    /// The channel, as shown: `# games`.
+    pub place: String,
 }
 
 /// What a [`ChannelEntry`] is.
@@ -176,6 +186,8 @@ impl Target {
 #[derive(Clone)]
 enum Hit {
     Channel(ChannelEntry),
+    /// One of the open channel's panels.
+    Panel(PanelEntry),
     Command(Command),
     /// A setting, or a page of them.
     Setting(Found),
@@ -202,6 +214,7 @@ enum Group {
     Been,
     People,
     Channels,
+    Panels,
     /// Before you type: what fits right now.
     AtHand,
     Actions,
@@ -218,6 +231,7 @@ impl Group {
             Group::AtHand => "Right now",
             Group::People => "People",
             Group::Channels => "Channels",
+            Group::Panels => "Panels in this channel",
             Group::Messages => "Messages",
             Group::Actions => "Actions",
             Group::Running => "This workspace",
@@ -244,6 +258,7 @@ impl Hit {
                 EntryKind::Conversation(_) => Group::People,
                 EntryKind::Channel(_) => Group::Channels,
             },
+            Hit::Panel(_) => Group::Panels,
             Hit::Message { .. } => Group::Messages,
             Hit::Command(_) => Group::Actions,
             Hit::Setting(_) => Group::Settings,
@@ -257,7 +272,7 @@ impl Hit {
             Hit::Person(p) | Hit::Message { author: p, .. } => Some(p),
             Hit::Choice(choice) => choice.person.as_ref(),
             Hit::Channel(c) => c.other_person(),
-            Hit::Command(_) | Hit::Setting(_) | Hit::Running(_) => None,
+            Hit::Panel(_) | Hit::Command(_) | Hit::Setting(_) | Hit::Running(_) => None,
         }
     }
 }
@@ -291,6 +306,8 @@ pub enum SearchEvent {
         channel: ChannelId,
         message: Option<Target>,
     },
+    /// Open this panel of the open channel.
+    OpenPanel(PanelKey),
     /// Open (or start) the one-to-one conversation with this person.
     OpenPerson(UserId),
     Run(Command),
@@ -323,6 +340,7 @@ pub struct SearchOverlay {
     /// The pictures of the people listed.
     images: ProfileImages,
     channels: Vec<ChannelEntry>,
+    panels: Vec<PanelEntry>,
     /// The settings pages you have; what's on them is found too.
     settings_pages: Vec<SettingsTab>,
     /// Where you stand in the open workspace, whose own pages are found too.
@@ -396,6 +414,7 @@ impl SearchOverlay {
             _people_task: None,
             images: ProfileImages::default(),
             channels,
+            panels: Vec::new(),
             settings_pages: Vec::new(),
             standing: None,
             here,
@@ -414,6 +433,12 @@ impl SearchOverlay {
         this.update_query(cx);
         this.load_people(cx);
         this
+    }
+
+    /// Find these panels by name too.
+    pub(crate) fn with_panels(mut self, panels: Vec<PanelEntry>) -> Self {
+        self.panels = panels;
+        self
     }
 
     /// Find the settings on these pages too.
@@ -496,6 +521,9 @@ impl SearchOverlay {
             .cloned()
             .map(Hit::Channel)
             .collect();
+        let panels = self.panels.iter();
+        let panels = panels.filter(|panel| panel.title.to_lowercase().contains(&needle));
+        hits.extend(panels.cloned().map(Hit::Panel));
         let me = self.client.user_id();
         let commands = palette::best(&query, &self.here, MAX_ACTIONS);
         hits.extend(commands.into_iter().map(Hit::Command));
@@ -718,6 +746,7 @@ impl SearchOverlay {
                 channel: c.id,
                 message: None,
             },
+            Hit::Panel(panel) => SearchEvent::OpenPanel(panel.key.clone()),
             // Completed above.
             Hit::Choice(_) => return,
             Hit::Command(command) => SearchEvent::Run(*command),
@@ -823,6 +852,7 @@ impl SearchOverlay {
             Hit::Running(found) => found.tab.icon(),
             Hit::Choice(choice) => choice.icon,
             Hit::Channel(ch) => ch.icon(),
+            Hit::Panel(_) => Icon::Apps,
             Hit::Person(_) | Hit::Message { .. } => Icon::Profile,
         };
         icon(shown, size.px(), self.theme.colors.muted)
@@ -845,6 +875,7 @@ impl SearchOverlay {
                     ch.other_person().map(|p| format!("@{}", p.username)),
                 ),
             },
+            Hit::Panel(panel) => (panel.title.clone().into(), Some(panel.place.clone())),
             Hit::Person(p) => (
                 p.display_name.clone().into(),
                 Some(format!("@{}", p.username)),
@@ -1464,6 +1495,7 @@ mod tests {
                 Hit::Channel(c) => c.label.clone(),
                 Hit::Command(c) => c.label().to_owned(),
                 Hit::Setting(found) => found.name.to_owned(),
+                Hit::Panel(panel) => panel.title.clone(),
                 Hit::Running(found) => found.name.to_owned(),
                 Hit::Person(p) => p.username.clone(),
                 Hit::Choice(c) => c.value.clone(),

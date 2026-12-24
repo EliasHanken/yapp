@@ -1,0 +1,634 @@
+//! A channel's panels over the whole app: the tabs, each thing a panel may have to show,
+//! what the server tells of, the keys, and what a screen reader hears. The pages and frames
+//! are made up here; nothing connects.
+
+use gpui::{Focusable as _, TestAppContext, px, size};
+use time::OffsetDateTime;
+use yapp_client_core::ClientEvent;
+use yapp_client_core::panels::PanelKey;
+use yapp_domain::{ChannelId, InstallationId, Role, UserId};
+use yapp_protocol::http::UserDto;
+use yapp_protocol::interactions::ButtonStyle;
+use yapp_protocol::panels::{
+    PanelAnswer, PanelDto, PanelGone, PanelRow, PanelState, PanelWent, RowButton, RowTone,
+};
+use yapp_protocol::widgets::WidgetNode;
+
+use crate::a11y_tree;
+use crate::shell_fixture::{Opened, message, open, person, seq, workspace};
+use crate::theme::Theme;
+
+const NARROW: (f32, f32) = (560.0, 400.0);
+const WIDE: (f32, f32) = (1280.0, 832.0);
+
+fn panel(title: &str) -> PanelDto {
+    PanelDto {
+        installation_id: InstallationId::new(),
+        panel_id: title.to_lowercase(),
+        title: title.into(),
+        bot: UserDto {
+            bot: true,
+            ..person("Game night")
+        },
+        state: PanelState::Shown,
+        why: None,
+        rev: 1,
+        added_by: None,
+        quiet_since: None,
+    }
+}
+
+/// A server's #games with panels called `titles`, connected as far as the window knows.
+fn games<'a>(cx: &'a mut TestAppContext, titles: &[&str]) -> (Opened<'a>, ChannelId) {
+    let home = workspace("Home", Role::Member, &["games", "plans"]);
+    let channel = home.channels[0].id;
+    let mut o = open(cx, vec![home], vec![]);
+    let panels: Vec<PanelDto> = titles.iter().map(|title| panel(title)).collect();
+    o.shell(|s, _, cx| {
+        s.connection = yapp_client_core::ConnectionState::Online;
+        s.client.pretend_server_has_panels(true);
+        s.select_channel(channel, cx);
+        s.panels_listed(channel, panels, cx);
+    });
+    o.bring_to_front();
+    (o, channel)
+}
+
+fn open_nth(o: &mut Opened<'_>, n: usize) -> PanelKey {
+    o.shell(|s, window, cx| {
+        let key = PanelKey::from(&s.panels_here()[n]);
+        s.go_to_panel(key.clone(), window, cx);
+        key
+    })
+}
+
+/// The server answers for the open panel.
+fn answers(o: &mut Opened<'_>, answer: Result<PanelAnswer, yapp_client_core::ClientError>) {
+    o.shell(|s, _, cx| {
+        s.panels.asked += 1;
+        let ask = s.panels.asked;
+        s.panels.open.as_mut().expect("a panel").asking = Some(ask);
+        s.page_answered(ask, answer, cx);
+    });
+}
+
+fn page(rev: u64, content: Vec<WidgetNode>) -> PanelAnswer {
+    let now = OffsetDateTime::now_utc();
+    PanelAnswer::Page {
+        rev,
+        content,
+        changed_at: now,
+        sent_at: now,
+        quiet_since: None,
+    }
+}
+
+fn text(text: &str) -> WidgetNode {
+    WidgetNode::Text { text: text.into() }
+}
+
+fn button(custom_id: &str) -> WidgetNode {
+    WidgetNode::Button {
+        custom_id: custom_id.into(),
+        label: format!("Press {custom_id}"),
+        style: ButtonStyle::Secondary,
+    }
+}
+
+fn newer() -> WidgetNode {
+    WidgetNode::Unknown(serde_json::json!({ "type": "hologram" }))
+}
+
+/// Everything a screen reader could read out, in order.
+fn said(o: &mut Opened<'_>) -> Vec<String> {
+    let tree = a11y_tree::tree(o.cx);
+    tree.nodes.into_iter().filter_map(|n| n.label).collect()
+}
+
+fn says(o: &mut Opened<'_>, what: &str) -> bool {
+    said(o).iter().any(|label| label.contains(what))
+}
+
+fn tabs(o: &mut Opened<'_>) -> Vec<(String, bool)> {
+    let tree = a11y_tree::tree(o.cx);
+    (tree.with_role("Tab").into_iter())
+        .map(|n| {
+            (
+                n.label.clone().unwrap_or_default(),
+                n.selected == Some(true),
+            )
+        })
+        .collect()
+}
+
+fn focused(o: &mut Opened<'_>) -> Option<String> {
+    let tree = a11y_tree::tree(o.cx);
+    let on = tree.focus?;
+    tree.nodes.into_iter().find(|n| n.key == on)?.label
+}
+
+fn writing(o: &mut Opened<'_>) -> bool {
+    o.shell(|s, window, cx| s.composer.input.focus_handle(cx).is_focused(window))
+}
+
+fn resize(o: &mut Opened<'_>, (width, height): (f32, f32)) {
+    o.cx.simulate_resize(size(px(width), px(height)));
+    o.cx.run_until_parked();
+}
+
+#[gpui::test]
+fn a_channel_without_panels_has_no_tabs(cx: &mut TestAppContext) {
+    let (mut o, _) = games(cx, &[]);
+    assert!(o.cx.debug_bounds("panel-tabs").is_none());
+    assert!(tabs(&mut o).is_empty());
+}
+
+#[gpui::test]
+fn a_channel_opens_on_its_chat_with_a_tab_for_each_panel(cx: &mut TestAppContext) {
+    let (mut o, channel) = games(cx, &["Scores", "Thursday"]);
+    let chosen = |at: usize| {
+        let names = ["Chat", "Scores", "Thursday"];
+        let tab = |(i, name): (usize, &str)| (name.to_owned(), i == at);
+        names.into_iter().enumerate().map(tab).collect::<Vec<_>>()
+    };
+    assert_eq!(tabs(&mut o), chosen(0));
+    open_nth(&mut o, 1);
+    assert_eq!(tabs(&mut o), chosen(2));
+    let height = o.cx.debug_bounds("panel-tabs").expect("tabs").size.height;
+    assert_eq!(height, px(36.0));
+    // Choosing the channel, the one you're in too, goes to its chat.
+    o.shell(|s, _, cx| s.select_channel(channel, cx));
+    assert_eq!(tabs(&mut o), chosen(0));
+    open_nth(&mut o, 0);
+    o.shell(|s, _, cx| {
+        let plans = s.workspaces[0].channels[1].id;
+        s.select_channel(plans, cx);
+        assert!(
+            s.panels.held.is_empty() && s.panels.open.is_none(),
+            "let go"
+        );
+        s.select_channel(channel, cx);
+    });
+    assert_eq!(tabs(&mut o), chosen(0));
+}
+
+#[gpui::test]
+fn each_thing_there_is_to_say_when_there_is_no_page(cx: &mut TestAppContext) {
+    let (mut o, channel) = games(cx, &["Scores"]);
+    open_nth(&mut o, 0);
+    assert!(!says(&mut o, "Loading"), "not in the first moment");
+    o.cx.executor().advance_clock(super::SOON);
+    o.cx.run_until_parked();
+    assert!(says(&mut o, "Loading"));
+
+    answers(
+        &mut o,
+        Err(yapp_client_core::ClientError::Network("no".into())),
+    );
+    assert!(says(&mut o, "Can't reach the server"));
+    assert!(says(&mut o, "Try again"));
+
+    let words = |o: &mut Opened<'_>, words: &'static str| {
+        let shell = o.shell.clone();
+        o.cx.update(|_, cx| shell.read_with(cx, |s, _| s.panel_words()))
+            .is_some_and(|said| said.contains(words))
+    };
+    answers(&mut o, Ok(PanelAnswer::Nothing { rev: 2 }));
+    assert!(words(&mut o, "Game night hasn't put anything here yet."));
+    assert!(!words(&mut o, "Is its program running?"));
+    o.shell(|s, _, cx| {
+        let mut mine = s.panels_here()[0].clone();
+        mine.added_by = Some(s.client.user_id());
+        s.panels_listed(channel, vec![mine], cx);
+    });
+    assert!(words(&mut o, "Is its program running?"), "who added it");
+
+    answers(&mut o, Ok(page(3, vec![])));
+    assert!(words(&mut o, "Nothing here right now."));
+    answers(&mut o, Ok(PanelAnswer::Unknown));
+    assert!(words(&mut o, "This part needs a newer YAPP"));
+}
+
+/// Someone who may take it out sees its tab, but not what it showed.
+#[gpui::test]
+fn a_stopped_panel_and_anothers_trial_say_why_there_is_no_page(cx: &mut TestAppContext) {
+    let (mut o, channel) = games(cx, &["Scores"]);
+    let key = open_nth(&mut o, 0);
+    for (state, why, says_so) in [
+        (PanelState::Shown, Some(PanelGone::Stopped), "was stopped"),
+        (
+            PanelState::Shown,
+            Some(PanelGone::BotLeft),
+            "can't see this channel",
+        ),
+        (PanelState::Trying, None, "Someone is trying this out"),
+    ] {
+        o.shell(|s, _, cx| {
+            let mut other = s.panels.lists[&channel][0].clone();
+            (other.state, other.why) = (state, why);
+            s.panels_listed(channel, vec![other], cx);
+            // One that stopped while it's open goes back to the chat; it can be opened again.
+            s.show_panel(key.clone(), cx);
+            assert!(
+                s.panel_words().is_some_and(|w| w.contains(says_so)),
+                "{says_so}"
+            );
+        });
+    }
+}
+
+#[gpui::test]
+fn a_page_shows_whose_it_is_and_every_part(cx: &mut TestAppContext) {
+    let (mut o, _) = games(cx, &["Scores"]);
+    open_nth(&mut o, 0);
+    let rows = WidgetNode::Rows {
+        rows: vec![PanelRow {
+            title: Some("The mill".into()),
+            tone: Some(RowTone::Bad),
+            value: Some("Down".into()),
+            ..PanelRow::new("mill")
+        }],
+    };
+    let content = vec![text("Hello"), newer(), newer(), rows, newer(), button("a")];
+    answers(&mut o, Ok(page(2, content)));
+    let all = said(&mut o);
+    for part in [
+        "Scores, from Game night, a bot",
+        "Game night (bot), about this app",
+        "Hello.",
+        "The mill, Down, bad",
+        "Press a",
+    ] {
+        assert!(all.iter().any(|l| l == part), "{part}: {all:?}");
+    }
+    let newer = all.iter().filter(|l| l.contains("needs a newer YAPP"));
+    assert_eq!(newer.count(), 2, "once for each run of them");
+    // Nothing of the chat is on screen, its message box neither.
+    assert!(!all.iter().any(|l| l == "Messages"), "{all:?}");
+    assert!(!writing(&mut o));
+}
+
+#[gpui::test]
+fn an_old_page_stays_and_says_what_it_is(cx: &mut TestAppContext) {
+    let (mut o, _) = games(cx, &["Scores"]);
+    open_nth(&mut o, 0);
+    answers(
+        &mut o,
+        Ok(page(2, vec![text("Ada leads"), button("again")])),
+    );
+
+    answers(
+        &mut o,
+        Err(yapp_client_core::ClientError::Network("no".into())),
+    );
+    assert!(says(&mut o, "Couldn't load it again"));
+    assert!(says(&mut o, "Ada leads"));
+
+    let quiet = PanelAnswer::Unchanged {
+        rev: 2,
+        sent_at: OffsetDateTime::now_utc(),
+        quiet_since: Some(OffsetDateTime::now_utc()),
+    };
+    answers(&mut o, Ok(quiet));
+    assert!(says(&mut o, "This is what was true then."));
+    assert!(says(&mut o, "Ada leads"));
+    assert!(
+        said(&mut o).iter().any(|l| l == "Press again"),
+        "it may still work"
+    );
+
+    o.shell(|s, _, cx| {
+        s.connection = yapp_client_core::ConnectionState::Offline {
+            retry_in_ms: 60_000,
+        };
+        cx.notify();
+    });
+    assert!(says(&mut o, "You're offline"));
+    assert!(says(&mut o, "Ada leads"));
+    assert!(says(&mut o, "Press again, not while you're offline"));
+}
+
+/// The frames of `panels.v1`, made up.
+#[gpui::test]
+fn one_that_goes_while_you_look_opens_the_chat_and_says_why(cx: &mut TestAppContext) {
+    for (why, line) in [
+        (PanelGone::Removed, "Scores was removed"),
+        (PanelGone::Stopped, "Game night was stopped"),
+        (
+            PanelGone::BotLeft,
+            "Game night can't see this channel any more",
+        ),
+        (PanelGone::Unknown, "Scores isn't here any more"),
+    ] {
+        let (mut o, channel_id) = games(cx, &["Scores", "Thursday"]);
+        let key = open_nth(&mut o, 0);
+        let went = |panel_id: &str| PanelWent {
+            installation_id: key.installation,
+            panel_id: panel_id.into(),
+            why,
+        };
+        let another = vec![went("thursday")];
+        let changed = |went| Some(ClientEvent::PanelsChanged { channel_id, went });
+        o.shell(|s, _, cx| s.on_event(changed(another), cx));
+        assert!(o.shell(|s, _, _| s.open_panel().is_some()), "another went");
+        o.shell(|s, _, cx| s.on_event(changed(vec![went("scores")]), cx));
+        assert!(o.shell(|s, _, _| s.open_panel().is_none()));
+        assert!(said(&mut o).iter().any(|l| l == line), "{line}");
+        // The keys still go somewhere: ⌘K works.
+        o.cx.simulate_keystrokes("cmd-k");
+        assert!(o.shell(|s, _, _| s.window_covered()));
+    }
+}
+
+#[gpui::test]
+fn one_that_isnt_on_the_list_any_more_is_gone_too(cx: &mut TestAppContext) {
+    let (mut o, channel) = games(cx, &["Scores"]);
+    open_nth(&mut o, 0);
+    o.shell(|s, _, cx| s.panels_listed(channel, vec![], cx));
+    assert!(says(&mut o, "Scores isn't here any more"));
+    assert!(tabs(&mut o).is_empty());
+}
+
+#[gpui::test]
+fn a_told_page_is_asked_for_after_a_moment_and_only_in_sight(cx: &mut TestAppContext) {
+    let (mut o, channel_id) = games(cx, &["Scores"]);
+    let panel = open_nth(&mut o, 0);
+    answers(&mut o, Ok(page(7, vec![text("Ada leads")])));
+    // Asks are counted, and go nowhere.
+    o.shell(|s, _, _| s.client.pretend_online());
+    let told = |o: &mut Opened<'_>, rev| {
+        let panel = panel.clone();
+        let before = o.shell(|s, _, _| s.panels.asked);
+        o.shell(|s, _, cx| {
+            let changed = ClientEvent::PanelChanged {
+                channel_id,
+                panel,
+                rev,
+            };
+            s.on_event(Some(changed), cx);
+            assert_eq!(s.panels.asked, before, "not in the same instant");
+            s.panels.open.as_mut().expect("open").asking = None;
+        });
+        o.cx.executor()
+            .advance_clock(std::time::Duration::from_secs(1));
+        o.shell(|s, _, _| s.panels.asked - before)
+    };
+    assert_eq!(told(&mut o, 7), 0, "it's here already");
+    assert_eq!(told(&mut o, 3), 1, "another, whichever is larger");
+    o.shell(|s, _, cx| {
+        s.window_active = false;
+        cx.notify();
+    });
+    assert_eq!(told(&mut o, 9), 0, "nobody looks");
+    let before = o.shell(|s, _, _| s.panels.asked);
+    o.shell(|s, _, cx| {
+        s.window_active = true;
+        cx.notify();
+    });
+    assert_eq!(
+        o.shell(|s, _, _| s.panels.asked),
+        before + 1,
+        "back in sight"
+    );
+}
+
+#[gpui::test]
+fn an_open_page_is_asked_for_every_minute(cx: &mut TestAppContext) {
+    let (mut o, _) = games(cx, &["Scores"]);
+    open_nth(&mut o, 0);
+    answers(&mut o, Ok(page(7, vec![text("Ada leads")])));
+    o.shell(|s, _, _| s.client.pretend_online());
+    o.cx.executor().advance_clock(super::SOON);
+    let mut in_a_minute = |active: bool| {
+        let before = o.shell(|s, _, cx| {
+            s.window_active = active;
+            cx.notify();
+            s.panels.asked
+        });
+        o.shell(|s, _, _| s.panels.open.as_mut().expect("open").asking = None);
+        o.cx.executor().advance_clock(super::ASK_EVERY);
+        o.shell(|s, _, _| {
+            s.panels.open.as_mut().expect("open").asking = None;
+            s.panels.asked - before
+        })
+    };
+    assert_eq!(in_a_minute(true), 1);
+    assert_eq!(in_a_minute(false), 0, "not in the background");
+}
+
+#[gpui::test]
+fn messages_stay_unread_under_a_panel(cx: &mut TestAppContext) {
+    let (mut o, channel) = games(cx, &["Scores"]);
+    let unread = |o: &mut Opened<'_>| o.shell(|s, _, _| s.unread_of(channel));
+    let arrives = |o: &mut Opened<'_>, n: i64| {
+        let said = message(channel, n, &person("Ann"), "Who's in?");
+        assert_eq!(said.seq, Some(seq(n)));
+        let kept = o.cache.apply_messages(vec![said]);
+        o.rt.block_on(kept).expect("kept");
+        o.shell(|s, _, cx| {
+            let came = ClientEvent::MessagesChanged {
+                channel_id: channel,
+            };
+            s.on_event(Some(came), cx);
+        });
+        o.run_jobs();
+    };
+    open_nth(&mut o, 0);
+    answers(&mut o, Ok(page(7, vec![text("Ada leads")])));
+    arrives(&mut o, 1);
+    arrives(&mut o, 2);
+    assert_eq!(unread(&mut o), 2);
+    assert_eq!(tabs(&mut o)[0].0, "Chat, 2 unread");
+    // A notification says so too: the channel isn't what's on screen.
+    assert_eq!(o.shell(|s, _, _| s.notice_situation().open), None);
+    o.shell(|s, window, cx| s.go_to_chat(window, cx));
+    o.run_jobs();
+    o.shell(|s, _, cx| s.on_event(Some(ClientEvent::ChannelsChanged), cx));
+    assert_eq!(unread(&mut o), 0, "read once they're on screen");
+    assert_eq!(tabs(&mut o)[0].0, "Chat");
+}
+
+#[gpui::test]
+fn all_of_it_by_keyboard(cx: &mut TestAppContext) {
+    let (mut o, _) = games(cx, &["Scores", "Thursday"]);
+    let at = |o: &mut Opened<'_>| tabs(o).iter().position(|(_, chosen)| *chosen);
+    o.shell(|s, window, cx| s.focus_composer(window, cx));
+    // From the message box, round and back into it.
+    o.cx.simulate_keystrokes("ctrl-pagedown");
+    assert_eq!(at(&mut o), Some(1));
+    assert_eq!(
+        focused(&mut o).as_deref(),
+        Some("Scores, from Game night, a bot")
+    );
+    o.cx.simulate_keystrokes("ctrl-pageup");
+    assert_eq!(at(&mut o), Some(0));
+    assert!(writing(&mut o));
+    o.cx.simulate_keystrokes("ctrl-pageup");
+    assert_eq!(at(&mut o), Some(2));
+    o.cx.simulate_keystrokes("escape");
+    assert_eq!(at(&mut o), Some(0));
+    assert!(writing(&mut o));
+
+    // On the tabs, which are one stop, the arrows choose and the keys stay.
+    o.tab_to("Chat and panels");
+    o.cx.simulate_keystrokes("right");
+    assert_eq!(at(&mut o), Some(1));
+    o.cx.simulate_keystrokes("end");
+    assert_eq!(at(&mut o), Some(2));
+    o.cx.simulate_keystrokes("home");
+    assert_eq!(at(&mut o), Some(0));
+
+    // On to the bot, ⋯, the page, and what's on it.
+    o.cx.simulate_keystrokes("right");
+    answers(&mut o, Ok(page(2, vec![text("Hello"), button("a")])));
+    for stop in [
+        "Game night (bot), about this app",
+        "More",
+        "Scores, from Game night, a bot",
+        "Press a",
+    ] {
+        o.cx.simulate_keystrokes("tab");
+        assert_eq!(focused(&mut o).as_deref(), Some(stop));
+    }
+    // ⋯ and back out of it.
+    o.cx.simulate_keystrokes("shift-tab shift-tab");
+    o.press("enter");
+    assert!(says(&mut o, "Copy as text"));
+    o.cx.simulate_keystrokes("escape");
+    assert!(!says(&mut o, "Copy as text"));
+    assert_eq!(focused(&mut o).as_deref(), Some("More"));
+    assert_eq!(at(&mut o), Some(1), "still on the panel");
+}
+
+#[gpui::test]
+fn a_new_page_leaves_the_keys_and_the_place(cx: &mut TestAppContext) {
+    let (mut o, _) = games(cx, &["Scores"]);
+    resize(&mut o, NARROW);
+    open_nth(&mut o, 0);
+    let long = |rev, first: &str| {
+        let mut content = vec![text(first)];
+        content.extend((0..40).map(|n| text(&format!("Line {n}"))));
+        content.push(button("a"));
+        page(rev, content)
+    };
+    answers(&mut o, Ok(long(2, "Ada leads")));
+    let offset = |o: &mut Opened<'_>| {
+        o.shell(|s, _, _| s.panels.open.as_ref().expect("open").scroll.offset().y)
+    };
+    o.cx.simulate_keystrokes("pagedown");
+    let down = offset(&mut o);
+    assert!(down < px(0.0));
+    let mut longer = long(3, "Bo leads");
+    if let PanelAnswer::Page { content, .. } = &mut longer {
+        content.insert(0, text("New"));
+        content.push(button("b"));
+    }
+    answers(&mut o, Ok(longer));
+    assert_eq!(offset(&mut o), down, "it stays where you read");
+    // A button comes into view with the keys, and keeps both.
+    o.tab_to("Press a");
+    assert!(offset(&mut o) < down);
+    answers(&mut o, Ok(long(4, "Cy leads")));
+    assert_eq!(focused(&mut o).as_deref(), Some("Press a"));
+    let content = o.cx.debug_bounds("panel-content").expect("a page");
+    assert!(content.bottom() <= px(NARROW.1) + px(1.0), "{content:?}");
+    o.shell(|s, window, cx| window.focus(&s.panels.page, cx));
+    o.cx.simulate_keystrokes("end");
+    assert!(offset(&mut o) < down);
+    o.cx.simulate_keystrokes("home");
+    assert_eq!(offset(&mut o), px(0.0));
+}
+
+#[gpui::test]
+fn it_fits_a_narrow_window_and_a_wide_one_light_and_dark(cx: &mut TestAppContext) {
+    let names = [
+        "Scores",
+        "A very long name that goes on and on",
+        "C",
+        "D",
+        "E",
+    ];
+    let (mut o, _) = games(cx, &names);
+    let row = |n: u32| PanelRow {
+        lead: Some(n.to_string()),
+        title: Some("a name with no end ".repeat(4)),
+        note: Some("and a note that goes on as long".repeat(3)),
+        value: Some("3.6 of 4 GB and more".into()),
+        bar: Some(90),
+        button: Some(RowButton::new("in", "I'm in")),
+        ..PanelRow::new(n.to_string())
+    };
+    for at in [NARROW, (900.0, 600.0), WIDE] {
+        for dark in [false, true] {
+            resize(&mut o, at);
+            o.shell(|s, _, cx| {
+                s.theme = Theme::load(dark);
+                cx.notify();
+            });
+            open_nth(&mut o, 4);
+            let rows = WidgetNode::Rows {
+                rows: (0..5).map(row).collect(),
+            };
+            answers(&mut o, Ok(page(2, vec![text("Hello"), rows])));
+            let window = o.cx.update(|window, _| window.viewport_size());
+            let content = o.cx.debug_bounds("panel-content").expect("a page");
+            assert!(content.right() <= window.width, "{at:?}");
+            assert!(content.size.width <= px(720.0), "{at:?}");
+            assert!(content.size.width > px(200.0), "{at:?}");
+            // The last tab was scrolled into view.
+            let tab = o.cx.debug_bounds("panel-tab-5").expect("a tab");
+            assert!(tab.right() <= window.width, "{at:?}: {tab:?}");
+            o.shell(|s, _, cx| s.leave_panel(cx));
+        }
+    }
+}
+
+#[gpui::test]
+fn the_search_finds_the_open_channels_panels(cx: &mut TestAppContext) {
+    let (mut o, _) = games(cx, &["Scores"]);
+    o.cx.simulate_keystrokes("cmd-k");
+    o.cx.simulate_input("scor");
+    assert!(says(&mut o, "Scores, #games"), "{:?}", said(&mut o));
+    o.cx.simulate_keystrokes("enter");
+    assert_eq!(tabs(&mut o)[1], ("Scores".to_owned(), true));
+    assert_eq!(
+        focused(&mut o).as_deref(),
+        Some("Scores, from Game night, a bot")
+    );
+}
+
+#[gpui::test]
+fn a_page_is_copied_as_text(cx: &mut TestAppContext) {
+    let (mut o, _) = games(cx, &["Scores"]);
+    let key = open_nth(&mut o, 0);
+    answers(&mut o, Ok(page(2, vec![text("Ada leads"), text("by 3")])));
+    o.shell(|s, _, cx| s.copy_panel(&key, cx));
+    let copied =
+        o.cx.update(|_, cx| cx.read_from_clipboard().and_then(|c| c.text()));
+    assert_eq!(copied.as_deref(), Some("Ada leads\nby 3"));
+}
+
+/// A press waits for its bot on its own row, not on every row's.
+#[gpui::test]
+fn a_rows_button_is_its_own_and_says_when_its_on_for_you(cx: &mut TestAppContext) {
+    let (mut o, _) = games(cx, &["Thursday"]);
+    open_nth(&mut o, 0);
+    let me = o.shell(|s, _, _| s.client.user_id());
+    let row = |id: &str, on: Vec<UserId>| PanelRow {
+        title: Some(format!("Lift {id}")),
+        button: Some(RowButton {
+            on,
+            ..RowButton::new("in", "I'm in")
+        }),
+        ..PanelRow::new(id)
+    };
+    let rows = vec![row("a", vec![me]), row("b", vec![UserId::new()])];
+    answers(&mut o, Ok(page(2, vec![WidgetNode::Rows { rows }])));
+    let tree = a11y_tree::tree(o.cx);
+    let buttons = tree.with_role("Button");
+    let mine: Vec<_> = (buttons.iter())
+        .filter(|b| b.label.as_deref() == Some("I'm in"))
+        .map(|b| b.toggled.as_deref())
+        .collect();
+    assert_eq!(mine, [Some("True"), None]);
+}

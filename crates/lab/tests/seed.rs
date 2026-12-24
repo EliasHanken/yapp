@@ -178,3 +178,72 @@ async fn seeding_again_changes_nothing(pool: PgPool) {
     assert_eq!(again, Outcome::AlreadyThere);
     assert_eq!(count().await, before);
 }
+
+/// `scripts/sandbox.sh panels`, on the workspace it's for.
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn the_sandbox_gets_panels_to_look_at(pool: PgPool) {
+    use yapp_lab::panels;
+    use yapp_protocol::panels::{PanelAnswer, PanelsResponse};
+
+    yapp_server::seed::seed_demo(&pool).await.unwrap();
+    let state = AppState::with_config(server_pool(&pool), Config::default());
+    let server = spawn(state, "127.0.0.1:0".parse().unwrap()).await.unwrap();
+    let address = format!("http://{}", server.addr);
+    let seed = async || {
+        let made = panels::seed(&address, &pool, "alice", "Dev Collective");
+        made.await.unwrap()
+    };
+    assert!(seed().await);
+    assert!(!seed().await, "once");
+
+    let api = Api::new(&address).unwrap();
+    let alice = api.login("alice", &password("alice")).await.unwrap();
+    let all: yapp_protocol::http::ListWorkspacesResponse =
+        alice.get(&["v1", "workspaces"]).await.unwrap();
+    let place = all.workspaces.iter().find(|w| w.name == "Dev Collective");
+    let channel = |name: &str| {
+        let mut channels = place.unwrap().channels.iter();
+        channels.find(|c| c.name == name).unwrap().id.to_string()
+    };
+    let shown = async |channel: &str| {
+        let path = ["v1", "channels", channel, "panels"];
+        let list: PanelsResponse = alice.get(&path).await.unwrap();
+        let mut shown = Vec::new();
+        for panel in list.panels {
+            let app = panel.installation_id.to_string();
+            let path = ["v1", "channels", channel, "panels", &app, &panel.panel_id];
+            let what = match alice.get::<PanelAnswer>(&path).await {
+                Ok(PanelAnswer::Page { content, .. }) => content.len().to_string(),
+                Ok(PanelAnswer::Nothing { .. }) => "nothing".to_owned(),
+                Ok(other) => panic!("{other:?}"),
+                Err(e) if e.to_string().contains(": 500") => "broken".to_owned(),
+                Err(e) if e.to_string().contains(": 404") => "gone".to_owned(),
+                Err(e) => panic!("{e}"),
+            };
+            shown.push((panel.title, what));
+        }
+        shown
+    };
+    let is = |all: Vec<(String, String)>, want: &[(&str, &str)]| {
+        let all: Vec<_> = all.iter().map(|(a, b)| (&**a, &**b)).collect();
+        assert_eq!(all, want);
+    };
+    let good = channel(panels::GOOD);
+    is(
+        shown(&good).await,
+        &[("Scores", "5"), ("Thursday", "6"), ("Machines", "5")],
+    );
+    is(
+        shown(&channel(panels::STATES)).await,
+        &[
+            ("Nothing sent", "nothing"),
+            ("Empty", "0"),
+            ("From a newer YAPP", "4"),
+            ("Can't load", "broken"),
+            ("Stopped", "gone"),
+        ],
+    );
+    let gone = panels::take_out(&address, "alice", "Dev Collective", "Thursday");
+    gone.await.unwrap();
+    is(shown(&good).await, &[("Scores", "5"), ("Machines", "5")]);
+}

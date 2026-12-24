@@ -7,6 +7,13 @@
 #   scripts/sandbox.sh up [user]     build, start the server, seed, open the app as
 #                                    user (alice, bob or carol; default alice)
 #   scripts/sandbox.sh app [user]    rebuild the app and (re)open it as user
+#   scripts/sandbox.sh panels        add made-up panels to look at: #panels and
+#                                    #panels-without-a-page (the server must be up)
+#   scripts/sandbox.sh panel-goes [title]
+#                                    take a panel out of #panels while you look at it
+#                                    (default Thursday)
+#   scripts/sandbox.sh offline       stop the server under the open app
+#   scripts/sandbox.sh online        and start it again
 #   scripts/sandbox.sh down          stop the sandbox's app(s) and server
 #   scripts/sandbox.sh reset         down, then delete its database and data
 #
@@ -43,6 +50,19 @@ case "${1:-}" in
   app)
     cargo build -q -p yapp-gpui
     open_as "${2:-alice}"
+    ;;
+  panels)
+    cargo build -q -p yapp-lab
+    target/debug/yapp-lab --server "$server" panels
+    ;;
+  panel-goes)
+    target/debug/yapp-lab --server "$server" remove-panel "${2:-Thursday}"
+    ;;
+  offline) stop "$dir/server.pid" yapp-server ;;
+  online)
+    # shellcheck disable=SC2119
+    start_server
+    echo "sandbox: server on $server again"
     ;;
   down)
     stop_apps

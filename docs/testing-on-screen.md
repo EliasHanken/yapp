@@ -15,6 +15,9 @@ Set up as [development.md](development.md) says, with the database running. Then
 scripts/sandbox.sh up            # build, start a server on :7292, seed, open the app as alice
 scripts/sandbox.sh app bob       # a second window, signed in as bob (alice, bob or carol)
 scripts/sandbox.sh app           # after a code change: rebuild and reopen alice's app
+scripts/sandbox.sh panels        # made-up panels to look at, in two channels of their own
+scripts/sandbox.sh panel-goes    # take one out while the app shows it
+scripts/sandbox.sh offline       # stop the server under the open app (online: start it)
 scripts/sandbox.sh down          # stop the sandbox's apps and server
 scripts/sandbox.sh reset         # stop, and delete its database and data
 ```

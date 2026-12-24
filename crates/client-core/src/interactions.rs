@@ -42,13 +42,20 @@ pub enum InteractionTarget {
         message: MessageId,
         custom_id: String,
     },
-    /// A button in an app's widget in a channel (M3 slice 6).
-    WidgetButton {
-        channel: ChannelId,
-        installation: InstallationId,
-        widget: String,
-        custom_id: String,
-    },
+    /// A button in an app's widget (M3 slice 6) or panel in a channel.
+    WidgetButton(WidgetButton),
+}
+
+/// A button in an app's widget or panel.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct WidgetButton {
+    pub channel: ChannelId,
+    pub installation: InstallationId,
+    /// The widget's id in the app's manifest, or the panel's.
+    pub widget: String,
+    pub custom_id: String,
+    /// The row it's on, by the bot's name for it.
+    pub row: Option<String>,
 }
 
 /// How an interaction is going.
@@ -347,29 +354,19 @@ impl ClientHandle {
         Ok(self.shared.api.widgets(channel).await?)
     }
 
-    /// Press button `custom_id` (shown as `label`) in `widget`, shown in `channel`. Its
-    /// state shows under [`InteractionTarget::WidgetButton`].
-    pub async fn press_widget(
-        &self,
-        channel: ChannelId,
-        widget: &WidgetDto,
-        custom_id: &str,
-        label: &str,
-    ) -> Result<()> {
+    /// Press `button` (shown as `label`), which `bot` answers. Its state shows under
+    /// [`InteractionTarget::WidgetButton`].
+    pub async fn press_widget(&self, button: WidgetButton, bot: &str, label: &str) -> Result<()> {
         let req = InteractRequest::WidgetButton {
-            installation_id: widget.installation_id,
-            widget_id: widget.widget_id.clone(),
-            custom_id: custom_id.to_owned(),
-            row: None,
+            installation_id: button.installation,
+            widget_id: button.widget.clone(),
+            custom_id: button.custom_id.clone(),
+            row: button.row.clone(),
         };
+        let channel = button.channel;
         let what = Use {
-            target: InteractionTarget::WidgetButton {
-                channel,
-                installation: widget.installation_id,
-                widget: widget.widget_id.clone(),
-                custom_id: custom_id.to_owned(),
-            },
-            bot: widget.bot.display_name.clone(),
+            target: InteractionTarget::WidgetButton(button),
+            bot: bot.to_owned(),
             cause: format!("You pressed {label}"),
         };
         self.interact(channel, what, req).await
