@@ -4,14 +4,14 @@
 //! the action needs words.
 
 use gpui::{
-    BoxShadow, Div, ElementId, Hsla, InteractiveElement as _, ParentElement as _, SharedString,
+    Div, ElementId, FontWeight, Hsla, InteractiveElement as _, ParentElement as _, SharedString,
     Stateful, StatefulInteractiveElement as _, Styled as _, Toggled, div,
     prelude::FluentBuilder as _, px,
 };
 
 use crate::icons::{Icon, icon};
-use crate::theme::{Theme, ThemeColors};
-use crate::ui::focus::reachable;
+use crate::theme::Theme;
+use crate::ui::focus::{reachable, ring_around};
 use crate::ui::look::Look;
 use crate::ui::tooltip::Tooltip;
 
@@ -30,6 +30,8 @@ pub struct IconButton {
     hint: Option<SharedString>,
     look: Option<Look>,
     ring_outside: bool,
+    not_yet: bool,
+    words: Option<SharedString>,
     tint: Option<Hsla>,
 }
 
@@ -45,6 +47,8 @@ impl IconButton {
             hint: None,
             look: None,
             ring_outside: false,
+            not_yet: false,
+            words: None,
             tint: None,
         }
     }
@@ -83,6 +87,19 @@ impl IconButton {
         self
     }
 
+    /// It can't be used yet, and its hint says why: dimmed, in the place it will have. The
+    /// keys still get to it, so the reason can be read. Its press is the owner's to ignore.
+    pub fn not_yet(mut self) -> Self {
+        self.not_yet = true;
+        self
+    }
+
+    /// Words beside the icon, where there's room for them. They don't name it.
+    pub fn words(mut self, words: impl Into<SharedString>) -> Self {
+        self.words = Some(words.into());
+        self
+    }
+
     /// Its icon in `color` instead of the quiet one, pointed at or not: for what ends
     /// something.
     pub fn tint(mut self, color: Hsla) -> Self {
@@ -96,6 +113,7 @@ impl IconButton {
         let paint = look.paint(&c);
         let ink = self.tint.unwrap_or(paint.ink);
         let pointed_at = self.tint.unwrap_or(match look {
+            _ if self.not_yet => ink,
             Look::Rest if self.danger => c.danger,
             Look::Rest => c.text,
             _ => paint.ink,
@@ -114,7 +132,11 @@ impl IconButton {
                 d.aria_toggled(if on { Toggled::True } else { Toggled::False })
             })
             .map(reachable)
-            .size(px(t.layout.icon_button))
+            .h(px(t.layout.icon_button))
+            .map(|d| match &self.words {
+                Some(_) => d.gap(px(6.0)).pl(px(7.0)).pr(px(9.0)),
+                None => d.w(px(t.layout.icon_button)),
+            })
             .flex_none()
             .flex()
             .items_center()
@@ -124,36 +146,38 @@ impl IconButton {
             .border_color(paint.edge.unwrap_or(gpui::transparent_black()))
             .group(GROUP)
             .when_some(paint.fill, |d, fill| d.bg(fill))
-            .hover(|s| match look {
-                Look::Rest | Look::OnItsWay { .. } => s.bg(c.hover),
-                Look::Sending => s.opacity(0.9),
-                Look::CutOff => s.border_color(c.danger),
-                Look::Open => s,
+            .map(|d| match self.not_yet {
+                // As in a menu: GPUI has no disabled state, AccessKit's says it.
+                true => d
+                    .opacity(0.5)
+                    .cursor_default()
+                    .a11y_synthetic_children(|b| b.parent_node().set_disabled()),
+                false => d
+                    .hover(|s| match look {
+                        Look::Rest | Look::OnItsWay { .. } => s.bg(c.hover),
+                        Look::Sending => s.opacity(0.9),
+                        Look::CutOff => s.border_color(c.danger),
+                        Look::Open => s,
+                    })
+                    .cursor_pointer(),
             })
             .focus_visible(|s| match ring_outside {
-                true => s.shadow(ring(&c)),
+                true => s.shadow(ring_around(&c)),
                 false => s.border_color(c.focus_ring),
             })
-            .cursor_pointer()
             .tooltip(tooltip)
             .child(
                 icon(self.glyph, t.layout.icon, ink)
                     .group_hover(GROUP, move |s| s.text_color(pointed_at)),
             )
+            .children(self.words.map(|words| {
+                div()
+                    .text_size(px(t.size.small))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(ink)
+                    .child(words)
+            }))
     }
-}
-
-/// A ring 2 px wide with a gap of 2 px, around what has it. Shadows without blur, drawn
-/// one over the other and under the button itself, so nothing moves when it comes.
-fn ring(c: &ThemeColors) -> Vec<BoxShadow> {
-    let around = |color, spread| BoxShadow {
-        color,
-        offset: gpui::point(px(0.0), px(0.0)),
-        blur_radius: px(0.0),
-        spread_radius: px(spread),
-        inset: false,
-    };
-    vec![around(c.focus_ring, 4.0), around(c.panel, 2.0)]
 }
 
 /// A quiet icon button named `label`.

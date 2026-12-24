@@ -273,6 +273,8 @@ pub struct Shell {
     /// The conversation whose call stage you folded down to a strip of faces: only that
     /// one, so another call (or this one, once you've moved on) starts unfolded.
     pub(crate) stage_folded: Option<ChannelId>,
+    /// The keys on your call's bar, and its More.
+    pub(crate) call_bar: crate::call_controls::CallBar,
     /// The call stage's height once you've dragged its edge (`None`: a share of the
     /// window).
     pub(crate) stage_height: Option<f32>,
@@ -664,6 +666,7 @@ impl Shell {
             add_friend_sending: None,
             requests_waiting: 0,
             stage_folded: None,
+            call_bar: crate::call_controls::CallBar::new(cx),
             stage_height: None,
             ring_clock: Default::default(),
             ring_cards: Vec::new(),

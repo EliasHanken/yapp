@@ -11,12 +11,16 @@ use yapp_domain::{ChannelMedium, ChannelUse, Role};
 use yapp_protocol::http::VoiceStateDto;
 use yapp_protocol::voice_host::HeldBackBy;
 
+use super::{Gaps, gaps};
 use crate::a11y_tree::{A11yTree, tree};
+use crate::call_bar::Room;
 use crate::camera::CameraAction;
 use crate::camera_view::shell_tests::OneCamera;
 use crate::icons::Icon;
 use crate::palette::Here;
+use crate::shell::ModalKind;
 use crate::shell_fixture::{Opened, not_for_you, open, workspace};
+use crate::ui::focus::RING_AROUND;
 
 /// You alone in the open lounge's call, your camera being `camera`.
 fn in_call(cx: &mut TestAppContext, camera: YourCamera) -> Opened<'_> {
@@ -135,7 +139,8 @@ fn microphone_says(o: &mut Opened<'_>) -> String {
 }
 
 /// What takes your microphone away in a call, and what gives it back.
-const GONE: [(CallState, MicrophoneState); 5] = [
+const GONE: [(CallState, MicrophoneState); 6] = [
+    (CallState::Reconnecting, MicrophoneState::InTheCall),
     (CallState::Connected, MicrophoneState::GettingBack),
     (CallState::Connected, MicrophoneState::Lost),
     (CallState::Connected, MicrophoneState::NotAllowed),
@@ -302,7 +307,8 @@ fn a_shared_terminal_keeps_its_button_and_a_press_stops_it(cx: &mut TestAppConte
         answers
     });
     assert_eq!(on(&tree(o.cx), BAR, "Share a terminal"), Some(true));
-    o.tab_to("Share a terminal");
+    to_the_bar(&mut o);
+    o.cx.simulate_keystrokes("home");
     o.press("enter");
     assert_eq!(answers.next_answer(), Some(false));
 }
@@ -319,4 +325,198 @@ fn your_own_tile_is_marked_while_your_microphone_is_gone(cx: &mut TestAppContext
     };
     assert_eq!(mark(MicrophoneState::InTheCall), None);
     assert_eq!(mark(MicrophoneState::Lost), Some(Icon::Muted));
+}
+
+/// What the keys are on.
+fn focused(o: &mut Opened<'_>) -> String {
+    let tree = tree(o.cx);
+    let mut on = (tree.nodes.iter()).filter(|n| Some(&n.key) == tree.focus.as_ref());
+    on.next().and_then(|n| n.label.clone()).unwrap_or_default()
+}
+
+/// The keys on the bar's button that Tab goes to.
+fn to_the_bar(o: &mut Opened<'_>) {
+    o.tab_to("Leave");
+    o.cx.simulate_keystrokes("shift-tab");
+}
+
+#[cfg(unix)]
+fn terminal_is(o: &mut Opened<'_>, state: YourTerminal) {
+    o.shell(|s, _, cx| {
+        s.client.pretend_your_terminal(state);
+        s.on_event(Some(yapp_client_core::ClientEvent::TerminalChanged), cx);
+        cx.notify();
+    });
+}
+
+#[cfg(unix)]
+#[gpui::test]
+fn the_bar_is_one_tab_stop_with_the_arrows_in_it(cx: &mut TestAppContext) {
+    let mut o = in_call(cx, YourCamera::On);
+    terminal_is(&mut o, YourTerminal::On { watchers: vec![] });
+    to_the_bar(&mut o);
+    // Where Tab goes first, though a terminal stands before it.
+    assert_eq!(focused(&mut o), "Mute");
+    for (key, on) in [
+        ("right", "Deafen"),
+        ("right", "Camera"),
+        ("home", "Share a terminal"),
+        ("left", "Share a terminal"),
+        ("end", "Camera"),
+    ] {
+        o.cx.simulate_keystrokes(key);
+        assert_eq!(focused(&mut o), on, "{key}");
+    }
+    // No arrow gets to Leave; Tab does, then to fold.
+    o.cx.simulate_keystrokes("right");
+    assert_eq!(focused(&mut o), "Camera");
+    o.cx.simulate_keystrokes("tab");
+    assert_eq!(focused(&mut o), "Leave");
+    o.cx.simulate_keystrokes("right");
+    assert_eq!(focused(&mut o), "Leave", "the arrows are the bar's");
+    o.cx.simulate_keystrokes("tab");
+    assert_eq!(focused(&mut o), "Fold the call away");
+    o.cx.simulate_keystrokes("shift-tab shift-tab");
+    assert_eq!(focused(&mut o), "Camera", "back where they were");
+}
+
+#[cfg(unix)]
+#[gpui::test]
+fn a_terminal_that_starts_moves_nothing_and_stopping_it_lands_in_the_bar(cx: &mut TestAppContext) {
+    let mut o = in_call(cx, YourCamera::On);
+    for width in [1400.0, 900.0, 700.0, crate::NARROWEST_WINDOW] {
+        o.cx.simulate_resize(size(px(width), px(800.0)));
+        terminal_is(&mut o, YourTerminal::Off);
+        let before = o.cx.debug_bounds("call-dock").expect("the dock");
+        terminal_is(&mut o, YourTerminal::On { watchers: vec![] });
+        let terminal = o.cx.debug_bounds("stage-terminal").expect("comes out");
+        let after = o.cx.debug_bounds("call-dock").expect("the dock");
+        // Its tile makes the stage over the bar higher; to the side nothing moves.
+        assert_eq!(before.left(), after.left(), "at {width}");
+        assert_eq!(before.size, after.size, "at {width}");
+        assert!(terminal.right() <= after.left(), "at {width}");
+    }
+    to_the_bar(&mut o);
+    o.cx.simulate_keystrokes("home");
+    assert_eq!(focused(&mut o), "Share a terminal");
+    terminal_is(&mut o, YourTerminal::Off);
+    let on = focused(&mut o);
+    assert!(["More", "Mute"].contains(&on.as_str()), "on {on:?}");
+}
+
+#[test]
+fn the_ring_round_a_button_never_lies_over_the_next_one() {
+    for room in [Room::Words, Room::Icons, Room::Narrow] {
+        let Gaps { parts, close, .. } = gaps(room);
+        assert!(parts >= RING_AROUND && close >= RING_AROUND, "{room:?}");
+    }
+}
+
+/// While you join, nothing was lost yet: what you choose goes with the join.
+#[gpui::test]
+fn unmuting_while_you_join_still_counts(cx: &mut TestAppContext) {
+    let joining = (CallState::Connecting, MicrophoneState::InTheCall);
+    let (_, asked) = pressed_while_gone(cx, joining, (true, false));
+    assert_eq!(asked, Some(VoiceChoice::default()));
+}
+
+#[cfg(unix)]
+#[gpui::test]
+fn everything_at_once_fits_the_narrowest_window_and_folding_waits_in_more(cx: &mut TestAppContext) {
+    let mut o = in_call(cx, YourCamera::On);
+    o.cx.simulate_resize(size(px(crate::NARROWEST_WINDOW), px(600.0)));
+    seated(&mut o, false, false);
+    terminal_is(&mut o, YourTerminal::On { watchers: vec![] });
+    let tree_now = tree(o.cx);
+    assert_eq!(
+        on(&tree_now, BAR, "Deafen"),
+        None,
+        "at rest it waits in More"
+    );
+    seated(&mut o, false, true);
+    assert_eq!(on(&tree(o.cx), BAR, "Deafen"), Some(true), "never hidden");
+    let bar = o.cx.debug_bounds("call-controls").expect("the bar");
+    for what in ["stage-terminal", "call-dock", "stage-leave", "stage-more"] {
+        let is =
+            o.cx.debug_bounds(what)
+                .unwrap_or_else(|| panic!("no {what}"));
+        assert!(
+            is.left() >= bar.left() && is.right() <= bar.right(),
+            "{what}: {is:?} in {bar:?}"
+        );
+    }
+    to_the_bar(&mut o);
+    o.cx.simulate_keystrokes("end");
+    assert_eq!(focused(&mut o), "More");
+    o.press("enter");
+    assert!(tree(o.cx).has("MenuItem", "Fold the call away"));
+    o.cx.simulate_keystrokes("escape");
+    assert!(!tree(o.cx).has("Menu", "More"));
+    assert_eq!(focused(&mut o), "More", "back on the button");
+}
+
+#[gpui::test]
+fn folded_the_bar_stays_beside_the_faces(cx: &mut TestAppContext) {
+    let mut o = in_call(cx, YourCamera::Off);
+    o.tab_to("Fold the call away");
+    o.press("enter");
+    assert_eq!(focused(&mut o), "Show the call", "the keys stay on it");
+    let tree_now = tree(o.cx);
+    assert_eq!(on(&tree_now, BAR, "Mute"), Some(false));
+    let (bar, fold) = (
+        o.cx.debug_bounds("call-controls").expect("the bar"),
+        o.cx.debug_bounds("stage-fold").expect("fold"),
+    );
+    assert_eq!(fold.right(), bar.right());
+    o.press("enter");
+    assert_eq!(focused(&mut o), "Fold the call away");
+}
+
+#[gpui::test]
+fn the_row_stands_still_as_the_call_connects(cx: &mut TestAppContext) {
+    let mut o = in_call(cx, YourCamera::Off);
+    let _call = o.shell(|s, _, cx| {
+        cx.notify();
+        let engine = Arc::new(OneCamera::that_shares());
+        s.client.pretend_engine(engine)
+    });
+    let mut in_state = |state: CallState| {
+        o.shell(|s, _, cx| {
+            s.client.pretend_call_state(state);
+            cx.notify();
+        });
+        ["call-dock", "stage-leave", "voice-bar-buttons"].map(|part| o.cx.debug_bounds(part))
+    };
+    let connected = in_state(CallState::Connected);
+    assert!(connected.iter().all(Option::is_some));
+    for state in [CallState::Connecting, CallState::Reconnecting] {
+        assert_eq!(in_state(state), connected, "{state:?}");
+    }
+}
+
+#[gpui::test]
+fn a_share_before_the_call_is_connected_says_why_not_and_opens_nothing(cx: &mut TestAppContext) {
+    let mut o = in_call(cx, YourCamera::Off);
+    let _call = o.shell(|s, _, cx| {
+        cx.notify();
+        s.client.pretend_call_state(CallState::Connecting);
+        let engine = Arc::new(OneCamera::that_shares());
+        s.client.pretend_engine(engine)
+    });
+    to_the_bar(&mut o);
+    o.cx.simulate_keystrokes("end");
+    assert_eq!(focused(&mut o), "Share your screen", "the keys get to it");
+    let tree_now = tree(o.cx);
+    let why = "You can share your screen once the call is connected";
+    let mut buttons = tree_now.with_role("Button").into_iter();
+    assert!(buttons.any(|b| b.description.as_deref() == Some(why)));
+    o.press("enter");
+    assert!(!o.shell(|s, _, _| s.modal_is(ModalKind::SharePicker)));
+    o.shell(|s, _, cx| {
+        s.client.pretend_call_state(CallState::Connected);
+        cx.notify();
+    });
+    assert_eq!(focused(&mut o), "Share your screen", "and stay on it");
+    o.press("enter");
+    assert!(o.shell(|s, _, _| s.modal_is(ModalKind::SharePicker)));
 }
