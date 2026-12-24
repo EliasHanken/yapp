@@ -254,23 +254,35 @@ pub(crate) mod witness {
     }
 
     /// `track` goes and comes back without a word of it: its sound comes, and nobody is told.
-    /// Going and coming are told to the media server apart: at times the second gets there
-    /// first, and nothing comes. That's another matter, so then it's done over.
+    /// That happens if the media server hears of both at once; 5 ms apart, and we're told. So
+    /// here it never hears that the track was given back, which comes to the same: the sound
+    /// goes on, and to the SDK it's gone.
     pub(crate) async fn comes_without_a_word(track: &RemoteTrackPublication) {
-        for _ in 0..10 {
-            track.set_subscribed(false);
-            track.set_subscribed(true);
-            // What came before goes on for a moment, and that comes to nobody too.
-            tokio::time::sleep(LOOK).await;
-            let before = OnlyProcessed::silenced();
-            tokio::time::sleep(LOOK / 5).await;
-            if !track.is_subscribed() && OnlyProcessed::silenced() > before {
-                return;
+        give_back_unsaid(track);
+        track.set_subscribed(true);
+        let before = OnlyProcessed::silenced();
+        let goes_on = async {
+            while OnlyProcessed::silenced() < before + GOES_ON {
+                tokio::time::sleep(Duration::from_millis(10)).await;
             }
-            track.set_subscribed(true);
-            tokio::time::sleep(LOOK).await;
+        };
+        let in_time = tokio::time::timeout(Duration::from_secs(20), goes_on).await;
+        in_time.expect("it never came without a word");
+    }
+
+    /// Frames of 10 ms: more than still come of a track the server has stopped sending.
+    const GOES_ON: u64 = 50;
+
+    /// The SDK tells the server in a task of its own. This one's runtime never runs.
+    fn give_back_unsaid(track: &RemoteTrackPublication) {
+        let never_runs = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap();
+        {
+            let _within = never_runs.enter();
+            track.set_subscribed(false);
         }
-        panic!("it never came without a word");
+        never_runs.shutdown_background();
     }
 
     pub(crate) fn loudest(samples: &[i16]) -> u16 {
