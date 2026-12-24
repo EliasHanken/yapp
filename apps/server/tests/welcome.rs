@@ -652,7 +652,7 @@ async fn a_suggested_channel_says_what_to_do_and_is_ticked_for_you_alone(pool: P
     assert_eq!(first(&bob).await.to_do, "Say hello");
     assert!(!first(&bob).await.done);
     let said = c.say(&bob, general, "hello").await;
-    assert_eq!(said.status(), StatusCode::OK);
+    assert_eq!(said.status(), StatusCode::CREATED);
     assert!(first(&bob).await.done);
     assert!(!first(&alice).await.done, "nobody else's tick shows");
 
