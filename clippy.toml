@@ -1,3 +1,8 @@
 allow-unwrap-in-tests = true
 allow-expect-in-tests = true
 allow-dbg-in-tests = true
+# One place asks for files, so a dev build can answer for the system (dev_files.rs).
+disallowed-methods = [
+    { path = "gpui::App::prompt_for_paths", reason = "use file_dialog::one or several" },
+    { path = "gpui::App::prompt_for_new_path", reason = "use file_dialog::save_as" },
+]

@@ -6,8 +6,8 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use gpui::{
-    App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable, PathPromptOptions,
-    Pixels, Point, SharedString, Subscription, Task, Window,
+    App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable, Pixels, Point,
+    SharedString, Subscription, Task, Window,
 };
 use yapp_client_core::ClientHandle;
 use yapp_domain::{MAX_SOUND_NAME_CHARS, ReactionEmoji, SoundName, WorkspaceId};
@@ -18,6 +18,7 @@ use super::hearing::{Hear, Hearing, Hears};
 use super::part::{BARS, Part};
 use crate::emoji_picker::{EmojiEvent, EmojiPicker, Kind, Offer};
 use crate::errors;
+use crate::file_dialog;
 use crate::popover::PopoverToggle;
 use crate::shell::input_colors;
 use crate::text_input::{Changed, Submit, TextInput};
@@ -224,16 +225,9 @@ impl SoundForm {
     // ---- the file ----------------------------------------------------------------------
 
     pub(super) fn choose_file(&mut self, cx: &mut Context<Self>) {
-        let picked = cx.prompt_for_paths(PathPromptOptions {
-            files: true,
-            directories: false,
-            multiple: false,
-            prompt: Some("Choose".into()),
-        });
+        let picked = file_dialog::one("Choose", cx);
         self._choosing = Some(cx.spawn(async move |this, cx| {
-            if let Ok(Ok(Some(paths))) = picked.await
-                && let Some(path) = paths.into_iter().next()
-            {
+            if let Some(path) = picked.await {
                 let _ = this.update(cx, |this, cx| this.take_file(path, cx));
             }
         }));

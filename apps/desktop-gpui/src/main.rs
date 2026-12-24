@@ -64,6 +64,8 @@ mod details;
 #[cfg(debug_assertions)]
 mod dev_camera;
 #[cfg(debug_assertions)]
+mod dev_files;
+#[cfg(debug_assertions)]
 mod dev_screen;
 #[cfg(debug_assertions)]
 mod dev_update;
@@ -77,6 +79,7 @@ mod effects_picker;
 mod emoji_picker;
 mod errors;
 mod escape;
+mod file_dialog;
 mod files_said;
 mod first_moves;
 mod flags;
