@@ -347,7 +347,7 @@ impl Render for NewItemDialog {
             .child(in_view(
                 "new-item-top",
                 form::dialog_header(
-                    title,
+                    title.clone(),
                     Some(subtitle.into()),
                     icon_button("new-item-close", Icon::Close, "Close (Esc)", &t)
                         .on_click(cx.listener(|_, _, _, cx| cx.emit(NewItemEvent::Dismiss))),
@@ -505,7 +505,7 @@ impl Render for NewItemDialog {
             .child(in_view("new-item-buttons", buttons));
         form::trap_focus(div().id("new-item"), &self.focus)
             .role(Role::Dialog)
-            .aria_label(title.clone())
+            .aria_label(title)
             .w(px(400.0))
             .max_h(over_buttons::room(window))
             .p(Theme::space(5))
@@ -619,7 +619,7 @@ mod tests {
     /// In a low window each stop of Tab is scrolled to, and none is behind the buttons.
     #[gpui::test]
     fn the_keys_stay_in_sight_in_a_low_window(cx: &mut TestAppContext) {
-        let mut o = in_a_window(cx, crate::NARROWEST_WINDOW, 400.0);
+        let o = in_a_window(cx, crate::NARROWEST_WINDOW, 400.0);
         let mut names = Vec::new();
         for _ in 0..20 {
             o.cx.simulate_keystrokes("tab");

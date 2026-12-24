@@ -15,7 +15,7 @@ use crate::ui::in_view::follow;
 const EDGE: f32 = 20.0;
 
 /// The room around a dialog's content, which `parts` scroll through at its top and sides.
-const AROUND: f32 = 5.0;
+const AROUND: u8 = 5;
 
 /// The most height a dialog has in `window`, for its `max_h`.
 pub(crate) fn room(window: &Window) -> Pixels {
