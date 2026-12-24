@@ -189,6 +189,10 @@ fn back_from_the_browser_the_new_one_gets_a_name(cx: &mut TestAppContext) {
     let said = p.notice().unwrap().unwrap();
     assert!(said.contains("make new ones below"), "{said}");
     assert!(!added_note(false).contains("recovery"));
+    for codes_needed in [true, false] {
+        let next_time = "Next time you can sign in with it, without your password or a code.";
+        assert!(added_note(codes_needed).contains(next_time));
+    }
     assert!(
         p.buttons()
             .ends_with(&["Save".into(), "Not now".into(), "Remove it".into()])
@@ -355,7 +359,7 @@ fn a_password_change_waits_until_its_known_whether_there_are_any(cx: &mut TestAp
 fn a_step_opens_with_all_of_it_in_view(cx: &mut TestAppContext) {
     let mut p = page(cx, vec![passkey("Desk"), passkey("Blue key")]);
     p.cx.simulate_resize(gpui::size(gpui::px(1200.0), gpui::px(600.0)));
-    let scroll = (p.cx).update(|_, cx| p.panel.read(cx).page_scroll.clone());
+    let scroll = (p.cx).update(|_, cx| p.panel.read(cx).frame.scroll.clone());
     let blue = p.on(|p, _, _| p.list.loaded().unwrap()[1].id);
     for step in [Step::Password, Step::Remove(blue)] {
         p.on(|_, _, _| scroll.set_offset(Default::default()));

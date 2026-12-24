@@ -23,6 +23,7 @@ yapp-app-manifest = { path = "../../crates/app-manifest" }
 yapp-official-bots = { path = "../../crates/official-bots" }
 # Reads the recording in a voice message; no codec.
 yapp-ogg-opus = { path = "../../crates/ogg-opus" }
+yapp-picture-notes = { path = "../../crates/picture-notes" }
 anyhow = "1"
 argon2 = "0.6"
 base64 = "0.23"
@@ -117,6 +118,7 @@ name = "webhooks"
 path = "tests/webhooks.rs"
 
 [dev-dependencies]
+yapp-picture-notes = { path = "../../crates/picture-notes", features = ["samples"] }
 futures-util = "0.3"
 proptest = "1"
 tempfile = "3"

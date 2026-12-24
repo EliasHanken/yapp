@@ -224,7 +224,7 @@ async fn a_threads_images_are_its_own() {
 }
 
 #[tokio::test]
-async fn a_stretch_held_ends_before_the_first_message_that_isnt() {
+async fn a_stretch_held_ends_at_the_first_message_that_isnt() {
     let (_dir, cache, ch) = cache().await;
     let root = message(ch, 1, vec![]);
     let replies = [1, 2, 5].map(|n| MessageDto {
@@ -243,11 +243,16 @@ async fn a_stretch_held_ends_before_the_first_message_that_isnt() {
         channel: ch,
         root: root.id,
     };
-    let end = |timeline, from| cache.stretch_end(timeline, seq(from)).unwrap();
+    let edge = |timeline, toward, from| cache.stretch_edge(timeline, toward, seq(from)).unwrap();
+    let end = |timeline, from| edge(timeline, Toward::Newer, from);
+    let start = |timeline, from| edge(timeline, Toward::Older, from);
     let channel = Timeline::Channel(ch);
     assert_eq!(end(channel, 1), Some(seq(3)), "a deleted one is held");
     assert_eq!(end(channel, 7), Some(seq(8)));
     assert_eq!(end(thread, 1), Some(seq(2)));
+    assert_eq!(start(channel, 8), Some(seq(7)));
+    assert_eq!(start(channel, 3), Some(seq(1)));
+    assert_eq!(start(thread, 5), Some(seq(5)));
 }
 
 async fn online(c: &ClientHandle) {
@@ -349,17 +354,21 @@ async fn looking_back_stops_after_the_pages_asked_for_and_goes_on_from_there(poo
     assert_eq!(names(&found.rows), ["cat.png"]);
 }
 
-/// Bob, holding the newest page of `#general` and its first message, not those between.
-async fn bob_with_newest_and_first(env: &Env, alice: &ClientHandle) -> ClientHandle {
+/// Bob, holding the newest page of `#general` and, of those before, only `places`.
+async fn bob_with_newest_and(env: &Env, alice: &ClientHandle, places: &[i64]) -> ClientHandle {
     let ch = env.s.a_general;
-    let first = {
-        let view = alice.open_channel(ch).unwrap();
-        view.rows(0..1).unwrap().remove(0)
-    };
+    let view = alice.open_channel(ch).unwrap();
+    let theirs = view.rows(0..view.len()).unwrap();
+    let old = theirs.iter().filter_map(|row| {
+        let place = row.seq?.get();
+        let mut old = message(ch, place, row.attachments.clone());
+        old.id = row.id?;
+        places.contains(&place).then_some(old)
+    });
+    let old: Vec<_> = old.collect();
+    assert_eq!(old.len(), places.len());
     let bob = bob_with_newest(env).await;
-    let mut old = message(ch, first.seq.unwrap().get(), first.attachments.clone());
-    old.id = first.id.unwrap();
-    (bob.cache_for_tests().apply_messages(vec![old]).await).unwrap();
+    (bob.cache_for_tests().apply_messages(old).await).unwrap();
     bob
 }
 
@@ -373,7 +382,7 @@ async fn an_image_across_a_gap_waits_for_those_in_the_gap(pool: PgPool) {
     send_image(&env, &alice, "first.png").await;
     send_image(&env, &alice, "in the gap.png").await;
     chatter(&env, 150).await;
-    let bob = bob_with_newest_and_first(&env, &alice).await;
+    let bob = bob_with_newest_and(&env, &alice, &[1]).await;
 
     let held = older(&env, &bob, seq(152), 0).await;
     assert!(held.rows.is_empty() && !held.end);
@@ -391,7 +400,7 @@ async fn going_newer_across_a_gap_stops_at_the_images_in_it(pool: PgPool) {
     send_image(&env, &alice, "in the gap.png").await;
     chatter(&env, 250).await;
     send_image(&env, &alice, "last.png").await;
-    let bob = bob_with_newest_and_first(&env, &alice).await;
+    let bob = bob_with_newest_and(&env, &alice, &[1]).await;
     let here = Timeline::Channel(env.s.a_general);
     let newer = async |from, pages| {
         let looked = bob.more_images(here, Toward::Newer, Some(seq(from)), pages, |_| true);
@@ -407,6 +416,35 @@ async fn going_newer_across_a_gap_stops_at_the_images_in_it(pool: PgPool) {
     let found = newer(2, 5).await;
     assert_eq!(names(&found.rows), ["last.png"]);
     assert!(found.end);
+}
+
+/// Older again from below a gap: the history before that message, not before the newest.
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn going_older_from_below_a_gap_looks_there(pool: PgPool) {
+    let env = Env::new(pool).await;
+    let alice = env.client("alice").await;
+    online(&alice).await;
+    send_image(&env, &alice, "first.png").await;
+    send_image(&env, &alice, "second.png").await;
+    chatter(&env, 150).await;
+    send_image(&env, &alice, "below the gap.png").await;
+    chatter(&env, 150).await;
+    let bob = bob_with_newest_and(&env, &alice, &[1, 153]).await;
+    let newest = start(&env, &bob);
+
+    let held = older(&env, &bob, seq(153), 0).await;
+    assert!(held.rows.is_empty(), "not the one across the next gap");
+    assert!(!held.end);
+    let some = older(&env, &bob, seq(153), 1).await;
+    assert!(some.rows.is_empty() && !some.end, "a page of chatter");
+    let here = Timeline::Channel(env.s.a_general);
+    let cache = bob.cache_for_tests();
+    let edge = cache.stretch_edge(here, Toward::Older, seq(153)).unwrap();
+    assert_eq!(edge, Some(seq(53)), "the page before it");
+    assert_eq!(start(&env, &bob), newest, "nothing before the newest");
+    let found = older(&env, &bob, seq(153), 5).await;
+    assert_eq!(names(&found.rows), ["first.png", "second.png"]);
+    assert!(found.end, "the channel's start");
 }
 
 #[sqlx::test(migrations = "../../apps/server/migrations")]

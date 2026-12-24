@@ -8,7 +8,7 @@ use std::sync::Arc;
 
 use sqlx::PgPool;
 use support::{Env, PW};
-use yapp_client_core::{ClientConfig, ClientHandle, TokenStore};
+use yapp_client_core::{ClientConfig, ClientError, ClientHandle, TokenStore};
 
 fn files_under(dir: &std::path::Path) -> Vec<String> {
     let mut out = Vec::new();
@@ -62,6 +62,89 @@ async fn a_credential_store_session_is_saved_restored_and_removed_without_a_file
             .is_none(),
         "logout removed the stored session"
     );
+}
+
+/// A sign-in nobody waited for leaves nothing, and takes nothing of the one after it.
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn an_undone_sign_in_takes_only_its_own(pool: PgPool) {
+    let env = Env::new(pool).await;
+    let config = || env.config(env.origin(), "tb");
+    let sign_in = || alice_at(config());
+    let restored = || async { ClientHandle::restore(config()).await.unwrap() };
+
+    sign_in().await.undo_sign_in().await.unwrap();
+    assert!(restored().await.is_none());
+    assert!(!ClientHandle::keeps_messages(&config()).unwrap());
+
+    let first = sign_in().await;
+    sign_in().await.shutdown().await;
+    first.undo_sign_in().await.unwrap();
+    let second = restored().await.expect("the later one's session is kept");
+    assert_eq!(second.sessions().await.unwrap().len(), 1, "it still works");
+    let refused = ClientHandle::delete_kept(&config());
+    assert!(matches!(refused, Err(ClientError::OpenThere)), "it's open");
+    second.shutdown().await;
+    ClientHandle::delete_kept(&config()).unwrap();
+    assert!(restored().await.is_none());
+}
+
+/// The session ran out, and what was kept with it waits for the next one.
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn an_undone_sign_in_keeps_what_was_here_before(pool: PgPool) {
+    let env = Env::new(pool).await;
+    let config = || env.config(env.origin(), "tb");
+    let before = alice_at(config()).await;
+    before.mark_recovery_codes_asked().await.unwrap();
+    before.shutdown().await;
+    std::fs::remove_file(session_file(&config())).unwrap();
+
+    let undone = alice_at(config()).await;
+    undone.undo_sign_in().await.unwrap();
+    assert!(!session_file(&config()).exists());
+    assert!(ClientHandle::keeps_messages(&config()).unwrap());
+    let next = alice_at(config()).await;
+    assert!(next.recovery_codes_asked(), "the same cache");
+    next.shutdown().await;
+}
+
+/// Another client has opened the server, and hasn't saved its session yet.
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn an_undone_sign_in_leaves_all_to_a_client_thats_open(pool: PgPool) {
+    let env = Env::new(pool).await;
+    let config = || env.config(env.origin(), "tb");
+    let first = alice_at(config()).await;
+    let its = std::fs::read(session_file(&config())).unwrap();
+    let opening = alice_at(config()).await;
+    std::fs::write(session_file(&config()), its).unwrap();
+
+    first.undo_sign_in().await.unwrap();
+    assert!(session_file(&config()).exists());
+    assert!(ClientHandle::keeps_messages(&config()).unwrap());
+    opening.shutdown().await;
+}
+
+/// Where a lock can't be had, signing in goes on; deleting doesn't.
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn a_client_opens_where_there_can_be_no_lock(pool: PgPool) {
+    let env = Env::new(pool).await;
+    let config = || env.config(env.origin(), "tb");
+    // Something else has its name.
+    let lock = session_file(&config()).with_file_name("client.lock");
+    std::fs::create_dir_all(lock).unwrap();
+    alice_at(config()).await.shutdown().await;
+    ClientHandle::delete_kept(&config()).unwrap_err();
+    assert!(session_file(&config()).exists());
+}
+
+async fn alice_at(config: ClientConfig) -> ClientHandle {
+    ClientHandle::login(config, "alice", PW, None)
+        .await
+        .unwrap()
+}
+
+fn session_file(config: &ClientConfig) -> std::path::PathBuf {
+    let folder = yapp_client_core::paths::instance_dir(&config.data_dir, &config.server_origin);
+    folder.join("session.token")
 }
 
 #[sqlx::test(migrations = "../../apps/server/migrations")]

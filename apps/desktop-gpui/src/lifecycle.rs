@@ -66,6 +66,17 @@ pub fn bring_back(cx: &mut App) {
     cx.activate(true);
 }
 
+/// Have the system point at the app without bringing it forward: its taskbar button
+/// flashes, its Dock icon bounces once. Nothing on Wayland, where GPUI has no way to.
+pub(crate) fn ask_for_attention(cx: &mut App) {
+    // Later, for a caller that has the window in hand.
+    cx.defer(|cx| {
+        if let Some(&MainWindow(main)) = cx.try_global::<MainWindow>() {
+            let _ = main.update(cx, |_, window, _| window.request_attention());
+        }
+    });
+}
+
 /// Where the window opens: centered on the display `YAPP_DISPLAY` names, else the main
 /// one.
 pub fn placement(size: Size<Pixels>, cx: &App) -> (Option<DisplayId>, Bounds<Pixels>) {

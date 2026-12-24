@@ -18,6 +18,7 @@ use gpui::{
 use yapp_client_core::{ClientError, ClientHandle};
 use yapp_protocol::invite::AppInvite;
 
+use super::server_field::INVITE_BRINGS_IT;
 use super::username::suggested;
 use super::{Mode, SignIn, address};
 use crate::errors;
@@ -104,9 +105,14 @@ impl SignIn {
     }
 
     /// Whether the server's field is shown in place of its line: asked for, or there's
-    /// no address to say.
+    /// no address to say. Not before there's a link either: that one brings it.
     pub(super) fn server_shown(&self, cx: &gpui::App) -> bool {
-        self.server_open || self.server_typed(cx).is_err()
+        self.server_open || (self.server_typed(cx).is_err() && !self.link_to_come(cx))
+    }
+
+    /// Neither a link yet nor a server, as at the very first start.
+    fn link_to_come(&self, cx: &gpui::App) -> bool {
+        [&self.server, &self.invite].map(|i| i.read(cx).text().trim().is_empty()) == [true, true]
     }
 
     /// Whether the username's field is shown in place of its line: asked for, or the
@@ -132,9 +138,7 @@ impl SignIn {
         let stale = match &self.joining {
             Joining::Link => false,
             Joining::Asking => {
-                // Its answer is dropped with the task.
-                self._task = None;
-                self.busy = false;
+                self.stop_asking();
                 true
             }
             Joining::Place(place) => place.invite != invite || place.server != server,
@@ -145,6 +149,20 @@ impl SignIn {
         cx.notify();
     }
 
+    /// Stop asking what the invite is for: the answer is dropped with the task.
+    pub(super) fn stop_asking(&mut self) {
+        if self.joining.is_asking() {
+            self.joining = Joining::Link;
+            self._task = None;
+            self.busy = false;
+        }
+    }
+
+    /// The link and the server, as typed: what a place is an answer about.
+    fn asked_about(&self, cx: &gpui::App) -> (String, String) {
+        (self.text(&self.invite, cx), self.text(&self.server, cx))
+    }
+
     /// The place is known (`name` is its workspace's): ask for a name and a password.
     pub(super) fn arrive(
         &mut self,
@@ -152,10 +170,11 @@ impl SignIn {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let (invite, server) = self.asked_about(cx);
         self.joining = Joining::Place(Place {
             name,
-            invite: self.text(&self.invite, cx),
-            server: self.text(&self.server, cx),
+            invite,
+            server,
         });
         self.server_open = false;
         self.username_open = false;
@@ -178,8 +197,8 @@ impl SignIn {
             Err(why) => return self.fail(why.to_string(), cx),
         };
         let host = host_of(&server);
-        let current = host_of(&self.config.server_origin);
-        let known = host == current;
+        let current = self.usual.as_ref().map(host_of);
+        let known = current.as_deref() == Some(host.as_str());
         let invite = AppInvite {
             origin: address(&server),
             host,
@@ -198,6 +217,7 @@ impl SignIn {
         let job = self
             .rt
             .spawn(async move { ClientHandle::preview_invite(config, &link.code).await });
+        let asked = self.asked_about(cx);
         self.joining = Joining::Asking;
         self.busy = true;
         self.error = None;
@@ -213,11 +233,14 @@ impl SignIn {
             let _ = this.update_in(cx, |this, window, cx| {
                 this.busy = false;
                 this.joining = Joining::Link;
+                if asked != this.asked_about(cx) {
+                    return cx.notify();
+                }
                 match answer {
                     Answer::Place(name) => this.arrive(name, window, cx),
                     Answer::Not(why) => this.fail(why, cx),
                     Answer::SignIn => {
-                        if let Some(fill) = form_fill(&invite, false, known, &current) {
+                        if let Some(fill) = form_fill(&invite, false, known, current.as_deref()) {
                             this.use_invite(&fill, window, cx)
                         }
                     }
@@ -229,8 +252,12 @@ impl SignIn {
     }
 
     /// "Change" beside the server: back to the link, with the address to edit. The place
-    /// was that server's answer, so it goes.
+    /// was that server's answer, so it goes, as does what's on its way there and the
+    /// password chosen for it, which isn't in view while another server is typed.
     fn change_server(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.give_up();
+        self.stop_asking();
+        self.forget_secrets(window, cx);
         self.joining = Joining::Link;
         self.server_open = true;
         self.error = None;
@@ -282,9 +309,11 @@ impl SignIn {
 
     /// The server: its field, or a line that says it.
     fn render_server(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+        if self.link_to_come(cx) && !self.server_open {
+            return said("join-server", INVITE_BRINGS_IT.into(), &self.theme).into_any_element();
+        }
         if self.server_shown(cx) {
-            let field = form::field("Server", &self.server, &self.theme, window, cx);
-            return field.into_any_element();
+            return self.render_server_field(window, cx);
         }
         self.render_server_line("Server: ", cx)
     }
@@ -354,10 +383,12 @@ impl SignIn {
     }
 }
 
-/// A quiet line that says `words`, read out as they change.
-fn said(id: &'static str, words: String, t: &Theme) -> gpui::Stateful<gpui::Div> {
+/// A quiet line that says `words`, read out as they change. All of them, on more lines if
+/// need be: an address says at its end whose it is.
+pub(super) fn said(id: &'static str, words: String, t: &Theme) -> gpui::Stateful<gpui::Div> {
     div()
         .id(id)
+        .debug_selector(|| id.to_owned())
         .role(Role::Status)
         .aria_label(words.clone())
         .flex()
@@ -365,7 +396,7 @@ fn said(id: &'static str, words: String, t: &Theme) -> gpui::Stateful<gpui::Div>
         .gap(Theme::space(2))
         .text_size(px(t.size.small))
         .text_color(t.colors.muted)
-        .child(div().min_w_0().truncate().child(words))
+        .child(div().min_w_0().child(words))
 }
 
 /// "Change" at the end of such a line, called `name`. Tab gets there after the fields

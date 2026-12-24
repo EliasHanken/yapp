@@ -175,7 +175,7 @@ impl Shell {
 
     /// An arrow button's press.
     fn arrow_pressed(&mut self, toward: Toward, window: &mut Window, cx: &mut Context<Self>) {
-        self.step_image(toward, window, cx);
+        self.step_image(toward, false, window, cx);
         self.keep_keys_from_arrow(toward, window, cx);
     }
 
@@ -199,8 +199,12 @@ impl Shell {
     fn image_viewer_key(&mut self, ev: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let centre = (0.0, 0.0);
         match ev.keystroke.key.as_str() {
-            key if keys::PICTURE_BEFORE.is(key) => self.step_image(Toward::Older, window, cx),
-            key if keys::PICTURE_AFTER.is(key) => self.step_image(Toward::Newer, window, cx),
+            key if keys::PICTURE_BEFORE.is(key) => {
+                self.step_image(Toward::Older, ev.is_held, window, cx)
+            }
+            key if keys::PICTURE_AFTER.is(key) => {
+                self.step_image(Toward::Newer, ev.is_held, window, cx)
+            }
             key if keys::PICTURE_LARGER.is(key) => {
                 self.zoom_image(window, cx, |z, f| z.zoom_by(KEY_STEP, centre, f))
             }

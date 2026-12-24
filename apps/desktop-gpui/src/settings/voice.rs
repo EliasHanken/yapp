@@ -226,7 +226,7 @@ impl SettingsPanel {
 
     /// Open the meter and check on the devices picked now, unless they're already.
     fn sync_check(&mut self, cx: &mut Context<Self>) {
-        if self.tab != SettingsTab::Voice {
+        if self.frame.tab != SettingsTab::Voice {
             return;
         }
         let Some(sensitivity) = self.voice.sensitivity.clone() else {

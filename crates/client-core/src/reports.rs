@@ -110,6 +110,12 @@ impl ClientHandle {
         self.shared.open_reports.get(workspace)
     }
 
+    /// `open` report groups wait for you in `workspace`, as if just told, for an app's tests.
+    #[cfg(feature = "testing")]
+    pub fn pretend_open_reports(&self, workspace: WorkspaceId, open: u32) {
+        self.shared.open_reports.set(workspace, open);
+    }
+
     /// Report `message` in `channel` to its workspace's moderators. Reporting it again
     /// while your report is open does nothing.
     pub async fn report_message(
