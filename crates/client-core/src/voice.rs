@@ -732,6 +732,9 @@ struct State {
     chosen_before: Option<VoiceChoice>,
     /// Someone moved this device's seat to the room it's in, or is about to.
     arrival: Option<arrival::Arrival>,
+    /// A late seat has this device in a room nobody spoke of, on its way to the one you
+    /// asked for: the microphone stays closed until it's there, or stays here.
+    passing: bool,
     /// Counts those moves.
     moves: u64,
     /// The server's run, as its last `ready` named it.
@@ -1087,11 +1090,22 @@ impl Voices {
             state.talking = false;
             state.pass_spent = false;
             state.seat_goes(here);
+        } else if state.joining.is_none() {
+            state.stays();
         }
         // The server says this device holds no seat: nothing for one is awaited, or
         // still to tell (your choice stays, for the next join).
         if state.here.is_some() && here.is_none() && state.joining.is_none() {
             state.mine.reset();
+        }
+        // The seat you have all the same is your other device's: it's heard, and can be
+        // muted from here.
+        if here.is_none() && state.mine.server.is_none() {
+            let joining = state.joining;
+            let seat = state.mine.me.and_then(|me| state.seats.get(&me).copied());
+            if seat.is_some() {
+                state.mine.heard(seat, joining);
+            }
         }
         state.here = here;
         state.mute_if_held_back();
@@ -1182,6 +1196,7 @@ impl Voices {
         let id = ticket.telling.id;
         state.mine.unechoed.retain(|u| u.id != id);
         state.asked = state.here;
+        state.stays();
         if !ticket.refused {
             state.seat_may_come();
         }
@@ -1342,6 +1357,9 @@ impl Voices {
         // Left meanwhile, or moved on: the ticket is stale and this changes nothing.
         let fresh = state.here_changes == ticket.here_changes;
         if fresh {
+            // Back in the room being left: the word on the new seat may have come already,
+            // taken for one on the old.
+            let word_may_be_in = state.left == Some(channel);
             state.left = None;
             state.unwanted = None;
             state.leaving = None;
@@ -1350,7 +1368,7 @@ impl Voices {
                 state.talking = false;
                 state.pass_spent = false;
                 state.seat_goes(Some(channel));
-                state.seat_due_on = Some(ticket.connection);
+                state.seat_due_on = (!word_may_be_in).then_some(ticket.connection);
             }
             state.here = Some(channel);
             state.mute_if_held_back();

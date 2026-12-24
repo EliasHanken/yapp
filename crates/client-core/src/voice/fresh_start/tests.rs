@@ -326,3 +326,101 @@ fn a_seat_the_other_copy_joined_is_left_to_it() {
     assert_eq!(voices.here(), None);
     assert!(!voices.seat_unwanted());
 }
+
+/// You go on with a call on your phone: the seat is still yours, and muting it from here
+/// reaches the server.
+#[test]
+fn a_seat_your_other_device_took_over_can_be_muted_from_here() {
+    let muted = |c| VoiceChoice {
+        self_mute: true,
+        ..c
+    };
+    for asleep in [false, true] {
+        let (me, room) = (UserId::new(), ChannelId::new());
+        let voices = Voices::default();
+        up(&voices, me);
+        let ticket = voices.begin_join(room);
+        let mine = seat(me, room, false, false);
+        voices.joined_room(me, room, vec![mine], None, ticket);
+        said(&voices, me, Some(room));
+        if asleep {
+            voices.forget();
+            online(&voices, me, mine, false);
+        } else {
+            voices.joined(me, mine);
+            said(&voices, me, None);
+        }
+        assert_eq!(voices.here(), None);
+        assert!(voices.choose(me, muted), "told the server: asleep {asleep}");
+    }
+}
+
+/// Joining again while the late seat there is being given back: the new seat's word comes
+/// before the answer. A move after that is followed.
+#[test]
+fn a_move_after_joining_again_is_followed() {
+    let (me, room, other) = (UserId::new(), ChannelId::new(), ChannelId::new());
+    let voices = Voices::default();
+    up(&voices, me);
+    couldnt_join(&voices, room);
+    said(&voices, me, Some(room));
+    let ticket = voices.begin_join(room);
+    let mine = seat(me, room, false, false);
+    voices.joined(me, mine);
+    said(&voices, me, Some(room));
+    voices.joined_room(me, room, vec![mine], None, ticket);
+    assert_eq!(voices.here(), Some(room));
+    voices.moved(UserId::new(), room, other);
+    said(&voices, me, Some(other));
+    assert_eq!(voices.here(), Some(other));
+}
+
+/// The late seat's word comes while you're on your way to another room: your microphone
+/// stays closed in between, and is as you had it where you asked to be. Not getting there,
+/// you're muted where you are.
+#[test]
+fn a_late_seat_on_the_way_elsewhere_doesnt_mute_you_there() {
+    for answered_first in [false, true] {
+        for gets_there in [false, true] {
+            let (me, home) = (UserId::new(), ChannelId::new());
+            let (late, room) = (ChannelId::new(), ChannelId::new());
+            let voices = Voices::default();
+            up(&voices, me);
+            let ticket = voices.begin_join(home);
+            voices.joined(me, seat(me, home, false, false));
+            said(&voices, me, Some(home));
+            let answer = vec![seat(me, home, false, false)];
+            voices.joined_room(me, home, answer, None, ticket);
+            couldnt_join(&voices, late);
+            let ticket = voices.begin_join(room);
+            voices.joined(me, seat(me, late, false, false));
+            said(&voices, me, Some(late));
+            assert_eq!(voices.here(), Some(late));
+            assert!(voices.arriving(), "closed on the way");
+            let answer = vec![seat(me, room, false, false)];
+            match (gets_there, answered_first) {
+                (true, true) => voices.joined_room(me, room, answer, None, ticket),
+                (true, false) => {
+                    voices.joined(me, answer[0]);
+                    said(&voices, me, Some(room));
+                    voices.joined_room(me, room, answer, None, ticket);
+                }
+                (false, true) => assert!(voices.join_ended(room, &ticket)),
+                // Answered, but the server says you're still where you were.
+                (false, false) => {
+                    voices.joined_room(me, room, answer, None, ticket);
+                    said(&voices, me, Some(late));
+                }
+            }
+            if gets_there && answered_first {
+                assert!(voices.arriving(), "until its seat's word");
+                voices.joined(me, seat(me, room, false, false));
+                said(&voices, me, Some(room));
+            }
+            let there = if gets_there { room } else { late };
+            assert_eq!(voices.here(), Some(there));
+            assert!(!voices.arriving());
+            assert_eq!(voices.choice().self_mute, !gets_there, "{answered_first}");
+        }
+    }
+}

@@ -259,13 +259,15 @@ have given the seat all the same: the answer was lost with the network, or is la
   connection says is still its own, and waits a quarter of a second first: what the server
   said while the network was stuck comes all at once.
 - **The other device's seat is always heard,** and can be muted from here, also in a room
-  this one couldn't join.
+  this one couldn't join, and once it has taken a call over from this one.
 - **Pressing counts.** Joining again, there or elsewhere, ends that; the older join gives no
   seat any more (it took its turn earlier, as when a seat is asked back), and starts no call.
 - **In time without the answer.** If the seat's word came before the app gave up, it's in,
   and doesn't say otherwise; the call fetches its own pass.
 - **From another call** its person can't stay where they were, since the server has moved
-  them: they're in the room they asked for, muted.
+  them: they're in the room they asked for, muted. Already on their way to a third room,
+  they only pass through: the microphone stays closed until they're there, and is then as
+  they had it. Not getting there, they're muted where they are.
 - *Weak spot:* leaving isn't bound to a device, so a seat taken on another device in the
   very moment this one gives its own back ends too. *Look again* if leaving gets to name the
   device.
