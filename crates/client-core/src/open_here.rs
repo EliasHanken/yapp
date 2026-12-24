@@ -51,6 +51,11 @@ pub(crate) fn alone_as(folder: &Path, user: UserId) -> Result<OpenHere> {
     Ok(OpenHere(vec![account, server]))
 }
 
+/// Whether a client of `user`'s is open in `folder`. Not if that can't be told.
+pub(crate) fn is_open(folder: &Path, user: UserId) -> bool {
+    matches!(alone_as(folder, user), Err(ClientError::OpenThere))
+}
+
 /// Held for a moment, to read or change which session is saved in `folder`: nobody else
 /// does meanwhile. None where there can be no lock.
 pub(crate) fn at_the_session(folder: &Path) -> Option<File> {

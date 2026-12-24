@@ -1056,7 +1056,7 @@ async fn handle_frame(sh: &Arc<Shared>, frame: ServerFrame, attempt: &mut u32) -
             crate::declines::recheck(sh);
         }
         ServerFrame::VoiceSeat { channel_id } => {
-            sh.voice.set_here(channel_id);
+            crate::voice::seat_said(sh, channel_id);
             let _ = sh.events.send(ClientEvent::VoiceChanged);
             // Muted, if the seat went where nobody said it would.
             crate::voice::tell_kept(sh);
