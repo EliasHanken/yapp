@@ -136,8 +136,8 @@ pub async fn add(
             &id.to_string(),
             file.into_data_stream(),
             limits,
-            |path, size| {
-                let length = length_ms(path, LONGEST, "that can't be a sound here")?;
+            |path, size| async move {
+                let length = length_ms(path, LONGEST, "that can't be a sound here").await?;
                 Ok::<_, AppError>((size, length))
             },
         )
