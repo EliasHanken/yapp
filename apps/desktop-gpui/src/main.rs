@@ -87,6 +87,8 @@ mod gif_images;
 mod gif_library;
 mod gif_play;
 mod gif_shelf;
+#[cfg(test)]
+mod hidden_notes_tests;
 mod icons;
 mod id_set;
 mod idle;

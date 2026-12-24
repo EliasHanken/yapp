@@ -389,6 +389,9 @@ async fn resume_foreign_channel_gets_unavailable(pool: PgPool) {
 async fn slow_consumer_is_disconnected_without_blocking_others(pool: PgPool) {
     let config = Config {
         gateway_queue: 8,
+        // None in its backlog: it would answer one after the server has hung up, and a
+        // reset then takes what it hasn't read, the reason for closing included.
+        ping_interval: Duration::from_secs(3600),
         ..test_config()
     };
     let c = Ctx::with_config(pool, config).await;

@@ -1,7 +1,8 @@
 //! Asking before something that can't be undone (#143): one dialog for every removal,
 //! ban, block, revoke, sign-out and delete. It names the person or thing, says what
 //! happens, and puts the action in red; Enter says yes, Escape no. A question can offer
-//! another way out beside the action, one that undoes nothing: then Enter takes that.
+//! another way out beside the action, one that undoes nothing: then Enter takes that. One
+//! that comes by itself, while you may be typing, has Cancel first: then Enter says no.
 //!
 //! The shell shows it, above everything else: a view that wants to ask hands it a
 //! [`Confirmation`] (the question and what to do on yes).
@@ -45,7 +46,7 @@ pub struct Confirmation {
     pub other: Option<(&'static str, OnYes)>,
     /// What saying no is called.
     pub no: &'static str,
-    /// No is what most people want: Enter says it.
+    /// No has the keys at first: Enter says it.
     pub stay: bool,
 }
 
@@ -130,7 +131,8 @@ pub struct ConfirmDialog {
     stay: bool,
     /// Cancel's own handle: Enter on it means No, not the action.
     cancel: FocusHandle,
-    /// The action's: with another way out, Enter means the action only there.
+    /// The action's: with another way out, or staying first, Enter means the action only
+    /// there.
     action: FocusHandle,
 }
 
@@ -186,7 +188,10 @@ impl ConfirmDialog {
 
 impl Focusable for ConfirmDialog {
     fn focus_handle(&self, _: &App) -> FocusHandle {
-        self.focus.clone()
+        match self.stay {
+            true => self.cancel.clone(),
+            false => self.focus.clone(),
+        }
     }
 }
 
@@ -377,6 +382,33 @@ mod tests {
         cx.simulate_keystrokes("tab tab tab");
         press_enter(cx);
         assert_eq!(*answers.borrow(), [Answer::Other, Answer::Yes]);
+    }
+
+    /// The question came while something else had the keys: what was typed for that is no
+    /// yes, wherever the keys are but on the action.
+    #[gpui::test]
+    fn staying_first_enter_says_no_until_you_tab_to_the_action(cx: &mut TestAppContext) {
+        cx.update(crate::keys::bind_keys);
+        let (dialog, cx) = cx.add_window_view(|_, cx| {
+            ConfirmDialog::new(ask(), Theme::load(false), cx).or_not(CANCEL, true)
+        });
+        let answers = Rc::new(RefCell::new(Vec::new()));
+        let log = answers.clone();
+        cx.update(|window, cx| {
+            cx.subscribe(&dialog, move |_, answer: &Answer, _| {
+                log.borrow_mut().push(*answer)
+            })
+            .detach();
+            window.focus(&dialog.focus_handle(cx), cx);
+        });
+        press_enter(cx);
+        cx.update(|window, cx| window.focus(&dialog.read(cx).focus.clone(), cx));
+        press_enter(cx);
+        assert_eq!(*answers.borrow(), [Answer::No, Answer::No]);
+        cx.update(|window, cx| window.focus(&dialog.focus_handle(cx), cx));
+        cx.simulate_keystrokes("tab");
+        press_enter(cx);
+        assert_eq!(answers.borrow().last(), Some(&Answer::Yes));
     }
 
     #[gpui::test]
