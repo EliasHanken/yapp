@@ -215,7 +215,10 @@ impl Recipe {
         match self.song {
             true => part(out, b"udta", |out| {
                 part(out, b"titl", |out| out.put(b"A made-up song"));
-                part(out, b"covr", |out| out.put(b"\xFF\xD8\xFF\xE0"));
+                part(out, b"covr", |out| {
+                    out.put(b"\xFF\xD8\xFF\xE0");
+                    out.put(&[7; 40_000]);
+                });
             }),
             false => notes(out),
         }

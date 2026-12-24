@@ -323,25 +323,34 @@ fn choose<'a>(seen: &[Seen<'a>], role: Role) -> Result<Option<Track<'a>>, Error>
     Ok(chosen)
 }
 
-/// Whether a part called `name` may be somewhere in `bytes`, however deep: its letters, after
-/// a length that fits. Letters alone would find "loci" in a song about velocity.
-fn may_hold(bytes: &[u8], name: &Name) -> bool {
-    bytes.windows(8).enumerate().any(|(at, head)| {
-        let (length, letters) = head.split_at(4);
-        let length = length.iter().fold(0, |sum, b| sum << 8 | usize::from(*b));
-        // 0 is up to the end, and 1 has its length after the letters.
-        letters == name && (length < 2 || (8..=bytes.len() - at).contains(&length))
+/// Whether one of these parts, or one in them, holds a place. Letters alone don't say so:
+/// "loci" is in every song about velocity.
+fn holds_a_place(bytes: &[u8], depth: u32) -> bool {
+    parts(bytes).any(|part| match part {
+        Ok((name, body)) => match &name {
+            // As MOV and MP4 write it, and what may be anything.
+            b"\xA9xyz" | b"loci" | b"uuid" => true,
+            b"trak" | b"mdia" | b"minf" | b"udta" | b"ilst" | b"meta" => {
+                // MP4's `meta` has a version before its parts, and MOV's doesn't.
+                let has_version = name == *b"meta" && body.get(4..8) != Some(b"hdlr");
+                let inside = body.get(if has_version { 4 } else { 0 }..);
+                depth == 0 || holds_a_place(inside.unwrap_or_default(), depth - 1)
+            }
+            _ => false,
+        },
+        // It can't be told, so it's asked about.
+        Err(_) => true,
     })
 }
 
 /// What a file is that shows no pictures: no video if it's sound alone, whose title and
 /// cover are meant to be seen, and otherwise one that can't be cleaned.
 fn without_pictures(moov: &[u8], seen: &[Seen]) -> Error {
-    /// The parts that hold a place in a MOV and in an MP4.
-    const PARTS: [&Name; 2] = [b"\xA9xyz", b"loci"];
     /// How Apple calls it in a list of notes, and how a picture does.
     const WORDS: [&[u8]; 2] = [b"com.apple.quicktime.location", b"GPSLatitude"];
-    let names_a_place = PARTS.iter().any(|name| may_hold(moov, name))
+    /// Deeper than any list of notes is.
+    const DEEP: u32 = 8;
+    let names_a_place = holds_a_place(moov, DEEP)
         || WORDS
             .iter()
             .any(|word| moov.windows(word.len()).any(|w| w == *word));
@@ -349,5 +358,53 @@ fn without_pictures(moov: &[u8], seen: &[Seen]) -> Error {
         [] => Error::Damaged,
         _ if names_a_place || seen.iter().any(|t| t.role != Some(Role::Sound)) => Error::OtherKind,
         _ => Error::NotAVideo,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// `inner` in parts called `names`, the last the innermost, each beginning with `before`.
+    fn within(names: &[(&Name, &[u8])], inner: &[u8]) -> Vec<u8> {
+        names
+            .iter()
+            .rev()
+            .fold(inner.to_vec(), |inner, (name, before)| {
+                let mut out = Vec::new();
+                part(&mut out, name, |out| {
+                    out.put(before);
+                    out.put(&inner);
+                });
+                out
+            })
+    }
+
+    #[test]
+    fn a_place_is_found_wherever_notes_are_kept() {
+        let place = within(&[(b"\xA9xyz", b"+52.3")], b"");
+        let handler = within(&[(b"hdlr", b"mdta")], b"");
+        for around in [
+            &[(b"udta", &b""[..])][..],
+            &[(b"trak", b""), (b"udta", b"")],
+            &[(b"udta", b""), (b"meta", b"\0\0\0\0"), (b"ilst", b"")],
+            &[(b"meta", &handler), (b"ilst", b"")],
+        ] {
+            assert!(holds_a_place(&within(around, &place), 8), "{around:?}");
+            let title = within(&[(b"\xA9nam", b"\0\0\0\x0Cloci")], b"");
+            assert!(!holds_a_place(&within(around, &title), 8), "{around:?}");
+        }
+        assert!(holds_a_place(b"\0\0\0\x40udta", 8), "it's cut off");
+    }
+
+    /// Parts in parts in parts end, and can't be told.
+    #[test]
+    fn endless_parts_are_not_followed() {
+        let mut deep = Vec::new();
+        for left in (1..=1_u32 << 17).rev() {
+            deep.put_u32(left * 8);
+            deep.put(b"udta");
+        }
+        assert!(holds_a_place(&deep, 8));
     }
 }

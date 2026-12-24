@@ -25,9 +25,9 @@ pub struct StuckFile {
 }
 
 impl StuckFile {
-    /// The file at `path` as it is now.
-    async fn at(path: &Path) -> io::Result<StuckFile> {
-        let about = tokio::fs::metadata(path).await?;
+    /// `file`, opened at `path`, as it is now.
+    fn of(path: &Path, file: &File) -> io::Result<StuckFile> {
+        let about = file.metadata()?;
         Ok(StuckFile {
             path: path.to_owned(),
             length: about.len(),
@@ -36,39 +36,46 @@ impl StuckFile {
     }
 }
 
-/// What becomes of a file whose notes can't be taken out.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum StuckNotes {
-    /// It isn't sent: [`ClientError::NotesStay`].
-    Refuse,
-    /// It's sent as it is, as the person was asked and chose.
-    SendAsItIs,
+/// The file at `path`, as it may leave this device: one whose notes stay only if it's among
+/// those `approved`.
+pub(crate) async fn read_to_send(path: &Path, approved: &[StuckFile]) -> Result<Vec<u8>> {
+    let (at, approved) = (path.to_owned(), approved.to_vec());
+    let read = on_file(path, move |file| as_it_may_go(&at, file, &approved));
+    read.await?
+        .map_err(|stuck| ClientError::NotesStay { files: vec![stuck] })
 }
 
-/// The file at `path`, as it may leave this device.
-pub(crate) async fn read_to_send(path: &Path, stuck: StuckNotes) -> Result<Vec<u8>> {
-    let found = on_file(path, move |file| match (without(file)?, stuck) {
-        (None, StuckNotes::SendAsItIs) => whole(file).map(Some),
-        (found, _) => Ok(found),
-    });
-    match found.await? {
-        Some(bytes) => Ok(bytes),
-        None => Err(stays(path).await?),
-    }
+/// What's looked at is what's sent, whatever is put at its `path` meanwhile.
+fn as_it_may_go(
+    path: &Path,
+    file: &mut File,
+    approved: &[StuckFile],
+) -> io::Result<std::result::Result<Vec<u8>, StuckFile>> {
+    let before = StuckFile::of(path, file)?;
+    let sort = Sort::of(file)?;
+    let is_plain = matches!(sort, Sort::File);
+    let bytes = match without(file, sort)? {
+        Some(bytes) => bytes,
+        None if approved.contains(&before) => whole(file)?,
+        None => return Ok(Err(before)),
+    };
+    // Written to while it was read: nobody has looked at that. Other files may grow.
+    let after = StuckFile::of(path, file)?;
+    Ok(match is_plain || after == before {
+        true => Ok(bytes),
+        false => Err(after),
+    })
 }
 
 /// The picture at `path`, as it may be sent.
 pub(crate) async fn read_picture(path: &Path) -> Result<Vec<u8>> {
-    let found = on_file(path, |file| clean_picture(whole(file)?));
-    match found.await? {
-        Some(bytes) => Ok(bytes),
-        None => Err(stays(path).await?),
-    }
-}
-
-async fn stays(path: &Path) -> io::Result<ClientError> {
-    let files = vec![StuckFile::at(path).await?];
-    Ok(ClientError::NotesStay { files })
+    let at = path.to_owned();
+    let read = on_file(path, move |file| {
+        let found = clean_picture(whole(file)?)?;
+        found.map_or_else(|| StuckFile::of(&at, file).map(Err), |bytes| Ok(Ok(bytes)))
+    });
+    read.await?
+        .map_err(|stuck| ClientError::NotesStay { files: vec![stuck] })
 }
 
 /// Runs `work` on the file at `path`, off the threads that must not wait.
@@ -112,10 +119,10 @@ impl Sort {
     }
 }
 
-/// `file` without its notes, or as it is if it's neither picture nor video. `None` if they
-/// can't be taken out.
-fn without(file: &mut File) -> io::Result<Option<Vec<u8>>> {
-    match Sort::of(file)? {
+/// `file`, of this `sort`, without its notes, or as it is if it's neither picture nor video.
+/// `None` if they can't be taken out.
+fn without(file: &mut File, sort: Sort) -> io::Result<Option<Vec<u8>>> {
+    match sort {
         Sort::Picture => clean_picture(whole(file)?),
         Sort::Video => clean_video(file),
         Sort::Closed => Ok(None),
@@ -193,24 +200,45 @@ impl ClientHandle {
     ) -> Result<Vec<AttachmentDto>> {
         let mut files = Vec::new();
         for path in paths {
-            let now = StuckFile::at(path).await?;
-            self.check_upload_size(now.length)?;
-            if !approved.contains(&now) && on_file(path, notes_stay).await? {
-                files.push(now);
-            }
+            self.check_upload_size(tokio::fs::metadata(path).await?.len())?;
+            let (at, approved) = (path.clone(), approved.to_vec());
+            let looked = on_file(path, move |file| {
+                let now = StuckFile::of(&at, file)?;
+                Ok((!approved.contains(&now) && notes_stay(file)?).then_some(now))
+            });
+            files.extend(looked.await?);
         }
         if !files.is_empty() {
             return Err(ClientError::NotesStay { files });
         }
         let mut uploaded = Vec::with_capacity(paths.len());
         for path in paths {
-            // Again: the ones before it took their time.
-            let stuck = match approved.contains(&StuckFile::at(path).await?) {
-                true => StuckNotes::SendAsItIs,
-                false => StuckNotes::Refuse,
-            };
-            uploaded.push(self.upload_file(channel, path, stuck).await?);
+            uploaded.push(self.upload_file(channel, path, approved).await?);
         }
         Ok(uploaded)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A video nobody here can clean, and another one put in its place once it's open.
+    #[test]
+    fn a_file_put_in_its_place_is_not_sent() {
+        const OLD: &[u8] = b"\x1A\x45\xDF\xA3 as it was";
+        let dir = tempfile::tempdir().expect("a folder");
+        let (path, other) = (dir.path().join("a.webm"), dir.path().join("b.webm"));
+        std::fs::write(&path, OLD).expect("written");
+        let mut file = File::open(&path).expect("open");
+        let approved = [StuckFile::of(&path, &file).expect("there")];
+        std::fs::write(&other, b"\x1A\x45\xDF\xA3 another").expect("written");
+        std::fs::rename(&other, &path).expect("moved");
+
+        let sent = as_it_may_go(&path, &mut file, &approved).expect("read");
+        assert_eq!(sent, Ok(OLD.to_vec()), "what they were asked about");
+        let mut new = File::open(&path).expect("open");
+        let stuck = as_it_may_go(&path, &mut new, &approved).expect("read");
+        assert_eq!(stuck, StuckFile::of(&path, &new).map(Err).expect("there"));
     }
 }

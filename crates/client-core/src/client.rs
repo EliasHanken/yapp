@@ -34,7 +34,7 @@ use crate::call::CallEngine;
 use crate::downloaded;
 use crate::engine::{self, Shared, now_ms};
 use crate::error::{ClientError, Result, UploadKind, login_error};
-use crate::hidden_notes::{StuckNotes, name_of, read_to_send};
+use crate::hidden_notes::{StuckFile, name_of, read_to_send};
 use crate::known_servers::KnownServers;
 use crate::paths::{attachments_dir, cache_path, instance_dir};
 use crate::reads::{self, PendingReads};
@@ -1313,19 +1313,19 @@ impl ClientHandle {
         channel: ChannelId,
         path: &Path,
     ) -> Result<AttachmentDto> {
-        self.upload_file(channel, path, StuckNotes::Refuse).await
+        self.upload_file(channel, path, &[]).await
     }
 
     pub(crate) async fn upload_file(
         &self,
         channel: ChannelId,
         path: &Path,
-        stuck: StuckNotes,
+        approved: &[StuckFile],
     ) -> Result<AttachmentDto> {
         let name = name_of(path);
         // Before reading a file that's too large to send.
         self.check_upload_size(tokio::fs::metadata(path).await?.len())?;
-        let bytes = read_to_send(path, stuck).await?;
+        let bytes = read_to_send(path, approved).await?;
         self.upload_bytes(channel, Upload::File(&name), bytes).await
     }
 
