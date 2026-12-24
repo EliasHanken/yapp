@@ -1,7 +1,44 @@
 [workspace]
 resolver = "3"
-# Crates are added by the M0 plan (docs/plans/2026-12-13-m0.md) as vertical slices need them.
-members = ["crates/domain", "crates/protocol", "crates/crash", "crates/app-manifest", "crates/yapp-bot", "crates/client-core", "crates/updater", "crates/update-tool", "crates/single-instance", "crates/media-livekit", "crates/fixtures", "crates/marks", "crates/official-bots", "crates/terminal", "apps/server", "apps/cli", "apps/term", "apps/desktop-gpui", "benchmarks/harness", "benchmarks/load", "examples/demo-bot", "crates/global-keys", "crates/ogg-opus", "crates/picture-notes", "crates/picture-size", "crates/video-file", "crates/game-package", "crates/web-game", "examples/server-watch", "crates/lab", "apps/game-window", "crates/box-game", "crates/play-pack", "apps/play", "apps/play/tests/hostile", "games/pong"]
+# In order, one on a line, so that branches which each add one fit together.
+members = [
+    "apps/cli",
+    "apps/desktop-gpui",
+    "apps/game-window",
+    "apps/play",
+    "apps/play/tests/hostile",
+    "apps/server",
+    "apps/term",
+    "benchmarks/harness",
+    "benchmarks/load",
+    "crates/app-manifest",
+    "crates/box-game",
+    "crates/client-core",
+    "crates/crash",
+    "crates/domain",
+    "crates/fixtures",
+    "crates/game-package",
+    "crates/global-keys",
+    "crates/lab",
+    "crates/marks",
+    "crates/media-livekit",
+    "crates/official-bots",
+    "crates/ogg-opus",
+    "crates/picture-notes",
+    "crates/picture-size",
+    "crates/play-pack",
+    "crates/protocol",
+    "crates/single-instance",
+    "crates/terminal",
+    "crates/update-tool",
+    "crates/updater",
+    "crates/video-file",
+    "crates/web-game",
+    "crates/yapp-bot",
+    "examples/demo-bot",
+    "examples/server-watch",
+    "games/pong",
+]
 # Others' crates we carry a copy of (each has a README saying why); not ours to lint.
 exclude = ["third_party"]
 
