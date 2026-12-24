@@ -26,7 +26,7 @@ use crate::calls;
 use crate::direct_calls;
 use crate::error::AppError;
 use crate::features::ClientFeatures;
-use crate::hub::{CameraRefused, JoinRefused, PingReported, VoiceUpdated};
+use crate::hub::{Arrival, CameraRefused, JoinRefused, PingReported, VoiceUpdated};
 
 /// How long a seat is held after its device's last connection drops.
 pub const DEFAULT_GRACE: Duration = Duration::from_secs(30);
@@ -50,6 +50,7 @@ pub async fn join(
     req: JoinVoiceRequest,
     features: ClientFeatures,
 ) -> Result<JoinVoiceResponse, AppError> {
+    let arrival = Arrival::new(state.hub.seat_turn(), req.self_mute, req.self_deaf);
     let room = room_if_readable(state, user, channel).await?;
     let conversation = matches!(room, Some(Room::Conversation));
     match room {
@@ -58,7 +59,7 @@ pub async fn join(
             return Err(authz::refusal(&mut conn, user, channel).await);
         }
         Some(Room::Conversation) => {
-            calls::join(state, user, session, channel, req).await?;
+            calls::join(state, user, session, channel, arrival).await?;
         }
         Some(Room::None) => {
             return Err(AppError::InvalidRequest(
@@ -72,7 +73,7 @@ pub async fn join(
             drop(conn);
             state
                 .hub
-                .join_voice(user, session, channel, req.self_mute, req.self_deaf)
+                .join_voice(user, session, channel, arrival)
                 .map_err(refused)?;
         }
     }
@@ -119,6 +120,9 @@ pub(crate) fn refused(refused: JoinRefused) -> AppError {
             retry_after_s,
             limit: Some(RateLimitKind::Calls),
         },
+        JoinRefused::Overtaken => {
+            AppError::InvalidRequest("you left, or joined again, since asking for this".into())
+        }
         JoinRefused::NothingToReclaim => AppError::NotFound,
     }
 }
