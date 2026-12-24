@@ -31,8 +31,8 @@ use super::{
     CallQuiet, CallState, CameraStop, DeviceKind, DeviceSelection, HeardSpeaker, MediaPass,
     MicrophoneState, NoiseSuppressionState, PICK_WAIT, PreviewSize, ScreenShare, SelfView,
     ShareError, ShareFrames, ShareSoundState, ShareStarted, ShareStop, ShareTarget, ShareVolume,
-    Speaker, delay, devices, effects, even_voices, microphone, noise, person_volume, share,
-    share_volume, stats, terminals, voice_level,
+    Speaker, delay, devices, effects, even_voices, line_hint, microphone, noise, person_volume,
+    share, share_volume, stats, terminals, voice_level,
 };
 use crate::api::ApiError;
 use crate::client::ClientEvent;
@@ -87,8 +87,9 @@ struct Live {
     asked: DeviceSelection,
     /// A device switch under way. One at a time; mute and the like don't wait for it.
     switching: Option<Switching>,
-    /// The microphone whose level it was last told ([`voice_level`]).
-    microphone: Option<String>,
+    /// The microphone whose level it was last told ([`voice_level::microphone`]); `None`
+    /// until it was.
+    microphone: Option<Option<String>>,
     /// Samples how the call is doing; goes with it.
     sampler: stats::Sampler,
     /// Reports your round trip to the server; goes with it.
@@ -463,9 +464,12 @@ impl Driver {
                         }
                         Some(CallEvent::VoiceLevel(level)) => {
                             let live = self.live.as_ref();
-                            if let Some(microphone) = live.and_then(|l| l.microphone.as_ref()) {
-                                voice_level::learned(&self.sh, microphone, level);
+                            if let Some(Some(name)) = live.map(|l| l.microphone.as_ref().and_then(Option::as_ref)) {
+                                voice_level::learned(&self.sh, name, level);
                             }
+                        }
+                        Some(CallEvent::LineKeepsYouSilent) => {
+                            line_hint::keeps_you_silent(&self.sh);
                         }
                         // Followed once this returns: you go dark ([`hush`]).
                         Some(CallEvent::Microphone(state)) => {
@@ -986,7 +990,7 @@ fn follow_microphone(sh: &Shared, live: &mut Live) {
     }
     let microphone = voice_level::microphone(sh);
     if live.microphone.as_ref() != Some(&microphone) {
-        (live.call).new_microphone(voice_level::of(sh, &microphone));
+        (live.call).new_microphone(voice_level::of(sh, microphone.as_deref()));
         live.microphone = Some(microphone);
     }
 }
@@ -1141,6 +1145,9 @@ fn controls(sh: &Shared) -> CallControls {
 }
 
 fn set_state(sh: &Shared, state: CallState) {
+    if state == CallState::Idle {
+        line_hint::call_ended(sh);
+    }
     if sh.calls.set_state(state) {
         let _ = sh.events.send(ClientEvent::CallChanged);
     }

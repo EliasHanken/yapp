@@ -25,6 +25,8 @@ use crate::lit_faces::Face;
 use crate::person_menu::MenuPlace;
 use crate::popover;
 use crate::room_row;
+use crate::settings::SettingsTab;
+use crate::settings::find::{Found, SENSITIVITY};
 use crate::shell::Shell;
 use crate::theme::Theme;
 use crate::ui::focus::reachable;
@@ -312,6 +314,9 @@ pub(crate) fn no_microphone(call: CallState, microphone: MicrophoneState) -> Opt
         | (CallState::Idle | CallState::Connecting, _) => None,
     }
 }
+
+/// Said while you talk and your input sensitivity lets none of it by.
+const LINE_HINT: &str = "Your microphone line keeps you silent";
 
 /// A channel named in running text: `#name` for a text channel, the bare name for a
 /// voice channel, whose speaker icon stands in for the hash everywhere else.
@@ -627,6 +632,9 @@ impl Shell {
             }))
             .when(no_devices, |d| d.child(self.render_no_devices_actions(cx)))
             .when(lost, |d| d.child(self.render_lost_microphone_action(cx)))
+            .when(here && self.line_hint_shows(), |d| {
+                d.child(self.render_line_hint(cx))
+            })
             .when_some(here.then(|| self.not_told()).flatten(), |d, line| {
                 d.child(self.render_not_told(line, cx))
             })
@@ -755,6 +763,42 @@ impl Shell {
                     },
                 )),
             )
+            .into_any_element()
+    }
+
+    /// Whether to say that the line you set for your microphone keeps you silent.
+    fn line_hint_shows(&self) -> bool {
+        let client = &self.client;
+        client.call_state() == CallState::Connected
+            && client.mic_open()
+            && client.line_keeps_you_silent()
+    }
+
+    /// That it does, with the way to the setting, and to put it away for this call.
+    fn render_line_hint(&self, cx: &mut Context<Self>) -> AnyElement {
+        let t = self.theme;
+        let c = t.colors;
+        let link = |id, label| form::link(id, label, c.accent_text, &t);
+        div()
+            .debug_selector(|| "voice-line-hint".to_owned())
+            .flex()
+            .flex_wrap()
+            .gap(Theme::space(2))
+            .pt(px(2.0))
+            .text_size(px(t.size.caption))
+            .child(div().text_color(c.warning).child(LINE_HINT))
+            .child(link("voice-line-change", "Change").on_click(cx.listener(
+                |this, _, window, cx| {
+                    let line = Found::on(SettingsTab::Voice, SENSITIVITY);
+                    this.open_setting(line, window, cx);
+                },
+            )))
+            .child(link("voice-line-put-away", "Not now").on_click(cx.listener(
+                |this, _, _, cx| {
+                    this.client.put_away_line_hint();
+                    cx.notify();
+                },
+            )))
             .into_any_element()
     }
 

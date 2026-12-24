@@ -10,6 +10,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use cpal::traits::{DeviceTrait as _, HostTrait as _, StreamTrait as _};
 use cpal::{FromSample, I24, SampleFormat, SizedSample, U24};
+use yapp_client_core::call::VoiceSetup;
 
 /// Frames converted at a time; a bigger block from the system goes in several.
 const BLOCK_FRAMES: usize = 1024;
@@ -179,6 +180,14 @@ fn picked(device: cpal::Device, config: cpal::SupportedStreamConfig, as_asked: b
 }
 
 impl Picked {
+    /// `setup`, made for the microphone asked for, at this one.
+    pub fn setup_there(&self, setup: VoiceSetup) -> VoiceSetup {
+        match self.as_asked {
+            true => setup,
+            false => setup.at_another(),
+        }
+    }
+
     /// Opens it as a microphone, handing each block it hears to `heard`, as interleaved
     /// frames of its channel count.
     pub fn open_input<F>(&self, heard: F) -> Result<Stream, String>

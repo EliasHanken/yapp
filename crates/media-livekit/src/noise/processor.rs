@@ -34,6 +34,9 @@ const RNNOISE_BUDGET: Duration = Duration::from_millis(3);
 /// No frame for this long is a gap in capture (muted, a device switch): what the
 /// suppressors hold from before it is stale.
 const GAP: Duration = Duration::from_millis(100);
+/// This many frames of nothing at all, not even noise, are one too: what the gate has the
+/// processor hear while you're muted (`crate::gate`).
+const SHUT: u32 = 30;
 /// How long after falling back for being too slow the processor tries again (Fast voice
 /// slice 4b: once, on a busy machine, Strong fell back for a whole call). Each time it
 /// falls back again it waits twice as long, up to [`COOL_DOWN_MAX`]: a machine that
@@ -120,6 +123,8 @@ fn unpack_level(n: u32) -> (u32, Option<VoiceLevel>) {
 
 /// Past any level: they're 0 to -60 dBFS.
 const NO_LEVEL: u32 = 0xff;
+/// Its place when what was known of your level was forgotten.
+const FORGOTTEN: u32 = 0xfe;
 /// No line under which it's silent.
 const NO_LINE: i16 = i16::MIN;
 
@@ -146,6 +151,8 @@ struct Shared {
     /// The line panicked: silence goes out while there's one. The call clears it to have
     /// the processor try a fresh one.
     line_failed: AtomicBool,
+    /// You talk, and the line lets none of it by.
+    keeps_you_silent: AtomicBool,
     /// The microphone in use, and how loud you were known to be at it ([`pack_level`]).
     microphone: AtomicU32,
     /// How loud you turned out to be, and at which microphone.
@@ -228,16 +235,25 @@ impl NoiseControl {
         }
     }
 
-    /// Send silence under this, in dBFS, or decide by itself.
-    pub(crate) fn silent_below(&self, db: Option<i8>) {
+    /// Send silence under this, in dBFS, or decide by itself. Whether that's news.
+    pub(crate) fn silent_below(&self, db: Option<i8>) -> bool {
         let line = db.map_or(NO_LINE, i16::from);
-        self.0.silent_below.store(line, Ordering::SeqCst);
+        let moved = self.0.silent_below.swap(line, Ordering::SeqCst) != line;
+        if moved {
+            self.0.keeps_you_silent.store(false, Ordering::SeqCst);
+        }
+        moved
     }
 
     /// Whether nothing goes out because the line itself failed.
     pub(crate) fn is_silenced(&self) -> bool {
         self.0.line_failed.load(Ordering::SeqCst)
             && self.0.silent_below.load(Ordering::SeqCst) != NO_LINE
+    }
+
+    /// Whether you talk, for some seconds now, and the line you set lets none of it by.
+    pub(crate) fn keeps_you_silent(&self) -> bool {
+        self.0.keeps_you_silent.load(Ordering::SeqCst)
     }
 
     /// Give a line that failed another chance.
@@ -256,6 +272,13 @@ impl NoiseControl {
         let (microphone, level) = unpack_level(self.0.learned.load(Ordering::SeqCst));
         let (now, _) = unpack_level(self.0.microphone.load(Ordering::SeqCst));
         level.filter(|_| microphone == now)
+    }
+
+    /// Whether what was known of it at this microphone is forgotten.
+    pub(crate) fn has_forgotten(&self) -> bool {
+        let learned = self.0.learned.load(Ordering::SeqCst);
+        let (now, _) = unpack_level(self.0.microphone.load(Ordering::SeqCst));
+        learned == now << 8 | FORGOTTEN
     }
 
     /// What runs. The call reads it with why ([`Self::running_and_why`]); tests alone.
@@ -319,6 +342,8 @@ pub(crate) struct CaptureNoise {
     broken: bool,
     used: Used,
     last_frame: Option<Instant>,
+    /// Frames of nothing at all until now.
+    shut: u32,
     /// [`Shared::asked`] as last seen.
     asked: u32,
     /// The capture's rate, and the resamplers to and from 48 kHz when it isn't that.
@@ -360,6 +385,7 @@ impl CaptureNoise {
             frames: Counters::default(),
             silent_below: AtomicI16::new(NO_LINE),
             line_failed: AtomicBool::new(false),
+            keeps_you_silent: AtomicBool::new(false),
             microphone: AtomicU32::new(pack_level(0, None)),
             learned: AtomicU32::new(pack_level(0, None)),
         });
@@ -382,6 +408,7 @@ impl CaptureNoise {
             broken: false,
             used: Used::Neither,
             last_frame: None,
+            shut: 0,
             asked: 0,
             rate: RATE,
             resamplers: None,
@@ -475,7 +502,14 @@ impl CaptureNoise {
         if keep {
             self.captured.copy_from_slice(samples);
         }
-        let suppressed = panic::catch_unwind(AssertUnwindSafe(|| self.suppress(samples)));
+        let now = self.shared.clock.now();
+        let last = self.last_frame.replace(now);
+        let gap = last.is_some_and(|last| now.duration_since(last) > GAP);
+        if self.opens(gap, samples) {
+            self.run_near(|near, _| near.opened());
+            self.run_line(Line::begin_anew);
+        }
+        let suppressed = panic::catch_unwind(AssertUnwindSafe(|| self.suppress(samples, now, gap)));
         let running = suppressed.unwrap_or_else(|_| {
             self.broken();
             if keep {
@@ -491,7 +525,16 @@ impl CaptureNoise {
         if keep {
             self.near(samples, below.is_none());
         }
-        self.run_line(|line| line.hold(samples));
+        let may_be_you =
+            keep && !self.near_broken && self.near.as_ref().is_some_and(Near::may_be_you);
+        self.run_line(|line| {
+            if may_be_you {
+                line.is_voice();
+            }
+            line.hold(samples);
+        });
+        let silent = below.is_some() && self.line.keeps_you_silent();
+        self.shared.keeps_you_silent.store(silent, Ordering::SeqCst);
         if self.line_broken && below.is_some() {
             samples.fill(0.0);
         }
@@ -499,6 +542,16 @@ impl CaptureNoise {
         self.shared
             .running
             .store(pack(running, why), Ordering::SeqCst);
+    }
+
+    /// Whether the microphone opens with these `samples`: capture stopped until now, or
+    /// gave nothing at all.
+    fn opens(&mut self, gap: bool, samples: &[f32]) -> bool {
+        if samples.iter().all(|s| *s == 0.0) {
+            self.shut = self.shut.saturating_add(1);
+            return gap;
+        }
+        std::mem::take(&mut self.shut) >= SHUT || gap
     }
 
     /// Why `running` isn't what was asked for, if it's a fallback.
@@ -576,7 +629,11 @@ impl CaptureNoise {
         self.run_near(|near, heard| near.process(heard, samples, how));
         let level = self.near.as_ref().and_then(Near::level);
         let level = level.map(|db| VoiceLevel::new(db.round() as i8));
-        let learned = pack_level(unpack_level(microphone).0, level);
+        let forgotten = self.near.as_ref().is_some_and(Near::has_forgotten);
+        let learned = match forgotten {
+            true => microphone & !0xff | FORGOTTEN,
+            false => pack_level(unpack_level(microphone).0, level),
+        };
         self.shared.learned.store(learned, Ordering::SeqCst);
     }
 
@@ -594,8 +651,9 @@ impl CaptureNoise {
         }
     }
 
-    /// Strong's part: DFN3 or what stands in for it, or nothing.
-    fn suppress(&mut self, samples: &mut [f32]) -> Running {
+    /// Strong's part: DFN3 or what stands in for it, or nothing. It's `now`, and there was
+    /// a `gap` before this frame or not.
+    fn suppress(&mut self, samples: &mut [f32], now: Instant, gap: bool) -> Running {
         let wanted = self.shared.wanted.load(Ordering::SeqCst);
         let asked = self.shared.asked.load(Ordering::SeqCst);
         if asked != self.asked {
@@ -605,11 +663,6 @@ impl CaptureNoise {
             self.cool_down = COOL_DOWN;
             self.another_chance();
         }
-        let now = self.shared.clock.now();
-        let gap = self
-            .last_frame
-            .replace(now)
-            .is_some_and(|last| now.duration_since(last) > GAP);
         if gap {
             self.used = Used::Neither;
         }

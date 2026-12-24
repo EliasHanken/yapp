@@ -33,7 +33,9 @@ use std::sync::atomic::{AtomicU8, AtomicU32, Ordering};
 use livekit::webrtc::native::apm::AudioProcessingModule;
 use livekit::webrtc::native::capture_processing::CaptureProcessor as _;
 use tokio::sync::mpsc::UnboundedReceiver;
-use yapp_client_core::call::{CallEvent, CallEvents, NoiseSuppression, VoiceLevel, VoiceSetup};
+use yapp_client_core::call::{
+    CallEvent, CallEvents, MicrophoneState, NoiseSuppression, VoiceLevel, VoiceSetup,
+};
 
 use super::resample::Resampler;
 use super::{CallNoise, CaptureNoise, Chain, IN_A_CALL, NoiseControl, RECORDED, SetChain};
@@ -55,6 +57,8 @@ pub struct Monitor {
     events: UnboundedReceiver<CallEvent>,
     hearing: NoiseSuppression,
     learned: Option<VoiceLevel>,
+    /// The line you set failed, and silence comes out.
+    silenced: bool,
     /// The playback's volume, as `f32` bits.
     volume: Arc<AtomicU32>,
 }
@@ -161,6 +165,7 @@ fn build(
         events: rx,
         hearing: preset,
         learned: None,
+        silenced: false,
         volume: volume.clone(),
     };
     let feed = MonitorFeed {
@@ -219,6 +224,11 @@ impl Monitor {
         self.learned.take()
     }
 
+    /// Whether only silence comes out, as the line you set failed.
+    pub fn is_silenced(&self) -> bool {
+        self.silenced
+    }
+
     /// Follows the chain as a call's watch does (a Strong that gave up hands over to
     /// libwebrtc's suppressor), and says what you hear now: Standard while Strong
     /// falls back. Call it every 100 ms or so.
@@ -227,7 +237,10 @@ impl Monitor {
         while let Ok(event) = self.events.try_recv() {
             match event {
                 CallEvent::NoiseSuppression { running, .. } => self.hearing = running,
-                CallEvent::VoiceLevel(level) => self.learned = Some(level),
+                CallEvent::VoiceLevel(Some(level)) => self.learned = Some(level),
+                CallEvent::Microphone(state) => {
+                    self.silenced = state != MicrophoneState::InTheCall;
+                }
                 _ => {}
             }
         }

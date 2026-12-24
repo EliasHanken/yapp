@@ -49,10 +49,6 @@ const UNDER_EASE: f32 = 0.002;
 /// Turning up takes one frame, or a word's start would be lost.
 const EASE_DOWN: f32 = 0.3;
 
-/// This many frames of nothing at all, not even noise, and the microphone was shut or
-/// muted: 0.3 s.
-const SHUT: u32 = 30;
-
 /// How a frame is to be treated.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct How {
@@ -81,8 +77,8 @@ pub(crate) struct Near {
     past: Vec<f32>,
     /// The share of it under the voice now.
     under: f32,
-    /// Frames of nothing at all until now.
-    shut: u32,
+    /// The last frame had a voice that may be yours.
+    may_be_you: bool,
     /// One frame as 16-bit PCM.
     pcm: Vec<i16>,
 }
@@ -101,7 +97,7 @@ impl Near {
             turn: Turn::default(),
             past: Vec::new(),
             under: 0.0,
-            shut: 0,
+            may_be_you: false,
             pcm: Vec::new(),
         }
     }
@@ -127,14 +123,26 @@ impl Near {
         self.gain = 10_f32.powf(self.volume / 20.0);
     }
 
+    /// Whether a voice was in the last frame that may be yours, as far as can be told.
+    pub(crate) fn may_be_you(&self) -> bool {
+        self.may_be_you
+    }
+
+    /// Whether what was known of your level turned out to be worth nothing any more.
+    pub(crate) fn has_forgotten(&self) -> bool {
+        self.judge.has_forgotten()
+    }
+
     /// How loud you are at this microphone, in dBFS, once that's worth keeping.
     pub(crate) fn level(&self) -> Option<f32> {
         self.judge.sure_level()
     }
 
     /// The microphone was shut, or stopped, until now: what comes next is you, as nobody
-    /// opens it for someone else.
+    /// opens it for someone else. Nothing heard before goes out any more.
     pub(crate) fn opened(&mut self) {
+        self.past.fill(0.0);
+        self.under = 0.0;
         self.judge.opened();
     }
 
@@ -149,11 +157,6 @@ impl Near {
         let newest = self.past.len() - frame;
         self.past[newest..].copy_from_slice(heard);
         to_pcm(samples, &mut self.pcm);
-        if heard.iter().all(|s| *s == 0.0) {
-            self.shut = self.shut.saturating_add(1);
-        } else if std::mem::take(&mut self.shut) >= SHUT {
-            self.opened();
-        }
 
         let voice = self.hearing.hear(self.rate, 1, &self.pcm);
         let echo = how.strong.then(|| {
@@ -166,7 +169,9 @@ impl Near {
             voice,
             pitched: self.hearing.is_pitched(),
         };
+        let is_voice = heard.voice.is_some();
         let said = self.judge.hear(heard, echo);
+        self.may_be_you = is_voice && !said.echoes;
         if said.is_yours
             && let Some(level) = self.judge.level()
         {

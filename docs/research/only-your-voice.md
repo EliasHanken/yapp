@@ -274,10 +274,16 @@ Own words come first, so it is the most careful one.
   sentences, and nobody is turned down meanwhile.
 - **Known 19 dB too low** (the gain was turned up): up to 12 dB too loud at first, within
   2 dB after about 8 sentences.
-- **Nobody near talks for some minutes** (you listen, others talk around you): nobody is
-  turned down until talk from near by is heard again.
+- **Nobody near talks for some minutes** (you listen and others talk, or the level kept is
+  so wrong that you count as far away): your level is forgotten, for the next call too, and
+  nobody is turned down until talk from near by is heard. The others aren't taken for you
+  before as long again. With Off and Standard nothing tells how talk echoes, so there too
+  others' talk is taken for yours only after those minutes.
 - **After unmuting** everything is let through for 2 seconds: nobody opens a microphone for
-  someone else.
+  someone else. Also where capture stops while you're muted, as with real devices.
+- **A default microphone the system doesn't name** (Windows): nothing is kept, each call
+  learns afresh. The default can be asked for, but a call stays on the device it opened when
+  the default changes, so its level could end up under another device's name.
 
 ### The line you set yourself
 
@@ -290,16 +296,19 @@ Input sensitivity on Manual now works in calls, "Test my mic" and voice messages
   the line itself fails, silence goes out, and the app says your microphone dropped out.
 - If the setting can't be read from disk, the line last known holds. If there is none, or
   what was kept is damaged, it's a line at -45 dB, not Automatic, and Settings shows that.
+- **A line from 0.0.5 or before isn't taken over.** It was set on a meter that showed you
+  turned up by 15 dB and more, and calls didn't keep to it. You're on Automatic, and
+  Settings says why until you set anything.
+- **A line that keeps you silent is said**, once in a call: after about two seconds of voice
+  (some seconds of talk) with none let by; much later once it did let you by, as it may then
+  be others who talk under it. In the voice bar, with "Change" and "Not now".
+- Muting ends the 0.6 s it stays open after a word.
 - While it's set, nobody is turned down by the echo: your line decides.
 
 ### Weak spots
 
 - **A whisper while others talk** can go out up to 12 dB softer. Alone it is safe.
 - **Others as loud at the microphone as you** stay as they were.
-- **A line set long ago takes effect for the first time.** Until now it did nothing in calls.
-  Someone with a quiet microphone and a high line may not be heard until they move it.
-- Where the system's default microphone has no name we can read (Windows), all such
-  microphones share one level.
 - The voices are few, the rooms simulated, whisper and laughter made from ordinary speech.
   Only real people in a real room can show how whispering, laughing and leaning back sound,
   and whether the others' softer voice is pleasant or odd.

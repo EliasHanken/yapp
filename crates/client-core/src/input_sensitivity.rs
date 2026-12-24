@@ -3,15 +3,20 @@
 //! microphone you pick, and applied at once to a call that is up
 //! ([`crate::call::CallControls::silent_below`]). How the engine decides by itself is
 //! its own (`yapp-media-livekit`'s `noise::near`).
-
-use serde::{Deserialize, Serialize};
+//!
+//! Up to 0.0.5 the line was set on a meter that showed you turned up, and calls didn't
+//! keep to it. On today's scale it may be so high that nobody hears you, so it isn't taken
+//! over: you're on Automatic, and Settings says why
+//! ([`ClientHandle::your_line_was_dropped`]).
 
 use crate::cache::Cache;
 use crate::client::{ClientEvent, ClientHandle};
 use crate::engine::Shared;
 use crate::error::ClientError;
 
-const KEY: &str = "voice.input_sensitivity";
+const KEY: &str = "voice.silent_below";
+/// Where it was up to 0.0.5. Never written: an older version may still run.
+const OLD_KEY: &str = "voice.input_sensitivity";
 
 /// The quietest threshold that can be set, in dBFS: near the noise floor of a quiet
 /// room on a laptop microphone.
@@ -20,8 +25,7 @@ pub const THRESHOLD_MIN_DB: i8 = -60;
 pub const THRESHOLD_MAX_DB: i8 = 0;
 
 /// When the microphone counts as you speaking.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct InputSensitivity {
     /// Decided for you. The threshold is kept meanwhile, for when you turn this off.
     pub automatic: bool,
@@ -61,9 +65,23 @@ impl InputSensitivity {
             ..InputSensitivity::default()
         }
     }
+}
 
-    /// The setting as stored. Automatic only if it says so: what can't be read of it is as
-    /// in [`InputSensitivity::unknown`], and a threshold out of range is brought into it.
+/// The setting as it's kept.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct Chosen {
+    sensitivity: InputSensitivity,
+    /// You had a line on the scale of before, and haven't set anything since.
+    line_dropped: bool,
+}
+
+impl Chosen {
+    pub(crate) fn line(self) -> Option<i8> {
+        self.sensitivity.line()
+    }
+
+    /// As stored. Automatic only if it says so: what can't be read of it is as in
+    /// [`InputSensitivity::unknown`], and a threshold out of range is brought into it.
     fn parse(json: &str) -> Self {
         let read: serde_json::Value = serde_json::from_str(json).unwrap_or_default();
         let automatic = read["automatic"].as_bool();
@@ -73,39 +91,59 @@ impl InputSensitivity {
         }
         let unknown = InputSensitivity::unknown();
         let (least, most) = (f64::from(THRESHOLD_MIN_DB), f64::from(THRESHOLD_MAX_DB));
-        InputSensitivity {
-            automatic: automatic.unwrap_or(unknown.automatic),
-            threshold_db: threshold.map_or(unknown.threshold_db, |db| {
-                db.ceil().clamp(least, most) as i8
-            }),
+        let threshold = threshold.map(|db| db.ceil().clamp(least, most) as i8);
+        Chosen {
+            sensitivity: InputSensitivity {
+                automatic: automatic.unwrap_or(unknown.automatic),
+                threshold_db: threshold.unwrap_or(unknown.threshold_db),
+            },
+            line_dropped: false,
         }
     }
 
-    /// As kept on this device; automatic only if nothing is.
-    fn load(cache: &Cache) -> Result<Self, ClientError> {
-        let stored = cache.pref(KEY)?;
-        Ok(stored.map_or_else(InputSensitivity::default, |json| {
-            InputSensitivity::parse(&json)
-        }))
+    /// From what a version up to 0.0.5 stored.
+    pub(crate) fn from_before(json: &str) -> Self {
+        let read: serde_json::Value = serde_json::from_str(json).unwrap_or_default();
+        Chosen {
+            line_dropped: read["automatic"] != true,
+            ..Chosen::default()
+        }
     }
 
-    async fn save(self, cache: &Cache) -> Result<(), ClientError> {
-        let json = serde_json::to_string(&self).map_err(|e| ClientError::Corrupt(e.to_string()))?;
-        cache.set_pref(KEY, &json).await
+    /// As kept on this device; automatic if nothing is.
+    fn load(cache: &Cache) -> Result<Self, ClientError> {
+        if let Some(json) = cache.pref(KEY)? {
+            return Ok(Chosen::parse(&json));
+        }
+        let before = cache.pref(OLD_KEY)?;
+        Ok(before.map_or_else(Chosen::default, |json| Chosen::from_before(&json)))
+    }
+
+    fn stored(self) -> String {
+        serde_json::json!({
+            "automatic": self.sensitivity.automatic,
+            "threshold_db": self.sensitivity.threshold_db,
+        })
+        .to_string()
     }
 }
 
 /// Your choice, as set this run or kept from an earlier one. If it can't be read, that's
 /// tried again the next time, and until then it's [`InputSensitivity::unknown`].
-pub(crate) fn chosen(sh: &Shared) -> InputSensitivity {
+pub(crate) fn chosen(sh: &Shared) -> Chosen {
     if let Some(chosen) = sh.calls.sensitivity() {
         return chosen;
     }
-    match InputSensitivity::load(&sh.cache) {
+    match Chosen::load(&sh.cache) {
         Ok(read) => sh.calls.remember_sensitivity(read),
         Err(e) => {
-            tracing::warn!(error = %e, "couldn't read the input sensitivity");
-            InputSensitivity::unknown()
+            if sh.calls.sensitivity_is_unreadable() {
+                tracing::warn!(error = %e, "couldn't read the input sensitivity; trying again");
+            }
+            Chosen {
+                sensitivity: InputSensitivity::unknown(),
+                line_dropped: false,
+            }
         }
     }
 }
@@ -113,7 +151,13 @@ pub(crate) fn chosen(sh: &Shared) -> InputSensitivity {
 impl ClientHandle {
     /// This device's input sensitivity (automatic until changed).
     pub fn input_sensitivity(&self) -> InputSensitivity {
-        chosen(&self.shared)
+        chosen(&self.shared).sensitivity
+    }
+
+    /// Whether you had a line of your own that was set on the scale of before 0.0.6, and is
+    /// no longer kept to. No longer so once you set anything.
+    pub fn your_line_was_dropped(&self) -> bool {
+        chosen(&self.shared).line_dropped
     }
 
     /// Kept on this device, and applied at once to a call that is up, also if it couldn't
@@ -123,9 +167,13 @@ impl ClientHandle {
         &self,
         sensitivity: InputSensitivity,
     ) -> Result<(), ClientError> {
-        self.shared.calls.set_sensitivity(sensitivity);
+        let chosen = Chosen {
+            sensitivity,
+            line_dropped: false,
+        };
+        self.shared.calls.set_sensitivity(chosen);
         let _ = (self.shared.events).send(ClientEvent::InputSensitivityChanged);
-        sensitivity.save(&self.shared.cache).await
+        self.shared.cache.set_pref(KEY, &chosen.stored()).await
     }
 }
 
@@ -156,7 +204,7 @@ mod tests {
                 line(true, -30),
             ),
         ] {
-            assert_eq!(InputSensitivity::parse(stored), read, "{stored}");
+            assert_eq!(Chosen::parse(stored).sensitivity, read, "{stored}");
         }
     }
 
@@ -167,38 +215,47 @@ mod tests {
         assert_eq!(s.with_threshold(6).threshold_db, THRESHOLD_MAX_DB);
         assert_eq!(s.with_threshold(-38).threshold_db, -38);
         assert_eq!(
-            InputSensitivity::parse(r#"{"automatic":false,"threshold_db":-100}"#).threshold_db,
-            THRESHOLD_MIN_DB,
+            Chosen::parse(r#"{"automatic":false,"threshold_db":-100}"#).line(),
+            Some(THRESHOLD_MIN_DB),
             "a stored one too"
         );
     }
 
     #[tokio::test]
-    async fn it_is_kept_on_this_device() {
+    async fn it_is_kept_on_this_device_and_a_line_of_before_isnt() {
         let dir = tempfile::tempdir().expect("a temporary folder");
         let cache = Cache::open(&dir.path().join("cache.db")).expect("a cache");
-        assert_eq!(
-            InputSensitivity::load(&cache).expect("read"),
-            InputSensitivity::default()
-        );
+        let load = || Chosen::load(&cache).expect("read");
+        assert_eq!(load(), Chosen::default());
+        assert_eq!(load().line(), None, "automatic");
 
-        let manual = InputSensitivity {
-            automatic: false,
-            threshold_db: -38,
+        let dropped = Chosen {
+            line_dropped: true,
+            ..Chosen::default()
         };
-        manual.save(&cache).await.expect("saved");
-        assert_eq!(InputSensitivity::load(&cache).expect("read"), manual);
+        for (before, now) in [
+            (
+                r#"{"automatic":true,"threshold_db":-20}"#,
+                Chosen::default(),
+            ),
+            (r#"{"automatic":false,"threshold_db":-20}"#, dropped),
+            ("not json", dropped),
+        ] {
+            cache.set_pref(OLD_KEY, before).await.expect("saved");
+            assert_eq!(load(), now, "{before}");
+        }
 
-        let back = InputSensitivity {
-            automatic: true,
-            ..manual
-        };
-        back.save(&cache).await.expect("saved");
-        assert_eq!(
-            InputSensitivity::load(&cache).expect("read"),
-            back,
-            "the threshold is kept while automatic"
-        );
+        for automatic in [false, true] {
+            let set = Chosen {
+                sensitivity: InputSensitivity {
+                    automatic,
+                    threshold_db: -38,
+                },
+                line_dropped: false,
+            };
+            cache.set_pref(KEY, &set.stored()).await.expect("saved");
+            assert_eq!(load(), set, "the threshold is kept while automatic");
+        }
     }
 
     #[test]
@@ -208,6 +265,6 @@ mod tests {
         let cache = Cache::open(&path).expect("a cache");
         let store = rusqlite::Connection::open(&path).expect("the same");
         (store.execute_batch("ALTER TABLE prefs RENAME TO gone")).expect("gone");
-        assert!(InputSensitivity::load(&cache).is_err());
+        assert!(Chosen::load(&cache).is_err());
     }
 }

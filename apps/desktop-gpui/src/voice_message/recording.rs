@@ -271,9 +271,9 @@ fn run(
         Err(RecvTimeoutError::Timeout) => {}
     }
     let mut made = None;
-    let opened = devices.open_microphone(|rate| {
+    let opened = devices.open_microphone(|setup, rate| {
         #[cfg_attr(not(test), expect(unused_mut))]
-        let (mut recorder, mut feed) = recorder(devices.setup, rate)?;
+        let (mut recorder, mut feed) = recorder(setup, rate)?;
         #[cfg(test)]
         if devices.pretend == Some(super::pretend::Pretend::NearlyFull) {
             let nearly = yapp_protocol::voice_messages::LONGEST - Duration::from_secs(1);
@@ -282,6 +282,10 @@ fn run(
         #[cfg(test)]
         if devices.pretend == Some(super::pretend::Pretend::SlowToEncode) {
             recorder.pretend_slow(Duration::from_millis(30));
+        }
+        #[cfg(test)]
+        if devices.pretend == Some(super::pretend::Pretend::LineFails) {
+            recorder.pretend_line_fails();
         }
         made = Some(recorder);
         let shared = shared.clone();
@@ -342,6 +346,9 @@ fn go_on(
         }
         if let Err(why) = recorder.take() {
             return Some(End::Failed(why));
+        }
+        if recorder.is_silenced() {
+            return Some(End::Failed("your input sensitivity stopped working".into()));
         }
         let millis = u64::try_from(recorder.length().as_millis()).unwrap_or(u64::MAX);
         shared.millis.store(millis, Ordering::Relaxed);
@@ -456,6 +463,16 @@ mod tests {
         let outcome = outcome(&recording);
         assert_eq!(outcome.end, End::Failed("there's no microphone".into()));
         assert!(outcome.recorded.is_none());
+    }
+
+    /// Better than going on with silence, as nobody would know until they hear it.
+    #[test]
+    fn a_line_of_yours_that_fails_ends_it_and_says_why() {
+        let outcome = outcome(&record(pretending(Pretend::LineFails)));
+        let End::Failed(why) = outcome.end else {
+            panic!("{outcome:?}");
+        };
+        assert!(why.contains("input sensitivity"), "{why}");
     }
 
     /// One that never says a word, not even silence, is closed rather than left open.

@@ -134,8 +134,8 @@ impl MicCheck {
         }
         self.test
             .silent_below(self.sensitivity.read(cx).value().line());
-        if let Some(level) = self.test.take_learned() {
-            self.client.learned_voice_level(level);
+        if let Some((microphone, level)) = self.test.take_learned() {
+            self.client.learned_voice_level(&microphone, level);
         }
         self.refresh(cx);
     }

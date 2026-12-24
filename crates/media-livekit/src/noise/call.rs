@@ -62,6 +62,8 @@ struct State {
     level: Option<VoiceLevel>,
     /// The call was told that nothing goes out, as the line you set failed.
     silenced: bool,
+    /// And that the line set now keeps you silent.
+    told_too_high: bool,
     late_log: LateLog,
 }
 
@@ -87,6 +89,7 @@ impl CallNoise {
                 chosen_anew: true,
                 level: None,
                 silenced: false,
+                told_too_high: false,
                 late_log: LateLog::default(),
             }),
         }));
@@ -112,7 +115,9 @@ impl CallNoise {
 
     /// Send silence under this, in dBFS, or decide by itself.
     pub(crate) fn silent_below(&self, db: Option<i8>) {
-        self.0.control.silent_below(db);
+        if self.0.control.silent_below(db) {
+            self.lock().told_too_high = false;
+        }
     }
 
     /// Gives the line you set another chance if it failed. The call hears that you're heard
@@ -171,7 +176,14 @@ impl CallNoise {
             && (state.level).is_none_or(|known| known.db().abs_diff(level.db()) >= MOVED)
         {
             state.level = Some(level);
-            self.0.events.send(CallEvent::VoiceLevel(level));
+            self.0.events.send(CallEvent::VoiceLevel(Some(level)));
+        }
+        if self.0.control.has_forgotten() && state.level.take().is_some() {
+            self.0.events.send(CallEvent::VoiceLevel(None));
+        }
+        if self.0.control.keeps_you_silent() && !state.told_too_high {
+            state.told_too_high = true;
+            self.0.events.send(CallEvent::LineKeepsYouSilent);
         }
         self.say_silenced(&mut state, self.0.control.is_silenced());
         let wanted = chain_running(state.preset, running);
@@ -294,6 +306,32 @@ mod tests {
             ]
         );
         assert_eq!(told(&mut f.events), [NoiseSuppression::Standard]);
+    }
+
+    #[test]
+    fn a_line_too_high_for_you_is_said_once_until_its_moved() {
+        use super::super::IN_A_CALL;
+        use super::super::gain_tests::sentence;
+
+        let (mut processor, control) = CaptureNoise::new(Some(IN_A_CALL));
+        let (events, mut rx) = CallEvents::channel();
+        let noise = CallNoise::new(control, Box::new(|_| {}), NoiseSuppression::Off, events);
+        let mut talk = |line, times: usize| {
+            noise.silent_below(Some(line));
+            for _ in 0..times {
+                let mut said = sentence(-30.0);
+                (said.chunks_mut(FRAME)).for_each(|f| processor.process_frame(f));
+                noise.check();
+            }
+            std::iter::from_fn(|| rx.try_recv().ok())
+                .filter(|event| *event == CallEvent::LineKeepsYouSilent)
+                .count()
+        };
+        assert_eq!(talk(-50, 12), 0, "it lets you by");
+        assert_eq!(talk(-5, 1), 0, "not for a word");
+        assert_eq!(talk(-5, 12), 1);
+        assert_eq!(talk(-5, 12), 0, "said");
+        assert_eq!(talk(-6, 12), 1, "moved, and still too high");
     }
 
     #[test]

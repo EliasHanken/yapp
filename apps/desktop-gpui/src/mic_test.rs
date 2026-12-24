@@ -74,8 +74,9 @@ struct Shared {
     status: Mutex<Option<Status>>,
     /// The line you set in Settings now, as the chain is to keep it.
     silent_below: Mutex<Option<i8>>,
-    /// How loud you turned out to be at this microphone, until the page takes it.
-    learned: Mutex<Option<VoiceLevel>>,
+    /// The microphone that's open and how loud you turned out to be at it, until the page
+    /// takes it.
+    learned: Mutex<Option<(String, VoiceLevel)>>,
 }
 
 impl Shared {
@@ -144,8 +145,9 @@ impl MicTest {
         *lock(&self.shared.silent_below) = db;
     }
 
-    /// How loud you turned out to be at this microphone, if that's news.
-    pub fn take_learned(&self) -> Option<VoiceLevel> {
+    /// How loud you turned out to be, if that's news, and the name of the microphone it's
+    /// about: the one that opened, which may be a stand-in for the one asked for.
+    pub fn take_learned(&self) -> Option<(String, VoiceLevel)> {
         lock(&self.shared.learned).take()
     }
 
@@ -188,6 +190,7 @@ fn run(
         Err(e) => return failed(shared, &e),
     };
     shared.as_asked.store(mic.as_asked, Ordering::Relaxed);
+    setup = mic.setup_there(setup);
     let mut open = match listen(&mic, setup, shared) {
         Ok(open) => open,
         Err(e) => return failed(shared, &e),
@@ -267,7 +270,10 @@ fn run(
         if let Some(level) = open.chain.as_mut().and_then(Monitor::learned) {
             // For the chain that opens next here, too.
             setup.level = Some(level);
-            *lock(&shared.learned) = Some(level);
+            *lock(&shared.learned) = Some((mic.name.clone(), level));
+        }
+        if open.chain.as_ref().is_some_and(Monitor::is_silenced) {
+            return failed(shared, "your input sensitivity stopped working");
         }
         if let (Some(hearing), Some((_, through))) = (hearing, &open.playing) {
             set_status(

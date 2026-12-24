@@ -218,6 +218,40 @@ fn the_microphone_says_its_gone_and_whether_youre_muted_too(cx: &mut TestAppCont
     assert_eq!(microphone_says(&mut o), none);
 }
 
+/// It's said in the voice bar, and the keyboard alone puts it away.
+#[gpui::test]
+fn a_line_that_keeps_you_silent_is_said_with_the_way_to_change_it(cx: &mut TestAppContext) {
+    let mut o = in_call(cx, YourCamera::Off);
+    let says = |o: &mut Opened<'_>| {
+        o.shell(|_, _, cx| cx.notify());
+        o.cx.run_until_parked();
+        o.cx.debug_bounds("voice-line-hint").is_some()
+    };
+    assert!(!says(&mut o));
+    o.shell(|s, _, _| s.client.pretend_line_keeps_you_silent());
+    assert!(says(&mut o));
+    let labels: Vec<_> = (tree(o.cx).nodes.iter())
+        .filter_map(|n| n.label.clone())
+        .collect();
+    assert!(labels.contains(&"Change".to_owned()), "{labels:?}");
+    let on = |o: &mut Opened<'_>| {
+        let tree = tree(o.cx);
+        let node = (tree.nodes.iter()).find(|n| Some(&n.key) == tree.focus.as_ref());
+        node.and_then(|n| n.label.clone())
+    };
+    for _ in 0..80 {
+        if on(&mut o).as_deref() == Some("Not now") {
+            break;
+        }
+        o.press("tab");
+    }
+    assert_eq!(on(&mut o).as_deref(), Some("Not now"));
+    o.press("enter");
+    assert!(!says(&mut o));
+    o.shell(|s, _, _| s.client.pretend_line_keeps_you_silent());
+    assert!(!says(&mut o), "not again in this call");
+}
+
 #[gpui::test]
 fn held_back_by_a_moderator_the_microphone_is_off_and_says_who(cx: &mut TestAppContext) {
     held_back_says(cx, HeldBackBy::Mute, "Muted by a moderator");

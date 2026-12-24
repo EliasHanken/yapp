@@ -39,12 +39,6 @@ impl AudioProcessingModule {
         }
     }
 
-    /// YAPP patch: gain control alone (AGC2, adaptive digital), starting at
-    /// `initial_db` and giving at most `max_db`.
-    pub fn gain_control(initial_db: f32, max_db: f32) -> Self {
-        Self { sys_handle: sys_apm::create_gain_control(initial_db, max_db) }
-    }
-
     pub fn process_stream(
         &mut self,
         data: &mut [i16],

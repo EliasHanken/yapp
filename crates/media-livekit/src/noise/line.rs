@@ -10,6 +10,13 @@
 /// How long it stays open after the last sound over the line, in frames: 0.6 s, so a
 /// sentence isn't cut between its words.
 const HOLD: u32 = 60;
+/// Frames of voice it keeps back before it's said to keep you silent: some seconds of
+/// talk. Much more once it let this many by, as then it's others who talk under it.
+const TOO_HIGH: u32 = 200;
+const HEARD: u32 = 100;
+const TOO_HIGH_NOW: u32 = 1_500;
+/// Each frame it lets by takes so many off that count.
+const A_WORD: u32 = 10;
 /// How much of the way to silence it goes for each frame: silent within about 0.1 s.
 const EASE: f32 = 0.35;
 /// Quieter than this it's silence.
@@ -24,6 +31,11 @@ pub(super) struct Line {
     gain: Option<f32>,
     /// The loudest of the last frame it judged, in PCM.
     heard: f32,
+    /// Where the line is, in dBFS, and frames of a voice that may be yours it let by and
+    /// kept back since it's there ([`Self::keeps_you_silent`]).
+    below: Option<i8>,
+    let_by: u32,
+    kept_back: u32,
     #[cfg(test)]
     panics: bool,
 }
@@ -40,6 +52,9 @@ impl Line {
     pub(super) fn judge(&mut self, below: Option<i8>, samples: &[f32]) {
         #[cfg(test)]
         assert!(!self.panics, "a bug in the line");
+        if below != self.below {
+            (self.below, self.let_by, self.kept_back) = (below, 0, 0);
+        }
         self.heard = samples.iter().fold(0.0, |most, s| most.max(s.abs()));
         let is_over =
             below.is_none_or(|db| self.heard >= 32_768.0 * 10_f32.powf(f32::from(db) / 20.0));
@@ -47,6 +62,33 @@ impl Line {
             true => HOLD,
             false => self.left.saturating_sub(1),
         };
+    }
+
+    /// A voice that may be yours was in the frame it judged.
+    pub(super) fn is_voice(&mut self) {
+        if self.left > 0 {
+            self.let_by = self.let_by.saturating_add(1);
+            self.kept_back = self.kept_back.saturating_sub(A_WORD);
+        } else {
+            self.kept_back = self.kept_back.saturating_add(1);
+        }
+    }
+
+    /// Whether you talk and it lets none of it by: it's too high for you.
+    pub(super) fn keeps_you_silent(&self) -> bool {
+        self.kept_back
+            >= if self.let_by < HEARD {
+                TOO_HIGH
+            } else {
+                TOO_HIGH_NOW
+            }
+    }
+
+    /// The microphone was shut, or stopped, until now: nothing said before it keeps the
+    /// line open.
+    pub(super) fn begin_anew(&mut self) {
+        self.left = 0;
+        self.gain = None;
     }
 
     /// Lets the frame it judged by, or not.

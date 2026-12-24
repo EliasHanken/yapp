@@ -69,22 +69,22 @@ impl Devices {
         }
     }
 
-    /// Opens the microphone. `heard` makes what takes its sound, given its rate: blocks
+    /// Opens the microphone. `heard` makes what takes its sound, given how it's cleaned up there and its rate: blocks
     /// of interleaved frames, and how many channels they have.
     pub(super) fn open_microphone<F>(
         &self,
-        heard: impl FnOnce(u32) -> Result<F, String>,
+        heard: impl FnOnce(VoiceSetup, u32) -> Result<F, String>,
     ) -> Result<Open, String>
     where
         F: FnMut(&[f32], usize) + Send + 'static,
     {
         #[cfg(any(test, debug_assertions))]
         if let Some(pretend) = self.pretend {
-            let heard = heard(pretend::RATE)?;
+            let heard = heard(self.setup, pretend::RATE)?;
             return pretend.open_microphone(heard).map(Open::Pretend);
         }
         let picked = streams::input(self.input.as_deref())?;
-        let heard = heard(picked.rate)?;
+        let heard = heard(picked.setup_there(self.setup), picked.rate)?;
         picked.open_input(heard).map(Open::Real)
     }
 

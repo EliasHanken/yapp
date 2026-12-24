@@ -13,8 +13,10 @@
 //! - too high (you moved, or the system's volume changed): after [`SOFTER`] frames of dry
 //!   talk under it, about ten seconds of yours, it falls to that;
 //! - you moved so far off that you echo as the others do: after [`FORGET`] frames without
-//!   a near voice, some minutes of talk, nobody is turned down until there is one. Not
-//!   sooner, as people may go on around you while you only listen;
+//!   a near voice, some minutes of talk, your level is forgotten, for the next call too,
+//!   and nobody is turned down until there is one. Not sooner, as people may go on around
+//!   you while you only listen; and they aren't taken for you before as long again. The
+//!   same goes, for either reason, where nothing tells how talk echoes;
 //! - someone else spoke first: they're taken for you only after a while ([`FIRST`]), and
 //!   once you talk it rises.
 
@@ -97,6 +99,8 @@ pub(super) struct Heard {
 pub(super) struct Said {
     /// It's your voice, at a known level: the volume may follow it.
     pub(super) is_yours: bool,
+    /// The talk echoes as someone's across the room does.
+    pub(super) echoes: bool,
     /// You're in the middle of talking.
     pub(super) you_talk: bool,
     /// Turn it down by this much, in dB.
@@ -129,6 +133,8 @@ pub(super) struct Judge {
     away: u32,
     /// Frames of echoing talk before anything was known.
     unsure: u32,
+    /// Your level was known, and forgotten.
+    forgotten: bool,
     /// Frames of nobody.
     nobody: u32,
     /// The last frames' levels, averaged over [`AHEAD`] of them to compare.
@@ -161,6 +167,7 @@ impl Judge {
             since: u32::MAX,
             away: 0,
             unsure: 0,
+            forgotten: false,
             nobody: 0,
             clean: [SILENCE; LATELY],
             raw: [SILENCE; AHEAD],
@@ -179,6 +186,23 @@ impl Judge {
     /// The same once it comes from enough talk to be worth keeping.
     pub(super) fn sure_level(&self) -> Option<f32> {
         (self.you.frames() >= WORTH_KEEPING).then(|| self.you.db())
+    }
+
+    /// Whether your level was forgotten, and nothing is known instead yet.
+    pub(super) fn has_forgotten(&self) -> bool {
+        self.forgotten && self.you.frames() < WORTH_KEEPING
+    }
+
+    /// Nobody near was heard for long: what was known says nothing of who is here now.
+    fn forget(&mut self) {
+        *self = Judge {
+            forgotten: true,
+            clean: self.clean,
+            raw: self.raw,
+            sounded: self.sounded,
+            at: self.at,
+            ..Judge::knowing(None)
+        };
     }
 
     /// Whoever talks now opened the microphone to do so: it stays open for a while.
@@ -211,6 +235,7 @@ impl Judge {
         self.judge(now, heard.voice.is_some());
         Said {
             is_yours,
+            echoes: self.room.echoes(6),
             you_talk: self.since < GOING_ON,
             down: self.down,
         }
@@ -249,7 +274,7 @@ impl Judge {
                 // Someone across the room may talk first: wait a while for you.
                 let echoes = self.room.echoes(6);
                 self.unsure += u32::from(echoes);
-                !echoes || self.unsure >= FIRST
+                !echoes || self.unsure >= if self.forgotten { FORGET } else { FIRST }
             }
         };
         if is_yours {
@@ -270,7 +295,7 @@ impl Judge {
             self.away = self.away.saturating_add(1);
             if self.room.echoes_for_long() {
                 self.others.hear(voice);
-            } else if echo.is_none() || self.room.is_surely_dry() {
+            } else if self.room.is_surely_dry() {
                 self.you_again = 0;
                 self.softer.hear(voice);
                 if self.softer.frames() > SOFTER {
@@ -278,6 +303,9 @@ impl Judge {
                     self.softer = Loudness::UNKNOWN;
                     self.away = 0;
                 }
+            }
+            if self.away > FORGET {
+                self.forget();
             }
         }
         is_yours && self.you.is_known()
@@ -316,11 +344,7 @@ impl Judge {
     /// Talk under this, in dBFS, may be others'. `None`: nobody's turned down, as it isn't
     /// known how loud you or they are, or they're as loud as you.
     fn threshold(&self) -> Option<f32> {
-        if !self.you.is_known()
-            || self.others.frames() < SURE
-            || self.away > FORGET
-            || !self.room.can_tell()
-        {
+        if !self.you.is_known() || self.others.frames() < SURE || !self.room.can_tell() {
             return None;
         }
         let (you, others) = (self.you.db(), self.others.db());

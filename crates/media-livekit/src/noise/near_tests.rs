@@ -5,10 +5,12 @@
 //! a test says so, so what's measured is [`super::near`] alone.
 #![allow(clippy::unwrap_used)]
 
+use std::time::Duration;
+
 use livekit::webrtc::native::capture_processing::CaptureProcessor as _;
 use yapp_client_core::call::VoiceLevel;
 
-use super::clock::TestClock;
+use super::clock::{SharedClock, TestClock};
 use super::gain_tests::{loudness, sentence};
 use super::line::Line;
 use super::near::Near;
@@ -29,7 +31,11 @@ struct Mic {
 
 impl Mic {
     fn with_strong() -> Mic {
-        let (processor, control) = CaptureNoise::with_clock(Some(IN_A_CALL), TestClock::still());
+        Mic::on(TestClock::still())
+    }
+
+    fn on(clock: SharedClock) -> Mic {
+        let (processor, control) = CaptureNoise::with_clock(Some(IN_A_CALL), clock);
         let changes_nothing = Box::new(PanicsAt(usize::MAX));
         control.want(true);
         Mic {
@@ -41,12 +47,16 @@ impl Mic {
     /// One at which it's known how loud you and the others are.
     fn that_knows() -> Mic {
         let mut mic = Mic::with_strong();
-        for _ in 0..8 {
-            mic.hears(&you(YOU), 2);
-            mic.hears(&others(OTHERS), 4);
-        }
-        mic.hears(&you(YOU), 2);
+        mic.learns();
         mic
+    }
+
+    fn learns(&mut self) {
+        for _ in 0..8 {
+            self.hears(&you(YOU), 2);
+            self.hears(&others(OTHERS), 4);
+        }
+        self.hears(&you(YOU), 2);
     }
 
     /// `said` so many times over: how much louder each comes out, in dB.
@@ -175,7 +185,8 @@ fn if_nobody_near_talks_for_minutes_nobody_is_turned_down_until_you_do() {
     // For a minute and a half at least: you may only be listening.
     assert!(long[100] <= you_are - 8.0, "{:.1} dB", long[100]);
     assert!(last(&long) >= you_are - 1.0, "maybe you moved: {long:.1?}");
-    mic.hears(&you(YOU), 2);
+    // Then it's learned anew who is how loud.
+    mic.learns();
     let they_are = last(&mic.hears(&others(OTHERS), 4));
     assert!(they_are <= you_are - 8.0, "{they_are:.1} dB");
 }
@@ -189,6 +200,55 @@ fn the_first_words_after_unmuting_are_whole_however_far_off() {
     mic.hears(&vec![0.0; 100 * FRAME], 1);
     let from_afar = mic.hears(&others(OTHERS), 1)[0];
     assert!(from_afar >= you_are - 1.0, "{from_afar:.1} dB");
+}
+
+/// On a real device capture stops while you're muted: there are no frames at all.
+#[test]
+fn a_gap_in_capture_opens_it_too_and_ends_what_the_line_held_open() {
+    let clock = TestClock::still();
+    let mut mic = Mic::on(clock.clone());
+    mic.learns();
+    let you_are = last(&mic.hears(&you(YOU), 2));
+    assert!(last(&mic.hears(&others(OTHERS), 4)) <= you_are - 8.0);
+    clock.advance(Duration::from_secs(5));
+    let from_afar = mic.hears(&others(OTHERS), 1)[0];
+    assert!(from_afar >= you_are - 1.0, "{from_afar:.1} dB");
+
+    mic.control.silent_below(Some(-30));
+    mic.hears(&you(YOU), 1);
+    clock.advance(Duration::from_secs(5));
+    let mut quiet = you(-60.0);
+    (quiet.chunks_mut(FRAME)).for_each(|f| mic.processor.process_frame(f));
+    assert!(quiet.iter().all(|s| *s == 0.0), "muted in between");
+}
+
+/// Off and Standard can't tell others by how they echo.
+#[test]
+fn without_strong_people_who_talk_for_long_while_you_listen_arent_taken_for_you() {
+    let mut mic = Mic::with_strong();
+    mic.control.want(false);
+    mic.hears(&you(YOU), 10);
+    let level = mic.control.learned().unwrap();
+    mic.hears(&others(OTHERS - 4.0), 40);
+    let now = mic.control.learned().unwrap();
+    assert!(now.db().abs_diff(level.db()) <= 3, "{now:?}, not {level:?}");
+}
+
+/// Or it'd be wrong again in each call: someone else sat there, or you moved far off.
+#[test]
+fn a_level_nobody_near_has_had_for_minutes_is_forgotten_and_then_learned_anew() {
+    let mut mic = Mic::with_strong();
+    mic.control.new_microphone(Some(VoiceLevel::new(-20)));
+    let far = others(-34.0);
+    mic.hears(&far, 100);
+    assert!(!mic.control.has_forgotten(), "you may only be listening");
+    mic.hears(&far, 200);
+    assert!(mic.control.has_forgotten());
+    assert_eq!(mic.control.learned(), None);
+    mic.hears(&you(YOU), 12);
+    assert!(!mic.control.has_forgotten());
+    let level = mic.control.learned().unwrap().db();
+    assert!((-26..=-18).contains(&level), "{level}");
 }
 
 #[test]

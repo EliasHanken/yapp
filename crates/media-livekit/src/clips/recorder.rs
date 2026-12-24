@@ -42,6 +42,8 @@ pub struct Recorder {
     /// How much longer each packet takes, on a computer that's too slow.
     #[cfg(any(test, feature = "testing"))]
     slowed: Duration,
+    #[cfg(any(test, feature = "testing"))]
+    line_fails: bool,
 }
 
 /// A finished recording.
@@ -74,6 +76,8 @@ pub fn recorder(
         loudness: Vec::new(),
         #[cfg(any(test, feature = "testing"))]
         slowed: Duration::ZERO,
+        #[cfg(any(test, feature = "testing"))]
+        line_fails: false,
     };
     Ok((recorder, feed))
 }
@@ -128,6 +132,21 @@ impl Recorder {
     /// How long it is so far.
     pub fn length(&self) -> Duration {
         Duration::from_micros(self.samples() * 1_000_000 / u64::from(RATE))
+    }
+
+    /// Whether only silence is recorded, as the line you set failed.
+    pub fn is_silenced(&self) -> bool {
+        #[cfg(any(test, feature = "testing"))]
+        if self.line_fails {
+            return true;
+        }
+        self.chain.is_silenced()
+    }
+
+    /// As if the line you set had failed, for an app's tests.
+    #[cfg(any(test, feature = "testing"))]
+    pub fn pretend_line_fails(&mut self) {
+        self.line_fails = true;
     }
 
     /// It's as long as a voice message may be: nothing more is recorded.

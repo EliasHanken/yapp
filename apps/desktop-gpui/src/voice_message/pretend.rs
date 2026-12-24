@@ -42,6 +42,9 @@ pub(super) enum Pretend {
     /// Speech, and encoding it takes longer than saying it.
     #[cfg(test)]
     SlowToEncode,
+    /// Speech, and the line you set for your microphone fails.
+    #[cfg(test)]
+    LineFails,
     /// Speakers at a tenth of the speed: what plays on them outlasts a slow machine's test.
     #[cfg(test)]
     Slow,

@@ -35,9 +35,6 @@ webrtc-sys (C++ glue and its cxx bridges):
   processing's capture post-processor, and returns it (`capture_processor()`).
 - `apm.{h,cpp,rs}`: the standalone `AudioProcessingModule` gets a slot too, so the hook
   can be tested without opening a microphone (`crates/media-livekit/tests/capture_hook.rs`).
-  It can also be made as gain control alone, with its own start and limit
-  (`create_gain_control`): upstream's fixed values start 15 dB up and go to 50
-  (`crates/media-livekit/src/noise/gain.rs`).
 - `playout_processing.{h,cpp,rs}` (new): a `PlayoutProcessor` in Rust for one remote
   track, run on each 10 ms frame after the jitter buffer and before the mixer (so the
   echo canceller's reference, taken from the mix, has it too). `PlayoutMixer` wraps
@@ -82,7 +79,6 @@ libwebrtc (safe Rust API):
   `CapturePostProcessor` (a slot: `set`, `clear`).
 - `PeerConnectionFactoryExt::capture_post_processor()` and
   `AudioProcessingModule::capture_post_processor()`.
-- `AudioProcessingModule::gain_control(initial_db, max_db)`: gain control alone.
 - `RtcAudioTrack::set_audio_processing_options(AudioSourceOptions)`.
 - `native::playout_processing::PlayoutProcessor` and `OnlyProcessed`, with
   `RtcAudioTrack::set_playout_processor` and `clear_playout_processor`.

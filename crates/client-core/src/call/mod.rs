@@ -36,6 +36,7 @@ mod devices;
 mod driver;
 mod effects;
 mod even_voices;
+mod line_hint;
 mod microphone;
 mod noise;
 mod own_share_sound;
@@ -108,7 +109,8 @@ pub use terminals::{PacketLine, TerminalStop, TerminalWatch, YourTerminal};
 pub use voice_level::{VoiceLevel, VoiceSetup};
 
 use crate::client::ClientHandle;
-use crate::input_sensitivity::InputSensitivity;
+use crate::input_sensitivity;
+use line_hint::LineHint;
 
 /// The preference that keeps your own share hidden from your call's stage.
 const HIDE_YOUR_SHARE: &str = "share.hide_your_own";
@@ -420,8 +422,12 @@ pub enum CallEvent {
     /// while muted.
     YouSpeaking(Option<f32>),
     /// How loud you are at this microphone, as learned while you talk
-    /// ([`Call::new_microphone`]): when it's first known, and as it changes.
-    VoiceLevel(VoiceLevel),
+    /// ([`Call::new_microphone`]): when it's first known, and as it changes. `None`: what
+    /// was known turned out to be worth nothing any more.
+    VoiceLevel(Option<VoiceLevel>),
+    /// You talk, for some seconds now, and the line you set
+    /// ([`CallControls::silent_below`]) lets none of it by. Once for each line.
+    LineKeepsYouSilent,
     /// Whether your microphone is in the call, as that changes. It is when the call
     /// connects; a reconnect may lose it.
     Microphone(MicrophoneState),
@@ -610,7 +616,11 @@ struct CallsInner {
     even_voices: Option<bool>,
     /// When your microphone counts as you speaking ([`crate::input_sensitivity`]), once
     /// read or set; `None` until then.
-    sensitivity: Option<InputSensitivity>,
+    sensitivity: Option<input_sensitivity::Chosen>,
+    /// It was said that reading it failed.
+    sensitivity_unreadable: bool,
+    /// Whether to say that the line you set keeps you silent.
+    line_hint: LineHint,
     /// How loud you are at each microphone ([`voice_level`]), once learned this run.
     voice_levels: Option<Vec<(String, VoiceLevel)>>,
     /// How loud you chose people to be, once read; `None` until then.
@@ -739,20 +749,39 @@ impl Calls {
         self.lock().voice_levels.clone()
     }
 
-    fn set_voice_levels(&self, levels: Vec<(String, VoiceLevel)>) {
-        self.lock().voice_levels = Some(levels);
+    /// Changes them, one change at a time, once they're read. Returns what `change` does.
+    fn change_voice_levels<T>(
+        &self,
+        change: impl FnOnce(&mut Vec<(String, VoiceLevel)>) -> T,
+    ) -> Option<T> {
+        self.lock().voice_levels.as_mut().map(change)
     }
 
-    pub(crate) fn sensitivity(&self) -> Option<InputSensitivity> {
+    /// Keeps them as read from the preferences, unless they were read meanwhile.
+    fn remember_voice_levels(&self, read: Vec<(String, VoiceLevel)>) {
+        self.lock().voice_levels.get_or_insert(read);
+    }
+
+    pub(crate) fn sensitivity(&self) -> Option<input_sensitivity::Chosen> {
         self.lock().sensitivity
     }
 
-    pub(crate) fn set_sensitivity(&self, chosen: InputSensitivity) {
-        self.lock().sensitivity = Some(chosen);
+    pub(crate) fn set_sensitivity(&self, chosen: input_sensitivity::Chosen) {
+        let mut inner = self.lock();
+        inner.sensitivity = Some(chosen);
+        inner.line_hint.line_moved();
+    }
+
+    /// Reading it failed; whether that's news.
+    pub(crate) fn sensitivity_is_unreadable(&self) -> bool {
+        !std::mem::replace(&mut self.lock().sensitivity_unreadable, true)
     }
 
     /// Keeps it as read from the preferences, unless one was set meanwhile.
-    pub(crate) fn remember_sensitivity(&self, read: InputSensitivity) -> InputSensitivity {
+    pub(crate) fn remember_sensitivity(
+        &self,
+        read: input_sensitivity::Chosen,
+    ) -> input_sensitivity::Chosen {
         *self.lock().sensitivity.get_or_insert(read)
     }
 
