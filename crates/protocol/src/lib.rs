@@ -49,6 +49,7 @@ pub mod rooms;
 pub mod scheduled;
 pub mod sections;
 pub mod share;
+pub mod soundboard;
 pub mod strict;
 pub mod terminal;
 pub mod two_factor;

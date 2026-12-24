@@ -182,6 +182,11 @@ mod tests {
         }
         for (method, path) in [
             (Method::PUT, "/v1/voice/share"),
+            (Method::POST, "/v1/voice/sound"),
+            (Method::POST, "/v1/workspaces/01900000/sounds"),
+            (Method::PATCH, "/v1/workspaces/01900000/sounds/01900000"),
+            (Method::DELETE, "/v1/workspaces/01900000/sounds/01900000"),
+            (Method::PUT, "/v1/workspaces/01900000/soundboard"),
             (Method::PUT, "/v1/voice/terminal"),
             (Method::DELETE, "/v1/voice/terminal/watchers/01900000"),
             (Method::POST, "/v1/account/passkeys/pages"),

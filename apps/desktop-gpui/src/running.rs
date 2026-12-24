@@ -67,6 +67,7 @@ mod roles_of;
 mod room_settings;
 mod saved_on_press;
 mod setup;
+mod sounds;
 pub(crate) mod standing;
 #[cfg(test)]
 pub(crate) mod tests;
@@ -352,6 +353,7 @@ impl RunPanel {
         if let Some(page) = &self.setup.look {
             page.update(cx, |page, cx| page.reload(cx));
         }
+        self.sounds_changed(cx);
         cx.notify();
     }
 
@@ -573,6 +575,7 @@ impl RunPanel {
         let names = people::role_names(self.looks.values().flatten(), &ordered);
         self.finding.set_roles(names, cx);
         self.tell_makers(cx);
+        self.tell_sounds(cx);
         self.refresh_roles_of(cx);
     }
 
@@ -1316,7 +1319,8 @@ impl RunPanel {
             | RunPage::Apps
             | RunPage::Webhooks
             | RunPage::AiTools
-            | RunPage::GitHub => vec![self.setup_page(page)],
+            | RunPage::GitHub
+            | RunPage::Sounds => vec![self.setup_page(page)],
         };
         sections.into_iter().flatten().collect()
     }
@@ -1411,13 +1415,18 @@ impl Paged for RunPanel {
     }
 
     fn inner_page(&self, cx: &App) -> Option<SharedString> {
-        let roles = self.setup.roles.as_ref();
-        let roles = roles.filter(|_| self.frame.tab == RunPage::Roles);
-        roles?.read(cx).inner_page()
+        match self.frame.tab {
+            RunPage::Roles => self.setup.roles.as_ref()?.read(cx).inner_page(),
+            RunPage::Sounds => self.setup.sounds.as_ref()?.read(cx).inner_page(cx),
+            _ => None,
+        }
     }
 
     fn leave_inner_page(&mut self, cx: &mut Context<Self>) {
-        if let Some(roles) = &self.setup.roles {
+        if self.frame.tab == RunPage::Sounds {
+            let sounds = self.setup.sounds.iter();
+            sounds.for_each(|page| page.update(cx, |page, cx| page.go_back(cx)));
+        } else if let Some(roles) = &self.setup.roles {
             roles.update(cx, |page, cx| page.go_back(cx));
         }
     }
@@ -1433,12 +1442,28 @@ impl Paged for RunPanel {
         }
     }
 
+    fn loses(&self, cx: &App) -> Option<(Ask, &'static str)> {
+        if let (RunPage::Sounds, Some(sounds)) = (self.frame.tab, &self.setup.sounds) {
+            return sounds.read(cx).loses(cx);
+        }
+        (self.has_uncopied(cx)).then(crate::paged::uncopied)
+    }
+
+    fn asked_to_leave(&mut self, cx: &mut Context<Self>) {
+        if let Some(sounds) = &self.setup.sounds {
+            sounds.update(cx, |page, cx| page.asked_to_leave(cx));
+        }
+    }
+
     fn forget_uncopied(&mut self, cx: &mut Context<Self>) {
         if let Some(apps) = &self.setup.apps {
             apps.update(cx, |page, cx| page.forget_handover(cx));
         }
         if let Some(webhooks) = &self.setup.webhooks {
             webhooks.update(cx, |page, cx| page.forget_shown(cx));
+        }
+        if self.frame.tab == RunPage::Sounds {
+            self.leave_inner_page(cx);
         }
     }
 

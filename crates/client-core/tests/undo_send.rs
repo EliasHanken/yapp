@@ -57,6 +57,7 @@ async fn cache_with_channel() -> (tempfile::TempDir, Cache, ChannelId, UserDto) 
                 link_cards_off: false,
                 kept_out: Vec::new(),
                 tone: Default::default(),
+                soundboard: false,
                 standing: None,
                 sections: Vec::new(),
                 look: Default::default(),

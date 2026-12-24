@@ -48,6 +48,7 @@ pub enum Command {
     Details,
     ToggleMute,
     ToggleDeafen,
+    Sounds,
     LeaveVoice,
     ShareScreen,
     ShareTerminal,
@@ -79,7 +80,7 @@ pub enum Command {
 impl Command {
     /// All but the composer's own, whose list is the composer's
     /// (`composer::sources::builtins`).
-    pub(crate) const ALL: [Command; 51] = [
+    pub(crate) const ALL: [Command; 52] = [
         Command::Settings,
         Command::NewChannel,
         Command::NewConversation,
@@ -105,6 +106,7 @@ impl Command {
         Command::Details,
         Command::ToggleMute,
         Command::ToggleDeafen,
+        Command::Sounds,
         Command::LeaveVoice,
         Command::ShareScreen,
         Command::ShareTerminal,
@@ -161,6 +163,7 @@ impl Command {
             Command::Details => "Show or hide the details panel",
             Command::ToggleMute => "Mute or unmute your microphone",
             Command::ToggleDeafen => "Deafen or undeafen",
+            Command::Sounds => "Play a sound to your call",
             Command::LeaveVoice => "Leave voice",
             Command::ShareScreen => "Share your screen",
             Command::ShareTerminal => crate::terminal_start::LABEL,
@@ -220,6 +223,7 @@ impl Command {
             Command::Details => "sidebar right side about",
             Command::ToggleMute => "mic talk silence",
             Command::ToggleDeafen => "sound headphones speakers silence hear",
+            Command::Sounds => "soundboard sounds effect joke airhorn",
             Command::LeaveVoice => "hang up end call disconnect quit",
             Command::ShareScreen => "present stream show window",
             Command::ShareTerminal => "shell console command line yapp-term stream show",
@@ -258,6 +262,7 @@ impl Command {
             Command::Details => Some(keys::DETAILS.shown()),
             Command::ToggleMute => Some(keys::MUTE.shown()),
             Command::ToggleDeafen => Some(keys::DEAFEN.shown()),
+            Command::Sounds => Some(keys::SOUNDS.shown()),
             Command::OnlyPicture => Some(keys::ONLY_PICTURE.shown()),
             Command::TurnCameraOn | Command::TurnCameraOff => Some(keys::CAMERA.shown()),
             Command::ShareScreen | Command::StopSharing => Some(keys::SHARE.shown()),
@@ -327,6 +332,7 @@ impl Command {
             Command::Details => Icon::Details,
             Command::ToggleMute => Icon::Muted,
             Command::ToggleDeafen => Icon::Deafen,
+            Command::Sounds => Icon::Sounds,
             Command::LeaveVoice => Icon::LeaveVoice,
             Command::ShareScreen => Icon::Share,
             Command::ShareTerminal => Icon::Terminal,
@@ -367,6 +373,7 @@ impl Command {
     fn fits(self, here: &Here) -> bool {
         match self {
             Command::ToggleMute | Command::ToggleDeafen | Command::LeaveVoice => here.in_voice,
+            Command::Sounds => here.sounds,
             Command::ShareScreen => here.may_share,
             Command::ShareTerminal => here.terminal,
             Command::StopSharing => here.sharing,

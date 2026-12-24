@@ -32,8 +32,8 @@ use super::{
     CallQuiet, CallState, CameraStop, DeviceKind, DeviceSelection, HeardSpeaker, MediaPass,
     MicrophoneState, NoiseSuppressionState, PICK_WAIT, PreviewSize, ScreenShare, SelfView,
     ShareAsk, ShareError, ShareFrames, ShareSoundState, ShareStarted, ShareStop, ShareTarget,
-    ShareVolume, Speaker, delay, devices, effects, even_voices, microphone, noise, person_volume,
-    share, share_volume, stats, terminals,
+    ShareVolume, SoundRoute, SoundToPlay, Speaker, delay, devices, effects, even_voices,
+    microphone, noise, person_volume, share, share_volume, stats, terminals,
 };
 use crate::api::ApiError;
 use crate::client::ClientEvent;
@@ -197,6 +197,7 @@ pub(crate) async fn run(
     driver.commands.close();
     camera::end(&driver.sh, driver.live.as_mut(), CameraStop::Left);
     hang_up(&driver.sh, driver.live.take(), ShareStop::Left).await;
+    crate::soundboard::follow(&driver.sh, None);
 }
 
 struct Driver {
@@ -242,6 +243,7 @@ impl Driver {
             self.follow_camera_preview();
             self.announce_camera();
             self.follow_direct();
+            crate::soundboard::follow(&self.sh, self.wanted);
         }
         next
     }
@@ -256,6 +258,8 @@ impl Driver {
             if want != self.wanted {
                 self.wanted = want;
                 self.retry.reset();
+                // Before connecting, which may take a while.
+                crate::soundboard::follow(sh, want);
             }
             if self.live.as_ref().is_some_and(|l| Some(l.room) != want) {
                 self.direct.call_over();
@@ -379,6 +383,9 @@ impl Driver {
                         | ClientEvent::CameraSettingsChanged
                         | ClientEvent::BlocksChanged
                         | ClientEvent::EvenVoicesChanged
+                        | ClientEvent::SoundboardPrefsChanged
+                        // Sounds may have been turned on or off in the call's workspace.
+                        | ClientEvent::ChannelsChanged
                         | ClientEvent::PersonVolumesChanged,
                     ) => {
                         return Next::Continue;
@@ -565,12 +572,36 @@ impl Driver {
                 }
             }
             CallCommand::Direct(word) => self.direct_word(word),
+            CallCommand::PlaySound(sound, latest) => self.play_sound(sound, latest),
             CallCommand::CameraOn(ask, reply) => self.start_camera(ask, reply),
             CallCommand::CameraOff(reply) => {
                 self.stop_camera(CameraStop::You);
                 let _ = reply.send(());
             }
         }
+    }
+
+    /// Whether it's still wanted is looked at right after ([`crate::soundboard::follow`]).
+    fn play_sound(&self, sound: SoundToPlay, latest: Instant) {
+        let Some(live) = &self.live else {
+            return;
+        };
+        // It waited here while the call connected, or was for the room before.
+        if sound.stop.is_stopped() || Instant::now() > latest {
+            return;
+        }
+        let playing = live.call.play_sound(sound.clone());
+        let events = self.sh.events.clone();
+        tokio::spawn(async move {
+            match playing.await {
+                Ok(SoundRoute::Call) => {}
+                Ok(SoundRoute::Speakers) if sound.stop.is_stopped() => {}
+                Ok(SoundRoute::Speakers) => {
+                    let _ = events.send(ClientEvent::PlaySound(sound));
+                }
+                Err(e) => tracing::warn!(error = %e, "couldn't play a sound in the call"),
+            }
+        });
     }
 
     /// Start capturing what `ask` is for into the call; [`Self::share_started`] finishes it.
@@ -1008,6 +1039,9 @@ fn restart_failed(sh: &Shared, kind: DeviceKind, why: Option<String>) {
 
 /// Hang `live` up; a share in it stops for `why`.
 async fn hang_up(sh: &Arc<Shared>, live: Option<Live>, why: ShareStop) {
+    // First: one on the speakers isn't the call's to end, and one still being read would
+    // be sent there once the call is over.
+    crate::soundboard::stop(sh);
     terminals::line_is(sh, None);
     if let Some(mut live) = live {
         camera::leave(sh, &mut live, &why);
@@ -1109,6 +1143,11 @@ async fn from_call(live: Option<&mut Live>) -> FromCall {
     }
 }
 
+/// Whether you hear nothing of the call: by choice, or while you record.
+pub(crate) fn deafened(sh: &Shared) -> bool {
+    sh.voice.choice().self_deaf || sh.calls.quiet.now() == Some(CallQuiet::Everything)
+}
+
 /// Done once it's known whom you've blocked: at once, but for the first call on a new
 /// device. A server that doesn't say in time doesn't keep you from the call; they're
 /// muted when it does, as whoever you blocked on another device meanwhile.
@@ -1126,8 +1165,7 @@ async fn blocks_read(sh: &Shared) {
 fn controls(sh: &Shared) -> CallControls {
     CallControls {
         send: voice::mic_open_now(sh),
-        deafened: sh.voice.choice().self_deaf
-            || sh.calls.quiet.now() == Some(CallQuiet::Everything),
+        deafened: deafened(sh),
         noise_suppression: noise::chosen(sh),
         even_voices: even_voices::chosen(sh),
     }

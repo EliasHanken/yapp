@@ -19,7 +19,7 @@ pub enum Switch {
     MutePeople,
     // Community.
     InvitePeople,
-    /// Custom emoji and stickers.
+    /// Custom emoji, stickers and the soundboard's sounds.
     AddEmoji,
     /// The workspace's icon, colour and banner.
     ChangeLook,
@@ -108,7 +108,7 @@ impl Switch {
     pub const fn words(self) -> &'static str {
         match self {
             Switch::InvitePeople => "invite people",
-            Switch::AddEmoji => "add emoji and stickers",
+            Switch::AddEmoji => "add emoji, stickers and sounds",
             Switch::ChangeLook => "change the look",
             Switch::HostRooms => "host temporary rooms",
             Switch::ManageEvents => "manage events",

@@ -209,6 +209,16 @@ pub enum ServerFrame {
         channel_id: ChannelId,
         pings: Vec<crate::ping::VoicePingDto>,
     },
+    /// Someone in your call, maybe you, played one of its workspace's sounds
+    /// (`soundboard.v1`, see [`crate::soundboard`]): play your copy now, as your person
+    /// wants to hear it. Only to the device in the call, never again later, and never
+    /// between two people with a block.
+    #[serde(rename = "voice.sound")]
+    VoiceSound {
+        channel_id: ChannelId,
+        by: UserId,
+        sound_id: yapp_domain::SoundId,
+    },
     /// Someone added or removed a reaction (M1.5). `reactions` is the message's full
     /// set at `rev`, without `me`; `user_id`, `emoji` and `added` say what changed, so
     /// your devices can update your own. Apply it only if `rev` is newer than the
@@ -324,6 +334,10 @@ pub enum ServerFrame {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         workspace_id: Option<WorkspaceId>,
     },
+    /// A workspace you're in gained or lost a sound, or one was renamed (`soundboard.v1`):
+    /// fetch its list again.
+    #[serde(rename = "sounds.changed")]
+    SoundsChanged { workspace_id: WorkspaceId },
     /// Sent once after the voice seat to `calls.v1` connections: the calls ringing you
     /// now. It replaces what you held.
     #[serde(rename = "call.rings")]
@@ -507,6 +521,7 @@ const KNOWN_SERVER_FRAMES: &[&str] = &[
     "voice.moved",
     "voice.disconnected",
     "voice.rights",
+    "voice.sound",
     "terminal.watchers",
     "terminal.unwatched",
     "typing.started",
@@ -526,6 +541,7 @@ const KNOWN_SERVER_FRAMES: &[&str] = &[
     "account.export",
     "emoji.changed",
     "stickers.changed",
+    "sounds.changed",
     "reports.changed",
     "workspace.lockdown",
     "moderation.you",

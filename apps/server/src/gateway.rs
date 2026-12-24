@@ -190,6 +190,7 @@ async fn run(socket: &mut WebSocket, state: &AppState, seat: &mut Seat) -> Resul
     let wants_direct_calls = features.iter().any(|f| f == version::CALLS_DIRECT);
     let wants_inbox = features.iter().any(|f| f == version::INBOX);
     let wants_voice_host = features.iter().any(|f| f == version::VOICE_HOST);
+    let wants_soundboard = features.iter().any(|f| f == version::SOUNDBOARD);
     let wants_terminals = features.iter().any(|f| f == version::TERMINAL);
     let wants_passkeys = features.iter().any(|f| f == version::PASSKEYS);
     let wants_events = features.iter().any(|f| f == version::EVENTS);
@@ -236,6 +237,7 @@ async fn run(socket: &mut WebSocket, state: &AppState, seat: &mut Seat) -> Resul
         wants_direct_calls,
         wants_inbox,
         wants_voice_host,
+        wants_soundboard,
         wants_terminals,
         wants_passkeys,
         wants_events,

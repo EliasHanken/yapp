@@ -96,6 +96,7 @@ mod reception;
 mod rights;
 mod sent;
 mod share;
+pub mod soundboard;
 mod stats;
 mod taking_out;
 

@@ -33,6 +33,63 @@ impl Ctx {
         (id, self.login(name).await)
     }
 
+    /// The answer to `request`, which waits for `ws` while a moderator bans `user` from it:
+    /// the ban is done by the time the request goes on.
+    pub async fn banned_meanwhile(
+        &self,
+        ws: WorkspaceId,
+        user: UserId,
+        request: impl Future<Output = Response>,
+    ) -> Response {
+        let ban = [
+            "DELETE FROM memberships WHERE workspace_id = $1 AND user_id = $2",
+            "INSERT INTO workspace_bans (workspace_id, user_id) VALUES ($1, $2)",
+        ];
+        self.changed_meanwhile(ws, user, &ban, request).await
+    }
+
+    /// The same with `user` made a member like any other.
+    pub async fn demoted_meanwhile(
+        &self,
+        ws: WorkspaceId,
+        user: UserId,
+        request: impl Future<Output = Response>,
+    ) -> Response {
+        let demote =
+            ["UPDATE memberships SET role = 'member' WHERE workspace_id = $1 AND user_id = $2"];
+        self.changed_meanwhile(ws, user, &demote, request).await
+    }
+
+    /// The answer to `request`, which waits for `ws` until `changes`, each about it and
+    /// `user`, are done.
+    async fn changed_meanwhile(
+        &self,
+        ws: WorkspaceId,
+        user: UserId,
+        changes: &[&'static str],
+        request: impl Future<Output = Response>,
+    ) -> Response {
+        let mut held = self.pool.begin().await.unwrap();
+        sqlx::query("SELECT 1 FROM workspaces WHERE id = $1 FOR NO KEY UPDATE")
+            .bind(ws.as_uuid())
+            .execute(&mut *held)
+            .await
+            .unwrap();
+        for change in changes {
+            sqlx::query(*change)
+                .bind(ws.as_uuid())
+                .bind(user.as_uuid())
+                .execute(&mut *held)
+                .await
+                .unwrap();
+        }
+        let changing = async {
+            self.someone_waits().await;
+            held.commit().await.unwrap();
+        };
+        tokio::join!(request, changing).0
+    }
+
     pub async fn put_json(&self, token: &str, path: &str, body: &Value) -> Response {
         self.http
             .put(self.url(path))
