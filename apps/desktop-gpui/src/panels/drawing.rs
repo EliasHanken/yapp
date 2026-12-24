@@ -199,6 +199,11 @@ impl Shell {
         });
         let page_area = div().on_children_prepainted(kept_in_view.follow(&scroll, px(0.0)));
         let line = self.render_panel_line(channel, &panel, page, cx);
+        let answers = self.render_answers_on(&PanelKey::from(&panel), cx);
+        let answers = answers.map(|cards| {
+            let beside = div().flex_none().max_w(px(PAGE_WIDTH));
+            beside.px(Theme::space(4)).pt(Theme::space(2)).child(cards)
+        });
         let body = match shown {
             Shown::Page(page) => self.render_page(channel, &panel, &page, !online, cx),
             Shown::Words(glyph, line, hint) => {
@@ -222,6 +227,7 @@ impl Shell {
                 .flex()
                 .flex_col()
                 .child(line)
+                .children(answers)
                 .child(
                     scrolls(keeps_focus(page_area.id("panel-page")), &scroll)
                         .key_context(scroll_keys::KEY_CONTEXT)

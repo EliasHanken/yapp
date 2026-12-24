@@ -43,6 +43,11 @@ enum Cmd {
         #[command(flatten)]
         at: Place,
     },
+    /// Answer presses on Game night's panels, until stopped.
+    PanelsBot {
+        #[command(flatten)]
+        at: Place,
+    },
     /// Take one of the good ones out, to see it go in an open app.
     RemovePanel {
         /// Its name on the tab.
@@ -118,6 +123,9 @@ async fn main() -> Result<()> {
             let made = panels::seed(&cli.server, &db, &at.owner, &at.workspace).await?;
             let how = if made { "" } else { " already" };
             println!("panels: in #{} and #{}{how}", panels::GOOD, panels::STATES);
+        }
+        Cmd::PanelsBot { at } => {
+            panels::bot::run(&cli.server, &at.owner, &at.workspace).await?;
         }
         Cmd::RemovePanel { title, at } => {
             panels::take_out(&cli.server, &at.owner, &at.workspace, &title).await?;

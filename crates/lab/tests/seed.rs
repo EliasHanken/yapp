@@ -243,6 +243,57 @@ async fn the_sandbox_gets_panels_to_look_at(pool: PgPool) {
             ("Stopped", "gone"),
         ],
     );
+    // Its bot connects, and what's pressed changes the page.
+    let bot = {
+        let address = address.clone();
+        tokio::spawn(async move { panels::bot::run(&address, "alice", "Dev Collective").await })
+    };
+    let path = ["v1", "channels", good.as_str(), "panels"];
+    let list: PanelsResponse = alice.get(&path).await.unwrap();
+    let thursday = list.panels.iter().find(|p| p.title == "Thursday").unwrap();
+    let app = thursday.installation_id.to_string();
+    let path = [
+        "v1",
+        "channels",
+        good.as_str(),
+        "panels",
+        &app,
+        &thursday.panel_id,
+    ];
+    let press = yapp_protocol::interactions::InteractRequest::WidgetButton {
+        installation_id: thursday.installation_id,
+        widget_id: thursday.panel_id.clone(),
+        custom_id: "out".into(),
+        row: None,
+    };
+    let everyone = async || {
+        let page = alice.get::<PanelAnswer>(&path).await.unwrap();
+        let PanelAnswer::Page { content, .. } = page else {
+            panic!("{page:?}")
+        };
+        content.iter().find_map(|node| match node {
+            yapp_protocol::widgets::WidgetNode::People { ids, .. } => {
+                Some(ids.contains(&alice.user))
+            }
+            _ => None,
+        })
+    };
+    assert_eq!(everyone().await, Some(true));
+    let press_path = ["v1", "channels", good.as_str(), "interactions"];
+    let mut left = false;
+    for _ in 0..10 {
+        // Pressed before the bot is there, nobody hears it.
+        let sent = alice.send(reqwest::Method::POST, &press_path, Some(&press));
+        sent.await.unwrap();
+        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+        left = everyone().await == Some(false);
+        if left {
+            break;
+        }
+    }
+    assert!(left, "the bot did nothing");
+    bot.abort();
+
     let gone = panels::take_out(&address, "alice", "Dev Collective", "Thursday");
     gone.await.unwrap();
     is(shown(&good).await, &[("Scores", "5"), ("Machines", "5")]);

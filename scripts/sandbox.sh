@@ -8,7 +8,8 @@
 #                                    user (alice, bob or carol; default alice)
 #   scripts/sandbox.sh app [user]    rebuild the app and (re)open it as user
 #   scripts/sandbox.sh panels        add made-up panels to look at: #panels and
-#                                    #panels-without-a-page (the server must be up)
+#                                    #panels-without-a-page, and the bot that answers
+#                                    Game night's buttons (the server must be up)
 #   scripts/sandbox.sh panel-goes [title]
 #                                    take a panel out of #panels while you look at it
 #                                    (default Thursday)
@@ -37,6 +38,11 @@ open_as() {
   case "$1" in alice | bob | carol) open_app "$1" ;; *) fail "user is alice, bob or carol" ;; esac
 }
 
+start_panels_bot() {
+  stop "$dir/panels-bot.pid" yapp-lab
+  start panels-bot target/debug/yapp-lab --server "$server" panels-bot
+}
+
 case "${1:-}" in
   up)
     cargo build -q -p yapp-server -p yapp-cli -p yapp-gpui
@@ -54,6 +60,7 @@ case "${1:-}" in
   panels)
     cargo build -q -p yapp-lab
     target/debug/yapp-lab --server "$server" panels
+    start_panels_bot
     ;;
   panel-goes)
     target/debug/yapp-lab --server "$server" remove-panel "${2:-Thursday}"
@@ -66,10 +73,12 @@ case "${1:-}" in
     ;;
   down)
     stop_apps
+    stop "$dir/panels-bot.pid" yapp-lab
     stop "$dir/server.pid" yapp-server
     ;;
   reset)
     stop_apps
+    stop "$dir/panels-bot.pid" yapp-lab
     stop "$dir/server.pid" yapp-server
     drop_database
     rm -rf "$dir"

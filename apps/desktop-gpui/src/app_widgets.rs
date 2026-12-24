@@ -177,11 +177,7 @@ impl Shell {
             })
             .when(works, |d| {
                 d.on_click(cx.listener(move |this, _, _, cx| {
-                    let client = this.client.clone();
-                    let (at, bot, said) = (at.clone(), bot.clone(), said.clone());
-                    let job =
-                        (this.rt).spawn(async move { client.press_widget(at, &bot, &said).await });
-                    this.sent_to_app(job, cx);
+                    this.press_bot_button(at.clone(), bot.clone(), said.clone(), cx);
                 }))
             });
         div().flex().child(chip).into_any_element()

@@ -13,7 +13,7 @@ use support::{Env, PW, eventually, http};
 use yapp_client_core::error::ClientError;
 use yapp_client_core::interactions::{InteractionState, InteractionTarget, WidgetButton};
 use yapp_client_core::panels::{PanelKey, PanelShows};
-use yapp_client_core::{ClientHandle, ConnectionState};
+use yapp_client_core::{ClientEvent, ClientHandle, ConnectionState};
 use yapp_domain::UserId;
 
 const T: Duration = Duration::from_secs(5);
@@ -49,12 +49,12 @@ async fn a_panel_is_listed_read_pressed_and_gone(pool: PgPool) {
     let login = ask(&env, "", post("/v1/sessions"), login).await;
     let alice = login["token"].as_str().unwrap().to_owned();
     let manifest = "manifest = 1\nid = \"com.example.game\"\nname = \"Game night\"\n\
-                    version = \"1.0.0\"\nhost_api = \"^1\"\nscopes = [\"widgets\"]\n\
+                    version = \"1.0.0\"\nhost_api = \"^1\"\nscopes = [\"widgets\", \"messages:write\"]\n\
                     [[widgets]]\nid = \"scores\"\nslot = \"channel.panel\"\n\
                     title = \"Scores\"\n";
     let app = json!({ "manifest": manifest });
     let app = ask(&env, &alice, post("/v1/apps"), app).await;
-    let install = json!({ "app_id": app["app"]["id"], "version": "1.0.0", "scopes": ["widgets"] });
+    let install = json!({ "app_id": app["app"]["id"], "version": "1.0.0", "scopes": ["widgets", "messages:write"] });
     let path = format!("/v1/workspaces/{}/apps", env.s.ws_a);
     let installed = ask(&env, &alice, post(&path), install).await;
     let bot = installed["token"].as_str().unwrap().to_owned();
@@ -106,10 +106,34 @@ async fn a_panel_is_listed_read_pressed_and_gone(pool: PgPool) {
     assert_eq!(state, Some(InteractionState::Waiting));
     let elsewhere = WidgetButton {
         row: Some("bo".into()),
-        ..button
+        ..button.clone()
     };
-    let not_there = bob.press_widget(elsewhere, "Game night", "Cheer").await;
+    let not_there = bob
+        .press_widget(elsewhere.clone(), "Game night", "Cheer")
+        .await;
     assert!(matches!(not_there, Err(ClientError::NotFound)));
+    let asked = bob.interaction(&InteractionTarget::WidgetButton(elsewhere));
+    assert_eq!(asked, None, "its bot didn't fail to answer");
+
+    // The answer takes this device to its message, with nothing else to tell.
+    let id: uuid::Uuid = sqlx::query_scalar("SELECT id FROM app_interactions")
+        .fetch_one(&env.pool)
+        .await
+        .unwrap();
+    let mut events = bob.events();
+    let answer = json!({ "body": "Who's in?", "take_there": true });
+    let path = format!("/v1/bot/interactions/{id}/answer");
+    let posted = ask(&env, &bot, post(&path), answer).await;
+    let taken = tokio::time::timeout(T, async {
+        loop {
+            if let Ok(ClientEvent::TakeThere { panel, message, .. }) = events.recv().await {
+                return (panel, message.to_string());
+            }
+        }
+    });
+    let (panel, message) = taken.await.unwrap();
+    assert_eq!(panel, key);
+    assert_eq!(Some(message.as_str()), posted["message"]["id"].as_str());
 
     let gone = format!("{panels}/{}/scores", key.installation);
     ask(&env, &alice, (Method::DELETE, gone), Value::Null).await;

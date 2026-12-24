@@ -5,6 +5,7 @@
 use gpui::{Focusable as _, TestAppContext, px, size};
 use time::OffsetDateTime;
 use yapp_client_core::ClientEvent;
+use yapp_client_core::interactions::WidgetButton;
 use yapp_client_core::panels::PanelKey;
 use yapp_domain::{ChannelId, InstallationId, Role, UserId};
 use yapp_protocol::http::UserDto;
@@ -631,4 +632,141 @@ fn a_rows_button_is_its_own_and_says_when_its_on_for_you(cx: &mut TestAppContext
         .map(|b| b.toggled.as_deref())
         .collect();
     assert_eq!(mine, [Some("True"), None]);
+}
+
+/// "Press a" on the open panel is pressed, and maybe answered with words only for you.
+fn pressed(o: &mut Opened<'_>, answer: Option<&str>) -> ChannelId {
+    let answer = answer.map(str::to_owned);
+    o.shell(|s, _, cx| {
+        let channel = s.channel.expect("a channel");
+        let key = s.panels.open.as_ref().expect("a panel").key.clone();
+        let button = WidgetButton {
+            channel,
+            installation: key.installation,
+            widget: key.panel,
+            custom_id: "a".into(),
+            row: None,
+        };
+        let answer = answer.map(|body| message(channel, 1, &person("Game night"), &body));
+        s.client.pretend_pressed(button, "Game night", answer);
+        cx.notify();
+        channel
+    })
+}
+
+#[gpui::test]
+fn an_answer_only_for_you_is_on_the_panel_or_follows_you_to_the_chat(cx: &mut TestAppContext) {
+    let (mut o, _) = games(cx, &["Scores", "Thursday"]);
+    open_nth(&mut o, 0);
+    answers(&mut o, Ok(page(2, vec![button("a")])));
+    pressed(&mut o, None);
+    assert!(says(&mut o, "Press a, waiting for Game night"));
+    pressed(&mut o, Some("First to 11."));
+    let tree = a11y_tree::tree(o.cx);
+    let card = tree.nodes.iter().find(|n| {
+        let label = n.label.as_deref().unwrap_or_default();
+        label.contains("only you can see this") && label.contains("First to 11.")
+    });
+    assert_eq!(
+        card.map(|n| n.role.as_str()),
+        Some("Status"),
+        "said by itself"
+    );
+    assert_eq!(
+        focused(&mut o).as_deref(),
+        Some("Scores, from Game night, a bot")
+    );
+
+    open_nth(&mut o, 1);
+    assert!(!says(&mut o, "First to 11."), "not on another panel");
+    o.shell(|s, window, cx| s.go_to_chat(window, cx));
+    assert!(says(&mut o, "First to 11."), "above the message box");
+    open_nth(&mut o, 0);
+    o.tab_to("Dismiss");
+    o.press("enter");
+    assert!(!says(&mut o, "First to 11."));
+}
+
+#[gpui::test]
+fn a_press_on_what_changed_says_so_and_fetches_it(cx: &mut TestAppContext) {
+    let (mut o, _) = games(cx, &["Scores"]);
+    open_nth(&mut o, 0);
+    answers(&mut o, Ok(page(2, vec![button("a")])));
+    o.shell(|s, _, cx| {
+        s.client.pretend_online();
+        let before = s.panels.asked;
+        s.press_refused(&yapp_client_core::ClientError::NotFound, cx);
+        assert_eq!(s.panels.asked, before + 1);
+    });
+    assert!(says(&mut o, "That just changed"));
+    o.shell(|s, _, cx| {
+        let e = yapp_client_core::ClientError::Network("no".into());
+        s.press_refused(&e, cx)
+    });
+    assert!(says(&mut o, "Not sent to the app. Can't reach the server"));
+}
+
+#[gpui::test]
+fn the_page_follows_your_own_press_at_once(cx: &mut TestAppContext) {
+    let (mut o, channel_id) = games(cx, &["Scores"]);
+    let panel = open_nth(&mut o, 0);
+    answers(&mut o, Ok(page(2, vec![button("a")])));
+    o.shell(|s, _, _| s.client.pretend_online());
+    o.shell(|s, _, cx| {
+        let button = WidgetButton {
+            channel: channel_id,
+            installation: panel.installation,
+            widget: panel.panel.clone(),
+            custom_id: "a".into(),
+            row: None,
+        };
+        s.press_bot_button(button, "Game night".into(), "Press a".into(), cx);
+        let before = s.panels.asked;
+        let changed = ClientEvent::PanelChanged {
+            channel_id,
+            panel,
+            rev: 3,
+        };
+        s.on_event(Some(changed), cx);
+        assert_eq!(s.panels.asked, before + 1, "without the wait of the others");
+        s.panels.open.as_mut().expect("open").asking = None;
+        let answered = || Some(ClientEvent::InteractionsChanged { channel_id });
+        s.on_event(answered(), cx);
+        assert_eq!(s.panels.asked, before + 2, "and once it's answered");
+        s.panels.open.as_mut().expect("open").asking = None;
+        s.on_event(answered(), cx);
+        assert_eq!(s.panels.asked, before + 2, "once");
+    });
+}
+
+#[gpui::test]
+fn an_answer_in_the_chat_takes_you_there_unless_you_left(cx: &mut TestAppContext) {
+    let (mut o, channel_id) = games(cx, &["Scores", "Thursday"]);
+    let panel = open_nth(&mut o, 0);
+    answers(&mut o, Ok(page(2, vec![button("a")])));
+    let said = message(channel_id, 1, &person("Game night"), "Who's in?");
+    let there = ClientEvent::TakeThere {
+        channel_id,
+        panel: panel.clone(),
+        message: said.id,
+    };
+    let taken = |o: &mut Opened<'_>| {
+        let event = Some(there.clone());
+        o.shell(|s, _, cx| s.on_event(event, cx));
+        o.cx.run_until_parked();
+    };
+    // The message may come after the answer.
+    taken(&mut o);
+    assert_eq!(tabs(&mut o)[1], ("Scores".to_owned(), true), "not here yet");
+    let kept = o.cache.apply_messages(vec![said]);
+    o.rt.block_on(kept).expect("kept");
+    o.shell(|s, _, cx| s.on_event(Some(ClientEvent::MessagesChanged { channel_id }), cx));
+    o.run_jobs();
+    assert_eq!(tabs(&mut o)[0], ("Chat".to_owned(), true));
+    assert!(writing(&mut o));
+    assert!(o.shell(|s, _, _| s.highlighted.is_some()), "it's marked");
+
+    open_nth(&mut o, 1);
+    taken(&mut o);
+    assert_eq!(tabs(&mut o)[2], ("Thursday".to_owned(), true), "you left");
 }

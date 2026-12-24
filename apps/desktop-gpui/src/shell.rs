@@ -1219,10 +1219,18 @@ impl Shell {
             // How apps are answering, and their answers only you see, are read while
             // rendering.
             // An answer card may have come: it fades by itself.
-            Some(ClientEvent::InteractionsChanged { .. }) => self.fade_answer_cards(cx),
+            Some(ClientEvent::InteractionsChanged { channel_id }) => {
+                self.fade_answer_cards(cx);
+                self.press_goes_on(channel_id, cx);
+            }
             Some(ClientEvent::WidgetsChanged { channel_id }) => {
                 self.widgets_changed(channel_id, cx)
             }
+            Some(ClientEvent::TakeThere {
+                channel_id,
+                panel,
+                message,
+            }) => return self.take_there(channel_id, &panel, message, cx),
             Some(ClientEvent::PanelsChanged { channel_id, went }) => {
                 self.panels_changed(channel_id, &went, cx)
             }
@@ -3403,6 +3411,7 @@ impl Render for Shell {
         self.settle_call_details(window, cx);
         self.make_call_figures();
         self.look_at_panel(cx);
+        self.go_if_its_here(window, cx);
         let t = self.theme;
         let c = t.colors;
         let root = crate::keys::tells(div())

@@ -400,6 +400,13 @@ pub enum ClientEvent {
         panel: crate::panels::PanelKey,
         rev: u64,
     },
+    /// The answer to your press on `panel` is this message in its channel: show it to
+    /// someone still on the panel. It may still be on its way here.
+    TakeThere {
+        channel_id: ChannelId,
+        panel: crate::panels::PanelKey,
+        message: MessageId,
+    },
     /// Your scheduled messages changed (#165): read them with
     /// [`ClientHandle::scheduled`]. `newly_failed` are those the server has just found it
     /// can't send: say so once.

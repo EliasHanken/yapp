@@ -4,6 +4,7 @@
 //! is over it. Pages are held only for the open channel, and only in memory.
 
 mod drawing;
+mod presses;
 #[cfg(test)]
 mod tests;
 
@@ -16,6 +17,7 @@ use yapp_client_core::{ClientError, ConnectionState};
 use yapp_domain::{ChannelId, ChannelMedium, UserId};
 use yapp_protocol::panels::{PanelAnswer, PanelDto, PanelGone, PanelState, PanelWent};
 
+use self::presses::{Going, Press};
 use crate::composer::ComposeTarget;
 use crate::errors;
 use crate::search::PanelEntry;
@@ -66,6 +68,8 @@ struct OpenPanel {
     _clock: Task<()>,
     /// It was told that the page changed, and waits a moment before asking.
     told: Option<Task<()>>,
+    pressed: Option<Press>,
+    going: Option<Going>,
 }
 
 impl Panels {
@@ -247,6 +251,9 @@ impl Shell {
         let Some(open) = open.filter(|open| open.key == *panel && open.in_sight) else {
             return;
         };
+        if open.pressed.as_ref().is_some_and(Press::counts) {
+            return self.ask_for_page(false, cx);
+        }
         if open.told.is_some() {
             return;
         }
@@ -307,6 +314,8 @@ impl Shell {
             in_sight: self.window_active,
             _clock: clock,
             told: None,
+            pressed: None,
+            going: None,
         });
         self.ask_for_page(false, cx);
         self.panels.tabs_scroll.scroll_to_item(self.tab_at());

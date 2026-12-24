@@ -1,6 +1,8 @@
 //! Made-up panels for a throwaway server (`scripts/sandbox.sh panels`), to look at them in
 //! the app: a channel with good pages, and one with a panel in each state that has none.
-//! Nothing runs behind them: no bot answers a press.
+//! [`bot`] answers the presses on Game night's; nothing runs behind the others.
+
+pub mod bot;
 
 use anyhow::{Context as _, Result, ensure};
 use reqwest::Method;
@@ -34,6 +36,7 @@ pub const STATES: &str = "panels-without-a-page";
 type Panel = (&'static str, &'static str);
 
 const GAME: [Panel; 2] = [("scores", "Scores"), ("thursday", "Thursday")];
+const GAME_ID: &str = "game-night";
 const MILL: [Panel; 1] = [("machines", "Machines")];
 const EMPTY: [Panel; 4] = [
     ("nothing", "Nothing sent"),
@@ -43,15 +46,32 @@ const EMPTY: [Panel; 4] = [
 ];
 const STOPPED: [Panel; 1] = [("stopped", "Stopped")];
 
-/// Fill the workspace called `place`, whose owner is `owner`. False when it's done already.
-pub async fn seed(server: &str, db: &PgPool, owner: &str, place: &str) -> Result<bool> {
-    let api = Api::new(server)?;
+/// `owner`, signed in, and their workspace called `place`.
+async fn sign_in(api: &Api, owner: &str, place: &str) -> Result<(Session, WorkspaceDto)> {
     let owner = api.login(owner, &password(owner)).await?;
     let all: ListWorkspacesResponse = owner.get(&["v1", "workspaces"]).await?;
     let mut all = all.workspaces.into_iter();
     let place = all
         .find(|w| w.name == place)
         .with_context(|| format!("no workspace {place:?}"))?;
+    Ok((owner, place))
+}
+
+/// The people in `place`: its `owner` first.
+async fn people(owner: &Session, place: &WorkspaceDto) -> Result<Vec<UserId>> {
+    let path = ["v1", "workspaces", &place.id.to_string(), "members"];
+    let all: ListMembersResponse = owner.get(&path).await?;
+    let others = all.members.into_iter().map(|m| m.user);
+    let others = others.filter(|u| !u.bot && u.id != owner.user);
+    Ok(std::iter::once(owner.user)
+        .chain(others.map(|u| u.id))
+        .collect())
+}
+
+/// Fill the workspace called `place`, whose owner is `owner`. False when it's done already.
+pub async fn seed(server: &str, db: &PgPool, owner: &str, place: &str) -> Result<bool> {
+    let api = Api::new(server)?;
+    let (owner, place) = sign_in(&api, owner, place).await?;
     if place.channels.iter().any(|c| c.name == STATES) {
         return Ok(false);
     }
@@ -64,11 +84,8 @@ pub async fn seed(server: &str, db: &PgPool, owner: &str, place: &str) -> Result
 /// Take the panel called `title` out of the channel of good ones, as someone with the app
 /// open sees it go.
 pub async fn take_out(server: &str, owner: &str, place: &str, title: &str) -> Result<()> {
-    let owner = Api::new(server)?.login(owner, &password(owner)).await?;
-    let all: ListWorkspacesResponse = owner.get(&["v1", "workspaces"]).await?;
-    let place = all.workspaces.iter().find(|w| w.name == place);
-    let channels = place.into_iter().flat_map(|w| &w.channels);
-    let channel = channels.into_iter().find(|c| c.name == GOOD);
+    let (owner, place) = sign_in(&Api::new(server)?, owner, place).await?;
+    let channel = place.channels.iter().find(|c| c.name == GOOD);
     let channel = channel.context("no panels here yet")?.id.to_string();
     let path = ["v1", "channels", &channel, "panels"];
     let there: PanelsResponse = owner.get(&path).await?;
@@ -95,14 +112,19 @@ struct App {
 impl Fill {
     async fn good_ones(&self) -> Result<()> {
         let now = OffsetDateTime::now_utc();
-        let people = self.people().await?;
+        let people = people(&self.owner, &self.place).await?;
         let channel = self.channel(GOOD).await?;
-        let game = self.app("game-night", "Game night", &GAME).await?;
+        let game = self.app(GAME_ID, "Game night", &GAME).await?;
         let mill = self.app("old-mill", "Old mill", &MILL).await?;
         self.add(channel, &game, "scores", Some(scores(&people)))
             .await?;
-        self.add(channel, &game, "thursday", Some(thursday(&people, now)))
-            .await?;
+        self.add(
+            channel,
+            &game,
+            "thursday",
+            Some(Thursday::new(&people, now).page()),
+        )
+        .await?;
         self.add(channel, &mill, "machines", Some(machines(now)))
             .await
     }
@@ -144,17 +166,6 @@ impl Fill {
             .map(drop)
     }
 
-    /// The owner first, then everyone else who's there.
-    async fn people(&self) -> Result<Vec<UserId>> {
-        let path = ["v1", "workspaces", &self.place.id.to_string(), "members"];
-        let all: ListMembersResponse = self.owner.get(&path).await?;
-        let others = all.members.into_iter().map(|m| m.user);
-        let others = others.filter(|u| !u.bot && u.id != self.owner.user);
-        Ok(std::iter::once(self.owner.user)
-            .chain(others.map(|u| u.id))
-            .collect())
-    }
-
     async fn channel(&self, name: &str) -> Result<ChannelId> {
         let req = CreateChannelRequest {
             name: name.to_owned(),
@@ -173,7 +184,7 @@ impl Fill {
         });
         let manifest = format!(
             "manifest = 1\nid = \"com.example.{id}\"\nname = {name:?}\nversion = \"1.0.0\"\n\
-             host_api = \"^1\"\nscopes = [\"widgets\"]\n{}",
+             host_api = \"^1\"\nscopes = [\"widgets\", \"messages:write\"]\n{}",
             panels.collect::<String>()
         );
         let upload = ManifestUpload { manifest };
@@ -204,14 +215,26 @@ impl Fill {
         let path = ["v1", "channels", &channel, "panels"];
         let _: PanelDto = (self.owner.post(&path, &ask).await)
             .with_context(|| format!("adding the panel {panel}"))?;
-        let Some(content) = page else { return Ok(()) };
-        let page = SetPanelRequest {
-            content,
-            fresh_for: None,
-        };
-        let path = ["v1", "bot", "channels", &channel, "panels", panel];
-        app.bot.put(&path, &page).await
+        match page {
+            Some(page) => set_page(&app.bot, &channel, panel, page).await,
+            None => Ok(()),
+        }
     }
+}
+
+/// `bot`'s `panel` in `channel` shows `content` now.
+async fn set_page(
+    bot: &Session,
+    channel: &str,
+    panel: &str,
+    content: Vec<WidgetNode>,
+) -> Result<()> {
+    let page = SetPanelRequest {
+        content,
+        fresh_for: None,
+    };
+    let path = ["v1", "bot", "channels", channel, "panels", panel];
+    bot.put(&path, &page).await
 }
 
 fn text(text: &str) -> WidgetNode {
@@ -261,43 +284,84 @@ fn scores(people: &[UserId]) -> Vec<WidgetNode> {
     ]
 }
 
-fn thursday(people: &[UserId], now: OffsetDateTime) -> Vec<WidgetNode> {
-    let me = people.first().copied();
-    let bring = |id: &str, icon, title: &str, note: &str, on: Vec<UserId>| PanelRow {
-        icon: Some(icon),
-        title: Some(title.into()),
-        note: Some(note.into()),
-        button: Some(RowButton {
-            on,
-            ..RowButton::new("bring", "I'll bring it")
-        }),
-        ..PanelRow::new(id)
-    };
-    vec![
-        WidgetNode::Time {
-            label: Some("We start".into()),
-            at: now + Duration::days(2),
-        },
-        WidgetNode::People {
-            label: Some("Who's in".into()),
-            ids: people.to_vec(),
-        },
-        button("in", "I'm in", ButtonStyle::Primary),
-        button("out", "I can't", ButtonStyle::Secondary),
-        heading("What we need"),
-        WidgetNode::Rows {
-            rows: vec![
-                bring("snacks", RowIcon::Food, "Snacks", "For six", vec![]),
-                bring(
-                    "speaker",
-                    RowIcon::Music,
-                    "A speaker",
-                    "The small one is fine",
-                    me.into_iter().collect(),
-                ),
-            ],
-        },
-    ]
+/// Who comes on Thursday, and what they bring.
+struct Thursday {
+    start: OffsetDateTime,
+    coming: Vec<UserId>,
+    /// By row.
+    bringing: [Vec<UserId>; 2],
+}
+
+impl Thursday {
+    /// What there is to bring: a row's id, picture, title and note.
+    const NEEDS: [(&str, RowIcon, &str, &str); 2] = [
+        ("snacks", RowIcon::Food, "Snacks", "For six"),
+        (
+            "speaker",
+            RowIcon::Music,
+            "A speaker",
+            "The small one is fine",
+        ),
+    ];
+
+    /// Everyone comes, and the first brings the speaker.
+    fn new(people: &[UserId], now: OffsetDateTime) -> Self {
+        let speaker = people.first().copied().into_iter().collect();
+        Thursday {
+            start: now + Duration::days(2),
+            coming: people.to_vec(),
+            bringing: [vec![], speaker],
+        }
+    }
+
+    fn page(&self) -> Vec<WidgetNode> {
+        let needs = Self::NEEDS.iter().zip(&self.bringing);
+        let rows = needs.map(|((id, icon, title, note), on)| PanelRow {
+            icon: Some(*icon),
+            title: Some((*title).into()),
+            note: Some((*note).into()),
+            button: Some(RowButton {
+                on: on.clone(),
+                ..RowButton::new("bring", "I'll bring it")
+            }),
+            ..PanelRow::new(*id)
+        });
+        vec![
+            WidgetNode::Time {
+                label: Some("We start".into()),
+                at: self.start,
+            },
+            WidgetNode::People {
+                label: Some("Who's in".into()),
+                ids: self.coming.clone(),
+            },
+            button("in", "I'm in", ButtonStyle::Primary),
+            button("out", "I can't", ButtonStyle::Secondary),
+            heading("What we need"),
+            WidgetNode::Rows {
+                rows: rows.collect(),
+            },
+        ]
+    }
+
+    fn comes(&mut self, who: UserId, comes: bool) {
+        self.coming.retain(|id| *id != who);
+        if comes {
+            self.coming.push(who);
+        }
+    }
+
+    /// `who` pressed the button on `row`: it's theirs, or not any more.
+    fn brings(&mut self, who: UserId, row: &str) {
+        let at = Self::NEEDS.iter().position(|(id, ..)| *id == row);
+        let Some(on) = at.map(|at| &mut self.bringing[at]) else {
+            return;
+        };
+        match on.iter().position(|id| *id == who) {
+            Some(at) => drop(on.remove(at)),
+            None => on.push(who),
+        }
+    }
 }
 
 fn machines(now: OffsetDateTime) -> Vec<WidgetNode> {

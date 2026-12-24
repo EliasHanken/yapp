@@ -30,6 +30,7 @@ use crate::client::{ClientEvent, ConnectionState};
 use crate::directory::DirectoryError;
 use crate::error::ClientError;
 use crate::fetching::fetch_until_held;
+use crate::interactions::InteractionTarget;
 use crate::known_servers::KnownServers;
 use crate::presence::Presences;
 use crate::reads::PendingReads;
@@ -992,9 +993,22 @@ async fn handle_frame(sh: &Arc<Shared>, frame: ServerFrame, attempt: &mut u32) -
                 return Some(Outcome::Retry);
             }
         },
-        ServerFrame::InteractionAnswered { interaction_id, .. } => {
-            if let Some(channel) = sh.interactions.answered(interaction_id) {
-                crate::interactions::changed(&sh.events, channel);
+        ServerFrame::InteractionAnswered {
+            interaction_id,
+            take_there,
+        } => {
+            // On your other devices nothing was pressed, so they stay where they are.
+            if let Some((channel_id, target)) = sh.interactions.answered(interaction_id) {
+                crate::interactions::changed(&sh.events, channel_id);
+                if let (Some(message), InteractionTarget::WidgetButton(button)) =
+                    (take_there, target)
+                {
+                    let _ = sh.events.send(ClientEvent::TakeThere {
+                        channel_id,
+                        panel: button.place(),
+                        message,
+                    });
+                }
             }
         }
         ServerFrame::WidgetsChanged { channel_id } => {
