@@ -328,6 +328,26 @@ most 10 accounts an hour per workspace and 30 for all workspaces together
 (`YAPP_MAX_SIGN_UPS_PER_WORKSPACE_PER_HOUR`, `YAPP_MAX_SIGN_UPS_PER_HOUR`); your own
 invites count against neither.
 
+Anyone may report how a workspace they're in looks: its icon, banner and name. Those reports
+come to you, not to whoever runs the workspace, and the app has no page for them yet. List
+them, and take a workspace's icon and banner away or give it another name if you must; nobody
+there can choose new ones until you `--allow` it. Run it as the server's own user, so it can
+delete the pictures:
+
+```sh
+sudo sh -c 'set -a; . /etc/yapp/yapp.env; runuser -u yapp -- yapp-server admin looks'
+sudo sh -c 'set -a; . /etc/yapp/yapp.env; runuser -u yapp -- yapp-server admin looks --take-away <id or unique name>'
+sudo sh -c 'set -a; . /etc/yapp/yapp.env; runuser -u yapp -- yapp-server admin looks --rename <id or unique name> --to "Workspace"'
+```
+
+The list shows each workspace as it was when it was reported, as it is now, and the look that
+can be put back, with where the pictures are on the disk. They stay there while the report is
+open. Taking the look away or renaming closes the reports about that workspace, so if both the
+picture and the name have to go, give `--take-away` and `--rename` in one command. It prints
+what the workspace looks like then, and names pictures it couldn't delete or didn't find.
+`--allow` lets them choose both again. The running server notices within 10 seconds and tells
+everyone's app. What a report kept is deleted 90 days after it closes.
+
 An invite link opened in a browser shows a plain page that names the workspace, offers
 the app's downloads and opens the link in the app. Set `YAPP_DOWNLOADS_URL` to where people
 get the app (an https address, such as your releases page); without it the page has no

@@ -117,6 +117,7 @@ async fn fixture_in(dir: tempfile::TempDir) -> Fx {
                 tone: Default::default(),
                 standing: None,
                 sections: Vec::new(),
+                look: Default::default(),
             }],
             vec![],
         )
@@ -700,6 +701,7 @@ async fn upsert_removing_channel_purges_its_messages() {
                 tone: Default::default(),
                 standing: None,
                 sections: Vec::new(),
+                look: Default::default(),
             }],
             vec![],
         )
@@ -757,6 +759,7 @@ async fn a_mute_whose_time_has_passed_reads_as_none() {
                 tone: Default::default(),
                 standing: None,
                 sections: Vec::new(),
+                look: Default::default(),
             }],
             vec![],
         )
@@ -1628,6 +1631,7 @@ async fn a_draft_is_kept_per_channel_until_cleared_or_the_channel_goes() {
         tone: Default::default(),
         standing: None,
         sections: Vec::new(),
+        look: Default::default(),
     };
     f.cache.upsert_directory(vec![ws], vec![]).await.unwrap();
     assert_eq!(
@@ -1979,6 +1983,7 @@ async fn where_you_stand_is_kept_and_an_older_cache_goes_by_the_role() {
             switches: vec![Switch::InvitePeople],
             roles: Vec::new(),
         }),
+        look: Default::default(),
     }];
     let open = || Cache::open(&path).unwrap();
     let kept = |cache: &Cache| cache.workspaces(UserId::new(), "me").unwrap()[0].standing;

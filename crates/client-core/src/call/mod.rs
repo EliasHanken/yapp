@@ -38,6 +38,7 @@ mod effects;
 mod even_voices;
 mod microphone;
 mod noise;
+mod own_share_sound;
 pub(crate) mod person_volume;
 #[cfg(feature = "testing")]
 mod pretend;
@@ -84,6 +85,9 @@ pub use effects::{
 };
 pub use microphone::MicrophoneState;
 pub use noise::{NoiseFallback, NoiseSuppression, NoiseSuppressionState};
+#[cfg(feature = "testing")]
+pub use own_share_sound::PretendShareSound;
+pub use own_share_sound::{OwnShareSound, ShareSoundState, SoundOf};
 use person_volume::Choices;
 pub use person_volume::{PersonVolume, PersonVolumes};
 #[cfg(feature = "testing")]
@@ -98,7 +102,7 @@ pub use stats::{
     CallQuality, CallStats, MeasuredPerson, MeasuredShare, MeasuredStats, NoiseFrames, PersonStats,
     Reception, ShareRecovery, ShareStats, ShareVideo,
 };
-#[cfg(all(feature = "testing", unix))]
+#[cfg(feature = "testing")]
 pub use terminals::PretendAnswers;
 pub use terminals::{PacketLine, TerminalStop, TerminalWatch, YourTerminal};
 pub use voice_level::{VoiceLevel, VoiceSetup};
@@ -254,6 +258,14 @@ pub trait Call: Send {
     /// safe while [`Call::share`] is still starting one (that one is stopped too).
     fn stop_sharing(&self) -> BoxFuture<'static, ()> {
         Box::pin(async {})
+    }
+
+    /// Capture the sound of the share that is on and send it beside the picture, or stop
+    /// that. Every share starts without, and one that can have it says so
+    /// ([`ShareStarted::sound`]). How it goes comes as [`CallEvent::ShareSound`]; the
+    /// picture goes on either way.
+    fn share_sound(&self, on: bool) {
+        let _ = on;
     }
 
     /// Receive the screen share of `identity` (the media server's name for them), now
@@ -431,6 +443,8 @@ pub enum CallEvent {
     /// Your share stopped by itself: the window closed, or capture failed. Client-core
     /// stops it ([`Call::stop_sharing`]) and tells the server.
     ShareEnded(CaptureEnd),
+    /// Whether the sound of your share is sent, as that changes ([`Call::share_sound`]).
+    ShareSound(ShareSoundState),
     /// Whether what your share captures includes this app's own windows, as that changes
     /// ([`ShareStarted::shows_this_app`] is how it began).
     ShareShowsThisApp(bool),
@@ -564,6 +578,8 @@ pub(crate) struct Calls {
 pub(crate) enum CallCommand {
     Start(ShareTarget, oneshot::Sender<Result<(), ShareError>>),
     Stop(oneshot::Sender<()>),
+    /// Send the sound of your share too, or not.
+    ShareSound(bool),
     /// The shares you want to watch, how your own is shown, or how cameras are
     /// drawn, changed.
     Follow,
@@ -601,6 +617,8 @@ struct CallsInner {
     person_volumes: Option<Arc<Choices>>,
     /// Your own share.
     share: ScreenShare,
+    /// Its sound, if it's on and can have any.
+    own_share_sound: Option<OwnShareSound>,
     /// The shares you asked to watch (see [`share::still_watchable`]).
     watching: share::Watching,
     /// How loud each person's shares play, once read or set.
@@ -807,14 +825,27 @@ impl Calls {
             ScreenShare::On(_) => started,
             _ => ShareStarted::default(),
         };
-        let changed = inner.share != share || inner.share_started != started;
+        let sound = started.sound.clone().map(|of| OwnShareSound {
+            of,
+            state: ShareSoundState::Off,
+        });
+        let changed = inner.share != share
+            || inner.share_started != started
+            || inner.own_share_sound != sound;
         inner.share = share;
         inner.share_started = started;
+        inner.own_share_sound = sound;
         changed
     }
 
+    /// As [`Self::set_share`], for the share that is on: its sound stays as it is.
+    pub(crate) fn set_share_shows_us(&self, shows: bool) -> bool {
+        let shown = &mut self.lock().share_started.shows_this_app;
+        std::mem::replace(shown, shows) != shows
+    }
+
     pub(crate) fn share_started(&self) -> ShareStarted {
-        self.lock().share_started
+        self.lock().share_started.clone()
     }
 
     pub(crate) fn preview(&self) -> Option<PreviewSize> {

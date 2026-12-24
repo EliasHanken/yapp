@@ -52,6 +52,7 @@ impl Gated {
     }
 
     /// For sound that isn't your microphone's: it passes as it comes.
+    #[cfg(test)]
     pub(crate) fn passing() -> Self {
         let (unchanged, _) = CaptureNoise::new(None);
         let gate = Gate::default();

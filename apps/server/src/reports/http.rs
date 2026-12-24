@@ -9,7 +9,7 @@ use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
 use serde::Deserialize;
 use sqlx::PgConnection;
-use yapp_domain::{ChannelId, ReportId, UserId, WorkspaceId};
+use yapp_domain::{ChannelId, LookPictureId, ReportId, UserId, WorkspaceId};
 use yapp_protocol::gateway::ServerFrame;
 use yapp_protocol::http::RateLimitKind;
 use yapp_protocol::reports::{ReportRequest, ReportsResponse, ResolveAction, ResolveReportRequest};
@@ -22,7 +22,7 @@ use crate::finish::to_the_end;
 use crate::http::{json_error, parse_id};
 use crate::hub::Audience;
 use crate::messaging::{self, Deleted};
-use crate::{chat, moderation, workspaces};
+use crate::{chat, looks, moderation, workspaces};
 
 /// `POST /v1/reports`.
 pub async fn file_report(
@@ -116,6 +116,10 @@ pub async fn resolve_report(
                 chat::publish_delete(&state, channel, *deleted).await;
             }
             Done::AccessChanged(user) => state.access_changed(&[user]).await,
+            Done::LookTakenAway(workspace, pictures) => {
+                looks::delete_files(&state.objects, &pictures).await;
+                looks::http::tell_members(&state, workspace).await;
+            }
         }
         tell_workers(&state, report.queue).await;
         Ok(StatusCode::NO_CONTENT)
@@ -128,6 +132,8 @@ enum Done {
     Nothing,
     Deleted(ChannelId, Box<Deleted>),
     AccessChanged(UserId),
+    /// These pictures of its look are nobody's now.
+    LookTakenAway(WorkspaceId, Vec<LookPictureId>),
 }
 
 /// Do what resolving `report` asks in `tx`, through the action's own function and checks.
@@ -144,10 +150,17 @@ async fn act(
         store::ensure_outranks(tx, actor, report).await?;
         return Ok(Done::Nothing);
     }
-    // The server's admins aren't in the workspace: for now they only dismiss.
+    if req.action == ResolveAction::TakeLookAway {
+        let workspace = report.look_of.ok_or_else(|| {
+            AppError::InvalidRequest("this report isn't about how a workspace looks".into())
+        })?;
+        let pictures = looks::take_away(tx, workspace).await?;
+        return Ok(Done::LookTakenAway(workspace, pictures));
+    }
+    // The server's admins aren't in the workspace: for now they do nothing else in it.
     let Queue::Workspace(workspace) = report.queue else {
         return Err(AppError::InvalidRequest(
-            "a report to the server's admins can only be dismissed".into(),
+            "a report to the server's admins can only be dismissed, or a look taken away".into(),
         ));
     };
     let gone = || AppError::InvalidRequest("whoever it's about has deleted their account".into());
@@ -171,8 +184,10 @@ async fn act(
                 moderation::ban_in(tx, actor, workspace, target, &req.reason).await?,
             )
         }
-        // Refused when decoding; nothing to do.
-        ResolveAction::Dismiss | ResolveAction::Unknown => Done::Nothing,
+        // Done above, or refused when decoding.
+        ResolveAction::Dismiss | ResolveAction::TakeLookAway | ResolveAction::Unknown => {
+            Done::Nothing
+        }
     })
 }
 

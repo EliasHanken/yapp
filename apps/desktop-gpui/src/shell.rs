@@ -25,6 +25,7 @@ use yapp_domain::{
 use crate::attachments::LocalFile;
 use crate::avatar::ProfileImages;
 use crate::bench;
+use crate::camera::CameraAction;
 use crate::channel_menu::opening::Place;
 use crate::composer::ComposeTarget;
 use crate::editing::Editing;
@@ -42,7 +43,7 @@ use crate::search::{ChannelEntry, EntryKind, SearchEvent, SearchOverlay, Target}
 use crate::sections::place;
 use crate::selectable_text::SelectEvent;
 use crate::selection::{TextPoint, TextSelection};
-use crate::settings::{SettingsEvent, SettingsPanel};
+use crate::settings::{SettingsEvent, SettingsPanel, SettingsTab};
 use crate::small_moves::sliding;
 use crate::status;
 use crate::text_input::{
@@ -554,6 +555,7 @@ impl Shell {
             }),
             cx.observe_global::<crate::lifecycle::PutAway>(|this, cx| {
                 this.camera_put_away(*cx.global(), cx);
+                this.share_sound_put_away(*cx.global(), cx);
                 this.terminal_put_away(*cx.global(), cx);
                 this.voice_messages_put_away(cx);
                 this.sight_changed(true, cx);
@@ -1700,7 +1702,6 @@ impl Shell {
         modal.view.clone().downcast::<V>().ok()
     }
 
-    #[cfg(test)]
     pub(crate) fn search_overlay(&self) -> Option<Entity<SearchOverlay>> {
         let modal = self.modal.as_ref()?;
         modal.view.clone().downcast::<SearchOverlay>().ok()
@@ -1736,6 +1737,14 @@ impl Shell {
         }
         if let Some(panel) = self.open_run(self.ws_ix, RunPage::Apps, window, cx) {
             panel.update(cx, |p, cx| p.show_app(bot, cx));
+        }
+    }
+
+    /// Settings → Voice.
+    pub(crate) fn open_voice_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.fixture {
+            let panel = self.show_settings(window, cx);
+            panel.update(cx, |p, cx| p.select_tab(SettingsTab::Voice, cx));
         }
     }
 
@@ -2185,15 +2194,13 @@ impl Shell {
         let rt = self.rt.clone();
         let standing = self.workspaces.get(self.ws_ix).map(|w| w.standing);
         let pages = crate::settings::find::known_pages(&client);
-        let workspace = self.workspace_and_standing();
         let (been, in_composer) = (self.been(), self.composers_actions(cx));
-        let watching = self.watching_large();
+        let here = self.here(&in_composer, cx);
         let overlay = cx.new(|cx| {
-            SearchOverlay::new(client, rt, channels, workspace, theme, window, cx)
+            SearchOverlay::new(client, rt, channels, here, theme, window, cx)
                 .with_settings(pages)
                 .with_running(standing)
-                .with_watching(watching)
-                .with_actions_and_places(in_composer, been, cx)
+                .with_places(been, cx)
         });
         let sub = cx.subscribe_in(&overlay, window, |this, _, ev: &SearchEvent, window, cx| {
             this.close_modal(window, cx);
@@ -2325,6 +2332,11 @@ impl Shell {
             Command::OnlyPicture => self.toggle_only_picture(cx),
             Command::CaptureScreen => crate::quick_capture::start(cx),
             Command::Camera => self.open_camera_dialog(window, cx),
+            Command::TurnCameraOn => self.turn_camera(CameraAction::TurnOn, window, cx),
+            Command::TurnCameraOff => self.turn_camera(CameraAction::TurnOff, window, cx),
+            Command::StopTerminal => self.client.stop_terminal(),
+            Command::StopEverything => self.stop_everything(cx),
+            Command::FoldCall => self.fold_or_show_call(cx),
             Command::StartRoom => self.start_room(false, window, cx),
             Command::StartPrivateRoom => self.start_room(true, window, cx),
             Command::InvitePeople => self.invite_people(self.ws_ix, window, cx),
@@ -2334,7 +2346,8 @@ impl Shell {
             Command::Threads => self.open_threads(window, cx),
             Command::Reminders => self.open_reminders(window, cx),
             Command::Details => self.toggle_details(cx),
-            Command::ShareScreen | Command::StopSharing => self.share_or_stop(window, cx),
+            Command::ShareScreen => self.turn_share(false, window, cx),
+            Command::StopSharing => self.turn_share(true, window, cx),
             Command::ShareTerminal => self.start_terminal(window, cx),
             Command::Status(presence) => self.set_presence(presence, cx),
             Command::StatusSentence => self.write_status(window, cx),
@@ -3186,6 +3199,7 @@ impl Render for Shell {
         self.settle_menus(window, cx);
         self.defer_crash_offer(window, cx);
         self.settle_watching(window);
+        self.settle_search(cx);
         self.keep_open_what_you_write_in(window, cx);
         self.follow_joining();
         self.return_keys(window, cx);
@@ -3278,6 +3292,21 @@ impl Render for Shell {
                     this.toggle_deafen(cx)
                 }),
             )
+            .on_action(
+                cx.listener(|this, _: &crate::call_controls::ToggleCamera, window, cx| {
+                    this.camera_on_or_off(window, cx)
+                }),
+            )
+            .on_action(
+                cx.listener(|this, _: &crate::call_controls::ToggleShare, window, cx| {
+                    this.share_from_keys(window, cx)
+                }),
+            )
+            .on_action(
+                cx.listener(|this, _: &crate::call_controls::StopEverything, _, cx| {
+                    this.stop_everything(cx)
+                }),
+            )
             // Any input in the window means someone's here (for going idle on its own).
             .on_mouse_move(cx.listener(|this, _, _, _| this.idle.touch(Instant::now())))
             .capture_key_down(cx.listener(|this, _, _, _| this.idle.touch(Instant::now())))
@@ -3304,7 +3333,7 @@ impl Render for Shell {
                 let header = self.render_header(cx);
                 let catch_up = self.render_catch_up(cx);
                 let sharing_bar = self.render_sharing_bar(cx);
-                let your_terminal = self.render_your_terminal(cx);
+                let your_terminal = self.render_your_terminal(window, cx);
                 let camera_note = self.render_camera_note(cx);
                 let effect_note = self.render_camera_effect_note(cx);
                 let listening_line = self.render_listening_line(cx);

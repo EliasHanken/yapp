@@ -120,6 +120,12 @@ impl ObjectStore {
         }
     }
 
+    /// Where the object's file is, for whoever runs the server.
+    pub fn path(&self, key: &str) -> PathBuf {
+        let ObjectStore::Local { root } = self;
+        object_path(root, key)
+    }
+
     /// Remove the object; removing one that isn't there is fine.
     pub async fn delete(&self, key: &str) -> io::Result<()> {
         let ObjectStore::Local { root } = self;
@@ -144,6 +150,11 @@ pub struct Received<T> {
 }
 
 impl<T: Send + 'static> Received<T> {
+    /// What the screen found.
+    pub fn screened(&self) -> &T {
+        &self.screened
+    }
+
     /// Store it and `record` what the screen found, as nothing else would find a stored
     /// file that has no row. Both happen in a task of their own, so a client hanging up
     /// now can't come between them; if `record` fails, the file is removed again.

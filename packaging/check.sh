@@ -132,6 +132,12 @@ assert 'ValueData: """{app}\\YAPP.exe"" ""%1"""' in iss, "the link as one quoted
 assert 'ValueName: "URL Protocol"; ValueData: ""' in iss
 assert "packaging\\windows\\yapp.iss" in workflow and "ISCC.exe isn't on this runner image" in workflow, \
     "the release builds the installer, and says so plainly when Inno Setup is missing"
+# The app looks for yapp-term beside itself, whichever way it came.
+assert workflow.count("-p yapp-gpui -p yapp-term") == 2, "Windows and Linux are built with yapp-term"
+assert 'Source: "{#TermExe}"; DestDir: "{app}"; DestName: "yapp-term.exe"' in iss, "the installer has yapp-term"
+assert '"/DTermExe=$PWD\\dist\\windows\\yapp-term.exe"' in workflow
+assert "YAPP.exe yapp-term.exe)" in workflow, "the zip has yapp-term"
+assert "stat -c %s dist/windows/yapp-term.exe" in workflow, "yapp-term counts for the size"
 assert "-setup.exe" in workflow and "gh release upload" in workflow
 PY
 say "packaging files: ok"

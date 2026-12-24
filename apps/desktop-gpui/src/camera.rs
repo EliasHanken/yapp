@@ -22,6 +22,10 @@ use crate::watching::SHARE_TILE_WIDTH;
 /// Settings › Video. Shipped apps do where [`shipped_on`] says; dev builds only with the
 /// test camera (`dev_camera.rs`), so walking one never opens a real camera.
 pub(crate) fn camera_shown() -> bool {
+    #[cfg(test)]
+    if testing::shown() {
+        return true;
+    }
     #[cfg(debug_assertions)]
     {
         crate::dev_camera::wanted()
@@ -29,6 +33,32 @@ pub(crate) fn camera_shown() -> bool {
     #[cfg(not(debug_assertions))]
     {
         shipped_on(std::env::consts::OS)
+    }
+}
+
+/// For tests of what an app with a camera shows: a test build doesn't offer one.
+#[cfg(test)]
+pub(crate) mod testing {
+    use std::cell::Cell;
+
+    thread_local!(static SHOWN: Cell<bool> = const { Cell::new(false) });
+
+    pub(super) fn shown() -> bool {
+        SHOWN.get()
+    }
+
+    /// The app offers a camera, in this test, as long as this is held.
+    pub(crate) struct Offered(());
+
+    pub(crate) fn offered() -> Offered {
+        SHOWN.set(true);
+        Offered(())
+    }
+
+    impl Drop for Offered {
+        fn drop(&mut self) {
+            SHOWN.set(false);
+        }
     }
 }
 

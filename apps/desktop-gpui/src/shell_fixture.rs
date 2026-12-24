@@ -198,6 +198,7 @@ pub(crate) fn workspace(name: &str, role: Role, channels: &[&str]) -> WorkspaceD
         tone: Default::default(),
         standing: None,
         sections: Vec::new(),
+        look: Default::default(),
     }
 }
 

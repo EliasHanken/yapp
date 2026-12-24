@@ -885,9 +885,7 @@ impl Api {
         self.send(Method::DELETE, "/v1/voice/share").await
     }
 
-    /// You share a terminal in the call this device holds (`terminal.v1`). Not on Windows
-    /// yet: `yapp-term` isn't there.
-    #[cfg(unix)]
+    /// You share a terminal in the call this device holds (`terminal.v1`).
     pub(crate) async fn share_terminal(
         &self,
     ) -> Result<yapp_protocol::terminal::TerminalShareDto, ApiError> {
@@ -896,7 +894,6 @@ impl Api {
     }
 
     /// You go on with your share `id`, on a new connection to the call. Never begins one.
-    #[cfg(unix)]
     pub(crate) async fn go_on_with_terminal(
         &self,
         id: yapp_domain::TerminalId,
@@ -905,7 +902,6 @@ impl Api {
         self.send(Method::PUT, &path).await
     }
 
-    #[cfg(unix)]
     pub(crate) async fn stop_terminal(&self) -> Result<(), ApiError> {
         self.send(Method::DELETE, "/v1/voice/terminal").await
     }
@@ -1618,6 +1614,24 @@ impl Api {
         check(resp).await?.json().await.map_err(transport)
     }
 
+    /// Send `picture` to `path`, which answers with what became of it.
+    pub(crate) async fn send_picture<T: DeserializeOwned>(
+        &self,
+        path: &str,
+        picture: Vec<u8>,
+    ) -> Result<T, ApiError> {
+        let resp = self
+            .http
+            .change(Method::POST, join(&self.base, path))?
+            .body(picture)
+            .timeout(TRANSFER_TIMEOUT)
+            .bearer_auth(self.token.expose())
+            .send()
+            .await
+            .map_err(transport)?;
+        check(resp).await?.json().await.map_err(transport)
+    }
+
     pub(crate) async fn custom_emoji(
         &self,
         workspace: WorkspaceId,
@@ -1717,7 +1731,7 @@ impl Api {
     }
 
     /// A file's bytes, such as an image.
-    async fn get_bytes(&self, path: &str) -> Result<Vec<u8>, ApiError> {
+    pub(crate) async fn get_bytes(&self, path: &str) -> Result<Vec<u8>, ApiError> {
         let resp = self
             .http
             .get(join(&self.base, path))

@@ -17,6 +17,7 @@ use yapp_domain::ChannelUse;
 
 use crate::icons::{Icon, icon};
 use crate::share_picker::{SharePickerDialog, SharePickerEvent};
+use crate::share_sound::sound_switch;
 use crate::shell::{ModalKind, Shell};
 use crate::theme::Theme;
 use crate::ui::focus::reachable;
@@ -165,6 +166,8 @@ pub(crate) struct YourShare {
     pub title: Option<String>,
     /// Why it stopped or couldn't start, until you close it or share again.
     pub note: Option<String>,
+    /// Why only its sound turned off by itself, until you turn that on again.
+    pub sound_ended: Option<&'static str>,
 }
 
 impl YourShare {
@@ -181,6 +184,9 @@ impl YourShare {
         }
         if now.target().is_none() {
             self.title = None;
+        }
+        if now != self.seen {
+            self.sound_ended = None;
         }
         self.seen = now;
     }
@@ -286,22 +292,28 @@ impl Shell {
             place.as_deref().unwrap_or("your call"),
             self.client.share_support().picker_closes,
         );
-        let row = div()
-            .id("sharing-bar")
-            .flex_none()
-            .flex()
-            .items_center()
-            .gap(Theme::space(2))
-            .px(Theme::space(4))
-            .py(Theme::space(2))
-            .border_b_1()
-            .border_color(c.line)
-            .text_size(px(t.size.small));
         if let Some(SharingBar { line, stop }) = bar {
-            let element = row
+            let ended = self.your_share.sound_ended;
+            let sound = (self.client.your_share_sound()).map(|sound| sound_switch(&sound, ended));
+            let note = sound.as_ref().and_then(|sound| sound.note.clone());
+            let bar = div()
+                .id("sharing-bar")
+                .flex_none()
+                .flex()
+                .flex_col()
+                .gap(Theme::space(1))
+                .px(Theme::space(4))
+                .py(Theme::space(2))
+                .border_b_1()
+                .border_color(c.line)
+                .text_size(px(t.size.small))
                 .role(Role::Region)
                 .aria_label(line.clone())
-                .bg(c.accent_pill)
+                .bg(c.accent_pill);
+            let row = div()
+                .flex()
+                .items_center()
+                .gap(Theme::space(2))
                 .child(icon(Icon::Share, 16.0, c.accent))
                 .child(
                     div()
@@ -331,6 +343,7 @@ impl Shell {
                         )
                     },
                 )
+                .children(sound.map(|sound| self.render_sound_switch(&sound, cx)))
                 .children(stop.map(|stop| {
                     div()
                         .id("sharing-stop")
@@ -351,7 +364,10 @@ impl Shell {
                         .on_click(cx.listener(|this, _, _, cx| this.stop_share(cx)))
                         .child(stop)
                 }));
-            return Some(element.into_any_element());
+            let bar = bar
+                .child(row)
+                .children(note.map(|note| self.render_sound_note(note)));
+            return Some(bar.into_any_element());
         }
         let note = self.your_share.note.clone()?;
         Some(self.render_note_bar("sharing-note", note, cx, |this| this.your_share.note = None))

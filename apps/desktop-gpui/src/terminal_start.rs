@@ -2,8 +2,8 @@
 //! then asks to be shared as ever (`terminals.rs`). Nothing is shared from here.
 //!
 //! On macOS the system opens a new window of the person's own terminal with it. Linux has
-//! no such way that works everywhere, so there it's a line to copy. Windows has no
-//! `yapp-term`, and so no button: people there watch.
+//! no such way that works everywhere, so there it's a line to copy. So it is on Windows,
+//! where people have PowerShell, Nushell or another.
 
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -24,12 +24,29 @@ use crate::shell::{ModalKind, Shell};
 use crate::theme::Theme;
 use crate::ui::button::primary_button;
 use crate::ui::icon_button::icon_button;
+use crate::ui::in_view::in_view;
+
+mod line;
 
 /// What the button and the action in the palette are called.
 pub(crate) const LABEL: &str = "Share a terminal";
 
+/// The helper's file.
+const HELPER: &str = if cfg!(windows) {
+    "yapp-term.exe"
+} else {
+    "yapp-term"
+};
+
 const MISSING: &str = "YAPP can't share a terminal: yapp-term, which belongs beside the app, \
                        is missing. Download YAPP again to get it back.";
+
+const WHERE_TO_RUN: &str = if cfg!(windows) {
+    "Run this in Windows Terminal or PowerShell. YAPP then asks you, and nobody sees anything \
+     before you say yes."
+} else {
+    "Run this in a terminal. YAPP then asks you, and nobody sees anything before you say yes."
+};
 
 const DIALOG_WIDTH: f32 = 420.0;
 
@@ -58,16 +75,14 @@ pub(crate) enum How {
 
 impl Global for TerminalStart {}
 
-/// Offer it from now on, where this system has `yapp-term`.
+/// Offer it from now on.
 pub(crate) fn install(cx: &mut App) {
     let how = if cfg!(target_os = "macos") {
         How::Opens(Rc::new(system::open))
-    } else if cfg!(unix) {
-        How::Told
     } else {
-        return;
+        How::Told
     };
-    let app = match std::env::current_exe().and_then(|app| app.canonicalize()) {
+    let app = match std::env::current_exe().and_then(followed) {
         Ok(app) => app,
         Err(e) => return log::warn!("sharing a terminal isn't offered: {e}"),
     };
@@ -80,6 +95,15 @@ pub(crate) fn install(cx: &mut App) {
         app,
         how,
     });
+}
+
+/// `app` with its links followed. Not on Windows, which has none in an installed app and
+/// writes such a path in a way that shells don't take.
+fn followed(app: PathBuf) -> std::io::Result<PathBuf> {
+    match cfg!(windows) {
+        true => Ok(app),
+        false => app.canonicalize(),
+    }
 }
 
 /// Whether to offer it in the call you're in.
@@ -95,30 +119,22 @@ pub(crate) fn in_bar(client: &ClientHandle, cx: &App) -> bool {
 impl TerminalStart {
     /// `yapp-term` as it came with this app, if it's there.
     fn helper(&self) -> Option<PathBuf> {
-        let helper = self.app.with_file_name("yapp-term");
+        let helper = self.app.with_file_name(HELPER);
         let there = std::fs::symlink_metadata(&helper).is_ok_and(|about| about.is_file());
         there.then_some(helper)
     }
 
-    /// The line that starts `helper` in any terminal.
+    /// The line that starts `helper` in a terminal.
     fn command(&self, helper: &Path) -> String {
-        let data = (self.data.as_ref())
-            .map(|data| format!("YAPP_DATA_DIR={} ", quoted(&data.to_string_lossy())));
-        let run = match &self.appimage {
+        let data = self.data.as_deref();
+        if cfg!(windows) {
+            return line::for_powershell(helper, data);
+        }
+        match &self.appimage {
             // The helper's own path is gone once the app quits, and another next time.
-            Some(image) => format!("{} yapp-term", quoted(&image.to_string_lossy())),
-            None => quoted(&helper.to_string_lossy()),
-        };
-        data.unwrap_or_default() + &run
-    }
-}
-
-/// `word` as one word for a shell, whatever is in it.
-fn quoted(word: &str) -> String {
-    let plain = |c: char| c.is_ascii_alphanumeric() || "/._-+".contains(c);
-    match !word.is_empty() && word.chars().all(plain) {
-        true => word.to_owned(),
-        false => format!("'{}'", word.replace('\'', r"'\''")),
+            Some(image) => line::for_sh(image, data) + " yapp-term",
+            None => line::for_sh(helper, data),
+        }
     }
 }
 
@@ -279,16 +295,15 @@ impl Render for StartDialog {
             .bg(c.bg)
             .text_color(c.text)
             .text_size(px(t.size.small))
-            .child(form::dialog_header(
-                LABEL,
-                Some(
-                    "Run this in a terminal. YAPP then asks you, and nobody sees anything \
-                     before you say yes."
-                        .into(),
+            .child(in_view(
+                "start-terminal-top",
+                form::dialog_header(
+                    LABEL,
+                    Some(WHERE_TO_RUN.into()),
+                    icon_button("start-terminal-close", Icon::Close, "Close (Esc)", &t)
+                        .on_click(cx.listener(|_, _, _, cx| cx.emit(Dismiss))),
+                    &t,
                 ),
-                icon_button("start-terminal-close", Icon::Close, "Close (Esc)", &t)
-                    .on_click(cx.listener(|_, _, _, cx| cx.emit(Dismiss))),
-                &t,
             ))
             .child(
                 div()
@@ -305,7 +320,8 @@ impl Render for StartDialog {
                     .font_family(MONO)
                     .child(self.command.clone()),
             )
-            .child(
+            .child(in_view(
+                "start-terminal-end",
                 div().flex().justify_end().child(
                     primary_button("start-terminal-copy", copy, true, &t)
                         .debug_selector(|| "start-terminal-copy".into())
@@ -316,75 +332,9 @@ impl Render for StartDialog {
                             cx.notify();
                         })),
                 ),
-            )
+            ))
     }
 }
 
-// `yapp-term` isn't on Windows.
-#[cfg(all(test, unix))]
+#[cfg(test)]
 mod shell_tests;
-
-#[cfg(all(test, unix))]
-mod tests {
-    use super::*;
-
-    fn start(app: &str) -> TerminalStart {
-        TerminalStart {
-            app: app.into(),
-            appimage: None,
-            data: None,
-            how: How::Told,
-        }
-    }
-
-    fn command(start: &TerminalStart) -> String {
-        start.command(&start.app.with_file_name("yapp-term"))
-    }
-
-    #[test]
-    fn from_the_archive_its_the_helper_beside_the_app() {
-        assert_eq!(
-            command(&start("/home/ola/yapp-0.0.4/yapp")),
-            "/home/ola/yapp-0.0.4/yapp-term"
-        );
-        assert_eq!(
-            command(&start("/home/ola/My apps/it's $HOME/yapp")),
-            r"'/home/ola/My apps/it'\''s $HOME/yapp-term'"
-        );
-    }
-
-    #[test]
-    fn from_an_appimage_its_the_image_and_not_where_its_mounted() {
-        let mut start = start("/tmp/.mount_YAPPx1/usr/bin/yapp");
-        start.appimage = Some("/home/ola/Downloads/YAPP-0.0.4-linux-x86_64.AppImage".into());
-        assert_eq!(
-            command(&start),
-            "/home/ola/Downloads/YAPP-0.0.4-linux-x86_64.AppImage yapp-term"
-        );
-        start.appimage = Some("/home/ola/YAPP (1).AppImage".into());
-        assert_eq!(command(&start), "'/home/ola/YAPP (1).AppImage' yapp-term");
-    }
-
-    #[test]
-    fn an_app_with_a_data_folder_of_its_own_is_named_too() {
-        let mut start = start("/opt/yapp/yapp");
-        start.data = Some("/tmp/two words".into());
-        assert_eq!(
-            command(&start),
-            "YAPP_DATA_DIR='/tmp/two words' /opt/yapp/yapp-term"
-        );
-    }
-
-    /// `sh` itself reads the line back as one word.
-    #[test]
-    fn a_shell_takes_whats_quoted_as_it_was() {
-        for word in ["a b", "it's", "$(id)`id`\\\"", "~/x", "-n;&|*?", "ü\nü", ""] {
-            let said = std::process::Command::new("/bin/sh")
-                .arg("-c")
-                .arg(format!("printf %s {}", quoted(word)))
-                .output()
-                .expect("sh");
-            assert_eq!(String::from_utf8_lossy(&said.stdout), word);
-        }
-    }
-}
