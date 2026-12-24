@@ -45,6 +45,8 @@ pub(super) type HeldHere = (HeldForReviewDto, String);
 
 /// What the panel knows and is typing for keeping the peace.
 pub(super) struct PeaceState {
+    /// Counts the times this was asked for, so an older answer never replaces a newer one.
+    asks: u64,
     /// Who is timed out now, for those who time people out.
     pub(super) timeouts: Option<Remote<Vec<TimeoutDto>>>,
     /// Messages held for review, for those who work reports.
@@ -114,6 +116,7 @@ impl PeaceState {
             cx.new(|cx| TextInput::new(placeholder, colors, cx))
         };
         PeaceState {
+            asks: 0,
             timeouts: None,
             held: None,
             filter: None,
@@ -194,7 +197,9 @@ async fn fetch(
 impl RunPanel {
     /// Fetch what your role lets you see of keeping the peace.
     pub(super) fn load_peace(&mut self, cx: &mut Context<Self>) {
+        self.peace.asks += 1;
         let p = &self.peace;
+        let this_ask = p.asks;
         let asks = (p.timeouts.is_some(), p.held.is_some(), p.filter.is_some());
         if asks == (false, false, false) {
             return;
@@ -205,6 +210,9 @@ impl RunPanel {
         self._tasks.push(cx.spawn(async move |this, cx| {
             let result = job.await;
             let _ = this.update(cx, |this, cx| {
+                if this_ask != this.peace.asks {
+                    return;
+                }
                 match result {
                     Ok((timeouts, held, filter)) => {
                         let p = &mut this.peace;

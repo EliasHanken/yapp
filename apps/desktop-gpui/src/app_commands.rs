@@ -14,6 +14,7 @@ use gpui::{
     AnyElement, Context, InteractiveElement as _, IntoElement, ParentElement as _, Role,
     SharedString, StatefulInteractiveElement as _, Styled as _, Window, div,
 };
+use yapp_client_core::cache::Timeline;
 use yapp_client_core::commands::{
     BuiltinCommand, Command, Commands, Completion, Enter, Offered, OptionForm, PickedCommand,
     args_of, builtin_commands, complete, name_range, on_enter, unknown_command,
@@ -489,6 +490,11 @@ impl Shell {
         // With pills, the text is what they say (the draft's place-keepers left out).
         let args =
             (self.composer(target).and_then(|c| c.options.as_ref())).map_or(args, OptionForm::line);
+        // Gone at once, as a message is: the next one can be written, and run, meanwhile.
+        if let Some(composer) = self.composer_mut(target) {
+            composer.drop_command(cx);
+            composer.input.update(cx, |c, cx| c.clear(window, cx));
+        }
         let offset = crate::local_time::offset_minutes();
         let sent = text.to_owned();
         let client = self.client.clone();
@@ -496,28 +502,17 @@ impl Shell {
             client
                 .use_command(channel, &command, &args, options, offset)
                 .await
-                .map(|()| command)
         });
-        cx.spawn_in(window, async move |this, cx| {
+        cx.spawn(async move |this, cx| {
             let result = job.await;
-            let _ = this.update_in(cx, |s, window, cx| {
+            let _ = this.update(cx, |s, cx| {
+                cx.notify();
                 match result {
-                    Ok(Ok(_)) => {
-                        // Gone once sent, unless you moved on or wrote something else.
-                        let here = s.channel == Some(channel);
-                        if let Some(composer) = s.composer_mut(target)
-                            && here
-                            && composer.draft_text(cx) == sent
-                        {
-                            composer.drop_command(cx);
-                            composer.input.update(cx, |c, cx| c.clear(window, cx));
-                        }
-                        s.redraw_when_interactions_change(cx);
-                    }
+                    Ok(Ok(())) => return s.redraw_when_interactions_change(cx),
                     Ok(Err(e)) => s.show_failure_in(target, "Not sent to the app", &e, cx),
                     Err(e) => s.show_problem_in(target, format!("Not sent to the app: {e}")),
                 }
-                cx.notify();
+                s.put_back_draft(Timeline::Channel(channel), &sent, cx);
             });
         })
         .detach();
