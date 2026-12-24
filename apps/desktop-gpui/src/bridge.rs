@@ -58,14 +58,24 @@ pub fn source_from_env() -> Result<Source, String> {
 /// Calls through this machine's devices and screens. A dev build reads two variables with
 /// `var`, so the app can be walked without either: `YAPP_TEST_CAMERA` for the test camera
 /// (`dev_camera.rs`), and `YAPP_TEST_SCREEN` for drawn screens to share (`dev_screen.rs`).
+/// Those have a sound: with `YAPP_SOUNDS=off` it's measured, never played.
 fn call_engine(var: impl Fn(&str) -> Option<String>) -> Result<LiveKitEngine, String> {
     #[cfg(debug_assertions)]
     {
-        let engine = test_camera_engine(&var)?.unwrap_or_else(LiveKitEngine::devices);
+        let camera = test_camera_engine(&var)?;
         let wanted = var(crate::dev_screen::VAR);
-        Ok(match crate::dev_screen::mode(wanted.as_deref())? {
-            Some(mode) => engine.with_screens(mode.screens()),
-            None => engine,
+        let Some(mode) = crate::dev_screen::mode(wanted.as_deref())? else {
+            return Ok(camera.unwrap_or_else(LiveKitEngine::devices));
+        };
+        let engine = match camera {
+            Some(engine) => engine,
+            None if var("YAPP_SOUNDS").as_deref() == Some("off") => silent_engine(),
+            None => LiveKitEngine::devices(),
+        };
+        let engine = engine.with_screens(mode.screens());
+        Ok(match engine.has_devices() {
+            true => engine,
+            false => engine.with_share_ear(crate::dev_screen::meter()),
         })
     }
     #[cfg(not(debug_assertions))]
@@ -85,16 +95,19 @@ fn test_camera_engine(
     let Some(mode) = crate::dev_camera::mode(wanted.as_deref())? else {
         return Ok(None);
     };
-    // A walk with the test camera opens no device at all: silence is said, nothing is
-    // played, and shares send a test pattern.
-    let silent = yapp_media_livekit::Headless {
+    let camera = crate::dev_camera::DevCamera::new(mode);
+    Ok(Some(silent_engine().with_cameras(Arc::new(camera))))
+}
+
+/// Calls that open no device at all: silence is said, nothing is played, and shares send a
+/// test pattern.
+#[cfg(debug_assertions)]
+fn silent_engine() -> LiveKitEngine {
+    LiveKitEngine::headless(yapp_media_livekit::Headless {
         say: Arc::new(|_, frame: &mut [i16]| frame.fill(0)),
         hear: None,
         pace: Default::default(),
-    };
-    let camera = crate::dev_camera::DevCamera::new(mode);
-    let engine = LiveKitEngine::headless(silent).with_cameras(Arc::new(camera));
-    Ok(Some(engine))
+    })
 }
 
 /// Where this device keeps the app's data: `YAPP_DATA_DIR`, else the platform's.
@@ -170,20 +183,28 @@ mod tests {
     #[test]
     fn only_a_debug_build_takes_the_test_screen_and_camera() {
         let made = |set: &'static [&'static str]| {
-            let var = move |name: &str| set.contains(&name).then(|| "1".to_owned());
+            let var = move |name: &str| {
+                let value = if name == "YAPP_SOUNDS" { "off" } else { "1" };
+                set.contains(&name).then(|| value.to_owned())
+            };
             format!("{:?}", call_engine(var).unwrap())
         };
         let real = made(&[]);
         assert!(!real.contains("Test"), "{real}");
         let screen = made(&["YAPP_TEST_SCREEN"]);
         let both = made(&["YAPP_TEST_SCREEN", "YAPP_TEST_CAMERA"]);
+        let no_sounds = made(&["YAPP_SOUNDS"]);
+        assert_eq!(no_sounds, real, "calls sound as ever");
+        let quiet = made(&["YAPP_TEST_SCREEN", "YAPP_SOUNDS"]);
         if cfg!(debug_assertions) {
             assert!(screen.contains("TestScreens"), "{screen}");
             assert!(screen.contains("devices"), "only the screen: {screen}");
             assert!(both.contains("TestScreens"), "{both}");
             assert!(both.contains("headless"), "{both}");
+            assert!(quiet.contains("TestScreens"), "{quiet}");
+            assert!(quiet.contains("headless"), "nothing is played: {quiet}");
         } else {
-            assert_eq!([screen, both], [real.clone(), real]);
+            assert_eq!([&screen, &both, &quiet], [&real; 3]);
         }
     }
 

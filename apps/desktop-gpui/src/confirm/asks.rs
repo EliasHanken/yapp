@@ -153,8 +153,8 @@ pub fn block(name: &str) -> Ask {
         detail: format!(
             "Neither of you can send direct messages to the other, a call between you ends, \
              and {name}'s messages elsewhere are folded away for you. In voice they're \
-             muted for you, but they can still hear you. You can unblock them in Settings → \
-             Blocked."
+             muted for you and what they share stays closed, but they can still hear you. You \
+             can unblock them in Settings → Blocked."
         ),
         action: "Block",
     }

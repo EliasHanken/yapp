@@ -15,8 +15,7 @@ use yapp_server::media::livekit::LiveKit;
 use super::reconnect_tests::{T, Turn, livekit, pass, placed_in, turn};
 use super::*;
 use crate::arriving::witness::{Witness, comes_without_a_word};
-use crate::gate::{Gate, Gated};
-use crate::noise::CaptureNoise;
+use crate::gate::Gated;
 use crate::{Headless, Pace};
 
 /// As quiet as nobody speaking: a tone's loudest sample is 8000.
@@ -33,12 +32,8 @@ async fn sound_from(room: &Room, source: TrackSource) -> RoomResult<JoinHandle<(
     };
     let me = room.local_participant();
     me.publish_track(LocalTrack::Audio(track), options).await?;
-    let (unchanged, _) = CaptureNoise::new(false);
     let tone = Headless::tone(440.0);
-    let gate = Gate::default();
-    gate.set_open(true);
-    let processor = Gated::new(unchanged, gate);
-    Ok(headless::speak(sound, tone, Pace::Queued, processor))
+    Ok(headless::speak(sound, tone, Pace::Queued, Gated::passing()))
 }
 
 /// Someone in `channel` with a bare LiveKit client, who may send everything there is.

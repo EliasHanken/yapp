@@ -18,7 +18,7 @@
 
 pub(crate) mod share;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
 
 use livekit::webrtc::stats::RtcStats;
@@ -78,6 +78,27 @@ impl Totals {
     pub(crate) fn set_cameras(&mut self, cameras: share::VideoTotals) {
         self.cameras = cameras;
     }
+}
+
+/// `stats` less the audio of the tracks in `sounds`, received or sent.
+pub(crate) fn without_sounds(stats: Vec<RtcStats>, sounds: &HashSet<String>) -> Vec<RtcStats> {
+    let sources: HashSet<String> = stats
+        .iter()
+        .filter_map(|s| match s {
+            RtcStats::MediaSource(m) => {
+                Some(m).filter(|m| sounds.contains(&m.source.track_identifier))
+            }
+            _ => None,
+        })
+        .map(|m| m.rtc.id.clone())
+        .collect();
+    let mut stats = stats;
+    stats.retain(|s| match s {
+        RtcStats::InboundRtp(heard) => !sounds.contains(&heard.inbound.track_identifier),
+        RtcStats::OutboundRtp(out) => !sources.contains(&out.outbound.media_source_id),
+        _ => true,
+    });
+    stats
 }
 
 /// `owners` naming who sends each remote track, audio or video (by its id). Returns the numbers and the
@@ -560,6 +581,42 @@ mod tests {
         assert_eq!(stats.received.jitter, ms(20), "the worst");
         // 10 lost of the 100 sent since (40 + 40 + 10 received).
         assert_eq!(stats.received.loss, Some(0.1));
+    }
+
+    #[test]
+    fn the_sound_of_a_share_is_no_part_of_how_good_the_call_is() {
+        let start = Instant::now();
+        let owners = owners(&[("TR_bob", "bob")]);
+        let sounds = HashSet::from(["TR_game".to_owned(), "TR_mine".to_owned()]);
+        let at = |voice: u64, game: u64| {
+            let own_sound = RtcStats::MediaSource(livekit::webrtc::stats::MediaSourceStats {
+                rtc: rtc("SA2"),
+                source: d::MediaSourceStats {
+                    track_identifier: "TR_mine".into(),
+                    kind: "audio".into(),
+                },
+                ..Default::default()
+            });
+            let mut sent_sound = sent(game);
+            if let RtcStats::OutboundRtp(out) = &mut sent_sound {
+                out.outbound.media_source_id = "SA2".into();
+            }
+            let all = vec![
+                heard(7, "TR_bob", voice, voice / 100, 0, 0.002),
+                heard(8, "TR_game", game, game / 100, game as i64 / 100, 0.2),
+                sent(voice),
+                own_sound,
+                sent_sound,
+            ];
+            without_sounds(all, &sounds)
+        };
+        let (_, totals) = measure(&[&at(1_000, 1_000)], &owners, &Totals::default(), start);
+        let later = start + Duration::from_secs(1);
+        let (stats, _) = measure(&[&at(5_000, 90_000)], &owners, &totals, later);
+        assert_eq!(stats.received.bitrate, Some(32_000), "bob's voice");
+        assert_eq!(stats.received.loss, Some(0.0));
+        assert_eq!(stats.received.jitter, ms(2));
+        assert_eq!(stats.sent_bitrate, Some(32_000), "yours");
     }
 
     #[test]

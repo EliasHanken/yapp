@@ -1024,6 +1024,8 @@ impl Shell {
             // more, of someone; an open Events page is given what to show.
             Some(ClientEvent::BlocksChanged) => {
                 self.card_may_have_changed(None, cx);
+                // A share of theirs you had open has closed.
+                self.forget_unwatched_videos(cx);
                 self.mind_what_is_heard(cx);
                 self.show_events(cx);
             }
