@@ -765,7 +765,8 @@ fn since(c: &ClientHandle, lounge: ChannelId, user: UserId) -> Option<time::Offs
 
 /// The server restarts under a share (`voice.reclaim.v1`): the call and the share go on,
 /// so whoever watches it still does, and it's the same share, by the time it began.
-/// Stopped and started again while the server was away, it's another one.
+/// Stopped and started again while the server was away, it's another one. Only stopped (a lock
+/// of the computer does that too), nobody is shown one afterwards.
 #[sqlx::test(migrations = "../../apps/server/migrations")]
 async fn a_share_goes_on_through_a_restart_of_the_server(pool: PgPool) {
     let media = Arc::default();
@@ -806,6 +807,14 @@ async fn a_share_goes_on_through_a_restart_of_the_server(pool: PgPool) {
     assert!(since(&bob, lounge, a) > began, "another one");
     let closed = || async { !on_bob.watches(0, a) && bob.watched_shares().is_empty() };
     assert!(eventually(T, closed).await, "it waits to be opened");
+
+    env.stop_server().await;
+    assert!(eventually(T, away).await);
+    alice.stop_screen_share().await;
+    env.start_server_with(config(&media)).await;
+    let seated = || async { bob.voice_in(lounge).iter().any(|seat| seat.user_id == a) };
+    assert!(eventually(BACK, seated).await, "{}", alice.voice_debug());
+    assert!(since(&bob, lounge, a).is_none(), "back without a share");
     env.stop_server().await;
 }
 
