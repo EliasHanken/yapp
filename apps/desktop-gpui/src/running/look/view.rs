@@ -27,7 +27,7 @@ use crate::ui::button::secondary_button;
 use crate::ui::choice::choice;
 use crate::ui::in_view::{InView, in_view};
 use crate::ui::load_failed::{load_failed, retry_button};
-use crate::ui::problem::{not_yet, outcome, problem};
+use crate::ui::problem::{not_yet, outcome};
 use crate::ui::save_bar::{SaveBarIds, save_bar};
 use crate::workspace_icon::{Mark, WorkspaceIcon};
 
