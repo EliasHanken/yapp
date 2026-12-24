@@ -905,7 +905,11 @@ async fn a_switch_taken_after_the_picture_was_sent(pool: PgPool) {
 /// The look is for people: a bot's and an AI's token don't read or change it.
 #[sqlx::test(migrations = "./migrations")]
 async fn no_bot_or_ai_changes_the_look(pool: PgPool) {
-    let c = Ctx::new(pool).await;
+    let config = Config {
+        mcp: true,
+        ..Config::default()
+    };
+    let c = Ctx::with_config(pool, config).await;
     let alice = c.login("alice").await;
     let owl = c.sent(&alice, "icon", icon()).await;
     c.looks(&alice, &with_icon(owl), 0).await;
@@ -950,8 +954,12 @@ fn sized(kind: Kind, width: u16, height: u16) -> Vec<u8> {
             picture[frame + 7..frame + 9].copy_from_slice(&width.to_be_bytes());
         }
         Kind::Gif => {
-            picture[6..8].copy_from_slice(&width.to_le_bytes());
-            picture[8..10].copy_from_slice(&height.to_le_bytes());
+            // The plain one moves: this one's only frame is a pixel of it.
+            picture = b"GIF89a".to_vec();
+            picture.extend(width.to_le_bytes());
+            picture.extend(height.to_le_bytes());
+            picture.extend([0x80, 0, 0, 0, 0, 0, 255, 255, 255]);
+            picture.extend([0x2C, 0, 0, 0, 0, 1, 0, 1, 0, 0, 2, 2, 0x4C, 0x01, 0, 0x3B]);
         }
         Kind::WebP => match &picture[12..16] {
             b"VP8 " => {
@@ -983,7 +991,11 @@ async fn a_look_takes_every_kind_of_still_picture(pool: PgPool) {
         (Kind::WebP, "image/webp"),
     ] {
         for (place, (width, height)) in [("icon", (side, side)), ("banner", wide)] {
-            let id = c.sent(&alice, place, sized(kind, width, height)).await;
+            let r = c
+                .send_picture(&alice, place, sized(kind, width, height))
+                .await;
+            assert_eq!(r.status(), StatusCode::OK, "{content_type} {place}");
+            let id = r.json::<LookPictureDto>().await.unwrap().id;
             let r = c.get(&alice, &format!("/v1/look-pictures/{id}")).await;
             assert_eq!(r.headers()["content-type"], content_type, "{place}");
         }
