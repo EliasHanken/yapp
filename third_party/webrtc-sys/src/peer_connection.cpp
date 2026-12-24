@@ -59,6 +59,11 @@ webrtc::PeerConnectionInterface::RTCConfiguration to_native_rtc_configuration(
   // YAPP patch: audio only (NetEq).
   rtc_config.audio_jitter_buffer_fast_accelerate =
       config.audio_jitter_buffer_fast_accelerate;
+  // YAPP patch.
+  if (config.max_bundle) {
+    rtc_config.bundle_policy =
+        webrtc::PeerConnectionInterface::kBundlePolicyMaxBundle;
+  }
 
   return rtc_config;
 }
