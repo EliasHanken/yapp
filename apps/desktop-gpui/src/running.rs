@@ -1256,6 +1256,7 @@ impl RunPanel {
             RunPage::Bans => vec![self.render_bans(cx).map(IntoElement::into_any_element)],
             RunPage::Log => vec![self.render_log(cx).map(IntoElement::into_any_element)],
             RunPage::Roles
+            | RunPage::Look
             | RunPage::Apps
             | RunPage::Webhooks
             | RunPage::AiTools

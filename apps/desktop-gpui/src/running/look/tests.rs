@@ -274,7 +274,7 @@ fn what_others_change_doesnt_undo_what_you_are_doing(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn it_is_walked_with_the_keys_and_small_in_a_low_window(cx: &mut TestAppContext) {
-    let mut s = owners(cx, with_emoji());
+    let s = owners(cx, with_emoji());
     let stops = round(s.cx);
     for stop in [
         "Letters",

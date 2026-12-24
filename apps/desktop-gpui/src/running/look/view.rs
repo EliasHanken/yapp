@@ -231,7 +231,7 @@ impl LookPage {
         let on = match &icon.mark {
             Mark::Letters(letters) => format!("the letters {letters}"),
             Mark::Emoji(emoji) => {
-                let name = emojis::get(emoji).map_or(emoji.as_str(), |e| e.name());
+                let name = yapp_client_core::emoji::get(emoji).map_or(emoji.as_str(), |e| e.name());
                 format!("the emoji {name}")
             }
             Mark::Picture(_) => "a picture".to_owned(),
