@@ -9,7 +9,8 @@ use yapp_client_core::NoiseSuppression;
 #[cfg(unix)]
 use yapp_client_core::call::YourTerminal;
 use yapp_client_core::call::{
-    AudioDevice, AudioDeviceId, AudioDeviceLists, CallState, CameraEffect, PretendCall, YourCamera,
+    AudioDevice, AudioDeviceId, AudioDeviceLists, CallState, CameraEffect, PretendCall,
+    ShareStarted, ShareTarget, YourCamera,
 };
 
 use crate::a11y_tree::tree;
@@ -21,6 +22,7 @@ use crate::camera::{self, testing::Offered};
 use crate::camera_view::shell_tests::OneCamera;
 use crate::keys::{CAMERA, Key, SHARE, STOP_EVERYTHING};
 use crate::paged::SaveChanges;
+use crate::palette::Command;
 use crate::running::RunPage;
 use crate::shell::ModalKind;
 use crate::shell_fixture::Opened;
@@ -166,6 +168,44 @@ fn the_cameras_key_shows_you_to_yourself_first(cx: &mut TestAppContext) {
     assert!(!call.catch_up(), "not on from a key alone");
     press(&mut o, CAMERA);
     assert!(!o.shell(|s, _, _| s.has_modal()), "again closes it");
+}
+
+#[gpui::test]
+fn the_cameras_key_turns_it_off(cx: &mut TestAppContext) {
+    let mut o = in_call(cx, YourCamera::On);
+    let (mut call, _offered) = with_a_camera(&mut o);
+    press(&mut o, CAMERA);
+    let off = o.until(|s| {
+        call.catch_up();
+        s.client.camera() != YourCamera::On
+    });
+    assert!(off && !o.shell(|s, _, _| s.has_modal()));
+}
+
+#[gpui::test]
+fn the_shares_key_asks_what_to_share_and_stops_it(cx: &mut TestAppContext) {
+    let mut o = in_call(cx, YourCamera::Off);
+    let (mut call, _offered) = with_a_camera(&mut o);
+    press(&mut o, SHARE);
+    assert!(o.shell(|s, _, _| s.modal_is(ModalKind::SharePicker)));
+    o.cx.simulate_keystrokes("escape");
+    let client = o.shell(|s, _, _| s.client.clone());
+    client.pretend_sharing(ShareTarget::Screen(1), ShareStarted::default());
+    press(&mut o, SHARE);
+    let stopped = o.until(|s| {
+        call.catch_up();
+        s.client.screen_share().target().is_none()
+    });
+    assert!(stopped && !o.shell(|s, _, _| s.has_modal()));
+}
+
+/// A list that's a moment old says "Stop sharing" when the share has just ended.
+#[gpui::test]
+fn stop_sharing_never_starts_a_share(cx: &mut TestAppContext) {
+    let mut o = in_call(cx, YourCamera::Off);
+    let (_call, _offered) = with_a_camera(&mut o);
+    o.shell(|s, window, cx| s.run_command(Command::StopSharing, window, cx));
+    assert!(!o.shell(|s, _, _| s.has_modal()));
 }
 
 #[gpui::test]

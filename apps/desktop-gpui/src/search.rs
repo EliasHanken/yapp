@@ -18,9 +18,8 @@ use gpui::{
 };
 use std::time::Duration;
 
-use yapp_client_core::composer::sources::{Builtin, START_PRIVATE_ROOM, START_ROOM};
 use yapp_client_core::{ClientHandle, ConnectionState, ParsedQuery, SearchScope};
-use yapp_domain::{ChannelId, MessageId, Seq, Standing, UserId, WorkspaceId};
+use yapp_domain::{ChannelId, MessageId, Seq, Standing, UserId};
 use yapp_protocol::http::UserDto;
 
 use crate::avatar::{self, ProfileImages};
@@ -328,20 +327,17 @@ pub struct SearchOverlay {
     settings_pages: Vec<SettingsTab>,
     /// Where you stand in the open workspace, whose own pages are found too.
     standing: Option<Standing>,
-    /// The workspace on screen, where an action works, and what you are there.
-    workspace: Option<(WorkspaceId, Standing)>,
-    /// What the composer you were writing in offers.
-    in_composer: Vec<Builtin>,
+    /// Which actions fit now; the shell keeps it so ([`Self::offer`]).
+    here: Here,
     /// Where you were, last first.
     been: Vec<ChannelId>,
-    /// Something large is watched behind it.
-    watching: bool,
     /// Nothing is typed: the list is where you were and what's at hand.
     at_rest: bool,
     /// People you could message, once fetched.
     people: Vec<UserDto>,
     hits: Vec<Hit>,
-    selected: usize,
+    /// The one Enter opens. None once the action chosen is gone, until you choose again.
+    selected: Option<usize>,
     error: Option<String>,
     query_len: usize,
     /// The filter being typed, while its choices are what's listed.
@@ -365,7 +361,7 @@ impl SearchOverlay {
         client: ClientHandle,
         rt: tokio::runtime::Handle,
         channels: Vec<ChannelEntry>,
-        workspace: Option<(WorkspaceId, Standing)>,
+        here: Here,
         theme: Theme,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -382,7 +378,9 @@ impl SearchOverlay {
                 this.update_query(cx)
             }),
             cx.subscribe_in(&input, window, |this, _, _: &Submit, _, cx| {
-                this.open(this.selected, cx)
+                if let Some(chosen) = this.selected {
+                    this.open(chosen, cx)
+                }
             }),
             cx.subscribe_in(&input, window, |_, _, _: &Cancel, _, cx| {
                 cx.emit(SearchEvent::Dismiss)
@@ -400,14 +398,12 @@ impl SearchOverlay {
             channels,
             settings_pages: Vec::new(),
             standing: None,
-            workspace,
-            in_composer: Vec::new(),
+            here,
             been: Vec::new(),
-            watching: false,
             at_rest: false,
             people: Vec::new(),
             hits: Vec::new(),
-            selected: 0,
+            selected: Some(0),
             error: None,
             query_len: 0,
             choosing: None,
@@ -432,24 +428,8 @@ impl SearchOverlay {
         self
     }
 
-    /// Something large is `watching`, whose actions are offered too.
-    pub(crate) fn with_watching(mut self, watching: bool) -> Self {
-        self.watching = watching;
-        self
-    }
-
-    /// Offer `in_composer`, what the composer does where you were writing, and first the
-    /// places you've `been`, last first.
-    pub(crate) fn with_actions_and_places(
-        mut self,
-        in_composer: Vec<Builtin>,
-        been: Vec<ChannelId>,
-        cx: &mut Context<Self>,
-    ) -> Self {
-        // Starting a room is the app's own action already.
-        let rooms = [START_ROOM, START_PRIVATE_ROOM];
-        self.in_composer = in_composer;
-        self.in_composer.retain(|b| !rooms.contains(b));
+    /// Offer first the places you've `been`, last first.
+    pub(crate) fn with_places(mut self, been: Vec<ChannelId>, cx: &mut Context<Self>) -> Self {
         self.been = been;
         self.update_query(cx);
         self
@@ -457,14 +437,14 @@ impl SearchOverlay {
 
     /// Before you type: where you were last, else the first places there are, and what
     /// fits right now.
-    fn rest(&mut self, here: &Here) {
+    fn rest(&mut self) {
         let been = self.been.iter().filter_map(|id| self.channel(*id));
         let mut places: Vec<ChannelEntry> = been.take(MAX_BEEN).collect();
         self.at_rest = !places.is_empty();
         if places.is_empty() {
             places = self.channels.iter().take(MAX_CHANNELS).cloned().collect();
         }
-        let at_hand = palette::at_hand(here).into_iter().map(Hit::Command);
+        let at_hand = palette::at_hand(&self.here).into_iter().map(Hit::Command);
         self.hits = places
             .into_iter()
             .map(Hit::Channel)
@@ -500,15 +480,10 @@ impl SearchOverlay {
         let query = self.input.read(cx).text().trim().to_string();
         let since = since(&query);
         self.query_len = query.chars().count();
-        // Asked each time: you may join or leave voice while the palette is open.
-        let here = Here {
-            watching: self.watching,
-            ..Here::now(&self.client, self.workspace, &self.in_composer, cx)
-        };
         if query.is_empty() {
             self.error = None;
-            self.rest(&here);
-            self.selected = 0;
+            self.rest();
+            self.selected = Some(0);
             self.ask_server(query, cx);
             return cx.notify();
         }
@@ -522,8 +497,8 @@ impl SearchOverlay {
             .map(Hit::Channel)
             .collect();
         let me = self.client.user_id();
-        let commands = palette::commands(&query, &here).into_iter();
-        hits.extend(commands.take(MAX_ACTIONS).map(Hit::Command));
+        let commands = palette::best(&query, &self.here, MAX_ACTIONS);
+        hits.extend(commands.into_iter().map(Hit::Command));
         let settings = crate::paged::find::matching(&query, &self.settings_pages, |tab, name| {
             find::offered(&self.client, tab, name, cx)
         });
@@ -561,9 +536,36 @@ impl SearchOverlay {
         }
         arrange(&mut hits);
         self.hits = hits;
-        self.selected = 0;
+        self.selected = Some(0);
         self.ask_server(query, cx);
         cx.notify();
+    }
+
+    pub(crate) fn here(&self) -> &Here {
+        &self.here
+    }
+
+    /// Which actions fit is `here` now: list those, in place of the ones that did. The rest
+    /// stays, and so does the choice, unless it was an action that's gone: then nothing is
+    /// chosen, so that Enter can't run another than the one you were looking at.
+    pub(crate) fn offer(&mut self, here: Here, cx: &App) {
+        if self.here == here {
+            return;
+        }
+        self.here = here;
+        if self.choosing.is_some() {
+            return;
+        }
+        let query = self.input.read(cx).text().trim();
+        let fitting = match query.is_empty() {
+            true => palette::at_hand(&self.here),
+            false => palette::best(query, &self.here, MAX_ACTIONS),
+        };
+        let group = match self.at_rest {
+            true => Hit::group_at_rest,
+            false => Hit::group,
+        };
+        take_commands(&mut self.hits, &mut self.selected, fitting, group);
     }
 
     /// While a filter is being typed, list what it can be completed with instead of
@@ -585,7 +587,7 @@ impl SearchOverlay {
         }
         self.choosing = Some(filter);
         self.hits = choices.into_iter().map(Hit::Choice).collect();
-        self.selected = 0;
+        self.selected = Some(0);
         self.error = None;
         // An answer still on its way was to an older query.
         self.generation += 1;
@@ -733,14 +735,16 @@ impl SearchOverlay {
 
     fn select_next(&mut self, _: &SelectNext, _: &mut Window, cx: &mut Context<Self>) {
         if !self.hits.is_empty() {
-            self.selected = (self.selected + 1) % self.hits.len();
+            let next = self.selected.map_or(0, |ix| ix + 1);
+            self.selected = Some(next % self.hits.len());
             cx.notify();
         }
     }
 
     fn select_prev(&mut self, _: &SelectPrev, _: &mut Window, cx: &mut Context<Self>) {
         if !self.hits.is_empty() {
-            self.selected = (self.selected + self.hits.len() - 1) % self.hits.len();
+            let from = self.selected.unwrap_or(0);
+            self.selected = Some((from + self.hits.len() - 1) % self.hits.len());
             cx.notify();
         }
     }
@@ -831,7 +835,7 @@ impl SearchOverlay {
     fn hit_row(&self, ix: usize, hit: &Hit) -> Stateful<Div> {
         let t = self.theme;
         let c = t.colors;
-        let selected = ix == self.selected;
+        let selected = Some(ix) == self.selected;
         let lead = self.lead(hit, if selected { c.selected } else { c.panel });
         let (title, end): (SharedString, Option<String>) = match hit {
             Hit::Channel(ch) => match &ch.kind {
@@ -990,12 +994,33 @@ fn shown_name(person: &UserDto) -> &str {
 
 /// Put the server's message hits in place of the cached ones. They're last, so every
 /// other hit stays where it was, and so does the selection unless it was on a message.
-fn take_server_messages(hits: &mut Vec<Hit>, selected: &mut usize, found: Vec<Hit>) {
+fn take_server_messages(hits: &mut Vec<Hit>, selected: &mut Option<usize>, found: Vec<Hit>) {
     hits.retain(|h| !matches!(h, Hit::Message { .. }));
-    if *selected >= hits.len() {
-        *selected = 0;
-    }
+    *selected = selected.map(|ix| if ix < hits.len() { ix } else { 0 });
     hits.extend(found);
+}
+
+/// Put `fitting` in place of the actions in `hits`, which are listed by `group`. The choice
+/// stays on what it was on; on an action that's gone, there is none.
+fn take_commands(
+    hits: &mut Vec<Hit>,
+    selected: &mut Option<usize>,
+    fitting: Vec<Command>,
+    group: impl Fn(&Hit) -> Group,
+) {
+    let theirs = group(&Hit::Command(Command::Settings));
+    let start = hits.partition_point(|h| group(h) < theirs);
+    let end = hits.partition_point(|h| group(h) <= theirs);
+    *selected = match selected.filter(|ix| *ix < hits.len()) {
+        // Nothing was listed, or nothing chosen.
+        None => *selected,
+        Some(ix) if ix < start => Some(ix),
+        Some(ix) if ix >= end => Some(ix - end + start + fitting.len()),
+        Some(ix) => (fitting.iter())
+            .position(|command| matches!(&hits[ix], Hit::Command(was) if was == command))
+            .map(|at| start + at),
+    };
+    hits.splice(start..end, fitting.into_iter().map(Hit::Command));
 }
 
 /// Split an FTS snippet (match wrapped in `[` `]`) into display text and the highlighted
@@ -1083,7 +1108,7 @@ impl Render for SearchOverlay {
             let row = self
                 .hit_row(i, hit)
                 .role(Role::ListItem)
-                .aria_selected(i == self.selected)
+                .aria_selected(Some(i) == self.selected)
                 .on_click(cx.listener(move |this, _, _, cx| this.open(i, cx)));
             rows.push(row.into_any_element());
         }
@@ -1454,7 +1479,7 @@ mod tests {
             Hit::Command(Command::Settings),
             message("cached"),
         ];
-        let mut selected = 1;
+        let mut selected = Some(1);
         take_server_messages(
             &mut hits,
             &mut selected,
@@ -1465,12 +1490,12 @@ mod tests {
             ["# general", "Open settings", "from server", "and more"],
             "in the messages' place, under the actions"
         );
-        assert_eq!(selected, 1, "still on the action");
+        assert_eq!(selected, Some(1), "still on the action");
 
-        let mut selected = 2;
+        let mut selected = Some(2);
         take_server_messages(&mut hits, &mut selected, vec![]);
         assert_eq!(kinds(&hits), ["# general", "Open settings"]);
-        assert_eq!(selected, 0, "the message it was on is gone");
+        assert_eq!(selected, Some(0), "the message it was on is gone");
     }
 
     #[test]

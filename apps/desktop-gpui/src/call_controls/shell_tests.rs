@@ -19,7 +19,6 @@ use crate::call_menu::shell_tests::with_devices;
 use crate::camera::CameraAction;
 use crate::camera_view::shell_tests::OneCamera;
 use crate::icons::Icon;
-use crate::palette::Here;
 use crate::shell::ModalKind;
 use crate::shell_fixture::{Opened, not_for_you, open, workspace};
 use crate::ui::focus::RING_AROUND;
@@ -117,8 +116,7 @@ fn the_palette_offers_a_share_only_where_your_role_may(cx: &mut TestAppContext) 
         let engine = Arc::new(OneCamera::that_shares());
         s.client.pretend_engine(engine)
     });
-    let offered =
-        |o: &mut Opened<'_>| o.shell(|s, _, cx| Here::now(&s.client, None, &[], cx).may_share);
+    let offered = |o: &mut Opened<'_>| o.shell(|s, _, cx| s.here(&[], cx).may_share);
     assert!(offered(&mut o));
     o.shell(|s, _, _| {
         let (home, lounge) = (s.workspaces[0].id, s.channel.expect("the lounge"));

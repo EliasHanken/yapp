@@ -358,6 +358,11 @@ impl Command {
         )
     }
 
+    /// Whether it stops something: your call, or what people get from you in it.
+    fn stops(self) -> bool {
+        self.ends_what_runs() || matches!(self, Command::StopEverything | Command::LeaveVoice)
+    }
+
     /// Whether it does something where you are.
     fn fits(self, here: &Here) -> bool {
         match self {
@@ -420,6 +425,18 @@ pub fn commands(query: &str, here: &Here) -> Vec<Command> {
         .collect();
     found.sort_by_key(|(fit, _)| *fit);
     found.into_iter().map(|(_, command)| command).collect()
+}
+
+/// The `most` that fit `query` best, in the order of [`commands`]. What stops something
+/// that runs is never the one left out.
+pub fn best(query: &str, here: &Here, most: usize) -> Vec<Command> {
+    let mut found = commands(query, here);
+    while found.len() > most
+        && let Some(last) = found.iter().rposition(|command| !command.stops())
+    {
+        found.remove(last);
+    }
+    found
 }
 
 /// How many are at hand before anything is typed.
@@ -657,6 +674,34 @@ mod tests {
             ]
         );
         assert_eq!(at_hand(&Here::default()), [Command::NewConversation]);
+    }
+
+    /// "you" is in more names than there's room for.
+    #[test]
+    fn what_stops_something_is_never_cut_off() {
+        let here = Here {
+            sharing: true,
+            camera_now: Some(CameraAction::TurnOff),
+            terminal_runs: true,
+            capture: true,
+            reminders: true,
+            sentences: true,
+            ..in_voice()
+        };
+        let all = commands("you", &here);
+        let few = best("you", &here, 6);
+        assert!(all.len() > 6 && few.len() == 6, "{all:?}");
+        for stops in [
+            Command::TurnCameraOff,
+            Command::StopSharing,
+            Command::StopTerminal,
+            Command::StopEverything,
+        ] {
+            assert!(few.contains(&stops), "{stops:?}: {few:?}");
+        }
+        let mut in_order = all.iter();
+        assert!(few.iter().all(|c| in_order.any(|a| a == c)), "{few:?}");
+        assert_eq!(best("you", &here, 100), all);
     }
 
     #[test]

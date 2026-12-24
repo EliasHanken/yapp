@@ -1,12 +1,12 @@
 //! What decides which actions make sense now.
 
-use gpui::App;
-use yapp_client_core::ClientHandle;
-use yapp_client_core::composer::sources::Builtin;
-use yapp_domain::{Power, Standing, WorkspaceId};
+use gpui::{App, Context};
+use yapp_client_core::composer::sources::{Builtin, START_PRIVATE_ROOM, START_ROOM};
+use yapp_domain::Power;
 
 use crate::camera::CameraAction;
 use crate::share::{ShareAction, share_action};
+use crate::shell::Shell;
 
 /// Where you are, as far as actions care.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -48,17 +48,15 @@ pub struct Here {
     pub in_composer: Vec<Builtin>,
 }
 
-impl Here {
-    /// Asked each time a list is made: you may join or leave a call while it's open.
-    /// `workspace` is the one on screen and where you stand there, and `in_composer` what
-    /// the composer offers. What only the shell knows of your call is its own to add.
-    pub fn now(
-        client: &ClientHandle,
-        workspace: Option<(WorkspaceId, Standing)>,
-        in_composer: &[Builtin],
-        cx: &App,
-    ) -> Here {
+impl Shell {
+    /// Where you are now, for every list of actions there is; `in_composer` is what the
+    /// composer offers. All of it is written out here, so that a new field can't be left out.
+    pub(crate) fn here(&self, in_composer: &[Builtin], cx: &App) -> Here {
+        let client = &self.client;
+        let workspace = self.workspace_and_standing();
         let share = share_action(client);
+        // Starting a room is the app's own action already.
+        let own = |builtin: &&Builtin| ![START_ROOM, START_PRIVATE_ROOM].contains(*builtin);
         Here {
             in_voice: client.my_voice_channel().is_some(),
             may_share: matches!(
@@ -67,13 +65,13 @@ impl Here {
             ),
             sharing: share == Some(ShareAction::Stop),
             terminal: crate::terminal_start::offered(client, cx),
-            watching: false,
-            camera_now: None,
-            terminal_runs: false,
-            call_open: false,
+            watching: self.watching_large(),
             rooms: workspace.is_some_and(|(ws, _)| client.may_start_rooms(ws)),
             invites: workspace.is_some_and(|(_, me)| me.may(Power::ManageInvites)),
-            camera: crate::camera::camera_shown() && client.has_camera(),
+            camera: self.camera_offered(),
+            camera_now: self.camera_action(crate::camera::camera_shown()),
+            terminal_runs: self.terminal_runs(),
+            call_open: self.call_in_view(),
             capture: crate::quick_capture::available(cx),
             friends: client.server_has_friends(),
             requests: client.server_has_dm_requests(),
@@ -85,7 +83,18 @@ impl Here {
             restart: crate::updates::restart_waits(cx)
                 && crate::updates::restart_blocked(client.call_state(), &client.screen_share())
                     .is_none(),
-            in_composer: in_composer.to_vec(),
+            in_composer: in_composer.iter().filter(own).copied().collect(),
         }
+    }
+
+    /// Before each draw: what the open search offers fits what's true now. A camera or a
+    /// terminal may end while it's open.
+    pub(crate) fn settle_search(&mut self, cx: &mut Context<Self>) {
+        let Some(search) = self.search_overlay() else {
+            return;
+        };
+        let in_composer = search.read(cx).here().in_composer.clone();
+        let here = self.here(&in_composer, cx);
+        search.update(cx, |search, cx| search.offer(here, cx));
     }
 }

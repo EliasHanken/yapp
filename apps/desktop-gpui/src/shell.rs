@@ -1698,7 +1698,6 @@ impl Shell {
         modal.view.clone().downcast::<V>().ok()
     }
 
-    #[cfg(test)]
     pub(crate) fn search_overlay(&self) -> Option<Entity<SearchOverlay>> {
         let modal = self.modal.as_ref()?;
         modal.view.clone().downcast::<SearchOverlay>().ok()
@@ -2191,15 +2190,13 @@ impl Shell {
         let rt = self.rt.clone();
         let standing = self.workspaces.get(self.ws_ix).map(|w| w.standing);
         let pages = crate::settings::find::known_pages(&client);
-        let workspace = self.workspace_and_standing();
         let (been, in_composer) = (self.been(), self.composers_actions(cx));
-        let watching = self.watching_large();
+        let here = self.here(&in_composer, cx);
         let overlay = cx.new(|cx| {
-            SearchOverlay::new(client, rt, channels, workspace, theme, window, cx)
+            SearchOverlay::new(client, rt, channels, here, theme, window, cx)
                 .with_settings(pages)
                 .with_running(standing)
-                .with_watching(watching)
-                .with_actions_and_places(in_composer, been, cx)
+                .with_places(been, cx)
         });
         let sub = cx.subscribe_in(&overlay, window, |this, _, ev: &SearchEvent, window, cx| {
             this.close_modal(window, cx);
@@ -2345,7 +2342,8 @@ impl Shell {
             Command::Threads => self.open_threads(window, cx),
             Command::Reminders => self.open_reminders(window, cx),
             Command::Details => self.toggle_details(cx),
-            Command::ShareScreen | Command::StopSharing => self.share_or_stop(window, cx),
+            Command::ShareScreen => self.turn_share(false, window, cx),
+            Command::StopSharing => self.turn_share(true, window, cx),
             Command::ShareTerminal => self.start_terminal(window, cx),
             Command::Status(presence) => self.set_presence(presence, cx),
             Command::StatusSentence => self.write_status(window, cx),
@@ -3197,6 +3195,7 @@ impl Render for Shell {
         self.settle_menus(window, cx);
         self.defer_crash_offer(window, cx);
         self.settle_watching(window);
+        self.settle_search(cx);
         self.keep_open_what_you_write_in(window, cx);
         self.follow_joining();
         self.return_keys(window, cx);
