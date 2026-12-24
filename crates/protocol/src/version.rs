@@ -167,9 +167,9 @@ pub const INBOX: &str = "inbox.v1";
 /// Temporary voice rooms (docs/plans/2026-12-22-temporary-rooms.md, see
 /// [`crate::rooms`]): `POST /v1/workspaces/{id}/rooms`, `PUT /v1/rooms/{channel}/name`,
 /// `DELETE /v1/rooms/{channel}`, `GET`/`PUT /v1/workspaces/{id}/room-settings`, `room` on
-/// channels and `may_start_rooms` on workspaces. A server without it has none of these; an
-/// app without it is answered as on an unknown route, and shows a room as the voice
-/// channel it is.
+/// channels, `may_start_rooms` and `everyone_starts_rooms` on workspaces. A server without
+/// it has none of these; an app without it is answered as on an unknown route, and shows a
+/// room as the voice channel it is.
 pub const ROOMS: &str = "rooms.v1";
 
 /// Hosting voice ([`crate::voice_host`]): moving people between a workspace's voice
@@ -196,6 +196,14 @@ pub const TERMINAL: &str = "terminal.v1";
 /// buttons. A server without it refuses them, so a bot asks first
 /// ([`crate::apps::BotSelfDto::features`]).
 pub const MESSAGE_CARDS: &str = "message_cards.v1";
+
+/// Events in channels ([`crate::channel_events`]): the routes under
+/// `/v1/channels/{id}/events`, `GET /v1/events`, `/v1/workspaces/{id}/event-settings`,
+/// `event` on messages, `may_make_events` and `everyone_makes_events` on workspaces, the
+/// `event.changed` and `events.changed` frames, and three kinds of Activity. A server
+/// without it has none of these; an app without it is answered as on an unknown route, and
+/// shows an event's message as its text.
+pub const EVENTS: &str = "events.v1";
 
 /// Link cards ([`crate::link_cards`]): `link_cards` on `MessageDto`, the
 /// `link_card.changed` frame, and `link_cards_off` on `WorkspaceDto`. Listed only while
@@ -244,6 +252,30 @@ pub const PASSKEYS: &str = "passkeys.v1";
 /// refused, or not offer something a custom role allows.
 pub const ROLES: &str = "roles.v1";
 
+/// Channels in sections ([`crate::sections`]): `sections` in `WorkspaceDto`, the
+/// `/v1/workspaces/{id}/sections` and `/v1/sections/…` routes and
+/// `PUT /v1/channels/{id}/place`. A server without it has none of these; an app without it
+/// is sent no sections and shows one flat list.
+pub const SECTIONS: &str = "sections.v1";
+
+/// Who can see and use a channel, by role ([`crate::channel_access`]): `access` in
+/// `ChannelDto` and `/v1/channels/{id}/access`. A server without it has no such route, and
+/// there a private channel is its people's and whoever sees a channel may do all of it. An
+/// app without it is told nothing: it's refused what it may not do.
+pub const CHANNEL_ACCESS: &str = "channel.access.v1";
+
+/// How a workspace looks ([`crate::look`]): `look` in `WorkspaceDto`, the routes under
+/// `/v1/workspaces/{id}/look`, `/v1/look-pictures/{id}`, `PUT /v1/workspaces/{id}/name`,
+/// and reports of a look ([`crate::reports::ReportedLook`]). A server without it has none
+/// of these, and an app makes every icon up; an app without it ignores the field.
+pub const LOOK: &str = "look.v1";
+
+/// A warmer welcome ([`crate::welcome`]): what to do in each suggested channel, whether you
+/// have, and `welcome_waits` in `WorkspaceDto` with `POST /v1/workspaces/{id}/welcome/seen`.
+/// A server without it has none of these; an app without it shows the channels alone, and
+/// saving the page from it keeps what's written about them.
+pub const WELCOME_TO_DO: &str = "welcome.v2";
+
 /// Optional capabilities this build supports. The effective set is the intersection.
 pub const FEATURES: &[&str] = &[
     "resume.v1",
@@ -290,6 +322,11 @@ pub const FEATURES: &[&str] = &[
     TERMINAL,
     PASSKEYS,
     ROLES,
+    EVENTS,
+    SECTIONS,
+    CHANNEL_ACCESS,
+    LOOK,
+    WELCOME_TO_DO,
 ];
 
 /// Features of [`FEATURES`] that only the server has so far: the app can't do its part

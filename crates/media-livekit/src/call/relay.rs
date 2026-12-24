@@ -1,0 +1,157 @@
+//! What the tests put between a call and the media server's signalling, to lose or hold back
+//! what it answers, or have what the call says come late. Sound and video don't pass here.
+
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::time::Duration;
+
+use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+use tokio::net::tcp::{OwnedReadHalf, OwnedWriteHalf};
+use tokio::net::{TcpListener, TcpStream};
+use tokio::sync::watch;
+use yapp_domain::ChannelId;
+
+use super::reconnect_tests::{livekit, pass};
+
+/// How a message from the server begins that answers an offer: field 2 of LiveKit's
+/// `SignalResponse`.
+const ANSWER: u8 = 0x12;
+
+/// How late a message from the call is that comes late.
+const LATE: Duration = Duration::from_millis(300);
+
+/// Between a call and the server's signalling, a WebSocket without TLS.
+pub(super) struct Relay {
+    pub(super) url: String,
+    answers: Arc<Answers>,
+    /// One message in so many from the call is [`LATE`]; none if 0.
+    late: Arc<AtomicU64>,
+}
+
+#[derive(Default)]
+struct Answers {
+    /// The next one isn't passed on.
+    lose: AtomicBool,
+    /// None is passed on for as long as this holds; everything else is.
+    held: watch::Sender<bool>,
+}
+
+impl Relay {
+    /// To the LiveKit under test, if there is one.
+    pub(super) async fn start() -> Option<Relay> {
+        let there = livekit()?;
+        let server = pass(&there, ChannelId::new(), &[]).url;
+        let server = server.trim_start_matches("ws://").to_owned();
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("ws://{}", listener.local_addr().unwrap());
+        let answers = Arc::<Answers>::default();
+        let late = Arc::<AtomicU64>::default();
+        tokio::spawn(relay(listener, server, answers.clone(), late.clone()));
+        Some(Relay { url, answers, late })
+    }
+
+    /// Have the connection take nothing new from the next offer on.
+    pub(super) fn jam(&self) {
+        self.answers.lose.store(true, Ordering::SeqCst);
+    }
+
+    /// Have the connection take nothing new until it's `held` no more: a slow server.
+    pub(super) fn hold(&self, held: bool) {
+        self.answers.held.send_replace(held);
+    }
+
+    /// From now on one message in `one_in` from the call comes late, and those behind it
+    /// wait, as when a packet is lost and sent again. Sound doesn't go through here, so it
+    /// overtakes them.
+    pub(super) fn slow_down(&self, one_in: u64) {
+        self.late.store(one_in, Ordering::SeqCst);
+    }
+}
+
+async fn relay(listener: TcpListener, server: String, answers: Arc<Answers>, late: Arc<AtomicU64>) {
+    while let Ok((call, _)) = listener.accept().await {
+        let server = TcpStream::connect(&server).await.unwrap();
+        let (from_call, to_call) = call.into_split();
+        let (from_server, to_server) = server.into_split();
+        let answers = answers.clone();
+        let late = late.clone();
+        tokio::spawn(async move { say(from_call, to_server, &late).await });
+        tokio::spawn(async move { pass_on(from_server, to_call, &answers).await });
+    }
+}
+
+/// What the call says, now and then late.
+async fn say(
+    mut from: OwnedReadHalf,
+    mut to: OwnedWriteHalf,
+    late: &AtomicU64,
+) -> std::io::Result<()> {
+    // As much as one packet holds.
+    let mut some = [0; 1_400];
+    // A row of numbers with no pattern that matters here, the same every run.
+    let mut seed = 23_u64;
+    loop {
+        let n = from.read(&mut some).await?;
+        if n == 0 {
+            return Ok(());
+        }
+        seed = seed
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1_442_695_040_888_963_407);
+        let one_in = late.load(Ordering::SeqCst);
+        if one_in > 0 && (seed >> 33).is_multiple_of(one_in) {
+            tokio::time::sleep(LATE).await;
+        }
+        to.write_all(&some[..n]).await?;
+    }
+}
+
+/// Frame by frame, after the handshake's reply; the server's aren't masked.
+async fn pass_on(
+    mut from: OwnedReadHalf,
+    mut to: OwnedWriteHalf,
+    answers: &Answers,
+) -> std::io::Result<()> {
+    let mut reply = Vec::new();
+    while !reply.ends_with(b"\r\n\r\n") {
+        reply.push(from.read_u8().await?);
+    }
+    to.write_all(&reply).await?;
+    if !reply.starts_with(b"HTTP/1.1 101") {
+        tokio::io::copy(&mut from, &mut to).await?;
+        return Ok(());
+    }
+    let to = Arc::new(tokio::sync::Mutex::new(to));
+    loop {
+        let mut frame = vec![from.read_u8().await?, from.read_u8().await?];
+        let more = match frame[1] {
+            126 => 2,
+            127 => 8,
+            _ => 0,
+        };
+        let mut long = [0; 8];
+        from.read_exact(&mut long[8 - more..]).await?;
+        frame.extend(&long[8 - more..]);
+        let length = match more {
+            0 => usize::from(frame[1]),
+            _ => u64::from_be_bytes(long) as usize,
+        };
+        let mut message = vec![0; length];
+        from.read_exact(&mut message).await?;
+        let is_answer = message.first() == Some(&ANSWER);
+        frame.extend(message);
+        if is_answer && answers.lose.swap(false, Ordering::SeqCst) {
+            continue;
+        }
+        let mut held = answers.held.subscribe();
+        if is_answer && *held.borrow() {
+            let to = to.clone();
+            tokio::spawn(async move {
+                let _ = held.wait_for(|held| !held).await;
+                to.lock().await.write_all(&frame).await
+            });
+            continue;
+        }
+        to.lock().await.write_all(&frame).await?;
+    }
+}

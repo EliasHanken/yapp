@@ -4309,6 +4309,7 @@ checksum = "9d5393684dfd5427b4d4082e58d89fcbf1d7ed781ccb099fa4abd2274a77c2ec"
 dependencies = [
  "jiff-core 1.1.1",
  "jiff-static 1.1.1",
+ "jiff-tzdb 1.0.0",
  "jiff-tzdb-platform 1.0.0",
  "log",
  "portable-atomic",
@@ -11402,6 +11403,7 @@ dependencies = [
  "yapp-crash",
  "yapp-domain",
  "yapp-ogg-opus",
+ "yapp-picture-notes",
  "yapp-protocol",
  "yapp-server",
  "yapp-terminal",
@@ -11483,7 +11485,7 @@ dependencies = [
 
 [[package]]
 name = "yapp-gpui"
-version = "0.0.4"
+version = "0.0.5"
 dependencies = [
  "cpal",
  "dirs 7.0.0",
@@ -11518,6 +11520,7 @@ dependencies = [
  "yapp-global-keys",
  "yapp-marks",
  "yapp-media-livekit",
+ "yapp-picture-notes",
  "yapp-protocol",
  "yapp-single-instance",
  "yapp-terminal",
@@ -11558,6 +11561,7 @@ name = "yapp-media-livekit"
 version = "0.0.1"
 dependencies = [
  "anyhow",
+ "base64 0.23.1",
  "block2 0.6.2",
  "deep_filter",
  "dispatch2",
@@ -11630,6 +11634,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "yapp-picture-notes"
+version = "0.0.1"
+dependencies = [
+ "fastrand",
+ "image",
+ "thiserror 2.0.21",
+ "yapp-picture-notes",
+]
+
+[[package]]
 name = "yapp-protocol"
 version = "0.0.1"
 dependencies = [
@@ -11643,7 +11657,7 @@ dependencies = [
 
 [[package]]
 name = "yapp-server"
-version = "0.0.5"
+version = "0.0.6"
 dependencies = [
  "anyhow",
  "argon2",
@@ -11657,6 +11671,7 @@ dependencies = [
  "hmac",
  "imagesize 0.14.0",
  "ipnet",
+ "jiff 1.1.1",
  "proptest",
  "rcgen",
  "reqwest 0.13.5",
@@ -11691,6 +11706,7 @@ dependencies = [
  "yapp-domain",
  "yapp-official-bots",
  "yapp-ogg-opus",
+ "yapp-picture-notes",
  "yapp-protocol",
  "yapp-server",
  "zip",
@@ -11715,6 +11731,7 @@ dependencies = [
  "signal-hook",
  "tempfile",
  "unicode-width",
+ "windows-sys 0.61.2",
  "yapp-terminal",
 ]
 
@@ -11728,6 +11745,8 @@ dependencies = [
  "serde_json",
  "tempfile",
  "unicode-width",
+ "uuid",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

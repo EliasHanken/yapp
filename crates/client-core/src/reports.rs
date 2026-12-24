@@ -98,9 +98,22 @@ impl ClientHandle {
         self.shared.server_moderation.load(Ordering::Relaxed)
     }
 
+    /// Pretend the last connection said whether the server has moderation, for an app's
+    /// tests with an offline client.
+    #[cfg(feature = "testing")]
+    pub fn pretend_server_has_moderation(&self, has: bool) {
+        self.shared.server_moderation.store(has, Ordering::Relaxed);
+    }
+
     /// How many report groups wait for you in `workspace`, as last told.
     pub fn open_reports(&self, workspace: WorkspaceId) -> u32 {
         self.shared.open_reports.get(workspace)
+    }
+
+    /// `open` report groups wait for you in `workspace`, as if just told, for an app's tests.
+    #[cfg(feature = "testing")]
+    pub fn pretend_open_reports(&self, workspace: WorkspaceId, open: u32) {
+        self.shared.open_reports.set(workspace, open);
     }
 
     /// Report `message` in `channel` to its workspace's moderators. Reporting it again
@@ -122,6 +135,7 @@ impl ClientHandle {
             reason,
             note: note.trim().to_owned(),
             to_instance: false,
+            look: None,
         };
         Ok(self.shared.api.report(&req).await?)
     }
@@ -146,6 +160,7 @@ impl ClientHandle {
             reason,
             note: note.trim().to_owned(),
             to_instance,
+            look: None,
         };
         Ok(self.shared.api.report(&req).await?)
     }

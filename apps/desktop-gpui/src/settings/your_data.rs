@@ -108,7 +108,9 @@ fn export_news(event: ClientEvent) -> Option<ExportNews> {
     match event {
         ClientEvent::ExportChanged(export) => Some(ExportNews::Changed(export)),
         // The server doesn't repeat what it said while this app was away.
-        ClientEvent::Connection(ConnectionState::Online) => Some(ExportNews::MaybeMissed),
+        ClientEvent::Connection(ConnectionState::Online) | ClientEvent::Renewed => {
+            Some(ExportNews::MaybeMissed)
+        }
         _ => None,
     }
 }
@@ -331,6 +333,10 @@ mod tests {
         let connection = |state| export_news(ClientEvent::Connection(state));
         assert_eq!(
             connection(ConnectionState::Online),
+            Some(ExportNews::MaybeMissed)
+        );
+        assert_eq!(
+            export_news(ClientEvent::Renewed),
             Some(ExportNews::MaybeMissed)
         );
         assert_eq!(connection(ConnectionState::Connecting), None);

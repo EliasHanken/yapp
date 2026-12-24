@@ -6,7 +6,7 @@
 //! the selection, or starts a format at the caret.
 
 use gpui::{
-    Anchor, AnyElement, ClickEvent, Context, InteractiveElement as _, IntoElement, MouseDownEvent,
+    Anchor, AnyElement, ClickEvent, Context, InteractiveElement as _, IntoElement,
     ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _, Window, div,
     point, prelude::FluentBuilder as _, px,
 };
@@ -32,6 +32,7 @@ use crate::ui::menu::{self, Menu, MenuEvent, MenuItem};
 pub(crate) enum Add {
     Upload,
     Poll,
+    Event,
     Gif,
     Sticker,
     CodeBlock,
@@ -358,6 +359,7 @@ impl Shell {
                 let typed = args_of(&composer.draft_text(cx)).to_owned();
                 self.open_command_form(target, POLL, &typed, cx);
             }
+            Add::Event => self.new_event(target, window, cx),
             Add::Gif => self.open_gif_picker_for(EmojiTarget::Composer(target), window, cx),
             Add::Sticker => self.open_sticker_picker(window, cx),
             Add::CodeBlock => {
@@ -427,12 +429,19 @@ impl Shell {
                 MenuItem::new(Add::Poll, "Poll")
                     .icon(Icon::Poll)
                     .hint("/poll"),
-            )
-            .item(
-                MenuItem::new(Add::Gif, "GIF")
-                    .icon(Icon::Gif)
-                    .shortcut(keys::GIFS.shown()),
             );
+        if self.may_make_event_in(self.tools_for) {
+            menu = menu.item(
+                MenuItem::new(Add::Event, "Event")
+                    .icon(Icon::Calendar)
+                    .hint("/event"),
+            );
+        }
+        menu = menu.item(
+            MenuItem::new(Add::Gif, "GIF")
+                .icon(Icon::Gif)
+                .shortcut(keys::GIFS.shown()),
+        );
         // A sticker goes into the channel at once; a thread has none.
         if self.tools_for == ComposeTarget::Channel {
             menu = menu.item(
@@ -481,26 +490,26 @@ impl Shell {
                     .hint(commands.join(" · ")),
             );
         }
-        let built = menu
-            .build(
-                &self.add_menu_keys,
-                |this: &mut Self| &mut this.add_menu_keys,
-                |this, event, window, cx| match event {
-                    MenuEvent::Chose(add) => this.add_chose(add, window, cx),
-                    MenuEvent::Dismissed => this.close_add_menu(window, cx),
-                },
-                &t,
-                cx,
-            )
-            .on_mouse_down_out(cx.listener(|this, press: &MouseDownEvent, window, cx| {
-                this.add_menu.pressed_outside(press.position);
-                cx.defer_in(window, |this, window, cx| {
-                    if this.add_menu_keys.has_focus(window) {
-                        this.focus_composer(window, cx);
-                    }
-                });
-                cx.notify();
-            }));
+        let built = menu.build(
+            &self.add_menu_keys,
+            |this: &mut Self| &mut this.add_menu_keys,
+            |this, event, window, cx| match event {
+                MenuEvent::Chose(add) => this.add_chose(add, window, cx),
+                MenuEvent::Opened(_) => {}
+                MenuEvent::Dismissed => this.close_add_menu(window, cx),
+                MenuEvent::PressedOutside(at) => {
+                    this.add_menu.pressed_outside(at);
+                    cx.defer_in(window, |this, window, cx| {
+                        if this.add_menu_keys.has_focus(window) {
+                            this.focus_composer(window, cx);
+                        }
+                    });
+                    cx.notify();
+                }
+            },
+            &t,
+            cx,
+        );
         div().absolute().top_0().left_0().child(menu::floating(
             built,
             Anchor::BottomLeft,
@@ -522,26 +531,26 @@ impl Shell {
                 })
             },
         );
-        let built = menu
-            .build(
-                &self.format_menu_keys,
-                |this: &mut Self| &mut this.format_menu_keys,
-                |this, event, window, cx| match event {
-                    MenuEvent::Chose(chosen) => this.format_chose(chosen, window, cx),
-                    MenuEvent::Dismissed => this.close_format_menu(window, cx),
-                },
-                &t,
-                cx,
-            )
-            .on_mouse_down_out(cx.listener(|this, press: &MouseDownEvent, window, cx| {
-                this.format_menu.pressed_outside(press.position);
-                cx.defer_in(window, |this, window, cx| {
-                    if this.format_menu_keys.has_focus(window) {
-                        this.focus_composer(window, cx);
-                    }
-                });
-                cx.notify();
-            }));
+        let built = menu.build(
+            &self.format_menu_keys,
+            |this: &mut Self| &mut this.format_menu_keys,
+            |this, event, window, cx| match event {
+                MenuEvent::Chose(chosen) => this.format_chose(chosen, window, cx),
+                MenuEvent::Opened(_) => {}
+                MenuEvent::Dismissed => this.close_format_menu(window, cx),
+                MenuEvent::PressedOutside(at) => {
+                    this.format_menu.pressed_outside(at);
+                    cx.defer_in(window, |this, window, cx| {
+                        if this.format_menu_keys.has_focus(window) {
+                            this.focus_composer(window, cx);
+                        }
+                    });
+                    cx.notify();
+                }
+            },
+            &t,
+            cx,
+        );
         div().absolute().top_0().left_0().child(menu::floating(
             built,
             Anchor::BottomLeft,

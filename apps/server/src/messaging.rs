@@ -7,9 +7,9 @@ use sqlx::{FromRow, PgConnection, PgPool};
 use time::OffsetDateTime;
 use uuid::Uuid;
 use yapp_domain::{
-    AttachmentId, BodyError, ChannelId, ChannelKind, ChannelMedium, ClientMessageId, Level,
-    MAX_ATTACHMENTS_PER_MESSAGE, MessageBody, MessageId, PollOptions, PostTitle, Power, RoleId,
-    Seq, Switch, Tone, UserId, WorkspaceId,
+    AttachmentId, BodyError, ChannelId, ChannelKind, ChannelMedium, ClientMessageId, EventMakers,
+    Level, MAX_ATTACHMENTS_PER_MESSAGE, MessageBody, MessageId, PollOptions, PostTitle, Power,
+    RoleId, RoomMakers, Seq, Switch, Tone, UserId, WorkspaceId,
 };
 use yapp_protocol::forward::ForwardedDto;
 use yapp_protocol::http::{
@@ -22,9 +22,11 @@ use crate::apps::components::Components;
 use crate::apps::outbox;
 use crate::authz;
 use crate::blocks;
+use crate::channel_events::{self, CheckedEvent};
 use crate::db::is_unique_violation;
 use crate::error::AppError;
 use crate::inbox;
+use crate::looks;
 use crate::moderation;
 use crate::polls::{self, CheckedPoll};
 use crate::profiles::user_dto;
@@ -103,6 +105,7 @@ pub(crate) struct MessageRow {
     thread_seq: Option<i64>,
     components: Option<sqlx::types::Json<Vec<ComponentDto>>>,
     poll: Option<sqlx::types::Json<crate::polls::StoredPoll>>,
+    event: Option<sqlx::types::Json<channel_events::StoredEvent>>,
     silent: bool,
     /// A forum post's title (NULL once deleted) and activity: set only on a post's root.
     forum_title: Option<String>,
@@ -117,6 +120,21 @@ impl MessageRow {
     }
 
     pub(crate) fn into_dto(self) -> Result<MessageDto, AppError> {
+        let id = MessageId::from_uuid(self.id);
+        let channel_id = ChannelId::from_uuid(self.channel_id);
+        let author = user_dto(
+            self.author_id,
+            self.username,
+            self.display_name,
+            self.avatar_id,
+            self.author_bot,
+        );
+        // Without `mine`, as the poll: `channel_events::attach_mine` puts that on.
+        let event = self
+            .event
+            .map(|e| e.0.into_dto(channel_id, id, author.clone()))
+            .transpose()?
+            .map(Box::new);
         Ok(MessageDto {
             forum_post: self.forum_activity.map(|last_activity_at| {
                 yapp_protocol::forum::ForumPostDto {
@@ -124,16 +142,10 @@ impl MessageRow {
                     last_activity_at,
                 }
             }),
-            id: MessageId::from_uuid(self.id),
-            channel_id: ChannelId::from_uuid(self.channel_id),
+            id,
+            channel_id,
             seq: self.seq.map(seq_of).transpose()?,
-            author: user_dto(
-                self.author_id,
-                self.username,
-                self.display_name,
-                self.avatar_id,
-                self.author_bot,
-            ),
+            author,
             client_message_id: ClientMessageId::from_uuid(self.client_message_id),
             body: self.body,
             created_at: self.created_at,
@@ -161,6 +173,7 @@ impl MessageRow {
             components: self.components.map(|c| c.0).unwrap_or_default(),
             // Without `mine`: `polls::attach_mine` puts that on for answers to one person.
             poll: self.poll.map(|p| p.0.into_dto()).transpose()?,
+            event,
             silent: self.silent,
             forwarded: self.forwarded.map(|f| f.0),
             link_cards: None,
@@ -187,7 +200,8 @@ macro_rules! select_messages {
              ORDER BY a.position) FROM attachments a WHERE a.message_id = m.id), '[]') AS attachments, \
          m.reply_to, r.seq AS reply_to_seq, m.gif, m.call, r.thread_seq AS reply_to_thread_seq, \
          m.thread_root, m.thread_seq, m.components, m.silent, \
-         fp.title AS forum_title, fp.last_activity_at AS forum_activity, m.forwarded, ", $crate::polls::poll_column!(), " \
+         fp.title AS forum_title, fp.last_activity_at AS forum_activity, m.forwarded, ", $crate::polls::poll_column!(), ", ",
+         $crate::channel_events::event_column!(), " \
          FROM messages m JOIN users u ON u.id = m.author_id \
          LEFT JOIN messages r ON r.id = m.reply_to \
          LEFT JOIN forum_posts fp ON fp.root_id = m.id ")
@@ -246,6 +260,7 @@ pub struct Content {
     also_in_channel: bool,
     components: Components,
     poll: Option<CheckedPoll>,
+    event: Option<CheckedEvent>,
     silent: bool,
     /// A forum post's title: a root in a forum must have one, nothing else may.
     title: Option<PostTitle>,
@@ -261,6 +276,27 @@ pub struct Content {
 }
 
 impl Content {
+    /// One with nothing in it yet.
+    fn bare() -> Self {
+        Content {
+            body: String::new(),
+            attachments: Vec::new(),
+            reply_to: None,
+            gif: None,
+            thread_root: None,
+            also_in_channel: false,
+            components: Components::default(),
+            poll: None,
+            event: None,
+            silent: false,
+            title: None,
+            forwarded: None,
+            may_hold: false,
+            released: false,
+            seen: Seen::All,
+        }
+    }
+
     /// Validate a send's text and files. The text may be blank here: a message with
     /// nothing in it is refused when it's posted ([`post_message`]), as a GIF may yet
     /// join it ([`Content::with_gif`]).
@@ -275,18 +311,7 @@ impl Content {
         Ok(Content {
             body: body.map(MessageBody::into_string).unwrap_or_default(),
             attachments,
-            reply_to: None,
-            gif: None,
-            thread_root: None,
-            also_in_channel: false,
-            components: Components::default(),
-            poll: None,
-            silent: false,
-            title: None,
-            forwarded: None,
-            may_hold: false,
-            released: false,
-            seen: Seen::All,
+            ..Content::bare()
         })
     }
 
@@ -328,19 +353,8 @@ impl Content {
     pub fn poll(poll: CheckedPoll) -> Self {
         Content {
             body: poll.question.as_str().to_owned(),
-            attachments: Vec::new(),
-            reply_to: None,
-            gif: None,
-            thread_root: None,
-            also_in_channel: false,
-            components: Components::default(),
             poll: Some(poll),
-            silent: false,
-            title: None,
-            forwarded: None,
-            may_hold: false,
-            released: false,
-            seen: Seen::All,
+            ..Content::bare()
         }
     }
 
@@ -377,12 +391,16 @@ impl Content {
         }
     }
 
-    /// What the word filter reads: the text, a post's title, a poll's options.
+    /// What the word filter reads: the text, a post's title, a poll's options, what an
+    /// event is called and about.
     fn screened_text(&self) -> Vec<&str> {
         let mut texts = vec![self.body.as_str()];
         texts.extend(self.title.as_ref().map(PostTitle::as_str));
         if let Some(poll) = &self.poll {
             texts.extend(poll.options.as_slice().iter().map(String::as_str));
+        }
+        if let Some(event) = &self.event {
+            texts.extend([event.name.as_str(), event.text.as_str()]);
         }
         texts
     }
@@ -392,6 +410,7 @@ impl Content {
             && self.attachments.is_empty()
             && self.gif.is_none()
             && self.poll.is_none()
+            && self.event.is_none()
             && self.title.is_none()
             && self.forwarded.is_none()
     }
@@ -415,6 +434,15 @@ impl Content {
         }
     }
 
+    /// An event (docs/plans/2026-12-22-events.md), said in one line as the text.
+    pub(crate) fn event(event: CheckedEvent) -> Self {
+        Content {
+            body: event.line(),
+            event: Some(event),
+            ..Content::bare()
+        }
+    }
+
     /// Whether it shows in the channel: not in a thread, or also sent there.
     fn in_channel(&self) -> bool {
         self.thread_root.is_none() || self.also_in_channel
@@ -429,19 +457,7 @@ impl From<MessageBody> for Content {
     fn from(body: MessageBody) -> Self {
         Content {
             body: body.into_string(),
-            attachments: Vec::new(),
-            reply_to: None,
-            gif: None,
-            thread_root: None,
-            also_in_channel: false,
-            components: Components::default(),
-            poll: None,
-            silent: false,
-            title: None,
-            forwarded: None,
-            may_hold: false,
-            released: false,
-            seen: Seen::All,
+            ..Content::bare()
         }
     }
 }
@@ -534,9 +550,14 @@ async fn post_within(
             "only a reply in a thread can also go to the channel".to_owned(),
         )));
     }
-    ensure_can_post(&mut *tx, author, channel)
+    // Before the channel's row lock, so nobody who may not holds it up, and again once it's
+    // held: that may have been taken from them while they waited.
+    authz::ensure_can_post(&mut *tx, author, channel)
         .await
         .map_err(PostError::App)?;
+    if content.event.is_some() {
+        channel_events::lock_workspace(&mut *tx, channel).await?;
+    }
     // Serializes writers per channel (thread replies included); seq order == commit
     // order, and so is thread_seq order.
     let (last_seq, last_rev, medium): (i64, i64, String) =
@@ -546,7 +567,7 @@ async fn post_within(
             .await?
             // A temporary room may have ended since.
             .ok_or(PostError::App(AppError::NotFound))?;
-    ensure_can_post(&mut *tx, author, channel)
+    authz::ensure_can_post(&mut *tx, author, channel)
         .await
         .map_err(PostError::App)?;
     let forum = medium == ChannelMedium::Forum.as_str();
@@ -566,6 +587,7 @@ async fn post_within(
             || row.in_channel() != content.in_channel()
             || row.forum_activity.is_some() != content.title.is_some()
             || row.forwarded.is_some() != content.forwarded.is_some()
+            || (content.event.is_some() && row.event.is_none())
         {
             return Err(PostError::App(AppError::InvalidRequest(
                 "client_message_id reused".to_owned(),
@@ -773,6 +795,11 @@ async fn post_within(
             .await
             .map_err(PostError::App)?;
     }
+    if let Some(event) = &content.event {
+        channel_events::create(&mut *tx, author, channel, id, event)
+            .await
+            .map_err(PostError::App)?;
+    }
     if let Some(seq) = seq {
         sqlx::query("UPDATE channels SET last_seq = $1 WHERE id = $2")
             .bind(seq)
@@ -926,6 +953,7 @@ pub async fn history(
         .collect::<Result<Vec<_>, _>>()?;
     reactions::attach(&mut conn, viewer, &mut messages).await?;
     polls::attach_mine(&mut conn, viewer, &mut messages).await?;
+    channel_events::attach_mine(&mut conn, viewer, &mut messages).await?;
     threads::attach(&mut conn, &mut messages).await?;
     Ok((messages, has_more))
 }
@@ -949,31 +977,19 @@ pub(crate) struct Changing {
 }
 
 /// Lock `channel` (serializing changes with posts) and find `message` in it, if `actor`
-/// can still post there. Anyone else gets `NotFound`.
+/// can still read it: reacting, voting and deleting your own need no more. Anyone else gets
+/// `NotFound`. Asked before the channel's row lock, so nobody outside holds it up, and again
+/// once it's held: they may have been kept out while they waited.
 pub(crate) async fn lock_for_change(
     tx: &mut PgConnection,
     actor: UserId,
     channel: ChannelId,
     message: MessageId,
 ) -> Result<Changing, AppError> {
-    ensure_can_post(tx, actor, channel).await?;
+    authz::ensure_can_read(tx, actor, channel).await?;
     let found = lock_message(tx, channel, message).await?;
-    ensure_can_post(tx, actor, channel).await?;
+    authz::ensure_can_read(tx, actor, channel).await?;
     Ok(found)
-}
-
-/// `user` may post in `channel` now, or the refusal for them. Asked before the channel's
-/// row lock, so nobody outside holds it up, and again once it's held: they may have been
-/// kept out while they waited.
-async fn ensure_can_post(
-    tx: &mut PgConnection,
-    user: UserId,
-    channel: ChannelId,
-) -> Result<(), AppError> {
-    if authz::can_post(tx, user, channel).await? {
-        return Ok(());
-    }
-    Err(authz::refusal(tx, user, channel).await)
 }
 
 /// Lock `channel` and read `message` in it for a change, with no check of who's asking.
@@ -1029,11 +1045,22 @@ pub(crate) async fn may_delete_anothers(
     actor: UserId,
     found: &Changing,
 ) -> Result<WorkspaceId, AppError> {
+    may_on_author(tx, actor, found, Power::DeleteOthersMessages).await
+}
+
+/// `actor` may use `power` on `found`, someone else's message, and in which workspace:
+/// they have it there and stand high enough for its author.
+pub(crate) async fn may_on_author(
+    tx: &mut PgConnection,
+    actor: UserId,
+    found: &Changing,
+    power: Power,
+) -> Result<WorkspaceId, AppError> {
     let workspace = found.workspace.ok_or(AppError::Forbidden)?;
     let author_level = standing::level_of(&mut *tx, found.author, workspace).await?;
     Standing::of(&mut *tx, actor, workspace)
         .await?
-        .may_on(Power::DeleteOthersMessages, author_level)?;
+        .may_on(power, author_level)?;
     Ok(workspace)
 }
 
@@ -1091,6 +1118,25 @@ async fn finish_change(
         }
     }
     Ok(changed)
+}
+
+/// Change what `message` says to `body`, for something it shows that changed (an event,
+/// [`crate::channel_events`]): under its channel's lock, taking revision `rev`. Whether it
+/// may is the caller's business.
+pub(crate) async fn rewrite(
+    tx: &mut PgConnection,
+    channel: ChannelId,
+    message: MessageId,
+    rev: i64,
+    body: &str,
+) -> Result<MessageDto, AppError> {
+    sqlx::query("UPDATE messages SET body = $2, edited_at = now(), rev = $3 WHERE id = $1")
+        .bind(message.as_uuid())
+        .bind(body)
+        .bind(rev)
+        .execute(&mut *tx)
+        .await?;
+    finish_change(tx, channel, message, rev, Change::Edited).await
 }
 
 /// What an edit changes: the text always; files, the GIF and components as asked.
@@ -1152,8 +1198,9 @@ pub async fn edit_message(
             "a forwarded message can't be edited".into(),
         ));
     }
-    // Rewriting an old message is saying something new: a block stops it too, and so
-    // do a time-out and a lockdown's read-only hour (beta slice 5b).
+    // Rewriting an old message is saying something new: it takes what posting does, a block
+    // stops it too, and so do a time-out and a lockdown's read-only hour (beta slice 5b).
+    authz::ensure_can_post(&mut tx, actor, channel).await?;
     if blocks::blocks_direct(&mut tx, actor, channel).await? {
         return Err(AppError::Forbidden);
     }
@@ -1167,6 +1214,7 @@ pub async fn edit_message(
     if !texts.is_empty() {
         crate::word_filter::screen(&mut tx, actor, channel, &texts, false).await?;
     }
+    channel_events::refuse_edit(&mut tx, message).await?;
     polls::revise(
         &mut tx,
         message,
@@ -1360,7 +1408,11 @@ async fn erase(
         .bind(message.as_uuid())
         .execute(&mut *tx)
         .await?;
-    let inboxes = inbox::after_delete(&mut *tx, channel, message).await?;
+    let event = channel_events::before_message_goes(&mut *tx, actor, message).await?;
+    let mut inboxes = inbox::after_delete(&mut *tx, channel, message).await?;
+    if let Some(event) = event {
+        inboxes.extend(event.tell(&mut *tx, channel, message).await?);
+    }
     let files: Vec<Uuid> =
         sqlx::query_scalar("DELETE FROM attachments WHERE message_id = $1 RETURNING id")
             .bind(message.as_uuid())
@@ -1484,6 +1536,7 @@ pub async fn changes(
         .collect::<Result<Vec<_>, _>>()?;
     reactions::attach(&mut conn, viewer, &mut messages).await?;
     polls::attach_mine(&mut conn, viewer, &mut messages).await?;
+    channel_events::attach_mine(&mut conn, viewer, &mut messages).await?;
     Ok((messages, more))
 }
 
@@ -1503,6 +1556,7 @@ struct ChannelRow {
     /// It's a temporary room, and who made it.
     is_room: bool,
     room_maker: Option<Uuid>,
+    section_id: Option<Uuid>,
 }
 
 /// A workspace as listed for its viewer.
@@ -1521,9 +1575,13 @@ struct WorkspaceRow {
     /// The rules' version, 0 while there are none, and the one `viewer` agreed to.
     rules_version: i32,
     rules_accepted: i32,
+    welcome_waits: bool,
     room_makers: String,
+    event_makers: String,
     link_cards: bool,
     tone: String,
+    #[sqlx(flatten)]
+    look: looks::Stored,
 }
 
 /// What the app asking for the workspace list is told, beyond what every app is.
@@ -1536,12 +1594,18 @@ pub struct Listing {
     pub moderation: bool,
     /// The app speaks `welcome.v1`: where rules wait for the viewer.
     pub welcome: bool,
+    /// The app speaks `welcome.v2`: where a welcome page the viewer hasn't seen waits.
+    pub welcome_waits: bool,
     /// The app speaks `voice.host.v1`: where everyone may move people.
     pub voice_host: bool,
     /// The app speaks `channel.bans.v1`: where someone keeps the viewer out.
     pub channel_bans: bool,
     /// The app speaks `roles.v1`: where the viewer stands.
     pub roles: bool,
+    /// The app speaks `sections.v1`: the sections channels are in.
+    pub sections: bool,
+    /// The app speaks `channel.access.v1`: what roles have to do with each channel.
+    pub channel_access: bool,
 }
 
 /// Workspaces `viewer` belongs to, each with only the channels `viewer` may read, and
@@ -1555,15 +1619,22 @@ pub async fn list_workspaces(
         sign_up,
         moderation,
         welcome,
+        welcome_waits,
         voice_host,
         channel_bans,
         roles,
+        sections,
+        channel_access,
     } = listing;
     let workspaces: Vec<WorkspaceRow> = sqlx::query_as(concat!(
         "SELECT w.id, w.name, w.sign_up_allowed, l.started_at AS lockdown_since, \
          l.reason AS lockdown_reason, t.until AS timed_out_until, \
          CASE WHEN w.rules = '' THEN 0 ELSE w.rules_version END AS rules_version, \
-         m.rules_accepted_version AS rules_accepted, w.room_makers, w.link_cards, w.tone, \
+         m.rules_accepted_version AS rules_accepted, m.welcome_waits AND ",
+        crate::welcome::has_words!("w"),
+        " AS welcome_waits, w.room_makers, w.event_makers, w.link_cards, w.tone, ",
+        looks::look_columns!("k"),
+        ", \
          ARRAY(SELECT mr.role_id FROM member_roles mr \
              JOIN workspace_roles r ON r.id = mr.role_id \
              WHERE mr.workspace_id = w.id AND mr.user_id = $1 ORDER BY lower(r.name)) AS roles, ",
@@ -1571,6 +1642,7 @@ pub async fn list_workspaces(
         "FROM workspaces w \
          JOIN memberships m ON m.workspace_id = w.id \
          LEFT JOIN workspace_lockdowns l ON l.workspace_id = w.id \
+         LEFT JOIN workspace_looks k ON k.workspace_id = w.id AND NOT k.is_last \
          LEFT JOIN member_timeouts t ON t.workspace_id = w.id AND t.user_id = $1 \
              AND t.until > now()",
         standing::join_standing!("m"),
@@ -1583,16 +1655,21 @@ pub async fn list_workspaces(
         "SELECT c.id, c.workspace_id, c.name, c.kind, c.medium, c.last_seq, \
          coalesce(rs.seq, 0) AS last_read, c.topic, c.slow_mode_s, \
          cm.user_id IS NOT NULL AS muted, cm.until AS muted_until, \
-         r.channel_id IS NOT NULL AS is_room, r.made_by AS room_maker \
+         r.channel_id IS NOT NULL AS is_room, r.made_by AS room_maker, \
+         p.section_id \
          FROM channels c \
          LEFT JOIN temporary_rooms r ON r.channel_id = c.id \
+         LEFT JOIN channel_places p ON p.channel_id = c.id \
+         LEFT JOIN channel_sections s ON s.id = p.section_id \
          LEFT JOIN read_states rs ON rs.channel_id = c.id AND rs.user_id = $1 \
          LEFT JOIN channel_mutes cm ON cm.channel_id = c.id AND cm.user_id = $1 \
              AND (cm.until IS NULL OR cm.until > now()) \
          WHERE c.kind <> 'direct' AND ",
         authz::readable_predicate!("$1"),
-        // Temporary rooms last, whatever is made after them.
-        " ORDER BY r.channel_id IS NOT NULL, c.created_at, c.name"
+        // As they were arranged: those in no section, then by section; what nobody moved in
+        // the order it was made. Temporary rooms last, whatever is made after them.
+        " ORDER BY r.channel_id IS NOT NULL, s.position NULLS FIRST, s.id, \
+         p.position NULLS LAST, c.created_at, c.name"
     ))
     .bind(viewer.as_uuid())
     .fetch_all(pool)
@@ -1602,10 +1679,21 @@ pub async fn list_workspaces(
         true => crate::channel_bans::kept_out_of(pool, viewer).await?,
         false => Default::default(),
     };
+    let mut all_sections = match sections {
+        true => crate::sections::of_workspaces_of(pool, viewer).await?,
+        false => Default::default(),
+    };
+    let access = match channel_access {
+        true => crate::channel_access::of_channels_of(pool, viewer).await?,
+        false => Default::default(),
+    };
 
     workspaces
         .into_iter()
         .map(|w| {
+            // One this server doesn't know can't be stored (a CHECK).
+            let room_makers = RoomMakers::parse(&w.room_makers);
+            let event_makers = EventMakers::parse(&w.event_makers);
             let who = w.standing.standing().ok_or_else(|| {
                 AppError::Internal(anyhow::anyhow!(
                     "unknown role in database: {:?}",
@@ -1641,10 +1729,18 @@ pub async fn list_workspaces(
                         room: c.is_room.then(|| yapp_protocol::rooms::RoomDto {
                             made_by: c.room_maker.map(UserId::from_uuid),
                         }),
+                        access: access.get(&c.id).cloned().unwrap_or_default(),
                     })
                 })
                 .collect::<Result<Vec<_>, AppError>>()?;
+            let places: Vec<_> = channels
+                .iter()
+                .filter(|c| c.workspace_id == id)
+                .map(|c| (ChannelId::from_uuid(c.id), c.section_id))
+                .collect();
+            let sections = all_sections.remove(&id).unwrap_or_default();
             Ok(WorkspaceDto {
+                sections: crate::sections::listed(sections, &places, &who),
                 id: WorkspaceId::from_uuid(id),
                 name,
                 sign_up_allowed: sign_up && w.sign_up_allowed && who.level() == Level::Owner,
@@ -1663,9 +1759,12 @@ pub async fn list_workspaces(
                         u32::try_from(w.rules_version).unwrap_or(0),
                         u32::try_from(w.rules_accepted).unwrap_or(0),
                     ),
+                welcome_waits: welcome_waits && w.welcome_waits,
                 everyone_moves: voice_host && who.everyone().has(Switch::MovePeople),
-                may_start_rooms: yapp_domain::RoomMakers::parse(&w.room_makers)
-                    .is_some_and(|makers| makers.include(&who)),
+                may_start_rooms: room_makers.is_some_and(|makers| makers.include(&who)),
+                may_make_events: event_makers.is_some_and(|makers| makers.include(&who)),
+                everyone_starts_rooms: room_makers == Some(RoomMakers::Everyone),
+                everyone_makes_events: event_makers == Some(EventMakers::Everyone),
                 link_cards_off: !w.link_cards,
                 kept_out: (kept_out.remove(&WorkspaceId::from_uuid(id))).unwrap_or_default(),
                 // An unknown spelling can't be stored (a CHECK).
@@ -1675,6 +1774,7 @@ pub async fn list_workspaces(
                     switches: who.switches().iter().collect(),
                     roles: w.roles.into_iter().map(RoleId::from_uuid).collect(),
                 }),
+                look: w.look.look(),
             })
         })
         .collect()

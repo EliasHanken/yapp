@@ -61,6 +61,7 @@ fn message() -> MessageDto {
         thread_seq: None,
         thread: None,
         poll: None,
+        event: None,
         silent: false,
         link_cards: None,
     }
@@ -173,16 +174,23 @@ fn golden_workspaces() {
                     muted_until: None,
                     slow_mode_s: 0,
                     room: None,
+                    access: Default::default(),
                 }],
                 lockdown: None,
                 timed_out_until: None,
                 rules_pending: false,
+                welcome_waits: false,
                 everyone_moves: false,
                 may_start_rooms: false,
+                may_make_events: false,
+                everyone_starts_rooms: false,
+                everyone_makes_events: false,
                 link_cards_off: false,
                 kept_out: Vec::new(),
                 tone: Default::default(),
                 standing: None,
+                sections: Vec::new(),
+                look: Default::default(),
             }],
             direct: vec![DirectDto {
                 id: ChannelId::from_uuid(uid(6)),
@@ -487,7 +495,7 @@ fn negotiation() {
     );
     assert_eq!(
         yapp_protocol::version::FEATURES.last(),
-        Some(&yapp_protocol::version::ROLES),
+        Some(&yapp_protocol::version::WELCOME_TO_DO),
         "new features go at the end"
     );
     assert_eq!(yapp_protocol::version::WEBHOOKS, "webhooks.v1");
@@ -784,12 +792,14 @@ fn workspace_management_types() {
         muted_until: None,
         slow_mode_s: 0,
         room: None,
+        access: Default::default(),
     };
     check(
         "create_workspace_request",
         &CreateWorkspaceRequest {
             name: "Board Games".into(),
             template: None,
+            look: None,
         },
     );
     check(
@@ -804,12 +814,18 @@ fn workspace_management_types() {
                 lockdown: None,
                 timed_out_until: None,
                 rules_pending: false,
+                welcome_waits: false,
                 everyone_moves: false,
                 may_start_rooms: false,
+                may_make_events: false,
+                everyone_starts_rooms: false,
+                everyone_makes_events: false,
                 link_cards_off: false,
                 kept_out: Vec::new(),
                 tone: Default::default(),
                 standing: None,
+                sections: Vec::new(),
+                look: Default::default(),
             },
         },
     );
@@ -824,12 +840,18 @@ fn workspace_management_types() {
             lockdown: None,
             timed_out_until: None,
             rules_pending: false,
+            welcome_waits: false,
             everyone_moves: false,
             may_start_rooms: false,
+            may_make_events: false,
+            everyone_starts_rooms: false,
+            everyone_makes_events: false,
             link_cards_off: false,
             kept_out: Vec::new(),
             tone: Default::default(),
             standing: None,
+            sections: Vec::new(),
+            look: Default::default(),
         },
     );
     check(
@@ -895,6 +917,7 @@ fn timed_mute_types() {
             muted_until: Some(datetime!(2026-12-18 17:00 UTC)),
             slow_mode_s: 0,
             room: None,
+            access: Default::default(),
         },
     );
     check(
@@ -987,6 +1010,22 @@ fn workspace_invite_types() {
         &InvitePreviewResponse {
             workspace_name: Some("Dev Collective".into()),
             creates_accounts: true,
+            look: None,
+        },
+    );
+    check(
+        "invite_preview_response_with_an_icon",
+        &InvitePreviewResponse {
+            workspace_name: Some("Dev Collective".into()),
+            creates_accounts: true,
+            look: Some(yapp_protocol::look::LookDto {
+                colour: Some(yapp_domain::ProfileColour::Teal),
+                shape: Some(yapp_domain::IconShape::Moon),
+                icon: yapp_protocol::look::IconDto::Emoji {
+                    emoji: "🦉".into()
+                },
+                ..Default::default()
+            }),
         },
     );
 }
@@ -1442,6 +1481,7 @@ fn voice_types() {
             muted_until: None,
             slow_mode_s: 0,
             room: None,
+            access: Default::default(),
         },
     );
     check(
@@ -1749,6 +1789,7 @@ fn voice_host_types() {
             HeldBackBy::Mute,
             HeldBackBy::Lockdown,
             HeldBackBy::Rules,
+            HeldBackBy::Limited,
         ],
     );
     check(
@@ -2478,6 +2519,7 @@ fn poll_types() {
         &MessageDto {
             body: "Lunch on Friday?".into(),
             poll: Some(poll(Some(vec![pizza]))),
+            event: None,
             ..message()
         },
     );
@@ -2556,6 +2598,7 @@ fn an_app_from_before_polls_reads_the_question_as_text() {
         message: MessageDto {
             body: "Lunch on Friday?".into(),
             poll: Some(poll(None)),
+            event: None,
             ..message()
         },
     };
@@ -2655,6 +2698,7 @@ fn report_types() {
             reason: ReportReason::Harassment,
             note: "again".into(),
             to_instance: false,
+            look: None,
         },
     );
     check(
@@ -2669,6 +2713,7 @@ fn report_types() {
             reason: ReportReason::Illegal,
             note: String::new(),
             to_instance: true,
+            look: None,
         },
     );
     check(
@@ -2687,6 +2732,7 @@ fn report_types() {
                     note: "worried".into(),
                     at: datetime!(2026-12-18 09:00:00 UTC),
                     friend_request_sent_at: None,
+                    seen: Vec::new(),
                 }],
                 snapshot: Some(ReportSnapshotDto {
                     author: Some(user()),
@@ -2700,6 +2746,7 @@ fn report_types() {
                     sent_at: datetime!(2026-12-13 10:24:00 UTC),
                     deleted_since: true,
                 }),
+                look: None,
             }],
         },
     );
@@ -2814,6 +2861,7 @@ fn golden_inbox() {
         message: message(),
         kind: InboxKind::Mention,
         since: datetime!(2026-12-13 10:24:00 UTC),
+        event_at: None,
         seen: false,
         done_at: None,
     };
@@ -2942,17 +2990,24 @@ fn keep_the_peace_types() {
                 muted_until: None,
                 slow_mode_s: 30,
                 room: None,
+                access: Default::default(),
             }],
             sign_up_allowed: false,
             lockdown: Some(lockdown),
             timed_out_until: Some(since),
             rules_pending: false,
+            welcome_waits: false,
             everyone_moves: false,
             may_start_rooms: false,
+            may_make_events: false,
+            everyone_starts_rooms: false,
+            everyone_makes_events: false,
             link_cards_off: false,
             kept_out: Vec::new(),
             tone: Default::default(),
             standing: None,
+            sections: Vec::new(),
+            look: Default::default(),
         },
     );
 }
@@ -3119,6 +3174,7 @@ fn golden_welcome() {
         &CreateWorkspaceRequest {
             name: "Open Sauce".into(),
             template: Some(yapp_domain::WorkspaceTemplate::OpenSource),
+            look: None,
         },
     );
     check(
@@ -3134,6 +3190,8 @@ fn golden_welcome() {
                 channel_id: general,
                 name: "general".into(),
                 topic: "Talk about the project".into(),
+                to_do: String::new(),
+                done: false,
             }],
         },
     );
@@ -3143,6 +3201,25 @@ fn golden_welcome() {
             description: "A place to build things together.".into(),
             rules: "Be kind.\nNo spam.".into(),
             suggested: vec![general],
+            to_do: None,
+        },
+    );
+    check(
+        "set_welcome_request_with_things_to_do",
+        &SetWelcomeRequest {
+            suggested: vec![general],
+            to_do: Some([(general, "Say hello".into())].into()),
+            ..SetWelcomeRequest::default()
+        },
+    );
+    check(
+        "suggested_channel_with_something_to_do",
+        &SuggestedChannelDto {
+            channel_id: general,
+            name: "general".into(),
+            topic: String::new(),
+            to_do: "Say hello".into(),
+            done: true,
         },
     );
     check(
@@ -3160,12 +3237,18 @@ fn golden_welcome() {
             lockdown: None,
             timed_out_until: None,
             rules_pending: true,
+            welcome_waits: true,
             everyone_moves: false,
             may_start_rooms: false,
+            may_make_events: false,
+            everyone_starts_rooms: false,
+            everyone_makes_events: false,
             link_cards_off: false,
             kept_out: Vec::new(),
             tone: Default::default(),
             standing: None,
+            sections: Vec::new(),
+            look: Default::default(),
         },
     );
     check(
@@ -3693,6 +3776,7 @@ fn friends_types_are_frozen() {
             reason: ReportReason::Harassment,
             note: String::new(),
             to_instance: false,
+            look: None,
         },
     );
     for (name, code, message) in [
@@ -4000,6 +4084,7 @@ fn room_types() {
                 room: Some(RoomDto {
                     made_by: Some(UserId::from_uuid(uid(1))),
                 }),
+                access: Default::default(),
             },
         },
     );
@@ -4102,6 +4187,7 @@ fn golden_roles() {
         mentionable: built_in.is_none(),
         version: 3,
         switches,
+        opens_unseen: false,
     };
     let helper = Some(vec![Switch::DeleteMessages, Switch::HandleReports]);
     check(
@@ -4317,4 +4403,446 @@ fn a_card_says_the_same_whenever_it_was_looked_at() {
         ..later
     };
     assert!(!link_card().says_the_same(&merged));
+}
+
+/// Channels in sections (`sections.v1`).
+#[test]
+fn golden_sections() {
+    use yapp_domain::SectionId;
+    use yapp_protocol::sections::{
+        PlaceChannelRequest, PlaceSectionRequest, SectionDto, SectionNameRequest,
+    };
+    let work = SectionId::from_uuid(uid(7));
+    let channel = |n| ChannelId::from_uuid(uid(n));
+    check(
+        "section",
+        &SectionDto {
+            id: work,
+            name: "Work".into(),
+            channels: vec![channel(3), channel(4)],
+        },
+    );
+    check(
+        "section_name_request",
+        &SectionNameRequest {
+            name: "Work".into(),
+        },
+    );
+    check(
+        "place_section_request",
+        &PlaceSectionRequest { before: Some(work) },
+    );
+    check(
+        "place_channel_request",
+        &PlaceChannelRequest {
+            section: Some(work),
+            before: Some(channel(4)),
+        },
+    );
+    // To the end of those in no section.
+    check(
+        "place_channel_request_last",
+        &PlaceChannelRequest::default(),
+    );
+    check(
+        "audit_actions_sections",
+        &[
+            AuditAction::SectionCreated,
+            AuditAction::SectionRenamed,
+            AuditAction::SectionDeleted,
+            AuditAction::ChannelMoved,
+        ],
+    );
+    // A mistyped field isn't taken for "to the end".
+    assert!(serde_json::from_str::<PlaceChannelRequest>(r#"{"befor": null}"#).is_err());
+    // An older server says nothing of sections; an empty one says only its name.
+    let empty: SectionDto =
+        serde_json::from_value(serde_json::json!({ "id": work, "name": "Work" })).unwrap();
+    assert!(empty.channels.is_empty());
+}
+
+/// How a workspace looks (`look.v1`).
+#[test]
+fn golden_look() {
+    use yapp_domain::{IconShape, LookPictureId, ReportId};
+    use yapp_protocol::look::{
+        BannerDto, IconDto, LastLookDto, LookDto, LookPageDto, LookPictureDto, PutLookBackRequest,
+        RenameWorkspaceRequest, SetLookRequest,
+    };
+    use yapp_protocol::reports::*;
+    use yapp_protocol::version::{FEATURES, LOOK};
+    assert_eq!(LOOK, "look.v1");
+    assert!(FEATURES.contains(&LOOK));
+    let picture = |n| LookPictureId::from_uuid(uid(n));
+    let pictures = LookDto {
+        colour: Some(ProfileColour::Teal),
+        shape: Some(IconShape::Moon),
+        icon: IconDto::Picture {
+            picture: picture(7),
+        },
+        banner: BannerDto::Picture {
+            picture: picture(8),
+        },
+    };
+    let emoji = LookDto {
+        icon: IconDto::Emoji {
+            emoji: "🎲".into()
+        },
+        banner: BannerDto::Drawn,
+        ..LookDto::default()
+    };
+    let letters = LookDto {
+        icon: IconDto::Letters {
+            letters: "NO".into(),
+        },
+        ..LookDto::default()
+    };
+    check("look_with_pictures", &pictures);
+    check(
+        "create_workspace_with_look_request",
+        &yapp_protocol::http::CreateWorkspaceRequest {
+            name: "Board Games".into(),
+            template: Some(yapp_domain::WorkspaceTemplate::Friends),
+            look: Some(LookDto {
+                banner: BannerDto::None,
+                ..emoji.clone()
+            }),
+        },
+    );
+    check("look_with_an_emoji", &emoji);
+    check("look_with_letters", &letters);
+    check("look_made_up", &LookDto::default());
+    check(
+        "look_page",
+        &LookPageDto {
+            look: pictures.clone(),
+            version: 4,
+            changed_by: Some(user()),
+            changed_at: Some(datetime!(2026-12-23 20:00:00 UTC)),
+            last: Some(LastLookDto {
+                look: emoji.clone(),
+                until: datetime!(2026-12-30 20:00:00 UTC),
+            }),
+            locked: false,
+            name_locked: false,
+        },
+    );
+    check(
+        "set_look_request",
+        &SetLookRequest {
+            look: emoji,
+            version: 4,
+        },
+    );
+    check("put_look_back_request", &PutLookBackRequest { version: 4 });
+    check("look_picture", &LookPictureDto { id: picture(7) });
+    check(
+        "rename_workspace_request",
+        &RenameWorkspaceRequest {
+            name: "Night Owls".into(),
+        },
+    );
+    check(
+        "audit_actions_look",
+        &[
+            AuditAction::LookChanged,
+            AuditAction::LookRemoved,
+            AuditAction::LookAllowed,
+            AuditAction::WorkspaceRenamed,
+            AuditAction::NameRemoved,
+        ],
+    );
+    let workspace_id = WorkspaceId::from_uuid(uid(2));
+    check(
+        "report_look_request",
+        &ReportRequest {
+            message: None,
+            user: None,
+            friend_request: None,
+            look: Some(ReportedLook { workspace_id }),
+            reason: ReportReason::Hate,
+            note: String::new(),
+            to_instance: false,
+        },
+    );
+    check(
+        "report_group_look",
+        &ReportGroupDto {
+            workspace_id: None,
+            channel_id: None,
+            message_id: None,
+            target: None,
+            status: ReportStatus::Open,
+            reports: vec![ReportEntryDto {
+                id: ReportId::from_uuid(uid(9)),
+                reporter: Some(user()),
+                reason: ReportReason::Hate,
+                note: String::new(),
+                at: datetime!(2026-12-23 21:00:00 UTC),
+                friend_request_sent_at: None,
+                seen: vec![SeenLookDto {
+                    name: "Owls".into(),
+                    look: pictures.clone(),
+                }],
+            }],
+            snapshot: None,
+            look: Some(WorkspaceLookDto {
+                workspace_id,
+                name: "Night Owls".into(),
+                look: LookDto::default(),
+                last: Some(pictures),
+                changed_since: true,
+                locked: true,
+                name_locked: true,
+            }),
+        },
+    );
+    check(
+        "take_look_away_request",
+        &ResolveReportRequest {
+            action: ResolveAction::TakeLookAway,
+            reason: String::new(),
+        },
+    );
+
+    // Saving is strict: a part this server doesn't know isn't taken for a made-up one.
+    for part in [
+        serde_json::json!({ "colour": "beige" }),
+        serde_json::json!({ "shape": "spiral" }),
+        serde_json::json!({ "icon": { "kind": "hologram" } }),
+        serde_json::json!({ "banner": { "kind": "film" } }),
+    ] {
+        let asked = serde_json::json!({ "look": part, "version": 0 });
+        assert!(serde_json::from_value::<SetLookRequest>(asked).is_err());
+    }
+    // An app reads what a newer server says, and draws what it can.
+    let newer: LookDto = serde_json::from_value(serde_json::json!({
+        "colour": "beige", "shape": "spiral", "glow": true,
+        "icon": { "kind": "hologram", "depth": 3 },
+        "banner": { "kind": "film", "seconds": 5 },
+    }))
+    .unwrap();
+    assert_eq!(
+        (newer.icon, newer.banner),
+        (IconDto::Unknown, BannerDto::Unknown)
+    );
+}
+
+/// Who can see and use a channel (`channel.access.v1`).
+#[test]
+fn golden_channel_access() {
+    use yapp_domain::{ChannelUse, RoleId};
+    use yapp_protocol::channel_access::{
+        ChannelAccessDto, ChannelAccessResponse, LimitDto, LimitedTo, NamedRoleDto,
+        SetChannelAccessRequest,
+    };
+    use yapp_protocol::version::{CHANNEL_ACCESS, FEATURES};
+    assert_eq!(CHANNEL_ACCESS, "channel.access.v1");
+    assert!(FEATURES.contains(&CHANNEL_ACCESS));
+    let (raids, announcers) = (RoleId::from_uuid(uid(2)), RoleId::from_uuid(uid(3)));
+    let named = |id, name: &str| NamedRoleDto {
+        id,
+        name: name.into(),
+    };
+    check(
+        "channel_with_access",
+        &ChannelDto {
+            id: ChannelId::from_uuid(uid(3)),
+            workspace_id: WorkspaceId::from_uuid(uid(2)),
+            name: "raid-plans".into(),
+            kind: ChannelKind::Private,
+            medium: ChannelMedium::Text,
+            latest_seq: Seq::ZERO,
+            last_read_seq: Seq::ZERO,
+            topic: String::new(),
+            muted: false,
+            muted_until: None,
+            slow_mode_s: 0,
+            room: None,
+            access: ChannelAccessDto {
+                opened_by: vec![named(raids, "Raid team")],
+                limits: vec![
+                    LimitDto {
+                        what: ChannelUse::Post,
+                        roles: vec![named(announcers, "Announcers")],
+                        you_may: false,
+                    },
+                    LimitDto {
+                        what: ChannelUse::Commands,
+                        roles: Vec::new(),
+                        you_may: true,
+                    },
+                ],
+            },
+        },
+    );
+    let limits = vec![LimitedTo {
+        what: ChannelUse::Post,
+        roles: vec![announcers],
+    }];
+    check(
+        "channel_access_response",
+        &ChannelAccessResponse {
+            version: 4,
+            everyone: false,
+            roles: vec![raids],
+            people: vec![user()],
+            limits: limits.clone(),
+            may_open: true,
+        },
+    );
+    check(
+        "set_channel_access_request",
+        &SetChannelAccessRequest {
+            from: 4,
+            everyone: false,
+            roles: vec![raids],
+            add: vec![UserId::from_uuid(uid(1))],
+            limits,
+        },
+    );
+    check("channel_uses", &ChannelUse::ALL);
+    check(
+        "audit_action_channel_access",
+        &AuditAction::ChannelAccessChanged,
+    );
+    check("audit_action_channel_closed", &AuditAction::ChannelClosed);
+    let open = r#"{ "from": 1, "everyone": true, "who": "all" }"#;
+    assert!(serde_json::from_str::<SetChannelAccessRequest>(open).is_err());
+}
+
+#[test]
+fn golden_channel_events() {
+    use time::macros::{date, time};
+    use yapp_domain::{ChannelEventId, EventMakers, RemindBefore};
+    use yapp_protocol::channel_events::{
+        ChangeEventRequest, EventChange, EventDateDto, EventDay, EventDto, EventInput,
+        EventReminderDto, EventSettingsDto, EventTimeDto, GoingRequest, InterestRequest,
+        MyEventDto, NewEvent, UpdateEventSettingsRequest,
+    };
+    use yapp_protocol::inbox::InboxKind;
+
+    let starts = EventTimeDto {
+        day: date!(2027 - 01 - 08),
+        clock: time!(20:00),
+        zone: "Europe/London".into(),
+    };
+    let input = EventInput {
+        name: "Board games".into(),
+        text: "Bring snacks".into(),
+        starts: starts.clone(),
+        minutes: 120,
+        voice_channel: Some(ChannelId::from_uuid(uid(5))),
+    };
+    check(
+        "new_event",
+        &NewEvent {
+            client_message_id: ClientMessageId::from_uuid(uid(4)),
+            event: input.clone(),
+        },
+    );
+    check(
+        "change_event_request",
+        &ChangeEventRequest {
+            version: 3,
+            event: EventInput {
+                text: String::new(),
+                voice_channel: None,
+                ..input
+            },
+        },
+    );
+    let starts_at = datetime!(2027-01-08 20:00:00 UTC);
+    let event = EventDto {
+        id: ChannelEventId::from_uuid(uid(7)),
+        channel_id: ChannelId::from_uuid(uid(2)),
+        message_id: MessageId::from_uuid(uid(3)),
+        message_seq: Seq::try_from(12).unwrap(),
+        made_by: user(),
+        name: "Board games".into(),
+        text: "Bring snacks".into(),
+        starts,
+        minutes: 120,
+        in_voice: true,
+        cancelled: false,
+        dates: vec![EventDateDto {
+            day: date!(2027 - 01 - 08),
+            starts_at,
+            going_count: 1,
+            going: vec![user()],
+        }],
+        version: 3,
+        mine: Some(MyEventDto {
+            interested: true,
+            remind: RemindBefore::Hour,
+            going: vec![EventDay(date!(2027 - 01 - 08))],
+            asked_again: vec![EventDay(date!(2027 - 01 - 15))],
+            voice_channel: Some(ChannelId::from_uuid(uid(5))),
+            reminder: Some(EventReminderDto {
+                starts_at,
+                since: datetime!(2027-01-08 19:00:00 UTC),
+            }),
+        }),
+    };
+    check("channel_event_with_mine", &event);
+    check(
+        "frame_event_changed",
+        &ServerFrame::EventChanged(Box::new(EventChange {
+            channel_id: event.channel_id,
+            message_id: event.message_id,
+            rev: 9,
+            event: event.shared(),
+        })),
+    );
+    check("frame_events_changed", &ServerFrame::EventsChanged);
+    check(
+        "channel_event_settings",
+        &EventSettingsDto {
+            who: EventMakers::Moderators,
+        },
+    );
+    check(
+        "audit_actions_events",
+        &[
+            AuditAction::EventSettingsChanged,
+            AuditAction::EventChanged,
+            AuditAction::EventCancelled,
+        ],
+    );
+    check(
+        "inbox_kinds_events",
+        &[
+            InboxKind::EventMoved,
+            InboxKind::EventCancelled,
+            InboxKind::EventRemoved,
+        ],
+    );
+
+    // Asking is strict: a choice this server doesn't know isn't taken for another.
+    let interest = |remind: &str| {
+        serde_json::from_value::<InterestRequest>(
+            serde_json::json!({ "interested": true, "remind": remind }),
+        )
+    };
+    assert_eq!(interest("day").unwrap().remind, RemindBefore::Day);
+    assert!(interest("fortnight").is_err());
+    let going = GoingRequest {
+        going: true,
+        starts_at,
+    };
+    check("going_request", &going);
+    let left_out: InterestRequest = serde_json::from_str(r#"{"interested":false}"#).unwrap();
+    assert_eq!(left_out.remind, RemindBefore::TenMinutes);
+    assert!(serde_json::from_str::<GoingRequest>(r#"{"going":true,"day":"x"}"#).is_err());
+    assert!(serde_json::from_str::<UpdateEventSettingsRequest>(r#"{"who":"robots"}"#).is_err());
+    for clock in ["24:00", "8pm", "20:00:30"] {
+        let written = serde_json::json!({ "day": "2027-01-08", "clock": clock, "zone": "UTC" });
+        assert!(
+            serde_json::from_value::<EventTimeDto>(written).is_err(),
+            "{clock}"
+        );
+    }
+    assert_eq!(EventDay::parse("2027-02-30"), None);
+    let day = EventDay::parse("2027-01-08").unwrap();
+    assert_eq!(day.to_string(), "2027-01-08");
 }

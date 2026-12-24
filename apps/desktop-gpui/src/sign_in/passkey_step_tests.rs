@@ -1,13 +1,18 @@
 //! The passkey button and the wait for the browser, as the keyboard and assistive
 //! technology get them. No server answers: what one would say is given to the form.
 
+use std::cell::Cell;
+use std::rc::Rc;
+
 use gpui::{Entity, TestAppContext, VisualTestContext};
 use tokio::task::AbortHandle;
 use url::Url;
-use yapp_client_core::ClientConfig;
 
+use super::super::SignedIn;
 use super::*;
 use crate::a11y_tree;
+use crate::form::testing::offline_client;
+use crate::servers::Servers;
 
 const SERVER: &str = "https://chat.example.org";
 
@@ -27,10 +32,11 @@ fn page(cx: &mut TestAppContext) -> Page<'_> {
     let rt = tokio::runtime::Runtime::new().unwrap();
     let dir = tempfile::tempdir().unwrap();
     // Nothing listens there: this form asks nobody.
-    let config = ClientConfig::new(Url::parse("http://127.0.0.1:9").unwrap(), dir.path().into());
+    let nowhere = Url::parse("http://127.0.0.1:9").unwrap();
+    let servers = Servers::new(Some(nowhere), dir.path().into());
     let handle = rt.handle().clone();
     let (form, cx) =
-        cx.add_window_view(|window, cx| SignIn::new(handle, config, None, None, window, cx));
+        cx.add_window_view(|window, cx| SignIn::new(handle, servers, None, None, window, cx));
     let mut page = Page {
         form,
         cx,
@@ -93,7 +99,7 @@ impl Page<'_> {
 #[gpui::test]
 fn the_button_is_there_only_for_the_server_that_said_yes(cx: &mut TestAppContext) {
     let mut p = page(cx);
-    let offered = |p: &mut Page| p.buttons().contains(&TITLE.to_owned());
+    let offered = |p: &mut Page| p.buttons().contains(&USE.to_owned());
     assert!(!offered(&mut p), "it wasn't asked yet");
     p.on(|f, _, cx| {
         f.passkeys_at = Some(server());
@@ -142,7 +148,7 @@ fn tab_reaches_every_button(cx: &mut TestAppContext) {
     let form = p.tabbed();
     let at = |label: &str| form.iter().position(|l| l == label);
     assert!(
-        at("Sign in") < at(TITLE) && at(TITLE).is_some(),
+        at(USE).is_some() && at(USE) == at("Sign in").map(|at| at + 1),
         "right after the password's button: {form:?}"
     );
     let _waiting = p.open_browser();
@@ -153,6 +159,30 @@ fn tab_reaches_every_button(cx: &mut TestAppContext) {
     assert!(
         p.on(|f, _, _| f.mode == Mode::SignIn),
         "Cancel, by keyboard"
+    );
+}
+
+/// Side by side and as wide, also in the smallest window, with all the form can say.
+#[gpui::test]
+fn the_button_stands_beside_sign_in_and_all_fits(cx: &mut TestAppContext) {
+    let mut p = page(cx);
+    let window = gpui::size(px(crate::NARROWEST_WINDOW), px(400.0));
+    p.cx.simulate_resize(window);
+    p.on(|f, _, cx| {
+        f.passkeys_at = Some(server());
+        f.notice = Some("You were signed out from another device.".into());
+        f.fail("Wrong username or password.".into(), cx);
+    });
+    let at = |p: &mut Page, what: &'static str| p.cx.debug_bounds(what).expect(what);
+    let (sign_in, passkey) = (at(&mut p, "sign-in-button"), at(&mut p, "sign-in-passkey"));
+    assert_eq!(sign_in.top(), passkey.top());
+    assert!(sign_in.right() < passkey.left());
+    let difference = sign_in.size.width - passkey.size.width;
+    assert!(difference.abs() < px(1.0), "{sign_in:?} {passkey:?}");
+    let form = at(&mut p, "sign-in");
+    assert!(
+        form.top() >= px(0.0) && form.bottom() <= window.height,
+        "{form:?}"
     );
 }
 
@@ -175,7 +205,7 @@ fn passkeys_at_another_address_are_offered_there(cx: &mut TestAppContext) {
     // Nothing listens there either.
     let elsewhere = || ClientError::PasskeysElsewhere("http://localhost:9".parse().unwrap());
     let offered = |p: &mut Page| p.buttons().contains(&USE_ADDRESS.to_owned());
-    p.on(|f, _, cx| f.passkey_not_started(elsewhere(), server(), cx));
+    p.on(|f, window, cx| f.passkey_not_started(elsewhere(), server(), window, cx));
     let said = "Passkeys here work at localhost:9. Sign in there to use them.";
     assert!(a11y_tree::tree(p.cx).has("Alert", said));
     assert!(offered(&mut p));
@@ -202,6 +232,45 @@ fn passkeys_at_another_address_are_offered_there(cx: &mut TestAppContext) {
     assert!(!offered(&mut p));
 
     // Any other failure offers nothing.
-    p.on(|f, _, cx| f.passkey_not_started(ClientError::NotFound, server(), cx));
+    p.on(|f, window, cx| f.passkey_not_started(ClientError::NotFound, server(), window, cx));
     assert!(!offered(&mut p));
+}
+
+/// Cancel, just as the browser is done: nobody is signed in, and the client is closed.
+#[gpui::test]
+fn cancelling_as_the_passkey_finishes_signs_nobody_in(cx: &mut TestAppContext) {
+    let mut p = page(cx);
+    let (_rt, client, _dir) = offline_client();
+    let signed_in = Rc::new(Cell::new(false));
+    let (form, heard) = (p.form.clone(), signed_in.clone());
+    p.cx.update(|_, cx| {
+        cx.subscribe(&form, move |_, _: &SignedIn, _| heard.set(true))
+            .detach()
+    });
+    let its = client.clone();
+    let finishing: Finishing = (p.rt).spawn(async move { Ok(Unclaimed::new(Done::SignedIn(its))) });
+    until(&p.rt, || finishing.is_finished());
+    p.on(|f, window, cx| {
+        f.set_mode(Mode::Passkey, window, cx);
+        f.wait_for_passkey(finishing, server(), window, cx);
+        // What Cancel does.
+        f.set_mode(Mode::SignIn, window, cx);
+    });
+    assert!(!signed_in.get());
+    assert!(p.on(|f, _, _| f.mode == Mode::SignIn && !f.busy));
+    until(&p.rt, || {
+        let asked = p.rt.block_on(client.mark_recovery_codes_asked());
+        asked.is_err()
+    });
+}
+
+/// Wait until `done`, for a job outside the form.
+fn until(rt: &tokio::runtime::Runtime, mut done: impl FnMut() -> bool) {
+    for _ in 0..1000 {
+        if done() {
+            return;
+        }
+        rt.block_on(async { tokio::time::sleep(Duration::from_millis(5)).await });
+    }
+    panic!("it never was");
 }

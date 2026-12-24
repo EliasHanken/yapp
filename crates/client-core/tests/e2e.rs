@@ -374,8 +374,11 @@ async fn logout_deletes_cache(pool: PgPool) {
     );
 }
 
+/// The files with something of the account's in them: not the lock that says a client is
+/// open, which is empty and stays.
 fn count_files(dir: &std::path::Path) -> usize {
-    walk(dir).len()
+    let files = walk(dir).into_iter();
+    files.filter(|f| !f.ends_with("client.lock")).count()
 }
 
 fn walk(dir: &std::path::Path) -> Vec<std::path::PathBuf> {

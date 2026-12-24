@@ -214,7 +214,11 @@ impl Shell {
     /// Whether a page (Activity, Friends, or message requests) covers the open channel:
     /// it isn't on screen, read or marked read meanwhile.
     pub(crate) fn page_open(&self) -> bool {
-        self.activity_open() || self.requests_open() || self.friends_open() || self.caught_up()
+        self.activity_open()
+            || self.requests_open()
+            || self.friends_open()
+            || self.events_open()
+            || self.caught_up()
     }
 
     /// Put away whichever page covers the channel (choosing a channel does).
@@ -222,6 +226,7 @@ impl Shell {
         self.close_requests();
         self.friends = None;
         self.close_activity();
+        self.close_events();
         self.close_caught_up();
     }
 
@@ -280,11 +285,11 @@ impl Shell {
             FriendsEvent::DropIn(room) => this.join_voice(*room, cx),
             FriendsEvent::Wave(user) => this.wave_at(*user, cx),
         });
-        // Menus belong to the channel being covered; the requests page gives way.
-        self.person_menu.dismiss();
-        self.row_menu = None;
+        // The requests page gives way.
+        self.close_menus();
         self.close_requests();
         self.close_activity();
+        self.close_events();
         self.close_caught_up();
         window.focus(&page.focus_handle(cx), cx);
         self.friends = Some(OpenFriends { page, _sub: sub });
@@ -339,6 +344,10 @@ impl Shell {
     /// Give the keys back to the page covering the channel, if one is open. Says whether
     /// one was.
     pub(crate) fn focus_page(&self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if let Some(page) = self.events_page() {
+            window.focus(&page.focus_handle(cx), cx);
+            return true;
+        }
         let scope = match (self.activity_page(), &self.friends, &self.requests) {
             (Some(page), ..) => page.focus_handle(cx),
             (None, Some(open), _) => open.page.focus_handle(cx),

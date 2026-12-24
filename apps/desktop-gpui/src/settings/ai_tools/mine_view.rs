@@ -35,7 +35,7 @@ pub const INTRO: &str = "An AI tool you use, such as an assistant on your comput
 
 /// What the page says when no workspace of yours allows AI tools.
 pub const NONE_ALLOWED: &str = "None of your workspaces lets AI tools read right now. A \
-    workspace's owner or admins can turn them on in Settings › This workspace › AI tools.";
+    workspace's owner or admins can turn them on, on its AI tools page.";
 
 /// What the page says on a server whose operator hasn't switched AI tools on.
 pub const NO_MAKING: &str = "Making a token needs this server's AI tools, which whoever runs \

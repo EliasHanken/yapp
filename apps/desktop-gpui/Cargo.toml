@@ -1,6 +1,6 @@
 [package]
 name = "yapp-gpui"
-version = "0.0.4"
+version = "0.0.5"
 description = "The YAPP desktop app, on GPUI (ADR-0008)."
 edition.workspace = true
 rust-version.workspace = true
@@ -61,6 +61,7 @@ uuid = "1"
 [dev-dependencies]
 # Its test hooks (`pretend_server_has`), for views over an offline client.
 yapp-client-core = { path = "../../crates/client-core", features = ["testing"] }
+yapp-picture-notes = { path = "../../crates/picture-notes", features = ["samples"] }
 # A recording that is nearly full at once.
 yapp-media-livekit = { path = "../../crates/media-livekit", features = ["testing"] }
 # A workspace with people and messages to draw.

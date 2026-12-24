@@ -24,20 +24,23 @@ use yapp_protocol::interactions::ComponentDto;
 pub(crate) use cursor::RowCursor;
 pub(crate) use keyboard::{
     COMPOSER_KIND, EditRow, FirstRow, FocusRows, LastRow, LeaveRows, OpenRow, PlayRow, ReactAgain,
-    RowDown, RowMore, RowUp, keys_hint,
+    RowAuthor, RowDown, RowMore, RowUp, keys_hint,
 };
-pub(crate) use model::RowActions;
+pub(crate) use model::{MoreAction, RowActions};
 pub(crate) use toolbar::{
     DeleteMessage, LIST_CONTEXT, PinMessage, ReactToMessage, ReplyToMessage, RowMenu, SaveMessage,
     ThreadOnMessage,
 };
+use yapp_protocol::http::AttachmentDto;
 
 use crate::composer::ComposeTarget;
+use crate::files_said::files_said;
 use crate::form;
 use crate::icons::{Icon, icon};
 use crate::message_actions::{can_edit, can_report};
 use crate::message_body::{OnSelect, Selecting};
 use crate::message_list::{MessageList, layout_for, now_ms, row_before, shows_pending, time_label};
+use crate::person_menu::MenuPlace;
 use crate::profile_card::Opener;
 use crate::shell::Shell;
 use crate::theme::Theme;
@@ -139,8 +142,11 @@ impl Shell {
         let link_cards = (!collapsed && !being_edited)
             .then(|| self.render_link_cards(&row, cx))
             .flatten();
-        // A poll's question is its card's heading.
-        let has_poll = poll.is_some();
+        let event = (!collapsed && !being_edited)
+            .then(|| self.render_event(&row, cx))
+            .flatten();
+        // A poll's question is its card's heading, and an event's name its.
+        let has_card = poll.is_some() || event.is_some();
         // A root's summary line, or under a reply also sent here, the way to its thread.
         let thread_summary = (in_channel && !collapsed)
             .then(|| {
@@ -182,7 +188,7 @@ impl Shell {
             .text_size(px(t.size.body))
             .line_height(relative(1.45))
             .when(
-                row.body.is_empty() || being_edited || collapsed || has_poll,
+                row.body.is_empty() || being_edited || collapsed || has_card,
                 |d| d.hidden(),
             )
             .children(rich_body)
@@ -215,6 +221,7 @@ impl Shell {
             );
         // The keyboard's row (#238): its bar out and lit as if hovered, and the item a
         // screen reader is on.
+        let author = MenuPlace::Author(pane, local_id);
         let keyboard_on = self.keyboard_row(pane) == Some(local_id);
         let bar_shown = !being_edited
             && can.any()
@@ -229,7 +236,8 @@ impl Shell {
             || keyboard_on
             || self.over_toolbar == Some(local_id)
             || self.quick_reactions.is_under(pane, local_id)
-            || self.row_menu_open_on(local_id);
+            || self.row_menu_open_on(local_id)
+            || self.person_menu.target().is_some_and(|m| m.place == author);
         div()
             .id(("msg", local_id as u64 as usize))
             .w_full()
@@ -302,12 +310,20 @@ impl Shell {
                             .flex_col()
                             .when(layout.header, |d| {
                                 d.child(self.render_row_header(
+                                    pane,
                                     &row,
                                     name.clone(),
                                     &time,
                                     official,
                                     cx,
                                 ))
+                            })
+                            // Without the name, its menu opens where it would be.
+                            .when(!layout.header, |d| {
+                                d.children(
+                                    self.render_person_menu(author, cx)
+                                        .map(|menu| div().relative().child(menu)),
+                                )
                             })
                             .when(collapsed, |d| d.child(self.render_collapsed(local_id, cx)))
                             .when_some(row.reply_to.as_ref().filter(|_| !collapsed), |d, quote| {
@@ -323,6 +339,7 @@ impl Shell {
                             .children(components)
                             .children(answers)
                             .children(poll)
+                            .children(event)
                             .children(link_cards)
                             .children(reactions)
                             .children(quick_reactions)
@@ -355,9 +372,14 @@ impl Shell {
         }
     }
 
-    /// Someone you blocked: their message stays folded until you ask to see it.
+    /// Someone you blocked: their message stays folded until you ask to see it. An event
+    /// you answered is yours too, and isn't.
     pub(crate) fn is_collapsed(&self, row: &MessageView) -> bool {
-        self.client.is_blocked(row.author.id) && !self.shown_anyway.contains(&row.local_id)
+        let hidden = match &row.event {
+            Some(held) => self.client.event_is_hidden(held),
+            None => self.client.is_blocked(row.author.id),
+        };
+        hidden && !self.shown_anyway.contains(&row.local_id)
     }
 
     /// What `row` offers in `pane` (the hover bar, More and the keys alike).
@@ -376,7 +398,7 @@ impl Shell {
                 && !collapsed
                 && !self.fixture
                 && crate::thread_summary::can_start_thread(row, self.client.server_has_threads()),
-            edit: can_edit(row, me),
+            edit: can_edit(row, me, self.may_change_words()),
             delete: self.may_delete(row),
             // Yours or one you may delete, as the server has it.
             only_links: !collapsed
@@ -426,7 +448,7 @@ impl Shell {
                 MouseButton::Right,
                 cx.listener(move |this, press, window, cx| {
                     cx.stop_propagation();
-                    this.open_person_menu(menu_for.clone(), press, window, cx)
+                    this.author_right_clicked(menu_for.clone(), press, window, cx)
                 }),
             )
             .child(picture)
@@ -438,6 +460,7 @@ impl Shell {
     /// for an app's bot, and the time, quiet.
     fn render_row_header(
         &self,
+        pane: ComposeTarget,
         row: &MessageView,
         name: SharedString,
         time: &str,
@@ -448,6 +471,7 @@ impl Shell {
         let c = t.colors;
         let author = row.author.clone();
         let menu_for = row.author.clone();
+        let place = MenuPlace::Author(pane, row.local_id);
         let colour = author_colour(self.chosen_paint(row.author.id), &t);
         div()
             .flex()
@@ -486,10 +510,11 @@ impl Shell {
                         MouseButton::Right,
                         cx.listener(move |this, press, window, cx| {
                             cx.stop_propagation();
-                            this.open_person_menu(menu_for.clone(), press, window, cx)
+                            this.author_right_clicked(menu_for.clone(), press, window, cx)
                         }),
                     )
-                    .child(name),
+                    .child(name)
+                    .map(|name| self.author_with_menu(name, &row.author, place, cx)),
             )
             .when(row.author.bot, |head| {
                 head.child(pill::bot_tag(official, &t))
@@ -615,13 +640,15 @@ fn row_label(row: &MessageView, name: &str, time: &str, collapsed: bool, officia
         return format!("{name}, {time}: message from someone you blocked");
     }
     let files = match row.attachments.as_slice() {
-        [] => String::new(),
-        [file] => match file.voice {
-            Some(voice) => format!(" ({})", crate::voice_message::spoken(voice)),
-            None => " (1 file)".to_owned(),
-        },
-        files => format!(" ({} files)", files.len()),
+        // Its length in words, which "0:12" isn't when read out.
+        [
+            AttachmentDto {
+                voice: Some(voice), ..
+            },
+        ] => Some(crate::voice_message::spoken(*voice)),
+        files => files_said(files),
     };
+    let files = files.map_or_else(String::new, |said| format!(" ({said})"));
     let gif = match &row.gif {
         Some(g) if g.title.trim().is_empty() => " (GIF)".to_owned(),
         Some(g) => format!(" (GIF: {})", g.title.trim()),

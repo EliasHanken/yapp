@@ -2,12 +2,16 @@
 //! name of its own here, for whoever shows it; the others are only listed.
 
 use super::{Key, Place, Sheet};
+use crate::running::look;
+use crate::running::roles::keys as roles;
 use crate::shell::{self, CloseTopmost};
-use crate::ui::{grid, menu, tabs};
+use crate::ui::way_back::GoBack;
+use crate::ui::{day_grid, grid, menu, tabs, toolbar};
 use crate::{
-    activity, call_controls, catch_up, catching_up, composer_palette, confirm, dropdown,
-    emoji_picker, form, gif_shelf, message_row, quick_capture, search, settings, tabbing,
-    terminal_screen, text_input, voice_message, watch_and_talk,
+    activity, call_controls, catch_up, catching_up, channel_events, channel_sections,
+    composer_palette, confirm, dm_requests, dropdown, emoji_picker, form, gif_shelf, message_row,
+    paged, quick_capture, search, settings, sign_in, tabbing, terminal_screen, text_input,
+    voice_message, watch_and_talk, welcome_page,
 };
 
 /// Every key there is, by group.
@@ -40,7 +44,7 @@ const ON_A_GIF: &str = "Gifs > Grid";
 /// Going back. On a Norwegian keyboard `[` needs ⌥ or AltGr, so that key alone is never
 /// ours: macOS moves ⌘[ to a key you can press (⌘Ø there), and Windows and Linux have Alt+←.
 /// macOS doesn't: ⌥← is for moving by a word.
-const BACK: &[&str] = if cfg!(target_os = "macos") {
+const GOES_BACK: &[&str] = if cfg!(target_os = "macos") {
     &["mod-["]
 } else {
     &["alt-left", "mod-["]
@@ -71,38 +75,56 @@ pub const DETAILS: Key = Key::new(&["mod-i"], "Show or hide details", SHELL, || 
 pub const UNDO: Key = Key::new(&["mod-z"], "Undo what you just did", SHELL, || {
     Box::new(shell::UndoToast)
 });
-pub const BACK_TO_ACTIVITY: Key = Key::new(BACK, "Back to Activity", SHELL, || {
-    Box::new(shell::BackToActivity)
+/// Out of an open submenu or menu first, then out of a request or to Activity.
+pub const BACK: Key = Key::new(GOES_BACK, "Back to where you came from", SHELL, || {
+    Box::new(GoBack)
 });
-pub const BACK_IN_SETTINGS: Key = Key::new(
-    BACK,
+pub const BACK_IN_PAGES: Key = Key::new(
+    GOES_BACK,
     "Back to the page before, in Settings",
-    settings::KEY_CONTEXT,
-    || Box::new(settings::GoBack),
+    paged::KEY_CONTEXT,
+    || Box::new(GoBack),
+);
+/// The sign-in window has no shell around it.
+pub const BACK_SIGNING_IN: Key = Key::new(
+    GOES_BACK,
+    "Back to the password, signing in",
+    sign_in::KEY_CONTEXT,
+    || Box::new(GoBack),
+);
+
+/// Its nth key opens the nth workspace.
+pub const WORKSPACE: Key = Key::each(
+    &[
+        "mod-1", "mod-2", "mod-3", "mod-4", "mod-5", "mod-6", "mod-7", "mod-8", "mod-9",
+    ],
+    "Workspace 1 to 9",
+    SHELL,
+    |index| Box::new(shell::SwitchWorkspace { index }),
 );
 
 const ANYWHERE: &[Key] = &[
     SEARCH,
     ACTIONS,
     SETTINGS,
-    BACK_TO_ACTIVITY,
-    BACK_IN_SETTINGS,
+    BACK,
+    BACK_IN_PAGES,
+    BACK_SIGNING_IN,
     DETAILS,
     UNDO,
     Key::new(
         &["mod-s"],
         "Save your changes, in Settings",
-        settings::KEY_CONTEXT,
-        || Box::new(settings::SaveChanges),
+        paged::KEY_CONTEXT,
+        || Box::new(paged::SaveChanges),
     ),
-    Key::each(
-        &[
-            "mod-1", "mod-2", "mod-3", "mod-4", "mod-5", "mod-6", "mod-7", "mod-8", "mod-9",
-        ],
-        "Workspace 1 to 9",
-        SHELL,
-        |index| Box::new(shell::SwitchWorkspace { index }),
+    Key::new(
+        &["mod-f"],
+        "Find a page or a setting, in Settings",
+        paged::KEY_CONTEXT,
+        || Box::new(paged::FindOnPages),
     ),
+    WORKSPACE,
     Key::anywhere(&["cmd-q"], "Quit YAPP", || Box::new(shell::Quit)),
 ];
 
@@ -115,6 +137,23 @@ pub const MARK_READ: Key = Key::new(
     || Box::new(catching_up::MarkOpenRead),
 )
 .on_sheet(Sheet::Channels, 4);
+
+const fn on_arranged(
+    keys: &'static [&'static str],
+    does: &'static str,
+    action: super::Does,
+) -> Key {
+    Key::new(keys, does, channel_sections::ARRANGED, action).goes_on()
+}
+
+pub const MOVE_UP: Key = on_arranged(&["mod-shift-up"], "Move the channel or section up", || {
+    Box::new(channel_sections::MoveUp)
+});
+pub const MOVE_DOWN: Key = on_arranged(
+    &["mod-shift-down"],
+    "Move the channel or section down",
+    || Box::new(channel_sections::MoveDown),
+);
 
 const CHANNELS: &[Key] = &[
     Key::new(&["alt-up"], "Channel above", SHELL, || {
@@ -143,6 +182,8 @@ const CHANNELS: &[Key] = &[
         || Box::new(shell::LastPlace),
     )
     .on_sheet(Sheet::Channels, 3),
+    MOVE_UP,
+    MOVE_DOWN,
 ];
 
 // On a message.
@@ -204,6 +245,9 @@ const ON_A_MESSAGE: &[Key] = &[
         Box::new(message_row::PlayRow)
     }),
     on_message(&["m"], "More", || Box::new(message_row::RowMore)).on_sheet(Sheet::Messages, 8),
+    on_message(&["a"], "The author's menu", || {
+        Box::new(message_row::RowAuthor)
+    }),
     on_message(&["escape"], "Back to writing", || {
         Box::new(message_row::LeaveRows)
     }),
@@ -328,16 +372,46 @@ pub const DEAFEN: Key = Key::new(&["mod-shift-d"], "Sound on or off", SHELL, || 
     Box::new(call_controls::ToggleDeafen)
 })
 .on_sheet(Sheet::Call, 2);
+pub const CAMERA: Key = Key::new(&["mod-shift-e"], "Camera on or off", SHELL, || {
+    Box::new(call_controls::ToggleCamera)
+})
+.on_sheet(Sheet::Call, 3);
+pub const SHARE: Key = Key::new(
+    &["mod-shift-s"],
+    "Share your screen, or stop",
+    SHELL,
+    || Box::new(call_controls::ToggleShare),
+)
+.on_sheet(Sheet::Call, 4);
+pub const STOP_EVERYTHING: Key =
+    Key::new(&["mod-."], "Stop everything you're sending", SHELL, || {
+        Box::new(call_controls::StopEverything)
+    })
+    .on_sheet(Sheet::Call, 5);
 pub const ONLY_PICTURE: Key = Key::new(&["mod-shift-f"], "Only the picture", SHELL, || {
     Box::new(watch_and_talk::ToggleOnlyPicture)
 })
-.on_sheet(Sheet::Call, 3);
+.on_sheet(Sheet::Call, 6);
 
-const IN_A_CALL: &[Key] = &[MUTE, DEAFEN, ONLY_PICTURE];
+const IN_A_CALL: &[Key] = &[
+    MUTE,
+    DEAFEN,
+    CAMERA,
+    SHARE,
+    STOP_EVERYTHING,
+    ONLY_PICTURE,
+    Key::new(
+        &["down"],
+        "The choices of a button, in a call's bar",
+        toolbar::KEY_CONTEXT,
+        || Box::new(menu::ShowMenu),
+    ),
+];
 
-// Reading: Activity, Catch up, pictures and shared terminals.
+// Reading: Activity, Events, Catch up, pictures and shared terminals.
 
 pub const DONE: Key = Key::heard(&["e"], "Done with it, in Activity");
+pub const JOIN_EVENT: Key = Key::heard(&["j"], "Join an event's voice room, in Activity");
 
 pub const CATCH_UP_DONE: Key = Key::heard(&["e"], "Done with it, catching up");
 pub const CATCH_UP_REPLY: Key = Key::heard(&["r"], "Reply, catching up");
@@ -361,6 +435,25 @@ const fn in_terminal(
 
 const READING: &[Key] = &[
     DONE,
+    JOIN_EVENT,
+    Key::new(
+        &["g"],
+        "Going, or not, in Events",
+        channel_events::PAGE_CONTEXT,
+        || Box::new(channel_events::ToggleGoing),
+    ),
+    Key::new(
+        &["i"],
+        "Interested, or not, in Events",
+        channel_events::PAGE_CONTEXT,
+        || Box::new(channel_events::ToggleInterested),
+    ),
+    Key::new(
+        &["j"],
+        "Join its voice room once people gather, in Events",
+        channel_events::PAGE_CONTEXT,
+        || Box::new(channel_events::JoinVoice),
+    ),
     CATCH_UP_DONE,
     CATCH_UP_REPLY,
     CATCH_UP_LATER,
@@ -492,6 +585,12 @@ const USUAL_IN_TEXT: &[Key] = &[
     COPY,
     in_text(&["mod-x"], "Cut", || Box::new(text_input::Cut)),
     in_text(&["mod-v"], "Paste", || Box::new(text_input::Paste)),
+    Key::new(
+        &["mod-v"],
+        "Paste a picture for the icon, or for the banner in its part",
+        look::KEY_CONTEXT,
+        || Box::new(look::PastePicture),
+    ),
     LEAVE_TEXT,
     in_lines(&["down"], "Down", || Box::new(text_input::Down)).goes_on(),
     in_lines(&["shift-up"], "Select up", || {
@@ -542,8 +641,29 @@ const fn in_activity(
     Key::new(keys, does, activity::LIST_CONTEXT, action)
 }
 
+const fn in_events(keys: &'static [&'static str], does: &'static str, action: super::Does) -> Key {
+    Key::new(keys, does, channel_events::LIST_CONTEXT, action)
+}
+
+/// A month to pick a day in.
+const fn in_month(keys: &'static [&'static str], does: &'static str, action: super::Does) -> Key {
+    Key::new(keys, does, day_grid::KEY_CONTEXT, action)
+}
+
 const fn in_roles(keys: &'static [&'static str], does: &'static str, action: super::Does) -> Key {
-    Key::new(keys, does, settings::ROLES_CONTEXT, action)
+    Key::new(keys, does, roles::KEY_CONTEXT, action)
+}
+
+const fn in_welcome(keys: &'static [&'static str], does: &'static str, action: super::Does) -> Key {
+    Key::new(keys, does, welcome_page::KEY_CONTEXT, action)
+}
+
+const fn in_requests(
+    keys: &'static [&'static str],
+    does: &'static str,
+    action: super::Does,
+) -> Key {
+    Key::new(keys, does, dm_requests::KEY_CONTEXT, action)
 }
 
 /// ↑ in the lists under a search box: what `context` found.
@@ -614,22 +734,98 @@ const USUAL_IN_LISTS: &[Key] = &[
     in_activity(&["home"], "The first", || Box::new(activity::TopRow)).goes_on(),
     in_activity(&["end"], "The last", || Box::new(activity::BottomRow)).goes_on(),
     in_activity(&["enter"], "Open it", || Box::new(activity::OpenRow)),
+    in_events(&["up"], "Up", || Box::new(channel_events::PreviousEvent)).goes_on(),
+    in_events(&["down"], "Down", || Box::new(channel_events::NextEvent)).goes_on(),
+    in_events(&["home"], "The first", || {
+        Box::new(channel_events::FirstEvent)
+    })
+    .goes_on(),
+    in_events(&["end"], "The last", || Box::new(channel_events::LastEvent)).goes_on(),
+    in_events(&["enter"], "Open it", || {
+        Box::new(channel_events::OpenEvent)
+    }),
+    Key::new(
+        &["escape"],
+        "Back to the list",
+        channel_events::PAGE_CONTEXT,
+        || Box::new(channel_events::BackToEvents),
+    ),
+    in_month(&["left"], "The day before", || {
+        Box::new(day_grid::DayBefore)
+    })
+    .goes_on(),
+    in_month(&["right"], "The day after", || Box::new(day_grid::DayAfter)).goes_on(),
+    in_month(&["up"], "The week before", || {
+        Box::new(day_grid::WeekBefore)
+    })
+    .goes_on(),
+    in_month(&["down"], "The week after", || {
+        Box::new(day_grid::WeekAfter)
+    })
+    .goes_on(),
+    in_month(&["pageup"], "The month before", || {
+        Box::new(day_grid::MonthBefore)
+    })
+    .goes_on(),
+    in_month(&["pagedown"], "The month after", || {
+        Box::new(day_grid::MonthAfter)
+    })
+    .goes_on(),
+    in_month(&["home"], "The start of the week", || {
+        Box::new(day_grid::WeekStart)
+    })
+    .goes_on(),
+    in_month(&["end"], "The end of the week", || {
+        Box::new(day_grid::WeekEnd)
+    })
+    .goes_on(),
+    in_month(&["enter", "space"], "Pick the day", || {
+        Box::new(day_grid::PickDay)
+    }),
+    Key::new(
+        &["escape"],
+        "Put the month away",
+        day_grid::MONTH_CONTEXT,
+        || Box::new(day_grid::PutAway),
+    ),
     on_message(&["up"], "Up", || Box::new(message_row::RowUp)).goes_on(),
     on_message(&["down"], "Down", || Box::new(message_row::RowDown)).goes_on(),
     on_message(&["home"], "The first", || Box::new(message_row::FirstRow)).goes_on(),
     on_message(&["end"], "The last", || Box::new(message_row::LastRow)).goes_on(),
-    in_roles(&["up"], "Up", || Box::new(settings::PreviousRole)).goes_on(),
-    in_roles(&["down"], "Down", || Box::new(settings::NextRole)).goes_on(),
-    in_roles(&["right"], "Open the role", || Box::new(settings::OpenRole)),
-    in_roles(&["left"], "Back to the role", || {
-        Box::new(settings::AllRoles)
+    in_roles(&["up"], "Up", || Box::new(roles::PreviousRole)).goes_on(),
+    in_roles(&["down"], "Down", || Box::new(roles::NextRole)).goes_on(),
+    in_roles(&["right"], "Open the role", || Box::new(roles::OpenRole)),
+    in_roles(&["left"], "Back to the roles", || Box::new(GoBack)),
+    in_welcome(&["up"], "Up", || Box::new(welcome_page::LineUp)).goes_on(),
+    in_welcome(&["down"], "Down", || Box::new(welcome_page::LineDown)).goes_on(),
+    in_welcome(&["pageup"], "A page up", || {
+        Box::new(welcome_page::ScreenUp)
+    })
+    .goes_on(),
+    in_welcome(&["pagedown"], "A page down", || {
+        Box::new(welcome_page::ScreenDown)
+    })
+    .goes_on(),
+    in_requests(&["up"], "Up", || Box::new(dm_requests::Previous)).goes_on(),
+    in_requests(&["down"], "Down", || Box::new(dm_requests::Next)).goes_on(),
+    in_requests(&["right"], "Open the request", || {
+        Box::new(dm_requests::Open)
+    }),
+    Key::new(
+        &["left"],
+        "Back to the requests",
+        dm_requests::READING,
+        || Box::new(GoBack),
+    ),
+    Key::new(&["escape"], "Back", sign_in::KEY_CONTEXT, || {
+        Box::new(GoBack)
     }),
     found_above(search::KEY_CONTEXT),
     found_below(search::KEY_CONTEXT),
     found_above(crate::forward::KEY_CONTEXT),
     found_below(crate::forward::KEY_CONTEXT),
-    found_above(settings::FINDER_CONTEXT),
-    found_below(settings::FINDER_CONTEXT),
+    found_above(paged::FINDER_CONTEXT),
+    found_below(paged::FINDER_CONTEXT),
     found_above(quick_capture::CARD_CONTEXT),
     found_below(quick_capture::CARD_CONTEXT),
     PALETTE_UP,

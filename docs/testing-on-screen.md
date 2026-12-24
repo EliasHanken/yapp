@@ -68,7 +68,7 @@ you need it later. **Settings → About** says which commit you're looking at.
 > Start the sandbox on my second screen and test editing a message with a GIF: add text,
 > swap the GIF, remove it, save with Enter. Fix anything that's off.
 
-> Click through Settings and the members panel and tell me what looks wrong.
+> Click through Settings and a workspace's Run page and tell me what looks wrong.
 
 **The rules Claude follows here** (say them again if you set up your own):
 

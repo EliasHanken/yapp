@@ -29,14 +29,17 @@ impl Hub {
     /// nobody waits for it. Returns at once. Who connects meanwhile reads the list then.
     pub fn directory_changed_in_turns(self: &Arc<Self>, users: Vec<UserId>) {
         let hub = self.clone();
+        tokio::spawn(async move { hub.tell_in_turns(users).await });
+    }
+
+    /// [`Self::directory_changed_in_turns`], returning when all of them were told.
+    pub(crate) async fn tell_in_turns(&self, users: Vec<UserId>) {
         let online: Vec<UserId> = {
-            let inner = hub.read();
+            let inner = self.read();
             let online = |user: &UserId| inner.by_user.contains_key(user);
             users.into_iter().filter(online).collect()
         };
-        tokio::spawn(async move {
-            in_turns(&online, AT_ONCE, PAUSE, |turn| hub.directory_changed(turn)).await;
-        });
+        in_turns(&online, AT_ONCE, PAUSE, |turn| self.directory_changed(turn)).await;
     }
 }
 

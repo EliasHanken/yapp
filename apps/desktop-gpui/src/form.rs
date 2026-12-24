@@ -391,12 +391,14 @@ pub(crate) mod testing {
     }
 
     /// A server on this computer, for a client a test gives its address: every request to
-    /// `listener` gets the status and body `answer` comes to. None waits for another.
-    pub(crate) async fn serve<A>(
+    /// `listener` gets the status and body (text, or a file's bytes) `answer` comes to. None
+    /// waits for another.
+    pub(crate) async fn serve<A, B>(
         listener: tokio::net::TcpListener,
         answer: impl Fn(Asked) -> A + Clone + Send + 'static,
     ) where
-        A: Future<Output = (u16, String)> + Send + 'static,
+        A: Future<Output = (u16, B)> + Send + 'static,
+        B: Into<Vec<u8>> + Send,
     {
         while let Ok((mut socket, _)) = listener.accept().await {
             let answer = answer.clone();
@@ -413,14 +415,34 @@ pub(crate) mod testing {
                     }
                 };
                 let (status, body) = answer(asked).await;
-                let text = format!(
+                let body: Vec<u8> = body.into();
+                let head = format!(
                     "HTTP/1.1 {status} Told\r\ncontent-type: application/json\r\n\
-                     content-length: {}\r\nconnection: close\r\n\r\n{body}",
+                     content-length: {}\r\nconnection: close\r\n\r\n",
                     body.len()
                 );
-                let _ = socket.write_all(text.as_bytes()).await;
+                let _ = socket.write_all(&[head.as_bytes(), &body].concat()).await;
             });
         }
+    }
+
+    /// [`offline_client`], whose requests go to a server on this computer that answers with
+    /// `answer` ([`serve`]) while the runtime runs.
+    pub(crate) fn client_served<A>(
+        answer: impl Fn(Asked) -> A + Clone + Send + 'static,
+    ) -> (tokio::runtime::Runtime, ClientHandle, tempfile::TempDir)
+    where
+        A: Future<Output = (u16, String)> + Send + 'static,
+    {
+        let (rt, _, dir) = offline_client();
+        let listener = rt.block_on(tokio::net::TcpListener::bind("127.0.0.1:0"));
+        let listener = listener.expect("a port");
+        let origin = format!("http://{}", listener.local_addr().expect("its address"));
+        rt.spawn(serve(listener, answer));
+        let (cache, origin) = (dir.path().join("served.db"), origin.parse());
+        let origin = origin.expect("an address");
+        let client = ClientHandle::open_offline_at(&cache, UserId::new(), origin);
+        (rt, client.expect("a client"), dir)
     }
 
     /// Tab as the shell takes it, for a page tested without the shell around it.

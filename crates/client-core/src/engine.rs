@@ -17,11 +17,11 @@ use yapp_protocol::http::{
     ListWorkspacesResponse, PostMessageRequest, SetActivityRequest, UserDto,
 };
 use yapp_protocol::version::{
-    APPS_DEV, CHANNEL_BANS, CRASH_REPORTS, DM_REQUESTS, FILES_AND_LINKS, FORUM, FORWARD, FRIENDS,
-    INBOX, LINK_CARDS, MCP, MODERATION, MUTE_TIMED, OFFICIAL_APPS, PASSKEYS, PROFILE_EXTRAS,
-    PROTOCOL_VERSION, READ_UNREAD, REMINDERS, ROLES, ROOMS, TERMINAL, THREADS, THREADS_ALSO,
-    THREADS_FOLLOW, TONE, TWO_FACTOR, VOICE_HOST, VOICE_MESSAGES, VOICE_PING, WAVES, WEBHOOKS,
-    WELCOME, app_features,
+    APPS_DEV, CHANNEL_BANS, CRASH_REPORTS, DM_REQUESTS, EVENTS, FILES_AND_LINKS, FORUM, FORWARD,
+    FRIENDS, INBOX, LINK_CARDS, LOOK, MCP, MODERATION, MUTE_TIMED, OFFICIAL_APPS, PASSKEYS,
+    PROFILE_EXTRAS, PROTOCOL_VERSION, READ_UNREAD, REMINDERS, ROLES, ROOMS, TERMINAL, THREADS,
+    THREADS_ALSO, THREADS_FOLLOW, TONE, TWO_FACTOR, VOICE_HOST, VOICE_MESSAGES, VOICE_PING, WAVES,
+    WEBHOOKS, WELCOME, WELCOME_TO_DO, app_features,
 };
 
 use crate::api::{Api, ApiError, Page};
@@ -30,8 +30,10 @@ use crate::client::{ClientEvent, ConnectionState};
 use crate::directory::DirectoryError;
 use crate::error::ClientError;
 use crate::fetching::fetch_until_held;
+use crate::known_servers::KnownServers;
 use crate::presence::Presences;
 use crate::reads::PendingReads;
+use crate::renewal::Next;
 use crate::session::SessionStorage;
 
 const RECONNECT_BASE_MS: u64 = 250;
@@ -42,6 +44,11 @@ const HOLE_TICK: Duration = Duration::from_secs(2);
 const HOLE_MIN_AGE: Duration = Duration::from_secs(2);
 
 pub(crate) struct Shared {
+    /// Held until this client is closed ([`crate::open_here`]); none for a cache opened
+    /// without its server.
+    pub(crate) open_here: std::sync::Mutex<Option<crate::open_here::OpenHere>>,
+    /// The cache is older than this client: from an earlier session of the same account.
+    pub(crate) cache_was_here: std::sync::atomic::AtomicBool,
     /// Writes the files kept beside the cache.
     pub kept_files: crate::kept_files::KeptFiles,
     pub(crate) api: Api,
@@ -56,6 +63,8 @@ pub(crate) struct Shared {
     /// Held while read marks go to the server, so a Mark unread and the batch of reads
     /// before it reach it in the order made.
     pub(crate) reads_turn: tokio::sync::Mutex<()>,
+    /// The connection is being renewed (see `renewal.rs`).
+    pub(crate) renewing: std::sync::atomic::AtomicBool,
     pub(crate) cancel: CancellationToken,
     /// Ends your call, your camera's preview and all they have open: with `cancel`, and
     /// before it when you sign out, which has more to do first.
@@ -66,6 +75,8 @@ pub(crate) struct Shared {
     pub(crate) cache_path: PathBuf,
     /// The saved-session slot; `None` for an offline handle, which has no session.
     pub(crate) storage: Option<SessionStorage>,
+    /// Where it's kept that a passkey was used here; `None` for an offline handle.
+    pub(crate) known_servers: Option<KnownServers>,
     /// Opened with `open_offline`: no server session, no background tasks.
     pub(crate) offline: bool,
     /// Statuses the server shows us, and our own choice.
@@ -80,11 +91,15 @@ pub(crate) struct Shared {
     pub(crate) rooms: crate::rooms::Rooms,
     /// How lively each workspace is.
     pub(crate) tones: crate::tone::Tones,
+    /// Each workspace's icon and banner.
+    pub(crate) looks: crate::look::Looks,
     /// Who waves at whom.
     pub(crate) waves: crate::waves::Waves,
     pub(crate) link_cards: crate::link_cards::LinkCards,
     /// The channels someone keeps you out of.
     pub(crate) kept_out: crate::channel_bans::KeptOut,
+    pub(crate) access: crate::channel_access::Access,
+    pub(crate) sections: crate::sections::ServerSections,
     /// Your scheduled messages, as the server last said.
     pub(crate) scheduled: crate::scheduled::Scheduled,
     /// Your reminders, as the server last said.
@@ -196,6 +211,8 @@ pub(crate) struct Shared {
     pub(crate) interactions: crate::interactions::Interactions,
     /// Your votes on their way (#161), shown before the server answers.
     pub(crate) polls: crate::polls::Pending,
+    /// What's coming in the channels you read.
+    pub(crate) channel_events: crate::channel_events::ChannelEvents,
     /// Keeps an older workspace list from replacing a newer one.
     pub(crate) directory_order: crate::directory::FetchOrder,
     pub(crate) backlog: crate::backlog::Backlog,
@@ -231,13 +248,17 @@ impl Shared {
             }
             // Custom emoji may have changed while we weren't listening: fetch them again.
             if s == ConnectionState::Online {
-                for workspace_id in self.custom_emoji.forget_all() {
-                    let _ = self
-                        .events
-                        .send(ClientEvent::CustomEmojiChanged { workspace_id });
-                }
+                self.custom_emoji_may_have_changed();
             }
             let _ = self.events.send(ClientEvent::Connection(s));
+        }
+    }
+
+    pub(crate) fn custom_emoji_may_have_changed(&self) {
+        for workspace_id in self.custom_emoji.forget_all() {
+            let _ = self
+                .events
+                .send(ClientEvent::CustomEmojiChanged { workspace_id });
         }
     }
 
@@ -310,8 +331,11 @@ impl Shared {
         // Shown with the channels: `ChannelsChanged` below tells of it.
         self.rooms.take_directory(&dir);
         self.tones.take_directory(&dir);
+        self.looks.take_directory(&self.cache, &dir);
         self.link_cards.take_directory(&dir);
         self.kept_out.take_directory(&dir);
+        self.access.take_directory(&dir);
+        self.take_events_directory(&dir);
         let ahead = self
             .cache
             .upsert_directory(dir.workspaces, dir.direct)
@@ -336,6 +360,8 @@ pub(crate) fn now_ms() -> i64 {
 
 enum Outcome {
     Retry,
+    /// The server wants a fresh connection (see `renewal.rs`).
+    Renew,
     AuthExpired,
 }
 
@@ -343,24 +369,43 @@ enum Outcome {
 
 pub(crate) async fn gateway_loop(sh: Arc<Shared>) {
     let mut attempt: u32 = 0;
+    let mut row = crate::renewal::Row::default();
     loop {
-        if !matches!(*sh.state.borrow(), ConnectionState::Offline { .. }) {
+        let renewing = sh.renewing.load(std::sync::atomic::Ordering::Relaxed);
+        if !renewing && !matches!(*sh.state.borrow(), ConnectionState::Offline { .. }) {
             sh.set_state(ConnectionState::Connecting);
         }
+        let began = Instant::now();
         let outcome = tokio::select! {
             o = run_connection(&sh, &mut attempt) => o,
+            never = crate::renewal::mind_the_time(&sh), if renewing => match never {},
             () = sh.cancel.cancelled() => return,
         };
-        if let Outcome::AuthExpired = outcome {
-            sh.set_state(ConnectionState::AuthExpired);
-            return;
-        }
-        // Full jitter: uniform in [0, min(cap, base * 2^attempt)].
+        let failures = match outcome {
+            Outcome::AuthExpired => {
+                sh.set_state(ConnectionState::AuthExpired);
+                return;
+            }
+            Outcome::Retry => {
+                attempt = attempt.saturating_add(1);
+                attempt - 1
+            }
+            Outcome::Renew => match row.asked(began.elapsed()) {
+                Next::AtOnce => {
+                    sh.renewing
+                        .store(true, std::sync::atomic::Ordering::Relaxed);
+                    continue;
+                }
+                Next::AfterFailures(n) => n,
+            },
+        };
+        sh.renewing
+            .store(false, std::sync::atomic::Ordering::Relaxed);
+        // Full jitter: uniform in [0, min(cap, base * 2^failures)].
         let ceiling = RECONNECT_BASE_MS
-            .saturating_mul(1 << attempt.min(8))
+            .saturating_mul(1 << failures.min(8))
             .min(RECONNECT_CAP_MS);
         let delay = fastrand::u64(0..=ceiling);
-        attempt = attempt.saturating_add(1);
         sh.set_state(ConnectionState::Offline { retry_in_ms: delay });
         tokio::select! {
             () = tokio::time::sleep(Duration::from_millis(delay)) => {}
@@ -489,6 +534,7 @@ async fn run_connection(sh: &Arc<Shared>, attempt: &mut u32) -> Outcome {
                 let code = frame.map(|f| u16::from(f.code));
                 return match code {
                     Some(close::AUTH_FAILED | close::SESSION_REVOKED) => Outcome::AuthExpired,
+                    Some(close::RESYNC_REQUIRED) => Outcome::Renew,
                     _ => Outcome::Retry,
                 };
             }
@@ -566,8 +612,13 @@ async fn handle_frame(sh: &Arc<Shared>, frame: ServerFrame, attempt: &mut u32) -
             let channel_bans = ready.features.iter().any(|f| f == CHANNEL_BANS);
             sh.kept_out.connected(channel_bans);
             sh.tones.connected(ready.features.iter().any(|f| f == TONE));
+            sh.welcome
+                .connected(ready.features.iter().any(|f| f == WELCOME_TO_DO));
+            sh.looks.connected(ready.features.iter().any(|f| f == LOOK));
             sh.waves
                 .connected(ready.features.iter().any(|f| f == WAVES));
+            sh.sections.connected(&ready.features);
+            sh.access.connected(&ready.features);
             sh.server_welcome.store(
                 ready.features.iter().any(|f| f == WELCOME),
                 std::sync::atomic::Ordering::Relaxed,
@@ -679,7 +730,7 @@ async fn handle_frame(sh: &Arc<Shared>, frame: ServerFrame, attempt: &mut u32) -
                 Ok(mark) => sh.backlog.set(mark),
                 Err(e) => tracing::warn!(error = %e, "reading the backlog mark failed"),
             }
-            sh.set_state(ConnectionState::Online);
+            crate::renewal::connected(sh);
             // Every device starts out active on the server: say so if this one isn't.
             if sh.presence.idle() {
                 let sh = sh.clone();
@@ -706,6 +757,8 @@ async fn handle_frame(sh: &Arc<Shared>, frame: ServerFrame, attempt: &mut u32) -
             } else {
                 sh.forget_reminders();
             }
+            // Nor did what's coming, or your answers to it.
+            crate::channel_events::connected(sh, ready.features.iter().any(|f| f == EVENTS));
             // Scheduled messages changed meanwhile weren't heard: fetch them.
             let scheduled_sh = sh.clone();
             tokio::spawn(async move {
@@ -728,6 +781,7 @@ async fn handle_frame(sh: &Arc<Shared>, frame: ServerFrame, attempt: &mut u32) -
         | ServerFrame::ThreadReply { message }
         | ServerFrame::ThreadReplyUpdated { message } => {
             sh.reminded_message_changed(&message);
+            crate::channel_events::message_came(sh, &message);
             if let Some(channel) = sh
                 .interactions
                 .outdated(message.id, std::time::Instant::now())
@@ -838,8 +892,9 @@ async fn handle_frame(sh: &Arc<Shared>, frame: ServerFrame, attempt: &mut u32) -
             }
             sh.presence_changed();
         }
-        // The server closes with RESYNC_REQUIRED next; reconnecting resumes from cursors.
-        ServerFrame::ResyncRequired {} => {}
+        // The server closes with RESYNC_REQUIRED next, having forgotten this connection;
+        // the new one resumes from cursors.
+        ServerFrame::ResyncRequired {} => return Some(Outcome::Renew),
         ServerFrame::ReportsChanged { workspace_id, open } => {
             crate::reports::changed(sh, workspace_id, open);
         }
@@ -1010,6 +1065,13 @@ async fn handle_frame(sh: &Arc<Shared>, frame: ServerFrame, attempt: &mut u32) -
         // (`SERVER_ONLY_FEATURES`, until fast voice slice 7b), so a server never sends
         // these; one that did is ignored, and the call stays on the relay.
         ServerFrame::CallDirect { .. } | ServerFrame::CallSignal { .. } => {}
+        ServerFrame::EventChanged(change) => {
+            if let Err(e) = crate::channel_events::changed(sh, *change).await {
+                tracing::warn!(error = %e, "storing who's going to an event failed");
+                return Some(Outcome::Retry);
+            }
+        }
+        ServerFrame::EventsChanged => crate::channel_events::read_again(sh),
         ServerFrame::PasskeysChanged => crate::passkeys::changed(sh),
         ServerFrame::InboxChanged => sh.inbox.want_read(),
         // Before the seat's own word: until the app has said who moved you, your

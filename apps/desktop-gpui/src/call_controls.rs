@@ -1,23 +1,37 @@
-//! Your call's controls (#169): mute and deafen with their shortcuts (⌘⇧M, ⌘⇧D, or
-//! Ctrl elsewhere), share, a terminal (`terminal_start.rs`), camera (`camera_view.rs`), fold
-//! and Leave, as a dock under the stage. The same toggles serve the voice bar, the ⌘J
-//! palette and the keys, so they all do the same thing.
+//! Your call's controls (#169): the bar under the stage, and what its buttons do. What's
+//! in it, and what waits in More, is `call_bar.rs`'s; what each button says is
+//! `call_button.rs`'s. The same actions serve the voice bar, the ⌘J palette and the keys,
+//! so they all do the same thing.
+//!
+//! By keyboard the bar is one Tab stop, with the arrows between its buttons. Leave is a stop
+//! of its own, so no arrow lands on it by mistake, and so is fold.
 
 use gpui::{
-    AnyElement, Context, Div, Hsla, InteractiveElement as _, IntoElement as _, ParentElement as _,
-    Role, Stateful, StatefulInteractiveElement as _, Styled as _, actions, div,
+    AnyElement, App, Context, Div, FontWeight, InteractiveElement as _, IntoElement as _,
+    ParentElement as _, Pixels, Role, SharedString, Size, Stateful,
+    StatefulInteractiveElement as _, Styled as _, Window, actions, container_query, div,
     prelude::FluentBuilder as _, px,
 };
-use yapp_client_core::call::CallState;
-use yapp_domain::ChannelId;
+use yapp_client_core::call::{CallState, YourCamera};
+use yapp_domain::{ChannelId, ChannelUse};
+use yapp_protocol::http::VoiceStateDto;
 
-use crate::icons::Icon;
-use crate::share::{ShareAction, share_button};
-use crate::shell::Shell;
+use crate::call_bar::{Button, Has, Layout, Room, Terminal, Waiting, layout};
+use crate::call_button::{self, CallButton, MicrophonePress, Unheard, press_microphone};
+use crate::call_menu::CallMenu;
+use crate::camera::{CameraAction, camera_shown};
+use crate::icons::{Icon, icon};
+use crate::share::{ShareAction, share_action};
+use crate::shell::{ModalKind, Shell};
 use crate::stage::{StageMode, join_label};
 use crate::theme::Theme;
-use crate::ui::button::{danger_button, primary_button};
+use crate::ui::button::primary_button;
+use crate::ui::focus::{reachable, ring_around};
 use crate::ui::icon_button::IconButton;
+use crate::ui::look::Look;
+use crate::ui::toolbar::Toolbar;
+use crate::ui::tooltip::Tooltip;
+use crate::voice::{mute_mark, no_microphone};
 
 actions!(
     yapp_call,
@@ -25,48 +39,75 @@ actions!(
         /// ⌘⇧M: mute or unmute your microphone in a call.
         ToggleMicrophone,
         /// ⌘⇧D: deafen or undeafen in a call.
-        ToggleDeafen
+        ToggleDeafen,
+        /// ⌘⇧E: your camera on or off in a call.
+        ToggleCamera,
+        /// ⌘⇧S: share your screen in a call, or stop.
+        ToggleShare,
+        /// ⌘.: stop your camera, screen and terminal at once.
+        StopEverything
     ]
 );
 
-/// The microphone control while `muted`: its icon and its words. The words stay
-/// "Mute" either way; whether it's on is said as pressed.
-pub fn mic_control(muted: bool) -> (Icon, &'static str) {
-    match muted {
-        true => (Icon::Muted, "Mute"),
-        false => (Icon::Mic, "Mute"),
-    }
+/// As high as the buttons with the frame around them.
+const BAR_HEIGHT: f32 = 38.0;
+/// The room the narrowest bar takes, in the narrowest window.
+const NARROWEST_BAR: f32 = 236.0;
+
+/// Where the call's bar is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum BarPlace {
+    /// Under the stage, over all its width: the buttons in the middle of it.
+    Under,
+    /// In a strip, at the end of it, beside the faces.
+    Beside,
 }
 
-/// The deafen control while `deaf`, likewise.
-pub fn ears_control(deaf: bool) -> (Icon, &'static str) {
-    match deaf {
-        true => (Icon::Deafen, "Deafen"),
-        false => (Icon::Listening, "Deafen"),
+/// What the bar keeps between draws: which of its buttons the keys are on, and its More.
+pub(crate) struct CallBar {
+    pub(crate) keys: Toolbar<Button>,
+    pub(crate) menu: CallMenu,
+}
+
+impl CallBar {
+    pub fn new(cx: &mut App) -> Self {
+        CallBar {
+            keys: Toolbar::new(),
+            menu: CallMenu::new(cx),
+        }
     }
 }
 
 impl Shell {
-    /// Mute or unmute, if you're in voice.
+    /// Mute or unmute, if you're in voice; deafened, hear and be heard again.
     pub(crate) fn toggle_microphone(&mut self, cx: &mut Context<Self>) {
         let Some(call) = self.client.my_voice_channel() else {
             return;
         };
         let client = self.client.clone();
-        let mute = !client.voice_choice().self_mute;
-        if !mute && let Some(held) = client.microphone_held_back() {
-            let line = match crate::voice_host::held_back(held) {
-                Some((why, how_long)) => format!("{why}. {how_long}"),
-                None => (self.rules_before_speaking(call))
-                    .unwrap_or_else(|| "Unmuting won't work for now.".into()),
-            };
-            self.show_toast(line, None, cx);
-            return;
+        let choice = client.voice_choice();
+        let press = press_microphone(choice, self.unheard_because().is_some());
+        let says = match press {
+            MicrophonePress::Nothing => Some(self.why_still_muted(call)),
+            MicrophonePress::Unmute | MicrophonePress::UnmuteAndHear => {
+                self.unmuted_for_later().map(Into::into)
+            }
+            MicrophonePress::Mute | MicrophonePress::HearMuted => None,
+        };
+        if let Some(says) = says {
+            self.show_toast(says, None, cx);
         }
-        if let Some(later) = self.unmuted_for_later().filter(|_| !mute) {
-            self.show_toast(later, None, cx);
-        }
-        self.voice_job(async move { client.set_self_mute(mute).await }, cx)
+        let job = async move {
+            match press {
+                MicrophonePress::Mute => client.set_self_mute(true).await,
+                MicrophonePress::Unmute => client.set_self_mute(false).await,
+                // Both back, whatever your mute was: you can't see it while deafened.
+                MicrophonePress::UnmuteAndHear => client.unmute_and_undeafen().await,
+                MicrophonePress::HearMuted => client.undeafen_muted().await,
+                MicrophonePress::Nothing => Ok(()),
+            }
+        };
+        self.voice_job(job, cx)
     }
 
     /// Deafen or undeafen, if you're in voice.
@@ -79,6 +120,78 @@ impl Shell {
         self.voice_job(async move { client.set_self_deaf(deaf).await }, cx)
     }
 
+    pub(crate) fn call_is_connected(&self) -> bool {
+        self.client.call_state() == CallState::Connected
+    }
+
+    /// Your camera on or off, from the keys, as its button does. Nothing without one; while it
+    /// can't be used yet, why.
+    pub(crate) fn camera_on_or_off(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(action) = self.camera_action(camera_shown()) else {
+            return;
+        };
+        if action == CameraAction::Wait {
+            let button = call_button::camera(&self.client.camera(), self.call_is_connected());
+            return self.show_toast(button.hint, None, cx);
+        }
+        let asks = action == CameraAction::TurnOn && self.camera_previews_first();
+        if asks && self.busy_with_another(ModalKind::Camera, cx) {
+            return;
+        }
+        self.press_camera(action, window, cx);
+    }
+
+    /// Share your screen or stop, from the keys, as its button does.
+    pub(crate) fn share_from_keys(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(action) = share_action(&self.client) else {
+            return;
+        };
+        if action == ShareAction::Wait {
+            let share = self.client.screen_share();
+            let button = call_button::screen(&share, self.call_is_connected());
+            return self.show_toast(button.hint, None, cx);
+        }
+        let asks = action == ShareAction::OurPicker;
+        if asks && self.busy_with_another(ModalKind::SharePicker, cx) {
+            return;
+        }
+        self.press_share(action, window, cx);
+    }
+
+    /// Whether another dialog than `wanted` is open, which a key meant for the call must
+    /// not take away with what you wrote in it; says so.
+    fn busy_with_another(&mut self, wanted: ModalKind, cx: &mut Context<Self>) -> bool {
+        let busy = self.has_modal() && !self.modal_is(wanted);
+        if busy {
+            self.show_toast("Close what's open first, then try again.", None, cx);
+        }
+        busy
+    }
+
+    /// What people get from you besides your voice: your camera, screen and terminal, each
+    /// on or on its way.
+    fn sending(&self) -> [bool; 3] {
+        let camera = matches!(self.client.camera(), YourCamera::On | YourCamera::Starting);
+        let screen = self.client.screen_share().target().is_some();
+        [camera, screen, self.terminal_runs()]
+    }
+
+    /// Stop your camera, screen and terminal at once. You stay in the call, and heard or
+    /// muted as you were.
+    pub(crate) fn stop_everything(&mut self, cx: &mut Context<Self>) {
+        let [camera, screen, terminal] = self.sending();
+        if camera {
+            self.stop_camera(cx);
+        }
+        if screen {
+            self.stop_share(cx);
+        }
+        if terminal {
+            self.client.stop_terminal();
+        }
+        cx.notify();
+    }
+
     /// Leave the call you're in.
     pub(crate) fn leave_call(&mut self, cx: &mut Context<Self>) {
         self.last_call.leaving();
@@ -86,40 +199,85 @@ impl Shell {
         self.voice_job(async move { client.leave_voice().await }, cx)
     }
 
-    /// The mute and deafen buttons, with their shortcuts, for the dock and the voice bar
-    /// (`place` keeps their ids apart); one that's off takes `off_tint`, if there is one.
-    pub(crate) fn render_mic_and_ears(
+    /// What a press on your microphone is told while it can't unmute you in `call`.
+    fn why_still_muted(&self, call: ChannelId) -> SharedString {
+        let Some(held) = self.client.microphone_held_back() else {
+            return self.microphone_button().hint;
+        };
+        match crate::voice_host::held_back(held) {
+            Some((why, how_long)) => format!("{why}. {how_long}").into(),
+            None => (self.rules_before_speaking(call))
+                .unwrap_or_else(|| "Unmuting won't work for now.".into())
+                .into(),
+        }
+    }
+
+    /// What keeps you unheard in the call on this device besides your own mute and deafen.
+    pub(crate) fn unheard_because(&self) -> Option<Unheard> {
+        self.client.voice_here()?;
+        if let Some(held) = self.client.microphone_held_back() {
+            let why = match crate::voice_host::held_back(held) {
+                Some((why, how_long)) => format!("{why}. {how_long}"),
+                None => "You can't speak here yet.".to_owned(),
+            };
+            return Some(Unheard {
+                why,
+                mutes_you: true,
+            });
+        }
+        let why = no_microphone(self.client.call_state(), self.client.microphone_state())?;
+        Some(Unheard {
+            why: why.to_owned(),
+            mutes_you: false,
+        })
+    }
+
+    /// The mark on someone's tile: deafened or muted. On yours also when nobody hears you for
+    /// another reason, as on your microphone's button.
+    pub(crate) fn mark_in_call(&self, state: &VoiceStateDto) -> Option<Icon> {
+        let yours = state.user_id == self.client.user_id();
+        let unheard = || (yours && self.unheard_because().is_some()).then_some(Icon::Muted);
+        mute_mark(state).or_else(unheard)
+    }
+
+    fn microphone_button(&self) -> CallButton {
+        call_button::microphone(self.client.voice_choice(), self.unheard_because().as_ref())
+    }
+
+    fn headphones_button(&self) -> CallButton {
+        let choice = self.client.voice_choice();
+        let heard = !choice.self_mute && self.unheard_because().is_none();
+        call_button::headphones(choice.self_deaf, heard)
+    }
+
+    /// The mute button, for the call's bar and the voice bar (`place` keeps them apart).
+    pub(crate) fn render_microphone(
         &self,
         place: &'static str,
-        off_tint: Option<Hsla>,
         cx: &mut Context<Self>,
-    ) -> [Stateful<Div>; 2] {
-        let t = self.theme;
-        let tinted = |button: IconButton, off: bool| match off_tint.filter(|_| off) {
-            Some(color) => button.tint(color),
-            None => button,
-        };
-        let choice = self.client.voice_choice();
-        let (mic, mic_label) = mic_control(choice.self_mute);
-        let (ears, ears_label) = ears_control(choice.self_deaf);
-        [
-            tinted(
-                IconButton::new((place, 0usize), mic, mic_label),
-                choice.self_mute,
+    ) -> Stateful<Div> {
+        self.microphone_button()
+            .build(
+                (place, 0usize),
+                Some(crate::keys::MUTE.shown()),
+                &self.theme,
             )
-            .shortcut(crate::keys::MUTE.shown())
-            .toggled(choice.self_mute)
-            .build(&t)
-            .on_click(cx.listener(|this, _, _, cx| this.toggle_microphone(cx))),
-            tinted(
-                IconButton::new((place, 1usize), ears, ears_label),
-                choice.self_deaf,
+            .on_click(cx.listener(|this, _, _, cx| this.toggle_microphone(cx)))
+    }
+
+    /// The deafen button, likewise.
+    pub(crate) fn render_headphones(
+        &self,
+        place: &'static str,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        self.headphones_button()
+            .build(
+                (place, 1usize),
+                Some(crate::keys::DEAFEN.shown()),
+                &self.theme,
             )
-            .shortcut(crate::keys::DEAFEN.shown())
-            .toggled(choice.self_deaf)
-            .build(&t)
-            .on_click(cx.listener(|this, _, _, cx| this.toggle_deafen(cx))),
-        ]
+            .on_click(cx.listener(|this, _, _, cx| this.toggle_deafen(cx)))
     }
 
     /// Share your screen, or stop, where you can.
@@ -128,109 +286,292 @@ impl Shell {
         id: &'static str,
         cx: &mut Context<Self>,
     ) -> Option<Stateful<Div>> {
-        let (action, label) = share_button(
-            self.client.call_state() == CallState::Connected,
-            &self.client.screen_share(),
-            &self.client.share_support().picking,
-        )?;
-        let (glyph, on) = match action {
-            ShareAction::Stop => (Icon::StopSharing, true),
-            _ => (Icon::Share, false),
-        };
+        let action = share_action(&self.client)?;
+        let keys = Some(crate::keys::SHARE.shown());
+        let button = call_button::screen(&self.client.screen_share(), self.call_is_connected())
+            .build(id, keys, &self.theme);
         Some(
-            IconButton::new(id, glyph, label)
-                .toggled(on)
-                .build(&self.theme)
-                .on_click(
-                    cx.listener(move |this, _, window, cx| this.press_share(action, window, cx)),
-                ),
+            button.on_click(
+                cx.listener(move |this, _, window, cx| this.press_share(action, window, cx)),
+            ),
         )
     }
 
-    /// Under the stage. In the call: a dock of mute, deafen and share, fold, then
-    /// Leave. Not in it: Join (or Join here, when you're in it on another device), and
-    /// fold. Nobody there: no fold, since an empty room is always a strip.
+    /// Under the stage, or `place`d beside faces. In the call: its bar. Not in it: Join (or
+    /// Join here, when you're in it on another device), and fold. Nobody there (`empty`): no
+    /// fold, since an empty room is always a strip.
     pub(crate) fn render_call_controls(
         &self,
         mode: StageMode,
-        channel: ChannelId,
+        place: BarPlace,
         voice_room: bool,
         empty: bool,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        let Some(channel) = self.channel else {
+            return div().into_any_element();
+        };
+        let t = self.theme;
+        if mode == StageMode::Live {
+            // How much is in the bar goes by the room it gets.
+            let bar = cx.processor(move |this: &mut Self, room: Size<Pixels>, window, cx| {
+                this.render_call_bar(place, room.width, empty, window, cx)
+            });
+            let row = match place {
+                BarPlace::Under => div().w_full(),
+                BarPlace::Beside => div().flex_1().min_w(px(NARROWEST_BAR)),
+            };
+            return row
+                .relative()
+                .h(px(BAR_HEIGHT))
+                .child(container_query(bar).absolute().inset_0())
+                .into_any_element();
+        }
+        let mine = self.client.my_voice_channel();
+        let label = join_label(channel, mine, voice_room);
+        let may = self.client.may_use(channel, ChannelUse::Join);
+        let note = |says: &'static str| {
+            div()
+                .text_size(px(t.size.small))
+                .text_color(t.colors.muted)
+                .child(says)
+        };
+        // In it on another device: say so, so "Join here" makes sense.
+        let elsewhere =
+            (mine == Some(channel)).then(|| note("You're in this call on another device"));
+        let others = (!may).then(|| note(crate::room_row::ONLY_SOME_JOIN));
+        div()
+            .flex()
+            .items_center()
+            .gap(Theme::space(2))
+            .children(elsewhere)
+            .children(others)
+            .child(primary_button("stage-join", label, may, &t).when(may, |d| {
+                d.on_click(cx.listener(move |this, _, _, cx| this.join_voice(channel, cx)))
+            }))
+            .children((!empty).then(|| self.render_fold(channel, cx)))
+            .into_any_element()
+    }
+
+    /// Folds the stage to a strip of faces, or shows it again.
+    fn render_fold(&self, channel: ChannelId, cx: &mut Context<Self>) -> Stateful<Div> {
+        let folded = self.stage_folded == Some(channel);
+        let (glyph, label) = match folded {
+            true => (Icon::ShowCall, "Show the call"),
+            false => (Icon::FoldCall, "Fold the call away"),
+        };
+        IconButton::new("stage-fold", glyph, label)
+            .ring_outside()
+            .build(&self.theme)
+            .debug_selector(|| "stage-fold".into())
+            .on_click(cx.listener(|this, _, _, cx| this.fold_or_show_call(cx)))
+    }
+
+    /// Fold the open call away, or show it again.
+    pub(crate) fn fold_or_show_call(&mut self, cx: &mut Context<Self>) {
+        self.stage_folded = match self.stage_folded == self.channel {
+            true => None,
+            false => self.channel,
+        };
+        cx.notify();
+    }
+
+    /// The bar of the call you're in, in a row this `wide`: what runs on the left, the
+    /// buttons that are always there in the middle, then Leave, and fold at the far right.
+    /// The middle stays where it is as something starts and stops.
+    fn render_call_bar(
+        &mut self,
+        place: BarPlace,
+        wide: Pixels,
+        empty: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let t = self.theme;
         let c = t.colors;
-        let folded = self.stage_folded == Some(channel);
-        let (fold, fold_label) = match folded {
-            true => (Icon::Unfold, "Show the call"),
-            false => (Icon::Fold, "Fold the call away"),
+        let Some(channel) = self.channel else {
+            return div().into_any_element();
         };
-        let fold = IconButton::new("stage-fold", fold, fold_label)
-            .build(&t)
-            .on_click(cx.listener(move |this, _, _, cx| {
-                this.stage_folded = (!folded).then_some(channel);
-                cx.notify();
-            }));
-        let divider = || div().w(px(1.0)).h(px(18.0)).mx(px(2.0)).bg(c.line);
-        let row = div().flex().items_center().gap(Theme::space(2));
-        let row =
-            match mode {
-                StageMode::Live => {
-                    let share = self.render_share("stage-share", cx);
-                    let dock = div()
-                        .id("call-controls")
-                        .debug_selector(|| "call-controls".into())
-                        .role(Role::Toolbar)
-                        .aria_label("Call controls")
-                        .flex()
-                        .items_center()
-                        .gap(px(2.0))
-                        .p(px(3.0))
-                        .rounded(px(t.radius.md))
-                        .border_1()
-                        .border_color(c.line)
-                        .bg(c.panel)
-                        .children(self.render_mic_and_ears("stage-voice", None, cx))
-                        .children(share)
-                        .children(self.render_terminal_button(cx))
-                        .children(self.render_camera_button(cx))
-                        .when(!empty, |d| d.child(divider()).child(fold));
-                    row.child(dock).child(
-                        danger_button("stage-leave", "Leave", &t)
-                            .debug_selector(|| "stage-leave".into())
+        let room = Room::of(f32::from(wide));
+        let has = Has {
+            deafened: self.client.voice_choice().self_deaf,
+            camera: self.camera_action(camera_shown()).is_some(),
+            screen: share_action(&self.client).is_some(),
+            terminal: match self.terminal_runs() {
+                true => Terminal::Runs,
+                false if crate::terminal_start::in_bar(&self.client, cx) => Terminal::AtRest,
+                false => Terminal::NotHere,
+            },
+            several: self.sending().into_iter().filter(|on| *on).count() > 1,
+            devices: self.client.has_audio_devices(),
+            cameras: self.camera_offered(),
+            folds: !empty,
+        };
+        let layout = layout(has, room);
+        self.call_bar.menu.fits(&layout.buttons());
+        let keys = &mut self.call_bar.keys;
+        keys.shows(layout.buttons(), Button::More, window, cx);
+        let Gaps {
+            parts,
+            close,
+            frame,
+        } = gaps(room);
+        let running =
+            (layout.running.iter()).map(|b| self.render_bar_button(*b, room, &layout, cx));
+        let running: Vec<AnyElement> = running.collect();
+        let middle = (layout.middle.iter()).map(|b| self.render_bar_button(*b, room, &layout, cx));
+        let middle: Vec<AnyElement> = middle.collect();
+        let side = || div().flex().items_center();
+        let side = || match place {
+            BarPlace::Under => side().flex_1(),
+            BarPlace::Beside => side(),
+        };
+        let row = div()
+            .id("call-controls")
+            .debug_selector(|| "call-controls".into())
+            .role(Role::Toolbar)
+            .aria_label("Call controls")
+            .size_full()
+            .flex()
+            .items_center()
+            .justify_end()
+            .gap(px(parts))
+            .child(side().justify_end().gap(px(close)).children(running))
+            .child(
+                div()
+                    .debug_selector(|| "call-dock".into())
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .gap(px(close))
+                    .p(px(frame))
+                    .rounded(px(t.radius.md))
+                    .border_1()
+                    .border_color(c.line)
+                    .bg(c.panel)
+                    .children(middle),
+            )
+            .child(
+                side()
+                    .gap(px(parts))
+                    .child(
+                        leave_button(room, &t)
                             .on_click(cx.listener(|this, _, _, cx| this.leave_call(cx))),
                     )
-                }
-                StageMode::Preview => {
-                    let mine = self.client.my_voice_channel();
-                    let label = join_label(channel, mine, voice_room);
-                    // In it on another device: say so, so "Join here" makes sense.
-                    let elsewhere = (mine == Some(channel)).then(|| {
-                        div()
-                            .text_size(px(t.size.small))
-                            .text_color(c.muted)
-                            .child("You're in this call on another device")
-                    });
-                    row.children(elsewhere)
-                        .child(primary_button("stage-join", label, true, &t).on_click(
-                            cx.listener(move |this, _, _, cx| this.join_voice(channel, cx)),
-                        ))
-                        .when(!empty, |d| d.child(fold))
-                }
-            };
-        row.into_any_element()
+                    .children(layout.fold.then(|| self.render_fold(channel, cx).ml_auto())),
+            );
+        Toolbar::row(row, |this: &mut Self| &mut this.call_bar.keys, cx).into_any_element()
     }
+
+    fn render_bar_button(
+        &self,
+        button: Button,
+        room: Room,
+        layout: &Layout,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let keys = &self.call_bar.keys;
+        let drawn = match button {
+            Button::Terminal => {
+                let words = (room == Room::Words).then_some("Terminal");
+                Some(self.render_terminal_button(words, cx))
+            }
+            Button::Microphone => Some(self.render_microphone("stage-voice", cx)),
+            Button::Headphones => Some(self.render_headphones("stage-voice", cx)),
+            Button::Camera => self.camera_button_in("stage-camera", cx),
+            Button::Screen => self.render_share("stage-share", cx),
+            Button::More => return self.render_bar_more(&layout.more, cx),
+        };
+        let Some(el) = drawn else {
+            return div().into_any_element();
+        };
+        let el = keys.button(button, el);
+        match self.has_choices(button) {
+            true => self.with_choices(button, el, cx),
+            false => el.into_any_element(),
+        }
+    }
+
+    /// More, which opens what waits in it.
+    fn render_bar_more(&self, waiting: &[Waiting], cx: &mut Context<Self>) -> AnyElement {
+        let button = IconButton::new("stage-more", Icon::More, "More")
+            .look(Look::open(
+                self.call_bar.menu.open_for() == Some(Button::More),
+            ))
+            .ring_outside()
+            .build(&self.theme)
+            .debug_selector(|| "stage-more".into())
+            .on_click(cx.listener(|this, click, window, cx| {
+                this.press_more(click, window, cx);
+            }));
+        div()
+            .relative()
+            .flex_none()
+            .child(self.call_bar.keys.button(Button::More, button))
+            .children(self.render_call_menu(Button::More, waiting, cx))
+            .into_any_element()
+    }
+
+    /// Before each draw: a closed menu gives the keys back, and so does one whose bar has
+    /// gone from the screen.
+    pub(crate) fn settle_call_bar(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let shown = self.call_in_view();
+        self.call_bar.menu.settle(shown, window, cx);
+    }
+}
+
+/// The room in the bar, in pixels: between its parts, between the buttons in one, and from
+/// the frame to those.
+struct Gaps {
+    parts: f32,
+    close: f32,
+    frame: f32,
+}
+
+/// Never less than the keyboard's ring takes, which would lie over the next button.
+fn gaps(room: Room) -> Gaps {
+    let (parts, close, frame) = match room {
+        Room::Words => (12.0, 6.0, 4.0),
+        Room::Icons => (8.0, 6.0, 4.0),
+        Room::Narrow => (4.0, 4.0, 2.0),
+    };
+    Gaps {
+        parts,
+        close,
+        frame,
+    }
+}
+
+/// Leave, as high as the bar beside it. The only strong red in it.
+fn leave_button(room: Room, t: &Theme) -> Stateful<Div> {
+    let c = t.colors;
+    let narrow = room == Room::Narrow;
+    div()
+        .id("stage-leave")
+        .debug_selector(|| "stage-leave".into())
+        .role(Role::Button)
+        .aria_label("Leave")
+        .map(reachable)
+        .flex_none()
+        .h(px(BAR_HEIGHT))
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded(px(t.radius.md))
+        .bg(c.danger_strong)
+        .text_size(px(t.size.small))
+        .font_weight(FontWeight::SEMIBOLD)
+        .text_color(c.on_strong)
+        .cursor_pointer()
+        .hover(|s| s.opacity(0.9))
+        .focus_visible(|s| s.shadow(ring_around(&c)))
+        .map(|d| match narrow {
+            true => (d.w(px(BAR_HEIGHT)))
+                .tooltip(Tooltip::builder("Leave", *t))
+                .child(icon(Icon::LeaveVoice, t.layout.icon, c.on_strong)),
+            false => d.px(px(13.0)).child("Leave"),
+        })
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn the_controls_keep_their_words_and_change_their_icon() {
-        assert_eq!(mic_control(false), (Icon::Mic, "Mute"));
-        assert_eq!(mic_control(true), (Icon::Muted, "Mute"));
-        assert_eq!(ears_control(false), (Icon::Listening, "Deafen"));
-        assert_eq!(ears_control(true), (Icon::Deafen, "Deafen"));
-    }
-}
+pub(crate) mod shell_tests;

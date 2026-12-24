@@ -6,6 +6,8 @@
 //!   Shift+Enter inserts a line break, Up/Down move between rows, pasted line breaks
 //!   are kept, and the input grows up to a row limit and then scrolls: to the cursor as it
 //!   moves, and with the wheel;
+//! - a one-line text wider than its field scrolls sideways to the cursor, and shows its
+//!   beginning while the field doesn't have the keys;
 //! - Enter emits [`Submit`], Escape emits [`Cancel`], edits emit [`Changed`], moving the
 //!   caret or selection without editing emits [`CaretMoved`];
 //! - while a list is open over it ([`TextInput::set_list_open`]), ↑ ↓ Home End and Enter
@@ -32,12 +34,15 @@ use gpui::{
     App, AvailableSpace, Bounds, ClipboardEntry, ClipboardItem, ContentMask, Context, CursorStyle,
     ElementId, ElementInputHandler, Entity, EntityInputHandler, EventEmitter, FocusHandle,
     Focusable, GlobalElementId, Hsla, Image, LayoutId, MouseButton, MouseDownEvent, MouseMoveEvent,
-    MouseUpEvent, PaintQuad, Pixels, Point, SharedString, Size, Style, TextRun, UTF16Selection,
-    Window, actions, div, fill, point, prelude::*, px, relative, size,
+    MouseUpEvent, PaintQuad, Pixels, Point, SharedString, Size, Style, Task, TextRun,
+    UTF16Selection, Window, actions, div, fill, point, prelude::*, px, relative, size,
 };
 use unicode_segmentation::*;
 
 mod a11y;
+mod dragging;
+#[cfg(test)]
+mod one_line_tests;
 mod scrolling;
 
 use crate::text_layout::{
@@ -48,6 +53,7 @@ use yapp_client_core::composer::ListKey;
 use yapp_client_core::format::{self, Format};
 
 use crate::rich_text::{RichColors, styled_runs, underlined};
+use crate::ui::in_view::has_keys_at;
 
 actions!(
     text_input,
@@ -162,11 +168,14 @@ pub struct TextInput {
     last_layout: Option<Layout>,
     last_bounds: Option<Bounds<Pixels>>,
     is_selecting: bool,
+    /// A drag held past an edge (see `dragging.rs`).
+    dragging_on: Option<Task<()>>,
     multiline: bool,
     /// Password input: shown as bullets, never copied to the clipboard.
     masked: bool,
     max_rows: usize,
-    scroll_y: Pixels,
+    /// How far the text is scrolled: up with several rows, sideways with one.
+    scroll: Point<Pixels>,
     /// `None` to bring the caret into view at the next frame (see `scrolling.rs`).
     revealed: Option<scrolling::Revealed>,
     /// Pasting images or files emits [`PastedFiles`] instead of inserting text.
@@ -356,7 +365,7 @@ impl TextInput {
     }
 
     fn on_mouse_up(&mut self, _: &MouseUpEvent, _window: &mut Window, _: &mut Context<Self>) {
-        self.is_selecting = false;
+        self.drag_ends();
     }
 
     fn on_mouse_move(
@@ -365,7 +374,8 @@ impl TextInput {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.is_selecting {
+        // With one row it's heard in the whole window (`dragging.rs`).
+        if self.is_selecting && self.multiline {
             self.select_to(self.index_for_mouse_position(event.position), window, cx);
         }
     }
@@ -438,11 +448,16 @@ impl TextInput {
         else {
             return 0;
         };
-        if position.y < bounds.top() && self.scroll_y <= px(0.) {
+        if !self.multiline {
+            // Above it or under it is the same row.
+            let position = point(position.x, bounds.center().y);
+            return self.real(layout.index_for(self.to_content(position, bounds)));
+        }
+        if position.y < bounds.top() && self.scroll.y <= px(0.) {
             return 0;
         }
         if position.y > bounds.bottom()
-            && bounds.top() + layout.height - self.scroll_y <= bounds.bottom()
+            && bounds.top() + layout.height - self.scroll.y <= bounds.bottom()
         {
             return self.content.len();
         }
@@ -451,7 +466,7 @@ impl TextInput {
 
     /// Window coordinates to content coordinates (scrolling applied).
     fn to_content(&self, p: Point<Pixels>, bounds: &Bounds<Pixels>) -> Point<Pixels> {
-        point(p.x - bounds.left(), p.y - bounds.top() + self.scroll_y)
+        p - bounds.origin + self.scroll
     }
 
     fn select_to(&mut self, offset: usize, window: &Window, cx: &mut Context<Self>) {
@@ -530,8 +545,8 @@ impl TextInput {
         self.marked_range = None;
         self.last_layout = None;
         self.last_bounds = None;
-        self.is_selecting = false;
-        self.scroll_y = px(0.);
+        self.drag_ends();
+        self.scroll = Point::default();
         self.revealed = None;
         window.notify_text_input_changed(&self.focus_handle);
         cx.notify();
@@ -556,10 +571,11 @@ impl TextInput {
             last_layout: None,
             last_bounds: None,
             is_selecting: false,
+            dragging_on: None,
             multiline: false,
             masked: false,
             max_rows: 1,
-            scroll_y: px(0.),
+            scroll: Point::default(),
             revealed: None,
             accepts_files: false,
             label: None,
@@ -699,8 +715,13 @@ impl TextInput {
         }
         let (layout, bounds) = (self.last_layout.as_ref()?, self.last_bounds?);
         let at = layout.position_for(self.shown(self.selected_range.start));
-        let y = (at.y - self.scroll_y).min(bounds.size.height).max(px(0.));
-        Some(point(bounds.left() + at.x, bounds.top() + y))
+        Some(bounds.origin + in_view(at - self.scroll, bounds.size))
+    }
+
+    /// Where its text is on screen, as of the last frame.
+    #[cfg(test)]
+    pub(crate) fn drawn_at(&self) -> Option<Bounds<Pixels>> {
+        self.last_bounds
     }
 
     /// Toggle `format` on the selection: wrap it in markers, or take them off; what
@@ -1008,7 +1029,7 @@ impl EntityInputHandler for TextInput {
         if range.end > self.content.len() {
             return None;
         }
-        let origin = point(bounds.left(), bounds.top() - self.scroll_y);
+        let origin = bounds.origin - self.scroll;
         let start = layout.position_for(self.shown(range.start));
         let end = layout.position_for(self.shown(range.end));
         // A range spanning rows is reported as its first row: enough for the IME's
@@ -1018,9 +1039,18 @@ impl EntityInputHandler for TextInput {
         } else {
             bounds.size.width
         };
-        Some(Bounds::from_corners(
+        let (from, to) = (
             origin + start,
             origin + point(end_x, start.y + layout.line_height),
+        );
+        if self.multiline {
+            return Some(Bounds::from_corners(from, to));
+        }
+        // What's scrolled out of sight is at the edge, not over what's beside the field.
+        let seen = |x: Pixels| x.clamp(bounds.left(), bounds.right());
+        Some(Bounds::from_corners(
+            point(seen(from.x), from.y),
+            point(seen(to.x), to.y),
         ))
     }
 
@@ -1062,6 +1092,17 @@ struct PrepaintState {
     blocks: Vec<PaintQuad>,
     /// The ghost after the text, shaped, and where it starts in content coordinates.
     ghost: Option<(gpui::ShapedLine, Point<Pixels>)>,
+}
+
+/// How wide the caret is.
+const CARET: f32 = 2.0;
+
+/// `at`, or the nearest place to it in a field this `size`.
+fn in_view(at: Point<Pixels>, size: Size<Pixels>) -> Point<Pixels> {
+    point(
+        at.x.min(size.width).max(px(0.)),
+        at.y.min(size.height).max(px(0.)),
+    )
 }
 
 /// The room between the end of the text and its ghost.
@@ -1165,6 +1206,7 @@ impl Element for TextElement {
             (input.marked_range.as_ref()).map(|r| input.shown(r.start)..input.shown(r.end));
         let multiline = input.multiline;
         let (text, color) = display(input);
+        let shown_len = input.shown(input.content.len());
         let runs = text_runs(
             input,
             &text,
@@ -1196,22 +1238,34 @@ impl Element for TextElement {
         };
 
         let cursor_pos = layout.position_for(cursor);
+        let caret = Bounds::new(cursor_pos, size(px(CARET), line_height));
+        let end = layout.position_for(shown_len).x.max(cursor_pos.x) + px(CARET);
+        let content = size(end, content_height);
+        let has_keys = input.focus_handle.is_focused(window);
         let now = scrolling::Revealed {
             caret: cursor,
             text: input.content.clone(),
             size: bounds.size,
         };
+        let moved = has_keys && input.revealed.as_ref() != Some(&now);
         let scroll = self.input.update(cx, |input, _| {
-            input.scroll_to_show(now, cursor_pos.y, line_height, content_height)
+            input.scroll_to_show(now, caret, content, has_keys)
         });
-        let origin = point(bounds.left(), bounds.top() - scroll);
+        let origin = bounds.origin - scroll;
+        // What it's in may have to scroll as well.
+        if has_keys {
+            has_keys_at(caret + origin, window, cx);
+        }
+        if moved {
+            window.request_autoscroll(caret + origin);
+        }
 
         let blocks = (block_rows.into_iter())
             .map(|(rows, fill)| block_quad(&layout, rows, origin, bounds.size.width, fill))
             .collect();
         let (selections, cursor) = if selected_range.is_empty() {
             let quad = fill(
-                Bounds::new(origin + cursor_pos, size(px(2.), line_height)),
+                Bounds::new(origin + caret.origin, caret.size),
                 colors.cursor,
             );
             (Vec::new(), Some(quad))
@@ -1247,7 +1301,10 @@ impl Element for TextElement {
     ) {
         let input = self.input.read(cx);
         let focus_handle = input.focus_handle.clone();
-        let scroll = input.scroll_y;
+        let origin = bounds.origin - input.scroll;
+        if !input.multiline {
+            dragging::follow(self.input.clone(), window);
+        }
         window.handle_input(
             &focus_handle,
             ElementInputHandler::new(bounds, self.input.clone()),
@@ -1263,14 +1320,20 @@ impl Element for TextElement {
                 window.paint_quad(quad);
             }
             for laid in &lines {
-                let origin = point(bounds.left(), bounds.top() + laid.y - scroll);
+                let origin = origin + point(px(0.), laid.y);
                 let _ =
                     laid.line
                         .paint(origin, line_height, gpui::TextAlign::Left, None, window, cx);
             }
             if let Some((ghost, at)) = prepaint.ghost.take() {
-                let origin = point(bounds.left() + at.x, bounds.top() + at.y - scroll);
-                let _ = ghost.paint(origin, line_height, gpui::TextAlign::Left, None, window, cx);
+                let _ = ghost.paint(
+                    origin + at,
+                    line_height,
+                    gpui::TextAlign::Left,
+                    None,
+                    window,
+                    cx,
+                );
             }
             if focus_handle.is_focused(window)
                 && let Some(cursor) = prepaint.cursor.take()
@@ -1446,7 +1509,7 @@ mod tests {
         assert_eq!(field.size.height, px(23.));
     }
 
-    fn colors() -> InputColors {
+    pub(super) fn colors() -> InputColors {
         InputColors {
             text: gpui::black(),
             placeholder: gpui::black(),

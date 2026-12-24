@@ -1,5 +1,5 @@
 //! Escape, wherever focus is: it closes what's open, the topmost first, one thing per
-//! press (someone being dragged, a question, a panel, the image viewer, the actions palette, what you write on your card, a profile card, a menu (Send ▾, +, Aa), an enlarged share, an edit, quick reactions,
+//! press (someone being dragged, a question, a panel, the image viewer, the actions palette, what you write on your card, a profile card, a menu (Send ▾, +, Aa), a request being read, an enlarged share, an edit, quick reactions,
 //! a recording, suggestions, a command's form, a command being written, a GIF in the draft, a reply, a thread, a text selection, a highlight, a role being tried out). Text
 //! boxes see Escape first; the composer and the edit box hand it here, so it works the same
 //! from them.
@@ -29,6 +29,8 @@ pub(crate) enum Layer {
     /// The composer's Aa menu.
     FormatMenu,
     CallDetails,
+    /// A request being read: back to the list, or to Activity.
+    Request,
     /// A share or a camera filling the main area, the messages out of sight.
     EnlargedShare,
     Edit,
@@ -57,7 +59,7 @@ pub(crate) enum Layer {
 }
 
 impl Layer {
-    const TOP_FIRST: [Layer; 26] = [
+    const TOP_FIRST: [Layer; 27] = [
         Layer::Carried,
         Layer::Confirm,
         Layer::Panel,
@@ -68,6 +70,7 @@ impl Layer {
         Layer::AddMenu,
         Layer::FormatMenu,
         Layer::CallDetails,
+        Layer::Request,
         Layer::EnlargedShare,
         Layer::Edit,
         Layer::QuickReactions,
@@ -85,6 +88,14 @@ impl Layer {
         Layer::CatchUp,
         Layer::TryingOut,
     ];
+
+    /// Whether it's over the page or the messages: going back closes it first.
+    pub(crate) fn is_over_the_page(self) -> bool {
+        Layer::TOP_FIRST
+            .iter()
+            .take_while(|l| **l != Layer::Request)
+            .any(|l| *l == self)
+    }
 
     /// Whether it's something the composer holds (what's being written, or about to
     /// be), which Escape from elsewhere mustn't throw away.
@@ -114,9 +125,12 @@ pub(crate) fn topmost_outside_composer(open: impl Fn(Layer) -> bool) -> Option<L
 }
 
 impl Shell {
-    /// Whether a dialog, a question or the image viewer covers the whole window.
+    /// Whether a dialog, a question, an invite or the image viewer covers the whole window.
     pub(crate) fn window_covered(&self) -> bool {
-        self.has_modal() || self.confirming.is_some() || self.image_viewer.is_some()
+        self.has_modal()
+            || self.confirming.is_some()
+            || self.image_viewer.is_some()
+            || self.invite_over()
     }
 
     /// Whether the open channel's messages are out of sight: behind any of those, under a
@@ -171,9 +185,9 @@ impl Shell {
     }
 
     /// Close `layer`.
-    fn close(&mut self, layer: Layer, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn close(&mut self, layer: Layer, window: &mut Window, cx: &mut Context<Self>) {
         match layer {
-            Layer::Panel => self.close_modal(window, cx),
+            Layer::Panel => self.leave_modal(window, cx),
             Layer::ImageViewer => self.close_image_viewer(window, cx),
             Layer::Actions => self.close_actions(window, cx),
             Layer::Carried => self.put_back(window, cx),
@@ -182,6 +196,7 @@ impl Shell {
             Layer::AddMenu => self.close_add_menu(window, cx),
             Layer::FormatMenu => self.close_format_menu(window, cx),
             Layer::CallDetails => self.call_details.close(),
+            Layer::Request => self.leave_page(window, cx),
             Layer::EnlargedShare | Layer::EnlargedBesideChat => self.close_large(cx),
             Layer::Edit => self.cancel_edit(window, cx),
             Layer::QuickReactions => self.close_quick_reactions(window, cx),

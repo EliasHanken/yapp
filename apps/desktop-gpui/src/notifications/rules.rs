@@ -13,7 +13,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::time::{Duration, Instant};
 
 use yapp_client_core::NotificationPrefs;
-use yapp_domain::{ChannelId, MessageId, UserId};
+use yapp_domain::{ChannelId, MessageId, Tone, UserId};
 
 use super::text::{self, Content, Where};
 
@@ -29,6 +29,11 @@ pub enum Tag {
     Call(RingId),
     /// A reminder of yours that came due: its message, and where.
     Reminder {
+        channel: ChannelId,
+        message: MessageId,
+    },
+    /// A reminder of an event you answered: the message it's on, and where.
+    Event {
         channel: ChannelId,
         message: MessageId,
     },
@@ -52,6 +57,7 @@ impl Tag {
             Tag::Message(ch) => format!("message:{ch}"),
             Tag::Call(c) => format!("call:{}:{}", c.channel, c.since_ms),
             Tag::Reminder { channel, message } => format!("reminder:{channel}:{message}"),
+            Tag::Event { channel, message } => format!("event:{channel}:{message}"),
             Tag::Moved(ch) => format!("moved:{ch}"),
             Tag::Disconnected(ch) => format!("disconnected:{ch}"),
         }
@@ -70,11 +76,12 @@ impl Tag {
                     since_ms: since.parse().ok()?,
                 }))
             }
-            "reminder" => {
+            "reminder" | "event" => {
                 let (channel, message) = rest.split_once(':')?;
-                Some(Tag::Reminder {
-                    channel: channel.parse().ok()?,
-                    message: message.parse().ok()?,
+                let (channel, message) = (channel.parse().ok()?, message.parse().ok()?);
+                Some(match kind {
+                    "event" => Tag::Event { channel, message },
+                    _ => Tag::Reminder { channel, message },
                 })
             }
             _ => None,
@@ -88,6 +95,8 @@ pub struct Notice {
     pub tag: Tag,
     pub title: String,
     pub body: String,
+    /// The word that joins the voice channel people gather in for an event, if it offers it.
+    pub joins: Option<&'static str>,
 }
 
 /// What to do with the system's notifications.
@@ -166,6 +175,21 @@ pub struct DueReminder {
     pub content: Content,
 }
 
+/// An event you answered that starts soon.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DueEvent {
+    pub channel: ChannelId,
+    pub message: MessageId,
+    pub name: String,
+    pub at: Where,
+    /// When it is, on your clock.
+    pub when: String,
+    /// It's on already: you answered late, or this device was off.
+    pub started: bool,
+    /// What joins its voice channel, if there's a way in now.
+    pub joins: Option<&'static str>,
+}
+
 /// What a click on a notification asks for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Click {
@@ -180,6 +204,17 @@ pub enum Click {
         channel: ChannelId,
         message: MessageId,
     },
+    /// Go to the message that shows an event.
+    Event {
+        channel: ChannelId,
+        message: MessageId,
+    },
+    /// Join the event's voice channel, with a button that said `said`.
+    JoinEvent {
+        channel: ChannelId,
+        message: MessageId,
+        said: &'static str,
+    },
 }
 
 impl Click {
@@ -192,6 +227,18 @@ impl Click {
 /// The action ids of a call notification's buttons.
 pub const ANSWER: &str = "answer";
 pub const DECLINE: &str = "decline";
+/// And of an event's, by what they say (`room_row::join_word`): a press may come much later,
+/// when joining would do something else.
+const JOINS: [(&str, &str); 3] = [
+    ("join", "Join"),
+    ("join-here", "Join here"),
+    ("switch", "Switch"),
+];
+
+/// The button that joins an event's voice channel and says `word`: its id, and that.
+pub fn join_button(word: &str) -> Option<(&'static str, &'static str)> {
+    JOINS.into_iter().find(|(_, says)| *says == word)
+}
 
 /// `click` as it stands with the calls ringing you now: one for a call that has stopped
 /// ringing (an old notification left behind) at most opens its conversation, so it can
@@ -199,7 +246,9 @@ pub const DECLINE: &str = "decline";
 pub fn still_current(click: Click, ringing: &[RingId]) -> Option<Click> {
     let ringing_now = |id: RingId| ringing.contains(&id);
     match click {
-        Click::Open(_) | Click::Reminder { .. } => Some(click),
+        Click::Open(_) | Click::Reminder { .. } | Click::Event { .. } | Click::JoinEvent { .. } => {
+            Some(click)
+        }
         Click::ShowCall(id) | Click::Answer(id) if !ringing_now(id) => {
             Some(Click::Open(id.channel))
         }
@@ -230,8 +279,31 @@ fn of_your_seat(tag: Tag, line: String, body: &str, focused: bool) -> Option<Pos
             tag,
             title: line,
             body: body.into(),
+            joins: None,
         })
     })
+}
+
+/// On a Mac asking for attention bounces the Dock icon: too much for every message, so
+/// it's for calls only.
+pub const DOCK: bool = cfg!(target_os = "macos");
+
+/// Whether the app's button in the taskbar (or its icon in the `dock`) asks for you along
+/// with `posts`: for a call, and for a message to you or a mention, while YAPP isn't in
+/// front. What notifies nobody (Do Not Disturb, a muted conversation) isn't among them, and
+/// where it's Focus, a notification is enough.
+pub fn asks_for_attention(posts: &[Post], focused: bool, tone: Tone, dock: bool) -> bool {
+    let asks = |post: &Post| match post {
+        Post::Show(notice) => match notice.tag {
+            Tag::Call(_) => true,
+            Tag::Message(_) => !dock,
+            Tag::Reminder { .. } | Tag::Event { .. } | Tag::Moved(_) | Tag::Disconnected(_) => {
+                false
+            }
+        },
+        Post::Dismiss(_) => false,
+    };
+    !focused && tone != Tone::Focus && posts.iter().any(asks)
 }
 
 /// What clicking the notification tagged `tag` (or its button `action`) asks for.
@@ -242,6 +314,15 @@ pub fn clicked(tag: &str, action: Option<&str>) -> Option<Click> {
         (Tag::Call(c), Some(ANSWER)) => Some(Click::Answer(c)),
         (Tag::Call(c), Some(DECLINE)) => Some(Click::Decline(c)),
         (Tag::Reminder { channel, message }, None) => Some(Click::Reminder { channel, message }),
+        (Tag::Event { channel, message }, None) => Some(Click::Event { channel, message }),
+        (Tag::Event { channel, message }, Some(button)) => {
+            let (_, said) = JOINS.into_iter().find(|(id, _)| *id == button)?;
+            Some(Click::JoinEvent {
+                channel,
+                message,
+                said,
+            })
+        }
         _ => None,
     }
 }
@@ -266,6 +347,8 @@ pub struct Notices {
     rings_shown: HashSet<RingId>,
     /// Reminders whose notification may still be up, and where each is.
     reminders_shown: HashMap<MessageId, ChannelId>,
+    /// The same for events.
+    events_shown: HashMap<MessageId, ChannelId>,
 }
 
 impl Notices {
@@ -329,6 +412,7 @@ impl Notices {
             tag: Tag::Message(place.channel),
             title: text::title(&a.sender, &place.at),
             body: text::body(&a.content, a.mentions_you, s.prefs.previews),
+            joins: None,
         })]
     }
 
@@ -351,6 +435,7 @@ impl Notices {
                 tag: Tag::Call(ring.id),
                 title,
                 body,
+                joins: None,
             }));
         }
         self.ringing = ringing;
@@ -384,6 +469,33 @@ impl Notices {
                 },
                 title,
                 body,
+                joins: None,
+            }));
+        }
+        posts
+    }
+
+    /// Events you answered that start soon (`due`, each told once) and those whose reminder
+    /// is over anywhere (`cleared`), by the rules of [`Self::reminders`].
+    pub fn events(&mut self, due: &[DueEvent], cleared: &[MessageId], s: &Situation) -> Vec<Post> {
+        let mut posts: Vec<Post> = (cleared.iter())
+            .filter_map(|m| Some((*m, self.events_shown.remove(m)?)))
+            .map(|(message, channel)| Post::Dismiss(Tag::Event { channel, message }))
+            .collect();
+        if s.dnd || !s.prefs.on {
+            return posts;
+        }
+        for e in due {
+            let (title, body) = text::event(&e.name, e.started, &e.at, &e.when, s.prefs.previews);
+            self.events_shown.insert(e.message, e.channel);
+            posts.push(Post::Show(Notice {
+                tag: Tag::Event {
+                    channel: e.channel,
+                    message: e.message,
+                },
+                title,
+                body,
+                joins: e.joins,
             }));
         }
         posts
@@ -412,6 +524,44 @@ fn deserves(place: &Place, a: &Arrival, me: UserId) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn calls_and_messages_to_you_ask_for_attention_but_only_calls_in_the_dock() {
+        let show = |tag| {
+            vec![Post::Show(Notice {
+                tag,
+                title: "Bob".into(),
+                body: "hi".into(),
+                joins: None,
+            })]
+        };
+        let ring = RingId {
+            channel: ChannelId::new(),
+            since_ms: 1,
+        };
+        let (call, message) = (show(Tag::Call(ring)), show(Tag::Message(ring.channel)));
+        let asks = |posts: &[Post], dock| asks_for_attention(posts, false, Tone::Mixed, dock);
+        assert!(asks(&call, false) && asks(&call, true));
+        assert!(asks(&message, false));
+        assert!(
+            !asks(&message, true),
+            "a bounce for every message is too much"
+        );
+        for posts in [&call, &message] {
+            assert!(
+                !asks_for_attention(posts, true, Tone::Mixed, false),
+                "in front"
+            );
+            assert!(
+                !asks_for_attention(posts, false, Tone::Focus, false),
+                "in Focus"
+            );
+        }
+        // A call that stopped, a move, and nothing at all.
+        assert!(!asks(&[Post::Dismiss(Tag::Call(ring))], false));
+        assert!(!asks(&show(Tag::Moved(ring.channel)), false));
+        assert!(!asks(&[], false));
+    }
 
     #[test]
     fn being_moved_is_notified_unless_yapp_is_in_front() {
@@ -553,6 +703,7 @@ mod tests {
                 tag: Tag::Message(channel(7)),
                 title: "Bob".into(),
                 body: "lunch?".into(),
+                joins: None,
             })]
         );
     }
@@ -733,6 +884,7 @@ mod tests {
                 tag: Tag::Message(channel(7)),
                 title: "Bob".into(),
                 body: "d".into(),
+                joins: None,
             })],
             "same tag: it replaces the first"
         );
@@ -888,6 +1040,7 @@ mod tests {
                 tag: Tag::Call(call(7, 1000)),
                 title: "Bob is calling you".into(),
                 body: "Voice call".into(),
+                joins: None,
             })]
         );
         assert_eq!(n.rings(&[ring(7)], &s), vec![], "still the same ring");
@@ -1112,5 +1265,113 @@ mod tests {
             }
         );
         assert_eq!(still_current(click, &[]), Some(click));
+    }
+
+    fn starting(n: u128) -> DueEvent {
+        DueEvent {
+            channel: channel(50),
+            message: MessageId::from_uuid(id(n)),
+            name: "Board games".into(),
+            at: general().at,
+            when: "Fri 8 January, 20:00–23:00".into(),
+            started: false,
+            joins: None,
+        }
+    }
+
+    #[test]
+    fn an_event_you_answered_is_told_like_a_reminder() {
+        let (mut n, _) = online();
+        let posts = n.events(&[starting(1)], &[], &away());
+        assert_eq!(
+            shown(&posts),
+            [(
+                "Coming up: Board games".to_owned(),
+                "Fri 8 January, 20:00–23:00, in #general (Acme)".to_owned()
+            )]
+        );
+        let gone = MessageId::from_uuid(id(1));
+        let tag = Tag::Event {
+            channel: channel(50),
+            message: gone,
+        };
+        assert_eq!(n.events(&[], &[gone], &away()), [Post::Dismiss(tag)]);
+        let dnd = Situation {
+            dnd: true,
+            ..away()
+        };
+        assert!(n.events(&[starting(2)], &[], &dnd).is_empty());
+        let mut off = away();
+        off.prefs.on = false;
+        assert!(n.events(&[starting(3)], &[], &off).is_empty());
+    }
+
+    #[test]
+    fn an_event_without_previews_isnt_named() {
+        let (mut n, _) = online();
+        let mut quiet = away();
+        quiet.prefs.previews = false;
+        let posts = n.events(&[starting(1)], &[], &quiet);
+        let (title, body) = &shown(&posts)[0];
+        assert!(
+            !title.contains("Board") && !body.contains("general"),
+            "{title} {body}"
+        );
+    }
+
+    #[test]
+    fn one_whose_maker_you_blocked_is_told_without_its_name_and_taken_away_again() {
+        let (mut n, _) = online();
+        let nameless = DueEvent {
+            name: String::new(),
+            ..starting(1)
+        };
+        assert_eq!(
+            shown(&n.events(&[nameless], &[], &away())),
+            [(
+                "An event starts soon".to_owned(),
+                "Fri 8 January, 20:00–23:00, in #general (Acme)".to_owned()
+            )]
+        );
+        let gone = MessageId::from_uuid(id(1));
+        assert_eq!(n.events(&[], &[gone], &away()).len(), 1);
+    }
+
+    #[test]
+    fn one_told_of_after_its_start_is_on_now() {
+        let (mut n, _) = online();
+        let mut title = |name: &str| {
+            let late = DueEvent {
+                name: name.into(),
+                started: true,
+                ..starting(1)
+            };
+            shown(&n.events(&[late], &[], &away()))[0].0.clone()
+        };
+        assert_eq!(title("Board games"), "On now: Board games");
+        assert_eq!(title(""), "An event is on now");
+    }
+
+    #[test]
+    fn an_events_notification_opens_it() {
+        let (channel, message) = (channel(50), MessageId::from_uuid(id(7)));
+        let tag = Tag::Event { channel, message };
+        assert_eq!(Tag::parse(&tag.encode()), Some(tag));
+        let click = clicked(&tag.encode(), None).unwrap();
+        assert_eq!(click, Click::Event { channel, message });
+        assert_eq!(still_current(click, &[]), Some(click));
+        for word in ["Join", "Join here", "Switch"] {
+            let (id, said) = join_button(word).unwrap();
+            let click = clicked(&tag.encode(), Some(id)).unwrap();
+            let join = Click::JoinEvent {
+                channel,
+                message,
+                said,
+            };
+            assert_eq!((click, said), (join, word));
+            assert_eq!(still_current(click, &[]), Some(click));
+            assert!(click.brings_back());
+        }
+        assert_eq!(clicked(&tag.encode(), Some("else")), None);
     }
 }

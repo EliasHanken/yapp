@@ -12,7 +12,7 @@ use std::time::Duration;
 use reqwest::{Method, Response, StatusCode};
 use serde_json::{Value, json};
 use sqlx::PgPool;
-use support::{Ctx, Ws, error_code, next_matching};
+use support::{Ctx, Ws, comes_true, error_code, next_matching};
 use yapp_domain::{ChannelId, ChannelKind, ChannelMedium, MessageId, UserId, WorkspaceId};
 use yapp_protocol::gateway::ServerFrame;
 use yapp_protocol::http::{
@@ -136,14 +136,9 @@ impl Ctx {
 
     /// Wait until the stored file `key` is deleted.
     async fn file_gone(&self, key: &str) {
-        for _ in 0..80 {
-            let open = self.srv.state().objects.open(key).await.unwrap();
-            if open.is_none() {
-                return;
-            }
-            tokio::time::sleep(Duration::from_millis(50)).await;
-        }
-        panic!("the file is still there");
+        let objects = &self.srv.state().objects;
+        let gone = comes_true(async || objects.open(key).await.unwrap().is_none()).await;
+        assert!(gone, "the file is still there");
     }
 
     async fn audit_of(&self, token: &str, ws: WorkspaceId) -> Vec<(AuditAction, String)> {
@@ -177,13 +172,8 @@ impl Ctx {
 
     /// Wait until `token` no longer sees `channel`.
     async fn gone(&self, token: &str, channel: ChannelId) {
-        for _ in 0..100 {
-            if !self.sees(token, channel).await {
-                return;
-            }
-            tokio::time::sleep(Duration::from_millis(50)).await;
-        }
-        panic!("the room is still there");
+        let gone = comes_true(async || !self.sees(token, channel).await).await;
+        assert!(gone, "the room is still there");
     }
 }
 
@@ -207,7 +197,8 @@ async fn any_member_makes_a_room_everyone_sees_and_joins(pool: PgPool) {
     let ws = c.s.ws_a;
     let mut alices = c.gateway_with(&alice, VOICE).await;
     let _bobs = c.gateway_with(&bob, VOICE).await;
-    assert!(c.workspace(&bob, ws).await.may_start_rooms);
+    let theirs = c.workspace(&bob, ws).await;
+    assert!(theirs.may_start_rooms && theirs.everyone_starts_rooms);
 
     let room = c.room(&bob, ws, false).await;
     assert_eq!(room.name, "bobs-room");
@@ -699,7 +690,8 @@ async fn admins_choose_who_makes_them_and_how_many(pool: PgPool) {
     c.end(&mod_, room.id).await;
 
     c.set_rooms(&alice, ws, "moderators", 5).await;
-    assert!(!c.workspace(&bob, ws).await.may_start_rooms);
+    let theirs = c.workspace(&bob, ws).await;
+    assert!(!theirs.may_start_rooms && !theirs.everyone_starts_rooms);
     assert_eq!(
         c.start(&bob, ws, false).await.status(),
         StatusCode::FORBIDDEN
@@ -1178,6 +1170,7 @@ fn a_visit_between_two_looks_starts_the_wait_again() {
         wants_inbox: false,
         wants_voice_host: false,
         wants_passkeys: false,
+        wants_events: false,
     });
     let made = Instant::now();
     assert!(hub.empty_rooms(&[room], made, WAIT).is_empty());

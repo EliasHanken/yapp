@@ -14,7 +14,9 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-seconds=60 # for the window to show; a software renderer on a busy runner is slow
+# For a display to start, and for the window to show: a busy runner is slow, and draws in
+# software.
+seconds=60
 if [ $# -ge 1 ]; then
     app=$(realpath "$1")
 else
@@ -51,7 +53,11 @@ x11_start() { # home
     (clean_env "$1" Xvfb -displayfd 3 -screen 0 1280x900x24 -nolisten tcp 3>"$work/x11-display" \
         >"$work/x11-display.log" 2>&1) &
     display_pid=$!
-    for _ in $(seq 100); do [ -s "$work/x11-display" ] && break; sleep 0.1; done
+    for _ in $(seq $((seconds * 10))); do
+        [ -s "$work/x11-display" ] && break
+        kill -0 "$display_pid" 2>/dev/null || break
+        sleep 0.1
+    done
     [ -s "$work/x11-display" ] || return 1
     display=:$(cat "$work/x11-display")
     display_env=(DISPLAY="$display")
@@ -76,9 +82,10 @@ wayland_start() { # home
         SWAYSOCK="$socket" sway -c "$work/sway.conf" >"$work/wayland-display.log" 2>&1) &
     display_pid=$!
     local found=''
-    for _ in $(seq 100); do
+    for _ in $(seq $((seconds * 10))); do
         found=$(find "$1/run" -name 'wayland-*' -type s 2>/dev/null | head -n1)
         [ -n "$found" ] && [ -S "$socket" ] && break
+        kill -0 "$display_pid" 2>/dev/null || break
         sleep 0.1
     done
     [ -n "$found" ] || return 1

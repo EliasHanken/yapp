@@ -69,7 +69,7 @@ impl Shell {
         past_label(ms, now_ms(), &self.tz)
     }
 
-    /// The other voice rooms here with people in them, each with a way in.
+    /// The other voice rooms here with people in them, each with a way in if it's yours.
     pub(super) fn render_rooms_alive(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let t = self.theme;
         let here = self.channel?;
@@ -78,15 +78,18 @@ impl Shell {
             .filter(|c| c.medium == ChannelMedium::Voice && c.id != here)
             .map(|c| (c.id, c.name.clone()))
             .collect();
-        // The steady look of a Join goes with it, so it comes back as something new.
-        let joinable: Vec<_> = (rooms.into_iter())
-            .filter(|(room, _)| self.joinable(*room))
+        let alive: Vec<_> = (rooms.into_iter())
+            .filter(|(room, _)| self.goes_on_without_you(*room))
             .collect();
-        (self.details_joins).retain(|room, _| joinable.iter().any(|(there, _)| there == room));
-        if joinable.is_empty() {
+        // The steady look of a Join goes with it, so it comes back as something new.
+        let joinable: Vec<_> = (alive.iter().map(|(room, _)| *room))
+            .filter(|room| self.joinable(*room))
+            .collect();
+        (self.details_joins).retain(|room, _| joinable.contains(room));
+        if alive.is_empty() {
             return None;
         }
-        let rows: Vec<AnyElement> = (joinable.into_iter().take(ROOMS))
+        let rows: Vec<AnyElement> = (alive.into_iter().take(ROOMS))
             .map(|(room, name)| self.render_room_alive(room, &name, cx))
             .collect();
         Some(
@@ -107,9 +110,39 @@ impl Shell {
             .filter_map(|seat| self.client.known_user(seat.user_id))
             .collect();
         let count = self.client.voice_in(room).len();
+        let join = self
+            .joinable(room)
+            .then(|| self.render_details_join(room, name, cx));
+        div()
+            .id(SharedString::from(format!("details-room-{room}")))
+            .role(Role::ListItem)
+            .aria_label(SharedString::from(format!("{count} in {name}")))
+            .flex()
+            .items_center()
+            .gap(Theme::space(2))
+            .child(self.render_faces(&people[..people.len().min(STACKED)], cx))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .text_color(t.colors.soft)
+                    .child(format!("{count} in {name}")),
+            )
+            .children(join)
+            .into_any_element()
+    }
+
+    fn render_details_join(
+        &mut self,
+        room: ChannelId,
+        name: &str,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let t = self.theme;
         let word = join_word(room, self.client.my_voice_channel());
         let steady = self.details_joins.entry(room).or_default().clone();
-        let join = steady
+        steady
             .watch(
                 secondary_button(SharedString::from(format!("details-join-{room}")), word, &t)
                     .debug_selector(|| "details-join".to_owned())
@@ -128,24 +161,7 @@ impl Shell {
                 if steady.meant(click) {
                     this.join_voice(room, cx);
                 }
-            }));
-        div()
-            .id(SharedString::from(format!("details-room-{room}")))
-            .role(Role::ListItem)
-            .aria_label(SharedString::from(format!("{count} in {name}")))
-            .flex()
-            .items_center()
-            .gap(Theme::space(2))
-            .child(self.render_faces(&people[..people.len().min(STACKED)], cx))
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .truncate()
-                    .text_color(t.colors.soft)
-                    .child(format!("{count} in {name}")),
-            )
-            .child(join)
+            }))
             .into_any_element()
     }
 
@@ -172,7 +188,7 @@ impl Shell {
                 let row = Row {
                     id: ("details-pin", ix),
                     icon: Icon::Pin,
-                    text: preview(&m.body, m.attachments.len(), m.gif.is_some()),
+                    text: preview(&m.body, &m.attachments, m.gif.is_some()),
                     who: m.author.display_name.clone(),
                     when: self.moment(m.created_at),
                     target: Target::of_server(m)?,

@@ -21,8 +21,8 @@ concurrency:
   group: windows-test-build-${{ github.ref }}
   cancel-in-progress: true
 
-# The job's name and every CARGO_ setting are ci.yml's: both are part of the cache's key,
-# and with another key all dependencies would be compiled again.
+# Every CARGO_ setting is ci.yml's: they're part of the cache's key, and with another key
+# all dependencies would be compiled again.
 env:
   CARGO_TERM_COLOR: always
   CARGO_INCREMENTAL: "0"
@@ -50,6 +50,9 @@ jobs:
         run: scripts/libwebrtc.sh
       - name: Rust toolchain, and what earlier runs compiled
         uses: ./.github/actions/cargo-setup
+        with:
+          cache: windows # what ci.yml's Windows tests save
+          save: false # this compiles less, and a key is never saved twice
       # Naming an integration test makes cargo resolve features as ci.yml's test build did,
       # so the cached dependencies fit (as in ci.yml, "Build the desktop app").
       - name: Build the app, the server and the CLI

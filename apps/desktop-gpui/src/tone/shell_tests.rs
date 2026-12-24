@@ -144,6 +144,7 @@ fn the_end_of_a_poll_is_plain_marked_or_cheered(cx: &mut TestAppContext) {
     let mira = person("Mira");
     let (mut o, ws) = in_a_channel(cx, |ch| MessageDto {
         poll: Some(poll([1, 3, 0])),
+        event: None,
         ..message(ch, 1, &mira, "Dinner?")
     });
     let option = |votes: &str| format!("Sushi, 3 votes, 75 percent{votes}");
@@ -181,7 +182,7 @@ fn the_tone_is_offered_to_those_who_manage_the_workspace(cx: &mut TestAppContext
         let ws = home.id;
         let mut o = open(cx, vec![home], vec![]);
         set(&mut o, ws, Tone::Play);
-        o.shell(|s, window, cx| s.open_members_with(0, None, None, window, cx));
+        o.shell(|s, window, cx| s.open_run(0, crate::running::RunPage::Welcome, window, cx));
         assert_eq!(shows(&mut o, "RadioGroup", "Tone"), offered, "{switch:?}");
     }
 }

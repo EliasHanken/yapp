@@ -3,16 +3,18 @@
 use std::io::BufRead as _;
 use std::net::SocketAddr;
 use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use anyhow::Context as _;
 use clap::{Parser, Subcommand, ValueEnum};
-use yapp_domain::Username;
+use yapp_domain::{Username, WorkspaceName};
 use yapp_official_bots::OfficialBot;
 use yapp_server::apps::developers::AppRegistration;
 use yapp_server::apps::official::OfficialBots;
 use yapp_server::client_addr::{PerAddressIpv6, TrustedProxies};
 use yapp_server::seed::{self, SeedOutcome};
-use yapp_server::{config, db, invites};
+use yapp_server::{config, db, invites, picture_notes};
 
 #[derive(Parser)]
 #[command(name = "yapp-server", version, about = "YAPP application server")]
@@ -296,6 +298,44 @@ enum AdminCommand {
     /// their password. Devices already signed in stay so, with a passkey too: Settings ›
     /// Devices in the app signs them out.
     PasskeysOff { username: String },
+    /// Take the hidden notes (place, time, camera) out of the profile pictures and banners
+    /// stored before the server did so itself. Needed once; safe to stop and run again. A
+    /// cleaned picture gets a new id, which apps hear of when they next connect: run it
+    /// just before a restart, as the server's own user (docs/self-hosting.md).
+    CleanPictures {
+        /// The server's own --data-dir.
+        #[arg(long, env = "YAPP_DATA_DIR", default_value = "yapp-data")]
+        data_dir: PathBuf,
+        /// Only count the pictures that have notes; change nothing.
+        #[arg(long)]
+        look_only: bool,
+    },
+    /// List the workspaces whose icon, banner or name people reported, with what they
+    /// saw; or take one's icon and banner away, give it another name, or let it choose again.
+    Looks {
+        /// Take this workspace's icon and banner away, delete their pictures and keep it
+        /// from choosing others: its id, or its name if no other workspace has it.
+        #[arg(long, value_name = "WORKSPACE", conflicts_with = "allow")]
+        take_away: Option<String>,
+        /// Give this workspace the name --to and keep it from choosing another. Goes together
+        /// with --take-away.
+        #[arg(
+            long,
+            value_name = "WORKSPACE",
+            conflicts_with = "allow",
+            requires = "to"
+        )]
+        rename: Option<String>,
+        /// The name for --rename.
+        #[arg(long, value_name = "NAME", requires = "rename")]
+        to: Option<String>,
+        /// Let this workspace, whose look or name was taken away, choose both again.
+        #[arg(long, value_name = "WORKSPACE")]
+        allow: Option<String>,
+        /// The server's own --data-dir, where the pictures are.
+        #[arg(long, env = "YAPP_DATA_DIR", default_value = "yapp-data")]
+        data_dir: PathBuf,
+    },
     /// Create an invite and print its link.
     Invite {
         /// Workspace that people who use the invite join: its id, or its name if no
@@ -558,6 +598,62 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
             Ok(())
         }
         Command::Admin {
+            command:
+                AdminCommand::CleanPictures {
+                    data_dir,
+                    look_only,
+                },
+        } => {
+            let objects = data_dir.join("objects");
+            anyhow::ensure!(
+                objects.is_dir(),
+                "{} isn't there: is this the server's data folder?",
+                objects.display()
+            );
+            anyhow::ensure!(
+                look_only || picture_notes::are_ours(&objects)?,
+                "run this as the user the server runs as, who owns {}",
+                objects.display()
+            );
+            let pool = db::connect(&url, 2).await?;
+            let store = yapp_server::storage::ObjectStore::local(objects);
+            let stop = Arc::new(AtomicBool::new(false));
+            let asked = stop.clone();
+            tokio::spawn(async move {
+                if tokio::signal::ctrl_c().await.is_ok() {
+                    println!("stopping after this picture");
+                    asked.store(true, Ordering::Relaxed);
+                }
+            });
+            let stop = || stop.load(Ordering::Relaxed);
+            let tally = picture_notes::clean_stored(&pool, &store, look_only, stop).await?;
+            let what = if look_only { "have notes" } else { "cleaned" };
+            println!("{} {what}, {} had none", tally.cleaned, tally.clean);
+            if tally.gone > 0 {
+                println!("{} changed by their owners meanwhile", tally.gone);
+            }
+            for (id, why) in &tally.left {
+                println!("left as it is: {id} ({why})");
+            }
+            match tally.finished {
+                0 => {}
+                n if look_only => println!("{n} begun earlier, to be finished"),
+                n => println!("{n} begun earlier, finished now"),
+            }
+            for (file, why) in &tally.undeleted {
+                println!("couldn't delete the old file {file} ({why})");
+            }
+            if tally.stopped {
+                println!("stopped: run it again for the rest");
+            }
+            anyhow::ensure!(
+                tally.undeleted.is_empty(),
+                "{} old files are still there: run it again to delete them",
+                tally.undeleted.len()
+            );
+            Ok(())
+        }
+        Command::Admin {
             command: AdminCommand::SetAdmin { username, revoke },
         } => {
             let username = Username::parse(&username)?;
@@ -680,6 +776,80 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
             Ok(())
         }
         Command::Admin {
+            command:
+                AdminCommand::Looks {
+                    take_away,
+                    rename,
+                    to,
+                    allow,
+                    data_dir,
+                },
+        } => {
+            use yapp_server::looks::operator;
+            let pool = db::connect(&url, 2).await?;
+            db::MIGRATOR.run(&pool).await?;
+            let named = async |given: &str| {
+                let found = invites::workspace_for_operator(&pool, given).await;
+                found.map_err(anyhow::Error::msg)
+            };
+            let objects = data_dir.join("objects");
+            let store = yapp_server::storage::ObjectStore::local(&objects);
+            if let Some(given) = allow {
+                let found = named(&given).await?;
+                let now = operator::allow(&pool, found.id).await?;
+                print!("{}", operator::describe_now(found.id, &now, &store));
+            } else if let Some(given) = take_away.as_ref().or(rename.as_ref()) {
+                let look = take_away.is_some();
+                let to = to.as_deref().map(WorkspaceName::parse).transpose()?;
+                let found = named(given).await?;
+                if let Some(other) = rename.as_ref().filter(|other| *other != given) {
+                    anyhow::ensure!(
+                        named(other).await?.id == found.id,
+                        "--take-away and --rename name two workspaces: do one at a time"
+                    );
+                }
+                if look {
+                    anyhow::ensure!(
+                        objects.is_dir(),
+                        "{} isn't there: is this the server's data folder?",
+                        objects.display()
+                    );
+                    anyhow::ensure!(
+                        picture_notes::are_ours(&objects)?,
+                        "run this as the user the server runs as, who owns {}",
+                        objects.display()
+                    );
+                }
+                let done = operator::change(&pool, &store, found.id, look, to.as_ref()).await?;
+                print!("{}", operator::describe_now(found.id, &done.now, &store));
+                for (files, what) in [
+                    (&done.undeleted, "couldn't delete"),
+                    (&done.missing, "wasn't there"),
+                ] {
+                    for picture in files {
+                        let file = store.path(&picture.to_string());
+                        println!("{what}: {}", file.display());
+                    }
+                }
+                anyhow::ensure!(
+                    done.undeleted.is_empty(),
+                    "{} of its pictures are still on the disk: delete them yourself",
+                    done.undeleted.len()
+                );
+                anyhow::ensure!(
+                    done.missing.is_empty(),
+                    "{} of its pictures had no file: if {} isn't the server's data folder, \
+                     delete them in the right one yourself",
+                    done.missing.len(),
+                    data_dir.display()
+                );
+            } else {
+                let waiting = operator::waiting(&pool).await?;
+                print!("{}", operator::describe(&waiting, &store));
+            }
+            Ok(())
+        }
+        Command::Admin {
             command: AdminCommand::BarDeveloper { username, revoke },
         } => {
             let username = Username::parse(&username)?;
@@ -762,6 +932,25 @@ mod tests {
     use clap::{ArgAction, Command, CommandFactory};
 
     use super::Cli;
+
+    /// A look and a name can be taken away at once; what contradicts itself is refused.
+    #[test]
+    fn a_look_and_a_name_go_together() {
+        let takes = |rest: &str| {
+            let line = format!("yapp-server admin looks {rest}");
+            Cli::command().try_get_matches_from(line.split(' ')).is_ok()
+        };
+        assert!(takes("--take-away Owls --rename Owls --to Workspace"));
+        assert!(takes("--rename Owls --to Workspace"));
+        for refused in [
+            "--rename Owls",
+            "--to Workspace",
+            "--allow Owls --take-away Owls",
+        ] {
+            assert!(!takes(refused), "{refused}");
+        }
+        assert!(!takes("--allow Owls --rename Owls --to Workspace"));
+    }
 
     /// Every switch that can be set in the environment takes `1`, as the documents say.
     #[test]

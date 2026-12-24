@@ -31,7 +31,11 @@ impl Shell {
         self.card_gives_way(window, cx);
         let (ask, theme) = (confirmation.ask.clone(), self.theme);
         let other = confirmation.other.as_ref().map(|(label, _)| *label);
-        let dialog = cx.new(|cx| ConfirmDialog::new(ask, theme, cx).or(other));
+        let (no, stay) = (confirmation.no, confirmation.stay);
+        let dialog = cx.new(|cx| {
+            let dialog = ConfirmDialog::new(ask, theme, cx);
+            dialog.or(other).or_not(no, stay)
+        });
         let sub = cx.subscribe_in(&dialog, window, |this, _, answer: &Answer, window, cx| {
             this.answered(*answer, window, cx)
         });

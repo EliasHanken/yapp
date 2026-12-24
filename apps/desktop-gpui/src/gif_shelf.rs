@@ -380,10 +380,10 @@ impl GifShelf {
                 .rounded(px(t.radius.sm))
                 .text_size(px(t.size.caption))
                 .font_weight(FontWeight::MEDIUM)
-                .text_color(if active { c.text } else { c.muted })
-                .when(active, |d| d.bg(c.hover))
+                .text_color(if active { c.accent_text } else { c.muted })
+                .when(active, |d| d.bg(c.accent_pill))
                 .cursor_pointer()
-                .hover(|s| s.bg(c.hover))
+                .when(!active, |d| d.hover(|s| s.bg(c.hover)))
                 .child(name)
                 .on_click(cx.listener(move |this, _, _, cx| this.show(section, cx)))
         });

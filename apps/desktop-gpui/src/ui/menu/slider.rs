@@ -118,7 +118,7 @@ impl<A> MenuSlider<A> {
     }
 
     /// What it becomes when moved from where it is.
-    pub(super) fn mover(&self) -> Rc<dyn Fn(Move) -> A>
+    pub(super) fn mover(&self) -> Mover<A>
     where
         A: 'static,
     {
@@ -126,6 +126,9 @@ impl<A> MenuSlider<A> {
         Rc::new(move |to| action(scale.moved(at, to)))
     }
 }
+
+/// What a slider becomes when moved.
+pub(super) type Mover<A> = Rc<dyn Fn(Move) -> A>;
 
 /// The slider with this id is being dragged.
 struct Dragged(SharedString);

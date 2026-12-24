@@ -28,19 +28,21 @@ use std::rc::Rc;
 use gpui::{
     AnyElement, AppContext as _, Context, Entity, Focusable as _, InteractiveElement as _,
     IntoElement as _, ParentElement as _, Role, SharedString, StatefulInteractiveElement as _,
-    Styled as _, Subscription, Window, div, px,
+    Styled as _, Subscription, Window, div,
 };
 use yapp_client_core::{Inbox, InboxAbout, InboxKey, InboxRow, InboxUndo};
 use yapp_domain::{ChannelId, MessageId, WorkspaceId};
 use yapp_protocol::http::MessageDto;
 
+use crate::escape::topmost;
 use crate::icons::{Icon, icon};
+use crate::keys;
 use crate::search::{Reply, Target};
 use crate::shell::Shell;
 use crate::theme::Theme;
-use crate::ui::icon_button::IconButton;
 use crate::ui::pill;
 use crate::ui::row::Row;
+use crate::ui::way_back::back_to;
 
 /// Where Activity stands in the shell.
 #[derive(Default)]
@@ -75,7 +77,7 @@ fn finished_words(rows: &[InboxRow]) -> String {
         return format!("Done with {}", rows.len());
     };
     match row.about {
-        InboxAbout::Reminder { .. } => "Reminder cleared",
+        InboxAbout::Reminder { .. } | InboxAbout::Event { .. } => "Reminder cleared",
         InboxAbout::Conversation { .. } | InboxAbout::Thread { .. } => "Marked read",
         InboxAbout::Reports { .. } => "Hidden until a new report comes",
         _ => "Done",
@@ -89,6 +91,7 @@ fn listed_messages(inbox: &Inbox) -> HashSet<(ChannelId, MessageId)> {
         .filter_map(|row| match &row.about {
             InboxAbout::Message(item) => Some(&item.message),
             InboxAbout::Reminder { reminder, .. } => Some(&reminder.message),
+            InboxAbout::Event { item, .. } => item.as_deref().map(|i| &i.message),
             _ => None,
         })
         .map(|m| (m.channel_id, m.id))
@@ -170,11 +173,11 @@ impl Shell {
         if !self.client.server_has_inbox() {
             return;
         }
-        // Menus belong to what's being covered; the other pages give way.
-        self.person_menu.dismiss();
-        self.row_menu = None;
+        // The other pages give way.
+        self.close_menus();
         self.close_requests();
         self.friends = None;
+        self.close_events();
         self.close_caught_up();
         let page = match &mut self.activity.open {
             Some(open) => {
@@ -200,11 +203,18 @@ impl Shell {
         cx.notify();
     }
 
-    /// Back to the list, where you left it.
-    pub(crate) fn back_to_activity(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        match self.activity_aside() && !self.has_modal() {
-            true => self.open_activity(window, cx),
-            false => cx.propagate(),
+    /// Back to where you opened this from: the list of requests, or Activity, where you
+    /// left it. First out of what's open over it.
+    pub(crate) fn leave_page(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.window_covered() {
+            cx.propagate();
+        } else if let Some(over) = topmost(|l| self.is_open(l, cx)).filter(|l| l.is_over_the_page())
+        {
+            self.close(over, window, cx);
+        } else if self.opened_from_the_requests(cx) || !self.activity_aside() {
+            self.back_to_requests(cx);
+        } else {
+            self.open_activity(window, cx);
         }
     }
 
@@ -218,6 +228,7 @@ impl Shell {
             ActivityEvent::Open(row) => self.open_from_activity(row, window, cx),
             ActivityEvent::Finish(rows) => self.finish_in_activity(rows.clone(), cx),
             ActivityEvent::CatchUp => self.catch_up(window, cx),
+            ActivityEvent::Join(room) => self.join_voice(*room, cx),
             ActivityEvent::Say(words) => self.show_toast(*words, None, cx),
         }
     }
@@ -225,7 +236,18 @@ impl Shell {
     /// Open what `row` is about, with the keys where you'd answer it.
     fn open_from_activity(&mut self, row: &InboxRow, window: &mut Window, cx: &mut Context<Self>) {
         match &row.about {
+            InboxAbout::Message(item) if item.event_at.is_some() => {
+                // News of an event: once you've looked, you know.
+                if !item.message.deleted {
+                    self.open_message(&item.message, window, cx);
+                }
+                self.know_of(item.message.id);
+            }
             InboxAbout::Message(item) => self.open_message(&item.message, window, cx),
+            InboxAbout::Event { event, .. } => {
+                let message = event.message_id;
+                self.keeping_activity(cx, |this, cx| this.open_event(message, window, cx));
+            }
             InboxAbout::Reminder { reminder, .. } => {
                 self.open_message(&reminder.message, window, cx)
             }
@@ -251,6 +273,16 @@ impl Shell {
             InboxAbout::Reports { workspace, .. } => self.open_reports(*workspace, window, cx),
         }
         cx.notify();
+    }
+
+    /// You looked at what the item of `message` tells: it's done, without a word.
+    fn know_of(&self, message: MessageId) {
+        let client = self.client.clone();
+        self.rt.spawn(async move {
+            if let Err(e) = client.set_inbox_done(&[message], true).await {
+                log::debug!("finishing an event's news: {e}");
+            }
+        });
     }
 
     fn open_message(&mut self, m: &MessageDto, window: &mut Window, cx: &mut Context<Self>) {
@@ -282,7 +314,7 @@ impl Shell {
         cx: &mut Context<Self>,
     ) {
         if let Some(ws) = self.workspaces.iter().position(|w| w.id == workspace) {
-            self.open_members_with(ws, None, None, window, cx);
+            self.open_run(ws, crate::running::RunPage::Reports, window, cx);
         }
     }
 
@@ -410,33 +442,33 @@ impl Shell {
     /// The way back to the list, while the page waits for you.
     pub(crate) fn render_back_to_activity(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         self.activity_aside().then(|| {
-            IconButton::new("back-to-activity", Icon::Previous, "Back to Activity")
-                .shortcut(crate::keys::BACK_TO_ACTIVITY.here(cx))
-                .build(&self.theme)
-                .debug_selector(|| "back-to-activity".to_owned())
-                .on_click(cx.listener(|this, _, window, cx| this.back_to_activity(window, cx)))
+            // The key goes to the list of requests first, if you opened one there.
+            let key = (!self.opened_from_the_requests(cx)).then(|| keys::BACK.here(cx));
+            back_to("back-to-activity", "Activity", key, &self.theme)
+                .on_click(cx.listener(|this, _, window, cx| this.open_activity(window, cx)))
                 .into_any_element()
         })
     }
 
     /// The same over a page with a header of its own.
     pub(crate) fn render_back_bar(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let t = self.theme;
         let back = self.render_back_to_activity(cx)?;
         Some(
             div()
                 .flex_none()
-                .px(Theme::space(3))
+                .px(Theme::space(4))
                 .pt(Theme::space(2))
                 .flex()
-                .items_center()
-                .gap(Theme::space(1))
-                .text_size(px(t.size.small))
-                .text_color(t.colors.muted)
                 .child(back)
-                .child("Activity")
                 .into_any_element(),
         )
+    }
+
+    /// What its rows offer may have changed without the rows changing.
+    pub(crate) fn redraw_activity(&self, cx: &mut Context<Self>) {
+        if let Some(page) = self.activity_page() {
+            page.update(cx, |_, cx| cx.notify());
+        }
     }
 
     /// Redraw the page in `theme`.

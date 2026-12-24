@@ -20,7 +20,9 @@ use yapp_domain::{
     UserId, WorkspaceId, WorkspaceName,
 };
 use yapp_protocol::http::{AuditAction, ChannelDto, MemberDto};
+use yapp_protocol::look::LookDto;
 
+use crate::channel_access::reach::Reach;
 use crate::error::AppError;
 use crate::moderation;
 use crate::profiles::user_dto;
@@ -39,6 +41,7 @@ pub async fn create_workspace(
     owner: UserId,
     name: &WorkspaceName,
     template: &yapp_domain::Template,
+    look: Option<LookDto>,
 ) -> Result<WorkspaceId, AppError> {
     let mut tx = pool.begin().await?;
     // Serialize one user's creations so the cap holds under concurrency.
@@ -69,6 +72,9 @@ pub async fn create_workspace(
         .execute(&mut *tx)
         .await?;
     crate::welcome::apply_template(&mut tx, id, owner, template).await?;
+    if let Some(look) = look {
+        crate::looks::begin_with(&mut tx, id, owner, look).await?;
+    }
     tx.commit().await?;
     Ok(id)
 }
@@ -200,6 +206,7 @@ pub(crate) async fn insert_channel(
         muted_until: None,
         slow_mode_s: 0,
         room: None,
+        access: Default::default(),
     };
     Ok((channel, can_see))
 }
@@ -332,7 +339,9 @@ pub async fn set_role(
         .await?
         .ok_or(AppError::NotFound)?;
     let change = (now.role(), role);
-    roles::ensure_may_set(&mut tx, &standing, workspace, now.level(), change).await?;
+    let by = (actor, &standing);
+    roles::ensure_may_set(&mut tx, by, workspace, now.level(), change).await?;
+    let reach = Reach::of(&mut tx, workspace, &[target]).await?;
     let done =
         sqlx::query("UPDATE memberships SET role = $3 WHERE workspace_id = $1 AND user_id = $2")
             .bind(workspace.as_uuid())
@@ -352,7 +361,7 @@ pub async fn set_role(
         role.as_str(),
     )
     .await?;
-    let changed = roles::after_setting(&mut tx, actor, workspace, target, change).await?;
+    let changed = roles::after_setting(&mut tx, actor, workspace, target, change, reach).await?;
     tx.commit().await?;
     Ok(changed)
 }

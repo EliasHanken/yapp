@@ -267,6 +267,7 @@ pub(crate) mod tests {
             mentionable: true,
             version: 1,
             switches: Some(switches.to_vec()),
+            opens_unseen: false,
         }
     }
 

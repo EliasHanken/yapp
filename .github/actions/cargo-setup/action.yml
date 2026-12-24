@@ -1,14 +1,25 @@
 # The Rust toolchain and everything compiled that a run can reuse: the dependencies
-# (rust-cache) and the vendored crates (third_party/), for both jobs of ci.yml
-# and for windows-test-build.yml.
+# (rust-cache) and the vendored crates (third_party/), for the jobs of ci.yml.
 #
-# Only runs on main save the dependencies (about 1 GB each for Linux and Windows). A pull
+# The jobs that run the tests of one system start from one cache: their parts build the
+# same dependencies, and the repository has 10 GB in all. The part with the app in it saves
+# it, as it builds all but two of them. Clippy's is another: it checks the dependencies and
+# doesn't compile them.
+#
+# Only runs on main save the dependencies (about 1 GB for each system's tests). A pull
 # request restores main's and couldn't share its own with another one anyway, while saving
 # took Windows up to four minutes, and a pair for every pull request filled the
 # repository's 10 GB, which pushes main's out. The vendored crates are about 40 MB, so a
 # pull request that changes them saves them for its next run.
 name: Cargo setup
 description: The Rust toolchain, and what earlier runs compiled
+inputs:
+  cache:
+    description: The name of the cache to start from
+    required: true
+  save:
+    description: Whether this job is the one that saves that cache
+    default: "true"
 runs:
   using: composite
   steps:
@@ -23,25 +34,40 @@ runs:
       run: echo "hash=$(awk '/^\[/ { on = /^\[profile\./ } on && !/^#/' Cargo.toml | tr -d '\r' | git hash-object --stdin | cut -c1-12)" >> "$GITHUB_OUTPUT"
     - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       with:
-        key: profiles-${{ steps.profiles.outputs.hash }}
-        # Only ci.yml: windows-test-build.yml compiles less, and a key is never saved twice.
-        save-if: ${{ github.ref == 'refs/heads/main' && github.workflow == 'ci' }}
+        shared-key: profiles-${{ steps.profiles.outputs.hash }}-${{ inputs.cache }}
+        save-if: ${{ github.ref == 'refs/heads/main' && inputs.save == 'true' }}
         # Keep the compiled dependencies even when a later step fails.
         cache-on-failure: true
     # rust-cache leaves out crates inside the repository, so libwebrtc's C++ bindings were
     # compiled again each time: 5 minutes on Windows, with most other crates waiting.
     # The key's first part is all of what they're built from, so a restored build is never
     # an old one; when only other dependencies changed, cargo checks what still fits.
+    - name: What the vendored crates are built from
+      id: vendored
+      shell: bash
+      env:
+        KEY: vendored-${{ inputs.cache }}-${{ hashFiles('third_party/**', 'scripts/libwebrtc.sha256', 'rust-toolchain.toml', '.cargo/config.toml', 'Cargo.toml') }}
+      run: echo "key=$KEY" >> "$GITHUB_OUTPUT"
     - name: Vendored crates, compiled
+      if: inputs.save == 'true'
       uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         path: |
           target/debug/build/webrtc-sys
           target/debug/build/libwebrtc
           target/debug/build/deep_filter
-        key: vendored-${{ runner.os }}-${{ hashFiles('third_party/**', 'scripts/libwebrtc.sha256', 'rust-toolchain.toml', '.cargo/config.toml', 'Cargo.toml') }}-${{ hashFiles('Cargo.lock') }}
-        restore-keys: |
-          vendored-${{ runner.os }}-${{ hashFiles('third_party/**', 'scripts/libwebrtc.sha256', 'rust-toolchain.toml', '.cargo/config.toml', 'Cargo.toml') }}-
+        key: ${{ steps.vendored.outputs.key }}-${{ hashFiles('Cargo.lock') }}
+        restore-keys: ${{ steps.vendored.outputs.key }}-
+    - name: Vendored crates, compiled (another job saves them)
+      if: inputs.save != 'true'
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: |
+          target/debug/build/webrtc-sys
+          target/debug/build/libwebrtc
+          target/debug/build/deep_filter
+        key: ${{ steps.vendored.outputs.key }}-${{ hashFiles('Cargo.lock') }}
+        restore-keys: ${{ steps.vendored.outputs.key }}-
     # Cargo tells whether a crate in the repository changed by its files' times, and a
     # checkout makes them all new. The key above goes by their contents instead.
     - name: The vendored crates' files, older than any build of them

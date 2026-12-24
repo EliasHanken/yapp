@@ -1,7 +1,8 @@
 //! Asking before something that can't be undone (#143): one dialog for every removal,
 //! ban, block, revoke, sign-out and delete. It names the person or thing, says what
 //! happens, and puts the action in red; Enter says yes, Escape no. A question can offer
-//! another way out beside the action, one that undoes nothing: then Enter takes that.
+//! another way out beside the action, one that undoes nothing: then Enter takes that. One
+//! that comes by itself, while you may be typing, has Cancel first: then Enter says no.
 //!
 //! The shell shows it, above everything else: a view that wants to ask hands it a
 //! [`Confirmation`] (the question and what to do on yes).
@@ -43,7 +44,14 @@ pub struct Confirmation {
     pub on_yes: OnYes,
     /// Another way out: its button, and what it runs.
     pub other: Option<(&'static str, OnYes)>,
+    /// What saying no is called.
+    pub no: &'static str,
+    /// No has the keys at first: Enter says it.
+    pub stay: bool,
 }
+
+/// What it says unless the action is itself to cancel something.
+const CANCEL: &str = "Cancel";
 
 impl Confirmation {
     /// Ask, and on yes run `yes` on the view `cx` belongs to (if it's still open).
@@ -56,6 +64,23 @@ impl Confirmation {
             ask,
             on_yes: on_view(cx, yes),
             other: None,
+            no: CANCEL,
+            stay: false,
+        }
+    }
+
+    /// Say `no` on the button that does nothing, where "Cancel" could be taken for the
+    /// action.
+    pub fn or_not(mut self, no: &'static str) -> Self {
+        self.no = no;
+        self
+    }
+
+    /// Say no with `label`, and with Enter: yes loses something.
+    pub fn or_stay(self, label: &'static str) -> Self {
+        Confirmation {
+            stay: true,
+            ..self.or_not(label)
         }
     }
 
@@ -100,9 +125,14 @@ pub struct ConfirmDialog {
     focus: FocusHandle,
     /// The other way out's button, if there is one.
     other: Option<&'static str>,
+    /// What saying no is called.
+    no: &'static str,
+    /// Enter says it.
+    stay: bool,
     /// Cancel's own handle: Enter on it means No, not the action.
     cancel: FocusHandle,
-    /// The action's: with another way out, Enter means the action only there.
+    /// The action's: with another way out, or staying first, Enter means the action only
+    /// there.
     action: FocusHandle,
 }
 
@@ -118,6 +148,8 @@ impl ConfirmDialog {
             theme,
             focus: cx.focus_handle(),
             other: None,
+            no: CANCEL,
+            stay: false,
             cancel: cx.focus_handle().tab_stop(true),
             action: cx.focus_handle().tab_stop(true),
         }
@@ -129,12 +161,24 @@ impl ConfirmDialog {
         self
     }
 
+    /// With `no` on the button that does nothing, which Enter presses if it's to `stay`.
+    pub fn or_not(mut self, no: &'static str, stay: bool) -> Self {
+        (self.no, self.stay) = (no, stay);
+        self
+    }
+
+    /// Cancel's button: with the keys there from the start, Enter changes nothing.
+    pub fn cancel_button(&self) -> FocusHandle {
+        self.cancel.clone()
+    }
+
     /// What Enter answers: the button that has focus, and with none of them the action,
-    /// or the other way out when there is one.
+    /// or the other way out or staying when there is one.
     fn enter(&self, window: &Window) -> Answer {
-        if self.cancel.is_focused(window) {
+        let on_action = self.action.is_focused(window);
+        if self.cancel.is_focused(window) || (self.stay && !on_action) {
             Answer::No
-        } else if self.other.is_some() && !self.action.is_focused(window) {
+        } else if self.other.is_some() && !on_action {
             Answer::Other
         } else {
             Answer::Yes
@@ -144,7 +188,10 @@ impl ConfirmDialog {
 
 impl Focusable for ConfirmDialog {
     fn focus_handle(&self, _: &App) -> FocusHandle {
-        self.focus.clone()
+        match self.stay {
+            true => self.cancel.clone(),
+            false => self.focus.clone(),
+        }
     }
 }
 
@@ -186,7 +233,7 @@ impl Render for ConfirmDialog {
                     .justify_end()
                     .gap(Theme::space(2))
                     .child(
-                        button::secondary_button("confirm-no", "Cancel", &t)
+                        button::secondary_button("confirm-no", self.no, &t)
                             .track_focus(&self.cancel)
                             .on_click(cx.listener(|_, _, _, cx| cx.emit(Answer::No))),
                     )
@@ -243,6 +290,22 @@ mod tests {
             window.focus(&dialog.focus_handle(cx), cx);
         });
         (cx, answers)
+    }
+
+    #[gpui::test]
+    fn enter_stays_when_the_action_loses_something(cx: &mut TestAppContext) {
+        cx.update(crate::keys::bind_keys);
+        let (dialog, cx) = cx.add_window_view(|_, cx| {
+            ConfirmDialog::new(ask(), Theme::load(false), cx).or_not("Stay", true)
+        });
+        let action = dialog.read_with(cx, |d, _| d.action.clone());
+        cx.update(|window, cx| {
+            let dialog = dialog.read(cx);
+            assert_eq!(dialog.enter(window), Answer::No);
+            window.focus(&action, cx);
+        });
+        let on_action = cx.update(|window, cx| dialog.read(cx).enter(window));
+        assert_eq!(on_action, Answer::Yes);
     }
 
     #[gpui::test]
@@ -319,6 +382,33 @@ mod tests {
         cx.simulate_keystrokes("tab tab tab");
         press_enter(cx);
         assert_eq!(*answers.borrow(), [Answer::Other, Answer::Yes]);
+    }
+
+    /// The question came while something else had the keys: what was typed for that is no
+    /// yes, wherever the keys are but on the action.
+    #[gpui::test]
+    fn staying_first_enter_says_no_until_you_tab_to_the_action(cx: &mut TestAppContext) {
+        cx.update(crate::keys::bind_keys);
+        let (dialog, cx) = cx.add_window_view(|_, cx| {
+            ConfirmDialog::new(ask(), Theme::load(false), cx).or_not(CANCEL, true)
+        });
+        let answers = Rc::new(RefCell::new(Vec::new()));
+        let log = answers.clone();
+        cx.update(|window, cx| {
+            cx.subscribe(&dialog, move |_, answer: &Answer, _| {
+                log.borrow_mut().push(*answer)
+            })
+            .detach();
+            window.focus(&dialog.focus_handle(cx), cx);
+        });
+        press_enter(cx);
+        cx.update(|window, cx| window.focus(&dialog.read(cx).focus.clone(), cx));
+        press_enter(cx);
+        assert_eq!(*answers.borrow(), [Answer::No, Answer::No]);
+        cx.update(|window, cx| window.focus(&dialog.focus_handle(cx), cx));
+        cx.simulate_keystrokes("tab");
+        press_enter(cx);
+        assert_eq!(answers.borrow().last(), Some(&Answer::Yes));
     }
 
     #[gpui::test]

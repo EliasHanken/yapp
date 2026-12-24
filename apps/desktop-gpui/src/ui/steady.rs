@@ -8,8 +8,9 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use gpui::{
-    App, Bounds, ClickEvent, Div, InteractiveElement as _, IntoElement, MouseButton,
-    ParentElement as _, Pixels, Stateful, Styled as _, canvas,
+    App, Bounds, ClickEvent, Div, ElementId, InteractiveElement as _, IntoElement, MouseButton,
+    ParentElement as _, Pixels, RenderOnce, Stateful, StatefulInteractiveElement as _, Styled as _,
+    Window, canvas,
 };
 
 /// A press sooner than this was on its way before the button could be seen.
@@ -78,6 +79,43 @@ impl Steady {
     fn pressed(&self, now: Instant) {
         let seen = |shown: Shown| now.duration_since(shown.since) >= SEEN_AFTER;
         self.meant.set(self.shown.get().is_some_and(seen));
+    }
+}
+
+/// `button`, which does `on_click` only when it was meant, and is no press on what it's in.
+/// It's watched by itself for as long as it's drawn: `id` says whose button it is, not where.
+pub fn steady_button(
+    id: impl Into<ElementId>,
+    button: Stateful<Div>,
+    on_click: impl Fn(&mut Window, &mut App) + 'static,
+) -> SteadyButton {
+    SteadyButton {
+        id: id.into(),
+        button,
+        on_click: Box::new(on_click),
+    }
+}
+
+type OnPress = Box<dyn Fn(&mut Window, &mut App)>;
+
+#[derive(IntoElement)]
+pub struct SteadyButton {
+    id: ElementId,
+    button: Stateful<Div>,
+    on_click: OnPress,
+}
+
+impl RenderOnce for SteadyButton {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let steady = window.use_keyed_state(self.id, cx, |_, _| Steady::default());
+        let steady = steady.read(cx).clone();
+        let on_click = self.on_click;
+        (steady.watch(self.button)).on_click(move |click, window, cx| {
+            cx.stop_propagation();
+            if steady.meant(click) {
+                on_click(window, cx);
+            }
+        })
     }
 }
 

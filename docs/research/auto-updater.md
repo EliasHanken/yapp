@@ -82,7 +82,7 @@ TUF names the two attacks that signing alone doesn't stop
 |---|---|---|---|
 | Velopack | Client compares versions (*to verify*) | No expiry documented | **Yes, as documented**: the feed and its hashes are unsigned, so OS code signing is the only barrier left (Authenticode or Gatekeeper, if they check a swapped-in file at all: *to verify*) |
 | Sparkle / WinSparkle | Offers only newer versions; nothing documented against a replayed old appcast | No expiry on the appcast | No, with EdDSA and a signed feed |
-| Our own | **Version floor**: the manifest's `version` must be above the installed one, and its `serial` above the highest the app has seen **for that channel and platform** (stored per pair, since each channel's manifests count on their own), so an old signed manifest replays to nothing | **Expiry**: `expires` at most 14 days after `issued`; an expired manifest offers nothing and says so in Settings → About | No, without the key |
+| Our own | **Version floor**: the manifest's `version` must be above the installed one, and its `serial` above the highest the app has seen **for that channel and platform** (stored per pair, since each channel's manifests count on their own), so an old signed manifest replays to nothing | **Expiry**: `expires` at most 14 days after `issued`; an expired manifest offers nothing and says so in Settings → About and updates | No, without the key |
 
 In every option, **whoever holds the signing key can run code on every user's machine**
 (beta plan, Risks). That is the residual in T55.
@@ -171,7 +171,7 @@ In every option, **whoever holds the signing key can run code on every user's ma
 All three simply fail the check. Ours makes these rules explicit and tests them:
 - the check never blocks start-up or the UI;
 - it retries with backoff;
-- an expired manifest is reported in Settings → About, not as an error dialog;
+- an expired manifest is reported in Settings → About and updates, not as an error dialog;
 - a half download is thrown away and started again
   (`an_interrupted_download_starts_clean`).
 
@@ -291,9 +291,9 @@ beta plan's.
    - "Restart to update" saves every composer's draft and waits for the saves, then a
      shell waits for this process to end and opens the new app (Windows starts the new
      exe at once). The download page is a constant (*to decide: a site of our own*).
-   - Settings → About: the channel picker, "Check now", and the state (up to date,
+   - Settings → About and updates: the channel picker, "Check now", and the state (up to date,
      downloading, "Restart to update", "update information expired").
-   - The quiet dot.
+   - The quiet dot, and a notice over your bar while a version waits for you.
    - A refusal is never shown as "up to date". In particular, a manifest refused as
      `FromTheFuture` (issued more than a day ahead of this computer's clock, see
      `yapp_updater::CLOCK_SKEW`) shows: "Updates are paused: your computer's clock looks
@@ -315,7 +315,7 @@ beta plan's.
      updates to be signed by our team (`CodeRequirement::OurTeam`, a `codesign -R`
      designated requirement that also pins the bundle id `dev.yapp.desktop`). A macOS
      build without a team ID doesn't update itself: it offers the download page
-     (`ManualReason::UnsignedBuild`), and Settings › About says "unsigned build". Only a
+     (`ManualReason::UnsignedBuild`), and Settings › About and updates says "unsigned build". Only a
      build made with `YAPP_UPDATER_DEV` set (dev and tests) accepts any valid signature,
      since an ad-hoc one passes `codesign --verify --strict`. A real release refuses to
      go without the team ID, `YAPP_UPDATE_SOURCE` and `YAPP_UPDATE_KEY`

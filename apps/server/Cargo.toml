@@ -1,6 +1,6 @@
 [package]
 name = "yapp-server"
-version = "0.0.5"
+version = "0.0.6"
 description = "YAPP application server: HTTP API, realtime gateway, auth and persistence."
 edition.workspace = true
 rust-version.workspace = true
@@ -23,6 +23,7 @@ yapp-app-manifest = { path = "../../crates/app-manifest" }
 yapp-official-bots = { path = "../../crates/official-bots" }
 # Reads the recording in a voice message; no codec.
 yapp-ogg-opus = { path = "../../crates/ogg-opus" }
+yapp-picture-notes = { path = "../../crates/picture-notes" }
 anyhow = "1"
 argon2 = "0.6"
 base64 = "0.23"
@@ -78,6 +79,12 @@ chacha20poly1305 = { version = "=0.11.0", default-features = false, features = [
 webauthn-rs = { version = "=0.6.3", default-features = false, features = ["conditional-ui"] }
 webauthn-rs-proto = { version = "=0.6.3", default-features = false }
 
+# When an event starts, from the clock time and zone it was written in (events.v1,
+# docs/plans/2026-12-22-events.md). Approved by the founder 2026-12-23. MIT OR Unlicense.
+# Pinned to the version other crates already lock. It reads the system's zone data, and
+# its own copy where there is none.
+jiff = { version = "=1.1.1", default-features = false, features = ["std", "tz-fat", "tzdb-zoneinfo", "tzdb-concatenated", "tzdb-bundle-always", "perf-inline"] }
+
 [[test]]
 name = "server"
 path = "tests/all.rs"
@@ -89,6 +96,10 @@ path = "tests/export_memory.rs"
 [[test]]
 name = "mcp"
 path = "tests/mcp.rs"
+
+[[test]]
+name = "new_databases"
+path = "tests/new_databases.rs"
 
 [[test]]
 name = "passkeys"
@@ -111,6 +122,7 @@ name = "webhooks"
 path = "tests/webhooks.rs"
 
 [dev-dependencies]
+yapp-picture-notes = { path = "../../crates/picture-notes", features = ["samples"] }
 futures-util = "0.3"
 proptest = "1"
 tempfile = "3"

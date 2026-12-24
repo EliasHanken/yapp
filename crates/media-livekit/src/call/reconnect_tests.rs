@@ -18,15 +18,19 @@ use crate::{Headless, Pace};
 /// Longer than anything here takes on a busy machine.
 pub(super) const T: Duration = Duration::from_secs(20);
 
-/// A test's turn to have its calls on, while held. Each call encodes and decodes, which is
-/// much for a small machine to do several times over. A test takes one turn for all its
-/// calls: two would wait for each other.
+/// A test's turn to have its calls on, while held: [`AT_ONCE`] tests have one. Each call
+/// encodes and decodes, which is much for a small machine to do many times over. A test
+/// takes one turn for all its calls: with two they could wait for each other.
 pub(super) async fn turn() -> Turn {
-    static TURN: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
-    TURN.lock().await
+    static TURNS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(AT_ONCE);
+    TURNS.acquire().await.expect("never closed")
 }
 
-pub(super) type Turn = tokio::sync::MutexGuard<'static, ()>;
+/// How many of these tests run beside each other. They mostly wait for real time to pass,
+/// so one at a time took ten minutes with the machine idle.
+const AT_ONCE: usize = 3;
+
+pub(super) type Turn = tokio::sync::SemaphorePermit<'static>;
 
 /// One call through the LiveKit under test.
 pub(super) struct Placed {
@@ -121,6 +125,7 @@ pub(super) async fn placed_with(
             noise_suppression: NoiseSuppression::Off,
             even_voices: false,
         },
+        PersonVolumes::new(),
         DeviceSelection::default(),
         events,
     )
@@ -222,9 +227,15 @@ impl Placed {
     }
 
     /// Reconnect in full until `video` is out of the room, on its way back in. The SDK may
-    /// have it back before anyone looked: then once more.
+    /// have it back before anyone looked: then once more, for a while.
     async fn reconnect_until_out(&self, video: Video) {
-        loop {
+        let give_up = Instant::now() + 2 * T;
+        for round in 1.. {
+            assert!(
+                Instant::now() < give_up,
+                "{video:?} was back before anyone looked, {} times",
+                round - 1
+            );
             self.wait(|p| p.call.room.connection_state() == ConnectionState::Connected)
                 .await;
             let before = self.sids(video.source());
