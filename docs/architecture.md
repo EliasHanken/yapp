@@ -77,6 +77,7 @@ crate's `tests/` folder ([CONTRIBUTING.md](../CONTRIBUTING.md#tests)).
 | `crates/updater` | Apache-2.0 OR MIT | Checks signed updates ([ADR-0018](adr/0018-auto-updater.md)) | none |
 | `crates/app-manifest` | Apache-2.0 OR MIT | Reads and checks an app's `yapp-app.toml` | domain |
 | `crates/yapp-bot` | Apache-2.0 OR MIT | The kit for bots in Rust | domain, protocol |
+| `crates/lab` | the repository's | Seeds the test lab (`scripts/lab.sh`) through the public API | domain, protocol |
 | `examples/demo-bot` | Apache-2.0 OR MIT | A bot to copy from | yapp-bot |
 | `crates/fixtures`, `crates/marks` | Apache-2.0 OR MIT | Made-up data and time marks for benchmarks | fixtures: client-core, domain, protocol |
 | `crates/official-bots` | AGPL-3.0-only | YAPP's own bots, run beside the server ([ADR-0016](adr/0016-extensions.md)) | yapp-bot, domain, protocol |
