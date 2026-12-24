@@ -73,8 +73,8 @@ Between two people with a **block**, neither hears the other's sounds.
 ## Adding sounds, and the rights to them
 
 - **Add** by picking a file, cutting out up to 5 seconds and hearing it at the loudness others will;
-  or record one with the voice-message recorder. The app makes the Opus file. We'll read Ogg Opus
-  and WAV ourselves; **nothing in the tree reads MP3** (question 1).
+  or record one with the voice-message recorder. The app makes the Opus file. We read Ogg Opus
+  and WAV ourselves, MP3 and Ogg Vorbis with `symphonia` (question 1).
 - **Who may add:** those who may add emoji (`Power::ManageEmoji`: owner and admins today;
   "Add emoji and stickers" in the roles plan). Whoever added a sound can delete it while
   they may add them.
@@ -183,17 +183,22 @@ are its second part.
   no copy.
 - **Adding is a page inside Sounds** ("‹ Sounds › Add a sound"), not a window of its own.
   "Add a sound…" in the call's panel leads there.
-- **Files:** WAV (8 to 32 bits, up to 8 channels, 8 to 192 kHz) and Ogg Opus of one or two
-  channels, up to 64 MB and 5 minutes. MP3 and Ogg Vorbis, which is what
-  many `.ogg` files are, are told apart and turned down in words; each needs a library
-  (question 1). So is Opus in surround.
+- **Files:** WAV (8 to 32 bits), Ogg Vorbis (both up to 8 channels, 8 to 192 kHz), MP3, and Ogg
+  Opus of one or two channels, up to 64 MB and 5 minutes. Anything else is turned down in words
+  that say what it is.
+- **MP3 and Vorbis** (`soundboard/elsewhere/`) go through `symphonia`'s two decoders and its MP3
+  frame reader, in the app only; the server takes our own Ogg Opus and nothing else. Tags,
+  at the start or the end, are stepped over, not read; Ogg pages go through our own reader.
+  Decoding has its own thread: a panic there is a damaged file, not a crash to report, and after
+  20 seconds it's given up. An MP3 that was cut off plays
+  what is there; an Ogg file must be whole, as with Opus.
 - **The part** is where it starts and how long it is, in tenths of a second: two sliders, the
   first over the file's drawing. In a file of minutes the pointer is coarse; the keys aren't:
   Page Up and Page Down go a tenth of the file (half a second to ten), and a second of the
   length. Where the file doesn't go on for as long as the part is, a later start cuts from its
   front, and an earlier one gives that back.
 - **Another file** that can't be used changes nothing: the one there is stays, as it was cut, and
-  the reason is said under the button.
+  the reason is said under the button, which is off while a file is being read.
 - **What is sent** is always a file the app makes of that part: nothing of the original's name or
   tags is in it. The name offered is the file's, to change before it's added.
 - **Leaving one half made** asks once, whichever way: Back, Cancel, Escape, a click outside.
@@ -223,9 +228,11 @@ are its second part.
     neither the sound you try nor you while it plays.
 11. Leave one half made, each way out; Escape with the emoji picker open; and unmute in a call
     while you try one.
-12. An MP3, a photo renamed `.wav`, a file of ten minutes: each says why not, and after a good
+12. A photo renamed `.wav`, a file of ten minutes: each says why not, and after a good
     file, that one stays with its part.
-13. Hear one in the list, and in a call: as loud both times. Change its name, then delete it while
+13. Add one from an MP3 out of your music, with a cover, and one from an `.ogg` another program
+    made: each begins where it does in a music player.
+14. Hear one in the list, and in a call: as loud both times. Change its name, then delete it while
     someone has the panel open.
 
 The app picks files by itself with `YAPP_TEST_PICK=/a.wav:/b.mp3` (docs/running.md): one of them
@@ -235,10 +242,17 @@ goes as it does with speakers.
 **Tests:** a full-scale square wave and a whisper-quiet clip end at the same loudness; two presses
 at once give one sound; someone muted for everyone is refused; a blocked pair gets no frame.
 
+**Accepted, as it's rare:** while nobody else in the call sends sound, one you play goes to your
+speakers past the call's mixer, so without headphones your open microphone picks it up, and
+someone listening without a microphone hears it that way, also with sounds off, or with yours
+muted or blocked.
+Accepted too: when the last call is still being left as the next begins, and someone has only
+just arrived there, a sound played in that moment can be cut off.
+
 ## Questions for the founder
 
-1. **May people add MP3 files?** Most sounds people have are MP3. (a) Yes, with the `symphonia`
-   crate (MPL-2.0, a licence we already allow; its size in the app isn't measured). (b) Only WAV, Ogg
+1. **May people add MP3 files?** *Answered 2026-12-24: (a), Ogg Vorbis too.* Most sounds people
+   have are MP3. (a) Yes, with the `symphonia` crate (MPL-2.0, a licence we already allow). (b) Only WAV, Ogg
    Opus and recording. *Pick: (a)*, or adding will feel broken. It costs a dependency that reads
    strangers' files, on the adder's own device only.
 2. **Who may add sounds?** (a) Those who may add emoji: owner and admins until custom roles come.

@@ -15,7 +15,7 @@ use yapp_protocol::soundboard::LONGEST;
 use crate::noise::resample::gcd;
 
 use super::wav::Wav;
-use super::{FADE_MS, PCM};
+use super::{FADE_MS, PCM, elsewhere};
 
 /// The bitrate of a sound, in bits a second.
 const BITRATE: u32 = 64_000;
@@ -38,26 +38,39 @@ pub enum NoSound {
     TooLarge,
     #[error("This file plays for more than 5 minutes. Pick a shorter one.")]
     TooLong,
-    #[error("YAPP can't read MP3 files yet. Use a WAV or an Ogg Opus file.")]
-    Mp3,
-    #[error("This is Ogg Vorbis; YAPP can take Ogg Opus and WAV for now.")]
-    Vorbis,
     #[error("This Ogg Opus file is in surround sound. Save it in stereo or mono.")]
     Surround,
-    #[error("This Ogg file isn't Opus. Use a WAV or an Ogg Opus file.")]
+    #[error("YAPP can't read this kind of Ogg Vorbis file. Save it in stereo or mono.")]
+    OtherVorbis,
+    #[error("This Ogg file is neither Vorbis nor Opus. Use a WAV or an MP3 file.")]
     OtherOgg,
     #[error("YAPP can't read this kind of WAV file. Save it as a usual 16-bit one.")]
     OtherWav,
-    #[error("YAPP can't read this kind of file. Use a WAV or an Ogg Opus file.")]
+    #[error("YAPP can't read this kind of file. Use a WAV, an MP3 or an Ogg file.")]
     OtherFile,
     #[error("This file is damaged, or not all of it is there.")]
     Damaged,
+    #[error("Reading this file takes too long. Save it as a WAV file and pick that.")]
+    TooSlow,
     #[error("There is no sound in this file.")]
     Empty,
     #[error("There is no sound in this part. Pick another.")]
     Silent,
     #[error("The sound couldn't be made: {0}")]
     Codec(String),
+}
+
+/// What is wrong with an Ogg file someone picked.
+impl From<OggError> for NoSound {
+    fn from(e: OggError) -> Self {
+        match e {
+            OggError::TooLong => NoSound::TooLong,
+            OggError::Empty => NoSound::Empty,
+            OggError::Channels(_) => NoSound::Surround,
+            OggError::NotOpus | OggError::Header => NoSound::OtherOgg,
+            _ => NoSound::Damaged,
+        }
+    }
 }
 
 impl From<OpusError> for NoSound {
@@ -81,7 +94,7 @@ impl Original {
     /// The shortest part that can be cut out.
     pub const SHORTEST_CUT: Duration = Duration::from_millis(100);
 
-    /// The sound in `file`: WAV, or Opus in Ogg. Takes a while for a long one.
+    /// The sound in `file`: WAV, MP3, or Opus or Vorbis in Ogg. Takes a while for a long one.
     pub fn read(file: &[u8]) -> Result<Original, NoSound> {
         if file.len() as u64 > Self::MAX_BYTES {
             return Err(NoSound::TooLarge);
@@ -89,13 +102,28 @@ impl Original {
         let original = match file {
             _ if Wav::is_one(file) => from_wav(file)?,
             _ if file.starts_with(b"OggS") => from_ogg(file)?,
-            _ if is_mp3(file) => return Err(NoSound::Mp3),
-            _ => return Err(NoSound::OtherFile),
+            _ => from_mp3(file)?,
         };
         if original.length() < Self::SHORTEST_CUT {
             return Err(NoSound::Empty);
         }
         Ok(original)
+    }
+
+    /// `count` samples at `rate`, which `sample` gives.
+    pub(super) fn of(count: usize, rate: u32, sample: impl Fn(usize) -> f32) -> Original {
+        let stored = |s: f32| (s * PCM) as i16;
+        if rate <= RATE {
+            let samples = (0..count).map(|at| stored(sample(at))).collect();
+            return Original { samples, rate };
+        }
+        let filter = Filter::new(rate);
+        let count = count as u64 * u64::from(RATE) / u64::from(rate);
+        let samples = filter.run(0, count as usize, sample).map(stored).collect();
+        Original {
+            samples,
+            rate: RATE,
+        }
     }
 
     pub fn length(&self) -> Duration {
@@ -141,7 +169,7 @@ impl Original {
             return (first..first + count).map(sample).collect();
         }
         let filter = Filter::new(self.rate);
-        (0..count).map(|i| filter.at(i, first, sample)).collect()
+        filter.run(first, count, sample).collect()
     }
 }
 
@@ -160,16 +188,31 @@ struct Filter {
 }
 
 impl Filter {
-    /// Sample `i` at 48 kHz of what begins at `first` in the original, whose samples `sample`
-    /// gives.
-    fn at(&self, i: usize, first: usize, sample: impl Fn(usize) -> f32) -> f32 {
-        let step = i * self.down;
-        let (at, phase) = (first + step / self.up, step % self.up);
-        let weights = self.weights[phase * self.taps..].iter().take(self.taps);
-        let around = |i: usize| (at + 1 + i).checked_sub(self.taps / 2);
-        (weights.enumerate())
-            .map(|(i, weight)| weight * around(i).map_or(0.0, &sample))
-            .sum()
+    /// `count` samples at 48 kHz of what begins at `first` in the original, whose samples
+    /// `sample` gives: a block at a time, so that it's asked for each of them about once.
+    fn run(
+        &self,
+        first: usize,
+        count: usize,
+        sample: impl Fn(usize) -> f32,
+    ) -> impl Iterator<Item = f32> {
+        const BLOCK: usize = 4_800;
+        let place = move |i: usize| (first + i * self.down / self.up, i * self.down % self.up);
+        (0..count).step_by(BLOCK).flat_map(move |start| {
+            let last = count.min(start + BLOCK) - 1;
+            let (from, to) = (place(start).0, place(last).0);
+            // As many before the first as after the last. There's silence around it all.
+            let around = (from + 1)..(to + 1 + self.taps);
+            let around: Vec<f32> = around
+                .map(|at| at.checked_sub(self.taps / 2).map_or(0.0, &sample))
+                .collect();
+            let one = |i: usize| {
+                let (at, phase) = place(i);
+                let weights = &self.weights[phase * self.taps..][..self.taps];
+                product(&around[at - from..][..self.taps], weights)
+            };
+            (start..=last).map(one).collect::<Vec<f32>>()
+        })
     }
 
     fn new(rate: u32) -> Filter {
@@ -199,6 +242,19 @@ impl Filter {
             weights: places.map(|(p, t)| weight(p, t)).collect(),
         }
     }
+}
+
+/// The sum of each of `a` by its `b`, eight at a time, which processors do at once.
+fn product(a: &[f32], b: &[f32]) -> f32 {
+    let ((a, a_rest), (b, b_rest)) = (a.as_chunks::<8>(), b.as_chunks::<8>());
+    let mut sums = [0.0; 8];
+    for (a, b) in a.iter().zip(b) {
+        for (sum, (a, b)) in sums.iter_mut().zip(a.iter().zip(b)) {
+            *sum += a * b;
+        }
+    }
+    let rest = a_rest.iter().zip(b_rest).map(|(a, b)| a * b);
+    sums.into_iter().chain(rest).sum()
 }
 
 /// Cut out of the middle of something, it would click.
@@ -236,32 +292,26 @@ fn from_wav(file: &[u8]) -> Result<Original, NoSound> {
     if wav.len() as u64 > Original::LONGEST.as_secs() * u64::from(rate) {
         return Err(NoSound::TooLong);
     }
-    let stored = |s: f32| (s * PCM) as i16;
-    if rate <= RATE {
-        let samples = (0..wav.len()).map(|at| stored(wav.sample(at))).collect();
-        return Ok(Original { samples, rate });
+    Ok(Original::of(wav.len(), rate, |at| wav.sample(at)))
+}
+
+/// Tags may come before it, and other formats have them too.
+fn from_mp3(file: &[u8]) -> Result<Original, NoSound> {
+    let sound = elsewhere::behind_tags(file);
+    match sound.unwrap_or(file) {
+        [b'f', b'L', b'a', b'C', ..] => Err(NoSound::OtherFile),
+        // AAC, whose layer is 0.
+        [0xFF, second, ..] if second & 0xF6 == 0xF0 => Err(NoSound::OtherFile),
+        rest if sound.is_some() || is_mp3(rest) => elsewhere::read_mp3(rest),
+        _ => Err(NoSound::OtherFile),
     }
-    let filter = Filter::new(rate);
-    let count = wav.len() as u64 * u64::from(RATE) / u64::from(rate);
-    let samples = (0..count as usize).map(|i| stored(filter.at(i, 0, |at| wav.sample(at))));
-    Ok(Original {
-        samples: samples.collect(),
-        rate: RATE,
-    })
 }
 
 fn from_ogg(file: &[u8]) -> Result<Original, NoSound> {
     if is_vorbis(file) {
-        return Err(NoSound::Vorbis);
+        return elsewhere::read_vorbis(file);
     }
-    let recording =
-        Recording::read_from_elsewhere(file, Original::LONGEST).map_err(|e| match e {
-            OggError::TooLong => NoSound::TooLong,
-            OggError::Empty => NoSound::Empty,
-            OggError::Channels(_) => NoSound::Surround,
-            OggError::NotOpus | OggError::Header => NoSound::OtherOgg,
-            _ => NoSound::Damaged,
-        })?;
+    let recording = Recording::read_from_elsewhere(file, Original::LONGEST)?;
     // Two channels come out as one.
     let mut decoder = OpusDecoder::new()?;
     let mut decoded = [0; MAX_PACKET_SAMPLES];
@@ -287,9 +337,9 @@ fn is_vorbis(ogg: &[u8]) -> bool {
         .is_some_and(|page| page.starts_with(b"\x01vorbis"))
 }
 
-/// With tags before it, or from its first frame: eleven bits set, a version, and layer III.
-/// Text in UTF-16 begins much the same, and says another layer.
+/// Begins with an MP3 frame: eleven bits set, a version, and layer III. Text in UTF-16
+/// begins much the same, and says another layer.
 fn is_mp3(file: &[u8]) -> bool {
     let frame = |second: u8| second & 0xE6 == 0xE2 && second & 0x18 != 0x08;
-    file.starts_with(b"ID3") || matches!(file, [0xFF, second, ..] if frame(*second))
+    matches!(file, [0xFF, second, ..] if frame(*second))
 }
