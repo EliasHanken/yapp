@@ -413,8 +413,7 @@ impl PasskeysSection {
                 if here {
                     self.go(Step::Name { id, new: true }, window, cx);
                     // They're looking at the browser: come back to the front.
-                    window.activate_window();
-                    cx.activate(true);
+                    crate::lifecycle::come_forward(window, cx);
                 }
             }
             Err(e) if here => {

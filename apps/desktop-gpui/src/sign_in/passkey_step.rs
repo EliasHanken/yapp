@@ -296,8 +296,7 @@ impl SignIn {
         match finished {
             Ok(done) => {
                 // They're looking at the browser: come back to the front.
-                window.activate_window();
-                cx.activate(true);
+                crate::lifecycle::come_forward(window, cx);
                 self.finished(Ok(done), window, cx);
             }
             Err(why) => {

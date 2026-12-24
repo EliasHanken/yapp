@@ -41,6 +41,8 @@ pub enum Tag {
     Moved(ChannelId),
     /// Someone disconnected you from this voice room.
     Disconnected(ChannelId),
+    /// The window is closed and YAPP isn't (`staying.rs`).
+    StillHere,
 }
 
 /// One call ringing you: its conversation, and when it started ringing (the server's
@@ -51,6 +53,8 @@ pub struct RingId {
     pub since_ms: i64,
 }
 
+const STILL_HERE: &str = "still-here";
+
 impl Tag {
     pub fn encode(self) -> String {
         match self {
@@ -60,10 +64,14 @@ impl Tag {
             Tag::Event { channel, message } => format!("event:{channel}:{message}"),
             Tag::Moved(ch) => format!("moved:{ch}"),
             Tag::Disconnected(ch) => format!("disconnected:{ch}"),
+            Tag::StillHere => STILL_HERE.to_owned(),
         }
     }
 
     pub fn parse(tag: &str) -> Option<Tag> {
+        if tag == STILL_HERE {
+            return Some(Tag::StillHere);
+        }
         let (kind, rest) = tag.split_once(':')?;
         match kind {
             "message" => Some(Tag::Message(rest.parse().ok()?)),
@@ -193,6 +201,8 @@ pub struct DueEvent {
 /// What a click on a notification asks for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Click {
+    /// Only bring YAPP back.
+    Show,
     /// Open the conversation.
     Open(ChannelId),
     /// Show the call's ring card.
@@ -246,9 +256,11 @@ pub fn join_button(word: &str) -> Option<(&'static str, &'static str)> {
 pub fn still_current(click: Click, ringing: &[RingId]) -> Option<Click> {
     let ringing_now = |id: RingId| ringing.contains(&id);
     match click {
-        Click::Open(_) | Click::Reminder { .. } | Click::Event { .. } | Click::JoinEvent { .. } => {
-            Some(click)
-        }
+        Click::Show
+        | Click::Open(_)
+        | Click::Reminder { .. }
+        | Click::Event { .. }
+        | Click::JoinEvent { .. } => Some(click),
         Click::ShowCall(id) | Click::Answer(id) if !ringing_now(id) => {
             Some(Click::Open(id.channel))
         }
@@ -297,9 +309,11 @@ pub fn asks_for_attention(posts: &[Post], focused: bool, tone: Tone, dock: bool)
         Post::Show(notice) => match notice.tag {
             Tag::Call(_) => true,
             Tag::Message(_) => !dock,
-            Tag::Reminder { .. } | Tag::Event { .. } | Tag::Moved(_) | Tag::Disconnected(_) => {
-                false
-            }
+            Tag::Reminder { .. }
+            | Tag::Event { .. }
+            | Tag::Moved(_)
+            | Tag::Disconnected(_)
+            | Tag::StillHere => false,
         },
         Post::Dismiss(_) => false,
     };
@@ -311,6 +325,7 @@ pub fn clicked(tag: &str, action: Option<&str>) -> Option<Click> {
     match (Tag::parse(tag)?, action) {
         (Tag::Message(ch) | Tag::Moved(ch) | Tag::Disconnected(ch), None) => Some(Click::Open(ch)),
         (Tag::Call(c), None) => Some(Click::ShowCall(c)),
+        (Tag::StillHere, None) => Some(Click::Show),
         (Tag::Call(c), Some(ANSWER)) => Some(Click::Answer(c)),
         (Tag::Call(c), Some(DECLINE)) => Some(Click::Decline(c)),
         (Tag::Reminder { channel, message }, None) => Some(Click::Reminder { channel, message }),
