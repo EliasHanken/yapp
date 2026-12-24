@@ -55,6 +55,7 @@ mod composer_rest;
 mod composer_tools;
 mod confirm;
 mod confirming;
+mod connecting;
 mod connection;
 mod crash;
 mod crash_offer;
