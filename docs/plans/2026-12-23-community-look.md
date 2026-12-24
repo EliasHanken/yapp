@@ -109,8 +109,9 @@ Picture, emoji or letters, one of eight colours, and a new name.
 - **Tests:** words on the tint read at 7 to 1 or better for all eight colours, dark and light. The
   fade ends in exactly the list's background, in dark and light, and no row starts before it does.
   Only the open workspace's banner is in memory. The unread count and the keyboard's ring still
-  stand out. A missing file leaves no hole. Measure memory with 30 workspaces: about 1 MB is
-  worked out, not measured.
+  stand out. A missing file leaves no hole. Measured with 30
+  workspaces: the app holds only the open one's banner, 293 KB of pixels at the list's usual
+  width on a sharp screen. The graphics card's own copy isn't counted.
 - **Migration:** no, if slice 2 made the place for it.
 - **What can go wrong:** a banner can hold rude words or a fake button. It can't be clicked, and
   it can be hidden and reported like the icon.

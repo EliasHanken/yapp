@@ -546,7 +546,7 @@ pub(super) mod tests {
     #[test]
     fn a_banner_is_picked_apart_from_the_icon() {
         let saved = with_letters("GG");
-        let mut draft = Draft::of(&saved);
+        let mut draft = Draft::at(&page_of(saved.clone()));
         draft.under = Under::Picture;
         assert!(draft.changes().is_empty(), "none is picked yet");
         draft.picked_banner(a_cut());
@@ -567,7 +567,7 @@ pub(super) mod tests {
         follow(&mut draft, &theirs);
         assert_eq!(draft.changed_too(), ["Mira changed the banner too."]);
         assert!(draft.banner_to_send().is_some());
-        let mut untouched = Draft::of(&saved);
+        let mut untouched = Draft::at(&page_of(saved.clone()));
         follow(&mut untouched, &theirs);
         assert_eq!(untouched.under, Under::Drawn);
         assert!(untouched.changes().is_empty());
