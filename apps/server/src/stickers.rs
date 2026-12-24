@@ -19,11 +19,11 @@ use yapp_protocol::gateway::ServerFrame;
 use yapp_protocol::http::{AttachmentDto, AuditAction, ImageInfo, StickerDto};
 
 use crate::app::AppState;
-use crate::attachments::{record_upload, screen, screen_image, served_file_headers};
+use crate::attachments::{record_upload, screen};
 use crate::error::AppError;
 use crate::standing::Standing;
 use crate::storage::PutLimits;
-use crate::{authz, moderation, standing, workspaces};
+use crate::{authz, moderation, pictures, standing, workspaces};
 
 const UPLOAD_IDLE: Duration = Duration::from_secs(30);
 
@@ -141,16 +141,7 @@ pub async fn add(
     }
     let id = StickerId::new();
     let key = id.to_string();
-    let limits = PutLimits {
-        max_bytes: MAX_STICKER_BYTES,
-        idle: UPLOAD_IDLE,
-    };
-    let received = state
-        .objects
-        .receive(&key, image.into_data_stream(), limits, |path, size| {
-            screen_image(path, size, "a sticker")
-        })
-        .await?;
+    let received = pictures::take_in(state, &key, image, MAX_STICKER_BYTES, "a sticker").await?;
     let state = state.clone();
     received
         .keep(move |(screened, image)| async move {
@@ -346,14 +337,7 @@ pub async fn image(
         let mut conn = state.pool.acquire().await?;
         visible(&mut conn, user, id).await?
     };
-    let file = state
-        .objects
-        .open(&id.to_string())
-        .await
-        .map_err(|e| AppError::Internal(e.into()))?
-        .ok_or(AppError::NotFound)?;
-    let headers = served_file_headers(&stored.content_type, stored.size, "inline")?;
-    Ok((headers, Body::from_stream(ReaderStream::new(file))))
+    pictures::send(state, &id.to_string(), &stored.content_type, stored.size).await
 }
 
 /// Make the sticker `id` an unsent attachment of `user`'s in `channel`, to send: your

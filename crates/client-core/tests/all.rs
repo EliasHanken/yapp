@@ -35,6 +35,7 @@ mod inbox;
 mod interactions;
 mod invites;
 mod link_cards;
+mod looks;
 mod mentions_inbox;
 mod moderation;
 mod mutes;

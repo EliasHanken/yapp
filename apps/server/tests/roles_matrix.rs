@@ -22,13 +22,14 @@ use yapp_server::auth::hash_password;
 use yapp_server::testing::{add_member, insert_channel, insert_user};
 
 /// The powers of the built-in roles: owner, admin, moderator, member.
-const POWERS: [(Power, [bool; 4]); 23] = [
+const POWERS: [(Power, [bool; 4]); 24] = [
     (Power::ManageChannels, [true, true, false, false]),
     (Power::ManageSettings, [true, true, false, false]),
     (Power::ManageRoles, [true, false, false, false]),
     (Power::ManageInvites, [true, true, false, false]),
     (Power::ManageApps, [true, true, false, false]),
     (Power::ManageEmoji, [true, true, false, false]),
+    (Power::ChangeLook, [true, true, false, false]),
     (Power::DeleteOthersMessages, [true, true, true, false]),
     (Power::RemoveMember, [true, true, true, false]),
     (Power::BanMember, [true, true, true, false]),
@@ -72,6 +73,8 @@ enum Door {
     SetVoiceSettings,
     SetLinkCards,
     SetTone,
+    Rename,
+    PutLookBack,
     SeeAiTools,
     SetAiTools,
     SetRole,
@@ -113,7 +116,7 @@ enum Door {
 }
 
 /// Every door, the power it asks for, and what it answers someone who has it.
-const DOORS: [(Door, Power, StatusCode); 57] = {
+const DOORS: [(Door, Power, StatusCode); 59] = {
     use Door as D;
     use Power as P;
     const OK: StatusCode = StatusCode::OK;
@@ -140,6 +143,8 @@ const DOORS: [(Door, Power, StatusCode); 57] = {
         (D::SetVoiceSettings, P::ManageSettings, DONE),
         (D::SetLinkCards, P::ManageSettings, OK),
         (D::SetTone, P::ManageSettings, DONE),
+        (D::Rename, P::ManageSettings, DONE),
+        (D::PutLookBack, P::ChangeLook, NONE),
         (D::SeeAiTools, P::ManageSettings, OK),
         (D::SetAiTools, P::ManageSettings, OK),
         (D::SetRole, P::ManageRoles, DONE),
@@ -403,6 +408,8 @@ impl Ctx {
             ),
             SetLinkCards => (put, format!("{ws}/link-cards"), json!({ "enabled": true })),
             SetTone => (put, format!("{ws}/tone"), json!({ "tone": "focus" })),
+            Rename => (put, format!("{ws}/name"), json!({ "name": "Night Owls" })),
+            PutLookBack => (post, format!("{ws}/look/put-back"), json!({ "version": 0 })),
             SeeAiTools => (get, format!("{ws}/ai-tools"), none),
             SetAiTools => (put, format!("{ws}/ai-tools"), json!({ "enabled": false })),
             SetRole => (

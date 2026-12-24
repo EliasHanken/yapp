@@ -56,6 +56,8 @@ pub(crate) struct Screened {
     pub size: u64,
     pub content_type: &'static str,
     pub image: Option<ImageInfo>,
+    /// It's an image of one frame.
+    pub still: bool,
     pub voice: Option<VoiceDto>,
 }
 
@@ -89,19 +91,22 @@ pub(crate) fn screen(path: &Path, size: u64) -> Screened {
                 width: u32::try_from(w).ok()?,
                 height: u32::try_from(h).ok()?,
             },
+            frames == 1,
         ))
     });
     match image {
-        Some((content_type, info)) => Screened {
+        Some((content_type, info, still)) => Screened {
             size,
             content_type,
             image: Some(info),
+            still,
             voice: None,
         },
         None => Screened {
             size,
             content_type: OCTET_STREAM,
             image: None,
+            still: false,
             voice: None,
         },
     }

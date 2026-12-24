@@ -3,12 +3,9 @@
 //! workspace's messages and reactions. Anyone else gets 404, as for the workspace.
 //! Adding or removing one is audited and sent live (`emoji.changed`) to the members.
 
-use std::time::Duration;
-
 use axum::body::Body;
 use axum::http::HeaderMap;
 use sqlx::{PgConnection, PgPool};
-use tokio_util::io::ReaderStream;
 use uuid::Uuid;
 use yapp_domain::{
     CustomEmojiId, CustomEmojiName, MAX_CUSTOM_EMOJI_BYTES, MAX_CUSTOM_EMOJI_PER_WORKSPACE, Power,
@@ -18,12 +15,8 @@ use yapp_protocol::gateway::ServerFrame;
 use yapp_protocol::http::{AuditAction, CustomEmojiDto};
 
 use crate::app::AppState;
-use crate::attachments::{screen_image, served_file_headers};
 use crate::error::AppError;
-use crate::storage::PutLimits;
-use crate::{db, moderation, standing, workspaces};
-
-const UPLOAD_IDLE: Duration = Duration::from_secs(30);
+use crate::{db, moderation, pictures, standing, workspaces};
 
 /// The custom emoji of `workspace`, by name, for its members.
 pub async fn list(
@@ -83,16 +76,8 @@ pub async fn add(
     .await?;
     let id = CustomEmojiId::new();
     let key = id.to_string();
-    let limits = PutLimits {
-        max_bytes: MAX_CUSTOM_EMOJI_BYTES,
-        idle: UPLOAD_IDLE,
-    };
-    let received = state
-        .objects
-        .receive(&key, image.into_data_stream(), limits, |path, size| {
-            screen_image(path, size, "a custom emoji")
-        })
-        .await?;
+    let needed = "a custom emoji";
+    let received = pictures::take_in(state, &key, image, MAX_CUSTOM_EMOJI_BYTES, needed).await?;
     let state = state.clone();
     received
         .keep(move |(screened, _)| async move {
@@ -222,14 +207,7 @@ pub async fn image(
         return Err(AppError::NotFound);
     }
     drop(conn);
-    let file = state
-        .objects
-        .open(&id.to_string())
-        .await
-        .map_err(|e| AppError::Internal(e.into()))?
-        .ok_or(AppError::NotFound)?;
-    let headers = served_file_headers(&content_type, size, "inline")?;
-    Ok((headers, Body::from_stream(ReaderStream::new(file))))
+    pictures::send(state, &id.to_string(), &content_type, size).await
 }
 
 /// Does `workspace` have the custom emoji `name`?

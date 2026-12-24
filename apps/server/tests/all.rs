@@ -54,6 +54,7 @@ mod invites;
 mod joining;
 mod link_cards;
 mod lockdown;
+mod looks;
 mod manifest_fuzz;
 mod media;
 mod media_livekit;

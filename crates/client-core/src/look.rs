@@ -1,0 +1,230 @@
+//! How workspaces look (`look.v1`): each one's icon and banner as the server last said,
+//! kept on this device so they're there at once when the app opens, and changing them.
+
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Mutex, MutexGuard, PoisonError};
+
+use reqwest::Method;
+use yapp_domain::{LookPictureId, WorkspaceId, WorkspaceName};
+use yapp_protocol::http::ListWorkspacesResponse;
+use yapp_protocol::look::{
+    LookDto, LookPageDto, LookPictureDto, PutLookBackRequest, RenameWorkspaceRequest,
+    SetLookRequest,
+};
+use yapp_protocol::reports::{ReportReason, ReportRequest, ReportedLook};
+
+use crate::cache::Cache;
+use crate::client::ClientHandle;
+use crate::error::{ClientError, Result};
+use crate::paths::attachments_dir;
+
+/// The looks as last told, as JSON by workspace.
+const KEY: &str = "looks";
+
+type ByWorkspace = HashMap<WorkspaceId, LookDto>;
+
+/// Where on a workspace's look a picture goes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LookPlace {
+    Icon,
+    Banner,
+}
+
+impl LookPlace {
+    fn path(self) -> &'static str {
+        match self {
+            LookPlace::Icon => "icon-picture",
+            LookPlace::Banner => "banner-picture",
+        }
+    }
+}
+
+#[derive(Default)]
+pub(crate) struct Looks {
+    /// The server lets a workspace choose one.
+    server: AtomicBool,
+    /// Once they've been read: they're asked for with every icon drawn. Those that aren't
+    /// made up only.
+    known: Mutex<Option<ByWorkspace>>,
+}
+
+impl Looks {
+    fn lock(&self) -> MutexGuard<'_, Option<ByWorkspace>> {
+        self.known.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// The server said whether workspaces have one, on connecting.
+    pub(crate) fn connected(&self, server: bool) {
+        self.server.store(server, Ordering::Relaxed);
+    }
+
+    fn of(&self, cache: &Cache, workspace: WorkspaceId) -> LookDto {
+        let mut known = self.lock();
+        let known = known.get_or_insert_with(|| kept(cache));
+        known.get(&workspace).cloned().unwrap_or_default()
+    }
+
+    /// Take what the workspace list says, and keep it if it's new.
+    pub(crate) fn take_directory(&self, cache: &Cache, dir: &ListWorkspacesResponse) {
+        let told: ByWorkspace = (dir.workspaces.iter())
+            .filter(|w| !w.look.is_made_up())
+            .map(|w| (w.id, w.look.clone()))
+            .collect();
+        let mut known = self.lock();
+        if *known.get_or_insert_with(|| kept(cache)) == told {
+            return;
+        }
+        let stored = serde_json::to_string(&told)
+            .map_err(|e| ClientError::Corrupt(e.to_string()))
+            .and_then(|json| cache.queue_pref(KEY, &json));
+        if let Err(e) = stored {
+            tracing::warn!(error = %e, "keeping how workspaces look failed");
+        }
+        *known = Some(told);
+    }
+}
+
+/// Those kept on this device; none if they can't be read.
+fn kept(cache: &Cache) -> ByWorkspace {
+    let stored = cache.pref(KEY).ok().flatten();
+    stored
+        .and_then(|json| serde_json::from_str(&json).ok())
+        .unwrap_or_default()
+}
+
+impl ClientHandle {
+    /// Whether a workspace can choose how it looks on this server, and get a new name:
+    /// offer either only then.
+    pub fn server_has_looks(&self) -> bool {
+        self.shared.looks.server.load(Ordering::Relaxed)
+    }
+
+    fn need_looks(&self) -> Result<()> {
+        match self.server_has_looks() {
+            true => Ok(()),
+            false => Err(ClientError::ServerOutdated),
+        }
+    }
+
+    /// How `workspace` looks, as the server last said; also while offline.
+    pub fn look(&self, workspace: WorkspaceId) -> LookDto {
+        self.shared.looks.of(&self.shared.cache, workspace)
+    }
+
+    /// `workspace`'s look and the one before it, for those who may change it.
+    pub async fn look_page(&self, workspace: WorkspaceId) -> Result<LookPageDto> {
+        self.need_looks()?;
+        let path = format!("/v1/workspaces/{workspace}/look");
+        Ok(self.shared.api.get_json(&path).await?)
+    }
+
+    /// Give `workspace` the look `look`, changed from version `version` of it. Pictures are
+    /// [sent](Self::send_look_picture) first.
+    pub async fn set_look(
+        &self,
+        workspace: WorkspaceId,
+        look: LookDto,
+        version: u32,
+    ) -> Result<LookPageDto> {
+        self.need_looks()?;
+        let path = format!("/v1/workspaces/{workspace}/look");
+        let body = SetLookRequest { look, version };
+        let page = self.shared.api.ask_json(Method::PUT, &path, &body).await?;
+        self.read_changed_list().await;
+        Ok(page)
+    }
+
+    /// Make the look before this one `workspace`'s again, if version `version` is still
+    /// the one it has.
+    pub async fn put_look_back(&self, workspace: WorkspaceId, version: u32) -> Result<LookPageDto> {
+        self.need_looks()?;
+        let path = format!("/v1/workspaces/{workspace}/look/put-back");
+        let body = PutLookBackRequest { version };
+        let page = self.shared.api.ask_json(Method::POST, &path, &body).await?;
+        self.read_changed_list().await;
+        Ok(page)
+    }
+
+    /// Send `picture`, for a look of `workspace` to show at `place`: still, and of exactly
+    /// the size it's shown at.
+    pub async fn send_look_picture(
+        &self,
+        workspace: WorkspaceId,
+        place: LookPlace,
+        picture: Vec<u8>,
+    ) -> Result<LookPictureId> {
+        self.need_looks()?;
+        let path = format!("/v1/workspaces/{workspace}/look/{}", place.path());
+        let sent: LookPictureDto = self.shared.api.send_picture(&path, picture).await?;
+        Ok(sent.id)
+    }
+
+    /// A local copy of a look's picture, downloaded the first time and kept (a picture
+    /// never changes under its id).
+    pub async fn look_picture_file(&self, id: LookPictureId) -> Result<PathBuf> {
+        let path = attachments_dir(&self.shared.cache_path).join(format!("look-{id}"));
+        if tokio::fs::try_exists(&path).await? {
+            return Ok(path);
+        }
+        let url = format!("/v1/look-pictures/{id}");
+        let bytes = self.shared.api.get_bytes(&url).await?;
+        self.shared.kept_files.write(&path, bytes).await?;
+        Ok(path)
+    }
+
+    /// Give `workspace` a new name (those who manage the workspace).
+    pub async fn rename_workspace(&self, workspace: WorkspaceId, name: &str) -> Result<()> {
+        self.need_looks()?;
+        let name =
+            WorkspaceName::parse(name).map_err(|e| ClientError::InvalidName(e.to_string()))?;
+        let path = format!("/v1/workspaces/{workspace}/name");
+        let body = RenameWorkspaceRequest {
+            name: name.as_str().to_owned(),
+        };
+        self.shared.api.send_json(Method::PUT, &path, &body).await?;
+        self.read_changed_list().await;
+        Ok(())
+    }
+
+    /// Report how `workspace` looks to the server's admins.
+    pub async fn report_look(
+        &self,
+        workspace: WorkspaceId,
+        reason: ReportReason,
+        note: &str,
+    ) -> Result<()> {
+        self.need_looks()?;
+        let req = ReportRequest {
+            message: None,
+            user: None,
+            friend_request: None,
+            look: Some(ReportedLook {
+                workspace_id: workspace,
+            }),
+            reason,
+            note: note.trim().to_owned(),
+            to_instance: false,
+        };
+        Ok(self.shared.api.report(&req).await?)
+    }
+
+    /// Let `workspace`, whose look was taken away, choose one again (the server's admins).
+    pub async fn allow_look(&self, workspace: WorkspaceId) -> Result<()> {
+        self.need_looks()?;
+        let path = format!("/v1/admin/workspaces/{workspace}/look-lock");
+        let none = serde_json::json!({});
+        (self.shared.api.send_json(Method::DELETE, &path, &none)).await?;
+        Ok(())
+    }
+
+    /// As if the server had said `workspace` looks like `look`, for tests of what's drawn.
+    #[doc(hidden)]
+    pub fn pretend_look(&self, workspace: WorkspaceId, look: LookDto) {
+        let looks = &self.shared.looks;
+        looks.connected(true);
+        let mut known = looks.lock();
+        known.get_or_insert_default().insert(workspace, look);
+    }
+}

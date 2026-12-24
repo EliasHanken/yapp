@@ -26,6 +26,7 @@ use crate::channel_events::{self, CheckedEvent};
 use crate::db::is_unique_violation;
 use crate::error::AppError;
 use crate::inbox;
+use crate::looks;
 use crate::moderation;
 use crate::polls::{self, CheckedPoll};
 use crate::profiles::user_dto;
@@ -1578,6 +1579,8 @@ struct WorkspaceRow {
     event_makers: String,
     link_cards: bool,
     tone: String,
+    #[sqlx(flatten)]
+    look: looks::Stored,
 }
 
 /// What the app asking for the workspace list is told, beyond what every app is.
@@ -1623,7 +1626,9 @@ pub async fn list_workspaces(
         "SELECT w.id, w.name, w.sign_up_allowed, l.started_at AS lockdown_since, \
          l.reason AS lockdown_reason, t.until AS timed_out_until, \
          CASE WHEN w.rules = '' THEN 0 ELSE w.rules_version END AS rules_version, \
-         m.rules_accepted_version AS rules_accepted, w.room_makers, w.event_makers, w.link_cards, w.tone, \
+         m.rules_accepted_version AS rules_accepted, w.room_makers, w.event_makers, w.link_cards, w.tone, ",
+        looks::look_columns!("k"),
+        ", \
          ARRAY(SELECT mr.role_id FROM member_roles mr \
              JOIN workspace_roles r ON r.id = mr.role_id \
              WHERE mr.workspace_id = w.id AND mr.user_id = $1 ORDER BY lower(r.name)) AS roles, ",
@@ -1631,6 +1636,7 @@ pub async fn list_workspaces(
         "FROM workspaces w \
          JOIN memberships m ON m.workspace_id = w.id \
          LEFT JOIN workspace_lockdowns l ON l.workspace_id = w.id \
+         LEFT JOIN workspace_looks k ON k.workspace_id = w.id AND NOT k.is_last \
          LEFT JOIN member_timeouts t ON t.workspace_id = w.id AND t.user_id = $1 \
              AND t.until > now()",
         standing::join_standing!("m"),
@@ -1761,6 +1767,7 @@ pub async fn list_workspaces(
                     switches: who.switches().iter().collect(),
                     roles: w.roles.into_iter().map(RoleId::from_uuid).collect(),
                 }),
+                look: w.look.look(),
             })
         })
         .collect()
