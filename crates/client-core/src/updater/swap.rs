@@ -614,7 +614,7 @@ fn run(cmd: &mut std::process::Command) -> Result<(), String> {
 fn unpack_dmg(dmg: &Path, into: &Path) -> Result<(), String> {
     let mount = into.with_extension("mount");
     std::fs::create_dir_all(&mount).map_err(|e| e.to_string())?;
-    run(std::process::Command::new("/usr/bin/hdiutil")
+    let copied = run(std::process::Command::new("/usr/bin/hdiutil")
         .args([
             "attach",
             "-nobrowse",
@@ -623,13 +623,16 @@ fn unpack_dmg(dmg: &Path, into: &Path) -> Result<(), String> {
             "-mountpoint",
         ])
         .arg(&mount)
-        .arg(dmg))?;
-    let copied = run(std::process::Command::new("/usr/bin/ditto")
-        .arg(mount.join("YAPP.app"))
-        .arg(into));
-    let _ = run(std::process::Command::new("/usr/bin/hdiutil")
-        .args(["detach", "-quiet"])
-        .arg(&mount));
+        .arg(dmg))
+    .and_then(|()| {
+        let copied = run(std::process::Command::new("/usr/bin/ditto")
+            .arg(mount.join("YAPP.app"))
+            .arg(into));
+        let _ = run(std::process::Command::new("/usr/bin/hdiutil")
+            .args(["detach", "-quiet"])
+            .arg(&mount));
+        copied
+    });
     let _ = std::fs::remove_dir(&mount);
     copied
 }

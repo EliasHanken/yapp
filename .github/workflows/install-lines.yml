@@ -19,11 +19,16 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      # Windows' own PowerShell first, then the new one, which updates what's there.
+      # Windows' own PowerShell first, then the new one, which updates what's there. 0.0.5
+      # by name: it's the last that needs the folder for its updates made for it.
       - shell: powershell
+        env:
+          YAPP_VERSION: "0.0.5"
         run: |
           Get-Content -Raw install.ps1 | Invoke-Expression
           if ((Get-Item "$env:LOCALAPPDATA\Programs\YAPP\YAPP.exe").Length -lt 20MB) { throw 'no app' }
+          if (-not (Test-Path "$env:APPDATA\yapp\updates\downloads")) { throw 'no folder for updates' }
+          if ((Get-Content -Raw "$env:APPDATA\yapp\whats-new-seen") -ne '0.0.5') { throw 'not a first install' }
       - shell: pwsh
         run: |
           Get-Content -Raw install.ps1 | Invoke-Expression

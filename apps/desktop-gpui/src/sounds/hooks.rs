@@ -53,6 +53,7 @@ impl Shell {
             ringing: client.incoming_calls().iter().map(|c| c.channel).collect(),
             seat,
             moved: client.moved_you().is_some(),
+            left_unseen: !self.window_active && client.left_alone().is_some(),
             choice: client.voice_choice(),
         }
     }

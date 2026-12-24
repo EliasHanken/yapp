@@ -1,22 +1,25 @@
 //! The updater as the app runs it (beta slice 3, step 6; ADR-0018): it checks when asked
 //! (and on its schedule), downloads, swaps in and then waits for a restart, and says what
 //! happened in a state the About page shows. A refusal is never "up to date". Against a
-//! local HTTPS host; the only app swapped is a stand-in AppImage in a temporary folder.
+//! local HTTPS host; the only apps swapped are stand-ins in temporary folders.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 #[path = "update_host/mod.rs"]
 mod update_host;
 
-use std::path::Path;
+use std::io;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use ring::signature::{Ed25519KeyPair, KeyPair as _};
 use time::OffsetDateTime;
 use update_host::{Host, Reply, Routes, host};
-use yapp_client_core::updater::swap::{Install, InstallKind, ManualReason, RealSystem};
+use yapp_client_core::updater::swap::{
+    CodeRequirement, Install, InstallKind, ManualReason, RealSystem, System,
+};
 use yapp_client_core::updater::{
     Failure, ManualWhy, Pause, UpdateCheckConfig, UpdateStatus, Updater, UpdaterConfig,
     default_channel,
@@ -25,7 +28,8 @@ use yapp_updater::{Channel, Platform, PublicKey, TrustedKeys, UpdateSource, Vers
 
 const RUNNING: &str = "1.3.0";
 const FILE: &[u8] = b"test";
-const FILE_SHA256: &str = "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08";
+/// Where the host has the download, whatever it's for.
+const DOWNLOAD: &str = "/desktop/YAPP-1.4.0";
 
 fn key() -> Ed25519KeyPair {
     Ed25519KeyPair::from_seed_unchecked(&[7; 32]).unwrap()
@@ -42,6 +46,8 @@ fn trusted() -> TrustedKeys {
 struct Offer {
     channel: &'static str,
     version: &'static str,
+    platform: Platform,
+    file: Vec<u8>,
     issued: OffsetDateTime,
 }
 
@@ -50,31 +56,40 @@ impl Default for Offer {
         Offer {
             channel: "stable",
             version: "1.4.0",
+            platform: Platform::LinuxX86_64,
+            file: FILE.to_vec(),
             issued: OffsetDateTime::now_utc() - time::Duration::hours(1),
         }
     }
 }
 
-/// `offer` for Linux, signed, served by `h`, with the download at `h` too.
+/// `offer`, signed, served by `h`, with the download at `h` too.
 fn serve(h: &Host, offer: &Offer) {
     let port = h.addr.port();
     let rfc = |t: OffsetDateTime| {
         t.format(&time::format_description::well_known::Rfc3339)
             .unwrap()
     };
+    let platform = offer.platform.as_str();
+    let sha256: String = ring::digest::digest(&ring::digest::SHA256, &offer.file)
+        .as_ref()
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
     let body = format!(
-        r#"{{"channel":"{}","platform":"linux-x86_64","version":"{}","serial":3,"issued":"{}","expires":"{}","url":"https://localhost:{port}/desktop/YAPP.AppImage","size":4,"sha256":"{FILE_SHA256}"}}"#,
+        r#"{{"channel":"{}","platform":"{platform}","version":"{}","serial":3,"issued":"{}","expires":"{}","url":"https://localhost:{port}{DOWNLOAD}","size":{},"sha256":"{sha256}"}}"#,
         offer.channel,
         offer.version,
         rfc(offer.issued),
         rfc(offer.issued + time::Duration::days(7)),
+        offer.file.len(),
     );
     let sig = STANDARD.encode(key().sign(body.as_bytes()).as_ref());
-    let base = format!("/desktop/{}/linux-x86_64", offer.channel);
+    let base = format!("/desktop/{}/{platform}", offer.channel);
     *h.script.lock().unwrap() = [
         (format!("{base}.json"), Reply::ok(body)),
         (format!("{base}.json.sig"), Reply::ok(format!("{sig}\n"))),
-        ("/desktop/YAPP.AppImage".to_owned(), Reply::ok(FILE)),
+        (DOWNLOAD.to_owned(), Reply::ok(offer.file.clone())),
     ]
     .into_iter()
     .map(|(p, r)| (p, vec![r]))
@@ -89,6 +104,24 @@ fn appimage(dir: &Path) -> Install {
 }
 
 fn start(h: &Host, dir: &Path, install: Option<Install>) -> Updater {
+    start_with(h, dir, install, RealSystem::default())
+}
+
+/// The platform an `install` is for; Linux for none.
+fn platform(install: Option<&Install>) -> Platform {
+    match install.map(Install::kind) {
+        Some(InstallKind::MacBundle) => Platform::MacosAarch64,
+        Some(InstallKind::WindowsExe) => Platform::WindowsX86_64,
+        Some(InstallKind::LinuxAppImage) | None => Platform::LinuxX86_64,
+    }
+}
+
+fn start_with(
+    h: &Host,
+    dir: &Path,
+    install: Option<Install>,
+    system: impl System + Send + Sync + 'static,
+) -> Updater {
     Updater::start(
         &tokio::runtime::Handle::current(),
         UpdaterConfig {
@@ -100,9 +133,9 @@ fn start(h: &Host, dir: &Path, install: Option<Install>) -> Updater {
                 timeout: Duration::from_secs(5),
                 extra_root_certs: vec![h.ca.clone()],
             },
-            platform: Platform::LinuxX86_64,
+            platform: platform(install.as_ref()),
             install,
-            system: Arc::new(RealSystem::default()),
+            system: Arc::new(system),
             state_dir: dir.join("state"),
             first_check: None,
         },
@@ -191,7 +224,7 @@ async fn an_update_is_downloaded_swapped_in_and_waits_for_a_restart() {
         check_now(&u).await,
         UpdateStatus::ReadyToRestart(version("1.4.0"))
     );
-    assert_eq!(requested(&h, "/desktop/YAPP.AppImage"), 1);
+    assert_eq!(requested(&h, DOWNLOAD), 1);
 }
 
 #[tokio::test]
@@ -237,7 +270,7 @@ async fn an_app_that_cant_update_itself_offers_the_download_page_without_downloa
             why: ManualWhy::Swap(ManualReason::NotInstalled),
         }
     );
-    assert_eq!(requested(&h, "/desktop/YAPP.AppImage"), 0);
+    assert_eq!(requested(&h, DOWNLOAD), 0);
 }
 
 #[tokio::test]
@@ -415,4 +448,306 @@ fn the_compiled_in_source_is_read_or_said_to_be_wrong_never_dropped() {
             .expect_err("malformed");
         assert!(err.contains(says), "{err}");
     }
+}
+
+/// The real disk, but nothing is unpacked or signed: the download is the new app. So a Mac
+/// and a Windows install are followed through on every system.
+#[derive(Default)]
+struct PlainDownloads(RealSystem);
+
+impl System for PlainDownloads {
+    fn rename(&self, from: &Path, to: &Path) -> io::Result<()> {
+        self.0.rename(from, to)
+    }
+    fn remove(&self, path: &Path) -> io::Result<()> {
+        self.0.remove(path)
+    }
+    fn exists(&self, path: &Path) -> bool {
+        self.0.exists(path)
+    }
+    fn is_running(&self, path: &Path) -> bool {
+        self.0.is_running(path)
+    }
+    fn can_write(&self, dir: &Path) -> bool {
+        self.0.can_write(dir)
+    }
+    fn is_translocated(&self, app: &Path) -> bool {
+        self.0.is_translocated(app)
+    }
+    fn unpack(&self, download: &Path, _kind: InstallKind, into: &Path) -> Result<(), String> {
+        std::fs::copy(download, into)
+            .map(|_| ())
+            .map_err(|e| e.to_string())
+    }
+    fn unpack_helper(&self, download: &Path, into: &Path) -> Result<(), String> {
+        self.unpack(download, InstallKind::WindowsExe, into)
+    }
+    fn verify_signature(&self, _: &Path, _: &CodeRequirement) -> Result<(), String> {
+        Ok(())
+    }
+    fn make_executable(&self, path: &Path) -> io::Result<()> {
+        self.0.make_executable(path)
+    }
+}
+
+/// A stand-in for an app that's unpacked from its download, "old", in `dir`.
+fn unpacked_app(dir: &Path, kind: InstallKind) -> Install {
+    let app = dir.join(match kind {
+        InstallKind::MacBundle => "YAPP.app",
+        _ => "YAPP.exe",
+    });
+    std::fs::write(&app, "old").unwrap();
+    Install::new(kind, app).requiring(CodeRequirement::AnyValidSignature)
+}
+
+/// The names in `dir`; none if it isn't there.
+fn names(dir: &Path) -> Vec<String> {
+    let mut names: Vec<String> = std::fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .map(|e| e.unwrap().file_name().into_string().unwrap())
+        .collect();
+    names.sort();
+    names
+}
+
+/// Wait until `done`, a few seconds at most.
+async fn until(what: &str, done: impl Fn() -> bool) {
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while !done() {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .unwrap_or_else(|_| panic!("not in time: {what}"));
+}
+
+/// 0.0.4 and 0.0.5 never updated themselves: nothing made the folder for the download.
+#[tokio::test]
+async fn a_mac_or_windows_app_updates_from_its_first_start_to_the_next() {
+    for kind in [InstallKind::MacBundle, InstallKind::WindowsExe] {
+        let h = host(Routes::new(), false);
+        let dir = tempfile::tempdir().unwrap();
+        let install = unpacked_app(dir.path(), kind);
+        let app = install.app().to_owned();
+        serve(
+            &h,
+            &Offer {
+                platform: platform(Some(&install)),
+                ..Offer::default()
+            },
+        );
+        assert!(!dir.path().join("state").exists(), "nothing made yet");
+        let u = start_with(
+            &h,
+            dir.path(),
+            Some(install.clone()),
+            PlainDownloads::default(),
+        );
+        assert_eq!(
+            check_now(&u).await,
+            UpdateStatus::ReadyToRestart(version("1.4.0")),
+            "{kind:?}"
+        );
+        assert_eq!(std::fs::read(&app).unwrap(), FILE, "{kind:?}: the new app");
+        let downloads = names(&dir.path().join("state/downloads"));
+        assert!(downloads.is_empty(), "{kind:?} left {downloads:?}");
+        drop(u);
+
+        let aside = |name: &str| name.ends_with(".old");
+        assert!(names(dir.path()).iter().any(|n| aside(n)), "{kind:?}");
+        let _next = start_with(&h, dir.path(), Some(install), PlainDownloads::default());
+        until("the old app goes at the next start", || {
+            !names(dir.path()).iter().any(|n| aside(n))
+        })
+        .await;
+        assert_eq!(std::fs::read(&app).unwrap(), FILE, "{kind:?}: still there");
+    }
+}
+
+#[tokio::test]
+async fn an_updaters_folder_removed_while_the_app_runs_is_made_again() {
+    for kind in [InstallKind::MacBundle, InstallKind::WindowsExe] {
+        let h = host(Routes::new(), false);
+        let dir = tempfile::tempdir().unwrap();
+        let install = unpacked_app(dir.path(), kind);
+        let offer = Offer {
+            platform: platform(Some(&install)),
+            ..Offer::default()
+        };
+        serve(&h, &offer);
+        (h.script.lock().unwrap()).insert(DOWNLOAD.to_owned(), vec![Reply::status(404)]);
+        let u = start_with(&h, dir.path(), Some(install), PlainDownloads::default());
+        assert_eq!(
+            check_now(&u).await,
+            UpdateStatus::Failed(Failure::Download),
+            "{kind:?}"
+        );
+
+        std::fs::remove_dir_all(dir.path().join("state")).unwrap();
+        serve(&h, &offer);
+        assert_eq!(
+            check_now(&u).await,
+            UpdateStatus::ReadyToRestart(version("1.4.0")),
+            "{kind:?}"
+        );
+    }
+}
+
+/// A finished download at `path`, last written `ago`.
+fn left_download(path: PathBuf, ago: Duration) -> PathBuf {
+    let file = std::fs::File::create(&path).unwrap();
+    file.set_modified(SystemTime::now() - ago).unwrap();
+    path
+}
+
+/// The app quit between a download and its swap.
+#[tokio::test]
+async fn a_finished_download_left_behind_goes_but_never_one_in_use() {
+    let hours = |n: u64| Duration::from_secs(n * 3600);
+    for kind in [InstallKind::MacBundle, InstallKind::LinuxAppImage] {
+        let h = host(Routes::new(), false);
+        let dir = tempfile::tempdir().unwrap();
+        let (install, downloads) = match kind {
+            InstallKind::LinuxAppImage => (appimage(dir.path()), dir.path().to_owned()),
+            _ => {
+                let downloads = dir.path().join("state/downloads");
+                std::fs::create_dir_all(&downloads).unwrap();
+                (unpacked_app(dir.path(), kind), downloads)
+            }
+        };
+        serve(
+            &h,
+            &Offer {
+                version: RUNNING,
+                platform: platform(Some(&install)),
+                ..Offer::default()
+            },
+        );
+        let old = left_download(downloads.join("update-1.2.9.download"), hours(2));
+        // Another copy of the app may be putting this one in place right now.
+        let fresh = left_download(downloads.join("update-1.4.0.download"), hours(0));
+        let not_ours = left_download(downloads.join("update-notes.download"), hours(2));
+        let u = start(&h, dir.path(), Some(install));
+        assert_eq!(check_now(&u).await, UpdateStatus::UpToDate, "{kind:?}");
+        assert!(!old.exists(), "{kind:?}");
+        assert!(fresh.exists(), "{kind:?}");
+        assert!(not_ours.exists(), "{kind:?}");
+    }
+}
+
+/// `tool` with `args`, which has to work.
+#[cfg(any(windows, target_os = "macos"))]
+fn made_with(tool: &str, args: &[&std::ffi::OsStr]) {
+    let out = std::process::Command::new(tool)
+        .args(args)
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{tool}: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
+/// A disk image with an app signed by nobody in particular, through the Mac's own tools.
+#[cfg(target_os = "macos")]
+#[tokio::test]
+async fn on_a_mac_a_real_disk_image_is_unpacked_checked_and_swapped_in() {
+    let made = tempfile::tempdir().unwrap();
+    let bundle = made.path().join("YAPP.app");
+    let exe = bundle.join("Contents/MacOS/yapp");
+    std::fs::create_dir_all(exe.parent().unwrap()).unwrap();
+    std::fs::copy("/usr/bin/true", &exe).unwrap();
+    std::fs::write(
+        bundle.join("Contents/Info.plist"),
+        r#"<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0"><dict>
+<key>CFBundleIdentifier</key><string>dev.yapp.test</string>
+<key>CFBundleExecutable</key><string>yapp</string>
+<key>CFBundlePackageType</key><string>APPL</string>
+</dict></plist>"#,
+    )
+    .unwrap();
+    let sign = ["--force", "--sign", "-"].map(std::ffi::OsStr::new);
+    made_with(
+        "/usr/bin/codesign",
+        &[&sign[..], &[bundle.as_os_str()]].concat(),
+    );
+    let dmg = made.path().join("YAPP.dmg");
+    let create = ["create", "-quiet", "-format", "UDZO", "-srcfolder"].map(std::ffi::OsStr::new);
+    made_with(
+        "/usr/bin/hdiutil",
+        &[&create[..], &[bundle.as_os_str(), dmg.as_os_str()]].concat(),
+    );
+
+    let h = host(Routes::new(), false);
+    let dir = tempfile::tempdir().unwrap();
+    let app = dir.path().join("YAPP.app");
+    std::fs::create_dir_all(app.join("Contents")).unwrap();
+    let install = Install::new(InstallKind::MacBundle, app.clone())
+        .requiring(CodeRequirement::AnyValidSignature);
+    let offer = |file: Vec<u8>| Offer {
+        platform: Platform::MacosAarch64,
+        file,
+        ..Offer::default()
+    };
+    serve(&h, &offer(b"not a disk image".to_vec()));
+    let u = start(&h, dir.path(), Some(install));
+    assert_eq!(check_now(&u).await, UpdateStatus::Failed(Failure::Install));
+    assert_eq!(
+        names(dir.path()),
+        ["YAPP.app", "state"],
+        "nothing half-made"
+    );
+
+    serve(&h, &offer(std::fs::read(&dmg).unwrap()));
+    assert_eq!(
+        check_now(&u).await,
+        UpdateStatus::ReadyToRestart(version("1.4.0"))
+    );
+    assert!(app.join("Contents/MacOS/yapp").exists(), "the new app");
+    assert_eq!(names(dir.path()), [".YAPP.app.old", "YAPP.app", "state"]);
+}
+
+/// A real zip with both programs, through `tar`, which reads zips on Windows and a Mac.
+#[cfg(any(windows, target_os = "macos"))]
+#[tokio::test]
+async fn a_real_zip_is_unpacked_and_swapped_in() {
+    let made = tempfile::tempdir().unwrap();
+    let zip = made.path().join("YAPP.zip");
+    for (name, text) in [("YAPP.exe", "new"), ("yapp-term.exe", "new term")] {
+        std::fs::write(made.path().join(name), text).unwrap();
+    }
+    let args = ["-a", "-cf"].map(std::ffi::OsStr::new);
+    let from = ["-C".as_ref(), made.path().as_os_str()];
+    let what = ["YAPP.exe", "yapp-term.exe"].map(std::ffi::OsStr::new);
+    made_with(
+        "tar",
+        &[&args[..], &[zip.as_os_str()], &from, &what].concat(),
+    );
+
+    let h = host(Routes::new(), false);
+    let dir = tempfile::tempdir().unwrap();
+    let install = unpacked_app(dir.path(), InstallKind::WindowsExe);
+    serve(
+        &h,
+        &Offer {
+            platform: Platform::WindowsX86_64,
+            file: std::fs::read(&zip).unwrap(),
+            ..Offer::default()
+        },
+    );
+    let u = start(&h, dir.path(), Some(install));
+    assert_eq!(
+        check_now(&u).await,
+        UpdateStatus::ReadyToRestart(version("1.4.0"))
+    );
+    let read = |name: &str| std::fs::read_to_string(dir.path().join(name)).unwrap();
+    assert_eq!(read("YAPP.exe"), "new");
+    assert_eq!(read("yapp-term.exe"), "new term");
+    assert_eq!(
+        names(dir.path()),
+        [".YAPP.exe.old", "YAPP.exe", "state", "yapp-term.exe"]
+    );
 }
