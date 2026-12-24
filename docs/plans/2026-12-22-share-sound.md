@@ -115,8 +115,10 @@ For Bo there's no problem: the share plays through YAPP, so Bo's echo canceller 
 - **It arrives in one channel**, at 96 kbit/s at most. Both sides are captured and sent in, and mixed:
   LiveKit's SDK (0.13) can't tell the media server that a track is stereo, and changing that means a
   third patched crate. Look again at the next SDK, or when somebody misses it.
-- **No release sends yet.** Debug builds can, with `YAPP_SHARE_SOUND=1`. It may be on in a release
-  only when one that listens to opened shares alone has been out before it.
+- **No release sends yet, 0.0.6 neither.** Listening is new in 0.0.6 (0.0.5 went out without it), so
+  0.0.7 is the first that may send. Until then only debug builds can, with `YAPP_SHARE_SOUND=1`: what
+  reads that isn't compiled into a release, which offers no switch. Apps up to 0.0.3 play any sound in a
+  call unasked; 0.0.4 and 0.0.5 leave a share's sound alone.
 - **Not built:** `share.sound.v1` and the ♪ for whoever watches, and Windows and Linux.
 
 ## What it costs
