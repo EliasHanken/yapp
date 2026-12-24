@@ -25,7 +25,7 @@ const TOGETHER: &[&[&str]] = &[
     &["Form", "Search"],
     &["Form", "Paged"],
     &["Form", "SignIn"],
-    &["Form", "WelcomePage"],
+    &["Form", "ScrollKeys"],
     &["Requests", "ReadingRequest"],
 ];
 

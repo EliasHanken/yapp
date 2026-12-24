@@ -247,9 +247,12 @@ pub struct Shell {
     pub(crate) call_details: crate::popover::PopoverToggle,
     /// The call's report was just copied (cleared when the details open again).
     pub(crate) call_report_copied: bool,
+    pub(crate) call_details_scroll: ScrollHandle,
     /// What's drawn from the call's numbers, made once per draw: a new sample redraws
     /// only if it changes this.
     pub(crate) call_figures: crate::call_delay::CallFigures,
+    /// Whose figures the stage has a place for, or with a screen reader, says.
+    pub(crate) figures_on_screen: Vec<UserId>,
     /// Decides when this device has been left alone.
     pub(crate) idle: crate::idle::IdleWatch,
     pub(crate) workspaces: Vec<WorkspaceView>,
@@ -666,7 +669,9 @@ impl Shell {
             toasts: Default::default(),
             call_details: Default::default(),
             call_report_copied: false,
+            call_details_scroll: Default::default(),
             call_figures: Default::default(),
+            figures_on_screen: Vec::new(),
             idle: crate::idle::IdleWatch::new(Instant::now()),
             workspaces: Vec::new(),
             directs: Vec::new(),
@@ -2530,7 +2535,7 @@ impl Shell {
         let c = t.colors;
         let update_notice = self.render_update_notice(window, cx);
         self.lit_faces.begin();
-        let card = self.render_user_card(cx);
+        let card = self.render_user_card(window, cx);
         let live_call = self.render_live_call(window, cx);
         let mut rosters = self.voice_rosters(cx);
         let landings = self.landings();

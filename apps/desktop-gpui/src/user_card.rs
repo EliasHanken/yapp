@@ -32,7 +32,11 @@ const SHAPE: f32 = 8.0;
 const INSET: f32 = 3.0;
 
 impl Shell {
-    pub(crate) fn render_user_card(&mut self, cx: &mut Context<Self>) -> AnyElement {
+    pub(crate) fn render_user_card(
+        &mut self,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let t = self.theme;
         let c = t.colors;
         let me = self.client.user();
@@ -75,7 +79,7 @@ impl Shell {
             .child(you)
             .when(!self.fixture, |d| d.child(self.render_gear(cx)));
         // Your call and you share the frame, a hairline from edge to edge between them.
-        let call = self.render_voice_bar(cx).map(|call| {
+        let call = self.render_voice_bar(window, cx).map(|call| {
             let line = div().h(px(1.0)).mx(px(-INSET)).mb(px(INSET)).bg(c.line);
             div().flex().flex_col().child(call).child(line)
         });

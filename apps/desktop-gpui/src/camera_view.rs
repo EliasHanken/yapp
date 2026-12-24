@@ -425,7 +425,11 @@ impl Shell {
                     .text_color(c.text)
                     .children(mark.map(|m| icon(m, 12.0, mark_ink)))
                     .children(self.volume_sign("camera", user, 12.0))
-                    .child(name_and_delay(&person, delay.filter(|_| size.roomy()), &t)),
+                    .child(name_and_delay(
+                        &person,
+                        delay.filter(|_| size.camera_says_delay()),
+                        &t,
+                    )),
             );
         self.face_with_menu_key(tile, &for_keys, cx)
             .into_any_element()

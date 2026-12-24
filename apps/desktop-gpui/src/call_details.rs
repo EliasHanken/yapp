@@ -10,15 +10,17 @@
 
 use gpui::{
     AnyElement, ClipboardItem, Context, FontWeight, InteractiveElement as _, IntoElement as _,
-    MouseDownEvent, ParentElement as _, Role, StatefulInteractiveElement as _, Styled as _, div,
-    px,
+    MouseDownEvent, ParentElement as _, Role, StatefulInteractiveElement as _, Styled as _, Window,
+    div, prelude::FluentBuilder as _, px,
 };
 use yapp_client_core::{NoiseFallback, NoiseSuppression};
 
 use crate::shell::Shell;
 use crate::theme::Theme;
 use crate::ui::button::ghost_button;
+use crate::ui::focus::reachable;
 use crate::ui::property_row::{property_list, property_row};
+use crate::ui::scroll_keys::{self, scrolls};
 
 /// The report's lines the panel shows, in order, and what each is called there.
 const SHOWN: [(&str, &str); 8] = [
@@ -31,6 +33,9 @@ const SHOWN: [(&str, &str); 8] = [
     ("Microphone", "Microphone"),
     ("Speakers", "Speakers"),
 ];
+
+/// What the panel leaves of the window's height: its margins, and the bar it opens from.
+const AROUND: f32 = 72.0;
 
 /// Where noise suppression goes among the rows: after the codec.
 const NOISE_AFTER: &str = "Codec";
@@ -93,8 +98,13 @@ pub fn noise_line(
 }
 
 impl Shell {
-    /// The details panel, as property rows, with Copy report.
-    pub(crate) fn render_call_details(&self, cx: &mut Context<Self>) -> AnyElement {
+    /// The details panel, as property rows, with Copy report. In a low window or a big
+    /// call the rows scroll under it.
+    pub(crate) fn render_call_details(
+        &self,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let t = self.theme;
         let c = t.colors;
         let report = self.client.call_report();
@@ -119,6 +129,7 @@ impl Shell {
             .role(Role::Dialog)
             .aria_label("Call details")
             .w(px(320.0))
+            .max_h(window.viewport_size().height - px(AROUND))
             .p(Theme::space(3))
             .flex()
             .flex_col()
@@ -135,6 +146,7 @@ impl Shell {
             }))
             .child(
                 div()
+                    .flex_none()
                     .flex()
                     .items_center()
                     .justify_between()
@@ -154,8 +166,24 @@ impl Shell {
                         )),
                     ),
             )
-            .child(list)
-            .children(self.render_call_delays())
+            .child(
+                scrolls(div().id("call-details-rows"), &self.call_details_scroll)
+                    .key_context(scroll_keys::KEY_CONTEXT)
+                    .debug_selector(|| "call-details-rows".into())
+                    .role(Role::Region)
+                    .aria_label("The call's numbers")
+                    .map(reachable)
+                    .focus_visible(|st| st.bg(c.hover))
+                    .rounded(px(t.radius.sm))
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .track_scroll(&self.call_details_scroll)
+                    .flex()
+                    .flex_col()
+                    .gap(Theme::space(3))
+                    .child(list.flex_none())
+                    .children(self.render_call_delays()),
+            )
             .into_any_element()
     }
 }

@@ -9,7 +9,7 @@ use std::future::Future;
 use gpui::{
     Anchor, AnyElement, AppContext as _, Context, Div, FontWeight, InteractiveElement as _,
     IntoElement as _, MouseButton, ParentElement as _, Role, SharedString, Stateful,
-    StatefulInteractiveElement as _, Styled as _, anchored, deferred, div, point,
+    StatefulInteractiveElement as _, Styled as _, Window, anchored, deferred, div, point,
     prelude::FluentBuilder as _, px,
 };
 use yapp_client_core::cache::ChannelSummary;
@@ -531,12 +531,19 @@ impl Shell {
     /// How the connection is, once there are numbers: only for a call up on this device.
     /// The voice bar's connection bars, and the call details over them, show only then.
     pub(crate) fn connection_quality(&self) -> Option<CallQuality> {
-        let channel = self.client.my_voice_channel()?;
-        let up = self.client.voice_here() == Some(channel)
-            && self.client.call_state() == CallState::Connected;
-        up.then(|| self.client.call_stats())
+        self.connected_here()
+            .then(|| self.client.call_stats())
             .flatten()
             .and_then(|s| s.quality())
+    }
+
+    /// Whether a call is up on this device, and not reconnecting: only then do its numbers
+    /// say how it is now.
+    pub(crate) fn connected_here(&self) -> bool {
+        let here = self.client.voice_here();
+        here.is_some()
+            && here == self.client.my_voice_channel()
+            && self.client.call_state() == CallState::Connected
     }
 
     /// A call by the place it's in: its voice channel's name, or a conversation's people.
@@ -554,7 +561,11 @@ impl Shell {
     /// The top of your bar while you're in voice: where, how the connection is, and Leave;
     /// what's wrong, if something is; then the microphone, the headphones, the camera and
     /// your screen.
-    pub(crate) fn render_voice_bar(&self, cx: &mut Context<Self>) -> Option<Stateful<Div>> {
+    pub(crate) fn render_voice_bar(
+        &self,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Option<Stateful<Div>> {
         let channel = self.client.my_voice_channel()?;
         let t = self.theme;
         let c = t.colors;
@@ -611,7 +622,9 @@ impl Shell {
                     .when(!explain, |d| d.truncate())
                     .child(line.heading),
             )
-            .children((self.connection_quality()).map(|q| self.render_signal(signal(q), cx)))
+            .children(
+                (self.connection_quality()).map(|q| self.render_signal(signal(q), window, cx)),
+            )
             .child(leave);
         let more = div()
             .debug_selector(|| "voice-bar-words".to_owned())
@@ -666,7 +679,7 @@ impl Shell {
     }
 
     /// Bars for the connection; pressing them shows the call's details above the bar.
-    fn render_signal(&self, s: Signal, cx: &mut Context<Self>) -> AnyElement {
+    fn render_signal(&self, s: Signal, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let t = self.theme;
         let c = t.colors;
         let on = tone_color(s.tone, &c);
@@ -704,6 +717,7 @@ impl Shell {
                     .on_click(cx.listener(|this, click, _, cx| {
                         this.call_details.clicked(popover::pressed_at(click));
                         this.call_report_copied = false;
+                        this.call_details_scroll.set_offset(Default::default());
                         cx.notify();
                     }))
                     .children(bars),
@@ -716,7 +730,7 @@ impl Shell {
                                 .anchor(Anchor::BottomRight)
                                 .offset(point(px(0.0), px(-6.0)))
                                 .snap_to_window_with_margin(px(8.0))
-                                .child(self.render_call_details(cx)),
+                                .child(self.render_call_details(window, cx)),
                         )
                         .with_priority(1),
                     ),

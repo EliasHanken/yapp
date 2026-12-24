@@ -6,8 +6,8 @@
 //! how long their voice takes to reach you, network and buffer (client-core's
 //! [`VoiceDelays`]). Its dot is coloured on `CallQuality`'s lines, it's said in words for
 //! screen readers, and rounded and steady on the tiles so the number doesn't tick every
-//! second. A long one says which part of the way is slow: beside a red dot in words, else
-//! on hover. Nothing shows on a server that doesn't pass round trips (`voice.ping.v1`), for
+//! second. A long one says which part of the way is slow, once that's sure
+//! ([`PersonDelay::mostly`]): beside a red dot in words, else on hover. Nothing shows on a server that doesn't pass round trips (`voice.ping.v1`), for
 //! a figure not measured yet, or on a tile without room to spare (`stage/tile_size.rs`).
 //!
 //! The call's numbers come about once a second (`CallStatsChanged`, then
@@ -22,7 +22,7 @@ use gpui::{
     AnyElement, Div, InteractiveElement as _, IntoElement as _, ParentElement as _, Role,
     SharedString, StatefulInteractiveElement as _, Styled as _, div, px,
 };
-use yapp_client_core::call::{CallPath, CallQuality, PersonDelay, VoiceDelays};
+use yapp_client_core::call::{CallPath, CallQuality, DelayPart, PersonDelay, VoiceDelays};
 use yapp_domain::UserId;
 use yapp_protocol::http::UserDto;
 
@@ -42,15 +42,6 @@ pub(crate) enum FigureKind {
     TheirDelay,
 }
 
-/// What most of a delay that isn't good is spent on.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Because {
-    TheirConnection,
-    YourConnection,
-    /// Sound that arrives unevenly waits longer here.
-    Buffering,
-}
-
 /// A figure on a tile, as drawn: rounded, with its quality read from the exact value
 /// (152 ms is fair even though it shows as 150). Words are made only when drawing.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -59,86 +50,63 @@ pub(crate) struct Figure {
     /// Rounded for the tile ([`calm`]).
     pub shown: Duration,
     pub quality: CallQuality,
-    /// Why it isn't good; `None` while it is.
-    pub because: Option<Because>,
+    /// What most of a delay that isn't good is, if that's sure.
+    pub mostly: Option<DelayPart>,
 }
 
 /// The figure on `user`'s tile from `delays`, if there's one to show: your own round
-/// trip on yours (`me`), how long their voice takes to reach you on anyone else's. The one
-/// it showed (`before`) stays while the delay only wavers around it.
+/// trip on yours (`me`), how long their voice takes to reach you on anyone else's. The
+/// number it showed (`before`) stays while the delay only wavers around it.
 pub(crate) fn figure(
     delays: &VoiceDelays,
     user: UserId,
     me: UserId,
     before: Option<Figure>,
 ) -> Option<Figure> {
-    let (kind, exact, because) = match user == me {
-        true => (
-            FigureKind::YourRoundTrip,
-            delays.round_trip?,
-            Because::YourConnection,
-        ),
+    let (kind, exact, mostly) = match user == me {
+        true => (FigureKind::YourRoundTrip, delays.round_trip?, None),
         false => {
             let person = delays.people.iter().find(|p| p.user == user)?;
-            let because = longest_part(delays, person);
-            (FigureKind::TheirDelay, person.delay?, because)
+            (FigureKind::TheirDelay, person.delay?, person.mostly)
         }
     };
-    if let Some(before) = before.filter(|b| b.kind == kind && wavers(b.shown, exact)) {
-        return Some(before);
-    }
+    let held = before.filter(|b| b.kind == kind && wavers(b.shown, exact));
     let quality = CallQuality::of_delay(exact);
     Some(Figure {
         kind,
-        shown: calm(exact),
+        shown: held.map_or_else(|| calm(exact), |before| before.shown),
         quality,
-        because: (quality != CallQuality::Good).then_some(because),
+        mostly,
     })
 }
 
-/// What takes the longest between `person` and you.
-fn longest_part(delays: &VoiceDelays, person: &PersonDelay) -> Because {
-    let half = |round_trip: Option<Duration>| round_trip.unwrap_or_default() / 2;
-    let yours = half(delays.round_trip);
-    let theirs = match delays.path {
-        // Between two devices there's one way, and no telling whose side is slow.
-        Some(CallPath::Direct { .. }) => Duration::ZERO,
-        _ => half(person.their_round_trip),
-    };
-    let buffer = person.jitter_buffer.unwrap_or_default();
-    match () {
-        () if buffer > yours.max(theirs) => Because::Buffering,
-        () if theirs > yours => Because::TheirConnection,
-        () => Because::YourConnection,
+/// Beside the figure on a tile.
+fn short_part(part: DelayPart) -> &'static str {
+    match part {
+        DelayPart::TheirConnection => "their side",
+        DelayPart::YourConnection => "your side",
+        DelayPart::Buffer => "buffering",
     }
 }
 
-impl Because {
-    /// Beside the figure on a tile.
-    fn short(self) -> &'static str {
-        match self {
-            Because::TheirConnection => "their side",
-            Because::YourConnection => "your side",
-            Because::Buffering => "buffering",
-        }
-    }
-
-    fn words(self) -> &'static str {
-        match self {
-            Because::TheirConnection => "mostly their connection",
-            Because::YourConnection => "mostly your connection",
-            Because::Buffering => "mostly buffering, as their sound arrives unevenly",
-        }
+fn part_in_words(part: DelayPart) -> &'static str {
+    match part {
+        DelayPart::TheirConnection => "mostly their connection",
+        DelayPart::YourConnection => "mostly your connection",
+        DelayPart::Buffer => "mostly buffering, as the sound arrives unevenly",
     }
 }
 
 impl Figure {
-    /// As shown: "70 ms", and for a poor one, whose dot is red, why: "470 ms · their side".
+    /// As shown: "70 ms", and for a poor one, whose dot is red, what most of it is:
+    /// "470 ms · their side". Yours says what it is: "12 ms round trip".
     pub fn text(&self) -> String {
         let figure = short(self.shown);
-        match self.because.filter(|_| self.quality == CallQuality::Poor) {
-            Some(because) => format!("{figure} · {}", because.short()),
-            None => figure,
+        let mostly = self.mostly.filter(|_| self.quality == CallQuality::Poor);
+        match (self.kind, mostly) {
+            (FigureKind::YourRoundTrip, _) => format!("{figure} round trip"),
+            (FigureKind::TheirDelay, Some(part)) => format!("{figure} · {}", short_part(part)),
+            (FigureKind::TheirDelay, None) => figure,
         }
     }
 
@@ -147,36 +115,29 @@ impl Figure {
         signal(self.quality).tone
     }
 
-    /// What a screen reader adds to the tile's name: "delay about 70 milliseconds, good".
+    /// What a screen reader adds to the tile's name: "delay good". The number is in Call
+    /// details, so that a name doesn't change each time that does.
     pub fn words(&self) -> String {
         let quality = match self.quality {
             CallQuality::Good => "good",
             CallQuality::Fair => "fair",
             CallQuality::Poor => "poor",
         };
+        let mostly = (self.mostly).map_or(String::new(), |p| format!(", {}", part_in_words(p)));
         match self.kind {
-            FigureKind::YourRoundTrip => format!("round trip {}, {quality}", spoken(self.shown)),
-            FigureKind::TheirDelay => {
-                let because = self.because.map(|because| format!(", {}", because.words()));
-                let because = because.unwrap_or_default();
-                format!("delay about {}, {quality}{because}", spoken(self.shown))
-            }
+            FigureKind::YourRoundTrip => format!("round trip {quality}"),
+            FigureKind::TheirDelay => format!("delay {quality}{mostly}"),
         }
     }
 
-    /// What it's made of, on hover, over `path`, and first why it's long if it is.
+    /// What it's made of, on hover, over `path`, and first what most of it is if it's long.
     pub fn hover(&self, path: Option<CallPath>) -> String {
         let made_of = self.made_of(path);
-        match (self.because, self.kind) {
-            (None, _) => made_of.to_owned(),
-            (Some(_), FigureKind::YourRoundTrip) => {
-                format!("Your connection is slow. {made_of}")
-            }
-            (Some(because), FigureKind::TheirDelay) => {
-                let (first, rest) = because.words().split_at(1);
-                format!("{}{rest}. {made_of}", first.to_uppercase())
-            }
-        }
+        let Some(part) = self.mostly else {
+            return made_of.to_owned();
+        };
+        let (first, rest) = part_in_words(part).split_at(1);
+        format!("{}{rest}. {made_of}", first.to_uppercase())
     }
 
     fn made_of(&self, path: Option<CallPath>) -> &'static str {
@@ -204,7 +165,7 @@ pub(crate) struct DelayRow {
 }
 
 /// About how long someone's voice takes to reach you and what that's made of, each part
-/// in whole milliseconds (the total shown is their sum), or what it still waits for.
+/// in whole milliseconds (the total shown is their sum), or what it waits for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum RowFigure {
     /// Through the media server: half their round trip, half yours, your buffer.
@@ -221,14 +182,15 @@ pub(crate) enum RowFigure {
     Waiting(Waiting),
 }
 
-/// What a figure not measured yet waits for.
+/// What a figure that isn't there waits for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Waiting {
     /// Their app hasn't sent a round trip (an older app never does), and they haven't
     /// been heard.
     TheirRoundTripAndHearing,
     TheirRoundTrip,
-    /// Their buffer is measured only while you hear them.
+    /// Their buffer is measured only while you hear them, and says something for a few
+    /// seconds after.
     Hearing,
     YourRoundTrip,
 }
@@ -275,10 +237,10 @@ impl RowFigure {
         }
     }
 
-    /// The row's value: "72 ms", or "Not measured yet".
+    /// The row's value: "72 ms", or "Not measured".
     pub fn value(&self) -> String {
         self.total()
-            .map_or_else(|| "Not measured yet".to_owned(), short_ms)
+            .map_or_else(|| "Not measured".to_owned(), short_ms)
     }
 
     /// The line under it.
@@ -315,7 +277,7 @@ impl RowFigure {
             RowFigure::Waiting(w) => {
                 let line = w.line();
                 let (first, rest) = line.split_at(1);
-                format!("{name}, not measured yet: {}{rest}", first.to_lowercase())
+                format!("{name}, not measured: {}{rest}", first.to_lowercase())
             }
         }
     }
@@ -325,10 +287,10 @@ impl Waiting {
     fn line(self) -> &'static str {
         match self {
             Waiting::TheirRoundTripAndHearing => {
-                "No round trip from their app yet, and not heard yet"
+                "No round trip from their app, and not heard just now"
             }
-            Waiting::TheirRoundTrip => "No round trip from their app yet",
-            Waiting::Hearing => "Not heard yet",
+            Waiting::TheirRoundTrip => "No round trip from their app",
+            Waiting::Hearing => "Not heard just now",
             Waiting::YourRoundTrip => "Your round trip isn't measured yet",
         }
     }
@@ -341,8 +303,8 @@ pub(crate) struct Drawn {
     path: Option<CallPath>,
 }
 
-/// The stage's figures, as drawn: the path and each tile's figure, for your call's stage
-/// when it shows tiles large and the server passes round trips.
+/// The stage's figures: the path and each tile's figure, for your call's stage when it
+/// shows tiles large and the server passes round trips.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct StageFigures {
     path: Option<CallPath>,
@@ -357,6 +319,11 @@ impl StageFigures {
             figure: (*figure)?,
             path: self.path,
         })
+    }
+
+    /// Those with a place on screen (`placed`): what a new sample can change there.
+    fn on_screen(&self, placed: &[UserId]) -> Vec<Option<Drawn>> {
+        placed.iter().map(|user| self.of(*user)).collect()
     }
 }
 
@@ -409,17 +376,6 @@ fn short_ms(ms: u64) -> String {
         0 => "<1 ms".to_owned(),
         1..1000 => format!("{ms} ms"),
         _ => format!("{} s", tenths(ms)),
-    }
-}
-
-/// In words, for a screen reader: "70 milliseconds", "1.2 seconds".
-fn spoken(d: Duration) -> String {
-    match millis(d) {
-        0 => "under a millisecond".to_owned(),
-        1 => "1 millisecond".to_owned(),
-        ms @ 2..1000 => format!("{ms} milliseconds"),
-        1000..1050 => "1 second".to_owned(),
-        ms => format!("{} seconds", tenths(ms)),
     }
 }
 
@@ -482,24 +438,25 @@ pub(crate) fn name_and_delay(person: &UserDto, delay: Option<Drawn>, t: &Theme) 
 }
 
 impl Shell {
-    /// The delays to show: `None` without a call up on this device, and on a server that
-    /// doesn't pass round trips (where nobody's figure but yours could ever come).
+    /// The delays to show: `None` unless a call is connected on this device. While it
+    /// reconnects, the numbers are from before.
     fn shown_delays(&self) -> Option<VoiceDelays> {
-        if !self.client.server_has_voice_pings() {
-            return None;
-        }
-        self.client.voice_delays()
+        self.connected_here()
+            .then(|| self.client.voice_delays())
+            .flatten()
     }
 
     /// What would be drawn from the call's numbers now.
     fn call_figures_now(&self) -> CallFigures {
         let quality = self.connection_quality();
-        let Some(delays) = self.shown_delays() else {
+        // Without round trips from the others, nobody's figure but yours could ever come.
+        if !self.client.server_has_voice_pings() {
             return CallFigures {
                 quality,
                 ..CallFigures::default()
             };
-        };
+        }
+        let delays = self.shown_delays().unwrap_or_default();
         let me = self.client.user_id();
         let before = |user| Some(self.call_figures.stage.as_ref()?.of(user)?.figure);
         let on_stage = self.channel.filter(|_| self.call_stage_in_view());
@@ -524,11 +481,18 @@ impl Shell {
     /// Made once as the shell draws, and read by the stage and Call details.
     pub(crate) fn make_call_figures(&mut self) {
         self.call_figures = self.call_figures_now();
+        // The stage says which it has a place for as it's laid out.
+        self.figures_on_screen.clear();
     }
 
-    /// The call's numbers changed: whether that changes anything drawn.
+    /// The call's numbers changed: whether that changes anything on screen.
     pub(crate) fn call_figures_changed(&self) -> bool {
-        self.call_figures_now() != self.call_figures
+        let (now, drawn) = (self.call_figures_now(), &self.call_figures);
+        let on_screen = |figures: &CallFigures| {
+            let stage = figures.stage.as_ref();
+            stage.map(|stage| stage.on_screen(&self.figures_on_screen))
+        };
+        (now.quality, &now.rows, on_screen(&now)) != (drawn.quality, &drawn.rows, on_screen(drawn))
     }
 
     /// Call details' "Delay to you": a row per person with their figure and its parts,
@@ -541,6 +505,7 @@ impl Shell {
         let list = rows.iter().fold(property_list(&t), |list, row| {
             let name = crate::calls::person_name(self.client.known_user(row.user).as_ref());
             let words = row.figure.words(&name);
+            let name = div().truncate().child(name);
             let value = div()
                 .flex()
                 .flex_col()
@@ -563,6 +528,7 @@ impl Shell {
             .role(Role::List)
             .aria_label("Delay to you");
         let element = div()
+            .flex_none()
             .flex()
             .flex_col()
             .gap(Theme::space(2))
@@ -598,6 +564,7 @@ mod tests {
             delay: ms(delay),
             their_round_trip: ms(theirs),
             jitter_buffer: ms(buffer),
+            mostly: None,
         }
     }
 
@@ -614,15 +581,15 @@ mod tests {
         let (me, mira) = (UserId::new(), UserId::new());
         let delays = relay(12, vec![person(mira, 72, 100, 16)]);
         let mine = figure(&delays, me, me, None).expect("yours");
-        assert_eq!(mine.text(), "12 ms");
-        assert_eq!(mine.words(), "round trip 12 milliseconds, good");
+        assert_eq!(mine.text(), "12 ms round trip");
+        assert_eq!(mine.words(), "round trip good");
         assert_eq!(
             mine.hover(delays.path),
             "Your round trip to the media server"
         );
         let theirs = figure(&delays, mira, me, None).expect("theirs");
         assert_eq!(theirs.text(), "70 ms", "rounded to 5 ms on a tile");
-        assert_eq!(theirs.words(), "delay about 70 milliseconds, good");
+        assert_eq!(theirs.words(), "delay good");
         assert!(theirs.hover(delays.path).contains("devices add more"));
         assert_eq!(figure(&delays, UserId::new(), me, None), None, "not in it");
     }
@@ -638,6 +605,7 @@ mod tests {
                 delay: None,
                 their_round_trip: ms(40),
                 jitter_buffer: None,
+                mostly: None,
             }],
         };
         assert_eq!(figure(&delays, me, me, None), None);
@@ -652,65 +620,51 @@ mod tests {
             let f = figure(&theirs, mira, me, None).expect("shown");
             (f.text(), f.tone(), f.words())
         };
-        assert_eq!(
-            at(150),
-            (
-                "150 ms".into(),
-                Tone::Good,
-                "delay about 150 milliseconds, good".into()
-            )
-        );
-        assert_eq!(
-            at(152),
-            (
-                "150 ms".into(),
-                Tone::Warn,
-                "delay about 150 milliseconds, fair, mostly their connection".into()
-            ),
-            "shows 150, is past the line"
-        );
+        let says = |text: &str, tone, words: &str| (text.to_owned(), tone, words.to_owned());
+        assert_eq!(at(150), says("150 ms", Tone::Good, "delay good"));
+        // Shows 150, is past the line.
+        assert_eq!(at(152), says("150 ms", Tone::Warn, "delay fair"));
         assert_eq!(at(400).1, Tone::Warn);
-        assert_eq!(
-            at(401),
-            (
-                "400 ms · their side".into(),
-                Tone::Bad,
-                "delay about 400 milliseconds, poor, mostly their connection".into()
-            )
-        );
-        assert!(at(1240).2.starts_with("delay about 1.2 seconds, poor"));
+        assert_eq!(at(401), says("400 ms", Tone::Bad, "delay poor"));
+        assert_eq!(at(1240), says("1.2 s", Tone::Bad, "delay poor"));
         // Your round trip, on the same lines.
         let mine = figure(&relay(152, Vec::new()), me, me, None).expect("yours");
-        assert_eq!((mine.text(), mine.tone()), ("150 ms".into(), Tone::Warn));
+        assert_eq!(mine.text(), "150 ms round trip");
+        assert_eq!(mine.tone(), Tone::Warn);
     }
 
     #[test]
-    fn a_long_delay_says_which_part_is_slow() {
+    fn a_long_delay_says_what_most_of_it_is_once_thats_sure() {
         let (me, mira) = (UserId::new(), UserId::new());
-        let of = |yours, delay, theirs, buffer| {
-            let delays = relay(yours, vec![person(mira, delay, theirs, buffer)]);
-            figure(&delays, mira, me, None).expect("shown")
+        let of = |delay, mostly| {
+            let theirs = PersonDelay {
+                mostly,
+                ..person(mira, delay, 100, 16)
+            };
+            figure(&relay(12, vec![theirs]), mira, me, None).expect("shown")
         };
-        assert_eq!(of(12, 472, 900, 16).text(), "470 ms · their side");
-        assert_eq!(of(900, 472, 12, 16).text(), "470 ms · your side");
-        let uneven = of(12, 462, 100, 406);
+        let (theirs, yours) = (DelayPart::TheirConnection, DelayPart::YourConnection);
+        assert_eq!(of(472, Some(theirs)).text(), "470 ms · their side");
+        assert_eq!(of(472, Some(yours)).text(), "470 ms · your side");
+        let uneven = of(462, Some(DelayPart::Buffer));
         assert_eq!(uneven.text(), "460 ms · buffering");
         let hover = uneven.hover(Some(CallPath::Relay));
-        assert!(hover.starts_with("Mostly buffering, as their"), "{hover}");
+        assert!(hover.starts_with("Mostly buffering, as the "), "{hover}");
+        // Not sure: the number and its colour only.
+        let unsure = of(472, None);
+        assert_eq!((unsure.text(), unsure.tone()), ("470 ms".into(), Tone::Bad));
+        assert_eq!(unsure.words(), "delay poor");
+        assert!(unsure.hover(None).starts_with("Half their round trip"));
         // Not red: the reason waits for the pointer.
-        let fair = of(12, 172, 300, 16);
+        let fair = of(172, Some(theirs));
         assert_eq!(fair.text(), "170 ms");
+        assert_eq!(fair.words(), "delay fair, mostly their connection");
         assert!(fair.hover(None).starts_with("Mostly their connection. "));
-        let good = of(12, 72, 100, 16);
-        assert_eq!(
-            (good.because, good.words().contains("mostly")),
-            (None, false)
-        );
-        // Yours is your own connection: it needn't say mostly.
-        let yours = figure(&relay(420, Vec::new()), me, me, None).expect("shown");
-        assert_eq!(yours.text(), "420 ms · your side");
-        assert!(yours.hover(None).starts_with("Your connection is slow. "));
-        assert_eq!(yours.words(), "round trip 420 milliseconds, poor");
+        // Yours says what it is, and blames nobody: the media server may be slow.
+        let mine = figure(&relay(420, Vec::new()), me, me, None).expect("shown");
+        assert_eq!(mine.text(), "420 ms round trip");
+        assert_eq!(mine.words(), "round trip poor");
+        assert_eq!(mine.hover(None), "Your round trip to the media server");
     }
 
     /// A steady network wavers a little every second.
@@ -730,7 +684,27 @@ mod tests {
             assert_eq!(next(first, yours, delay), first, "{yours}, {delay}");
         }
         let moved = next(first, 15, 75).map(|f| f.expect("shown").text());
-        assert_eq!(moved, ["15 ms", "75 ms"]);
+        assert_eq!(moved, ["15 ms round trip", "75 ms"]);
+    }
+
+    /// Only the number is held: what's said of it is as it is now.
+    #[test]
+    fn a_figure_that_stays_says_the_colour_and_the_reason_afresh() {
+        let (me, mira) = (UserId::new(), UserId::new());
+        let next = |delay, mostly, before| {
+            let theirs = PersonDelay {
+                mostly,
+                ..person(mira, delay, 100, 16)
+            };
+            figure(&relay(12, vec![theirs]), mira, me, before)
+        };
+        let theirs = Some(DelayPart::TheirConnection);
+        let red = next(402, theirs, None);
+        assert_eq!(red.expect("shown").text(), "400 ms · their side");
+        let unsure = next(403, None, red).expect("shown");
+        assert_eq!((unsure.text(), unsure.tone()), ("400 ms".into(), Tone::Bad));
+        let fair = next(398, theirs, red).expect("shown");
+        assert_eq!((fair.text(), fair.tone()), ("400 ms".into(), Tone::Warn));
     }
 
     #[test]
@@ -778,7 +752,7 @@ mod tests {
     }
 
     #[test]
-    fn numbers_read_calmly_and_in_words() {
+    fn numbers_read_calmly() {
         let d = Duration::from_millis;
         assert_eq!(short(calm(d(3))), "3 ms");
         assert_eq!(short(calm(Duration::from_micros(19_400))), "19 ms");
@@ -787,11 +761,7 @@ mod tests {
         assert_eq!(short(calm(d(998))), "1 s");
         assert_eq!(short(calm(d(2049))), "2 s");
         assert_eq!(short(calm(d(2051))), "2.1 s");
-        assert_eq!(spoken(d(1)), "1 millisecond");
         assert_eq!(short(calm(Duration::from_micros(400))), "<1 ms");
-        assert_eq!(spoken(Duration::from_micros(400)), "under a millisecond");
-        assert_eq!(spoken(d(1000)), "1 second");
-        assert_eq!(spoken(d(2500)), "2.5 seconds");
     }
 
     #[test]
@@ -835,10 +805,11 @@ mod tests {
                     delay: None,
                     their_round_trip: theirs,
                     jitter_buffer: buffer,
+                    mostly: None,
                 }],
             };
             let row = delay_row(&delays, &delays.people[0]);
-            assert_eq!(row.figure.value(), "Not measured yet");
+            assert_eq!(row.figure.value(), "Not measured");
             row.figure
         };
         assert_eq!(
@@ -858,10 +829,10 @@ mod tests {
             RowFigure::Waiting(Waiting::YourRoundTrip)
         );
         let no_round_trip = RowFigure::Waiting(Waiting::TheirRoundTrip);
-        assert_eq!(no_round_trip.detail(), "No round trip from their app yet");
+        assert_eq!(no_round_trip.detail(), "No round trip from their app");
         assert_eq!(
             no_round_trip.words("Mira"),
-            "Mira, not measured yet: no round trip from their app yet"
+            "Mira, not measured: no round trip from their app"
         );
     }
 }

@@ -789,11 +789,11 @@ Chosen, why, the self-critique, and when to look again.
 9. **Test hooks** behind client-core's `testing` feature: `pretend_call_sample`, `pretend_voice_pings` and `pretend_server_has_voice_pings`. The delays are worked out
    by the real code from what's pretended, so the view tests cover the path from a
    `voice.pings` frame to a tile.
-10. **Accessibility**: a tile's name ends with "delay about 70 milliseconds, good" (yours:
-    "round trip 12 milliseconds, good"); Delay to you is a list, a row's name its person,
+10. **Accessibility**: a tile's name ends with "delay good" (yours: "round trip good"), the
+    number being in Call details; Delay to you is a list, a row's name its person,
     figure and parts with units ("Mira, 72 ms: half their round trip 50 ms, half your
     round trip 6 ms, buffer 16 ms"; the parts are halves, so they say so). A figure still
-    waiting says what for, plainly: "no round trip from their app yet", "not heard yet".
+    waiting says what for, plainly: "no round trip from their app", "not heard just now".
 11. **As it went in, on the stage of 24 December**, whose tiles shrink so that all fit
     (this replaces the taller and scrolling tiles of 1):
     - The line is there only with room to spare. It never makes a tile smaller, and small
@@ -801,7 +801,20 @@ Chosen, why, the self-critique, and when to look again.
     - On a camera's tile the figure stands after the name, and goes whole when the name
       needs the room.
     - A poor figure says beside its red dot what most of it is: "470 ms · their side",
-      "your side" or "buffering". A fair one says it on hover.
-    - A figure stays while the delay only wavers around it (less than 3 ms under 20 ms,
-      5 ms up to a second), so a steady network draws nothing again. *Critique:* within
-      those few milliseconds of a colour line the dot can be a moment behind.
+      "your side" or "buffering". A fair one says it on hover. Only when that part alone is
+      at least half of a delay that isn't good, and two of their reports in a row said so:
+      yours is a second old and theirs up to seven, so a hiccup of the media server looked
+      like their fault. Until then the number and its colour stand alone. The server repeats
+      a report when others send theirs, so the same number again doesn't count as a second
+      one. *Critique:* a round trip that is the same to the millisecond each time never gets
+      a reason. In a direct call no side is named: there's one way between the two.
+    - Your own says "12 ms round trip" and names no side: it may be the media server.
+    - A number stays while the delay only wavers around it (less than 3 ms under 20 ms,
+      5 ms up to a second); its colour and reason are always as they are now. *Critique:* a
+      delay that wavers right at a colour line changes the dot's colour each time.
+    - Someone's buffer counts for 10 seconds after it was last measured, so who is silent
+      or muted has no figure. None shows while the call reconnects.
+    - A new sample redraws only for figures that are on screen; with a screen reader, for
+      all.
+    - Call details is never higher than the window: its rows scroll, by the wheel, or with
+      ↑, ↓, Page Up and Page Down once Tab is on them, and Copy report stays in view.

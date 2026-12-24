@@ -297,6 +297,7 @@ mod tests {
                     delay: ms(70),
                     their_round_trip: ms(60),
                     jitter_buffer: ms(30),
+                    mostly: None,
                 }],
             }),
             ..facts(Some(CallStats {

@@ -7,7 +7,7 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use gpui::{TestAppContext, px, size};
-use yapp_client_core::call::{CallPath, CallStats, PersonStats, Reception, YourCamera};
+use yapp_client_core::call::{CallPath, CallState, CallStats, PersonStats, Reception, YourCamera};
 use yapp_domain::{ChannelId, ChannelMedium, Role, UserId};
 use yapp_protocol::http::{UserDto, VoiceStateDto};
 use yapp_protocol::ping::VoicePingDto;
@@ -177,14 +177,10 @@ impl Call<'_> {
 fn tiles_show_your_round_trip_and_each_persons_delay(cx: &mut TestAppContext) {
     let mut call = in_call(cx, true);
     call.pings(100, 40);
-    // Mira: 100 / 2 + 12 / 2 + 16 = 72 ms, shown as 70. Tom hasn't been heard yet.
+    // Mira: 100 / 2 + 12 / 2 + 16 = 72 ms. Tom hasn't been heard yet.
     assert_eq!(
         call.tiles(),
-        [
-            "Mira, delay about 70 milliseconds, good",
-            "Offline, round trip 12 milliseconds, good",
-            "Tom",
-        ]
+        ["Mira, delay good", "Offline, round trip good", "Tom",]
     );
     let (me, mira, tom) = (call.me, call.mira.id, call.tom.id);
     let there = [me, mira, tom].map(|user| call.drawn(user).is_some());
@@ -219,7 +215,7 @@ fn a_figure_moves_nothing_and_small_tiles_go_without(cx: &mut TestAppContext) {
     call.app.cx.run_until_parked();
     assert!(call.drawn(mira).is_none());
     let small = bounds(&mut call);
-    assert!(call.tiles()[0].contains("delay about 70"), "still said");
+    assert!(call.tiles()[0].contains("delay good"), "still said");
     // As small as they'd be on a server that has no figures at all.
     call.app.shell(|s, _, cx| {
         s.client.pretend_server_has_voice_pings(false);
@@ -267,10 +263,9 @@ fn a_new_figure_is_drawn_and_one_that_looks_the_same_isnt(cx: &mut TestAppContex
     // Mira's network gets slow: 900 / 2 + 6 + 16 = 472 ms, past G.114's 400 ms line.
     call.pings(900, 40);
     assert!(redraws.get() > 0, "drawn again for it");
-    assert_eq!(
-        call.tiles()[0],
-        "Mira, delay about 470 milliseconds, poor, mostly their connection"
-    );
+    assert_eq!(call.tiles()[0], "Mira, delay poor", "it may be a hiccup");
+    call.pings(910, 40);
+    assert_eq!(call.tiles()[0], "Mira, delay poor, mostly their connection");
     call.pings(100, 40);
 
     // As in a real call each second: a new sample, then the delays, wavering a little.
@@ -309,7 +304,7 @@ fn call_details_show_what_each_delay_is_made_of(cx: &mut TestAppContext) {
     let miras = "Mira, 72 ms: half their round trip 50 ms, half your round trip 6 ms, buffer 16 ms";
     assert_eq!(
         call.delay_rows().expect("open"),
-        [miras, "Tom, not measured yet: not heard yet"]
+        [miras, "Tom, not measured: not heard just now"]
     );
     // Tom is heard: his figure comes, live.
     let (mira, tom) = (call.mira.id, call.tom.id);
@@ -344,4 +339,91 @@ fn a_stage_you_only_look_at_shows_no_figures(cx: &mut TestAppContext) {
     assert!(call.drawn(mira).is_none());
     let worked_out = call.app.shell(|s, _, _| s.call_figures.stage.clone());
     assert_eq!(worked_out, None);
+}
+
+/// While it reconnects the numbers are from before: none shows, and the tiles stay put.
+#[gpui::test]
+fn no_figures_while_the_call_isnt_connected(cx: &mut TestAppContext) {
+    let mut call = in_call(cx, true);
+    call.pings(100, 40);
+    let mira = call.mira.id;
+    let tile: &'static str = format!("tile-{mira}").leak();
+    let before = call.app.cx.debug_bounds(tile).expect("a tile");
+    assert!(call.drawn(mira).is_some());
+    call.app.shell(|s, _, cx| {
+        s.client.pretend_call_state(CallState::Reconnecting);
+        cx.notify();
+    });
+    assert!(call.app.shell(|s, _, _| s.client.voice_delays().is_some()));
+    assert!(call.drawn(mira).is_none());
+    assert_eq!(call.app.cx.debug_bounds(tile), Some(before));
+    assert_eq!(call.tiles(), ["Mira", "Offline", "Tom"]);
+}
+
+/// Where no figure is drawn, a new one draws nothing; a screen reader still says each.
+#[gpui::test]
+fn figures_too_small_to_draw_draw_nothing_again(cx: &mut TestAppContext) {
+    let mut call = in_call(cx, true);
+    call.pings(100, 40);
+    let smallest = size(px(crate::NARROWEST_WINDOW), px(400.0));
+    call.app.cx.simulate_resize(smallest);
+    call.app.cx.run_until_parked();
+    let redraws = call.count_redraws();
+    call.pings(900, 40);
+    assert_eq!(redraws.get(), 0, "nothing on screen says it");
+    assert_eq!(call.tiles()[0], "Mira, delay poor");
+    let redraws = call.count_redraws();
+    call.pings(100, 40);
+    assert!(redraws.get() > 0, "for the screen reader");
+    assert_eq!(call.tiles()[0], "Mira, delay good");
+}
+
+/// In a low window the rows scroll, by the keys and the wheel, and Copy report stays.
+#[gpui::test]
+fn call_details_fit_a_low_window(cx: &mut TestAppContext) {
+    let mut call = in_call_with(
+        "Mira with a name that goes on for longer than its column",
+        cx,
+        true,
+    );
+    call.pings(100, 40);
+    call.app
+        .cx
+        .simulate_resize(size(px(crate::NARROWEST_WINDOW), px(400.0)));
+    call.open_call_details();
+    call.app.cx.run_until_parked();
+    let rows = call.app.cx.debug_bounds("call-details-rows").expect("open");
+    assert!(
+        rows.top() > px(0.0) && rows.bottom() < px(400.0),
+        "{rows:?}"
+    );
+    let scroll = call.app.shell(|s, _, _| s.call_details_scroll.clone());
+    assert!(scroll.max_offset().y > px(0.0), "more than fits");
+    let tree = a11y_tree::tree(call.app.cx);
+    assert!(tree.has("Button", "Copy report"));
+
+    // By Tab until the rows have the keys.
+    for _ in 0..200 {
+        let tree = a11y_tree::tree(call.app.cx);
+        let on = tree
+            .nodes
+            .iter()
+            .find(|n| Some(&n.key) == tree.focus.as_ref());
+        if on.is_some_and(|n| n.label.as_deref() == Some("The call's numbers")) {
+            break;
+        }
+        call.app.cx.simulate_keystrokes("tab");
+    }
+    call.app.cx.simulate_keystrokes("down");
+    assert_eq!(scroll.offset().y, px(-crate::ui::scroll_keys::A_LINE));
+    for _ in 0..9 {
+        call.app.cx.simulate_keystrokes("pagedown");
+    }
+    assert_eq!(scroll.offset().y, -scroll.max_offset().y);
+    call.app.cx.simulate_event(gpui::ScrollEvent {
+        position: rows.center(),
+        delta: gpui::ScrollDelta::Pixels(gpui::point(px(0.0), px(30.0))),
+        ..Default::default()
+    });
+    assert_eq!(scroll.offset().y, px(30.0) - scroll.max_offset().y);
 }

@@ -67,7 +67,7 @@ impl TileSize {
             delay_line: true,
             ..self
         };
-        let large = self.scale >= 0.9 && self.face >= 56.0;
+        let large = self.scale >= 0.9 && !self.in_a_crowd();
         match large && with.fits(room, tiles) {
             true => with,
             false => self,
@@ -76,6 +76,16 @@ impl TileSize {
 
     pub(crate) fn has_delay_line(self) -> bool {
         self.delay_line
+    }
+
+    /// Whether a camera's tile says the delay after the name: not a small one, nor in a
+    /// crowd, as with the faces.
+    pub(crate) fn camera_says_delay(self) -> bool {
+        self.roomy() && !self.in_a_crowd()
+    }
+
+    fn in_a_crowd(self) -> bool {
+        self.face < 56.0
     }
 
     pub(crate) fn largest(face: f32) -> TileSize {

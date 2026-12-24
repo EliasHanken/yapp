@@ -418,9 +418,9 @@ impl Shell {
             .min_h_0()
             .children(taking_room)
             .child(
-                container_query(
-                    cx.processor(move |this, room, _, cx| this.stage_tiles_in(room, &tiles, cx)),
-                )
+                container_query(cx.processor(move |this, room, window, cx| {
+                    this.stage_tiles_in(room, &tiles, window, cx)
+                }))
                 .absolute()
                 .inset_0(),
             )
@@ -431,6 +431,7 @@ impl Shell {
         &mut self,
         room: Size<Pixels>,
         on: &StageTiles,
+        window: &Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let cameras = self.drawn_cameras();
@@ -444,6 +445,16 @@ impl Shell {
             true => size.with_delay_line(room, &on.holds),
             false => size,
         };
+        let has_place = |user: &UserId| match cameras.contains(user) {
+            true => size.camera_says_delay(),
+            false => size.has_delay_line(),
+        };
+        // A screen reader says each one's, also where none is drawn.
+        let said = window.is_a11y_active();
+        self.figures_on_screen = (on.people.iter())
+            .map(|state| state.user_id)
+            .filter(|user| said || has_place(user))
+            .collect();
         let shares = on.shares.iter();
         let mut tiles: Vec<AnyElement> = shares
             .map(|tile| self.render_share_tile(*tile, size, cx))
