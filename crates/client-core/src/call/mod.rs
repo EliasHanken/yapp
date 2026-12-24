@@ -597,6 +597,8 @@ pub(crate) struct Calls {
     pub(crate) terminals: terminals::Terminals,
     /// Whether the app keeps the call quiet on this device for now.
     pub(crate) quiet: quiet::Quiet,
+    /// Where the next call will likely be.
+    last_server: ready::LastServer,
 }
 
 /// What the app asks of the driver.
