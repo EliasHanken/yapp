@@ -1,0 +1,53 @@
+{
+  "changed_at": "2026-12-24T20:40:00Z",
+  "content": [
+    {
+      "text": "Thursday",
+      "type": "heading"
+    },
+    {
+      "rows": [
+        {
+          "at": "2026-12-24T17:30:00Z",
+          "bar": 75,
+          "button": {
+            "custom_id": "in",
+            "label": "Ride along",
+            "on": [
+              "01900000-0000-7000-8000-000000000002",
+              "01900000-0000-7000-8000-000000000003"
+            ],
+            "style": "primary"
+          },
+          "icon": "car",
+          "id": "lift-1",
+          "lead": "1",
+          "note": "From the station",
+          "person": "01900000-0000-7000-8000-000000000001",
+          "title": "Ada drives",
+          "tone": "good",
+          "value": "3 of 4",
+          "value_note": "leaves"
+        },
+        {
+          "id": "bo",
+          "person": "01900000-0000-7000-8000-000000000002"
+        },
+        {
+          "button": {
+            "custom_id": "ask",
+            "label": "Ask"
+          },
+          "id": "pitch",
+          "title": "Pitch",
+          "tone": "unsure"
+        }
+      ],
+      "type": "rows"
+    }
+  ],
+  "quiet_since": "2026-12-24T20:44:00Z",
+  "rev": 42,
+  "sent_at": "2026-12-24T20:41:00Z",
+  "type": "page"
+}

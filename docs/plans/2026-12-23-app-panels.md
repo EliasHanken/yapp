@@ -105,9 +105,9 @@ follows today (`cards::Reader`).
 
 **Limits for a page:** 24 KB of content, counted as we store it, without the maker's spaces (a request may be 32 KB,
 `MAX_REQUEST_BYTES`), 150 blocks (a row counts as one), 12,000 characters, 15 buttons besides one in each row, 200 people,
-those in `on` too. Outside rows each `custom_id` is used once. Cards and widgets keep theirs, and **rows are refused in
-them**: an older app would leave a hole there. What buttons learn later goes on a row's button only, so widgets and cards
-stay as they are.
+those on rows and in `on` too. Outside rows each `custom_id` is used once. Cards and widgets keep theirs, and **rows are
+refused in them**: an older app would leave a hole there. What buttons learn later goes on a row's button only, so widgets
+and cards stay as they are.
 
 **Link:** `label` and an `https` address, at most 10. The real host is always written beside the label, and the app asks
 before the first visit, as `links.rs` does for misleading links. The app fetches nothing from it.

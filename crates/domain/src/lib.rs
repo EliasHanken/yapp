@@ -30,6 +30,7 @@ mod rooms;
 mod scheduling;
 mod section;
 mod sound;
+mod spelling;
 mod standing;
 mod sticker;
 mod switch;
@@ -100,6 +101,7 @@ pub use scheduling::{
 };
 pub use section::{MAX_SECTION_NAME_CHARS, SectionName, SectionNameError};
 pub use sound::{MAX_SOUND_NAME_CHARS, MAX_SOUNDS_PER_WORKSPACE, SoundName, SoundNameError};
+pub use spelling::closest;
 pub use standing::{Level, MAX_CUSTOM_ROLES, MAX_ROLES_PER_PERSON, Standing};
 pub use sticker::{
     MAX_PERSONAL_STICKERS, MAX_STICKER_BYTES, MAX_STICKERS_PER_WORKSPACE, StickerName,
@@ -113,6 +115,7 @@ pub use text::{
     MAX_DISPLAY_NAME_CHARS, MAX_PASSWORD_CHARS, MAX_ROLE_NAME_CHARS, MAX_WORKSPACE_NAME_CHARS,
     MIN_PASSWORD_CHARS, MessageBody, NewPassword, PasswordError, RoleName, RoleNameError, Username,
     UsernameError, WorkspaceName, WorkspaceNameError, has_hidden_characters,
+    without_hidden_characters,
 };
 pub use tone::Tone;
 pub use welcome::{

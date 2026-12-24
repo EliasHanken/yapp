@@ -14,6 +14,7 @@ use sqlx::types::Json;
 use sqlx::{FromRow, PgConnection};
 use time::OffsetDateTime;
 use uuid::Uuid;
+use yapp_app_content::tree::{WidgetTree, has_button};
 use yapp_app_manifest::Scope;
 use yapp_domain::{ChannelId, InstallationId, UserId};
 use yapp_protocol::gateway::ServerFrame;
@@ -24,7 +25,6 @@ use crate::apps::api::{count, may_post, require};
 use crate::apps::bot::BotPrincipal;
 use crate::apps::commands::{self, Reachable};
 use crate::apps::limits::Use;
-use crate::apps::widget_tree::{WidgetTree, has_button};
 use crate::authz;
 use crate::error::AppError;
 
@@ -61,7 +61,7 @@ pub async fn set(
 ) -> Result<WidgetDto, AppError> {
     count(state, bot, Use::Write(channel))?;
     require(bot, Scope::Widgets)?;
-    let tree = WidgetTree::parse(req.content)?;
+    let tree = WidgetTree::parse(req.content).map_err(AppError::InvalidRequest)?;
     let mut conn = state.pool.acquire().await?;
     may_post(&mut conn, bot, channel).await?;
     let to = declaring(&mut conn, channel, bot.installation, widget).await?;

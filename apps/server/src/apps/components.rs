@@ -4,11 +4,11 @@
 
 use std::collections::HashSet;
 
-use yapp_domain::has_hidden_characters;
+use yapp_app_content::text::{custom, label, trimmed_line};
+use yapp_app_content::tree::{Named, card_ok, words};
 use yapp_protocol::interactions::{ButtonStyle, CardDto, ComponentDto, NoteDto, SelectDto};
 use yapp_protocol::widgets::WidgetNode;
 
-use crate::apps::widget_tree::{self, Named};
 use crate::error::AppError;
 
 /// Buttons on one message.
@@ -23,10 +23,6 @@ pub const MAX_NOTES: usize = 1;
 pub const MAX_CARDS: usize = 1;
 /// A note, in characters.
 pub const NOTE_CHARS: usize = 100;
-/// A label, an option's label or a placeholder, in characters.
-pub const LABEL_CHARS: usize = 40;
-/// A `custom_id` or an option's value, in characters.
-pub const CUSTOM_ID_CHARS: usize = 100;
 
 /// A message's components, checked: what a bot may store and people see.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -57,7 +53,7 @@ pub fn any_clicks(components: &[ComponentDto]) -> bool {
 
 /// What the card among `components` says in words, if there is one.
 pub fn card_words(components: &[ComponentDto]) -> Option<String> {
-    card(components).map(|content| widget_tree::words(content).join("\n"))
+    card(components).map(|content| words(content).join("\n"))
 }
 
 /// Who and what the card among `components` names; nobody without one.
@@ -118,11 +114,11 @@ fn check(components: &[ComponentDto]) -> Result<(), String> {
             }
             // Nothing to click: no custom_id.
             ComponentDto::Note(NoteDto { text }) => {
-                line(text, NOTE_CHARS).map_err(|e| at("text", e))?;
+                trimmed_line(text, NOTE_CHARS).map_err(|e| at("text", e))?;
                 continue;
             }
             ComponentDto::Card(CardDto { content }) => {
-                widget_tree::card_ok(content, &format!("components[{i}].content"))?;
+                card_ok(content, &format!("components[{i}].content"))?;
                 continue;
             }
             ComponentDto::Unknown(_) => {
@@ -153,38 +149,6 @@ fn select(s: &SelectDto) -> Result<(), String> {
         if !values.insert(o.value.as_str()) {
             return Err(format!("options[{j}].value: used twice in this select"));
         }
-    }
-    Ok(())
-}
-
-/// Text people read on a component: 1 to [`LABEL_CHARS`] characters, not blank, one
-/// line, nothing hidden.
-pub fn label(text: &str) -> Result<(), String> {
-    line(text, LABEL_CHARS)
-}
-
-/// 1 to `max` characters, not blank, one line, nothing hidden.
-fn line(text: &str, max: usize) -> Result<(), String> {
-    let chars = text.chars().count();
-    if text.trim().is_empty() || chars > max {
-        return Err(format!("1 to {max} characters"));
-    }
-    if text.trim() != text || text.chars().any(char::is_control) {
-        return Err("one line, without spaces at either end".into());
-    }
-    if has_hidden_characters(text) {
-        return Err("nothing invisible".into());
-    }
-    Ok(())
-}
-
-/// A name sent back to the bot: 1 to [`CUSTOM_ID_CHARS`] visible ASCII characters (no
-/// spaces), so it reads the same everywhere and hides nothing.
-pub fn custom(id: &str) -> Result<(), String> {
-    if id.is_empty() || id.len() > CUSTOM_ID_CHARS || !id.bytes().all(|b| b.is_ascii_graphic()) {
-        return Err(format!(
-            "1 to {CUSTOM_ID_CHARS} visible ASCII characters, no spaces"
-        ));
     }
     Ok(())
 }

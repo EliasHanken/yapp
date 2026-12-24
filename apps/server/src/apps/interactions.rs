@@ -156,13 +156,19 @@ pub async fn interact(
             installation_id,
             widget_id,
             custom_id,
+            row,
         } => {
+            // Only panels have rows, and this server has no panels yet.
+            if row.is_some() {
+                return Err(AppError::NotFound);
+            }
             let target =
                 widgets::pressable(&mut tx, channel, installation_id, &widget_id, &custom_id)
                     .await?;
             let action = InteractionAction::WidgetButton {
                 widget_id,
                 custom_id,
+                row,
             };
             (target, action, Scope::Widgets)
         }
@@ -330,7 +336,10 @@ pub async fn answer(
     };
     state.hub.send_to_user(
         person,
-        &ServerFrame::InteractionAnswered { interaction_id: id },
+        &ServerFrame::InteractionAnswered {
+            interaction_id: id,
+            take_there: None,
+        },
     );
     let message: Option<BotMessageDto> = posted.map(|m| crate::apps::api::bot_message(&m, true));
     Ok(BotAnswerResponse { message })
@@ -365,6 +374,12 @@ enum Reply {
 
 impl Reply {
     fn parse(bot: &BotPrincipal, req: BotAnswerRequest) -> Result<Reply, AppError> {
+        // Only panels take someone to a message, and this server has none yet.
+        if req.take_there {
+            return Err(AppError::InvalidRequest(
+                "take_there: there are no panels here".into(),
+            ));
+        }
         // As on any message: components need `commands`, whatever the interaction's
         // scope, since clicks on them come back as interactions.
         let components = crate::apps::api::components(bot, req.components)?;

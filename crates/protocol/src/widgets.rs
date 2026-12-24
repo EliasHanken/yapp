@@ -16,6 +16,7 @@ use yapp_domain::{ChannelId, InstallationId, UserId};
 
 use crate::http::UserDto;
 use crate::interactions::ButtonStyle;
+use crate::panels::PanelRow;
 
 /// One thing a widget shows.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -40,7 +41,7 @@ pub enum WidgetNode {
     Button {
         custom_id: String,
         label: String,
-        #[serde(default, skip_serializing_if = "is_secondary")]
+        #[serde(default, skip_serializing_if = "ButtonStyle::is_secondary")]
         style: ButtonStyle,
     },
     /// A line between parts.
@@ -62,6 +63,9 @@ pub enum WidgetNode {
     /// A way into a channel of the same workspace, for readers who can see it. Others
     /// learn neither its name nor whether it's still there.
     Channel { id: ChannelId },
+    /// People, things or tasks one under another, in columns the app lines up. Only on
+    /// panels ([`crate::panels`]): an app from before them would leave a hole in a card.
+    Rows { rows: Vec<PanelRow> },
     /// A kind a newer server knows, as it came: not shown. A bot may never send it.
     #[serde(skip)]
     Unknown(serde_json::Value),
@@ -69,7 +73,7 @@ pub enum WidgetNode {
 
 impl WidgetNode {
     /// Every kind above, as `type` names it.
-    const KINDS: &[&str] = &[
+    pub const KINDS: &[&str] = &[
         "heading",
         "text",
         "list",
@@ -80,6 +84,7 @@ impl WidgetNode {
         "time",
         "people",
         "channel",
+        "rows",
     ];
 }
 
@@ -96,10 +101,6 @@ impl Serialize for WidgetNode {
             known => Self::serialize(known, to),
         }
     }
-}
-
-fn is_secondary(style: &ButtonStyle) -> bool {
-    *style == ButtonStyle::Secondary
 }
 
 /// A row of a key–value node.
