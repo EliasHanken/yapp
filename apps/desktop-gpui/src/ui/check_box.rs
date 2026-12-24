@@ -8,6 +8,7 @@ use gpui::{
 };
 
 use crate::icons::{Icon, icon};
+use crate::paged::find::Findable as _;
 use crate::theme::Theme;
 use crate::ui::focus::reachable;
 
@@ -43,6 +44,7 @@ pub fn check_row(
         .focus_visible(|s| s.bg(c.hover))
         .child(check_box(t, checked))
         .child(label)
+        .takes_found_keys()
 }
 
 /// The box, `checked` or not.
