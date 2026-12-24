@@ -68,6 +68,9 @@ impl Lookers {
     }
 
     /// `user` looks at `place` on their device `session`, from `now`.
+    ///
+    /// This is where those who stopped looking are forgotten, too: nothing is added elsewhere,
+    /// so without a new look there's nothing more to forget than there was.
     pub(super) fn look(&self, place: Place, (user, session): (UserId, SessionId), now: Instant) {
         let mut looking = self.lock();
         let swept = *looking.swept.get_or_insert(now);

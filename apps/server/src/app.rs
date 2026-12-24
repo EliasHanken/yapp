@@ -389,6 +389,8 @@ pub struct AppState {
     pub bot_gateways: Arc<crate::apps::gateway::BotGateways>,
     /// Who looks at which panel.
     pub panel_lookers: Arc<crate::apps::panels::Lookers>,
+    /// The channels whose people are being told of its panels.
+    pub panel_rounds: Arc<crate::apps::panels::Rounds>,
     /// The process that runs YAPP's own bots, if this start let one in.
     pub bots_process: Arc<crate::apps::official::BotsProcess>,
     /// Who hit a per-user limit lately, for instance admins.
@@ -588,6 +590,7 @@ impl AppState {
             bot_events: Arc::new(tokio::sync::watch::Sender::new(0)),
             bot_gateways: Arc::default(),
             panel_lookers: Arc::default(),
+            panel_rounds: Arc::default(),
             bots_process: Arc::default(),
             rate_limit_hits: Arc::default(),
             objects: Arc::new(ObjectStore::local(config.objects_dir.clone())),

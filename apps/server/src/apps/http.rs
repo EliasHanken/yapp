@@ -193,8 +193,9 @@ pub async fn update_app(
     let app = parse_id::<AppId>(&app)?;
     let Json(change) = body.map_err(json_error)?;
     to_the_end(async move {
-        let updated = registry::update(&state.pool, session.user.id, app, &change).await?;
-        if change.paused.is_some() {
+        let (updated, stopped_or_started) =
+            registry::update(&state.pool, session.user.id, app, &change).await?;
+        if stopped_or_started {
             panels::tell_of(&state, Whose::App(app)).await;
         }
         Ok(Json(updated))
@@ -313,6 +314,8 @@ async fn set_enabled(
     enabled: bool,
 ) -> Result<Json<InstallationDto>, AppError> {
     let id = parse_id::<InstallationId>(installation)?;
+    // Each time has every app in its channels ask again.
+    state.limit_change(session.user.id)?;
     to_the_end(async move {
         let (installation, changed) =
             installs::set_enabled(&state.pool, session.user.id, id, enabled).await?;
@@ -332,11 +335,13 @@ pub async fn rotate_token(
 ) -> Result<Json<BotTokenResponse>, AppError> {
     let installation = parse_id::<InstallationId>(&installation)?;
     to_the_end(async move {
-        let (token, workspace) =
+        let (token, another_holder) =
             installs::rotate_token(&state.pool, session.user.id, installation).await?;
         // The bot is kept out with whoever holds its token: it may be in other channels now.
-        state.members_changed(workspace);
-        panels::tell_of(&state, Whose::Installation(installation)).await;
+        if let Some(workspace) = another_holder {
+            state.members_changed(workspace);
+            panels::tell_of(&state, Whose::Installation(installation)).await;
+        }
         Ok(Json(BotTokenResponse { token }))
     })
     .await

@@ -460,13 +460,13 @@ pub async fn set_enabled(
 /// Replace `installation`'s bot token. The old one stops working at once. Whatever the
 /// bot's scopes are: a token outlives an upgrade that adds to them, and one that only
 /// writes would still post where `actor` can't. Refused for an official app: its token is
-/// the bots' process's alone. Returns the workspace too, where the bot may now be in other
-/// channels.
+/// the bots' process's alone. Returns the workspace too if the token has another holder
+/// now: the bot may be in other channels there.
 pub async fn rotate_token(
     pool: &PgPool,
     actor: UserId,
     installation: InstallationId,
-) -> Result<(String, WorkspaceId), AppError> {
+) -> Result<(String, Option<WorkspaceId>), AppError> {
     let mut tx = pool.begin().await?;
     let row = managed(&mut tx, actor, installation).await?;
     if row.official {
@@ -479,11 +479,16 @@ pub async fn rotate_token(
     ensure_reads_as(&mut tx, actor, bot, workspace).await?;
     let token = set_token(&mut tx, installation).await?;
     // The bot is kept out of what they are from now on (`bot_keepers`).
-    sqlx::query("UPDATE app_installations SET token_holder = $2 WHERE id = $1")
-        .bind(installation.as_uuid())
-        .bind(actor.as_uuid())
-        .execute(&mut *tx)
-        .await?;
+    let another = sqlx::query(
+        "UPDATE app_installations SET token_holder = $2 \
+         WHERE id = $1 AND token_holder IS DISTINCT FROM $2",
+    )
+    .bind(installation.as_uuid())
+    .bind(actor.as_uuid())
+    .execute(&mut *tx)
+    .await?
+    .rows_affected()
+        > 0;
     let name = row.audit_name();
     moderation::record(
         &mut tx,
@@ -495,7 +500,7 @@ pub async fn rotate_token(
     )
     .await?;
     tx.commit().await?;
-    Ok((token, workspace))
+    Ok((token, another.then_some(workspace)))
 }
 
 /// Uninstall: the installation and its token go, its bot leaves the workspace and its

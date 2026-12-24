@@ -478,13 +478,13 @@ impl AppRow {
 /// private. Pausing and resuming never touch the kill, are recorded in every workspace
 /// that has the app, and are limited ([`developers::PAUSE_CHANGES_PER_HOUR`]); saying
 /// what it already is changes and counts nothing. To anyone but its developer the app
-/// doesn't exist.
+/// doesn't exist. Answers whether it was paused or resumed, too.
 pub async fn update(
     pool: &PgPool,
     developer: UserId,
     app: AppId,
     change: &UpdateAppRequest,
-) -> Result<AppDto, AppError> {
+) -> Result<(AppDto, bool), AppError> {
     let mut tx = pool.begin().await?;
     let developer = Developer::lock(&mut tx, developer).await?;
     let row: Option<(String, bool)> = sqlx::query_as(
@@ -503,9 +503,8 @@ pub async fn update(
             .execute(&mut *tx)
             .await?;
     }
-    if let Some(paused) = change.paused
-        && paused != was_paused
-    {
+    let changed = change.paused.filter(|paused| *paused != was_paused);
+    if let Some(paused) = changed {
         developers::within_limit(&mut tx, developer.id, Action::Pause, Some(app)).await?;
         set_paused(&mut tx, app, &manifest_id, paused).await?;
         developers::record(&mut tx, developer.id, Action::Pause, Some(app)).await?;
@@ -513,7 +512,7 @@ pub async fn update(
     }
     let dto = own(&mut tx, developer.id, app).await?;
     tx.commit().await?;
-    Ok(dto)
+    Ok((dto, changed.is_some()))
 }
 
 /// Pause or resume `app`, recorded in every workspace that has it, without an actor, as

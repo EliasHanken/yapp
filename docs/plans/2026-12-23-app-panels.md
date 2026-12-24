@@ -277,7 +277,9 @@ For a page that changes every few seconds that's wasteful, and wakes people's la
 The list of tabs is told to everyone in the channel with `panels.changed`: when one is added, removed or shown, when an
 app is stopped, paused, killed, started, upgraded or removed, and when **its bot gains or loses the channel** (below).
 Widgets have none of the last two today. Of a trial only the one trying it hears, with `went` too: another manager may
-have taken it out.
+have taken it out. Each app that hears asks for the list, so a crowd hears a hundred people at a time, half a second apart,
+and what changes meanwhile is one more round. An app that already is as someone wants it tells nobody, and one person stops
+and starts apps as often as they make other small changes, 60 a minute.
 
 **Not every change of a bot's channels goes through `AppState::access_changed` and `access_grew`,** checked in 1b-1. So
 since 1b-2 the server listens in the hub, where the first four meet, and the others call by themselves

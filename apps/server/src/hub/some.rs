@@ -1,4 +1,4 @@
-//! Frames for some of those subscribed to a channel: one person, or certain devices. Being
+//! Frames for some of those subscribed to a channel: certain people, or devices. Being
 //! subscribed is asked as it's sent, so whoever lost the channel hears nothing more of it.
 
 use yapp_domain::{ChannelId, SessionId, UserId};
@@ -7,16 +7,17 @@ use yapp_protocol::gateway::ServerFrame;
 use super::{Audience, Conn, ConnId, Hub, Inner, PublishStats, deliver, encode};
 
 impl Hub {
-    /// [`Hub::publish_to`], to `user`'s connections alone.
-    pub fn publish_to_one(
+    /// [`Hub::publish_to`], to the connections of these `people` alone.
+    pub fn publish_to_people(
         &self,
         channel: ChannelId,
-        user: UserId,
+        people: &[UserId],
         frame: &ServerFrame,
         audience: Audience,
     ) -> PublishStats {
         self.publish_to_some(frame, |inner| {
-            subscribed(inner, channel, user, audience).collect()
+            let of = |user: &UserId| subscribed(inner, channel, *user, audience);
+            people.iter().flat_map(of).collect()
         })
     }
 

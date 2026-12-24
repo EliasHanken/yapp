@@ -10,14 +10,15 @@
 //! - **Who may send a page**: the bot, where a person added the panel and its bot reads the
 //!   channel. It needn't be allowed to post there: a panel says nothing to anyone.
 //!
-//! - **What open apps are told**: [`telling`]; to whom, of a new page: [`lookers`]; and since
-//!   when one is quiet: [`quiet`].
+//! - **What open apps are told**: [`telling`]; to whom, of a new page: [`lookers`]; a crowd a
+//!   few at a time: [`rounds`]; and since when one is quiet: [`quiet`].
 //!
 //! A page's `rev` is the time it changed, or one more than before ([`next_rev`]), so none comes
 //! back, also when a page is cleared or its panel is added again.
 
 mod lookers;
 mod quiet;
+mod rounds;
 mod telling;
 
 use std::collections::{BTreeSet, HashMap};
@@ -57,6 +58,7 @@ use crate::profiles::user_dto;
 use crate::standing;
 
 pub use lookers::Lookers;
+pub use rounds::Rounds;
 pub use telling::{Whose, spawn_listener, tell_gone, tell_of};
 
 use lookers::Place;
@@ -586,7 +588,10 @@ pub async fn change(
         .record(&mut tx, actor, AuditAction::PanelShown)
         .await?;
     tx.commit().await?;
+    // If its app is stopped, nobody saw it go: it was never there for them.
+    let why = placed.why.take();
     tell(state, std::slice::from_ref(&placed));
+    placed.why = why;
     Ok(placed.dto())
 }
 

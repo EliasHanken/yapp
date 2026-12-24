@@ -239,6 +239,30 @@ async fn three_changes_at_once_are_told_twice_the_last_one_too(pool: PgPool) {
     assert_eq!(g.told(&mut bob).await, []);
 }
 
+/// The last change is told, also when the database couldn't be asked at the time.
+#[sqlx::test(migrations = "./migrations")]
+async fn a_new_page_is_told_though_the_database_failed_once(pool: PgPool) {
+    let every = Duration::from_secs(1);
+    let config = Config {
+        panel_told_every: every,
+        ..quick()
+    };
+    let g = Game::with(pool, config).await;
+    g.added("shown").await;
+    let mut bob = g.watch(&g.bob).await;
+    g.page(&g.bob, "").await;
+    let one = g.sent(&saying("one")).await.rev;
+    assert_eq!(g.next(&mut bob).await, Told::Page(one));
+    let two = g.sent(&saying("two")).await.rev;
+    let rename = async |sql: &'static str| {
+        sqlx::query(sql).execute(&g.c.pool).await.unwrap();
+    };
+    rename("ALTER TABLE app_panels RENAME TO away").await;
+    tokio::time::sleep(every + every / 2).await;
+    rename("ALTER TABLE away RENAME TO app_panels").await;
+    assert_eq!(g.next(&mut bob).await, Told::Page(two));
+}
+
 /// Bob looked while he could. Whether he's told is asked as it's told.
 #[sqlx::test(migrations = "./migrations")]
 async fn who_may_no_longer_see_it_isnt_told(pool: PgPool) {
@@ -318,6 +342,12 @@ async fn an_app_that_stops_or_starts_is_told_where_its_panels_are(pool: PgPool) 
         let r = g.c.patch_app(&g.alice, app, change).await;
         assert_eq!(r.status(), StatusCode::OK);
         assert_eq!(g.told(&mut bob).await, [told]);
+        // Asked again, nothing changed: each word of it has every app here ask the server.
+        let r =
+            g.c.patch_app(&g.alice, app, json!({ "paused": paused }))
+                .await;
+        assert_eq!(r.status(), StatusCode::OK);
+        assert_eq!(g.told(&mut bob).await, [], "it was already");
     }
 
     // A version without the panel; then one with it that asks for more and waits for a yes.
@@ -337,6 +367,33 @@ async fn an_app_that_stops_or_starts_is_told_where_its_panels_are(pool: PgPool) 
     let r = g.ask(&g.alice, Method::DELETE, &path, None).await;
     assert_eq!(r.status(), StatusCode::NO_CONTENT);
     assert_eq!(g.told(&mut bob).await, stopped);
+}
+
+/// Each time has every app in its channels ask the server.
+#[sqlx::test(migrations = "./migrations")]
+async fn an_app_is_stopped_and_started_only_so_often(pool: PgPool) {
+    let g = Game::new(pool).await;
+    let mut last = StatusCode::OK;
+    for turn in 0..100 {
+        let what = if turn % 2 == 0 { "disable" } else { "enable" };
+        let r = g.c.act(&g.alice, g.app.installation.id, what).await;
+        last = r.status();
+        if last != StatusCode::OK {
+            break;
+        }
+    }
+    assert_eq!(last, StatusCode::TOO_MANY_REQUESTS);
+}
+
+/// Nobody else ever saw it: that it stopped is no news to them.
+#[sqlx::test(migrations = "./migrations")]
+async fn a_stopped_trial_thats_shown_doesnt_say_it_went(pool: PgPool) {
+    let g = Game::new(pool).await;
+    g.added("trying").await;
+    g.c.act(&g.alice, g.app.installation.id, "disable").await;
+    let mut bob = g.watch(&g.bob).await;
+    assert_eq!(g.show(&g.alice).await.status(), StatusCode::OK);
+    assert_eq!(g.told(&mut bob).await, [list()]);
 }
 
 #[sqlx::test(migrations = "./migrations")]
@@ -433,6 +490,7 @@ async fn a_bot_kept_out_with_its_tokens_holder_is_told(pool: PgPool) {
 #[sqlx::test(migrations = "./migrations")]
 async fn a_new_token_has_open_apps_ask_who_is_there(pool: PgPool) {
     let g = Game::new(pool).await;
+    let (_, cleo) = g.c.joined("cleo", g.c.s.ws_a, "admin").await;
     let mut bob = g.c.gateway_with(&g.bob, &["directory.v1"]).await;
     let asks_again = async |bob: &mut Ws| {
         next_matching(bob, "the lists again", |f| {
@@ -440,7 +498,7 @@ async fn a_new_token_has_open_apps_ask_who_is_there(pool: PgPool) {
         })
         .await;
     };
-    let r = g.c.act(&g.alice, g.app.installation.id, "token").await;
+    let r = g.c.act(&cleo, g.app.installation.id, "token").await;
     assert_eq!(r.status(), StatusCode::OK);
     asks_again(&mut bob).await;
 }
@@ -546,4 +604,83 @@ async fn a_webhook_that_answers_is_heard(pool: PgPool) {
             .unwrap()
     });
     assert!(heard.await);
+}
+
+// ---- A crowd ----
+
+/// Each app that hears asks the server, so a crowd hears in turns; and by its turn, only who
+/// still reads the channel.
+#[tokio::test]
+async fn a_crowd_hears_in_turns() {
+    use yapp_server::hub::{Audience, Hub, KillSwitch, Registration};
+    let (hub, channel) = (Hub::new(4), ChannelId::new());
+    let connect = |wants_panels| {
+        let (tx, rx) = tokio::sync::mpsc::channel(4);
+        let user = UserId::new();
+        hub.register(Registration {
+            conn: hub.next_conn_id(),
+            user,
+            session: yapp_domain::SessionId::new(),
+            channels: vec![channel],
+            channels_as_of: std::time::Instant::now(),
+            tx,
+            kill: KillSwitch::new(),
+            chosen: Default::default(),
+            presence_rev: 0,
+            blocks: Default::default(),
+            wants_presence: false,
+            wants_voice: false,
+            wants_typing: false,
+            wants_directory: false,
+            wants_calls: false,
+            wants_threads: false,
+            wants_thread_follows: false,
+            wants_forums: false,
+            wants_moderation: false,
+            wants_reminders: false,
+            wants_account: false,
+            wants_profile_extras: false,
+            wants_dm_requests: false,
+            wants_voice_pings: false,
+            wants_friends: false,
+            wants_direct_calls: false,
+            wants_inbox: false,
+            wants_voice_host: false,
+            wants_soundboard: false,
+            wants_terminals: false,
+            wants_asides: false,
+            wants_passkeys: false,
+            wants_events: false,
+            wants_panels,
+        });
+        (user, rx)
+    };
+    let _older: Vec<_> = (0..100).map(|_| connect(false)).collect();
+    let mut people: Vec<_> = (0..100).map(|_| connect(true)).collect();
+    assert!(
+        !hub.is_crowd(channel, Audience::Panels),
+        "a hundred at once"
+    );
+    people.extend((0..50).map(|_| connect(true)));
+    people.sort_by_key(|(user, _)| *user);
+    assert!(hub.is_crowd(channel, Audience::Panels));
+
+    let went = Vec::new();
+    let frame = ServerFrame::PanelsChanged {
+        channel_id: channel,
+        went,
+    };
+    let mut told = Box::pin(hub.publish_in_turns(channel, &frame, Audience::Panels));
+    let first = tokio::time::timeout(Duration::from_millis(100), &mut told).await;
+    assert!(first.is_err(), "there's another turn");
+    let heard = |people: &mut Vec<(UserId, tokio::sync::mpsc::Receiver<_>)>| {
+        let hears = people.iter_mut().map(|(_, rx)| rx.try_recv().is_ok());
+        hears.filter(|heard| *heard).count()
+    };
+    assert_eq!(heard(&mut people), 100);
+    hub.channel_lost(people[149].0, channel);
+    // What they're told of that is no panel.
+    while people[149].1.try_recv().is_ok() {}
+    told.await;
+    assert_eq!(heard(&mut people), 49);
 }

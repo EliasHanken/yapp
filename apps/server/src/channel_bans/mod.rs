@@ -334,9 +334,10 @@ async fn regained(
     if readable {
         state.access_grew(&[user], &[channel], as_of);
         inbox::announce(state, &[user]);
-        let moved = Moved::in_one(channel, vec![user], Vec::new());
-        moved.for_the_others(state).await;
     }
+    // Someone who left the workspace may still hold the token of a bot that's back.
+    let moved = Moved::in_one(channel, vec![user], Vec::new());
+    moved.for_the_others(state).await;
     Ok(())
 }
 

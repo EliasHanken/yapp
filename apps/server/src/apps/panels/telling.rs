@@ -1,7 +1,8 @@
 //! What open apps are told of panels. Two frames, both only a word to ask again:
 //!
 //! - `panels.changed`: which panels a channel has changed, or whether they run. To everyone
-//!   subscribed to the channel; of a trial, to the one trying it alone.
+//!   subscribed to the channel, a crowd a few at a time ([`super::rounds`]); of a trial, to
+//!   the one trying it alone.
 //! - `panel.changed`: a panel has a new page. To the devices that look at it
 //!   ([`super::lookers`]), every few seconds at most. Whether they may see it, and whether it
 //!   still runs, is asked as they're told.
@@ -15,9 +16,10 @@ use tokio::sync::mpsc;
 use uuid::Uuid;
 use yapp_domain::{AppId, ChannelId, InstallationId, UserId};
 use yapp_protocol::gateway::ServerFrame;
-use yapp_protocol::panels::{PanelGone, PanelWent};
+use yapp_protocol::panels::PanelGone;
 
 use super::lookers::Place;
+use super::rounds::News;
 use super::{BY_KEEPER, OF_APP, OF_BOTS, OF_INSTALLATION, Placed, Row, placed};
 use crate::app::AppState;
 use crate::authz;
@@ -39,6 +41,7 @@ pub enum Whose {
 /// Tell those who see `whose` panels how they are now. Best effort: an app that hears nothing
 /// finds out when it next asks.
 pub async fn tell_of(state: &AppState, whose: Whose) {
+    let _reading = state.panel_rounds.reading.lock().await;
     match read(state, whose).await {
         Ok(panels) => tell(state, &panels),
         Err(e) => tracing::warn!(error = %e, ?whose, "telling of an app's panels failed"),
@@ -60,28 +63,52 @@ async fn read(state: &AppState, whose: Whose) -> Result<Vec<Placed>, AppError> {
 }
 
 /// Tell those who see `panels`, or did, that they changed: with why, where one is gone.
+/// Returns at once.
 pub fn tell(state: &AppState, panels: &[Placed]) {
-    let changed = |channel_id, went| ServerFrame::PanelsChanged { channel_id, went };
-    let mut shown: BTreeMap<ChannelId, Vec<PanelWent>> = BTreeMap::new();
+    let mut shown: BTreeMap<ChannelId, News> = BTreeMap::new();
     for panel in panels {
-        let went = panel.why.map(|why| PanelWent {
-            installation_id: panel.to.installation,
-            panel_id: panel.panel_id.clone(),
-            why,
-        });
         match (panel.trying, panel.added_by) {
-            (false, _) => shown.entry(panel.channel).or_default().extend(went),
+            (false, _) => shown.entry(panel.channel).or_default().add(panel),
             (true, Some(person)) => {
-                let frame = changed(panel.channel, went.into_iter().collect());
-                (state.hub).publish_to_one(panel.channel, person, &frame, Audience::Panels);
+                let mut news = News::default();
+                news.add(panel);
+                let frame = changed(panel.channel, news);
+                (state.hub).publish_to_people(panel.channel, &[person], &frame, Audience::Panels);
             }
             // Whoever tried it has no account any more.
             (true, None) => {}
         }
     }
-    for (channel, went) in shown {
-        (state.hub).publish_to(channel, &changed(channel, went), Audience::Panels);
+    for (channel, news) in shown {
+        tell_everyone(state, channel, news);
     }
+}
+
+fn changed(channel_id: ChannelId, news: News) -> ServerFrame {
+    ServerFrame::PanelsChanged {
+        channel_id,
+        went: news.went(),
+    }
+}
+
+/// Tell all in `channel`, a crowd in turns.
+fn tell_everyone(state: &AppState, channel: ChannelId, news: News) {
+    if !state.panel_rounds.begin(channel, news) {
+        return;
+    }
+    let (hub, rounds) = (state.hub.clone(), state.panel_rounds.clone());
+    if !hub.is_crowd(channel, Audience::Panels) {
+        while let Some(news) = rounds.next(channel) {
+            hub.publish_to(channel, &changed(channel, news), Audience::Panels);
+        }
+        return;
+    }
+    tokio::spawn(async move {
+        while let Some(news) = rounds.next(channel) {
+            hub.publish_in_turns(channel, &changed(channel, news), Audience::Panels)
+                .await;
+        }
+    });
 }
 
 /// [`tell`] of `panels` that are gone, for this reason.
@@ -102,8 +129,17 @@ pub(super) fn page_changed(state: &AppState, place: Place) {
     let state = state.clone();
     tokio::spawn(async move {
         tokio::time::sleep(wait).await;
-        if let Err(e) = tell_lookers(&state, &place).await {
-            tracing::warn!(error = %e, "telling of a panel's new page failed");
+        let Err(e) = tell_lookers(&state, &place).await else {
+            return;
+        };
+        tracing::warn!(error = %e, "telling of a panel's new page failed");
+        // Once more, unless another change has it told already.
+        let lookers = &state.panel_lookers;
+        if let Some(wait) = lookers.changed(&place, Instant::now(), every) {
+            tokio::time::sleep(wait).await;
+            if let Err(e) = tell_lookers(&state, &place).await {
+                tracing::warn!(error = %e, "telling of a panel's new page failed again");
+            }
         }
     });
 }
@@ -134,38 +170,6 @@ async fn tell_lookers(state: &AppState, place: &Place) -> Result<(), AppError> {
     Ok(())
 }
 
-/// Those whose channels changed, from one or more words of the hub's.
-#[derive(Default)]
-struct Moved {
-    anywhere: HashSet<UserId>,
-    there: HashSet<(UserId, ChannelId)>,
-}
-
-impl Moved {
-    fn add(&mut self, moved: AccessMoved) {
-        match moved.channels {
-            None => self.anywhere.extend(moved.users),
-            Some(channels) => {
-                for user in moved.users {
-                    self.there
-                        .extend(channels.iter().map(|channel| (user, *channel)));
-                }
-            }
-        }
-    }
-
-    fn users(&self) -> Vec<Uuid> {
-        let there = self.there.iter().map(|(user, _)| user);
-        let users: HashSet<&UserId> = self.anywhere.iter().chain(there).collect();
-        users.into_iter().map(|user| user.as_uuid()).collect()
-    }
-
-    fn has(&self, panel: &Placed) -> bool {
-        let bot = panel.bot.id;
-        self.anywhere.contains(&bot) || self.there.contains(&(bot, panel.channel))
-    }
-}
-
 /// Until shutdown, tell of the panels whose bot gains or loses their channel.
 pub fn spawn_listener(state: AppState) {
     let (tx, mut moves) = mpsc::unbounded_channel();
@@ -177,10 +181,9 @@ pub fn spawn_listener(state: AppState) {
                 () = state.shutdown.cancelled() => return,
             };
             let Some(first) = first else { return };
-            let mut moved = Moved::default();
-            moved.add(first);
+            let mut moved = vec![first];
             while let Ok(another) = moves.try_recv() {
-                moved.add(another);
+                moved.push(another);
             }
             if let Err(e) = tell_moved(&state, &moved).await {
                 tracing::warn!(error = %e, "telling of panels whose bot moved failed");
@@ -190,15 +193,24 @@ pub fn spawn_listener(state: AppState) {
 }
 
 /// Most of them are people, who have no panels.
-async fn tell_moved(state: &AppState, moved: &Moved) -> Result<(), AppError> {
+async fn tell_moved(state: &AppState, moved: &[AccessMoved]) -> Result<(), AppError> {
+    let _reading = state.panel_rounds.reading.lock().await;
+    let users: HashSet<Uuid> = (moved.iter())
+        .flat_map(|m| m.users.iter().map(UserId::as_uuid))
+        .collect();
     let mut conn = state.pool.acquire().await?;
     let rows: Vec<Row> = sqlx::query_as(OF_BOTS)
-        .bind(moved.users())
+        .bind(users.into_iter().collect::<Vec<Uuid>>())
         .fetch_all(&mut *conn)
         .await?;
     let mut panels = placed(&mut conn, rows).await?;
     drop(conn);
-    panels.retain(|panel| moved.has(panel));
+    panels.retain(|panel| {
+        moved.iter().any(|m| {
+            let there = m.channels.as_ref();
+            m.users.contains(&panel.bot.id) && there.is_none_or(|c| c.contains(&panel.channel))
+        })
+    });
     tell(state, &panels);
     Ok(())
 }
