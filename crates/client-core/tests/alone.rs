@@ -209,3 +209,50 @@ async fn turned_off_you_stay_and_that_is_kept(pool: PgPool) {
     assert!(!again.leaves_when_alone());
     assert_eq!(again.left_alone(), None);
 }
+
+/// Closing the app doesn't wait for the clock, whatever that is doing.
+async fn closes(c: ClientHandle, while_: &str) {
+    let closed = tokio::time::timeout(Duration::from_secs(5), c.shutdown()).await;
+    assert!(closed.is_ok(), "still not closed: {while_}");
+}
+
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn the_app_closes_whatever_the_clock_does(pool: PgPool) {
+    let env = Env::new(pool).await;
+    let usual = AloneTimes::default();
+    let alice = device(&env, env.origin(), "alice", usual).await;
+    let room = lounge(&env, &alice).await;
+    closes(alice, "in no call").await;
+
+    let alice = device(&env, env.origin(), "alice", usual).await;
+    alice.join_voice(room).await.unwrap();
+    assert_eq!(alice.leaving_alone(), None);
+    closes(alice, "alone, and not told yet").await;
+
+    let told_at_once = AloneTimes {
+        nobody_came: usual.told_for,
+        ..usual
+    };
+    let alice = device(&env, env.origin(), "alice", told_at_once).await;
+    alice.join_voice(room).await.unwrap();
+    told(&alice).await;
+    closes(alice, "told").await;
+}
+
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn the_app_closes_while_a_slow_server_is_told_that_you_left(pool: PgPool) {
+    let env = Env::new(pool).await;
+    let proxy = FaultProxy::start(env.addr).await;
+    let through = Url::parse(&format!("http://{}", proxy.addr())).unwrap();
+    let soon = AloneTimes {
+        nobody_came: SOON.others_left,
+        ..SOON
+    };
+    let alice = device(&env, through, "alice", soon).await;
+    let room = lounge(&env, &alice).await;
+    alice.join_voice(room).await.unwrap();
+    told(&alice).await;
+    proxy.set_blackhole_downstream(true);
+    leaves(&alice).await;
+    closes(alice, "the server doesn't answer").await;
+}

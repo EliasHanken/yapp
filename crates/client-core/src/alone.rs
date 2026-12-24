@@ -276,13 +276,22 @@ fn now() -> Instant {
 
 /// Watch the call this device is in, for as long as the client runs. `events` were
 /// subscribed to before anything could happen.
-pub(crate) async fn run(sh: Arc<Shared>, times: AloneTimes, mut events: Receiver<ClientEvent>) {
+pub(crate) async fn run(sh: Arc<Shared>, times: AloneTimes, events: Receiver<ClientEvent>) {
+    // Closing the app waits for neither the clock nor a slow server being told: the call
+    // ends with the app.
+    tokio::select! {
+        () = watch(&sh, times, events) => {}
+        () = sh.cancel.cancelled() => {}
+    }
+}
+
+async fn watch(sh: &Shared, times: AloneTimes, mut events: Receiver<ClientEvent>) {
     loop {
-        let next = look(&sh, &times);
+        let next = look(sh, &times);
         if let Err(left) = next {
             tracing::info!(because = ?left.because, "alone in the call, so leaving it");
             // As with any leave, the call is over here even if the server can't be told.
-            if let Err(e) = voice::leave(&sh).await {
+            if let Err(e) = voice::leave(sh).await {
                 tracing::warn!(error = %e, "telling the server that you left failed");
             }
             continue;
@@ -323,8 +332,9 @@ fn look(sh: &Shared, times: &AloneTimes) -> Result<Option<Instant>, LeftAlone> {
     Ok(next)
 }
 
-/// Wait until who is in voice, the connection or the setting may have changed; false once
-/// the client is gone.
+/// Wait until who is in voice, the connection or the setting may have changed; false if
+/// no event can come any more. That isn't how a client ends: whoever watches keeps its
+/// events open.
 async fn something_changed(events: &mut Receiver<ClientEvent>) -> bool {
     loop {
         match events.recv().await {
