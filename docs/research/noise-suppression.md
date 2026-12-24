@@ -465,7 +465,7 @@ first-use are not built.
   Echo cancellation is on in all three. libwebrtc's own gain control, before our hook,
   is off in all three since 24 December 2026 (until then Off and Standard used it): the
   same gain runs last in each, so it doesn't lift the noise first and the level stays
-  when the preset changes. It starts at 0 dB and gives at most 6 in a call:
+  when the preset changes. It starts at 0 dB and gives at most 12 in a call:
   [Only your voice](only-your-voice.md).
 - tract allocates while it infers, so DFN3 runs on a thread of its own, one 10 ms frame
   behind, fed through wait-free rings. Per frame the audio thread doesn't allocate (a
@@ -498,8 +498,9 @@ first-use are not built.
 - Running again after a pause, a fallback or a gap in capture starts each suppressor
   afresh (silence flushed through it, its delay line emptied): nothing from before goes
   out, and the first 40 ms after are silent.
-- A panic in our processor is caught there: it gives up for the rest of the call, so
-  libwebrtc's suppressor and gain take over and the app shows Standard.
+- A panic in our processor is caught there and stops only the part it was in. In a
+  suppressor: it gives up for the rest of the call, so libwebrtc's suppressor takes over
+  and the app shows Standard; our gain goes on. In the gain: only the gain stops.
 - Fallbacks, all reported to the app as Standard (`noise_suppression_active()`), which
   Settings shows on Strong's row:
   - Capture at 8, 16 or 32 kHz (a Bluetooth headset in call mode, a 32 kHz USB mic):

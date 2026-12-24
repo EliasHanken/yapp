@@ -187,4 +187,13 @@ same gain (its headroom) was tried too and did no better on all three at once.
   Standard settle where they did, within about 1 dB, and start about 5 dB softer. Changing
   the preset or falling back no longer changes the gain.
 - **Voice messages** keep up to 20 dB, from 0: nobody's levelling comes after a recording's.
+- **At the microphone's own rate too.** Calls run at 48 kHz at most, but "Test my mic", the
+  meter and voice messages run at whatever the microphone gives, up to 96 kHz.
+- **If part of the chain fails** (a bug, caught), only that part stops. When a suppressor
+  does, WebRTC's takes over and the gain goes on, so a quiet voice doesn't drop. Only a
+  failure in the gain itself stops the gain.
+- **A system microphone volume the old gain had turned down stays down.** It could move that
+  volume, and nothing puts it back after updating. We lift at most 12 dB, so when someone
+  has a soft voice, it's worth asking them to look at their microphone's volume in the
+  system's sound settings.
 - Echo cancelling is unchanged. Nothing here was tried on a real microphone.
