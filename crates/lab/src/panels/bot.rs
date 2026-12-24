@@ -1,7 +1,8 @@
 //! The bot behind Game night's panels, with one answer of each kind: words only for the one
-//! who pressed, a message in the chat it takes them to, and a page that changes. What it
-//! knows is gone when it stops.
+//! who pressed, a message in the chat it takes them to, and a page that changes. It fills
+//! those that people add while it runs. What it knows is gone when it stops.
 
+use std::collections::HashSet;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -11,22 +12,27 @@ use tokio::sync::Mutex;
 use yapp_bot::api::Client;
 use yapp_bot::secret::BotToken;
 use yapp_bot::{Bot, Interaction};
-use yapp_domain::UserId;
+use yapp_domain::{ChannelId, UserId};
 use yapp_protocol::apps::{BotTokenResponse, ListInstallationsResponse};
 use yapp_protocol::interactions::{BotAnswerRequest, InteractionAction};
+use yapp_protocol::panels::BotPanelsResponse;
 use yapp_protocol::widgets::WidgetNode;
 
-use super::{GAME_ID, Ladder, Thursday, people, set_page, sign_in};
+use super::{GAME_ID, Ladder, Thursday, people, scores, set_page, sign_in};
 use crate::api::{Api, Session};
 
 /// Answer presses in the workspace called `place`, whose owner is `owner`, until stopped.
 pub async fn run(server: &str, owner: &str, place: &str) -> Result<()> {
-    bot(server, owner, place).await?.run().await?;
+    let (bot, pages) = bot(server, owner, place).await?;
+    tokio::select! {
+        ran = bot.run() => ran?,
+        () = pages.keep_filled() => {}
+    }
     Ok(())
 }
 
 /// It gets a new token from its owner, so nobody keeps one.
-async fn bot(server: &str, owner: &str, place: &str) -> Result<Bot> {
+async fn bot(server: &str, owner: &str, place: &str) -> Result<(Bot, Pages)> {
     let api = Api::new(server)?;
     let (owner, place) = sign_in(&api, owner, place).await?;
     let path = ["v1", "workspaces", &place.id.to_string(), "apps"];
@@ -62,7 +68,12 @@ async fn bot(server: &str, owner: &str, place: &str) -> Result<Bot> {
         move |press: Interaction| changed(shown.clone(), press, change)
     };
     let playing = ladder.clone();
-    Ok(Bot::new(client)
+    let pages = Pages {
+        thursday: thursday.clone(),
+        ladder: ladder.clone(),
+        people,
+    };
+    let bot = Bot::new(client)
         .button("rules", |press| {
             press.reply_private("First to 11, and two ahead. Whoever loses makes the tea.")
         })
@@ -71,7 +82,49 @@ async fn bot(server: &str, owner: &str, place: &str) -> Result<Bot> {
         .button("bring", of_thursday(Thursday::brings))
         .button("mix", of_ladder(|ladder, _, _| ladder.mix()))
         .button("up", of_ladder(|ladder, _, row| ladder.up(row)))
-        .button("play", move |press| play(playing.clone(), press)))
+        .button("play", move |press| play(playing.clone(), press));
+    Ok((bot, pages))
+}
+
+/// What Game night shows, wherever it's added.
+struct Pages {
+    thursday: Shown<Thursday>,
+    ladder: Shown<Ladder>,
+    people: Vec<UserId>,
+}
+
+impl Pages {
+    /// Look every other second where its panels are, and fill each that wasn't there before.
+    async fn keep_filled(&self) {
+        let mut filled = HashSet::new();
+        loop {
+            match self.fill(&filled).await {
+                Ok(now) => filled = now,
+                Err(e) => eprintln!("the new panels aren't filled: {e:#}"),
+            }
+            tokio::time::sleep(Duration::from_secs(2)).await;
+        }
+    }
+
+    /// Fill those not `filled` yet. Where all of them are now.
+    async fn fill(
+        &self,
+        filled: &HashSet<(ChannelId, String)>,
+    ) -> Result<HashSet<(ChannelId, String)>> {
+        let bot = &self.thursday.bot;
+        let there: BotPanelsResponse = bot.get(&["v1", "bot", "panels"]).await?;
+        let there = there.panels.into_iter().map(|p| (p.channel_id, p.panel_id));
+        let there: HashSet<_> = there.collect();
+        for (channel, panel) in there.difference(filled) {
+            let channel = channel.to_string();
+            match panel.as_str() {
+                "thursday" => self.thursday.change(&channel, |_| {}).await,
+                "ladder" => self.ladder.change(&channel, |_| {}).await,
+                panel => set_page(bot, &channel, panel, scores(&self.people)).await?,
+            }
+        }
+        Ok(there)
+    }
 }
 
 async fn play_again(press: Interaction) -> yapp_bot::Result<()> {

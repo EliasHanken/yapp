@@ -124,6 +124,7 @@ pub(crate) enum ModalKind {
     Welcome,
     KeepOut,
     KeptOut,
+    AddPanel,
     SectionName,
     EventForm,
 }
@@ -2501,6 +2502,7 @@ impl Shell {
             Command::Saved => self.open_saved(window, cx),
             Command::Pins => self.open_pins(window, cx),
             Command::EditChannel => self.open_channel_editor(false, window, cx),
+            Command::AddPanel => self.add_panel_here(window, cx),
             Command::ToggleMuted => self.toggle_muted(cx),
             Command::MarkWorkspaceRead => self.mark_workspace_read(self.ws_ix, cx),
             Command::ToggleMute => self.toggle_microphone(cx),

@@ -114,6 +114,18 @@ pub fn delete_section(name: &str) -> Ask {
     }
 }
 
+/// Taking `bot`'s panel `title` out of the channel `place`.
+pub fn remove_panel(title: &str, place: &str, bot: &str) -> Ask {
+    Ask {
+        title: format!("Remove {title} from {place}?"),
+        detail: format!(
+            "Its tab goes for everyone who sees it, with the page on it. {bot} stays, and so does \
+             the chat. You can add the panel again, and {bot} fills it anew."
+        ),
+        action: "Remove",
+    }
+}
+
 /// Ending the temporary room `name`, with `others` in voice there besides you.
 pub fn end_room(name: &str, others: usize) -> Ask {
     Ask {

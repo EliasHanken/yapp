@@ -7,9 +7,10 @@
 #   scripts/sandbox.sh up [user]     build, start the server, seed, open the app as
 #                                    user (alice, bob or carol; default alice)
 #   scripts/sandbox.sh app [user]    rebuild the app and (re)open it as user
-#   scripts/sandbox.sh panels        add made-up panels to look at: #panels and
-#                                    #panels-without-a-page, and the bot that answers
-#                                    Game night's buttons (the server must be up)
+#   scripts/sandbox.sh panels        add made-up panels to look at: #panels,
+#                                    #panels-without-a-page and the private
+#                                    #panels-to-add, and the bot that answers Game
+#                                    night's buttons (the server must be up)
 #   scripts/sandbox.sh panel-goes [title]
 #                                    take a panel out of #panels while you look at it
 #                                    (default Thursday)

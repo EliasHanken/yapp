@@ -15,7 +15,7 @@ Set up as [development.md](development.md) says, with the database running. Then
 scripts/sandbox.sh up            # build, start a server on :7292, seed, open the app as alice
 scripts/sandbox.sh app bob       # a second window, signed in as bob (alice, bob or carol)
 scripts/sandbox.sh app           # after a code change: rebuild and reopen alice's app
-scripts/sandbox.sh panels        # made-up panels and their bot, in two channels of their own
+scripts/sandbox.sh panels        # made-up panels and their bot, in three channels of their own
 scripts/sandbox.sh panel-goes    # take one out while the app shows it
 scripts/sandbox.sh offline       # stop the server under the open app (online: start it)
 scripts/sandbox.sh down          # stop the sandbox's apps and server
@@ -24,6 +24,8 @@ scripts/sandbox.sh reset         # stop, and delete its database and data
 
 - `panels`: Scores, Thursday and Machines are what a page may look like; Ladder is fifty rows with
   long names that change places (Mix them, Up one, and Play for a minute by itself).
+  `panels-to-add` is private and no bot is in it yet: add a panel there, or to any other
+  channel, from its Details. Game night's bot fills one within a few seconds.
 - It's isolated: database `yapp_sandbox`, port 7292, data in `target/sandbox/`, sessions in
   a file instead of the keychain. Your server on 7171 and your own account aren't touched.
 - The demo accounts are alice (instance admin), bob and carol, in the Dev Collective

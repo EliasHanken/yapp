@@ -2,6 +2,7 @@
 //! what the server tells of, the keys, and what a screen reader hears. The pages and frames
 //! are made up here; nothing connects.
 
+mod adding;
 mod rows;
 
 use gpui::{Focusable as _, TestAppContext, px, size};
@@ -45,7 +46,15 @@ fn panel(title: &str) -> PanelDto {
 
 /// A server's #games with panels called `titles`, connected as far as the window knows.
 fn games<'a>(cx: &'a mut TestAppContext, titles: &[&str]) -> (Opened<'a>, ChannelId) {
-    let home = workspace("Home", Role::Member, &["games", "plans"]);
+    games_as(cx, Role::Member, titles)
+}
+
+fn games_as<'a>(
+    cx: &'a mut TestAppContext,
+    role: Role,
+    titles: &[&str],
+) -> (Opened<'a>, ChannelId) {
+    let home = workspace("Home", role, &["games", "plans"]);
     let channel = home.channels[0].id;
     let mut o = open(cx, vec![home], vec![]);
     let panels: Vec<PanelDto> = titles.iter().map(|title| panel(title)).collect();
@@ -226,7 +235,7 @@ fn a_stopped_panel_and_anothers_trial_say_why_there_is_no_page(cx: &mut TestAppC
             Some(PanelGone::BotLeft),
             "can't see this channel",
         ),
-        (PanelState::Trying, None, "Someone is trying this out"),
+        (PanelState::Trying, None, "Someone who left was trying it"),
     ] {
         o.shell(|s, _, cx| {
             let mut other = s.panels.lists[&channel][0].clone();
@@ -961,7 +970,10 @@ fn a_trials_answer_for_everyone_stays_on_the_panel(cx: &mut TestAppContext) {
     answers(&mut o, Ok(page(2, vec![button("a")])));
     pressed(&mut o, Some("Ada won the evening!"));
     assert!(says(&mut o, "Ada won the evening!"));
-    assert_eq!(tabs(&mut o)[1], ("Scores".to_owned(), true));
+    assert_eq!(
+        tabs(&mut o)[1],
+        ("Scores. Only you see it".to_owned(), true)
+    );
 }
 
 /// What we say of a page is ours: it's over the page, not in it, where a bot could write the

@@ -3,8 +3,10 @@
 //! you look at it. A channel opens on its chat, and nothing in the chat is read while a panel
 //! is over it. Pages are held only for the open channel, and only in memory.
 
+mod adding;
 mod buttons;
 mod drawing;
+mod managing;
 mod presses;
 mod rows;
 #[cfg(test)]
@@ -22,6 +24,7 @@ use yapp_domain::{ChannelId, ChannelMedium, UserId};
 use yapp_protocol::panels::{PanelAnswer, PanelDto, PanelGone, PanelState, PanelWent};
 
 use self::buttons::Buttons;
+use self::managing::Act;
 use self::presses::{Going, Press, Pressing};
 pub(crate) use self::rows::BUTTON_CONTEXT;
 use self::rows::RowList;
@@ -50,6 +53,12 @@ pub(crate) struct Panels {
     listed: HashMap<ChannelId, u64>,
     /// The open channel's list changed: it's asked for in a moment.
     list_told: Option<Task<()>>,
+    /// What you last did to a channel's panels.
+    act: Option<Act>,
+    /// The one you're showing to everyone, until the server has answered.
+    showing: Option<PanelKey>,
+    /// The button that does.
+    show: FocusHandle,
     /// What those looked at in the open channel showed last.
     held: HashMap<PanelKey, PanelShows>,
     /// The open channel's panel that's in its chat's place.
@@ -102,6 +111,9 @@ impl Panels {
             lists_asked: 0,
             listed: HashMap::new(),
             list_told: None,
+            act: None,
+            showing: None,
+            show: cx.focus_handle(),
             held: HashMap::new(),
             open: None,
             asked: 0,
@@ -128,15 +140,9 @@ impl Panels {
     }
 }
 
-/// Why `panel` has no page for `me`, who sees its tab because they may take it out.
-fn closed(panel: &PanelDto, me: UserId) -> Option<String> {
-    match (panel.why, panel.state) {
-        (Some(why), _) => Some(went(panel, why)),
-        (None, PanelState::Trying) if panel.added_by != Some(me) => {
-            Some("Someone is trying this out. Only they see it.".to_owned())
-        }
-        _ => None,
-    }
+/// Whether `panel` has no page for `me`, who sees its tab because they may take it out.
+fn closed(panel: &PanelDto, me: UserId) -> bool {
+    panel.why.is_some() || (panel.state == PanelState::Trying && panel.added_by != Some(me))
 }
 
 /// What to say of a `panel` that isn't there any more.
@@ -268,7 +274,8 @@ impl Shell {
             })
         });
         let open = self.panels.open.as_ref();
-        let yours = (open.and_then(|open| open.pressed.as_ref())).is_some_and(Press::counts);
+        let yours = (open.and_then(|open| open.pressed.as_ref())).is_some_and(Press::counts)
+            || (self.panels.act.as_ref()).is_some_and(|act| act.counts(channel));
         if let Some(gone) = gone {
             self.panel_went(gone.why, cx);
         }
@@ -511,7 +518,7 @@ impl Shell {
     /// one held.
     fn ask_for_page(&mut self, whole: bool, cx: &mut Context<Self>) {
         let me = self.client.user_id();
-        let has_page = self.open_panel().is_some_and(|p| closed(p, me).is_none());
+        let has_page = self.open_panel().is_some_and(|p| !closed(p, me));
         let online = self.client.connection() == ConnectionState::Online;
         let (Some(channel), true, true) = (self.channel, has_page, online) else {
             return;

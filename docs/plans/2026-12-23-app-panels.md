@@ -38,8 +38,10 @@ server knows a certain bot.
   card. ⋯ has *Copy as text*, *About this app*, and for those who may: *Show to everyone*, *Remove from this channel*.
 - **Adding:** Details › Panels › **Add a panel**, the same in ⌘K and the channel's menu, and the + in the tab row. The
   sheet lists panels of installed apps, whose each is, and what its bot may do. A bot that can't see this private channel
-  is listed, switched off, with "Let Team sheet into this channel first". At most 5 in a channel, in the order added;
-  trials and stopped ones count.
+  is listed, switched off, with a way to let it in for whoever may. At most 5 in a channel, in the order added; trials
+  and stopped ones count.
+- **A panel starts as a trial,** the only button in the sheet: whoever adds it sees it alone, with a line that says so
+  and *Show to everyone* beside it. So nobody shows a channel something they haven't seen.
 - **Removing** asks first: "Remove Scores from #games? You can add it again."
 
 | State | What shows |

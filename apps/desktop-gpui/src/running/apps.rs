@@ -249,6 +249,7 @@ impl AppsPage {
         };
         let (client, workspace) = (self.client.clone(), self.workspace);
         let approval = review.approval();
+        let panels = review::where_panels_go(&review.panels);
         let job = self.rt.spawn(async move {
             match review.target {
                 Target::Install(app) => {
@@ -286,10 +287,14 @@ impl AppsPage {
                 match done {
                     Ok(Ok(Approved::Installed(i, token, secret))) => {
                         this.review = None;
-                        this.notice = Some(Ok(format!(
+                        let token_line = format!(
                             "{} is installed. Copy its token below for whoever runs it.",
                             i.bot.display_name
-                        )));
+                        );
+                        this.notice = Some(Ok(match &panels {
+                            Some(panels) => format!("{token_line} {panels}"),
+                            None => token_line,
+                        }));
                         this.handover =
                             Some(Handover::new(i.bot.display_name, Some(token), secret));
                     }

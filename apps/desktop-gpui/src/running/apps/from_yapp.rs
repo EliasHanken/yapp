@@ -13,7 +13,7 @@ use yapp_protocol::apps::{AppDto, Approval, InstallationDto};
 use yapp_protocol::official::OfficialAppsResponse;
 
 use super::AppsPage;
-use super::review::Review;
+use super::review::{Review, where_panels_go};
 use super::view::card;
 use crate::app_scopes::{cannot, reads, scope_meaning};
 use crate::errors;
@@ -44,6 +44,8 @@ pub(super) struct Offer {
     pub(super) cannot: String,
     /// How to start using it: its first command.
     command: Option<String>,
+    /// Where its panels show up, if it has some.
+    panels: Option<String>,
     app: AppId,
     pub(super) approval: Approval,
 }
@@ -63,6 +65,7 @@ impl Offer {
             reads: sentence(&reads(&review.scopes)),
             cannot: sentence(&cannot(&review.scopes)),
             command: (manifest.ok()).and_then(|m| m.commands().first().map(|c| c.name.clone())),
+            panels: where_panels_go(&review.panels),
             app: app.id,
             approval: review.approval(),
             description: review.description.unwrap_or_default(),
@@ -72,14 +75,19 @@ impl Offer {
 
     /// What to do next, once it's added.
     pub(super) fn added(&self) -> String {
-        match &self.command {
+        let line = match &self.command {
             Some(command) => format!(
                 "{} is added. Type /{command} in a channel to use it. To use it in a private \
                  channel, add it there first.",
                 self.name
             ),
             None => format!("{} is added.", self.name),
-        }
+        };
+        [Some(line), self.panels.clone()]
+            .into_iter()
+            .flatten()
+            .collect::<Vec<_>>()
+            .join(" ")
     }
 }
 
