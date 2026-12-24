@@ -15,17 +15,18 @@ built a window and attacked it. On a Mac nothing got out while all its walls sto
 ## Decision
 
 1. **A web page runs only in the game window:** a program of its own, `yapp-game`, showing the system's web view
-   through `wry`. YAPP's own process and windows never show HTML.
+   through `wry`. YAPP's own process and windows never show HTML, and never link `wry`.
 2. **Only approved games.** Whoever runs the server approves each. Nobody types an address.
 3. **Games are packages our server keeps**, one file with a digest. The window has no internet. A live site through
    our server comes later, with its own decision about hosts.
 4. **Four walls stand together:** content policy, block list, engine switches, and a proxy that leads nowhere. If one
    can't be put up, the game doesn't open. Permissions, file pickers, downloads and new windows are always refused,
    and so are the system's own ways to hand a page's words on: its menu, Services, Look Up, dragging out.
-   A system gets games once the window has attacked itself there. So far that's the Mac, from macOS 15 on.
+   A system gets games once the window has attacked itself there (`apps/game-window/trial`, which CI runs on
+   Windows, macOS 15 and macOS 26). So far that's the Mac, from macOS 15 on.
 5. **The window knows nothing of the person.** It gets no token, no name and no folder but the game's own, and a clean
    environment. All it needs comes over a pipe from the app, the package too: any program can read another's
-   arguments. The same pipe says Show and Stop, and the window ends with it.
+   arguments. The same pipe says Show and Stop, and the window ends with it, once the game's last save is written.
 6. **What a game keeps** is stored for each account, server and game, up to a limit, and goes when the game is
    removed. Another maker's game can't take its name and so its saves.
 7. **A page's score is never believed.** Judged scores belong to the Play box.
@@ -44,6 +45,7 @@ ADR-0019 stands for the Play box. Both share one list of games and its approval,
 - **Easier:** a good many open-source games work nearly as they are. YAPP costs nothing more while nobody plays.
 - **Harder:** the walls differ by system and must be tried again on each new macOS. Some switches on the Mac are parts
   Apple doesn't document.
-- **Weak spots:** we can't fix a hole in a system's web view. On Windows the file picker can't be refused. The window's
+- **Weak spots:** we can't fix a hole in a system's web view. On Windows two walls are settings Microsoft offers no way
+  to set, so we write them in the browser's own files: the file picker, and calls outside the proxy. The window's
   program isn't in a sandbox of its own yet.
 - **Revisit when** a wall fails on a new system, Apple removes a switch, or live sites are built.

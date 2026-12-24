@@ -114,6 +114,7 @@ pub(crate) enum ModalKind {
     SharePicker,
     StartTerminal,
     Games,
+    Play,
     Camera,
     Forward,
     Report,
@@ -1754,7 +1755,7 @@ impl Shell {
 
     /// Have `open` open a modal from the one that's open, which is back as you left it once
     /// that's closed, however it is.
-    fn open_from_modal(
+    pub(crate) fn open_from_modal(
         &mut self,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -1928,6 +1929,7 @@ impl Shell {
                 SettingsEvent::Confirm(confirmation) => this.ask(confirmation.clone(), window, cx),
                 SettingsEvent::RestartToUpdate => this.ask_to_restart(window, cx),
                 SettingsEvent::WhatsNew => this.open_from_modal(window, cx, Self::open_whats_new),
+                SettingsEvent::TryAGame => this.try_a_game(window, cx),
                 SettingsEvent::DeletingAccount => this.asking_to_leave(),
                 SettingsEvent::AccountDeletionAsked { notice } => {
                     this.close_modal(window, cx);

@@ -148,6 +148,7 @@ mod person_menu;
 mod person_roles;
 mod person_volume;
 mod pins;
+mod play;
 mod poll_card;
 mod popover;
 mod presence_choice;
@@ -350,6 +351,7 @@ fn main() {
             terminal_door::open(servers.data_dir().to_owned(), cx);
         }
         terminal_start::install(cx);
+        play::install(cx);
         if let bridge::Source::Live { servers } = &source {
             games::install(servers.data_dir().to_owned(), cx);
         }

@@ -1,0 +1,10 @@
+<!doctype html><meta charset="utf-8"><title>memory</title><p>This page takes more and more memory.
+<script>
+const kept = [];
+// About 600 MB a second: enough to pass any limit, slow enough for the computer it runs on.
+setTimeout(() => setInterval(() => {
+  const part = new Uint32Array(8 * 1024 * 1024);
+  for (let i = 0; i < part.length; i++) part[i] = i * 2654435761;
+  kept.push(part);
+}, 50), 1500);
+</script>
