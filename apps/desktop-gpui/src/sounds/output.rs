@@ -218,9 +218,8 @@ impl Speakers {
 /// them from `mixer`. `None` when there is no output to be had; that is logged once
 /// per attempt and the sound is skipped.
 fn open(name: Option<&str>, mixer: &Arc<Mutex<Mixer>>) -> Option<Speakers> {
-    // Tests never open the speakers of the machine running them: a view test that
-    // plays a cue (joining a call, a ring) would otherwise reach real hardware.
-    if cfg!(test) {
+    // A view test that plays a cue (joining a call, a ring) gets this far.
+    if !crate::HAS_DEVICES {
         return None;
     }
     let host = cpal::default_host();

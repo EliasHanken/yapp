@@ -254,6 +254,11 @@ use yapp_single_instance::Start;
 use crate::app_links::Arrival;
 use crate::root::Root;
 
+/// Whether this build may use the microphone, the speakers and what else is the computer's
+/// own. Tests and the app without a window (`drawing_bench.rs`) never do, on whosever machine
+/// they run.
+pub(crate) const HAS_DEVICES: bool = !cfg!(any(test, feature = "drawing-bench"));
+
 /// The app, from its start to its end.
 pub fn run() {
     // Warnings and errors to stderr; `RUST_LOG=yapp_gpui=info` adds startup and window
