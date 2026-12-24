@@ -959,31 +959,29 @@ async fn reported_again_it_keeps_the_new_look_too(pool: PgPool) {
     }
 }
 
-/// A look changed while it's being reported: what the report keeps can be looked at.
+/// A look changed while it's being reported: the report keeps the one it's about, and that
+/// can be looked at.
 #[sqlx::test(migrations = "./migrations")]
 async fn a_look_that_changes_while_its_reported(pool: PgPool) {
     let c = Ctx::new(pool).await;
     let (alice, bob) = (c.login("alice").await, c.login("bob").await);
     let admin = c.admin("root").await;
-    for round in 0..3 {
-        let owl = c.sent(&alice, "icon", icon()).await;
-        let version = round * 3;
-        c.looks(&alice, &with_icon(owl), version).await;
-        let change = async {
-            c.looks(&alice, &teal(), version + 1).await;
-            c.looks(&alice, &LookDto::default(), version + 2).await;
-        };
-        let (reported, ()) = tokio::join!(c.report_look(&bob, c.s.ws_a), change);
-        assert_eq!(reported, StatusCode::NO_CONTENT);
-        let groups = c.reported(&admin).await;
-        for seen in &groups[0].reports[0].seen {
-            if let IconDto::Picture { picture } = seen.look.icon {
-                assert_eq!(c.sees_picture(&admin, picture).await, StatusCode::OK);
-            }
-        }
-        let done = c.resolve(&admin, &groups[0], "dismiss").await;
-        assert_eq!(done, StatusCode::NO_CONTENT);
-    }
+    let owl = c.sent(&alice, "icon", icon()).await;
+    c.looks(&alice, &with_icon(owl), 0).await;
+    // The report has the workspace, and waits for its reporter's row to be written down.
+    let reporter = "SELECT 1 FROM users WHERE id = ANY($1) FOR UPDATE";
+    let held = c.hold(reporter, &[c.s.bob.as_uuid()]).await;
+    let change = async {
+        c.looks(&alice, &teal(), 1).await;
+        c.looks(&alice, &LookDto::default(), 2).await;
+    };
+    let reporting = c.report_look(&bob, c.s.ws_a);
+    let (reported, ()) = c.one_behind_the_other(held, reporting, change).await;
+    assert_eq!(reported, StatusCode::NO_CONTENT);
+    let groups = c.reported(&admin).await;
+    let seen: Vec<_> = groups[0].reports[0].seen.iter().map(|s| &s.look).collect();
+    assert_eq!(seen, [&with_icon(owl)]);
+    assert_eq!(c.sees_picture(&admin, owl).await, StatusCode::OK);
 }
 
 /// What a report kept goes 90 days after it closes, as reported messages do, and the look

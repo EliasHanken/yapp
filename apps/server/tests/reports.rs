@@ -20,6 +20,9 @@ use yapp_protocol::version::{DIRECTORY, MODERATION, THREADS};
 use yapp_server::auth::hash_password;
 use yapp_server::testing::{add_channel_member, add_member, insert_user};
 
+/// Reports, held as someone resolving them holds them.
+const REPORTS: &str = "SELECT 1 FROM reports WHERE id = ANY($1) FOR UPDATE";
+
 impl Ctx {
     async fn member(&self, name: &str, ws: WorkspaceId, role: &str) -> (UserId, String) {
         let id = insert_user(&self.pool, name, &hash_password(PW).unwrap()).await;
@@ -979,49 +982,64 @@ async fn two_moderators_resolving_at_once_act_once(pool: PgPool) {
     let ws = c.s.ws_a;
     let (_, dave) = c.member("dave", ws, "moderator").await;
     let (_, mia) = c.member("mia", ws, "moderator").await;
+    let (_, spammer) = c.member("spammer", ws, "member").await;
     let bob = c.login("bob").await;
-    for round in 0..5 {
-        let (_, spammer) = c.member(&format!("spammer{round}"), ws, "member").await;
+    // Someone can be banned only once anyway; a report could be dismissed twice.
+    for action in ["dismiss", "ban"] {
         let m = c.say(&spammer, c.s.a_general, "spam").await;
-        assert_eq!(
-            c.report_message(&bob, &m, "spam").await,
-            StatusCode::NO_CONTENT
-        );
+        let reported = c.report_message(&bob, &m, "spam").await;
+        assert_eq!(reported, StatusCode::NO_CONTENT);
         let group = c.queue(&dave, ws).await.remove(0);
-        let ban = json!({ "action": "ban", "reason": "spam" });
-        let (a, b) = tokio::join!(
-            c.resolve(&dave, &group, ban.clone()),
-            c.resolve(&mia, &group, ban.clone()),
-        );
-        let mut statuses = [a.status(), b.status()];
-        statuses.sort();
-        assert_eq!(
-            statuses,
-            [StatusCode::NO_CONTENT, StatusCode::CONFLICT],
-            "round {round}"
-        );
+        let how = json!({ "action": action, "reason": "spam" });
+        let held = c.hold(REPORTS, &[group.reports[0].id.as_uuid()]).await;
+        let first = c.resolve(&dave, &group, how.clone());
+        let second = c.resolve(&mia, &group, how);
+        let (first, second) = c.one_behind_the_other(held, first, second).await;
+        assert_eq!(first.status(), StatusCode::NO_CONTENT, "{action}");
+        assert_eq!(second.status(), StatusCode::CONFLICT, "{action}");
     }
     let alice = c.login("alice").await;
-    let log: AuditLogResponse = c
-        .get(
-            &alice,
-            &format!("/v1/workspaces/{ws}/audit?action=member_banned,report_resolved"),
-        )
-        .await
-        .json()
+    let done = format!("/v1/workspaces/{ws}/audit?action=member_banned,report_resolved");
+    let log: AuditLogResponse = c.get(&alice, &done).await.json().await.unwrap();
+    let mut done: Vec<_> = log.entries.iter().map(|e| e.action).collect();
+    done.reverse();
+    let (banned, resolved) = (AuditAction::MemberBanned, AuditAction::ReportResolved);
+    assert_eq!(done, [resolved, banned, resolved], "one entry each");
+}
+
+/// The server's own queue has no workspace whose turn they'd take: the reports are enough.
+#[sqlx::test(migrations = "./migrations")]
+async fn two_of_the_servers_admins_resolving_at_once_act_once(pool: PgPool) {
+    let c = Ctx::new(pool).await;
+    let ws = c.s.ws_a;
+    let alice = c.login("alice").await;
+    let person = json!({
+        "user": { "user_id": c.s.bob, "workspace_id": ws },
+        "reason": "illegal",
+        "to_instance": true,
+    });
+    let reported = c.report(&alice, person).await;
+    assert_eq!(reported.status(), StatusCode::NO_CONTENT);
+    let (_, rita) = c.member("rita", ws, "member").await;
+    let carol = c.login("carol").await;
+    sqlx::query("UPDATE users SET instance_admin = true WHERE username IN ('carol', 'rita')")
+        .execute(&c.pool)
         .await
         .unwrap();
-    let banned = log
-        .entries
-        .iter()
-        .filter(|e| e.action == AuditAction::MemberBanned)
-        .count();
-    let resolved = log
-        .entries
-        .iter()
-        .filter(|e| e.action == AuditAction::ReportResolved)
-        .count();
-    assert_eq!((banned, resolved), (5, 5), "one ban and one entry each");
+    let queue = c.get(&carol, "/v1/admin/reports").await;
+    let group = queue
+        .json::<ReportsResponse>()
+        .await
+        .unwrap()
+        .groups
+        .remove(0);
+    let dismiss = || json!({ "action": "dismiss" });
+    let held = c.hold(REPORTS, &[group.reports[0].id.as_uuid()]).await;
+    let first = c.resolve(&carol, &group, dismiss());
+    let second = c.resolve(&rita, &group, dismiss());
+    let (first, second) = c.one_behind_the_other(held, first, second).await;
+    assert_eq!(first.status(), StatusCode::NO_CONTENT);
+    assert_eq!(second.status(), StatusCode::CONFLICT);
 }
 
 #[sqlx::test(migrations = "./migrations")]

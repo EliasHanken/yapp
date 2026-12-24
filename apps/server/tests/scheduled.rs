@@ -119,16 +119,9 @@ async fn nothing(ws: &mut Ws, pick: impl Fn(ServerFrame) -> bool) {
     }
 }
 
-/// Wait up to `secs` for `check` to hold.
-async fn eventually<F: std::future::Future<Output = bool>>(
-    secs: u64,
-    mut check: impl FnMut() -> F,
-) {
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(secs);
-    while !check().await {
-        assert!(tokio::time::Instant::now() < deadline, "not in time");
-        tokio::time::sleep(Duration::from_millis(50)).await;
-    }
+/// Wait for `check` to hold.
+async fn eventually(check: impl AsyncFnMut() -> bool) {
+    assert!(support::comes_true(check).await, "not in time");
 }
 
 #[sqlx::test(migrations = "./migrations")]
@@ -186,7 +179,7 @@ async fn a_scheduled_message_is_its_authors_alone_until_it_goes_out(pool: PgPool
     assert_eq!(sent.author.id, c.s.alice);
     assert_eq!(sent.client_message_id, waiting.client_message_id);
     assert!(!sent.silent);
-    eventually(2, || async { c.mine(&alice).await.is_empty() }).await;
+    eventually(async || c.mine(&alice).await.is_empty()).await;
     // Sent: it can no longer be changed or cancelled as a scheduled message.
     let r = c
         .edit_scheduled(&alice, waiting.id, json!({"body": "late"}))
@@ -401,7 +394,7 @@ async fn race_the_send(c: &Ctx, bob: &str, first: usize) {
         held.commit().await.unwrap();
     });
     assert_eq!(answers[first], StatusCode::NOT_FOUND, "it was on its way");
-    eventually(3, || async { c.mine(bob).await.is_empty() }).await;
+    eventually(async || c.mine(bob).await.is_empty()).await;
     let bodies: Vec<String> = c
         .history(bob, ch)
         .await
@@ -538,7 +531,7 @@ async fn a_message_due_while_the_server_was_down_goes_out_once_it_is_back(pool: 
             .unwrap();
         r.json::<ScheduledListResponse>().await.unwrap().messages
     };
-    eventually(3, || async { mine().await.is_empty() }).await;
+    eventually(async || mine().await.is_empty()).await;
     let history: HistoryResponse = http
         .get(format!("{base}/v1/channels/{ch}/messages"))
         .bearer_auth(&token)
@@ -621,7 +614,7 @@ async fn a_timed_out_authors_scheduled_message_fails_and_says_why(pool: PgPool) 
         c.time_out(&alice, c.s.ws_a, c.s.bob, 60).await,
         StatusCode::NO_CONTENT
     );
-    eventually(5, || async {
+    eventually(async || {
         c.mine(&bob).await.iter().any(|m| {
             m.id == waiting.id && m.failed.as_deref().is_some_and(|f| f.contains("timed out"))
         })
@@ -692,7 +685,7 @@ async fn a_scheduled_message_due_before_agreeing_to_the_rules_fails(pool: PgPool
         )
         .await;
     assert_eq!(r.status(), StatusCode::NO_CONTENT);
-    eventually(5, || async {
+    eventually(async || {
         c.mine(&bob)
             .await
             .iter()

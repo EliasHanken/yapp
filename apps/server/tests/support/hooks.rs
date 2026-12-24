@@ -24,7 +24,7 @@ use super::support::Ctx;
 
 /// How long a test waits for something that must happen. Generous because a shared CI
 /// runner (Windows above all) can stall for seconds; a passing test never waits this long.
-pub const PATIENCE: Duration = Duration::from_secs(20);
+pub use super::support::PATIENCE;
 
 /// What a test webhook received.
 #[derive(Debug, Clone)]
