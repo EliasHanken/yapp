@@ -85,7 +85,7 @@ Nearly all of it is code: 25 MB more.
 
 | # | Cut | Saves | Effort | What people lose | Risk |
 |---|---|---|---|---|---|
-| 1 | **Noise model at half precision** (built) | **3.9 MB everywhere**, measured | Done | A difference in sound 77.5 dB below the sound itself | Low |
+| 1 | **Noise model at half precision** (built, waits for a listen) | **3.9 MB everywhere**, measured | Done | A difference in sound 77.5 dB below the sound itself | Low |
 | 2 | **AV1 and VP9 out of our codec lists** (built) | **6.1 MB on Linux and 6.7 on Windows**, measured in the rehearsal; nothing on macOS yet | Done | Nothing: the app sends H.264, and VP8 is the fallback | Low. Sending AV1 later needs a version everyone has first |
 | 3 | **Size over speed for code that runs now and then** (built) | **1.7 MB**, measured; about 1 MB more on Linux (D-Bus, estimate) | Done | Nothing noticed: SQLite within about 5%, the rest waits for network or runs once | Low |
 | 4 | **Identical functions once, on Linux** (built) | About 1.5 MB on Linux, counted in the 0.0.3 file | Done, never linked there | In a crash report, a function can show the name of another with the same code | Low; other linkers do it already |
