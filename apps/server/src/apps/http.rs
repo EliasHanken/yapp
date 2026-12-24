@@ -219,27 +219,13 @@ pub async fn install(
     to_the_end(async move {
         let (installation, token) =
             installs::install(&state.pool, session.user.id, workspace, &req).await?;
-        tell_members(&state, workspace).await;
+        state.members_changed(workspace);
         Ok(Json(InstallAppResponse {
             installation,
             token,
         }))
     })
     .await
-}
-
-/// `workspace`'s apps changed: its members' apps fetch what they show again, who is in
-/// its channels too. Best effort: the change is made, and an app that hears nothing
-/// finds it when it next looks.
-async fn tell_members(state: &AppState, workspace: WorkspaceId) {
-    let members = match state.pool.acquire().await {
-        Ok(mut conn) => crate::workspaces::member_ids(&mut conn, workspace).await,
-        Err(e) => Err(e.into()),
-    };
-    match members {
-        Ok(members) => state.hub.directory_changed_in_turns(members),
-        Err(e) => tracing::warn!(error = %e, %workspace, "telling members of an app failed"),
-    }
 }
 
 pub async fn list_installations(
@@ -304,7 +290,7 @@ async fn set_enabled(
         let (installation, changed) =
             installs::set_enabled(&state.pool, session.user.id, id, enabled).await?;
         if changed {
-            tell_members(&state, installation.workspace_id).await;
+            state.members_changed(installation.workspace_id);
         }
         Ok(Json(installation))
     })
@@ -332,7 +318,7 @@ pub async fn uninstall(
             installs::uninstall(&state.pool, session.user.id, installation).await?;
         // Like removing a member: anything the bot had open loses what it could read.
         state.access_changed(&[bot]).await;
-        tell_members(&state, workspace).await;
+        state.members_changed(workspace);
         Ok(StatusCode::NO_CONTENT)
     })
     .await

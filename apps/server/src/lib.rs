@@ -47,6 +47,7 @@ pub mod link_cards;
 pub mod looks;
 pub mod mcp;
 pub mod media;
+pub mod members_told;
 pub mod messaging;
 pub mod moderation;
 pub mod mutes;

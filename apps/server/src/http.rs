@@ -512,6 +512,9 @@ pub async fn join_workspace(
     )
     .await?;
     state.access_changed(&[session.user.id]).await;
+    if joined.newly {
+        state.members_changed(joined.workspace);
+    }
     crate::peace::suggest_after_join(&state, joined.workspace).await;
     Ok(Json(JoinWorkspaceResponse {
         workspace_id: joined.workspace,
@@ -563,6 +566,9 @@ pub async fn register(
         features.onboarding,
     )
     .await?;
+    if let Some(workspace) = registered.workspace {
+        state.members_changed(workspace);
+    }
     Ok(Json(LoginResponse {
         token: registered.token,
         expires_at: registered.session.expires_at,
@@ -805,14 +811,22 @@ pub async fn create_workspace(
     state.limit_change(session.user.id)?;
     let me = session.user.id;
     let template = req.template.unwrap_or_default().template();
+    // Taken before the change: the hub won't let it undo a loss of access after it.
+    let as_of = std::time::Instant::now();
     let id = workspaces::create_workspace(&state.pool, me, &name, template).await?;
-    state.access_changed(&[me]).await;
     // A new workspace may make no sign-up links until an instance admin allows it.
-    let workspace = messaging::list_workspaces(&state.pool, me, messaging::Listing::default())
-        .await?
-        .into_iter()
-        .find(|w| w.id == id)
-        .ok_or_else(|| AppError::Internal(anyhow::anyhow!("new workspace not listed")))?;
+    let listed = messaging::list_workspaces(&state.pool, me, messaging::Listing::default()).await;
+    let new = listed.map(|all| all.into_iter().find(|w| w.id == id));
+    // Nobody and nothing is in it yet, so there's nothing to connect afresh for.
+    match &new {
+        Ok(Some(workspace)) => {
+            let channels: Vec<ChannelId> = workspace.channels.iter().map(|c| c.id).collect();
+            state.access_grew(&[me], &channels, as_of);
+        }
+        _ => state.access_changed(&[me]).await,
+    }
+    let workspace =
+        new?.ok_or_else(|| AppError::Internal(anyhow::anyhow!("new workspace not listed")))?;
     Ok(Json(CreateWorkspaceResponse { workspace }))
 }
 
@@ -914,6 +928,7 @@ pub async fn remove_member(
         let changed =
             workspaces::remove_member(&state.pool, session.user.id, workspace, target).await?;
         state.access_changed(&[changed]).await;
+        state.members_changed(workspace);
         Ok(StatusCode::NO_CONTENT)
     })
     .await
@@ -932,6 +947,7 @@ pub async fn ban_member(
         let changed =
             moderation::ban(&state.pool, session.user.id, workspace, target, &req.reason).await?;
         state.access_changed(&[changed]).await;
+        state.members_changed(workspace);
         Ok(StatusCode::NO_CONTENT)
     })
     .await

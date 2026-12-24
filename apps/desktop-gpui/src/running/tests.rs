@@ -91,6 +91,46 @@ fn tab_walks_the_page_and_wraps_inside_it(cx: &mut TestAppContext) {
     );
 }
 
+/// Someone joined, perhaps: everybody's apps hear only that something changed.
+#[gpui::test]
+fn who_is_here_is_asked_again_and_shown_as_before_until_answered(cx: &mut TestAppContext) {
+    let (rt, client, _dir) = offline_client();
+    let target = RunTarget {
+        workspace: WorkspaceId::new(),
+        workspace_name: "Gamers".into(),
+        standing: Standing::before_roles(Role::Member),
+        private_channel: None,
+        open_channel: None,
+        landing: None,
+        page: crate::running::RunPage::People,
+    };
+    let handle = rt.handle().clone();
+    let (view, cx) = cx.add_window_view(|window, cx| {
+        RunPanel::new(handle, client, Theme::load(true), target, window, cx)
+    });
+    view.update(cx, |p, cx| {
+        p._tasks.clear();
+        p.pretend_members(vec![member(Role::Owner), member(Role::Member)], cx);
+        let before = p.people_asks;
+        p.channels_changed(cx);
+        let ask = p.people_asks;
+        assert_eq!(ask, before + 1);
+        let shown = |p: &RunPanel| p.members.loaded().map(Vec::len);
+
+        p.people_answered(ask, Remote::Failed("no answer".into()), Vec::new(), cx);
+        assert_eq!(shown(p), Some(2));
+        p.people_answered(before, Remote::Loaded(Vec::new()), Vec::new(), cx);
+        assert_eq!(shown(p), Some(2), "an older answer");
+        let more = vec![
+            member(Role::Owner),
+            member(Role::Member),
+            member(Role::Member),
+        ];
+        p.people_answered(ask, Remote::Loaded(more), Vec::new(), cx);
+        assert_eq!(shown(p), Some(3));
+    });
+}
+
 /// For tests of what leads here and from here.
 impl RunPanel {
     /// `members` are the workspace's, as if the server had said so.
