@@ -9,10 +9,12 @@ use std::time::Duration;
 
 use sqlx::PgPool;
 use support::{Env, eventually};
-use yapp_client_core::{ClientError, ClientHandle, ConnectionState, LookPlace, OwnLook};
+use yapp_client_core::{
+    ClientError, ClientHandle, ConnectionState, LookPlace, LooksShown, OwnLook,
+};
 use yapp_domain::{ICON_SIDE, ProfileColour};
 use yapp_picture_notes::samples::png_chunk;
-use yapp_protocol::look::{IconDto, LookDto};
+use yapp_protocol::look::{BannerDto, IconDto, LookDto};
 
 const T: Duration = Duration::from_secs(5);
 
@@ -106,6 +108,7 @@ async fn what_you_choose_for_yourself_goes_first_and_reaches_nobody(pool: PgPool
     let own = OwnLook {
         colour: Some(ProfileColour::Teal),
         hides_picture: true,
+        ..OwnLook::default()
     };
     bob.set_own_look(ws, own).unwrap();
     let seen = bob.look_for_you(ws);
@@ -127,4 +130,29 @@ async fn what_you_choose_for_yourself_goes_first_and_reaches_nobody(pool: PgPool
     assert_eq!(bob.look_for_you(ws).colour, Some(ProfileColour::Teal));
     bob.set_own_look(ws, OwnLook::default()).unwrap();
     assert_eq!(bob.look_for_you(ws).colour, Some(ProfileColour::Rose));
+
+    // Its banner: away for this one, or for all of them.
+    let drawn = LookDto {
+        banner: BannerDto::Drawn,
+        ..bob.look(ws)
+    };
+    alice.set_look(ws, drawn, 2).await.unwrap();
+    let sees = || bob.look_for_you(ws).banner;
+    assert!(eventually(T, || async { sees() == BannerDto::Drawn }).await);
+    let without = OwnLook {
+        hides_banner: true,
+        ..OwnLook::default()
+    };
+    bob.set_own_look(ws, without).unwrap();
+    assert_eq!(sees(), BannerDto::None);
+    bob.set_own_look(ws, OwnLook::default()).unwrap();
+    let none = LooksShown {
+        hides_banners: true,
+        ..LooksShown::default()
+    };
+    bob.set_looks_shown(none).unwrap();
+    assert_eq!(sees(), BannerDto::None);
+    assert_eq!(bob.look(ws).banner, BannerDto::Drawn);
+    bob.set_looks_shown(LooksShown::default()).unwrap();
+    assert_eq!(sees(), BannerDto::Drawn);
 }

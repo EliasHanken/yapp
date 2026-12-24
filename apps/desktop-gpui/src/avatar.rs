@@ -24,11 +24,13 @@ use crate::theme::contrast::{Need, legible_on};
 
 mod banner;
 mod cut;
+mod look_banner;
 mod picked;
 pub mod rendition;
 
 pub use banner::{Banner, BannerFile, BannerRoom, Fit};
 pub use cut::{Cut, CutFor, cut_file, cut_pasted};
+pub use look_banner::{LookBanner, LookBanners};
 pub use picked::refusal;
 
 /// Pictures being shrunk at once: an original can be a big photo, so a screen full of

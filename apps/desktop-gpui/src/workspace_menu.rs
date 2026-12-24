@@ -25,6 +25,7 @@ use crate::shell::Shell;
 use crate::theme::Theme;
 use crate::ui::focus::reachable;
 use crate::ui::menu::{Edge, Menu, MenuEvent, MenuItem, ShowMenu};
+use crate::workspace_banner::has_banner;
 use crate::workspace_icon::picture_of;
 
 /// Something to do with the workspace, chosen from its menu.
@@ -49,6 +50,7 @@ pub(crate) enum Action {
     OwnColour(Option<ProfileColour>),
     /// Show the picture on its icon, or its made-up one instead.
     OwnPicture,
+    OwnBanner,
     /// Tell the server's admins how it looks.
     ReportLook,
     /// Gather the channels you haven't opened for a while, or put them back.
@@ -92,9 +94,10 @@ struct Facts {
     sections: bool,
     /// Quiet is on.
     quiet: bool,
-    /// How you chose to see it, and whether there's a picture to hide.
+    /// How you chose to see it, and whether there's a picture or a banner to hide.
     own: OwnLook,
     has_picture: bool,
+    has_banner: bool,
 }
 
 /// The rows, in groups with a line between two; only what you may do.
@@ -150,7 +153,7 @@ fn menu(name: &str, f: &Facts) -> Menu<Action> {
     menu
 }
 
-/// What only you see of it: its colour, and whether its picture shows.
+/// What only you see of it: its colour, and whether its picture and its banner show.
 fn only_for_you(f: &Facts) -> Menu<Action> {
     let menu = Menu::new("workspace-only-for-you", "Only for you").width(224.0);
     let everyones = MenuItem::new(Action::OwnColour(None), "The colour everyone sees")
@@ -169,10 +172,17 @@ fn only_for_you(f: &Facts) -> Menu<Action> {
                     .checked(f.own.colour == Some(colour)),
             )
         });
+    if f.has_picture || f.has_banner {
+        menu = menu.separator();
+    }
     if f.has_picture {
-        menu = menu.separator().item(
+        menu = menu.item(
             MenuItem::new(Action::OwnPicture, "Show its picture").checked(!f.own.hides_picture),
         );
+    }
+    if f.has_banner {
+        menu = menu
+            .item(MenuItem::new(Action::OwnBanner, "Show its banner").checked(!f.own.hides_banner));
     }
     menu
 }
@@ -193,7 +203,7 @@ fn item(action: Action, name: &str, f: &Facts) -> MenuItem<Action> {
         Action::ReportLook => (Icon::Report, "Report how it looks…"),
         Action::OnlyForYou => (Icon::Profile, "Only for you"),
         // In the submenu, which makes its own.
-        Action::OwnColour(_) | Action::OwnPicture => (Icon::Appearance, ""),
+        Action::OwnColour(_) | Action::OwnPicture | Action::OwnBanner => (Icon::Appearance, ""),
         Action::Leave => (Icon::SignOut, "Leave workspace"),
     };
     let item = MenuItem::new(action, label.to_owned()).icon(glyph);
@@ -211,6 +221,7 @@ fn item(action: Action, name: &str, f: &Facts) -> MenuItem<Action> {
 
 impl Shell {
     fn workspace_facts(&self, ws: &WorkspaceView, from: Hangs) -> Facts {
+        let look = self.client.look(ws.id);
         Facts {
             from,
             standing: ws.standing,
@@ -223,7 +234,8 @@ impl Shell {
             sections: self.may_arrange_here() && self.is_open_workspace(ws.id),
             quiet: self.channel_list.quiet(),
             own: self.client.own_look(ws.id),
-            has_picture: picture_of(&self.client.look(ws.id)).is_some(),
+            has_picture: picture_of(&look).is_some(),
+            has_banner: has_banner(&look) && !self.client.looks_shown().hides_banners,
         }
     }
 
@@ -378,6 +390,7 @@ impl Shell {
             Action::OwnPicture => {
                 self.see_it_as(ix, |own| own.hides_picture = !own.hides_picture, cx)
             }
+            Action::OwnBanner => self.see_it_as(ix, |own| own.hides_banner = !own.hides_banner, cx),
             Action::ReportLook => {
                 let ws = &self.workspaces[ix];
                 let subject = ReportSubject::Look {
@@ -475,7 +488,7 @@ mod tests {
     use crate::shell::ModalKind;
     use crate::shell_fixture::{Opened, message, open, person, workspace};
     use yapp_domain::{LookPictureId, Role};
-    use yapp_protocol::look::{IconDto, LookDto};
+    use yapp_protocol::look::{BannerDto, IconDto, LookDto};
 
     fn facts(role: Role) -> Facts {
         Facts {
@@ -490,6 +503,7 @@ mod tests {
             quiet: false,
             own: OwnLook::default(),
             has_picture: false,
+            has_banner: false,
         }
     }
 
@@ -593,6 +607,7 @@ mod tests {
             icon: IconDto::Picture {
                 picture: LookPictureId::new(),
             },
+            banner: BannerDto::Drawn,
             ..LookDto::default()
         };
         o.shell(|s, _, cx| {
@@ -601,9 +616,13 @@ mod tests {
         });
         o.tab_to("Workspace Home");
         for (keys, own) in [
-            ("home down down enter", (Some(ProfileColour::Teal), false)),
-            ("end enter", (Some(ProfileColour::Teal), true)),
-            ("home enter", (None, true)),
+            (
+                "home down down enter",
+                (Some(ProfileColour::Teal), false, false),
+            ),
+            ("end enter", (Some(ProfileColour::Teal), false, true)),
+            ("end up enter", (Some(ProfileColour::Teal), true, true)),
+            ("home enter", (None, true, true)),
         ] {
             o.cx.simulate_keystrokes("shift-f10");
             let rows = rows(&mut o);
@@ -620,12 +639,13 @@ mod tests {
             o.cx.simulate_keystrokes(keys);
             o.cx.run_until_parked();
             let now = o.shell(|s, _, _| s.client.own_look(id));
-            assert_eq!((now.colour, now.hides_picture), own, "{keys}");
+            let now = (now.colour, now.hides_picture, now.hides_banner);
+            assert_eq!(now, own, "{keys}");
         }
         let seen = o.shell(|s, _, _| s.client.look_for_you(id));
         assert_eq!(
-            (seen.colour, seen.icon),
-            (Some(ProfileColour::Rose), IconDto::Name)
+            (seen.colour, seen.icon, seen.banner),
+            (Some(ProfileColour::Rose), IconDto::Name, BannerDto::None)
         );
     }
 

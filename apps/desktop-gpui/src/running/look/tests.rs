@@ -186,9 +186,9 @@ fn letters_that_cant_be_an_icons_arent_saved(cx: &mut TestAppContext) {
 #[gpui::test]
 fn a_picked_picture_shows_with_its_colour(cx: &mut TestAppContext) {
     let mut s = owners(cx, LookDto::default());
-    s.edit(|p, cx| p.take(std::future::ready(Ok(a_cut())), cx));
+    s.edit(|p, cx| p.take(LookPlace::Icon, std::future::ready(Ok(a_cut())), cx));
     let page = s.page.clone();
-    let cut = |cx: &mut VisualTestContext| page.read_with(cx, |p, _| !p.cutting);
+    let cut = |cx: &mut VisualTestContext| page.read_with(cx, |p, _| p.cutting.is_none());
     assert!(run_jobs_until(&s._kept.0, s.cx, cut));
     assert_eq!(s.drawing(), "How Night Owls will look: a picture on coral");
     let tree = s.tree();
@@ -259,9 +259,12 @@ fn a_look_that_was_taken_away_cant_be_changed(cx: &mut TestAppContext) {
             ..page_of(LookDto::default())
         };
         p.told(locked, cx);
-        p.take(std::future::ready(Ok(a_cut())), cx);
+        p.take(LookPlace::Icon, std::future::ready(Ok(a_cut())), cx);
     });
-    assert!(!s.page.read_with(s.cx, |p, _| p.cutting), "nor by a drop");
+    assert!(
+        s.page.read_with(s.cx, |p, _| p.cutting.is_none()),
+        "nor by a drop"
+    );
     let tree = s.tree();
     assert!(!tree.has("Group", "Icon") && !tree.has("Group", "Colour"));
     assert!(tree.has("TextInput", "Name"), "the name still can");

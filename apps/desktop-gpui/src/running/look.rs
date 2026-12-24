@@ -25,13 +25,13 @@ use yapp_domain::{
 };
 use yapp_protocol::look::{LookDto, LookPageDto};
 
-use crate::avatar::{Cut, CutFor, ProfileImages, cut_file, cut_pasted};
+use crate::avatar::{Cut, CutFor, LookBanners, ProfileImages, cut_file, cut_pasted};
 use crate::emoji_picker::{EmojiEvent, EmojiPicker, Kind, Offer};
 use crate::errors;
 use crate::remote::Remote;
 use crate::text_input::{Changed, PastedFile, TextInput, pasted_files};
 use crate::theme::Theme;
-use draft::{Draft, Shows};
+use draft::{Draft, Sent, Shows, Under};
 use left::{Left, NewName, Whose};
 
 actions!(look_page, [PastePicture]);
@@ -81,8 +81,10 @@ pub(crate) struct LookPage {
     /// Open while an emoji is being picked.
     picker: Option<(Entity<EmojiPicker>, Subscription)>,
     images: ProfileImages,
-    /// A picked picture is being made ready.
-    cutting: bool,
+    /// The banner on the server, for the drawing.
+    banners: LookBanners,
+    /// Where the picked picture goes that's being made ready.
+    cutting: Option<LookPlace>,
     busy: bool,
     /// How the last thing done here went.
     note: Option<Result<String, String>>,
@@ -119,6 +121,7 @@ impl LookPage {
         cx.subscribe(&name_input, typed).detach();
         cx.on_release(|this, cx| {
             this.unsaved_now(cx).keep(this.whose(), cx);
+            this.banners.let_go(cx);
         })
         .detach();
         // Opened in place of another, this one is made before that one goes.
@@ -144,7 +147,8 @@ impl LookPage {
             name: name_input,
             picker: None,
             images: ProfileImages::default(),
-            cutting: false,
+            banners: LookBanners::default(),
+            cutting: None,
             busy: false,
             note: None,
             tz: jiff::tz::TimeZone::system(),
@@ -323,6 +327,10 @@ impl LookPage {
         self.change(|draft| draft.shows = shows, cx);
     }
 
+    fn put_under(&mut self, under: Under, cx: &mut Context<Self>) {
+        self.change(|draft| draft.under = under, cx);
+    }
+
     fn pick_shape(&mut self, shape: IconShape, cx: &mut Context<Self>) {
         self.change(|draft| draft.shape = Some(shape), cx);
     }
@@ -372,8 +380,8 @@ impl LookPage {
 
     // ---- a picture -----------------------------------------------------------------------
 
-    /// Ask for a file, and show it.
-    fn choose_picture(&mut self, cx: &mut Context<Self>) {
+    /// Ask for a file, and show it at `place`.
+    fn choose_picture(&mut self, place: LookPlace, cx: &mut Context<Self>) {
         let picked = cx.prompt_for_paths(PathPromptOptions {
             files: true,
             directories: false,
@@ -384,20 +392,22 @@ impl LookPage {
             let Ok(Ok(Some(paths))) = picked.await else {
                 return;
             };
-            let _ = this.update(cx, |this, cx| this.take_file(paths.into_iter().next(), cx));
+            let _ = this.update(cx, |this, cx| {
+                this.take_file(place, paths.into_iter().next(), cx)
+            });
         }));
     }
 
-    fn dropped(&mut self, paths: &ExternalPaths, cx: &mut Context<Self>) {
-        self.take_file(paths.paths().first().cloned(), cx);
+    fn dropped(&mut self, place: LookPlace, paths: &ExternalPaths, cx: &mut Context<Self>) {
+        self.take_file(place, paths.paths().first().cloned(), cx);
     }
 
-    fn paste_picture(&mut self, cx: &mut Context<Self>) {
+    fn paste_picture(&mut self, place: LookPlace, cx: &mut Context<Self>) {
         let pasted = cx.read_from_clipboard().map(|item| pasted_files(&item));
         match pasted.unwrap_or_default().into_iter().next() {
-            Some(PastedFile::Path(path)) => self.take_file(Some(path), cx),
+            Some(PastedFile::Path(path)) => self.take_file(place, Some(path), cx),
             Some(PastedFile::Image(image)) => {
-                self.take(cut_pasted(image, CutFor::ICON), cx);
+                self.take(place, cut_pasted(image, size_at(place)), cx);
             }
             None => {
                 self.note = Some(Err("There's no picture to paste. Copy one first.".into()));
@@ -406,31 +416,33 @@ impl LookPage {
         }
     }
 
-    fn take_file(&mut self, path: Option<PathBuf>, cx: &mut Context<Self>) {
+    fn take_file(&mut self, place: LookPlace, path: Option<PathBuf>, cx: &mut Context<Self>) {
         if let Some(path) = path {
-            self.take(cut_file(path, CutFor::ICON), cx);
+            self.take(place, cut_file(path, size_at(place)), cx);
         }
     }
 
-    /// Show the picture `making` makes, once it's made.
+    /// Show the picture `making` makes at `place`, once it's made.
     fn take(
         &mut self,
+        place: LookPlace,
         making: impl Future<Output = Result<Cut, String>> + Send + 'static,
         cx: &mut Context<Self>,
     ) {
-        if !self.may.look || self.is_locked() || self.busy || self.cutting {
+        if !self.may.look || self.is_locked() || self.busy || self.cutting.is_some() {
             return;
         }
-        self.cutting = true;
+        self.cutting = Some(place);
         self.note = None;
         let job = self.rt.spawn(making);
         self._tasks.push(cx.spawn(async move |this, cx| {
             let made = job.await.unwrap_or_else(|e| Err(e.to_string()));
             let _ = this.update(cx, |this, cx| {
-                this.cutting = false;
-                match made {
-                    Ok(cut) => this.draft.picked(cut),
-                    Err(why) => this.note = Some(Err(why)),
+                this.cutting = None;
+                match (made, place) {
+                    (Ok(cut), LookPlace::Icon) => this.draft.picked(cut),
+                    (Ok(cut), LookPlace::Banner) => this.draft.picked_banner(cut),
+                    (Err(why), _) => this.note = Some(Err(why)),
                 }
                 cx.notify();
             });
@@ -510,7 +522,7 @@ impl LookPage {
     }
 
     fn save(&mut self, cx: &mut Context<Self>) {
-        if self.busy || self.cutting || self.unsaved(cx).is_empty() {
+        if self.busy || self.cutting.is_some() || self.unsaved(cx).is_empty() {
             return;
         }
         // Both are looked at first, so it's all saved or nothing is.
@@ -669,7 +681,15 @@ impl Went {
     }
 }
 
-/// Send the look changed from a version of it, with its new picture first, then the name.
+/// How big a picture at `place` is.
+fn size_at(place: LookPlace) -> CutFor {
+    match place {
+        LookPlace::Icon => CutFor::ICON,
+        LookPlace::Banner => CutFor::BANNER,
+    }
+}
+
+/// Send the look changed from a version of it, with its new pictures first, then the name.
 /// The name isn't tried after a look that failed.
 async fn save_all(
     client: &ClientHandle,
@@ -680,12 +700,16 @@ async fn save_all(
     let mut went = Went::default();
     if let Some((draft, version)) = look {
         let look = async {
-            let sent = match draft.to_send() {
+            let send = async |place, cut: Option<&Cut>| match cut {
                 Some(cut) => {
-                    let file = cut.file.clone();
-                    Some((client.send_look_picture(workspace, LookPlace::Icon, file)).await?)
+                    let sent = client.send_look_picture(workspace, place, cut.file.clone());
+                    sent.await.map(Some)
                 }
-                None => None,
+                None => Ok(None),
+            };
+            let sent = Sent {
+                icon: send(LookPlace::Icon, draft.to_send()).await?,
+                banner: send(LookPlace::Banner, draft.banner_to_send()).await?,
             };
             Ok::<_, ClientError>(draft.look(sent))
         };

@@ -20,7 +20,7 @@ use yapp_domain::{ChannelId, WorkspaceId};
 use yapp_protocol::welcome::WelcomeDto;
 
 use self::things::{Goes, Thing, heading_of, things};
-use crate::avatar::ProfileImages;
+use crate::avatar::{LookBanners, ProfileImages};
 use crate::form;
 use crate::icons::{Icon, icon};
 use crate::remote::Remote;
@@ -30,6 +30,7 @@ use crate::ui::button;
 use crate::ui::in_view::in_view;
 use crate::ui::problem::problem;
 use crate::ui::way_back::{self, GoBack, back_to};
+use crate::workspace_banner::{self, WorkspaceBanner};
 use crate::workspace_icon::{WorkspaceIcon, picture_of};
 
 #[cfg(test)]
@@ -44,6 +45,11 @@ pub(crate) const KEY_CONTEXT: &str = "WelcomePage";
 /// The workspace's icon at the top, and the round place for a tick.
 const ICON: f32 = 44.0;
 const TICK: f32 = 18.0;
+
+/// How wide the sheet is, and its line. A window lower than this has no room for a banner.
+const WIDE: f32 = 480.0;
+const LINE: f32 = 1.0;
+const BANNER_FROM: f32 = 640.0;
 
 /// The highest the words get, and what's around them in the sheet.
 const WORDS_HIGH: f32 = 420.0;
@@ -77,6 +83,7 @@ pub(crate) struct WelcomeSheet {
     error: Option<String>,
     /// The icon's picture.
     images: ProfileImages,
+    banners: LookBanners,
     scroll: ScrollHandle,
     focus: FocusHandle,
     _task: Option<Task<()>>,
@@ -111,10 +118,12 @@ impl WelcomeSheet {
             busy: false,
             error: None,
             images: ProfileImages::default(),
+            banners: LookBanners::default(),
             scroll: ScrollHandle::default(),
             focus: cx.focus_handle(),
             _task: None,
         };
+        cx.on_release(|sheet, cx| sheet.banners.let_go(cx)).detach();
         sheet.load(cx);
         sheet
     }
@@ -316,6 +325,35 @@ impl WelcomeSheet {
         WorkspaceIcon::of(self.workspace, &self.workspace_name, &look, picture)
     }
 
+    /// What's under its name in the channel list too, across the top of the sheet, if there's
+    /// room; nothing is written on it.
+    fn banner(&mut self, window: &Window, cx: &mut Context<Self>) -> Option<Div> {
+        let low = f32::from(window.viewport_size().height) < BANNER_FROM;
+        if low || self.reading {
+            return None;
+        }
+        let look = self.client.look_for_you(self.workspace);
+        let width = WIDE - 2.0 * LINE;
+        let (client, rt) = (self.client.clone(), self.rt.clone());
+        let picture = self.banners.show(
+            workspace_banner::picture_of(&look),
+            (width, workspace_banner::height(width)),
+            window.scale_factor(),
+            (&client, &rt),
+            cx,
+            |sheet| &mut sheet.banners,
+        );
+        let banner = WorkspaceBanner::of(&look, picture)?;
+        let icon = WorkspaceIcon::of(self.workspace, &self.workspace_name, &look, None);
+        let t = self.theme;
+        Some(
+            (banner.render(&icon, width, t.colors.bg))
+                .rounded_t(px(t.radius.md - LINE))
+                .mx(-Theme::space(5))
+                .mt(-Theme::space(5)),
+        )
+    }
+
     /// The icon and the title, or the way back from the rules.
     fn render_top(&mut self, title: &str, cx: &mut Context<Self>) -> AnyElement {
         let t = self.theme;
@@ -444,6 +482,7 @@ impl Render for WelcomeSheet {
         let t = self.theme;
         let c = t.colors;
         let title = format!("Welcome to {}", self.workspace_name);
+        let banner = self.banner(window, cx);
         let top = self.render_top(&title, cx);
         let body: Vec<AnyElement> = match &self.page {
             Remote::Loading => vec![
@@ -460,7 +499,10 @@ impl Render for WelcomeSheet {
             && shows_rules(p, self.reading));
         let agree = agree_label(&self.workspace_name);
         // In a low window the words scroll: the title and the buttons stay in view.
-        let room = window.viewport_size().height - px(MODAL_TOP + AROUND);
+        let over = banner
+            .as_ref()
+            .map_or(0.0, |_| workspace_banner::height(WIDE));
+        let room = window.viewport_size().height - px(MODAL_TOP + AROUND + over);
         form::trap_focus(div().id("welcome-page"), &self.focus)
             .key_context(format!("{} {KEY_CONTEXT}", form::KEY_CONTEXT).as_str())
             .on_action(cx.listener(|this, _: &GoBack, window, cx| this.go_back(window, cx)))
@@ -470,7 +512,7 @@ impl Render for WelcomeSheet {
             .on_action(cx.listener(|this, _: &ScreenDown, _, cx| this.read_on(this.a_screen(), cx)))
             .role(Role::Dialog)
             .aria_label(SharedString::from(title))
-            .w(px(480.0))
+            .w(px(WIDE))
             .p(Theme::space(5))
             .flex()
             .flex_col()
@@ -481,6 +523,7 @@ impl Render for WelcomeSheet {
             .bg(c.bg)
             .text_color(c.text)
             .text_size(px(t.size.small))
+            .children(banner)
             .child(top)
             .child(
                 div()
