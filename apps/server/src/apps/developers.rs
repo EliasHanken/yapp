@@ -10,8 +10,8 @@
 
 use sqlx::{PgConnection, PgPool};
 use uuid::Uuid;
-use yapp_app_manifest::Manifest;
 use yapp_app_manifest::developer::{after_prefix, id_prefix, reserved_word_in, unsupported_letter};
+use yapp_app_manifest::{Manifest, WidgetSlot};
 use yapp_domain::{AppId, UserId, Username};
 use yapp_protocol::http::RateLimitKind;
 use yapp_protocol::official::ID_PREFIX;
@@ -139,7 +139,8 @@ impl Developer {
     /// username as its first part (when `new`, since an app's id never changes), and
     /// neither the whole id, username included, nor the app's name holds a reserved
     /// word. The bot's username is the id's last part, so checking the id covers it.
-    /// Nor may either read like an `official` bot's. Instance admins may use any, but for
+    /// Nor may either read like an `official` bot's. A panel's title, which stands beside
+    /// YAPP's own tabs, holds no reserved word. Instance admins may use any, but for
     /// the ids of official apps, which nobody registers.
     pub(crate) fn check_names(
         &self,
@@ -183,6 +184,12 @@ impl Developer {
         }
         if let Some(name) = official.named_in(manifest.name()) {
             return Err(refused("name", taken(name)));
+        }
+        for panel in manifest.widgets_in(WidgetSlot::ChannelPanel) {
+            if let Some(word) = reserved_word_in(&panel.title) {
+                let why = format!("a panel's title can't hold the word `{word}`");
+                return Err(refused("widgets", why));
+            }
         }
         Ok(())
     }

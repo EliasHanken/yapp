@@ -1539,6 +1539,12 @@ pub enum AuditAction {
     /// The same for a change that closed a channel everyone saw. The owner and admins see
     /// it too, if they knew the channel until then.
     ChannelClosed,
+    /// An app's panel was put in a channel, shown there after someone tried it, or taken out
+    /// (`panels.v1`); `target` is its bot, `detail` the panel and the channel. Admins see
+    /// it, and those who can read the channel.
+    PanelAdded,
+    PanelShown,
+    PanelRemoved,
     /// Recorded by a newer server.
     #[serde(other)]
     Unknown,

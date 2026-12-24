@@ -2,6 +2,7 @@ use axum::Json;
 use axum::http::{HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use yapp_protocol::http::{ErrorBody, ErrorCode, ErrorDetail, RateLimitKind};
+use yapp_protocol::panels::PageProblem;
 
 use crate::storage::PutError;
 
@@ -73,6 +74,9 @@ pub enum AppError {
     /// An interaction was answered already, or its time ran out.
     #[error("this interaction was answered already, or its time to answer ran out")]
     InteractionExpired,
+    /// A panel's page that can't be shown, and all that's wrong with it.
+    #[error("{}", need_a_change(.0.len()))]
+    InvalidPage(Vec<PageProblem>),
     /// A bot went over one of its installation's limits.
     #[error("over this app's limit of {}", .0.limit)]
     BotLimited(crate::apps::limits::Refused),
@@ -238,6 +242,7 @@ impl AppError {
             AppError::AppInstalled(_) => ErrorCode::AppInstalled,
             AppError::MissingScope(_) => ErrorCode::MissingScope,
             AppError::BotLimited(_) => ErrorCode::RateLimited,
+            AppError::InvalidPage(_) => ErrorCode::InvalidPage,
             AppError::InteractionExpired => ErrorCode::InteractionExpired,
             AppError::PollClosed => ErrorCode::PollClosed,
             AppError::PollLocked => ErrorCode::PollLocked,
@@ -295,7 +300,7 @@ impl AppError {
             }
             AppError::UnknownEndpoint => StatusCode::NOT_FOUND,
             AppError::Unavailable(_) => StatusCode::SERVICE_UNAVAILABLE,
-            AppError::InvalidManifest(_) => StatusCode::BAD_REQUEST,
+            AppError::InvalidManifest(_) | AppError::InvalidPage(_) => StatusCode::BAD_REQUEST,
             AppError::AppIdTaken
             | AppError::ManifestChanged
             | AppError::UninstallApp
@@ -321,6 +326,13 @@ impl AppError {
     }
 }
 
+fn need_a_change(things: usize) -> String {
+    match things {
+        1 => "1 thing on this page needs a change".to_owned(),
+        n => format!("{n} things on this page need a change"),
+    }
+}
+
 impl IntoResponse for AppError {
     fn into_response(self) -> Response {
         let message = match &self {
@@ -340,6 +352,10 @@ impl IntoResponse for AppError {
             AppError::AsideUnreachable(who) => who.as_ref().map(|(id, _)| *id),
             _ => None,
         };
+        let problems = match &self {
+            AppError::InvalidPage(problems) => problems.clone(),
+            _ => Vec::new(),
+        };
         let facts = ErrorFacts {
             code: self.code(),
             detail: match &self {
@@ -354,7 +370,7 @@ impl IntoResponse for AppError {
                 message,
                 limit,
                 user_id,
-                problems: Vec::new(),
+                problems,
             },
         };
         let mut resp = (self.status(), Json(body)).into_response();

@@ -372,6 +372,7 @@ async fn empty(tx: &mut PgConnection, user: UserId) -> Result<Purged, AppError> 
         "UPDATE channels c SET name = 'room' FROM temporary_rooms r \
          WHERE r.channel_id = c.id AND r.made_by = $1",
         "UPDATE temporary_rooms SET made_by = NULL WHERE made_by = $1",
+        "UPDATE app_panels SET added_by = NULL WHERE added_by = $1",
     ] {
         sqlx::query(table).bind(id).execute(&mut *tx).await?;
     }

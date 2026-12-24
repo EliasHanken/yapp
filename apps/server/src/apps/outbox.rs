@@ -20,6 +20,7 @@ use yapp_protocol::events::{
 };
 use yapp_protocol::http::MessageDto;
 use yapp_protocol::interactions::InteractionData;
+use yapp_protocol::panels::PanelEventData;
 
 use crate::apps::api::bot_message;
 use crate::authz::readable_predicate;
@@ -92,6 +93,15 @@ const LEAVING: &str = concat!(
     recipient_columns!(),
     "WHERE i.id = $1 AND a.webhook_url IS NOT NULL AND ",
     may_receive!()
+);
+
+/// Installation `$1`, if its bot may hear about its panel in channel `$2`.
+const PANEL: &str = concat!(
+    recipient_columns!(),
+    "JOIN channels c ON c.id = $2 WHERE i.id = $1 AND ",
+    crate::apps::live::installation_live!(),
+    " AND 'widgets' = ANY(v.scopes) AND ",
+    readable_predicate!("i.bot_id")
 );
 
 enum Scope {
@@ -390,6 +400,45 @@ pub async fn interaction(
     .bind(event.type_name())
     .bind(&data_json)
     .execute(&mut *conn)
+    .await?;
+    Ok(())
+}
+
+/// `panel.added` or `panel.removed` (`event`), to the installation whose panel it is, if its
+/// bot may hear of it. No subscription: whoever added the panel wants it filled.
+pub async fn panel(
+    conn: &mut PgConnection,
+    installation: InstallationId,
+    channel: ChannelId,
+    panel_id: &str,
+    event: fn(PanelEventData) -> Event,
+) -> Result<(), AppError> {
+    let to: Vec<Recipient> = sqlx::query_as(PANEL)
+        .bind(installation.as_uuid())
+        .bind(channel.as_uuid())
+        .fetch_all(&mut *conn)
+        .await?;
+    let event = event(PanelEventData {
+        channel_id: channel,
+        panel_id: panel_id.to_owned(),
+    });
+    enqueue(conn, &to, Some(channel), None, &event).await
+}
+
+/// Hold the app of `installation` until the transaction ends, before storing something of the
+/// installation's and an event for it, which hold both. An upload takes the app first too,
+/// then where it's installed ([`super::installs::offer_version`]): the other way round, the
+/// two would wait for each other.
+pub async fn hold_app(
+    conn: &mut PgConnection,
+    installation: InstallationId,
+) -> Result<(), AppError> {
+    sqlx::query(
+        "SELECT 1 FROM apps a JOIN app_installations i ON i.app_id = a.id WHERE i.id = $1 \
+         FOR KEY SHARE OF a",
+    )
+    .bind(installation.as_uuid())
+    .execute(conn)
     .await?;
     Ok(())
 }

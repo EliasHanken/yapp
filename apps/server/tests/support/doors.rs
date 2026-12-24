@@ -88,6 +88,7 @@ impl Doors {
             (Method::GET, format!("{at}/files-and-links"), json!({})),
             (Method::GET, format!("{at}/commands"), json!({})),
             (Method::GET, format!("{at}/widgets"), json!({})),
+            (Method::GET, format!("{at}/panels"), json!({})),
             (
                 Method::PUT,
                 format!("{at}/messages/{m}/reactions/%F0%9F%91%8D"),
