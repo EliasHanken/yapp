@@ -266,6 +266,24 @@ and grant subscribe on a live participant is **to verify**. LiveKit's own
 `Room::prepare_connection` only picks a LiveKit Cloud region (`livekit/src/room/mod.rs`)
 and does nothing for self-hosted servers.
 
+**Decided on 2026-12-24, after measuring** (docs/benchmarks/voice.md, "Joining, from the
+click"): neither the warm room nor any connection on hover or focus. Nothing leaves the
+app before you join, and it stays that way. What a join gets instead: the media library
+and signalling's TLS are made ready once, a few seconds after you're online, and the
+connection signalling needs is opened on the click, beside asking for the seat, with
+nothing sent over it. What that leaves on the table, so nobody has to work it out again:
+
+- *Opening that connection on hover or focus* would hide what's left of it after the
+  click: about one round trip to the media server, two with TLS. It needs no change to the
+  server or the protocol. It would tell the media server's host that this address is about
+  to join something.
+- *The warm room* would hide the rest of the connect too (LiveKit's join, ICE and DTLS),
+  several round trips. It needs a pass of its own, a change to the server and to the room
+  check, and a participant on LiveKit for each person resting on a room.
+
+Look again only if joins on a real server still feel slow; the app's log says where the
+time went ("in the call", "call connected").
+
 **DM calls get warm time for free**: the callee's app runs tier 0 while it rings, and
 tier 2 (when built) on answer-hover, since ringing already says "you're about to talk".
 
@@ -414,6 +432,7 @@ stays for what the later slices add to those rows.
   LiveKit for every hover and touches the pass, the room check and T22.
 - *C. Stay connected to the last voice channel's room in the background.* Instant
   rejoin, but a standing connection per idle person.
+- Settled on 2026-12-24: A, without the hover part. See "Decided" under Instant join.
 
 **Fork 5: where the ping comes from.** A, through our server (recommended); see "Ping on
 tiles".
@@ -444,14 +463,14 @@ whose address).
 | 2b | `feat(desktop): ping on tiles and delay in Call details`, walked on screen | S |
 | 3 | `feat(desktop): Bluetooth warning` (transport on macOS and Windows, the 16 kHz signal everywhere, Settings › Voice and Call details lines) | S–M |
 | 4 | `perf(media): a jitter buffer that shrinks back, and Strong's same-frame hand-over` (field trials in the glue, fast accelerate binding, before/after from the rig; presets' cost in Settings) | M |
-| 5 | `perf(client-core): pre-warm on hover and join in parallel` (tiers 0 and 1, timeline before/after) | S |
+| 5 | `perf(voice): joining a room waits for less` (tier 0 once you're online, not on hover; tier 1's connection on the click; timeline before/after) | S |
 | 6 | `feat(server): direct calls, eligibility and signalling` (setting, rule, `POST /v1/calls/{id}/signal`, `call.signal`, `calls.direct.v1`, goldens, tests) | M |
 | 7a | `feat(media): a direct peer connection beside the call` (own track from the same source, host candidates, the two checks above first, `tests/direct.rs` on loopback) | M |
 | 7b | `feat(client-core): going direct and back` (offer rule, switch policy with make before break, tested with the fake engine as devices are) | M |
 | 8 | `feat(desktop): direct calls` (Direct badge, Settings › Privacy choice, `NSLocalNetworkUsageDescription`), walked on screen between two machines on one LAN and one tailnet | S |
 | 9 | `perf(media): 10 ms frames on clean direct paths` (renegotiation, RED off on LAN, numbers) | S–M |
 | 10 | `feat(server): STUN for direct calls across the internet` (responder, limits, fuzzing, firewall row) | M |
-| — | Instant join tier 2 (warm room), only if slice 1 says so | M |
+| — | Instant join tier 2 (warm room): decided against on 2026-12-24, see Instant join | — |
 | 11 | `perf(media): send nothing nobody hears` (see Saving when nobody's listening below; proposed 2026-12-21) | S–M |
 | 12 | `fix(media): a word said right after an unmute is heard whole` (see The start of a word below; proposed 2026-12-23) | S to find out |
 

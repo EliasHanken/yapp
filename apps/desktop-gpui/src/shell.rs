@@ -398,6 +398,8 @@ pub struct Shell {
     pub(crate) room_members: crate::voice_host::RoomMembers,
     /// Someone being dragged to another voice room.
     pub(crate) person_dragging: Option<crate::voice_host::PersonDragging>,
+    /// The call connecting here, and whether to say so yet.
+    pub(crate) connecting: crate::connecting::Connecting,
     /// Someone moved you: the notice that says so.
     pub(crate) moved: crate::moved::MoveNotice,
     /// The open channel's workspace's apps, for their cards.
@@ -771,6 +773,7 @@ impl Shell {
             kept_out_here: Default::default(),
             room_members: Default::default(),
             person_dragging: None,
+            connecting: Default::default(),
             moved: Default::default(),
             workspace_apps: Default::default(),
             gif_images,
@@ -982,6 +985,7 @@ impl Shell {
 
     /// `None`: events were dropped; refresh everything.
     pub(crate) fn on_event(&mut self, ev: Option<ClientEvent>, cx: &mut Context<Self>) {
+        self.follow_connecting(cx);
         match ev {
             // Keeping the peace (beta slice 5b): drawn from the client on each render.
             // An open Events page is given whether you may make one.
