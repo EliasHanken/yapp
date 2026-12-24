@@ -2,7 +2,7 @@
 //! up: "Topic  Everything about the dev build". For facts about one thing, as in the
 //! Details panel; put several in a [`property_list`].
 
-use gpui::{Div, IntoElement, ParentElement as _, SharedString, Styled as _, div, px};
+use gpui::{Div, IntoElement, ParentElement as _, Styled as _, div, px};
 
 use crate::theme::Theme;
 
@@ -19,7 +19,7 @@ pub fn property_list(t: &Theme) -> Div {
 }
 
 /// `key`, muted, then `value`.
-pub fn property_row(key: impl Into<SharedString>, value: impl IntoElement, t: &Theme) -> Div {
+pub fn property_row(key: impl IntoElement, value: impl IntoElement, t: &Theme) -> Div {
     div()
         .flex()
         .items_start()
@@ -29,7 +29,7 @@ pub fn property_row(key: impl Into<SharedString>, value: impl IntoElement, t: &T
                 .flex_none()
                 .w(px(KEY_WIDTH))
                 .text_color(t.colors.muted)
-                .child(key.into()),
+                .child(key),
         )
         .child(
             div()
