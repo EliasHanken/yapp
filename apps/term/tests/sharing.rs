@@ -426,7 +426,7 @@ fn the_shell_goes_on_when_the_app_closes_and_says_so_at_the_end() {
     let app = App::welcome(&listener);
     app.tell(Tell::Share);
     app.wait_for("$");
-    app.terminal.hang_up();
+    app.hang_up();
     drop(listener);
     window.types(b"echo still'' here\r");
     window.wait_for("still here");
@@ -448,7 +448,7 @@ fn what_the_person_stopped_in_the_app_isnt_told_as_a_fault() {
             app.wait_for("$");
         }
         app.tell(Tell::Stop);
-        app.terminal.hang_up();
+        app.hang_up();
         window.types(b"echo still'' here\r");
         window.wait_for("still here");
         window.types(b"exit\r");
