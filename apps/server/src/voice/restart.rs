@@ -203,7 +203,10 @@ pub(crate) async fn moment(state: &AppState, media: &dyn MediaBackend) {
 /// Hold those in a room without a seat there to what the database says they may do now:
 /// out if they may not be there, sit elsewhere or may have been signed out ([`signed_out`]),
 /// and sending no more than they may. No data either: that's for a terminal shared from a
-/// seat, and none is shared across a restart.
+/// seat, and none is shared across a restart. A second microphone stays: they may have been
+/// talking aside (`voice.aside.v1`) when the server stopped, and it isn't known to whom. No
+/// app plays it before it's said anew, and once they have their seat it's for the checks of
+/// the rooms ([`crate::media::reconcile`]).
 async fn hold(state: &AppState, media: &dyn MediaBackend) -> Result<(), AppError> {
     let present = media.occupants().await.map_err(AppError::Internal)?;
     let mut unseated: Vec<(Present, (UserId, ChannelId))> = Vec::new();

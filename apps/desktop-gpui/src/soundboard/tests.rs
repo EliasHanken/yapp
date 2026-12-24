@@ -39,6 +39,7 @@ fn seat(room: ChannelId, user: UserId) -> VoiceStateDto {
         sharing: None,
         camera: false,
         terminal: None,
+        aside: None,
         muted_by_staff: false,
     }
 }

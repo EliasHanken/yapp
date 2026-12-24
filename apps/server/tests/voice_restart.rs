@@ -35,6 +35,7 @@ use yapp_protocol::rooms::StartRoomResponse;
 use yapp_protocol::share::{MediaSource, ShareDto, ShareKind};
 use yapp_protocol::terminal::TerminalShareDto;
 use yapp_server::app::{AppState, Config, spawn};
+use yapp_server::media::{Suspects, reconcile};
 use yapp_server::testing::add_member;
 
 /// Rooms aren't checked against the seats, but for what the restart itself does.
@@ -51,6 +52,7 @@ const APP: &[&str] = &[
     "voice.host.v1",
     "voice.reclaim.v1",
     "terminal.v1",
+    "voice.aside.v1",
 ];
 
 /// Alice (the owner of workspace A) and bob, and a server that can restart under them.
@@ -537,6 +539,47 @@ async fn a_shared_terminal_ends_with_the_restart(pool: PgPool) {
     assert_eq!(sends_data(&night), Some(true));
     assert_eq!(watch(&night).await, StatusCode::NO_CONTENT);
     assert!(night.c.seat(room, alice).is_some());
+}
+
+/// Who may hear it was on the seat, so it's chosen anew. The track itself may still be up:
+/// that takes nobody out of a call that goes on, until they've had time to see to it.
+#[sqlx::test(migrations = "./migrations")]
+async fn talking_aside_ends_with_the_restart_and_ends_no_call(pool: PgPool) {
+    let night = Night::new(pool).await;
+    let room = night.room("public").await;
+    let _in_it = (
+        night.sits(&night.alice, room).await,
+        night.sits(&night.bob, room).await,
+    );
+    let (alice, bob) = (night.c.s.alice, night.c.s.bob);
+    let choose = async |night: &Night| {
+        let (path, to) = ("/v1/voice/aside", json!({ "to": [alice] }));
+        let r = night.c.ask(&night.bob, Method::PUT, path, &to).await;
+        r.status()
+    };
+    assert_eq!(choose(&night).await, StatusCode::NO_CONTENT);
+    let both = [MediaSource::Microphone; 2];
+    night.media.publishes(bob, room, &both);
+
+    let night = night.restarts(LONG, &[]).await;
+    let _alice = night.comes_back(&night.alice, room).await;
+    // Longer than it takes to look at who is still in a room.
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    assert!(night.bob_may_send(room).is_some(), "he isn't back yet");
+    let (_bob_ws, back) = night.comes_back(&night.bob, room).await;
+    assert_eq!(back, StatusCode::OK);
+    assert_eq!(night.c.seat(room, bob).unwrap().aside, None);
+    let mut suspects = Suspects::default();
+    let hub = &night.c.srv.state().hub;
+    let check = async |suspects: &mut Suspects| {
+        reconcile(night.media.as_ref(), hub, suspects)
+            .await
+            .unwrap();
+        night.bob_may_send(room).is_some()
+    };
+    assert!(check(&mut suspects).await, "time to choose again");
+    assert_eq!(choose(&night).await, StatusCode::NO_CONTENT);
+    assert!(check(&mut suspects).await && check(&mut suspects).await);
 }
 
 /// A room nobody has been in for a while ends, but not while those who were in it may be
