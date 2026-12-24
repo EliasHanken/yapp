@@ -18,15 +18,19 @@ use crate::{Headless, Pace};
 /// Longer than anything here takes on a busy machine.
 pub(super) const T: Duration = Duration::from_secs(20);
 
-/// A test's turn to have its calls on, while held. Each call encodes and decodes, which is
-/// much for a small machine to do several times over. A test takes one turn for all its
-/// calls: two would wait for each other.
+/// A test's turn to have its calls on, while held: [`AT_ONCE`] tests have one. Each call
+/// encodes and decodes, which is much for a small machine to do many times over. A test
+/// takes one turn for all its calls: with two they could wait for each other.
 pub(super) async fn turn() -> Turn {
-    static TURN: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
-    TURN.lock().await
+    static TURNS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(AT_ONCE);
+    TURNS.acquire().await.expect("never closed")
 }
 
-pub(super) type Turn = tokio::sync::MutexGuard<'static, ()>;
+/// How many of these tests run beside each other. They mostly wait for real time to pass,
+/// so one at a time took ten minutes with the machine idle.
+const AT_ONCE: usize = 3;
+
+pub(super) type Turn = tokio::sync::SemaphorePermit<'static>;
 
 /// One call through the LiveKit under test.
 pub(super) struct Placed {
