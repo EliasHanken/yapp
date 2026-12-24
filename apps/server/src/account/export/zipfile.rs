@@ -248,6 +248,9 @@ const README: &str = "## What each file is\n\n\
      - `saved.json`, `scheduled.json`, `reminders.json`: as listed in the app.\n\
      - `inbox.json`: the messages in your Activity, finished ones too: which message, \
      where, by whom and since when. Not their words, which other people wrote.\n\
+     - `events.json`: your answers to events in channels you can read: which event, \
+     whether you're interested, the days you said you're going, and when you want to be \
+     reminded. Events you made are in `messages.json`.\n\
      - `apps.json`: apps you registered: name, description, commands, and the \
      workspaces you're in that have them.\n\
      - `ai_tokens.json`: the AI tokens you made: their names, workspaces, what they \

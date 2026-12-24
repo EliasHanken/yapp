@@ -171,9 +171,7 @@ pub async fn upload(
     body: Body,
 ) -> Result<AttachmentDto, AppError> {
     let mut conn = state.pool.acquire().await?;
-    if !authz::can_post(&mut conn, user, channel).await? {
-        return Err(AppError::NotFound);
-    }
+    authz::ensure_can_post(&mut conn, user, channel).await?;
     drop(conn);
     let id = AttachmentId::new();
     let name = what.name();

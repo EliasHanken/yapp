@@ -162,8 +162,9 @@ impl From<crate::api::ApiError> for ClientError {
             ApiError::TryingOut => crate::trying_out::refusal(),
             ApiError::Status {
                 code: ErrorCode::Forbidden,
+                message,
                 ..
-            } => ClientError::Forbidden,
+            } => crate::channel_access::forbidden(&message),
             ApiError::Status {
                 code: ErrorCode::NotFound,
                 ..
@@ -292,7 +293,7 @@ impl From<crate::api::ApiError> for ClientError {
 }
 
 /// `message` as a sentence: a capital first letter and a full stop.
-fn sentence(message: &str) -> String {
+pub(crate) fn sentence(message: &str) -> String {
     let message = message.trim();
     let mut chars = message.chars();
     let Some(first) = chars.next() else {
@@ -396,6 +397,17 @@ mod tests {
             )),
             "They have as many friends as anyone may."
         );
+    }
+
+    #[test]
+    fn what_only_some_roles_may_do_is_said_and_any_other_refusal_isnt() {
+        let refused = |said| ClientError::from(status(403, ErrorCode::Forbidden, said));
+        let ClientError::Refused(why) = refused("only some roles may post here") else {
+            panic!("not said")
+        };
+        assert_eq!(why, "Only some roles may post here.");
+        assert!(matches!(refused("forbidden"), ClientError::Forbidden));
+        assert!(matches!(refused("ask Mira"), ClientError::Forbidden));
     }
 
     fn unauthorized(code: ErrorCode) -> ApiError {

@@ -812,8 +812,49 @@ pub fn router(state: AppState) -> Router {
             "/v1/workspaces/{id}/room-settings",
             get(crate::rooms::http::settings).put(crate::rooms::http::set_settings),
         )
+        .route(
+            "/v1/workspaces/{id}/event-settings",
+            get(crate::channel_events::http::get_settings)
+                .put(crate::channel_events::http::set_settings),
+        )
+        .route("/v1/events", get(crate::channel_events::http::list))
+        .route(
+            "/v1/channels/{id}/events",
+            post(crate::channel_events::http::make),
+        )
+        .route(
+            "/v1/channels/{id}/events/{event}",
+            put(crate::channel_events::http::change),
+        )
+        .route(
+            "/v1/channels/{id}/events/{event}/cancel",
+            post(crate::channel_events::http::cancel),
+        )
+        .route(
+            "/v1/channels/{id}/events/{event}/interest",
+            put(crate::channel_events::http::set_interest),
+        )
+        .route(
+            "/v1/channels/{id}/events/{event}/going/{day}",
+            get(crate::channel_events::http::going).put(crate::channel_events::http::set_going),
+        )
+        .route(
+            "/v1/channels/{id}/events/{event}/reminder",
+            delete(crate::channel_events::http::put_away_reminder),
+        )
         .route("/v1/rooms/{id}", delete(crate::rooms::http::end))
         .route("/v1/rooms/{id}/name", put(crate::rooms::http::rename))
+        .route(
+            "/v1/workspaces/{id}/sections",
+            post(crate::sections::http::create),
+        )
+        .route("/v1/sections/{id}", delete(crate::sections::http::delete))
+        .route("/v1/sections/{id}/name", put(crate::sections::http::rename))
+        .route("/v1/sections/{id}/place", put(crate::sections::http::place))
+        .route(
+            "/v1/channels/{id}/place",
+            put(crate::sections::http::place_channel),
+        )
         .route("/v1/dms", post(http::open_direct))
         .route("/v1/dms/requests", get(crate::dm_requests::http::list))
         .route(
@@ -1182,6 +1223,10 @@ pub fn router(state: AppState) -> Router {
             get(crate::direct_calls::http::settings).put(crate::direct_calls::http::set_settings),
         )
         .route(
+            "/v1/channels/{id}/access",
+            get(crate::channel_access::http::get).put(crate::channel_access::http::set),
+        )
+        .route(
             "/v1/channels/{id}/bans",
             get(crate::channel_bans::http::list),
         )
@@ -1461,6 +1506,7 @@ async fn spawn_inner(
     crate::profile_extras::spawn_sweeper(state.clone());
     crate::friends::spawn_sweeper(state.clone());
     crate::inbox::spawn_sweeper(state.clone());
+    crate::channel_events::spawn_upkeep(state.clone());
     crate::media::spawn_follower(state.clone());
     crate::voice::rights::spawn_clock(state.clone());
     crate::rooms::spawn_keeper(state.clone());

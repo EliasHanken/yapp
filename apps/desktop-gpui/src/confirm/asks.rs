@@ -69,6 +69,14 @@ pub fn remove_from_channel(name: &str, channel: &str) -> Ask {
     }
 }
 
+pub fn cancel_event(name: &str) -> Ask {
+    Ask {
+        title: format!("Cancel {name}?"),
+        detail: "Everyone who answered is told, and it can’t be brought back.".into(),
+        action: "Cancel event",
+    }
+}
+
 pub fn leave_workspace(workspace: &str) -> Ask {
     Ask {
         title: format!("Leave {workspace}?"),
@@ -84,6 +92,15 @@ pub fn leave_channel(channel: &str) -> Ask {
         title: format!("Leave #{channel}?"),
         detail: "It's private: to come back, someone in it has to add you again.".into(),
         action: "Leave",
+    }
+}
+
+pub fn delete_section(name: &str) -> Ask {
+    Ask {
+        title: format!("Delete the section {name}?"),
+        detail: "Its channels stay, with everything in them. They're listed above the sections."
+            .into(),
+        action: "Delete section",
     }
 }
 

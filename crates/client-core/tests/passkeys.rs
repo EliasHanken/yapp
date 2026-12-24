@@ -706,7 +706,7 @@ async fn none_is_added_or_removed_while_trying_out_a_role(pool: PgPool) {
     let alice = env.client("alice").await;
     holds(&alice, 0).await;
     let mine = add(&alice).await;
-    alice.try_out(env.s.ws_a, Standing::built_in(Role::Member));
+    alice.try_out(env.s.ws_a, Standing::built_in(Role::Member), Vec::new());
     let refused = |said: Option<ClientError>| matches!(said, Some(ClientError::Refused(_)));
     // Not even its own checks come first.
     let adding = alice.start_adding_passkey("wrong", Some("no code")).await;

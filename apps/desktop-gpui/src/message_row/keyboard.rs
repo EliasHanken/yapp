@@ -2,10 +2,10 @@
 //! keyboard on its list's newest row; ↑ ↓ Home End move; the row reached shows its bar
 //! and the bar's keys act on it (`toolbar.rs`); Enter does the likeliest thing (tries again
 //! what wasn't sent, opens its thread, opens its picture), ⌘E edits it, `.` repeats your
-//! last reaction, M opens More, Space plays its voice message, and Escape closes what's
-//! open (not the composer's own), else goes back to the composer (Tab moves focus on).
-//! Focus stays on the list, and the row is reported to screen readers as the focused item
-//! (`aria_active_descendant`).
+//! last reaction, M (or the Menu key) opens More, A its author's menu, Space plays its
+//! voice message, and Escape closes what's open (not the composer's own), else goes back to
+//! the composer (Tab moves focus on). Focus stays on the list, and the row is reported to
+//! screen readers as the focused item (`aria_active_descendant`).
 
 use gpui::{
     App, Context, FocusHandle, Focusable as _, InteractiveElement, Subscription, Window, actions,
@@ -17,12 +17,13 @@ use super::model::Tool;
 use crate::composer::ComposeTarget;
 use crate::search::Reply;
 use crate::shell::Shell;
+use crate::ui::menu::ShowMenu;
 
 actions!(
     yapp_rows,
     [
         FocusRows, RowUp, RowDown, FirstRow, LastRow, OpenRow, ReactAgain, EditRow, RowMore,
-        PlayRow, LeaveRows
+        RowAuthor, PlayRow, LeaveRows
     ]
 );
 
@@ -34,13 +35,15 @@ pub fn keys_hint(pane: ComposeTarget) -> &'static str {
             "Up and Down move through messages. Enter opens a thread or a picture, \
              or tries again what wasn't sent. E reacts, Period repeats your last reaction, \
              R replies, T replies in a thread, S saves, P pins, Command E edits, \
-             M opens more, Space plays a voice message, Backspace deletes. Escape goes back to writing."
+             M opens more, A opens the author's menu, Space plays a voice message, \
+             Backspace deletes. Escape goes back to writing."
         }
         ComposeTarget::Thread => {
             "Up and Down move through replies. Enter opens a picture, or tries again what \
              wasn't sent. E reacts, Period repeats your last reaction, R replies, S saves, \
              P pins, Command E edits, \
-             M opens more, Space plays a voice message, Backspace deletes. Escape goes back to writing."
+             M opens more, A opens the author's menu, Space plays a voice message, \
+             Backspace deletes. Escape goes back to writing."
         }
     }
 }
@@ -133,6 +136,13 @@ impl Shell {
         ))
         .on_action(Self::row_key::<EditRow>(pane, Self::edit_cursor_row, cx))
         .on_action(Self::row_key::<RowMore>(pane, Self::open_cursor_more, cx))
+        // The message's own menu, as a right-click on it.
+        .on_action(Self::row_key::<ShowMenu>(pane, Self::open_cursor_more, cx))
+        .on_action(Self::row_key::<RowAuthor>(
+            pane,
+            Self::open_cursor_author,
+            cx,
+        ))
         .on_action(Self::row_key::<PlayRow>(pane, Self::play_cursor_row, cx))
         // Escape closes what's open first, as anywhere (`escape.rs`), but not what the
         // composer holds (a reply, a command, a GIF): with that, or nothing, open it

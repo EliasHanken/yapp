@@ -100,6 +100,8 @@ pub enum HeldBackBy {
     Lockdown,
     /// You haven't agreed to the workspace's rules.
     Rules,
+    /// Only some roles may send all there is in this room (`channel.access.v1`).
+    Limited,
     /// A reason a newer server knows.
     #[serde(other)]
     Unknown,

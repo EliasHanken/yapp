@@ -21,6 +21,7 @@ use yapp_domain::{
 };
 use yapp_protocol::http::{AuditAction, ChannelDto, MemberDto};
 
+use crate::channel_access::reach::Reach;
 use crate::error::AppError;
 use crate::moderation;
 use crate::profiles::user_dto;
@@ -200,6 +201,7 @@ pub(crate) async fn insert_channel(
         muted_until: None,
         slow_mode_s: 0,
         room: None,
+        access: Default::default(),
     };
     Ok((channel, can_see))
 }
@@ -332,7 +334,9 @@ pub async fn set_role(
         .await?
         .ok_or(AppError::NotFound)?;
     let change = (now.role(), role);
-    roles::ensure_may_set(&mut tx, &standing, workspace, now.level(), change).await?;
+    let by = (actor, &standing);
+    roles::ensure_may_set(&mut tx, by, workspace, now.level(), change).await?;
+    let reach = Reach::of(&mut tx, workspace, &[target]).await?;
     let done =
         sqlx::query("UPDATE memberships SET role = $3 WHERE workspace_id = $1 AND user_id = $2")
             .bind(workspace.as_uuid())
@@ -352,7 +356,7 @@ pub async fn set_role(
         role.as_str(),
     )
     .await?;
-    let changed = roles::after_setting(&mut tx, actor, workspace, target, change).await?;
+    let changed = roles::after_setting(&mut tx, actor, workspace, target, change, reach).await?;
     tx.commit().await?;
     Ok(changed)
 }

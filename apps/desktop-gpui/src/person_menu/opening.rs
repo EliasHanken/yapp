@@ -2,7 +2,8 @@
 //! or picture, in the channel or a thread), a one-to-one conversation in the sidebar,
 //! someone in a voice list or on a call's stage, or a friend on the Friends page opens it at the pointer; the Menu key or ⇧F10 on the conversation's
 //! sidebar row opens it under the row. It's the shared `ui::menu::ContextMenu`, as the
-//! members panel's and a channel's are. It runs the everyday actions; Block asks first,
+//! members panel's and a channel's are. Authors and faces in a call have the keys too
+//! (`by_keyboard`). It runs the everyday actions; Block asks first,
 //! as the conversation's Block button does, and so does Remove friend
 //! (`crate::friends::FriendAction`).
 
@@ -14,10 +15,11 @@ use yapp_protocol::http::UserDto;
 use super::{
     PersonAction, card_more_actions, everyday_actions, mention_text, person_menu, with_call,
 };
+use crate::composer::ComposeTarget;
 use crate::person_volume::volume_actions;
 use crate::profile_card::Opener;
 use crate::shell::Shell;
-use crate::ui::menu::MenuEvent;
+use crate::ui::menu::{Edge, MenuEvent};
 use crate::voice_host::{Page, VoiceAction, move_page, mute_page, opens, voice_actions};
 
 /// What a person's menu hangs from.
@@ -29,6 +31,12 @@ pub(crate) enum MenuPlace {
     Conversation(ChannelId),
     /// Their row among the people in a voice room, in the sidebar.
     VoiceList(UserId),
+    /// The author's name on a message, or where it would be.
+    Author(ComposeTarget, i64),
+    /// The author's name at the top of the open thread.
+    ThreadAuthor,
+    /// Their tile or face on a call's stage.
+    Stage(UserId),
 }
 
 /// Whose menu is open, and where.
@@ -38,15 +46,18 @@ pub(crate) struct PersonMenuTarget {
     pub place: MenuPlace,
     /// Opened from their profile card's More: it offers what the card has no button for.
     pub from_card: bool,
+    /// Where they may be moderated: the open channel's workspace, for a message's author.
+    pub workspace: Option<WorkspaceId>,
     pub page: Page,
 }
 
 impl PersonMenuTarget {
-    fn new(user: UserDto, place: MenuPlace) -> Self {
+    pub(super) fn new(user: UserDto, place: MenuPlace) -> Self {
         PersonMenuTarget {
             user,
             place,
             from_card: false,
+            workspace: None,
             page: Page::Main,
         }
     }
@@ -62,6 +73,19 @@ impl Shell {
         cx: &mut Context<Self>,
     ) {
         self.person_right_clicked(user, MenuPlace::Window, press, window, cx);
+    }
+
+    /// A right-click on `user`, who wrote a message in the open channel.
+    pub(crate) fn author_right_clicked(
+        &mut self,
+        user: UserDto,
+        press: &MouseDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let target = self.author_target(user, MenuPlace::Window, cx);
+        self.person_menu.right_clicked(target, press, window, cx);
+        cx.notify();
     }
 
     /// A right-click on `user`, in the sidebar if `place` says so.
@@ -174,11 +198,15 @@ impl Shell {
         // Where the menu was, for the card View profile opens beside it.
         let at = self.person_menu.point();
         let target = self.person_menu.close(window, cx);
-        let (MenuEvent::Chose(action), Some(PersonMenuTarget { user, place, .. })) =
-            (event, target)
-        else {
+        let (MenuEvent::Chose(action), Some(target)) = (event, target) else {
             return;
         };
+        let PersonMenuTarget {
+            user,
+            place,
+            workspace,
+            ..
+        } = target;
         match action {
             PersonAction::ViewProfile => {
                 let at = at.unwrap_or_default();
@@ -205,14 +233,16 @@ impl Shell {
             }
             // Handled above.
             PersonAction::Volume(_) => {}
-            // Only the members panel offers these: it knows each person's role and
-            // workspace.
-            PersonAction::Report
-            | PersonAction::SetRole(_)
-            | PersonAction::Roles
+            PersonAction::SetRole(_)
             | PersonAction::TimeOut
             | PersonAction::Remove
-            | PersonAction::Ban => {}
+            | PersonAction::Ban => {
+                if let Some(workspace) = workspace {
+                    self.moderate(action, user, workspace, window, cx)
+                }
+            }
+            // Only the members panel offers these.
+            PersonAction::Report | PersonAction::Roles => {}
         }
     }
 
@@ -274,11 +304,17 @@ impl Shell {
         self.focus_composer_of(target, window, cx);
     }
 
-    /// Whether the open menu hangs from a sidebar row that has gone: they left voice or
-    /// this workspace's rooms, or the conversation did.
-    pub(crate) fn person_menu_lost_its_row(&self) -> bool {
+    /// Whether what the open menu hangs from has gone: they left voice or this workspace's
+    /// rooms, the conversation did, or the message was deleted or its thread closed.
+    pub(crate) fn person_menu_lost_its_row(&mut self) -> bool {
         match self.person_menu.target().map(|target| target.place) {
             None | Some(MenuPlace::Window) => false,
+            Some(MenuPlace::Author(pane, local_id)) => !self.names_author_of(pane, local_id),
+            Some(MenuPlace::ThreadAuthor) => {
+                let root = self.thread.as_ref().and_then(|t| t.root_row.as_ref());
+                root.is_none_or(|root| root.deleted)
+            }
+            Some(MenuPlace::Stage(user)) => !self.is_on_stage(user),
             Some(MenuPlace::Conversation(id)) => !self.directs.iter().any(|d| d.id == id),
             Some(MenuPlace::VoiceList(user)) => {
                 let room = self.client.voice_channel_of(user);
@@ -287,6 +323,17 @@ impl Shell {
                 !rooms.any(|c| Some(c.id) == room)
             }
         }
+    }
+
+    /// Whether `pane` still has the message `local_id`, and says who wrote it: a deleted one
+    /// kept for its thread doesn't.
+    fn names_author_of(&mut self, pane: ComposeTarget, local_id: i64) -> bool {
+        let Some(list) = self.list_of(pane) else {
+            return false;
+        };
+        let at = list.view.position_of(local_id).ok().flatten();
+        at.and_then(|ix| list.row(ix))
+            .is_some_and(|row| !row.deleted)
     }
 
     /// Whether `target`'s menu has how loud they are for you: for anyone else in voice,
@@ -325,7 +372,17 @@ impl Shell {
         let guest = self.guest(user.id);
         actions.extend(guest.iter().flat_map(voice_actions));
         let keeps_out = self.keeps_out_of(user.id, target.place);
-        actions.extend(keeps_out.is_some().then_some(PersonAction::KeepOut));
+        let mut moderating = match target.workspace {
+            Some(workspace) => self.may_moderate(user, workspace),
+            None => Vec::new(),
+        };
+        if keeps_out.is_some() {
+            // Before Remove and Ban: it's about this channel only.
+            let last = |a: &PersonAction| matches!(a, PersonAction::Remove | PersonAction::Ban);
+            let at = moderating.iter().position(last).unwrap_or(moderating.len());
+            moderating.insert(at, PersonAction::KeepOut);
+        }
+        actions.extend(moderating);
         let here = keeps_out.as_ref().map(|(_, name)| name.as_str());
         let name = crate::blocking::shown_name(user);
         let menu = match (target.page, guest) {
@@ -334,7 +391,12 @@ impl Shell {
             // Also once they've left voice, whatever the page.
             _ => person_menu(user, &actions, here),
         };
-        self.person_menu.render(
+        let edge = match place {
+            MenuPlace::Author(..) | MenuPlace::ThreadAuthor | MenuPlace::Stage(_) => Edge::Left,
+            _ => Edge::Right,
+        };
+        self.person_menu.render_along(
+            edge,
             menu,
             |this: &mut Self| &mut this.person_menu,
             |this, event, window, cx| this.person_menu_chose(event, window, cx),

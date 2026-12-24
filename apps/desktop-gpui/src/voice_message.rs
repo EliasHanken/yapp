@@ -274,19 +274,14 @@ impl Shell {
         window: &Window,
         cx: &App,
     ) -> bool {
-        let Some(timeline) = self.timeline_of(target) else {
-            return false;
-        };
         let replaced = target == ComposeTarget::Channel
-            && (self.is_open(Layer::EnlargedShare, cx)
-                || self.thread_covers_the_chat()
-                || self.render_blocked_note().is_some());
+            && (self.is_open(Layer::EnlargedShare, cx) || self.thread_covers_the_chat());
         window.is_visible()
             && !self.window_covered()
             && !self.page_open()
             && !replaced
-            && !self.rules_wait_here()
-            && self.client.timed_out_in(timeline.channel()).is_none()
+            && self.timeline_of(target).is_some()
+            && self.may_write_here()
     }
 
     /// Whether you can see the voice message, whatever is happening to it.

@@ -5,13 +5,15 @@ use std::time::Duration;
 
 use gpui::{Modifiers, TestAppContext};
 use yapp_client_core::ClientEvent;
-use yapp_domain::{ChannelMedium, Level, ProfileImageId, Role as WorkspaceRole, UserId};
+use yapp_domain::{
+    ChannelMedium, ChannelUse, Level, ProfileImageId, Role as WorkspaceRole, UserId,
+};
 use yapp_protocol::http::VoiceStateDto;
 
 use super::*;
 use crate::a11y_tree;
 use crate::room_row::tests::asked;
-use crate::shell_fixture::{Opened, open, person, workspace};
+use crate::shell_fixture::{Opened, not_for_you, open, person, workspace};
 
 fn seat(user: UserId, room: ChannelId) -> VoiceStateDto {
     let seat = serde_json::json!({ "user_id": user, "channel_id": room });
@@ -68,6 +70,21 @@ fn join_on_a_card_joins_once_it_could_be_seen(cx: &mut TestAppContext) {
         assert!(!s.profile_card.is_open());
         assert_eq!(s.channel, room, "as in Details, you stay where you are");
     });
+}
+
+#[gpui::test]
+fn a_card_offers_no_way_into_a_room_only_others_may_join(cx: &mut TestAppContext) {
+    let (mut o, [lounge, _]) = home(cx);
+    let ida = person("Ida");
+    o.shell(|s, _, _| {
+        s.client.pretend_voice(vec![seat(ida.id, lounge)]);
+        let home = s.workspaces[0].id;
+        (s.client).pretend_access(home, lounge, not_for_you(ChannelUse::Join));
+    });
+    show(&mut o, &ida);
+    assert!(o.cx.debug_bounds("JoinVoice").is_none());
+    let room = o.shell(|s, _, _| s.voice_room_of(ida.id).map(|(_, name)| name));
+    assert_eq!(room.as_deref(), Some("lounge"), "the card still names it");
 }
 
 #[gpui::test]
