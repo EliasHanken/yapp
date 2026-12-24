@@ -14,6 +14,7 @@
 pub mod account;
 pub mod ai_tokens;
 pub mod apps;
+pub mod aside;
 pub mod bot;
 pub mod bot_gateway;
 pub mod bot_storage;

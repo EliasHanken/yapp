@@ -51,6 +51,7 @@ fn in_call_in<'a>(cx: &'a mut TestAppContext, room: &str) -> InCall<'a> {
             sharing: None,
             camera: false,
             muted_by_staff: false,
+            aside: None,
             terminal: (user == mira_shares).then(|| TerminalShareDto {
                 id: TerminalId::new(),
                 since: time::OffsetDateTime::UNIX_EPOCH,

@@ -122,6 +122,7 @@ fn state(user: UserId, channel: ChannelId, mute: bool, deaf: bool) -> VoiceState
         camera: false,
         muted_by_staff: false,
         terminal: None,
+        aside: None,
     }
 }
 

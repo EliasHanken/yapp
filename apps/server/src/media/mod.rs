@@ -318,46 +318,54 @@ pub(crate) async fn tell(
     }
 }
 
-/// How a check ([`reconcile`]) found someone in a room, compared to their seat.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Found {
-    InOrder,
-    /// They publish a camera their seat says is off, or may still send data while they share
-    /// no terminal. Either may be so for a moment: we or the media server weren't told yet.
-    Unsaid,
-    /// They may publish what their seat says they may not.
-    PastRights,
+/// A way in which a check ([`reconcile`]) can find someone past their seat.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+enum Past {
+    /// They publish a camera their seat says is off.
+    Camera,
+    /// They publish more microphones than their seat accounts for.
+    Microphones,
+    /// They may still send data while they share no terminal.
+    Data,
+    /// They publish, or may publish, what their seat says they may not.
+    Rights,
 }
 
-/// People a check found past their seat, how, and when they first were. Remembered for
-/// as long as a pass can live, so nobody gets round it by not being there at every check.
+impl Past {
+    /// Whether an honest app may be found so for a moment, as we or the media server
+    /// weren't told yet.
+    fn may_be_a_gap(self) -> bool {
+        self != Past::Rights
+    }
+}
+
+/// Who a check found past their seat, in which way, and when they first were. Each way
+/// counts by itself: two gaps that have nothing to do with each other aren't a habit.
+/// Remembered for as long as a pass can live, so nobody gets round it by not being there at
+/// every check.
 #[derive(Debug, Default)]
-pub struct Suspects(HashMap<Occupant, (Found, Instant)>);
+pub struct Suspects(HashMap<(Occupant, Past), Instant>);
 
 impl Suspects {
-    /// Of those `found` at `now`, the ones past their seat for the second time, who start
-    /// afresh; the others past it are remembered. What was only [`Found::Unsaid`] is
-    /// forgotten once its person is seen in order. Rights to publish aren't: whoever is
-    /// held to them may still have a pass that says more, and come back with it between
-    /// checks.
-    fn seen_twice(&mut self, found: HashMap<Occupant, Found>, now: Instant) -> Vec<Occupant> {
-        let live = |first: &Instant| now.duration_since(*first) < older_passes::LIVE_FOR;
-        self.0.retain(|_, (_, first)| live(first));
+    /// Of those `found` at `now` (each with the ways they're past their seat, none if
+    /// they're in order), the ones past it in the same way for the second time, who start
+    /// afresh; the others past it are remembered. What may be a gap is forgotten once its
+    /// person is seen without it. Rights to publish aren't: whoever is held to them may
+    /// still have a pass that says more, and come back with it between checks.
+    fn seen_twice(&mut self, found: HashMap<Occupant, Vec<Past>>, now: Instant) -> Vec<Occupant> {
+        self.0.retain(|(who, past), first| {
+            let closed = |ways: &Vec<Past>| past.may_be_a_gap() && !ways.contains(past);
+            now.duration_since(*first) < older_passes::LIVE_FOR
+                && !found.get(who).is_some_and(closed)
+        });
         let mut twice = Vec::new();
-        for (who, how) in found {
-            let before = self.0.get(&who).map(|(how, _)| *how);
-            match (before, how) {
-                (Some(Found::Unsaid), Found::InOrder) => {
-                    self.0.remove(&who);
-                }
-                (_, Found::InOrder) => {}
-                (Some(_), _) => {
-                    self.0.remove(&who);
-                    twice.push(who);
-                }
-                (None, _) => {
-                    self.0.insert(who, (how, now));
-                }
+        for (who, ways) in found {
+            let mut ways = ways.into_iter().map(|past| (who.clone(), past));
+            if ways.clone().any(|way| self.0.contains_key(&way)) {
+                self.0.retain(|(suspect, _), _| *suspect != who);
+                twice.push(who);
+            } else {
+                self.0.extend(ways.by_ref().map(|way| (way, now)));
             }
         }
         twice
@@ -388,6 +396,9 @@ impl Suspects {
 ///   it in order forgets this one. Taking someone out, not
 ///   muting the track: a mute is the publisher's to undo, while coming back in takes a
 ///   fresh pass from us.
+/// - They publish a second microphone track and their seat says that they talk aside to
+///   nobody, or a third (`voice.aside.v1`): others could be talked to behind the call's
+///   back. As with a camera, an honest app may be behind for a moment.
 pub async fn reconcile(
     media: &dyn MediaBackend,
     hub: &Hub,
@@ -406,10 +417,18 @@ pub async fn reconcile(
             continue;
         };
         let camera = person.sends.contains(&MediaSource::Camera);
-        let mut how = match camera && !hub.camera_on(user, channel) {
-            true => Found::Unsaid,
-            false => Found::InOrder,
-        };
+        let microphones = person.sends.iter();
+        let microphones = microphones
+            .filter(|s| **s == MediaSource::Microphone)
+            .count();
+        let accounted_for = 1 + usize::from(hub.talks_aside(user, channel));
+        let mut ways = Vec::new();
+        if camera && !hub.camera_on(user, channel) {
+            ways.push(Past::Camera);
+        }
+        if microphones > accounted_for {
+            ways.push(Past::Microphones);
+        }
         // Not read yet: they're sitting down just now.
         if let Some(seat) = hub.seat_rights(user, channel) {
             let may = MaySend::of(seat);
@@ -418,9 +437,10 @@ pub async fn reconcile(
             let data_unsaid = can.data && !may.data && !shared.contains(&(user, channel));
             let publishes = |sources| within(sources, &may.sources);
             if !publishes(&can.sources) || !publishes(&person.sends) {
-                how = Found::PastRights;
-            } else if data_unsaid {
-                how = Found::Unsaid;
+                ways.push(Past::Rights);
+            }
+            if data_unsaid {
+                ways.push(Past::Data);
             }
             // Like taking out: tried again by the next check, and nobody waits for it.
             let followed = follow_rights(media, hub, (user, channel), &can, seat).await;
@@ -428,7 +448,7 @@ pub async fn reconcile(
                 tracing::warn!(error = %e, room = %who.room, identity = %who.identity, "holding someone in a room to their rights failed");
             }
         }
-        found.insert(who, how);
+        found.insert(who, ways);
     }
     for who in suspects.seen_twice(found, Instant::now()) {
         tracing::warn!(room = %who.room, identity = %who.identity, "someone went on publishing what their seat doesn't say");
@@ -686,32 +706,55 @@ mod tests {
         assert!(sources(rights(false, false, false)).is_empty());
     }
 
-    /// What `suspects` make of checks that found one person so, one after another.
-    /// `None`: they weren't there.
-    fn checks(found: &[Option<Found>]) -> Vec<bool> {
+    /// What `suspects` make of checks that found one person past their seat in these ways,
+    /// one after another. `None`: they weren't there.
+    fn checks(found: &[Option<&[Past]>]) -> Vec<bool> {
         let alice = Occupant::of(UserId::new(), ChannelId::new());
         let mut suspects = Suspects::default();
         let now = Instant::now();
-        let check = |how: &Option<Found>| {
-            let found = how.iter().map(|how| (alice.clone(), *how)).collect();
-            !suspects.seen_twice(found, now).is_empty()
+        let check = |ways: &Option<&[Past]>| {
+            let found = ways.iter().map(|ways| (alice.clone(), ways.to_vec()));
+            !suspects.seen_twice(found.collect(), now).is_empty()
         };
         found.iter().map(check).collect()
     }
 
+    const GAPS: [Past; 3] = [Past::Camera, Past::Microphones, Past::Data];
+
     #[test]
-    fn going_past_a_seat_twice_takes_someone_out_unless_what_was_unsaid_was_in_order_between() {
-        use Found::*;
-        for past in [Unsaid, PastRights] {
-            let twice = checks(&[Some(past), Some(past), Some(past)]);
+    fn going_past_a_seat_twice_takes_someone_out_unless_a_gap_was_closed_in_between() {
+        for past in [&GAPS[..], &[Past::Rights]].concat() {
+            let so = Some(&[past][..]);
+            let twice = checks(&[so, so, so]);
             assert_eq!(twice, [false, true, false], "{past:?}, then afresh");
-            let missed = checks(&[Some(past), None, Some(past)]);
+            let missed = checks(&[so, None, so]);
             assert_eq!(missed, [false, false, true], "{past:?}, not there between");
+            let between = checks(&[so, Some(&[]), so]);
+            let again = past == Past::Rights;
+            assert_eq!(between, [false, false, again], "{past:?}, in order between");
         }
-        let unsaid = checks(&[Some(Unsaid), Some(InOrder), Some(Unsaid)]);
-        assert_eq!(unsaid, [false; 3], "said a moment later, twice");
-        let rights = checks(&[Some(PastRights), Some(InOrder), Some(PastRights)]);
-        assert_eq!(rights, [false, false, true], "back with an older pass");
+    }
+
+    #[test]
+    fn gaps_of_different_kinds_dont_add_up() {
+        let rights = Some(&[Past::Rights][..]);
+        for gap in GAPS {
+            let so = Some(&[gap][..]);
+            assert_eq!(checks(&[rights, so]), [false; 2], "{gap:?} after rights");
+            assert_eq!(checks(&[so, rights]), [false; 2], "{gap:?} before rights");
+            let rights_again = checks(&[rights, so, Some(&[]), rights]);
+            assert_eq!(
+                rights_again,
+                [false, false, false, true],
+                "{gap:?} hides none"
+            );
+            for other in GAPS.into_iter().filter(|other| *other != gap) {
+                let then = checks(&[so, Some(&[other])]);
+                assert_eq!(then, [false; 2], "{gap:?}, then {other:?}");
+                let both = checks(&[so, Some(&[other, gap])]);
+                assert_eq!(both, [false, true], "{gap:?} went on beside {other:?}");
+            }
+        }
     }
 
     #[test]
@@ -720,7 +763,7 @@ mod tests {
         let mut suspects = Suspects::default();
         let start = Instant::now();
         for at in [start, start + older_passes::LIVE_FOR] {
-            let found = HashMap::from([(alice.clone(), Found::PastRights)]);
+            let found = HashMap::from([(alice.clone(), vec![Past::Rights])]);
             assert!(suspects.seen_twice(found, at).is_empty());
         }
     }

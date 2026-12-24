@@ -293,6 +293,11 @@ pub const WELCOME_TO_DO: &str = "welcome.v2";
 /// it sends no `run`, and takes everyone out when it starts; an app without it is
 /// answered as on an unknown route, and is out when it hears it has no seat.
 pub const VOICE_RECLAIM: &str = "voice.reclaim.v1";
+/// Side talk ([`crate::aside`]): in a call, talking to a few people in it without the
+/// others hearing. An app that names it plays someone's second microphone track only while
+/// their voice state says that it's meant for its own person, and can be chosen. Others
+/// can't, and see no more than a ring without a sound.
+pub const VOICE_ASIDE: &str = "voice.aside.v1";
 
 /// Optional capabilities this build supports. The effective set is the intersection.
 pub const FEATURES: &[&str] = &[
@@ -347,13 +352,16 @@ pub const FEATURES: &[&str] = &[
     WELCOME_TO_DO,
     SOUNDBOARD,
     VOICE_RECLAIM,
+    VOICE_ASIDE,
 ];
 
 /// Features of [`FEATURES`] that only the server has so far: the app can't do its part
 /// yet, so it mustn't name them. `calls.direct.v1` leaves this list when the app can take
 /// a call off the relay (fast voice slice 7b); named before that, a server would offer
 /// direct calls, and relay the other side's addresses, to an app that never answers.
-pub const SERVER_ONLY_FEATURES: &[&str] = &[CALLS_DIRECT];
+/// `voice.aside.v1` leaves it when the app can show who talks aside and turn it off (side
+/// talk slice 3); named before that, someone could be talked to by a voice nothing explains.
+pub const SERVER_ONLY_FEATURES: &[&str] = &[CALLS_DIRECT, VOICE_ASIDE];
 
 /// What an app built from this tree tells a server it speaks, in `hello` and in
 /// `Yapp-Features`: [`FEATURES`] less [`SERVER_ONLY_FEATURES`], in the same order.
