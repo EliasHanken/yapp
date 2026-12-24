@@ -25,6 +25,7 @@ yapp-official-bots = { path = "../../crates/official-bots" }
 yapp-ogg-opus = { path = "../../crates/ogg-opus" }
 yapp-picture-notes = { path = "../../crates/picture-notes" }
 yapp-picture-size = { path = "../../crates/picture-size" }
+yapp-web-game = { path = "../../crates/web-game" }
 anyhow = "1"
 argon2 = "0.6"
 base64 = "0.23"
@@ -41,6 +42,8 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sqlx = { version = "0.9", default-features = false, features = ["runtime-tokio", "tls-rustls-ring-native-roots", "postgres", "uuid", "time", "migrate", "macros", "derive", "json"] }
 thiserror = "2"
+# The note beside an approved game's files, as app-manifest reads an app's.
+toml = "1"
 tokio-util = { version = "0.7", features = ["io"] }
 futures-util = "0.3"
 # Trusted reverse proxy ranges (`--trusted-proxy`); already in the tree through reqwest.

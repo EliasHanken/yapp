@@ -461,6 +461,8 @@ async fn run(cli: Cli) -> Result<ExitCode> {
                         | ClientEvent::ScheduledChanged { .. }
                         | ClientEvent::RemindersChanged { .. }
                         | ClientEvent::EventsChanged { .. }
+                        | ClientEvent::GamesChanged
+                        | ClientEvent::GameNowChanged { .. }
                         | ClientEvent::DmRequestsChanged
                         | ClientEvent::FriendsChanged
                         | ClientEvent::Waved { .. }

@@ -44,6 +44,7 @@ mod forums;
 mod forwards;
 mod friends;
 mod friends_grants;
+mod games;
 mod gateway;
 mod gifs;
 mod gifs_klipy;

@@ -113,6 +113,7 @@ pub(crate) enum ModalKind {
     ChannelEditor,
     SharePicker,
     StartTerminal,
+    Games,
     Camera,
     Forward,
     Report,
@@ -882,7 +883,7 @@ impl Shell {
 
     /// Redraw the open dialog, which reads the client while rendering (Settings' Voice
     /// page, "Restart to update").
-    fn redraw_modal(&self, cx: &mut Context<Self>) {
+    pub(crate) fn redraw_modal(&self, cx: &mut Context<Self>) {
         if let Some(modal) = &self.modal {
             let page = modal.view.entity_id();
             let app: &mut gpui::App = cx;
@@ -1198,6 +1199,8 @@ impl Shell {
             }
             Some(ClientEvent::SoundPlayed { by, name }) => self.sound_played(by, name, cx),
             Some(ClientEvent::CallSoundsChanged) => self.sounds_changed(cx),
+            Some(ClientEvent::GamesChanged) => self.games_changed(cx),
+            Some(ClientEvent::GameNowChanged { game }) => self.game_now_changed(game, cx),
             // The core reads your call's anew and says so.
             Some(ClientEvent::SoundsChanged { workspace_id }) => {
                 if let Some(run) = self
@@ -2492,6 +2495,7 @@ impl Shell {
             Command::ShareScreen => self.turn_share(false, window, cx),
             Command::StopSharing => self.turn_share(true, window, cx),
             Command::ShareTerminal => self.start_terminal(window, cx),
+            Command::Games => self.open_games(window, cx),
             Command::Status(presence) => self.set_presence(presence, cx),
             Command::StatusSentence => self.write_status(window, cx),
             Command::Theme(choice) => self.set_theme_to(choice, cx),

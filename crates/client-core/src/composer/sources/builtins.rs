@@ -201,6 +201,18 @@ pub const START_PRIVATE_ROOM: Builtin = Builtin {
     shows_times: false,
 };
 
+pub const PLAY_GAME: Builtin = Builtin {
+    id: "play-game",
+    name: "Play a game",
+    words: "games fun arcade puzzle",
+    description: "Pick one of this server's games. It opens in its own window, and you play \
+                  alone.",
+    symbol: Symbol::Game,
+    keys: None,
+    hints_presence: false,
+    shows_times: false,
+};
+
 pub const SEND_LATER: Builtin = Builtin {
     id: "send-later",
     name: "Send later",
@@ -224,7 +236,7 @@ pub const SEND_SILENTLY: Builtin = Builtin {
 };
 
 /// All of them, whatever is offered where.
-pub const EVERY_BUILTIN: [Builtin; 16] = [
+pub const EVERY_BUILTIN: [Builtin; 17] = [
     ATTACH,
     INSERT_EMOJI,
     GIF,
@@ -239,6 +251,7 @@ pub const EVERY_BUILTIN: [Builtin; 16] = [
     CREATE_EVENT,
     START_ROOM,
     START_PRIVATE_ROOM,
+    PLAY_GAME,
     SEND_LATER,
     SEND_SILENTLY,
 ];

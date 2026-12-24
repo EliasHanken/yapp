@@ -28,6 +28,7 @@ pub mod events;
 pub mod forum;
 pub mod forward;
 pub mod friends;
+pub mod games;
 pub mod gateway;
 pub mod http;
 pub mod inbox;
