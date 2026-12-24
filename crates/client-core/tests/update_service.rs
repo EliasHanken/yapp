@@ -479,7 +479,7 @@ impl System for PlainDownloads {
             .map(|_| ())
             .map_err(|e| e.to_string())
     }
-    fn unpack_helper(&self, download: &Path, into: &Path) -> Result<(), String> {
+    fn unpack_beside(&self, download: &Path, _name: &str, into: &Path) -> Result<(), String> {
         self.unpack(download, InstallKind::WindowsExe, into)
     }
     fn verify_signature(&self, _: &Path, _: &CodeRequirement) -> Result<(), String> {
@@ -710,18 +710,24 @@ async fn on_a_mac_a_real_disk_image_is_unpacked_checked_and_swapped_in() {
     assert_eq!(names(dir.path()), [".YAPP.app.old", "YAPP.app", "state"]);
 }
 
-/// A real zip with both programs, through `tar`, which reads zips on Windows and a Mac.
+/// Real zips, as 0.0.5's and with the game window's program, through `tar`, which reads zips on Windows and a Mac.
 #[cfg(any(windows, target_os = "macos"))]
 #[tokio::test]
 async fn a_real_zip_is_unpacked_and_swapped_in() {
+    swaps_in_a_zip_of(&["YAPP.exe", "yapp-term.exe"]).await;
+    swaps_in_a_zip_of(&["YAPP.exe", "yapp-game.exe", "yapp-term.exe"]).await;
+}
+
+#[cfg(any(windows, target_os = "macos"))]
+async fn swaps_in_a_zip_of(programs: &[&str]) {
     let made = tempfile::tempdir().unwrap();
     let zip = made.path().join("YAPP.zip");
-    for (name, text) in [("YAPP.exe", "new"), ("yapp-term.exe", "new term")] {
-        std::fs::write(made.path().join(name), text).unwrap();
+    for name in programs {
+        std::fs::write(made.path().join(name), format!("new {name}")).unwrap();
     }
     let args = ["-a", "-cf"].map(std::ffi::OsStr::new);
     let from = ["-C".as_ref(), made.path().as_os_str()];
-    let what = ["YAPP.exe", "yapp-term.exe"].map(std::ffi::OsStr::new);
+    let what: Vec<&std::ffi::OsStr> = programs.iter().map(std::ffi::OsStr::new).collect();
     made_with(
         "tar",
         &[&args[..], &[zip.as_os_str()], &from, &what].concat(),
@@ -743,11 +749,11 @@ async fn a_real_zip_is_unpacked_and_swapped_in() {
         check_now(&u).await,
         UpdateStatus::ReadyToRestart(version("1.4.0"))
     );
-    let read = |name: &str| std::fs::read_to_string(dir.path().join(name)).unwrap();
-    assert_eq!(read("YAPP.exe"), "new");
-    assert_eq!(read("yapp-term.exe"), "new term");
-    assert_eq!(
-        names(dir.path()),
-        [".YAPP.exe.old", "YAPP.exe", "state", "yapp-term.exe"]
-    );
+    for name in programs {
+        let read = std::fs::read_to_string(dir.path().join(name)).unwrap();
+        assert_eq!(read, format!("new {name}"));
+    }
+    let mut all = [&[".YAPP.exe.old", "state"], programs].concat();
+    all.sort_unstable();
+    assert_eq!(names(dir.path()), all);
 }

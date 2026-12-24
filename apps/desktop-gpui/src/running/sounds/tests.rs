@@ -370,7 +370,7 @@ fn a_file_that_cant_be_used_says_why(cx: &mut TestAppContext) {
     std::fs::write(&path, b"ID3 and so on").unwrap();
     p.on_form(|f, cx| f.take_file(path, cx));
     assert!(p.until(|p| !p.labels("Alert").is_empty()));
-    assert!(p.labels("Alert")[0].contains("MP3"));
+    assert!(p.labels("Alert")[0].contains("damaged"));
     assert!(p.labels("Button").contains(&"Choose a file…".into()));
 }
 
@@ -383,12 +383,16 @@ fn a_wrong_file_leaves_the_one_there_is_and_its_part(cx: &mut TestAppContext) {
     assert_eq!(part, Some((200, 5_000)));
     let path = p.dir.path().join("song.mp3");
     std::fs::write(&path, b"ID3 and so on").unwrap();
-    p.on_form(|f, cx| f.take_file(path, cx));
+    p.on_form(|f, cx| {
+        f.take_file(path, cx);
+        f.choose_file(cx);
+    });
+    assert!(!p.cx.did_prompt_for_paths(), "one at a time");
     assert_eq!(p.part(), part, "while the other is read");
     p.click("sound-save");
     let waits = p.problem().unwrap();
     assert!(waits.contains("being read"), "{waits}");
-    assert!(p.until(|p| p.labels("Alert").iter().any(|why| why.contains("MP3"))));
+    assert!(p.until(|p| p.labels("Alert").iter().any(|why| why.contains("damaged"))));
     assert_eq!((p.part(), p.problem()), (part, None));
     // Said where you chose it.
     let bounds = |p: &mut Page<'_>, what| p.cx.debug_bounds(what).expect(what);
@@ -396,6 +400,8 @@ fn a_wrong_file_leaves_the_one_there_is_and_its_part(cx: &mut TestAppContext) {
     let why = bounds(&mut p, "sound-refused");
     let gap = f32::from(why.top() - button.bottom());
     assert!((0.0..=20.0).contains(&gap), "{gap}");
+    p.click("sound-choose");
+    assert!(p.cx.did_prompt_for_paths(), "now it can be another");
 
     let path = p.wav("bell.wav", 2_000);
     p.on_form(|f, cx| f.take_file(path, cx));

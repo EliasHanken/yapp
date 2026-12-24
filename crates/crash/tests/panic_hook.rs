@@ -3,7 +3,7 @@
 
 use std::time::SystemTime;
 
-use yapp_crash::panic_hook::{Reporter, install};
+use yapp_crash::panic_hook::{Reporter, install, panicked};
 use yapp_crash::report::App;
 use yapp_crash::scrub::Machine;
 use yapp_crash::store::Store;
@@ -23,12 +23,22 @@ fn a_panic_report_holds_location_message_and_function_names_only() {
         user: Some("alice".into()),
         host: None,
     };
-    install(Reporter::new(store.clone(), App::this("0.0.3"), machine));
+    let reporter = Reporter::new(store.clone(), App::this("0.0.3"), machine);
+    install(reporter.leaving_out(&["reading"]));
+    // Whoever started this one catches its panics: nothing closed.
+    let caught = std::thread::Builder::new()
+        .name("reading".into())
+        .spawn(|| open_channel("a file"))
+        .unwrap();
+    assert!(caught.join().is_err());
+    assert_eq!(store.pending(SystemTime::now()).len(), 0);
+    assert!(!panicked(), "a crash after it is one of its own");
     let thread = std::thread::Builder::new()
         .name("sync".into())
         .spawn(|| open_channel("my secret message"))
         .unwrap();
     assert!(thread.join().is_err());
+    assert!(panicked());
     let pending = store.pending(SystemTime::now());
     assert_eq!(pending.len(), 1);
     let report = &pending[0].report;

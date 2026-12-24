@@ -488,3 +488,35 @@ fn a_file_from_elsewhere_is_still_one_stream_of_opus_that_isnt_too_long() {
     assert_eq!(elsewhere(&gap), Err(Error::Order));
     assert_eq!(elsewhere(&pages(&[50; 62], 0)), Err(Error::TooLong));
 }
+
+#[test]
+fn packets_of_any_codec_come_out_whole_and_in_order() {
+    let packets = [vec![1; 30], vec![2; 700], vec![3; 255], vec![]];
+    let given = |bytes: &[u8]| {
+        let mut given = Vec::new();
+        yapp_ogg_opus::packets::<Error>(bytes, |packet| {
+            given.push(packet.to_vec());
+            Ok(())
+        })
+        .map(|position| (position, given))
+    };
+    let pages = [
+        Page::new(FIRST, 0, 0, &packets[..1]),
+        Page::new(0, 1, 5, &packets[1..3]),
+        Page::new(LAST, 2, 9, &packets[3..]),
+    ];
+    let good = file(&pages);
+    assert_eq!(given(&good), Ok((9, packets.to_vec())));
+    // As with any file from elsewhere, nothing needs to say that it ends.
+    assert_eq!(given(&file(&pages[..2])).unwrap().0, 5);
+
+    assert_eq!(given(&[]), Err(Error::Truncated));
+    assert_eq!(given(&good[..good.len() - 1]), Err(Error::Truncated));
+    assert_eq!(given(&file(&pages[1..])), Err(Error::Page));
+    let missing = [pages[0].clone(), pages[2].clone()];
+    assert_eq!(given(&file(&missing)), Err(Error::Order));
+    let twice = [pages.clone(), pages].concat();
+    assert_eq!(given(&file(&twice)), Err(Error::SeveralStreams));
+    let stopped = yapp_ogg_opus::packets(&good, |_| Err(Error::TooLong));
+    assert_eq!(stopped, Err(Error::TooLong));
+}
