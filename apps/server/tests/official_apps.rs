@@ -28,7 +28,8 @@ use yapp_protocol::gateway::{ClientFrame, Hello, ServerFrame};
 use yapp_protocol::http::AuditAction;
 use yapp_protocol::inbox::InboxResponse;
 use yapp_protocol::official::{OfficialAppsResponse, OfficialInstallationsResponse, StartKey};
-use yapp_protocol::version::{FEATURES, FEATURES_HEADER, OFFICIAL_APPS};
+use yapp_protocol::panels::PanelAnswer;
+use yapp_protocol::version::{FEATURES, FEATURES_HEADER, OFFICIAL_APPS, PANELS};
 use yapp_server::app::{AppState, Config, spawn};
 use yapp_server::apps::official::OfficialBots;
 use yapp_server::authz;
@@ -844,8 +845,8 @@ async fn a_game_night_goes_on_through_a_restart_and_pings_nobody(pool: PgPool) {
     let alice = c.login("alice").await;
     let bob = c.login("bob").await;
     let app = &c.official(&alice).await.apps[0];
-    let scopes = ["commands", "messages:write"];
-    let r = c.install(&alice, c.s.ws_a, app.id, "1.1.0", &scopes).await;
+    let scopes = ["commands", "messages:write", "widgets"];
+    let r = c.install(&alice, c.s.ws_a, app.id, "1.2.0", &scopes).await;
     let added: InstallAppResponse = r.json().await.unwrap();
     let command = |name: &str| {
         json!({ "type": "command", "name": name,
@@ -914,6 +915,97 @@ async fn a_game_night_goes_on_through_a_restart_and_pings_nobody(pool: PgPool) {
     process.abort();
 }
 
+/// Scores asks for more than the version before, so an admin says yes first. Until then the
+/// bot goes on as it did.
+#[sqlx::test(migrations = "./migrations")]
+async fn game_nights_scores_come_once_an_admin_says_yes(pool: PgPool) {
+    let dir = tempfile::tempdir().unwrap();
+    let key = || Some(dir.path().join("key"));
+    let options = yapp_official_bots::Options {
+        min_backoff: Duration::from_millis(50),
+        max_backoff: Duration::from_millis(500),
+    };
+    let run = || {
+        let (key_file, options) = (dir.path().join("key"), options.clone());
+        tokio::spawn(async move { yapp_official_bots::run(SHIPPED, &key_file, options).await })
+    };
+    let (before, _) = GAME_NIGHT.manifest.split_once("[[widgets]]").unwrap();
+    let before = before
+        .replace("version = \"1.2.0\"", "version = \"1.1.0\"")
+        .replace(", \"widgets\"]", "]");
+    let c = Ctx::with_config(pool, carrying(&before, key())).await;
+    let (alice, bob) = (c.login("alice").await, c.login("bob").await);
+    let app = &c.official(&alice).await.apps[0];
+    let scopes = ["commands", "messages:write"];
+    let r = c.install(&alice, c.s.ws_a, app.id, "1.1.0", &scopes).await;
+    let added: InstallAppResponse = r.json().await.unwrap();
+    let id = added.installation.id;
+
+    // The server is upgraded, and the bots with it.
+    let c = c.restarted(carrying(GAME_NIGHT.manifest, key())).await;
+    let process = run();
+    let duel = json!({ "type": "command", "name": "duel", "installation_id": id });
+    let first = c
+        .interact_until(&alice, &duel, "Alice is up for a duel")
+        .await;
+    let cancel = json!({ "type": "button", "message_id": first, "custom_id": "cancel" });
+    c.interact(&alice, &cancel).await;
+    c.until(async || c.said("Alice's duel is off").await).await;
+    let panels = format!("/v1/channels/{}/panels", c.s.a_general);
+    let add = async |c: &Ctx, state: &str| {
+        let body = json!({ "installation_id": id, "panel_id": "scores", "state": state });
+        c.post_json(&alice, &panels, &body).await.status()
+    };
+    assert!(!add(&c, "shown").await.is_success(), "not approved yet");
+
+    let scopes = ["commands", "messages:write", "widgets"];
+    let r = c.approve(&alice, id, "1.2.0", &scopes).await;
+    assert_eq!(r.status(), StatusCode::OK);
+    assert!(add(&c, "trying").await.is_success());
+    let scores = format!("{panels}/{id}/scores");
+    let page = async |token: &str| {
+        c.until(async || match c.get_ok(token, &scores).await {
+            PanelAnswer::Page { content, .. } => Some(content),
+            _ => None,
+        })
+        .await
+    };
+    let again = json!({ "type": "widget_button", "installation_id": id,
+        "widget_id": "scores", "custom_id": "play:quiz" });
+    assert!(yapp_app_content::tree::has_button(
+        &page(&alice).await,
+        "play:quiz"
+    ));
+
+    let asks = |who: &str| format!("{who} starts a quiz");
+    // Trying it, "Play again" is only shown to her, and there's no game.
+    let mut ws = c.gateway_with(&alice, &[PANELS]).await;
+    c.interact(&alice, &again).await;
+    let told = |f| match f {
+        ServerFrame::EphemeralMessage(message) => Some(message.message.body),
+        _ => None,
+    };
+    let told = next_matching(&mut ws, "a private answer", told).await;
+    assert!(told.starts_with(&asks("Alice")), "{told}");
+    assert_eq!(c.said(&asks("Alice")).await, None);
+
+    // Shown to everyone, it takes Bob to the game he starts.
+    let show = c.http.patch(c.url(&scores)).bearer_auth(&alice);
+    let show = show.header(FEATURES_HEADER, PANELS);
+    let r = show.json(&json!({ "state": "shown" })).send().await;
+    assert_eq!(r.unwrap().status(), StatusCode::OK);
+    page(&bob).await;
+    let mut ws = c.gateway_with(&bob, &[PANELS]).await;
+    c.interact(&bob, &again).await;
+    let there = next_matching(&mut ws, "where to go", |f| match f {
+        ServerFrame::InteractionAnswered { take_there, .. } => take_there,
+        _ => None,
+    })
+    .await;
+    assert_eq!(c.said(&asks("Bob")).await, Some(there));
+    process.abort();
+}
+
 /// Results of a daily puzzle, pasted as they are: one card for both, also with the bots
 /// killed in between, and the name in them reaches nobody.
 #[sqlx::test(migrations = "./migrations")]
@@ -933,8 +1025,8 @@ async fn daily_results_share_a_card_through_a_restart_and_ping_nobody(pool: PgPo
     let alice = c.login("alice").await;
     let bob = c.login("bob").await;
     let app = &c.official(&alice).await.apps[0];
-    let scopes = ["commands", "messages:write"];
-    let r = c.install(&alice, c.s.ws_a, app.id, "1.1.0", &scopes).await;
+    let scopes = ["commands", "messages:write", "widgets"];
+    let r = c.install(&alice, c.s.ws_a, app.id, "1.2.0", &scopes).await;
     let added: InstallAppResponse = r.json().await.unwrap();
     let daily = |text: &str| {
         json!({ "type": "command", "name": "daily", "text": text,

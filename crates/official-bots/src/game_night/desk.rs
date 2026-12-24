@@ -23,6 +23,7 @@ use yapp_bot::{Error, Message};
 
 use super::duel::Duel;
 use super::game::{Game, Outcome, Person, Press, Refused};
+use super::panel::News;
 use super::questions::deal;
 use super::quiz::{LENGTH, Quiz};
 use super::scores::{Channels, Scores};
@@ -46,13 +47,13 @@ const TRY_AGAIN: Duration = Duration::from_secs(60);
 
 /// Where things are kept.
 const ASKED: &str = "asked";
-const CHANNELS: &str = "channels";
+pub(super) const CHANNELS: &str = "channels";
 
 fn game_key(place: usize) -> String {
     format!("game:{place}")
 }
 
-fn scores_key(channel: ChannelId) -> String {
+pub(super) fn scores_key(channel: ChannelId) -> String {
     format!("scores:{channel}")
 }
 
@@ -69,6 +70,20 @@ impl Kind {
             Game::Duel(_) => Kind::Duel,
             Game::Quiz(_) => Kind::Quiz,
         }
+    }
+
+    /// What it's called, also in a button's name.
+    pub fn word(self) -> &'static str {
+        match self {
+            Kind::Duel => "duel",
+            Kind::Quiz => "quiz",
+        }
+    }
+
+    pub fn called(word: &str) -> Option<Kind> {
+        [Kind::Duel, Kind::Quiz]
+            .into_iter()
+            .find(|kind| kind.word() == word)
     }
 }
 
@@ -114,6 +129,8 @@ impl Table {
 pub struct Desk<S> {
     pub server: S,
     shares: Arc<Shares>,
+    /// For the panel: a game was counted, or is no longer the last.
+    news: News,
     open: Mutex<BTreeMap<MessageId, Arc<Table>>>,
     /// Held while a game starts, so limits hold and no place is taken twice.
     starting: tokio::sync::Mutex<()>,
@@ -127,11 +144,12 @@ pub struct Desk<S> {
 }
 
 impl<S: Server> Desk<S> {
-    pub fn new(server: S, shares: Arc<Shares>) -> Desk<S> {
+    pub fn new(server: S, shares: Arc<Shares>, news: News) -> Desk<S> {
         let (seated, seats) = mpsc::unbounded_channel();
         Desk {
             server,
             shares,
+            news,
             open: Mutex::default(),
             starting: tokio::sync::Mutex::new(()),
             books: tokio::sync::Mutex::new(()),
@@ -304,6 +322,37 @@ impl<S: Server> Desk<S> {
         }
     }
 
+    /// The scores of `channel` as they are now, and who of those in them can read it.
+    pub async fn standing(&self, channel: ChannelId) -> Result<(Scores, Vec<UserId>), Trouble> {
+        let now = self.server.now();
+        let scores = read(&self.server, &scores_key(channel)).await?;
+        let mut scores: Scores = scores.unwrap_or_else(|| Scores::new(now));
+        scores.turn(now);
+        let there = match &scores.people()[..] {
+            [] => Vec::new(),
+            people => self.server.readers(channel, people).await?,
+        };
+        Ok((scores, there))
+    }
+
+    /// The games in `channel` that are over and still on their message, the last first.
+    pub fn just_played(&self, channel: ChannelId) -> Vec<(MessageId, Kind, Outcome)> {
+        let open = self.open();
+        let here = open.values().rev().filter(|t| t.channel == channel);
+        let over = here.filter_map(|table| {
+            let game = &table.live().game;
+            Some((table.message, Kind::of(game), game.outcome()?))
+        });
+        over.collect()
+    }
+
+    /// What's played in `channel`, or was a moment ago; a quiz if nothing.
+    pub fn last_kind(&self, channel: ChannelId) -> Kind {
+        let open = self.open();
+        let last = open.values().rev().find(|t| t.channel == channel);
+        last.map_or(Kind::Quiz, |table| Kind::of(&table.live().game))
+    }
+
     /// Count what the game on `table` was worth.
     async fn count(&self, table: &Table, outcome: &Outcome) -> Result<(), Trouble> {
         let _books = self.books.lock().await;
@@ -424,6 +473,7 @@ impl<S: Server> Desk<S> {
             tokio::time::sleep(wait.min(TRY_AGAIN)).await;
         }
         self.open().remove(&table.message);
+        self.news.of(table.channel);
     }
 
     async fn forget(&self, place: usize) -> Result<(), Trouble> {
@@ -463,6 +513,11 @@ impl<S: Server> Desk<S> {
             if counted.is_ok() {
                 done.counted = Some(outcome.round);
             }
+        }
+        let over = (done.counted, game.outcome().is_some());
+        if done.told != over {
+            done.told = over;
+            self.news.of(table.channel);
         }
         let (message, stage) = (game.message(now), game.stage());
         let mut later = None;
@@ -533,6 +588,8 @@ struct Done {
     changed: Option<Instant>,
     /// Which game on the message was counted.
     counted: Option<u32>,
+    /// What the panel was told of: that, and whether the game is over.
+    told: (Option<u32>, bool),
 }
 
 /// Go on if the server will never have it: the game is worth more than one change of it.
