@@ -142,7 +142,7 @@ fn seated(o: &mut Opened<'_>, seats: Vec<VoiceStateDto>) {
 }
 
 /// You're in `room` now.
-fn joined(o: &mut Opened<'_>, room: ChannelId) {
+pub(crate) fn joined(o: &mut Opened<'_>, room: ChannelId) {
     let you = VoiceStateDto {
         user_id: o.shell(|s, _, _| s.client.user_id()),
         ..seat(room, None)

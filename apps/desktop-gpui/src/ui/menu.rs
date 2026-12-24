@@ -21,6 +21,7 @@
 mod aim;
 mod beside;
 mod context;
+mod fit;
 mod hands;
 mod lit;
 mod model;
@@ -219,7 +220,7 @@ impl<A: Clone + PartialEq + 'static> Menu<A> {
         self
     }
 
-    /// Wider than the narrowest, so long words stay on one line.
+    /// At least this wide; it grows by itself for longer items.
     pub fn width(mut self, width: f32) -> Self {
         self.width = width.max(MIN_WIDTH);
         self
@@ -235,7 +236,7 @@ impl<A: Clone + PartialEq + 'static> Menu<A> {
         t: &Theme,
         cx: &mut Context<V>,
     ) -> Stateful<Div> {
-        let (mut menus, levels) = self.open_ones(state);
+        let (mut menus, levels) = self.fitted(t, cx).open_ones(state);
         let in_place = |i: usize| state.levels.get(i).is_some_and(|l| l.in_place.get());
         let last = menus.len() - 1;
         let drawn = (0..=last).filter(|&i| i == last || !in_place(i + 1));

@@ -9,6 +9,7 @@ use yapp_domain::{ChannelId, ChannelMedium};
 
 use super::{ChannelAction, ChannelFacts, MuteFor, Notify, Seat, channel_menu};
 use crate::confirm::{Confirmation, asks};
+use crate::sections::Part;
 use crate::shell::Shell;
 use crate::ui::menu::MenuEvent;
 
@@ -224,8 +225,8 @@ impl Shell {
     }
 
     /// Before each draw: a channel's menu whose channel has gone (left, or removed from
-    /// the lists) closes, as does a person's whose row has, and a closed menu still
-    /// holding the keys gives them back.
+    /// the lists) closes, as does a person's whose row has, or has scrolled out of sight,
+    /// and a closed menu still holding the keys gives them back.
     pub(crate) fn settle_menus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let gone = self
             .channel_menu
@@ -239,6 +240,7 @@ impl Shell {
             self.person_menu.dismiss();
         }
         self.person_menu.settle(window, cx);
+        self.close_person_menu_unless_drawn(Part::Shell, window, cx);
         self.settle_workspace_menu(window, cx);
         self.settle_composer_menus(window, cx);
         self.settle_section_menu(window, cx);

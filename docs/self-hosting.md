@@ -390,6 +390,9 @@ it can't delete. Cleaned pictures get a new id, which
 apps hear of when they next connect, so run it just before you restart the server. Backups
 made earlier still hold the old files.
 
+Never run it while a backup is being made: the backup would name pictures whose files it no
+longer finds. Make a fresh backup when it's done.
+
 ## 7. Backups
 
 `scripts/backup.sh` writes the database (a `pg_dump`) and the data directory, with

@@ -11,7 +11,7 @@ use super::RunPanel;
 use crate::dropdown::{Dropdown, DropdownOption, Picked};
 use crate::icons::{Icon, icon};
 use crate::role_look::RoleLook;
-use crate::text_input::{Cancel, Changed, InputColors, TextInput};
+use crate::text_input::{Changed, InputColors, TextInput};
 use crate::theme::Theme;
 
 /// With more people than this there's a way to find one.
@@ -19,7 +19,7 @@ const MANY: usize = 8;
 const ROLE_WIDTH: f32 = 150.0;
 
 pub(super) struct Finding {
-    typed: Entity<TextInput>,
+    pub(super) typed: Entity<TextInput>,
     by_role: Entity<Dropdown>,
     /// The roles someone here has, highest first, as in the picker after "Any role".
     roles: Vec<SharedString>,
@@ -43,14 +43,6 @@ impl Finding {
         let by_role = cx.new(|cx| Dropdown::new("people-role", "Role", theme, cx));
         cx.subscribe(&typed, |_, _, _: &Changed, cx| cx.notify())
             .detach();
-        // Escape drops what's typed first, then closes the page.
-        cx.subscribe(&typed, |_, typed, _: &Cancel, cx| {
-            match typed.read(cx).text().is_empty() {
-                true => cx.emit(super::RunEvent::Dismiss),
-                false => typed.update(cx, |field, cx| field.set_text("", cx)),
-            }
-        })
-        .detach();
         cx.subscribe(
             &by_role,
             |this: &mut RunPanel, _, Picked(i): &Picked, cx| {

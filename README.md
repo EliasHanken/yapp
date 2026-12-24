@@ -35,7 +35,8 @@ read the scripts first ([install.ps1](install.ps1), [install.sh](install.sh)), o
 from [the releases](https://github.com/EliasHanken/yapp/releases).
 
 **To update,** run the same line again. YAPP also looks for updates by itself every six
-hours and offers **Restart to update** in Settings › About, where you can check by hand too.
+hours and offers **Restart to update** just above your name, at the bottom of the sidebar.
+You can check by hand in Settings › About and updates.
 
 ## What it does today
 

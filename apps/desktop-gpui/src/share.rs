@@ -9,7 +9,11 @@ use gpui::{
     ParentElement as _, Role, SharedString, StatefulInteractiveElement as _, Styled as _, Window,
     div, prelude::FluentBuilder as _, px,
 };
-use yapp_client_core::call::{ScreenShare, ShareError, SharePicking, ShareStop, ShareTarget};
+use yapp_client_core::ClientHandle;
+use yapp_client_core::call::{
+    CallState, ScreenShare, ShareError, SharePicking, ShareStop, ShareTarget,
+};
+use yapp_domain::ChannelUse;
 
 use crate::icons::{Icon, icon};
 use crate::share_picker::{SharePickerDialog, SharePickerEvent};
@@ -27,24 +31,37 @@ pub(crate) enum ShareAction {
     OurPicker,
     /// Stop the share, or call off one that is starting.
     Stop,
+    /// Nothing yet: the last share is still stopping.
+    Wait,
 }
 
-/// The stage's share button: what it does and how it's named. `None` where this device
-/// can't share (Settings says why), or while the call isn't `connected` and there's no
-/// share to stop.
-pub(crate) fn share_button(
-    connected: bool,
+/// What pressing Share does in the call you're in, wherever it's pressed. Starting one needs
+/// a role that may; what's shared can always be stopped.
+pub(crate) fn share_action(client: &ClientHandle) -> Option<ShareAction> {
+    share_button(
+        client.call_state() == CallState::Connected && client.may_here(ChannelUse::Share),
+        &client.screen_share(),
+        &client.share_support().picking,
+    )
+}
+
+/// What pressing Share does (how it looks: `call_button.rs`). `None` where this device can't
+/// share (Settings says why), or while you can't start one (`may_start`) and there's none to
+/// stop.
+fn share_button(
+    may_start: bool,
     share: &ScreenShare,
     picking: &SharePicking,
-) -> Option<(ShareAction, &'static str)> {
+) -> Option<ShareAction> {
     let start = match picking {
         SharePicking::System => ShareAction::SystemPicker,
         SharePicking::List => ShareAction::OurPicker,
         SharePicking::Unavailable(_) => return None,
     };
-    match share.target() {
-        Some(_) => Some((ShareAction::Stop, "Stop sharing")),
-        None => connected.then_some((start, "Share your screen")),
+    match share {
+        ScreenShare::On(_) | ScreenShare::Starting(_) => Some(ShareAction::Stop),
+        ScreenShare::Stopping => may_start.then_some(ShareAction::Wait),
+        ScreenShare::Off | ScreenShare::Stopped(_) => may_start.then_some(start),
     }
 }
 
@@ -191,6 +208,7 @@ impl Shell {
             ShareAction::SystemPicker => self.start_share(ShareTarget::SystemPicker, None, cx),
             ShareAction::OurPicker => self.open_share_picker(window, cx),
             ShareAction::Stop => self.stop_share(cx),
+            ShareAction::Wait => {}
         }
     }
 
@@ -388,27 +406,34 @@ mod tests {
         let off = ScreenShare::Off;
         assert_eq!(
             share_button(true, &off, &SharePicking::System),
-            Some((ShareAction::SystemPicker, "Share your screen"))
+            Some(ShareAction::SystemPicker)
         );
         assert_eq!(
             share_button(true, &off, &SharePicking::List),
-            Some((ShareAction::OurPicker, "Share your screen"))
+            Some(ShareAction::OurPicker)
         );
         let stopped = ScreenShare::Stopped(ShareStop::SourceClosed);
         assert_eq!(
-            share_button(true, &stopped, &SharePicking::List).map(|b| b.0),
+            share_button(true, &stopped, &SharePicking::List),
             Some(ShareAction::OurPicker),
             "share again after one stopped"
         );
         assert_eq!(
             share_button(true, &ScreenShare::On(WINDOW), &SharePicking::List),
-            Some((ShareAction::Stop, "Stop sharing"))
+            Some(ShareAction::Stop)
         );
         assert_eq!(
             share_button(true, &ScreenShare::Starting(WINDOW), &SharePicking::System),
-            Some((ShareAction::Stop, "Stop sharing")),
+            Some(ShareAction::Stop),
             "a share that is starting can be called off"
         );
+        for picking in [SharePicking::System, SharePicking::List] {
+            assert_eq!(
+                share_button(true, &ScreenShare::Stopping, &picking),
+                Some(ShareAction::Wait),
+                "no new share while the last one stops"
+            );
+        }
         let unavailable = SharePicking::Unavailable("Sharing needs macOS 14.4 or later.".into());
         assert_eq!(
             share_button(true, &off, &unavailable),
@@ -421,7 +446,7 @@ mod tests {
             "nothing to share into until the call is connected"
         );
         assert_eq!(
-            share_button(false, &ScreenShare::On(WINDOW), &SharePicking::System).map(|b| b.0),
+            share_button(false, &ScreenShare::On(WINDOW), &SharePicking::System),
             Some(ShareAction::Stop),
             "a share can always be stopped"
         );

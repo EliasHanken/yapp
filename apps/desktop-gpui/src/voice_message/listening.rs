@@ -14,10 +14,11 @@ use yapp_domain::{AttachmentId, ChannelId, MessageId, Seq};
 use yapp_protocol::http::AttachmentDto;
 use yapp_protocol::voice_messages::{VoiceDto, Waveform};
 
+use super::Stage;
 use super::devices::Devices;
 use super::playing::{CantPlay, Playing};
-use super::{Job, Stage};
 use crate::composer::{ComposeTarget, notice_line};
+use crate::job::Job;
 use crate::message_row::shown_name;
 use crate::search::{Reply, Target};
 use crate::shell::Shell;

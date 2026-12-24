@@ -5,11 +5,15 @@
 //! weren't (they waited too long), the client says so and the root asks for new ones.
 //! An account with two-step sign-in is asked for its code after the password
 //! (`code_step`). Joining with an invite asks for the link, then a name and a password
-//! (`joining`). Where the server offers it, a passkey signs in instead (`passkey_step`).
+//! (`joining`). Where the server offers it, a passkey signs in instead (`passkey_step`),
+//! and comes first where one was used on this computer. The server starts as the last one
+//! used, with the others at its field's end (`server_field`).
 
+mod attempt;
 mod code_step;
 mod joining;
 mod passkey_step;
+mod server_field;
 #[cfg(test)]
 mod tests;
 mod username;
@@ -21,6 +25,7 @@ use gpui::{
     Window, div, prelude::FluentBuilder, px,
 };
 use url::Url;
+use yapp_client_core::known_servers::KnownServer;
 use yapp_client_core::server_address::{self, NotAnAddress, is_this_computer};
 use yapp_client_core::{ClientConfig, ClientHandle, NewAccount, SignedUp};
 use yapp_protocol::invite::AppInvite;
@@ -31,17 +36,24 @@ use crate::invite_offer::FormFill;
 use crate::form::{self, FocusNextField, FocusPrevField};
 use crate::icons::Icon;
 use crate::recovery_sheet::{CodesDone, RecoverySheet};
+use crate::servers::Servers;
 use crate::shell::input_colors;
 use crate::text_input::{Cancel, Changed, Submit, TextInput};
 use crate::theme::Theme;
 use crate::ui::button;
 use crate::ui::focus::reachable;
 use crate::ui::icon_button::IconButton;
+use crate::ui::menu::ContextMenu;
 use crate::ui::problem::problem;
 use crate::ui::way_back::GoBack;
+use attempt::{Attempt, Unclaimed};
 use joining::Joining;
+use server_field::Forgetting;
 
 pub(crate) const KEY_CONTEXT: &str = "SignIn";
+
+/// A window lower than this has its lines closer together.
+const LOW: f32 = 560.0;
 
 /// Emitted with the new client once signing in (or creating the account) succeeds.
 pub struct SignedIn {
@@ -93,10 +105,26 @@ enum Done {
     SignedUp(SignedUp),
 }
 
+impl Done {
+    fn client(&self) -> &ClientHandle {
+        match self {
+            Done::SignedIn(client) => client,
+            Done::SignedUp(new) => &new.client,
+        }
+    }
+}
+
 pub struct SignIn {
     theme: Theme,
     rt: tokio::runtime::Handle,
-    config: ClientConfig,
+    servers: Servers,
+    /// The server this start goes to, and the ones this computer signed in to before.
+    usual: Option<Url>,
+    known: Vec<KnownServer>,
+    /// The list of those, at the server's field.
+    server_menu: ContextMenu<()>,
+    /// The question before one of them is forgotten with what it left here.
+    forgetting: Option<Forgetting>,
     mode: Mode,
     server: Entity<TextInput>,
     invite: Entity<TextInput>,
@@ -113,6 +141,10 @@ pub struct SignIn {
     passkeys_at: Option<Url>,
     /// The server passkeys were asked of, and the address it said they work at instead.
     passkeys_elsewhere: Option<(Url, Url)>,
+    /// The server the password was asked for, where the passkey comes first.
+    password_for: Option<Url>,
+    /// The passkey's button, where the keys start then.
+    passkey_button: FocusHandle,
     /// The passkey page being waited for (`Mode::Passkey`).
     in_browser: Option<InBrowser>,
     /// How far joining with an invite is (`Mode::Register`).
@@ -126,17 +158,23 @@ pub struct SignIn {
     follow_up: Option<AppInvite>,
     error: Option<String>,
     busy: bool,
+    /// What's on its way, and to which server.
+    attempt: Option<Attempt>,
+    /// The server the two-step code is for: the one that took the password (`Mode::Code`).
+    code_for: Option<Url>,
     focus: FocusHandle,
     _subs: Vec<Subscription>,
     _task: Option<Task<()>>,
     /// Asking the server whether it offers passkeys.
     _asking: Option<Task<()>>,
+    /// Asks it once typing its address stops.
+    _typing: Option<Task<()>>,
 }
 
 impl SignIn {
     pub fn new(
         rt: tokio::runtime::Handle,
-        config: ClientConfig,
+        servers: Servers,
         username: Option<String>,
         notice: Option<String>,
         window: &mut Window,
@@ -144,11 +182,11 @@ impl SignIn {
     ) -> Self {
         let theme = crate::appearance::theme(window, cx);
         let colors = input_colors(&theme);
-        let server_text = address(&config.server_origin);
+        let (usual, known) = (servers.usual(), servers.known());
+        let server_text = usual.as_ref().map(address).unwrap_or_default();
         let server =
             cx.new(|cx| TextInput::new("chat.example.org", colors, cx).with_text(server_text));
         let invite = cx.new(|cx| TextInput::new("Paste the invite link", colors, cx));
-        let username_known = username.is_some();
         let username = cx.new(|cx| {
             TextInput::new("Username", colors, cx).with_text(username.unwrap_or_default())
         });
@@ -169,16 +207,19 @@ impl SignIn {
             // A pasted link names its server: fill it in. Not when the link names the
             // inviter's own computer and a server that isn't this one is already given:
             // that link was made on the server's machine, and the code is what counts (#91).
-            cx.subscribe(&invite, |this, invite, _: &Changed, cx| {
+            cx.subscribe_in(&invite, window, |this, invite, _: &Changed, window, cx| {
                 let pasted = invite.read(cx).text().to_owned();
                 if let Some(server) = yapp_protocol::invite::parse(&pasted).and_then(|l| l.server)
                     && keeps_link_server(&server, this.server.read(cx).text())
                 {
-                    this.server.update(cx, |s, cx| s.set_text(server, cx));
+                    this.set_server(server, window, cx);
                 }
                 this.invite_changed(cx);
             }),
-            cx.subscribe(&server, |this, _, _: &Changed, cx| this.invite_changed(cx)),
+            cx.subscribe(&server, |this, _, _: &Changed, cx| {
+                this.invite_changed(cx);
+                this.server_changed(cx);
+            }),
             // The username follows it.
             cx.subscribe(&display_name, |_, _, _: &Changed, cx| cx.notify()),
             // Digits only, and it goes by itself at the sixth.
@@ -215,12 +256,14 @@ impl SignIn {
         subs.push(cx.on_blur(&server.focus_handle(cx), window, |this, _, cx| {
             this.ask_for_passkeys(cx)
         }));
-        let first = if username_known { &password } else { &username };
-        window.focus(&first.focus_handle(cx), cx);
         let mut form = SignIn {
             theme,
             rt,
-            config,
+            servers,
+            usual,
+            known,
+            server_menu: ContextMenu::new(cx),
+            forgetting: None,
             mode: Mode::SignIn,
             server,
             invite,
@@ -233,6 +276,8 @@ impl SignIn {
             codes: None,
             passkeys_at: None,
             passkeys_elsewhere: None,
+            password_for: None,
+            passkey_button: cx.focus_handle(),
             in_browser: None,
             joining: Joining::default(),
             server_open: false,
@@ -241,11 +286,15 @@ impl SignIn {
             follow_up: None,
             error: None,
             busy: false,
+            attempt: None,
+            code_for: None,
             focus: cx.focus_handle(),
             _subs: subs,
             _task: None,
             _asking: None,
+            _typing: None,
         };
+        window.focus(&form.first_at_start(cx), cx);
         form.ask_for_passkeys(cx);
         form
     }
@@ -263,16 +312,29 @@ impl SignIn {
         ]
     }
 
-    /// Where the caret starts in the current mode.
-    fn first_field(&self) -> Option<&Entity<TextInput>> {
+    /// Where the keys start in the current mode.
+    fn first_focus(&self, cx: &App) -> FocusHandle {
         let first = match self.mode {
-            Mode::Passkey => return None,
+            Mode::Passkey => return self.focus.clone(),
+            Mode::SignIn if self.passkey_first(cx) => return self.passkey_button.clone(),
             Mode::SignIn | Mode::Recover => &self.server,
             Mode::Register if self.at_place() => &self.display_name,
             Mode::Register => &self.invite,
             Mode::Code => &self.code,
         };
-        Some(first)
+        first.focus_handle(cx)
+    }
+
+    /// Where they start when the screen opens: at what isn't known yet.
+    fn first_at_start(&self, cx: &App) -> FocusHandle {
+        let empty = |input: &Entity<TextInput>| input.read(cx).text().is_empty();
+        let first = match (self.passkey_first(cx), empty(&self.server)) {
+            (true, _) => return self.passkey_button.clone(),
+            (_, true) => &self.server,
+            _ if empty(&self.username) => &self.username,
+            _ => &self.password,
+        };
+        first.focus_handle(cx)
     }
 
     /// Tab, through the fields and then the buttons.
@@ -293,8 +355,7 @@ impl SignIn {
     /// said plainly, then the sign-up form with the invite, or (for the usual server
     /// only) signing in, after which it's asked about again ([`Self::take_follow_up`]).
     pub fn use_invite(&mut self, fill: &FormFill, window: &mut Window, cx: &mut Context<Self>) {
-        self.server
-            .update(cx, |i, cx| i.set_text(fill.server.clone(), cx));
+        self.set_server(fill.server.clone(), window, cx);
         if fill.clear_username {
             self.username.update(cx, |i, cx| i.clear(window, cx));
         }
@@ -328,16 +389,16 @@ impl SignIn {
     }
 
     fn set_mode(&mut self, mode: Mode, window: &mut Window, cx: &mut Context<Self>) {
+        self.give_up();
         if self.mode == Mode::Code {
             self.end_code_step(window, cx);
         }
         self.mode = mode;
         // Leaving the wait for the browser stops it.
         self.in_browser = None;
-        if std::mem::take(&mut self.joining).is_asking() {
-            self._task = None;
-            self.busy = false;
-        }
+        self.stop_asking();
+        self.joining = Joining::Link;
+        self.forgetting = None;
         self.server_open = false;
         self.show_password(false, cx);
         // A typed code or new password isn't kept for another form.
@@ -345,27 +406,41 @@ impl SignIn {
         self.error = None;
         self.passkeys_elsewhere = None;
         self.notice = None;
-        let first = (self.first_field()).map_or(self.focus.clone(), |f| f.focus_handle(cx));
-        window.focus(&first, cx);
+        window.focus(&self.first_focus(cx), cx);
         cx.notify();
     }
 
-    /// The password was right: ask for the two-step code, holding the password (in its
-    /// field, not shown) until this step ends.
-    fn ask_code(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    /// The password was right at `server`: ask for the two-step code, holding the password
+    /// (in its field, not shown) until this step ends. Both go to that server only.
+    fn ask_code(&mut self, server: Url, window: &mut Window, cx: &mut Context<Self>) {
         self.mode = Mode::Code;
+        self.code_for = Some(server);
         self.error = None;
         self.notice = None;
         self.code.update(cx, |i, cx| i.clear(window, cx));
         window.focus(&self.code.focus_handle(cx), cx);
+        // It may not have been asked yet, or not have answered.
+        self.ask_for_passkeys(cx);
         cx.notify();
     }
 
     /// The code step is over: the password it held and the code are forgotten.
     fn end_code_step(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.code_for = None;
+        self.forget_secrets(window, cx);
+    }
+
+    /// Empty every field that holds one.
+    fn forget_secrets(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.show_password(false, cx);
-        self.password.update(cx, |i, cx| i.clear(window, cx));
-        self.code.update(cx, |i, cx| i.clear(window, cx));
+        for input in [
+            &self.password,
+            &self.confirm,
+            &self.recovery_code,
+            &self.code,
+        ] {
+            input.update(cx, |i, cx| i.clear(window, cx));
+        }
     }
 
     /// Show the password as typed, or as dots.
@@ -394,6 +469,25 @@ impl SignIn {
         form::field_ending(label, &self.password, eye, &self.theme, window, cx).into_any_element()
     }
 
+    /// Sign in (or this form's `action`), and the passkey where the server offers it.
+    fn render_buttons(&self, action: SharedString, cx: &mut Context<Self>) -> AnyElement {
+        let code = self.mode == Mode::Code;
+        div()
+            .flex()
+            // Side by side, as wide as each other. With the code there are more words, so
+            // one stands over the other.
+            .when(code, |d| d.flex_col())
+            .gap(Theme::space(2))
+            .child(
+                button::primary_button("sign-in-button", action, !self.busy, &self.theme)
+                    .debug_selector(|| "sign-in-button".to_owned())
+                    .when(!code, |d| d.flex_1())
+                    .on_click(cx.listener(|this, _, window, cx| this.submit(window, cx))),
+            )
+            .children(self.render_passkey_button(cx))
+            .into_any_element()
+    }
+
     /// Back from the code step to the username and password.
     fn back_to_password(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.mode != Mode::Code || self.busy {
@@ -412,12 +506,29 @@ impl SignIn {
         server_address::read(self.server.read(cx).text())
     }
 
+    /// The server this step is about: the field's, or with the code, the one that took the
+    /// password.
+    fn server_here(&self, cx: &App) -> Result<Url, NotAnAddress> {
+        match &self.code_for {
+            Some(server) => Ok(server.clone()),
+            None => self.server_typed(cx),
+        }
+    }
+
+    /// Put `server` in its field for the person: picked, or from a link. What they typed
+    /// for another one isn't for this one. (Typing in the field themselves, they see both.)
+    fn set_server(&mut self, server: String, window: &mut Window, cx: &mut Context<Self>) {
+        let before = self.server_typed(cx).ok();
+        self.server.update(cx, |s, cx| s.set_text(server, cx));
+        if self.server_typed(cx).ok() != before {
+            self.give_up();
+            self.forget_secrets(window, cx);
+        }
+    }
+
     /// What to connect to `server` with.
     fn config_for(&self, server: Url) -> ClientConfig {
-        ClientConfig {
-            server_origin: server,
-            ..self.config.clone()
-        }
+        self.servers.config(server)
     }
 
     fn submit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -427,7 +538,10 @@ impl SignIn {
         if self.mode == Mode::Register && !self.at_place() {
             return self.ask_place(window, cx);
         }
-        let server = match self.server_typed(cx) {
+        if self.passkey_first(cx) {
+            return self.start_passkey(window, cx);
+        }
+        let server = match self.server_here(cx) {
             Ok(server) => server,
             Err(why) => return self.fail(why.to_string(), cx),
         };
@@ -443,7 +557,7 @@ impl SignIn {
                 self.rt.spawn(async move {
                     ClientHandle::login(config, &username, &password, None)
                         .await
-                        .map(Done::SignedIn)
+                        .map(|client| Unclaimed::new(Done::SignedIn(client)))
                 })
             }
             Mode::Code => {
@@ -453,7 +567,7 @@ impl SignIn {
                 self.rt.spawn(async move {
                     ClientHandle::login(config, &username, &password, Some(&code))
                         .await
-                        .map(Done::SignedIn)
+                        .map(|client| Unclaimed::new(Done::SignedIn(client)))
                 })
             }
             Mode::Recover => {
@@ -469,7 +583,7 @@ impl SignIn {
                 self.rt.spawn(async move {
                     ClientHandle::recover(config, &username, &code, &password)
                         .await
-                        .map(Done::SignedIn)
+                        .map(|client| Unclaimed::new(Done::SignedIn(client)))
                 })
             }
             Mode::Register => {
@@ -500,16 +614,16 @@ impl SignIn {
                     };
                     ClientHandle::register(config, account)
                         .await
-                        .map(Done::SignedUp)
+                        .map(|new| Unclaimed::new(Done::SignedUp(new)))
                 })
             }
         };
-        self.busy = true;
+        self.sent(server.clone(), job.abort_handle());
         self.error = None;
         self.passkeys_elsewhere = None;
         let step = self.mode.step();
         self._task = Some(cx.spawn_in(window, async move |this, cx| {
-            let result = match job.await {
+            let result = match job.await.map(|r| r.map(Unclaimed::take)) {
                 Ok(r) => r.map_err(|e| code_step::after_failure(step, &e, &address(&server))),
                 Err(e) => {
                     let why = format!("Signing in stopped unexpectedly: {e}");
@@ -535,10 +649,13 @@ impl SignIn {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.busy = false;
+        let server = self.answered();
+        if let Ok(done) = &result {
+            // Now, not once the recovery codes are read: the app may be quit there.
+            self.servers.signed_in(done.client());
+        }
         match result {
             Ok(Done::SignedIn(client)) => {
-                self.recovery_code.update(cx, |i, cx| i.clear(window, cx));
                 self.end_code_step(window, cx);
                 cx.emit(SignedIn::new(client))
             }
@@ -570,7 +687,11 @@ impl SignIn {
                     }
                 }
             }
-            Err(code_step::Failed::AskCode) => self.ask_code(window, cx),
+            Err(code_step::Failed::AskCode) => {
+                if let Some(server) = server {
+                    self.ask_code(server, window, cx)
+                }
+            }
             Err(code_step::Failed::AnotherUsername(e)) => {
                 self.change_username(window, cx);
                 self.error = Some(e);
@@ -670,19 +791,25 @@ impl Render for SignIn {
         if self.mode == Mode::Passkey {
             return screen.child(self.render_passkey_step(cx));
         }
+        self.server_menu.settle(window, cx);
+        let passkey_first = self.passkey_first(cx);
+        let password_form = !code && !register && !passkey_first;
+        // Room for every line in the lowest window too.
+        let low = window.viewport_size().height < px(LOW);
         let button = match self.busy {
             true => busy_label.into(),
             false => action,
         };
-        screen.child(
+        let screen = screen.child(
             div()
                 .id("sign-in")
+                .debug_selector(|| "sign-in".to_owned())
                 .role(Role::Form)
                 .aria_label(title.clone())
                 .w(px(340.0))
                 .flex()
                 .flex_col()
-                .gap(Theme::space(4))
+                .gap(Theme::space(if low { 2 } else { 4 }))
                 .child(match code {
                     true => self.render_code_title(cx),
                     false => self.render_place_title(title, cx),
@@ -700,8 +827,10 @@ impl Render for SignIn {
                 })
                 .when(register, |d| d.children(self.render_joining(window, cx)))
                 .when(!code && !register, |d| {
-                    d.child(form::field("Server", &self.server, &t, window, cx))
-                        .child(form::field("Username", &self.username, &t, window, cx))
+                    d.child(self.render_server_field(window, cx))
+                })
+                .when(password_form, |d| {
+                    d.child(form::field("Username", &self.username, &t, window, cx))
                 })
                 .when(recover, |d| {
                     d.child(form::field(
@@ -712,7 +841,7 @@ impl Render for SignIn {
                         cx,
                     ))
                 })
-                .when(!code && !register, |d| {
+                .when(password_form, |d| {
                     d.child(self.render_password(password_label, window, cx))
                 })
                 .when(recover, |d| {
@@ -723,17 +852,9 @@ impl Render for SignIn {
                     d.child(problem(e, &t).font_weight(FontWeight::MEDIUM))
                 })
                 .children(self.render_passkeys_elsewhere(cx))
-                .child(
-                    button::primary_button("sign-in-button", button, !self.busy, &t)
-                        .on_click(cx.listener(|this, _, window, cx| this.submit(window, cx))),
-                )
-                .when(self.offers_passkeys(cx), |d| {
-                    d.child(
-                        button::secondary_button("sign-in-passkey", passkey_step::TITLE, &t)
-                            .on_click(
-                                cx.listener(|this, _, window, cx| this.start_passkey(window, cx)),
-                            ),
-                    )
+                .child(match passkey_first {
+                    true => self.render_passkey_first(cx),
+                    false => self.render_buttons(button, cx),
                 })
                 .when(!code, |d| {
                     let press = cx.listener(|this, _, window, cx| this.switch_mode(window, cx));
@@ -753,7 +874,7 @@ impl Render for SignIn {
                             .child(switch),
                     )
                 })
-                .when(self.mode == Mode::SignIn || code, |d| {
+                .when((self.mode == Mode::SignIn && password_form) || code, |d| {
                     let forgot = match code {
                         true => "Lost your phone? Use a recovery code",
                         false => "Forgot password? Use a recovery code",
@@ -776,7 +897,8 @@ impl Render for SignIn {
                             .child(forgot),
                     )
                 }),
-        )
+        );
+        screen.children(self.render_forgetting())
     }
 }
 

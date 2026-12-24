@@ -8,7 +8,7 @@ use jiff::tz::TimeZone;
 use time::OffsetDateTime;
 use yapp_client_core::cache::MessageView;
 use yapp_client_core::{InboxAbout, InboxPlace, InboxPlaceKind, InboxRow};
-use yapp_protocol::http::{MessageDto, UserDto};
+use yapp_protocol::http::{AttachmentDto, MessageDto, UserDto};
 use yapp_protocol::inbox::{InboxItemDto, InboxKind};
 
 use crate::blocking::shown_name;
@@ -122,7 +122,7 @@ fn about(about: &InboxAbout) -> (Face, String, String) {
             };
             (
                 Face::Icon(Icon::Calendar),
-                event_words::coming_up(&event.name),
+                event_words::coming_up(&event.name, event_words::has_started(event, now)),
                 text,
             )
         }
@@ -219,19 +219,19 @@ fn only_in_thread(m: &MessageDto) -> bool {
 }
 
 fn words_of(m: &MessageDto) -> String {
-    first_words(&m.body, m.attachments.len(), m.gif.is_some())
+    first_words(&m.body, &m.attachments, m.gif.is_some())
 }
 
 fn held_words(m: &MessageView) -> String {
     match m.deleted {
         true => DELETED.into(),
-        false => first_words(&m.body, m.attachments.len(), m.gif.is_some()),
+        false => first_words(&m.body, &m.attachments, m.gif.is_some()),
     }
 }
 
-fn first_words(body: &str, files: usize, gif: bool) -> String {
+fn first_words(body: &str, files: &[AttachmentDto], gif: bool) -> String {
     match (body.trim().is_empty(), files, gif) {
-        (true, 0, false) => WORDLESS.into(),
+        (true, [], false) => WORDLESS.into(),
         _ => preview(body, files, gif),
     }
 }

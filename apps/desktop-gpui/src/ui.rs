@@ -43,6 +43,7 @@ pub(crate) mod in_view;
 pub mod keycap;
 pub(crate) mod keys_to;
 pub mod load_failed;
+pub mod look;
 pub mod menu;
 pub mod pill;
 pub mod problem;

@@ -17,6 +17,14 @@ const GAP: Pixels = px(1.0);
 /// Between a row and the line beside it.
 const BESIDE_LINE: Pixels = px(4.0);
 
+/// Along a row: the icon's place, the ends' marks, and the space between any two.
+pub(super) const GLYPH: Pixels = px(16.0);
+pub(super) const CHECK: Pixels = px(14.0);
+pub(super) const CHEVRON: Pixels = px(12.0);
+pub(super) const BETWEEN: Pixels = px(8.0);
+/// Left and right of what's in a row together: its padding, its room's and the menu's border.
+pub(super) const AROUND: Pixels = px(26.0);
+
 /// The room entry `i` takes, with the line above it if there is one.
 pub(super) fn room<A>(entries: &[Entry<A>], i: usize, line: Hsla) -> Div {
     let is_line = |i: Option<usize>| {
@@ -107,7 +115,7 @@ pub(super) fn item<A>(
         .relative()
         .flex()
         .items_center()
-        .gap(Theme::space(2))
+        .gap(BETWEEN)
         .px(Theme::space(2))
         .py(px(5.0))
         .rounded(px(t.radius.sm))
@@ -117,7 +125,7 @@ pub(super) fn item<A>(
         .when(!enabled, |d| d.opacity(0.5))
         .child(
             div()
-                .w(px(16.0))
+                .w(GLYPH)
                 .flex_none()
                 .flex()
                 .justify_center()
@@ -152,8 +160,10 @@ pub(super) fn item<A>(
             }),
         )
         .when(item.checked == Some(true), |d| {
-            d.child(icon(Icon::Check, 14.0, c.accent))
+            d.child(icon(Icon::Check, CHECK.into(), c.accent))
         })
-        .when(submenu, |d| d.child(icon(Icon::Disclose, 12.0, c.muted)));
+        .when(submenu, |d| {
+            d.child(icon(Icon::Disclose, CHEVRON.into(), c.muted))
+        });
     (area, row)
 }

@@ -1,4 +1,4 @@
-//! The server's version as `ready` gave it, for Settings → About. The server isn't
+//! The server's version as `ready` gave it, for Settings › About and updates. The server isn't
 //! trusted to send something sensible, so only a short line of plain characters is kept.
 
 /// The longest version kept; longer ones are dropped, not cut.

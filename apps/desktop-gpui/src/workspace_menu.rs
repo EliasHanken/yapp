@@ -87,7 +87,8 @@ struct Facts {
     welcome: bool,
     /// The server lets a workspace choose how it looks.
     looks: bool,
-    /// You may arrange its channels in sections, on a server that has them.
+    /// It's the open one, and you may arrange its channels in sections, on a server that
+    /// has them.
     sections: bool,
     /// Quiet is on.
     quiet: bool,
@@ -244,7 +245,7 @@ impl Shell {
         if self.workspace_menu.target() != Some(&here) {
             return None;
         }
-        // An icon is narrower than the menu, which would start outside the window.
+        // An icon is narrower than the menu, with nothing to its left.
         let edge = match from {
             Hangs::Name => Edge::Right,
             Hangs::Rail => Edge::Left,
