@@ -3,6 +3,7 @@
 //! knows is gone when it stops.
 
 use std::sync::Arc;
+use std::time::Duration;
 
 use anyhow::{Context as _, Result};
 use time::OffsetDateTime;
@@ -13,8 +14,9 @@ use yapp_bot::{Bot, Interaction};
 use yapp_domain::UserId;
 use yapp_protocol::apps::{BotTokenResponse, ListInstallationsResponse};
 use yapp_protocol::interactions::{BotAnswerRequest, InteractionAction};
+use yapp_protocol::widgets::WidgetNode;
 
-use super::{GAME_ID, Thursday, people, set_page, sign_in};
+use super::{GAME_ID, Ladder, Thursday, people, set_page, sign_in};
 use crate::api::{Api, Session};
 
 /// Answer presses in the workspace called `place`, whose owner is `owner`, until stopped.
@@ -39,22 +41,44 @@ async fn bot(server: &str, owner: &str, place: &str) -> Result<Bot> {
     let session = api.as_bot(game.bot.id, made.token);
     let people = people(&owner, &place).await?;
     let thursday = Thursday::new(&people, OffsetDateTime::now_utc());
-    let thursday = Arc::new(Mutex::new(thursday));
-    let changes = |change: fn(&mut Thursday, UserId, &str)| {
-        let (session, thursday) = (session.clone(), thursday.clone());
-        move |press: Interaction| changed(session.clone(), thursday.clone(), press, change)
+    let thursday = Shown {
+        bot: session.clone(),
+        panel: "thursday",
+        page: Thursday::page,
+        what: Arc::new(Mutex::new(thursday)),
     };
+    let ladder = Shown {
+        bot: session,
+        panel: "ladder",
+        page: Ladder::page,
+        what: Arc::new(Mutex::new(Ladder::new(&people))),
+    };
+    let of_thursday = |change: fn(&mut Thursday, UserId, &str)| {
+        let shown = thursday.clone();
+        move |press: Interaction| changed(shown.clone(), press, change)
+    };
+    let of_ladder = |change: fn(&mut Ladder, UserId, &str)| {
+        let shown = ladder.clone();
+        move |press: Interaction| changed(shown.clone(), press, change)
+    };
+    let playing = ladder.clone();
     Ok(Bot::new(client)
         .button("rules", |press| {
             press.reply_private("First to 11, and two ahead. Whoever loses makes the tea.")
         })
         .button("again", play_again)
-        .button("in", changes(|thursday, who, _| thursday.comes(who, true)))
+        .button(
+            "in",
+            of_thursday(|thursday, who, _| thursday.comes(who, true)),
+        )
         .button(
             "out",
-            changes(|thursday, who, _| thursday.comes(who, false)),
+            of_thursday(|thursday, who, _| thursday.comes(who, false)),
         )
-        .button("bring", changes(Thursday::brings)))
+        .button("bring", of_thursday(Thursday::brings))
+        .button("mix", of_ladder(|ladder, _, _| ladder.mix()))
+        .button("up", of_ladder(|ladder, _, row| ladder.up(row)))
+        .button("play", move |press| play(playing.clone(), press)))
 }
 
 async fn play_again(press: Interaction) -> yapp_bot::Result<()> {
@@ -68,27 +92,65 @@ async fn play_again(press: Interaction) -> yapp_bot::Result<()> {
     press.client().answer(id, until, &answer).await.map(drop)
 }
 
-/// Thursday changes by `press`, and so does its page.
-async fn changed(
+/// What one panel shows, which presses change.
+struct Shown<T> {
     bot: Session,
-    thursday: Arc<Mutex<Thursday>>,
+    panel: &'static str,
+    page: fn(&T) -> Vec<WidgetNode>,
+    what: Arc<Mutex<T>>,
+}
+
+impl<T> Clone for Shown<T> {
+    fn clone(&self) -> Self {
+        Shown {
+            bot: self.bot.clone(),
+            panel: self.panel,
+            page: self.page,
+            what: self.what.clone(),
+        }
+    }
+}
+
+impl<T> Shown<T> {
+    async fn change(&self, channel: &str, change: impl FnOnce(&mut T)) {
+        let page = {
+            let mut what = self.what.lock().await;
+            change(&mut what);
+            (self.page)(&what)
+        };
+        if let Err(e) = set_page(&self.bot, channel, self.panel, page).await {
+            eprintln!("the page didn't change: {e:#}");
+        }
+    }
+}
+
+/// `press` changes what's shown, by who pressed and on which row.
+async fn changed<T>(
+    shown: Shown<T>,
     press: Interaction,
-    change: fn(&mut Thursday, UserId, &str),
+    change: fn(&mut T, UserId, &str),
 ) -> yapp_bot::Result<()> {
     let row = match &press.data().action {
         InteractionAction::WidgetButton { row: Some(row), .. } => row.clone(),
         _ => String::new(),
     };
-    let page = {
-        let mut thursday = thursday.lock().await;
-        change(&mut thursday, press.user().id, &row);
-        thursday.page()
-    };
     let channel = press.channel_id().to_string();
+    let who = press.user().id;
     // Answered first: a page may have to wait for the one before it.
     press.ack().await?;
-    if let Err(e) = set_page(&bot, &channel, "thursday", page).await {
-        eprintln!("the page didn't change: {e:#}");
-    }
+    shown.change(&channel, |what| change(what, who, &row)).await;
+    Ok(())
+}
+
+/// The ladder moves by itself for a minute.
+async fn play(ladder: Shown<Ladder>, press: Interaction) -> yapp_bot::Result<()> {
+    let channel = press.channel_id().to_string();
+    press.ack().await?;
+    tokio::spawn(async move {
+        for _ in 0..15 {
+            ladder.change(&channel, Ladder::mix).await;
+            tokio::time::sleep(Duration::from_secs(4)).await;
+        }
+    });
     Ok(())
 }

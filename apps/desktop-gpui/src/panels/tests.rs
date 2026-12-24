@@ -2,6 +2,8 @@
 //! what the server tells of, the keys, and what a screen reader hears. The pages and frames
 //! are made up here; nothing connects.
 
+mod rows;
+
 use gpui::{Focusable as _, TestAppContext, px, size};
 use time::OffsetDateTime;
 use yapp_client_core::ClientEvent;
@@ -16,6 +18,7 @@ use yapp_protocol::panels::{
 use yapp_protocol::widgets::WidgetNode;
 
 use crate::a11y_tree;
+use crate::app_widgets::BotPress;
 use crate::search::Target;
 use crate::shell_fixture::{Opened, message, open, person, seq, workspace};
 use crate::theme::Theme;
@@ -635,6 +638,14 @@ fn a_rows_button_is_its_own_and_says_when_its_on_for_you(cx: &mut TestAppContext
     assert_eq!(mine, [Some("True"), None]);
 }
 
+fn press(at: WidgetButton) -> BotPress {
+    BotPress {
+        at,
+        bot: "Game night".into(),
+        said: "Press a".into(),
+    }
+}
+
 /// "Press a" on the open panel is pressed, and maybe answered with words only for you.
 fn pressed(o: &mut Opened<'_>, answer: Option<&str>) -> ChannelId {
     let answer = answer.map(str::to_owned);
@@ -721,7 +732,7 @@ fn the_page_follows_your_own_press_at_once(cx: &mut TestAppContext) {
             custom_id: "a".into(),
             row: None,
         };
-        s.press_bot_button(button, "Game night".into(), "Press a".into(), cx);
+        s.press_bot_button(press(button), cx);
         let before = s.panels.asked;
         let changed = ClientEvent::PanelChanged {
             channel_id,
@@ -983,7 +994,7 @@ fn a_told_list_is_asked_for_after_a_moment_unless_you_did_it(cx: &mut TestAppCon
             custom_id: "a".into(),
             row: None,
         };
-        s.press_bot_button(button, "Game night".into(), "Press a".into(), cx);
+        s.press_bot_button(press(button), cx);
     });
     assert_eq!(told(&mut o), 1, "at once after your own press");
 }
@@ -997,15 +1008,19 @@ fn drawing_the_fullest_pages_is_measured(cx: &mut TestAppContext) {
     let (mut o, _) = games(cx, &["Scores"]);
     resize(&mut o, WIDE);
     let words = "Ada leads the evening by three. ";
-    // A page holds 24 KB in 150 blocks: words in each, or as many short rows as fit.
+    // A page holds 24 KB in 150 blocks, and a row counts as one.
     let blocks = (0..150).map(|n| match n % 10 {
         0 => button(&n.to_string()),
         _ => text(&words.repeat(5)),
     });
     let rows = |lists: usize| {
         let row = |n: usize| PanelRow {
+            lead: Some(n.to_string()),
             title: Some("Ada".into()),
+            note: Some("in three games".into()),
             value: Some("14".into()),
+            bar: Some(50),
+            button: Some(RowButton::new("cheer", "Cheer")),
             ..PanelRow::new(n.to_string())
         };
         let list = |list: usize| WidgetNode::Rows {
@@ -1017,7 +1032,7 @@ fn drawing_the_fullest_pages_is_measured(cx: &mut TestAppContext) {
         ("nothing", vec![text("Hello")]),
         ("150 blocks", blocks.collect()),
         ("50 rows", rows(1)),
-        ("450 rows", rows(9)),
+        ("150 rows", rows(3)),
     ];
     open_nth(&mut o, 0);
     for (rev, (name, content)) in (2u64..).zip(pages) {

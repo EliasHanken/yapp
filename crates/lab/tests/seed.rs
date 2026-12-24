@@ -231,7 +231,12 @@ async fn the_sandbox_gets_panels_to_look_at(pool: PgPool) {
     let good = channel(panels::GOOD);
     is(
         shown(&good).await,
-        &[("Scores", "5"), ("Thursday", "6"), ("Machines", "5")],
+        &[
+            ("Scores", "5"),
+            ("Thursday", "6"),
+            ("Machines", "5"),
+            ("Ladder", "4"),
+        ],
     );
     is(
         shown(&channel(panels::STATES)).await,
@@ -296,5 +301,8 @@ async fn the_sandbox_gets_panels_to_look_at(pool: PgPool) {
 
     let gone = panels::take_out(&address, "alice", "Dev Collective", "Thursday");
     gone.await.unwrap();
-    is(shown(&good).await, &[("Scores", "5"), ("Machines", "5")]);
+    is(
+        shown(&good).await,
+        &[("Scores", "5"), ("Machines", "5"), ("Ladder", "4")],
+    );
 }

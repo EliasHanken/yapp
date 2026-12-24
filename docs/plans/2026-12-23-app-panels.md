@@ -102,7 +102,8 @@ know would fail the whole page (`kinds.rs` reads a known block strictly). So `Ro
 The app lines up the columns, marks the reader's own row, and moves a row that changed place, unless motion is
 reduced. It never sorts or counts. A person the reader can't see is "Someone else", with no picture, by the rule `people`
 follows today (`cards::Reader`). **The mark for "you" has to look like something words can't imitate:** a bot can write
-"You" in `lead` or `title`, so the word alone says nothing.
+"You" in `lead` or `title`, so the word alone says nothing. It's a tinted ground across the row with a bar in the page's
+margin, where no block reaches, and "You" in a filled shape.
 
 **Limits for a page:** 24 KB of content, counted as we store it, without the maker's spaces (a request may be 32 KB,
 `MAX_REQUEST_BYTES`), 150 blocks (a row counts as one), 12,000 characters, 15 buttons besides one in each row, 200 people,
@@ -321,7 +322,7 @@ for it.
 |---|---|---|
 | Tabs | One Tab stop, ← → Home End (`ui/tabs.rs`). **Ctrl+Page Down** and **Ctrl+Page Up** go to the next and last tab from the message box, on Windows and Linux (Ctrl+Tab is taken: the last place you were). On a Mac, and everywhere: ⌘K finds the open channel's panels by name (only those, since we load no others). They go in `keys/table.rs` | "Scores, tab, 2 of 3". Chat adds "3 unread" |
 | Page | Tab from the tabs. Arrows, Page Up and Down, Home and End scroll (`ui/scroll_keys.rs`). Esc goes to Chat, with focus in the message box. A part of its own for F6, once F6 is built ([keyboard plan](2026-12-23-keyboard-and-accessibility.md)) | A region: "Scores, from Game night, a bot" |
-| Rows | **One Tab stop for the list,** ↑ ↓ to move, → to a row's button, ← back. 50 buttons aren't 50 stops | A list. "1, Ada, you, 14, 4 wins, 100 percent". The tone as a word: "Warning: 3.6 of 4 GB" |
+| Rows | **One Tab stop for the list,** ↑ ↓ Home End and the page keys to move, → or Enter to a row's button, ← back. Enter then presses it. 50 buttons aren't 50 stops | A list. "1, Ada, you, 14, 4 wins, 100 percent". The tone as a word: "Warning: 3.6 of 4 GB" |
 | Buttons | Tab, then Enter or Space | Label, then "waiting for Team sheet", then the answer |
 | Link | Tab, Enter | "Map, link to example.com" |
 | Progress, time, people | Not a stop | As today on cards (`spoken` in `client-core/src/cards.rs`) |
@@ -329,7 +330,9 @@ for it.
 
 - **A new page is never read aloud** by itself, or a live page would talk all day. A private answer is, politely.
 - **Focus holds on to the row's `id`** when a new page comes, not to its place. If the row is gone, the nearest one gets
-  it. The scroll place stays too. A button waiting for an answer stays the same button.
+  it: the row, not its button, so Enter can't press what nobody chose. The scroll place stays too. A button waiting for an answer stays the same button.
+- **A press is for the row it began on.** A row may move away between down and up: held still, the pointer has pressed
+  that row, wherever it is by then.
 - A row must have a name, so the checker refuses one with neither `title` nor `person`.
 
 ## 7. Make your own, with your own AI (step 2)

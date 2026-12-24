@@ -5,19 +5,25 @@
 
 mod drawing;
 mod presses;
+mod rows;
 #[cfg(test)]
 mod tests;
 
+use std::cell::Cell;
 use std::collections::HashMap;
+use std::rc::Rc;
 use std::time::Duration;
 
-use gpui::{Context, FocusHandle, ScrollHandle, Task, Window, actions};
+use gpui::{Context, FocusHandle, Pixels, Point, ScrollHandle, Task, Window, actions};
 use yapp_client_core::panels::{PanelKey, PanelShows, a_moment};
 use yapp_client_core::{ClientError, ConnectionState};
 use yapp_domain::{ChannelId, ChannelMedium, UserId};
 use yapp_protocol::panels::{PanelAnswer, PanelDto, PanelGone, PanelState, PanelWent};
 
 use self::presses::{Going, Press};
+pub(crate) use self::rows::BUTTON_CONTEXT;
+use self::rows::RowList;
+use crate::app_widgets::BotPress;
 use crate::composer::ComposeTarget;
 use crate::errors;
 use crate::search::PanelEntry;
@@ -52,6 +58,10 @@ pub(crate) struct Panels {
     tabs: Tabs,
     /// The row of tabs, in a window too narrow for it.
     tabs_scroll: ScrollHandle,
+    /// The open tab, and how much room there was when it was last scrolled into sight.
+    tab_in_sight: Cell<Option<(usize, Pixels)>>,
+    /// How wide the row of tabs was drawn: as wide as the channel.
+    room: Rc<Cell<Pixels>>,
     page: FocusHandle,
     menu: ContextMenu<PanelKey>,
 }
@@ -60,6 +70,8 @@ struct OpenPanel {
     key: PanelKey,
     scroll: ScrollHandle,
     kept_in_view: KeptInView,
+    /// Its lists of rows, first to last.
+    rows: Vec<RowList>,
     /// Its page is asked for, the `n`th time one is.
     asking: Option<u64>,
     /// Something happened since: ask once more after the answer.
@@ -74,6 +86,8 @@ struct OpenPanel {
     _clock: Task<()>,
     /// It was told that the page changed, and waits a moment before asking.
     told: Option<Task<()>>,
+    /// The mouse is down on a button of it, since it was here.
+    pressing: Option<(BotPress, Point<Pixels>)>,
     pressed: Option<Press>,
     going: Option<Going>,
 }
@@ -90,6 +104,8 @@ impl Panels {
             asked: 0,
             tabs: Tabs::new(cx),
             tabs_scroll: ScrollHandle::new(),
+            tab_in_sight: Cell::default(),
+            room: Rc::default(),
             page: cx.focus_handle(),
             menu: ContextMenu::new(cx),
         }
@@ -353,6 +369,7 @@ impl Shell {
             key,
             scroll: ScrollHandle::new(),
             kept_in_view: KeptInView::default(),
+            rows: Vec::new(),
             asking: None,
             again: false,
             slow: false,
@@ -360,11 +377,11 @@ impl Shell {
             in_sight: self.window_active,
             _clock: clock,
             told: None,
+            pressing: None,
             pressed: None,
             going: None,
         });
         self.ask_for_page(false, cx);
-        self.panels.tabs_scroll.scroll_to_item(self.tab_at());
         cx.notify();
     }
 
@@ -376,7 +393,6 @@ impl Shell {
         if !was_open {
             return;
         }
-        self.panels.tabs_scroll.scroll_to_item(0);
         if let Some(channel) = self.channel
             && self.unread_of(channel) > 0
         {

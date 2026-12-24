@@ -22,6 +22,8 @@ scripts/sandbox.sh down          # stop the sandbox's apps and server
 scripts/sandbox.sh reset         # stop, and delete its database and data
 ```
 
+- `panels`: Scores, Thursday and Machines are what a page may look like; Ladder is fifty rows with
+  long names that change places (Mix them, Up one, and Play for a minute by itself).
 - It's isolated: database `yapp_sandbox`, port 7292, data in `target/sandbox/`, sessions in
   a file instead of the keychain. Your server on 7171 and your own account aren't touched.
 - The demo accounts are alice (instance admin), bob and carol, in the Dev Collective
