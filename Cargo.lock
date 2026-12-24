@@ -11484,6 +11484,7 @@ version = "0.0.5"
 dependencies = [
  "cpal",
  "dirs 7.0.0",
+ "embed-resource",
  "gpui",
  "gpui_platform",
  "harfrust 0.12.0",

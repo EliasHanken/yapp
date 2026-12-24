@@ -1,0 +1,15 @@
+# The app's icon
+
+A pixel speech bubble with a Y in it, orange `#FF5A1F` on near-black `#111113`. YAPP is a
+working codename, and so this is a working logo.
+
+| File | For |
+|---|---|
+| `yapp.svg` | The icon, 40 px and up; the Linux AppImage's icon |
+| `yapp-small.svg` | 16 and 32 px, drawn on a 16 px grid so every edge is sharp |
+| `yapp-20.svg`, `yapp-24.svg` | 20 and 24 px, the same on their own grids |
+| `yapp.ico` | Windows: those drawings at 16, 20, 24, 32, 40, 48, 64 and 256 px |
+| `yapp.rc` | Puts `yapp.ico` into the Windows program (`build.rs`) |
+
+After changing a drawing, make `yapp.ico` again from PNGs of each size. The sizes up to 64
+are plain bitmaps and only 256 is a PNG, as Windows' own icons are.

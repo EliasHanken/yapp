@@ -1,0 +1,3 @@
+// The app's icon on Windows, built into the program by build.rs. It must be number 1:
+// GPUI gives its windows the icon with that number, and the taskbar shows it.
+1 ICON "yapp.ico"

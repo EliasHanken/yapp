@@ -271,8 +271,7 @@ jobs:
           install -D -m 0755 target/dist/yapp-gpui "$appdir/usr/bin/yapp"
           install -m 0755 target/dist/yapp-term "$appdir/usr/bin/yapp-term"
           install -m 0644 packaging/linux/yapp.desktop "$appdir/yapp.desktop"
-          # A placeholder until the app has its own icon (Lucide, ISC: assets/icons/LICENSE).
-          install -m 0644 apps/desktop-gpui/assets/icons/messages-square.svg "$appdir/yapp.svg"
+          install -m 0644 apps/desktop-gpui/assets/app-icon/yapp.svg "$appdir/yapp.svg"
           install -m 0755 packaging/linux/AppRun "$appdir/AppRun"
           asset="YAPP-$VERSION-linux-x86_64.AppImage"
           # The runner has no FUSE: the tool unpacks itself and runs (to verify).
