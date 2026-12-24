@@ -1,14 +1,19 @@
 //! A soundboard's sounds (docs/plans/2026-12-22-soundboard.md): each made equally loud, a
 //! little under the voices ([`EvenSound`]), and played in a call ([`CallSounds`]) or on
-//! speakers an app opened itself ([`Sounding`]).
+//! speakers an app opened itself ([`Sounding`]). One is made out of a file someone has
+//! ([`Original`]).
 //!
 //! In a call a sound goes into the mix with the voices (third_party/README.md,
 //! `PlayoutSourceSlot`): it plays on the call's speakers, echo cancellation takes it out of
 //! your microphone, and what you send never has it otherwise.
 
 mod even;
+mod original;
+#[cfg(test)]
+mod original_tests;
 #[cfg(test)]
 mod tests;
+mod wav;
 
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
@@ -19,6 +24,7 @@ use livekit::webrtc::peer_connection_factory::native::PeerConnectionFactoryExt a
 use yapp_client_core::call::{CallError, SoundRoute, SoundToPlay, StopSound};
 
 pub use even::EvenSound;
+pub use original::{NoSound, Original};
 
 /// What ends early fades out this fast, or it would click.
 const FADE_MS: f32 = 5.0;
