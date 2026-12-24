@@ -10,7 +10,7 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use gpui::{
-    AnyElement, Context, Div, FontWeight, Hsla, ImageSource, IntoElement, ObjectFit,
+    AnyElement, Context, Div, FontWeight, Hsla, ImageSource, Img, IntoElement, ObjectFit,
     ParentElement as _, RenderImage, Styled as _, StyledImage as _, div, hsla, img, px, white,
 };
 use tokio::sync::Semaphore;
@@ -392,6 +392,15 @@ pub async fn still(file: Vec<u8>, side: u32) -> Result<RenderImage, String> {
     made.map_err(|e: rendition::RenditionError| e.to_string())
 }
 
+/// `picture` filling an avatar `size` across. Its corners are its own: GPUI clips to
+/// straight ones only.
+fn face(picture: Arc<RenderImage>, size: f32) -> Img {
+    img(ImageSource::Render(picture))
+        .size_full()
+        .rounded(px(corner(size)))
+        .object_fit(ObjectFit::Cover)
+}
+
 /// `user`'s picture (`picture`, if made, for this `size`) at `size`, or their initials
 /// on the colour from their id.
 pub fn avatar(user: &UserDto, picture: Option<Arc<RenderImage>>, size: f32) -> AnyElement {
@@ -411,13 +420,7 @@ pub fn avatar_in(
         .rounded(px(corner(size)))
         .overflow_hidden();
     if let Some(picture) = picture {
-        return frame
-            .child(
-                img(ImageSource::Render(picture))
-                    .size_full()
-                    .object_fit(ObjectFit::Cover),
-            )
-            .into_any_element();
+        return frame.child(face(picture, size)).into_any_element();
     }
     let name = if user.display_name.is_empty() {
         &user.username
@@ -547,6 +550,22 @@ mod tests {
             let ring = Ring::for_size(size);
             assert!(ring.reach() <= 6.0, "{size}: {ring:?}");
             assert!(ring.width >= 2.0, "{size}: a ring you can see");
+        }
+    }
+
+    #[test]
+    fn a_picture_has_the_avatars_round_corners_itself() {
+        for size in [20.0, 32.0, 72.0] {
+            let picture = Arc::new(render_image(vec![image::Frame::new(
+                image::RgbaImage::new(1, 1),
+            )]));
+            let mut face = face(picture, size);
+            let corners = &face.style().corner_radii;
+            let round = Some(px(corner(size)).into());
+            assert_eq!(corners.top_left, round, "{size}");
+            assert_eq!(corners.top_right, round, "{size}");
+            assert_eq!(corners.bottom_left, round, "{size}");
+            assert_eq!(corners.bottom_right, round, "{size}");
         }
     }
 
