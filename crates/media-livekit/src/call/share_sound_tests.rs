@@ -802,6 +802,62 @@ async fn your_shares_sound_comes_back_after_a_reconnect_and_a_mute() {
     heard.ends().await;
 }
 
+/// Your no counts after the moderator's too.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_sound_turned_off_while_muted_stays_off_once_you_may_speak_again() {
+    let Some(heard) = Heard::in_a_call(true, false).await else {
+        return;
+    };
+    let (bo, mut said) = shares_a_drawn_screen(&heard, &SHARING).await;
+    said_of_sound(&mut said, ShareSoundState::On).await;
+    heard.lets_send(&bo, &MUTED).await;
+    said_of_sound(&mut said, ShareSoundState::NotAllowed).await;
+    bo.share_sound(false);
+    said_of_sound(&mut said, ShareSoundState::Off).await;
+    heard.lets_send(&bo, &SHARING).await;
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    assert!(!sent_from(&bo, TrackSource::ScreenshareAudio));
+    assert!(sent_from(&bo, TrackSource::Screenshare), "the picture");
+    // And it can still be turned on.
+    bo.share_sound(true);
+    said_of_sound(&mut said, ShareSoundState::On).await;
+    Box::new(bo).hang_up().await;
+    heard.ends().await;
+}
+
+/// The SDK couldn't publish the picture anew: whether or not the sound came back by itself,
+/// it isn't sent on while the share is taken down.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_reconnect_that_loses_the_picture_ends_the_sound_with_it() {
+    use TrackSource::{Screenshare, ScreenshareAudio};
+    for lost in [&[Screenshare][..], &[Screenshare, ScreenshareAudio]] {
+        let Some(heard) = Heard::in_a_call(true, false).await else {
+            return;
+        };
+        let (bo, mut said) = shares_a_drawn_screen(&heard, &SHARING).await;
+        said_of_sound(&mut said, ShareSoundState::On).await;
+        // As if it couldn't: out of the room behind the call's back.
+        let me = bo.room.local_participant();
+        for (sid, publication) in me.track_publications() {
+            if lost.contains(&publication.source()) {
+                me.unpublish_track(&sid).await.unwrap();
+            }
+        }
+        let how = SimulateScenario::FullReconnect;
+        bo.room.simulate_scenario(how).await.unwrap();
+        let ended = async { while !matches!(said.recv().await, Some(CallEvent::ShareEnded(_))) {} };
+        tokio::time::timeout(T, ended).await.expect("said");
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        assert!(!sent_from(&bo, ScreenshareAudio), "without {lost:?}");
+        while let Ok(event) = said.try_recv() {
+            let on = matches!(event, CallEvent::ShareSound(ShareSoundState::On));
+            assert!(!on, "without {lost:?}");
+        }
+        Box::new(bo).hang_up().await;
+        heard.ends().await;
+    }
+}
+
 /// Someone who opened the share hears it only while its sharer has the sound on, and sees it
 /// all along.
 #[tokio::test(flavor = "multi_thread")]
