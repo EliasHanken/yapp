@@ -158,7 +158,8 @@ impl Shell {
         let (scroll, failed) = (open.scroll.clone(), open.failed.clone());
         let kept_in_view = open.kept_in_view.clone();
         let shown = self.shown(&panel, online)?;
-        // What's over a page: why it may not be as things are.
+        // Why a page may not be as things are. Ours, so it's over the page and not in it,
+        // where a bot could write the same.
         let page = match &shown {
             Shown::Page(page) => Some(page),
             _ => None,
@@ -179,7 +180,11 @@ impl Shell {
         };
         let over = words.map(|(glyph, line, retry)| {
             div()
+                .flex_none()
+                .px(Theme::space(4))
+                .pt(Theme::space(2))
                 .id("panel-note")
+                .debug_selector(|| "panel-note".into())
                 .role(Role::Status)
                 .aria_label(line.clone())
                 .flex()
@@ -227,6 +232,9 @@ impl Shell {
                 .flex()
                 .flex_col()
                 .child(line)
+                .children(over)
+                // What's under this line is the bot's.
+                .child(div().flex_none().h(px(1.0)).mt(Theme::space(2)).bg(c.line))
                 .children(answers)
                 .child(
                     scrolls(keeps_focus(page_area.id("panel-page")), &scroll)
@@ -256,7 +264,6 @@ impl Shell {
                                 .flex()
                                 .flex_col()
                                 .gap(Theme::space(4))
-                                .children(over)
                                 .child(body),
                         ),
                 )

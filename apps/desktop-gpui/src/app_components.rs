@@ -366,7 +366,8 @@ impl Shell {
         self.render_answers(AnswersAt::Composer, cx)
     }
 
-    /// The answers only you see to the buttons of `panel`, on it.
+    /// The newest answer only you see to the buttons of the open `panel`, on it, or to
+    /// what else would show above the message box, which is under it.
     pub(crate) fn render_answers_on(
         &self,
         panel: &PanelKey,
@@ -387,16 +388,25 @@ impl Shell {
 
     /// The answer cards that belong `at` a place.
     fn render_answers(&self, at: AnswersAt<'_>, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let cards: Vec<_> = self
+        let mut cards: Vec<_> = self
             .client
             .answer_cards(self.channel?, self.answer_cards_held)
             .into_iter()
             .filter(|card| match at {
                 AnswersAt::Message(message) => card.under == Some(message),
                 AnswersAt::Composer => card.under.is_none(),
-                AnswersAt::Panel(panel) => card.place.as_ref() == Some(panel),
+                AnswersAt::Panel(panel) => {
+                    let on_another =
+                        |place: &PanelKey| place != panel && self.panel_here(place).is_some();
+                    card.under.is_none() && !card.place.as_ref().is_some_and(on_another)
+                }
             })
             .collect();
+        if let AnswersAt::Panel(_) = at {
+            // More would leave the page no room in a low window. The one before shows once
+            // this one goes.
+            cards.drain(..cards.len().saturating_sub(1));
+        }
         if cards.is_empty() {
             return None;
         }

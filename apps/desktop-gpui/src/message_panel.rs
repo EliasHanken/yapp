@@ -354,6 +354,8 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // A panel may be over the messages.
+        self.leave_panel(cx);
         self.catching_up.opened_for_one();
         match target {
             Target::Local(local_id) => self.reveal_row(local_id),

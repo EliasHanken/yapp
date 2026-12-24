@@ -111,6 +111,7 @@ impl Shell {
                     .find(|c| c.bot.id == bot && c.name == name)
                     .cloned();
                 if let Some(command) = command {
+                    self.leave_panel(cx);
                     // As if picked from the composer's list: the draft's chip.
                     let chosen = Chosen::App(command);
                     self.use_command(ComposeTarget::Channel, chosen, window, cx);

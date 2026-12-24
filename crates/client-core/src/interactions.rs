@@ -440,6 +440,16 @@ impl ClientHandle {
         }
     }
 
+    /// As if a bot had answered only you just now, not to a press: to a command, say.
+    #[cfg(feature = "testing")]
+    pub fn pretend_answered(&self, message: MessageDto) {
+        let answer = EphemeralMessage {
+            interaction_id: InteractionId::new(),
+            message,
+        };
+        self.shared.interactions.ephemeral(answer, Instant::now());
+    }
+
     /// How the latest interaction started at `target` is going, while it's shown: ask
     /// again after [`ClientEvent::InteractionsChanged`], after [`WAIT_FOR_ANSWER`] (it
     /// may have failed) and after [`FAILED_SHOWN`] more (it's gone).

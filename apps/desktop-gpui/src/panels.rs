@@ -37,6 +37,12 @@ const SOON: Duration = Duration::from_millis(300);
 pub(crate) struct Panels {
     /// The panels in each channel opened, as last fetched.
     lists: HashMap<ChannelId, Vec<PanelDto>>,
+    /// Counts the times a list was asked for, and which of those each is from: an older
+    /// answer doesn't win.
+    lists_asked: u64,
+    listed: HashMap<ChannelId, u64>,
+    /// The open channel's list changed: it's asked for in a moment.
+    list_told: Option<Task<()>>,
     /// What those looked at in the open channel showed last.
     held: HashMap<PanelKey, PanelShows>,
     /// The open channel's panel that's in its chat's place.
@@ -76,6 +82,9 @@ impl Panels {
     pub(crate) fn new(cx: &mut Context<Shell>) -> Self {
         Panels {
             lists: HashMap::new(),
+            lists_asked: 0,
+            listed: HashMap::new(),
+            list_told: None,
             held: HashMap::new(),
             open: None,
             asked: 0,
@@ -89,6 +98,7 @@ impl Panels {
     /// The channel is left: its pages go with it.
     pub(crate) fn leave(&mut self) {
         self.open = None;
+        self.list_told = None;
         self.held.clear();
         self.menu.dismiss();
     }
@@ -140,7 +150,7 @@ impl Shell {
         self.panels_here().iter().map(entry).collect()
     }
 
-    fn panel_here(&self, key: &PanelKey) -> Option<&PanelDto> {
+    pub(crate) fn panel_here(&self, key: &PanelKey) -> Option<&PanelDto> {
         let mut here = self.panels_here().iter();
         here.find(|panel| PanelKey::from(*panel) == *key)
     }
@@ -170,17 +180,34 @@ impl Shell {
             self.panels.lists.remove(&channel);
             return;
         }
+        self.panels.lists_asked += 1;
+        let ask = self.panels.lists_asked;
         let client = self.client.clone();
         let job = self.rt.spawn(async move { client.panels(channel).await });
         cx.spawn(async move |this, cx| {
             let result = job.await;
             let _ = this.update(cx, |this, cx| match result {
-                Ok(Ok(panels)) => this.panels_listed(channel, panels, cx),
+                Ok(Ok(panels)) => this.list_answered(channel, ask, panels, cx),
                 Ok(Err(e)) => log::warn!("loading a channel's panels: {e}"),
                 Err(e) => log::warn!("loading a channel's panels: {e}"),
             });
         })
         .detach();
+    }
+
+    /// The answer to the `ask`th ask for a list, `channel`'s, came.
+    fn list_answered(
+        &mut self,
+        channel: ChannelId,
+        ask: u64,
+        panels: Vec<PanelDto>,
+        cx: &mut Context<Self>,
+    ) {
+        let newest = self.panels.listed.entry(channel).or_default();
+        if ask > *newest {
+            *newest = ask;
+            self.panels_listed(channel, panels, cx);
+        }
     }
 
     /// `channel` has these `panels` now. The open one may have gone, or stopped.
@@ -198,8 +225,10 @@ impl Shell {
                 self.panel_went(why, cx);
             }
         }
-        self.panels.lists.insert(channel, panels);
-        cx.notify();
+        if self.panels.lists.get(&channel) != Some(&panels) {
+            self.panels.lists.insert(channel, panels);
+            cx.notify();
+        }
     }
 
     /// The server says that `channel`'s panels changed, and which of them `went`.
@@ -219,10 +248,27 @@ impl Shell {
                 open.installation == gone.installation_id && open.panel == gone.panel_id
             })
         });
+        let open = self.panels.open.as_ref();
+        let yours = (open.and_then(|open| open.pressed.as_ref())).is_some_and(Press::counts);
         if let Some(gone) = gone {
             self.panel_went(gone.why, cx);
         }
-        self.load_panels(channel, cx);
+        if yours {
+            return self.load_panels(channel, cx);
+        }
+        if self.panels.list_told.is_some() {
+            return;
+        }
+        // Everyone in the channel is told at once.
+        self.panels.list_told = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(a_moment()).await;
+            let _ = this.update(cx, |this, cx| {
+                this.panels.list_told = None;
+                if this.channel == Some(channel) {
+                    this.load_panels(channel, cx);
+                }
+            });
+        }));
     }
 
     /// The open panel isn't there any more: back to the chat, and say why.
@@ -348,9 +394,16 @@ impl Shell {
         cx: &mut Context<Self>,
     ) {
         self.show_panel(key, cx);
-        if self.open_panel().is_some() {
+        self.focus_panel(window, cx);
+    }
+
+    /// Give the open panel's page the keys. Says whether one is open.
+    pub(crate) fn focus_panel(&self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let open = self.open_panel().is_some();
+        if open {
             window.focus(&self.panels.page, cx);
         }
+        open
     }
 
     /// Back to the chat with the caret in its message box.

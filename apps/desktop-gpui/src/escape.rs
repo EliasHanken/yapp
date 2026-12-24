@@ -97,9 +97,18 @@ impl Layer {
 
     /// Whether it's over the page or the messages: going back closes it first.
     pub(crate) fn is_over_the_page(self) -> bool {
+        self.is_above(Layer::Request)
+    }
+
+    /// Whether it's over an open panel.
+    pub(crate) fn is_over_a_panel(self) -> bool {
+        self.is_above(Layer::AppPanel)
+    }
+
+    fn is_above(self, other: Layer) -> bool {
         Layer::TOP_FIRST
             .iter()
-            .take_while(|l| **l != Layer::Request)
+            .take_while(|l| **l != other)
             .any(|l| *l == self)
     }
 

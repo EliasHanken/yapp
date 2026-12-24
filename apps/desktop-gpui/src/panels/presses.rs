@@ -3,12 +3,13 @@
 
 use std::time::{Duration, Instant};
 
-use gpui::{Context, Window};
+use gpui::{App, Context, Window};
 use yapp_client_core::ClientError;
 use yapp_client_core::interactions::{InteractionTarget, WidgetButton};
 use yapp_client_core::panels::PanelKey;
 use yapp_domain::{ChannelId, MessageId};
 
+use crate::escape::{Layer, topmost};
 use crate::shell::Shell;
 
 /// For how long after a press a changed page is taken to be its doing: then it's fetched at
@@ -117,15 +118,22 @@ impl Shell {
         cx.notify();
     }
 
+    /// Whether you're on the open panel, with nothing over it and the keys nowhere else.
+    fn at_the_panel(&self, window: &Window, cx: &App) -> bool {
+        let over = topmost(|layer| self.is_open(layer, cx)).is_some_and(Layer::is_over_a_panel);
+        let nowhere = window.focused(cx).is_none() || self.focus.is_focused(window);
+        let on_it = nowhere || self.panels.page.contains_focused(window, cx);
+        on_it && !over && !self.page_open() && !self.window_covered()
+    }
+
     /// Call with each draw: go to the message you're waiting for on a panel, if it's here.
     pub(crate) fn go_if_its_here(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let open = self.panels.open.as_mut();
         let Some(going) = open.and_then(|open| open.going.take()) else {
             return;
         };
-        // Something is over the panel, or it took too long: you're doing something else.
-        let busy = self.page_open() || self.window_covered();
-        if busy || going.since.elapsed() > COMES_WITHIN {
+        // You're doing something else, or it took too long: the caret stays where it is.
+        if !self.at_the_panel(window, cx) || going.since.elapsed() > COMES_WITHIN {
             return;
         }
         match self.client.message(going.message) {

@@ -16,6 +16,7 @@ use yapp_protocol::panels::{
 use yapp_protocol::widgets::WidgetNode;
 
 use crate::a11y_tree;
+use crate::search::Target;
 use crate::shell_fixture::{Opened, message, open, person, seq, workspace};
 use crate::theme::Theme;
 
@@ -769,4 +770,272 @@ fn an_answer_in_the_chat_takes_you_there_unless_you_left(cx: &mut TestAppContext
     open_nth(&mut o, 1);
     taken(&mut o);
     assert_eq!(tabs(&mut o)[2], ("Thursday".to_owned(), true), "you left");
+}
+
+/// A message of #games that's here, and the answer to "Press a" that takes you to it.
+fn kept_there(o: &mut Opened<'_>, channel_id: ChannelId, panel: &PanelKey) -> ClientEvent {
+    let said = message(channel_id, 1, &person("Game night"), "Who's in?");
+    let there = ClientEvent::TakeThere {
+        channel_id,
+        panel: panel.clone(),
+        message: said.id,
+    };
+    let kept = o.cache.apply_messages(vec![said]);
+    o.rt.block_on(kept).expect("kept");
+    there
+}
+
+#[gpui::test]
+fn an_answer_in_the_chat_leaves_you_where_you_write(cx: &mut TestAppContext) {
+    let (mut o, channel_id) = games(cx, &["Scores"]);
+    let panel = open_nth(&mut o, 0);
+    answers(&mut o, Ok(page(2, vec![button("a")])));
+    let there = kept_there(&mut o, channel_id, &panel);
+    let taken = |o: &mut Opened<'_>| {
+        let event = Some(there.clone());
+        o.shell(|s, _, cx| s.on_event(event, cx));
+        o.cx.run_until_parked();
+        tabs(o)[0].1
+    };
+    o.shell(|s, window, cx| s.write_status(window, cx));
+    assert!(!taken(&mut o), "your status is being written");
+    o.shell(|s, window, cx| s.close_profile_card(window, cx));
+
+    o.cx.simulate_keystrokes("cmd-j");
+    assert!(!taken(&mut o), "what you can do is being chosen");
+    o.cx.simulate_keystrokes("escape");
+
+    o.tab_to("Chat and panels");
+    assert!(!taken(&mut o), "the keys are elsewhere");
+
+    o.tab_to("Press a");
+    assert!(taken(&mut o), "still where you pressed");
+    assert!(writing(&mut o));
+}
+
+#[gpui::test]
+fn what_opens_over_a_panel_gives_its_page_the_keys_back(cx: &mut TestAppContext) {
+    let (mut o, _) = games(cx, &["Scores"]);
+    let page_has_them = |o: &mut Opened<'_>| {
+        o.cx.run_until_parked();
+        o.shell(|s, window, _| s.panels.page.is_focused(window))
+    };
+    open_nth(&mut o, 0);
+    answers(&mut o, Ok(page(2, vec![text("Ada leads")])));
+    for keys in ["cmd-k", "cmd-j"] {
+        o.cx.simulate_keystrokes(keys);
+        assert!(!page_has_them(&mut o), "{keys}");
+        o.cx.simulate_keystrokes("escape");
+        assert!(page_has_them(&mut o), "{keys}");
+    }
+    o.shell(|s, window, cx| {
+        // Nothing had them that they could go back to.
+        window.blur(cx);
+        s.write_status(window, cx);
+        s.close_profile_card(window, cx);
+    });
+    assert!(page_has_them(&mut o), "a card");
+}
+
+/// A pin, a file or a link in Details, a search's find: all go to their message this way.
+#[gpui::test]
+fn going_to_a_message_puts_the_panel_away(cx: &mut TestAppContext) {
+    let (mut o, channel) = games(cx, &["Scores"]);
+    let panel = open_nth(&mut o, 0);
+    kept_there(&mut o, channel, &panel);
+    o.shell(|s, window, cx| {
+        s.refresh_list();
+        s.show_target(channel, Target::Local(1), window, cx);
+    });
+    assert_eq!(tabs(&mut o)[0], ("Chat".to_owned(), true));
+    assert!(o.shell(|s, _, _| s.highlighted.is_some()), "it's marked");
+}
+
+#[gpui::test]
+fn attaching_a_file_puts_the_panel_away(cx: &mut TestAppContext) {
+    let (mut o, _) = games(cx, &["Scores"]);
+    open_nth(&mut o, 0);
+    o.cx.dispatch_action(crate::shell::AttachFiles);
+    assert_eq!(tabs(&mut o)[0], ("Chat".to_owned(), true));
+    assert!(writing(&mut o));
+}
+
+/// Its message box is out of sight, so what would show above it shows on the panel.
+#[gpui::test]
+fn an_answer_to_a_command_or_a_widget_shows_on_the_open_panel(cx: &mut TestAppContext) {
+    let (mut o, channel) = games(cx, &["Scores"]);
+    open_nth(&mut o, 0);
+    answers(&mut o, Ok(page(2, vec![button("a")])));
+    let says_so = |body: &str| message(channel, 1, &person("Game night"), body);
+    let to_a_command = says_so("Rolled a 6.");
+    o.shell(|s, _, cx| {
+        s.client.pretend_answered(to_a_command);
+        cx.notify();
+    });
+    assert!(says(&mut o, "Rolled a 6."));
+    let to_a_widget = says_so("You're in.");
+    o.shell(|s, _, cx| {
+        let button = WidgetButton {
+            channel,
+            installation: InstallationId::new(),
+            widget: "beside".into(),
+            custom_id: "in".into(),
+            row: None,
+        };
+        s.client
+            .pretend_pressed(button, "Game night", Some(to_a_widget));
+        cx.notify();
+    });
+    assert!(says(&mut o, "You're in."));
+    assert!(!says(&mut o, "Rolled a 6."), "one at a time, the newest");
+    o.tab_to("Dismiss");
+    o.press("enter");
+    assert!(says(&mut o, "Rolled a 6."), "then the one before");
+}
+
+/// While you try a panel out, an answer meant for everyone comes only to you.
+#[gpui::test]
+fn a_trials_answer_for_everyone_stays_on_the_panel(cx: &mut TestAppContext) {
+    let (mut o, channel) = games(cx, &["Scores"]);
+    o.shell(|s, _, cx| {
+        let mut mine = s.panels_here()[0].clone();
+        (mine.state, mine.added_by) = (PanelState::Trying, Some(s.client.user_id()));
+        s.panels_listed(channel, vec![mine], cx);
+    });
+    open_nth(&mut o, 0);
+    answers(&mut o, Ok(page(2, vec![button("a")])));
+    pressed(&mut o, Some("Ada won the evening!"));
+    assert!(says(&mut o, "Ada won the evening!"));
+    assert_eq!(tabs(&mut o)[1], ("Scores".to_owned(), true));
+}
+
+/// What we say of a page is ours: it's over the page, not in it, where a bot could write the
+/// same.
+#[gpui::test]
+fn our_note_is_outside_the_page(cx: &mut TestAppContext) {
+    let (mut o, _) = games(cx, &["Scores"]);
+    resize(&mut o, NARROW);
+    open_nth(&mut o, 0);
+    let long = (0..40).map(|n| text(&format!("Line {n}"))).collect();
+    answers(&mut o, Ok(page(2, long)));
+    answers(
+        &mut o,
+        Err(yapp_client_core::ClientError::Network("no".into())),
+    );
+    let note = o.cx.debug_bounds("panel-note").expect("a note");
+    let page = o.cx.debug_bounds("panel-page").expect("a page");
+    assert!(note.bottom() <= page.top(), "{note:?} {page:?}");
+    o.cx.simulate_keystrokes("end");
+    assert_eq!(o.cx.debug_bounds("panel-note"), Some(note));
+}
+
+#[gpui::test]
+fn long_answers_leave_room_for_the_page(cx: &mut TestAppContext) {
+    let (mut o, _) = games(cx, &["Scores"]);
+    resize(&mut o, NARROW);
+    open_nth(&mut o, 0);
+    answers(&mut o, Ok(page(2, vec![button("a")])));
+    for _ in 0..3 {
+        pressed(&mut o, Some(&"You owe 200 kr for the pizza. ".repeat(30)));
+    }
+    let page = o.cx.debug_bounds("panel-page").expect("a page");
+    // The lowest window the app has, and the longest answer a card shows.
+    assert!(page.size.height > px(90.0), "{page:?}");
+}
+
+#[gpui::test]
+fn an_older_list_doesnt_win(cx: &mut TestAppContext) {
+    let (mut o, channel) = games(cx, &["Scores"]);
+    o.shell(|s, _, cx| {
+        s.list_answered(channel, 2, vec![panel("Thursday")], cx);
+        s.list_answered(channel, 1, vec![panel("Scores")], cx);
+        assert_eq!(s.panels_here()[0].title, "Thursday");
+        s.list_answered(channel, 3, vec![], cx);
+        assert!(s.panels_here().is_empty());
+    });
+}
+
+/// Everyone in the channel hears of it in the same instant.
+#[gpui::test]
+fn a_told_list_is_asked_for_after_a_moment_unless_you_did_it(cx: &mut TestAppContext) {
+    let (mut o, channel_id) = games(cx, &["Scores"]);
+    let panel = open_nth(&mut o, 0);
+    let told = |o: &mut Opened<'_>| {
+        o.shell(|s, _, cx| {
+            let before = s.panels.lists_asked;
+            let went = Vec::new();
+            s.on_event(Some(ClientEvent::PanelsChanged { channel_id, went }), cx);
+            s.panels.lists_asked - before
+        })
+    };
+    let before = o.shell(|s, _, _| s.panels.lists_asked);
+    assert_eq!((told(&mut o), told(&mut o)), (0, 0));
+    o.cx.executor()
+        .advance_clock(std::time::Duration::from_secs(1));
+    o.cx.run_until_parked();
+    assert_eq!(o.shell(|s, _, _| s.panels.lists_asked - before), 1, "once");
+
+    o.shell(|s, _, cx| {
+        let button = WidgetButton {
+            channel: channel_id,
+            installation: panel.installation,
+            widget: panel.panel,
+            custom_id: "a".into(),
+            row: None,
+        };
+        s.press_bot_button(button, "Game night".into(), "Press a".into(), cx);
+    });
+    assert_eq!(told(&mut o), 1, "at once after your own press");
+}
+
+/// Run alone with `YAPP_MEASURE_PANELS=1` and `--nocapture`.
+#[gpui::test]
+fn drawing_the_fullest_pages_is_measured(cx: &mut TestAppContext) {
+    if std::env::var_os("YAPP_MEASURE_PANELS").is_none() {
+        return;
+    }
+    let (mut o, _) = games(cx, &["Scores"]);
+    resize(&mut o, WIDE);
+    let words = "Ada leads the evening by three. ";
+    // A page holds 24 KB in 150 blocks: words in each, or as many short rows as fit.
+    let blocks = (0..150).map(|n| match n % 10 {
+        0 => button(&n.to_string()),
+        _ => text(&words.repeat(5)),
+    });
+    let rows = |lists: usize| {
+        let row = |n: usize| PanelRow {
+            title: Some("Ada".into()),
+            value: Some("14".into()),
+            ..PanelRow::new(n.to_string())
+        };
+        let list = |list: usize| WidgetNode::Rows {
+            rows: (0..50).map(|n| row(list * 50 + n)).collect(),
+        };
+        (0..lists).map(list).collect::<Vec<_>>()
+    };
+    let pages = [
+        ("nothing", vec![text("Hello")]),
+        ("150 blocks", blocks.collect()),
+        ("50 rows", rows(1)),
+        ("450 rows", rows(9)),
+    ];
+    open_nth(&mut o, 0);
+    for (rev, (name, content)) in (2u64..).zip(pages) {
+        let bytes = serde_json::to_vec(&content).expect("json").len();
+        answers(&mut o, Ok(page(rev, content)));
+        let mut spent = Vec::new();
+        for n in 0..120 {
+            let start = std::time::Instant::now();
+            o.shell(|_, _, cx| cx.notify());
+            // The first rounds warm up: text laid out.
+            if n >= 20 {
+                spent.push(start.elapsed().as_secs_f64() * 1000.0);
+            }
+        }
+        let s = crate::bench::summarize(&spent).expect("samples");
+        println!(
+            "{name}, {bytes} bytes: median {:.2} ms, p95 {:.2}",
+            s.p50, s.p95
+        );
+    }
 }
