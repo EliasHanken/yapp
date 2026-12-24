@@ -23,8 +23,8 @@
 //! the database ([`Hub::hold_to`]): nobody shows as unmuted, sharing or on camera who may
 //! not be, whichever of a change and a time-out came first.
 
-use std::collections::HashSet;
-use std::sync::atomic::Ordering;
+use std::collections::{HashMap, HashSet};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use time::OffsetDateTime;
@@ -233,9 +233,28 @@ pub(super) struct Seats {
     next_drop: u64,
     /// Rooms with a round trip reported since their last `voice.pings`.
     pings_waiting: HashSet<ChannelId>,
+    next_turn: AtomicU64,
+    /// The turn ([`Hub::seat_turn`]) in which each person's seat was last settled since this
+    /// server started: they sat down, took it back, left, or were taken out.
+    settled: HashMap<UserId, u64>,
 }
 
 impl Seats {
+    fn turn(&self) -> u64 {
+        self.next_turn.fetch_add(1, Ordering::Relaxed)
+    }
+
+    /// `user`'s seat, or that they have none, is settled as of now.
+    fn settle(&mut self, user: UserId) {
+        let now = self.turn();
+        self.settled.insert(user, now);
+    }
+
+    /// Whether `user`'s seat was settled after `turn`: what was asked for then is too late.
+    pub(super) fn settled_since(&self, user: UserId, turn: u64) -> bool {
+        self.settled.get(&user).is_some_and(|last| *last > turn)
+    }
+
     /// Whether anyone is in `channel`.
     pub(super) fn anyone_in(&self, channel: ChannelId) -> bool {
         self.by_user.values().any(|s| s.channel == channel)
@@ -251,9 +270,11 @@ impl Seats {
         self.by_user.get(&user).map(|s| (s.channel, s.session))
     }
 
-    /// `user` took their seat back after a restart: once what they may send is read, the
-    /// media server and their app are told, whatever that is ([`Hub::hold_to`]).
-    pub(super) fn taken_back(&mut self, user: UserId) {
+    /// `user` took their seat back after a restart, asking for it in `turn`: once what they
+    /// may send is read, the media server and their app are told, whatever that is
+    /// ([`Hub::hold_to`]).
+    pub(super) fn taken_back(&mut self, user: UserId, turn: u64) {
+        self.settled.insert(user, turn);
         if let Some(seat) = self.by_user.get_mut(&user) {
             seat.taken_back = true;
         }
@@ -425,6 +446,7 @@ impl Outbox {
     /// `user`'s seat in `channel` is gone (they're already out of the seats).
     fn left(&mut self, inner: &mut Inner, user: UserId, channel: ChannelId) {
         self.changed.push((user, channel, SeatChange::Ended));
+        inner.seats.settle(user);
         inner.rooms.left(channel);
         let frame = ServerFrame::VoiceLeft {
             user_id: user,
@@ -526,6 +548,7 @@ impl Hub {
                 dropped: None,
             };
             inner.seats.by_user.insert(user, seat);
+            inner.seats.settle(user);
             inner.watch_nothing(user, &mut out);
             inner.hold_company(&mut out);
             if let Some(old) = previous.filter(|old| *old != channel) {
@@ -964,14 +987,22 @@ impl Hub {
         self.finish(out.stats, out.dead);
     }
 
-    /// Take `user` out of voice. Returns the channel they were in.
+    /// Take `user` out of voice. Returns the channel they were in. Without a seat, one asked
+    /// back before this isn't given any more.
     pub fn leave_voice(&self, user: UserId) -> Option<ChannelId> {
+        self.write().seats.settle(user);
         self.unseat(user, |_| true)
     }
 
     /// Take `user` out of `channel`, if that's still where they are (they lost access).
     pub fn leave_voice_in(&self, user: UserId, channel: ChannelId) {
         self.unseat(user, |seat| seat.channel == channel);
+    }
+
+    /// A turn for asking for a seat back, taken as the request comes in: what is settled
+    /// about that seat after it stands ([`Hub::reclaim_seat`]).
+    pub fn seat_turn(&self) -> u64 {
+        self.read().seats.turn()
     }
 
     /// The voice channel `user` is in.

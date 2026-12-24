@@ -180,16 +180,19 @@ impl Outbox {
 }
 
 impl Inner {
-    /// Whether `session` may take `user`'s seat in `channel` back ([`Hub::reclaim_seat`]).
+    /// Whether `session` may take `user`'s seat in `channel` back, asked for in `turn`
+    /// ([`Hub::reclaim_seat`]).
     fn reclaimable(
         &self,
         user: UserId,
         session: SessionId,
         channel: ChannelId,
+        turn: u64,
         call: bool,
     ) -> bool {
         let here = |at| at == (channel, session);
         self.seats.holder(user).is_none_or(here)
+            && !self.seats.settled_since(user, turn)
             && (!call || self.calls.by_channel.contains_key(&channel))
     }
 }
@@ -244,21 +247,24 @@ impl Hub {
     /// restarted ([`crate::voice::restart`]; the caller checked that they were in it, and
     /// may be). In a conversation (`call`) only while its call goes on: this never starts
     /// one. Whoever sat down since, on another device or elsewhere, is where they said
-    /// last: that isn't undone.
+    /// last: that isn't undone. Nor is anything else settled about their seat after `turn`,
+    /// when this was asked for: an app that got no answer in time asks again, or leaves, and
+    /// the first request may come through after that.
     pub fn reclaim_seat(
         &self,
         user: UserId,
         session: SessionId,
         channel: ChannelId,
+        turn: u64,
         arrival: Arrival,
         call: bool,
     ) -> Result<(), JoinRefused> {
-        let allow = |inner: &Inner| match inner.reclaimable(user, session, channel, call) {
+        let allow = |inner: &Inner| match inner.reclaimable(user, session, channel, turn, call) {
             true => Ok(()),
             false => Err(JoinRefused::NothingToReclaim),
         };
         self.take_seat(user, session, channel, arrival, allow, |inner, out| {
-            inner.seats.taken_back(user);
+            inner.seats.taken_back(user, turn);
             out.came_in(inner, user, session, channel);
         })
         .map(|_| ())
@@ -270,9 +276,10 @@ impl Hub {
         user: UserId,
         session: SessionId,
         channel: ChannelId,
+        turn: u64,
         call: bool,
     ) -> bool {
-        self.read().reclaimable(user, session, channel, call)
+        self.read().reclaimable(user, session, channel, turn, call)
     }
 
     /// A call from before the server restarted, started by `caller`, and answered: until

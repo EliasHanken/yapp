@@ -67,6 +67,9 @@ impl Voices {
         // An older server names none: it takes everyone out, as it always did.
         let restarted = run.is_some() && run != state.run;
         state.run = run;
+        if restarted {
+            state.asked_back = None;
+        }
         let Some(here) = state.here else {
             state.reclaiming = None;
             return AfterReady::AsBefore;
@@ -95,7 +98,9 @@ impl Voices {
         if state.snapshot_due {
             return Ask::SeatsFirst;
         }
-        Ask::Now(state.begin_join(channel, false))
+        let ticket = state.begin_join(channel, false);
+        state.asked_back = Some(channel);
+        Ask::Now(ticket)
     }
 
     /// Your seat, on any device, once the seats have come on `connection`; `None` until
