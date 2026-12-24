@@ -171,6 +171,7 @@ impl SettingsPanel {
                         )
                 })
                 .child(label)
+                .when(selected && on, |d| d.takes_found_keys())
         });
         div()
             .id(id)

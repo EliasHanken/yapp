@@ -32,6 +32,7 @@ use crate::form;
 use crate::icons::Icon;
 use crate::keeping_out::known::{KeptOutHere, Term};
 use crate::message_list::now_ms;
+use crate::paged::find::Findable as _;
 use crate::paged::{self, Frame, Paged, SaveChanges, Shown, Tab as _, TabGroup};
 use crate::person_roles::{PersonRoles, lowered_line};
 use crate::remote::Remote;
@@ -1257,6 +1258,7 @@ fn check_row(
                         .child(detail),
                 ),
         )
+        .takes_found_keys()
 }
 
 impl RunPanel {

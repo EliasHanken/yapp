@@ -4,8 +4,8 @@
 
 use gpui::{
     Context, Div, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _,
-    SharedString, StatefulInteractiveElement as _, Styled as _, div, prelude::FluentBuilder as _,
-    px,
+    SharedString, StatefulInteractiveElement as _, Styled as _, Window, div,
+    prelude::FluentBuilder as _, px,
 };
 use yapp_client_core::{ClientError, ClientHandle, NotificationPrefs, StayPrefs};
 use yapp_domain::ChannelId;
@@ -169,9 +169,10 @@ impl SettingsPanel {
         )
     }
 
-    fn take_bell_off(&mut self, room: ChannelId, cx: &mut Context<Self>) {
+    fn take_bell_off(&mut self, room: ChannelId, window: &mut Window, cx: &mut Context<Self>) {
         let done = self.client.set_room_bell(room, false);
         self.notifications_result = done.err().map(|e| errors::user_message(&e, "this device"));
+        window.focus(&self.before_bells, cx);
         cx.notify();
     }
 
@@ -194,7 +195,7 @@ impl SettingsPanel {
             )
             .debug_selector(|| format!("bell-off-{name}"))
             .aria_label(format!("Turn off the bell on {name}, {}", bell.workspace))
-            .on_click(cx.listener(move |this, _, _, cx| this.take_bell_off(room, cx)));
+            .on_click(cx.listener(move |this, _, window, cx| this.take_bell_off(room, window, cx)));
             div()
                 .flex()
                 .items_center()
@@ -313,7 +314,8 @@ impl SettingsPanel {
                     .gap(px(2.0))
                     .child(master)
                     .child(previews)
-                    .child(calls),
+                    .child(calls)
+                    .child(div().absolute().size_0().track_focus(&self.before_bells)),
             )
             .children(self.render_room_bells(cx))
             .child(
