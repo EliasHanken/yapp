@@ -8,10 +8,11 @@
 const MOST_ENTRIES: u32 = 128 * 1024;
 const MOST_NUMBERS: u32 = 4 * 1024 * 1024;
 
-/// `None` if the codebooks in `header` are too large, or aren't any.
-pub(super) fn check(header: &[u8]) -> Option<()> {
+/// `None` if the codebooks in `headers` are too large, or aren't any. These are the first
+/// header and the third, as the decoder gets them.
+pub(super) fn check(headers: &[u8]) -> Option<()> {
     let mut bits = Bits {
-        bytes: header.strip_prefix(b"\x05vorbis")?,
+        bytes: headers.get(super::FIRST..)?.strip_prefix(b"\x05vorbis")?,
         at: 0,
     };
     let (mut all_entries, mut all_numbers) = (0_u32, 0_u32);
@@ -29,7 +30,7 @@ pub(super) fn check(header: &[u8]) -> Option<()> {
         skip_lengths(&mut bits, entries)?;
         let multiplicands = match bits.next(4)? {
             0 => continue,
-            1 => root(entries, dimensions),
+            1 => root(entries, dimensions)?,
             2 => numbers,
             _ => return None,
         };
@@ -61,10 +62,13 @@ fn skip_lengths(bits: &mut Bits, entries: u32) -> Option<()> {
     Some(())
 }
 
-/// The largest number whose `power` is no more than `entries`.
-fn root(entries: u32, power: u32) -> u32 {
+/// The largest number whose `power` is no more than `entries`. The decoder works it out with
+/// fractions. `None` where that comes to something else: it would read on elsewhere.
+fn root(entries: u32, power: u32) -> Option<u32> {
     let fits = |n: &u32| n.checked_pow(power).is_some_and(|all| all <= entries);
-    (1..).take_while(fits).count() as u32
+    let root = (1..).take_while(fits).count() as u32;
+    let decoders = (entries as f32).powf(1.0 / power as f32).floor() as u32;
+    (root == decoders).then_some(root)
 }
 
 /// Reads bits, the lowest of each byte first.

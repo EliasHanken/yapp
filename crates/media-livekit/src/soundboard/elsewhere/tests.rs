@@ -2,6 +2,8 @@
 //! `varying.mp3` has a variable bit rate and LAME's tag, `plain.mp3` no tag at all.
 #![allow(clippy::unwrap_used)]
 
+use std::panic;
+
 use super::*;
 
 const VARYING: &[u8] = include_bytes!("../samples/varying.mp3");
@@ -100,6 +102,54 @@ fn tags_are_stepped_over_whatever_they_hold() {
     assert_eq!(read(&other), Err(NoSound::OtherFile));
 }
 
+/// A tag of APEv2, which stands at the end.
+fn ape(value: &[u8], header: bool) -> Vec<u8> {
+    let item = [
+        &(value.len() as u32).to_le_bytes(),
+        &[2, 0, 0, 0][..],
+        b"Cover Art\0",
+        value,
+    ];
+    let item = item.concat();
+    let end = |flags: u32| {
+        let size = item.len() as u32 + 32;
+        let numbers = [2_000, size, 1, flags << 24, 0, 0].map(u32::to_le_bytes);
+        [b"APETAGEX", numbers.as_flattened()].concat()
+    };
+    match header {
+        true => [end(0xA0), item.clone(), end(0x80)].concat(),
+        false => [item.clone(), end(0)].concat(),
+    }
+}
+
+#[test]
+fn tags_at_the_end_are_no_sound() {
+    let id3v1 = [b"TAG".to_vec(), vec![b' '; 125]].concat();
+    let short = &PLAIN[..PLAIN.len() / 3];
+    // Pictures that look like frames, and that look like broken ones.
+    let broken = [0xFF, 0xFB, 0x90, 0x64].repeat(20_000);
+    for sound in [VARYING, PLAIN, short] {
+        for picture in [PLAIN, &broken] {
+            for tags in [
+                id3v1.clone(),
+                ape(picture, true),
+                [ape(picture, true), id3v1.clone()].concat(),
+                [ape(picture, false), id3v1.clone()].concat(),
+            ] {
+                assert_eq!(read(&[sound, &tags].concat()), read(sound));
+            }
+        }
+    }
+    // One that says it's longer than the file, and nothing but tags.
+    let mut lie = ape(&[], false);
+    let size = lie.len() - 20;
+    lie[size..size + 4].copy_from_slice(&u32::MAX.to_le_bytes());
+    assert!(read(&[VARYING, &lie].concat()).is_ok());
+    for tags in [&lie, &id3v1, &ape(&broken, true)] {
+        assert!(read(&[&id3(9, false), &tags[..]].concat()).is_err());
+    }
+}
+
 #[test]
 fn a_header_that_lies_about_the_length_changes_nothing() {
     let frames = 8 + VARYING.windows(4).position(|w| w == b"Xing").unwrap();
@@ -114,6 +164,9 @@ fn a_header_that_lies_about_the_length_changes_nothing() {
         let more = read(&ogg(&packets, lie)).unwrap().checked_sub(SECOND);
         assert!(more.unwrap() < Duration::from_millis(60), "{lie}");
     }
+    // A short one, whose end isn't known.
+    let short = read(&ogg(&packets[..10], 0)).unwrap();
+    assert!(short > Duration::from_millis(100), "{short:?}");
 }
 
 #[test]
@@ -164,6 +217,27 @@ fn a_vorbis_header_is_checked_before_it_is_used() {
     );
 }
 
+/// The decoder takes its setup from behind the thirty bytes of the first header.
+#[test]
+fn a_setup_behind_the_first_header_is_not_used() {
+    let harmless = codebooks(20, 1 << 12, 8);
+    let hidden = |setup: &[u8]| {
+        let mut packets = vorbis_packets();
+        packets[0].extend(setup);
+        packets[2] = harmless.clone();
+        read(&ogg(&packets, 44_100))
+    };
+    assert_eq!(hidden(&vorbis_packets()[2]), Err(NoSound::Damaged));
+    let bomb = codebooks(256, 1 << 17, 32);
+    assert_eq!(hidden(&bomb), Err(NoSound::Damaged));
+    // What is measured is what the decoder is given.
+    let first = vorbis_packets()[0].clone();
+    assert_eq!(
+        setup::check(&[first, bomb, harmless.clone()].concat()),
+        None
+    );
+}
+
 /// A setup header with `count` codebooks, whose entries all have codes equally long, and
 /// nothing after them.
 fn codebooks(count: u32, entries: u32, dimensions: u32) -> Vec<u8> {
@@ -193,23 +267,34 @@ fn codebooks(count: u32, entries: u32, dimensions: u32) -> Vec<u8> {
 #[test]
 fn codebooks_that_would_take_much_memory_are_refused() {
     let real = &vorbis_packets()[2];
-    assert_eq!(setup::check(real), Some(()));
-    assert_eq!(setup::check(&codebooks(20, 1 << 12, 8)), Some(()));
+    let check = |setup: &[u8]| setup::check(&[&[0; FIRST], setup].concat());
+    assert_eq!(check(real), Some(()));
+    assert_eq!(check(&codebooks(20, 1 << 12, 8)), Some(()));
     // Four gigabytes in ten kilobytes; many small ones; and what can't be.
     let bomb = codebooks(256, 1 << 17, 32);
     assert!(bomb.len() < 10_000);
-    assert_eq!(setup::check(&bomb), None);
-    assert_eq!(setup::check(&codebooks(256, 1 << 10, 8)), None);
-    assert_eq!(setup::check(&codebooks(1, 1 << 12, 2_000)), None);
-    assert_eq!(setup::check(&codebooks(1, 1 << 4, 0)), None);
+    assert_eq!(check(&bomb), None);
+    assert_eq!(check(&codebooks(256, 1 << 10, 8)), None);
+    assert_eq!(check(&codebooks(1, 1 << 12, 2_000)), None);
+    assert_eq!(check(&codebooks(1, 1 << 4, 0)), None);
     for end in 0..real.len() / 2 {
-        setup::check(&real[..end]);
+        check(&real[..end]);
     }
 }
 
 /// Whatever the bytes: an answer or an error, and no panic gets out.
 #[test]
 fn files_changed_at_random_get_an_answer() {
+    let mut panics = 0;
+    let mut answer = |file: &[u8], decode: fn(Vec<u8>, Instant) -> Result<Original, NoSound>| {
+        let answer = read(file);
+        // A panic is told as damage. Which of these are?
+        if answer == Err(NoSound::Damaged) {
+            let (file, until) = (file.to_vec(), Instant::now() + 20 * SECOND);
+            panics += usize::from(panic::catch_unwind(|| decode(file, until)).is_err());
+        }
+        answer.unwrap_or(SECOND)
+    };
     let mut rng = fastrand::Rng::with_seed(0x3A3);
     let change = |bytes: &mut Vec<u8>, rng: &mut fastrand::Rng| {
         for _ in 0..rng.usize(1..6) {
@@ -221,7 +306,7 @@ fn files_changed_at_random_get_an_answer() {
         for _ in 0..150 {
             let mut file = good.to_vec();
             change(&mut file, &mut rng);
-            assert!(read(&file).unwrap_or(SECOND) < 2 * SECOND);
+            assert!(answer(&file, mp3) < 2 * SECOND);
         }
     }
     let packets = vorbis_packets();
@@ -231,13 +316,15 @@ fn files_changed_at_random_get_an_answer() {
         let last = if rng.bool() { 3 } else { packets.len() };
         let at = rng.usize(..last);
         change(&mut packets[at], &mut rng);
-        assert!(read(&ogg(&packets, 44_100)).unwrap_or(SECOND) < 10 * SECOND);
+        assert!(answer(&ogg(&packets, 44_100), vorbis) < 10 * SECOND);
     }
     for _ in 0..50 {
         let mut noise: Vec<u8> = (0..20_000).map(|_| rng.u8(..)).collect();
         noise[..2].copy_from_slice(&[0xFF, 0xFB]);
-        assert!(read(&noise).unwrap_or(SECOND) < 60 * SECOND);
+        assert!(answer(&noise, mp3) < 60 * SECOND);
     }
+    // Not one of the 650. A new version of the decoders may change that.
+    assert_eq!(panics, 0);
 }
 
 #[test]

@@ -30,8 +30,13 @@ use super::wav::{MOST_CHANNELS, RATES};
 
 /// The longest that reading may take. The longest file takes a second or two.
 const MOST_TIME: Duration = Duration::from_secs(20);
+/// The thread that a file is read on. Whoever waits for it hears of a panic there, so it's
+/// no crash of the app.
+pub const READING: &str = "yapp-reading";
 /// The largest block a decoder gives at once, and more than an encoder adds at the ends.
 const BLOCK: usize = 8_192;
+/// How long Vorbis's first header is. The decoder reads the third from right behind it.
+const FIRST: usize = 30;
 /// How many more broken packets than good ones there may be on the way.
 const MOST_BROKEN: usize = 100;
 
@@ -51,9 +56,29 @@ pub(super) fn behind_tags(file: &[u8]) -> Option<&[u8]> {
     (rest.len() < file.len()).then_some(rest)
 }
 
+/// `file` without the tags at its end: ID3v1's is the very last, APEv2's come before it.
+fn before_tags(file: &[u8]) -> &[u8] {
+    let file = match file.split_last_chunk::<128>() {
+        Some((before, [b'T', b'A', b'G', ..])) => before,
+        _ => file,
+    };
+    let footer = file.last_chunk::<32>();
+    let Some(footer) = footer.filter(|end| end.starts_with(b"APETAGEX")) else {
+        return file;
+    };
+    let number = |at: usize| {
+        let bytes = [0, 1, 2, 3].map(|i| footer[at + i]);
+        u32::from_le_bytes(bytes) as usize
+    };
+    // The highest of its flags says that there's a header too, which its length leaves out.
+    let header = if number(20) >> 31 == 1 { 32 } else { 0 };
+    let before = file.len().checked_sub(number(12) + header);
+    before.map_or(file, |before| &file[..before])
+}
+
 /// The sound of MP3 frames, wherever in `file` they begin.
 pub(super) fn read_mp3(file: &[u8]) -> Result<Original, NoSound> {
-    apart(file, MOST_TIME, mp3)
+    apart(before_tags(file), MOST_TIME, mp3)
 }
 
 /// The sound of an Ogg file whose first packet is Vorbis's.
@@ -71,7 +96,7 @@ fn apart(
     let file = file.to_vec();
     let until = Instant::now() + time;
     thread::Builder::new()
-        .name("yapp-reading".into())
+        .name(READING.into())
         .spawn(move || {
             // No one may be waiting any more.
             let _ = tell.send(read(file, until));
@@ -113,22 +138,22 @@ fn mp3(file: Vec<u8>, until: Instant) -> Result<Original, NoSound> {
 }
 
 fn vorbis(file: Vec<u8>, until: Instant) -> Result<Original, NoSound> {
-    // Its first header, which says the rate and the channels. The decoder wants the third
-    // right behind it.
+    // Its first header, which says the rate and the channels.
     let mut first = Vec::new();
     let mut sound = None;
     let claimed = yapp_ogg_opus::packets(&file, |packet| {
         let Some((decoder, taken)) = &mut sound else {
             match packet.first() {
-                Some(1) if first.is_empty() => {
+                Some(1) if first.is_empty() && packet.len() == FIRST => {
                     first = packet.to_vec();
                 }
                 // Comments, a cover picture among them.
                 Some(3) if !first.is_empty() => {}
                 Some(5) if !first.is_empty() => {
-                    let rate = rate_of(&first)?;
-                    setup::check(packet).ok_or(NoSound::Damaged)?;
+                    // The very bytes that are checked are the decoder's.
                     let headers = [&first, packet].concat().into_boxed_slice();
+                    let rate = rate_of(&headers)?;
+                    setup::check(&headers).ok_or(NoSound::Damaged)?;
                     let mut codec = AudioCodecParameters::new();
                     codec.for_codec(CODEC_ID_VORBIS).with_extra_data(headers);
                     let decoder = VorbisDecoder::try_new(&codec, &AudioDecoderOptions::default());
@@ -147,8 +172,8 @@ fn vorbis(file: Vec<u8>, until: Instant) -> Result<Original, NoSound> {
 }
 
 /// The rate in Vorbis's first header, if that and its channels are some we take.
-fn rate_of(first: &[u8]) -> Result<u32, NoSound> {
-    let Some([channels, rate @ ..]) = first.get(11..16) else {
+fn rate_of(headers: &[u8]) -> Result<u32, NoSound> {
+    let Some([channels, rate @ ..]) = headers.get(11..16) else {
         return Err(NoSound::Damaged);
     };
     let rate = rate.try_into().map_or(0, u32::from_le_bytes);
@@ -214,12 +239,14 @@ impl Taken {
     }
 
     /// The sound without the `delay` before it, and without what fills up its end if it's
-    /// about as long as `claimed`: a file that says something else altogether is wrong.
+    /// about as long as `claimed`: a file that says something else altogether is wrong, and
+    /// one that says nothing at all doesn't know.
     fn finish(mut self, delay: usize, claimed: Option<u64>) -> Result<Original, NoSound> {
         if self.broken > self.good {
             return Err(NoSound::Damaged);
         }
         self.samples.drain(..delay.min(self.samples.len()));
+        let claimed = claimed.filter(|n| *n > 0);
         let claimed = claimed.and_then(|n| usize::try_from(n).ok());
         let filled = claimed.and_then(|n| self.samples.len().checked_sub(n));
         if filled.is_some_and(|filled| filled < BLOCK) {

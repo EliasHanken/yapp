@@ -35,8 +35,9 @@ tract-onnx = "0.22"
 nnnoiseless = { version = "=0.5.2", default-features = false }
 # Wait-free rings between the audio thread and DFN3's own thread.
 rtrb = "0.3"
-# MP3 and Ogg Vorbis files that a sound is made of (src/soundboard/elsewhere.rs): the two
-# decoders alone, nothing that reads tags or other containers (MPL-2.0, unchanged).
+# MP3 and Ogg Vorbis files that a sound is made of (src/soundboard/elsewhere/): the two
+# decoders and the reader of MP3 frames, no other containers. Its reader of tags is compiled
+# in with them, but we step over tags ourselves (MPL-2.0, unchanged).
 symphonia = { version = "0.6.1", default-features = false, features = ["mp3", "vorbis"] }
 # DFN3's thread runs above normal priority, so busy cores don't make it miss its 10 ms.
 thread-priority = "3.1"

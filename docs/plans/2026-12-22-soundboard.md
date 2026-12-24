@@ -187,9 +187,10 @@ are its second part.
   Opus of one or two channels, up to 64 MB and 5 minutes. Anything else is turned down in words
   that say what it is.
 - **MP3 and Vorbis** (`soundboard/elsewhere/`) go through `symphonia`'s two decoders and its MP3
-  frame reader, in the app only; the server takes our own Ogg Opus and nothing else. Tags are
-  stepped over, not read; Ogg pages go through our own reader. Decoding has its own thread: a
-  panic there is a damaged file, and after 20 seconds it's given up. An MP3 that was cut off plays
+  frame reader, in the app only; the server takes our own Ogg Opus and nothing else. Tags,
+  at the start or the end, are stepped over, not read; Ogg pages go through our own reader.
+  Decoding has its own thread: a panic there is a damaged file, not a crash to report, and after
+  20 seconds it's given up. An MP3 that was cut off plays
   what is there; an Ogg file must be whole, as with Opus.
 - **The part** is where it starts and how long it is, in tenths of a second: two sliders, the
   first over the file's drawing. In a file of minutes the pointer is coarse; the keys aren't:
@@ -197,7 +198,7 @@ are its second part.
   length. Where the file doesn't go on for as long as the part is, a later start cuts from its
   front, and an earlier one gives that back.
 - **Another file** that can't be used changes nothing: the one there is stays, as it was cut, and
-  the reason is said under the button.
+  the reason is said under the button, which is off while a file is being read.
 - **What is sent** is always a file the app makes of that part: nothing of the original's name or
   tags is in it. The name offered is the file's, to change before it's added.
 - **Leaving one half made** asks once, whichever way: Back, Cancel, Escape, a click outside.
