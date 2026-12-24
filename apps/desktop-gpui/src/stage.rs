@@ -19,6 +19,7 @@ use std::time::Instant;
 use yapp_domain::{ChannelId, ChannelMedium, UserId};
 use yapp_protocol::http::{UserDto, VoiceStateDto};
 
+use crate::call_controls::BarPlace;
 use crate::calls::declined_line;
 use crate::icons::{Icon, icon};
 use crate::shell::Shell;
@@ -212,6 +213,10 @@ impl Shell {
         let ghosts = self.ghosts_in(channel, &people);
         // An empty room has nothing to show large: it's a strip with Join.
         let folded = self.stage_folded == Some(channel) || people.is_empty();
+        let bar_place = match folded {
+            true => BarPlace::Beside,
+            false => BarPlace::Under,
+        };
         // Who declined, in words, where their tiles don't say it.
         let declined = match mode {
             StageMode::Live if !voice_room && (folded || ghosts.is_empty()) => {
@@ -228,8 +233,15 @@ impl Shell {
                 .gap(Theme::space(3))
                 .child(self.render_stage_strip(&people, cx))
                 .children(declined)
-                .child(div().flex_1())
-                .child(self.render_call_controls(mode, channel, voice_room, people.is_empty(), cx)),
+                .flex_wrap()
+                .when(mode == StageMode::Preview, |d| d.child(div().flex_1()))
+                .child(self.render_call_controls(
+                    mode,
+                    bar_place,
+                    voice_room,
+                    people.is_empty(),
+                    cx,
+                )),
             false => {
                 match self.stage_height {
                     // Kept within bounds as the window changes size, not only while
@@ -288,7 +300,7 @@ impl Shell {
                 .child(self.render_stage_tiles(people.clone(), shares, terminals, ghosts, cx))
                 .children(declined.map(|line| div().flex().justify_center().child(line)))
                 .child(div().flex().justify_center().child(
-                    self.render_call_controls(mode, channel, voice_room, people.is_empty(), cx),
+                    self.render_call_controls(mode, bar_place, voice_room, people.is_empty(), cx),
                 ))
             }
         };

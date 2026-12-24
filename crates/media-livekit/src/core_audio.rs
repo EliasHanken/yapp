@@ -1,6 +1,8 @@
-//! The outputs' shapes, read from CoreAudio.
+//! What libwebrtc doesn't tell about the sound devices, read from CoreAudio: the outputs'
+//! shapes, for playout (`crate::playout`), and how a device is connected, for the lists
+//! (`crate::devices`).
 //!
-//! Four properties are read: on the system object, which devices there are; on each
+//! For the shapes, four properties are read: on the system object, which devices there are; on each
 //! device, the streams of its output side; on the first of those, its format; and on a
 //! device with one, its UID. The format is the one libwebrtc's device module sets
 //! playout up with (it asks the device for `'sfmt'` on its output side, which CoreAudio
@@ -20,21 +22,25 @@ use std::ptr::{self, NonNull};
 use objc2_core_audio::{
     AudioObjectGetPropertyData, AudioObjectGetPropertyDataSize, AudioObjectID,
     AudioObjectPropertyAddress, AudioObjectPropertyScope, AudioObjectPropertySelector,
-    kAudioDevicePropertyDeviceUID, kAudioDevicePropertyStreams, kAudioHardwarePropertyDevices,
+    kAudioDevicePropertyDeviceUID, kAudioDevicePropertyStreams, kAudioDevicePropertyTransportType,
+    kAudioDeviceTransportTypeBluetooth, kAudioDeviceTransportTypeBluetoothLE,
+    kAudioDeviceTransportTypeBuiltIn, kAudioHardwarePropertyDevices,
     kAudioObjectPropertyElementMain, kAudioObjectPropertyScopeGlobal,
     kAudioObjectPropertyScopeOutput, kAudioStreamPropertyVirtualFormat,
 };
 use objc2_core_audio_types::AudioStreamBasicDescription;
 use objc2_core_foundation::{CFRetained, CFString};
 
-use super::{Output, Shape};
+use yapp_client_core::call::DeviceConnection;
+
+use crate::playout::{Output, Shape};
 
 /// `kAudioObjectSystemObject`: where the list of devices is asked for.
 const SYSTEM: AudioObjectID = 1;
 
 /// Every device with an output, and the shape of that output now. Empty if the system
 /// won't say.
-pub(super) fn outputs() -> Vec<Output> {
+pub(crate) fn outputs() -> Vec<Output> {
     let devices = address(
         kAudioHardwarePropertyDevices,
         kAudioObjectPropertyScopeGlobal,
@@ -50,6 +56,34 @@ pub(super) fn outputs() -> Vec<Output> {
             Some(Output { device, shape })
         })
         .collect()
+}
+
+/// How `device` is connected; `Other` too if it went away meanwhile.
+pub(crate) fn connection(device: AudioObjectID) -> DeviceConnection {
+    const KIND: usize = size_of::<u32>();
+    let address = address(
+        kAudioDevicePropertyTransportType,
+        kAudioObjectPropertyScopeGlobal,
+    );
+    let mut kind = 0u32;
+    // SAFETY: `kind` is a live, plain number of that many bytes.
+    let written = unsafe { read(device, &address, NonNull::from(&mut kind).cast(), KIND) };
+    match written {
+        Some(KIND) => connected_by(kind),
+        _ => DeviceConnection::Other,
+    }
+}
+
+/// CoreAudio's word for a connection, as ours.
+fn connected_by(kind: u32) -> DeviceConnection {
+    #[allow(non_upper_case_globals)] // CoreAudio's names.
+    match kind {
+        kAudioDeviceTransportTypeBuiltIn => DeviceConnection::BuiltIn,
+        kAudioDeviceTransportTypeBluetooth | kAudioDeviceTransportTypeBluetoothLE => {
+            DeviceConnection::Bluetooth
+        }
+        _ => DeviceConnection::Other,
+    }
 }
 
 /// The objects `object` lists at `address` (the system's devices, a device's streams),
@@ -184,10 +218,31 @@ unsafe fn read(
 
 #[cfg(test)]
 mod tests {
+    use objc2_core_audio::kAudioDeviceTransportTypeUSB;
+
     use super::*;
 
+    #[test]
+    fn bluetooth_and_built_in_devices_are_told_from_the_rest() {
+        for (kind, connection) in [
+            (kAudioDeviceTransportTypeBuiltIn, DeviceConnection::BuiltIn),
+            (
+                kAudioDeviceTransportTypeBluetooth,
+                DeviceConnection::Bluetooth,
+            ),
+            (
+                kAudioDeviceTransportTypeBluetoothLE,
+                DeviceConnection::Bluetooth,
+            ),
+            (kAudioDeviceTransportTypeUSB, DeviceConnection::Other),
+            (0, DeviceConnection::Other),
+        ] {
+            assert_eq!(connected_by(kind), connection, "{kind:#x}");
+        }
+    }
+
     /// What is read on this machine, and how long a reading takes: what
-    /// [`super::super::POLL`] costs. Reads the real devices' properties (never opens
+    /// [`crate::playout::POLL`] costs. Reads the real devices' properties (never opens
     /// them: see the module's notes), so it's run by hand:
     /// `cargo test -p yapp-media-livekit --lib reading_cost -- --ignored --nocapture`.
     #[test]

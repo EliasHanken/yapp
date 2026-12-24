@@ -73,6 +73,14 @@ pub(super) fn note(rows: &[DeviceRow]) -> Option<String> {
     ))
 }
 
+/// What to say while you hear through and talk into `headset`, over Bluetooth.
+pub(super) fn dulled_note(headset: &AudioDevice) -> String {
+    format!(
+        "{} plays in mono and sounds duller while its own microphone is in use.",
+        headset.name
+    )
+}
+
 /// The microphone or speakers to open outside a call, by name: your pick while it's
 /// there, else `None` for the system default.
 pub(crate) fn device_to_open(choice: &DeviceChoice) -> Option<String> {
@@ -82,7 +90,7 @@ pub(crate) fn device_to_open(choice: &DeviceChoice) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
-    use yapp_client_core::call::ChosenDevice;
+    use yapp_client_core::call::{ChosenDevice, DeviceConnection};
 
     use super::*;
 
@@ -91,6 +99,7 @@ mod tests {
             id: AudioDeviceId::new(id),
             name: name.into(),
             is_default,
+            connection: DeviceConnection::Other,
         }
     }
 

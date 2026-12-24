@@ -1,5 +1,6 @@
-//! The one video of a kind this call sends (your screen, or your camera), put into the
-//! room and taken out again whatever the media server calls it by then.
+//! The one track of a kind this call sends beside your microphone (your screen, its sound,
+//! or your camera), put into the room and taken out again whatever the media server calls
+//! it by then.
 //!
 //! After a full reconnect the SDK publishes every track anew, under a new id
 //! ([`RoomEvent::LocalTrackRepublished`](livekit::prelude::RoomEvent)). So nothing here
@@ -16,7 +17,7 @@ use livekit::prelude::*;
 
 use crate::taking_out::take_out;
 
-/// Your video from one source in one call: at most one at a time. Cheap to clone.
+/// Your track from one source in one call: at most one at a time. Cheap to clone.
 #[derive(Clone)]
 pub(crate) struct Sent {
     source: TrackSource,
@@ -43,26 +44,50 @@ impl Sent {
     pub(crate) async fn publish(
         &self,
         room: &Room,
-        track: LocalVideoTrack,
+        track: LocalTrack,
         options: TrackPublishOptions,
     ) -> RoomResult<()> {
-        let id = track.rtc_track().id();
-        self.set(Some(Track {
-            id: id.clone(),
-            published: false,
-        }));
-        let published = room
-            .local_participant()
-            .publish_track(LocalTrack::Video(track), options)
-            .await;
-        match &published {
-            Ok(_) => self.is_published(&id),
-            Err(_) => self.set(None),
-        }
-        published.map(drop)
+        self.expect(&track);
+        self.publish_expected(room, track, options).await
     }
 
-    /// Take the video out of `room`, now and if it's still on its way in.
+    /// From now on `track` is the one to be in the room, once
+    /// [`publish_expected`](Self::publish_expected) has put it there.
+    pub(crate) fn expect(&self, track: &LocalTrack) {
+        self.set(Some(Track {
+            id: id_of(track),
+            published: false,
+        }));
+    }
+
+    /// Publish the `track` said to be expected, unless it isn't any more. Can take ten
+    /// seconds; called off meanwhile, it's taken out as soon as it's in. Must run to its end.
+    pub(crate) async fn publish_expected(
+        &self,
+        room: &Room,
+        track: LocalTrack,
+        options: TrackPublishOptions,
+    ) -> RoomResult<()> {
+        let id = id_of(&track);
+        if !self.is_expected(&id) {
+            return Ok(());
+        }
+        let published = room.local_participant().publish_track(track, options).await;
+        match published {
+            Ok(publication) => {
+                self.is_published(&id);
+                self.republished(room, &publication).await;
+                Ok(())
+            }
+            Err(e) => {
+                // Another may have taken its place.
+                self.lock().take_if(|track| track.id == id);
+                Err(e)
+            }
+        }
+    }
+
+    /// Take the track out of `room`, now and if it's still on its way in.
     pub(crate) async fn unpublish(&self, room: &Room) {
         // First, so that one coming back after the look below is seen by `republished`.
         self.set(None);
@@ -72,22 +97,21 @@ impl Sent {
         }
     }
 
-    /// The SDK published `publication` anew: it's taken out if it isn't to be there.
+    /// `publication` came into the room, or came back: it's taken out if it isn't to be there.
     pub(crate) async fn republished(&self, room: &Room, publication: &LocalTrackPublication) {
         if publication.source() != self.source {
             return;
         }
-        let track = match publication.track() {
-            Some(LocalTrack::Video(track)) => track.rtc_track().id(),
-            _ => return,
+        let Some(track) = publication.track().map(|track| id_of(&track)) else {
+            return;
         };
-        if self.now().is_none_or(|now| now != track) {
-            tracing::debug!(source = ?self.source, "came back after it was stopped");
+        if !self.is_expected(&track) {
+            tracing::debug!(source = ?self.source, "came into the room after it was stopped");
             take_out(&room.local_participant(), &publication.sid()).await;
         }
     }
 
-    /// Whether the video should be in `room` and isn't, the SDK having failed to publish it
+    /// Whether the track should be in `room` and isn't, the SDK having failed to publish it
     /// anew. Asked once a reconnect is over; false while another is going on.
     pub(crate) fn is_lost(&self, room: &Room) -> bool {
         let to_be_there = self.lock().as_ref().is_some_and(|t| t.published);
@@ -113,11 +137,19 @@ impl Sent {
         }
     }
 
-    fn now(&self) -> Option<String> {
-        self.lock().as_ref().map(|t| t.id.clone())
+    fn is_expected(&self, id: &str) -> bool {
+        self.lock().as_ref().is_some_and(|track| track.id == id)
     }
 
     fn lock(&self) -> MutexGuard<'_, Option<Track>> {
         self.track.lock().unwrap_or_else(|p| p.into_inner())
+    }
+}
+
+/// The track's own id, which stays the same however often it's published.
+fn id_of(track: &LocalTrack) -> String {
+    match track {
+        LocalTrack::Audio(track) => track.rtc_track().id(),
+        LocalTrack::Video(track) => track.rtc_track().id(),
     }
 }

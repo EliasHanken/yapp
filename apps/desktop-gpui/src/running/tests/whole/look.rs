@@ -218,9 +218,11 @@ fn how_it_will_look_stays_in_sight_as_you_scroll(cx: &mut TestAppContext) {
 #[gpui::test]
 fn what_the_keys_come_to_is_in_sight(cx: &mut TestAppContext) {
     for height in [832.0, 400.0] {
-        let (p, scroll) = the_look_page(cx, height);
+        let (p, scroll) = the_look_page(cx, 832.0);
         click(p.cx, "look-shuffle");
         assert!(bar(p.cx).is_some());
+        p.cx.simulate_resize(size(px(1200.0), px(height)));
+        p.cx.run_until_parked();
         let page = p.view.read_with(p.cx, |p, cx| p.focus_handle(cx));
         p.cx.update(|window, cx| window.focus(&page, cx));
         let mut names = Vec::new();

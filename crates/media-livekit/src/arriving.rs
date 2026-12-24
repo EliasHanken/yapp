@@ -86,16 +86,19 @@ impl Sound for RemoteTrackPublication {
 /// for.
 pub(crate) fn wanted(
     room: &Room,
-    is_wanted: impl Fn(&RemoteTrackPublication) -> bool,
+    is_wanted: impl Fn(&RemoteParticipant, &RemoteTrackPublication) -> bool,
 ) -> Option<Vec<RemoteTrackPublication>> {
     if room.connection_state() != ConnectionState::Connected {
         return None;
     }
-    let people = room.remote_participants().into_values();
-    let sounds = people
-        .flat_map(|person| person.track_publications().into_values())
-        .filter(|track| track.kind() == TrackKind::Audio && is_wanted(track));
-    Some(sounds.collect())
+    let mut sounds = Vec::new();
+    for person in room.remote_participants().into_values() {
+        let tracks = person.track_publications().into_values();
+        sounds.extend(
+            tracks.filter(|track| track.kind() == TrackKind::Audio && is_wanted(&person, track)),
+        );
+    }
+    Some(sounds)
 }
 
 /// Looks after the `sounds` we want until aborted, so that each is heard: asks anew for one

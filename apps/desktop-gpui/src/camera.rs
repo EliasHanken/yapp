@@ -60,12 +60,14 @@ pub(crate) enum CameraAction {
     TurnOn,
     /// Turn it off, or call off one that is starting.
     TurnOff,
+    /// Nothing yet: the call isn't connected.
+    Wait,
 }
 
 /// What pressing the camera button does, if there is one (how it looks:
-/// `call_button.rs`): in builds that show it (`shown`), where this app and server carry a
-/// camera (`available`) and while the call is `connected`. A camera that isn't off can be
-/// turned off whatever the rest is.
+/// `call_button.rs`): in builds that show it (`shown`), where you can have a camera in the
+/// call (`available`). It's there before the call is `connected`, so it doesn't push the
+/// others aside then. A camera that isn't off can be turned off whatever the rest is.
 pub(crate) fn camera_button(
     shown: bool,
     available: bool,
@@ -75,7 +77,10 @@ pub(crate) fn camera_button(
     match camera {
         YourCamera::On | YourCamera::Starting | YourCamera::Stopping => Some(CameraAction::TurnOff),
         YourCamera::Off | YourCamera::Stopped(_) => {
-            (shown && available && connected).then_some(CameraAction::TurnOn)
+            (shown && available).then_some(match connected {
+                true => CameraAction::TurnOn,
+                false => CameraAction::Wait,
+            })
         }
     }
 }
@@ -325,7 +330,12 @@ mod tests {
             None,
             "this server or app can't carry one"
         );
-        assert_eq!(off(true, true, false), None, "not connected yet");
+        assert_eq!(
+            off(true, true, false),
+            Some(CameraAction::Wait),
+            "in its place before it can be used"
+        );
+        assert_eq!(off(true, false, false), None);
         assert_eq!(
             camera_button(false, false, false, &ON),
             Some(CameraAction::TurnOff),
