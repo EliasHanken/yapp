@@ -684,7 +684,7 @@ impl Driver {
     ///
     /// Offline, who shares is unknown and no share is on screen, though the call may go on:
     /// the ones you had open stay received but silent, until it's known whether each is
-    /// still the same share.
+    /// still the same share. After a restart that's once its sharer is back.
     fn follow_watching(&mut self) {
         let sh = &self.sh;
         let known = sh.voice.seats_known();
@@ -723,7 +723,11 @@ impl Driver {
             return;
         }
         for user in watchable.into_keys() {
-            let volume = share_volume::chosen(sh, user);
+            let back = room.iter().any(|seat| seat.user_id == user);
+            let volume = match back {
+                true => share_volume::chosen(sh, user),
+                false => ShareVolume::SILENT,
+            };
             let before = live.watching.insert(user, volume);
             if before != Some(volume) {
                 live.call.set_share_volume(&user.to_string(), volume);

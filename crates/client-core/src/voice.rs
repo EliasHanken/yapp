@@ -687,6 +687,8 @@ struct State {
     others_back_by: Option<Instant>,
     /// Why your microphone isn't let into the room it names.
     held_back: Option<(ChannelId, HeldBack)>,
+    /// The same as the last connection had it.
+    held_back_before: Option<(ChannelId, HeldBack)>,
     /// Your own mute and deafen.
     mine: Mine,
 }
@@ -1062,7 +1064,7 @@ impl Voices {
         let mut state = self.lock();
         state.connections += 1;
         // Said again if it still holds.
-        state.held_back = None;
+        state.held_back_before = state.held_back.take();
         // A louder press from before the connection dropped is over, though the server may
         // have taken it: it's told what you are.
         let choice = state.choice();

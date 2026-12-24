@@ -79,6 +79,8 @@ impl Voices {
             return AfterReady::Over(here);
         }
         state.reclaiming = Some(here);
+        // Said again only with the seat: until then what was held back isn't let in.
+        state.held_back = state.held_back_before.take();
         state.others_back_by = Some(now + OTHERS_BACK_WITHIN);
         AfterReady::AskBack(here)
     }

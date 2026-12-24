@@ -794,14 +794,53 @@ async fn a_share_goes_on_through_a_restart_of_the_server(pool: PgPool) {
     assert!(eventually(BACK, back).await, "{}", alice.voice_debug());
     assert_eq!(since(&bob, lounge, a), began, "the same share");
     assert!(on_bob.watches(0, a));
+    assert!(on_bob.comes_to_play(a, 70).await, "heard again");
 
     env.stop_server().await;
     assert!(eventually(T, away).await);
+    assert!(on_bob.comes_to_play(a, 0).await, "no share on screen");
     alice.stop_screen_share().await;
     alice.share_screen(WINDOW).await.unwrap();
     env.start_server_with(config(&media)).await;
     assert!(eventually(BACK, back).await, "{}", alice.voice_debug());
     assert!(since(&bob, lounge, a) > began, "another one");
+    let closed = || async { !on_bob.watches(0, a) && bob.watched_shares().is_empty() };
+    assert!(eventually(T, closed).await, "it waits to be opened");
+    env.stop_server().await;
+}
+
+/// The sharer isn't back after a restart: their share may go on, so it stays open, but
+/// it isn't on screen, and unheard until it's known to be the one you opened.
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn a_share_whose_sharer_isnt_back_yet_is_open_and_silent(pool: PgPool) {
+    let media = Arc::default();
+    let mut env = Env::with_config(pool, config(&media)).await;
+    let (on_alice, on_bob) = (
+        Arc::new(FakeEngine::default()),
+        Arc::new(FakeEngine::default()),
+    );
+    let alice = device(&env, env.origin(), "alice", "alice", &on_alice).await;
+    let bob = device(&env, env.origin(), "bob", "bob", &on_bob).await;
+    let a = env.s.alice;
+    let lounge = voice_channel(&env, &alice).await;
+    join(&alice, lounge).await;
+    join(&bob, lounge).await;
+    alice.share_screen(WINDOW).await.unwrap();
+    assert!(shows(&bob, lounge, a, Some(ShareKind::Window)).await);
+    bob.watch_share(a);
+    assert!(on_bob.comes_to_play(a, 70).await);
+
+    env.stop_server().await;
+    assert!(on_bob.comes_to_play(a, 0).await);
+    let said = on_bob.with(0, |c| c.volumes.len());
+    alice.shutdown().await;
+    env.start_server_with(config(&media)).await;
+    assert!(eventually(BACK, || async { bob.voice_known() }).await);
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert!(bob.others_coming_back() && since(&bob, lounge, a).is_none());
+    assert!(on_bob.watches(0, a), "she may be on her way back");
+    let heard = on_bob.with(0, |c| c.volumes[said..].to_vec());
+    assert!(heard.iter().all(|(_, volume, _)| *volume == 0), "{heard:?}");
     env.stop_server().await;
 }
 

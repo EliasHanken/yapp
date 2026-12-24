@@ -6,6 +6,7 @@ use yapp_protocol::http::VoiceStateDto;
 
 use super::*;
 use crate::voice::VoiceChoice;
+use crate::voice_host::HeldBack;
 
 struct Night {
     voices: Voices,
@@ -196,6 +197,31 @@ fn a_server_that_names_no_run_is_asked_for_nothing() {
     night.snapshot(false, false);
     assert_eq!(night.voices.here(), None);
     assert!(night.ask().is_none());
+}
+
+/// The server says it again as you get your seat. Until then nothing it kept out goes in.
+#[test]
+fn what_held_you_back_holds_until_you_are_back_in_your_seat() {
+    let why = HeldBack {
+        by: yapp_protocol::voice_host::HeldBackBy::Mute,
+        until: None,
+    };
+    let night = Night::before();
+    night.voices.set_held_back(night.room, Some(why));
+    night.back_to("two");
+    night.back_to("two");
+    assert_eq!(night.voices.held_back(), Some(why), "asking, twice");
+    night.snapshot(false, false);
+    let ticket = night.ask().unwrap();
+    let seats = vec![seat(night.me, night.room)];
+    (night.voices).joined_room(night.me, night.room, seats, None, ticket);
+    assert_eq!(night.voices.held_back(), Some(why), "not said yet");
+    night.voices.set_held_back(night.room, None);
+    assert_eq!(night.voices.held_back(), None, "said: it's over");
+
+    night.voices.set_held_back(night.room, Some(why));
+    assert_eq!(night.back_to("two"), AfterReady::AsBefore);
+    assert_eq!(night.voices.held_back(), None, "no restart: as ever");
 }
 
 /// The others are waited for in the call they were in, and nowhere else.
