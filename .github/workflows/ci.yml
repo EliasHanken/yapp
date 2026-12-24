@@ -11,7 +11,8 @@ name: ci
 
 # - Pull requests run Linux and Windows once they're out of draft. The pull request is
 #   what's tested, so main isn't built again after each merge. They leave out tests the
-#   change can't break (scripts/affected-tests.sh).
+#   change can't break, and run the rest in parts beside each other
+#   (scripts/affected-tests.sh).
 # - A push to main runs when it changes what the caches are made from: only main saves
 #   them, and every pull request starts from main's.
 # - Nightly, both run on main if it changed: a safety net for what merged together.
@@ -93,13 +94,62 @@ jobs:
             printf 'files<<%s\n%s\n%s\n' "$end" "$files" "$end" >> "$GITHUB_OUTPUT"
           fi
 
-  linux:
-    name: Linux checks
+  # The checks that need no test built, so that what they find shows in minutes.
+  linux-lint:
+    name: Linux lint
     needs: changes
     # Drafts are checked locally (`scripts/check.sh`); marking one ready runs this.
     if: needs.changes.outputs.code == 'true' && github.event.pull_request.draft != true
     runs-on: ubuntu-24.04
     timeout-minutes: 60 # only stops a hung job
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Room on disk, GPUI and libwebrtc system libraries, and clang 21
+        uses: ./.github/actions/linux-desktop-deps
+      - name: libwebrtc download (cached by its tag)
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .libwebrtc/downloads
+          key: libwebrtc-${{ runner.os }}-${{ env.LIBWEBRTC_TAG }}-${{ hashFiles('scripts/libwebrtc.sh', 'scripts/libwebrtc.sha256') }}
+      - name: libwebrtc, checked against its SHA-256
+        run: scripts/libwebrtc.sh
+      - name: Rust toolchain, and what earlier runs compiled
+        uses: ./.github/actions/cargo-setup
+        with:
+          cache: linux-lint
+      - uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02 # v2.91.1
+        with:
+          tool: cargo-deny
+      # A part of affected-tests.sh that no job names would be tested nowhere.
+      - name: Every part of the tests runs on Linux and on Windows
+        run: |
+          lists="$(sed -n 's/^ *parts: \[\(.*\)\]$/\1/p' .github/workflows/ci.yml)"
+          [ "$(wc -l <<<"$lists")" -eq 2 ]
+          while read -r list; do
+            echo "$list"
+            [ "$(tr -cs 'a-z' '\n' <<<"$list" | sort | xargs)" = "$(scripts/affected-tests.sh --parts | sort | xargs)" ]
+          done <<<"$lists"
+      - run: cargo fmt --all --check
+      - run: cargo deny check
+      - name: Desktop release files, offline checks (packaging/)
+        run: packaging/check.sh
+      - name: Deployment files, offline checks (deployment/hetzner)
+        run: deployment/hetzner/check.sh
+      - run: cargo clippy --workspace --all-targets -- -D warnings
+
+  # The tests, in parts beside each other (scripts/affected-tests.sh says what's in each).
+  linux-tests:
+    name: Linux tests (${{ matrix.parts }})
+    needs: changes
+    if: needs.changes.outputs.code == 'true' && github.event.pull_request.draft != true
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60 # only stops a hung job
+    strategy:
+      fail-fast: false # one part's failure doesn't hide another's
+      matrix:
+        parts: [media, server, app]
     services:
       postgres:
         image: postgres:18@sha256:64c8b0d31e4ab6ea665e8426ea406a94bf52de3c05b3a4a8bf713704eefa9328
@@ -125,6 +175,7 @@ jobs:
       - name: libwebrtc, checked against its SHA-256
         run: scripts/libwebrtc.sh
       - name: LiveKit for the call engine's end-to-end test (loopback only)
+        if: matrix.parts == 'media'
         # LiveKit's documented dev key and secret; the server lives only inside the job.
         run: |
           docker run -d --name livekit \
@@ -138,6 +189,7 @@ jobs:
             echo "YAPP_TEST_LIVEKIT_SECRET=secret"
           } >> "$GITHUB_ENV"
       - name: A worse network for LiveKit, for the impaired-network test
+        if: matrix.parts == 'media'
         # `tc netem` from a helper container in LiveKit's network namespace: it changes only
         # what LiveKit sends, never the runner's own network. The test removes its netem
         # after each scenario, also when it fails (crates/media-livekit/tests/impaired.rs);
@@ -156,45 +208,46 @@ jobs:
           docker exec livekit-netem tc qdisc show dev eth0
       - name: Rust toolchain, and what earlier runs compiled
         uses: ./.github/actions/cargo-setup
-      - uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02 # v2.91.1
         with:
-          tool: cargo-deny
-      - name: Desktop release files, offline checks (packaging/)
-        run: packaging/check.sh
-      - run: cargo fmt --all --check
-      - name: Deployment files, offline checks (deployment/hetzner)
-        run: deployment/hetzner/check.sh
-      - run: cargo clippy --workspace --all-targets -- -D warnings
-      - run: cargo deny check
+          cache: linux
+          save: ${{ matrix.parts == 'app' }}
       - name: Tests to run, for a pull request those its changes can break
         shell: bash
         env:
           FILES: ${{ needs.changes.outputs.files }}
+          PARTS: ${{ matrix.parts }}
         run: |
-          tests="$(scripts/affected-tests.sh <<<"$FILES" | tr '\n' ' ')"
+          tests="$(scripts/affected-tests.sh $PARTS <<<"$FILES" | tr '\n' ' ')"
           echo "TESTS=$tests" | tee -a "$GITHUB_ENV"
+      # No tests means this part has none the change can break. Cargo would run them all.
       - name: Build the tests
+        if: env.TESTS != ''
         shell: bash
         run: cargo test --workspace $TESTS --no-run
-      # Half of a database test's time went to the migrations (apps/server/src/db.rs).
+      # Half of a database test's time went to the migrations
+      # (apps/server/tests/new_databases.rs).
       - name: New databases start out migrated
-        run: cargo test --workspace --lib -- --ignored --exact db::tests::new_databases_start_out_migrated
+        if: env.TESTS != ''
+        run: cargo test --workspace --test new_databases -- --ignored
       # Run every test binary, so one failure does not hide the others.
       - name: Run the tests
+        if: env.TESTS != ''
         timeout-minutes: 25 # far more than they take: a job stopped at its own limit leaves no log
         shell: bash
         run: cargo test --workspace --no-fail-fast $TESTS
-      # `cargo build -p yapp-gpui` would compile most dependencies again, as it resolves
-      # their features differently. Naming any integration test beside it makes cargo count
-      # the dev-dependencies' features too, as the test build did.
+      - name: Run the tests in the documentation
+        if: contains(matrix.parts, 'app')
+        run: cargo test --workspace --doc
       - name: Build the desktop app
+        if: matrix.parts == 'app'
         run: cargo build --locked --workspace --bin yapp-gpui --test hand_over
       - name: The desktop app opens its window (X11 and Wayland)
+        if: matrix.parts == 'app'
         uses: ./.github/actions/linux-window-smoke
         with:
           app: target/debug/yapp-gpui
       - name: Calls and screen shares over a bad network (prints what it measured)
-        if: env.TESTS == '' || contains(env.TESTS, '--test impaired')
+        if: contains(env.TESTS, '--test impaired')
         env:
           YAPP_TEST_NETEM_CONTAINER: livekit-netem
         # The binaries the step above built: asking cargo for them by name rebuilt 25-156
@@ -207,7 +260,7 @@ jobs:
             "$bin" --nocapture
           done
       - name: Mouth-to-ear rig and join timeline (prints what it measured)
-        if: env.TESTS == '' || contains(env.TESTS, '--test mouth_to_ear')
+        if: contains(env.TESTS, '--test mouth_to_ear')
         # docs/benchmarks/voice.md: about two minutes; ignored in the full run, as it
         # measures. It prints a table and a `RIG-JSON` line per test. Not blocking yet:
         # a busy shared runner could miss a burst, and there's no baseline for this
@@ -227,14 +280,45 @@ jobs:
           YAPP_VOICE_NETEQ_TUNING=1 "$bin" mouth_to_ear_per_noise_preset --ignored --nocapture --test-threads=1
       - name: Disk left
         if: always()
-        run: df -h . && du -sh target
+        run: df -h . && du -sh target || true # there is none when nothing was built
 
-  windows:
-    name: Windows checks
+  windows-lint:
+    name: Windows lint
     needs: changes
     if: needs.changes.outputs.code == 'true' && github.event.pull_request.draft != true
     runs-on: windows-2025
     timeout-minutes: 60 # only stops a hung job
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # libwebrtc needs the static C runtime, so .cargo/config.toml builds everything
+      # here with +crt-static (GPUI's own home, Zed, does the same).
+      - name: libwebrtc download (cached by its tag)
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .libwebrtc/downloads
+          key: libwebrtc-${{ runner.os }}-${{ env.LIBWEBRTC_TAG }}-${{ hashFiles('scripts/libwebrtc.sh', 'scripts/libwebrtc.sha256') }}
+      - name: libwebrtc, checked against its SHA-256
+        shell: bash
+        run: scripts/libwebrtc.sh
+      - name: Rust toolchain, and what earlier runs compiled
+        uses: ./.github/actions/cargo-setup
+        with:
+          cache: windows-lint
+      - run: cargo clippy --workspace --all-targets -- -D warnings
+
+  windows-tests:
+    name: Windows tests (${{ matrix.parts }})
+    needs: changes
+    if: needs.changes.outputs.code == 'true' && github.event.pull_request.draft != true
+    runs-on: windows-2025
+    timeout-minutes: 60 # only stops a hung job
+    strategy:
+      fail-fast: false
+      matrix:
+        # No LiveKit here, so the call engine's tests take a minute, not ten.
+        parts: [server, media app]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -272,33 +356,45 @@ jobs:
         run: scripts/libwebrtc.sh
       - name: Rust toolchain, and what earlier runs compiled
         uses: ./.github/actions/cargo-setup
-      - run: cargo clippy --workspace --all-targets -- -D warnings
+        with:
+          cache: windows
+          save: ${{ contains(matrix.parts, 'app') }}
       - name: Tests to run, for a pull request those its changes can break
         shell: bash
         env:
           FILES: ${{ needs.changes.outputs.files }}
+          PARTS: ${{ matrix.parts }}
         run: |
-          tests="$(scripts/affected-tests.sh <<<"$FILES" | tr '\n' ' ')"
+          tests="$(scripts/affected-tests.sh $PARTS <<<"$FILES" | tr '\n' ' ')"
           echo "TESTS=$tests" | tee -a "$GITHUB_ENV"
+      # No tests means this part has none the change can break. Cargo would run them all.
       - name: Build the tests
+        if: env.TESTS != ''
         shell: bash
         run: cargo test --workspace $TESTS --no-run
-      # Half of a database test's time went to the migrations (apps/server/src/db.rs).
+      # Half of a database test's time went to the migrations
+      # (apps/server/tests/new_databases.rs).
       - name: New databases start out migrated
-        run: cargo test --workspace --lib -- --ignored --exact db::tests::new_databases_start_out_migrated
+        if: env.TESTS != ''
+        run: cargo test --workspace --test new_databases -- --ignored
       # Run every test binary, so one failure does not hide the others.
       - name: Run the tests
+        if: env.TESTS != ''
         timeout-minutes: 25 # far more than they take: a job stopped at its own limit leaves no log
         shell: bash
         run: cargo test --workspace --no-fail-fast $TESTS
+      - name: Run the tests in the documentation
+        if: contains(matrix.parts, 'app')
+        run: cargo test --workspace --doc
 
   # What branch protection waits for, under the names it knows. It always reports, and
-  # passes only if the work passed or a docs-only change had none. A draft gets another
-  # name instead: branch protection then goes on waiting for the real check, which the
-  # run that starts with "ready for review" reports.
+  # passes only if every job of that system passed or a docs-only change had none: a job
+  # that failed, was cancelled, was skipped or isn't there isn't a success. A draft gets
+  # another name instead: branch protection then goes on waiting for the real check, which
+  # the run that starts with "ready for review" reports.
   required:
     name: ${{ github.event.pull_request.draft && format('Draft, not checked - {0}', matrix.name) || matrix.name }}
-    needs: [changes, linux, windows]
+    needs: [changes, linux-lint, linux-tests, windows-lint, windows-tests]
     if: always()
     runs-on: ubuntu-24.04
     permissions: {}
@@ -307,18 +403,22 @@ jobs:
       matrix:
         include:
           - name: Linux (fmt, clippy, deny, test)
-            job: linux
+            lint: linux-lint
+            tests: linux-tests
           - name: Windows (clippy, test)
-            job: windows
+            lint: windows-lint
+            tests: windows-tests
     steps:
       - env:
           DRAFT: ${{ github.event.pull_request.draft }}
           CHANGES: ${{ needs.changes.result }}
           CODE: ${{ needs.changes.outputs.code }}
-          RESULT: ${{ needs[matrix.job].result }}
+          # A job in parts has one result: success only if every part passed.
+          LINT: ${{ needs[matrix.lint].result }}
+          TESTS: ${{ needs[matrix.tests].result }}
         run: |
-          echo "draft: ${DRAFT:-false}, what changed: $CHANGES (code: $CODE), result: $RESULT"
+          echo "draft: ${DRAFT:-false}, what changed: $CHANGES (code: $CODE), lint: $LINT, tests: $TESTS"
           if [ "$DRAFT" = true ]; then exit 0; fi
           if [ "$CHANGES" != success ]; then exit 1; fi
           if [ "$CODE" = false ]; then exit 0; fi
-          [ "$RESULT" = success ]
+          [ "$LINT" = success ] && [ "$TESTS" = success ]
