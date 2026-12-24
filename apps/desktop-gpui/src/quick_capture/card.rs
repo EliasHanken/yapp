@@ -81,7 +81,7 @@ pub(crate) struct Card {
     selected: Option<Place>,
     /// What went wrong, to say above the buttons.
     problem: Option<SharedString>,
-    /// People watching your screen see this card.
+    /// People watching your screen may see this card.
     watched: bool,
     scope: FocusHandle,
     theme: Theme,
@@ -133,7 +133,7 @@ impl Card {
                 }
             }),
         ];
-        let watched = client.your_share_shows_this_app();
+        let watched = client.your_share_may_show_new_windows();
         let mut card = Card {
             client,
             capture,
@@ -216,7 +216,7 @@ impl Card {
                 }
             }
         }
-        self.watched = self.client.your_share_shows_this_app();
+        self.watched = self.client.your_share_may_show_new_windows();
         self.list(cx);
     }
 

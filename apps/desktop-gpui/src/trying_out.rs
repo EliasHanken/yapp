@@ -4,7 +4,7 @@
 //! ([`yapp_client_core::ClientHandle::try_out`]).
 
 use gpui::{AnyElement, Context, StatefulInteractiveElement as _, Window};
-use yapp_domain::{ChannelId, Standing, WorkspaceId};
+use yapp_domain::{ChannelId, RoleId, Standing, WorkspaceId};
 
 use crate::composer::ComposeTarget;
 use crate::peace::banner;
@@ -16,6 +16,8 @@ use crate::ui::button;
 pub(crate) struct Trial {
     pub workspace: WorkspaceId,
     pub standing: Standing,
+    /// The roles they'd hold: it, and those that come with it.
+    pub roles: Vec<RoleId>,
     /// "a Helper".
     pub who: String,
 }
@@ -30,14 +32,15 @@ pub(crate) struct TryingOut {
 fn says(who: &str) -> String {
     format!(
         "You're seeing this as {who}. Nothing you press does anything, and private channels \
-         aren't shown."
+         are shown only if you're in them and the role opens them."
     )
 }
 
 impl Shell {
     /// From within another trial, what comes back is still what was there before the first.
     pub(crate) fn try_out(&mut self, trial: Trial, window: &mut Window, cx: &mut Context<Self>) {
-        self.client.try_out(trial.workspace, trial.standing);
+        let (standing, roles) = (trial.standing, trial.roles.clone());
+        self.client.try_out(trial.workspace, standing, roles);
         let (aside, here) = (self.put_modal_aside(), self.channel);
         let (settings, channel) = match self.trying_out.take() {
             Some(first) => (first.settings, first.channel),
@@ -156,6 +159,7 @@ mod tests {
             muted_until: None,
             slow_mode_s: 0,
             room: None,
+            access: Default::default(),
         }
     }
 
@@ -177,6 +181,7 @@ mod tests {
         let private = staff.id;
         let list = ListWorkspacesResponse {
             workspaces: vec![WorkspaceDto {
+                sections: Vec::new(),
                 id: workspace,
                 name: "Gamers".into(),
                 role: Role::Owner,
@@ -186,6 +191,9 @@ mod tests {
                 timed_out_until: None,
                 rules_pending: false,
                 may_start_rooms: true,
+                may_make_events: false,
+                everyone_starts_rooms: false,
+                everyone_makes_events: false,
                 everyone_moves: false,
                 link_cards_off: false,
                 kept_out: Vec::new(),
@@ -221,6 +229,7 @@ mod tests {
         Trial {
             workspace,
             standing: Standing::built_in(Role::Moderator),
+            roles: Vec::new(),
             who: "a Helper".into(),
         }
     }
@@ -398,6 +407,37 @@ mod tests {
                 .shell
                 .read_with(opened.cx, |s, _| s.trying_out.is_none())
         );
+    }
+
+    /// An older server doesn't say whether everyone may make rooms and events: its list is
+    /// read all the same, and a trial leaves the two out.
+    #[test]
+    fn what_an_older_server_doesnt_say_is_left_out() {
+        let (rt, client, _dir) = crate::form::testing::offline_client();
+        client.pretend_server_has_rooms();
+        client.pretend_events(Some(Vec::new()), &[]);
+        let mut home = crate::shell_fixture::workspace("Home", Role::Owner, &["general"]);
+        let ws = home.id;
+        (home.may_start_rooms, home.may_make_events) = (true, true);
+        let offered_in_a_trial = |home: &WorkspaceDto, says: bool| {
+            let list = ListWorkspacesResponse {
+                workspaces: vec![home.clone()],
+                direct: Vec::new(),
+            };
+            let sent = serde_json::to_string(&list).unwrap();
+            assert_eq!(sent.contains("everyone_starts_rooms"), says);
+            assert_eq!(sent.contains("everyone_makes_events"), says);
+            let list = serde_json::from_str(&sent).expect("read");
+            rt.block_on(client.list_for_tests(list)).unwrap();
+            let may = || (client.may_start_rooms(ws), client.may_make_events(ws));
+            client.stop_trying_out();
+            assert_eq!(may(), (true, true), "yours");
+            client.try_out(ws, Standing::built_in(Role::Member), Vec::new());
+            may()
+        };
+        assert_eq!(offered_in_a_trial(&home, false), (false, false));
+        (home.everyone_starts_rooms, home.everyone_makes_events) = (true, true);
+        assert_eq!(offered_in_a_trial(&home, true), (true, true));
     }
 
     #[test]

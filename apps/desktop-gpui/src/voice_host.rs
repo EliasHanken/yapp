@@ -11,7 +11,7 @@ mod dragging;
 mod menu;
 mod room_members;
 
-pub(crate) use dragging::{Carried, PersonDrag, PersonDragging};
+pub(crate) use dragging::{Carried, PersonDrag, PersonDragging, far};
 pub(crate) use menu::{Page, VoiceAction, item, move_page, mute_page, opens, voice_actions};
 pub(crate) use room_members::RoomMembers;
 
@@ -27,6 +27,8 @@ pub(crate) enum CantTake {
     Full,
     /// It's private, and they aren't among its people.
     NotAMember,
+    /// Only some may join it, and you, who would go there, aren't one of them.
+    NotYou,
 }
 
 impl CantTake {
@@ -36,6 +38,7 @@ impl CantTake {
             CantTake::AlreadyHere => "Already here",
             CantTake::Full => "Full",
             CantTake::NotAMember => "They can't join",
+            CantTake::NotYou => "You can't join",
         }
     }
 }
@@ -105,12 +108,14 @@ pub(crate) fn held_back_lines(
         HeldBackBy::TimeOut => "You're timed out",
         HeldBackBy::Lockdown => "Only listening for now",
         HeldBackBy::Rules => return None,
+        HeldBackBy::Limited => "Only listening here",
         HeldBackBy::Unknown => "You can't speak here now",
     };
     let detail = match (by, until) {
         (HeldBackBy::Lockdown, _) => {
             "You joined just before a lockdown. You can speak once it's lifted.".to_owned()
         }
+        (HeldBackBy::Limited, _) => "Only some roles may speak in this channel.".to_owned(),
         (_, Some(until)) => format!("Until {until}. Unmuting won't work before then."),
         (_, None) => "Unmuting won't work for now.".to_owned(),
     };

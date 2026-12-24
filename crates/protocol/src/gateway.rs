@@ -8,6 +8,7 @@ use yapp_domain::{
     ChannelId, InteractionId, MessageId, Presence, ReactionEmoji, Seq, Status, UserId, WorkspaceId,
 };
 
+use crate::channel_events::EventChange;
 use crate::http::{MessageDto, ReactionDto, ThreadDto, ThreadStateDto, UserDto, VoiceStateDto};
 use crate::interactions::EphemeralMessage;
 use crate::link_cards::LinkCardsChange;
@@ -218,6 +219,15 @@ pub enum ServerFrame {
     /// it only if `rev` is newer than the poll you hold; see [`PollChange`].
     #[serde(rename = "poll.changed")]
     PollChanged(PollChange),
+    /// Someone said they're going to an event, or not any more (`events.v1`); see
+    /// [`EventChange`]. Only to apps that show events.
+    #[serde(rename = "event.changed")]
+    EventChanged(Box<EventChange>),
+    /// What events are to you changed (`events.v1`): you answered on another device, a
+    /// reminder came or was put away. Read the list again (`GET /v1/events`). Sent only to
+    /// your own devices that show events.
+    #[serde(rename = "events.changed")]
+    EventsChanged,
     /// The cards under a message's links changed (`link_cards.v1`). An app from before
     /// them ignores it, as any unknown frame.
     #[serde(rename = "link_card.changed")]
@@ -502,6 +512,8 @@ const KNOWN_SERVER_FRAMES: &[&str] = &[
     "directory.changed",
     "reaction.changed",
     "poll.changed",
+    "event.changed",
+    "events.changed",
     "link_card.changed",
     "scheduled.changed",
     "reminders.changed",

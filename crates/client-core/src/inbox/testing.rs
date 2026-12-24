@@ -52,6 +52,7 @@ pub(crate) fn message(channel: ChannelId, author: &UserDto, n: i64) -> MessageDt
         thread: None,
         components: Vec::new(),
         poll: None,
+        event: None,
         silent: false,
         link_cards: None,
     }
@@ -71,6 +72,7 @@ pub(crate) fn item(message: MessageDto) -> InboxItemDto {
     InboxItemDto {
         kind: InboxKind::Mention,
         since: message.created_at,
+        event_at: None,
         seen: false,
         done_at: None,
         message,

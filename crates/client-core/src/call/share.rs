@@ -99,6 +99,8 @@ pub struct ShareSupport {
     /// share is called off while it is open. macOS's can't be: the person picks or
     /// cancels there.
     pub picker_closes: bool,
+    /// Whether a whole screen is shared without this app's own windows on it.
+    pub leaves_app_out: bool,
 }
 
 impl ShareSupport {
@@ -108,6 +110,7 @@ impl ShareSupport {
             picking: SharePicking::Unavailable(why.into()),
             system_audio: false,
             picker_closes: true,
+            leaves_app_out: false,
         }
     }
 }
@@ -173,6 +176,9 @@ pub enum ShareError {
     /// You're trying out a role ([`crate::ClientHandle::try_out`]): nothing was captured.
     #[error("{}", crate::trying_out::REFUSAL)]
     TryingOut,
+    /// Only some roles may share in this room: nothing was captured.
+    #[error("only some roles may share here")]
+    NotAllowed,
     /// Capturing or sending didn't work: the window is gone, permission is missing, or
     /// this app can't share on this platform.
     #[error("couldn't share: {0}")]
@@ -215,8 +221,11 @@ pub struct PreviewSize {
 pub struct ShareStarted {
     /// What it captures includes this app's own windows: a whole screen where they
     /// can't be left out, or a window of this app. Drawn in the app, it would show
-    /// itself, smaller and smaller.
+    /// itself, smaller and smaller. [`super::CallEvent::ShareShowsThisApp`] says when that
+    /// changes.
     pub shows_this_app: bool,
+    /// A window this app opens during it may be in it.
+    pub may_show_new_windows: bool,
     /// What its sound would be of, if it can go with it. It doesn't until it's asked for
     /// ([`super::Call::share_sound`]).
     pub sound: Option<SoundOf>,

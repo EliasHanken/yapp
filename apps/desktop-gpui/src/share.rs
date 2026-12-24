@@ -130,7 +130,7 @@ pub(crate) fn share_note(before: &ScreenShare, now: &ScreenShare) -> Option<Stri
         ShareStop::CallLost => {
             "Your share stopped when the call dropped. Share again when you're ready.".to_owned()
         }
-        ShareStop::NotAllowed => "You can't share in this call.".to_owned(),
+        ShareStop::NotAllowed => crate::call_refusals::NO_SHARE.to_owned(),
     };
     Some(note)
 }
@@ -173,7 +173,9 @@ pub(crate) fn start_error(e: &ShareError) -> Option<String> {
         ShareError::Busy => {
             Some("A share is still starting or stopping. Try again in a moment.".to_owned())
         }
-        ShareError::TryingOut => Some(crate::errors::sentence(&e.to_string())),
+        ShareError::TryingOut | ShareError::NotAllowed => {
+            Some(crate::errors::sentence(&e.to_string()))
+        }
         ShareError::Cancelled | ShareError::Stopped | ShareError::Failed(_) => None,
     }
 }

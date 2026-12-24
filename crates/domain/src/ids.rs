@@ -70,6 +70,10 @@ id_type!(
     ChannelId
 );
 id_type!(
+    /// A named group of a workspace's channels.
+    SectionId
+);
+id_type!(
     /// A server-assigned message identifier.
     MessageId
 );
@@ -141,6 +145,10 @@ id_type!(
     /// A friend request: what its sender and recipient both name it by, since the sender
     /// may not know the recipient's id (Friends).
     FriendRequestId
+);
+id_type!(
+    /// An event in a channel (docs/plans/2026-12-22-events.md). Not a bot's webhook event.
+    ChannelEventId
 );
 id_type!(
     /// One entry of a workspace's word filter (beta slice 5b).

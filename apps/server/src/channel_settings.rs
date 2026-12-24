@@ -34,7 +34,7 @@ fn parse(topic: &str) -> Result<&str, AppError> {
 /// Check that `actor` may change `channel`'s `what` (for the error) with `power`: one
 /// they can't read is not found, a conversation has none, and only roles with `power`
 /// may. The channel's workspace.
-async fn managed(
+pub(crate) async fn managed(
     conn: &mut PgConnection,
     actor: UserId,
     channel: ChannelId,

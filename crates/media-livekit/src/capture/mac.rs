@@ -76,14 +76,17 @@ impl ScreenCaptureKit {
 }
 
 /// What sharing is here: the system's picker, on a macOS `recent_enough` for our
-/// capture (14.4, for this process's own windows without permission), with `sound` or not.
-fn support(recent_enough: bool, sound: bool) -> ShareSupport {
+/// capture (14.4, for this process's own windows without permission). `leaves_app_out`:
+/// on one that lets us take those out of a display picked there (15.2,
+/// [`leaving_us_out`]). `sound`: with that of what's shared, if it's turned on.
+fn support(recent_enough: bool, leaves_app_out: bool, sound: bool) -> ShareSupport {
     match recent_enough {
         true => ShareSupport {
             picking: SharePicking::System,
             system_audio: sound,
             // `SCContentSharingPicker` has no way to dismiss it (see `Waiting`).
             picker_closes: false,
+            leaves_app_out,
         },
         false => ShareSupport::unavailable("Sharing needs macOS 14.4 or later."),
     }
@@ -100,7 +103,7 @@ pub(super) fn at_least(major: isize, minor: isize) -> bool {
 
 impl ScreenSource for ScreenCaptureKit {
     fn support(&self) -> ShareSupport {
-        support(at_least(14, 4), self.sound)
+        support(at_least(14, 4), at_least(15, 2), self.sound)
     }
 
     fn open(
@@ -940,16 +943,22 @@ mod tests {
 
     #[test]
     fn on_a_recent_macos_the_system_picks_and_on_an_older_one_it_says_why() {
-        assert_eq!(support(true, false).picking, SharePicking::System);
-        assert!(!support(true, false).system_audio);
-        assert!(support(true, true).system_audio);
-        assert!(!support(false, true).system_audio);
+        let recent = support(true, true, false);
+        assert_eq!(recent.picking, SharePicking::System);
+        assert!(!recent.system_audio);
+        assert!(support(true, true, true).system_audio);
+        assert!(!support(false, true, true).system_audio);
         assert!(
-            !support(true, false).picker_closes,
+            !recent.picker_closes,
             "macOS gives no way to close its picker"
         );
+        assert!(recent.leaves_app_out);
+        assert!(
+            !support(true, false, false).leaves_app_out,
+            "before macOS 15.2"
+        );
         assert_eq!(
-            support(false, false).picking,
+            support(false, false, false).picking,
             SharePicking::Unavailable("Sharing needs macOS 14.4 or later.".into())
         );
     }

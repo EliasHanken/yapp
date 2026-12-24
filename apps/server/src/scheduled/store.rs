@@ -85,9 +85,7 @@ pub async fn create(
     draft: Draft,
 ) -> Result<(bool, ScheduledMessageDto), AppError> {
     let mut tx = pool.begin().await?;
-    if !authz::can_post(&mut tx, author, channel).await? {
-        return Err(AppError::NotFound);
-    }
+    authz::ensure_can_post(&mut tx, author, channel).await?;
     // A new post needs a title, which a scheduled message hasn't: refused now rather
     // than failing when it's due. A reply in a post is fine.
     if draft.thread_root.is_none() {

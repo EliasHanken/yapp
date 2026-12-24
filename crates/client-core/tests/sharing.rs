@@ -143,6 +143,7 @@ impl CallEngine for FakeEngine {
             picking: SharePicking::List,
             system_audio: false,
             picker_closes: true,
+            leaves_app_out: false,
         }
     }
 
@@ -236,6 +237,7 @@ impl Call for FakeCall {
             }
             Ok(ShareStarted {
                 shows_this_app,
+                may_show_new_windows: false,
                 sound,
             })
         })
@@ -455,7 +457,7 @@ async fn while_trying_out_a_role_nothing_is_captured_and_no_room_joined(pool: Pg
     let other = other.await.unwrap();
     join(&alice, lounge).await;
 
-    alice.try_out(ws, Standing::built_in(Role::Member));
+    alice.try_out(ws, Standing::built_in(Role::Member), Vec::new());
     let refused = alice.share_screen(WINDOW).await;
     let why = refused.expect_err("refused").to_string();
     assert!(why.contains("trying out"), "{why}");
@@ -1011,6 +1013,13 @@ async fn a_share_that_captures_this_app_says_so(pool: PgPool) {
         "drawn here it would show itself"
     );
 
+    // The capture finds one of its windows out of it, or in it again, as it goes on.
+    for shows in [false, true] {
+        on_alice.report(0, CallEvent::ShareShowsThisApp(shows));
+        let heard = || async { alice.your_share_shows_this_app() == shows };
+        assert!(eventually(T, heard).await, "{shows}");
+    }
+
     alice.stop_screen_share().await;
     assert!(
         !alice.your_share_shows_this_app(),
@@ -1111,8 +1120,13 @@ async fn the_sound_of_your_share_goes_along_only_once_you_turn_it_on_for_that_sh
     assert_eq!(alice.screen_share(), ScreenShare::On(WINDOW), "only that");
 
     alice.send_share_sound(true);
+    assert!(is(ShareSoundState::Starting).await);
     engine.report(0, CallEvent::ShareSound(ShareSoundState::On));
     assert!(is(ShareSoundState::On).await);
+    engine.report(0, CallEvent::ShareShowsThisApp(true));
+    let shows_us = || async { alice.your_share_shows_this_app() };
+    assert!(eventually(T, shows_us).await);
+    assert!(is(ShareSoundState::On).await, "as it was");
     alice.share_screen(ShareTarget::Screen(1)).await.unwrap();
     assert!(
         is(ShareSoundState::Off).await,

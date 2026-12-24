@@ -53,7 +53,10 @@ pub(super) fn support_lines(support: &ShareSupport, os: &str) -> Vec<(&'static s
         ("Sound", sound),
         (
             "A whole screen",
-            "Everything on it is shared, YAPP's own windows too.".to_owned(),
+            match support.leaves_app_out {
+                true => "Everything on it is shared, except YAPP's own windows.".to_owned(),
+                false => "Everything on it is shared, YAPP's own windows too.".to_owned(),
+            },
         ),
     ]
 }
@@ -96,6 +99,7 @@ mod tests {
             picking,
             system_audio: false,
             picker_closes: true,
+            leaves_app_out: false,
         }
     }
 
@@ -141,6 +145,23 @@ mod tests {
         let sound = said(&later, "Sound");
         assert!(sound.starts_with("Off with every share"), "{sound}");
         assert!(sound.ends_with("except YAPP."), "{sound}");
+    }
+
+    #[test]
+    fn a_whole_screen_says_whether_yapps_own_windows_go_out_with_it() {
+        let shown = support(SharePicking::List);
+        let left_out = ShareSupport {
+            leaves_app_out: true,
+            ..shown.clone()
+        };
+        assert_eq!(
+            said(&support_lines(&shown, "linux"), "A whole screen"),
+            "Everything on it is shared, YAPP's own windows too."
+        );
+        assert_eq!(
+            said(&support_lines(&left_out, "windows"), "A whole screen"),
+            "Everything on it is shared, except YAPP's own windows."
+        );
     }
 
     #[test]
