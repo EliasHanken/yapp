@@ -23,7 +23,7 @@ pub enum Power {
     ManageInvites,
     /// Install, upgrade and remove apps.
     ManageApps,
-    /// Custom emoji and stickers.
+    /// Custom emoji, stickers and the soundboard's sounds.
     ManageEmoji,
     /// How the workspace looks: its icon, colour and banner. Not its name.
     ChangeLook,

@@ -153,6 +153,10 @@ pub struct Config {
     pub voice_hosting_per_user: (usize, Duration),
     /// Moves between voice rooms members put one person through, all members together.
     pub voice_moves_per_person: (usize, Duration),
+    /// Sounds one person may play in calls, and everyone in one room together
+    /// (`soundboard.v1`): never two at once in a room, whatever this says.
+    pub sounds_per_user: (usize, Duration),
+    pub sounds_per_room: (usize, Duration),
     /// Changes one person may make to roles, giving and taking them included.
     pub role_changes_per_user: (usize, Duration),
     /// Crash reports an account may send (beta slice 8), and the whole server takes in
@@ -278,6 +282,8 @@ impl Default for Config {
             friend_requests_per_user: (10, Duration::from_secs(60 * 60)),
             voice_hosting_per_user: (30, Duration::from_secs(60)),
             voice_moves_per_person: (3, Duration::from_secs(60)),
+            sounds_per_user: (1, yapp_protocol::soundboard::ONE_EVERY),
+            sounds_per_room: (6, Duration::from_secs(60)),
             role_changes_per_user: (30, Duration::from_secs(60)),
             crash_reports_per_user: (10, Duration::from_secs(60 * 60)),
             crash_reports_per_user_per_day: 20,
@@ -349,6 +355,7 @@ pub struct AppState {
     pub voice_host_limiter: Arc<LoginLimiter>,
     /// Times each person was moved between voice rooms by members.
     pub voice_moved_limiter: Arc<LoginLimiter>,
+    pub sound_limiter: Arc<LoginLimiter>,
     pub role_limiter: Arc<LoginLimiter>,
     pub room_limiter: Arc<LoginLimiter>,
     pub room_people_limiter: Arc<LoginLimiter>,
@@ -373,6 +380,8 @@ pub struct AppState {
     pub rate_limit_hits: Arc<crate::limits::HitLog>,
     /// Stored files (attachments).
     pub objects: Arc<ObjectStore>,
+    /// What stored pictures were found to be.
+    pub looked: Arc<crate::picture_check::Looked>,
     /// The media service, when configured.
     pub media: Option<Arc<dyn MediaBackend>>,
     /// GIF search, when a provider is configured.
@@ -496,6 +505,10 @@ impl AppState {
                 config.voice_moves_per_person.0,
                 config.voice_moves_per_person.1,
             )),
+            sound_limiter: Arc::new(LoginLimiter::new(
+                config.sounds_per_user.0,
+                config.sounds_per_user.1,
+            )),
             role_limiter: Arc::new(LoginLimiter::new(
                 config.role_changes_per_user.0,
                 config.role_changes_per_user.1,
@@ -556,6 +569,7 @@ impl AppState {
             bots_process: Arc::default(),
             rate_limit_hits: Arc::default(),
             objects: Arc::new(ObjectStore::local(config.objects_dir.clone())),
+            looked: Arc::default(),
             media: config.media.clone(),
             gifs: config
                 .gifs
@@ -673,6 +687,7 @@ impl AppState {
             RateLimitKind::FriendRequests => &self.friend_request_limiter,
             RateLimitKind::VoiceHost => &self.voice_host_limiter,
             RateLimitKind::Rooms => &self.room_limiter,
+            RateLimitKind::Sounds => &self.sound_limiter,
             RateLimitKind::Roles => &self.role_limiter,
             RateLimitKind::CrashReports => &self.crash_report_limiter,
             _ => &self.send_limiter,
@@ -850,6 +865,21 @@ pub fn router(state: AppState) -> Router {
         )
         .route("/v1/rooms/{id}", delete(crate::rooms::http::end))
         .route("/v1/rooms/{id}/name", put(crate::rooms::http::rename))
+        .route(
+            "/v1/workspaces/{id}/sounds",
+            get(crate::soundboard::http::list),
+        )
+        .route(
+            "/v1/workspaces/{id}/sounds/{sound}",
+            axum::routing::patch(crate::soundboard::http::edit)
+                .delete(crate::soundboard::http::remove),
+        )
+        .route(
+            "/v1/workspaces/{id}/soundboard",
+            put(crate::soundboard::http::switch),
+        )
+        .route("/v1/sounds/{id}", get(crate::soundboard::http::file))
+        .route("/v1/voice/sound", post(crate::soundboard::http::play))
         .route(
             "/v1/workspaces/{id}/sections",
             post(crate::sections::http::create),
@@ -1327,6 +1357,10 @@ pub fn router(state: AppState) -> Router {
             post(http::add_workspace_sticker),
         )
         .route("/v1/account/stickers", post(http::add_my_sticker))
+        .route(
+            "/v1/workspaces/{id}/sounds",
+            post(crate::soundboard::http::add),
+        )
         .route(
             "/v1/workspaces/{id}/look/icon-picture",
             post(crate::looks::http::send_icon),

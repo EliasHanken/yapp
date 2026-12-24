@@ -245,6 +245,8 @@ pub struct Shell {
     pub(crate) toasts: crate::ui::toast::Toasts<Shell>,
     /// The call's details over the voice bar's connection bars.
     pub(crate) call_details: crate::popover::PopoverToggle,
+    /// The call's sounds, and who played what.
+    pub(crate) soundboard: crate::soundboard::Soundboard,
     /// The call's report was just copied (cleared when the details open again).
     pub(crate) call_report_copied: bool,
     /// Decides when this device has been left alone.
@@ -352,6 +354,8 @@ pub struct Shell {
     pub(crate) actions_closed_at: Option<gpui::Point<Pixels>>,
     /// Pasted images' temporary copies, by path, while a draft holds them.
     pub(crate) pasted: HashMap<PathBuf, tempfile::TempDir>,
+    /// Which of the drafts' files are pictures that can be shown.
+    pub(crate) draft_pictures: crate::draft_pictures::DraftPictures,
     /// The channel composer's drafts in the channels you're not in (#165).
     pub(crate) parked_drafts: yapp_client_core::composer::Drafts,
     /// GIFs picked to go with the next message, one per channel.
@@ -460,6 +464,8 @@ pub struct Shell {
     pub(crate) enlarged_share: Option<UserId>,
     /// Your camera, as the app tells you why it stopped (see `camera.rs`).
     pub(crate) your_camera: crate::camera::YourCameraNote,
+    /// What of yours in the call ended while the app was out of your sight.
+    pub(crate) ended_unseen: crate::ended_unseen::EndedUnseen,
     /// The newest picture of each camera drawn in your call (see `camera_view.rs`).
     pub(crate) camera_videos: crate::share_video::Videos,
     /// Whose camera you enlarged to fill the main area; one thing fills it at a time.
@@ -564,7 +570,7 @@ impl Shell {
             }),
             cx.observe_global::<crate::lifecycle::PutAway>(|this, cx| {
                 this.camera_put_away(*cx.global(), cx);
-                this.share_sound_put_away(*cx.global(), cx);
+                this.share_put_away(*cx.global(), cx);
                 this.terminal_put_away(*cx.global(), cx);
                 this.voice_messages_put_away(cx);
                 this.sight_changed(true, cx);
@@ -664,6 +670,7 @@ impl Shell {
             poll_voters: Default::default(),
             toasts: Default::default(),
             call_details: Default::default(),
+            soundboard: Default::default(),
             call_report_copied: false,
             idle: crate::idle::IdleWatch::new(Instant::now()),
             workspaces: Vec::new(),
@@ -735,6 +742,7 @@ impl Shell {
             actions: None,
             actions_closed_at: None,
             pasted: HashMap::new(),
+            draft_pictures: Default::default(),
             parked_drafts: Default::default(),
             draft_gifs: Default::default(),
             sending: HashSet::new(),
@@ -779,6 +787,7 @@ impl Shell {
             share_videos: Default::default(),
             enlarged_share: None,
             your_camera: Default::default(),
+            ended_unseen: Default::default(),
             camera_videos: Default::default(),
             enlarged_camera: None,
             terminals: Default::default(),
@@ -1094,6 +1103,7 @@ impl Shell {
                 self.forget_unwatched_videos(cx);
                 self.forget_unwatched_terminals();
                 self.camera_dialog_follows_call(cx);
+                self.sounds_changed(cx);
                 self.terminal_dialog_follows_call(cx);
             }
             Some(ClientEvent::VoiceDisconnected { by, channel_id }) => {
@@ -1133,6 +1143,28 @@ impl Shell {
                 | ClientEvent::NoiseSuppressionChanged
                 | ClientEvent::EvenVoicesChanged,
             ) => self.redraw_modal(cx),
+            // Settings' Sounds page, the call's sounds and a person's menu read it while
+            // rendering.
+            Some(ClientEvent::SoundboardPrefsChanged) => {
+                self.sounds_changed(cx);
+                self.redraw_modal(cx);
+            }
+            Some(ClientEvent::PlaySound(sound)) => {
+                self.play_to_you(sound);
+                return;
+            }
+            Some(ClientEvent::SoundPlayed { by, name }) => self.sound_played(by, name, cx),
+            Some(ClientEvent::CallSoundsChanged) => self.sounds_changed(cx),
+            // The core reads your call's anew and says so.
+            Some(ClientEvent::SoundsChanged { workspace_id }) => {
+                if let Some(run) = self
+                    .run_panel()
+                    .filter(|p| p.read(cx).workspace() == workspace_id)
+                {
+                    run.update(cx, |run, cx| run.sounds_changed(cx));
+                }
+                return;
+            }
             Some(ClientEvent::TypingChanged { channel_id }) => self.typing_changed(channel_id, cx),
             // How apps are answering, and their answers only you see, are read while
             // rendering.
@@ -1142,7 +1174,7 @@ impl Shell {
                 self.widgets_changed(channel_id, cx)
             }
             Some(ClientEvent::ShareChanged) => {
-                self.your_share.changed(self.client.screen_share());
+                self.your_share_changed();
                 self.restart_may_wait(cx);
             }
             // Many a second: redraws only for a share on screen (it notifies itself).
@@ -1163,7 +1195,7 @@ impl Shell {
             // Your camera's button, tile and voice bar mark are read while rendering; one
             // that stopped by itself says why.
             Some(ClientEvent::CameraChanged) => {
-                self.your_camera.changed(self.client.camera());
+                self.your_camera_changed();
                 // "Restart to update" waits for the call to end.
                 self.redraw_modal(cx);
             }
@@ -1184,7 +1216,10 @@ impl Shell {
                 self.custom_emoji_changed(workspace_id, cx)
             }
             Some(ClientEvent::StickersChanged(which)) => self.stickers_changed(Some(which), cx),
-            Some(ClientEvent::Connection(state)) => self.connection_is(state, cx),
+            Some(ClientEvent::Connection(state)) => {
+                self.connection_is(state, cx);
+                self.sounds_changed(cx);
+            }
             Some(ClientEvent::Renewed) => self.connection_renewed(cx),
             Some(ClientEvent::ChannelsChanged) | None => {
                 if ev.is_none() {
@@ -1216,8 +1251,8 @@ impl Shell {
                     if let Some(channel) = self.channel {
                         self.load_channel_widgets(channel, cx);
                     }
-                    self.your_share.changed(self.client.screen_share());
-                    self.your_camera.changed(self.client.camera());
+                    self.your_share_changed();
+                    self.your_camera_changed();
                     self.your_terminal_changed();
                     self.camera_dialog_follows_call(cx);
                     self.terminal_dialog_follows_call(cx);
@@ -1561,6 +1596,7 @@ impl Shell {
             Layer::CallDetails => {
                 self.call_details.is_open() && self.connection_quality().is_some()
             }
+            Layer::Sounds => self.sounds_open(),
             Layer::EnlargedShare => self.watching_large() && !self.chat_beside,
             Layer::EnlargedBesideChat => self.watching_large() && self.chat_beside,
             Layer::Edit => self.editing.is_some(),
@@ -1704,6 +1740,7 @@ impl Shell {
         self.retheme_requests(cx);
         self.retheme_friends(cx);
         self.retheme_activity(cx);
+        self.retheme_sounds(cx);
         self.retheme_events(cx);
         self.retheme_terminals(cx);
         cx.notify();
@@ -2357,6 +2394,7 @@ impl Shell {
             Command::MarkWorkspaceRead => self.mark_workspace_read(self.ws_ix, cx),
             Command::ToggleMute => self.toggle_microphone(cx),
             Command::ToggleDeafen => self.toggle_deafen(cx),
+            Command::Sounds => self.open_sounds(window, cx),
             Command::LeaveVoice => self.leave_call(cx),
             Command::OnlyPicture => self.toggle_only_picture(cx),
             Command::CaptureScreen => crate::quick_capture::start(cx),
@@ -3240,6 +3278,7 @@ impl Render for Shell {
         self.settle_menus(window, cx);
         self.defer_crash_offer(window, cx);
         self.settle_watching(window);
+        self.settle_sounds(window, cx);
         self.settle_search(cx);
         self.keep_open_what_you_write_in(window, cx);
         self.follow_joining();
@@ -3334,6 +3373,11 @@ impl Render for Shell {
                 }),
             )
             .on_action(
+                cx.listener(|this, _: &crate::soundboard::ToggleSounds, window, cx| {
+                    this.toggle_sounds(window, cx)
+                }),
+            )
+            .on_action(
                 cx.listener(|this, _: &crate::call_controls::ToggleCamera, window, cx| {
                     this.camera_on_or_off(window, cx)
                 }),
@@ -3373,6 +3417,7 @@ impl Render for Shell {
                 self.keep_peace_ticking(cx);
                 let header = self.render_header(cx);
                 let catch_up = self.render_catch_up(cx);
+                let ended_unseen = self.render_ended_unseen(cx);
                 let sharing_bar = self.render_sharing_bar(cx);
                 let your_terminal = self.render_your_terminal(window, cx);
                 let camera_note = self.render_camera_note(cx);
@@ -3472,6 +3517,7 @@ impl Render for Shell {
                             .flex()
                             .flex_col()
                             .children(your_terminal)
+                            .children(ended_unseen)
                             .children(sharing_bar)
                             .children(camera_note)
                             .children(effect_note)

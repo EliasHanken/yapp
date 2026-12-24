@@ -26,7 +26,9 @@ const TOGETHER: &[&[&str]] = &[
     &["Form", "Paged"],
     &["Form", "SignIn"],
     &["Form", "WelcomePage"],
+    &["Form", "Sounds"],
     &["Requests", "ReadingRequest"],
+    &["Tabs", "Toolbar"],
 ];
 
 /// What an element must be to have a context whose keys act on what's lit in it.

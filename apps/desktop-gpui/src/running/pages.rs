@@ -20,6 +20,7 @@ pub(super) const LOOK_ICON: &str = "Icon";
 pub(super) const LOOK_COLOUR: &str = "Colour";
 pub(super) const LOOK_BANNER: &str = "Banner";
 pub(super) const LOOK_NAME: &str = "Name";
+pub(super) const SOUNDBOARD: &str = "Soundboard";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum RunPage {
@@ -36,6 +37,7 @@ pub(crate) enum RunPage {
     Look,
     Welcome,
     Emoji,
+    Sounds,
     Bans,
     Log,
 }
@@ -61,6 +63,7 @@ impl RunPage {
             RunPage::Look,
             RunPage::Welcome,
             RunPage::Emoji,
+            RunPage::Sounds,
             RunPage::Bans,
             RunPage::Log,
         ],
@@ -94,6 +97,9 @@ impl RunPage {
                 settings && (client.server_has_welcome() || client.server_has_tones())
             }
             RunPage::Emoji => me.may(Power::ManageEmoji),
+            RunPage::Sounds => {
+                client.server_has_soundboard() && (settings || me.may(Power::ManageEmoji))
+            }
             RunPage::Bans => me.may(Power::BanMember),
             RunPage::Log => me.may(Power::ReadAudit),
         }
@@ -113,6 +119,7 @@ impl RunPage {
             TONE => me.may(Power::ManageSettings) && client.server_has_tones(),
             LOOK_ICON | LOOK_COLOUR | LOOK_BANNER => me.may(Power::ChangeLook),
             LOOK_NAME => me.may(Power::ManageSettings),
+            SOUNDBOARD => me.may(Power::ManageSettings) && client.server_has_soundboard(),
             _ => true,
         }
     }
@@ -165,6 +172,7 @@ impl Tab for RunPage {
             RunPage::Look => "Look",
             RunPage::Welcome => "Welcome",
             RunPage::Emoji => "Emoji",
+            RunPage::Sounds => "Sounds",
             RunPage::Bans => "Bans",
             RunPage::Log => "Log",
         }
@@ -185,6 +193,7 @@ impl Tab for RunPage {
             RunPage::Look => Icon::Appearance,
             RunPage::Welcome => Icon::Info,
             RunPage::Emoji => Icon::Emoji,
+            RunPage::Sounds => Icon::Sounds,
             RunPage::Bans => Icon::Block,
             RunPage::Log => Icon::RateLimits,
         }
@@ -205,6 +214,7 @@ impl Tab for RunPage {
             RunPage::Look => "How this workspace looks to everyone in it.",
             RunPage::Welcome => "What newcomers read first, and how lively it is here.",
             RunPage::Emoji => "This workspace's own emoji.",
+            RunPage::Sounds => "Short sounds to play to everyone in a voice room.",
             RunPage::Bans => "Who can't come back until the ban is lifted.",
             RunPage::Log => "What those who run this place did, and when.",
         }
@@ -241,6 +251,7 @@ impl Tab for RunPage {
                 ),
                 (TONE, "focus mixed play calm lively animation gif stickers"),
             ],
+            RunPage::Sounds => &[(SOUNDBOARD, "turn on off play sounds voice rooms who can")],
             RunPage::Reports
             | RunPage::Roles
             | RunPage::Invites
@@ -269,6 +280,7 @@ impl Tab for RunPage {
             RunPage::Look => "appearance customise customize design brand",
             RunPage::Welcome => "newcomers onboarding first",
             RunPage::Emoji => "custom picture upload add image",
+            RunPage::Sounds => "soundboard add upload effect joke airhorn wav ogg opus",
             RunPage::Bans => "banned unban lift kick out",
             RunPage::Log => "moderation audit history who did what",
         }

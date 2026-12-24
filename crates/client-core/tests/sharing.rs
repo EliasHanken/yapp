@@ -1048,6 +1048,54 @@ async fn hiding_your_own_share_is_remembered_on_this_device(pool: PgPool) {
     assert!(!alice.your_share_hidden());
 }
 
+/// As when the screen locks just after the press: neither is awaited before the other.
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn a_share_taken_back_at_once_is_never_captured(pool: PgPool) {
+    let env = env(pool).await;
+    let engine = Arc::new(FakeEngine::default());
+    let alice = device(&env, env.origin(), "alice", "alice", &engine).await;
+    let lounge = voice_channel(&env, &alice).await;
+    join(&alice, lounge).await;
+
+    let share = alice.share_screen(WINDOW);
+    let stop = alice.stop_screen_share();
+    stop.await;
+    assert_eq!(share.await, Err(ShareError::Stopped));
+    assert_eq!(alice.screen_share().target(), None);
+    engine.with(0, |c| assert!(c.shared.is_empty(), "not for a moment"));
+
+    alice.share_screen(WINDOW).await.unwrap();
+    assert_eq!(alice.screen_share(), ScreenShare::On(WINDOW));
+}
+
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn a_share_stopped_while_the_call_reconnects_stays_so(pool: PgPool) {
+    let env = env(pool).await;
+    let (on_alice, on_bob) = (
+        Arc::new(FakeEngine::default()),
+        Arc::new(FakeEngine::default()),
+    );
+    let alice = device(&env, env.origin(), "alice", "alice", &on_alice).await;
+    let bob = device(&env, env.origin(), "bob", "bob", &on_bob).await;
+    let lounge = voice_channel(&env, &alice).await;
+    join(&alice, lounge).await;
+    join(&bob, lounge).await;
+    alice.share_screen(WINDOW).await.unwrap();
+    assert!(shows(&bob, lounge, env.s.alice, Some(ShareKind::Window)).await);
+
+    on_alice.report(0, CallEvent::Reconnecting);
+    let away = || async { alice.call_state() == CallState::Reconnecting };
+    assert!(eventually(T, away).await);
+    alice.stop_screen_share().await;
+    on_alice.with(0, |c| assert_eq!(c.stops, 1, "without waiting"));
+    on_alice.report(0, CallEvent::Reconnected);
+    let up = || async { alice.call_state() == CallState::Connected };
+    assert!(eventually(T, up).await);
+    assert_eq!(alice.screen_share(), ScreenShare::Stopped(ShareStop::You));
+    on_alice.with(0, |c| assert_eq!(c.shared, [WINDOW], "not again"));
+    assert!(shows(&bob, lounge, env.s.alice, None).await);
+}
+
 /// Your camera, mute and the rest of the call don't wait for a share that takes its time
 /// to stop.
 #[sqlx::test(migrations = "../../apps/server/migrations")]

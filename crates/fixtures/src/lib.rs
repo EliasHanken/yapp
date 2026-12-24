@@ -507,6 +507,7 @@ pub fn generate(spec: &FixtureSpec) -> FixtureData {
             link_cards_off: false,
             kept_out: Vec::new(),
             tone: Default::default(),
+            soundboard: false,
             standing: None,
             sections: Vec::new(),
             look: Default::default(),

@@ -236,6 +236,12 @@ pub const TONE: &str = "tone.v1";
 /// ([`crate::friends`]). An app offers them only on a server with it; an older app ignores
 /// the frame.
 pub const WAVES: &str = "waves.v1";
+/// The soundboard (docs/plans/2026-12-22-soundboard.md, see [`crate::soundboard`]): a
+/// workspace's sounds, `POST /v1/voice/sound`, `soundboard` on `WorkspaceDto`, and the
+/// `voice.sound` and `sounds.changed` frames, which reach only connections that name this.
+/// A server without it has no such routes; an app without it is answered as on an unknown
+/// route, and hears nothing.
+pub const SOUNDBOARD: &str = "soundboard.v1";
 
 /// Passkeys (docs/plans/2026-12-22-passkeys.md, see [`crate::passkeys`]): signing in with
 /// one through a page of the server's in the person's browser, `keep_passkeys` in
@@ -327,6 +333,7 @@ pub const FEATURES: &[&str] = &[
     CHANNEL_ACCESS,
     LOOK,
     WELCOME_TO_DO,
+    SOUNDBOARD,
 ];
 
 /// Features of [`FEATURES`] that only the server has so far: the app can't do its part

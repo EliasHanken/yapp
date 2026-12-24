@@ -22,6 +22,7 @@ use image::{
     AnimationDecoder, DynamicImage, Frame, ImageDecoder, ImageError, ImageFormat, ImageReader,
     Limits, RgbaImage,
 };
+use yapp_picture_size::NotShown;
 
 /// The largest side we make: bigger than any avatar we draw at 2×.
 pub const MAX_SIDE: u32 = 512;
@@ -49,6 +50,8 @@ pub enum RenditionError {
     Unsupported,
     #[error("the picture is {0}×{1} pixels, more than we decode")]
     TooLarge(u32, u32),
+    #[error("the picture is damaged")]
+    Damaged,
     #[error("decoding the picture: {0}")]
     Decode(#[from] ImageError),
     #[error("the picture has no frames")]
@@ -82,7 +85,7 @@ pub fn frames_allowed(width: u32, height: u32) -> usize {
 /// centre: one frame, or an animation's frames with their timing. RGBA order.
 pub fn rendition(bytes: &[u8], side: u32) -> Result<Vec<Frame>, RenditionError> {
     let side = side.clamp(1, MAX_SIDE);
-    let format = image::guess_format(bytes).map_err(|_| RenditionError::Unsupported)?;
+    let format = format_of(bytes)?;
     let frames = match format {
         ImageFormat::Gif => {
             let mut decoder = GifDecoder::new(Cursor::new(bytes))?;
@@ -111,6 +114,16 @@ pub fn rendition(bytes: &[u8], side: u32) -> Result<Vec<Frame>, RenditionError> 
     Ok(frames)
 }
 
+/// What kind of picture `bytes` are, if they're a whole one.
+fn format_of(bytes: &[u8]) -> Result<ImageFormat, RenditionError> {
+    let format = image::guess_format(bytes).map_err(|_| RenditionError::Unsupported)?;
+    match yapp_picture_size::measure(bytes) {
+        Ok(_) => Ok(format),
+        Err(NotShown::OtherKind) => Err(RenditionError::Unsupported),
+        Err(_) => Err(RenditionError::Damaged),
+    }
+}
+
 fn limits() -> Limits {
     let mut limits = Limits::default();
     limits.max_image_width = Some(MAX_SOURCE_SIDE);
@@ -132,7 +145,7 @@ fn check_size(decoder: &impl ImageDecoder) -> Result<(), RenditionError> {
 /// `bytes` (a PNG, JPEG, GIF or WebP) whole and at its own size, under the same limits; an
 /// animation's first frame.
 pub(super) fn upright(bytes: &[u8]) -> Result<RgbaImage, RenditionError> {
-    let format = image::guess_format(bytes).map_err(|_| RenditionError::Unsupported)?;
+    let format = format_of(bytes)?;
     match format {
         ImageFormat::Png | ImageFormat::Jpeg | ImageFormat::Gif | ImageFormat::WebP => {
             upright_as(bytes, format)
@@ -256,6 +269,24 @@ pub(crate) mod tests {
         let frames = rendition(&png(&picture), 48).expect("a PNG makes a rendition");
         assert_eq!(frames.len(), 1);
         assert_eq!(frames[0].buffer().dimensions(), (48, 48));
+    }
+
+    #[test]
+    fn a_damaged_picture_is_refused() {
+        use yapp_picture_notes::Kind;
+        use yapp_picture_notes::samples::{cut_off, moving_webp_with_notes, plain};
+        for bad in [Kind::Gif, Kind::WebP].map(cut_off) {
+            assert!(matches!(rendition(&bad, 8), Err(RenditionError::Damaged)));
+            assert!(matches!(upright(&bad), Err(RenditionError::Damaged)));
+        }
+        for (good, frames) in [
+            (plain(Kind::WebP), 1),
+            (plain(Kind::Gif), 2),
+            (&moving_webp_with_notes(), 2),
+        ] {
+            assert_eq!(rendition(good, 8).expect("shown").len(), frames);
+            assert!(upright(good).is_ok());
+        }
     }
 
     #[test]

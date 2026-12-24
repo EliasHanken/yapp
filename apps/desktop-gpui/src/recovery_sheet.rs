@@ -14,6 +14,7 @@ use yapp_client_core::{ClientError, ClientHandle, RecoveryCodes};
 use yapp_domain::RecoveryBatchId;
 
 use crate::errors;
+use crate::file_dialog;
 use crate::form;
 use crate::theme::Theme;
 use crate::ui::button;
@@ -150,9 +151,9 @@ impl RecoverySheet {
         let dir = dirs::document_dir()
             .or_else(dirs::home_dir)
             .unwrap_or_else(|| PathBuf::from("."));
-        let target = cx.prompt_for_new_path(&dir, Some("YAPP recovery codes.txt"));
+        let target = file_dialog::save_as(&dir, "YAPP recovery codes.txt", cx);
         cx.spawn(async move |this, cx| {
-            let Ok(Ok(Some(dest))) = target.await else {
+            let Some(dest) = target.await else {
                 return;
             };
             let _ = this.update(cx, |this, cx| {

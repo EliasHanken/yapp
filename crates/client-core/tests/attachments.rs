@@ -254,3 +254,46 @@ async fn editing_adds_text_to_files_and_removes_files(pool: PgPool) {
         Err(ClientError::Refused(_))
     ));
 }
+
+/// Whatever a server sends.
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn a_damaged_picture_is_kept_but_not_shown(pool: PgPool) {
+    use yapp_client_core::{ProfileImage, Stickers};
+    let env = Env::new(pool).await;
+    let alice = env.client("alice").await;
+    online(&alice).await;
+    let png = file(&env, "cat.png", PNG);
+    let (ws, ch) = (env.s.ws_a, env.s.a_general);
+    let photo = alice.upload_attachment(ch, &png).await.unwrap();
+    let sticker = (alice.add_sticker(Stickers::Mine, "Cat", &png).await).unwrap();
+    let emoji = alice.add_custom_emoji(ws, "our_cat", &png).await.unwrap();
+    let profile = (alice.set_profile_image(ProfileImage::Avatar, &png).await).unwrap();
+    let avatar = profile.user.avatar.unwrap();
+
+    let kept = [
+        alice.picture_file(&photo).await.unwrap(),
+        alice.sticker_file(&sticker).await.unwrap(),
+        alice.custom_emoji_file(&emoji).await.unwrap(),
+        alice.profile_image_file(avatar).await.unwrap(),
+    ];
+    // Bob gets others in their place.
+    use yapp_picture_notes::samples::cut_off;
+    let bob = env.client("bob").await;
+    online(&bob).await;
+    (alice.send_message_with(ch, "", vec![photo.clone()]).await).unwrap();
+    let sent = || async { rows(&alice, ch).first().is_some_and(|r| r.seq.is_some()) };
+    assert!(eventually(T, sent).await);
+    let folder = bob.attachment_file(&photo).await.unwrap();
+    for path in kept {
+        let path = folder.with_file_name(path.file_name().unwrap());
+        std::fs::write(path, cut_off(yapp_picture_notes::Kind::WebP)).unwrap();
+    }
+    let refused = |shown| matches!(shown, Err(ClientError::NotShown));
+    assert!(refused(bob.picture_file(&photo).await));
+    assert!(refused(bob.sticker_file(&sticker).await));
+    assert!(refused(bob.custom_emoji_file(&emoji).await));
+    assert!(refused(bob.profile_image_file(avatar).await));
+    let saved = env.dir.path().join("saved.png");
+    bob.save_attachment(&photo, saved.clone()).await.unwrap();
+    assert!(saved.exists(), "it can still be saved");
+}

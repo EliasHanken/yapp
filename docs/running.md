@@ -95,6 +95,8 @@ elsewhere) and have a search box; ⌘K finds channels, people and actions.
 - `YAPP_SHARE_SOUND=1` (debug builds only, macOS): the sound of the app or screen you share can go along, once you turn it on in the bar at the top. It's captured for real, so try it with a server of your own: apps up to 0.0.3 play any sound in a call without being asked. No release reads this. Close every other copy of YAPP on this Mac first, and listen on another computer: only the copy that shares is left out, so with a whole screen another's call would go round.
 - `YAPP_TEST_UPDATE=ready` (debug builds only): says a made-up version 99.0.0 is ready, to walk the notice over your bar and Settings › About and updates. `download` says one has to be downloaded by hand. No update server is asked and nothing restarts: Restart to update says it couldn't.
 - `YAPP_TEST_ALONE=<seconds>` (debug builds only): you leave a call this long after you're alone in it, whether or not anyone was there, and your bar says so for the last half of that (30 seconds at most). For walking what otherwise takes 2 or 10 minutes.
+- `YAPP_TEST_PICK=/a.wav:/b.png` (debug builds only; `;` between them on Windows): no file dialog opens, these are picked instead, wherever the app asks for a file. A message takes all of them; what takes one gets the next each time, and the first again after the last. Empty is a dialog that's closed.
+- `YAPP_TEST_SAVE=/folder` (debug builds only): what you save goes into that folder, under the name that was offered and over what's there, and no dialog opens.
 - `YAPP_FIXTURE=<cache.sqlite3>`: open a fixture with no network (benchmarks).
 
 ## Voice audio

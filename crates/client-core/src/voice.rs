@@ -1133,6 +1133,12 @@ impl Voices {
         self.lock().choice()
     }
 
+    /// `user` isn't in `room`, for all the server said of seats; false while it said nothing.
+    pub(crate) fn elsewhere(&self, user: UserId, room: ChannelId) -> bool {
+        let state = self.lock();
+        state.seats_known && state.seats.get(&user).is_none_or(|s| s.channel_id != room)
+    }
+
     /// A fresh snapshot replaces everything we knew. Your own seat in it (taken on any
     /// device) also sets your choice, so this device's buttons match. A snapshot older
     /// than a join from this device says nothing of your seat: the join's own seat word,

@@ -9,9 +9,8 @@ use std::sync::{Arc, OnceLock};
 
 use gpui::{
     AnyElement, App, Context, FontWeight, InteractiveElement as _, IntoElement, ObjectFit,
-    ParentElement as _, PathPromptOptions, Render, RenderImage, Role, SharedString,
-    StatefulInteractiveElement as _, Styled as _, StyledImage as _, Subscription, Window, div, img,
-    prelude::FluentBuilder as _, px,
+    ParentElement as _, Render, RenderImage, Role, SharedString, StatefulInteractiveElement as _,
+    Styled as _, StyledImage as _, Subscription, Window, div, img, prelude::FluentBuilder as _, px,
 };
 use yapp_client_core::ClientHandle;
 use yapp_client_core::call::{
@@ -19,6 +18,7 @@ use yapp_client_core::call::{
 };
 
 use crate::errors::sentence;
+use crate::file_dialog;
 use crate::theme::Theme;
 use crate::ui::button;
 use crate::ui::focus::reachable;
@@ -145,17 +145,9 @@ impl EffectsPicker {
 
     /// Ask for a picture with the system's file dialog, then use it.
     fn choose_image(&mut self, cx: &mut Context<Self>) {
-        let picked = cx.prompt_for_paths(PathPromptOptions {
-            files: true,
-            directories: false,
-            multiple: false,
-            prompt: Some("Choose".into()),
-        });
+        let picked = file_dialog::one("Choose", cx);
         cx.spawn(async move |this, cx| {
-            let Ok(Ok(Some(paths))) = picked.await else {
-                return;
-            };
-            if let Some(path) = paths.into_iter().next() {
+            if let Some(path) = picked.await {
                 let _ = this.update(cx, |this, cx| this.use_image(path, cx));
             }
         })

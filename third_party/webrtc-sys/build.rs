@@ -56,6 +56,7 @@ fn main() {
         "src/apm.rs",
         "src/capture_processing.rs",
         "src/playout_processing.rs",
+        "src/playout_source.rs", // YAPP
         "src/opus_codec.rs", // YAPP
         "src/audio_mixer.rs",
         "src/packet_trailer.rs",
@@ -100,6 +101,7 @@ fn main() {
         "src/apm.cpp",
         "src/capture_processing.cpp",
         "src/playout_processing.cpp",
+        "src/playout_source.cpp", // YAPP
         "src/opus_codec.cpp", // YAPP
         "src/audio_mixer.cpp",
         "src/av1_bitstream.cpp",

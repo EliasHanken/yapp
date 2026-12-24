@@ -19,9 +19,9 @@ use yapp_protocol::http::{
 use yapp_protocol::version::{
     APPS_DEV, CHANNEL_BANS, CRASH_REPORTS, DM_REQUESTS, EVENTS, FILES_AND_LINKS, FORUM, FORWARD,
     FRIENDS, INBOX, LINK_CARDS, LOOK, MCP, MODERATION, MUTE_TIMED, OFFICIAL_APPS, PASSKEYS,
-    PROFILE_EXTRAS, PROTOCOL_VERSION, READ_UNREAD, REMINDERS, ROLES, ROOMS, TERMINAL, THREADS,
-    THREADS_ALSO, THREADS_FOLLOW, TONE, TWO_FACTOR, VOICE_HOST, VOICE_MESSAGES, VOICE_PING, WAVES,
-    WEBHOOKS, WELCOME, WELCOME_TO_DO, app_features,
+    PROFILE_EXTRAS, PROTOCOL_VERSION, READ_UNREAD, REMINDERS, ROLES, ROOMS, SOUNDBOARD, TERMINAL,
+    THREADS, THREADS_ALSO, THREADS_FOLLOW, TONE, TWO_FACTOR, VOICE_HOST, VOICE_MESSAGES,
+    VOICE_PING, WAVES, WEBHOOKS, WELCOME, WELCOME_TO_DO, app_features,
 };
 
 use crate::api::{Api, ApiError, Page};
@@ -51,6 +51,8 @@ pub(crate) struct Shared {
     pub(crate) cache_was_here: std::sync::atomic::AtomicBool,
     /// Writes the files kept beside the cache.
     pub kept_files: crate::kept_files::KeptFiles,
+    /// Which of them are pictures that can be shown.
+    pub(crate) looked: crate::shown::Looked,
     pub(crate) api: Api,
     pub(crate) cache: Cache,
     pub(crate) user: UserDto,
@@ -116,6 +118,8 @@ pub(crate) struct Shared {
     pub(crate) alone: crate::alone::Alone,
     /// Workspaces' custom emoji, as fetched.
     pub(crate) custom_emoji: crate::custom_emoji::CustomEmojis,
+    /// Sounds in your call.
+    pub(crate) soundboard: crate::soundboard::Soundboard,
     /// The server's largest upload in bytes, from `ready`; 0 until known.
     pub(crate) upload_limit: std::sync::atomic::AtomicU64,
     /// The server has threads (`threads.v1` in `ready`); false until known.
@@ -173,6 +177,8 @@ pub(crate) struct Shared {
     pub(crate) server_official_apps: std::sync::atomic::AtomicBool,
     /// Whether it takes voice messages (`voice_messages.v1`).
     pub(crate) server_voice_messages: std::sync::atomic::AtomicBool,
+    /// Whether it has a soundboard (`soundboard.v1`).
+    pub(crate) server_soundboard: std::sync::atomic::AtomicBool,
     /// Your message requests, as the server last said.
     pub(crate) dm_requests: crate::dm_requests::DmRequests,
     /// Whether it has friends (`friends.v1`).
@@ -336,6 +342,7 @@ impl Shared {
         self.looks.take_directory(&self.cache, &dir);
         self.link_cards.take_directory(&dir);
         self.kept_out.take_directory(&dir);
+        self.soundboard.take_directory(&dir);
         self.access.take_directory(&dir);
         self.take_events_directory(&dir);
         let ahead = self
@@ -672,6 +679,12 @@ async fn handle_frame(sh: &Arc<Shared>, frame: ServerFrame, attempt: &mut u32) -
                 ready.features.iter().any(|f| f == VOICE_MESSAGES),
                 std::sync::atomic::Ordering::Relaxed,
             );
+            sh.server_soundboard.store(
+                ready.features.iter().any(|f| f == SOUNDBOARD),
+                std::sync::atomic::Ordering::Relaxed,
+            );
+            // They may have changed while we weren't listening.
+            crate::soundboard::look_again(sh, None);
             let reminders = ready.features.iter().any(|f| f == REMINDERS);
             sh.server_reminders
                 .store(reminders, std::sync::atomic::Ordering::Relaxed);
@@ -976,6 +989,12 @@ async fn handle_frame(sh: &Arc<Shared>, frame: ServerFrame, attempt: &mut u32) -
             });
             let _ = sh.events.send(ClientEvent::StickersChanged(which));
         }
+        ServerFrame::VoiceSound {
+            channel_id,
+            by,
+            sound_id,
+        } => crate::soundboard::played(sh, channel_id, by, sound_id),
+        ServerFrame::SoundsChanged { workspace_id } => crate::soundboard::changed(sh, workspace_id),
         ServerFrame::ReactionChanged(change) => {
             let channel = change.channel_id;
             match sh.cache.apply_reaction_change(change, sh.user.id).await {

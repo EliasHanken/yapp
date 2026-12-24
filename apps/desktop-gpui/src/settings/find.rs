@@ -27,6 +27,8 @@ pub(crate) const SENSITIVITY: &str = "Input sensitivity";
 pub(super) const LEAVE_WHEN_ALONE: &str = "Leave when I'm alone";
 /// On Sharing, where there is quick capture.
 pub(super) const QUICK_CAPTURE: &str = "Send part of your screen";
+/// On Sounds, where the server has one.
+pub(super) const SOUNDBOARD: &str = "Soundboard";
 
 /// The settings pages there are for you before Settings opens and asks the server, for
 /// ⌘K. The rest (invites, rate limits, AI tools) are found once it's open.
@@ -128,6 +130,10 @@ pub(crate) fn settings_on(tab: SettingsTab) -> &'static [Setting] {
         SettingsTab::Sounds => &[
             ("Play sounds", "mute silence off effects"),
             ("Volume", "louder quieter loud quiet"),
+            (
+                SOUNDBOARD,
+                "effects memes funny people play call turn off mute",
+            ),
             ("Calls", "ring ringtone ringing sound"),
             ("People in your call", "join leave sound"),
             ("Your voice", "mute unmute deafen join leave sound"),
@@ -185,6 +191,7 @@ pub(crate) fn available(client: &ClientHandle, tab: SettingsTab, name: &str) -> 
         // Without a camera of yours, others' still show.
         (SettingsTab::Video, "In calls" | "Show others' cameras") => true,
         (SettingsTab::Video, _) => client.has_camera(),
+        (SettingsTab::Sounds, SOUNDBOARD) => client.server_has_soundboard(),
         (SettingsTab::Privacy, "Who can message me") => client.server_has_dm_requests(),
         (SettingsTab::Privacy, "Who can send me friend requests") => client.server_has_friends(),
         _ => true,

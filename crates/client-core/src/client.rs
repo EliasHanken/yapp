@@ -285,6 +285,24 @@ pub enum ClientEvent {
     /// How loud someone is for you changed, or whether you've muted them for yourself
     /// (see [`ClientHandle::person_volume`]).
     PersonVolumesChanged,
+    /// How this device plays sounds in calls changed (see
+    /// [`ClientHandle::soundboard_prefs`]).
+    SoundboardPrefsChanged,
+    /// A sound for the app to play on the speakers chosen for calls: someone played it in
+    /// your call, and nobody else is heard there now. Evened out as the call would.
+    PlaySound(crate::call::SoundToPlay),
+    /// Someone in your call played a sound, whether or not you hear it: show who and what.
+    SoundPlayed {
+        by: UserId,
+        /// `None` for one this device doesn't know yet.
+        name: Option<yapp_domain::SoundName>,
+    },
+    /// What [`ClientHandle::call_sounds`] says changed.
+    CallSoundsChanged,
+    /// A workspace's sounds changed: ask for them again with [`ClientHandle::sounds`].
+    SoundsChanged {
+        workspace_id: WorkspaceId,
+    },
     /// Your own screen share started, stopped or changed (see
     /// [`ClientHandle::screen_share`]).
     ShareChanged,
@@ -840,6 +858,7 @@ impl ClientHandle {
             link_check,
             cache_path,
             kept_files: Default::default(),
+            looked: Default::default(),
             storage,
             known_servers,
             offline,
@@ -863,6 +882,7 @@ impl ClientHandle {
             calls: Default::default(),
             alone: Default::default(),
             custom_emoji: Default::default(),
+            soundboard: Default::default(),
             upload_limit: Default::default(),
             server_threads: Default::default(),
             server_threads_also: Default::default(),
@@ -892,6 +912,7 @@ impl ClientHandle {
             server_apps_dev: Default::default(),
             server_official_apps: Default::default(),
             server_voice_messages: Default::default(),
+            server_soundboard: Default::default(),
             dm_requests: Default::default(),
             server_friends: Default::default(),
             hosting: Default::default(),
@@ -1300,14 +1321,13 @@ impl ClientHandle {
         what: UploadKind,
         max_bytes: Option<u64>,
     ) -> Result<PathBuf> {
+        let fetch = async {
+            let api = &self.shared.api;
+            let bytes = api.download_attachment(file.id, max_bytes).await?;
+            bytes.ok_or(ClientError::FileTooLarge { what, max_bytes })
+        };
         let path = self.attachment_path(file);
-        if tokio::fs::try_exists(&path).await? {
-            return Ok(path);
-        }
-        let api = &self.shared.api;
-        let bytes = (api.download_attachment(file.id, max_bytes).await?)
-            .ok_or(ClientError::FileTooLarge { what, max_bytes })?;
-        self.keep_attachment(file, bytes).await
+        self.shared.kept_files.get(path, fetch).await
     }
 
     /// Save `file` where the person chose, `dest`, replacing a file that's there. It's
@@ -1333,15 +1353,14 @@ impl ClientHandle {
         attachments_dir(&self.shared.cache_path).join(format!("{}{ext}", file.id))
     }
 
-    /// Write `bytes` as `file`'s local copy, whole or not at all.
+    /// Write `bytes` as `file`'s local copy, whole or not at all, if it has none.
     pub(crate) async fn keep_attachment(
         &self,
         file: &AttachmentDto,
         bytes: Vec<u8>,
     ) -> Result<PathBuf> {
         let path = self.attachment_path(file);
-        self.shared.kept_files.write(&path, bytes).await?;
-        Ok(path)
+        self.shared.kept_files.get(path, async { Ok(bytes) }).await
     }
 
     /// Replace the text of one of your sent messages. Shown here as soon as the server

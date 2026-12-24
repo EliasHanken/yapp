@@ -22,7 +22,8 @@ use yapp_client_core::call::{
     AudioDeviceLists, BoxFuture, Call, CallControls, CallEnd, CallError, CallEvent, CallEvents,
     CameraLook, CameraSetup, CaptureEnd, ChosenDevice, DeviceKind, DeviceSelection, HeardSpeaker,
     MeasuredStats, MediaPass, NoiseFrames, PacketLine, PersonVolume, PersonVolumes, PreviewSize,
-    SelfView, ShareFrames, ShareStarted, ShareTarget, ShareVolume, TileSize,
+    SelfView, ShareFrames, ShareStarted, ShareTarget, ShareVolume, SoundRoute, SoundToPlay,
+    TileSize,
 };
 
 use crate::arriving::{keep_claimed, silenced, silent_until_ours, wanted};
@@ -41,6 +42,7 @@ use crate::sent::Sent;
 use crate::share::sound::{ShareSounds, is_share_sound};
 use crate::share::watch::{Watchers, always_heard, ask_again, hear_everyone};
 use crate::share::{OwnSound, Sharer};
+use crate::soundboard::CallSounds;
 use crate::stats::{self, Totals};
 use crate::{Audio, LiveKitEngine};
 
@@ -98,6 +100,8 @@ pub(crate) struct LiveKitCall {
     share_sounds: Arc<ShareSounds>,
     /// Makes everyone equally loud.
     voices: Arc<EvenVoices>,
+    /// The soundboard's sounds in it.
+    sounds: CallSounds,
     /// Whom you hear, and how loud each is for you.
     own_volumes: Arc<OwnVolumes>,
     /// Your camera, if this engine has one.
@@ -302,6 +306,11 @@ impl LiveKitCall {
             watchers,
             share_sounds,
             voices,
+            sounds: CallSounds::new({
+                // A sound that plays doesn't keep the room.
+                let room = Arc::downgrade(&room);
+                move || room.upgrade().is_some_and(|room| hears_someone(&room))
+            }),
             own_volumes,
             room,
             microphone,
@@ -323,6 +332,7 @@ impl LiveKitCall {
     }
 
     fn stop_tasks(&self) {
+        self.sounds.end();
         self.sharer.drop_share();
         if let Some(camera) = &self.camera {
             camera.drop_camera();
@@ -359,6 +369,10 @@ impl Call for LiveKitCall {
 
     fn set_person_volume(&self, identity: &str, volume: PersonVolume) {
         self.own_volumes.set(&self.room, identity, volume);
+    }
+
+    fn play_sound(&self, sound: SoundToPlay) -> BoxFuture<'static, Result<SoundRoute, CallError>> {
+        Box::pin(self.sounds.clone().play(sound))
     }
 
     fn bring_microphone_back(&self) {
@@ -630,6 +644,14 @@ fn share_sound_tracks(room: &Room) -> HashSet<String> {
     let theirs = theirs.filter(|p| is_share_sound(p.source()));
     let theirs = theirs.filter_map(|p| p.track().map(|t| t.rtc_track().id()));
     ours.chain(theirs).collect()
+}
+
+/// Whether anyone's sound comes in from `room` now.
+fn hears_someone(room: &Room) -> bool {
+    let people = room.remote_participants().into_values();
+    people
+        .flat_map(|person| person.track_publications().into_values())
+        .any(|publication| matches!(publication.track(), Some(RemoteTrack::Audio(_))))
 }
 
 /// The others speaking now. Not the event's own list: LiveKit sends only the speakers
@@ -948,6 +970,8 @@ mod reconnect_tests;
 mod relay;
 #[cfg(test)]
 mod share_sound_tests;
+#[cfg(test)]
+mod sounds_tests;
 #[cfg(test)]
 mod voices_tests;
 

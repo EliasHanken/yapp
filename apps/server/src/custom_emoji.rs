@@ -77,7 +77,8 @@ pub async fn add(
     let id = CustomEmojiId::new();
     let key = id.to_string();
     let needed = "a custom emoji";
-    let received = pictures::take_in(state, &key, image, MAX_CUSTOM_EMOJI_BYTES, needed).await?;
+    let received =
+        pictures::take_in(state, actor, &key, image, MAX_CUSTOM_EMOJI_BYTES, needed).await?;
     let state = state.clone();
     received
         .keep(move |(screened, _)| async move {
