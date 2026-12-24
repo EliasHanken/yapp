@@ -176,6 +176,8 @@ if ($docker) {
 }
 
 Step "release builds"
+# Not what ships: that's `yapp-desktop` with `--profile dist`, smaller and much slower to
+# build. Everybody measures this one, so the machines compare with each other.
 Run "build_gpui" cargo build --release -p yapp-gpui -p yapp-bench -p yapp-cli
 
 Step "fixture"
