@@ -77,6 +77,18 @@ now in the index: about 2 ms per 100k rows, so a channel with a million messages
 pay about 20 ms. An exact per-channel count kept up to date by triggers would make it
 O(1). That is not worth doing until a channel that size exists.
 
+**It came back once** (2026-12-17 to 24, #237): the condition for deleted messages whose thread
+still has replies was an OR, which doesn't fit the partial index, so SQLite read every message
+again. They're asked for on their own now. Same Mac, busy with builds, 100k rows, release:
+
+| Median, ms | with the OR | on their own |
+|---|---|---|
+| `refresh` | 15.7–18.4 | 3.0 |
+| `open_channel` (one run each) | 16.7–17.9 | 6.7 |
+
+The budget tests only run by hand. A plain test now reads SQLite's plan for both queries
+(`a_channel_is_counted_and_listed_without_reading_its_messages`).
+
 ## Hypothesis for Windows
 
 The same `count(*)`, made several times slower by how Windows serves reads. SQLite's
