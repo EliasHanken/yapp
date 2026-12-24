@@ -15,6 +15,7 @@
 
 mod alone;
 mod expecting;
+mod fresh_start;
 mod hosted;
 mod person_volume;
 mod restart;
