@@ -305,6 +305,8 @@ pub enum ClientEvent {
     /// How this device plays sounds in calls changed (see
     /// [`ClientHandle::soundboard_prefs`]).
     SoundboardPrefsChanged,
+    /// You put a bell on a voice room or took one off (see [`ClientHandle::room_bells`]).
+    RoomBellsChanged,
     /// A sound for the app to play on the speakers chosen for calls: someone played it in
     /// your call, and nobody else is heard there now. Evened out as the call would.
     PlaySound(crate::call::SoundToPlay),
@@ -966,6 +968,7 @@ impl ClientHandle {
             alone: Default::default(),
             custom_emoji: Default::default(),
             soundboard: Default::default(),
+            room_bells: Default::default(),
             upload_limit: Default::default(),
             server_threads: Default::default(),
             server_threads_also: Default::default(),

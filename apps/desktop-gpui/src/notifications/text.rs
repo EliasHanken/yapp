@@ -4,6 +4,7 @@
 use unicode_segmentation::UnicodeSegmentation as _;
 
 use crate::channel_events::words::coming_up;
+use crate::room_row::all_of;
 
 /// What a message carries, as far as its preview goes.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -72,6 +73,12 @@ fn cut(line: &str, max: usize) -> String {
         Some((at, _)) => format!("{}…", line[..at].trim_end()),
         None => line.to_owned(),
     }
+}
+
+/// Those called `names` came into the voice room `room`: the title.
+pub fn in_room(names: &[String], room: &str) -> String {
+    let are = if names.len() == 1 { "is" } else { "are" };
+    format!("{} {are} in {room}", all_of(names))
 }
 
 /// A reminder of yours that came due: the title and the body. With previews off, the

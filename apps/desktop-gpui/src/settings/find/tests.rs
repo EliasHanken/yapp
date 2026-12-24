@@ -4,7 +4,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use gpui::{Global, Modifiers, TestAppContext, VisualTestContext, px};
 use yapp_client_core::call::{
     AudioDevice, AudioDeviceId, AudioDeviceLists, BoxFuture, CallControls, CallEngine, CallError,
-    CallEvents, Connected, DeviceConnection, DeviceSelection, MediaPass, PersonVolumes,
+    CallEvents, Connected, DeviceConnection, DeviceSelection, MediaPass, NoiseSuppression,
+    PersonVolumes,
 };
 use yapp_protocol::http::MediaEngine;
 
@@ -14,6 +15,7 @@ use crate::a11y_tree;
 use crate::paged::Paged as _;
 use crate::paged::find::testing::{Drawn, unlisted};
 use crate::paged::find::{MAX_FOUND, Sought, matching};
+use crate::reach_tests::press;
 use crate::settings::SettingsPanel;
 
 /// Not settings: what a page says of itself, or what only a developer's build has.
@@ -93,6 +95,7 @@ pub(in crate::settings) struct Has {
     pub camera: bool,
     pub capture: bool,
     pub soundboard: bool,
+    pub room_bell: bool,
 }
 
 impl Has {
@@ -106,6 +109,7 @@ impl Has {
         camera: true,
         capture: true,
         soundboard: true,
+        room_bell: true,
     };
     const NONE: Has = Has {
         friends: false,
@@ -117,6 +121,7 @@ impl Has {
         camera: false,
         capture: false,
         soundboard: false,
+        room_bell: false,
     };
 
     /// A microphone and speakers, as an engine would list them.
@@ -144,7 +149,7 @@ impl Has {
     }
 
     /// Each of them missing by itself, then all, then none.
-    fn each_way() -> [Has; 11] {
+    fn each_way() -> [Has; 12] {
         let all = Has::ALL;
         [
             Has {
@@ -181,6 +186,10 @@ impl Has {
             },
             Has {
                 soundboard: false,
+                ..all
+            },
+            Has {
+                room_bell: false,
                 ..all
             },
             Has::NONE,
@@ -271,6 +280,8 @@ fn a_setting_is_found_by_the_words_people_use() {
         ("update", About, "Updates"),
         ("new version", About, "Updates"),
         ("restart", About, "Updates"),
+        ("tell me when", Notifications, ROOM_BELLS),
+        ("bell", Notifications, ROOM_BELLS),
         ("version", About, "Version"),
         ("about", About, "About and updates"),
     ] {
@@ -381,6 +392,101 @@ fn a_setting_under_advanced_opens_it(cx: &mut TestAppContext) {
     cx.simulate_keystrokes("enter");
     cx.run_until_parked();
     assert!(is_marked(SENSITIVITY, cx));
+}
+
+/// What has the keys, as a screen reader says it.
+fn keys_on(cx: &mut VisualTestContext) -> Option<String> {
+    let tree = a11y_tree::tree(cx);
+    let node = (tree.nodes.iter()).find(|n| Some(&n.key) == tree.focus.as_ref())?;
+    node.label.clone()
+}
+
+/// The keys start on the option that's chosen, on a switch, or on a list.
+#[gpui::test]
+fn what_was_found_has_the_keys(cx: &mut TestAppContext) {
+    let (view, cx, rt, client) = panel(cx, SettingsTab::About);
+    everything_on(&view, cx, &rt, &client);
+    client.set_noise_suppression(NoiseSuppression::Strong);
+    for (typed, on) in [
+        ("sensitivity", "Automatic"),
+        ("noise suppression", "Strong"),
+        ("play sounds", "Play sounds: "),
+        ("theme", "System"),
+        ("microphone", "Microphone"),
+    ] {
+        type_in(&view, cx, typed);
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        let keys = keys_on(cx).unwrap_or_default();
+        assert!(keys.starts_with(on), "{typed}: the keys are on {keys:?}");
+    }
+    type_in(&view, cx, "sensitivity");
+    let row = cx.debug_bounds("settings-found-0").expect("found").center();
+    cx.simulate_click(row, Modifiers::none());
+    cx.run_until_parked();
+    assert_eq!(keys_on(cx).as_deref(), Some("Automatic"), "by a click too");
+}
+
+/// A setting with only a button: Tab goes to it, and Enter at once does nothing.
+#[gpui::test]
+fn from_a_found_setting_without_a_choice_tab_goes_on(cx: &mut TestAppContext) {
+    let (view, cx, rt, client) = panel(cx, SettingsTab::About);
+    everything_on(&view, cx, &rt, &client);
+    type_in(&view, cx, "delete account");
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    assert!(!keys_on(cx).unwrap_or_default().starts_with("Delete"));
+    cx.simulate_keystrokes("tab");
+    cx.run_until_parked();
+    let keys = keys_on(cx).unwrap_or_default();
+    assert!(keys.starts_with("Delete"), "the keys are on {keys:?}");
+}
+
+/// Whose bell is turned off by what has the keys.
+fn bell_with_keys(cx: &mut VisualTestContext) -> Option<String> {
+    let label = keys_on(cx)?;
+    let room = label.strip_prefix("Turn off the bell on ")?;
+    Some(room.to_owned())
+}
+
+#[gpui::test]
+fn a_found_bell_is_turned_off_by_tab_and_space_and_the_keys_stay(cx: &mut TestAppContext) {
+    let (view, cx, rt, client) = panel(cx, SettingsTab::About);
+    everything_on(&view, cx, &rt, &client);
+    cx.update(|_, cx| crate::staying::tests::pretend(cx));
+    let studio = client.workspaces().unwrap()[0].channels[1].id;
+    client.set_room_bell(studio, true).unwrap();
+    type_in(&view, cx, "bell");
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    assert!(is_marked(ROOM_BELLS, cx));
+    press(cx, "tab");
+    assert_eq!(bell_with_keys(cx).as_deref(), Some("hangout, Home"));
+    press(cx, "space");
+    assert_eq!(client.room_bells(), [studio].into());
+    press(cx, "tab");
+    assert_eq!(bell_with_keys(cx).as_deref(), Some("studio, Home"));
+    press(cx, "space");
+    assert!(client.room_bells().is_empty());
+    // The card is gone: Tab goes to what comes after it, and back to what came before.
+    press(cx, "tab");
+    let keys = keys_on(cx).unwrap_or_default();
+    assert!(keys.starts_with(STAYS), "the keys are on {keys:?}");
+    press(cx, "shift-tab");
+    let keys = keys_on(cx).unwrap_or_default();
+    assert!(keys.starts_with("Calls"), "the keys are on {keys:?}");
+}
+
+#[gpui::test]
+fn keys_moved_meanwhile_stay_where_they_were_put(cx: &mut TestAppContext) {
+    let (view, cx, _rt, _client) = panel(cx, SettingsTab::About);
+    type_in(&view, cx, "");
+    let before = keys_on(cx);
+    let found = Found::on(SettingsTab::Voice, SENSITIVITY);
+    view.update(cx, |p, cx| p.show_found(found, cx));
+    cx.run_until_parked();
+    assert!(is_marked(SENSITIVITY, cx));
+    assert_eq!(keys_on(cx), before);
 }
 
 #[gpui::test]

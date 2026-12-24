@@ -6,11 +6,12 @@ use std::time::Instant;
 
 use gpui::Context;
 use yapp_client_core::cache::MessageView;
-use yapp_client_core::{ConnectionState, IncomingCall};
-use yapp_domain::{ChannelId, MessageId, Seq, Status};
+use yapp_client_core::{ConnectionState, IncomingCall, VoiceHeard};
+use yapp_domain::{ChannelId, ChannelUse, MessageId, Seq, Status};
 use yapp_protocol::channel_events::EventDto;
 use yapp_protocol::reminders::ReminderDto;
 
+use super::room_bells::{Person, Room};
 use super::rules::{
     Arrival, Click, DueEvent, DueReminder, Place, Post, Ring, RingId, Situation, Tag,
 };
@@ -20,6 +21,7 @@ use crate::calls::person_name;
 use crate::channel_events::joining::way_in;
 use crate::files_said::files_said;
 use crate::people::conversation_name;
+use crate::room_row::join_word;
 use crate::shell::Shell;
 
 /// The most new messages looked at in one go: a notification shows one of them.
@@ -220,6 +222,58 @@ impl Shell {
         deliver(posts, &mut **cx);
     }
 
+    /// Who is in voice, or which rooms you have a bell on, may have changed: tell of those
+    /// someone came into.
+    pub(crate) fn ring_room_bells(&mut self, cx: &mut Context<Self>) {
+        if self.notifications.is_none() {
+            return;
+        }
+        let bells = self.client.room_bells();
+        // Nothing is known of anyone while the connection is down.
+        let heard = (self.client.voice_heard()).filter(|_| !bells.is_empty());
+        let rooms: Vec<(ChannelId, Option<Room>)> = (heard.iter())
+            .flat_map(|heard| bells.iter().map(|room| (*room, self.belled(*room, heard))))
+            .collect();
+        let situation = self.notice_situation();
+        let now = Instant::now();
+        let Some(notices) = self.notifications.as_mut() else {
+            return;
+        };
+        let mut posts = notices.rooms.keep_only(&bells);
+        let snapshot = heard.map(|heard| heard.snapshot).unwrap_or_default();
+        for (id, room) in rooms {
+            posts.extend(match room {
+                Some(room) => notices.rooms.look(&room, snapshot, &situation, now),
+                None => notices.rooms.lost(id, snapshot),
+            });
+        }
+        deliver(posts, &mut **cx);
+    }
+
+    /// `room` and who is `heard` to be there, if your list has it.
+    fn belled(&self, room: ChannelId, heard: &VoiceHeard) -> Option<Room> {
+        let Where::Channel { name, workspace } = self.notice_place(room)?.at else {
+            return None;
+        };
+        let there = heard.seats.iter().filter(|seat| seat.channel_id == room);
+        let people = there.map(|seat| {
+            let known = self.client.known_user(seat.user_id);
+            Person {
+                user: seat.user_id,
+                name: known.map(|user| person_name(Some(&user))),
+                blocked: self.client.is_blocked(seat.user_id),
+            }
+        });
+        let may_join = self.client.may_use(room, ChannelUse::Join);
+        Some(Room {
+            id: room,
+            name,
+            workspace,
+            people: people.collect(),
+            joins: may_join.then(|| join_word(room, self.client.my_voice_channel())),
+        })
+    }
+
     /// Someone moved you to the voice room `to`, as `line` says.
     pub(crate) fn notify_moved(&self, to: ChannelId, line: String, cx: &mut Context<Self>) {
         if self.notifications.is_some() {
@@ -302,6 +356,14 @@ impl Shell {
                 match way.filter(|way| way.is_as_said(said)) {
                     Some(way) => self.join_voice(way.room, cx),
                     None => self.notification_clicked(Click::Event { channel, message }, cx),
+                }
+            }
+            // As for an event: only what the button said.
+            Click::JoinRoom { room, said } => {
+                let word = join_word(room, self.client.my_voice_channel());
+                match self.joinable(room) && word == said {
+                    true => self.join_voice(room, cx),
+                    false => self.notification_clicked(Click::Open(room), cx),
                 }
             }
             Click::Event { channel, message } => {

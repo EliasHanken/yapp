@@ -8,7 +8,10 @@
 use gpui::{App, SharedString, SystemNotification, SystemNotificationAction};
 
 mod hooks;
+pub mod room_bells;
 pub mod rules;
+#[cfg(test)]
+mod shell_tests;
 pub mod text;
 
 pub use rules::Notices;
@@ -50,11 +53,14 @@ pub fn deliver(posts: Vec<Post>, out: &mut impl Notifier) {
     }
 }
 
-/// The notice as GPUI posts it, with its buttons: a call's, and an event's you can join.
+/// The notice as GPUI posts it, with its buttons: a call's, and what joins an event's voice
+/// channel or a room you have a bell on.
 fn system_notification(notice: rules::Notice, reads_markup: bool) -> SystemNotification {
     let buttons = match notice.tag {
         Tag::Call(_) => vec![(ANSWER, "Answer"), (DECLINE, "Decline")],
-        Tag::Event { .. } => (notice.joins.and_then(join_button)).into_iter().collect(),
+        Tag::Event { .. } | Tag::Room(_) => {
+            (notice.joins.and_then(join_button)).into_iter().collect()
+        }
         Tag::Message(_)
         | Tag::Reminder { .. }
         | Tag::Moved(_)
@@ -174,6 +180,20 @@ mod tests {
             "it takes you out of a call"
         );
         assert!(labels(&out.shown[2]).is_empty());
+    }
+
+    #[test]
+    fn a_room_with_a_bell_offers_join_to_those_who_may() {
+        let mut out = Fake::default();
+        for joins in [Some("Switch"), None] {
+            let notice = Notice {
+                joins,
+                ..notice(Tag::Room(ChannelId::new()), "Home")
+            };
+            deliver(vec![Post::Show(notice)], &mut out);
+        }
+        assert_eq!(out.shown[0].actions[0].label.as_ref(), "Switch");
+        assert!(out.shown[1].actions.is_empty());
     }
 
     #[test]
