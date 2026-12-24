@@ -222,11 +222,10 @@ impl<T: PartialEq + 'static> ContextMenu<T> {
         }
     }
 
-    /// Call before a draw: whether it's open, so to be in that draw
-    /// ([`Self::close_unseen`]).
-    pub fn to_be_drawn(&self) -> bool {
+    /// Call as what the menu's row is in is about to be drawn, and only then
+    /// ([`Self::close_unseen`] after it).
+    pub fn to_be_drawn(&self) {
         self.drawn.set(false);
-        self.toggle.is_open()
     }
 
     /// Call after that draw: an open menu that wasn't in it (its row scrolled out of

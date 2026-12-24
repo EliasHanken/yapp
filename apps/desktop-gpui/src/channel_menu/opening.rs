@@ -9,6 +9,7 @@ use yapp_domain::{ChannelId, ChannelMedium};
 
 use super::{ChannelAction, ChannelFacts, MuteFor, Notify, Page, Seat, channel_menu, opens};
 use crate::confirm::{Confirmation, asks};
+use crate::sections::Part;
 use crate::shell::Shell;
 use crate::ui::menu::MenuEvent;
 
@@ -254,13 +255,7 @@ impl Shell {
             self.person_menu.dismiss();
         }
         self.person_menu.settle(window, cx);
-        if self.person_menu.to_be_drawn() {
-            cx.defer_in(window, |this, window, cx| {
-                if this.person_menu.close_unseen(window, cx) {
-                    cx.notify();
-                }
-            });
-        }
+        self.close_person_menu_unless_drawn(Part::Shell, window, cx);
         self.settle_workspace_menu(window, cx);
     }
 
