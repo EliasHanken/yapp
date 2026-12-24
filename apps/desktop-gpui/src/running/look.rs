@@ -90,6 +90,10 @@ pub(crate) struct LookPage {
     focus: FocusHandle,
     /// The button that opens the emoji, which gets the keys back.
     emoji_button: FocusHandle,
+    picture_button: FocusHandle,
+    /// It was opened to add a picture, with the keys there. It can show that once it knows
+    /// how the workspace looks.
+    adds_picture: Option<FocusHandle>,
     /// How high the drawing on top was when last drawn.
     drawing_height: Rc<Cell<Pixels>>,
     _tasks: Vec<Task<()>>,
@@ -150,6 +154,8 @@ impl LookPage {
             tz: jiff::tz::TimeZone::system(),
             focus: cx.focus_handle(),
             emoji_button: cx.focus_handle().tab_stop(true),
+            picture_button: cx.focus_handle().tab_stop(true),
+            adds_picture: None,
             drawing_height: Rc::default(),
             _tasks: Vec::new(),
         }
@@ -321,6 +327,30 @@ impl LookPage {
     fn show(&mut self, shows: Shows, cx: &mut Context<Self>) {
         self.picker = None;
         self.change(|draft| draft.shows = shows, cx);
+    }
+
+    /// Someone came to add a picture: show where, with the keys on the button.
+    pub(super) fn add_picture(&mut self, window: &Window, cx: &mut Context<Self>) {
+        self.adds_picture = window.focused(cx);
+        cx.notify();
+    }
+
+    /// While drawing: do that, now that there's a look to change. What isn't saved yet stays
+    /// in sight, and keys that went elsewhere meanwhile stay there.
+    fn show_where_to_add(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.saved.loaded().is_none() {
+            return;
+        }
+        let Some(keys) = self.adds_picture.take() else {
+            return;
+        };
+        if !self.changes_look() || !self.draft.changes().is_empty() {
+            return;
+        }
+        self.draft.shows = Shows::Picture;
+        if keys.is_focused(window) {
+            window.focus(&self.picture_button, cx);
+        }
     }
 
     fn pick_shape(&mut self, shape: IconShape, cx: &mut Context<Self>) {

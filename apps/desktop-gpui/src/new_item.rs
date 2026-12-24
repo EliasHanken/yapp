@@ -5,7 +5,7 @@
 
 use gpui::{
     App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable, FontWeight,
-    InteractiveElement, IntoElement, ParentElement, Render, Role, SharedString,
+    InteractiveElement, IntoElement, ParentElement, Render, Role, ScrollHandle, SharedString,
     StatefulInteractiveElement as _, Styled, Subscription, Task, Window, div,
     prelude::FluentBuilder, px,
 };
@@ -24,6 +24,7 @@ use crate::ui::button;
 use crate::ui::focus::reachable;
 use crate::ui::icon_button::icon_button;
 use crate::ui::in_view::in_view;
+use crate::ui::over_buttons::{self, over_buttons};
 use crate::ui::problem::{not_yet, problem};
 
 mod icons;
@@ -74,6 +75,8 @@ pub struct NewItemDialog {
     icons: Icons,
     error: Option<String>,
     busy: bool,
+    /// How far what's over its buttons is scrolled.
+    scroll: ScrollHandle,
     focus: FocusHandle,
     _subs: Vec<Subscription>,
     _task: Option<Task<()>>,
@@ -123,6 +126,7 @@ impl NewItemDialog {
             icons: Icons::new(),
             error: None,
             busy: false,
+            scroll: ScrollHandle::new(),
             focus: cx.focus_handle(),
             _subs: subs,
             _task: None,
@@ -336,20 +340,10 @@ impl Render for NewItemDialog {
                 .child(name.trim_start_matches('#').to_owned()),
             Err(why) => div().child(not_yet(why, &t)),
         });
-        form::trap_focus(div().id("new-item"), &self.focus)
-            .role(Role::Dialog)
-            .aria_label(title.clone())
-            .w(px(400.0))
-            .p(Theme::space(5))
+        let parts = div()
             .flex()
             .flex_col()
             .gap(Theme::space(4))
-            .rounded(px(t.radius.md))
-            .border_1()
-            .border_color(c.line)
-            .bg(c.bg)
-            .text_color(c.text)
-            .text_size(px(t.size.small))
             .child(in_view(
                 "new-item-top",
                 form::dialog_header(
@@ -467,43 +461,69 @@ impl Render for NewItemDialog {
                             .on_click(choose(true)),
                         ),
                 ))
-            })
+            });
+        let buttons =
+            div()
+                .flex()
+                .items_center()
+                .justify_end()
+                .gap(Theme::space(2))
+                .when(matches!(self.item, NewItem::Workspace), |d| {
+                    d.child(
+                        div()
+                            .id("switch-to-join")
+                            .role(Role::Button)
+                            .aria_label("Have an invite link? Join instead")
+                            .map(reachable)
+                            .flex_1()
+                            .text_color(c.accent_text)
+                            .cursor_pointer()
+                            .hover(|s| s.underline())
+                            .focus_visible(|s| s.underline())
+                            .on_click(cx.listener(|_, _, _, cx| {
+                                cx.emit(NewItemEvent::SwitchTo(NewItem::Join))
+                            }))
+                            .child("Have an invite link? Join instead"),
+                    )
+                })
+                .child(
+                    button::secondary_button("new-item-cancel", "Cancel", &t)
+                        .on_click(cx.listener(|_, _, _, cx| cx.emit(NewItemEvent::Dismiss))),
+                )
+                .child(
+                    button::primary_button("new-item-create", button, !self.busy, &t)
+                        .on_click(cx.listener(|this, _, window, cx| this.submit(window, cx))),
+                );
+        // Why it didn't work stays in sight with them.
+        let bottom = div()
+            .flex()
+            .flex_col()
+            .gap(Theme::space(4))
             .when_some(self.error.clone(), |d, e| {
                 d.child(problem(e, &t).font_weight(FontWeight::MEDIUM))
             })
-            .child(in_view(
-                "new-item-buttons",
-                div()
-                    .flex()
-                    .items_center()
-                    .justify_end()
-                    .gap(Theme::space(2))
-                    .when(matches!(self.item, NewItem::Workspace), |d| {
-                        d.child(
-                            div()
-                                .id("switch-to-join")
-                                .role(Role::Button)
-                                .aria_label("Have an invite link? Join instead")
-                                .map(reachable)
-                                .flex_1()
-                                .text_color(c.accent_text)
-                                .cursor_pointer()
-                                .hover(|s| s.underline())
-                                .focus_visible(|s| s.underline())
-                                .on_click(cx.listener(|_, _, _, cx| {
-                                    cx.emit(NewItemEvent::SwitchTo(NewItem::Join))
-                                }))
-                                .child("Have an invite link? Join instead"),
-                        )
-                    })
-                    .child(
-                        button::secondary_button("new-item-cancel", "Cancel", &t)
-                            .on_click(cx.listener(|_, _, _, cx| cx.emit(NewItemEvent::Dismiss))),
-                    )
-                    .child(
-                        button::primary_button("new-item-create", button, !self.busy, &t)
-                            .on_click(cx.listener(|this, _, window, cx| this.submit(window, cx))),
-                    ),
+            .child(in_view("new-item-buttons", buttons));
+        form::trap_focus(div().id("new-item"), &self.focus)
+            .role(Role::Dialog)
+            .aria_label(title.clone())
+            .w(px(400.0))
+            .max_h(over_buttons::room(window))
+            .p(Theme::space(5))
+            .flex()
+            .flex_col()
+            .gap(Theme::space(4))
+            .rounded(px(t.radius.md))
+            .border_1()
+            .border_color(c.line)
+            .bg(c.bg)
+            .text_color(c.text)
+            .text_size(px(t.size.small))
+            .children(over_buttons(
+                "new-item-parts",
+                &self.scroll,
+                parts,
+                bottom,
+                &t,
             ))
     }
 }
@@ -517,7 +537,8 @@ mod tests {
     use super::*;
     use crate::a11y_tree;
     use crate::form::testing::{distinct, offline_client, tab_stops};
-    use crate::shell_fixture::{self, workspace};
+    use crate::shell::ModalKind;
+    use crate::shell_fixture::{self, Opened, workspace};
     use crate::ui::in_view::place_of_focused;
 
     fn open(
@@ -549,18 +570,56 @@ mod tests {
         stops
     }
 
-    /// In a low window the dialog is higher than it: each stop of Tab is scrolled to.
-    #[gpui::test]
-    fn the_keys_stay_in_sight_in_a_low_window(cx: &mut TestAppContext) {
+    /// "New workspace" with all it can have, in a window this big.
+    fn in_a_window(cx: &mut TestAppContext, width: f32, height: f32) -> Opened<'_> {
         let ours = vec![workspace("Gamers", Role::Owner, &["general"])];
         let mut o = shell_fixture::open(cx, ours, Vec::new());
-        let low = gpui::size(px(crate::NARROWEST_WINDOW), px(400.0));
-        o.cx.simulate_resize(low);
+        o.cx.simulate_resize(gpui::size(px(width), px(height)));
         o.shell(|s, window, cx| {
             let (id, me) = (s.workspaces[0].id, s.workspaces[0].standing);
             s.client.pretend_all_to_run(id, me);
             s.open_new_item(NewItem::Workspace, window, cx);
         });
+        o
+    }
+
+    fn create_is_in_sight(o: &mut Opened<'_>, height: f32) {
+        o.cx.run_until_parked();
+        let buttons = o.cx.debug_bounds("dialog-buttons").expect("drawn");
+        assert!(buttons.size.height > px(20.0), "{buttons:?}");
+        assert!(buttons.bottom() < px(height), "{buttons:?}");
+    }
+
+    /// Before anything is scrolled, in a usual window and in a low one.
+    #[gpui::test]
+    fn create_is_in_sight_from_the_start(cx: &mut TestAppContext) {
+        for (width, height) in [(1200.0, 800.0), (560.0, 400.0)] {
+            let mut o = in_a_window(cx, width, height);
+            create_is_in_sight(&mut o, height);
+            let scroll = o.shell(|s, _, cx| {
+                let dialog = s.modal_view::<NewItemDialog>(ModalKind::NewItem);
+                dialog.expect("open").read(cx).scroll.clone()
+            });
+            assert!(scroll.max_offset().y > px(0.0), "the rest scrolls");
+        }
+    }
+
+    /// Where there's room for all of it nothing scrolls, and the dialog is no higher.
+    #[gpui::test]
+    fn with_room_enough_nothing_scrolls(cx: &mut TestAppContext) {
+        let mut o = in_a_window(cx, 1200.0, 1400.0);
+        create_is_in_sight(&mut o, 1000.0);
+        let scroll = o.shell(|s, _, cx| {
+            let dialog = s.modal_view::<NewItemDialog>(ModalKind::NewItem);
+            dialog.expect("open").read(cx).scroll.clone()
+        });
+        assert_eq!(scroll.max_offset().y, px(0.0));
+    }
+
+    /// In a low window each stop of Tab is scrolled to, and none is behind the buttons.
+    #[gpui::test]
+    fn the_keys_stay_in_sight_in_a_low_window(cx: &mut TestAppContext) {
+        let mut o = in_a_window(cx, crate::NARROWEST_WINDOW, 400.0);
         let mut names = Vec::new();
         for _ in 0..20 {
             o.cx.simulate_keystrokes("tab");
@@ -571,9 +630,13 @@ mod tests {
             let at = o.cx.update(|window, cx| place_of_focused(window, cx));
             let at = at.unwrap_or_else(|| panic!("where {name} is isn't known"));
             assert!(
-                at.top() >= px(0.0) && at.bottom() <= low.height,
+                at.top() >= px(0.0) && at.bottom() <= px(400.0),
                 "{name}: {at:?}"
             );
+            let buttons = o.cx.debug_bounds("dialog-buttons").expect("drawn");
+            let is_one = ["Have an invite link? Join instead", "Cancel", "Create"];
+            let in_front = is_one.contains(&name.as_str()) || at.bottom() <= buttons.top();
+            assert!(in_front, "{name}: {at:?} behind {buttons:?}");
             names.push(name);
         }
         for name in ["Shuffle", "Create", "Close (Esc)", "Name"] {
