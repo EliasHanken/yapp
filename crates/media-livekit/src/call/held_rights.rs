@@ -5,7 +5,9 @@
 //! reconnect began, which is from before the mute, and the media server goes by the pass
 //! (LiveKit 1.14). So what a reconnect gives back counts only once it's over, and only if
 //! the connection is still the one that was told. On a new one nobody here can tell a mute
-//! that has ended from an old pass: that takes a fresh one.
+//! that has ended from an old pass: that takes a fresh one. It goes the other way round too:
+//! a mute that ended in the middle of a reconnect is back on a new connection whose pass is
+//! from during it.
 
 use livekit::prelude::*;
 
@@ -42,7 +44,8 @@ pub(super) enum After {
     AsBefore,
     /// This holds from now on.
     Now(May),
-    /// More than before, on a new connection: maybe only by the pass it was made with.
+    /// On a new connection, after more than before was said: what holds there may be only
+    /// what the pass says it was made with.
     Doubtful,
 }
 
@@ -51,8 +54,10 @@ pub(super) struct HeldRights<S = ParticipantSid> {
     held: May,
     connection: S,
     reconnecting: bool,
-    /// Said during the reconnect that is going on, and more than was held.
+    /// Said last during the reconnect that is going on, if that was more than was held.
     given: Option<May>,
+    /// More than was held was said at any time during it.
+    ever_given: bool,
 }
 
 impl<S: PartialEq> HeldRights<S> {
@@ -62,6 +67,7 @@ impl<S: PartialEq> HeldRights<S> {
             connection,
             reconnecting: false,
             given: None,
+            ever_given: false,
         }
     }
 
@@ -70,6 +76,7 @@ impl<S: PartialEq> HeldRights<S> {
         if self.reconnecting {
             self.held = may.and(self.held);
             self.given = (may != self.held).then_some(may);
+            self.ever_given |= self.given.is_some();
         } else {
             self.held = may;
         }
@@ -85,13 +92,14 @@ impl<S: PartialEq> HeldRights<S> {
         self.reconnecting = false;
         let same = self.connection == connection;
         self.connection = connection;
-        match self.given.take() {
-            None => After::AsBefore,
-            Some(may) if same => {
+        let (given, ever_given) = (self.given.take(), std::mem::take(&mut self.ever_given));
+        match given {
+            _ if ever_given && !same => After::Doubtful,
+            Some(may) => {
                 self.held = may;
                 After::Now(may)
             }
-            Some(_) => After::Doubtful,
+            None => After::AsBefore,
         }
     }
 }
@@ -148,11 +156,19 @@ mod tests {
     }
 
     #[test]
-    fn given_and_taken_again_during_a_reconnect_nothing_was_given() {
-        let mut rights = reconnecting(MUTED);
-        rights.said(ALL);
-        assert_eq!(rights.said(NOTHING), NOTHING);
-        assert_eq!(rights.reconnected(2), After::AsBefore);
+    fn given_and_taken_again_during_a_reconnect_the_last_word_counts_where_it_was_said() {
+        let given_and_taken = || {
+            let mut rights = reconnecting(MUTED);
+            rights.said(ALL);
+            assert_eq!(rights.said(NOTHING), NOTHING);
+            rights
+        };
+        assert_eq!(given_and_taken().reconnected(1), After::AsBefore);
+        // It may have been taken by the pass alone.
+        let mut rights = given_and_taken();
+        assert_eq!(rights.reconnected(2), After::Doubtful);
+        rights.reconnecting();
+        assert_eq!(rights.reconnected(3), After::AsBefore, "asked once");
     }
 
     #[test]

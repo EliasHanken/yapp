@@ -11,7 +11,7 @@ use yapp_server::media::livekit::LiveKit;
 use yapp_server::media::{MaySend, MediaBackend as _, Occupant};
 
 use super::microphone_tests::{Heard, heard_through};
-use super::reconnect_tests::T;
+use super::reconnect_tests::{Placed, T};
 use super::relay::Relay;
 use super::share_sound_tests::{self as shares, DRAWN, DRAWN_AT, MUTED, SHARING};
 use super::*;
@@ -140,6 +140,15 @@ async fn muted_during_a_reconnect_your_shares_sound_isnt_heard_after_it() {
     heard.ends().await;
 }
 
+/// Muted for everyone, until the app has taken your microphone out of the room and has the
+/// pass that says so.
+async fn muted(you: &Placed) {
+    lets_send(&you.media, &you.call, &you.channel, &MUTED).await;
+    let out = |you: &Placed| you.sids(TrackSource::Microphone).is_empty();
+    you.wait(out).await;
+    tokio::time::sleep(Duration::from_millis(500)).await;
+}
+
 /// The mute ends while the connection is away: once the same one is back, you're heard.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_mute_that_ends_during_a_reconnect_is_over_after_it() {
@@ -147,11 +156,32 @@ async fn a_mute_that_ends_during_a_reconnect_is_over_after_it() {
         return;
     };
     let you = &mut heard.you;
-    lets_send(&you.media, &you.call, &you.channel, &MUTED).await;
+    muted(you).await;
     while you.heard.try_recv().is_ok() {}
     reconnects(&you.call).await;
     lets_send(&you.media, &you.call, &you.channel, &SHARING).await;
     assert_eq!(over(&mut you.heard).await, CallEvent::Reconnected);
     assert!(heard.comes_through().await, "heard again");
+    heard.over().await;
+}
+
+/// On a new one the pass still says you're muted: a fresh one is asked for that too.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_mute_that_ends_before_a_new_connection_doesnt_stay_with_you() {
+    let Some(relay) = Relay::start().await else {
+        return;
+    };
+    let Some(mut heard) = heard_through(Some(&relay.url)).await else {
+        return;
+    };
+    let you = &mut heard.you;
+    muted(you).await;
+    while you.heard.try_recv().is_ok() {}
+    reconnects(&you.call).await;
+    lets_send(&you.media, &you.call, &you.channel, &SHARING).await;
+    relay.cut();
+    assert_eq!(over(&mut you.heard).await, FOR_A_FRESH_PASS);
+    let me = you.call.room.local_participant();
+    assert!(!allowed(&me, TrackSource::Microphone), "by the pass");
     heard.over().await;
 }
