@@ -26,7 +26,7 @@ use super::game::{Game, Outcome, Person, Press, Refused};
 use super::questions::deal;
 use super::quiz::{LENGTH, Quiz};
 use super::scores::{Channels, Scores};
-use super::share::Shares;
+use super::share::{List, Shares};
 use super::words;
 use crate::kit::server::{Server, Trouble};
 
@@ -113,7 +113,7 @@ impl Table {
 
 pub struct Desk<S> {
     pub server: S,
-    shares: Shares,
+    shares: Arc<Shares>,
     open: Mutex<BTreeMap<MessageId, Arc<Table>>>,
     /// Held while a game starts, so limits hold and no place is taken twice.
     starting: tokio::sync::Mutex<()>,
@@ -127,11 +127,11 @@ pub struct Desk<S> {
 }
 
 impl<S: Server> Desk<S> {
-    pub fn new(server: S) -> Desk<S> {
+    pub fn new(server: S, shares: Arc<Shares>) -> Desk<S> {
         let (seated, seats) = mpsc::unbounded_channel();
         Desk {
             server,
-            shares: Shares::default(),
+            shares,
             open: Mutex::default(),
             starting: tokio::sync::Mutex::new(()),
             books: tokio::sync::Mutex::new(()),
@@ -295,7 +295,7 @@ impl<S: Server> Desk<S> {
         let there = self.server.readers(channel, &scores.people()).await;
         let there = there.map_err(|_| words::STARTING)?;
         let message = scores.message(&there).ok_or(words::NO_SCORES)?;
-        match self.shares.scores(who, channel) {
+        match self.shares.list(who, channel, List::Games) {
             true => {
                 self.shares.count_post();
                 Ok(message)
@@ -308,7 +308,7 @@ impl<S: Server> Desk<S> {
     async fn count(&self, table: &Table, outcome: &Outcome) -> Result<(), Trouble> {
         let _books = self.books.lock().await;
         let now = self.server.now();
-        let mut channels: Channels = self.read(CHANNELS).await?.unwrap_or_default();
+        let mut channels: Channels = read(&self.server, CHANNELS).await?.unwrap_or_default();
         let (news, old) = channels.played(table.channel, now);
         if news {
             self.server.store(CHANNELS, &channels).await?;
@@ -317,7 +317,7 @@ impl<S: Server> Desk<S> {
             self.server.forget(&scores_key(channel)).await?;
         }
         let key = scores_key(table.channel);
-        let scores: Option<Scores> = self.read(&key).await?;
+        let scores: Option<Scores> = read(&self.server, &key).await?;
         let mut scores = scores.unwrap_or_else(|| Scores::new(now));
         scores.turn(now);
         if scores.count(table.message, outcome) {
@@ -330,7 +330,7 @@ impl<S: Server> Desk<S> {
     /// one may come back sooner.
     async fn deal(&self) -> Vec<u16> {
         let _books = self.books.lock().await;
-        let mut asked: Vec<u16> = match self.read(ASKED).await {
+        let mut asked: Vec<u16> = match read(&self.server, ASKED).await {
             Ok(asked) => asked.unwrap_or_default(),
             Err(_) => return deal(&mut Vec::new(), LENGTH),
         };
@@ -339,20 +339,6 @@ impl<S: Server> Desk<S> {
             tracing::debug!("game night: can't keep which questions were asked");
         }
         questions
-    }
-
-    /// What's kept under `key`; none too if this version can't read it.
-    async fn read<T: serde::de::DeserializeOwned + Send>(
-        &self,
-        key: &str,
-    ) -> Result<Option<T>, Trouble> {
-        match self.server.stored(key).await {
-            Err(Error::Decode(_)) => {
-                tracing::warn!(key, "game night: something kept that can't be read");
-                Ok(None)
-            }
-            other => other.map_err(Trouble::from),
-        }
     }
 
     // ---- what happens by itself ------------------------------------------------------
@@ -387,7 +373,7 @@ impl<S: Server> Desk<S> {
     async fn load(&self) -> Result<(), Trouble> {
         let mut kept = Vec::new();
         for place in 0..PLACES {
-            if let Some(game) = self.read::<Kept>(&game_key(place)).await? {
+            if let Some(game) = read::<_, Kept>(&self.server, &game_key(place)).await? {
                 kept.push((place, game));
             }
         }
@@ -522,6 +508,20 @@ impl<S: Server> Desk<S> {
     #[cfg(test)]
     pub fn has(&self, message: MessageId) -> bool {
         self.open().contains_key(&message)
+    }
+}
+
+/// What's kept under `key`; none too if this version can't read it.
+pub async fn read<S: Server, T: serde::de::DeserializeOwned + Send>(
+    server: &S,
+    key: &str,
+) -> Result<Option<T>, Trouble> {
+    match server.stored(key).await {
+        Err(Error::Decode(_)) => {
+            tracing::warn!(key, "game night: something kept that can't be read");
+            Ok(None)
+        }
+        other => other.map_err(Trouble::from),
     }
 }
 
