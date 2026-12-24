@@ -127,6 +127,13 @@ fn a_second_copy_is_in_a_call_only_once_you_join_there() {
     assert_eq!(voices.here(), Some(room));
 }
 
+/// The gateway is up, and said that you have no seat.
+fn up(voices: &Voices, me: UserId) {
+    voices.connected();
+    voices.replace(me, Vec::new());
+    said(voices, me, None);
+}
+
 /// The app gave up on joining `room`, on which the server never answered.
 fn couldnt_join(voices: &Voices, room: ChannelId) {
     let ticket = voices.begin_join(room);
@@ -137,7 +144,7 @@ fn couldnt_join(voices: &Voices, room: ChannelId) {
 fn a_seat_from_a_join_given_up_on_is_given_back_each_time() {
     let (me, room) = (UserId::new(), ChannelId::new());
     let voices = Voices::default();
-    voices.connected();
+    up(&voices, me);
     couldnt_join(&voices, room);
     for _ in 0..2 {
         assert_eq!(said(&voices, me, Some(room)), Seat::Late(room));
@@ -156,12 +163,17 @@ fn a_seat_from_a_join_given_up_on_is_given_back_each_time() {
 fn a_late_seat_doesnt_take_you_out_of_the_room_you_joined_since() {
     let (me, late, room) = (UserId::new(), ChannelId::new(), ChannelId::new());
     let voices = Voices::default();
-    voices.connected();
+    up(&voices, me);
     couldnt_join(&voices, late);
     let ticket = voices.begin_join(room);
     voices.joined_room(me, room, vec![seat(me, room, false, false)], None, ticket);
-    assert_eq!(said(&voices, me, Some(late)), Seat::Late(late));
+    voices.joined(me, seat(me, late, false, false));
+    said(&voices, me, Some(late));
     assert_eq!(voices.here(), Some(room));
+    assert!(
+        !voices.still_to_give_back(late),
+        "leaving would end the new one"
+    );
     assert_eq!(said(&voices, me, Some(room)), Seat::AsSaid);
     assert_eq!(voices.here(), Some(room));
     assert!(!voices.still_to_give_back(late));
@@ -173,7 +185,7 @@ fn a_late_seat_doesnt_take_you_out_of_the_room_you_joined_since() {
 fn a_move_into_a_room_you_couldnt_join_before_counts() {
     let (me, other, room) = (UserId::new(), ChannelId::new(), ChannelId::new());
     let voices = Voices::default();
-    voices.connected();
+    up(&voices, me);
     couldnt_join(&voices, other);
     let ticket = voices.begin_join(room);
     voices.joined_room(me, room, vec![seat(me, room, false, false)], None, ticket);
@@ -189,7 +201,7 @@ fn a_move_into_a_room_you_couldnt_join_before_counts() {
 fn a_late_seat_is_muted_whatever_was_said_of_the_room_youre_in() {
     let (me, room, late) = (UserId::new(), ChannelId::new(), ChannelId::new());
     let voices = Voices::default();
-    voices.connected();
+    up(&voices, me);
     let ticket = voices.begin_join(room);
     voices.joined_room(me, room, vec![seat(me, room, false, false)], None, ticket);
     couldnt_join(&voices, late);
@@ -198,4 +210,123 @@ fn a_late_seat_is_muted_whatever_was_said_of_the_room_youre_in() {
     assert_eq!(said(&voices, me, Some(late)), Seat::AsSaid);
     assert_eq!(voices.here(), Some(late));
     assert!(voices.choice().self_mute);
+}
+
+/// You couldn't join, and sat down there with your phone: from here you still see it, and
+/// can mute it, whether or not this device got a seat first.
+#[test]
+fn a_seat_on_your_other_device_is_heard_after_a_failed_join() {
+    for late_first in [false, true] {
+        let (me, room) = (UserId::new(), ChannelId::new());
+        let voices = Voices::default();
+        up(&voices, me);
+        couldnt_join(&voices, room);
+        if late_first {
+            voices.joined(me, seat(me, room, false, false));
+            said(&voices, me, Some(room));
+        }
+        voices.joined(me, seat(me, room, false, false));
+        said(&voices, me, None);
+        assert_eq!(voices.here(), None);
+        let muted = |c| VoiceChoice {
+            self_mute: true,
+            ..c
+        };
+        assert!(voices.choose(me, muted), "told the server: {late_first}");
+        assert!(voices.next_tell().is_some_and(|t| t.sent.self_mute));
+    }
+}
+
+/// The connection is lost before the seat is given back: your phone may have it since, so
+/// that waits for what the next connection says.
+#[test]
+fn a_seat_is_given_back_only_on_this_connections_word() {
+    let (me, room) = (UserId::new(), ChannelId::new());
+    let voices = Voices::default();
+    up(&voices, me);
+    couldnt_join(&voices, room);
+    said(&voices, me, Some(room));
+    assert!(voices.still_to_give_back(room));
+    voices.forget();
+    assert!(!voices.still_to_give_back(room));
+    voices.connected();
+    voices.replace(me, vec![seat(me, room, false, false)]);
+    assert!(!voices.still_to_give_back(room), "whose, it hasn't said");
+    said(&voices, me, Some(room));
+    assert!(voices.still_to_give_back(room));
+    assert_eq!(voices.here(), None);
+}
+
+/// After a crash in one room, a join of another pressed before the server's first word,
+/// which fails: the seat from before opens nothing.
+#[test]
+fn a_seat_from_before_opens_nothing_after_a_failed_join() {
+    let (me, before, room) = (UserId::new(), ChannelId::new(), ChannelId::new());
+    let voices = Voices::default();
+    couldnt_join(&voices, room);
+    online(&voices, me, seat(me, before, false, false), true);
+    assert_eq!(voices.here(), None);
+    assert!(voices.still_to_give_back(before));
+}
+
+/// Nor while that join is on its way, which then counts.
+#[test]
+fn a_seat_from_before_opens_nothing_while_joining() {
+    let (me, before, room) = (UserId::new(), ChannelId::new(), ChannelId::new());
+    let voices = Voices::default();
+    voices.connected();
+    let ticket = voices.begin_join(room);
+    voices.replace(me, vec![seat(me, before, false, false)]);
+    said(&voices, me, Some(before));
+    assert_eq!(voices.here(), None);
+    voices.joined_room(me, room, vec![seat(me, room, false, false)], None, ticket);
+    assert_eq!(voices.here(), Some(room));
+    assert!(!voices.still_to_give_back(before));
+    said(&voices, me, Some(room));
+    assert_eq!(voices.here(), Some(room));
+    assert!(!voices.choice().self_mute);
+}
+
+/// Someone moved the seat you were given without an answer before you heard of it.
+#[test]
+fn a_late_seat_moved_elsewhere_opens_nothing() {
+    let (me, room, other) = (UserId::new(), ChannelId::new(), ChannelId::new());
+    let voices = Voices::default();
+    up(&voices, me);
+    couldnt_join(&voices, room);
+    voices.forget();
+    online(&voices, me, seat(me, other, false, false), true);
+    assert_eq!(voices.here(), None);
+    assert!(voices.still_to_give_back(other));
+}
+
+/// The request itself is late: you've been elsewhere since, and left.
+#[test]
+fn a_seat_that_comes_after_you_were_elsewhere_opens_nothing() {
+    let (me, late, room) = (UserId::new(), ChannelId::new(), ChannelId::new());
+    let voices = Voices::default();
+    up(&voices, me);
+    couldnt_join(&voices, late);
+    let ticket = voices.begin_join(room);
+    voices.joined_room(me, room, vec![seat(me, room, false, false)], None, ticket);
+    said(&voices, me, Some(room));
+    voices.leave_here(me);
+    said(&voices, me, None);
+    voices.joined(me, seat(me, late, false, false));
+    said(&voices, me, Some(late));
+    assert_eq!(voices.here(), None);
+    assert!(voices.still_to_give_back(late));
+}
+
+/// Two copies of the app have one seat: the one that didn't join leaves the other's alone,
+/// and opens nothing itself.
+#[test]
+fn a_seat_the_other_copy_joined_is_left_to_it() {
+    let (me, room) = (UserId::new(), ChannelId::new());
+    let voices = Voices::default();
+    up(&voices, me);
+    voices.joined(me, seat(me, room, false, false));
+    said(&voices, me, Some(room));
+    assert_eq!(voices.here(), None);
+    assert!(!voices.still_to_give_back(room));
 }

@@ -331,6 +331,27 @@ async fn a_late_seat_your_other_device_took_since_stays_with_it(pool: PgPool) {
     assert_eq!(l.calls(), 0);
 }
 
+/// The laptop couldn't join, and gave its seat back. alice sits down with her phone: the
+/// laptop still mutes her there.
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn a_failed_join_still_lets_you_mute_your_other_device(pool: PgPool) {
+    let l = late(pool).await;
+    let engine = Arc::new(FakeEngine::default());
+    let phone = device(&l.env, "alice", "phone", &engine).await;
+    l.couldnt_join().await;
+    l.release();
+    l.given_back().await;
+    phone.join_voice(l.lounge).await.unwrap();
+    assert!(state_becomes(&phone, CallState::Connected).await);
+    let shown = || async { l.alice.my_voice_channel() == Some(l.lounge) };
+    assert!(eventually(T, shown).await);
+    l.alice.set_self_mute(true).await.unwrap();
+    let muted = || async { seen_by(&l.bob, &l.alice, l.lounge) == Some((true, false)) };
+    assert!(eventually(T, muted).await, "her phone is still heard");
+    assert!(!phone.mic_open());
+    assert_eq!(l.calls(), 0);
+}
+
 /// Joining the room you're in again, to try the microphone again: you were in, and stay in.
 #[sqlx::test(migrations = "../../apps/server/migrations")]
 async fn a_failed_join_of_your_own_room_keeps_you_there(pool: PgPool) {
