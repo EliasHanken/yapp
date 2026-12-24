@@ -37,10 +37,13 @@ use yapp_protocol::share::ShareKind;
 use yapp_server::media::{Credential, MediaBackend, Occupant, Pass};
 
 const T: Duration = Duration::from_secs(10);
+/// A device is online again after an outage.
+const BACK: Duration = Duration::from_secs(35);
 const WINDOW: ShareTarget = ShareTarget::Window(7);
 
+/// Remembers whom it gave a pass and hasn't taken out: they're in their rooms.
 #[derive(Debug, Default)]
-struct FakeMediaServer;
+struct FakeMediaServer(Mutex<Vec<Occupant>>);
 
 impl MediaBackend for FakeMediaServer {
     fn engine(&self) -> MediaEngine {
@@ -48,6 +51,10 @@ impl MediaBackend for FakeMediaServer {
     }
 
     fn admit(&self, pass: &Pass) -> Credential {
+        self.0
+            .lock()
+            .unwrap()
+            .push(Occupant::of(pass.user, pass.channel));
         Credential {
             url: "wss://media.example.test".into(),
             token: format!("pass-for-{}", pass.user),
@@ -57,7 +64,15 @@ impl MediaBackend for FakeMediaServer {
     fn occupants(
         &self,
     ) -> yapp_server::media::BoxFuture<'_, anyhow::Result<Vec<yapp_server::media::Present>>> {
-        Box::pin(async { Ok(Vec::new()) })
+        let there = self.0.lock().unwrap().clone();
+        let there = there.into_iter().map(|who| yapp_server::media::Present {
+            connection: yapp_server::media::Connection(who.identity.clone()),
+            who,
+            may_send: None,
+            sends: Vec::new(),
+        });
+        let there = there.collect();
+        Box::pin(async { Ok(there) })
     }
 
     fn restrict<'a>(
@@ -71,8 +86,9 @@ impl MediaBackend for FakeMediaServer {
 
     fn evict<'a>(
         &'a self,
-        _: &'a Occupant,
+        who: &'a Occupant,
     ) -> yapp_server::media::BoxFuture<'a, anyhow::Result<()>> {
+        self.0.lock().unwrap().retain(|p| p != who);
         Box::pin(async { Ok(()) })
     }
 }
@@ -348,12 +364,15 @@ impl FakeEngine {
     }
 }
 
-async fn env(pool: PgPool) -> Env {
-    let config = yapp_server::app::Config {
-        media: Some(Arc::new(FakeMediaServer)),
+fn config(media: &Arc<FakeMediaServer>) -> yapp_server::app::Config {
+    yapp_server::app::Config {
+        media: Some(media.clone()),
         ..support::server_config()
-    };
-    Env::with_config(pool, config).await
+    }
+}
+
+async fn env(pool: PgPool) -> Env {
+    Env::with_config(pool, config(&Arc::default())).await
 }
 
 /// `user` signed in on a device called `device`, through `origin`, whose calls go to
@@ -779,6 +798,164 @@ async fn a_share_the_server_forgot_on_reconnecting_is_told_again(pool: PgPool) {
     on_alice.with(0, |c| {
         assert_eq!(c.shared.len(), 1, "capture never restarted")
     });
+}
+
+/// The same while trying out a role: the window is still captured and sent, so others have
+/// to see that it is.
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn a_share_that_goes_on_is_told_again_while_trying_out_a_role(pool: PgPool) {
+    let env = env(pool).await;
+    let proxy = FaultProxy::start(env.addr).await;
+    let via_proxy = Url::parse(&format!("http://{}", proxy.addr())).unwrap();
+    let on_alice = Arc::new(FakeEngine::default());
+    let alice = device(&env, via_proxy, "alice", "alice", &on_alice).await;
+    let lounge = voice_channel(&env, &alice).await;
+    join(&alice, lounge).await;
+    alice.share_screen(WINDOW).await.unwrap();
+    let told = || async {
+        let seats = env.hub.voice_states(&[lounge]);
+        seats.iter().any(|s| s.sharing.is_some())
+    };
+    assert!(eventually(T, told).await);
+
+    alice.try_out(env.s.ws_a, Standing::built_in(Role::Member), Vec::new());
+    support::cut_off(&proxy, &alice).await;
+    proxy.set_accepting(true);
+    support::back_online(&[&alice]).await;
+    assert!(eventually(T, told).await, "told again");
+    assert_eq!(alice.screen_share(), ScreenShare::On(WINDOW));
+    on_alice.with(0, |c| assert_eq!(c.shared.len(), 1));
+}
+
+/// Since when `c` shows `user` sharing in `lounge`.
+fn since(c: &ClientHandle, lounge: ChannelId, user: UserId) -> Option<time::OffsetDateTime> {
+    let seats = c.voice_in(lounge);
+    let seat = seats.into_iter().find(|s| s.user_id == user)?;
+    Some(seat.sharing?.since)
+}
+
+/// The server restarts under a share (`voice.reclaim.v1`): the call and the share go on,
+/// so whoever watches it still does, and it's the same share, by the time it began.
+/// Stopped and started again while the server was away, it's another one. Only stopped (a lock
+/// of the computer does that too), nobody is shown one afterwards.
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn a_share_goes_on_through_a_restart_of_the_server(pool: PgPool) {
+    let media = Arc::default();
+    let mut env = Env::with_config(pool, config(&media)).await;
+    let (on_alice, on_bob) = (
+        Arc::new(FakeEngine::default()),
+        Arc::new(FakeEngine::default()),
+    );
+    let alice = device(&env, env.origin(), "alice", "alice", &on_alice).await;
+    let bob = device(&env, env.origin(), "bob", "bob", &on_bob).await;
+    let a = env.s.alice;
+    let lounge = voice_channel(&env, &alice).await;
+    join(&alice, lounge).await;
+    join(&bob, lounge).await;
+    alice.share_screen(WINDOW).await.unwrap();
+    assert!(shows(&bob, lounge, a, Some(ShareKind::Window)).await);
+    let began = since(&bob, lounge, a);
+    bob.watch_share(a);
+    assert!(eventually(T, || async { on_bob.watches(0, a) }).await);
+
+    let away = || async { alice.connection() != ConnectionState::Online && !bob.voice_known() };
+    // Bob's app shows the old seats until it's told the new ones.
+    let back =
+        || async { alice.voice_known() && bob.voice_known() && since(&bob, lounge, a).is_some() };
+    env.stop_server().await;
+    assert!(eventually(T, away).await);
+    env.start_server_with(config(&media)).await;
+    assert!(eventually(BACK, back).await, "{}", alice.voice_debug());
+    assert_eq!(since(&bob, lounge, a), began, "the same share");
+    assert!(on_bob.watches(0, a));
+    assert!(on_bob.comes_to_play(a, 70).await, "heard again");
+
+    env.stop_server().await;
+    assert!(eventually(T, away).await);
+    assert!(on_bob.comes_to_play(a, 0).await, "no share on screen");
+    alice.stop_screen_share().await;
+    alice.share_screen(WINDOW).await.unwrap();
+    env.start_server_with(config(&media)).await;
+    assert!(eventually(BACK, back).await, "{}", alice.voice_debug());
+    assert!(since(&bob, lounge, a) > began, "another one");
+    let closed = || async { !on_bob.watches(0, a) && bob.watched_shares().is_empty() };
+    assert!(eventually(T, closed).await, "it waits to be opened");
+
+    env.stop_server().await;
+    assert!(eventually(T, away).await);
+    alice.stop_screen_share().await;
+    env.start_server_with(config(&media)).await;
+    let seated =
+        || async { bob.voice_known() && bob.voice_in(lounge).iter().any(|seat| seat.user_id == a) };
+    assert!(eventually(BACK, seated).await, "{}", alice.voice_debug());
+    assert!(since(&bob, lounge, a).is_none(), "back without a share");
+    env.stop_server().await;
+}
+
+/// Muted for everyone, the call is held back all through a restart of the server, and let go
+/// once that says the mute is over.
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn a_mute_for_everyone_holds_through_a_restart(pool: PgPool) {
+    let media = Arc::default();
+    let mut env = Env::with_config(pool, config(&media)).await;
+    let engine = Arc::new(FakeEngine::default());
+    let alice = env.client("alice").await;
+    let bob = device(&env, env.origin(), "bob", "bob", &engine).await;
+    let (ws, b) = (env.s.ws_a, env.s.bob);
+    let lounge = voice_channel(&env, &alice).await;
+    join(&bob, lounge).await;
+    alice.mute_in_voice(ws, b, 15).await.unwrap();
+    let held = || engine.with(0, |c| c.held_back.clone());
+    assert!(eventually(T, || async { held() == [true] }).await);
+
+    env.stop_server().await;
+    let away = || async { bob.connection() != ConnectionState::Online };
+    assert!(eventually(T, away).await);
+    env.start_server_with(config(&media)).await;
+    let back = || async { bob.voice_known() && alice.connection() == ConnectionState::Online };
+    assert!(eventually(BACK, back).await, "{}", bob.voice_debug());
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert_eq!(held(), [true], "all along");
+    assert!(bob.microphone_held_back().is_some());
+    assert_eq!(engine.placed(), 1, "in the same call");
+    alice.unmute_in_voice(ws, b).await.unwrap();
+    assert!(eventually(T, || async { held() == [true, false] }).await);
+    env.stop_server().await;
+}
+
+/// The sharer isn't back after a restart: their share may go on, so it stays open, but
+/// it isn't on screen, and unheard until it's known to be the one you opened.
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn a_share_whose_sharer_isnt_back_yet_is_open_and_silent(pool: PgPool) {
+    let media = Arc::default();
+    let mut env = Env::with_config(pool, config(&media)).await;
+    let (on_alice, on_bob) = (
+        Arc::new(FakeEngine::default()),
+        Arc::new(FakeEngine::default()),
+    );
+    let alice = device(&env, env.origin(), "alice", "alice", &on_alice).await;
+    let bob = device(&env, env.origin(), "bob", "bob", &on_bob).await;
+    let a = env.s.alice;
+    let lounge = voice_channel(&env, &alice).await;
+    join(&alice, lounge).await;
+    join(&bob, lounge).await;
+    alice.share_screen(WINDOW).await.unwrap();
+    assert!(shows(&bob, lounge, a, Some(ShareKind::Window)).await);
+    bob.watch_share(a);
+    assert!(on_bob.comes_to_play(a, 70).await);
+
+    env.stop_server().await;
+    assert!(on_bob.comes_to_play(a, 0).await);
+    let said = on_bob.with(0, |c| c.volumes.len());
+    alice.shutdown().await;
+    env.start_server_with(config(&media)).await;
+    assert!(eventually(BACK, || async { bob.voice_known() }).await);
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert!(bob.others_coming_back() && since(&bob, lounge, a).is_none());
+    assert!(on_bob.watches(0, a), "she may be on her way back");
+    let heard = on_bob.with(0, |c| c.volumes[said..].to_vec());
+    assert!(heard.iter().all(|(_, volume, _)| *volume == 0), "{heard:?}");
+    env.stop_server().await;
 }
 
 #[sqlx::test(migrations = "../../apps/server/migrations")]

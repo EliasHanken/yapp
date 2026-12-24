@@ -406,6 +406,7 @@ impl Shell {
             devices: self.client.has_audio_devices(),
             cameras: self.camera_offered(),
             sounds: self.client.call_sounds().is_some(),
+            games: crate::games::offered(&self.client, cx),
             folds: !empty,
         };
         let layout = layout(has, room);

@@ -28,7 +28,7 @@ use crate::ui::problem::{outcome, problem};
 
 pub(crate) struct WelcomeEditor {
     theme: Theme,
-    rt: tokio::runtime::Handle,
+    rt: crate::job::Jobs,
     client: ClientHandle,
     workspace: WorkspaceId,
     description: Entity<TextInput>,
@@ -51,7 +51,7 @@ pub(crate) struct WelcomeEditor {
 
 impl WelcomeEditor {
     pub(crate) fn new(
-        rt: tokio::runtime::Handle,
+        rt: crate::job::Jobs,
         client: ClientHandle,
         theme: Theme,
         workspace: WorkspaceId,
@@ -378,7 +378,7 @@ mod tests {
         let (ws, general) = (home.id, home.channels[0].id);
         let mut o = open(cx, vec![home], vec![]);
         let client = o.shell(|s, _, _| s.client.clone());
-        let rt = o.rt.handle().clone();
+        let rt = crate::job::Jobs::on(o.rt.handle());
         let theme = Theme::load(true);
         let editor = o.cx.new(|cx| WelcomeEditor::new(rt, client, theme, ws, cx));
         let page = WelcomeDto {

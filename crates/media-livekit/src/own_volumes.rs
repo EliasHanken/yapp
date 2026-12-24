@@ -141,7 +141,7 @@ impl OwnVolumes {
         }
         let (volumes, room) = (Arc::downgrade(self), Arc::downgrade(room));
         let identity = identity.to_owned();
-        tokio::spawn(async move {
+        yapp_client_core::spawning::spawn(async move {
             if silent {
                 tokio::time::sleep(FADED).await;
                 // As they are by then: heard again, perhaps.

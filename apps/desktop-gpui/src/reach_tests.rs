@@ -116,7 +116,7 @@ fn the_codes_after_sign_up_can_be_copied_saved_and_put_off(cx: &mut TestAppConte
         RecoveryBatchId::new(),
         vec!["yapp_r_AAAA-BBBB-CCCC-0000".into()],
     );
-    let handle = rt.handle().clone();
+    let handle = crate::job::Jobs::on(rt.handle());
     let (_, said, cx) = alone(
         cx,
         |_, cx| RecoverySheet::new(codes, client, handle, Theme::load(true), cx).with_later(),
@@ -137,7 +137,7 @@ fn the_codes_after_sign_up_can_be_copied_saved_and_put_off(cx: &mut TestAppConte
 #[gpui::test]
 fn the_step_that_asks_for_codes_can_be_put_off(cx: &mut TestAppContext) {
     let (rt, client, _dir) = offline_client();
-    let handle = rt.handle().clone();
+    let handle = crate::job::Jobs::on(rt.handle());
     let (_, said, cx) = alone(
         cx,
         |window, cx| CodesStep::new(handle, client, window, cx),
@@ -162,7 +162,7 @@ fn an_invite_can_be_answered_or_left(cx: &mut TestAppContext) {
         known: false,
     };
     let servers = crate::servers::Servers::new(None, dir.path().into());
-    let handle = rt.handle().clone();
+    let handle = crate::job::Jobs::on(rt.handle());
     let (_, said, cx) = alone(
         cx,
         |_, cx| {
@@ -534,6 +534,13 @@ openings! {
         s.name_a_new_section(home, window, cx)
     },
     StartTerminal => |s, window, cx| s.open_terminal_dialog("yapp-term".into(), window, cx),
+    Games => |s, window, cx| {
+        crate::games::shell_tests::pretend_window(cx);
+        s.client
+            .pretend_games(vec![crate::games::shell_tests::game("2048")]);
+        s.open_games(window, cx)
+    },
+    Play => crate::play::tests::pretend,
     // One that's made up: no camera of this computer is looked for or opened.
     Camera => |s, window, cx| {
         let camera = crate::camera_view::shell_tests::OneCamera::default();

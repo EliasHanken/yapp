@@ -10,6 +10,7 @@ use yapp_domain::{
 };
 
 use crate::look::LookDto;
+use crate::panels::PageProblem;
 use crate::profile::StatusTextDto;
 
 /// Writes `<redacted>` in place of a secret field in `Debug` output.
@@ -1262,6 +1263,12 @@ pub struct ErrorDetail {
     /// for. Absent for limits that aren't per person (signing in) and from older servers.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub limit: Option<RateLimitKind>,
+    /// With `aside_unreachable`: whom to leave out, if they're in the call.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub user_id: Option<UserId>,
+    /// With `invalid_page`: all that's wrong with it, 20 at most.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub problems: Vec<PageProblem>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -1372,6 +1379,12 @@ pub enum ErrorCode {
     /// for every reason, an unknown passkey too. `401` when signing in, `400` when adding
     /// one. Start again.
     PasskeyRefused,
+    /// Someone can't be talked to aside (`voice.aside.v1`); the message and `user_id` name
+    /// them if they're in the call. One answer for every reason, a block too. `409`.
+    AsideUnreachable,
+    /// A bot's page for its panel can't be shown (`panels.v1`): `problems` says where, what
+    /// and what to change. `400`.
+    InvalidPage,
     /// Forward compatibility: codes added by newer servers.
     #[serde(other)]
     Unknown,
@@ -1530,6 +1543,12 @@ pub enum AuditAction {
     /// The same for a change that closed a channel everyone saw. The owner and admins see
     /// it too, if they knew the channel until then.
     ChannelClosed,
+    /// An app's panel was put in a channel, shown there after someone tried it, or taken out
+    /// (`panels.v1`); `target` is its bot, `detail` the panel and the channel. Admins see
+    /// it, and those who can read the channel.
+    PanelAdded,
+    PanelShown,
+    PanelRemoved,
     /// Recorded by a newer server.
     #[serde(other)]
     Unknown,
@@ -1650,6 +1669,9 @@ pub enum RateLimitKind {
     Sounds,
     /// Changing roles, and giving and taking them (`roles.v1`), all together.
     Roles,
+    /// Choosing people to talk aside to in a call, and beginning to (`voice.aside.v1`),
+    /// together. Stopping is never limited.
+    Asides,
     /// Not a limit of theirs: the server has as much to do at once as it takes on.
     ServerBusy,
     /// A kind a newer server knows.
@@ -1701,6 +1723,10 @@ pub struct VoiceStateDto {
     /// `sharing`; left out when not. Ends with the seat, like the others.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub terminal: Option<crate::terminal::TerminalShareDto>,
+    /// Whom they talk aside to in the call (`voice.aside.v1`, see [`crate::aside`]); left
+    /// out when they have chosen nobody.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub aside: Option<crate::aside::AsideDto>,
 }
 
 fn is_false(b: &bool) -> bool {
@@ -1715,6 +1741,20 @@ pub struct JoinVoiceRequest {
     pub self_mute: bool,
     #[serde(default, skip_serializing_if = "is_false")]
     pub self_deaf: bool,
+}
+
+/// `PUT /v1/channels/{id}/voice/reclaim`: take back the seat this device held when the
+/// server restarted ([`crate::version::VOICE_RECLAIM`]), as muted and deafened as it is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct ReclaimVoiceRequest {
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub self_mute: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub self_deaf: bool,
+    /// The share that went on meanwhile, with the time it started as the server said it
+    /// before: those watching it know it by that. A share begun since is told as any other.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sharing: Option<crate::share::ShareDto>,
 }
 
 /// Everyone in the voice channel just joined, you included.

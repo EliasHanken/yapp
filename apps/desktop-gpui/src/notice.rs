@@ -1,0 +1,140 @@
+//! Something happened to the call you're in that you didn't do: a notice over everything
+//! else on screen says what, with what you can do about it ([`crate::moved`],
+//! [`crate::call_lost`]).
+
+use std::time::{Duration, Instant};
+
+use gpui::{
+    AnyElement, Context, Div, FontWeight, InteractiveElement as _, IntoElement as _,
+    ParentElement as _, Role, SharedString, Stateful, StatefulInteractiveElement as _, Styled as _,
+    Task, div, px,
+};
+
+use crate::shell::Shell;
+use crate::theme::Theme;
+use crate::toasting::UNDER_HEADER;
+use crate::ui::focus::reachable;
+
+/// How long a notice stays, and its buttons with it, not counting while YAPP is behind
+/// another app: long enough to read it, decide and get there by keyboard or with a screen
+/// reader.
+const SHOWN_FOR: Duration = Duration::from_secs(20);
+
+/// Clear of a toast showing at the same time.
+const BELOW_TOAST: f32 = 48.0;
+
+/// How much longer a notice stays.
+pub(crate) struct Stay {
+    /// From `running` on.
+    left: Duration,
+    running: Option<Running>,
+}
+
+/// The notice's time runs, as the window is active.
+struct Running {
+    since: Instant,
+    _goes: Task<()>,
+}
+
+impl Stay {
+    /// Its whole time, not running yet.
+    pub(crate) fn whole() -> Stay {
+        Stay {
+            left: SHOWN_FOR,
+            running: None,
+        }
+    }
+
+    /// The time runs while the window is active, and only then; `goes` once it's over.
+    pub(crate) fn run(
+        &mut self,
+        window_active: bool,
+        goes: fn(&mut Shell, &mut Context<Shell>),
+        cx: &mut Context<Shell>,
+    ) {
+        let now = cx.background_executor().now();
+        if let Some(running) = self.running.take() {
+            let ran = now.saturating_duration_since(running.since);
+            self.left = self.left.saturating_sub(ran);
+        }
+        if !window_active {
+            return;
+        }
+        let left = self.left;
+        let over = cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(left).await;
+            let _ = this.update(cx, goes);
+        });
+        self.running = Some(Running {
+            since: now,
+            _goes: over,
+        });
+    }
+}
+
+/// A button in a notice.
+pub(crate) fn action(t: &Theme, id: &'static str, label: &'static str) -> Stateful<Div> {
+    let button = div()
+        .id(id)
+        .debug_selector(|| id.into())
+        .role(Role::Button)
+        .aria_label(label);
+    reachable(button)
+        .flex_none()
+        .px(px(2.0))
+        .rounded(px(t.radius.xs))
+        .font_weight(FontWeight::SEMIBOLD)
+        .text_color(t.colors.toast_action)
+        .cursor_pointer()
+        .hover(|s| s.underline())
+        .focus_visible(|s| s.underline())
+        .child(label)
+}
+
+/// The notice, under the channel's header, clear of a toast above it: what happened, why
+/// what you pressed didn't work, if it didn't, and what you can press.
+pub(crate) fn render(
+    t: &Theme,
+    id: &'static str,
+    text: SharedString,
+    failed: Option<SharedString>,
+    actions: impl IntoIterator<Item = Stateful<Div>>,
+) -> AnyElement {
+    let c = t.colors;
+    let read_out = match &failed {
+        Some(why) => format!("{text}. {why}").into(),
+        None => text.clone(),
+    };
+    let notice = div()
+        .id(id)
+        .role(Role::Status)
+        .aria_label(read_out)
+        .max_w(px(520.0))
+        .flex()
+        .items_center()
+        .gap(Theme::space(3))
+        .px(Theme::space(3))
+        .py(px(8.0))
+        .rounded(px(t.radius.md))
+        .bg(c.toast)
+        .text_color(c.toast_text)
+        .text_size(px(t.size.body))
+        .shadow_lg()
+        .occlude()
+        .child(
+            div()
+                .min_w_0()
+                .child(text)
+                .children(failed.map(|why| div().text_size(px(t.size.caption)).child(why))),
+        )
+        .children(actions);
+    div()
+        .absolute()
+        .left_0()
+        .right_0()
+        .top(px(t.layout.header_height + UNDER_HEADER + BELOW_TOAST))
+        .flex()
+        .justify_center()
+        .child(notice)
+        .into_any_element()
+}

@@ -223,6 +223,7 @@ fn golden_interactions() {
             body: Some("Pizza wins".into()),
             components: components(),
             ephemeral: false,
+            take_there: false,
         },
     );
     check(
@@ -231,6 +232,7 @@ fn golden_interactions() {
             body: Some("You voted for pizza".into()),
             components: Vec::new(),
             ephemeral: true,
+            take_there: false,
         },
     );
     check("bot_answer_response", &BotAnswerResponse { message: None });
@@ -238,6 +240,7 @@ fn golden_interactions() {
         "interaction_answered_frame",
         &ServerFrame::InteractionAnswered {
             interaction_id: InteractionId::from_uuid(uid(70)),
+            take_there: None,
         },
     );
     check(
@@ -254,6 +257,7 @@ fn the_new_frames_are_known() {
     for frame in [
         ServerFrame::InteractionAnswered {
             interaction_id: InteractionId::from_uuid(uid(70)),
+            take_there: None,
         },
         ServerFrame::EphemeralMessage(EphemeralMessage {
             interaction_id: InteractionId::from_uuid(uid(70)),

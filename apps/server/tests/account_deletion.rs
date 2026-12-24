@@ -5,6 +5,8 @@
 //! nobody can take it.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
+#[path = "support/apps.rs"]
+mod app_support;
 #[path = "support/mod.rs"]
 mod support;
 
@@ -264,6 +266,17 @@ async fn after_deletion_messages_show_deleted_account(pool: sqlx::PgPool) {
         .await
         .unwrap();
     assert_eq!(r.status(), StatusCode::OK);
+    // Nobody talks to him aside.
+    let r = c
+        .http
+        .put(c.url("/v1/account/aside-settings"))
+        .bearer_auth(&bob)
+        .header("yapp-features", "voice.aside.v1")
+        .json(&json!({ "reachable": false }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), StatusCode::OK);
     c.delete_account(&bob, delete_bob()).await;
     c.asked_days_ago(c.s.bob, 7).await;
     eventually(async || c.deleted(c.s.bob).await).await;
@@ -309,6 +322,10 @@ async fn after_deletion_messages_show_deleted_account(pool: sqlx::PgPool) {
         (
             "who their calls connect to directly",
             "SELECT count(*) FROM users WHERE id = $1 AND direct_connections <> 'talk'",
+        ),
+        (
+            "whether others may talk to them aside",
+            "SELECT count(*) FROM users WHERE id = $1 AND NOT aside_reachable",
         ),
     ] {
         assert_eq!(c.count(sql, c.s.bob).await, 0, "{what}");
@@ -598,6 +615,7 @@ const EMPTIED: &[(&str, &str)] = &[
     ("member_timeouts", "user_id"),
     ("voice_mutes", "user_id"),
     ("channel_bans", "user_id"),
+    ("calls_kept", "caller_id"),
     ("slow_mode_posts", "user_id"),
     ("account_exports", "user_id"),
     // Two-step sign-in's sealed secret, and passkeys.
@@ -615,6 +633,8 @@ const EMPTIED: &[(&str, &str)] = &[
     ("friend_requests", "to_id"),
     // A temporary voice room goes on for whoever is in it, as nobody's.
     ("temporary_rooms", "made_by"),
+    // A panel stays for the channel, whoever added it.
+    ("app_panels", "added_by"),
 ];
 
 /// A temporary room that ends while someone who was in it is being deleted ends first,
@@ -689,6 +709,8 @@ async fn an_emptied_account_leaves_nothing_personal_in_any_table(pool: sqlx::PgP
          SELECT $1, 'register' WHERE $2::uuid IS NOT NULL AND $3::uuid IS NOT NULL",
         "INSERT INTO inbox_items (user_id, message_id, kind) \
          SELECT $1, id, 'mention' FROM messages WHERE channel_id = $2 AND $3::uuid IS NOT NULL",
+        "INSERT INTO calls_kept (channel_id, caller_id, started_at, stopped_at) \
+         SELECT $2, $1, now(), now() WHERE $3::uuid IS NOT NULL",
     ] {
         sqlx::query(seed)
             .bind(c.s.bob.as_uuid())
@@ -740,6 +762,20 @@ async fn an_emptied_account_leaves_nothing_personal_in_any_table(pool: sqlx::PgP
     )
     .bind(uuid::Uuid::now_v7())
     .bind(ai_token)
+    .execute(&c.pool)
+    .await
+    .unwrap();
+    // A panel he added, of an app of Alice's.
+    let alice = c.login("alice").await;
+    let panel = "[[widgets]]\nid = \"scores\"\nslot = \"channel.panel\"\ntitle = \"Scores\"\n";
+    let app = (c.bot_app(&alice, "com.example.game", &["widgets"], panel)).await;
+    sqlx::query(
+        "INSERT INTO app_panels (installation_id, panel_id, channel_id, added_by) \
+         VALUES ($1, 'scores', $2, $3)",
+    )
+    .bind(app.installation.id.as_uuid())
+    .bind(c.s.a_general.as_uuid())
+    .bind(c.s.bob.as_uuid())
     .execute(&c.pool)
     .await
     .unwrap();
@@ -811,6 +847,11 @@ async fn an_emptied_account_leaves_nothing_personal_in_any_table(pool: sqlx::PgP
             "{table}.{column} still holds the deleted account's rows"
         );
     }
+    let panels: i64 = sqlx::query_scalar("SELECT count(*) FROM app_panels")
+        .fetch_one(&c.pool)
+        .await
+        .unwrap();
+    assert_eq!(panels, 1, "a panel stays for the channel");
     let handle: Option<uuid::Uuid> =
         sqlx::query_scalar("SELECT passkey_handle FROM users WHERE id = $1")
             .bind(c.s.bob.as_uuid())

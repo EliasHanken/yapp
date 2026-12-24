@@ -313,7 +313,7 @@ fn read(track: &RemoteVideoTrack, publication: &RemoteTrackPublication, watch: &
     let (track, publication) = (track.clone(), publication.clone());
     let watched = Arc::new(AtomicBool::new(true));
     let still_watched = watched.clone();
-    let task = tokio::spawn(async move {
+    let task = yapp_client_core::spawning::spawn(async move {
         let mut next = None;
         let mut stall = Stall::default();
         // No repairs to start with (a setting kept from an earlier subscription

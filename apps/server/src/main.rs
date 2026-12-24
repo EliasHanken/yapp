@@ -336,6 +336,21 @@ enum AdminCommand {
         #[arg(long, env = "YAPP_DATA_DIR", default_value = "yapp-data")]
         data_dir: PathBuf,
     },
+    /// Approve a game for everyone on this server, list those approved, or take one away
+    /// (docs/self-hosting.md). Look at its files, its licence, and where its pictures,
+    /// sounds and fonts come from first.
+    Games {
+        #[command(subcommand)]
+        what: GamesCommand,
+        /// The server's own --data-dir, where the games are kept.
+        #[arg(
+            long,
+            global = true,
+            env = "YAPP_DATA_DIR",
+            default_value = "yapp-data"
+        )]
+        data_dir: PathBuf,
+    },
     /// Create an invite and print its link.
     Invite {
         /// Workspace that people who use the invite join: its id, or its name if no
@@ -356,6 +371,17 @@ enum AdminCommand {
         )]
         origin: String,
     },
+}
+
+#[derive(Subcommand)]
+enum GamesCommand {
+    /// Approve the web game in this folder: its files, with an index.html and a yapp-game.toml.
+    /// One with the same name is replaced, and what people had saved in it stays.
+    Add { folder: PathBuf },
+    /// List the approved games.
+    List,
+    /// Take a game away. What people had saved in it goes too.
+    Remove { name: String },
 }
 
 fn init_tracing() {
@@ -846,6 +872,42 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
             } else {
                 let waiting = operator::waiting(&pool).await?;
                 print!("{}", operator::describe(&waiting, &store));
+            }
+            Ok(())
+        }
+        Command::Admin {
+            command: AdminCommand::Games { what, data_dir },
+        } => {
+            use yapp_server::games::{self, operator};
+            let pool = db::connect(&url, 2).await?;
+            db::MIGRATOR.run(&pool).await?;
+            let objects = data_dir.join("objects");
+            let store = yapp_server::storage::ObjectStore::local(&objects);
+            if !matches!(what, GamesCommand::List) {
+                anyhow::ensure!(
+                    objects.is_dir(),
+                    "{} isn't there: is this the server's data folder?",
+                    objects.display()
+                );
+                anyhow::ensure!(
+                    picture_notes::are_ours(&objects)?,
+                    "run this as the user the server runs as, who owns {}",
+                    objects.display()
+                );
+            }
+            match what {
+                GamesCommand::Add { folder } => {
+                    let added = operator::add(&pool, &store, &folder).await?;
+                    print!("{}", operator::describe_added(&added));
+                }
+                GamesCommand::List => {
+                    print!("{}", operator::describe(&games::list(&pool).await?));
+                }
+                GamesCommand::Remove { name } => {
+                    let removed = operator::remove(&pool, &store, &name).await?;
+                    removed.with_context(|| format!("no game {name:?}"))?;
+                    println!("removed {name}");
+                }
             }
             Ok(())
         }

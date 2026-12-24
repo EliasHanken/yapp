@@ -2,6 +2,7 @@ use axum::Json;
 use axum::http::{HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use yapp_protocol::http::{ErrorBody, ErrorCode, ErrorDetail, RateLimitKind};
+use yapp_protocol::panels::PageProblem;
 
 use crate::storage::PutError;
 
@@ -73,6 +74,9 @@ pub enum AppError {
     /// An interaction was answered already, or its time ran out.
     #[error("this interaction was answered already, or its time to answer ran out")]
     InteractionExpired,
+    /// A panel's page that can't be shown, and all that's wrong with it.
+    #[error("{}", need_a_change(.0.len()))]
+    InvalidPage(Vec<PageProblem>),
     /// A bot went over one of its installation's limits.
     #[error("over this app's limit of {}", .0.limit)]
     BotLimited(crate::apps::limits::Refused),
@@ -165,6 +169,10 @@ pub enum AppError {
     /// reason: `401` when signing in, `400` when adding one.
     #[error("that passkey didn't work: start again")]
     PasskeyRefused { signing_in: bool },
+    /// Someone can't be talked to aside (`voice.aside.v1`): who, if they're in the call. Why
+    /// is never said, as it may be a block.
+    #[error("{} can't be reached aside", .0.as_ref().map_or("They", |(_, name)| name))]
+    AsideUnreachable(Option<(yapp_domain::UserId, String)>),
     #[error(transparent)]
     Internal(#[from] anyhow::Error),
 }
@@ -234,6 +242,7 @@ impl AppError {
             AppError::AppInstalled(_) => ErrorCode::AppInstalled,
             AppError::MissingScope(_) => ErrorCode::MissingScope,
             AppError::BotLimited(_) => ErrorCode::RateLimited,
+            AppError::InvalidPage(_) => ErrorCode::InvalidPage,
             AppError::InteractionExpired => ErrorCode::InteractionExpired,
             AppError::PollClosed => ErrorCode::PollClosed,
             AppError::PollLocked => ErrorCode::PollLocked,
@@ -253,6 +262,7 @@ impl AppError {
             AppError::StorageFull => ErrorCode::StorageFull,
             AppError::YouBlockedThem => ErrorCode::YouBlockedThem,
             AppError::PasskeyRefused { .. } => ErrorCode::PasskeyRefused,
+            AppError::AsideUnreachable(_) => ErrorCode::AsideUnreachable,
             AppError::Internal(_) => ErrorCode::Internal,
         }
     }
@@ -290,7 +300,7 @@ impl AppError {
             }
             AppError::UnknownEndpoint => StatusCode::NOT_FOUND,
             AppError::Unavailable(_) => StatusCode::SERVICE_UNAVAILABLE,
-            AppError::InvalidManifest(_) => StatusCode::BAD_REQUEST,
+            AppError::InvalidManifest(_) | AppError::InvalidPage(_) => StatusCode::BAD_REQUEST,
             AppError::AppIdTaken
             | AppError::ManifestChanged
             | AppError::UninstallApp
@@ -309,9 +319,17 @@ impl AppError {
             | AppError::TooManyRequestsOut
             | AppError::FriendsFull(_)
             | AppError::CamerasFull(_)
+            | AppError::AsideUnreachable(_)
             | AppError::StorageFull => StatusCode::CONFLICT,
             AppError::Internal(_) => StatusCode::INTERNAL_SERVER_ERROR,
         }
+    }
+}
+
+fn need_a_change(things: usize) -> String {
+    match things {
+        1 => "1 thing on this page needs a change".to_owned(),
+        n => format!("{n} things on this page need a change"),
     }
 }
 
@@ -330,6 +348,14 @@ impl IntoResponse for AppError {
             AppError::RateLimited { limit, .. } => *limit,
             _ => None,
         };
+        let user_id = match &self {
+            AppError::AsideUnreachable(who) => who.as_ref().map(|(id, _)| *id),
+            _ => None,
+        };
+        let problems = match &self {
+            AppError::InvalidPage(problems) => problems.clone(),
+            _ => Vec::new(),
+        };
         let facts = ErrorFacts {
             code: self.code(),
             detail: match &self {
@@ -343,6 +369,8 @@ impl IntoResponse for AppError {
                 code: self.code(),
                 message,
                 limit,
+                user_id,
+                problems,
             },
         };
         let mut resp = (self.status(), Json(body)).into_response();

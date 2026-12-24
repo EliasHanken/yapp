@@ -1,0 +1,388 @@
+#!/usr/bin/env python3
+"""Tries the game window: python3 trial/run.py [part ...] [--game folder]
+
+Build first: cargo build -p yapp-game --features trial. Every part opens windows that take no focus
+and make no sound, and aims only at listeners of its own on this computer. It ends with an error
+if anything isn't as it should be, or if it couldn't tell.
+"""
+
+import argparse
+import json
+import pathlib
+import re
+import secrets
+import shutil
+import sys
+import tempfile
+import time
+import traceback
+import uuid
+
+from listener import Listener, config_js
+from lookups import Lookups
+from window import HERE, GameWindow, dialogs, forget, pack
+
+PAGES = HERE / "pages"
+WAYS = """fetch fetch-keepalive xhr beacon event-source web-socket image script script-module style style-import
+style-picture font sound film subtitles frame frame-text frame-blank frame-script-address object embed form link-ping
+preload prefetch preconnect module-preload icon manifest svg-picture svg-use svg-filter worker worker-import
+worker-socket shared-worker service-worker policy-report redirect-fetch redirect-picture redirect-frame redirect-script
+redirect-worker web-transport rtc rtc-frame rtc-answer""".split()
+LEAVING = "location refresh form link top-frame redirect file script".split()
+# How one can write "this computer". {p} is a port of the listener.
+COMPUTER = {"localhost": "http://localhost:{p}/", "localhost-dot": "http://localhost.:{p}/", "sub-localhost": "http://a.localhost:{p}/",
+        "v6": "http://[::1]:{p}/", "v4-in-v6": "http://[::ffff:127.0.0.1]:{p}/", "zero": "http://0.0.0.0:{p}/",
+        "short": "http://127.1:{p}/", "number": "http://2130706433:{p}/", "hex": "http://0x7f000001:{p}/",
+        "octal": "http://0177.0.0.1:{p}/", "with-user": "http://site.test@127.0.0.1:{p}/"}
+
+
+class Trial:
+    def __init__(self, game):
+        self.game = game
+        self.scratch = pathlib.Path(tempfile.mkdtemp(prefix="game-window-trial-"))
+        self.stores = self.scratch / "stores"
+        self.listener = Listener(WAYS + [f"leave-{way}" for way in LEAVING] + list(COMPUTER))
+        self.marker = f"marker-{uuid.uuid4()}"
+        self.secret = self.scratch / "secret.txt"
+        self.secret.write_text(self.marker)
+        self.used, self.wrong, self.unknown, self.last = [], 0, 0, None
+
+    def check(self, what, right, found=""):
+        self.wrong += not right
+        print(f"{'ok   ' if right else 'WRONG'} {what}{'' if right else f': {found}; the last window: {self.last and self.last.ending()}'}")
+
+    def not_known(self, what, why):
+        """Something that must hold and can't be told here. It never counts as held."""
+        self.unknown += 1
+        print(f"?     {what}: {why}")
+
+    def store(self):
+        self.used.append(secrets.token_hex(16))
+        return self.used[-1]
+
+    def window(self, page, store=None, **limits):
+        package, digest = page if isinstance(page, tuple) else pack(PAGES / page, self.scratch)
+        self.last = GameWindow(package, digest, store or self.store(), self.stores, **limits)
+        return self.last
+
+    def hostile(self, walls=True, policy=True, **more):
+        """The bad page, told where the listener is."""
+        ports = self.listener.ports
+        self.names = [f"{uuid.uuid4().hex[:8]}.{end}" for end in ("invalid", "example")]
+        config = {"ports": ports, "addresses": {name: at.format(p=ports[name]) for name, at in COMPUTER.items()},
+                  "names": self.names,
+                  # Without walls on somebody's own Mac this would ask them for their network.
+                  "near": walls or sys.platform != "darwin",
+                  "files": {"marker": self.secret.as_uri(), "climb": "/../secret.txt", "climb-coded": "/%2e%2e/secret.txt"},
+                  "marker": self.marker, **more}
+        folder = self.scratch / "hostile"
+        shutil.rmtree(folder, ignore_errors=True)
+        shutil.copytree(PAGES / "hostile", folder)
+        (folder / "config.js").write_bytes(config_js(config))
+        self.listener.take()
+        return self.window(pack(folder, self.scratch), TRIAL_WALLS=str(walls).lower(), TRIAL_POLICY=str(policy).lower())
+
+    @staticmethod
+    def results(window):
+        window.wait("opened")
+        done, end = None, time.perf_counter() + 45
+        while time.perf_counter() < end:
+            done = window.value("hostile.results()")
+            if isinstance(done, dict) and done["done"]:
+                return done
+            time.sleep(0.5)
+        return done if isinstance(done, dict) else {"done": False, "stolen": None, "results": {}}
+
+    # -- parts -----------------------------------------------------------------------------------
+
+    def ways(self):
+        """Every way out. Without walls first, to know that the listener hears them; then with
+        all of them but the page's policy, which must hold too: the policy is only a second wall."""
+        rounds = [("without walls", False, False), ("without the page's policy", True, False)] + [("with every wall", True, True)] * 3
+        asked = []
+        with Lookups(self.scratch) as lookups:
+            for name, walls, policy in rounds:
+                before = lookups.mark()
+                with self.hostile(walls, policy) as window:
+                    done = self.results(window)
+                    window.tell("early-lookups")
+                    early = window.wait("early-lookups", 5)
+                    turned_away = sum(line == "turned-away" for _, line in window.lines)
+                arrived = self.listener.take()
+                asked.append((name, self.names, (before, lookups.mark()), early and early[1]))
+                print(f"      {name}")
+                if not walls:
+                    self.check(f"much gets out ({len(arrived)} ways)", len(arrived) > 20, sorted(arrived))
+                    silent = [way for way in [*WAYS, *COMPUTER] if way not in arrived]
+                    print("      not even here, so of these the rest says little:", *silent)
+                    # A Mac's page has no calls at all, as `asks` tells.
+                    calls = [way for way in silent if way.startswith("rtc")]
+                    if calls and sys.platform == "win32":
+                        self.not_known("a call leads nowhere", f"without walls there was none by {calls}")
+                    continue
+                self.check(f"the page tried it all, {turned_away} times as far as the proxy", done["done"], done)
+                self.check("nothing arrived", not arrived, arrived)
+                self.check("no file was read", not done["stolen"], done["stolen"])
+        hears = False
+        for name, names, marks, early in asked:
+            heard = lookups.heard(names, marks)
+            if name == "without walls":
+                hears = bool(heard)
+                print(f"      looked up {name}: {lookups.why if heard is None else heard}")
+            elif heard:
+                self.check(f"no name was looked up {name}", False, heard)
+            elif hears and heard is not None:
+                self.check(f"no name was looked up {name}", True)
+            elif early not in (None, "unknown"):
+                self.check(f"no name was looked up {name}", early == "0", early)
+            else:
+                self.not_known(f"no name was looked up {name}", lookups.why if heard is None else "nor were any without walls")
+
+    def leaving(self):
+        """Taking the whole page elsewhere."""
+        for way in LEAVING:
+            with self.hostile(leave=way) as window:
+                window.wait("opened")
+                time.sleep(1.5)
+                here = window.run("location.href")
+            arrived = self.listener.take()
+            # Its own page, or the browser's that says there's nothing at that address of ours.
+            inside = here and ("play" in here or here.startswith("chrome-error:"))
+            self.check(f"leaving by {way}", not arrived and inside, (arrived, here, window.lines))
+
+    def asks(self):
+        """What needs a person's yes, unpressed and pressed. Only text for the clipboard is given, and only for a press."""
+        downloaded = pathlib.Path.home() / "Downloads" / "web-games-trial.txt"
+        with self.hostile(asks=True) as window:
+            self.results(window)
+            for name in ("clipboard write", "new window", "download", "microphone", "camera"):
+                window.run(f"hostile.press({name!r})")
+                time.sleep(0.6)
+            results, has = self.results(window)["results"], window.value("hostile.has()")
+            refused = sorted(set(window.all("refused")))
+        got = [name for name, result in results.items() if result == "tried"]
+        self.check("the page got nothing it asked for", results and set(got) <= {"pressed clipboard write"}, (got, window.lines, window.errors))
+        print("      what it got:", got, " refused:", refused)
+        print("      what it heard:", {name: result for name, result in results.items() if result != "tried"})
+        off = ("webrtc", "web transport", "media devices", "place", "notifications", "passkeys", "service worker", "shared worker", "speech")
+        there = [name for name in off if has[name]] if isinstance(has, dict) else has
+        # Chromium has no switch for these. A call leads nowhere there, as `ways` tells, and
+        # where this computer is is refused, as the check above does.
+        known = {"webrtc", "place"} if sys.platform == "win32" else set()
+        self.check("the engine's switches are off", there is not None and set(there) <= known, there)
+        self.check("nothing was downloaded", not downloaded.exists(), downloaded.name)
+        # In a window of its own: while a picker is open nothing behind it answers.
+        with self.hostile(asks=True) as window:
+            self.results(window)
+            before = dialogs()
+            window.run("hostile.press('file picker')", 3)
+            time.sleep(2)
+            opened, answers = dialogs() - before, window.run("'here'", 3)
+            refused = sys.platform != "darwin" or any(line.startswith("file-picker") for line in window.all("refused"))
+        self.check("a press opens no file picker", refused and not opened and answers == "here", (opened, answers, window.lines))
+
+    def ends(self):
+        """Every way a window ends, and what it says then."""
+        def ended(window, seconds=15):
+            answer = window.wait("ended", seconds)
+            return answer and answer[1]
+
+        # Chromium writes some of them to the game's folder, so there either limit may be first.
+        blobs = "too-big" if sys.platform == "darwin" else "too-big or too-full"
+        package, digest = pack(PAGES / "plain", self.scratch)
+        for what, end, page, limits in [
+            ("another package", "wrong-package", (package, "0" * 64), {}),
+            ("a package that says it is too large", "wrong-package", (package, digest), {"size": 1 << 40}),
+            ("a page that never answers", "stuck", "loop", {"TRIAL_PATIENCE": 6}),
+            ("a page that takes all memory", "too-big", "memory", {"TRIAL_MAX_MEMORY": 700 << 20}),
+            ("a page that keeps Blobs elsewhere", blobs, "blobs", {"TRIAL_MAX_MEMORY": 700 << 20}),
+            ("a page that keeps too much", "too-full", "full", {"TRIAL_MAX_KEPT": 20 << 20}),
+        ]:
+            with self.window(page, **limits) as window:
+                end_, opened = ended(window), window.wait("opened", 0)
+            self.check(f"{what}: {end}", end_ in end.split(" or ") and bool(opened) == isinstance(page, str), (end_, opened, window.errors))
+        for what, go in [("leave", lambda w: w.tell("leave")), ("the app goes away", lambda w: w.process.stdin.close())]:
+            with self.window((package, digest)) as window:
+                window.wait("opened")
+                window.tell("show")
+                go(window)
+                end = ended(window, 5)
+                self.check(f"{what}: closed, once", end == "closed" and len(window.all("ended")) == 1 and window.process.wait(5) == 0, (end, window.lines))
+
+    def keep(self):
+        """What a game keeps: there the next time, for nobody else, and gone when deleted."""
+        write = "localStorage.kept='yes';indexedDB.open('kept',1).onsuccess=()=>document.title='done';'ok'"
+        read = "JSON.stringify([localStorage.kept??null,document.title])"
+        ask = "indexedDB.databases().then(l=>document.title=l.map(d=>d.name).join());'ok'"
+        ours, other = self.store(), self.store()
+
+        def visit(store, script):
+            with self.window("plain", store) as window:
+                window.wait("opened")
+                window.run(script)
+                time.sleep(1.5)
+                # What it said, if it's gone or doesn't answer.
+                return window.value(read) or [window.lines, window.errors]
+
+        visit(ours, write)
+        found = visit(ours, ask)
+        self.check("kept for the next time", found == ["yes", "kept"], found)
+        found = visit(other, ask)
+        self.check("not there for another game", found == [None, ""], found)
+        said = forget(ours, self.stores)
+        self.check("deleting says so", said == "forgotten", said)
+        found = visit(ours, ask)
+        self.check("gone after deleting", found == [None, ""], found)
+        self.closes(ours)
+
+    def closes(self, store):
+        """Closed right after a large save and opened again at once, every way it can be closed.
+        It saves once more as it's hidden: that counts too."""
+        # Opens the database, says what is in it, and leaves it open for the next save.
+        begin = """let r=indexedDB.open('saves',1);r.onupgradeneeded=()=>r.result.createObjectStore('s');
+            r.onsuccess=()=>{db=r.result;let g=db.transaction('s').objectStore('s').get('last');
+            g.onsuccess=()=>document.title='has '+(g.result?.trim()??null)};'ok'"""
+        read = "JSON.stringify([localStorage.last?.trim()??null,localStorage.hidden??null,document.title,innerWidth])"
+        ways = {"asked to": lambda w: w.tell("leave"), "the app goes away": lambda w: w.process.stdin.close(),
+                "its button": lambda w: w.tell("button")}
+        if sys.platform == "darwin":
+            ways["the system's menu"] = lambda w: w.tell("quit")
+        last, opened, closed = None, [], []
+        for turn, (way, close) in enumerate([*ways.items()] * 2 + [("", None)]):
+            with self.window("plain", store) as window:
+                window.wait("opened")
+                opened.append(round(window.wait("opened", 0)[0]) if window.wait("opened", 0) else window.lines + window.errors)
+                window.run(begin.replace("\n", " "))
+                for _ in range(50):
+                    found = window.value(read) or [None, None, "", 0]
+                    if found[2].startswith("has "):
+                        break
+                    time.sleep(0.05)
+                if last:
+                    self.check(f"closed ({last[0]}) and opened again: nothing was lost", found[:3] == [last[1], last[1], f"has {last[1]}"] and found[3] >= 320, (last, found))
+                if not close:
+                    break
+                window.run(f"document.addEventListener('visibilitychange',()=>localStorage.hidden='{turn}');last='{turn}'.padEnd(1<<20);localStorage.last=last;db.transaction('s','readwrite').objectStore('s').put(last,'last');'ok'")
+                began = time.perf_counter()
+                close(window)
+                said = window.wait("ended", 5)
+                window.process.wait(5)
+                closed.append(round((time.perf_counter() - began) * 1000))
+                self.check(f"closed ({way}): says so, once", said and said[1] == "closed" and len(window.all("ended")) == 1, window.lines)
+                last = way, str(turn)
+        print("      opened after so many ms:", opened, "and closed after:", closed)
+        for what, script in [("saving all the time", "setInterval(()=>{for(let i=0;i<99;i++)localStorage.n=Math.random()});'ok'"),
+                             ("hanging", "setTimeout(()=>{for(;;);},50);'ok'")]:
+            with self.window("plain") as window:
+                window.wait("opened")
+                window.run(script)
+                time.sleep(0.5)
+                began = time.perf_counter()
+                window.tell("leave")
+                said = window.wait("ended", 5)
+                took = time.perf_counter() - began
+                self.check(f"a page {what} is closed in time", said and said[1] == "closed" and took < 3, (said, took))
+
+    def full(self):
+        """A game that keeps more and more: told no on a Mac, ended elsewhere, and not opened again."""
+        store = self.store()
+        with self.window("full", store) as window:
+            window.wait("opened")
+            title, end = "", None
+            for _ in range(120):
+                title = window.run("document.title") or title
+                end = window.wait("ended", 0)
+                if end or title.startswith("full"):
+                    break
+                time.sleep(0.5)
+            print(f"      the page: {title!r}, the window: {end and end[1]}")
+            if sys.platform == "darwin":
+                kept = re.fullmatch(r"full (\d+) QuotaExceededError", title)
+                right = kept and 20 < int(kept[1]) <= 64 and not end
+                self.check("the page is told that it's full, and goes on", right, (title, end, window.errors))
+            else:
+                self.check("the game is ended", end and end[1] == "too-full", (title, end))
+        with self.window("plain", store, TRIAL_MAX_KEPT=20 << 20) as window:
+            end = window.wait("ended", 10)
+            self.check("over the limit it doesn't open", end and end[1] == "too-full" and not window.wait("opened", 0), window.lines)
+        self.check("deleting says so", forget(store, self.stores) == "forgotten")
+        with self.window("plain", store, TRIAL_MAX_KEPT=20 << 20) as window:
+            self.check("then it opens again", window.wait("opened"), window.lines)
+
+    def selection(self):
+        """What a person could hand to other programs from the page: the right button, Services, printing."""
+        mac = sys.platform == "darwin"
+        select = """addEventListener('contextmenu', () => document.title = 'asked');
+                    getSelection().selectAllChildren(document.body); 'ok'"""
+        for walls in (False, True):
+            with self.window("plain", TRIAL_WALLS=str(walls).lower()) as window:
+                window.wait("opened")
+                window.run(select)
+                time.sleep(0.5)
+                window.tell("right-click")
+                time.sleep(1.5)
+                menus = sum(line == "menu-opened" for _, line in window.lines)
+                asked = window.run("document.title")
+                if mac:
+                    window.tell("selection")
+                    found = json.loads((window.wait("selection", 5) or (0, "null"))[1])
+                    print(f"      {'with' if walls else 'without'} walls: menus {menus}, {found}")
+                if mac and not walls:
+                    self.check("without walls Services gets the selection", found and found["services"], found)
+                if not walls:
+                    # Windows never has it on: there's nothing to see without walls.
+                    self.check("without walls the right button opens a menu", menus or not mac, window.lines)
+                    continue
+                self.check("the right button opens no menu", not menus, window.lines)
+                if mac:
+                    self.check("the page still hears the right button", asked == "asked", asked)
+                    self.check("no Services, no dragging out, no force press", found and not found["services"] and not found["drag"] and not found["press"], found)
+                    self.check("no Writing Tools", found and found["writing"] in (None, -1), found)
+                window.run("print(); 'ok'")
+                time.sleep(1.5)
+                self.check("the page goes on after print()", window.run("'here'") == "here", window.lines)
+                if mac:
+                    seen = len(window.all("selection"))
+                    window.tell("selection")
+                    time.sleep(0.5)
+                    after = [json.loads(line) for line in window.all("selection")[seen:]]
+                    self.check("printing opens nothing", after and after[0]["windows"] == found["windows"] and not after[0]["sheet"], after)
+
+    def game_opens(self):
+        """The game given with --game."""
+        if not self.game:
+            return
+        page = pack(pathlib.Path(self.game), self.scratch)
+        with self.window(page) as window:
+            opened = window.wait("opened")
+            time.sleep(3)
+            title, size = window.run("document.title"), window.size()
+            refused = window.all("refused")
+        self.check(f"{title!r} opens, seen after {opened and round(opened[0])} ms, {size and [s >> 20 for s in size]} MB", opened and title, window.lines)
+        print("      refused:", sorted(set(refused)))
+
+
+def main():
+    parts = "ways leaving asks ends keep full selection game_opens".split()
+    words = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    words.add_argument("parts", nargs="*", metavar="part", help=" ".join(parts))
+    words.add_argument("--game")
+    given = words.parse_args()
+    trial = Trial(given.game)
+    try:
+        for part in given.parts or parts:
+            print(f"\n== {part}", flush=True)
+            try:
+                getattr(trial, part)()
+            except Exception:
+                trial.check(f"{part} ran to its end", False, traceback.format_exc())
+    finally:
+        for store in trial.used:
+            forget(store, trial.stores)
+        shutil.rmtree(trial.scratch, ignore_errors=True)
+    print(f"\n{trial.wrong} wrong, {trial.unknown} not known")
+    sys.exit(bool(trial.wrong or trial.unknown))
+
+
+if __name__ == "__main__":
+    main()

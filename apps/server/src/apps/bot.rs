@@ -9,6 +9,7 @@ use yapp_app_manifest::Scope;
 use yapp_domain::{AppId, InstallationId, WorkspaceId};
 use yapp_protocol::apps::BotSelfDto;
 use yapp_protocol::http::UserDto;
+use yapp_protocol::version::{MESSAGE_CARDS, PANELS};
 
 use crate::apps::limits::Asked;
 use crate::apps::live::installation_live;
@@ -44,7 +45,7 @@ impl BotPrincipal {
             workspace_id: self.workspace,
             version: self.version.clone(),
             scopes: rules::scope_names(&self.scopes),
-            features: vec![yapp_protocol::version::MESSAGE_CARDS.to_owned()],
+            features: [MESSAGE_CARDS, PANELS].map(str::to_owned).to_vec(),
         }
     }
 }
@@ -56,6 +57,8 @@ struct TokenRow {
     workspace_id: Uuid,
     /// [`installation_live`]: enabled, its app neither killed nor paused.
     live: bool,
+    /// Its `heard_at` is from the last minute.
+    heard_lately: bool,
     version: String,
     scopes: Vec<String>,
     writes_per_minute: Option<i32>,
@@ -78,11 +81,15 @@ pub fn bearer(headers: &axum::http::HeaderMap) -> Option<&str> {
 /// The bot `token` belongs to. `Unauthorized` for an unknown token (a rotated one, an
 /// uninstalled app's, a session's); `AppDisabled` while its installation is disabled or
 /// its app killed or paused.
+///
+/// Every call of a bot's comes here, and its open gateway again and again, so this is where
+/// it's noted that it was heard, once a minute.
 pub async fn authenticate(pool: &PgPool, token: &str) -> Result<BotPrincipal, AppError> {
     let row: Option<TokenRow> = sqlx::query_as(concat!(
         "SELECT i.id AS installation_id, i.app_id, i.workspace_id, ",
         installation_live!(),
-        " AS live, v.version, v.scopes, \
+        " AS live, coalesce(i.heard_at > now() - interval '1 minute', false) AS heard_lately, \
+         v.version, v.scopes, \
          v.writes_per_minute, v.reads_per_minute, v.writes_per_day, \
          u.id AS bot_id, u.username, u.display_name, u.avatar_id \
          FROM bot_tokens t JOIN app_installations i ON i.id = t.installation_id \
@@ -95,6 +102,11 @@ pub async fn authenticate(pool: &PgPool, token: &str) -> Result<BotPrincipal, Ap
     let row = row.ok_or(AppError::Unauthorized)?;
     if !row.live {
         return Err(AppError::AppDisabled);
+    }
+    if !row.heard_lately
+        && let Err(e) = note_heard(pool, row.installation_id).await
+    {
+        tracing::warn!(error = %e, "noting that a bot was heard failed");
     }
     Ok(BotPrincipal {
         user: user_dto(
@@ -115,4 +127,17 @@ pub async fn authenticate(pool: &PgPool, token: &str) -> Result<BotPrincipal, Ap
             writes_per_day: row.writes_per_day.and_then(|n| u32::try_from(n).ok()),
         },
     })
+}
+
+/// Installation `id`'s bot was heard now. Left for its next call while someone changes the
+/// installation, or notes it too: a call never waits for this.
+async fn note_heard(pool: &PgPool, id: Uuid) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        "UPDATE app_installations SET heard_at = now() WHERE id = \
+         (SELECT id FROM app_installations WHERE id = $1 FOR NO KEY UPDATE SKIP LOCKED)",
+    )
+    .bind(id)
+    .execute(pool)
+    .await?;
+    Ok(())
 }

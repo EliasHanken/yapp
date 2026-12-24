@@ -76,8 +76,14 @@ pub async fn regenerate(
     Path(id): Path<String>,
 ) -> Result<Json<WebhookCreatedResponse>, AppError> {
     let id = parse_id::<WebhookId>(&id)?;
-    let renewed = super::regenerate(&state.pool, sealing(&state), session.user.id, id).await?;
-    Ok(Json(renewed))
+    to_the_end(async move {
+        let renewed = super::regenerate(&state.pool, sealing(&state), session.user.id, id).await?;
+        // Its bot is kept out with whoever holds the address: it may be in its channel now, or
+        // not any more.
+        state.members_changed(renewed.webhook.workspace_id);
+        Ok(Json(renewed))
+    })
+    .await
 }
 
 /// `DELETE /v1/webhooks/{id}`.

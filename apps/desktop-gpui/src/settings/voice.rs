@@ -331,7 +331,7 @@ impl SettingsPanel {
 
     fn after_voice_change(
         &mut self,
-        job: tokio::task::JoinHandle<Result<(), yapp_client_core::ClientError>>,
+        job: crate::job::Answer<Result<(), yapp_client_core::ClientError>>,
         describe: fn(&yapp_client_core::ClientError) -> String,
         cx: &mut Context<Self>,
     ) {

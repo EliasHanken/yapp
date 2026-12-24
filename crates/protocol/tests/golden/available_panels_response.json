@@ -1,0 +1,17 @@
+{
+  "left": 3,
+  "panels": [
+    {
+      "bot": {
+        "bot": true,
+        "display_name": "Team sheet",
+        "id": "01900000-0000-7000-8000-00000000001e",
+        "username": "thursday"
+      },
+      "bot_reads": true,
+      "installation_id": "01900000-0000-7000-8000-000000000014",
+      "panel_id": "lifts",
+      "title": "Lifts"
+    }
+  ]
+}

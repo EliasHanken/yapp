@@ -189,11 +189,14 @@ async fn run(socket: &mut WebSocket, state: &AppState, seat: &mut Seat) -> Resul
     let wants_friends = features.iter().any(|f| f == version::FRIENDS);
     let wants_direct_calls = features.iter().any(|f| f == version::CALLS_DIRECT);
     let wants_inbox = features.iter().any(|f| f == version::INBOX);
+    let wants_reclaim = features.iter().any(|f| f == version::VOICE_RECLAIM);
     let wants_voice_host = features.iter().any(|f| f == version::VOICE_HOST);
     let wants_soundboard = features.iter().any(|f| f == version::SOUNDBOARD);
     let wants_terminals = features.iter().any(|f| f == version::TERMINAL);
+    let wants_asides = features.iter().any(|f| f == version::VOICE_ASIDE);
     let wants_passkeys = features.iter().any(|f| f == version::PASSKEYS);
     let wants_events = features.iter().any(|f| f == version::EVENTS);
+    let wants_panels = features.iter().any(|f| f == version::PANELS);
     let user = session.user.id;
     let (chosen, chosen_rev) = presence::chosen(&state.pool, user)
         .await
@@ -239,8 +242,10 @@ async fn run(socket: &mut WebSocket, state: &AppState, seat: &mut Seat) -> Resul
         wants_voice_host,
         wants_soundboard,
         wants_terminals,
+        wants_asides,
         wants_passkeys,
         wants_events,
+        wants_panels,
     });
     let result = async {
         // Everything sent before the live pump.
@@ -266,6 +271,7 @@ async fn run(socket: &mut WebSocket, state: &AppState, seat: &mut Seat) -> Resul
                 max_attachment_bytes: Some(state.config.max_attachment_bytes),
                 public_origin: state.config.public_origin.clone(),
                 server_version: Some(crate::version::text()),
+                run: wants_reclaim.then(|| state.voice_restart.run().to_owned()),
             });
             send_frame(socket, &ready, state.config.send_timeout)
                 .await

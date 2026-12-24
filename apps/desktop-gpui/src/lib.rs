@@ -4,8 +4,6 @@
 //! saved session is restored, or the sign-in screen shown. `--bench-scroll`,
 //! `--bench-switch` and `--bench-thread` run the benchmarks in docs/benchmarks/README.md
 //! and write `YAPP_BENCH_OUT`.
-// Same as yapp-tauri: no console window for Windows release builds (UX, launch parity).
-#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 #[cfg(test)]
 mod a11y_tree;
@@ -29,6 +27,7 @@ mod call_button;
 mod call_controls;
 mod call_delay;
 mod call_details;
+mod call_lost;
 mod call_menu;
 mod call_refusals;
 mod calls;
@@ -78,6 +77,8 @@ mod dm_requests;
 mod draft_gif;
 mod draft_pictures;
 mod drafts;
+#[cfg(feature = "drawing-bench")]
+pub mod drawing_bench;
 mod dropdown;
 mod edit_gif;
 mod editing;
@@ -95,6 +96,7 @@ mod forum_view;
 mod forward;
 mod friends;
 mod gallery;
+mod games;
 mod gif_images;
 mod gif_library;
 mod gif_play;
@@ -133,6 +135,7 @@ mod moved;
 mod muting;
 mod new_direct;
 mod new_item;
+mod notice;
 mod notifications;
 mod offline_banner;
 mod one_at_a_time;
@@ -145,6 +148,7 @@ mod person_menu;
 mod person_roles;
 mod person_volume;
 mod pins;
+mod play;
 mod poll_card;
 mod popover;
 mod presence_choice;
@@ -251,7 +255,8 @@ use yapp_single_instance::Start;
 use crate::app_links::Arrival;
 use crate::root::Root;
 
-fn main() {
+/// The app, from its start to its end.
+pub fn run() {
     // Warnings and errors to stderr; `RUST_LOG=yapp_gpui=info` adds startup and window
     // visibility changes. Nothing logged carries a token (`may_log`).
     tracing_subscriber::fmt()
@@ -294,7 +299,7 @@ fn main() {
             std::process::exit(1);
         }
     };
-    let handle = rt.handle().clone();
+    let handle = crate::job::Jobs::on(rt.handle());
     let primary = single_instance(&rt, &source);
 
     // `yapp://` invites, from the command line now and from the system or a later start
@@ -349,6 +354,10 @@ fn main() {
             terminal_door::open(servers.data_dir().to_owned(), cx);
         }
         terminal_start::install(cx);
+        play::install(cx);
+        if let bridge::Source::Live { servers } = &source {
+            games::install(servers.data_dir().to_owned(), cx);
+        }
         let (display_id, bounds) = lifecycle::placement(size(px(1200.0), px(800.0)), cx);
         let opening = cx.open_window(
             WindowOptions {

@@ -21,7 +21,7 @@ const WHO: [(EventMakers, &str); 2] = [
 
 pub(super) struct EventSettings {
     theme: Theme,
-    rt: tokio::runtime::Handle,
+    rt: crate::job::Jobs,
     client: ClientHandle,
     workspace: WorkspaceId,
     who: SavedOnPress<EventMakers>,
@@ -29,7 +29,7 @@ pub(super) struct EventSettings {
 
 impl EventSettings {
     pub(super) fn new(
-        rt: tokio::runtime::Handle,
+        rt: crate::job::Jobs,
         client: ClientHandle,
         theme: Theme,
         workspace: WorkspaceId,

@@ -168,25 +168,33 @@ struct Queries {
     key_of: &'static str,
 }
 
-/// Whether a channel's row (of `messages`, unaliased) shows: not deleted, or a deleted
-/// root whose thread still has replies (ADR-0015), kept for its summary line.
-macro_rules! shown_in_channel {
+/// A channel shows what isn't deleted, and a deleted root whose thread still has replies
+/// (ADR-0015), kept for its summary line. These are the latter, of channel `?1`. They're asked
+/// for on their own: with an OR the index `messages_live` no longer fits, and SQLite reads
+/// every message of the channel.
+macro_rules! deleted_roots {
     () => {
-        "(NOT deleted OR id IN (SELECT root_id FROM threads WHERE reply_count > 0))"
+        "FROM threads t CROSS JOIN messages m ON m.id = t.root_id \
+         WHERE t.channel_id = ?1 AND t.reply_count > 0 \
+         AND m.channel_id = ?1 AND m.seq IS NOT NULL AND m.deleted"
     };
 }
 
 const CHANNEL: Queries = Queries {
     sent_after: concat!(
-        "SELECT seq FROM messages WHERE channel_id = ?1 AND seq > ?2 AND ",
-        shown_in_channel!(),
-        " ORDER BY seq"
+        "SELECT seq FROM messages \
+         WHERE channel_id = ?1 AND seq > ?2 AND seq IS NOT NULL AND NOT deleted \
+         UNION ALL SELECT m.seq ",
+        deleted_roots!(),
+        " AND m.seq > ?2 ORDER BY 1"
     ),
     locals: "SELECT local_id FROM messages WHERE channel_id = ?1 \
              AND (thread_root IS NULL OR also_in_channel) AND state <> 'sent' ORDER BY local_id",
     sent_count: concat!(
-        "SELECT count(*) FROM messages WHERE channel_id = ?1 AND seq IS NOT NULL AND ",
-        shown_in_channel!()
+        "SELECT (SELECT count(*) FROM messages \
+         WHERE channel_id = ?1 AND seq IS NOT NULL AND NOT deleted) + (SELECT count(*) ",
+        deleted_roots!(),
+        ")"
     ),
     rows_between: concat!(
         select_rows!(),
@@ -546,5 +554,54 @@ impl TimelineView {
             .chain(locals.into_iter().map(RowKey::Local))
             .collect();
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+
+    use super::*;
+    use crate::cache::Cache;
+
+    /// Reading every message to count or list them made each switch into a long channel slow,
+    /// twice (docs/benchmarks/notes/switch-general.md).
+    #[test]
+    fn a_channel_is_counted_and_listed_without_reading_its_messages() {
+        let dir = tempfile::tempdir().unwrap();
+        let cache = Cache::open(&dir.path().join("c.sqlite3")).unwrap();
+        for sql in [CHANNEL.sent_count, CHANNEL.sent_after] {
+            let plan = cache
+                .inner
+                .reads
+                .with(|conn| {
+                    let mut stmt = conn.prepare(&format!("EXPLAIN QUERY PLAN {sql}"))?;
+                    let mut rows = stmt.raw_query();
+                    let mut plan = Vec::new();
+                    while let Some(row) = rows.next()? {
+                        plan.push(row.get::<_, String>(3)?);
+                    }
+                    Ok(plan)
+                })
+                .unwrap();
+            let of_messages: Vec<_> = plan
+                .iter()
+                .filter(|step| step.contains(" messages ") || step.contains(" m "))
+                .collect();
+            assert!(
+                of_messages
+                    .iter()
+                    .any(|step| step.contains("USING INDEX messages_live")),
+                "{plan:#?}"
+            );
+            // The rest looks up single messages by id: the roots of threads.
+            assert!(
+                of_messages
+                    .iter()
+                    .all(|step| step.contains("USING INDEX messages_live")
+                        || step.contains("(id=?)")),
+                "{plan:#?}"
+            );
+        }
     }
 }

@@ -73,7 +73,7 @@ impl Global for Current {}
 /// it.
 pub(crate) fn begin(
     client: ClientHandle,
-    rt: tokio::runtime::Handle,
+    rt: crate::job::Jobs,
     cx: &mut App,
 ) -> Option<Entity<QuickCapture>> {
     end(cx);
@@ -149,7 +149,7 @@ struct Sending {
 
 pub(crate) struct QuickCapture {
     client: ClientHandle,
-    rt: tokio::runtime::Handle,
+    rt: crate::job::Jobs,
     ports: Ports,
     floating: Floating,
     prefs: QuickCapturePrefs,
@@ -175,7 +175,7 @@ impl EventEmitter<QuickCaptureEvent> for QuickCapture {}
 impl QuickCapture {
     fn new(
         client: ClientHandle,
-        rt: tokio::runtime::Handle,
+        rt: crate::job::Jobs,
         ports: Ports,
         cx: &mut Context<Self>,
     ) -> Self {

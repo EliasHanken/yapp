@@ -39,6 +39,7 @@ fn seat(room: ChannelId, user: UserId) -> VoiceStateDto {
         sharing: None,
         camera: false,
         terminal: None,
+        aside: None,
         muted_by_staff: false,
     }
 }
@@ -111,7 +112,7 @@ impl Call<'_> {
     /// Kim plays the horn.
     fn kim_plays(&mut self) {
         let (room, kim, horn) = (self.lounge, self.kim, self.horn.id);
-        let rt = self.o.rt.handle().clone();
+        let rt = crate::job::Jobs::on(self.o.rt.handle());
         let _in_it = rt.enter();
         self.o
             .shell(|s, _, _| s.client.pretend_sound_played(room, kim, horn));

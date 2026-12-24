@@ -146,7 +146,7 @@ impl Shelf {
 
 pub struct StickerShelves {
     client: ClientHandle,
-    rt: tokio::runtime::Handle,
+    rt: crate::job::Jobs,
     theme: Theme,
     /// The search box's text, trimmed and lowercased.
     query: String,
@@ -179,7 +179,7 @@ async fn load(client: &ClientHandle, collection: Stickers) -> Result<Vec<Listed>
 impl StickerShelves {
     pub fn new(
         client: ClientHandle,
-        rt: tokio::runtime::Handle,
+        rt: crate::job::Jobs,
         theme: Theme,
         workspace: Option<(WorkspaceId, bool)>,
         cx: &mut Context<Self>,

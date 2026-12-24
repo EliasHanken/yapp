@@ -1,0 +1,314 @@
+#!/usr/bin/perl
+# Mossgate, the lab's pretend game server (scripts/lab.sh, docs/testing-on-screen.md): it
+# runs, people come and go, it uses memory, saves its world and writes a log. It can be
+# made to crash, hang or fill its disk, for real: a dead process, a stopped one, a full
+# file system. In Perl because the image we have (postgres:18, a Debian) comes with it.
+#
+#   mossgate keep                     the machine's first program: runs what's below
+#   mossgate status                   how the game is, as JSON (docs in examples/server-watch)
+#   mossgate break crash|hang|disk
+#   mossgate mend                     whatever is broken, back to normal
+#   mossgate log                      the end of its log
+#
+# Beside the game stands a greenhouse that says how warm it is, over HTTP on port 8080: a
+# second thing to watch that has nothing to do with games.
+#
+# What a container can't show, and a test of the runner (step 4 of the plan) needs:
+# - systemd: no unit, no "restart the service", no journal. A Debian virtual machine shows
+#   it, or an image with systemd as its first program, which must be --privileged or get
+#   the host's cgroups, so never here.
+# - a real reboot, or the plug pulled: `docker kill` ends every program at once, but the
+#   disk is Docker's and nothing half-written is lost. A virtual machine that's reset does.
+# - another user who can't get at the runner's files: here is one user, without rights.
+use strict;
+use warnings;
+use Errno      ();
+use IO::Select ();
+use IO::Socket::INET ();
+use JSON::PP   ();
+use POSIX      qw(WNOHANG strftime);
+
+my $HOME  = $ENV{MOSSGATE_HOME} // '/srv/mossgate';    # its disk: small, and can be full
+my $RUN   = $ENV{MOSSGATE_RUN}  // '/run/mossgate';    # never full, so the truth has a place
+my $ASK   = 4080;                                      # where the game answers, on this machine
+my $GREEN = 8080;                                      # where the greenhouse answers
+my $ROOM  = 12;                                        # players at once
+
+my %commands = (
+    keep   => \&keep,
+    status => sub { print encoded(status()), "\n" },
+    break  => \&break_it,
+    mend   => \&mend,
+    log    => sub { exec 'tail', '-n', '20', "$HOME/log" },
+);
+my $command = $commands{ $ARGV[0] // '' }
+  or die "usage: mossgate keep | status | break crash|hang|disk | mend | log\n";
+$command->( @ARGV[ 1 .. $#ARGV ] );
+exit 0;
+
+# ---- the first program ----------------------------------------------------------------
+
+# Runs the game and the greenhouse. A game that ended stays down until it's asked for
+# (SIGUSR1): coming back by itself would hide what the lab is for.
+sub keep {
+    my ( $start, $stop ) = ( 1, 0 );
+    local $SIG{USR1} = sub { $start = 1 };
+    local $SIG{TERM} = sub { $stop  = 1 };
+    my $greenhouse = child( \&greenhouse );
+    my $game;
+    until ($stop) {
+        if ( !$game && $start ) {
+            unlink "$RUN/ended";
+            $game = child( \&game );
+            write_file( "$RUN/pid", $game );
+        }
+        $start = 0;
+        while ( ( my $gone = waitpid( -1, WNOHANG ) ) > 0 ) {
+            next unless $game && $gone == $game;
+            my $signal = $? & 127;
+            my $how = $signal ? "signal $signal" : 'code ' . ( $? >> 8 );
+            write_file( "$RUN/ended", encoded( { how => $how, at => utc(time) } ) );
+            undef $game;
+        }
+        select undef, undef, undef, 0.1;
+    }
+    kill 'KILL', grep { defined } $game, $greenhouse;
+}
+
+sub child {
+    my ($work) = @_;
+    my $pid = fork // die "can't fork: $!";
+    return $pid if $pid;
+    $SIG{USR1} = $SIG{TERM} = 'DEFAULT';
+    $work->();
+    exit 0;
+}
+
+# ---- the game -------------------------------------------------------------------------
+
+sub game {
+    srand 7;    # the same evening every time
+    $SIG{PIPE} = 'IGNORE';
+    my $server = listening( '127.0.0.1', $ASK );
+    my @away   = qw(mosshat pebble longladder teacup quarry_owl fifthtower
+      lanternfish notaplate sheepmover bridgetroll crumb northmine);
+    my ( @here, %memory );
+    my $base    = 'm' x ( 40 << 20 );
+    my %game    = ( started => time, disk => disk() );
+    my $waiting = IO::Select->new($server);
+    note('Mossgate is up');
+    for ( my $second = 0 ; ; ) {
+
+        # Someone asks: answer at once.
+        if ( $waiting->can_read(1) ) {
+            my $asker = $server->accept or next;
+            print {$asker} encoded( game_status( \%game, scalar @here ) );
+            close $asker;
+        }
+        next if time - $game{started} <= $second;
+        $second = time - $game{started};
+
+        # People come and go, each with their part of the world in memory. Somebody is
+        # there from the start.
+        if ( @away > 0 && ( $second < 4 || rand() < 0.03 ) && @here < $ROOM ) {
+            my $player = splice @away, int rand @away, 1;
+            push @here, $player;
+            $memory{$player} = 'p' x ( 6 << 20 );
+            note("$player came in, @{[scalar @here]} of $ROOM");
+        }
+        elsif ( @here > 1 && rand() < 0.02 ) {
+            my $player = splice @here, int rand @here, 1;
+            push @away, $player;
+            delete $memory{$player};
+            note("$player left, @{[scalar @here]} of $ROOM");
+        }
+        if ( $second % 5 == 0 ) {
+            save( \%game );
+            $game{disk} = disk();
+        }
+    }
+}
+
+# Writes the world anew and swaps it in, so a full disk never costs the last good one.
+sub save {
+    my ($game) = @_;
+    my $written = write_file( "$HOME/world.new", 'w' x ( 1 << 20 ) );
+    if ( $written && rename "$HOME/world.new", "$HOME/world" ) {
+        note('Saved again') if delete $game->{unsaved};
+        return;
+    }
+    unlink "$HOME/world.new";
+    $game->{unsaved} //= time;
+}
+
+sub game_status {
+    my ( $game, $players ) = @_;
+    my %status = (
+        state => 'up',
+        since => utc( $game->{started} ),
+        rows  => [
+            { title => 'Players', value => "$players of $ROOM" },
+            { title => 'Memory',  value => memory() . ' of 256 MB' },
+            { title => 'Disk',    value => "$game->{disk}{used} of $game->{disk}{size} MB" },
+        ],
+    );
+    if ( $game->{unsaved} ) {
+        $status{state} = 'trouble';
+        $status{since} = utc( $game->{unsaved} );
+        $status{why}   = 'The disk is full, so the world isn\'t being saved.';
+    }
+    return \%status;
+}
+
+# What the game itself uses, to the nearest 4 MB, so it doesn't change all the time.
+sub memory {
+    open my $file, '<', '/proc/self/status' or return '?';
+    my ($kb) = map { /^VmRSS:\s+(\d+)/ ? $1 : () } <$file>;
+    return defined $kb ? 4 * int( $kb / 4096 + 0.5 ) : '?';
+}
+
+sub disk {
+    my ( undef, $line ) = split /\n/, `df -Pm "$HOME"`;
+    my ( undef, $size, $used ) = split ' ', $line // '';
+    return { size => $size // '?', used => $used // '?' };
+}
+
+# A line in the log. On a full disk there's no log either, as in life.
+sub note {
+    my ($line) = @_;
+    my $log = "$HOME/log";
+    rename $log, "$log.old" if ( -s $log // 0 ) > 256 << 10;
+    open my $file, '>>', $log or return;
+    print {$file} strftime( '%F %T', gmtime ), " $line\n";
+    close $file;
+}
+
+# ---- how it is, from outside the game ---------------------------------------------------
+
+sub status {
+    my $pid = read_file("$RUN/pid");
+    my $ended = read_file("$RUN/ended");
+    if ( defined $ended ) {
+        my $end = JSON::PP->new->utf8->decode($ended);
+        return { state => 'down', since => $end->{at}, why => "It stopped by itself ($end->{how})." };
+    }
+    return { state => 'down', why => 'It hasn\'t started.' } unless $pid;
+    my $answer = ask();
+    return JSON::PP->new->utf8->decode($answer) if $answer;
+    return { state => 'down', why => 'It\'s running, but it doesn\'t answer.' };
+}
+
+# The game's own answer, or nothing after two seconds: a stopped program still takes the
+# connection.
+sub ask {
+    my $game = IO::Socket::INET->new( PeerAddr => "127.0.0.1:$ASK", Timeout => 2 ) or return;
+    my ( $answer, $until ) = ( '', time + 2 );
+    my $waiting = IO::Select->new($game);
+    while ( time <= $until ) {
+        next unless $waiting->can_read(0.5);
+        my $read = sysread $game, $answer, 65536, length $answer;
+        last if !$read;
+    }
+    return $answer;
+}
+
+# ---- breaking and mending ----------------------------------------------------------------
+
+sub break_it {
+    my ($how) = @_;
+    my $pid = read_file("$RUN/pid") or die "mossgate: nothing is running\n";
+    if ( ( $how // '' ) eq 'crash' ) {
+        kill 'ABRT', $pid or die "mossgate: it isn't running\n";
+        wait_until( sub { -e "$RUN/ended" } );
+    }
+    elsif ( ( $how // '' ) eq 'hang' ) {
+        kill 'STOP', $pid or die "mossgate: it isn't running\n";
+    }
+    elsif ( ( $how // '' ) eq 'disk' ) {
+        write_file( "$HOME/filler", 'f' x ( 1 << 20 ), 1 );
+        wait_until( sub { status()->{state} eq 'trouble' } );
+    }
+    else {
+        die "mossgate: break it how? crash, hang or disk\n";
+    }
+    print encoded( status() ), "\n";
+}
+
+sub mend {
+    my $pid = read_file("$RUN/pid");
+    unlink "$HOME/filler";
+    kill 'CONT', $pid if $pid;
+    kill 'USR1', 1 if -e "$RUN/ended";
+    wait_until( sub { status()->{state} eq 'up' } );
+    print encoded( status() ), "\n";
+}
+
+sub wait_until {
+    my ($true) = @_;
+    my $until = time + 12;
+    until ( $true->() ) {
+        die "mossgate: that took too long\n" if time > $until;
+        select undef, undef, undef, 0.2;
+    }
+}
+
+# ---- the greenhouse ----------------------------------------------------------------------
+
+sub greenhouse {
+    srand 3;
+    $SIG{PIPE} = 'IGNORE';
+    my $server = listening( '0.0.0.0', $GREEN );
+    my $warmth = 21;
+    my $moved  = time;
+    while ( my $asker = $server->accept ) {
+        if ( time - $moved > 120 ) {
+            $warmth += int( rand 3 ) - 1 if $warmth > 17 && $warmth < 25;
+            $moved = time;
+        }
+        IO::Select->new($asker)->can_read(1) and sysread $asker, my $request, 4096;
+        my $body = encoded(
+            {
+                state => 'up',
+                rows  => [
+                    { title => 'Warmth', value => "$warmth \x{b0}C" },
+                    { title => 'Window', value => $warmth > 22 ? 'Open' : 'Closed' },
+                ],
+            }
+        );
+        print {$asker} "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n",
+          'Content-Length: ', length $body, "\r\nConnection: close\r\n\r\n", $body;
+        close $asker;
+    }
+}
+
+# ---- small things --------------------------------------------------------------------------
+
+sub listening {
+    my ( $address, $port ) = @_;
+    return IO::Socket::INET->new(
+        LocalAddr => $address,
+        LocalPort => $port,
+        Listen    => 16,
+        ReuseAddr => 1,
+    ) || die "can't listen on $address:$port: $!";
+}
+
+sub encoded { return JSON::PP->new->utf8->canonical->encode( $_[0] ) }
+
+sub utc { return strftime( '%FT%TZ', gmtime $_[0] ) }
+
+sub read_file {
+    my ($path) = @_;
+    open my $file, '<', $path or return;
+    local $/;
+    return scalar <$file>;
+}
+
+# Whether all of it is on the disk. With `$full`, again and again until nothing more fits.
+sub write_file {
+    my ( $path, $text, $full ) = @_;
+    open my $file, '>', $path or return 0;
+    my $fits;
+    do { $fits = defined syswrite( $file, $text ) } while $full && $fits;
+    return close($file) && $fits && -s $path >= length $text;
+}

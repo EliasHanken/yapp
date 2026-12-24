@@ -55,7 +55,7 @@ impl EventEmitter<WorkspaceAiToolsEvent> for WorkspaceAiToolsPage {}
 
 pub struct WorkspaceAiToolsPage {
     theme: Theme,
-    rt: tokio::runtime::Handle,
+    rt: crate::job::Jobs,
     client: ClientHandle,
     pub(super) tz: TimeZone,
     workspace: WorkspaceId,
@@ -81,7 +81,7 @@ pub struct WorkspaceAiToolsPage {
 impl WorkspaceAiToolsPage {
     /// The page for `workspace`. Nothing is fetched until it's shown ([`Self::reload`]).
     pub fn new(
-        rt: tokio::runtime::Handle,
+        rt: crate::job::Jobs,
         client: ClientHandle,
         theme: Theme,
         workspace: (WorkspaceId, String),
@@ -134,7 +134,7 @@ impl WorkspaceAiToolsPage {
     /// what went wrong.
     fn after(
         &mut self,
-        job: tokio::task::JoinHandle<Result<AiToolsResponse, ClientError>>,
+        job: crate::job::Answer<Result<AiToolsResponse, ClientError>>,
         said: Option<String>,
         cx: &mut Context<Self>,
     ) {

@@ -1,0 +1,11 @@
+{
+  "changed": true,
+  "mended": [
+    {
+      "at": "content[1].rows[0].title",
+      "fix": "We took them out.",
+      "what": "This held characters nobody can see."
+    }
+  ],
+  "rev": 42
+}

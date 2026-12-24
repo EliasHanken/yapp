@@ -4,27 +4,14 @@
 //! says you can see it, or hear the move's own sound behind another app, and not at all if
 //! you can do neither.
 
-use std::time::{Duration, Instant};
-
-use gpui::{
-    AnyElement, Context, FontWeight, InteractiveElement as _, IntoElement as _, ParentElement as _,
-    Role, SharedString, StatefulInteractiveElement as _, Styled as _, Task, div,
-    prelude::FluentBuilder as _, px,
-};
+use gpui::{AnyElement, Context, SharedString, StatefulInteractiveElement as _};
 use yapp_client_core::MovedYou;
 use yapp_domain::{ChannelId, UserId};
 
 use crate::blocking::shown_name;
 use crate::errors;
+use crate::notice::{self, Stay};
 use crate::shell::Shell;
-use crate::theme::Theme;
-use crate::toasting::UNDER_HEADER;
-use crate::ui::focus::reachable;
-
-/// How long the notice stays, and Go back with it, not counting while YAPP is behind
-/// another app: long enough to read it, decide and get there by keyboard or with a screen
-/// reader.
-const SHOWN_FOR: Duration = Duration::from_secs(20);
 
 /// The notice, and whether the window can be seen.
 #[derive(Default)]
@@ -42,15 +29,7 @@ struct Showing {
     moved: MovedYou,
     /// Why you're still here, if you tried to go back.
     not_back: Option<SharedString>,
-    /// How much longer it stays, from `running` on.
-    left: Duration,
-    running: Option<Running>,
-}
-
-/// The notice's time runs, as the window is active.
-struct Running {
-    since: Instant,
-    _goes: Task<()>,
+    stay: Stay,
 }
 
 /// "Mira moved you from Lounge to Studio".
@@ -109,8 +88,7 @@ impl Shell {
         self.moved.showing = Some(Showing {
             moved,
             not_back,
-            left: SHOWN_FOR,
-            running: None,
+            stay: Stay::whole(),
         });
         self.run_moved_notice(cx);
         cx.notify();
@@ -118,26 +96,9 @@ impl Shell {
 
     /// The notice's time runs while the window is active, and only then.
     pub(crate) fn run_moved_notice(&mut self, cx: &mut Context<Self>) {
-        let now = cx.background_executor().now();
-        let Some(showing) = self.moved.showing.as_mut() else {
-            return;
-        };
-        if let Some(running) = showing.running.take() {
-            let ran = now.saturating_duration_since(running.since);
-            showing.left = showing.left.saturating_sub(ran);
+        if let Some(showing) = self.moved.showing.as_mut() {
+            (showing.stay).run(self.window_active, Self::moved_notice_goes, cx);
         }
-        if !self.window_active {
-            return;
-        }
-        let left = showing.left;
-        let goes = cx.spawn(async move |this, cx| {
-            cx.background_executor().timer(left).await;
-            let _ = this.update(cx, |this, cx| this.moved_notice_goes(cx));
-        });
-        showing.running = Some(Running {
-            since: now,
-            _goes: goes,
-        });
     }
 
     /// `by` disconnected you from the voice room `from`: say so.
@@ -207,80 +168,20 @@ impl Shell {
         .detach();
     }
 
-    /// The notice, under the channel's header, clear of a toast above it.
     pub(crate) fn render_moved(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let showing = self.moved.showing.as_ref()?;
         let (moved, not_back) = (showing.moved, showing.not_back.clone());
-        let t = self.theme;
-        let c = t.colors;
-        let text = SharedString::from(self.moved_line(moved));
-        let read_out = match &not_back {
-            Some(why) => format!("{text}. {why}").into(),
-            None => text.clone(),
-        };
-        let action = |id: &'static str, label: &'static str| {
-            div()
-                .id(id)
-                .debug_selector(|| id.into())
-                .role(Role::Button)
-                .aria_label(label)
-                .map(reachable)
-                .flex_none()
-                .px(px(2.0))
-                .rounded(px(t.radius.xs))
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(c.toast_action)
-                .cursor_pointer()
-                .hover(|s| s.underline())
-                .focus_visible(|s| s.underline())
-                .child(label)
-        };
-        let notice = div()
-            .id("moved")
-            .role(Role::Status)
-            .aria_label(read_out)
-            .max_w(px(520.0))
-            .flex()
-            .items_center()
-            .gap(Theme::space(3))
-            .px(Theme::space(3))
-            .py(px(8.0))
-            .rounded(px(t.radius.md))
-            .bg(c.toast)
-            .text_color(c.toast_text)
-            .text_size(px(t.size.body))
-            .shadow_lg()
-            .occlude()
-            .child(
-                div()
-                    .min_w_0()
-                    .child(text)
-                    .children(not_back.map(|why| div().text_size(px(t.size.caption)).child(why))),
-            )
-            .child(
-                action("moved-go-back", "Go back")
-                    .on_click(cx.listener(move |this, _, _, cx| this.go_back(moved, cx))),
-            )
-            .child(
-                action("moved-leave", "Leave voice")
-                    .on_click(cx.listener(|this, _, _, cx| this.leave_call(cx))),
-            );
-        Some(
-            div()
-                .absolute()
-                .left_0()
-                .right_0()
-                .top(px(t.layout.header_height + UNDER_HEADER + BELOW_TOAST))
-                .flex()
-                .justify_center()
-                .child(notice)
-                .into_any_element(),
-        )
+        let t = &self.theme;
+        let actions = [
+            notice::action(t, "moved-go-back", "Go back")
+                .on_click(cx.listener(move |this, _, _, cx| this.go_back(moved, cx))),
+            notice::action(t, "moved-leave", "Leave voice")
+                .on_click(cx.listener(|this, _, _, cx| this.leave_call(cx))),
+        ];
+        let text = self.moved_line(moved).into();
+        Some(notice::render(t, "moved", text, not_back, actions))
     }
 }
-
-/// Clear of a toast showing at the same time.
-const BELOW_TOAST: f32 = 48.0;
 
 #[cfg(test)]
 mod tests {

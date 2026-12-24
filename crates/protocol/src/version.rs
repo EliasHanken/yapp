@@ -247,6 +247,9 @@ pub const WAVES: &str = "waves.v1";
 /// A server without it has no such routes; an app without it is answered as on an unknown
 /// route, and hears nothing.
 pub const SOUNDBOARD: &str = "soundboard.v1";
+/// Games (docs/plans/2026-12-24-web-games.md, see [`crate::games`]): `GET /v1/games` and the
+/// packages. An app without it is answered as on an unknown route.
+pub const GAMES: &str = "games.v1";
 
 /// Passkeys (docs/plans/2026-12-22-passkeys.md, see [`crate::passkeys`]): signing in with
 /// one through a page of the server's in the person's browser, `keep_passkeys` in
@@ -286,6 +289,28 @@ pub const LOOK: &str = "look.v1";
 /// A server without it has none of these; an app without it shows the channels alone, and
 /// saving the page from it keeps what's written about them.
 pub const WELCOME_TO_DO: &str = "welcome.v2";
+
+/// Keeping a call through a restart of the server (ADR-0013), which forgets who sits
+/// where while the media server lets the call go on. `run` in `ready` names the server's
+/// run, so an app back online sees that it restarted, and with its call still up asks for
+/// its seat again: `PUT /v1/channels/{id}/voice/reclaim` ([`crate::http::ReclaimVoiceRequest`],
+/// answered as a join, without a pass). It gives the seat back only within a moment after
+/// the server's start, to someone the media server has in that room, who may be there.
+/// Not in that room yet is `503`: the app asks again while its call goes on. Anything else
+/// is not found, for good. It never starts a call or rings anyone. A server without
+/// it sends no `run`, and takes everyone out when it starts; an app without it is
+/// answered as on an unknown route, and is out when it hears it has no seat.
+pub const VOICE_RECLAIM: &str = "voice.reclaim.v1";
+/// Side talk ([`crate::aside`]): in a call, talking to a few people in it without the
+/// others hearing. An app that names it plays someone's second microphone track only while
+/// their voice state says that it's meant for its own person, and can be chosen. Others
+/// can't, and see no more than a ring without a sound.
+pub const VOICE_ASIDE: &str = "voice.aside.v1";
+
+/// Panels ([`crate::panels`]): pages bots keep in channels, their routes and the
+/// `panels.changed` and `panel.changed` frames, which reach only connections that name this.
+/// A bot finds it in `features` of `GET /v1/bot/me`.
+pub const PANELS: &str = "panels.v1";
 
 /// Optional capabilities this build supports. The effective set is the intersection.
 pub const FEATURES: &[&str] = &[
@@ -340,13 +365,20 @@ pub const FEATURES: &[&str] = &[
     LOOK,
     WELCOME_TO_DO,
     SOUNDBOARD,
+    VOICE_RECLAIM,
+    VOICE_ASIDE,
+    GAMES,
+    PANELS,
 ];
 
 /// Features of [`FEATURES`] that only the server has so far: the app can't do its part
 /// yet, so it mustn't name them. `calls.direct.v1` leaves this list when the app can take
 /// a call off the relay (fast voice slice 7b); named before that, a server would offer
 /// direct calls, and relay the other side's addresses, to an app that never answers.
-pub const SERVER_ONLY_FEATURES: &[&str] = &[CALLS_DIRECT];
+/// `voice.aside.v1` leaves it when the app can show who talks aside and turn it off (side
+/// talk slice 3); named before that, someone could be talked to by a voice nothing explains.
+/// `panels.v1` leaves it when the app draws panels (app panels slice 1c).
+pub const SERVER_ONLY_FEATURES: &[&str] = &[CALLS_DIRECT, VOICE_ASIDE, PANELS];
 
 /// What an app built from this tree tells a server it speaks, in `hello` and in
 /// `Yapp-Features`: [`FEATURES`] less [`SERVER_ONLY_FEATURES`], in the same order.

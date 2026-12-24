@@ -9,6 +9,7 @@ use yapp_domain::{AppId, ChannelId, DeliveryId, InstallationId, MessageId, Works
 
 use crate::bot::{BotAuthorDto, BotMemberDto, BotMessageDto};
 use crate::interactions::InteractionData;
+use crate::panels::PanelEventData;
 
 /// The version of every event's `data` in M3.
 pub const EVENT_VERSION: u32 = 1;
@@ -55,6 +56,13 @@ pub enum Event {
     /// Someone used one of its commands or clicked one of its buttons (M3 slice 5).
     #[serde(rename = "interaction")]
     Interaction(InteractionData),
+    /// Someone put its panel in a channel (`panels.v1`). Sent without a subscription to
+    /// every app with panels, like the next.
+    #[serde(rename = "panel.added")]
+    PanelAdded(PanelEventData),
+    /// Someone took its panel out of a channel (`panels.v1`).
+    #[serde(rename = "panel.removed")]
+    PanelRemoved(PanelEventData),
     /// An event a newer server sends: acknowledged and skipped. Never sent.
     /// (`#[serde(other)]` can't skip an adjacently tagged variant's `data`, so
     /// [`EventEnvelope`] decodes it by [`Event::KNOWN`].)
@@ -74,6 +82,8 @@ impl Event {
         "app.uninstalled",
         "interaction",
         "app.ping",
+        "panel.added",
+        "panel.removed",
     ];
 
     /// Its `type`, as manifests name it.
@@ -88,6 +98,8 @@ impl Event {
             Event::AppUninstalled(_) => "app.uninstalled",
             Event::AppPing(_) => "app.ping",
             Event::Interaction(_) => "interaction",
+            Event::PanelAdded(_) => "panel.added",
+            Event::PanelRemoved(_) => "panel.removed",
             Event::Unknown => "unknown",
         }
     }

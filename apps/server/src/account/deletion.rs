@@ -17,6 +17,7 @@ use yapp_domain::{ChannelId, MessageId, UserId, WorkspaceId};
 use yapp_protocol::gateway::ServerFrame;
 
 use crate::app::AppState;
+use crate::apps::panels::{self, Whose};
 use crate::error::AppError;
 use crate::messaging;
 use crate::profiles::user_dto;
@@ -278,6 +279,8 @@ async fn purge(state: &AppState, user: UserId) -> Result<(), AppError> {
     // It left every workspace: anything still held for it (a voice seat) goes. Others
     // only see a new name, so their connections stay.
     state.access_changed(&[user]).await;
+    // Nor is it kept out of a channel any more, and the bots whose token it holds with it.
+    panels::tell_of(state, Whose::Keeper(user, None)).await;
     Ok(())
 }
 
@@ -317,7 +320,8 @@ async fn empty(tx: &mut PgConnection, user: UserId) -> Result<Purged, AppError> 
          avatar_id = NULL, banner_id = NULL, presence = 'invisible', instance_admin = false, \
          status_text = NULL, status_clear_at = NULL, local_time = false, \
          utc_offset_minutes = NULL, colour = NULL, dm_from = 'workspaces', \
-         friend_requests_from = 'everyone', direct_connections = 'talk', deleted_at = now() \
+         friend_requests_from = 'everyone', direct_connections = 'talk', aside_reachable = true, \
+         deleted_at = now() \
          WHERE id = $1",
     )
     .bind(id)
@@ -364,12 +368,14 @@ async fn empty(tx: &mut PgConnection, user: UserId) -> Result<Purged, AppError> 
         "DELETE FROM member_timeouts WHERE user_id = $1",
         "DELETE FROM voice_mutes WHERE user_id = $1",
         "DELETE FROM channel_bans WHERE user_id = $1",
+        "DELETE FROM calls_kept WHERE caller_id = $1",
         "DELETE FROM slow_mode_posts WHERE user_id = $1",
         "DELETE FROM app_developer_actions WHERE developer_id = $1",
         // A temporary room goes on for whoever is in it, without their name.
         "UPDATE channels c SET name = 'room' FROM temporary_rooms r \
          WHERE r.channel_id = c.id AND r.made_by = $1",
         "UPDATE temporary_rooms SET made_by = NULL WHERE made_by = $1",
+        "UPDATE app_panels SET added_by = NULL WHERE added_by = $1",
     ] {
         sqlx::query(table).bind(id).execute(&mut *tx).await?;
     }

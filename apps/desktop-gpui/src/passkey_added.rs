@@ -136,7 +136,7 @@ mod tests {
     #[gpui::test]
     fn its_asked_once_when_the_window_is_in_front(cx: &mut TestAppContext) {
         let (rt, client, _dir) = offline_client();
-        let (handle, held) = (rt.handle().clone(), client.clone());
+        let (handle, held) = (crate::job::Jobs::on(rt.handle()), client.clone());
         let (shell, cx) = cx.add_window_view(|window, cx| {
             Shell::new(handle, client, false, None, Rc::default(), window, cx)
         });
@@ -173,7 +173,7 @@ mod tests {
         let mut old_address = passkey("Desk", OffsetDateTime::UNIX_EPOCH);
         old_address.works = false;
         client.pretend_passkeys(true, Some(vec![old_address]));
-        let handle = rt.handle().clone();
+        let handle = crate::job::Jobs::on(rt.handle());
         let (shell, cx) = cx.add_window_view(|window, cx| {
             Shell::new(handle, client, false, None, Rc::default(), window, cx)
         });

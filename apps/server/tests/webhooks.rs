@@ -15,8 +15,9 @@ use hmac::{KeyInit as _, Mac as _};
 use reqwest::StatusCode;
 use serde_json::{Value, json};
 use sqlx::PgPool;
-use support::{Ctx, error_code};
+use support::{Ctx, error_code, next_matching};
 use yapp_domain::{ChannelId, WebhookId, WorkspaceId};
+use yapp_protocol::gateway::ServerFrame;
 use yapp_protocol::http::{AuditAction, AuditLogResponse, HistoryResponse, MessageDto};
 use yapp_protocol::webhooks::{WebhookCreatedResponse, WebhookDto, WebhooksResponse};
 use yapp_server::app::Config;
@@ -211,6 +212,24 @@ async fn only_owners_and_admins_manage_webhooks(pool: PgPool) {
     let r = c.delete(&alice, &format!("/v1/webhooks/{id}")).await;
     assert_eq!(r.status(), StatusCode::NO_CONTENT);
     assert!(c.webhooks(&alice, ws).await.is_empty());
+}
+
+/// A new address may let its bot in, or keep it out: it's kept out with whoever holds it.
+#[sqlx::test(migrations = "./migrations")]
+async fn a_renewed_webhook_has_open_apps_ask_who_is_there(pool: PgPool) {
+    let c = Ctx::new(pool).await;
+    let alice = c.login("alice").await;
+    let bob = c.login("bob").await;
+    let id = (c.webhook(&alice, c.s.ws_a, c.s.a_general, "CI").await)
+        .webhook
+        .id;
+    let mut bob = c.gateway_with(&bob, &["directory.v1"]).await;
+    let renewed = c.regenerate(&alice, id).await;
+    assert_eq!(renewed.status(), StatusCode::OK);
+    next_matching(&mut bob, "the lists again", |f| {
+        matches!(f, ServerFrame::DirectoryChanged).then_some(())
+    })
+    .await;
 }
 
 #[sqlx::test(migrations = "./migrations")]

@@ -1,0 +1,15 @@
+{
+  "games": [
+    {
+      "by_keyboard": true,
+      "digest": "0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f",
+      "id": "01900000-0000-7000-8000-000000000009",
+      "kind": "web",
+      "licence": "MIT",
+      "maker": "Gabriele Cirulli",
+      "name": "2048",
+      "size": 301422,
+      "version": "478b6ec"
+    }
+  ]
+}

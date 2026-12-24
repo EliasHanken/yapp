@@ -1,0 +1,33 @@
+{
+  "panels": [
+    {
+      "added_by": "01900000-0000-7000-8000-000000000001",
+      "bot": {
+        "bot": true,
+        "display_name": "Team sheet",
+        "id": "01900000-0000-7000-8000-00000000001e",
+        "username": "thursday"
+      },
+      "installation_id": "01900000-0000-7000-8000-000000000014",
+      "panel_id": "thursday",
+      "rev": 42,
+      "state": "shown",
+      "title": "Thursday"
+    },
+    {
+      "bot": {
+        "bot": true,
+        "display_name": "Team sheet",
+        "id": "01900000-0000-7000-8000-00000000001e",
+        "username": "thursday"
+      },
+      "installation_id": "01900000-0000-7000-8000-000000000014",
+      "panel_id": "lifts",
+      "quiet_since": "2026-12-24T20:41:00Z",
+      "rev": 7,
+      "state": "trying",
+      "title": "Lifts",
+      "why": "stopped"
+    }
+  ]
+}

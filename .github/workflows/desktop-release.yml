@@ -100,30 +100,34 @@ jobs:
         shell: bash
         run: |
           scripts/check-update-env.sh
-          cargo build --profile dist --locked -p yapp-gpui -p yapp-term
+          cargo build --profile dist --locked -p yapp-desktop -p yapp-term
+          # By itself: built together, the app would get parts of crates only the web view needs.
+          cargo build --profile dist-game --locked -p yapp-game
       # The PDB, for crash reports (beta slice 8): a workflow artifact, not a public
       # release asset (docs/ops/releasing.md, "Symbols").
-      - name: Keep the symbols (yapp_gpui.pdb)
+      - name: Keep the symbols (yapp_desktop.pdb)
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: symbols-${{ env.VERSION }}-windows-x86_64
-          path: target/dist/yapp_gpui.pdb
+          path: target/dist/yapp_desktop.pdb
           if-no-files-found: error
           retention-days: 90
-      # yapp-term shares a terminal; the app looks for it beside itself.
-      - name: Name it YAPP.exe, with yapp-term.exe beside it
+      # yapp-term shares a terminal and yapp-game is a web game's window; the app looks for
+      # them beside itself.
+      - name: Name it YAPP.exe, with yapp-term.exe and yapp-game.exe beside it
         shell: bash
         run: |
           mkdir -p dist/windows
-          cp target/dist/yapp-gpui.exe dist/windows/YAPP.exe
+          cp target/dist/yapp-desktop.exe dist/windows/YAPP.exe
           cp target/dist/yapp-term.exe dist/windows/yapp-term.exe
+          cp target/dist-game/yapp-game.exe dist/windows/yapp-game.exe
       # ── HOOK: Windows signing ─────────────────────────────────────────────────────
       # Not chosen yet (docs/ops/releasing.md, "Windows signing"): Azure Trusted Signing
       # or a code-signing certificate, price and eligibility to verify. Until then the
       # build ships unsigned. To add it: replace this step's `run` with the signing
-      # command for both programs in dist/windows (secrets from the repository's secrets, never
+      # command for every program in dist/windows (secrets from the repository's secrets, never
       # in this file), then set the repository variable YAPP_WINDOWS_SIGNING to `on`.
-      - name: Sign YAPP.exe and yapp-term.exe (HOOK, off until a signing option is chosen)
+      - name: Sign YAPP.exe, yapp-term.exe and yapp-game.exe (HOOK, off until a signing option is chosen)
         if: vars.YAPP_WINDOWS_SIGNING == 'on'
         shell: bash
         run: |
@@ -141,7 +145,7 @@ jobs:
             Write-Output "::error::Inno Setup's ISCC.exe isn't on this runner image: the installer can't be built (docs/ops/releasing.md)"
             exit 1
           }
-          & $iscc /Qp "/DAppVersion=$env:VERSION" "/DSourceExe=$PWD\dist\windows\YAPP.exe" "/DTermExe=$PWD\dist\windows\yapp-term.exe" "/O$PWD\dist" packaging\windows\yapp.iss
+          & $iscc /Qp "/DAppVersion=$env:VERSION" "/DSourceExe=$PWD\dist\windows\YAPP.exe" "/DTermExe=$PWD\dist\windows\yapp-term.exe" "/DGameExe=$PWD\dist\windows\yapp-game.exe" "/O$PWD\dist" packaging\windows\yapp.iss
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Size, package, upload
         shell: bash
@@ -151,13 +155,14 @@ jobs:
           set -euo pipefail
           . packaging/size-budget.env
           helper=$(stat -c %s dist/windows/yapp-term.exe)
-          bytes=$(($(stat -c %s dist/windows/YAPP.exe) + helper))
+          game=$(stat -c %s dist/windows/yapp-game.exe)
+          bytes=$(($(stat -c %s dist/windows/YAPP.exe) + helper + game))
           size=$(awk -v b="$bytes" 'BEGIN { printf "%.1f", b / 1e6 }')
-          echo "YAPP.exe and yapp-term.exe ($((helper / 1000)) kB): $size MB (budget $YAPP_APP_BUDGET_MB MB)"
+          echo "YAPP.exe, yapp-term.exe ($((helper / 1000)) kB) and yapp-game.exe ($((game / 1000)) kB): $size MB (budget $YAPP_APP_BUDGET_MB MB)"
           [ "$bytes" -le $((YAPP_APP_BUDGET_MB * 1000000)) ] \
             || { echo "::error::over the size budget: $size MB > $YAPP_APP_BUDGET_MB MB"; exit 1; }
           asset="YAPP-$VERSION-windows-x86_64.zip"
-          (cd dist/windows && 7z a -tzip -bso0 "../$asset" YAPP.exe yapp-term.exe)
+          (cd dist/windows && 7z a -tzip -bso0 "../$asset" YAPP.exe yapp-term.exe yapp-game.exe)
           sha=$(sha256sum "dist/$asset" | cut -d' ' -f1)
           gh release upload "desktop-v$VERSION" "dist/$asset" --repo "$GITHUB_REPOSITORY"
           setup="YAPP-$VERSION-windows-x86_64-setup.exe"
@@ -206,19 +211,19 @@ jobs:
           YAPP_UPDATE_NEXT_KEY: ${{ vars.YAPP_UPDATE_NEXT_KEY }}
         run: |
           scripts/check-update-env.sh
-          cargo build --profile dist --locked -p yapp-gpui -p yapp-term
+          cargo build --profile dist --locked -p yapp-desktop -p yapp-term
       # Before anything is uploaded: the binary people get opens its window.
       - name: The app opens its window (X11 and Wayland)
         uses: ./.github/actions/linux-window-smoke
         with:
-          app: target/dist/yapp-gpui
+          app: target/dist/yapp-desktop
       # The split debug info, for crash reports (beta slice 8): a workflow artifact, not
       # a public release asset (docs/ops/releasing.md, "Symbols").
-      - name: Keep the symbols (yapp-gpui.dwp)
+      - name: Keep the symbols (yapp-desktop.dwp)
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: symbols-${{ env.VERSION }}-linux-x86_64
-          path: target/dist/yapp-gpui.dwp
+          path: target/dist/yapp-desktop.dwp
           if-no-files-found: error
           retention-days: 90
       - name: Size, package, upload
@@ -227,14 +232,14 @@ jobs:
         run: |
           set -euo pipefail
           . packaging/size-budget.env
-          bytes=$(($(stat -c %s target/dist/yapp-gpui) + $(stat -c %s target/dist/yapp-term)))
+          bytes=$(($(stat -c %s target/dist/yapp-desktop) + $(stat -c %s target/dist/yapp-term)))
           size=$(awk -v b="$bytes" 'BEGIN { printf "%.1f", b / 1e6 }')
           echo "yapp: $size MB (budget $YAPP_APP_BUDGET_MB MB)"
           [ "$bytes" -le $((YAPP_APP_BUDGET_MB * 1000000)) ] \
             || { echo "::error::over the size budget: $size MB > $YAPP_APP_BUDGET_MB MB"; exit 1; }
           asset="YAPP-$VERSION-linux-x86_64.tar.gz"
           stage=$(mktemp -d) && chmod 0755 "$stage"
-          install -m 0755 target/dist/yapp-gpui "$stage/yapp"
+          install -m 0755 target/dist/yapp-desktop "$stage/yapp"
           install -m 0755 target/dist/yapp-term "$stage/yapp-term"
           tar -C "$stage" --owner=0 --group=0 --numeric-owner -czf "$asset" yapp yapp-term
           sha=$(sha256sum "$asset" | cut -d' ' -f1)
@@ -268,7 +273,7 @@ jobs:
             || { echo "::error::the AppImage runtime doesn't match its pinned SHA-256"; exit 1; }
           chmod +x "$tools/appimagetool"
           appdir="$RUNNER_TEMP/YAPP.AppDir"
-          install -D -m 0755 target/dist/yapp-gpui "$appdir/usr/bin/yapp"
+          install -D -m 0755 target/dist/yapp-desktop "$appdir/usr/bin/yapp"
           install -m 0755 target/dist/yapp-term "$appdir/usr/bin/yapp-term"
           install -m 0644 packaging/linux/yapp.desktop "$appdir/yapp.desktop"
           # A placeholder until the app has its own icon (Lucide, ISC: assets/icons/LICENSE).

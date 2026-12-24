@@ -207,7 +207,7 @@ impl Shell {
             return;
         }
         self.drop_problem_in(target);
-        let (client, sent_files) = (self.client.clone(), files.clone());
+        let (client, sent_files, sent_text) = (self.client.clone(), files.clone(), text.clone());
         let job = self.rt.spawn(async move {
             let uploaded = client
                 .upload_attachments(channel, &files, &approved)
@@ -222,6 +222,7 @@ impl Shell {
                 match result {
                     Ok(Ok(_)) => {
                         let sent = Sent {
+                            text: sent_text,
                             files: sent_files,
                             gif: None,
                             answered: None,

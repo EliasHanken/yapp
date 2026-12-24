@@ -115,10 +115,13 @@ impl Voices {
         cut
     }
 
-    /// The microphone stays closed: you were moved, and it wasn't said yet, or only just.
+    /// The microphone stays closed: you were moved, and it wasn't said yet, or only just. Or
+    /// you're passing through.
     pub(super) fn arriving(&self) -> bool {
         let state = self.lock();
-        (state.arrival).is_some_and(|a| !a.said || a.waiting || state.here != Some(a.moved.to))
+        state.passing
+            || (state.arrival)
+                .is_some_and(|a| !a.said || a.waiting || state.here != Some(a.moved.to))
     }
 }
 
@@ -128,16 +131,31 @@ impl State {
     /// enter muted.
     pub(super) fn seat_goes(&mut self, to: Option<ChannelId>) {
         let moved_there = self.arrival.is_some_and(|a| Some(a.moved.to) == to);
+        // Those on their way back were in the room you're leaving.
+        self.others_back_by = None;
         if !moved_there {
             self.arrival = None;
         }
         if self.held_back.is_some_and(|(room, _)| Some(room) != to) {
             self.held_back = None;
         }
-        if self.asked != to && !moved_there && self.here.is_some() && to.is_some() {
-            self.mine.wanted.self_mute = true;
-            self.mine.unsent = true;
+        let unasked = self.asked != to && !moved_there && self.here.is_some() && to.is_some();
+        self.passing = unasked && self.joining.is_some();
+        if unasked && !self.passing {
+            self.enter_muted();
         }
+    }
+
+    /// You're staying in the room you were only passing: muted, like any nobody spoke of.
+    pub(super) fn stays(&mut self) {
+        if std::mem::take(&mut self.passing) {
+            self.enter_muted();
+        }
+    }
+
+    fn enter_muted(&mut self) {
+        self.mine.wanted.self_mute = true;
+        self.mine.unsent = true;
     }
 }
 

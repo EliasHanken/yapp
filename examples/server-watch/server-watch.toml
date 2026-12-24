@@ -1,0 +1,27 @@
+# What Server watch looks at. Copy this file, change it, and name it in SERVER_WATCH_CONFIG.
+
+# Look this often, in seconds.
+every = 30
+
+# Who may put a message up with /watch, by username. A bot can't see who is an admin, so
+# say it here.
+admins = ["mira"]
+
+# A program that says how things are. It runs beside this bot, without a shell. If it ends
+# well, the thing is up. It can say more by printing JSON:
+#   {"state": "up", "since": "2026-12-24T14:02:00Z", "why": "in a sentence",
+#    "rows": [{"title": "Players", "value": "3 of 12"}]}
+# where state is up, trouble (it runs, but something's wrong) or down; the rest is optional.
+[[watch]]
+id = "mossgate"
+name = "Mossgate"
+command = ["/usr/local/bin/mossgate", "status"]
+# Named in the message while something's wrong and nobody is on it, so it reaches their
+# Activity.
+tell = ["mira"]
+
+# An address: a website, or a gadget that answers with the same JSON.
+[[watch]]
+id = "website"
+name = "Our website"
+url = "http://127.0.0.1:8080"

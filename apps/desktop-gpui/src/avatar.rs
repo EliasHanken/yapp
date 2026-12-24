@@ -1,7 +1,7 @@
 //! Profile pictures (M1 slice 7b). A person without one gets their initials on a
 //! color of their own, stable across devices because it comes from their id.
 //! Avatars are softly rounded squares, YAPP's shape, not circles. A picture is drawn
-//! from a copy made at the exact pixels it covers ([`rendition`]), so it stays sharp.
+//! from a copy made at the exact pixels it covers ([`yapp_rendition`]), so it stays sharp.
 //! Where presence matters most (a profile card, your own bar) the picture wears it as a
 //! ring in the status colour ([`presence_ring`], [`ringed`]) instead of a dot badge.
 
@@ -10,7 +10,7 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use gpui::{
-    AnyElement, Context, Div, FontWeight, Hsla, ImageSource, IntoElement, ObjectFit,
+    AnyElement, Context, Div, FontWeight, Hsla, ImageSource, Img, IntoElement, ObjectFit,
     ParentElement as _, RenderImage, Styled as _, StyledImage as _, div, hsla, img, px, white,
 };
 use tokio::sync::Semaphore;
@@ -26,7 +26,6 @@ mod banner;
 mod cut;
 pub(crate) mod look_banner;
 mod picked;
-pub mod rendition;
 
 pub use banner::{Banner, BannerFile, BannerRoom, Fit};
 pub use cut::{Cut, CutFor, cut_file, cut_pasted};
@@ -308,7 +307,7 @@ impl ProfileImages {
         id: impl Into<PictureId>,
         size: f32,
         client: &ClientHandle,
-        rt: &tokio::runtime::Handle,
+        rt: &crate::job::Jobs,
         cx: &mut Context<V>,
         slot: fn(&mut V) -> &mut ProfileImages,
     ) -> Option<Arc<RenderImage>> {
@@ -337,7 +336,7 @@ impl ProfileImages {
     }
 
     fn side(&self, size: f32) -> u32 {
-        rendition::side_px(size, self.scale)
+        yapp_rendition::side_px(size, self.scale)
     }
 }
 
@@ -357,7 +356,7 @@ async fn make_picture(client: ClientHandle, id: PictureId, side: u32) -> Option<
         let bytes = std::fs::read(&path)
             .inspect_err(|e| log::warn!("reading a profile picture: {e}"))
             .ok()?;
-        let frames = rendition::rendition(&bytes, side)
+        let frames = yapp_rendition::rendition(&bytes, side)
             .inspect_err(|e| log::warn!("making a profile picture: {e}"))
             .ok()?;
         Some(render_image(frames))
@@ -384,12 +383,21 @@ pub async fn still(file: Vec<u8>, side: u32) -> Result<RenderImage, String> {
     // Held while decoding; the semaphore is never closed.
     let _turn = DECODES.acquire().await.map_err(|e| e.to_string())?;
     let made = tokio::task::spawn_blocking(move || {
-        let picture = rendition::upright(&file)?;
-        let picture = rendition::square(&picture, side);
+        let picture = yapp_rendition::upright(&file)?;
+        let picture = yapp_rendition::square(&picture, side);
         Ok(render_image(vec![image::Frame::new(picture)]))
     });
     let made = made.await.map_err(|e| e.to_string())?;
-    made.map_err(|e: rendition::RenditionError| e.to_string())
+    made.map_err(|e: yapp_rendition::RenditionError| e.to_string())
+}
+
+/// `picture` filling an avatar `size` across. Its corners are its own: GPUI clips to
+/// straight ones only.
+fn face(picture: Arc<RenderImage>, size: f32) -> Img {
+    img(ImageSource::Render(picture))
+        .size_full()
+        .rounded(px(corner(size)))
+        .object_fit(ObjectFit::Cover)
 }
 
 /// `user`'s picture (`picture`, if made, for this `size`) at `size`, or their initials
@@ -411,13 +419,7 @@ pub fn avatar_in(
         .rounded(px(corner(size)))
         .overflow_hidden();
     if let Some(picture) = picture {
-        return frame
-            .child(
-                img(ImageSource::Render(picture))
-                    .size_full()
-                    .object_fit(ObjectFit::Cover),
-            )
-            .into_any_element();
+        return frame.child(face(picture, size)).into_any_element();
     }
     let name = if user.display_name.is_empty() {
         &user.username
@@ -547,6 +549,22 @@ mod tests {
             let ring = Ring::for_size(size);
             assert!(ring.reach() <= 6.0, "{size}: {ring:?}");
             assert!(ring.width >= 2.0, "{size}: a ring you can see");
+        }
+    }
+
+    #[test]
+    fn a_picture_has_the_avatars_round_corners_itself() {
+        for size in [20.0, 32.0, 72.0] {
+            let picture = Arc::new(render_image(vec![image::Frame::new(
+                image::RgbaImage::new(1, 1),
+            )]));
+            let mut face = face(picture, size);
+            let corners = &face.style().corner_radii;
+            let round = Some(px(corner(size)).into());
+            assert_eq!(corners.top_left, round, "{size}");
+            assert_eq!(corners.top_right, round, "{size}");
+            assert_eq!(corners.bottom_left, round, "{size}");
+            assert_eq!(corners.bottom_right, round, "{size}");
         }
     }
 

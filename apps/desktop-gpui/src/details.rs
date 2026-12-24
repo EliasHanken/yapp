@@ -68,7 +68,7 @@ impl ChannelMembers {
         &mut self,
         channel: ChannelId,
         client: &ClientHandle,
-        rt: &tokio::runtime::Handle,
+        rt: &crate::job::Jobs,
         cx: &mut Context<V>,
         slot: fn(&mut V) -> &mut ChannelMembers,
     ) -> &Remote<Vec<UserDto>> {

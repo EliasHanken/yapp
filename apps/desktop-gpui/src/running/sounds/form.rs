@@ -46,10 +46,12 @@ impl Hears for SoundForm {
 
 pub(super) struct SoundForm {
     pub(super) theme: Theme,
-    rt: tokio::runtime::Handle,
+    rt: crate::job::Jobs,
     client: ClientHandle,
     pub(super) what: What,
     pub(super) name: Entity<TextInput>,
+    /// The name it got from its file: the next file's takes its place, unless you typed one.
+    name_from_file: String,
     pub(super) emoji: Option<ReactionEmoji>,
     pub(super) picker: Option<(Entity<EmojiPicker>, Subscription)>,
     /// Whether the picker is open, by its button.
@@ -158,7 +160,7 @@ pub(super) fn draw(file: &[u8]) -> Result<Drawn, NoSound> {
 
 impl SoundForm {
     pub(super) fn new(
-        rt: tokio::runtime::Handle,
+        rt: crate::job::Jobs,
         client: ClientHandle,
         theme: Theme,
         what: What,
@@ -183,6 +185,7 @@ impl SoundForm {
             client,
             what,
             name,
+            name_from_file: String::new(),
             emoji,
             picker: None,
             picks: PopoverToggle::default(),
@@ -297,8 +300,10 @@ impl SoundForm {
                     drawn,
                 });
                 self.hearing.stop();
-                if self.name.read(cx).text().trim().is_empty() {
-                    let name = name_from_file(path);
+                let name = self.name.read(cx).text();
+                if name.trim().is_empty() || name == self.name_from_file {
+                    self.name_from_file = name_from_file(path);
+                    let name = self.name_from_file.clone();
                     self.name.update(cx, |input, cx| input.set_text(name, cx));
                 }
             }

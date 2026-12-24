@@ -5,7 +5,7 @@
 //! last month is kept.
 
 use serde::{Deserialize, Serialize};
-use time::{Month, OffsetDateTime};
+use time::{Date, Month, OffsetDateTime};
 use yapp_bot::types::{ChannelId, MessageId, UserId};
 use yapp_bot::{Card, Message};
 
@@ -25,8 +25,11 @@ pub struct When(i32, u8);
 
 impl When {
     pub fn of(now: OffsetDateTime) -> When {
-        let now = now.to_offset(time::UtcOffset::UTC);
-        When(now.year(), now.month().into())
+        When::on(now.to_offset(time::UtcOffset::UTC).date())
+    }
+
+    pub fn on(day: Date) -> When {
+        When(day.year(), day.month().into())
     }
 
     pub fn before(self) -> When {
@@ -36,7 +39,7 @@ impl When {
         }
     }
 
-    fn name(self) -> String {
+    pub fn name(self) -> String {
         Month::try_from(self.1).map_or_else(|_| "This month".to_owned(), |m| m.to_string())
     }
 }
@@ -153,7 +156,7 @@ impl Scores {
 }
 
 /// "1 point", "3 points".
-fn counted(n: u32, unit: &str) -> String {
+pub fn counted(n: u32, unit: &str) -> String {
     let plural = if n == 1 { "" } else { "s" };
     format!("{n} {unit}{plural}")
 }

@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 
 use yapp_domain::{ChannelId, ChannelUse, UserId};
 use yapp_protocol::http::{JoinVoiceRequest, MediaGrantDto, UpdateVoiceRequest, VoiceStateDto};
-use yapp_protocol::share::{ShareKind, StartShareRequest};
+use yapp_protocol::share::{ShareDto, ShareKind, StartShareRequest};
 
 use crate::call::ready;
 use crate::client::{ClientEvent, ClientHandle, ConnectionState};
@@ -18,10 +18,12 @@ use crate::voice_host::HeldBack;
 
 mod arrival;
 mod fresh_start;
+mod reclaim;
 
 pub(crate) use arrival::cut_short;
 pub use arrival::{MOVED_PAUSE, MovedYou};
-pub(crate) use fresh_start::seat_said;
+pub(crate) use fresh_start::{give_up_seat, seat_said};
+pub(crate) use reclaim::{call_stopped, ready};
 
 /// The pass from joining is fetched afresh instead when it has less than this left
 /// (passes last a minute).
@@ -69,7 +71,20 @@ pub struct VoiceChoice {
     pub self_deaf: bool,
 }
 
+/// Who is in voice, as heard since a snapshot.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct VoiceHeard {
+    /// Which snapshot: people new in another one may have been there all along.
+    pub snapshot: u64,
+    pub seats: Vec<VoiceStateDto>,
+}
+
 impl ClientHandle {
+    /// Who is in voice in all rooms you can see; `None` while that isn't known.
+    pub fn voice_heard(&self) -> Option<VoiceHeard> {
+        self.shared.voice.heard()
+    }
+
     /// Who is in `channel`'s voice room, ordered by user id; empty when unknown. For a
     /// direct or group conversation, who is in its call.
     pub fn voice_in(&self, channel: ChannelId) -> Vec<VoiceStateDto> {
@@ -83,13 +98,33 @@ impl ClientHandle {
         self.shared.voice.replace(self.shared.user.id, seats);
     }
 
+    /// Pretend the server said that `seat`'s person came, or changed, since the snapshot.
+    #[cfg(feature = "testing")]
+    pub fn pretend_voice_joined(&self, seat: VoiceStateDto) {
+        self.shared.voice.joined(self.shared.user.id, seat);
+    }
+
+    /// Pretend the server said that `user` left `channel`.
+    #[cfg(feature = "testing")]
+    pub fn pretend_voice_left(&self, user: UserId, channel: ChannelId) {
+        self.shared.voice.left_channel(user, channel);
+    }
+
+    /// Pretend the connection dropped, as far as who is in voice goes.
+    #[cfg(feature = "testing")]
+    pub fn pretend_voice_unknown(&self) {
+        self.shared.voice.forget();
+    }
+
     /// Pretend you're in `channel`'s call on this device, connected, with those in
     /// `seats` (yours among them), for an app's tests with an offline client.
     #[cfg(feature = "testing")]
     pub fn pretend_in_voice(&self, channel: ChannelId, seats: Vec<VoiceStateDto>) {
+        self.shared.set_state(ConnectionState::Online);
         let ticket = self.shared.voice.begin_join_as(channel, false);
         let me = self.shared.user.id;
-        (self.shared.voice).joined_room(me, channel, seats, None, ticket);
+        (self.shared.voice).joined_room(me, channel, seats.clone(), None, ticket);
+        self.shared.voice.replace(me, seats);
         self.shared
             .calls
             .set_state(crate::call::CallState::Connected);
@@ -241,7 +276,7 @@ impl ClientHandle {
     async fn join_now(&self, channel: ChannelId, muted: bool) -> Result<(), ClientError> {
         // The seat can reach us from the gateway before this answer does; the call waits
         // for the pass that comes with it instead of fetching another.
-        let joining = Joining::start(&self.shared, channel, muted);
+        let mut joining = Joining::start(&self.shared, channel, muted);
         let carried = joining.ticket.telling.sent;
         let req = JoinVoiceRequest {
             self_mute: carried.self_mute,
@@ -251,7 +286,18 @@ impl ClientHandle {
         // try again.
         self.shared.calls.want_retry();
         ready::seat_asked(&self.shared, channel);
-        let joined = self.shared.api.join_voice(channel, &req).await?;
+        let joined = match self.shared.api.join_voice(channel, &req).await {
+            Ok(joined) => joined,
+            // The seat came all the same: you're in, and the call fetches its own pass.
+            Err(e) if !e.is_refusal() && self.shared.voice.came_in(channel, &joining.ticket) => {
+                tracing::info!(error = %e, "joined without the server's answer");
+                return Ok(());
+            }
+            Err(e) => {
+                joining.ticket.refused = e.is_refusal();
+                return Err(e.into());
+            }
+        };
         ready::seat_given(&self.shared, joined.media.as_ref());
         let states = joined.states;
         learn_unknown(&self.shared, states.iter().map(|s| s.user_id));
@@ -455,7 +501,7 @@ pub(crate) fn tell_kept(sh: &Arc<Shared>) {
         return;
     }
     let sh = sh.clone();
-    tokio::spawn(async move {
+    crate::spawning::spawn(async move {
         let _turn = sh.voice.turn().lock().await;
         if let Err(e) = tell(&sh).await {
             tracing::debug!(error = %e, "telling the server a kept voice change failed");
@@ -466,7 +512,7 @@ pub(crate) fn tell_kept(sh: &Arc<Shared>) {
 /// Stop waiting for the echoes of changes sent now, once [`ECHO_WITHIN`] has passed.
 fn expire_echoes_later(sh: &Arc<Shared>) {
     let sh = sh.clone();
-    tokio::spawn(async move {
+    crate::spawning::spawn(async move {
         tokio::time::sleep(ECHO_WITHIN).await;
         if sh.voice.expire(Instant::now()) {
             voice_changed(&sh);
@@ -501,6 +547,8 @@ impl Drop for Joining<'_> {
             // Still in a room someone moved you to: you were on your way out of it.
             cut_short(self.sh);
             tell_kept(self.sh);
+            // One whose word came while this join was on its way.
+            give_up_seat(self.sh);
             let _ = self.sh.events.send(ClientEvent::VoiceChanged);
         }
     }
@@ -560,7 +608,7 @@ pub(crate) fn learn_unknown(sh: &Arc<Shared>, users: impl IntoIterator<Item = Us
         return;
     }
     let sh = sh.clone();
-    tokio::spawn(async move {
+    crate::spawning::spawn(async move {
         loop {
             let asked = std::time::Instant::now();
             match sh.api.people().await {
@@ -576,11 +624,19 @@ pub(crate) fn learn_unknown(sh: &Arc<Shared>, users: impl IntoIterator<Item = Us
     });
 }
 
+/// How long after a join without an answer the server may still give its seat: it holds one
+/// for 30 s after it notices that the connection is gone.
+const SEAT_MAY_COME_WITHIN: Duration = Duration::from_secs(5 * 60);
+
 /// Which join an answer belongs to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct JoinTicket {
     /// `State::here_changes` when the join began.
     here_changes: u64,
+    /// The room this device was in when the join began.
+    from: Option<ChannelId>,
+    /// The server said no: no seat comes of it.
+    refused: bool,
     /// `State::connections` when the join began.
     connection: u64,
     /// The choice it carries.
@@ -627,6 +683,9 @@ struct State {
     /// its way, or failed). The server's word that the seat is still there doesn't
     /// bring it back; its word that the seat is gone, or joining again, ends this.
     left: Option<ChannelId>,
+    /// The server said this device has a seat there all the same: to be given up
+    /// ([`fresh_start::give_up_seat`]).
+    unwanted: Option<ChannelId>,
     /// A pass for this seat was already asked for. The seat can reach us (from the
     /// gateway) before the join's answer does, and the call may fetch its own pass
     /// meanwhile; the join's pass is then stale, and kept it would be used for a later
@@ -655,17 +714,42 @@ struct State {
     /// `seats` came from a snapshot and has been kept up to date since; off while
     /// disconnected and until the next connection's snapshot.
     seats_known: bool,
+    /// Counts the snapshots.
+    snapshots: u64,
     /// The room this device is leaving: the server's words on your seat there are from
     /// before the leave, until it echoes the leave (or the leave fails).
     leaving: Option<ChannelId>,
-    /// The room this device last asked to join.
+    /// The room this device asked for: with that join on its way, or answered.
     asked: Option<ChannelId>,
+    /// A join ended without an answer: the server may still give this device a seat, until
+    /// then ([`fresh_start`]).
+    seat_may_come: Option<Instant>,
+    /// The connection on which the gateway last said where this device's seat is.
+    seat_said_on: u64,
+    /// The connection on which its word on the seat a join was just answered with is still
+    /// to come: until it does, a word on another room is older.
+    seat_due_on: Option<u64>,
+    /// Your choice before the gateway's word on a seat of yours while you were out here: if
+    /// that turns out to be one this device doesn't want, it says nothing of your choice.
+    chosen_before: Option<VoiceChoice>,
     /// Someone moved this device's seat to the room it's in, or is about to.
     arrival: Option<arrival::Arrival>,
+    /// A late seat has this device in a room nobody spoke of, on its way to the one you
+    /// asked for: the microphone stays closed until it's there, or stays here.
+    passing: bool,
     /// Counts those moves.
     moves: u64,
+    /// The server's run, as its last `ready` named it.
+    run: Option<String>,
+    /// The server restarted, and this device asks for its seat in this room (`here`) back:
+    /// until it answers, its words on seats don't have yours ([`reclaim`]).
+    reclaiming: Option<ChannelId>,
+    /// Until when others may be coming back into the call after that.
+    others_back_by: Option<Instant>,
     /// Why your microphone isn't let into the room it names.
     held_back: Option<(ChannelId, HeldBack)>,
+    /// The same as the last connection had it.
+    held_back_before: Option<(ChannelId, HeldBack)>,
     /// Your own mute and deafen.
     mine: Mine,
 }
@@ -946,7 +1030,8 @@ impl Voices {
     }
 
     /// The room this device's seat is in, and whether anyone but you (`me`) has a seat
-    /// there: `None` for that while seats aren't known, or you're on your way elsewhere.
+    /// there: `None` for that while seats aren't known, others may be on their way back
+    /// after a restart of the server, or you're on your way elsewhere.
     pub(crate) fn company(&self, me: UserId) -> (Option<ChannelId>, Option<bool>) {
         let state = self.lock();
         let Some(room) = state.here else {
@@ -954,13 +1039,15 @@ impl Voices {
         };
         let known = state.seats_known && state.joining.is_none();
         let anyone = || (state.seats.values()).any(|s| s.channel_id == room && s.user_id != me);
-        (Some(room), known.then(anyone))
+        let more_may_come = state.others_coming_back(Instant::now());
+        let company = known.then(anyone).filter(|any| *any || !more_may_come);
+        (Some(room), company)
     }
 
     /// Where this device's seat is while the server's word on seats is missing.
     fn here_unseen(&self) -> Option<ChannelId> {
         let state = self.lock();
-        state.here.filter(|_| !state.seats_known)
+        state.here.filter(|_| !state.seats_known())
     }
 
     /// Where this device's seat is; a pass for anywhere else is no use any more, and a
@@ -971,10 +1058,27 @@ impl Voices {
         if snapshot && std::mem::take(&mut state.joined_before_snapshot) {
             return;
         }
-        if here.is_some() && here == state.left {
+        let due = state.seat_due_on == Some(state.connections);
+        if due && here.is_some() && here != state.here {
             return;
         }
-        state.left = None;
+        state.seat_due_on = None;
+        state.unwanted = here.filter(|_| here == state.left);
+        if state.unwanted.is_some() {
+            return;
+        }
+        // The restarted server has no seat for you, which is why it's being asked. With one
+        // on another of your devices (it's in the snapshot before this), it has: that's
+        // where you are now.
+        let forgot = snapshot && here.is_none() && state.mine.server.is_none();
+        if forgot && state.reclaiming.is_some() {
+            return;
+        }
+        state.reclaiming = None;
+        // A seat asked back may still be given to this device after it was done there.
+        if !forgot {
+            state.left = None;
+        }
         state.leaving = None;
         // A join begun after this connection's `ready` reached the server after the
         // connection did, so its own seat word, and every change after it, is queued
@@ -988,11 +1092,22 @@ impl Voices {
             state.talking = false;
             state.pass_spent = false;
             state.seat_goes(here);
+        } else if state.joining.is_none() {
+            state.stays();
         }
         // The server says this device holds no seat: nothing for one is awaited, or
         // still to tell (your choice stays, for the next join).
         if state.here.is_some() && here.is_none() && state.joining.is_none() {
             state.mine.reset();
+        }
+        // The seat you have all the same is your other device's: it's heard, and can be
+        // muted from here.
+        if here.is_none() && state.mine.server.is_none() {
+            let joining = state.joining;
+            let seat = state.mine.me.and_then(|me| state.seats.get(&me).copied());
+            if seat.is_some() {
+                state.mine.heard(seat, joining);
+            }
         }
         state.here = here;
         state.mute_if_held_back();
@@ -1004,6 +1119,21 @@ impl Voices {
         {
             state.pass = None;
         }
+    }
+
+    /// The server has this device in a room it isn't in, as it says on this connection (your
+    /// other device may have that seat since the last one), and you haven't joined since.
+    fn seat_unwanted(&self) -> bool {
+        let state = self.lock();
+        let out = state.here.is_none() && state.joining.is_none();
+        let said = state.online && state.seat_said_on == state.connections;
+        out && said && state.unwanted.is_some() && state.unwanted == state.left
+    }
+
+    /// The server let go of that seat.
+    fn given_back(&self, user: UserId) {
+        self.lock().unwanted = None;
+        self.left(user);
     }
 
     /// What you may send in `room` changed: your microphone isn't let in, for `why`, or
@@ -1028,7 +1158,7 @@ impl Voices {
         let mut state = self.lock();
         state.connections += 1;
         // Said again if it still holds.
-        state.held_back = None;
+        state.held_back_before = state.held_back.take();
         // A louder press from before the connection dropped is over, though the server may
         // have taken it: it's told what you are.
         let choice = state.choice();
@@ -1053,32 +1183,7 @@ impl Voices {
     /// or on the server). Answered, the server's word on the new seat makes muted your
     /// choice, as pressing mute there would; failed, nothing of it stays.
     pub(crate) fn begin_join_as(&self, channel: ChannelId, muted: bool) -> JoinTicket {
-        let mut state = self.lock();
-        if !state.seated() {
-            state.mine.floor = VoiceChoice::default();
-        }
-        state.joining = Some(channel);
-        state.joining_muted = muted;
-        state.asked = Some(channel);
-        state.joining_on = state.connections;
-        state.mine.give_up_louder();
-        let wanted = state.mine.wanted;
-        let carried = VoiceChoice {
-            self_mute: wanted.self_mute || muted,
-            ..wanted
-        };
-        let floor = state.mine.floor;
-        let telling = state.mine.send(carried, Some(channel), true);
-        if carried != wanted {
-            // The mute is the new seat's: the answer sets it there (`joined_room`).
-            state.mine.floor = floor;
-        }
-        JoinTicket {
-            here_changes: state.here_changes,
-            connection: state.connections,
-            telling,
-            join_words: state.mine.join_words,
-        }
+        self.lock().begin_join(channel, muted)
     }
 
     /// The join of `channel` (`ticket`) failed or was given up on: nothing of it is
@@ -1092,24 +1197,38 @@ impl Voices {
         state.joining = None;
         let id = ticket.telling.id;
         state.mine.unechoed.retain(|u| u.id != id);
+        state.asked = state.here;
+        state.stays();
+        if !ticket.refused {
+            state.seat_may_come();
+        }
+        if state.here == Some(channel) && ticket.from != Some(channel) {
+            // Joined muted, that's your choice from here on, as with an answer.
+            state.mine.wanted.self_mute |= std::mem::take(&mut state.joining_muted);
+        }
         true
+    }
+
+    /// The join of `channel` (`ticket`), still on its way, brought this device there: the
+    /// gateway said so before any answer.
+    fn came_in(&self, channel: ChannelId, ticket: &JoinTicket) -> bool {
+        let state = self.lock();
+        let there = Some(channel);
+        state.joining == there && state.here == there && ticket.from != there
     }
 
     /// You left voice: out at once on this device, whatever the server says until it
     /// lets go of the seat (see `State::left`).
     pub(crate) fn leave_here(&self, me: UserId) {
         let mut state = self.lock();
-        state.left = state.here.or(state.joining);
+        // Leaving again, as when it failed, is leaving the same room.
+        state.left = state.here.or(state.joining).or(state.left);
         state.leaving = state.left;
-        state.joining = None;
-        state.asked = None;
-        state.seat_goes(None);
-        state.here = None;
-        state.here_changes += 1;
-        state.pass = None;
-        state.talking = false;
+        if state.joining.is_some() {
+            state.seat_may_come();
+        }
+        state.out();
         state.seats.remove(&me);
-        state.mine.reset();
     }
 
     /// The join's pass, if still unused; from now on this seat's passes come from the
@@ -1118,6 +1237,14 @@ impl Voices {
         let mut state = self.lock();
         state.pass_spent = true;
         state.pass.take()
+    }
+
+    fn heard(&self) -> Option<VoiceHeard> {
+        let state = self.lock();
+        state.seats_known.then(|| VoiceHeard {
+            snapshot: state.snapshots,
+            seats: state.seats.values().map(|s| state.shown(*s)).collect(),
+        })
     }
 
     pub(crate) fn in_channel(&self, channel: ChannelId) -> Vec<VoiceStateDto> {
@@ -1133,6 +1260,12 @@ impl Voices {
     pub(crate) fn of(&self, user: UserId) -> Option<VoiceStateDto> {
         let state = self.lock();
         state.seats.get(&user).map(|s| state.shown(*s))
+    }
+
+    /// The share the server shows of `me`, on this device's seat.
+    pub(crate) fn my_share_here(&self, me: UserId) -> Option<ShareDto> {
+        self.here()?;
+        self.of(me)?.sharing
     }
 
     pub(crate) fn choice(&self) -> VoiceChoice {
@@ -1156,6 +1289,7 @@ impl Voices {
         let held = state.seats.get(&me).copied();
         state.seats = states.into_iter().map(|s| (s.user_id, s)).collect();
         state.seats_known = true;
+        state.snapshots += 1;
         let joined_since_ready = state.joining.is_some() && state.joining_on == state.connections;
         if state.snapshot_due && (state.joined_before_snapshot || joined_since_ready) {
             state.mine.me = Some(me);
@@ -1225,12 +1359,18 @@ impl Voices {
         // Left meanwhile, or moved on: the ticket is stale and this changes nothing.
         let fresh = state.here_changes == ticket.here_changes;
         if fresh {
+            // Back in the room being left: the word on the new seat may have come already,
+            // taken for one on the old.
+            let word_may_be_in = state.left == Some(channel);
             state.left = None;
+            state.unwanted = None;
             state.leaving = None;
+            state.reclaiming = None;
             if state.here != Some(channel) {
                 state.talking = false;
                 state.pass_spent = false;
                 state.seat_goes(Some(channel));
+                state.seat_due_on = (!word_may_be_in).then_some(ticket.connection);
             }
             state.here = Some(channel);
             state.mute_if_held_back();
@@ -1283,6 +1423,7 @@ impl Voices {
         state.mine.give_up_louder();
         let wanted = state.mine.wanted;
         state.mine.wanted = change(wanted);
+        state.chosen_before = None;
         // Deafening leaves a join on its way as muted as it was asked to be.
         let there = change(VoiceChoice {
             self_mute: true,
@@ -1297,7 +1438,7 @@ impl Voices {
             state.mine.failed = false;
             state.connection_gone();
         }
-        seated && !joining && state.online
+        seated && !joining && state.online && state.reclaiming.is_none()
     }
 
     /// You pressed Try again: your choice is to tell even if it was sent already. A press
@@ -1315,8 +1456,8 @@ impl Voices {
             state.mine.unsent = false;
             return None;
         }
-        // Kept for when the connection is back.
-        if !state.online || !state.mine.unsent {
+        // Kept for when the connection is back, and the seat.
+        if !state.online || !state.mine.unsent || state.reclaiming.is_some() {
             return None;
         }
         let channel = (state.mine.server.map(|s| s.channel_id)).or(state.here);
@@ -1328,7 +1469,8 @@ impl Voices {
     /// join on its way (which tells it itself). After a reconnect, call [`tell_kept`].
     pub(crate) fn to_tell(&self) -> bool {
         let state = self.lock();
-        state.online && state.mine.unsent && state.seated() && state.joining.is_none()
+        let on_its_way = state.joining.is_some() || state.reclaiming.is_some();
+        state.online && state.mine.unsent && state.seated() && !on_its_way
     }
 
     /// The server took `telling`. Louder, it opens nothing if the connection was lost
@@ -1475,10 +1617,15 @@ impl Voices {
         false
     }
 
-    /// Whether the seats held are the server's word: a snapshot came since the
-    /// connection last dropped.
+    /// Whether the seats held are the server's word, yours among them: a snapshot came
+    /// since the connection last dropped, from a server that knows where you are.
     pub(crate) fn seats_known(&self) -> bool {
-        self.lock().seats_known
+        self.lock().seats_known()
+    }
+
+    /// Which connection is up, or was last.
+    fn connection(&self) -> u64 {
+        self.lock().connections
     }
 
     pub(crate) fn forget(&self) -> bool {
@@ -1508,6 +1655,60 @@ impl State {
     /// You may hold a seat: the server or the gateway says so (on any device).
     fn seated(&self) -> bool {
         self.here.is_some() || self.mine.server.is_some()
+    }
+
+    /// See [`Voices::seats_known`].
+    fn seats_known(&self) -> bool {
+        self.seats_known && self.reclaiming.is_none()
+    }
+
+    /// See [`Voices::begin_join_as`].
+    fn begin_join(&mut self, channel: ChannelId, muted: bool) -> JoinTicket {
+        if !self.seated() {
+            self.mine.floor = VoiceChoice::default();
+        }
+        self.joining = Some(channel);
+        self.chosen_before = None;
+        self.joining_muted = muted;
+        self.asked = Some(channel);
+        self.joining_on = self.connections;
+        self.mine.give_up_louder();
+        let wanted = self.mine.wanted;
+        let carried = VoiceChoice {
+            self_mute: wanted.self_mute || muted,
+            ..wanted
+        };
+        let floor = self.mine.floor;
+        let telling = self.mine.send(carried, Some(channel), true);
+        if carried != wanted {
+            // The mute is the new seat's: the answer sets it there (`joined_room`).
+            self.mine.floor = floor;
+        }
+        JoinTicket {
+            here_changes: self.here_changes,
+            from: self.here,
+            refused: false,
+            connection: self.connections,
+            telling,
+            join_words: self.mine.join_words,
+        }
+    }
+
+    /// This device is out of voice, whatever was on its way.
+    fn out(&mut self) {
+        self.reclaiming = None;
+        self.joining = None;
+        self.asked = None;
+        self.seat_goes(None);
+        self.here = None;
+        self.here_changes += 1;
+        self.pass = None;
+        self.talking = false;
+        self.mine.reset();
+    }
+
+    fn seat_may_come(&mut self) {
+        self.seat_may_come = Some(Instant::now() + SEAT_MAY_COME_WITHIN);
     }
 
     fn choice(&self) -> VoiceChoice {
@@ -1544,6 +1745,9 @@ impl State {
         self.mine.me = Some(me);
         if seat.is_some_and(|s| Some(s.channel_id) == self.leaving) {
             return;
+        }
+        if seat.is_some() && self.here.is_none() && self.joining.is_none() {
+            self.chosen_before.get_or_insert(self.mine.wanted);
         }
         let joining = self.joining;
         self.mine.heard(seat, joining);
@@ -1607,6 +1811,7 @@ mod tests {
             camera: false,
             muted_by_staff: false,
             terminal: None,
+            aside: None,
         }
     }
 
@@ -2494,8 +2699,10 @@ mod tests {
         voices.forget();
         assert!(!voices.seats_known(), "forgotten while disconnected");
         voices.connected();
+        assert_eq!(voices.heard(), None);
         voices.replace(me, Vec::new());
         assert!(voices.seats_known(), "the reconnect's snapshot");
+        assert_eq!(voices.heard().map(|heard| heard.snapshot), Some(2));
     }
 
     /// Undeafening while the deafen's echo is still on its way: the echo lands before the

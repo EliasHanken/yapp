@@ -89,7 +89,7 @@ pub(crate) fn speak(
     pace: Pace,
     mut processor: Gated,
 ) -> JoinHandle<()> {
-    tokio::spawn(async move {
+    yapp_client_core::spawning::spawn(async move {
         let mut samples = vec![0i16; SAMPLES_PER_FRAME];
         let mut scaled = vec![0f32; SAMPLES_PER_FRAME];
         let mut tick = (pace == Pace::Live).then(|| interval(Duration::from_millis(10)));
@@ -122,7 +122,7 @@ pub(crate) fn speak(
 /// Hands each frame of `track` to `hear`, until the track ends.
 pub(crate) fn listen(track: &RemoteAudioTrack, identity: String, hear: Hear) -> JoinHandle<()> {
     let mut stream = NativeAudioStream::new(track.rtc_track(), SAMPLE_RATE as i32, 1);
-    tokio::spawn(async move {
+    yapp_client_core::spawning::spawn(async move {
         while let Some(frame) = stream.next().await {
             hear(&identity, &frame.data);
         }

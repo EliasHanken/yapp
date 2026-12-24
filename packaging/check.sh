@@ -70,7 +70,7 @@ assert "YAPP_RELEASE_BINARY" in real and "git status --porcelain" in real, \
 assert "targetCommitish" in code and "git rev-parse HEAD" in code, "the DMG's commit is compared with the draft's"
 # Symbols for crash reports: kept as workflow artifacts, with a retention period.
 steps = workflow.split("\n      - ")
-for path in ("target/dist/yapp_gpui.pdb", "target/dist/yapp-gpui.dwp"):
+for path in ("target/dist/yapp_desktop.pdb", "target/dist/yapp-desktop.dwp"):
     found = [st for st in steps if f"path: {path}\n" in st]
     assert len(found) == 1 and re.search(r"uses: actions/upload-artifact@[0-9a-f]{40} ", found[0]) \
         and re.search(r"retention-days: \d+", found[0]), f"{path} is kept as an artifact with a retention period"
@@ -133,12 +133,21 @@ assert 'ValueData: """{app}\\YAPP.exe"" ""%1"""' in iss, "the link as one quoted
 assert 'ValueName: "URL Protocol"; ValueData: ""' in iss
 assert "packaging\\windows\\yapp.iss" in workflow and "ISCC.exe isn't on this runner image" in workflow, \
     "the release builds the installer, and says so plainly when Inno Setup is missing"
-# The app looks for yapp-term beside itself, whichever way it came.
-assert workflow.count("-p yapp-gpui -p yapp-term") == 2, "Windows and Linux are built with yapp-term"
+# The app looks for yapp-term and yapp-game beside itself, whichever way it came. No game
+# opens on Linux yet, so it isn't there.
+assert workflow.count("-p yapp-desktop -p yapp-term") == 2, "Windows and Linux are built with yapp-term"
+# Built as yapp-gpui, all of it would be made small, what a call sounds like too (Cargo.toml).
+for name, text in (("desktop-release.yml", workflow), ("release-macos.sh", open("scripts/release-macos.sh").read())):
+    assert "-p yapp-gpui" not in text, f"{name}: a release is built as yapp-desktop"
+assert workflow.count("--locked -p yapp-game\n") == 1, "Windows is built with yapp-game"
 assert 'Source: "{#TermExe}"; DestDir: "{app}"; DestName: "yapp-term.exe"' in iss, "the installer has yapp-term"
 assert '"/DTermExe=$PWD\\dist\\windows\\yapp-term.exe"' in workflow
-assert "YAPP.exe yapp-term.exe)" in workflow, "the zip has yapp-term"
-assert "stat -c %s dist/windows/yapp-term.exe" in workflow, "yapp-term counts for the size"
+assert 'Source: "{#GameExe}"; DestDir: "{app}"; DestName: "yapp-game.exe"' in iss, "the installer has yapp-game"
+assert '"/DGameExe=$PWD\\dist\\windows\\yapp-game.exe"' in workflow
+assert "YAPP.exe yapp-term.exe yapp-game.exe)" in workflow, "the zip has them both"
+for helper in ("yapp-term", "yapp-game"):
+    assert f"stat -c %s dist/windows/{helper}.exe" in workflow, f"{helper} counts for the size"
+assert "features trial" not in workflow + open("scripts/release-macos.sh").read(), "yapp-game's walls stay up"
 assert "-setup.exe" in workflow and "gh release upload" in workflow
 PY
 say "packaging files: ok"
@@ -215,6 +224,7 @@ if [ "$(uname)" = Darwin ]; then
     trap 'rm -rf "$tmp"' EXIT
     cp /usr/bin/true "$tmp/yapp-gpui"
     cp /usr/bin/true "$tmp/yapp-term"
+    cp /usr/bin/true "$tmp/yapp-game"
     YAPP_RELEASE_BINARY="$tmp/yapp-gpui" YAPP_RELEASE_OUT="$tmp/ok" \
         scripts/release-macos.sh --dry-run > "$tmp/ok.log" 2>&1 \
         || { cat "$tmp/ok.log"; echo "release-macos.sh --dry-run failed" >&2; exit 1; }
@@ -222,11 +232,23 @@ if [ "$(uname)" = Darwin ]; then
         || { echo "the dry run made no DMG" >&2; exit 1; }
     grep -q '^\[dry run, not run\] xcrun notarytool submit .* --keychain-profile yapp-notary --wait$' "$tmp/ok.log" \
         || { echo "the dry run didn't show the notarytool command" >&2; exit 1; }
-    helper="$tmp/ok/YAPP.app/Contents/MacOS/yapp-term"
-    [ -x "$helper" ] || { echo "the app has no yapp-term" >&2; exit 1; }
-    codesign --verify --strict "$helper"
-    [ -z "$(codesign --display --entitlements - --xml "$helper" 2>/dev/null)" ] \
-        || { echo "yapp-term is signed with entitlements it doesn't need" >&2; exit 1; }
+    for name in yapp-term yapp-game; do
+        helper="$tmp/ok/YAPP.app/Contents/MacOS/$name"
+        [ -x "$helper" ] || { echo "the app has no $name" >&2; exit 1; }
+        codesign --verify --strict "$helper"
+        [ -z "$(codesign --display --entitlements - --xml "$helper" 2>/dev/null)" ] \
+            || { echo "$name is signed with entitlements it doesn't need" >&2; exit 1; }
+    done
+    # The game window's trial build has its walls behind switches: it never goes out.
+    mkdir "$tmp/trial"
+    cp /usr/bin/true "$tmp/trial/yapp-gpui"
+    cp /usr/bin/true "$tmp/trial/yapp-term"
+    { cat /usr/bin/true; echo "yapp-game: a trial, never for a release"; } > "$tmp/trial/yapp-game"
+    if YAPP_RELEASE_BINARY="$tmp/trial/yapp-gpui" YAPP_RELEASE_OUT="$tmp/trial-out" \
+        scripts/release-macos.sh --dry-run > "$tmp/trial.log" 2>&1; then
+        echo "a trial build got into the app" >&2; exit 1
+    fi
+    grep -q "is a trial build" "$tmp/trial.log" || { cat "$tmp/trial.log"; exit 1; }
     # Over the budget: a sparse file is as big as it says, without using the disk.
     # shellcheck source=size-budget.env
     . packaging/size-budget.env

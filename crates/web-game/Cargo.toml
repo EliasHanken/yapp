@@ -1,0 +1,17 @@
+[package]
+name = "yapp-web-game"
+version = "0.0.1"
+description = "What a web game is made of, and what the app and the game's window say to each other."
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+publish.workspace = true
+license = "Apache-2.0 OR MIT"
+
+[dependencies]
+yapp-game-package = { path = "../game-package" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[lints]
+workspace = true

@@ -482,7 +482,7 @@ impl Shell {
     /// Say under the composer if `job` failed.
     fn after_poll_job(
         &self,
-        job: tokio::task::JoinHandle<yapp_client_core::error::Result<()>>,
+        job: crate::job::Answer<yapp_client_core::error::Result<()>>,
         what: &'static str,
         cx: &mut Context<Self>,
     ) {

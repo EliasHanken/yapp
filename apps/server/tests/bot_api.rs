@@ -259,6 +259,34 @@ async fn a_bot_edits_and_deletes_only_its_own_messages(pool: PgPool) {
     assert!(gone.deleted && gone.body.is_empty());
 }
 
+/// How a bot that can't read messages sees whether one of its own is still there.
+#[sqlx::test(migrations = "./migrations")]
+async fn an_edit_that_leaves_nothing_tells_a_message_from_a_deleted_one(pool: PgPool) {
+    let c = Ctx::with_config(pool, roomy()).await;
+    let alice = c.login("alice").await;
+    let scopes = ["commands", "messages:write"];
+    let bot = c.bot_app(&alice, "com.example.looker", &scopes, "").await;
+    let ch = c.s.a_general;
+    let card = c.bot_posted(&bot.token, ch, "a card").await;
+    let path = format!("/channels/{ch}/messages/{}", card.id);
+    let look = async || {
+        let nothing = json!({ "body": "", "components": [] });
+        let r = c
+            .bot_call(&bot.token, Method::PATCH, &path, Some(nothing))
+            .await;
+        r.status()
+    };
+    assert_eq!(look().await, StatusCode::BAD_REQUEST);
+    let history = c.history_as(&alice, ch).await;
+    let kept = history.iter().find(|m| m.id == card.id).unwrap();
+    assert_eq!((kept.body.as_str(), kept.edited_at), ("a card", None));
+
+    let url = c.url(&format!("/v1/channels/{ch}/messages/{}", card.id));
+    let r = c.http.delete(url).bearer_auth(&alice).send().await.unwrap();
+    assert!(r.status().is_success(), "alice moderates here");
+    assert_eq!(look().await, StatusCode::NOT_FOUND);
+}
+
 #[sqlx::test(migrations = "./migrations")]
 async fn a_bot_adds_and_removes_its_own_reactions(pool: PgPool) {
     let c = Ctx::with_config(pool, roomy()).await;

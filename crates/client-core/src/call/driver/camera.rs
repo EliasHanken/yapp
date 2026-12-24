@@ -234,7 +234,7 @@ impl Driver {
         let sh = self.sh.clone();
         self.camera_announcing = Some(Box::pin(async move {
             let said = if on {
-                sh.api.start_camera().await
+                sh.api.camera_is_on().await
             } else {
                 sh.api.stop_camera().await
             };
@@ -390,7 +390,7 @@ fn close(sh: &Arc<Shared>, closed: BoxFuture<'static, ()>, why: CameraStop) {
     set(sh, YourCamera::Stopping);
     let sh = sh.clone();
     // Detached: it ends with the camera.
-    drop(tokio::spawn(async move {
+    drop(crate::spawning::spawn(async move {
         closed.await;
         set(&sh, YourCamera::Stopped(why));
     }));

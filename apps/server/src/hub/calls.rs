@@ -14,10 +14,11 @@ use yapp_domain::{ChannelId, SessionId, UserId};
 use yapp_protocol::gateway::{RingDto, RingEnd, ServerFrame};
 use yapp_protocol::http::VoiceStateDto;
 
-use super::voice::Outbox;
+use super::voice::{Arrival, Outbox};
 use super::{Hub, Inner, JoinRefused, encode};
 
-/// A call going on in a conversation.
+/// A call going on in a conversation, or one from before the server restarted whose people
+/// may still take their seats back ([`Hub::hold_call`]).
 struct Call {
     /// Tells this call's ring timeout from a later call's in the same conversation.
     id: u64,
@@ -34,6 +35,12 @@ struct Call {
     /// Those rung were told ([`Hub::announce_rings`]). Until then nobody hears of the
     /// rings, not even that they stopped.
     announced: bool,
+    /// From before the server restarted, while its people may still take their seats back
+    /// (until [`Hub::end_unclaimed_calls`]): it goes on with nobody in it.
+    held: bool,
+    /// While nobody is in a call that is `held`, when it ended if nobody comes: when the
+    /// server stopped, or when the last of those who came back went again.
+    stopped_at: Option<OffsetDateTime>,
 }
 
 #[derive(Default)]
@@ -96,7 +103,7 @@ impl Outbox {
     }
 
     /// `user`'s seat in `channel` ended: a caller who leaves stops their rings, and the
-    /// last one out ends the call.
+    /// last one out ends the call, unless others may still be on their way back into it.
     pub(super) fn left_call(&mut self, inner: &mut Inner, user: UserId, channel: ChannelId) {
         let still_on = inner.seats.anyone_in(channel);
         let Some(call) = inner.calls.by_channel.get_mut(&channel) else {
@@ -107,13 +114,43 @@ impl Outbox {
         } else {
             RingEnd::Ended
         };
-        if !still_on {
+        if !still_on && call.held {
+            // It rings nobody: nothing else to stop.
+            call.stopped_at = Some(OffsetDateTime::now_utc());
+        } else if !still_on {
             self.end_call(inner, channel, reason);
         } else if user == call.caller {
             let stopped: Vec<UserId> = call.ringing.drain().collect();
             for rung in stopped {
                 self.ring_ended(inner, rung, channel, reason);
             }
+        }
+    }
+
+    /// `user` took a seat with `session` in the call going on in `channel`, if there's one:
+    /// they're not rung any more.
+    fn came_in(&mut self, inner: &mut Inner, user: UserId, session: SessionId, channel: ChannelId) {
+        let Some(call) = inner.calls.by_channel.get_mut(&channel) else {
+            return;
+        };
+        call.stopped_at = None;
+        call.answered |= user != call.caller;
+        let was_rung = call.ringing.remove(&user);
+        call.picked_up |= was_rung;
+        if was_rung && call.announced {
+            let here = |s| s == Some(session);
+            let answered = |reason| ServerFrame::CallRingEnded {
+                channel_id: channel,
+                reason,
+            };
+            self.tell_rung(inner, user, &answered(RingEnd::AnsweredHere), here);
+            let elsewhere = |s| !here(s);
+            self.tell_rung(
+                inner,
+                user,
+                &answered(RingEnd::AnsweredElsewhere),
+                elsewhere,
+            );
         }
     }
 
@@ -133,12 +170,30 @@ impl Outbox {
                 channel,
                 caller: call.caller,
                 started_at: call.started_at,
-                ended_at: OffsetDateTime::now_utc(),
+                ended_at: call.stopped_at.unwrap_or_else(OffsetDateTime::now_utc),
                 answered: call.answered,
                 picked_up: call.picked_up,
                 counted_at: call.counted_at,
             });
         }
+    }
+}
+
+impl Inner {
+    /// Whether `session` may take `user`'s seat in `channel` back, asked for in `turn`
+    /// ([`Hub::reclaim_seat`]).
+    fn reclaimable(
+        &self,
+        user: UserId,
+        session: SessionId,
+        channel: ChannelId,
+        turn: u64,
+        call: bool,
+    ) -> bool {
+        let here = |at| at == (channel, session);
+        self.seats.holder(user).is_none_or(here)
+            && self.seats.in_time(user, turn).is_ok()
+            && (!call || self.calls.by_channel.contains_key(&channel))
     }
 }
 
@@ -155,13 +210,17 @@ impl Hub {
         user: UserId,
         session: SessionId,
         channel: ChannelId,
-        (self_mute, self_deaf): (bool, bool),
+        arrival: Arrival,
         ring: &[UserId],
         may_start: impl FnOnce() -> Result<Instant, JoinRefused>,
     ) -> Result<(Vec<VoiceStateDto>, Option<u64>), JoinRefused> {
         let counted_at = Cell::new(None);
         let allow = |inner: &Inner| {
-            if !inner.calls.by_channel.contains_key(&channel) {
+            inner.seats.in_time(user, arrival.turn)?;
+            // One from before a restart that nobody is back in is over: its people hung up,
+            // or their apps are about to say otherwise, and then they're in this one.
+            let going = inner.calls.by_channel.contains_key(&channel);
+            if !going || !inner.seats.anyone_in(channel) {
                 counted_at.set(Some(may_start()?));
             }
             Ok(())
@@ -170,33 +229,107 @@ impl Hub {
             user,
             session,
             channel,
-            (self_mute, self_deaf),
+            arrival,
             allow,
-            |inner, out| match inner.calls.by_channel.get_mut(&channel) {
-                Some(call) => {
-                    call.answered |= user != call.caller;
-                    let was_rung = call.ringing.remove(&user);
-                    call.picked_up |= was_rung;
-                    if was_rung && call.announced {
-                        let here = |s| s == Some(session);
-                        let answered = |reason| ServerFrame::CallRingEnded {
-                            channel_id: channel,
-                            reason,
-                        };
-                        out.tell_rung(inner, user, &answered(RingEnd::AnsweredHere), here);
-                        let elsewhere = |s| !here(s);
-                        out.tell_rung(
-                            inner,
-                            user,
-                            &answered(RingEnd::AnsweredElsewhere),
-                            elsewhere,
-                        );
-                    }
+            |inner, out| match counted_at.get() {
+                Some(counted_at) => {
+                    out.end_call(inner, channel, RingEnd::Ended);
+                    Some(start(inner, user, channel, ring, Some(counted_at)))
+                }
+                None => {
+                    out.came_in(inner, user, session, channel);
                     None
                 }
-                None => Some(start(inner, user, channel, ring, counted_at.get())),
             },
         )
+    }
+
+    /// Give `user` back the seat in `channel`'s room that this server forgot when it
+    /// restarted ([`crate::voice::restart`]; the caller checked that they were in it, and
+    /// may be). In a conversation (`call`) only while its call goes on: this never starts
+    /// one. Whoever sat down since, on another device or elsewhere, is where they said
+    /// last: that isn't undone. Nor is anything else settled about their seat since they asked
+    /// ([`Arrival`]).
+    pub fn reclaim_seat(
+        &self,
+        user: UserId,
+        session: SessionId,
+        channel: ChannelId,
+        arrival: Arrival,
+        call: bool,
+    ) -> Result<(), JoinRefused> {
+        let turn = arrival.turn;
+        let allow = |inner: &Inner| match inner.reclaimable(user, session, channel, turn, call) {
+            true => Ok(()),
+            false => Err(JoinRefused::NothingToReclaim),
+        };
+        self.take_seat(user, session, channel, arrival, allow, |inner, out| {
+            inner.seats.taken_back(user);
+            out.came_in(inner, user, session, channel);
+        })
+        .map(|_| ())
+    }
+
+    /// Whether [`Self::reclaim_seat`] would give them that seat now.
+    pub fn may_reclaim(
+        &self,
+        user: UserId,
+        session: SessionId,
+        channel: ChannelId,
+        turn: u64,
+        call: bool,
+    ) -> bool {
+        self.read().reclaimable(user, session, channel, turn, call)
+    }
+
+    /// A call from before the server restarted, started by `caller`, and answered: until
+    /// [`Self::end_unclaimed_calls`], its people may take their seats back.
+    pub fn hold_call(
+        &self,
+        channel: ChannelId,
+        caller: UserId,
+        started_at: OffsetDateTime,
+        stopped_at: OffsetDateTime,
+    ) {
+        let mut inner = self.write();
+        let id = inner.calls.next_id;
+        inner.calls.next_id += 1;
+        let call = Call {
+            id,
+            caller,
+            started_at,
+            answered: true,
+            picked_up: false,
+            counted_at: None,
+            ringing: HashSet::new(),
+            announced: true,
+            held: true,
+            stopped_at: Some(stopped_at),
+        };
+        inner.calls.by_channel.entry(channel).or_insert(call);
+    }
+
+    /// Nobody can take a seat back any more: calls from before the restart that nobody is
+    /// in ended when the server stopped, or when the last one back in them went. The others
+    /// are calls like any other from now on. Returns where those that go on are.
+    pub fn end_unclaimed_calls(&self) -> Vec<ChannelId> {
+        let mut out = Outbox::default();
+        let going_on = {
+            let mut inner = self.write();
+            let inner = &mut *inner;
+            let empty: Vec<ChannelId> = (inner.calls.by_channel.keys().copied())
+                .filter(|channel| !inner.seats.anyone_in(*channel))
+                .collect();
+            for channel in empty {
+                out.end_call(inner, channel, RingEnd::Ended);
+            }
+            for call in inner.calls.by_channel.values_mut() {
+                call.held = false;
+            }
+            inner.calls.by_channel.keys().copied().collect()
+        };
+        self.finish_voice(out);
+        going_on
     }
 
     /// Ring those call `id` in `channel` still rings, now that its start stands. Does
@@ -377,6 +510,8 @@ fn start(
             counted_at,
             ringing,
             announced: false,
+            held: false,
+            stopped_at: None,
         },
     );
     id

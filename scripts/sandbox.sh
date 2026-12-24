@@ -19,90 +19,44 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
+name=sandbox
 port="${YAPP_SANDBOX_PORT:-7292}"
 db="${YAPP_SANDBOX_DB:-yapp_sandbox}"
-pg="${YAPP_PG_CONTAINER:-yapp-dev-postgres-1}"
 dir="target/sandbox"
-server="http://127.0.0.1:$port"
-export DATABASE_URL="postgres://yapp:yapp-dev-only@127.0.0.1:55532/$db"
+# shellcheck source=scripts/lib/throwaway.sh
+source scripts/lib/throwaway.sh
 
-[[ "$port" != 7171 ]] || { echo "sandbox: 7171 is the everyday server's port" >&2; exit 1; }
-mkdir -p "$dir"
-
-# Stop what a pid file names, if it's still running.
-stop() {
-  local f="$1"
-  [[ -f "$f" ]] || return 0
-  local pid
-  pid="$(cat "$f")"
-  kill "$pid" 2>/dev/null && echo "sandbox: stopped $(basename "$f" .pid) ($pid)"
-  rm -f "$f"
-}
-
-app_binary() {
-  if [[ "$(uname)" == Darwin ]]; then
-    # A bundle, so macOS (and accessibility and screen-capture tools) see an app.
-    scripts/dev-app.sh --no-build >/dev/null
-    echo "target/debug/YAPP Dev.app/Contents/MacOS/yapp-gpui"
-  else
-    echo "target/debug/yapp-gpui"
-  fi
-}
-
-open_app() {
-  local user="$1"
-  case "$user" in alice | bob | carol) ;; *) echo "sandbox: user is alice, bob or carol" >&2; exit 1 ;; esac
-  local data="$dir/$user"
-  if [[ ! -d "$data" ]]; then
-    # Sign in once with the CLI; the app reads the same session file.
-    YAPP_PASSWORD="password-$user-dev" target/debug/yapp-cli --server "$server" \
-      --data-dir "$data" login "$user" >/dev/null
-  fi
-  stop "$dir/app-$user.pid"
-  YAPP_TOKEN_STORE=file YAPP_DATA_DIR="$data" YAPP_SERVER="$server" RUST_LOG=yapp_gpui=info \
-    nohup "$(app_binary)" >"$dir/app-$user.log" 2>&1 &
-  echo $! >"$dir/app-$user.pid"
-  for _ in $(seq 40); do
-    grep -q "YAPP_MARK interactive" "$dir/app-$user.log" && break
-    sleep 0.5
-  done
-  echo "sandbox: app open as $user (pid $(cat "$dir/app-$user.pid"), log $dir/app-$user.log)"
+open_as() {
+  case "$1" in alice | bob | carol) open_app "$1" ;; *) fail "user is alice, bob or carol" ;; esac
 }
 
 case "${1:-}" in
   up)
     cargo build -q -p yapp-server -p yapp-cli -p yapp-gpui
-    docker exec "$pg" psql -U yapp -d postgres -tc "SELECT 1 FROM pg_database WHERE datname = '$db'" |
-      grep -q 1 || docker exec "$pg" createdb -U yapp "$db"
-    stop "$dir/server.pid"
-    klipy=()
-    [[ -f "$HOME/.config/yapp/klipy.key" ]] && klipy=(--klipy-key-file "$HOME/.config/yapp/klipy.key")
-    nohup target/debug/yapp-server serve --migrate --bind "127.0.0.1:$port" ${klipy[@]+"${klipy[@]}"} \
-      >"$dir/server.log" 2>&1 &
-    echo $! >"$dir/server.pid"
-    for _ in $(seq 40); do
-      curl -fs "$server/healthz" >/dev/null 2>&1 && break
-      sleep 0.25
-    done
+    make_database
+    # shellcheck disable=SC2119 # nothing beside what every throwaway has
+    start_server
     target/debug/yapp-server seed --profile demo >/dev/null
     echo "sandbox: server on $server, database $db (log $dir/server.log)"
-    open_app "${2:-alice}"
+    open_as "${2:-alice}"
     ;;
   app)
     cargo build -q -p yapp-gpui
-    open_app "${2:-alice}"
+    open_as "${2:-alice}"
     ;;
   down)
-    for f in "$dir"/app-*.pid "$dir/server.pid"; do stop "$f"; done
+    stop_apps
+    stop "$dir/server.pid" yapp-server
     ;;
   reset)
-    for f in "$dir"/app-*.pid "$dir/server.pid"; do stop "$f"; done
-    docker exec "$pg" dropdb -U yapp --if-exists "$db"
+    stop_apps
+    stop "$dir/server.pid" yapp-server
+    drop_database
     rm -rf "$dir"
     echo "sandbox: database $db and $dir deleted"
     ;;
   *)
-    sed -n '2,19p' "$0" | sed 's/^# \{0,1\}//'
+    usage "$0"
     exit 1
     ;;
 esac

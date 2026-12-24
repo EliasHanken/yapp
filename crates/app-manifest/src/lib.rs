@@ -20,13 +20,13 @@ mod read;
 mod scope;
 
 pub use error::{FieldError, ManifestErrors, Problem};
-pub use names::ManifestId;
+pub use names::{ManifestId, is_name};
 pub use scope::{EventType, Scope};
 
 /// The manifest format this crate reads (the `manifest` field).
 pub const FORMAT: i64 = 1;
 /// The host API this server offers; a manifest's `host_api` range must include it.
-pub const HOST_API: Version = Version::new(1, 0, 0);
+pub const HOST_API: Version = Version::new(1, 1, 0);
 /// Largest manifest file, in bytes.
 pub const MAX_FILE_BYTES: usize = 64 * 1024;
 
@@ -158,11 +158,18 @@ pub enum WidgetSlot {
     /// A section in a channel's Details panel.
     #[serde(rename = "channel.details")]
     ChannelDetails,
+    /// A page of its own on a tab in a channel, where a person adds it (host API 1.1).
+    #[serde(rename = "channel.panel")]
+    ChannelPanel,
 }
 
 impl WidgetSlot {
     fn parse(name: &str) -> Option<Self> {
-        (name == "channel.details").then_some(Self::ChannelDetails)
+        match name {
+            "channel.details" => Some(Self::ChannelDetails),
+            "channel.panel" => Some(Self::ChannelPanel),
+            _ => None,
+        }
     }
 }
 
@@ -286,9 +293,13 @@ impl Manifest {
     pub fn commands(&self) -> &[Command] {
         &self.commands
     }
-    /// Its widgets.
+    /// Its widgets, in every slot.
     pub fn widgets(&self) -> &[Widget] {
         &self.widgets
+    }
+    /// Its widgets for `slot`. An id alone doesn't say where a widget goes.
+    pub fn widgets_in(&self, slot: WidgetSlot) -> impl Iterator<Item = &Widget> {
+        self.widgets.iter().filter(move |w| w.slot == slot)
     }
     /// The settings an admin fills in.
     pub fn config(&self) -> &[ConfigField] {

@@ -17,7 +17,9 @@ mod alone;
 mod expecting;
 mod fresh_start;
 mod hosted;
+mod late_join;
 mod person_volume;
+mod restart;
 mod sounds;
 #[path = "support/mod.rs"]
 mod support;
@@ -56,6 +58,12 @@ struct FakeMediaServer {
     minted: AtomicU32,
     /// Where the passes point; [`MEDIA_URL`] unless set.
     url: Mutex<Option<&'static str>>,
+    /// Those it gave a pass to and hasn't taken out: in their rooms, as it sees it.
+    present: Mutex<Vec<Occupant>>,
+    /// While true, who is in a room isn't answered.
+    slow: AtomicBool,
+    /// Those questions waiting.
+    waiting: AtomicU32,
 }
 
 impl MediaBackend for FakeMediaServer {
@@ -63,7 +71,11 @@ impl MediaBackend for FakeMediaServer {
         MediaEngine::LiveKit
     }
 
-    fn admit(&self, _: &Pass) -> Credential {
+    fn admit(&self, pass: &Pass) -> Credential {
+        let who = Occupant::of(pass.user, pass.channel);
+        let mut present = self.present.lock().unwrap();
+        present.retain(|p| *p != who);
+        present.push(who);
         let n = self.minted.fetch_add(1, Ordering::SeqCst) + 1;
         Credential {
             url: self.url.lock().unwrap().unwrap_or(MEDIA_URL).into(),
@@ -74,7 +86,22 @@ impl MediaBackend for FakeMediaServer {
     fn occupants(
         &self,
     ) -> yapp_server::media::BoxFuture<'_, anyhow::Result<Vec<yapp_server::media::Present>>> {
-        Box::pin(async { Ok(Vec::new()) })
+        let present = self.present.lock().unwrap().clone();
+        let present = present.into_iter().map(|who| yapp_server::media::Present {
+            connection: yapp_server::media::Connection(who.identity.clone()),
+            who,
+            may_send: None,
+            sends: Vec::new(),
+        });
+        let present = present.collect();
+        Box::pin(async {
+            self.waiting.fetch_add(1, Ordering::SeqCst);
+            while self.slow.load(Ordering::SeqCst) {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+            self.waiting.fetch_sub(1, Ordering::SeqCst);
+            Ok(present)
+        })
     }
 
     fn restrict<'a>(
@@ -88,8 +115,9 @@ impl MediaBackend for FakeMediaServer {
 
     fn evict<'a>(
         &'a self,
-        _: &'a Occupant,
+        who: &'a Occupant,
     ) -> yapp_server::media::BoxFuture<'a, anyhow::Result<()>> {
+        self.present.lock().unwrap().retain(|p| p != who);
         Box::pin(async { Ok(()) })
     }
 }

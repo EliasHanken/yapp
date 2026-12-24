@@ -112,7 +112,7 @@ fn adds() -> Standing {
 fn page(cx: &mut TestAppContext, me: Standing) -> Page<'_> {
     cx.update(crate::keys::bind_keys);
     let (rt, client, dir) = crate::form::testing::offline_client();
-    let (handle, theirs) = (rt.handle().clone(), client.clone());
+    let (handle, theirs) = (crate::job::Jobs::on(rt.handle()), client.clone());
     let (around, cx) = cx.add_window_view(|_, cx| Around {
         page: cx.new(|cx| {
             let here = (WorkspaceId::new(), "Gamers".into());
@@ -407,6 +407,30 @@ fn a_wrong_file_leaves_the_one_there_is_and_its_part(cx: &mut TestAppContext) {
     p.on_form(|f, cx| f.take_file(path, cx));
     assert!(p.until(|p| p.part() == Some((0, 2_000))), "a good one");
     assert!(p.cx.debug_bounds("sound-refused").is_none());
+}
+
+#[gpui::test]
+fn the_name_follows_the_file_until_you_type_one(cx: &mut TestAppContext) {
+    let mut p = page(cx, adds());
+    p.adding("Sad_trombone.wav", 1_000);
+    let another = |p: &mut Page<'_>, file: &str, millis| {
+        let path = p.wav(file, millis);
+        p.on_form(|f, cx| f.take_file(path, cx));
+        let whole = Some((0, u128::from(millis)));
+        assert!(p.until(|p| p.part() == whole), "{file}");
+        let form = p.form().unwrap();
+        form.read_with(p.cx, |f, cx| f.name.read(cx).text().to_owned())
+    };
+    assert_eq!(another(&mut p, "door-bell.wav", 1_100), "door bell");
+    assert_eq!(
+        another(&mut p, "---.wav", 1_200),
+        "",
+        "not the one before's"
+    );
+    assert_eq!(another(&mut p, "gong.wav", 1_300), "gong");
+    p.on_form(|f, cx| f.name.update(cx, |name, cx| name.set_text("Dinner", cx)));
+    assert_eq!(another(&mut p, "horn.wav", 1_400), "Dinner");
+    assert_eq!(another(&mut p, "bell.wav", 1_500), "Dinner");
 }
 
 #[gpui::test]

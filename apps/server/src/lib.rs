@@ -34,6 +34,7 @@ pub mod finish;
 pub mod forums;
 pub mod forwards;
 pub mod friends;
+pub mod games;
 pub mod gateway;
 pub mod gifs;
 pub mod http;

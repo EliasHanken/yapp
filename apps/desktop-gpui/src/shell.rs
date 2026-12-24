@@ -113,6 +113,8 @@ pub(crate) enum ModalKind {
     ChannelEditor,
     SharePicker,
     StartTerminal,
+    Games,
+    Play,
     Camera,
     Forward,
     Report,
@@ -183,7 +185,7 @@ pub fn input_colors(t: &Theme) -> InputColors {
 
 pub struct Shell {
     pub(crate) theme: Theme,
-    pub(crate) rt: tokio::runtime::Handle,
+    pub(crate) rt: crate::job::Jobs,
     /// The chat can't be shown (reading the cache failed).
     load_error: Option<String>,
     pub(crate) client: ClientHandle,
@@ -404,6 +406,7 @@ pub struct Shell {
     pub(crate) connecting: crate::connecting::Connecting,
     /// Someone moved you: the notice that says so.
     pub(crate) moved: crate::moved::MoveNotice,
+    pub(crate) call_lost: Option<crate::call_lost::CallLost>,
     /// The open channel's workspace's apps, for their cards.
     pub(crate) workspace_apps: crate::workspace_apps::WorkspaceApps,
     /// GIF files, in memory only, shared with the picker.
@@ -526,7 +529,7 @@ impl Shell {
     /// The chat for a signed-in (or fixture) client. Marks `interactive` at the first
     /// paint and then starts the benchmark, if one was asked for.
     pub fn new(
-        rt: tokio::runtime::Handle,
+        rt: crate::job::Jobs,
         client: ClientHandle,
         fixture: bool,
         bench: Option<bench::Mode>,
@@ -564,6 +567,7 @@ impl Shell {
             cx.observe_window_activation(window, |this, window, cx| {
                 this.window_active = window.is_window_active();
                 this.run_moved_notice(cx);
+                this.run_lost_call_notice(cx);
                 if this.window_active {
                     this.sight_changed(false, cx);
                     crate::motion::refresh(&mut this.motion_checked, cx);
@@ -780,6 +784,7 @@ impl Shell {
             person_dragging: None,
             connecting: Default::default(),
             moved: Default::default(),
+            call_lost: None,
             workspace_apps: Default::default(),
             gif_images,
             gif_library,
@@ -884,7 +889,7 @@ impl Shell {
 
     /// Redraw the open dialog, which reads the client while rendering (Settings' Voice
     /// page, "Restart to update").
-    fn redraw_modal(&self, cx: &mut Context<Self>) {
+    pub(crate) fn redraw_modal(&self, cx: &mut Context<Self>) {
         if let Some(modal) = &self.modal {
             let page = modal.view.entity_id();
             let app: &mut gpui::App = cx;
@@ -1080,6 +1085,7 @@ impl Shell {
                 self.forget_unwatched_videos(cx);
                 self.mind_what_is_heard(cx);
                 self.show_events(cx);
+                self.ring_room_bells(cx);
             }
             // The Members button's count is read while rendering; Reports fetches them
             // again, if it's there.
@@ -1122,8 +1128,10 @@ impl Shell {
                 self.tell_if_shut_out(cx);
                 self.observe_sounds(cx);
                 self.tell_of_move(cx);
+                self.lost_call_follows_voice(cx);
                 self.load_roles_in_voice(cx);
                 self.friends_moved(cx);
+                self.ring_room_bells(cx);
                 // Where you are says whether there's still a way into an event's channel.
                 self.show_events(cx);
                 self.redraw_activity(cx);
@@ -1135,6 +1143,9 @@ impl Shell {
             }
             Some(ClientEvent::VoiceDisconnected { by, channel_id }) => {
                 self.tell_of_disconnect(by, channel_id, cx);
+            }
+            Some(ClientEvent::CallLostToRestart { channel_id }) => {
+                self.tell_of_lost_call(channel_id, cx);
             }
             // Many times a second: the rings alone are drawn again.
             Some(ClientEvent::SpeakingChanged) => return self.speaking_changed(cx),
@@ -1179,6 +1190,11 @@ impl Shell {
                 | ClientEvent::NoiseSuppressionChanged
                 | ClientEvent::EvenVoicesChanged,
             ) => self.redraw_modal(cx),
+            // The room's row reads it while rendering; Settings lists them.
+            Some(ClientEvent::RoomBellsChanged) => {
+                self.ring_room_bells(cx);
+                self.redraw_modal(cx);
+            }
             // Settings' Sounds page, the call's sounds and a person's menu read it while
             // rendering.
             Some(ClientEvent::SoundboardPrefsChanged) => {
@@ -1191,6 +1207,8 @@ impl Shell {
             }
             Some(ClientEvent::SoundPlayed { by, name }) => self.sound_played(by, name, cx),
             Some(ClientEvent::CallSoundsChanged) => self.sounds_changed(cx),
+            Some(ClientEvent::GamesChanged) => self.games_changed(cx),
+            Some(ClientEvent::GameNowChanged { game }) => self.game_now_changed(game, cx),
             // The core reads your call's anew and says so.
             Some(ClientEvent::SoundsChanged { workspace_id }) => {
                 if let Some(run) = self
@@ -1281,6 +1299,7 @@ impl Shell {
                 self.observe_sounds(cx);
                 self.tell_of_move(cx);
                 self.notify_rings(cx);
+                self.ring_room_bells(cx);
                 // Events were dropped: your share's news among them, perhaps.
                 if ev.is_none() {
                     self.channel_widgets.clear();
@@ -1743,7 +1762,7 @@ impl Shell {
 
     /// Have `open` open a modal from the one that's open, which is back as you left it once
     /// that's closed, however it is.
-    fn open_from_modal(
+    pub(crate) fn open_from_modal(
         &mut self,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -1917,6 +1936,7 @@ impl Shell {
                 SettingsEvent::Confirm(confirmation) => this.ask(confirmation.clone(), window, cx),
                 SettingsEvent::RestartToUpdate => this.ask_to_restart(window, cx),
                 SettingsEvent::WhatsNew => this.open_from_modal(window, cx, Self::open_whats_new),
+                SettingsEvent::TryAGame => this.try_a_game(window, cx),
                 SettingsEvent::DeletingAccount => this.asking_to_leave(),
                 SettingsEvent::AccountDeletionAsked { notice } => {
                     this.close_modal(window, cx);
@@ -2484,6 +2504,7 @@ impl Shell {
             Command::ShareScreen => self.turn_share(false, window, cx),
             Command::StopSharing => self.turn_share(true, window, cx),
             Command::ShareTerminal => self.start_terminal(window, cx),
+            Command::Games => self.open_games(window, cx),
             Command::Status(presence) => self.set_presence(presence, cx),
             Command::StatusSentence => self.write_status(window, cx),
             Command::Theme(choice) => self.set_theme_to(choice, cx),
@@ -2666,6 +2687,7 @@ impl Shell {
                         unread: ch.unread,
                         mentions: ch.mentions,
                         muted: ch.muted,
+                        bell: self.client.has_room_bell(ch.id),
                         // A voice room lists who's in it instead.
                         in_call: false,
                         locked: voice::needs_lock(ch),
@@ -2753,6 +2775,7 @@ impl Shell {
                         // Everything in a conversation is to you already.
                         mentions: 0,
                         muted: d.muted,
+                        bell: false,
                         in_call: !self.client.voice_in(d.id).is_empty(),
                         locked: false,
                         person: match d.others.as_slice() {
@@ -2962,6 +2985,7 @@ impl Shell {
             unread,
             mentions,
             muted,
+            bell,
             in_call,
             locked,
             person,
@@ -2989,6 +3013,10 @@ impl Shell {
             format!("{aria}, muted")
         } else {
             aria
+        };
+        let aria = match bell {
+            true => format!("{aria}, tells you when someone's here"),
+            false => aria,
         };
         // Mentions of you show instead of the plain count, in the danger colour.
         let badge = match unread::row_badge(unread, mentions, muted) {
@@ -3022,6 +3050,9 @@ impl Shell {
         }
         if muted {
             row = row.after_label(icon(Icon::BellOff, 12.0, c.muted));
+        }
+        if bell {
+            row = row.after_label(icon(Icon::Bell, 12.0, c.muted));
         }
         if let Some(badge) = badge {
             row = row.end(badge);
@@ -3694,6 +3725,7 @@ impl Render for Shell {
         .children(confirm)
         // Over everything: your microphone waits for you to have seen it.
         .children(self.render_moved(cx))
+        .children(self.render_lost_call(cx))
     }
 }
 
@@ -3744,6 +3776,8 @@ struct SidebarItem {
     mentions: u32,
     /// You muted it: dimmed, and only mentions show.
     muted: bool,
+    /// A voice room you have a bell on: a small bell after its name.
+    bell: bool,
     /// A conversation with a call going: a phone mark after its name.
     in_call: bool,
     /// A private channel whose icon doesn't say so: a small lock after its name.

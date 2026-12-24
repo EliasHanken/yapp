@@ -39,7 +39,7 @@ A slow extension, upload or game must never degrade chat or calls.
 | **How something looks or is clicked** | `apps/desktop-gpui/src/`: one file or folder for each part, such as `composer.rs`, `message_row/`, `thread_panel.rs`, `forum_view.rs`, `stage/` for calls. `shell.rs` is the window that holds them |
 | Buttons, menus, tooltips, switches | `apps/desktop-gpui/src/ui/`. Use these before you make a new one |
 | Colours, sizes, spacing | `apps/desktop-gpui/src/theme.rs` and `theme/`; the rules are in [design/](design/README.md) |
-| A keyboard shortcut | the list of `KeyBinding`s in `apps/desktop-gpui/src/main.rs` |
+| A keyboard shortcut | the list of `KeyBinding`s in `apps/desktop-gpui/src/lib.rs` |
 | A page in Settings | `apps/desktop-gpui/src/settings/`, and `settings/find.rs` so the search box finds it |
 | **What the app knows and does**, whatever it looks like | `crates/client-core/src/`: `engine.rs` keeps in touch with the server, `cache/` is the SQLite copy, `composer/` is what's suggested while you type |
 | Joining a call, devices, volumes | `crates/client-core/src/call/` for the rules, `crates/media-livekit/` for the sound and pictures |
@@ -47,8 +47,9 @@ A slow extension, upload or game must never degrade chat or calls.
 | The database | a new file in `apps/server/migrations/`, never a change to an old one |
 | **What the app and the server say to each other** | `crates/protocol/`; read [ADR-0007](adr/0007-wire-protocol.md) first |
 | A bot of ours | `crates/official-bots/` |
-| The kit people build bots with | `crates/yapp-bot/`, `examples/demo-bot/`, and the [guide](guides/first-bot.md) |
+| The kit people build bots with | `crates/yapp-bot/`, `examples/`, and the [guide](guides/first-bot.md) |
 | `yapp-cli` and the MCP server | `apps/cli/` |
+| Web games | `apps/game-window/` is the window and its walls, `crates/web-game/` what it and the app say to each other |
 | Installers and updates | `packaging/`, `crates/updater/`, [ops/releasing.md](ops/releasing.md) |
 | The public server | `deployment/hetzner/` |
 | CI | `.github/workflows/` |
@@ -61,29 +62,41 @@ crate's `tests/` folder ([CONTRIBUTING.md](../CONTRIBUTING.md#tests)).
 
 | Crate or app | Licence | What it does | YAPP crates it uses |
 |---|---|---|---|
-| `apps/server` | AGPL-3.0-only | HTTP API, live gateway, sign-in, permissions, storage | domain, protocol, app-manifest, crash, official-bots, ogg-opus, picture-notes, picture-size, video-file |
-| `apps/desktop-gpui` | AGPL-3.0-only | The desktop app (GPUI) | client-core, media-livekit, protocol, domain, app-manifest, crash, global-keys, marks, picture-size, single-instance, terminal |
+| `apps/server` | AGPL-3.0-only | HTTP API, live gateway, sign-in, permissions, storage | domain, protocol, app-content, app-manifest, crash, official-bots, ogg-opus, picture-notes, picture-size, video-file, web-game |
+| `apps/desktop-gpui` | AGPL-3.0-only | The desktop app (GPUI) | client-core, box-game, media-livekit, protocol, domain, app-manifest, crash, global-keys, marks, picture-size, rendition, single-instance, terminal |
+| `apps/desktop` | AGPL-3.0-only | The same app as a release builds it: `yapp-gpui` for size, the rest for speed | desktop-gpui |
 | `apps/cli` | AGPL-3.0-only | A client without a window: scripts, tests, MCP | client-core, protocol, domain, app-manifest, fixtures, yapp-bot |
 | `apps/term` | AGPL-3.0-only | `yapp-term`: runs a person's shell and hands its screen to the app. No network, no token | terminal |
+| `apps/game-window` | AGPL-3.0-only | `yapp-game`: shows one approved web game in the system's web view, without internet ([ADR-0021](adr/0021-web-games.md)) | web-game |
+| `apps/play` | AGPL-3.0-only | `yapp-play`, the Play box: runs a game behind two walls ([ADR-0019](adr/0019-play-runtime.md)). No network, no files, no token | box-game |
 | `crates/domain` | Apache-2.0 OR MIT | IDs, types and rules. No input or output | none |
 | `crates/protocol` | Apache-2.0 OR MIT | What goes over the wire, with versions | domain |
-| `crates/client-core` | Apache-2.0 OR MIT | Everything a client does except drawing | domain, protocol, crash, terminal, updater, picture-notes, picture-size, video-file |
+| `crates/client-core` | Apache-2.0 OR MIT | Everything a client does except drawing | domain, protocol, crash, terminal, updater, picture-notes, picture-size, video-file, web-game, box-game |
 | `crates/media-livekit` | Apache-2.0 OR MIT | Calls, cameras and shares on LiveKit; playing voice messages, sounds and videos | client-core, protocol, ogg-opus, video-file |
 | `crates/terminal` | Apache-2.0 OR MIT | A shared terminal's updates, and a viewer's checked copy | none |
 | `crates/ogg-opus` | Apache-2.0 OR MIT | Reads and writes the files of voice messages | none |
 | `crates/picture-notes` | Apache-2.0 OR MIT | Takes the hidden notes out of pictures, without encoding them again | none |
 | `crates/picture-size` | Apache-2.0 OR MIT | Says how large a picture is, every part of it, and whether it can be shown | none |
+| `crates/rendition` | AGPL-3.0-only | Work over every pixel of a picture: decodes someone's under limits and makes it the size it's drawn, cuts out a part of a display, makes the file | picture-size |
 | `crates/video-file` | Apache-2.0 OR MIT | Reads what an MP4 or MOV video is, and writes it anew without its hidden notes, without encoding it again: for the sender, the server and before it plays | none |
 | `crates/updater` | Apache-2.0 OR MIT | Checks signed updates ([ADR-0018](adr/0018-auto-updater.md)) | none |
 | `crates/app-manifest` | Apache-2.0 OR MIT | Reads and checks an app's `yapp-app.toml` | domain |
+| `crates/app-content` | AGPL-3.0-only | Checks what bots show: the blocks of widgets, cards and panels | domain, protocol |
 | `crates/yapp-bot` | Apache-2.0 OR MIT | The kit for bots in Rust | domain, protocol |
+| `crates/lab` | the repository's | Seeds the test lab (`scripts/lab.sh`) through the public API | domain, protocol |
 | `examples/demo-bot` | Apache-2.0 OR MIT | A bot to copy from | yapp-bot |
+| `examples/server-watch` | Apache-2.0 OR MIT | A bot to copy from: one message that shows how a server is | yapp-bot |
 | `crates/fixtures`, `crates/marks` | Apache-2.0 OR MIT | Made-up data and time marks for benchmarks | fixtures: client-core, domain, protocol |
 | `crates/official-bots` | AGPL-3.0-only | YAPP's own bots, run beside the server ([ADR-0016](adr/0016-extensions.md)) | yapp-bot, domain, protocol |
 | `crates/crash` | AGPL-3.0-only | Crash reports, cleaned of anything personal | protocol |
 | `crates/global-keys` | AGPL-3.0-only | A shortcut that works outside the app (macOS) | none |
 | `crates/single-instance` | AGPL-3.0-only | One YAPP at a time; links go to the one running | none |
 | `crates/update-tool` | AGPL-3.0-only | Signs a release's updates | updater |
+| `crates/game-package` | Apache-2.0 OR MIT | A game as one file that is never unpacked, for every kind of game | none |
+| `crates/web-game` | Apache-2.0 OR MIT | What a web game is made of, and what the app and the game's window say to each other | game-package |
+| `crates/box-game` | Apache-2.0 OR MIT | What a Play box game is made of, what it may draw, and what the app and the box say to each other | game-package, domain |
+| `crates/play-pack` | Apache-2.0 OR MIT | Builds a Play box game written in Rust into one file | box-game |
+| `games/pong` | Apache-2.0 OR MIT | The first game for the Play box | none |
 | `benchmarks/` | AGPL-3.0-only | Measures the server (`load`) and the app (`harness`) | several |
 
 `third_party/` holds copies of other people's crates with our changes; its README says why.

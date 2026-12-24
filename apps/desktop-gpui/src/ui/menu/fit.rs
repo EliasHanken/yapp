@@ -3,6 +3,7 @@
 
 use gpui::{App, Pixels, SharedString, TextRun, WindowTextSystem, px};
 
+use super::owner::Action;
 use super::{Entry, Menu, MenuItem, row};
 use crate::theme::Theme;
 use crate::ui::shortcut;
@@ -32,7 +33,7 @@ impl Ruler<'_> {
     }
 
     /// What `item` needs, with its icon, and the shortcut or hint and the marks after it.
-    fn item<A>(&self, item: &MenuItem<A>) -> Pixels {
+    fn item(&self, item: &MenuItem<Action>) -> Pixels {
         let size = self.t.size;
         let label = self.words(&item.label, size.body);
         let detail = item.detail.as_ref().map(|d| self.words(d, size.caption));
@@ -49,7 +50,7 @@ impl Ruler<'_> {
     }
 }
 
-impl<A> Menu<A> {
+impl Menu<Action> {
     /// This menu and its submenus, each wide enough for its items, up to [`MAX_WIDTH`] or
     /// what its owner asked for.
     pub(super) fn fitted(mut self, t: &Theme, cx: &App) -> Self {

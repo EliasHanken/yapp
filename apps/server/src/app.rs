@@ -110,6 +110,9 @@ pub struct Config {
     pub media: Option<Arc<dyn MediaBackend>>,
     /// How often the media server's rooms are checked against the seats.
     pub media_reconcile: Duration,
+    /// How long after its start the server waits for people still in a call to take their
+    /// seats back ([`crate::voice::restart`]).
+    pub voice_reclaim: Duration,
     /// How often what everyone in a call may do is read again, whatever has or hasn't
     /// told us of a change ([`crate::voice::rights`]).
     pub voice_recheck: Duration,
@@ -159,6 +162,9 @@ pub struct Config {
     pub sounds_per_room: (usize, Duration),
     /// Changes one person may make to roles, giving and taking them included.
     pub role_changes_per_user: (usize, Duration),
+    /// Times a user may choose people to talk aside to in a call, or begin talking to them
+    /// (`voice.aside.v1`): everyone who sees the call is told of each.
+    pub asides_per_user: (usize, Duration),
     /// Crash reports an account may send (beta slice 8), and the whole server takes in
     /// a day, whoever sends them: a bound on the disk they fill.
     pub crash_reports_per_user: (usize, Duration),
@@ -175,6 +181,8 @@ pub struct Config {
     /// What each app installation may do through the bot API (ADR-0016 section 6); an
     /// app's manifest may ask for less.
     pub bot_limits: crate::apps::limits::Budget,
+    /// How often at most those who look at a panel are told that it has a new page.
+    pub panel_told_every: Duration,
     /// How events reach bots (ADR-0016 section 6).
     pub delivery: crate::apps::delivery::DeliveryConfig,
     /// How often scheduled messages that are due go out (#165), and reminders come due
@@ -261,6 +269,7 @@ impl Default for Config {
             room_moves_per_person: (4, Duration::from_secs(10 * 60)),
             media: None,
             media_reconcile: crate::media::RECONCILE_EVERY,
+            voice_reclaim: crate::voice::restart::MOMENT,
             voice_recheck: crate::voice::rights::READ_AGAIN_EVERY,
             gifs: None,
             link_cards: None,
@@ -285,6 +294,8 @@ impl Default for Config {
             sounds_per_user: (1, yapp_protocol::soundboard::ONE_EVERY),
             sounds_per_room: (6, Duration::from_secs(60)),
             role_changes_per_user: (30, Duration::from_secs(60)),
+            // Someone tapping the key as fast as they can.
+            asides_per_user: (20, Duration::from_secs(10)),
             crash_reports_per_user: (10, Duration::from_secs(60 * 60)),
             crash_reports_per_user_per_day: 20,
             crash_reports_per_day: 500,
@@ -292,6 +303,7 @@ impl Default for Config {
             trusted_proxies: Default::default(),
             per_address_ipv6: Default::default(),
             bot_limits: Default::default(),
+            panel_told_every: crate::apps::panels::TOLD_EVERY,
             delivery: Default::default(),
             scheduled_every: crate::scheduled::SEND_EVERY,
             account_every: crate::account::deletion::EVERY,
@@ -357,6 +369,7 @@ pub struct AppState {
     pub voice_moved_limiter: Arc<LoginLimiter>,
     pub sound_limiter: Arc<LoginLimiter>,
     pub role_limiter: Arc<LoginLimiter>,
+    pub aside_limiter: Arc<LoginLimiter>,
     pub room_limiter: Arc<LoginLimiter>,
     pub room_people_limiter: Arc<LoginLimiter>,
     pub crash_report_limiter: Arc<LoginLimiter>,
@@ -374,6 +387,10 @@ pub struct AppState {
     pub bot_events: Arc<tokio::sync::watch::Sender<u64>>,
     /// The bot gateway's connections, one per installation.
     pub bot_gateways: Arc<crate::apps::gateway::BotGateways>,
+    /// Who looks at which panel.
+    pub panel_lookers: Arc<crate::apps::panels::Lookers>,
+    /// The channels whose people are being told of its panels.
+    pub panel_rounds: Arc<crate::apps::panels::Rounds>,
     /// The process that runs YAPP's own bots, if this start let one in.
     pub bots_process: Arc<crate::apps::official::BotsProcess>,
     /// Who hit a per-user limit lately, for instance admins.
@@ -384,6 +401,8 @@ pub struct AppState {
     pub looked: Arc<crate::picture_check::Looked>,
     /// The media service, when configured.
     pub media: Option<Arc<dyn MediaBackend>>,
+    /// What this run of the server does about calls from before its start.
+    pub voice_restart: Arc<crate::voice::restart::Restart>,
     /// GIF search, when a provider is configured.
     pub gifs: Option<Arc<crate::gifs::Gifs>>,
     pub config: Arc<Config>,
@@ -513,6 +532,10 @@ impl AppState {
                 config.role_changes_per_user.0,
                 config.role_changes_per_user.1,
             )),
+            aside_limiter: Arc::new(LoginLimiter::new(
+                config.asides_per_user.0,
+                config.asides_per_user.1,
+            )),
             room_limiter: Arc::new(LoginLimiter::new(
                 config.rooms_per_user.0,
                 config.rooms_per_user.1,
@@ -566,11 +589,14 @@ impl AppState {
             events_waiting: Arc::default(),
             bot_events: Arc::new(tokio::sync::watch::Sender::new(0)),
             bot_gateways: Arc::default(),
+            panel_lookers: Arc::default(),
+            panel_rounds: Arc::default(),
             bots_process: Arc::default(),
             rate_limit_hits: Arc::default(),
             objects: Arc::new(ObjectStore::local(config.objects_dir.clone())),
             looked: Arc::default(),
             media: config.media.clone(),
+            voice_restart: Arc::default(),
             gifs: config
                 .gifs
                 .clone()
@@ -689,6 +715,7 @@ impl AppState {
             RateLimitKind::Rooms => &self.room_limiter,
             RateLimitKind::Sounds => &self.sound_limiter,
             RateLimitKind::Roles => &self.role_limiter,
+            RateLimitKind::Asides => &self.aside_limiter,
             RateLimitKind::CrashReports => &self.crash_report_limiter,
             _ => &self.send_limiter,
         };
@@ -880,6 +907,11 @@ pub fn router(state: AppState) -> Router {
         )
         .route("/v1/sounds/{id}", get(crate::soundboard::http::file))
         .route("/v1/voice/sound", post(crate::soundboard::http::play))
+        .route("/v1/games", get(crate::games::http::list))
+        .route(
+            "/v1/games/{id}/packages/{digest}",
+            get(crate::games::http::package),
+        )
         .route(
             "/v1/workspaces/{id}/sections",
             post(crate::sections::http::create),
@@ -1051,6 +1083,20 @@ pub fn router(state: AppState) -> Router {
         .route("/v1/installations/{id}/token", post(apps::rotate_token))
         .route("/v1/installations/{id}/test-event", post(apps::test_event))
         .route("/v1/channels/{id}/widgets", get(apps::channel_widgets))
+        .route(
+            "/v1/channels/{id}/panels",
+            get(apps::channel_panels).post(apps::add_panel),
+        )
+        .route(
+            "/v1/channels/{id}/panels/available",
+            get(apps::available_panels),
+        )
+        .route(
+            "/v1/channels/{id}/panels/{installation}/{panel_id}",
+            get(apps::panel_page)
+                .patch(apps::change_panel)
+                .delete(apps::remove_panel),
+        )
         .route("/v1/channels/{id}/commands", get(apps::channel_commands))
         .route("/v1/channels/{id}/interactions", post(apps::interact))
         .route(
@@ -1200,6 +1246,10 @@ pub fn router(state: AppState) -> Router {
             axum::routing::put(http::join_voice),
         )
         .route(
+            "/v1/channels/{id}/voice/reclaim",
+            axum::routing::put(crate::voice::http::reclaim),
+        )
+        .route(
             "/v1/channels/{id}/voice/move",
             post(crate::voice::http::move_people),
         )
@@ -1266,6 +1316,19 @@ pub fn router(state: AppState) -> Router {
         .route(
             "/v1/voice/terminal/watchers/{user_id}",
             delete(crate::voice::terminals::http::remove_watcher),
+        )
+        .route(
+            "/v1/voice/aside",
+            axum::routing::put(crate::voice::asides::http::choose)
+                .delete(crate::voice::asides::http::end),
+        )
+        .route(
+            "/v1/voice/aside/talking",
+            axum::routing::put(crate::voice::asides::http::talking),
+        )
+        .route(
+            "/v1/account/aside-settings",
+            get(crate::voice::asides::http::settings).put(crate::voice::asides::http::set_settings),
         )
         .route(
             "/v1/voice/ping",
@@ -1431,6 +1494,11 @@ fn bot_api(state: &AppState) -> Router<AppState> {
             "/v1/bot/channels/{id}/widgets/{widget_id}",
             put(apps::bot_set_widget).delete(apps::bot_clear_widget),
         )
+        .route("/v1/bot/panels", get(apps::bot_panels))
+        .route(
+            "/v1/bot/channels/{id}/panels/{panel_id}",
+            put(apps::bot_set_panel).delete(apps::bot_clear_panel),
+        )
         .route(
             "/v1/bot/storage/{key}",
             get(apps::bot_stored)
@@ -1469,28 +1537,32 @@ pub struct RunningServer {
     pub addr: SocketAddr,
     state: AppState,
     join: JoinHandle<std::io::Result<()>>,
-    /// Writes call records; once `recorder_stop` is cancelled, those of the calls still
-    /// going, and then it finishes.
+    /// Writes call records; once `drained` is cancelled, it deals with the calls still
+    /// going, and finishes.
     recorder: JoinHandle<()>,
-    recorder_stop: CancellationToken,
+    /// Has the media server follow the seats; once `drained` is cancelled, it carries out
+    /// what is left, and finishes. `None` without a media server.
+    follower: Option<JoinHandle<()>>,
+    /// Cancelled at shutdown once no request is left.
+    drained: CancellationToken,
 }
 
 impl RunningServer {
     /// Stop accepting, signal open connections, and wait up to 10 s for in-flight work.
-    /// Then, with no request left to start or answer a call, the calls still going end
-    /// and their records are written ([`crate::calls`]), within 5 s.
+    /// Then, with no request left to start or answer a call, or to end someone's seat,
+    /// the calls still going are kept for after the restart or recorded ([`crate::calls`]),
+    /// and the media server takes out whoever's seat ended ([`crate::media`]): someone
+    /// disconnected just before isn't let back by the restart. Each within 5 s.
     pub async fn shutdown(self) -> anyhow::Result<()> {
         self.state.shutdown.cancel();
         let served = tokio::time::timeout(Duration::from_secs(10), self.join).await;
-        self.recorder_stop.cancel();
-        let mut recorder = self.recorder;
-        match tokio::time::timeout(Duration::from_secs(5), &mut recorder).await {
-            Ok(Ok(())) => {}
-            Ok(Err(e)) => tracing::warn!(error = %e, "call recorder failed"),
-            Err(_) => {
-                recorder.abort();
-                tracing::warn!("call records not all written after 5 s");
+        self.drained.cancel();
+        let recorded = finish(self.recorder, "writing call records");
+        match self.follower {
+            Some(follower) => {
+                tokio::join!(recorded, finish(follower, "following seats"));
             }
+            None => recorded.await,
         }
         match served {
             Ok(joined) => joined
@@ -1505,6 +1577,18 @@ impl RunningServer {
 
     pub fn state(&self) -> &AppState {
         &self.state
+    }
+}
+
+/// Wait up to 5 s for `task` to finish `what`; then give it up.
+async fn finish(mut task: JoinHandle<()>, what: &str) {
+    match tokio::time::timeout(Duration::from_secs(5), &mut task).await {
+        Ok(Ok(())) => {}
+        Ok(Err(e)) => tracing::warn!(error = %e, "{what} failed"),
+        Err(_) => {
+            task.abort();
+            tracing::warn!("{what} wasn't done after 5 s");
+        }
     }
 }
 
@@ -1579,19 +1663,24 @@ async fn spawn_inner(
     crate::friends::spawn_sweeper(state.clone());
     crate::inbox::spawn_sweeper(state.clone());
     crate::channel_events::spawn_upkeep(state.clone());
-    crate::media::spawn_follower(state.clone());
+    let drained = CancellationToken::new();
+    // Before calls from before a restart are taken up, as those may end at once.
+    let recorder = crate::calls::spawn_recorder(state.clone(), drained.clone());
+    crate::calls::take_up(&state)
+        .await
+        .context("taking up the calls from before")?;
+    let follower = crate::media::spawn_follower(state.clone(), drained.clone());
     crate::voice::rights::spawn_clock(state.clone());
     crate::rooms::spawn_keeper(state.clone());
     crate::channel_bans::spawn_sweeper(state.clone());
     crate::apps::delivery::spawn(state.clone());
     crate::apps::app_log::spawn_sweeper(state.clone());
+    crate::apps::panels::spawn_listener(state.clone());
     crate::scheduled::spawn_sender(state.clone());
     crate::account::deletion::spawn_job(state.clone());
     crate::account::export::spawn_job(state.clone());
     crate::ai_tokens::spawn_sweeper(state.clone());
     crate::link_cards::spawn(state.clone());
-    let recorder_stop = CancellationToken::new();
-    let recorder = crate::calls::spawn_recorder(state.clone(), recorder_stop.clone());
     let stop = async move { token.cancelled().await };
     let join = match &tls {
         None => tokio::spawn(async move {
@@ -1616,11 +1705,28 @@ async fn spawn_inner(
         state,
         join,
         recorder,
-        recorder_stop,
+        follower,
+        drained,
     })
 }
 
-/// Serve until Ctrl-C, then shut down gracefully; over TLS when `tls` is given.
+/// Wait until the server is asked to stop: Ctrl-C, or what a service manager sends (on
+/// every deploy).
+async fn asked_to_stop() -> std::io::Result<()> {
+    #[cfg(unix)]
+    {
+        use tokio::signal::unix::{SignalKind, signal};
+        let mut terminate = signal(SignalKind::terminate())?;
+        tokio::select! {
+            interrupted = tokio::signal::ctrl_c() => interrupted,
+            _ = terminate.recv() => Ok(()),
+        }
+    }
+    #[cfg(not(unix))]
+    tokio::signal::ctrl_c().await
+}
+
+/// Serve until [`asked_to_stop`], then shut down gracefully; over TLS when `tls` is given.
 pub async fn serve(
     pool: PgPool,
     bind: SocketAddr,
@@ -1636,7 +1742,7 @@ pub async fn serve(
     }
     let state = AppState::with_config(pool, config);
     let server = spawn_inner(state, bind, tls).await?;
-    tokio::signal::ctrl_c().await?;
+    asked_to_stop().await?;
     tracing::info!("shutting down");
     server.shutdown().await
 }

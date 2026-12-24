@@ -248,7 +248,7 @@ pub(crate) fn look_again(sh: &Arc<Shared>, workspace: Option<WorkspaceId>) {
 /// Fetch `workspace`'s sounds that aren't held, and let go of those that are gone.
 fn gather(sh: &Arc<Shared>, workspace: WorkspaceId, round: u64) {
     let sh = sh.clone();
-    tokio::spawn(async move {
+    crate::spawning::spawn(async move {
         if let Err(e) = gathered(&sh, workspace, round).await {
             // One that is played is fetched then.
             tracing::debug!(error = %e, "fetching the call's sounds failed");
@@ -336,7 +336,7 @@ pub(crate) fn played(sh: &Arc<Shared>, room: ChannelId, by: UserId, sound: Sound
         held.round
     };
     let sh = sh.clone();
-    tokio::spawn(async move {
+    crate::spawning::spawn(async move {
         let file = tokio::time::timeout_at(latest, fetched(&sh, sound, round)).await;
         match file {
             Ok(Ok(file)) if !stop.is_stopped() => {

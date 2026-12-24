@@ -127,8 +127,9 @@ impl Hub {
                 on,
             });
             let hidden = inner.blocks.hidden(blocker, blocked);
-            // In a call together, neither watches the other's terminal any more.
-            inner.hold_terminals(&mut out);
+            // In a call together, neither watches the other's terminal or talks aside to
+            // them any more.
+            inner.hold_company(&mut out);
             (share && was != hidden).then(|| {
                 merge(
                     inner.show_to(blocker, blocked, hidden, at),

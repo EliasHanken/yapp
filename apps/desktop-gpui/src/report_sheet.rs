@@ -120,7 +120,7 @@ pub enum ReportSheetEvent {
 
 pub struct ReportSheet {
     theme: Theme,
-    rt: tokio::runtime::Handle,
+    rt: crate::job::Jobs,
     client: ClientHandle,
     subject: ReportSubject,
     /// None until one is picked: a report says why.
@@ -137,7 +137,7 @@ impl EventEmitter<ReportSheetEvent> for ReportSheet {}
 
 impl ReportSheet {
     pub fn new(
-        rt: tokio::runtime::Handle,
+        rt: crate::job::Jobs,
         client: ClientHandle,
         theme: Theme,
         subject: ReportSubject,
@@ -351,7 +351,7 @@ mod tests {
             user: UserId::new(),
             name: "Markus".into(),
         };
-        let handle = rt.handle().clone();
+        let handle = crate::job::Jobs::on(rt.handle());
         let (sheet, cx) = cx.add_window_view(|window, cx| {
             ReportSheet::new(handle, client, Theme::load(false), subject, window, cx)
         });

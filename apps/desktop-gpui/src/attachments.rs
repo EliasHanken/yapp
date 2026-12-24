@@ -125,11 +125,8 @@ fn web_ready(image: &Image) -> (ImageFormat, Cow<'_, [u8]>) {
     let Some(decode_as) = not_for_the_web(image.format) else {
         return (image.format, Cow::Borrowed(&image.bytes));
     };
-    let png = image::load_from_memory_with_format(&image.bytes, decode_as).and_then(|decoded| {
-        let mut png = std::io::Cursor::new(Vec::new());
-        decoded.write_to(&mut png, image::ImageFormat::Png)?;
-        Ok(png.into_inner())
-    });
+    let png = image::load_from_memory_with_format(&image.bytes, decode_as)
+        .and_then(|decoded| yapp_rendition::png(&decoded));
     match png {
         Ok(png) => (ImageFormat::Png, Cow::Owned(png)),
         Err(e) => {

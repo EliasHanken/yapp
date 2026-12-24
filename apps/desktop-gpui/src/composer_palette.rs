@@ -6,7 +6,7 @@
 //! composer. Esc or a press outside closes it and the caret goes back.
 
 use gpui::{
-    AnyElement, AppContext as _, BoxShadow, ClickEvent, Context, Entity, Focusable as _,
+    AnyElement, App, AppContext as _, BoxShadow, ClickEvent, Context, Entity, Focusable as _,
     FontWeight, Hsla, InteractiveElement as _, IntoElement, MouseDownEvent, ParentElement as _,
     Role, SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, Window,
     actions, deferred, div, point, prelude::FluentBuilder as _, px, relative,
@@ -14,7 +14,7 @@ use gpui::{
 use yapp_client_core::commands::args_of;
 use yapp_client_core::composer::sources::{
     ATTACH, AppCommands, Builtin, Builtins, CREATE_EVENT, CREATE_POLL, EDIT_LAST, GIF,
-    GO_TO_MESSAGES, INSERT_EMOJI, MENTION, OPEN_LATEST_THREAD, REPLY_LAST, SEND_LATER,
+    GO_TO_MESSAGES, INSERT_EMOJI, MENTION, OPEN_LATEST_THREAD, PLAY_GAME, REPLY_LAST, SEND_LATER,
     SEND_SILENTLY, START_PRIVATE_ROOM, START_ROOM, STICKER, THREAD_LAST,
 };
 use yapp_client_core::composer::{
@@ -84,7 +84,7 @@ impl Shell {
         if self.timeline_of(target).is_none() {
             return;
         }
-        let offered = self.builtins_here(target);
+        let offered = self.builtins_here(target, cx);
         let here = self.here(&[], cx);
         let theme = self.theme;
         let input = cx.new(|cx| {
@@ -138,7 +138,7 @@ impl Shell {
 
     /// The app's own actions that work in `target`'s composer now. Sending later and
     /// silently are the channel composer's, as its Send ▾ menu is; so are stickers.
-    pub(crate) fn builtins_here(&mut self, target: ComposeTarget) -> Vec<Builtin> {
+    pub(crate) fn builtins_here(&mut self, target: ComposeTarget, cx: &App) -> Vec<Builtin> {
         let mut offered = vec![CREATE_POLL, ATTACH, INSERT_EMOJI, GIF];
         if self.may_make_event_in(target) {
             offered.insert(1, CREATE_EVENT);
@@ -173,6 +173,9 @@ impl Shell {
         }
         if self.offers_rooms() {
             offered.extend([START_ROOM, START_PRIVATE_ROOM]);
+        }
+        if crate::games::offered(&self.client, cx) {
+            offered.push(PLAY_GAME);
         }
         offered
     }
@@ -394,6 +397,7 @@ impl Shell {
             }),
             b if b == START_ROOM => self.start_room(false, window, cx),
             b if b == START_PRIVATE_ROOM => self.start_room(true, window, cx),
+            b if b == PLAY_GAME => self.open_games(window, cx),
             b if b == SEND_SILENTLY => self.submit_as(true, window, cx),
             b if b == SEND_LATER => {
                 let page = crate::send_menu::SendPage::Later;
@@ -816,6 +820,7 @@ pub(crate) fn symbol_icon(symbol: Symbol) -> Icon {
         Symbol::Event => Icon::Calendar,
         Symbol::Voice => Icon::Voice,
         Symbol::PrivateVoice => Icon::PrivateChannel,
+        Symbol::Game => Icon::Play,
     }
 }
 

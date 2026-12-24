@@ -117,6 +117,8 @@ else
 fi
 
 step "release builds"
+# Not what ships: that's `yapp-desktop` with `--profile dist`, smaller and much slower to
+# build. Everybody measures this one, so the machines compare with each other.
 cargo build --release -p yapp-gpui -p yapp-bench -p yapp-cli && record build_gpui pass || record build_gpui FAIL
 
 step "fixture"

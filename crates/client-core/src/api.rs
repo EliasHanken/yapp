@@ -17,6 +17,7 @@ use yapp_domain::{
     MessageId, ProfileImageId, ReactionEmoji, RecoveryBatchId, Role, RoleId, Seq, SessionId,
     SoundId, StickerId, StickerName, UserId, WorkspaceId,
 };
+use yapp_protocol::games::{GameDto, GameListResponse};
 use yapp_protocol::http::{
     AccountDto, AttachmentDto, AuditAction, AuditLogResponse, BanDto, BanRequest,
     ChangePasswordRequest, ConfirmRecoveryCodesRequest, CreateChannelRequest,
@@ -29,10 +30,10 @@ use yapp_protocol::http::{
     ListSessionsResponse, ListWorkspacesResponse, LoginRequest, LoginResponse, MarkReadRequest,
     MediaGrantDto, MemberDto, MessageDto, NewRecoveryCodesRequest, OpenDirectRequest,
     OpenDirectResponse, PostMessageRequest, ProfileDto, RateLimitHitDto, RateLimitHitsResponse,
-    RateLimitKind, ReactionsResponse, RecoverRequest, RecoveryCodesResponse, RegisterRequest,
-    SearchResponse, SessionDto, SetActivityRequest, SetPresenceRequest, SetRoleRequest, StickerDto,
-    StickerListResponse, ThreadPageResponse, UpdateProfileRequest, UpdateVoiceRequest, UserDto,
-    WorkspaceDto,
+    RateLimitKind, ReactionsResponse, ReclaimVoiceRequest, RecoverRequest, RecoveryCodesResponse,
+    RegisterRequest, SearchResponse, SessionDto, SetActivityRequest, SetPresenceRequest,
+    SetRoleRequest, StickerDto, StickerListResponse, ThreadPageResponse, UpdateProfileRequest,
+    UpdateVoiceRequest, UserDto, WorkspaceDto,
 };
 use yapp_protocol::roles::RolesWentResponse;
 use yapp_protocol::share::StartShareRequest;
@@ -103,6 +104,13 @@ pub(crate) enum ApiError {
         /// With `RateLimited`: which limit, when the server says.
         limit: Option<RateLimitKind>,
     },
+}
+
+impl ApiError {
+    /// The server said no. Anything else leaves open what became of the request.
+    pub(crate) fn is_refusal(&self) -> bool {
+        matches!(self, ApiError::Status { status, .. } if (400..500).contains(status))
+    }
 }
 
 impl fmt::Display for ApiError {
@@ -400,6 +408,14 @@ impl Door {
             return Err(ApiError::TryingOut);
         }
         Ok(self.client.request(method, url))
+    }
+
+    /// Say that something of yours in a call goes on. It's captured and sent already, and
+    /// was asked for before, so this goes out while trying out a role too: unsaid, others
+    /// wouldn't see that it's on, and the server takes out whoever sends a camera it
+    /// doesn't know of.
+    fn say_on(&self, url: Url) -> RequestBuilder {
+        self.client.put(url)
     }
 }
 
@@ -842,6 +858,17 @@ impl Api {
         resp.json().await.map_err(transport)
     }
 
+    /// Take back the seat in `channel`'s room that the server forgot as it restarted.
+    pub(crate) async fn reclaim_voice(
+        &self,
+        channel: ChannelId,
+        req: &ReclaimVoiceRequest,
+    ) -> Result<JoinVoiceResponse, ApiError> {
+        let path = format!("/v1/channels/{channel}/voice/reclaim");
+        let resp = self.send_json(reqwest::Method::PUT, &path, req).await?;
+        resp.json().await.map_err(transport)
+    }
+
     /// A fresh pass into the media room of this device's voice seat.
     /// A page from `GET /v1/gifs/{what}`; `None` if the server has no GIF search.
     pub(crate) async fn gifs(
@@ -896,6 +923,23 @@ impl Api {
         self.send_json(Method::PUT, "/v1/voice/share", req)
             .await
             .map(drop)
+    }
+
+    /// [`Api::start_share`], for one that is on in the call already.
+    pub(crate) async fn share_is_on(&self, req: &StartShareRequest) -> Result<(), ApiError> {
+        let on = self.http.say_on(join(&self.base, "/v1/voice/share"));
+        self.said(on.json(req)).await
+    }
+
+    /// [`Api::start_camera`], for one that is on in the call already.
+    pub(crate) async fn camera_is_on(&self) -> Result<(), ApiError> {
+        let on = self.http.say_on(join(&self.base, "/v1/voice/camera"));
+        self.said(on).await
+    }
+
+    async fn said(&self, req: RequestBuilder) -> Result<(), ApiError> {
+        let resp = req.bearer_auth(self.token.expose()).send().await;
+        check(resp.map_err(transport)?).await.map(drop)
     }
 
     /// Your round trip in your call, from the device holding the seat.
@@ -1730,6 +1774,21 @@ impl Api {
     ) -> Result<Option<Vec<u8>>, ApiError> {
         self.download(&format!("/v1/sounds/{id}"), Some(at_most))
             .await
+    }
+
+    pub(crate) async fn games(&self) -> Result<Vec<GameDto>, ApiError> {
+        let r: GameListResponse = self.get_json("/v1/games").await?;
+        Ok(r.games)
+    }
+
+    /// `game`'s package, or `None` if it's longer than `at_most` bytes.
+    pub(crate) async fn game_package(
+        &self,
+        game: &GameDto,
+        at_most: u64,
+    ) -> Result<Option<Vec<u8>>, ApiError> {
+        let path = format!("/v1/games/{}/packages/{}", game.id, game.digest);
+        self.download(&path, Some(at_most)).await
     }
 
     /// Add `file` to `workspace`'s sounds, called and marked as `label` says.

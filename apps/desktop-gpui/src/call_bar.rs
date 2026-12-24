@@ -62,6 +62,8 @@ pub(crate) struct Has {
     pub cameras: bool,
     /// The call has sounds to play.
     pub sounds: bool,
+    /// There's a game to play.
+    pub games: bool,
     /// The call can be folded away.
     pub folds: bool,
 }
@@ -72,6 +74,7 @@ pub(crate) enum Waiting {
     Headphones,
     /// Always here, however much room there is: it's nothing that runs.
     Sounds,
+    Games,
     Terminal,
     StopEverything,
     Fold,
@@ -114,6 +117,7 @@ pub(crate) fn layout(has: Has, room: Room) -> Layout {
     let more: Vec<Waiting> = [
         (headphones_wait, Waiting::Headphones),
         (has.sounds, Waiting::Sounds),
+        (has.games, Waiting::Games),
         (has.terminal == Terminal::AtRest, Waiting::Terminal),
         (has.several, Waiting::StopEverything),
         (has.folds && crowded, Waiting::Fold),
@@ -154,7 +158,7 @@ mod tests {
     fn all() -> impl Iterator<Item = Has> {
         let terminals = [Terminal::NotHere, Terminal::AtRest, Terminal::Runs];
         terminals.into_iter().flat_map(|terminal| {
-            (0..256).map(move |bits| Has {
+            (0..512).map(move |bits| Has {
                 deafened: bits & 1 != 0,
                 camera: bits & 2 != 0,
                 screen: bits & 4 != 0,
@@ -163,6 +167,7 @@ mod tests {
                 devices: bits & 32 != 0,
                 cameras: bits & 64 != 0,
                 sounds: bits & 128 != 0,
+                games: bits & 256 != 0,
                 terminal,
             })
         })
@@ -177,6 +182,7 @@ mod tests {
             devices: true,
             cameras: true,
             sounds: true,
+            games: true,
             ..Has::default()
         };
         for room in [Room::Words, Room::Icons] {
@@ -196,6 +202,7 @@ mod tests {
                 bar.more,
                 [
                     Waiting::Sounds,
+                    Waiting::Games,
                     Waiting::Terminal,
                     Waiting::Microphones,
                     Waiting::Speakers,

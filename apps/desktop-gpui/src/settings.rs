@@ -219,6 +219,8 @@ pub enum SettingsEvent {
     RestartToUpdate,
     /// Show this version's notes again (Settings › About and updates).
     WhatsNew,
+    /// Play a game from a file (development builds, `play.rs`).
+    TryAGame,
     /// Deleting the account was asked for: the server ends this session as it answers,
     /// so the shell waits for that answer before signing out.
     DeletingAccount,
@@ -240,7 +242,7 @@ const INVITE_USES: u32 = 1;
 
 pub struct SettingsPanel {
     theme: Theme,
-    rt: tokio::runtime::Handle,
+    rt: crate::job::Jobs,
     client: ClientHandle,
     tz: TimeZone,
     /// The workspace invites made here join (the one open in the chat).
@@ -277,6 +279,9 @@ pub struct SettingsPanel {
     sounds_result: Option<String>,
     /// Why the last notification setting didn't save.
     notifications_result: Option<String>,
+    /// Just before the rooms with a bell: the keys go there when one's bell goes, and its
+    /// button with it.
+    before_bells: FocusHandle,
     /// Why the last appearance choice didn't save.
     appearance_result: Option<String>,
     /// About's "What's new", which has the keys again once the notes are closed.
@@ -346,7 +351,7 @@ fn apply_admin_lookup(
 
 impl SettingsPanel {
     pub fn new(
-        rt: tokio::runtime::Handle,
+        rt: crate::job::Jobs,
         client: ClientHandle,
         theme: Theme,
         workspace: Option<(WorkspaceId, String)>,
@@ -392,6 +397,7 @@ impl SettingsPanel {
                         cx.emit(SettingsEvent::Confirm(c.clone()))
                     }
                     developer::DeveloperEvent::Opened => this.frame.inner.opened(),
+                    developer::DeveloperEvent::TryAGame => cx.emit(SettingsEvent::TryAGame),
                 },
             ));
         }
@@ -486,6 +492,7 @@ impl SettingsPanel {
             video,
             sounds_result: None,
             notifications_result: None,
+            before_bells: cx.focus_handle(),
             appearance_result: None,
             undo_send_result: None,
             privacy: privacy::PrivacyPage::new(),
@@ -1430,8 +1437,8 @@ mod tests {
         }
     }
 
-    /// Settings open at `tab` in a window, with an offline client, and the runtime
-    /// its jobs run on (never driven: nothing reaches a server).
+    /// Settings open at `tab` in a window, with an offline client in a workspace with two
+    /// voice rooms, and the runtime its jobs run on (never driven: nothing reaches a server).
     pub(super) fn panel(
         cx: &mut TestAppContext,
         tab: SettingsTab,
@@ -1453,7 +1460,18 @@ mod tests {
                 yapp_domain::UserId::new(),
             ))
             .unwrap();
-        let (handle, panel_client) = (rt.handle().clone(), client.clone());
+        let mut home = crate::shell_fixture::workspace(
+            "Home",
+            yapp_domain::Role::Member,
+            &["hangout", "studio"],
+        );
+        for room in &mut home.channels {
+            room.medium = yapp_domain::ChannelMedium::Voice;
+        }
+        let cache = client.cache_for_tests();
+        rt.block_on(cache.upsert_directory(vec![home], Vec::new()))
+            .unwrap();
+        let (handle, panel_client) = (crate::job::Jobs::on(rt.handle()), client.clone());
         let (view, cx) = cx.add_window_view(move |window, cx| {
             SettingsPanel::new(handle, panel_client, Theme::load(false), None, window, cx)
         });
@@ -1774,8 +1792,14 @@ mod tests {
             cover: |_| None,
         };
         crate::quick_capture::install(ports, cx);
-        crate::quick_capture::begin(client.clone(), rt.handle().clone(), cx).unwrap();
+        crate::quick_capture::begin(client.clone(), crate::job::Jobs::on(rt.handle()), cx).unwrap();
         keys
+    }
+
+    /// The first voice room has a bell on it, or not.
+    fn pretend_room_bell(client: &ClientHandle, on: bool) {
+        let room = client.workspaces().unwrap()[0].channels[0].id;
+        client.set_room_bell(room, on).unwrap();
     }
 
     /// Your profile loaded, and what `has` says on the server and this computer.
@@ -1792,6 +1816,7 @@ mod tests {
         client.pretend_server_has_profile_extras(has.profile_extras);
         client.pretend_server_has_soundboard(has.soundboard);
         client.pretend_audio_devices(has.devices());
+        pretend_room_bell(client, has.room_bell);
         has.pretend_camera(client, cx);
         cx.update(|_, cx| match has.capture {
             true => drop(pretend_capture(client, rt, cx)),
@@ -2176,7 +2201,7 @@ mod tests {
     #[gpui::test]
     fn leaving_developer_forgets_a_secret_on_screen(cx: &mut TestAppContext) {
         let (view, cx, rt, client) = panel(cx, SettingsTab::Profile);
-        let handle = rt.handle().clone();
+        let handle = crate::job::Jobs::on(rt.handle());
         view.update(cx, |p, cx| {
             let page = cx.new(|cx| {
                 let mut d = developer::DeveloperPage::new(handle, client, Theme::load(false), cx);
@@ -2201,7 +2226,7 @@ mod tests {
     #[gpui::test]
     fn the_header_leads_back_from_an_app_to_your_apps(cx: &mut TestAppContext) {
         let (view, cx, rt, client) = panel(cx, SettingsTab::Profile);
-        let handle = rt.handle().clone();
+        let handle = crate::job::Jobs::on(rt.handle());
         view.update(cx, |p, cx| {
             p.developer = Some(cx.new(|cx| {
                 let mut d = developer::DeveloperPage::new(handle, client, Theme::load(false), cx);
@@ -2453,7 +2478,7 @@ mod tests {
         rt: &tokio::runtime::Runtime,
         client: &ClientHandle,
     ) -> Entity<ai_tools::mine::AiToolsPage> {
-        let (handle, client) = (rt.handle().clone(), client.clone());
+        let (handle, client) = (crate::job::Jobs::on(rt.handle()), client.clone());
         let page = view.update(cx, |p, cx| {
             let page = cx.new(|cx| {
                 let mut page =

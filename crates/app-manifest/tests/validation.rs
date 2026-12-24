@@ -310,7 +310,7 @@ fn bad_versions_and_host_ranges_are_refused() {
         [FieldError::new(
             "host_api",
             Problem::HostApiUnsupported {
-                host: "1.0.0".into()
+                host: "1.1.0".into()
             }
         )]
     );
@@ -384,6 +384,46 @@ type = "float"
         ]
     );
     assert_eq!(errs[0].problem, Problem::Duplicate);
+}
+
+#[test]
+fn a_panel_isnt_called_like_a_tab_of_ours() {
+    let titled = |slot: &str, title: &str| {
+        minimal_with(&format!(
+            "scopes = [\"widgets\"]\n[[widgets]]\nid = \"w\"\nslot = \"{slot}\"\ntitle = \"{title}\"\n"
+        ))
+    };
+    // As they are, in capitals, spaced out, and with a Cyrillic `а`.
+    for title in ["Chat", "PANELS", "D e tails", "Ch\u{430}t"] {
+        let errs = errors(&titled("channel.panel", title));
+        assert_eq!(errs.len(), 1, "{title}");
+        assert_eq!(errs[0].field, "widgets[0].title", "{title}");
+    }
+    for (slot, title) in [("channel.panel", "Chatter"), ("channel.details", "Details")] {
+        let m = Manifest::from_toml(&titled(slot, title)).expect("fine");
+        assert_eq!(m.widgets()[0].title, title);
+    }
+}
+
+#[test]
+fn a_widgets_slot_says_where_it_goes() {
+    let m = Manifest::from_toml(&minimal_with(
+        r#"scopes = ["widgets"]
+[[widgets]]
+id = "scores"
+slot = "channel.panel"
+title = "Scores"
+[[widgets]]
+id = "poll"
+slot = "channel.details"
+title = "Poll"
+"#,
+    ))
+    .expect("both slots");
+    let ids = |slot| -> Vec<&str> { m.widgets_in(slot).map(|w| w.id.as_str()).collect() };
+    assert_eq!(ids(WidgetSlot::ChannelPanel), ["scores"]);
+    assert_eq!(ids(WidgetSlot::ChannelDetails), ["poll"]);
+    assert!(m.to_canonical_json().contains(r#""slot":"channel.panel""#));
 }
 
 #[test]
