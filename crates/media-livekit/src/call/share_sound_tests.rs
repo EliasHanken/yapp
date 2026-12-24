@@ -778,6 +778,13 @@ async fn your_shares_sound_comes_back_after_a_reconnect_and_a_mute() {
     heard.you.watch(&who, ShareFrames::new(|_| {}));
     heard.shares.comes_to_hear(DRAWN, DRAWN_AT).await;
     heard.lets_send(&bo, &MUTED).await;
+    // Out of the room before the reconnect begins.
+    said_of_sound(&mut said, ShareSoundState::NotAllowed).await;
+    let from = Instant::now();
+    while sent_from(&bo, TrackSource::ScreenshareAudio) {
+        assert!(from.elapsed() < T, "never taken out");
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
     let how = SimulateScenario::SignalReconnect;
     bo.room.simulate_scenario(how).await.unwrap();
     let back = async { while !matches!(said.recv().await, Some(CallEvent::Reconnected)) {} };
