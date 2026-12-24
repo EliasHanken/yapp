@@ -34,11 +34,12 @@ use crate::workspace_icon::{Mark, WorkspaceIcon};
 /// In a window lower than this, the drawing gives way to the icon alone.
 const LOW: f32 = 560.0;
 
-/// The icon in the drawing's rail, on an invite, on the welcome page; and each shape to pick.
+/// The icon in the drawing's rail, and each shape to pick.
 const IN_RAIL: f32 = 36.0;
-const ON_INVITE: f32 = 40.0;
-const ON_WELCOME: f32 = 24.0;
 const SHAPE: f32 = 32.0;
+
+/// How wide the drawing's channel list is.
+const IN_LIST: f32 = 168.0;
 
 impl Render for LookPage {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
@@ -124,111 +125,87 @@ impl LookPage {
     fn icon(&mut self, name: &str, cx: &mut Context<Self>) -> WorkspaceIcon {
         let kept = self.shown().kept_picture().and_then(|id| {
             let (client, rt) = (self.client.clone(), self.rt.clone());
-            (self.images).picture(id, ON_INVITE, &client, &rt, cx, |page| &mut page.images)
+            (self.images).picture(id, IN_RAIL, &client, &rt, cx, |page| &mut page.images)
         });
         self.shown().icon(self.workspace, name, kept)
     }
 
     // ---- how it will look ----------------------------------------------------------------
 
-    /// The rail and the top of the channel list, an invite, and the welcome page.
+    /// The app's window with the workspace open: the icon in the rail, the name over the
+    /// channels, and the rest only hinted at.
     fn render_drawing(&self, icon: &WorkspaceIcon, name: &str) -> Stateful<Div> {
         let t = self.theme;
         let c = t.colors;
-        let called = |size: f32| {
-            div()
-                .min_w_0()
-                .truncate()
-                .text_size(px(size))
-                .font_weight(FontWeight::SEMIBOLD)
-                .child(name.to_owned())
-        };
         let line = |width: f32| div().h(px(8.0)).w(px(width)).rounded_full().bg(c.line);
-        let window = div()
+        let rail = div()
+            .flex_none()
+            .px(Theme::space(2))
+            .py(Theme::space(3))
+            .bg(c.rail)
+            .border_r_1()
+            .border_color(c.line)
+            .child(
+                div()
+                    .p(px(2.0))
+                    .border_2()
+                    .border_color(c.text)
+                    .rounded(px(crate::workspace_icon::corner(IN_RAIL) + 4.0))
+                    .child(icon.render(IN_RAIL)),
+            );
+        let list = div()
+            .flex_none()
+            .w(px(IN_LIST))
+            .p(Theme::space(3))
+            .bg(c.sidebar)
+            .border_r_1()
+            .border_color(c.line)
+            .flex()
+            .flex_col()
+            .gap(Theme::space(3))
+            .child(
+                div()
+                    .min_w_0()
+                    .truncate()
+                    .text_size(px(t.size.body))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(name.to_owned()),
+            )
+            .children([88.0, 64.0, 104.0].map(line));
+        let message = |long: f32| {
+            div()
+                .flex()
+                .gap(Theme::space(2))
+                .child(div().flex_none().size(px(24.0)).rounded_full().bg(c.line))
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(6.0))
+                        .child(line(56.0))
+                        .child(line(long)),
+                )
+        };
+        let messages = div()
             .flex_1()
-            .min_w(px(200.0))
+            .min_w_0()
+            .p(Theme::space(3))
+            .bg(c.bg)
+            .flex()
+            .flex_col()
+            .justify_end()
+            .gap(Theme::space(3))
+            .children([176.0, 128.0].map(message));
+        self.drawn("look-drawing", icon, name)
             .h(px(136.0))
             .flex()
             .rounded(px(t.radius.md))
             .border_1()
             .border_color(c.line)
             .overflow_hidden()
-            .child(
-                div()
-                    .h_full()
-                    .px(Theme::space(2))
-                    .py(Theme::space(3))
-                    .bg(c.rail)
-                    .border_r_1()
-                    .border_color(c.line)
-                    .child(
-                        div()
-                            .p(px(2.0))
-                            .border_2()
-                            .border_color(c.text)
-                            .rounded(px(crate::workspace_icon::corner(IN_RAIL) + 4.0))
-                            .child(icon.render(IN_RAIL)),
-                    ),
-            )
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .p(Theme::space(3))
-                    .bg(c.sidebar)
-                    .flex()
-                    .flex_col()
-                    .gap(Theme::space(3))
-                    .child(called(t.size.body))
-                    .children([88.0, 64.0, 104.0].map(line)),
-            );
-        let card = |title: &'static str, inside: Div| {
-            div()
-                .flex()
-                .flex_col()
-                .gap(Theme::space(1))
-                .child(
-                    div()
-                        .text_size(px(t.size.caption))
-                        .text_color(c.muted)
-                        .child(title),
-                )
-                .child(
-                    inside
-                        .flex()
-                        .items_center()
-                        .gap(Theme::space(2))
-                        .p(Theme::space(2))
-                        .rounded(px(t.radius.md))
-                        .border_1()
-                        .border_color(c.line)
-                        .bg(c.panel),
-                )
-        };
-        let elsewhere = div()
-            .flex_1()
-            .min_w(px(180.0))
-            .flex()
-            .flex_col()
-            .gap(Theme::space(2))
-            .child(card(
-                "In an invite",
-                div()
-                    .child(icon.render(ON_INVITE))
-                    .child(called(t.size.body)),
-            ))
-            .child(card(
-                "On the welcome page",
-                div()
-                    .child(icon.render(ON_WELCOME))
-                    .child(called(t.size.small)),
-            ));
-        self.drawn("look-drawing", icon, name)
-            .flex()
-            .flex_wrap()
-            .gap(Theme::space(4))
-            .child(window)
-            .child(elsewhere)
+            .child(rail)
+            .child(list)
+            .child(messages)
     }
 
     /// The drawing in one line, for the window around the page to keep on top once that has
