@@ -9,7 +9,7 @@
 use gpui::{AnyWindowHandle, App, Bounds, DisplayId, Global, Pixels, Size, Window};
 
 /// Set each time the app goes where nobody sees it, and says why: observe it for what
-/// must not go on unseen (your camera, your terminal).
+/// must not go on unseen (your camera, your share, your terminal).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum PutAway {
     /// Closing the window hid the app.
