@@ -12,8 +12,8 @@ use yapp_protocol::http::CustomEmojiDto;
 use crate::client::{ClientEvent, ClientHandle};
 use crate::engine::Shared;
 use crate::error::ClientError;
+use crate::hidden_notes::read_picture;
 use crate::paths::attachments_dir;
-use crate::picture_notes::read_picture;
 
 type Result<T> = std::result::Result<T, ClientError>;
 

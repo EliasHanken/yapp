@@ -1,0 +1,24 @@
+[package]
+name = "yapp-video-file"
+version = "0.0.1"
+description = "Reads MP4 and MOV videos, and writes them again without their hidden notes (place, device, dates). The container only, no codec."
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+publish.workspace = true
+license = "Apache-2.0 OR MIT"
+
+[features]
+# Small made-up videos with notes in them, for tests here and in the crates that use this.
+samples = []
+
+[dependencies]
+thiserror = "2"
+
+[dev-dependencies]
+yapp-video-file = { path = ".", features = ["samples"] }
+# Random and changed files from a fixed seed.
+fastrand = "2"
+
+[lints]
+workspace = true

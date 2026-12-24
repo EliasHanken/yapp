@@ -46,7 +46,7 @@ pub fn user_message(e: &ClientError, server: &str) -> String {
         ClientError::InvalidName(why) | ClientError::Refused(why) => sentence(why),
         ClientError::NotesStay { files } => format!(
             "YAPP couldn't take the hidden notes, such as where it was taken, out of {}, so it \
-             wasn't sent. Save it as a new JPEG or PNG and try that.",
+             wasn't sent. Save it as a new JPEG, PNG or MP4 and try that.",
             names_of(files)
         ),
         ClientError::ServerOutdated => {

@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use bytes::Bytes;
 use time::OffsetDateTime;
 use tokio::sync::{Notify, broadcast, watch};
 use tokio::task::JoinHandle;
@@ -34,9 +35,9 @@ use crate::call::CallEngine;
 use crate::downloaded;
 use crate::engine::{self, Shared, now_ms};
 use crate::error::{ClientError, Result, UploadKind, login_error};
+use crate::hidden_notes::{StuckFile, name_of, read_to_send};
 use crate::known_servers::KnownServers;
 use crate::paths::{attachments_dir, cache_path, instance_dir};
-use crate::picture_notes::{StuckNotes, name_of, ready_to_send};
 use crate::reads::{self, PendingReads};
 use crate::recovery_codes::RecoveryCodes;
 use crate::server_address::is_this_computer;
@@ -1324,27 +1325,27 @@ impl ClientHandle {
         }
     }
 
-    /// Upload the file at `path` to send in `channel`, a picture without its hidden notes.
-    /// Needs a connection (uploads are not queued). What was sent is kept here too, so
-    /// showing it needs no download.
+    /// Upload the file at `path` to send in `channel`, a picture or video without its
+    /// hidden notes. Needs a connection (uploads are not queued). What was sent is kept here
+    /// too, so showing it needs no download.
     pub async fn upload_attachment(
         &self,
         channel: ChannelId,
         path: &Path,
     ) -> Result<AttachmentDto> {
-        self.upload_file(channel, path, StuckNotes::Refuse).await
+        self.upload_file(channel, path, &[]).await
     }
 
     pub(crate) async fn upload_file(
         &self,
         channel: ChannelId,
         path: &Path,
-        stuck: StuckNotes,
+        approved: &[StuckFile],
     ) -> Result<AttachmentDto> {
         let name = name_of(path);
         // Before reading a file that's too large to send.
         self.check_upload_size(tokio::fs::metadata(path).await?.len())?;
-        let bytes = ready_to_send(path, tokio::fs::read(path).await?, stuck).await?;
+        let bytes = read_to_send(path, approved).await?;
         self.upload_bytes(channel, Upload::File(&name), bytes).await
     }
 
@@ -1390,6 +1391,8 @@ impl ClientHandle {
         bytes: Vec<u8>,
     ) -> Result<AttachmentDto> {
         self.check_size(what.kind(), bytes.len() as u64)?;
+        // Shared from here on: sending and keeping it takes no second copy in memory.
+        let bytes = Bytes::from(bytes);
         let uploaded = match self
             .shared
             .api
@@ -1455,7 +1458,7 @@ impl ClientHandle {
     pub(crate) async fn keep_attachment(
         &self,
         file: &AttachmentDto,
-        bytes: Vec<u8>,
+        bytes: impl AsRef<[u8]> + Send + 'static,
     ) -> Result<PathBuf> {
         let path = self.attachment_path(file);
         self.shared.kept_files.get(path, async { Ok(bytes) }).await

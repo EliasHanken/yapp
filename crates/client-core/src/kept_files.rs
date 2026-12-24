@@ -20,10 +20,10 @@ impl KeptFiles {
     /// found out about it stays true. Whoever asks at the same time fetches it too, rather
     /// than wait for a download that may be stuck, and the first to arrive is kept.
     /// [`ClientError::Closed`] after [`end`](Self::end).
-    pub(crate) async fn get(
+    pub(crate) async fn get<B: AsRef<[u8]> + Send + 'static>(
         &self,
         path: PathBuf,
-        fetch: impl Future<Output = Result<Vec<u8>>>,
+        fetch: impl Future<Output = Result<B>>,
     ) -> Result<PathBuf> {
         if tokio::fs::try_exists(&path).await? {
             return Ok(path);
@@ -36,7 +36,7 @@ impl KeptFiles {
             if let Some(dir) = path.parent() {
                 std::fs::create_dir_all(dir)?;
             }
-            downloaded::write(&path, &bytes[..])?;
+            downloaded::write(&path, bytes.as_ref())?;
             Ok(path)
         })
         .await
@@ -125,7 +125,8 @@ mod tests {
         }
         // One that failed is fetched again.
         let other = dir.path().join("other");
-        let failed = files.get(other.clone(), async { Err(ClientError::NotFound) });
+        let failed: Result<Vec<u8>> = Err(ClientError::NotFound);
+        let failed = files.get(other.clone(), async { failed });
         assert!(failed.await.is_err());
         files.get(other.clone(), brings(b"3")).await.unwrap();
         assert_eq!(std::fs::read(&other).unwrap(), b"3");

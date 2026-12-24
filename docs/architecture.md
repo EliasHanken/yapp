@@ -67,12 +67,13 @@ crate's `tests/` folder ([CONTRIBUTING.md](../CONTRIBUTING.md#tests)).
 | `apps/term` | AGPL-3.0-only | `yapp-term`: runs a person's shell and hands its screen to the app. No network, no token | terminal |
 | `crates/domain` | Apache-2.0 OR MIT | IDs, types and rules. No input or output | none |
 | `crates/protocol` | Apache-2.0 OR MIT | What goes over the wire, with versions | domain |
-| `crates/client-core` | Apache-2.0 OR MIT | Everything a client does except drawing | domain, protocol, crash, terminal, updater, picture-notes, picture-size |
+| `crates/client-core` | Apache-2.0 OR MIT | Everything a client does except drawing | domain, protocol, crash, terminal, updater, picture-notes, picture-size, video-file |
 | `crates/media-livekit` | Apache-2.0 OR MIT | Calls, cameras and shares on LiveKit | client-core, protocol, ogg-opus |
 | `crates/terminal` | Apache-2.0 OR MIT | A shared terminal's updates, and a viewer's checked copy | none |
 | `crates/ogg-opus` | Apache-2.0 OR MIT | Reads and writes the files of voice messages | none |
 | `crates/picture-notes` | Apache-2.0 OR MIT | Takes the hidden notes out of pictures, without encoding them again | none |
 | `crates/picture-size` | Apache-2.0 OR MIT | Says how large a picture is, every part of it, and whether it can be shown | none |
+| `crates/video-file` | Apache-2.0 OR MIT | Takes the hidden notes out of MP4 and MOV videos, without encoding them again | none |
 | `crates/updater` | Apache-2.0 OR MIT | Checks signed updates ([ADR-0018](adr/0018-auto-updater.md)) | none |
 | `crates/app-manifest` | Apache-2.0 OR MIT | Reads and checks an app's `yapp-app.toml` | domain |
 | `crates/yapp-bot` | Apache-2.0 OR MIT | The kit for bots in Rust | domain, protocol |

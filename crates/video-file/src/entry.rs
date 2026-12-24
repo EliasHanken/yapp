@@ -1,0 +1,424 @@
+//! What a track says of its codec (a "sample entry"): the fields and parts a decoder needs,
+//! and nothing else. The names of the camera and of the program that encoded it go here.
+
+use crate::Error;
+use crate::parts::{Fields, Name, Put, find, need, part, parts};
+use crate::track::Role;
+
+/// The most different ways of encoding in one track. One is usual.
+const MAX_ENTRIES: u32 = 16;
+/// The most a codec needs to be told beforehand, in one part.
+const MAX_SETUP: usize = 4096;
+
+/// The descriptions of `role`'s track, from the bytes of its `stsd`, written anew. `whole`
+/// says of each data reference whether it's this very file.
+pub(crate) fn rewrite(stsd: &[u8], role: Role, whole: &[bool]) -> Result<Vec<u8>, Error> {
+    let mut fields = Fields::new(stsd);
+    let version = fields.version()?.0;
+    let count = fields.u32()?;
+    if !(1..=MAX_ENTRIES).contains(&count) {
+        return Err(Error::Damaged);
+    }
+    let mut out = Vec::new();
+    out.put_u32(u32::from(version) << 24);
+    out.put_u32(count);
+    let mut entries = parts(fields.rest());
+    for _ in 0..count {
+        let (codec, body) = entries.next().ok_or(Error::Damaged)??;
+        let mut fields = Fields::new(body);
+        fields.take(6)?;
+        let from = usize::from(fields.u16()?).checked_sub(1);
+        match from.and_then(|n| whole.get(n)) {
+            Some(true) => {}
+            // Its pictures or sound are in another file, or at an address.
+            Some(false) => return Err(Error::OtherKind),
+            None => return Err(Error::Damaged),
+        }
+        let written = match role {
+            Role::Picture => picture(&codec, fields)?,
+            Role::Sound => sound(&codec, fields, version)?,
+        };
+        part(&mut out, &codec, |out| {
+            out.put(&[0; 6]);
+            out.put_u16(1);
+            out.put(&written);
+        });
+    }
+    Ok(out)
+}
+
+fn picture(codec: &Name, mut fields: Fields) -> Result<Vec<u8>, Error> {
+    let mut out = Vec::new();
+    // Version and revision, who made the encoder, and qualities from 1991.
+    fields.take(16)?;
+    out.put(&[0; 16]);
+    // Width, height, density, a reserved field and the pictures in a sample.
+    out.put(fields.take(18)?);
+    // The encoder's or the camera's name.
+    fields.take(32)?;
+    out.put(&[0; 32]);
+    // Depth, and that no table of colours follows.
+    out.put(fields.take(4)?);
+    let rest = fields.rest();
+    let setup = |name| need(rest, name);
+    match codec {
+        b"avc1" | b"avc3" => avc(&mut out, setup(b"avcC")?)?,
+        b"hvc1" | b"hev1" => hevc(&mut out, setup(b"hvcC")?)?,
+        b"av01" => av1(&mut out, setup(b"av1C")?)?,
+        _ => return Err(Error::OtherKind),
+    }
+    for look in parts(rest) {
+        let (name, body) = look?;
+        let known = |(n, sizes): &(&Name, &[usize])| **n == name && sizes.contains(&body.len());
+        if LOOKS.iter().any(known) {
+            part(&mut out, &name, |out| out.put(body));
+        }
+    }
+    Ok(out)
+}
+
+/// What says how the decoded pictures are to look, each with the sizes it can have: all of
+/// them numbers. A colour profile isn't among them, since it can name who made it.
+const LOOKS: [(&Name, &[usize]); 11] = [
+    // The colour space, as MOV (`nclc`) and as MP4 (`nclx`) write it.
+    (b"colr", &[10, 11]),
+    (b"gama", &[4]),
+    // Pixels that aren't square, the part that shows, interlacing.
+    (b"pasp", &[8]),
+    (b"clap", &[32]),
+    (b"fiel", &[2]),
+    // HDR: the screen it was made on, its brightest light and the room it's meant for...
+    (b"mdcv", &[24]),
+    (b"clli", &[4]),
+    (b"amve", &[8]),
+    // ...and Dolby Vision, as phones record it.
+    (b"dvcC", &[24]),
+    (b"dvvC", &[24]),
+    (b"btrt", &[12]),
+];
+
+/// Takes `count` sets of a codec's settings over, each with its length before it. Each has
+/// to be what `is` says of its first byte: anything can be written here, notes too.
+fn sets(
+    fields: &mut Fields,
+    kept: &mut Vec<u8>,
+    count: u16,
+    is: impl Fn(u8) -> bool,
+) -> Result<(), Error> {
+    for _ in 0..count {
+        let length = fields.u16()?;
+        let set = fields.take(length.into())?;
+        if !set.first().is_some_and(|first| is(*first)) {
+            return Err(Error::Damaged);
+        }
+        kept.put_u16(length);
+        kept.put(set);
+    }
+    Ok(())
+}
+
+/// H.264's setup, up to the end of what it says it holds.
+fn avc(out: &mut Vec<u8>, setup: &[u8]) -> Result<(), Error> {
+    // What a set is for: all of the pictures, single ones, or their see-through part.
+    let is = |kind: u8| move |first: u8| first & 0x1F == kind;
+    let mut fields = Fields::new(setup);
+    let mut kept = Vec::new();
+    let [version, profile, compatible, level, length, count] = fields.array()?;
+    if version != 1 {
+        return Err(Error::Damaged);
+    }
+    kept.put(&[version, profile, compatible, level, length, count]);
+    sets(&mut fields, &mut kept, u16::from(count & 0x1F), is(7))?;
+    let more = fields.u8()?;
+    kept.put(&[more]);
+    sets(&mut fields, &mut kept, more.into(), is(8))?;
+    // Only the high profiles have these, and not every encoder writes them.
+    if !matches!(profile, 66 | 77 | 88) && fields.rest().len() >= 4 {
+        let [colours, bright, coloured, extra] = fields.array()?;
+        kept.put(&[colours, bright, coloured, extra]);
+        sets(&mut fields, &mut kept, extra.into(), is(13))?;
+    }
+    as_it_is(out, b"avcC", &kept)
+}
+
+/// HEVC's setup: its numbers and the three kinds of sets a decoder needs. The others are
+/// words of the encoder and the camera.
+fn hevc(out: &mut Vec<u8>, setup: &[u8]) -> Result<(), Error> {
+    const NEEDED: std::ops::RangeInclusive<u8> = 32..=34;
+    let mut fields = Fields::new(setup);
+    let numbers = fields.take(22)?;
+    if numbers.first() != Some(&1) {
+        return Err(Error::Damaged);
+    }
+    let mut kinds = 0;
+    let mut kept = Vec::new();
+    for _ in 0..fields.u8()? {
+        let head = fields.u8()?;
+        let kind = head & 0x3F;
+        let count = fields.u16()?;
+        let mut these = Vec::new();
+        sets(&mut fields, &mut these, count, |first| {
+            first >> 1 & 0x3F == kind
+        })?;
+        if NEEDED.contains(&kind) {
+            kinds += 1;
+            kept.put(&[head]);
+            kept.put_u16(count);
+            kept.put(&these);
+        }
+    }
+    as_it_is(out, b"hvcC", &[numbers, &[kinds], &kept].concat())
+}
+
+/// AV1's setup: four bytes, and of what follows only the head of the sequence.
+fn av1(out: &mut Vec<u8>, setup: &[u8]) -> Result<(), Error> {
+    const HEAD: u8 = 1;
+    let mut fields = Fields::new(setup);
+    let mut kept = fields.take(4)?.to_vec();
+    if kept.first() != Some(&0x81) {
+        return Err(Error::Damaged);
+    }
+    while !fields.rest().is_empty() {
+        let before = fields.rest();
+        let first = fields.u8()?;
+        let (kind, is_longer, says_length) = (first >> 3 & 0xF, first & 4 != 0, first & 2 != 0);
+        if is_longer {
+            fields.u8()?;
+        }
+        let length = match says_length {
+            true => little_length(&mut fields)?,
+            false => fields.rest().len(),
+        };
+        fields.take(length)?;
+        if kind == HEAD {
+            kept.put(&before[..before.len() - fields.rest().len()]);
+        }
+    }
+    as_it_is(out, b"av1C", &kept)
+}
+
+/// A length in up to four bytes of seven bits each, the lowest first.
+fn little_length(fields: &mut Fields) -> Result<usize, Error> {
+    let mut length = 0;
+    for n in 0..4 {
+        let byte = fields.u8()?;
+        length |= usize::from(byte & 0x7F) << (7 * n);
+        if byte & 0x80 == 0 {
+            return Ok(length);
+        }
+    }
+    Err(Error::Damaged)
+}
+
+/// Opus's setup: eleven bytes, and for more than two channels which stream each is in.
+fn opus(out: &mut Vec<u8>, setup: &[u8]) -> Result<(), Error> {
+    let mut fields = Fields::new(setup);
+    let head: [u8; 11] = fields.array()?;
+    let [version, channels, .., family] = head;
+    if version != 0 {
+        return Err(Error::Damaged);
+    }
+    let table = match family {
+        0 => &[],
+        _ => fields.take(2 + usize::from(channels))?,
+    };
+    as_it_is(out, b"dOps", &[&head, table].concat())
+}
+
+fn as_it_is(out: &mut Vec<u8>, name: &Name, body: &[u8]) -> Result<(), Error> {
+    if body.len() > MAX_SETUP {
+        return Err(Error::Damaged);
+    }
+    part(out, name, |out| out.put(body));
+    Ok(())
+}
+
+fn sound(codec: &Name, mut fields: Fields, stsd_version: u8) -> Result<Vec<u8>, Error> {
+    let mut out = Vec::new();
+    let version = fields.u16()?;
+    out.put_u16(version);
+    // Revision, and who made the encoder.
+    fields.take(6)?;
+    out.put(&[0; 6]);
+    // Channels, bits, two fields from MOV and the rate.
+    out.put(fields.take(12)?);
+    // MOV has longer descriptions, and MP4 one that only says it's another version.
+    match (stsd_version, version) {
+        (_, 0) | (1, 1) => {}
+        (0, 1) => out.put(fields.take(16)?),
+        (0, 2) => out.put(fields.take(36)?),
+        _ => return Err(Error::Damaged),
+    }
+    let rest = fields.rest();
+    // MOV puts the setup one level deeper.
+    let wave = find(rest, b"wave")?;
+    let setup = |name| match find(rest, name)? {
+        Some(found) => Ok(found),
+        None => need(wave.ok_or(Error::Damaged)?, name),
+    };
+    let mut told = Vec::new();
+    match codec {
+        b"mp4a" => aac(&mut told, setup(b"esds")?)?,
+        b"Opus" => opus(&mut told, setup(b"dOps")?)?,
+        _ => return Err(Error::OtherKind),
+    }
+    match wave {
+        Some(_) => part(&mut out, b"wave", |out| {
+            part(out, b"frma", |out| out.put(codec));
+            if codec == b"mp4a" {
+                part(out, b"mp4a", |out| out.put_u32(0));
+            }
+            out.put(&told);
+            part(out, &[0; 4], |_| {});
+        }),
+        None => out.put(&told),
+    }
+    // Which speaker each channel is for: a number, or one for each channel and its place.
+    if let Some(layout) = find(rest, b"chan")? {
+        let mut fields = Fields::new(layout);
+        let head = fields.take(16)?;
+        let speakers = fields.clone().rest().len() / 20;
+        let count = Fields::new(&head[12..]).u32()?;
+        if count as usize <= speakers.min(64) {
+            part(&mut out, b"chan", |out| {
+                out.put(&layout[..16 + count as usize * 20]);
+            });
+        }
+    }
+    Ok(out)
+}
+
+/// The kinds of descriptor in an `esds`.
+const STREAM: u8 = 3;
+const DECODER: u8 = 4;
+const SETUP: u8 = 5;
+
+/// AAC's setup: which kind of sound it is, its rates, and the few bytes its decoder needs.
+fn aac(out: &mut Vec<u8>, esds: &[u8]) -> Result<(), Error> {
+    let mut fields = Fields::new(esds);
+    fields.version()?;
+    let mut stream = Fields::new(descriptor(&mut fields, STREAM)?);
+    stream.u16()?;
+    // It depends on another stream, is at an address, or has another's clock.
+    if stream.u8()? & 0xE0 != 0 {
+        return Err(Error::OtherKind);
+    }
+    let mut decoder = Fields::new(descriptor(&mut stream, DECODER)?);
+    let rates = decoder.take(13)?;
+    let setup = match decoder.rest() {
+        [] => None,
+        _ => Some(descriptor(&mut decoder, SETUP)?),
+    };
+    if setup.is_some_and(|s| s.len() > MAX_SETUP) {
+        return Err(Error::Damaged);
+    }
+    part(out, b"esds", |out| {
+        out.put_u32(0);
+        put_descriptor(out, STREAM, |out| {
+            out.put(&[0; 3]);
+            put_descriptor(out, DECODER, |out| {
+                out.put(rates);
+                if let Some(setup) = setup {
+                    put_descriptor(out, SETUP, |out| out.put(setup));
+                }
+            });
+            // How its parts are cut: as MP4 says it always is.
+            put_descriptor(out, 6, |out| out.put(&[2]));
+        });
+    });
+    Ok(())
+}
+
+/// The next descriptor, which has to be `kind`: a byte, its length in up to four bytes of
+/// seven bits each, and its bytes.
+fn descriptor<'a>(fields: &mut Fields<'a>, kind: u8) -> Result<&'a [u8], Error> {
+    if fields.u8()? != kind {
+        return Err(Error::Damaged);
+    }
+    let mut length = 0;
+    for _ in 0..4 {
+        let byte = fields.u8()?;
+        length = length << 7 | usize::from(byte & 0x7F);
+        if byte & 0x80 == 0 {
+            return fields.take(length);
+        }
+    }
+    Err(Error::Damaged)
+}
+
+fn put_descriptor(out: &mut Vec<u8>, kind: u8, body: impl FnOnce(&mut Vec<u8>)) {
+    let mut inside = Vec::new();
+    body(&mut inside);
+    out.put(&[kind]);
+    for seven in [21, 14, 7] {
+        out.put(&[0x80 | (inside.len() >> seven) as u8 & 0x7F]);
+    }
+    out.put(&[inside.len() as u8 & 0x7F]);
+    out.put(&inside);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// What `write` makes of `setup`, without the part around it.
+    fn kept(
+        write: impl Fn(&mut Vec<u8>, &[u8]) -> Result<(), Error>,
+        setup: &[u8],
+    ) -> Result<Vec<u8>, Error> {
+        let mut out = Vec::new();
+        write(&mut out, setup)?;
+        Ok(out.split_off(8))
+    }
+
+    /// Nothing is put after a codec's setup, or in it, that its decoder doesn't need.
+    #[test]
+    fn a_setup_ends_where_it_should() {
+        let two = b"\0\x02\x01\x38\0\0\xBB\x80\0\0\0";
+        assert_eq!(
+            kept(opus, &[two, &b"a place"[..]].concat()),
+            Ok(two.to_vec())
+        );
+        let six = b"\0\x06\x01\x38\0\0\xBB\x80\0\0\x01\x04\x02\0\x04\x01\x02\x03\x05";
+        assert_eq!(
+            kept(opus, &[six, &b"a place"[..]].concat()),
+            Ok(six.to_vec())
+        );
+        assert_eq!(kept(opus, &six[..15]), Err(Error::Damaged));
+
+        let head = b"\x81\x05\x0C\0\x0A\x02SH";
+        let noted = [head, &b"\x2A\x07a place"[..]].concat();
+        assert_eq!(kept(av1, &noted), Ok(head.to_vec()));
+        // The last may leave its length out.
+        assert_eq!(
+            kept(av1, b"\x81\x05\x0C\0\x28a place"),
+            Ok(head[..4].to_vec())
+        );
+        assert_eq!(kept(av1, &noted[..12]), Err(Error::Damaged));
+
+        let high = b"\x01\x64\0\x28\xFF\xE1\0\x02\x67P\x01\0\x02\x68P\xFD\xF8\xF8\0";
+        assert_eq!(
+            kept(avc, &[high, &b"a place"[..]].concat()),
+            Ok(high.to_vec())
+        );
+        // 4:4:4 has them too.
+        let full = [&high[..1], b"\xF4", &high[2..]].concat();
+        assert_eq!(kept(avc, &[&full, &b"a place"[..]].concat()), Ok(full));
+        let note = b"\x01\x64\0\x28\xFF\xE1\0\x02\x06P\0";
+        assert_eq!(
+            kept(avc, note),
+            Err(Error::Damaged),
+            "a note among the sets"
+        );
+    }
+
+    /// A set is of the kind its list says, or a note could go as one.
+    #[test]
+    fn a_list_of_sets_holds_only_its_kind() {
+        let numbers = [&[1][..], &[0; 21]].concat();
+        let list = |set: &[u8]| [&numbers, &b"\x01\xA0\0\x01\0\x04"[..], set].concat();
+        let needed = list(b"\x40\x01VP");
+        assert_eq!(kept(hevc, &needed), Ok(needed));
+        assert_eq!(kept(hevc, &list(b"\x4E\x01VP")), Err(Error::Damaged));
+    }
+}

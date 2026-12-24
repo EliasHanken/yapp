@@ -7,6 +7,7 @@ use std::time::Duration;
 use crate::error::{ClientError, UploadKind};
 use crate::search::SearchScope;
 use crate::trying_out::{self, TryingOut};
+use bytes::Bytes;
 use reqwest::{Method, RequestBuilder, Response, StatusCode};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -1203,7 +1204,7 @@ impl Api {
         &self,
         channel: ChannelId,
         what: Upload<'_>,
-        bytes: Vec<u8>,
+        bytes: Bytes,
     ) -> Result<AttachmentDto, ApiError> {
         let query = match what {
             Upload::File(name) => vec![("name", name.to_owned())],
