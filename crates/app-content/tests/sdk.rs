@@ -216,6 +216,30 @@ proptest! {
     }
 }
 
+/// Around the most buttons a page may have, on it and in its rows. Made-up pages hardly ever
+/// have so many with names of their own.
+#[test]
+fn both_allow_the_same_number_of_buttons() {
+    let mut refused = Vec::new();
+    for n in 14..=18_usize {
+        for in_rows in [0, n / 2, n] {
+            let mut page = PanelPage::new();
+            for i in 0..n {
+                let name = format!("b{i}");
+                page = match i < in_rows {
+                    true => page.row(Row::new(&name).title("One").button(&name, "In")),
+                    false => page.button(&name, "In"),
+                };
+            }
+            both_say_the_same(&page).unwrap();
+            if !page.problems().is_empty() {
+                refused.push((n, in_rows));
+            }
+        }
+    }
+    assert!(!refused.is_empty() && refused.len() < 15, "{refused:?}");
+}
+
 /// A page with everything on it, and nothing wrong.
 #[test]
 fn a_good_page_of_the_sdk_is_taken_as_it_is() {

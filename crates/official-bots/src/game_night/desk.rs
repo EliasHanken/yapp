@@ -27,7 +27,7 @@ use super::panel::News;
 use super::questions::deal;
 use super::quiz::{LENGTH, Quiz};
 use super::scores::{Channels, Scores};
-use super::share::{List, Shares};
+use super::share::{List, Share, Shares};
 use super::words;
 use crate::kit::server::{Server, Trouble};
 
@@ -44,6 +44,9 @@ const NEWS_EVERY: Duration = Duration::from_millis(2500);
 const PATIENCE: Duration = Duration::from_secs(2);
 /// The longest to wait before trying again, whatever the server says.
 const TRY_AGAIN: Duration = Duration::from_secs(60);
+
+/// How many people one question about who can read a channel may name.
+const ASK: usize = 100;
 
 /// Where things are kept.
 const ASKED: &str = "asked";
@@ -134,7 +137,7 @@ pub struct Desk<S> {
     open: Mutex<BTreeMap<MessageId, Arc<Table>>>,
     /// Held while a game starts, so limits hold and no place is taken twice.
     starting: tokio::sync::Mutex<()>,
-    /// Held while the scores or the questions asked change in storage.
+    /// Held while the scores change in storage.
     books: tokio::sync::Mutex<()>,
     /// New games, for [`Self::keep`] to run.
     seated: mpsc::UnboundedSender<Arc<Table>>,
@@ -189,13 +192,16 @@ impl<S: Server> Desk<S> {
             let free = |place: &usize| open.values().all(|t| t.place != *place);
             (0..PLACES).find(free).ok_or(words::BUSY)?
         };
-        if !self.shares.start(host.id) {
-            return Err(words::STARTED_A_LOT);
-        }
+        let share = self.shares.start(host.id).ok_or(words::STARTED_A_LOT)?;
         let now = self.server.now();
+        let mut asked = None;
         let mut game = match kind {
             Kind::Duel => Game::Duel(Duel::new(host, now)),
-            Kind::Quiz => Game::Quiz(Quiz::new(host, &self.deal().await, now)),
+            Kind::Quiz => {
+                let dealt = self.deal().await;
+                asked = dealt.asked;
+                Game::Quiz(Quiz::new(host, &dealt.questions, now))
+            }
         };
         game.seen(now);
         Ok(Start {
@@ -205,6 +211,8 @@ impl<S: Server> Desk<S> {
             place,
             channel,
             game,
+            share,
+            asked,
         })
     }
 
@@ -275,12 +283,15 @@ impl<S: Server> Desk<S> {
         };
         self.may_start(kind, who.id, table.channel)
             .map_err(Refused::Because)?;
-        if !self.shares.start(who.id) {
-            return Err(Refused::Because(words::STARTED_A_LOT));
-        }
+        let share = self.shares.start(who.id);
+        share.ok_or(Refused::Because(words::STARTED_A_LOT))?.used();
         let questions = match kind {
             Kind::Duel => Vec::new(),
-            Kind::Quiz => self.deal().await,
+            Kind::Quiz => {
+                let dealt = self.deal().await;
+                self.were_asked(dealt.asked).await;
+                dealt.questions
+            }
         };
         let now = self.server.now();
         let mut live = table.live();
@@ -323,15 +334,21 @@ impl<S: Server> Desk<S> {
     }
 
     /// The scores of `channel` as they are now, and who of those in them can read it.
-    pub async fn standing(&self, channel: ChannelId) -> Result<(Scores, Vec<UserId>), Trouble> {
+    /// `also` too, if they can.
+    pub async fn standing(
+        &self,
+        channel: ChannelId,
+        also: impl IntoIterator<Item = UserId>,
+    ) -> Result<(Scores, Vec<UserId>), Trouble> {
         let now = self.server.now();
         let scores = read(&self.server, &scores_key(channel)).await?;
         let mut scores: Scores = scores.unwrap_or_else(|| Scores::new(now));
         scores.turn(now);
-        let there = match &scores.people()[..] {
-            [] => Vec::new(),
-            people => self.server.readers(channel, people).await?,
-        };
+        let mut people = scores.people();
+        people.extend(also);
+        people.sort_unstable();
+        people.dedup();
+        let there = readers(&self.server, channel, &people).await?;
         Ok((scores, there))
     }
 
@@ -346,11 +363,11 @@ impl<S: Server> Desk<S> {
         over.collect()
     }
 
-    /// What's played in `channel`, or was a moment ago; a quiz if nothing.
-    pub fn last_kind(&self, channel: ChannelId) -> Kind {
+    /// What's played in `channel`, or was a moment ago.
+    pub fn last_kind(&self, channel: ChannelId) -> Option<Kind> {
         let open = self.open();
         let last = open.values().rev().find(|t| t.channel == channel);
-        last.map_or(Kind::Quiz, |table| Kind::of(&table.live().game))
+        last.map(|table| Kind::of(&table.live().game))
     }
 
     /// Count what the game on `table` was worth.
@@ -375,19 +392,26 @@ impl<S: Server> Desk<S> {
         Ok(())
     }
 
-    /// Questions for a quiz, none this workspace had lately. If storage doesn't answer,
-    /// one may come back sooner.
-    async fn deal(&self) -> Vec<u16> {
-        let _books = self.books.lock().await;
-        let mut asked: Vec<u16> = match read(&self.server, ASKED).await {
-            Ok(asked) => asked.unwrap_or_default(),
-            Err(_) => return deal(&mut Vec::new(), LENGTH),
+    /// The questions of a new quiz: those not asked for longest. Held by [`Self::starting`]
+    /// until they count as asked ([`Self::were_asked`]).
+    async fn deal(&self) -> Dealt {
+        let mut asked: Option<Vec<u16>> = match read(&self.server, ASKED).await {
+            Ok(asked) => Some(asked.unwrap_or_default()),
+            Err(_) => None,
         };
-        let questions = deal(&mut asked, LENGTH);
+        let questions = match &mut asked {
+            Some(asked) => deal(asked, LENGTH),
+            None => deal(&mut Vec::new(), LENGTH),
+        };
+        Dealt { questions, asked }
+    }
+
+    /// The quiz they were dealt for is on.
+    async fn were_asked(&self, asked: Option<Vec<u16>>) {
+        let Some(asked) = asked else { return };
         if self.server.store(ASKED, &asked).await.is_err() {
             tracing::debug!("game night: can't keep which questions were asked");
         }
-        questions
     }
 
     // ---- what happens by itself ------------------------------------------------------
@@ -566,6 +590,19 @@ impl<S: Server> Desk<S> {
     }
 }
 
+/// Which of `people` can still read `channel`, however many they are.
+pub async fn readers<S: Server>(
+    server: &S,
+    channel: ChannelId,
+    people: &[UserId],
+) -> Result<Vec<UserId>, Trouble> {
+    let mut there = Vec::new();
+    for some in people.chunks(ASK) {
+        there.extend(server.readers(channel, some).await?);
+    }
+    Ok(there)
+}
+
 /// What's kept under `key`; none too if this version can't read it.
 pub async fn read<S: Server, T: serde::de::DeserializeOwned + Send>(
     server: &S,
@@ -603,7 +640,15 @@ fn unless_never(result: Result<(), Trouble>, what: &str) -> Result<(), Trouble> 
     }
 }
 
-/// A game that's about to be posted.
+/// A quiz's questions.
+struct Dealt {
+    questions: Vec<u16>,
+    /// All that were asked, with these; none if that can't be read now.
+    asked: Option<Vec<u16>>,
+}
+
+/// A game that's about to be posted. Dropped, it never was: nobody started one, and its
+/// questions are still new.
 pub struct Start<'a, S> {
     /// What to post.
     pub message: Message,
@@ -612,11 +657,14 @@ pub struct Start<'a, S> {
     place: usize,
     channel: ChannelId,
     game: Game,
+    share: Share<'a>,
+    asked: Option<Vec<u16>>,
 }
 
 impl<S: Server> Start<'_, S> {
     /// It was posted as `message`.
-    pub fn posted(self, message: MessageId) {
+    pub async fn posted(self, message: MessageId) {
+        self.share.used();
         self.desk.shares.count_post();
         let stage = self.game.stage();
         let live = Live {
@@ -624,5 +672,6 @@ impl<S: Server> Start<'_, S> {
             shown: Some((self.message, stage)),
         };
         self.desk.seat(self.place, self.channel, message, live);
+        self.desk.were_asked(self.asked).await;
     }
 }

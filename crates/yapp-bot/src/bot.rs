@@ -27,6 +27,7 @@ use std::collections::HashMap;
 use std::convert::Infallible;
 use std::future::Future;
 use std::pin::Pin;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Instant;
 
@@ -38,7 +39,7 @@ use crate::dedup::Seen;
 use crate::error::{Error, Result};
 use crate::interaction::Interaction;
 use crate::message::split_custom_id;
-use crate::panel::keeper::Keeper;
+use crate::panel::keeper::{Keeper, NOT_KEPT};
 use crate::panel::{Bell, Panel};
 use crate::webhook::{WebhookRequest, WebhookVerifier};
 
@@ -58,6 +59,8 @@ pub struct Bot {
     events: Option<EventHandler>,
     panels: Vec<Panel>,
     bell: Arc<Bell>,
+    /// Something keeps the panels, or the log said that nothing does.
+    kept: AtomicBool,
     seen: Mutex<Seen>,
 }
 
@@ -83,6 +86,7 @@ impl Bot {
             events: None,
             panels: Vec::new(),
             bell: Arc::default(),
+            kept: AtomicBool::new(false),
             seen: Mutex::new(Seen::default()),
         }
     }
@@ -139,8 +143,10 @@ impl Bot {
     }
 
     /// Keep the bot's panels up to date, for as long as this runs. [`Self::run`] does it
-    /// already: a bot that gets its events as webhooks spawns it beside its HTTP server.
+    /// already: a bot that gets its events as webhooks spawns it beside its HTTP server, or
+    /// its panels stay empty.
     pub async fn keep_panels(&self) -> Infallible {
+        self.kept.store(true, Ordering::Relaxed);
         if self.panels.is_empty() {
             std::future::pending::<()>().await;
         }
@@ -167,7 +173,7 @@ impl Bot {
         }
         let result = match self.route(event).await {
             // They saw the answer: running it again would only repeat it.
-            Err(Error::OnlyTried) => Ok(Dispatched::Handled),
+            Err(Error::OnlyTried | Error::PrivateOnly) => Ok(Dispatched::Handled),
             result => result,
         };
         if result.is_err() {
@@ -191,6 +197,9 @@ impl Bot {
                 return e.status();
             }
         };
+        if !self.panels.is_empty() && !self.kept.swap(true, Ordering::Relaxed) {
+            tracing::warn!("{NOT_KEPT}");
+        }
         let (id, kind) = (event.delivery_id, event.event.type_name());
         match self.dispatch(event).await {
             Ok(_) => 200,

@@ -60,7 +60,7 @@ impl Running {
         let start = self.desk.start(kind, host.clone(), channel).await?;
         let message = MessageId::new();
         self.server.state().may_write(None).unwrap();
-        start.posted(message);
+        start.posted(message).await;
         Ok(message)
     }
 
@@ -547,7 +547,9 @@ impl Running {
                     said.words
                         .push(format!("{}: {}", label.unwrap(), ids.len()));
                 }
-                WidgetNode::Button { custom_id, .. } => said.buttons.push(custom_id),
+                WidgetNode::Button {
+                    custom_id, label, ..
+                } => said.buttons.push(format!("{custom_id} {label}")),
                 WidgetNode::Rows { rows } => said.rows.extend(rows.into_iter().map(|row| {
                     let words = [row.lead, row.title, row.note, row.value, row.value_note];
                     let words: Vec<String> = words.into_iter().flatten().collect();
@@ -579,7 +581,7 @@ async fn the_panel_follows_a_game_from_nothing_to_the_scores() {
             "December".into(),
             "Nobody has scored yet this month. The next game counts.".into(),
         ],
-        buttons: vec!["play:quiz".into(), "rules".into()],
+        buttons: vec!["play:quiz Start a quiz".into(), "rules The rules".into()],
     };
     assert_eq!(bot.panel(here).await, nothing);
 
@@ -594,7 +596,7 @@ async fn the_panel_follows_a_game_from_nothing_to_the_scores() {
             (Some(bo.id), "Won the duel | 3 points".into()),
         ],
         words: vec!["December".into(), "Just played".into()],
-        buttons: vec!["play:duel".into(), "rules".into()],
+        buttons: vec!["play:duel Another duel".into(), "rules The rules".into()],
     };
     assert_eq!(bot.panel(here).await, won);
     assert_eq!(bot.panel(ChannelId::new()).await, nothing, "elsewhere");
@@ -633,4 +635,40 @@ async fn a_made_up_month_fills_the_panel() {
     assert_eq!(page.rows.len(), 5, "{page:?}");
     assert_eq!(page.words[1], "Won November: 1");
     assert_eq!(page.words[2], "Somegame 129");
+}
+
+#[tokio::test(start_paused = true)]
+async fn who_left_the_channel_isnt_among_the_last_games_either() {
+    let bot = run(&Fake::new());
+    let (ada, bo, here) = (person("Ada"), person("Bo"), ChannelId::new());
+    let duel = bot.start(Kind::Duel, &ada, here).await.unwrap();
+    bot.press(duel, &bo, Join).await;
+    tokio::time::sleep(SECOND).await;
+    bot.play(duel, &bo, &ada, WINS).await;
+    assert_eq!(bot.panel(here).await.rows.len(), 2);
+    bot.server.state().gone.insert(bo.id);
+    let page = bot.panel(here).await;
+    assert_eq!(page.rows, []);
+    assert!(!page.words.contains(&"Just played".to_owned()));
+}
+
+/// Someone tries the panel: they alone see the quiz they'd start, and there's none.
+#[tokio::test(start_paused = true)]
+async fn a_game_that_isnt_posted_wasnt_started() {
+    let bot = run(&Fake::new());
+    let (ada, here) = (person("Ada"), ChannelId::new());
+    for _ in 0..20 {
+        let quiz = bot.desk.start(Kind::Quiz, ada.clone(), here).await;
+        assert!(quiz.is_ok(), "her games are still hers to start");
+        drop(quiz);
+        assert!(!bot.server.state().kept.contains_key("asked"));
+        tokio::time::sleep(10 * SECOND).await;
+    }
+    // Not for ever, though: each was an answer to her.
+    let start = async || bot.desk.start(Kind::Quiz, ada.clone(), here).await.is_ok();
+    let mut started = 0;
+    while started < 50 && start().await {
+        started += 1;
+    }
+    assert!((8..=12).contains(&started), "{started}");
 }

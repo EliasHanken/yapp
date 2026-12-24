@@ -9,31 +9,47 @@ use yapp_bot::{Bot, BotToken, Client, Dispatched, Error, PanelPage, Row};
 
 /// A server that answers one request with `status` and `body`; the request comes back.
 async fn once(status: &str, body: Value) -> (Client, tokio::task::JoinHandle<String>) {
+    let (client, seen) = one_by_one(vec![(status, body)]).await;
+    (
+        client,
+        tokio::spawn(async move { seen.await.unwrap().remove(0) }),
+    )
+}
+
+/// A server that answers one request after another with these; the requests come back.
+async fn one_by_one(answers: Vec<(&str, Value)>) -> (Client, tokio::task::JoinHandle<Vec<String>>) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let server = format!("http://{}", listener.local_addr().unwrap());
-    let body = body.to_string();
-    let answer = format!(
-        "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nConnection: close\r\n\
-         Content-Length: {}\r\n\r\n{body}",
-        body.len()
-    );
-    let seen = tokio::spawn(async move {
-        let (mut tcp, _) = listener.accept().await.unwrap();
-        let mut buf = vec![0; 16384];
-        let mut n = 0;
-        while let Ok(Ok(read)) = tokio::time::timeout(
-            std::time::Duration::from_millis(200),
-            tcp.read(&mut buf[n..]),
+    let answers = answers.into_iter().map(|(status, body)| {
+        let body = body.to_string();
+        format!(
+            "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nConnection: close\r\n\
+             Content-Length: {}\r\n\r\n{body}",
+            body.len()
         )
-        .await
-        {
-            if read == 0 {
-                break;
+    });
+    let answers: Vec<String> = answers.collect();
+    let seen = tokio::spawn(async move {
+        let mut seen = Vec::new();
+        for answer in answers {
+            let (mut tcp, _) = listener.accept().await.unwrap();
+            let mut buf = vec![0; 16384];
+            let mut n = 0;
+            while let Ok(Ok(read)) = tokio::time::timeout(
+                std::time::Duration::from_millis(200),
+                tcp.read(&mut buf[n..]),
+            )
+            .await
+            {
+                if read == 0 {
+                    break;
+                }
+                n += read;
             }
-            n += read;
+            tcp.write_all(answer.as_bytes()).await.unwrap();
+            seen.push(String::from_utf8_lossy(&buf[..n]).into_owned());
         }
-        tcp.write_all(answer.as_bytes()).await.unwrap();
-        String::from_utf8_lossy(&buf[..n]).into_owned()
+        seen
     });
     let client = Client::new(&server, BotToken::new("yapp_b_panels-test").unwrap()).unwrap();
     (client, seen)
@@ -132,5 +148,27 @@ async fn a_press_says_its_row_and_may_take_someone_to_the_answer() {
     assert_eq!(
         (&body["body"], &body["take_there"]),
         (&json!("A quiz!"), &json!(true))
+    );
+}
+
+/// They lost the right to start things after they pressed: the server says so only now.
+#[tokio::test]
+async fn who_may_not_start_things_is_told_privately_and_nothing_else_happens() {
+    let refused = json!({ "error": { "code": "private_only", "message": "no" } });
+    let answers = vec![("403 Forbidden", refused), ("200 OK", json!({}))];
+    let (client, seen) = one_by_one(answers).await;
+    let bot = Bot::new(client).button("play", |i| async move {
+        assert!(!i.private_only());
+        i.reply_and_show("A quiz!").await?;
+        panic!("nothing was posted")
+    });
+    let done = bot.dispatch(press("play:quiz")).await;
+    assert_eq!(done.unwrap(), Dispatched::Handled, "and isn't tried again");
+    let requests = seen.await.unwrap();
+    let (_, body) = requests[1].split_once("\r\n\r\n").unwrap();
+    let body: Value = serde_json::from_str(body).unwrap();
+    assert_eq!(
+        (&body["body"], &body["ephemeral"]),
+        (&json!(yapp_bot::interaction::PRIVATE_ONLY), &json!(true))
     );
 }

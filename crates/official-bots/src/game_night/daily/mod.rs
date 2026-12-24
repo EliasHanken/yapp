@@ -30,7 +30,7 @@ use tokio::time::Instant;
 use yapp_bot::types::{ChannelId, MessageId, UserId};
 use yapp_bot::{Card, Message};
 
-use super::desk::read;
+use super::desk::{read, readers};
 use super::panel::News;
 use super::scores::counted;
 use super::seed::value;
@@ -49,8 +49,6 @@ const TRY_AGAIN: Duration = Duration::from_secs(60);
 const A_DAY: Duration = Duration::from_secs(24 * 60 * 60);
 /// Between two games that are tidied up, so people who paste get their turn.
 const BETWEEN: Duration = Duration::from_secs(2);
-/// How many people one question about who can read a channel may name.
-const ASK: usize = 100;
 /// How often a card is looked at for the panel, in case it was deleted.
 const LOOK_EVERY: Duration = Duration::from_secs(60 * 60);
 /// Games `/daily` lists, those played last.
@@ -213,7 +211,7 @@ impl<S: Server> Daily<S> {
             return Err(words::MANY_RESULTS.into());
         }
         // Asked first: once a result is kept, it's shown.
-        let there = self.readers(channel, book.people()).await;
+        let there = readers(&self.server, channel, &book.people()).await;
         let there = there.map_err(not_kept)?;
         if shelf != before {
             for old in shelf.left_since(&before) {
@@ -381,23 +379,10 @@ impl<S: Server> Daily<S> {
         people.sort_unstable();
         people.dedup();
         Ok(Books {
-            there: self.readers(channel, people).await?,
+            there: readers(&self.server, channel, &people).await?,
             more: entries.len().saturating_sub(LISTED),
             last,
         })
-    }
-
-    /// Which of `people` can still read `channel`, however many they are.
-    async fn readers(
-        &self,
-        channel: ChannelId,
-        people: Vec<UserId>,
-    ) -> Result<Vec<UserId>, Trouble> {
-        let mut there = Vec::new();
-        for some in people.chunks(ASK) {
-            there.extend(self.server.readers(channel, some).await?);
-        }
-        Ok(there)
     }
 
     /// Change a card, if there's room for it now, and say whether it's there. Games that are
@@ -494,7 +479,7 @@ impl<S: Server> Daily<S> {
                 let Some(card) = book.any_card(number) else {
                     return Ok(());
                 };
-                let there = self.readers(due.channel, book.people()).await?;
+                let there = readers(&self.server, due.channel, &book.people()).await?;
                 let new = book.message(number, &there);
                 self.change(due.channel, card, new).await?
             }

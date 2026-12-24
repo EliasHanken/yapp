@@ -40,8 +40,9 @@ It's Venus. Mercury is closer to the Sun, but the thick air of Venus keeps the h
 **`/scores`**: who's ahead in this channel this month, and who won last month.
 
 **Scores**, a [panel](2026-12-23-app-panels.md) that whoever manages a channel can add beside its chat: the same, kept up to
-date, with the games just played and the last puzzle of up to three daily games. "Play again" starts what was played last,
-or a quiz, in the chat, and takes you there. "The rules" tells only you. It keeps nothing the bot didn't keep before: a game
+date, with the games just played and the last puzzle of up to three daily games. "Another duel" or "Another quiz" starts
+what was played last, "Start a quiz" the first, in the chat, and takes you there. That needs the right to use commands
+there, as `/duel` does; someone without it is told so. "The rules" tells only you. It keeps nothing the bot didn't keep before: a game
 is "just played" while it's still open on its message, ten minutes. Its scope `widgets` is new in 1.2.0, so an admin
 says yes once. Until then the bot goes on as before.
 

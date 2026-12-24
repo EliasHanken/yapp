@@ -256,7 +256,11 @@ showing and removing go in the audit log with `record_in_channel` and `name_in_l
 there. Pages don't.
 
 **A press** takes today's road, `InteractRequest::WidgetButton`: `pressable()` looks in `app_panels` too, by row and
-button. The right to press is the right to see, plus `peace::ensure_may_act`. **In steps 1 and 2 there are no roles on
+button. The right to press is the right to see, plus `peace::ensure_may_act`. **What a press has the bot say in the channel needs
+the right to use commands there** (`ChannelUse::Commands`), or a button would be the way around it. The event says
+`private_only: true` when the one who pressed lacks it, so a bot can know before it begins something, and the right is
+asked again when the answer comes: one for the channel is then refused (`403` `private_only`), one for them alone isn't.
+**In steps 1 and 2 there are no roles on
 buttons, and the guide says so: a plain button is for harmless things.** Step 3 brings roles. If the button is gone from
 the newest page, the app says "That just changed" and fetches.
 

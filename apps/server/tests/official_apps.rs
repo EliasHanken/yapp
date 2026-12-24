@@ -978,7 +978,7 @@ async fn game_nights_scores_come_once_an_admin_says_yes(pool: PgPool) {
     ));
 
     let asks = |who: &str| format!("{who} starts a quiz");
-    // Trying it, "Play again" is only shown to her, and there's no game.
+    // Trying it, "Start a quiz" is only shown to her, and there's no game.
     let mut ws = c.gateway_with(&alice, &[PANELS]).await;
     c.interact(&alice, &again).await;
     let told = |f| match f {
@@ -1003,6 +1003,20 @@ async fn game_nights_scores_come_once_an_admin_says_yes(pool: PgPool) {
     })
     .await;
     assert_eq!(c.said(&asks("Bob")).await, Some(there));
+
+    // Where only some roles may use commands, the button is no way around that.
+    let carol = c.login("carol").await;
+    yapp_server::testing::add_member(&c.pool, c.s.ws_a, c.s.carol, "member").await;
+    let limited = "UPDATE channels SET limited = '{commands}'";
+    sqlx::query(limited).execute(&c.pool).await.unwrap();
+    let mut ws = c.gateway_with(&carol, &[PANELS]).await;
+    c.interact(&carol, &again).await;
+    let told = next_matching(&mut ws, "a private answer", |f| match f {
+        ServerFrame::EphemeralMessage(message) => Some(message.message.body),
+        _ => None,
+    });
+    assert_eq!(told.await, yapp_bot::interaction::PRIVATE_ONLY);
+    assert_eq!(c.said(&asks("Carol")).await, None);
     process.abort();
 }
 

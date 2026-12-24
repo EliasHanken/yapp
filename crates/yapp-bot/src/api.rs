@@ -6,8 +6,9 @@
 //! The token goes in one header of each request and nowhere else: not in a URL, not in
 //! an error, not in a log line.
 
-use std::sync::Arc;
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use reqwest::{Method, Response};
@@ -67,6 +68,8 @@ struct Inner {
     tls: Arc<rustls::ClientConfig>,
     /// The server has said it takes cards. Never the opposite: it may be upgraded.
     takes_cards: AtomicBool,
+    /// One for each key [`Client::update`] is changing.
+    changing: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
 }
 
 /// Which page of a channel's history.
@@ -110,6 +113,7 @@ impl Client {
                 token,
                 tls,
                 takes_cards: AtomicBool::new(false),
+                changing: Mutex::default(),
             }),
         })
     }
@@ -125,6 +129,8 @@ impl Client {
                 tls: Arc::clone(&self.inner.tls),
                 // The same server, so it takes what it took.
                 takes_cards: AtomicBool::new(self.inner.takes_cards.load(Ordering::Relaxed)),
+                // Another bot, with storage of its own.
+                changing: Mutex::default(),
             }),
         }
     }
@@ -338,6 +344,41 @@ impl Client {
         };
         let url = self.storage_url(key)?;
         self.send(Method::PUT, url, Some(&req)).await.map(drop)
+    }
+
+    /// Change what's kept under `key`: `change` gets it as it is (`T::default()` if there's
+    /// nothing yet), and what it leaves is kept. Answers what `change` returns.
+    ///
+    /// Two at once, from handlers of two people who pressed in the same moment, go one after
+    /// the other, so neither is lost, as it could be with [`Self::stored`] and
+    /// [`Self::store`]. That holds for this client and its clones, in one running program:
+    /// if you run the bot twice, or write with [`Self::store`] meanwhile, the last one wins.
+    ///
+    /// ```no_run
+    /// # async fn run(client: yapp_bot::Client) -> yapp_bot::Result<()> {
+    /// let wins = client.update("wins", |wins: &mut u32| { *wins += 1; *wins }).await?;
+    /// # Ok(())
+    /// # }
+    /// ```
+    pub async fn update<T, R>(&self, key: &str, change: impl FnOnce(&mut T) -> R) -> Result<R>
+    where
+        T: Serialize + DeserializeOwned + Default,
+    {
+        let turn = self.turn(key);
+        let _turn = turn.lock().await;
+        let mut value: T = self.stored(key).await?.unwrap_or_default();
+        let answer = change(&mut value);
+        self.store(key, &value).await?;
+        Ok(answer)
+    }
+
+    /// What whoever changes `key` holds meanwhile.
+    fn turn(&self, key: &str) -> Arc<tokio::sync::Mutex<()>> {
+        let changing = self.inner.changing.lock();
+        let mut changing = changing.unwrap_or_else(PoisonError::into_inner);
+        // Those nobody holds or waits for.
+        changing.retain(|_, turn| Arc::strong_count(turn) > 1);
+        Arc::clone(changing.entry(key.to_owned()).or_default())
     }
 
     /// Keep nothing under `key` any more (fine if nothing was there).

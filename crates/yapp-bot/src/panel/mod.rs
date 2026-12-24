@@ -29,14 +29,14 @@
 //!     .button("bring", move |i| {
 //!         let list = list.clone();
 //!         async move {
-//!             let key = i.channel_id().to_string();
-//!             let mut brings: Brings = i.client().stored(&key).await?.unwrap_or_default();
-//!             if let Some(thing) = i.row() {
-//!                 brings.insert(thing.to_owned(), i.user().id);
-//!             }
-//!             i.client().store(&key, &brings).await?;
+//!             let (key, who) = (i.channel_id().to_string(), i.user().id);
+//!             let thing = i.row().unwrap_or_default().to_owned();
+//!             // Whoever pressed first has it, also when two press at once.
+//!             let has = |brings: &mut Brings| *brings.entry(thing).or_insert(who);
+//!             let first = i.client().update(&key, has).await?;
 //!             list.changed(i.channel_id());
-//!             i.reply_private("Thanks!").await
+//!             let quicker = "Somebody was quicker. Thank you all the same!";
+//!             i.reply_private(if first == who { "Thanks!" } else { quicker }).await
 //!         }
 //!     })
 //!     .run()
@@ -65,9 +65,15 @@
 //! you like ([`Panel::every`]), and in good time before its [`PanelPage::fresh_for`] is
 //! over.
 //!
+//! **With many channels** a page's [`PanelPage::fresh_for`] costs: every channel's page is sent
+//! again each time half of it is over, and the bot sends 50 pages a minute in all. So give it
+//! at least a minute for every 25 channels: 20 minutes for 500. New pages go out at 18 a
+//! minute; whoever waited longest is next.
+//!
 //! **Presses** come to [`crate::Bot::button`], like any other. [`crate::Interaction::row`]
 //! says which row it was, and [`crate::Interaction::reply_and_show`] answers in the chat
-//! and takes the person there.
+//! and takes the person there. Where only some roles may use commands, a press by anybody
+//! else can't have you post: [`crate::Interaction::private_only`].
 
 mod check;
 pub(crate) mod keeper;

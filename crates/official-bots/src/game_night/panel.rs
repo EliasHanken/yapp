@@ -68,13 +68,22 @@ pub async fn page<S: Server>(
     daily: &Daily<S>,
     channel: ChannelId,
 ) -> Result<PanelPage, Trouble> {
-    let (scores, there) = desk.standing(channel).await?;
+    let mut played = desk.just_played(channel);
+    let won = played.iter().flat_map(|(.., outcome)| winners(outcome));
+    let won: Vec<UserId> = won.map(|p| p.who).collect();
+    let (scores, there) = desk.standing(channel, won).await?;
+    // Who can't read the channel any more isn't named, here either.
+    played.retain_mut(|(.., outcome)| {
+        let nobody_won = winners(outcome).next().is_none();
+        outcome.points.retain(|p| there.contains(&p.who));
+        nobody_won || winners(outcome).next().is_some()
+    });
     let shown = Shown {
         month: scores.month().name(),
         places: scores.places(&there),
         last_month: scores.month().before().name(),
         champions: scores.champions(&there),
-        played: desk.just_played(channel),
+        played,
         again: desk.last_kind(channel),
         daily: daily.latest(channel).await?,
     };
@@ -89,8 +98,8 @@ struct Shown {
     champions: Vec<UserId>,
     /// The last first.
     played: Vec<(MessageId, Kind, Outcome)>,
-    /// What "Play again" starts.
-    again: Kind,
+    /// What was played last, for the button to play it again.
+    again: Option<Kind>,
     daily: Vec<Latest>,
 }
 
@@ -98,12 +107,13 @@ impl Shown {
     fn page(self) -> PanelPage {
         let page = PanelPage::new().heading(&self.month);
         let page = self.standings(page);
+        let (kind, start) = match self.again {
+            Some(kind) => (kind, format!("Another {}", kind.word())),
+            None => (Kind::Quiz, "Start a quiz".to_owned()),
+        };
         let page = page
             .people(format!("Won {}", self.last_month), self.champions)
-            .primary(
-                format!("{}:{}", words::PLAY, self.again.word()),
-                "Play again",
-            )
+            .primary(format!("{}:{}", words::PLAY, kind.word()), start)
             .button(words::RULES, "The rules");
         let page = match self.played.is_empty() {
             true => page,
@@ -139,10 +149,14 @@ impl Shown {
     }
 }
 
+fn winners(outcome: &Outcome) -> impl Iterator<Item = &Points> {
+    outcome.points.iter().filter(|p| p.won)
+}
+
 /// How the game on message `on` ended.
 fn result(on: MessageId, kind: Kind, outcome: &Outcome) -> Row {
     let row = Row::new(format!("{on}-{}", outcome.round));
-    let won: Vec<&Points> = outcome.points.iter().filter(|p| p.won).collect();
+    let won: Vec<&Points> = winners(outcome).collect();
     let word = kind.word();
     match won.split_first() {
         Some((first, others)) => {
@@ -211,7 +225,7 @@ mod tests {
                     (MessageId::new(), Kind::Quiz, Outcome { round, points })
                 })
                 .collect(),
-            again: Kind::Duel,
+            again: Some(Kind::Duel),
             daily: (0..3)
                 .map(|_| Latest {
                     title: "x".repeat(200),

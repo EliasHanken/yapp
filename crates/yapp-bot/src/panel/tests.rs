@@ -12,7 +12,7 @@ use yapp_domain::ChannelId;
 use yapp_protocol::http::ErrorCode;
 use yapp_protocol::panels::{BotPanelDto, PanelState, SetPanelResponse};
 
-use super::keeper::{Keeper, Server};
+use super::keeper::{Keeper, May, Server};
 use super::{Bell, Panel, PanelPage};
 use crate::api::Client;
 use crate::error::{Error, Result};
@@ -69,7 +69,8 @@ impl Fake {
         state.there.insert(channel, (rev, None));
     }
 
-    fn take(&self, channel: ChannelId, page: Option<PanelPage>) -> Result<u64> {
+    /// Its new `rev`, and whether it's another page.
+    fn take(&self, channel: ChannelId, page: Option<PanelPage>) -> Result<(u64, bool)> {
         let now = Instant::now();
         let mut state = self.state();
         if let Some(e) = state.fails.pop_front() {
@@ -92,7 +93,11 @@ impl Fake {
         }
         state.there.insert(channel, (rev, page.clone()));
         state.came.push((now, channel, page));
-        Ok(rev)
+        let minute = state.came.iter().rev();
+        if minute.take_while(|(at, ..)| now - *at < MINUTE).count() > 60 {
+            state.too_fast += 1;
+        }
+        Ok((rev, changed))
     }
 
     fn shows(&self, channel: ChannelId) -> Option<PanelPage> {
@@ -105,8 +110,11 @@ impl Fake {
 }
 
 impl Server for Fake {
-    async fn takes_panels(&self) -> Result<bool> {
-        Ok(self.state().may)
+    async fn takes_panels(&self) -> Result<May> {
+        Ok(match self.state().may {
+            true => May::Yes,
+            false => May::NoScope,
+        })
     }
 
     async fn panels(&self) -> Result<Vec<BotPanelDto>> {
@@ -127,15 +135,16 @@ impl Server for Fake {
         if !problems.is_empty() {
             return Err(Error::Page(problems));
         }
-        self.take(channel, Some(page)).map(|rev| SetPanelResponse {
+        let (rev, changed) = self.take(channel, Some(page))?;
+        Ok(SetPanelResponse {
             rev,
-            changed: true,
+            changed,
             mended: Vec::new(),
         })
     }
 
     async fn clear(&self, channel: ChannelId, _: &str) -> Result<u64> {
-        self.take(channel, None)
+        self.take(channel, None).map(|(rev, _)| rev)
     }
 }
 
@@ -315,7 +324,7 @@ async fn what_goes_wrong_is_tried_again() {
     let _kept = keep(&server, says("one"));
     sleep(65 * SECOND).await;
     assert_eq!(server.shows(here), None, "it waits as long as it's told");
-    sleep(MINUTE).await;
+    sleep(2 * MINUTE).await;
     assert_eq!(server.shows(here), Some(says("one")));
 }
 
@@ -362,4 +371,119 @@ async fn a_panel_can_be_drawn_every_so_often() {
     task.abort();
     assert_eq!(drawn.load(Ordering::Relaxed), 10);
     assert_eq!(server.came(), 5, "only what's new");
+}
+
+/// Whoever waited longest is next, and nothing is drawn that couldn't be sent.
+#[tokio::test(start_paused = true)]
+async fn a_busy_channel_leaves_the_others_their_turn() {
+    let mut channels: Vec<ChannelId> = (0..30).map(|_| ChannelId::new()).collect();
+    channels.sort_unstable();
+    let busy = channels[0];
+    let server = Fake::new(&channels);
+    let drawn = Arc::new(AtomicU32::new(0));
+    let count = Arc::clone(&drawn);
+    let start = Instant::now();
+    let panel = Panel::new("scores", move |_, channel| {
+        count.fetch_add(1, Ordering::Relaxed);
+        let second = start.elapsed().as_secs();
+        // Always another page in one, and in the others once a minute.
+        let page = if channel == busy { second } else { second / 60 };
+        async move { Ok(says(&page.to_string())) }
+    });
+    let panel = panel.every(3 * SECOND);
+    let (_bell, task) = run(&server, &panel);
+    sleep(10 * MINUTE).await;
+    task.abort();
+    let state = server.state();
+    assert_eq!(state.too_fast, 0);
+    let last = |of: ChannelId| {
+        state
+            .came
+            .iter()
+            .rev()
+            .find(|(_, c, _)| *c == of)
+            .unwrap()
+            .0
+    };
+    let oldest = channels.iter().map(|c| last(*c)).min().unwrap();
+    let waited = Instant::now() - oldest;
+    assert!(waited < 4 * MINUTE, "one waits for {waited:?}");
+    let drawn = usize::try_from(drawn.load(Ordering::Relaxed)).unwrap();
+    assert!(
+        drawn < 60 * 30 + state.came.len(),
+        "{drawn} drawn for {}",
+        state.came.len()
+    );
+}
+
+/// What the server has from before the bot started again isn't new to it.
+#[tokio::test(start_paused = true)]
+async fn after_a_restart_many_channels_are_soon_looked_through() {
+    let channels: Vec<ChannelId> = (0..200).map(|_| ChannelId::new()).collect();
+    let server = Fake::new(&channels);
+    for (rev, page) in server.state().there.values_mut() {
+        (*rev, *page) = (7, Some(says("one")));
+    }
+    let _kept = keep(&server, says("one"));
+    sleep(5 * MINUTE).await;
+    assert_eq!(server.came(), 200);
+    assert_eq!(server.state().too_fast, 0);
+}
+
+#[tokio::test(start_paused = true)]
+async fn one_that_hangs_holds_up_nobody_and_is_tried_less_and_less() {
+    let mut channels = [ChannelId::new(), ChannelId::new()];
+    channels.sort_unstable();
+    let [hangs, _] = channels;
+    let server = Fake::new(&channels);
+    let tries = Arc::new(AtomicU32::new(0));
+    let (tried, second) = (Arc::clone(&tries), Instant::now());
+    let panel = Panel::new("scores", move |_, channel| {
+        let tries = Arc::clone(&tried);
+        async move {
+            if channel == hangs {
+                tries.fetch_add(1, Ordering::Relaxed);
+                std::future::pending::<()>().await;
+            }
+            Ok(says(&second.elapsed().as_secs().to_string()))
+        }
+    });
+    let (_bell, task) = run(&server, &panel);
+    for _ in 0..60 {
+        panel.changed_everywhere();
+        sleep(MINUTE).await;
+    }
+    task.abort();
+    let came = &server.state().came;
+    let first = came[0].0 - second;
+    assert!(first < SECOND, "{first:?}");
+    let gaps = came.windows(2).map(|two| two[1].0 - two[0].0);
+    assert!(gaps.max().unwrap() < MINUTE + 5 * SECOND);
+    let tries = tries.load(Ordering::Relaxed);
+    assert!((8..=13).contains(&tries), "{tries}");
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_panel_taken_away_and_added_again_is_back_in_a_minute() {
+    let here = ChannelId::new();
+    let server = Fake::new(&[here]);
+    let kept = keep(&server, says("one"));
+    sleep(5 * SECOND).await;
+    // Both events are lost.
+    let (rev, _) = server.state().there.remove(&here).unwrap();
+    kept.set(Some(says("two")));
+    sleep(5 * SECOND).await;
+    server.state().there.insert(here, (rev + 1, None));
+    sleep(65 * SECOND).await;
+    assert_eq!(server.shows(here), Some(says("two")));
+}
+
+/// With a clock that goes on by itself, unlike in the others here.
+#[tokio::test]
+async fn in_real_time_a_page_is_there_at_once() {
+    let channels: Vec<ChannelId> = (0..10).map(|_| ChannelId::new()).collect();
+    let server = Fake::new(&channels);
+    let _kept = keep(&server, says("one"));
+    sleep(SECOND).await;
+    assert_eq!(server.came(), 10);
 }

@@ -32,6 +32,7 @@ use std::borrow::Cow;
 use std::sync::Arc;
 
 use tokio::task::JoinHandle;
+use yapp_bot::interaction::PRIVATE_ONLY;
 use yapp_bot::{Bot, Client, Interaction, Result};
 
 use crate::OfficialBot;
@@ -97,15 +98,19 @@ fn bot(client: Client) -> Bot {
 /// `/duel` or `/quiz`, or a press on the panel.
 async fn start(open: Arc<Open>, i: Interaction, kind: Kind) -> Result<()> {
     let desk = &open.desk;
+    if i.private_only() {
+        let told = desk.tell(i.user().id, PRIVATE_ONLY);
+        return answer(i, told).await;
+    }
     match desk.start(kind, i.user().into(), i.channel_id()).await {
         Ok(start) => {
             let message = start.message.clone();
-            // If the panel is only being tried, nothing is posted, and there's no game.
+            // Nothing may be posted (the panel is only being tried, say): there's no game then.
             let posted = match i.widget_id() {
                 Some(_) => i.reply_and_show(message).await?,
                 None => i.reply(message).await?,
             };
-            start.posted(posted.id);
+            start.posted(posted.id).await;
             Ok(())
         }
         Err(why) => {
@@ -115,7 +120,7 @@ async fn start(open: Arc<Open>, i: Interaction, kind: Kind) -> Result<()> {
     }
 }
 
-/// "Play again" on the panel.
+/// "Another duel" or "Start a quiz" on the panel.
 async fn play_again(open: Arc<Open>, i: Interaction) -> Result<()> {
     match Kind::called(i.custom_data()) {
         Some(kind) => start(open, i, kind).await,

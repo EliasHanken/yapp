@@ -91,6 +91,15 @@ impl Game {
         Game::with(pool, quick()).await
     }
 
+    /// Its bot may post, too.
+    async fn posting(pool: PgPool) -> Game {
+        let c = Ctx::with_config(pool, quick()).await;
+        let (alice, bob) = (c.login("alice").await, c.login("bob").await);
+        let scopes = ["widgets", "messages:write"];
+        let app = c.bot_app(&alice, "com.example.game", &scopes, TWO).await;
+        Game { c, alice, bob, app }
+    }
+
     async fn with(pool: PgPool, config: Config) -> Game {
         let c = Ctx::with_config(pool, config).await;
         let (alice, bob) = (c.login("alice").await, c.login("bob").await);
@@ -885,6 +894,7 @@ async fn a_press_reaches_the_bot_with_its_row(pool: PgPool) {
         widget_id: "scores".into(),
         custom_id: custom_id.into(),
         row: row.map(str::to_owned),
+        private_only: false,
     };
     for (custom_id, row) in [("cheer", Some("ada")), ("again", None)] {
         let r = g.press(&g.bob, custom_id, row).await;
@@ -923,11 +933,7 @@ async fn who_may_not_act_may_not_press(pool: PgPool) {
 
 #[sqlx::test(migrations = "./migrations")]
 async fn an_answer_may_take_the_one_who_pressed_to_its_message(pool: PgPool) {
-    let c = Ctx::with_config(pool, quick()).await;
-    let (alice, bob) = (c.login("alice").await, c.login("bob").await);
-    let scopes = ["widgets", "messages:write"];
-    let app = c.bot_app(&alice, "com.example.game", &scopes, TWO).await;
-    let g = Game { c, alice, bob, app };
+    let g = Game::posting(pool).await;
     g.added("shown").await;
     g.sent(&page()).await;
     let mut bobs = g.c.gateway(&g.bob).await;
@@ -957,18 +963,75 @@ async fn an_answer_may_take_the_one_who_pressed_to_its_message(pool: PgPool) {
     assert_eq!(last.body, "Who's in?");
     assert_eq!(taken, Some(last.id));
 
-    // Kept out since the press, Bob isn't told of a message he can't read.
+    // Kept out since the press, Bob starts nothing there any more.
     let press = g.press(&g.bob, "again", None).await;
     g.keep_out(g.c.s.bob).await;
     let r = g
         .answer(press, json!({ "body": "Where's Bob?", "take_there": true }))
         .await;
-    assert_eq!(r.status(), StatusCode::OK);
-    let taken = next_matching(&mut bobs, "an answer", |f| match f {
-        ServerFrame::InteractionAnswered { take_there, .. } => Some(take_there),
+    assert_eq!(r.status(), StatusCode::FORBIDDEN);
+    assert_eq!(error_code(r).await, "private_only");
+}
+
+/// Whoever may look at a channel but not use commands there gets nothing said in it by a
+/// press either: the bot hears so with the press, and is refused if that changed since.
+#[sqlx::test(migrations = "./migrations")]
+async fn a_press_says_no_more_in_the_channel_than_a_command_would(pool: PgPool) {
+    let g = Game::posting(pool).await;
+    g.added("shown").await;
+    g.sent(&page()).await;
+    let mut bot = gateway(&g.c, &g.app.token).await;
+    let mut heard = async || loop {
+        let e = event(&mut bot).await;
+        ack(&mut bot, e.delivery_id).await;
+        if let Event::Interaction(data) = e.event
+            && let InteractionAction::WidgetButton { private_only, .. } = data.action
+        {
+            return private_only;
+        }
+    };
+    let messages = async || {
+        let path = format!("/v1/channels/{}/messages", g.c.s.a_general);
+        let all: Value = g.c.get(&g.alice, &path).await.json().await.unwrap();
+        all["messages"].as_array().unwrap().len()
+    };
+    let quiz = json!({ "body": "A quiz!" });
+    let only_some = "UPDATE channels SET limited = '{commands}'";
+    let everyone = "UPDATE channels SET limited = '{}'";
+    let sql = async |sql: &'static str| {
+        sqlx::query(sql).execute(&g.c.pool).await.unwrap();
+    };
+
+    // Not any more when the answer comes.
+    let press = g.press(&g.bob, "again", None).await;
+    assert!(!heard().await);
+    sql(only_some).await;
+    let r = g.answer(press, quiz.clone()).await;
+    assert_eq!(r.status(), StatusCode::FORBIDDEN);
+    assert_eq!(error_code(r).await, "private_only");
+    assert_eq!(messages().await, 0);
+
+    // The bot knows it from the press, and can say it to Bob alone.
+    let press = g.press(&g.bob, "again", None).await;
+    assert!(heard().await);
+    let mut bobs = g.c.gateway(&g.bob).await;
+    let r = g.answer(press, json!({ "body": "Not here", "ephemeral": true }));
+    assert_eq!(r.await.status(), StatusCode::OK);
+    let told = next_matching(&mut bobs, "a private answer", |f| match f {
+        ServerFrame::EphemeralMessage(m) => Some(m.message.body),
         _ => None,
     });
-    assert_eq!(taken.await, None);
+    assert_eq!(told.await, "Not here");
+
+    // An owner may all the same, and Bob once everyone may.
+    let press = g.press(&g.alice, "again", None).await;
+    assert!(!heard().await);
+    assert_eq!(g.answer(press, quiz.clone()).await.status(), StatusCode::OK);
+    let press = g.press(&g.bob, "again", None).await;
+    assert!(heard().await);
+    sql(everyone).await;
+    assert_eq!(g.answer(press, quiz).await.status(), StatusCode::OK);
+    assert_eq!(messages().await, 2);
 }
 
 /// While it's tried, nobody else hears of the panel: what its bot says to everyone comes to
@@ -1072,13 +1135,14 @@ async fn a_queued_event_waits_for_no_bot_that_left(pool: PgPool) {
     g.keep_the_bot_out().await;
     let _bot = gateway(&g.c, &g.app.token).await;
     assert!(support::comes_true(async || queued().await == 0).await);
-    let dropped: i64 = sqlx::query_scalar(
-        "SELECT count(*) FROM app_log WHERE what = 'panel.added' AND outcome = 'dropped'",
-    )
-    .fetch_one(&g.c.pool)
-    .await
-    .unwrap();
-    assert_eq!(dropped, 1);
+    // The log hears of it after that.
+    let dropped = async || {
+        let dropped =
+            "SELECT count(*) FROM app_log WHERE what = 'panel.added' AND outcome = 'dropped'";
+        let dropped = sqlx::query_scalar::<_, i64>(dropped);
+        dropped.fetch_one(&g.c.pool).await.unwrap()
+    };
+    assert!(support::comes_true(async || dropped().await == 1).await);
 }
 
 #[sqlx::test(migrations = "./migrations")]
