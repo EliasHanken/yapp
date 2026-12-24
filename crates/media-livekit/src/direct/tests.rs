@@ -227,7 +227,8 @@ impl Call {
 
     /// Bob asks to hear her directly, and does. She pauses now and then, as people do: with no
     /// pause at all the change needs 3 s in which the beats never stop, which a busy machine
-    /// may not have in a while.
+    /// may not have in a while. Not before measuring a silence: the pause may still be on its
+    /// way through the media server.
     async fn goes_direct(&self) {
         self.bob.listen(TRY, true);
         let pauses = async {
@@ -368,7 +369,8 @@ async fn going_direct_and_back_is_never_silent_and_overlaps_for_20_ms_at_most() 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_path_cut_in_mid_sentence_gives_way_to_the_relay_and_comes_back() {
     let mut call = Call::connected().await;
-    call.goes_direct().await;
+    call.bob.listen(TRY, true);
+    call.plays(Way::Direct).await;
     call.silent_and_double();
     let cut = Instant::now();
     call.wire.cut(true);
@@ -390,7 +392,8 @@ async fn a_path_cut_in_mid_sentence_gives_way_to_the_relay_and_comes_back() {
 #[tokio::test(flavor = "multi_thread")]
 async fn one_side_ending_it_leaves_the_other_no_gap() {
     let mut call = Call::connected().await;
-    call.goes_direct().await;
+    call.bob.listen(TRY, true);
+    call.plays(Way::Direct).await;
     call.silent_and_double();
     call.ada.close();
     over(&mut call.bob_news).await;
