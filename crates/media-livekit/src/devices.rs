@@ -36,7 +36,7 @@ use livekit::prelude::{AudioError, PlatformAudio};
 use tokio::task::JoinHandle;
 use yapp_client_core::call::{
     AudioDevice, AudioDeviceId, AudioDeviceLists, CallError, CallEvent, CallEvents, ChosenDevice,
-    DeviceKind, find_device,
+    DeviceConnection, DeviceKind, find_device,
 };
 
 /// Whether a particular microphone, and speakers, were selected in this run of the app.
@@ -68,12 +68,27 @@ pub(crate) fn list() -> Result<AudioDeviceLists, CallError> {
 pub(crate) fn list_with(platform: &PlatformAudio) -> AudioDeviceLists {
     let ours = |kind| {
         let listed = sdk_list(platform, kind);
-        tidy(&listed).into_iter().map(|(_, d)| d).collect()
+        let devices = tidy(&listed).into_iter().map(|(_, device)| AudioDevice {
+            connection: connection(&device.id),
+            ..device
+        });
+        devices.collect()
     };
     AudioDeviceLists {
         inputs: ours(DeviceKind::Input),
         outputs: ours(DeviceKind::Output),
     }
+}
+
+/// How `device` is connected. Not in the SDK's list; on macOS its id there is CoreAudio's
+/// number for it, and CoreAudio says. The other systems aren't asked yet.
+fn connection(device: &AudioDeviceId) -> DeviceConnection {
+    #[cfg(target_os = "macos")]
+    if let Ok(number) = device.as_str().parse() {
+        return crate::core_audio::connection(number);
+    }
+    let _ = device;
+    DeviceConnection::Other
 }
 
 /// The SDK's list of `kind`, as `(id, name)`.
@@ -236,6 +251,7 @@ fn tidy(listed: &[(String, String)]) -> Vec<(usize, AudioDevice)> {
                 is_default: default == Some(name.as_str()),
                 id: AudioDeviceId::new(id.clone()),
                 name: name.clone(),
+                connection: DeviceConnection::Other,
             };
             (i, device)
         })
