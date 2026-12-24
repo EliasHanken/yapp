@@ -8,9 +8,9 @@
 //!
 //! Audio comes from one of two places:
 //! - [`LiveKitEngine::devices`]: the microphone and speakers, through libwebrtc's own
-//!   device module (`PlatformAudio`). Echo cancellation and automatic gain run on what
-//!   it captures, and noise suppression as the call's preset says. This is what the
-//!   desktop app uses.
+//!   device module (`PlatformAudio`). Echo cancellation runs on what it captures, then
+//!   noise suppression as the call's preset says and a steady volume (`noise`). This is
+//!   what the desktop app uses.
 //! - [`LiveKitEngine::headless`]: no devices, for bots and tests. What it says and hears
 //!   are functions ([`Headless`]); nothing here touches a microphone, so no OS permission
 //!   prompt appears.
@@ -117,6 +117,9 @@ use crate::even::EvenVoices;
 #[derive(Clone)]
 pub struct LiveKitEngine {
     audio: Audio,
+    /// How far a call without devices turns the voice up ([`noise::IN_A_CALL`]). `None`: it
+    /// sends what it says as it is.
+    headless_volume: Option<f32>,
     /// What shares capture.
     screens: Arc<dyn ScreenSource>,
     /// What the camera opens, if this engine has one.
@@ -138,13 +141,14 @@ enum Audio {
 }
 
 impl LiveKitEngine {
-    /// Calls with the microphone and speakers, with echo cancellation, automatic gain and
-    /// the call's noise suppression.
+    /// Calls with the microphone and speakers, with echo cancellation, a steady volume
+    /// and the call's noise suppression.
     /// Shares capture with this platform's capturer ([`capture::platform`]), and the
     /// camera opens this platform's cameras ([`capture::cameras`]), if it has them.
     pub fn devices() -> Self {
         LiveKitEngine {
             audio: Audio::Devices,
+            headless_volume: None,
             screens: capture::platform(),
             cameras: capture::cameras().map(Cameras::new),
             voices: Arc::default(),
@@ -159,6 +163,7 @@ impl LiveKitEngine {
     pub fn headless(audio: Headless) -> Self {
         LiveKitEngine {
             audio: Audio::Headless(audio),
+            headless_volume: None,
             screens: Arc::new(TestPattern::default()),
             cameras: Some(Cameras::new(Arc::new(TestCamera::default()))),
             voices: Arc::default(),
@@ -172,6 +177,14 @@ impl LiveKitEngine {
     /// without hardware).
     pub fn with_cameras(mut self, cameras: Arc<dyn CameraSource>) -> Self {
         self.cameras = Some(Cameras::new(cameras));
+        self
+    }
+
+    /// Without devices, what is said goes out as a microphone's would: turned up, or held
+    /// back by the line you set, which the call then says. For trying the app.
+    #[cfg(any(debug_assertions, feature = "testing"))]
+    pub fn saying_as_a_microphone(mut self) -> Self {
+        self.headless_volume = Some(noise::IN_A_CALL);
         self
     }
 

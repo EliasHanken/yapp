@@ -79,6 +79,7 @@ impl SettingsPanel {
                             .child(detail),
                     ),
             )
+            .when(enabled, |d| d.takes_found_keys())
             .findable(label)
             .into_any_element()
     }

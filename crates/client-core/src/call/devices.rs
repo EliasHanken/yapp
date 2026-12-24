@@ -167,13 +167,16 @@ pub struct DulledHeadset<'a> {
 }
 
 impl AudioDevices {
+    /// The microphone in use, if we can tell: not where the engine can't say which the
+    /// system's default is.
+    pub(super) fn microphone(&self) -> Option<&AudioDevice> {
+        in_use(&self.inputs, &self.input)
+    }
+
     /// The Bluetooth headset you both hear through and talk into, if you do. While its
     /// microphone is open it plays in mono, and duller: Bluetooth hasn't room for more.
     pub fn dulled_headset(&self) -> Option<DulledHeadset<'_>> {
-        let [microphone, headset] = [
-            in_use(&self.inputs, &self.input)?,
-            in_use(&self.outputs, &self.output)?,
-        ];
+        let [microphone, headset] = [self.microphone()?, in_use(&self.outputs, &self.output)?];
         let bluetooth = |d: &AudioDevice| d.connection == DeviceConnection::Bluetooth;
         // The system lists the two halves of a headset apart, under one name.
         let is_one = microphone.name == headset.name;

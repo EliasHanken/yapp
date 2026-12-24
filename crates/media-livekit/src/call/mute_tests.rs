@@ -161,6 +161,7 @@ impl Spoken {
             send,
             deafened: false,
             noise_suppression: NoiseSuppression::Off,
+            silent_below: None,
             even_voices: false,
         });
     }

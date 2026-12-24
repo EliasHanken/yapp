@@ -56,7 +56,8 @@ pub fn source_from_env() -> Result<Source, String> {
 }
 
 /// Calls through this machine's devices and screens. A dev build reads two variables with
-/// `var`, so the app can be walked without either: `YAPP_TEST_CAMERA` for the test camera
+/// `var` (and some that say no device may be touched, `real_devices.rs`), so the app can be
+/// walked without either: `YAPP_TEST_CAMERA` for the test camera
 /// (`dev_camera.rs`), and `YAPP_TEST_SCREEN` for drawn screens to share (`dev_screen.rs`).
 /// Those have a sound. With `YAPP_SHARE_SOUND` that of this machine's own can go along too.
 /// With `YAPP_SOUNDS=off` no share is played, whoever sends it: its sound is only measured.
@@ -67,7 +68,7 @@ fn call_engine(var: impl Fn(&str) -> Option<String>) -> Result<LiveKitEngine, St
         let screen = crate::dev_screen::mode(var(crate::dev_screen::VAR).as_deref())?;
         let engine = match test_camera_engine(&var)? {
             Some(engine) => engine,
-            None if quiet && screen.is_some() => silent_engine(),
+            None if !crate::real_devices::allowed_by(&var) => engine_without_devices(&var),
             None => real_engine(&var),
         };
         let engine = match screen {
@@ -113,18 +114,24 @@ fn test_camera_engine(
         return Ok(None);
     };
     let camera = crate::dev_camera::DevCamera::new(mode);
-    Ok(Some(silent_engine().with_cameras(Arc::new(camera))))
+    Ok(Some(
+        engine_without_devices(var).with_cameras(Arc::new(camera)),
+    ))
 }
 
-/// Calls that open no device at all: silence is said, nothing is played, and shares send a
-/// test pattern.
+/// Calls that open no device at all: nothing is played, and shares send a test pattern.
+/// The made-up microphone is heard if it's asked for by name, else silence is said: people
+/// in the call may be real.
 #[cfg(debug_assertions)]
-fn silent_engine() -> LiveKitEngine {
+fn engine_without_devices(var: impl Fn(&str) -> Option<String>) -> LiveKitEngine {
+    use crate::mic_test::pretend::{self, Pretend};
+    let microphone = var(pretend::VAR).and_then(|value| Pretend::named(&value));
     LiveKitEngine::headless(yapp_media_livekit::Headless {
-        say: Arc::new(|_, frame: &mut [i16]| frame.fill(0)),
+        say: microphone.unwrap_or(Pretend::Silent).says(),
         hear: None,
         pace: Default::default(),
     })
+    .saying_as_a_microphone()
 }
 
 /// Where this device keeps the app's data: `YAPP_DATA_DIR`, else the platform's.
@@ -222,6 +229,8 @@ mod tests {
             assert!(both.contains("headless"), "{both}");
             assert!(quiet.contains("TestScreens"), "{quiet}");
             assert!(quiet.contains("headless"), "nothing is played: {quiet}");
+            assert!(made(&["YAPP_TEST_CAMERA"]).contains("headless"));
+            assert!(made(&["YAPP_TEST_MICROPHONE"]).contains("headless"));
             assert!(no_sounds.contains("devices"), "voices are: {no_sounds}");
             assert!(no_sounds.contains("share_ear: true"), "{no_sounds}");
             let has_sound = with_sound.contains("sound: true");

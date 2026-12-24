@@ -1118,6 +1118,7 @@ impl Shell {
             Some(
                 ClientEvent::AudioDevicesChanged
                 | ClientEvent::NoiseSuppressionChanged
+                | ClientEvent::InputSensitivityChanged
                 | ClientEvent::EvenVoicesChanged,
             ) => self.redraw_modal(cx),
             Some(ClientEvent::TypingChanged { channel_id }) => self.typing_changed(channel_id, cx),

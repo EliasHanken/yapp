@@ -12,9 +12,10 @@ use super::camera_ask::is_wanted;
 use super::{
     CallCommand, CallEngine, CallState, CameraAsk, CameraError, CameraSetup, CameraStop,
     ChosenCamera, MicrophoneState, PreviewOf, ScreenShare, ShareFrame, ShareStarted, ShareStop,
-    ShareTarget, YourCamera, microphone,
+    ShareTarget, YourCamera, line_hint, microphone,
 };
 use crate::client::{ClientEvent, ClientHandle};
+use crate::input_sensitivity::Chosen;
 
 impl ClientHandle {
     /// This app's engine is `engine`, and the server carries cameras. Calls still go
@@ -60,6 +61,16 @@ impl ClientHandle {
     /// Your microphone in the call you're in is `state` now.
     pub fn pretend_microphone(&self, state: MicrophoneState) {
         microphone::set(&self.shared, state);
+    }
+
+    /// You had a line of your own on the scale of before 0.0.6.
+    pub fn pretend_line_of_before(&self) {
+        self.shared.calls.set_sensitivity(Chosen::from_before("{}"));
+    }
+
+    /// You talk, and the line you set lets none of it by.
+    pub fn pretend_line_keeps_you_silent(&self) {
+        line_hint::keeps_you_silent(&self.shared);
     }
 
     /// What a preview's picture would show now, for one made up in a test.

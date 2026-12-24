@@ -32,10 +32,11 @@ use yapp_client_core::call::{
     CallStats, ChosenDevice, Connected, DeviceConnection, DeviceKind, DeviceSelection,
     HeardSpeaker, MeasuredPerson, MeasuredStats, MediaPass, MicrophoneState, NoiseFrames,
     PersonDelay, PersonStats, PersonVolume, PersonVolumes, Reception, Speaker, VoiceDelays,
+    VoiceLevel,
 };
 use yapp_client_core::{
-    ClientConfig, ClientError, ClientEvent, ClientHandle, ConnectionState, NoiseFallback,
-    NoiseSuppression, NoiseSuppressionState, VoiceChoice, VoiceInput,
+    ClientConfig, ClientError, ClientEvent, ClientHandle, ConnectionState, InputSensitivity,
+    NoiseFallback, NoiseSuppression, NoiseSuppressionState, VoiceChoice, VoiceInput,
 };
 use yapp_domain::{ChannelId, ChannelKind, ChannelMedium};
 use yapp_protocol::http::MediaEngine;
@@ -101,6 +102,8 @@ struct Placed {
     hung_up: bool,
     /// Times it was asked to bring the microphone back.
     brought_back: u32,
+    /// How loud it was told you are at each microphone it came to use.
+    levels: Vec<Option<VoiceLevel>>,
     /// How loud it was told to play whom before it heard anyone.
     people: Vec<(String, PersonVolume)>,
     /// The same, and each change.
@@ -229,6 +232,7 @@ impl CallEngine for FakeEngine {
                 switches: Vec::new(),
                 hung_up: false,
                 brought_back: 0,
+                levels: Vec::new(),
                 volumes: people.clone(),
                 people,
                 events,
@@ -307,6 +311,10 @@ impl Call for FakeCall {
             devices.push(now);
             Ok(())
         })
+    }
+
+    fn new_microphone(&self, level: Option<VoiceLevel>) {
+        self.calls.lock().unwrap()[self.index].levels.push(level);
     }
 
     fn bring_microphone_back(&self) {
@@ -444,12 +452,14 @@ const OPEN: CallControls = CallControls {
     send: true,
     deafened: false,
     noise_suppression: NoiseSuppression::Strong,
+    silent_below: None,
     even_voices: true,
 };
 const MUTED: CallControls = CallControls {
     send: false,
     deafened: false,
     noise_suppression: NoiseSuppression::Strong,
+    silent_below: None,
     even_voices: true,
 };
 
@@ -2409,6 +2419,300 @@ async fn everyone_is_equally_loud_until_turned_off_in_a_call_and_on_this_device(
     // Another run of the app on this device.
     let alice = ClientHandle::restore(config).await.unwrap().unwrap();
     assert!(!alice.even_voices(), "remembered");
+}
+
+/// Waits for call `i` to have been told `want`, microphone by microphone.
+async fn levels_become(engine: &FakeEngine, i: usize, want: &[Option<VoiceLevel>]) {
+    let told = || engine.calls.lock().unwrap()[i].levels.clone();
+    let become_so = eventually(T, || async { told() == want }).await;
+    assert!(become_so, "{:?}, not {want:?}", told());
+}
+
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn how_loud_you_are_is_kept_for_each_microphone_on_this_device(pool: PgPool) {
+    let (env, _) = env_with_media(pool).await;
+    let engine = Arc::new(FakeEngine::default());
+    engine.plug_quietly(laptop(Some("usb-1"), false));
+    let config = ClientConfig {
+        call_engine: Some(engine.clone()),
+        ..env.config(env.origin(), "alice")
+    };
+    let alice = device(&env, "alice", "alice", &engine).await;
+    alice.refresh_audio_devices().await;
+    let lounge = voice_channel(&env, &alice).await;
+    alice.join_voice(lounge).await.unwrap();
+    assert!(state_becomes(&alice, CallState::Connected).await);
+    levels_become(&engine, 0, &[None]).await;
+
+    // Learned at the built-in microphone, which says nothing about the other one.
+    let built_in = VoiceLevel::new(-31);
+    engine.report(0, CallEvent::VoiceLevel(Some(built_in)));
+    assert!(eventually(T, || async { alice.voice_level() == Some(built_in) }).await);
+    let usb = AudioDeviceId::new("usb-1");
+    alice.set_input_device(Some(&usb)).await.unwrap();
+    levels_become(&engine, 0, &[None, None]).await;
+    let desk = VoiceLevel::new(-22);
+    engine.report(0, CallEvent::VoiceLevel(Some(desk)));
+    assert!(eventually(T, || async { alice.voice_level() == Some(desk) }).await);
+    alice.set_input_device(None).await.unwrap();
+    levels_become(&engine, 0, &[None, None, Some(built_in)]).await;
+    alice.shutdown().await;
+
+    // Another run of the app on this device.
+    let alice = ClientHandle::restore(config).await.unwrap().unwrap();
+    alice.refresh_audio_devices().await;
+    assert_eq!(alice.voice_level(), Some(built_in), "remembered");
+}
+
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn a_switch_that_fails_leaves_the_call_with_its_microphones_level(pool: PgPool) {
+    let (env, _) = env_with_media(pool).await;
+    let engine = Arc::new(FakeEngine::default());
+    engine.plug_quietly(laptop(Some("usb-1"), false));
+    let alice = device(&env, "alice", "alice", &engine).await;
+    alice.refresh_audio_devices().await;
+    let lounge = voice_channel(&env, &alice).await;
+    alice.join_voice(lounge).await.unwrap();
+    assert!(state_becomes(&alice, CallState::Connected).await);
+    levels_become(&engine, 0, &[None]).await;
+    engine.stuck_microphone.store(true, Ordering::SeqCst);
+    let usb = AudioDeviceId::new("usb-1");
+    alice.set_input_device(Some(&usb)).await.unwrap();
+    assert!(
+        eventually(T, || async {
+            alice.audio_devices().input.switch_failed.is_some()
+        })
+        .await
+    );
+    engine.report(0, CallEvent::VoiceLevel(Some(VoiceLevel::new(-30))));
+    alice.set_noise_suppression(NoiseSuppression::Off);
+    assert!(eventually(T, || async { engine.controls_applied(0) == 2 }).await);
+    levels_become(&engine, 0, &[None]).await;
+}
+
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn the_line_you_set_goes_to_a_call_that_is_up_and_automatic_takes_it_away(pool: PgPool) {
+    let (env, _) = env_with_media(pool).await;
+    let engine = Arc::new(FakeEngine::default());
+    let alice = device(&env, "alice", "alice", &engine).await;
+    let lounge = voice_channel(&env, &alice).await;
+    alice.join_voice(lounge).await.unwrap();
+    assert!(state_becomes(&alice, CallState::Connected).await);
+    assert_eq!(engine.call(0).unwrap().1, OPEN, "automatic");
+    let line = InputSensitivity {
+        automatic: false,
+        threshold_db: -38,
+    };
+    alice.set_input_sensitivity(line).await.unwrap();
+    let at_the_line = CallControls {
+        silent_below: Some(-38),
+        ..OPEN
+    };
+    assert!(eventually(T, || async { engine.call(0).unwrap().1 == at_the_line }).await);
+    let automatic = InputSensitivity {
+        automatic: true,
+        ..line
+    };
+    alice.set_input_sensitivity(automatic).await.unwrap();
+    assert!(eventually(T, || async { engine.call(0).unwrap().1 == OPEN }).await);
+}
+
+/// Up to 0.0.5 it was set on a meter that showed you turned up, and calls went without.
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn a_line_set_on_the_scale_of_before_silences_nobody_and_settings_can_say_so(pool: PgPool) {
+    let (env, _) = env_with_media(pool).await;
+    let engine = Arc::new(FakeEngine::default());
+    let alice = device(&env, "alice", "alice", &engine).await;
+    let before = r#"{"automatic":false,"threshold_db":-10}"#;
+    (store_of(&env).execute(
+        "INSERT INTO prefs (key, value) VALUES ('voice.input_sensitivity', ?1)",
+        [before],
+    ))
+    .unwrap();
+    let lounge = voice_channel(&env, &alice).await;
+    alice.join_voice(lounge).await.unwrap();
+    assert!(state_becomes(&alice, CallState::Connected).await);
+    assert_eq!(engine.call(0).unwrap().1, OPEN, "automatic");
+    assert!(alice.your_line_was_dropped());
+
+    let line = InputSensitivity {
+        automatic: false,
+        threshold_db: -38,
+    };
+    alice.set_input_sensitivity(line).await.unwrap();
+    assert!(!alice.your_line_was_dropped(), "you set another");
+    let at_the_line = CallControls {
+        silent_below: Some(-38),
+        ..OPEN
+    };
+    assert!(eventually(T, || async { engine.call(0).unwrap().1 == at_the_line }).await);
+}
+
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn a_line_that_keeps_you_silent_is_said_until_you_put_that_away(pool: PgPool) {
+    let (env, _) = env_with_media(pool).await;
+    let engine = Arc::new(FakeEngine::default());
+    let alice = device(&env, "alice", "alice", &engine).await;
+    let lounge = voice_channel(&env, &alice).await;
+    let line = |threshold_db| InputSensitivity {
+        automatic: false,
+        threshold_db,
+    };
+    let says = |wanted: bool| {
+        let alice = alice.clone();
+        eventually(T, move || {
+            let alice = alice.clone();
+            async move { alice.line_keeps_you_silent() == wanted }
+        })
+    };
+    alice.set_input_sensitivity(line(-10)).await.unwrap();
+    alice.join_voice(lounge).await.unwrap();
+    assert!(state_becomes(&alice, CallState::Connected).await);
+    assert!(!alice.line_keeps_you_silent());
+    engine.report(0, CallEvent::LineKeepsYouSilent);
+    assert!(says(true).await);
+    alice.set_input_sensitivity(line(-15)).await.unwrap();
+    assert!(says(false).await, "it may let you by now");
+    engine.report(0, CallEvent::LineKeepsYouSilent);
+    assert!(says(true).await, "it doesn't");
+
+    alice.put_away_line_hint();
+    alice.set_input_sensitivity(line(-20)).await.unwrap();
+    engine.report(0, CallEvent::LineKeepsYouSilent);
+    // Told after it, so that one was heard.
+    engine.report(0, CallEvent::YouSpeaking(Some(0.5)));
+    let me = alice.user_id();
+    assert!(eventually(T, || async { alice.is_speaking(me) }).await);
+    assert!(!alice.line_keeps_you_silent(), "not again in this call");
+
+    alice.leave_voice().await.unwrap();
+    assert!(state_becomes(&alice, CallState::Idle).await);
+    alice.join_voice(lounge).await.unwrap();
+    assert!(state_becomes(&alice, CallState::Connected).await);
+    engine.report(1, CallEvent::LineKeepsYouSilent);
+    assert!(says(true).await, "another call");
+}
+
+/// A system default the engine can't name (Windows) may be another microphone each time.
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn a_microphone_without_a_name_starts_afresh_each_time(pool: PgPool) {
+    let (env, _) = env_with_media(pool).await;
+    let engine = Arc::new(FakeEngine::default());
+    let mut lists = laptop(None, false);
+    lists.inputs[0].is_default = false;
+    engine.plug_quietly(lists);
+    let alice = device(&env, "alice", "alice", &engine).await;
+    alice.refresh_audio_devices().await;
+    let lounge = voice_channel(&env, &alice).await;
+    alice.join_voice(lounge).await.unwrap();
+    assert!(state_becomes(&alice, CallState::Connected).await);
+    levels_become(&engine, 0, &[None]).await;
+    engine.report(0, CallEvent::VoiceLevel(Some(VoiceLevel::new(-31))));
+    engine.report(0, CallEvent::YouSpeaking(Some(0.5)));
+    let me = alice.user_id();
+    assert!(eventually(T, || async { alice.is_speaking(me) }).await);
+    assert_eq!(alice.voice_level(), None);
+}
+
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn a_level_that_cant_be_read_takes_no_other_with_it_and_one_forgotten_is(pool: PgPool) {
+    let (env, _) = env_with_media(pool).await;
+    let engine = Arc::new(FakeEngine::default());
+    engine.plug_quietly(laptop(None, false));
+    let config = ClientConfig {
+        call_engine: Some(engine.clone()),
+        ..env.config(env.origin(), "alice")
+    };
+    let alice = device(&env, "alice", "alice", &engine).await;
+    alice.refresh_audio_devices().await;
+    let level = VoiceLevel::new(-31);
+    alice.learned_voice_level("Built-in Microphone", level);
+    alice.shutdown().await;
+
+    let alice = ClientHandle::restore(config.clone())
+        .await
+        .unwrap()
+        .unwrap();
+    let store = store_of(&env);
+    store
+        .execute_batch("ALTER TABLE prefs RENAME TO gone")
+        .unwrap();
+    alice.learned_voice_level("Another", VoiceLevel::new(-20));
+    store
+        .execute_batch("ALTER TABLE gone RENAME TO prefs")
+        .unwrap();
+    alice.learned_voice_level("Another", VoiceLevel::new(-20));
+    alice.shutdown().await;
+
+    let alice = ClientHandle::restore(config).await.unwrap().unwrap();
+    alice.refresh_audio_devices().await;
+    assert_eq!(alice.voice_level(), Some(level));
+    let up = || async { alice.connection() == ConnectionState::Online };
+    assert!(eventually(T, up).await);
+    let lounge = voice_channel(&env, &alice).await;
+    alice.join_voice(lounge).await.unwrap();
+    assert!(state_becomes(&alice, CallState::Connected).await);
+    engine.report(0, CallEvent::VoiceLevel(None));
+    assert!(eventually(T, || async { alice.voice_level().is_none() }).await);
+}
+
+/// Alice's store on this device, as another program has it open.
+fn store_of(env: &Env) -> rusqlite::Connection {
+    let file = files_under(env.dir.path())
+        .into_iter()
+        .find(|p| p.extension().is_some_and(|e| e == "sqlite3"))
+        .unwrap();
+    rusqlite::Connection::open(file).unwrap()
+}
+
+/// The setting can't be read or kept any more: the line stays, in the call that's up and
+/// in the next.
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn a_store_that_fails_doesnt_take_the_line_you_set_away(pool: PgPool) {
+    let (env, _) = env_with_media(pool).await;
+    let engine = Arc::new(FakeEngine::default());
+    let alice = device(&env, "alice", "alice", &engine).await;
+    let lounge = voice_channel(&env, &alice).await;
+    let line = |threshold_db| InputSensitivity {
+        automatic: false,
+        threshold_db,
+    };
+    alice.set_input_sensitivity(line(-38)).await.unwrap();
+    alice.join_voice(lounge).await.unwrap();
+    assert!(state_becomes(&alice, CallState::Connected).await);
+    let at = |db| CallControls {
+        silent_below: Some(db),
+        ..OPEN
+    };
+    assert_eq!(engine.call(0).unwrap().1, at(-38));
+
+    store_of(&env)
+        .execute_batch("ALTER TABLE prefs RENAME TO gone")
+        .unwrap();
+    alice.set_even_voices(false);
+    let uneven = CallControls {
+        even_voices: false,
+        ..at(-38)
+    };
+    assert!(eventually(T, || async { engine.call(0).unwrap().1 == uneven }).await);
+    assert_eq!(alice.input_sensitivity(), line(-38));
+
+    // Moved meanwhile: it can't be kept, which is said, and holds all the same.
+    assert!(alice.set_input_sensitivity(line(-20)).await.is_err());
+    let moved = CallControls {
+        silent_below: Some(-20),
+        ..uneven
+    };
+    assert!(eventually(T, || async { engine.call(0).unwrap().1 == moved }).await);
+}
+
+fn files_under(dir: &std::path::Path) -> Vec<std::path::PathBuf> {
+    (std::fs::read_dir(dir).unwrap())
+        .flat_map(|entry| match entry.unwrap().path() {
+            dir if dir.is_dir() => files_under(&dir),
+            file => vec![file],
+        })
+        .collect()
 }
 
 #[sqlx::test(migrations = "../../apps/server/migrations")]

@@ -7,15 +7,16 @@ use std::cell::Cell;
 use std::rc::Rc;
 
 use gpui::{
-    AccessibleAction, App, AppContext as _, Bounds, Context, DragMoveEvent,
-    InteractiveElement as _, IntoElement, MouseButton, MouseDownEvent, ParentElement as _, Pixels,
-    Render, Role, SharedString, Stateful, StatefulInteractiveElement as _, Styled as _, Window,
-    canvas, div, prelude::FluentBuilder as _, px, relative,
+    App, AppContext as _, Bounds, Context, DragMoveEvent, InteractiveElement as _, IntoElement,
+    MouseButton, MouseDownEvent, ParentElement as _, Pixels, Render, Role, SharedString, Stateful,
+    StatefulInteractiveElement as _, Styled as _, Window, canvas, div, prelude::FluentBuilder as _,
+    px, relative,
 };
 
 use crate::icons::{Icon, icon};
 use crate::theme::Theme;
 use crate::ui::icon_button::IconButton;
+use crate::ui::slides::{Slide, slides};
 
 /// The line's height with room around it, so the knob is easy to catch.
 const TRACK_HEIGHT: f32 = 18.0;
@@ -48,6 +49,15 @@ impl Scale {
             Move::More => at.saturating_add(self.step).min(self.most),
             Move::Least => 0,
             Move::Most => self.most,
+        }
+    }
+
+    /// Where a screen reader's move takes it.
+    fn asked(self, at: u8, to: Slide) -> u8 {
+        match to {
+            Slide::Less => self.moved(at, Move::Less),
+            Slide::More => self.moved(at, Move::More),
+            Slide::To(percent) => self.at(percent as f32 / f32::from(self.most)),
         }
     }
 
@@ -172,14 +182,12 @@ pub(super) fn row<V: 'static, A: 'static>(
             },
         )
     };
-    // A screen reader's own keys for a slider.
-    let step = |by: Move| {
-        let (owner, to) = (cx.weak_entity(), to.clone());
-        move |window: &mut Window, cx: &mut App| {
-            let _ = owner.update(cx, |this, cx| to(this, scale.moved(at, by), window, cx));
+    let asked = {
+        let to = to.clone();
+        move |this: &mut V, slide, window: &mut Window, cx: &mut Context<V>| {
+            to(this, scale.asked(at, slide), window, cx)
         }
     };
-    let (more, less) = (step(Move::More), step(Move::Less));
     let back = (at != scale.usual).then(|| {
         let to = to.clone();
         let label = format!("Back to {} %", scale.usual);
@@ -211,8 +219,7 @@ pub(super) fn row<V: 'static, A: 'static>(
                 .child(said.clone()),
         )
         .children(back);
-    div()
-        .id(id.clone())
+    slides(div().id(id.clone()), asked, cx)
         .role(Role::Slider)
         .aria_label(label)
         .aria_value(said)
@@ -220,12 +227,6 @@ pub(super) fn row<V: 'static, A: 'static>(
         .aria_numeric_value_step(f64::from(scale.step))
         .aria_min_numeric_value(0.0)
         .aria_max_numeric_value(f64::from(scale.most))
-        .on_a11y_action(AccessibleAction::Increment, move |_, window, cx| {
-            more(window, cx)
-        })
-        .on_a11y_action(AccessibleAction::Decrement, move |_, window, cx| {
-            less(window, cx)
-        })
         .when(lit, |d| d.aria_active_descendant().bg(c.hover))
         .px(Theme::space(2))
         .pb(px(4.0))
@@ -344,6 +345,10 @@ mod tests {
         assert_eq!(VOLUME.at(-1.0), 0);
         assert_eq!(VOLUME.at(7.0), 200);
         assert_eq!(VOLUME.along(50), 0.25);
+        assert_eq!(VOLUME.asked(100, Slide::More), 105);
+        assert_eq!(VOLUME.asked(100, Slide::Less), 95);
+        assert_eq!(VOLUME.asked(100, Slide::To(62.0)), 60, "the nearest step");
+        assert_eq!(VOLUME.asked(100, Slide::To(1e9)), 200);
     }
 
     /// A menu of an item, two sliders and an item; the first slider stays where it's put.
@@ -411,7 +416,9 @@ mod tests {
     #[gpui::test]
     fn the_keys_move_it_in_steps_and_to_its_ends_and_enter_puts_it_back(cx: &mut TestAppContext) {
         let (cx, heard) = open(cx);
-        assert_eq!(a11y_tree::tree(cx).labelled("Volume").role, "Slider");
+        let tree = a11y_tree::tree(cx);
+        assert_eq!(tree.labelled("Volume").role, "Slider");
+        assert!(tree.labelled("Volume").is_moved_by_a_screen_reader());
         cx.simulate_keystrokes("down down left left");
         assert_eq!(volume(cx), "90 %", "read out as it moves");
         cx.simulate_keystrokes("end right");

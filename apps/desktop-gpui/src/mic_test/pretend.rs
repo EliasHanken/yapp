@@ -1,6 +1,7 @@
-//! A pretend microphone and speakers, for tests and for walking through voice messages
-//! on screen in silence: debug builds only. `YAPP_TEST_MICROPHONE` switches them on, and
-//! nothing real is opened then:
+//! A pretend microphone and speakers, for tests and for walking on screen through voice
+//! messages, Settings › Voice and calls in silence: debug builds only. They stand in
+//! whenever this run may touch no real ones ([`real_devices`]), as something like speech
+//! unless `YAPP_TEST_MICROPHONE` says what else:
 //! - `1`: something like speech, for as long as it's open;
 //! - `silent`: nothing but silence, as from a microphone the system doesn't let us have;
 //! - `unplug`: speech, and it's pulled out after three seconds, as the speakers are;
@@ -13,24 +14,31 @@
 //! - `denied`: it has been told no.
 
 use std::cell::Cell;
-use std::f32::consts::TAU;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use yapp_media_livekit::capture::Permission;
+use yapp_media_livekit::{Headless, SAMPLE_RATE, SAMPLES_PER_FRAME, Say};
 
-pub(super) const RATE: u32 = 48_000;
+use super::streams::denied;
+#[cfg(not(test))]
+use crate::real_devices;
+
+/// The variable that says which.
+pub(crate) const VAR: &str = "YAPP_TEST_MICROPHONE";
+
+pub(crate) const RATE: u32 = SAMPLE_RATE;
 /// 10 ms, as devices give and take sound.
-const BLOCK: usize = RATE as usize / 100;
+const BLOCK: usize = SAMPLES_PER_FRAME;
 const BLOCK_TIME: Duration = Duration::from_millis(10);
 const UNPLUGGED_AFTER: Duration = Duration::from_secs(3);
 /// [`Pretend::Late`] opens once this is set. One test uses it.
 #[cfg(test)]
-pub(super) static MAY_OPEN: AtomicBool = AtomicBool::new(false);
+pub(crate) static MAY_OPEN: AtomicBool = AtomicBool::new(false);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum Pretend {
+pub(crate) enum Pretend {
     Speech,
     Silent,
     Unplug,
@@ -42,6 +50,9 @@ pub(super) enum Pretend {
     /// Speech, and encoding it takes longer than saying it.
     #[cfg(test)]
     SlowToEncode,
+    /// Speech, and the line you set for your microphone fails.
+    #[cfg(test)]
+    LineFails,
     /// Speakers at a tenth of the speed: what plays on them outlasts a slow machine's test.
     #[cfg(test)]
     Slow,
@@ -82,13 +93,13 @@ thread_local! {
 
 /// Answer the system's question in this test, which must have been asked.
 #[cfg(test)]
-pub(super) fn answer(yes: bool) {
+pub(crate) fn answer(yes: bool) {
     assert!(ASKED.get(), "nobody asked");
     ANSWER.set(Some((Instant::now(), yes)));
 }
 
 /// A pretend device at work, until it's dropped.
-pub(super) struct Running {
+pub(crate) struct Running {
     stop: Arc<AtomicBool>,
     broken: Arc<AtomicBool>,
     #[cfg(test)]
@@ -96,7 +107,7 @@ pub(super) struct Running {
 }
 
 impl Running {
-    pub(super) fn is_broken(&self) -> bool {
+    pub(crate) fn is_broken(&self) -> bool {
         let broken = self.broken.load(Ordering::Relaxed);
         #[cfg(test)]
         assert!(!broken || self.kind != Pretend::PanickingLater, "asked for");
@@ -107,7 +118,7 @@ impl Running {
 #[cfg(test)]
 impl Running {
     /// What says whether it's open still.
-    pub(super) fn is_open(&self) -> impl Fn() -> bool + use<> {
+    pub(crate) fn is_open(&self) -> impl Fn() -> bool + use<> {
         let stop = self.stop.clone();
         move || !stop.load(Ordering::Relaxed)
     }
@@ -126,22 +137,25 @@ impl Drop for Running {
 impl Pretend {
     /// What this test's thread gets from now on.
     #[cfg(test)]
-    pub(super) fn in_this_test(self) {
+    pub(crate) fn in_this_test(self) {
         IN_THIS_TEST.set(self);
     }
 
-    /// What the environment asks for; in tests what [`Self::in_this_test`] did, else
-    /// speech.
-    pub(super) fn wanted() -> Option<Pretend> {
+    /// What stands in, if real ones may not be touched: what the environment asks for, or
+    /// speech. In tests what [`Self::in_this_test`] did, else speech.
+    pub(crate) fn wanted() -> Option<Pretend> {
         #[cfg(test)]
         return Some(IN_THIS_TEST.get());
         #[cfg(not(test))]
-        Self::named(&std::env::var("YAPP_TEST_MICROPHONE").ok()?)
+        (!real_devices::allowed()).then(|| {
+            let asked = std::env::var(VAR).unwrap_or_default();
+            Self::named(&asked).unwrap_or(Pretend::Speech)
+        })
     }
 
     /// Anything unknown is speech rather than nothing: a typing error must not open the
     /// real microphone.
-    pub(super) fn named(value: &str) -> Option<Pretend> {
+    pub(crate) fn named(value: &str) -> Option<Pretend> {
         match value.trim() {
             "" | "0" => None,
             "silent" => Some(Pretend::Silent),
@@ -155,7 +169,17 @@ impl Pretend {
         }
     }
 
-    pub(super) fn permission(self) -> Permission {
+    /// What it hears, for a call too.
+    pub(crate) fn says(self) -> Say {
+        match self {
+            Pretend::Silent | Pretend::None | Pretend::Stuck | Pretend::Denied => {
+                Arc::new(|_, frame| frame.fill(0))
+            }
+            _ => Headless::speech(),
+        }
+    }
+
+    pub(crate) fn permission(self) -> Permission {
         match (self, ANSWER.get()) {
             (Pretend::Denied, _) => Permission::Denied,
             (Pretend::Asks, Some((at, yes))) if at <= Instant::now() => match yes {
@@ -167,7 +191,7 @@ impl Pretend {
         }
     }
 
-    pub(super) fn ask(self) {
+    pub(crate) fn ask(self) {
         #[cfg(test)]
         ASKED.set(true);
         #[cfg(not(test))]
@@ -176,27 +200,29 @@ impl Pretend {
         }
     }
 
-    pub(super) fn open_microphone(
+    pub(crate) fn open_microphone(
         self,
         mut heard: impl FnMut(&[f32], usize) + Send + 'static,
     ) -> Result<Running, String> {
-        if self == Pretend::None {
-            return Err("there's no microphone".into());
+        match self {
+            Pretend::None => return Err("there's no microphone".into()),
+            Pretend::Denied => return Err(denied(std::env::consts::OS).to_owned()),
+            _ => {}
         }
         self.before_it_opens();
-        let mut at = 0;
+        let (say, mut n) = (self.says(), 0);
         self.run("yapp-pretend-mic", move || {
-            let block: Vec<f32> = match self {
-                Pretend::Stuck => return,
-                Pretend::Silent => vec![0.0; BLOCK],
-                _ => (at..at + BLOCK).map(speech).collect(),
-            };
-            at += BLOCK;
-            heard(&block, 1);
+            if self == Pretend::Stuck {
+                return;
+            }
+            let mut block = [0; BLOCK];
+            say(n, &mut block);
+            n += 1;
+            heard(&block.map(|s| f32::from(s) / 32_768.0), 1);
         })
     }
 
-    pub(super) fn open_speakers(
+    pub(crate) fn open_speakers(
         self,
         mut fill: impl FnMut(&mut [f32], usize) + Send + 'static,
     ) -> Result<Running, String> {
@@ -282,18 +308,6 @@ fn hang() -> ! {
     loop {
         std::thread::park();
     }
-}
-
-/// Sample `at` of something like speech: a voice's overtones in syllables, and a breath
-/// after every few.
-fn speech(at: usize) -> f32 {
-    let t = at as f32 / RATE as f32;
-    let voice: f32 = (1..=5)
-        .map(|n| (TAU * 140.0 * n as f32 * t).sin() / n as f32)
-        .sum();
-    let syllable = (TAU * 2.2 * t).sin().max(0.0);
-    let breath = if t % 3.0 < 2.3 { 1.0 } else { 0.0 };
-    voice * syllable * breath * 0.2
 }
 
 #[cfg(test)]

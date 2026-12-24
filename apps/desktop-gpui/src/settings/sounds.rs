@@ -130,6 +130,7 @@ impl SettingsPanel {
                         }))
                 })
                 .child(label)
+                .when(selected && prefs.on, |d| d.takes_found_keys())
         });
         div()
             .id("sound-volume")

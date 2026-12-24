@@ -84,18 +84,20 @@ Settings → This device → Voice, in five sections, top to bottom:
 - **Input sensitivity:** kept per device in client-core (`InputSensitivity`), shown on
   the meter, and set by dragging its line or with the arrow keys. A line is saved once it
   stays put; picking Automatic saves at once and drops a line still waiting; closing the
-  page saves one still waiting. Calls don't apply it yet, and the page says so: sending
-  silence below the line needs a hook in the audio path. The noise suppression work added
-  one (libwebrtc's capture post-processing hook), so applying it there comes next. The
-  speaking ring still uses the engine's own -30 dBFS (after processing).
-- **Echo cancellation and automatic gain:** not offered. Calls always run both; turning
+  page saves one still waiting. Calls, "Test my mic" and voice messages send silence below
+  the line. It judges the sound after noise suppression and before the volume, as the meter
+  shows it while a line is set. A line from 0.0.5 or before was set on another scale and is
+  dropped; the page says so until you set anything. If a line keeps you silent in a call,
+  the voice bar says so. The speaking ring still uses the engine's own -30 dBFS (after
+  processing).
+- **Echo cancellation and the steady volume:** not offered. Calls always run both; turning
   them off per device means passing audio options through client-core into the engine,
   which the noise suppression work has just reshaped. They join Advanced next.
 
 ## Not now: a voice EQ
 
 The founder suggested an equaliser for your voice. We recommend leaving it for later:
-noise suppression and automatic gain do most of what people reach for an EQ to fix, an EQ
+noise suppression and the steady volume do most of what people reach for an EQ to fix, an EQ
 set by ear on laptop speakers usually makes a voice worse for everyone else, and it would
 sit in the same audio path the noise suppression work built. If it comes back, a few
 presets ("Warmer", "Clearer") after that path exists are worth more than a full EQ.

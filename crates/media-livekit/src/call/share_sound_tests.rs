@@ -212,6 +212,7 @@ fn controls(deafened: bool, even_voices: bool) -> CallControls {
         send: false,
         deafened,
         noise_suppression: NoiseSuppression::Off,
+        silent_below: None,
         even_voices,
     }
 }

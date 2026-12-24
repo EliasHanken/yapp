@@ -170,9 +170,12 @@ These work in debug builds, which is what the sandbox runs. Put them in front of
 
 | Switch | What you get |
 |---|---|
-| `YAPP_TEST_MICROPHONE=1` | Voice messages record a made-up sound |
+| `YAPP_TEST_MICROPHONE=1` | A made-up voice as your microphone, in calls too |
 | `YAPP_TEST_CAMERA=1` | A drawn camera, and calls that open no microphone or speakers |
 | `YAPP_TEST_SCREEN=1` | Drawn screens to share, never your own |
+
+With the first or the second, YAPP doesn't touch your microphone, speakers or camera anywhere:
+Settings › Voice and voice messages get the made-up voice, and nothing is played.
 
 Each has more values, for a device that's missing, busy or refused:
 [running.md](running.md#desktop-app). Sound in calls also needs a media server:

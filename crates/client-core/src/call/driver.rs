@@ -31,12 +31,13 @@ use super::{
     CallQuiet, CallState, CameraStop, DeviceKind, DeviceSelection, HeardSpeaker, MediaPass,
     MicrophoneState, NoiseSuppressionState, PICK_WAIT, PreviewSize, ScreenShare, SelfView,
     ShareError, ShareFrames, ShareSoundState, ShareStarted, ShareStop, ShareTarget, ShareVolume,
-    Speaker, delay, devices, effects, even_voices, microphone, noise, person_volume, share,
-    share_volume, stats, terminals,
+    Speaker, delay, devices, effects, even_voices, line_hint, microphone, noise, person_volume,
+    share, share_volume, stats, terminals, voice_level,
 };
 use crate::api::ApiError;
 use crate::client::ClientEvent;
 use crate::engine::Shared;
+use crate::input_sensitivity;
 use crate::voice;
 
 /// Connecting takes a few round trips; past this the media server isn't answering.
@@ -86,6 +87,9 @@ struct Live {
     asked: DeviceSelection,
     /// A device switch under way. One at a time; mute and the like don't wait for it.
     switching: Option<Switching>,
+    /// The microphone whose level it was last told ([`voice_level::microphone`]); `None`
+    /// until it was.
+    microphone: Option<Option<String>>,
     /// Samples how the call is doing; goes with it.
     sampler: stats::Sampler,
     /// Reports your round trip to the server; goes with it.
@@ -273,6 +277,7 @@ impl Driver {
                     if live.switching.is_none() {
                         start_switch(live, devices::selection(sh));
                     }
+                    follow_microphone(sh, live);
                 }
                 (None, Some(room)) if self.retry.due() => {
                     let state = if self.retry.attempts > 0 {
@@ -368,6 +373,7 @@ impl Driver {
                     Ok(
                         ClientEvent::AudioDevicesChanged
                         | ClientEvent::NoiseSuppressionChanged
+                        | ClientEvent::InputSensitivityChanged
                         | ClientEvent::CameraEffectChanged
                         | ClientEvent::CameraSettingsChanged
                         | ClientEvent::BlocksChanged
@@ -455,6 +461,15 @@ impl Driver {
                                 live.speaking.you(you, Instant::now());
                                 set_speakers(&self.sh, live.speaking.shown());
                             }
+                        }
+                        Some(CallEvent::VoiceLevel(level)) => {
+                            let live = self.live.as_ref();
+                            if let Some(Some(name)) = live.map(|l| l.microphone.as_ref().and_then(Option::as_ref)) {
+                                voice_level::learned(&self.sh, name, level);
+                            }
+                        }
+                        Some(CallEvent::LineKeepsYouSilent) => {
+                            line_hint::keeps_you_silent(&self.sh);
                         }
                         // Followed once this returns: you go dark ([`hush`]).
                         Some(CallEvent::Microphone(state)) => {
@@ -915,6 +930,7 @@ async fn connect(sh: &Shared, engine: &dyn CallEngine, room: ChannelId) -> Resul
                 volumes,
                 asked: devices,
                 switching: None,
+                microphone: None,
                 sampler: stats::Sampler::new(),
                 reporter: delay::Reporter::new(),
                 heard: Vec::new(),
@@ -963,6 +979,19 @@ fn start_switch(live: &mut Live, wanted: DeviceSelection) {
             done: Box::pin(done),
         });
         return;
+    }
+}
+
+/// Tells `live` how loud you are at the microphone it uses, whenever that's another one.
+/// Not while it switches, nor after a switch that failed: it's still on the old one.
+fn follow_microphone(sh: &Shared, live: &mut Live) {
+    if live.switching.is_some() || sh.calls.switch_failed(DeviceKind::Input).is_some() {
+        return;
+    }
+    let microphone = voice_level::microphone(sh);
+    if live.microphone.as_ref() != Some(&microphone) {
+        (live.call).new_microphone(voice_level::of(sh, microphone.as_deref()));
+        live.microphone = Some(microphone);
     }
 }
 
@@ -1110,11 +1139,15 @@ fn controls(sh: &Shared) -> CallControls {
         deafened: sh.voice.choice().self_deaf
             || sh.calls.quiet.now() == Some(CallQuiet::Everything),
         noise_suppression: noise::chosen(sh),
+        silent_below: input_sensitivity::chosen(sh).line(),
         even_voices: even_voices::chosen(sh),
     }
 }
 
 fn set_state(sh: &Shared, state: CallState) {
+    if state == CallState::Idle {
+        line_hint::call_ended(sh);
+    }
     if sh.calls.set_state(state) {
         let _ = sh.events.send(ClientEvent::CallChanged);
     }

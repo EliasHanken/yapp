@@ -4,7 +4,7 @@ use super::limiter::{Limiter, STEPS, ceiling};
 
 /// One volume control: what it holds back carries over from frame to frame.
 #[derive(Debug, Default)]
-pub(super) struct Turn {
+pub(crate) struct Turn {
     limiter: Limiter,
 }
 
@@ -15,7 +15,7 @@ impl Turn {
     }
 
     /// Turns the frame's volume evenly from one gain to the other, holding back peaks.
-    pub(super) fn turn(&mut self, from: f32, to: f32, channels: usize, samples: &mut [i16]) {
+    pub(crate) fn turn(&mut self, from: f32, to: f32, channels: usize, samples: &mut [i16]) {
         let per_channel = samples.len() / channels;
         let edge = |step: usize| step * per_channel / STEPS;
         let volume = |step: usize| from + (to - from) * step as f32 / STEPS as f32;

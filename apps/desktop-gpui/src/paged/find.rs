@@ -4,8 +4,9 @@
 use std::time::Duration;
 
 use gpui::{
-    App, BorderStyle, Bounds, Global, Hsla, IntoElement, ParentElement, Pixels, ScrollHandle,
-    Styled, Task, Window, canvas, fill, outline, point, px,
+    App, BorderStyle, Bounds, Div, ElementId, FocusHandle, Global, Hsla, InteractiveElement as _,
+    IntoElement, ParentElement, Pixels, RenderOnce, ScrollHandle, Styled, Task, Window, canvas,
+    div, fill, outline, point, px,
 };
 
 use super::Tab;
@@ -94,12 +95,18 @@ pub(crate) fn matching<T: Tab>(
     found.into_iter().map(|(_, found)| found).collect()
 }
 
-/// The setting being shown: brought into view on its page and marked for a moment.
+/// The setting being shown: brought into view on its page and marked for a moment, with the
+/// keys on it.
 pub(crate) struct Sought {
     name: &'static str,
     page: ScrollHandle,
     /// What the mark is drawn in.
     colour: Hsla,
+    /// What has the keys until someone moves them: then they stay where they were put.
+    resting: [FocusHandle; 2],
+    /// The controls drawn that would take the keys, by a handle just inside each. `None`
+    /// once the keys were given, which is done once.
+    controls: Option<Vec<(FocusHandle, Bounds<Pixels>)>>,
     /// Runs from when it was first drawn, as a page may load first, and ends the mark.
     time: Option<Task<()>>,
 }
@@ -107,12 +114,20 @@ pub(crate) struct Sought {
 impl Global for Sought {}
 
 /// Show what's called `name` on the page that scrolls with `page`, once it's drawn.
-/// The mark is drawn in `colour`.
-pub(super) fn seek(name: &'static str, page: ScrollHandle, colour: Hsla, cx: &mut App) {
+/// The mark is drawn in `colour`. The keys go to it if they're on one of `resting`.
+pub(super) fn seek(
+    name: &'static str,
+    page: ScrollHandle,
+    colour: Hsla,
+    resting: [FocusHandle; 2],
+    cx: &mut App,
+) {
     cx.set_global(Sought {
         name,
         page,
         colour,
+        resting,
+        controls: Some(Vec::new()),
         time: None,
     });
 }
@@ -135,19 +150,110 @@ pub(crate) fn marked(name: &str, cx: &App) -> bool {
 pub(crate) trait Findable: ParentElement + Styled + Sized {
     /// This is what's called `name` in its page's [`Tab::settings`].
     fn findable(self, name: &'static str) -> Self {
-        self.relative().child(spot(name))
+        self.relative().child(Spot { name })
+    }
+
+    /// This control takes the keys when the setting it's in is found: its switch, its
+    /// list, or the chosen one of its options. It must be a tab stop.
+    fn takes_found_keys(self) -> Self {
+        self.relative().child(Control)
     }
 }
 
 impl<E: ParentElement + Styled> Findable for E {}
 
 /// Fills what holds it, and draws the mark there while `name` is sought.
-fn spot(name: &'static str) -> impl IntoElement {
+#[derive(IntoElement)]
+struct Spot {
+    name: &'static str,
+}
+
+impl RenderOnce for Spot {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let keys = window.use_keyed_state(self.name, cx, |_, cx| cx.focus_handle());
+        let keys = keys.read(cx).clone();
+        filling().child(step(&keys)).child(mark(self.name, keys))
+    }
+}
+
+/// Is in a control that takes the keys when it's in what's found. Only a control's own
+/// element can have a handle to it, so this has one just inside, a step after it.
+#[derive(IntoElement)]
+struct Control;
+
+impl RenderOnce for Control {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let id = ElementId::from("takes-found-keys");
+        let inside = window.use_keyed_state(id, cx, |_, cx| cx.focus_handle());
+        let inside = inside.read(cx).clone();
+        let draw = canvas(
+            {
+                let inside = inside.clone();
+                move |at, _, cx| drew_control(inside, at, cx)
+            },
+            |_, _, _, _| {},
+        );
+        filling().child(step(&inside)).child(draw.size_full())
+    }
+}
+
+/// As large as what it's in, over it.
+fn filling() -> Div {
+    div().absolute().top_0().left_0().size_full()
+}
+
+/// Where the keys can be put, at the start of what it's in. It has no size, so a click
+/// there still goes to what it's in.
+fn step(keys: &FocusHandle) -> Div {
+    div().absolute().size_0().track_focus(keys)
+}
+
+/// A control that takes the keys was drawn `at`; `inside` is just in it.
+fn drew_control(inside: FocusHandle, at: Bounds<Pixels>, cx: &mut App) {
+    let waits = |s: &Sought| s.controls.is_some();
+    if !cx.try_global::<Sought>().is_some_and(waits) {
+        return;
+    }
+    if let Some(controls) = &mut cx.global_mut::<Sought>().controls {
+        controls.retain(|(handle, _)| *handle != inside);
+        controls.push((inside, at));
+    }
+}
+
+/// `name` was drawn `at`: the keys go to the control in it, or if it has none that takes
+/// them to `keys`, from where Tab goes on. Not if the person moved them meanwhile.
+fn give_keys(
+    name: &'static str,
+    at: Bounds<Pixels>,
+    keys: &FocusHandle,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    if !cx.try_global::<Sought>().is_some_and(|s| s.name == name) {
+        return;
+    }
+    let sought = cx.global_mut::<Sought>();
+    let controls = sought.controls.take().unwrap_or_default();
+    if !sought.resting.iter().any(|h| h.is_focused(window)) {
+        return;
+    }
+    let mut controls = controls.into_iter();
+    match controls.find(|(_, control)| at.contains(&control.center())) {
+        Some((inside, _)) => {
+            window.focus(&inside, cx);
+            window.focus_prev(cx);
+        }
+        None => window.focus(keys, cx),
+    }
+}
+
+/// The mark of what's called `name`, while it's sought.
+fn mark(name: &'static str, keys: FocusHandle) -> impl IntoElement {
     canvas(
         move |at, window, cx| {
             #[cfg(test)]
             testing::drew(name, cx);
-            reached(name, at, window, cx)
+            reached(name, at, keys, window, cx)
         },
         |at, mark, window, _| {
             if let Some(colour) = mark {
@@ -159,9 +265,6 @@ fn spot(name: &'static str) -> impl IntoElement {
             }
         },
     )
-    .absolute()
-    .top_0()
-    .left_0()
     .size_full()
 }
 
@@ -170,6 +273,7 @@ fn spot(name: &'static str) -> impl IntoElement {
 fn reached(
     name: &'static str,
     at: Bounds<Pixels>,
+    keys: FocusHandle,
     window: &mut Window,
     cx: &mut App,
 ) -> Option<Hsla> {
@@ -186,6 +290,8 @@ fn reached(
         let offset = page.offset();
         page.set_offset(point(offset.x, offset.y - up));
     }
+    // Once all of it is drawn.
+    window.defer(cx, move |window, cx| give_keys(name, at, &keys, window, cx));
     let window = window.window_handle();
     let draw_again = move |cx: &mut App| {
         // The window may have closed.

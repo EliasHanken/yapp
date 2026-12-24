@@ -21,8 +21,6 @@ mod devices;
 mod listening;
 mod patience;
 mod playing;
-#[cfg(any(test, debug_assertions))]
-mod pretend;
 mod recording;
 mod sending;
 #[cfg(test)]
@@ -44,6 +42,8 @@ use yapp_protocol::voice_messages::VoiceDto;
 use crate::composer::{ComposeTarget, notice_line};
 use crate::confirm::{Confirmation, asks};
 use crate::escape::Layer;
+#[cfg(any(test, debug_assertions))]
+use crate::mic_test::pretend;
 use crate::mic_test::streams;
 use crate::shell::Shell;
 use crate::ui::toast::OnUndo;

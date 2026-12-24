@@ -13,12 +13,12 @@ use crate::engine::Shared;
 /// How much noise is taken out of what your microphone sends.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
 pub enum NoiseSuppression {
-    /// None: for music or an instrument. Echo cancellation and gain control stay on.
+    /// None: for music or an instrument. Echo cancellation and the steady volume stay on.
     Off,
     /// The media stack's own suppressor: light, steady noise such as a fan.
     Standard,
-    /// A neural network suppressor: also typing, clicks and street noise (voices in the
-    /// room only partly).
+    /// A neural network suppressor: also typing, clicks and street noise. Voices in the
+    /// room, further off than you, are turned down too.
     #[default]
     Strong,
 }

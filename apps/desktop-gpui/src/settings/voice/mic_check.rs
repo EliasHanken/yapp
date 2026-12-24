@@ -6,7 +6,8 @@
 //! It looks at the microphone about 30 times a second, but redraws only when what it
 //! shows changes: the meter by a visible step, the button and notes when their words do.
 //! While the test runs, the meter shows what you hear, and a preset picked meanwhile is
-//! passed on at the next look, so you hear the difference at once.
+//! passed on at the next look, so you hear the difference at once; so is the input
+//! sensitivity. How loud you turned out to be is kept for your calls.
 
 use std::time::{Duration, Instant};
 
@@ -81,11 +82,11 @@ impl MicCheck {
         let observe = cx.observe(&sensitivity, |this, _, cx| this.refresh(cx));
         let meter = cx.new(|cx| MicMeter::new(sensitivity.clone(), theme, cx));
         let now = Instant::now();
-        let preset = client.noise_suppression();
+        let setup = client.voice_setup();
         let mut check = MicCheck {
             theme,
             client,
-            test: MicTest::start(input, output, preset),
+            test: MicTest::start(input, output, setup),
             meter,
             sensitivity,
             levels: Levels {
@@ -94,7 +95,7 @@ impl MicCheck {
             },
             looked_at: now,
             opened_at: now,
-            preset,
+            preset: setup.noise_suppression,
             shown: Shown {
                 label: "",
                 can_press: false,
@@ -130,6 +131,11 @@ impl MicCheck {
         if preset != self.preset {
             self.preset = preset;
             self.test.send(Event::Preset(preset));
+        }
+        self.test
+            .silent_below(self.sensitivity.read(cx).value().line());
+        if let Some((microphone, level)) = self.test.take_learned() {
+            self.client.learned_voice_level(&microphone, level);
         }
         self.refresh(cx);
     }
@@ -225,9 +231,7 @@ impl Render for MicCheck {
             .children(shown.note.clone().map(|n| warning(n.into())))
             .when(shown.manual, |d| {
                 d.child(caption(
-                    "The line is your input sensitivity: below it, others would hear silence \
-                     (calls don't apply it yet)."
-                        .into(),
+                    "The line is your input sensitivity: below it, others hear silence.".into(),
                 ))
             })
     }

@@ -15,6 +15,7 @@ use cpal::{ErrorKind, FromSample, SampleFormat, SizedSample};
 use super::Sound;
 use super::mixer::Mixer;
 use super::ring::Ring;
+use crate::real_devices;
 
 /// How long the stream stays open after the last sound ends.
 const LINGER: Duration = Duration::from_secs(3);
@@ -218,9 +219,8 @@ impl Speakers {
 /// them from `mixer`. `None` when there is no output to be had; that is logged once
 /// per attempt and the sound is skipped.
 fn open(name: Option<&str>, mixer: &Arc<Mutex<Mixer>>) -> Option<Speakers> {
-    // Tests never open the speakers of the machine running them: a view test that
-    // plays a cue (joining a call, a ring) would otherwise reach real hardware.
-    if cfg!(test) {
+    // A test that plays a cue (joining a call, a ring) gets this far, too.
+    if !real_devices::allowed() {
         return None;
     }
     let host = cpal::default_host();

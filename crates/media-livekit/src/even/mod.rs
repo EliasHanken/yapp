@@ -1,10 +1,10 @@
 //! Everyone equally loud: each person's voice is evened out as you hear it, so nobody
 //! whispers while someone else shouts. On your side only; nothing they send changes.
 //!
-//! Their own app already runs automatic gain on their microphone (`crate::noise`), which
-//! deals with most of it. This is for what is left: people it leaves quiet or loud (a
-//! far-away microphone, noise suppression that eats at the voice), bots, and apps
-//! without it.
+//! Their own app already turns them up from how loud they usually are (`crate::noise`),
+//! but only so far, as the people around them come up too. This does the rest: people it
+//! leaves quiet or loud (a quiet or far-away microphone, noise suppression that eats at
+//! the voice), bots, and apps without it.
 //!
 //! Each person has a [`Leveller`]. It measures how loud they are while they speak
 //! ([`speech`]), moves their volume slowly towards what everyone gets, and holds back
@@ -41,6 +41,8 @@ use crate::arriving::witness::Witness;
 
 use leveller::Leveller;
 use own::Own;
+pub(crate) use speech::Hearing;
+pub(crate) use turn::Turn;
 
 /// Whether audio from `source` is someone's voice: heard by everyone, and evened out.
 pub(crate) fn is_voice(source: TrackSource) -> bool {

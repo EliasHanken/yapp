@@ -42,7 +42,7 @@ const LOW_CUT: f32 = 100.0;
 
 /// Listens to one person.
 #[derive(Debug)]
-pub(super) struct Hearing {
+pub(crate) struct Hearing {
     /// The low cut's last input and output.
     last: (f32, f32),
     /// How loud the last frames were, in dBFS; the oldest is at `at`.
@@ -70,7 +70,7 @@ impl Default for Hearing {
 
 impl Hearing {
     /// How loud the voice in this 10 ms frame is, in dBFS, or `None` if there isn't one.
-    pub(super) fn hear(&mut self, rate: u32, channels: usize, samples: &[i16]) -> Option<f32> {
+    pub(crate) fn hear(&mut self, rate: u32, channels: usize, samples: &[i16]) -> Option<f32> {
         let per_channel = samples.len() / channels;
         // How many samples make one for the pitch.
         let every = per_channel / PITCH_FRAME;
@@ -104,6 +104,11 @@ impl Hearing {
             0
         };
         (self.voiced >= IN_A_ROW).then_some(level)
+    }
+
+    /// Whether the last frame had a pitch and stood out, for however short.
+    pub(crate) fn is_pitched(&self) -> bool {
+        self.voiced > 0
     }
 
     /// The quietest of the last frames, in dBFS.

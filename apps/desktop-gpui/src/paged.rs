@@ -219,15 +219,16 @@ pub(crate) trait Paged: Focusable + Render {
         });
     }
 
-    /// Open `found`'s page with it in view, marked for a moment.
+    /// Open `found`'s page with it in view, marked for a moment, and the keys on it.
     fn show_found(&mut self, found: Found<Self::Tab>, cx: &mut Context<Self>) {
         self.leave(cx, move |this, cx| {
             this.select_tab(found.tab, cx);
             // It's on the page itself, not on one left open inside it.
             this.go_back(cx);
             this.unfold(found, cx);
-            let colour = this.theme().colors.accent;
-            find::seek(found.name, this.frame().scroll.clone(), colour, cx);
+            let (frame, colour) = (this.frame(), this.theme().colors.accent);
+            let resting = [frame.focus.clone(), frame.page.clone()];
+            find::seek(found.name, frame.scroll.clone(), colour, resting, cx);
             cx.notify();
         });
     }

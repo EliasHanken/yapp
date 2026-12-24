@@ -52,6 +52,7 @@ impl SettingsPanel {
                 cx.notify();
             }))
         });
+        let has_line = self.has_line(cx);
         div()
             .findable("Noise suppression")
             .flex()
@@ -71,7 +72,7 @@ impl SettingsPanel {
                     ),
             )
             .child(segmented("noise-levels", "Noise suppression", &t).children(levels))
-            .child(caption(explain(chosen), &t).text_color(c.text))
+            .child(caption(explain(chosen, has_line), &t).text_color(c.text))
             .children(
                 status.map(|s| caption(s.line, &t).when(s.fell_back, |d| d.text_color(c.warning))),
             )
@@ -88,15 +89,21 @@ pub(super) fn name(level: NoiseSuppression) -> &'static str {
     }
 }
 
-/// One line on what `level` does, and the delay it adds if any.
-pub(super) fn explain(level: NoiseSuppression) -> String {
+/// One line on what `level` does, and the delay it adds if any. With a line of your own
+/// (input sensitivity on Manual) it's the line that keeps others out.
+pub(super) fn explain(level: NoiseSuppression, has_line: bool) -> String {
     let does = match level {
         NoiseSuppression::Off => "Off: others hear everything your microphone picks up.",
         NoiseSuppression::Standard => {
             "Standard: steady noise such as fans and hum is turned down, light on your voice."
         }
+        NoiseSuppression::Strong if has_line => {
+            "Strong: ML noise suppression removes keyboards and street noise. With your own \
+             line set, people talking around you aren't turned down."
+        }
         NoiseSuppression::Strong => {
-            "Strong: ML noise suppression removes keyboards, voices in the room and street noise."
+            "Strong: ML noise suppression removes keyboards and street noise. People talking \
+             further away than you are turned down, not silenced."
         }
     };
     let delay = level.added_delay().as_millis();
@@ -160,17 +167,22 @@ mod tests {
     fn each_level_says_what_it_does_and_the_delay_it_adds() {
         assert_eq!(LEVELS.map(name), ["Off", "Standard", "Strong"]);
         assert_eq!(
-            explain(Strong),
-            "Strong: ML noise suppression removes keyboards, voices in the room and street \
-             noise. Adds about 30 ms of delay."
+            explain(Strong, false),
+            "Strong: ML noise suppression removes keyboards and street noise. People talking \
+             further away than you are turned down, not silenced. Adds about 30 ms of delay."
         );
         assert_eq!(
-            explain(Standard),
+            explain(Strong, true),
+            "Strong: ML noise suppression removes keyboards and street noise. With your own \
+             line set, people talking around you aren't turned down. Adds about 30 ms of delay."
+        );
+        assert_eq!(
+            explain(Standard, false),
             "Standard: steady noise such as fans and hum is turned down, light on your voice. \
              Adds about 6 ms of delay."
         );
         assert_eq!(
-            explain(Off),
+            explain(Off, true),
             "Off: others hear everything your microphone picks up."
         );
     }

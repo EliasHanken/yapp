@@ -25,6 +25,8 @@ use crate::lit_faces::Face;
 use crate::person_menu::MenuPlace;
 use crate::popover;
 use crate::room_row;
+use crate::settings::SettingsTab;
+use crate::settings::find::{Found, SENSITIVITY};
 use crate::shell::Shell;
 use crate::theme::Theme;
 use crate::ui::focus::reachable;
@@ -312,6 +314,9 @@ pub(crate) fn no_microphone(call: CallState, microphone: MicrophoneState) -> Opt
         | (CallState::Idle | CallState::Connecting, _) => None,
     }
 }
+
+/// Said while you talk and your input sensitivity lets none of it by.
+const LINE_HINT: &str = "Your microphone line keeps you silent";
 
 /// A channel named in running text: `#name` for a text channel, the bare name for a
 /// voice channel, whose speaker icon stands in for the hash everywhere else.
@@ -627,6 +632,9 @@ impl Shell {
             }))
             .when(no_devices, |d| d.child(self.render_no_devices_actions(cx)))
             .when(lost, |d| d.child(self.render_lost_microphone_action(cx)))
+            .when(here && self.line_hint_shows(), |d| {
+                d.child(self.render_line_hint(cx))
+            })
             .when_some(here.then(|| self.not_told()).flatten(), |d, line| {
                 d.child(self.render_not_told(line, cx))
             })
@@ -738,22 +746,67 @@ impl Shell {
     }
 
     fn render_not_told(&self, line: &'static str, cx: &mut Context<Self>) -> AnyElement {
-        let t = self.theme;
-        let c = t.colors;
+        let again = form::link(
+            "voice-retell",
+            "Try again",
+            self.theme.colors.accent_text,
+            &self.theme,
+        )
+        .on_click(cx.listener(|this, _, _, cx| {
+            let client = this.client.clone();
+            this.voice_job(async move { client.retell_voice_choice().await }, cx);
+        }));
+        self.render_warning("voice-not-told", line, [again])
+    }
+
+    /// Whether to say that the line you set for your microphone keeps you silent.
+    fn line_hint_shows(&self) -> bool {
+        let client = &self.client;
+        client.call_state() == CallState::Connected
+            && client.mic_open()
+            && client.line_keeps_you_silent()
+    }
+
+    /// That it does, with the way to the setting, and to put it away for this call.
+    fn render_line_hint(&self, cx: &mut Context<Self>) -> AnyElement {
+        let link = |id, label| form::link(id, label, self.theme.colors.accent_text, &self.theme);
+        let change =
+            link("voice-line-change", "Change").on_click(cx.listener(|this, _, window, cx| {
+                let line = Found::on(SettingsTab::Voice, SENSITIVITY);
+                this.open_setting(line, window, cx);
+            }));
+        let put_away =
+            link("voice-line-put-away", "Not now").on_click(cx.listener(|this, _, _, cx| {
+                this.client.put_away_line_hint();
+                cx.notify();
+            }));
+        self.render_warning("voice-line-hint", LINE_HINT, [change, put_away])
+    }
+
+    /// A line in the voice bar that something is wrong, over what can be done about it:
+    /// beside the links it would run to the bar's very edge.
+    fn render_warning<const N: usize>(
+        &self,
+        name: &'static str,
+        line: &'static str,
+        links: [Stateful<Div>; N],
+    ) -> AnyElement {
         div()
-            .flex()
-            .flex_wrap()
-            .gap(Theme::space(2))
+            .debug_selector(|| name.to_owned())
             .pt(px(2.0))
-            .text_size(px(t.size.caption))
-            .child(div().text_color(c.warning).child(line))
             .child(
-                form::link("voice-retell", "Try again", c.accent_text, &t).on_click(cx.listener(
-                    |this, _, _, cx| {
-                        let client = this.client.clone();
-                        this.voice_job(async move { client.retell_voice_choice().await }, cx);
-                    },
-                )),
+                div()
+                    .debug_selector(|| format!("{name}-words"))
+                    .text_color(self.theme.colors.warning)
+                    .child(line),
+            )
+            .child(
+                div()
+                    .debug_selector(|| format!("{name}-links"))
+                    .flex()
+                    .flex_wrap()
+                    .gap_x(Theme::space(3))
+                    .children(links),
             )
             .into_any_element()
     }

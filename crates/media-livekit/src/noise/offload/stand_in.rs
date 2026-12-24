@@ -3,7 +3,7 @@
 //!
 //! The raw input must not go out instead: in a pause Strong's output is about -90 dBFS
 //! and a quiet room's microphone about -55, so one raw frame is a tick, and a few a
-//! second sound like crackling (worse after the gain control that follows). Turned down
+//! second sound like crackling (worse after the volume that follows). Turned down
 //! to the last result's level, a missed frame in a pause is as quiet as the pause, a key
 //! click in it too, and one in speech keeps the voice going at about its level. Other
 //! stand-ins were weighed:
