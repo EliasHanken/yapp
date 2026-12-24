@@ -1,8 +1,8 @@
 //! The Look page in the window around it: what isn't saved outlives each way out, and what's
 //! being changed is seen beside how it will look.
 
-use gpui::{Bounds, Focusable as _, Modifiers, Pixels, ScrollHandle, point};
-use yapp_domain::{ProfileColour, WorkspaceId};
+use gpui::{Bounds, Modifiers, Pixels, ScrollHandle, point};
+use yapp_domain::ProfileColour;
 use yapp_protocol::look::{IconDto, LookDto};
 
 use super::*;
