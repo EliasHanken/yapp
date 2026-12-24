@@ -188,6 +188,33 @@ opt-level = "s"
 opt-level = "s"
 [profile.dist.package.livekit-signaling]
 opt-level = "s"
+[profile.dist.package.livekit-protocol]
+opt-level = "s"
+[profile.dist.package.livekit-datatrack]
+opt-level = "s"
+[profile.dist.package.livekit-data-stream]
+opt-level = "s"
+[profile.dist.package."prost@0.14.6"]
+opt-level = "s"
+[profile.dist.package.rustls]
+opt-level = "s"
+[profile.dist.package.rustls-webpki]
+opt-level = "s"
+[profile.dist.package."tungstenite@0.29.0"]
+opt-level = "s"
+[profile.dist.package."tungstenite@0.30.0"]
+opt-level = "s"
+[profile.dist.package."tokio-tungstenite@0.29.0"]
+opt-level = "s"
+[profile.dist.package."tokio-tungstenite@0.30.0"]
+opt-level = "s"
+# Our own part that talks to the server and keeps the cache, with the generic code it brings
+# from tokio, serde and the standard library: about 7.6 MB of the Windows app, and it waits
+# for the network and the disk. Sound and pictures are media-livekit's and stay fast.
+[profile.dist.package.yapp-client-core]
+opt-level = "s"
+[profile.dist.package.yapp-protocol]
+opt-level = "s"
 # Picture formats GPUI brings that hardly anyone sends.
 [profile.dist.package.exr]
 opt-level = "s"
