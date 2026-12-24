@@ -737,3 +737,87 @@ Chosen, why, the self-critique, and when to look again.
     again only when something they read changes. A dropped device's figure stays through
     the grace period until it is stale; blocks don't filter pings in a shared room, as
     they don't filter voice states there.
+
+## Decided while building 2b
+
+Chosen, why, the self-critique, and when to look again.
+
+1. **Where the figure sits: a line of its own under the tile's status**, with a 6 px dot in
+   its colour and the number muted. In your call every tile keeps the line even before
+   its figure comes, so a figure that arrives doesn't move the tiles. Not in a corner (at
+   small faces it runs into the speaking ring) and not after the status ("Speaking" comes
+   and goes, so the number would slide about). *Critique:* tiles are about 24 px taller in
+   a call. *Revisit* if busy rooms feel crowded. A row of tiles taller than a short stage
+   starts at the top and scrolls (after review: centring it had pushed its top out of
+   reach).
+2. **Rounded on tiles, exact in Call details.** To the millisecond under 20 ms, to 5 ms up
+   to a second, to a tenth of a second past that ("<1 ms" under half a millisecond, a call
+   on one machine): the buffer moves every second, and a number that ticks every second
+   shouts. Call details shows whole milliseconds, and its
+   total is the sum of the parts as shown, so they add up. *Critique:* a tile and its row
+   can differ by a few milliseconds (70 against 72).
+3. **Colours: `CallQuality`'s round-trip lines (150/400 ms)** through a new
+   `CallQuality::of_delay`, for your round trip and for others' delay alike; G.114's lines
+   are about one-way delay, so they fit the second even better. Read from the exact figure,
+   not the rounded one (152 ms shows "150 ms" and is fair). Only the dot is coloured; the
+   words say "good", "fair" or "poor".
+4. **Nothing on tiles without `voice.ping.v1`**, not even your own round trip: a number on
+   your tile alone invites "why not theirs?". Your round trip stays in Call details, from
+   the call report, as before. *Revisit* if people on older servers ask for it.
+5. **Only on your call's stage on this device**: not on a stage you're previewing, not on
+   the folded strip of small faces, not for people who aren't in the call yet.
+6. **Call details**: a **Path** row (Relay, Direct, Direct · same network) read from the
+   call report, which gains the line, and each person's round trip, buffer and delay on
+   their numbered line; then **Delay to you**, a row per person by name, read from the
+   client (the report numbers people, the panel names them). A figure not measured yet
+   says what it waits for: their round trip (an older app never sends one), hearing them,
+   or yours. A note under it: network and buffer only, devices add more.
+7. **Not done here**: the frame size row (20 ms on the SFU path, and no engine reports
+   it; slice 9 makes it vary), the OS's device delay (still to verify, 2a decision 14), and
+   the Direct badge on tiles (slice 8; the LiveKit engine always says Relay). The hover and
+   the Path row already say Direct when the path is.
+8. **Redraws** (reworked after review): what the shell draws from the call's numbers is
+   one snapshot made once per draw (the connection bars' quality, the stage's figures,
+   Call details' rows while open; compared without strings), read by the stage and Call
+   details. A sample (`CallStatsChanged`, then `VoiceDelaysChanged`, every second)
+   redraws the shell only if it changes that snapshot, so a call on a steady network no
+   longer redraws the shell every second; Call details, while open, shows raw numbers and
+   still redraws with each sample. The tiles aren't views of their own: GPUI 0.3 draws a
+   window from its root unless views are cached. *Critique:* anything new drawn from the
+   call's stats must go into the snapshot, or it goes stale. *Revisit* with a stage view
+   and cached views if profiling shows the stage costs.
+9. **Test hooks** behind client-core's `testing` feature: `pretend_call_sample`, `pretend_voice_pings` and `pretend_server_has_voice_pings`. The delays are worked out
+   by the real code from what's pretended, so the view tests cover the path from a
+   `voice.pings` frame to a tile.
+10. **Accessibility**: a tile's name ends with "delay good" (yours: "round trip good"), the
+    number being in Call details; Delay to you is a list, a row's name its person,
+    figure and parts with units ("Mira, 72 ms: half their round trip 50 ms, half your
+    round trip 6 ms, buffer 16 ms"; the parts are halves, so they say so). A figure still
+    waiting says what for, plainly: "no round trip from their app", "not heard just now".
+11. **As it went in, on the stage of 24 December**, whose tiles shrink so that all fit
+    (this replaces the taller and scrolling tiles of 1):
+    - The line is there only with room to spare. It never makes a tile smaller, and small
+      tiles and a call of ten or more go without. A screen reader hears the figure anyway.
+    - On a camera's tile the figure stands after the name, and goes whole when the name
+      needs the room.
+    - A poor figure says beside its red dot what most of it is: "470 ms · their side",
+      "your side" or "buffering". A fair one says it on hover. Only when that part alone is
+      at least half of a delay that isn't good, and two of their reports in a row said so:
+      yours is a second old and theirs up to seven, so a hiccup of the media server looked
+      like their fault. Until then the number and its colour stand alone. The server repeats
+      a report when others send theirs, so the same number again doesn't count as a second
+      one. *Critique:* a round trip that is the same to the millisecond each time never gets
+      a reason. In a direct call no side is named: there's one way between the two.
+    - Your own says "12 ms round trip" and names no side: it may be the media server.
+    - A number stays while the delay only wavers around it (less than 3 ms under 20 ms,
+      5 ms up to a second); its colour and reason are always as they are now. *Critique:* a
+      delay that wavers right at a colour line changes the dot's colour each time.
+    - Someone's buffer counts for 10 seconds after it was last measured, so who is silent
+      or muted has no figure. None shows while the call reconnects.
+    - A new sample redraws only for figures that are on screen; with a screen reader, for
+      all.
+    - Call details is never higher than the window: its rows scroll, by the wheel, or with
+      ↑, ↓, Page Up and Page Down, and Copy report stays in view. Opened by the keyboard it
+      has the keys and Tab stays in it; Escape gives them back to the connection bars, and a
+      call that ends gives them where you were. Opened with the mouse, whatever had the keys
+      keeps them.

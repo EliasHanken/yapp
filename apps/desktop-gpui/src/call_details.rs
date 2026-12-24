@@ -1,32 +1,44 @@
 //! The call details panel over the voice bar's connection bars (#169): how the call is
-//! doing as key and value (quality, round trip, packet loss, jitter, codec, noise
-//! suppression, devices), and Copy report for the full report a bug needs.
+//! doing as key and value (quality, round trip, path, packet loss, jitter, codec, noise
+//! suppression, devices), each person's delay (`call_delay.rs`), and Copy report for
+//! the full report a bug needs.
 //!
 //! The rows are read from the call report (`ClientHandle::call_report`), so what the
-//! panel shows and what gets copied can't disagree; [`rows`] picks and words them.
+//! panel shows and what gets copied can't disagree; [`rows`] picks and words them. The
+//! delays are the exception: the report numbers people and the panel names them, so
+//! they're read from the client, with the same figures.
 
 use gpui::{
-    AnyElement, ClipboardItem, Context, FontWeight, InteractiveElement as _, IntoElement as _,
-    MouseDownEvent, ParentElement as _, Role, StatefulInteractiveElement as _, Styled as _, div,
+    AnyElement, App, ClickEvent, ClipboardItem, Context, FocusHandle, FontWeight,
+    InteractiveElement as _, IntoElement, MouseDownEvent, ParentElement as _, Role, ScrollHandle,
+    StatefulInteractiveElement as _, Styled as _, Window, canvas, div, prelude::FluentBuilder as _,
     px,
 };
 use yapp_client_core::{NoiseFallback, NoiseSuppression};
 
+use crate::form::trap_focus;
+use crate::popover::{self, PopoverToggle};
 use crate::shell::Shell;
 use crate::theme::Theme;
 use crate::ui::button::ghost_button;
+use crate::ui::focus::{keeps_focus, reachable};
 use crate::ui::property_row::{property_list, property_row};
+use crate::ui::scroll_keys::{self, scrolls};
 
 /// The report's lines the panel shows, in order, and what each is called there.
-const SHOWN: [(&str, &str); 7] = [
+const SHOWN: [(&str, &str); 8] = [
     ("Quality", "Quality"),
     ("Round trip", "Round trip"),
+    ("Path", "Path"),
     ("Packet loss", "Packet loss"),
     ("Jitter", "Jitter"),
     ("Codec", "Codec"),
     ("Microphone", "Microphone"),
     ("Speakers", "Speakers"),
 ];
+
+/// What the panel leaves of the window's height: its margins, and the bar it opens from.
+const AROUND: f32 = 72.0;
 
 /// Where noise suppression goes among the rows: after the codec.
 const NOISE_AFTER: &str = "Codec";
@@ -88,9 +100,108 @@ pub fn noise_line(
     }
 }
 
+/// The panel, open or not, and where the keys are in it. Opened by the keyboard it has them,
+/// and Tab stays in it; by the mouse, whatever had them keeps them.
+pub(crate) struct CallDetails {
+    toggle: PopoverToggle,
+    /// The report was copied since the panel opened.
+    copied: bool,
+    pub(crate) scroll: ScrollHandle,
+    /// The connection bars, which open it.
+    pub(crate) bars: FocusHandle,
+    /// All of the panel. It hands the keys on to what's in it once that's laid out.
+    pub(crate) panel: FocusHandle,
+    copy: FocusHandle,
+    rows: FocusHandle,
+}
+
+impl CallDetails {
+    pub(crate) fn new(cx: &App) -> Self {
+        CallDetails {
+            toggle: PopoverToggle::default(),
+            copied: false,
+            scroll: ScrollHandle::new(),
+            bars: cx.focus_handle().tab_stop(true),
+            panel: cx.focus_handle(),
+            copy: cx.focus_handle().tab_stop(true),
+            rows: cx.focus_handle().tab_stop(true),
+        }
+    }
+
+    pub(crate) fn is_open(&self) -> bool {
+        self.toggle.is_open()
+    }
+
+    /// The call ended, or lost its numbers. What had the keys in the panel is gone:
+    /// [`Shell::settle_call_details`] sees to them.
+    pub(crate) fn close(&mut self) {
+        self.toggle.close();
+    }
+
+    /// At the end of the panel, so that the rows are laid out: with the keys on the panel
+    /// itself, they go to the rows if those scroll, and to Copy report if not.
+    fn hand_on_keys(&self) -> impl IntoElement + use<> {
+        let (panel, copy) = (self.panel.clone(), self.copy.clone());
+        let (rows, scroll) = (self.rows.clone(), self.scroll.clone());
+        let hand_on = move |_, window: &mut Window, cx: &mut App| {
+            if panel.is_focused(window) {
+                let to = match scroll.max_offset().y > px(0.0) {
+                    true => rows,
+                    false => copy,
+                };
+                window.defer(cx, move |window, cx| window.focus(&to, cx));
+            }
+        };
+        canvas(hand_on, |_, _, _, _| {}).absolute().size_0()
+    }
+}
+
 impl Shell {
-    /// The details panel, as property rows, with Copy report.
-    pub(crate) fn render_call_details(&self, cx: &mut Context<Self>) -> AnyElement {
+    /// The connection bars were pressed.
+    pub(crate) fn press_connection_bars(
+        &mut self,
+        click: &ClickEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let pressed = popover::pressed_at(click);
+        let details = &mut self.call_details;
+        details.toggle.clicked(pressed);
+        if details.is_open() {
+            details.copied = false;
+            details.scroll.set_offset(Default::default());
+            if pressed.is_none() {
+                window.focus(&details.panel, cx);
+            }
+        }
+        cx.notify();
+    }
+
+    /// You close the details: the keys, if they're in there, go back to the bars.
+    pub(crate) fn close_call_details(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.call_details.close();
+        if self.call_details.panel.contains_focused(window, cx) {
+            window.focus(&self.call_details.bars, cx);
+        }
+        cx.notify();
+    }
+
+    /// Before drawing: the details closed by themselves (the call ended), or under a press
+    /// elsewhere, with the keys still in them: they go where you were.
+    pub(crate) fn settle_call_details(&self, window: &mut Window, cx: &mut Context<Self>) {
+        let details = &self.call_details;
+        if !details.is_open() && details.panel.contains_focused(window, cx) {
+            self.focus_where_you_were(window, cx);
+        }
+    }
+
+    /// The details panel, as property rows, with Copy report. In a low window or a big
+    /// call the rows scroll under it.
+    pub(crate) fn render_call_details(
+        &self,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let t = self.theme;
         let c = t.colors;
         let report = self.client.call_report();
@@ -101,7 +212,7 @@ impl Shell {
             state.map(|s| s.running),
             state.and_then(|s| s.fallback),
         );
-        let copy_label = match self.call_report_copied {
+        let copy_label = match self.call_details.copied {
             true => "Copied",
             false => "Copy report",
         };
@@ -110,11 +221,13 @@ impl Shell {
             .fold(property_list(&t), |list, (key, value)| {
                 list.child(property_row(key, div().truncate().child(value), &t))
             });
-        div()
-            .id("call-details")
+        let panel = trap_focus(div().id("call-details"), &self.call_details.panel);
+        // A press on it takes no keys from the message box.
+        keeps_focus(panel)
             .role(Role::Dialog)
             .aria_label("Call details")
             .w(px(320.0))
+            .max_h(window.viewport_size().height - px(AROUND))
             .p(Theme::space(3))
             .flex()
             .flex_col()
@@ -126,11 +239,12 @@ impl Shell {
             .rounded(px(t.radius.md))
             .shadow_lg()
             .on_mouse_down_out(cx.listener(|this, press: &MouseDownEvent, _, cx| {
-                this.call_details.pressed_outside(press.position);
+                this.call_details.toggle.pressed_outside(press.position);
                 cx.notify();
             }))
             .child(
                 div()
+                    .flex_none()
                     .flex()
                     .items_center()
                     .justify_between()
@@ -141,16 +255,35 @@ impl Shell {
                             .child("Call details"),
                     )
                     .child(
-                        ghost_button("call-report-copy", copy_label, &t).on_click(cx.listener(
-                            move |this, _, _, cx| {
+                        ghost_button("call-report-copy", copy_label, &t)
+                            .track_focus(&self.call_details.copy)
+                            .on_click(cx.listener(move |this, _, _, cx| {
                                 cx.write_to_clipboard(ClipboardItem::new_string(report.clone()));
-                                this.call_report_copied = true;
+                                this.call_details.copied = true;
                                 cx.notify();
-                            },
-                        )),
+                            })),
                     ),
             )
-            .child(list)
+            .child(
+                scrolls(div().id("call-details-rows"), &self.call_details.scroll)
+                    .key_context(scroll_keys::KEY_CONTEXT)
+                    .debug_selector(|| "call-details-rows".into())
+                    .role(Role::Region)
+                    .aria_label("The call's numbers")
+                    .map(reachable)
+                    .track_focus(&self.call_details.rows)
+                    .focus_visible(|st| st.bg(c.hover))
+                    .rounded(px(t.radius.sm))
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .track_scroll(&self.call_details.scroll)
+                    .flex()
+                    .flex_col()
+                    .gap(Theme::space(3))
+                    .child(list.flex_none())
+                    .children(self.render_call_delays()),
+            )
+            .child(self.call_details.hand_on_keys())
             .into_any_element()
     }
 }
@@ -166,6 +299,7 @@ Media engine: LiveKit
 Call: Connected
 Quality: Good
 Round trip: 42 ms
+Path: relay
 Jitter: 3 ms
 Packet loss: 0.0%
 Sending: 32 kbps
@@ -188,6 +322,7 @@ Deafened: no
             [
                 "Quality",
                 "Round trip",
+                "Path",
                 "Packet loss",
                 "Jitter",
                 "Codec",
@@ -197,9 +332,10 @@ Deafened: no
             ]
         );
         assert_eq!(rows[0].1, "Good");
-        assert_eq!(rows[4].1, "Opus");
-        assert_eq!(rows[5].1, "Strong");
-        assert_eq!(rows[6].1, "System default (MacBook Pro Microphone)");
+        assert_eq!(rows[2].1, "Relay");
+        assert_eq!(rows[5].1, "Opus");
+        assert_eq!(rows[6].1, "Strong");
+        assert_eq!(rows[7].1, "System default (MacBook Pro Microphone)");
     }
 
     #[test]

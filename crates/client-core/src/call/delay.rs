@@ -23,13 +23,16 @@ use yapp_domain::{ChannelId, UserId};
 use yapp_protocol::http::ErrorCode;
 use yapp_protocol::ping::{MAX_RTT_MS, REPORT_EVERY_S, VoicePingDto, VoicePingRequest};
 
-use super::{BoxFuture, CallState};
+use super::{BoxFuture, CallQuality, CallState};
 use crate::api::ApiError;
 use crate::client::{ClientEvent, ClientHandle};
 use crate::engine::Shared;
 
 /// How often your own round trip is reported while a call is up.
 const REPORT_EVERY: Duration = Duration::from_secs(REPORT_EVERY_S);
+
+/// How long someone's jitter buffer still says something after it was last measured.
+const BUFFER_LASTS: Duration = Duration::from_secs(10);
 
 /// Which way a call's audio goes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -39,6 +42,14 @@ pub enum CallPath {
     /// Device to device; `same_network` when both ends are on one local network (the
     /// connection's addresses are both the devices' own).
     Direct { same_network: bool },
+}
+
+/// A part of how long someone's voice takes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DelayPart {
+    TheirConnection,
+    YourConnection,
+    Buffer,
 }
 
 /// About how long one person's voice takes to reach you.
@@ -51,9 +62,13 @@ pub struct PersonDelay {
     pub delay: Option<Duration>,
     /// Their round trip to the media server, as their app reported it.
     pub their_round_trip: Option<Duration>,
-    /// How long their audio waits in this device's jitter buffer, as last measured
-    /// while they were heard.
+    /// How long their audio waits in this device's jitter buffer, as measured in the
+    /// last seconds; `None` once they've been silent for a while.
     pub jitter_buffer: Option<Duration>,
+    /// What at least half of a delay that isn't good is, once two reports of theirs in a row
+    /// say so: your round trip is a second old and theirs up to seven, so a moment's trouble
+    /// at the media server looks like theirs at first.
+    pub mostly: Option<DelayPart>,
 }
 
 /// The delays in your call: what [`ClientHandle::voice_delays`] gives.
@@ -84,6 +99,32 @@ pub fn delay_of(
     }
 }
 
+/// The part that is at least half of a delay with these parts, if one alone is and the
+/// delay isn't good: a short one is nobody's fault, and mustn't count as if. In a direct
+/// call there's one way between you two, and no telling whose side of it is slow.
+fn largest_part(
+    path: Option<CallPath>,
+    yours: Option<Duration>,
+    theirs: Option<Duration>,
+    buffer: Option<Duration>,
+) -> Option<DelayPart> {
+    let total = delay_of(path, yours, theirs, buffer)
+        .filter(|total| CallQuality::of_delay(*total) != CallQuality::Good)?;
+    let direct = matches!(path, Some(CallPath::Direct { .. }));
+    let sides = [
+        (DelayPart::TheirConnection, theirs),
+        (DelayPart::YourConnection, yours),
+    ];
+    let sides = sides.map(|(part, trip)| (part, trip.filter(|_| !direct).unwrap_or_default() / 2));
+    let mut large = (sides.into_iter())
+        .chain([(DelayPart::Buffer, buffer?)])
+        .filter(|(_, takes)| !takes.is_zero() && *takes * 2 >= total);
+    match (large.next(), large.next()) {
+        (Some((part, _)), None) => Some(part),
+        _ => None,
+    }
+}
+
 /// What this device holds of the delays in its call.
 #[derive(Debug, Default)]
 pub(crate) struct Delays {
@@ -95,12 +136,91 @@ struct Held {
     /// The room `theirs` is about.
     room: Option<ChannelId>,
     /// Others' round trips, from the last `voice.pings`.
-    theirs: HashMap<UserId, Duration>,
-    /// Each person's jitter buffer as last measured in this call: kept while they're
-    /// silent, when there's nothing to measure.
-    buffers: HashMap<UserId, Duration>,
+    theirs: HashMap<UserId, Theirs>,
+    /// Each person's jitter buffer as last measured in this call, and when: kept a while
+    /// ([`BUFFER_LASTS`]) when they're silent and there's nothing to measure.
+    buffers: HashMap<UserId, (Duration, Instant)>,
     /// As last announced.
     shown: Option<VoiceDelays>,
+}
+
+/// Someone's round trip as their app last reported it.
+#[derive(Debug, Clone, Copy)]
+struct Theirs {
+    round_trip: Duration,
+    /// The largest part of their delay, and how many reports in a row said so.
+    largest: Option<DelayPart>,
+    reports: u8,
+}
+
+/// Your own side of the delays: what a sample measured.
+#[derive(Debug, Clone, Copy)]
+struct Yours {
+    path: Option<CallPath>,
+    round_trip: Option<Duration>,
+}
+
+impl Yours {
+    fn of(stats: &super::CallStats) -> Self {
+        Yours {
+            path: stats.path,
+            round_trip: stats.round_trip,
+        }
+    }
+}
+
+impl Held {
+    fn buffer(&self, user: UserId, now: Instant) -> Option<Duration> {
+        let (buffer, at) = self.buffers.get(&user)?;
+        (now.saturating_duration_since(*at) < BUFFER_LASTS).then_some(*buffer)
+    }
+
+    /// The round trips of a `voice.pings`, in place of what was held. It has everyone's,
+    /// also of those who didn't report since the last: the same figure isn't a new report.
+    fn reported(&mut self, pings: Vec<VoicePingDto>, yours: Yours, now: Instant) {
+        let before = std::mem::take(&mut self.theirs);
+        for ping in pings {
+            let user = ping.user_id;
+            let round_trip = Duration::from_millis(u64::from(ping.rtt_ms.min(MAX_RTT_MS)));
+            let was = before.get(&user).copied();
+            let buffer = self.buffer(user, now);
+            let theirs = was
+                .filter(|w| w.round_trip == round_trip)
+                .unwrap_or_else(|| {
+                    let largest =
+                        largest_part(yours.path, yours.round_trip, Some(round_trip), buffer);
+                    let again = was.filter(|w| w.largest == largest);
+                    Theirs {
+                        round_trip,
+                        largest,
+                        reports: again.map_or(0, |w| w.reports).saturating_add(1),
+                    }
+                });
+            self.theirs.insert(user, theirs);
+        }
+    }
+
+    /// `user`'s delay as it is `now`. A largest part that isn't the one their reports said
+    /// starts counting anew.
+    fn person(&mut self, user: UserId, yours: Yours, now: Instant) -> PersonDelay {
+        let buffer = self.buffer(user, now);
+        let theirs = self.theirs.get_mut(&user);
+        let round_trip = theirs.as_ref().map(|t| t.round_trip);
+        let largest = largest_part(yours.path, yours.round_trip, round_trip, buffer);
+        let mostly = theirs.and_then(|theirs| {
+            if theirs.largest != largest {
+                (theirs.largest, theirs.reports) = (largest, 0);
+            }
+            largest.filter(|_| theirs.reports >= 2)
+        });
+        PersonDelay {
+            user,
+            delay: delay_of(yours.path, yours.round_trip, round_trip, buffer),
+            their_round_trip: round_trip,
+            jitter_buffer: buffer,
+            mostly,
+        }
+    }
 }
 
 impl Delays {
@@ -113,21 +233,17 @@ impl Delays {
 /// device's call and the call is up, in place of what was held. One that comes before
 /// the call is up, or after it ended, is dropped: the next comes within seconds.
 pub(crate) fn received_pings(sh: &Shared, channel: ChannelId, pings: Vec<VoicePingDto>) {
-    let call_up = sh.calls.stats().is_some();
-    if !call_up || sh.voice.here() != Some(channel) {
+    let stats = sh.calls.stats();
+    let Some(stats) = stats.filter(|_| sh.voice.here() == Some(channel)) else {
         tracing::debug!("round trips for a call this device isn't in; ignored");
         return;
-    }
+    };
     {
         let mut held = sh.calls.delays.lock();
-        held.room = Some(channel);
-        held.theirs = pings
-            .into_iter()
-            .map(|p| {
-                let rtt = Duration::from_millis(u64::from(p.rtt_ms.min(MAX_RTT_MS)));
-                (p.user_id, rtt)
-            })
-            .collect();
+        if held.room.replace(channel) != Some(channel) {
+            held.theirs.clear();
+        }
+        held.reported(pings, Yours::of(&stats), Instant::now());
     }
     refresh(sh);
 }
@@ -137,12 +253,7 @@ pub(crate) fn received_pings(sh: &Shared, channel: ChannelId, pings: Vec<VoicePi
 pub(super) fn sampled(sh: &Arc<Shared>, reporter: &mut Reporter) {
     let stats = sh.calls.stats();
     if let Some(stats) = &stats {
-        let mut held = sh.calls.delays.lock();
-        for person in &stats.people {
-            if let Some(buffer) = person.reception.jitter_buffer {
-                held.buffers.insert(person.user, buffer);
-            }
-        }
+        keep_buffers(sh, stats);
     }
     let connected = sh.calls.lock().state == CallState::Connected;
     let round_trip = stats.and_then(|s| s.round_trip).filter(|_| connected);
@@ -153,6 +264,17 @@ pub(super) fn sampled(sh: &Arc<Shared>, reporter: &mut Reporter) {
         reporter.send(sh.clone(), rtt_ms);
     }
     refresh(sh);
+}
+
+/// Keep each person's jitter buffer from `stats`; someone silent keeps their last a while.
+fn keep_buffers(sh: &Shared, stats: &super::CallStats) {
+    let now = Instant::now();
+    let mut held = sh.calls.delays.lock();
+    for person in &stats.people {
+        if let Some(buffer) = person.reception.jitter_buffer {
+            held.buffers.insert(person.user, (buffer, now));
+        }
+    }
 }
 
 /// The call ended: nothing is held, and there are no delays.
@@ -200,19 +322,12 @@ fn current(sh: &Shared) -> Option<VoiceDelays> {
     let mut held = sh.calls.delays.lock();
     held.theirs.retain(|user, _| others.contains(user));
     held.buffers.retain(|user, _| others.contains(user));
-    let theirs_here = held.room == Some(room);
-    let people = others
-        .into_iter()
-        .map(|user| {
-            let theirs = held.theirs.get(&user).copied().filter(|_| theirs_here);
-            let buffer = held.buffers.get(&user).copied();
-            PersonDelay {
-                user,
-                delay: delay_of(stats.path, stats.round_trip, theirs, buffer),
-                their_round_trip: theirs,
-                jitter_buffer: buffer,
-            }
-        })
+    if held.room != Some(room) {
+        held.theirs.clear();
+    }
+    let (yours, now) = (Yours::of(&stats), Instant::now());
+    let people = (others.into_iter())
+        .map(|user| held.person(user, yours, now))
         .collect();
     Some(VoiceDelays {
         round_trip: stats.round_trip,
@@ -351,6 +466,34 @@ impl ClientHandle {
     }
 }
 
+/// Hooks for testing what an app shows of the delays, without a call or a server.
+#[cfg(feature = "testing")]
+impl ClientHandle {
+    /// Pretend the call you're in ([`Self::pretend_in_call`]) was sampled: what a real call
+    /// does every second, with the same announcements (the stats, then the delays, each only
+    /// if they changed).
+    pub fn pretend_call_sample(&self, stats: super::CallStats) {
+        let sh = &self.shared;
+        keep_buffers(sh, &stats);
+        if sh.calls.set_stats(Some(stats)) {
+            let _ = sh.events.send(ClientEvent::CallStatsChanged);
+        }
+        refresh(sh);
+    }
+
+    /// Pretend the server sent the round trips in `channel` (`voice.pings`).
+    pub fn pretend_voice_pings(&self, channel: ChannelId, pings: Vec<VoicePingDto>) {
+        received_pings(&self.shared, channel, pings);
+    }
+
+    /// Pretend the server does, or doesn't, pass round trips (`voice.ping.v1`).
+    pub fn pretend_server_has_voice_pings(&self, has: bool) {
+        self.shared
+            .server_voice_ping
+            .store(has, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -386,6 +529,96 @@ mod tests {
             ms(22),
             "their figure to the media server doesn't count"
         );
+    }
+
+    /// What's said of someone after each of their reports in turn, yours being `yours`.
+    fn said(yours: u64, buffer: u64, reports: &[u32]) -> Vec<Option<DelayPart>> {
+        let (mut held, user, now) = (Held::default(), UserId::new(), Instant::now());
+        held.buffers
+            .insert(user, (Duration::from_millis(buffer), now));
+        let yours = Yours {
+            path: Some(CallPath::Relay),
+            round_trip: ms(yours),
+        };
+        let said = reports.iter().map(|rtt_ms| {
+            let ping = VoicePingDto {
+                user_id: user,
+                rtt_ms: *rtt_ms,
+            };
+            held.reported(vec![ping], yours, now);
+            // Samples come between the reports.
+            held.person(user, yours, now);
+            held.person(user, yours, now).mostly
+        });
+        said.collect()
+    }
+
+    #[test]
+    fn a_side_is_named_only_when_two_reports_in_a_row_say_its_half() {
+        use DelayPart::*;
+        let theirs = Some(TheirConnection);
+        assert_eq!(said(12, 16, &[900, 910]), [None, theirs]);
+        assert_eq!(said(12, 16, &[100, 900, 100]), [None; 3], "a hiccup");
+        assert_eq!(said(12, 16, &[900, 100, 900]), [None; 3], "two of them");
+        // The server passes on the last one again as somebody else reports.
+        assert_eq!(said(12, 16, &[900, 900, 900]), [None; 3], "one report");
+        assert_eq!(said(900, 16, &[40, 41])[1], Some(YourConnection));
+        assert_eq!(said(12, 400, &[40, 41])[1], Some(Buffer));
+        // The largest, but not half; and two that share it evenly.
+        assert_eq!(said(400, 180, &[420, 421])[1], None);
+        assert_eq!(said(400, 0, &[401, 400])[1], None);
+    }
+
+    #[test]
+    fn what_your_own_figure_changes_in_between_starts_over() {
+        let (mut held, user, now) = (Held::default(), UserId::new(), Instant::now());
+        held.buffers.insert(user, (Duration::from_millis(16), now));
+        let yours = |rtt| Yours {
+            path: Some(CallPath::Relay),
+            round_trip: ms(rtt),
+        };
+        let report = |held: &mut Held, rtt_ms| {
+            let user_id = user;
+            held.reported(vec![VoicePingDto { user_id, rtt_ms }], yours(12), now);
+        };
+        report(&mut held, 900);
+        // The media server had a hiccup: yours was slow too, a second later.
+        assert_eq!(held.person(user, yours(900), now).mostly, None);
+        report(&mut held, 910);
+        assert_eq!(held.person(user, yours(12), now).mostly, None);
+        report(&mut held, 905);
+        let theirs = Some(DelayPart::TheirConnection);
+        assert_eq!(held.person(user, yours(12), now).mostly, theirs);
+    }
+
+    #[test]
+    fn a_direct_call_names_no_side() {
+        let direct = Some(CallPath::Direct { same_network: true });
+        assert_eq!(largest_part(direct, ms(900), ms(900), ms(16)), None);
+        let buffer = Some(DelayPart::Buffer);
+        assert_eq!(largest_part(direct, ms(12), None, ms(400)), buffer);
+    }
+
+    #[test]
+    fn who_is_silent_for_ten_seconds_has_no_delay() {
+        let (mut held, user, start) = (Held::default(), UserId::new(), Instant::now());
+        held.buffers
+            .insert(user, (Duration::from_millis(16), start));
+        let yours = Yours {
+            path: Some(CallPath::Relay),
+            round_trip: ms(12),
+        };
+        let ping = VoicePingDto {
+            user_id: user,
+            rtt_ms: 100,
+        };
+        held.reported(vec![ping], yours, start);
+        let mut after = |secs| {
+            let now = start + Duration::from_secs(secs);
+            held.person(user, yours, now).delay
+        };
+        assert_eq!(after(9), ms(72));
+        assert_eq!(after(10), None);
     }
 
     #[test]
