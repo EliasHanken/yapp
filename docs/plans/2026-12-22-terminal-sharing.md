@@ -407,7 +407,7 @@ output" from "the end", and panics where we want to go on. `windows-sys` 0.61 is
 - **The shell starts only after the yes** *(CI)*. ConPTY draws all it has once more when the
   window changes size, so viewers would get what was there before the yes. On macOS and Linux
   the shell is there at once, and what it showed before stays out. No, or Ctrl+C in the
-  terminal, ends `yapp-term`.
+  terminal, ends `yapp-term`. Keys pressed before the yes are dropped.
 - Two processes here too: the outer one puts the console's modes and title back. If it dies,
   the inner one ends.
 
@@ -418,8 +418,8 @@ the data folder.
   taken. So the system asks who it is as someone opens it, the counterpart of 0600 and the
   app's check.
 - `yapp-term` takes only a name of our shape on this computer, and asks who owns the pipe: only
-  this user or an administrator could have made that so. It lets the pipe know who it is, not
-  act for it.
+  this user or an administrator could have made that so. The pipe's integrity label has to be
+  there, too, and be medium or more. It lets the pipe know who it is, not act for it.
 
 **Lock, sleep, another user.** The app hears of all three already, for the camera
 (`screen_lock/windows.rs`). If Windows refuses to tell it, the strip says "YAPP can't tell when
@@ -460,6 +460,9 @@ there, which Command Prompt doesn't take: the dialog says where to run it.
 6. The same from PowerShell 7, Command Prompt and an old console window. In Git Bash's own
    window it says to use Windows Terminal.
 7. An update inside the app, with `yapp-term` running: both are new after the restart.
+8. On Windows 10, in a narrow window: a made-up value with spaces that wraps
+   (`MY_PASSPHRASE=several words…`). It may be hidden only to the end of its first row there,
+   if the older ConPTY doesn't say that the next row goes on. Look at what the viewer sees.
 
 ## Suggest
 
