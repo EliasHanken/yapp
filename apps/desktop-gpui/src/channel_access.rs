@@ -22,7 +22,7 @@ use yapp_protocol::roles::{BuiltInRole, RoleDto};
 use crate::errors;
 use crate::remote::Remote;
 use crate::shell::input_colors;
-use crate::text_input::{Changed, TextInput};
+use crate::text_input::{Cancel, Changed, TextInput};
 use crate::theme::Theme;
 
 mod draft;
@@ -114,6 +114,13 @@ impl AccessPage {
         let whose = (client.user_id(), target.channel);
         let subs = vec![
             cx.subscribe(&add, |_, _, _: &Changed, cx| cx.notify()),
+            // Escape drops what's typed first, then closes the dialog.
+            cx.subscribe(&add, |_, add, _: &Cancel, cx| {
+                match add.read(cx).text().is_empty() {
+                    true => cx.emit(AccessEvent::Close),
+                    false => add.update(cx, |field, cx| field.set_text("", cx)),
+                }
+            }),
             cx.on_release(move |this: &mut Self, cx| {
                 if let Some(draft) = this.draft.take() {
                     cx.default_global::<Unsaved>().0.insert(whose, draft);

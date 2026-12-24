@@ -624,7 +624,7 @@ mod tests {
                 author: f.bob.clone(),
                 body: "bob's words".into(),
                 deleted: false,
-                files: 0,
+                files: Vec::new(),
                 gif: false,
                 event: None,
             }),

@@ -74,11 +74,15 @@ the session in the OS keychain and opens straight into the chat on later launche
 **Have an invite? Create an account** switches to registration: paste the invite link
 (it fills in the server), press **Continue**, then say what to call you and choose a
 password. Your username is made from the name; **Change** beside it picks another.
-Signing out revokes the session and deletes this device's data. A device whose session is
+Signing out revokes the session and deletes this device's data, all but the server's
+address: the sign-in screen starts with the last server used and lists the others under
+the arrow in its field, where **Forget** removes one, with
+anything a session that ran out left here. A device whose session is
 revoked elsewhere does the same and returns to sign-in. **Settings** open with ⌘, (Ctrl+,
 elsewhere) and have a search box; ⌘K finds channels, people and actions.
 
-- `YAPP_SERVER` and `YAPP_DATA_DIR`: as for the CLI below.
+- `YAPP_SERVER`: the server to start with. Without it the app starts with the last one it signed in to, and asks for one the first time.
+- `YAPP_DATA_DIR`: as for the CLI below.
 - `YAPP_TOKEN_STORE=file`: keep the session in a user-only file instead of the keychain.
 - `YAPP_SOUNDS=off`: play no sounds (rings, joins, mute); handy on a machine that may be on a call.
 - `YAPP_DISPLAY=<n>`: open the window centered on display `n` (1 is the first in the system's list; the app logs them at start with `RUST_LOG=yapp_gpui=info`). Handy for keeping a test window on a spare screen.
@@ -88,6 +92,7 @@ elsewhere) and have a search box; ⌘K finds channels, people and actions.
   because the binary's signature changes.
 - `YAPP_TEST_CAMERA=1` (debug builds only): a drawn camera (moving bars) in place of this machine's, and calls open no microphone or speakers: you send silence and hear nothing. `unplug` goes away after ten seconds, `denied` has no permission, `in-use` is held by another app, `slow` takes four seconds to close.
 - `YAPP_TEST_SCREEN=1` (debug builds only): never the real screen, and macOS isn't asked for permission. Quick capture (⌘K › "Send part of your screen", macOS) gets drawn pictures of the displays. Sharing in a call offers two drawn displays and a drawn window in the app's own list, on every system: 2560 × 1440 at 60 frames a second (sent at 1080p), an upright 1080 × 1920 and a 960 × 640 window at 30. Each shows its number, a running clock, the frame's number, and lines, stripes and a circle to judge sharpness and scaling by. `denied` behaves as if the permission had been refused and `fails` as if no picture came. Each has a quiet tone of its own for its sound (330, 440 and 550 Hz), sent to whoever opens the share. With `YAPP_SOUNDS=off` or `YAPP_TEST_CAMERA=1` too, calls open no microphone or speakers, and the sound of a share you open is written to stderr instead (`share sound: about 330 Hz at 3 %`): set it on every copy that listens, or the tone plays aloud there. Use a server of your own: apps up to 0.0.3 play any sound in a call without being asked, so on a server other people use, the tone reaches everyone in the call.
+- `YAPP_TEST_UPDATE=ready` (debug builds only): says a made-up version 99.0.0 is ready, to walk the notice over your bar and Settings › About and updates. `download` says one has to be downloaded by hand. No update server is asked and nothing restarts: Restart to update says it couldn't.
 - `YAPP_FIXTURE=<cache.sqlite3>`: open a fixture with no network (benchmarks).
 
 ## Voice audio

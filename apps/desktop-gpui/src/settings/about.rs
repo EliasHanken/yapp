@@ -1,12 +1,14 @@
-//! Settings → About (beta slice 0): which app this is and which server it talks to, so
-//! a bug report can say both, with "What's new" to see this version's notes again (beta
-//! slice 9); and updates (beta slice 3): their state, "Check now" or "Restart to
-//! update", and the channel followed.
+//! Settings › About and updates. Updates first (beta slice 3): their state, "Check now" or
+//! "Restart to update", when the last check was, and the channel followed. Then which app
+//! this is (beta slice 0), with "What's new" to see this version's notes again (beta slice
+//! 9), and which server it talks to, so a bug report can say both.
 
 use gpui::{
     AnyElement, Context, InteractiveElement as _, IntoElement, ParentElement as _, Role,
     StatefulInteractiveElement as _, Styled as _, div, prelude::FluentBuilder as _, px,
 };
+use jiff::tz::TimeZone;
+use time::OffsetDateTime;
 use yapp_client_core::ConnectionState;
 use yapp_client_core::updater::Channel;
 use yapp_client_core::updater::Platform;
@@ -57,10 +59,15 @@ pub(super) fn about_lines(
         (None, false) => "Not known until the app connects.".to_owned(),
     };
     vec![
-        ("YAPP", format!("Version {app_version}")),
+        ("Version", format!("YAPP {app_version}")),
         ("Server", server_address.to_owned()),
         ("Server version", server_version),
     ]
+}
+
+/// When the update server last answered, in `tz`.
+fn last_checked(tz: &TimeZone, at: OffsetDateTime) -> String {
+    format!("Last checked {}.", super::ai_tools::when(tz, at))
 }
 
 impl SettingsPanel {
@@ -73,20 +80,21 @@ impl SettingsPanel {
             self.client.server_version().as_deref(),
             &self.client.connection(),
         );
-        let mut sections: Vec<AnyElement> = lines
-            .into_iter()
-            .map(|(heading, text)| {
+        let updates = self.render_updates(cx).into_any_element();
+        let about =
+            lines.into_iter().map(|(heading, text)| {
                 div()
                     .id(heading)
                     .role(Role::Group)
                     .aria_label(heading)
+                    .debug_selector(move || format!("about-{heading}"))
                     .findable(heading)
                     .flex()
                     .flex_col()
                     .gap(px(4.0))
                     .child(section_label(heading, &t))
                     .child(div().text_color(c.text).child(text))
-                    .when(heading == "YAPP", |d| {
+                    .when(heading == "Version", |d| {
                         d.child(div().pt(Theme::space(1)).child(
                             secondary_button("whats-new", "What's new", &t).on_click(
                                 cx.listener(|_, _, _, cx| cx.emit(SettingsEvent::WhatsNew)),
@@ -94,9 +102,8 @@ impl SettingsPanel {
                         ))
                     })
                     .into_any_element()
-            })
-            .collect();
-        sections.push(self.render_updates(cx).into_any_element());
+            });
+        let sections: Vec<AnyElement> = std::iter::once(updates).chain(about).collect();
         div()
             .flex()
             .flex_col()
@@ -104,16 +111,21 @@ impl SettingsPanel {
             .children(form::with_dividers(sections, &t))
     }
 
-    /// The updates section: the state and what to do, and the channel.
+    /// The updates section: the state and what to do, the last check, and the channel.
     fn render_updates(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let t = self.theme;
         let c = t.colors;
-        let (line, channel, restart_failed) = match &self.updates {
-            Some(u) => {
-                let u = u.read(cx);
-                (u.line(), u.channel(), u.restart_error().map(str::to_owned))
-            }
-            None => (updates::no_updates_line(), None, None),
+        let updates = self.updates.as_ref().map(|u| u.read(cx));
+        let line = updates.map_or_else(updates::no_updates_line, |u| u.line());
+        let channel = updates.and_then(|u| u.channel());
+        let restart_failed = updates.and_then(|u| u.restart_error().map(str::to_owned));
+        let checked =
+            (updates.and_then(|u| u.checked_at())).map(|at| last_checked(&TimeZone::system(), at));
+        let quiet = |text: gpui::SharedString| {
+            div()
+                .text_size(px(t.size.small))
+                .text_color(c.muted)
+                .child(text)
         };
         let blocked =
             updates::restart_blocked(self.client.call_state(), &self.client.screen_share());
@@ -151,17 +163,15 @@ impl SettingsPanel {
                         .max_w(px(360.0))
                         .child(segmented("update-channel", "Update channel", &t).children(choices)),
                 )
-                .child(
-                    div()
-                        .text_size(px(t.size.small))
-                        .text_color(c.muted)
-                        .child("Beta gets new versions first. Kept on this device only."),
-                )
+                .child(quiet(
+                    "Beta gets new versions first. Kept on this device only.".into(),
+                ))
         });
         div()
             .id("updates")
             .role(Role::Group)
             .aria_label("Updates")
+            .debug_selector(|| "about-Updates".to_owned())
             .findable("Updates")
             .flex()
             .flex_col()
@@ -172,16 +182,26 @@ impl SettingsPanel {
                     .flex()
                     .items_center()
                     .gap(Theme::space(3))
-                    .child(div().flex_1().min_w_0().text_color(c.text).child(line.text))
+                    // What a check found is said once it's known.
+                    .child(
+                        div()
+                            .id("update-state")
+                            .role(Role::Status)
+                            .aria_label(line.text.clone())
+                            .flex_1()
+                            .min_w_0()
+                            .text_color(c.text)
+                            .child(line.text),
+                    )
                     .children(action),
             )
-            .children(restart_note.map(|note| {
-                div()
-                    .text_size(px(t.size.small))
-                    .text_color(c.muted)
-                    .child(note)
-            }))
+            .children(restart_note.map(|note| quiet(note.into())))
             .children(restart_failed.map(|e| problem(e, &t).text_size(px(t.size.small))))
+            .children(
+                checked.map(|checked| {
+                    quiet(checked.into()).debug_selector(|| "about-checked".to_owned())
+                }),
+            )
             .when_some(channels, |d, channels| d.child(channels))
     }
 
@@ -212,7 +232,14 @@ impl SettingsPanel {
 
 #[cfg(test)]
 mod tests {
+    use gpui::TestAppContext;
+    use yapp_client_core::updater::UpdateStatus;
+
     use super::*;
+    use crate::a11y_tree;
+    use crate::settings::SettingsTab;
+    use crate::settings::tests::panel;
+    use crate::updates::testing;
 
     const SERVER: &str = "https://chat.example.org";
 
@@ -235,7 +262,7 @@ mod tests {
         assert_eq!(
             lines,
             vec![
-                ("YAPP", "Version 0.0.1 (abc1234)".to_owned()),
+                ("Version", "YAPP 0.0.1 (abc1234)".to_owned()),
                 ("Server", SERVER.to_owned()),
                 ("Server version", "0.0.2".to_owned()),
             ]
@@ -259,6 +286,31 @@ mod tests {
             server_version_line(None, ConnectionState::Connecting),
             "Not known until the app connects."
         );
+    }
+
+    /// Where each section starts, from the top of the page.
+    fn top_of(section: &'static str, cx: &mut gpui::VisualTestContext) -> gpui::Pixels {
+        cx.debug_bounds(section).expect(section).top()
+    }
+
+    #[gpui::test]
+    fn updates_come_first_and_say_when_they_were_checked(cx: &mut TestAppContext) {
+        cx.update(testing::start);
+        let (_view, cx, _rt, _client) = panel(cx, SettingsTab::About);
+        assert!(top_of("about-Updates", cx) < top_of("about-Version", cx));
+        assert!(top_of("about-Version", cx) < top_of("about-Server", cx));
+        assert!(cx.debug_bounds("about-checked").is_none(), "not yet");
+        cx.update(|_, cx| testing::say(UpdateStatus::UpToDate, cx));
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("about-checked").is_some());
+        assert!(a11y_tree::tree(cx).has("Status", "YAPP is up to date."));
+    }
+
+    #[test]
+    fn the_last_check_is_said_in_your_time() {
+        let at = OffsetDateTime::from_unix_timestamp(1_798_030_800).unwrap();
+        let checked = last_checked(&TimeZone::UTC, at);
+        assert_eq!(checked, "Last checked 23 Dec, 13:00.");
     }
 
     #[test]

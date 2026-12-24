@@ -13,8 +13,9 @@ use yapp_client_core::{ClientError, ConnectionState, SendOptions};
 use yapp_domain::MessageBody;
 use yapp_media_livekit::clips::Recorded;
 
-use super::{Job, Stage, VoiceMessage};
+use super::{Stage, VoiceMessage};
 use crate::composer::{ComposeTarget, notice_line};
+use crate::job::Job;
 use crate::shell::Shell;
 use crate::ui::toast::OnUndo;
 use crate::undo_send::offered_for;

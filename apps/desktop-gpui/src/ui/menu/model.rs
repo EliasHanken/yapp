@@ -11,6 +11,11 @@ pub struct MenuModel {
 }
 
 impl MenuModel {
+    /// With the keys on `entry`, if any.
+    pub fn on(entry: Option<usize>) -> Self {
+        MenuModel { highlighted: entry }
+    }
+
     /// The entry the keys (or the pointer) are on.
     pub fn highlighted(&self) -> Option<usize> {
         self.highlighted
@@ -40,6 +45,16 @@ impl MenuModel {
         self.highlighted = choosable.iter().position(|&c| c);
     }
 
+    /// The first entry that can be chosen from entry `from` on; the first of all if
+    /// there's none.
+    pub fn first_from(&mut self, from: usize, choosable: &[bool]) {
+        let later = (from..choosable.len()).find(|&i| choosable[i]);
+        match later {
+            Some(i) => self.highlighted = Some(i),
+            None => self.first(choosable),
+        }
+    }
+
     /// End: the last entry that can be chosen.
     pub fn last(&mut self, choosable: &[bool]) {
         self.highlighted = choosable.iter().rposition(|&c| c);
@@ -56,11 +71,6 @@ impl MenuModel {
     pub fn choose(&self, choosable: &[bool]) -> Option<usize> {
         self.highlighted
             .filter(|&i| choosable.get(i).copied().unwrap_or(false))
-    }
-
-    /// The menu closed: it opens with nothing highlighted next time.
-    pub fn reset(&mut self) {
-        self.highlighted = None;
     }
 }
 
@@ -111,6 +121,15 @@ mod tests {
     }
 
     #[test]
+    fn the_first_from_an_entry_on_is_the_first_of_all_when_none_follows() {
+        let mut m = MenuModel::default();
+        m.first_from(2, &MENU);
+        assert_eq!(m.highlighted(), Some(2));
+        m.first_from(2, &[true, false, false]);
+        assert_eq!(m.highlighted(), Some(0));
+    }
+
+    #[test]
     fn enter_chooses_the_highlighted_entry_only_while_it_can_be_chosen() {
         let mut m = MenuModel::default();
         assert_eq!(m.choose(&MENU), None, "nothing highlighted");
@@ -138,14 +157,6 @@ mod tests {
         m.step(1, &[false, false]);
         assert_eq!(m.highlighted(), None);
         m.step(1, &[]);
-        assert_eq!(m.highlighted(), None);
-    }
-
-    #[test]
-    fn closing_forgets_the_highlight() {
-        let mut m = MenuModel::default();
-        m.step(1, &MENU);
-        m.reset();
         assert_eq!(m.highlighted(), None);
     }
 }

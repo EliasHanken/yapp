@@ -2,18 +2,17 @@
 
 use gpui::App;
 use yapp_client_core::ClientHandle;
-use yapp_client_core::call::CallState;
 use yapp_client_core::composer::sources::Builtin;
 use yapp_domain::{Power, Standing, WorkspaceId};
 
-use crate::share::{ShareAction, share_button};
+use crate::share::{ShareAction, share_action};
 
 /// Where you are, as far as actions care.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Here {
     /// You're in voice.
     pub in_voice: bool,
-    /// Your call is up and this device can share.
+    /// Your call is up, this device can share, and your role may there.
     pub may_share: bool,
     pub sharing: bool,
     /// A terminal of yours could be shared in your call from this app.
@@ -36,6 +35,8 @@ pub struct Here {
     pub threads: bool,
     pub reminders: bool,
     pub sentences: bool,
+    /// A new version waits for a restart, and nothing holds the restart up.
+    pub restart: bool,
     /// The composer's own actions that work where you write.
     pub in_composer: Vec<Builtin>,
 }
@@ -50,16 +51,14 @@ impl Here {
         in_composer: &[Builtin],
         cx: &App,
     ) -> Here {
-        let share = share_button(
-            client.call_state() == CallState::Connected,
-            &client.screen_share(),
-            &client.share_support().picking,
-        );
-        let sharing = matches!(share, Some((ShareAction::Stop, _)));
+        let share = share_action(client);
         Here {
             in_voice: client.my_voice_channel().is_some(),
-            may_share: share.is_some() && !sharing,
-            sharing,
+            may_share: matches!(
+                share,
+                Some(ShareAction::SystemPicker | ShareAction::OurPicker)
+            ),
+            sharing: share == Some(ShareAction::Stop),
             terminal: crate::terminal_start::offered(client, cx),
             watching: false,
             rooms: workspace.is_some_and(|(ws, _)| client.may_start_rooms(ws)),
@@ -73,6 +72,9 @@ impl Here {
             threads: client.server_has_threads(),
             reminders: client.server_has_reminders(),
             sentences: client.server_has_profile_extras(),
+            restart: crate::updates::restart_waits(cx)
+                && crate::updates::restart_blocked(client.call_state(), &client.screen_share())
+                    .is_none(),
             in_composer: in_composer.to_vec(),
         }
     }

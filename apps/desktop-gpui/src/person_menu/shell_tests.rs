@@ -51,7 +51,7 @@ fn mira_stands(o: &mut Opened<'_>, home: &WorkspaceDto, mira: MemberDto) {
 }
 
 /// Whose menu is open, by its name, and its items.
-fn menu(o: &mut Opened<'_>) -> Option<(String, Vec<String>)> {
+pub(super) fn menu(o: &mut Opened<'_>) -> Option<(String, Vec<String>)> {
     let tree = a11y_tree::tree(o.cx);
     let name = tree.with_role("Menu").first()?.label.clone()?;
     let items = tree.with_role("MenuItem");
@@ -71,7 +71,7 @@ fn open_author_menu(o: &mut Opened<'_>) -> Vec<String> {
     menu(o).expect("the author's menu").1
 }
 
-fn choose(o: &mut Opened<'_>, label: &str) {
+pub(super) fn choose(o: &mut Opened<'_>, label: &str) {
     let items = menu(o).expect("a menu").1;
     let ix = (items.iter().position(|i| i == label))
         .unwrap_or_else(|| panic!("{label} isn't in {items:?}"));
@@ -140,7 +140,7 @@ fn the_author_at_the_top_of_a_thread_has_the_menu_by_keyboard(cx: &mut TestAppCo
     assert_eq!(menu(&mut o).expect("a menu").0, "Mira");
 }
 
-fn seat(user_id: UserId, channel_id: ChannelId) -> VoiceStateDto {
+pub(super) fn seat(user_id: UserId, channel_id: ChannelId) -> VoiceStateDto {
     VoiceStateDto {
         user_id,
         channel_id,
@@ -267,6 +267,59 @@ fn the_author_menu_of_a_message_that_is_deleted_closes(cx: &mut TestAppContext) 
         assert!(o.shell(|s, _, _| s.person_menu.target().is_none()));
         assert_eq!(focused(&mut o).as_deref(), Some("Messages"));
     }
+}
+
+/// Out of sight it would still take what you type.
+#[gpui::test]
+fn the_author_menu_of_a_message_scrolled_out_of_sight_closes(cx: &mut TestAppContext) {
+    let home = workspace("Home", Role::Member, &["general"]);
+    let general = home.channels[0].id;
+    let mira = person("Mira");
+    let messages = (1..=200).map(|n| message(general, n, &mira, "hello"));
+    let mut o = open(cx, vec![home], messages.collect());
+    open_author_menu(&mut o);
+    o.shell(|s, _, cx| {
+        let list = s.list.as_ref().expect("the channel's");
+        list.state.scroll_to(gpui::ListOffset::default());
+        cx.notify();
+    });
+    o.cx.run_until_parked();
+    assert!(o.shell(|s, _, _| s.person_menu.target().is_none()));
+    assert_eq!(focused(&mut o).as_deref(), Some("Messages"));
+}
+
+/// With what it had open beside it, which isn't there again with the next one.
+#[gpui::test]
+fn a_menu_open_beside_it_goes_with_it(cx: &mut TestAppContext) {
+    let mut home = workspace("Home", Role::Owner, &["general", "lounge"]);
+    home.channels[1].medium = ChannelMedium::Voice;
+    let [general, lounge] = [home.channels[0].id, home.channels[1].id];
+    let mira = person("Mira");
+    let messages = (1..=200).map(|n| message(general, n, &mira, "hello"));
+    let mut o = open(cx, vec![home.clone()], messages.collect());
+    mira_is(&mut o, &home, &mira, Role::Member);
+    o.shell(|s, _, cx| {
+        let owner = Standing::before_roles(Role::Owner);
+        s.client.pretend_hosting(home.id, owner, false);
+        s.client
+            .pretend_in_voice(lounge, vec![seat(mira.id, lounge)]);
+        cx.notify();
+    });
+    let menus = |o: &mut Opened<'_>| a11y_tree::tree(o.cx).with_role("Menu").len();
+    open_author_menu(&mut o);
+    choose(&mut o, "Mute for everyone");
+    assert_eq!(menus(&mut o), 2);
+    o.shell(|s, _, cx| {
+        let list = s.list.as_ref().expect("the channel's");
+        list.state.scroll_to(gpui::ListOffset::default());
+        cx.notify();
+    });
+    o.cx.run_until_parked();
+    assert_eq!(menus(&mut o), 0);
+    assert!(o.shell(|s, _, _| s.person_menu.target().is_none()));
+    assert_eq!(focused(&mut o).as_deref(), Some("Messages"));
+    open_author_menu(&mut o);
+    assert_eq!(menus(&mut o), 1);
 }
 
 #[gpui::test]
@@ -409,13 +462,13 @@ fn the_owner_gives_an_author_a_role(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn timing_an_author_out_asks_how_long_in_the_members_panel(cx: &mut TestAppContext) {
+fn timing_an_author_out_asks_how_long_on_the_people_page(cx: &mut TestAppContext) {
     let (mut o, home, mira) = with_mira(cx, Role::Moderator);
     o.shell(|s, _, _| s.client.pretend_server_has_moderation(true));
     mira_is(&mut o, &home, &mira, Role::Member);
     open_author_menu(&mut o);
     choose(&mut o, "Time out…");
-    assert!(o.shell(|s: &mut Shell, _, _| s.modal_is(ModalKind::Members)));
+    assert!(o.shell(|s: &mut Shell, _, _| s.modal_is(ModalKind::Run)));
     let tree = a11y_tree::tree(o.cx);
     tree.labelled("How long");
 }

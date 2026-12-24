@@ -11,6 +11,7 @@ use yapp_domain::Seq;
 use super::{ImageViewer, Note};
 use crate::errors;
 use crate::image_zoom::Zoom;
+use crate::job::Job;
 use crate::shell::Shell;
 
 /// How much history one step past the last image held loads at most, in pages of 100
@@ -39,8 +40,8 @@ enum Known {
     Looking {
         /// Loading history, not only looking at what's held.
         loading: bool,
-        /// Dropped with the viewer, so a late answer changes nothing.
-        _look: Task<()>,
+        /// Dropped with the viewer: it goes no further, and a late answer changes nothing.
+        _look: (Job, Task<()>),
     },
     /// There's none held, but history isn't all here that way.
     NoneHeld,
@@ -130,17 +131,20 @@ impl ImageViewer {
 }
 
 impl Shell {
-    /// ← or →: the next image `toward`, now or once it's found.
+    /// ← or →: the next image `toward`, now or once it's found. A key `held` down goes
+    /// through those the viewer has, and loads no history.
     pub(super) fn step_image(
         &mut self,
         toward: Toward,
+        held: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let Some(viewer) = &mut self.image_viewer else {
             return;
         };
-        if !viewer.step(toward) && !matches!(viewer.beyond.side(toward).known, Known::End) {
+        let ended = matches!(viewer.beyond.side(toward).known, Known::End);
+        if !viewer.step(toward) && !ended && !held {
             viewer.beyond.wanted = Some(toward);
         }
         self.look_further(window, cx);
@@ -176,6 +180,7 @@ impl Shell {
                 };
                 (client.more_images(timeline, toward, from, pages, shown)).await
             });
+            let stops = Job(job.abort_handle());
             let look = cx.spawn_in(window, async move |this, cx| {
                 let found = match job.await {
                     Ok(found) => found,
@@ -187,7 +192,7 @@ impl Shell {
             });
             side.known = Known::Looking {
                 loading: pages > 0,
-                _look: look,
+                _look: (stops, look),
             };
             if pages > 0 {
                 viewer.note = Some(Note::Said(looking(toward).into()));

@@ -15,19 +15,20 @@ use super::{AccessEvent, AccessPage, Here};
 use crate::blocking::shown_name;
 use crate::form;
 use crate::icons::{Icon, icon};
+use crate::keys;
 use crate::remote::Remote;
 use crate::role_look::{glyph, ink};
 use crate::segmented::{segment, segmented};
 use crate::settings::ai_tools::notice_line;
 use crate::settings::helper_text;
 use crate::theme::Theme;
-use crate::ui::button::ghost_button;
 use crate::ui::card_parts::{framed, group, person_pill, small_button};
 use crate::ui::focus::reachable;
 use crate::ui::icon_button::icon_button;
-use crate::ui::in_view::{follow, in_view};
+use crate::ui::in_view::{follow_within, in_view};
 use crate::ui::load_failed::{load_failed, retry_button};
 use crate::ui::save_bar::{SaveBarIds, save_bar};
+use crate::ui::way_back::{self, GoBack, back_to};
 
 /// How high the cards are before they scroll.
 const CARDS_HIGH: Pixels = px(460.0);
@@ -103,24 +104,13 @@ impl Render for AccessPage {
             .bg(c.bg)
             .text_color(c.text)
             .text_size(px(t.size.small))
-            .child(form::dialog_header(
-                title,
-                None,
-                icon_button("access-close", Icon::Close, "Close (Esc)", &t)
-                    .on_click(cx.listener(|_, _, _, cx| cx.emit(AccessEvent::Close))),
-                &t,
-            ))
-            .child(
-                div().flex().child(
-                    ghost_button("access-back", "Edit channel", &t)
-                        .on_click(cx.listener(|_, _, _, cx| cx.emit(AccessEvent::Back))),
-                ),
-            )
+            .on_action(cx.listener(|_, _: &GoBack, _, cx| cx.emit(AccessEvent::Back)))
+            .child(in_view("access-top", self.render_header(title, cx)))
             .children(notice_line("access-notice", self.notice.clone(), &t))
             .child(in_view(
                 "access-cards-part",
                 div()
-                    .on_children_prepainted(follow(&self.scroll))
+                    .on_children_prepainted(follow_within(&self.scroll))
                     .id("access-cards")
                     .flex()
                     .flex_col()
@@ -139,6 +129,39 @@ impl Render for AccessPage {
 }
 
 impl AccessPage {
+    /// "‹ Edit channel › Who can see and use #general".
+    fn render_header(&self, title: SharedString, cx: &mut Context<Self>) -> Div {
+        let t = self.theme;
+        div()
+            .flex()
+            .items_center()
+            .gap(Theme::space(1))
+            .text_size(px(t.size.title))
+            .child(
+                back_to("access-back", "Edit channel", Some(keys::BACK.here(cx)), &t)
+                    .on_click(cx.listener(|_, _, _, cx| cx.emit(AccessEvent::Back))),
+            )
+            .child(way_back::inside(&t))
+            .child(
+                div()
+                    .id("access-here")
+                    .role(Role::Heading)
+                    .aria_label(title.clone())
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(title),
+            )
+            .child(
+                icon_button("access-close", Icon::Close, "Close (Esc)", &t)
+                    .focusable()
+                    .flex_none()
+                    .mr(px(-form::ICON_INSET))
+                    .on_click(cx.listener(|_, _, _, cx| cx.emit(AccessEvent::Close))),
+            )
+    }
+
     fn render_cards(&self, here: &Here, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let chosen = self.chosen(here);
         let mut cards = vec![self.render_seeing(here, &chosen, cx)];

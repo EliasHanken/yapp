@@ -17,7 +17,9 @@ use tokio::sync::broadcast::Receiver;
 use yapp_client_core::{
     ClientError, ClientEvent, ClientHandle, ConnectionState, InboxAbout, InboxKey, SearchScope,
 };
-use yapp_domain::{ChannelId, ClientMessageId, EventMakers, MessageId, RemindBefore};
+use yapp_domain::{
+    ChannelId, ChannelKind, ChannelMedium, ClientMessageId, EventMakers, MessageId, RemindBefore,
+};
 use yapp_protocol::channel_access::SetChannelAccessRequest;
 use yapp_protocol::channel_events::{EventDay, EventDto, EventInput, EventTimeDto, MyEventDto};
 use yapp_protocol::inbox::InboxKind;
@@ -370,6 +372,33 @@ async fn a_reminder_is_over_when_its_channel_is_lost(pool: PgPool) {
     alice.remove_channel_member(ch, env.s.bob).await.unwrap();
     assert!(eventually(PATIENCE, || async { coming(&bob, made).is_none() }).await);
     assert_eq!(told(&mut events).await, (vec![], vec![made]));
+}
+
+/// The event stays, in a channel Bob reads; the voice channel it's in is closed to him.
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn a_voice_channel_thats_lost_is_no_longer_an_events(pool: PgPool) {
+    let env = Env::new(pool).await;
+    let (alice, bob) = (env.client("alice").await, env.client("bob").await);
+    online(&[&alice, &bob]).await;
+    let (ws, private, voice) = (env.s.ws_a, ChannelKind::Private, ChannelMedium::Voice);
+    let den = alice.create_channel(ws, "den", private, voice).await;
+    let den = den.unwrap();
+    alice.add_channel_member(den, env.s.bob).await.unwrap();
+    let event = EventInput {
+        voice_channel: Some(den),
+        ..games(2)
+    };
+    let made = make(&alice, env.s.a_general, event).await;
+    let room = || coming(&bob, made).and_then(|e| bob.event_room(&e));
+    assert!(eventually(PATIENCE, || async { room() == Some(den) }).await);
+    alice.remove_channel_member(den, env.s.bob).await.unwrap();
+    let unseen = |e: &EventDto| {
+        let mine = e.mine.as_ref();
+        e.in_voice && mine.is_some_and(|m| m.voice_channel.is_none())
+    };
+    let gone = || async { coming(&bob, made).is_some_and(|e| unseen(&e)) };
+    assert!(eventually(PATIENCE, gone).await, "read again");
+    assert_eq!(room(), None);
 }
 
 /// Alice's screen still has the event as it was before it was changed elsewhere.
