@@ -9,8 +9,8 @@ use yapp_protocol::look::{IconDto, LastLookDto};
 use super::draft::tests::a_cut;
 use super::*;
 use crate::a11y_tree::{self, A11yTree};
-use crate::form::testing::offline_client;
-use crate::reach_tests::round;
+use crate::form::testing::{offline_client, run_jobs_until};
+use crate::reach_tests::press;
 
 impl LookPage {
     /// For the tests of what's around the page: it looks like nobody chose anything.
@@ -155,10 +155,9 @@ fn letters_that_cant_be_an_icons_arent_saved(cx: &mut TestAppContext) {
 fn a_picked_picture_shows_with_its_colour(cx: &mut TestAppContext) {
     let mut s = owners(cx, LookDto::default());
     s.edit(|p, cx| p.take(std::future::ready(Ok(a_cut())), cx));
-    let until = std::time::Instant::now() + std::time::Duration::from_secs(5);
-    while s.bar().is_none() && std::time::Instant::now() < until {
-        std::thread::sleep(std::time::Duration::from_millis(5));
-    }
+    let page = s.page.clone();
+    let cut = |cx: &mut VisualTestContext| page.read_with(cx, |p, _| !p.cutting);
+    assert!(run_jobs_until(&s._kept.0, s.cx, cut));
     assert_eq!(s.drawing(), "How Night Owls will look: a picture on coral");
     let tree = s.tree();
     assert!(tree.has("Button", "Choose another…"));
@@ -186,8 +185,7 @@ fn an_emoji_is_picked_with_the_keys_and_they_come_back(cx: &mut TestAppContext) 
     s.edit(|p, cx| p.show(Shows::Emoji, cx));
     let button = s.page.read_with(s.cx, |p, _| p.emoji_button.clone());
     s.cx.update(|window, cx| window.focus(&button, cx));
-    s.cx.simulate_keystrokes("enter");
-    s.cx.run_until_parked();
+    press(s.cx, "enter");
     assert!(s.tree().has("Dialog", "Emoji"));
     s.cx.simulate_input("owl");
     s.cx.simulate_keystrokes("enter");
@@ -199,8 +197,8 @@ fn an_emoji_is_picked_with_the_keys_and_they_come_back(cx: &mut TestAppContext) 
     assert!(!s.tree().has("Dialog", "Emoji"));
     assert!(s.cx.update(|window, _| button.is_focused(window)));
 
-    s.cx.simulate_keystrokes("enter");
-    s.cx.run_until_parked();
+    press(s.cx, "enter");
+    assert!(s.tree().has("Dialog", "Emoji"));
     s.cx.simulate_keystrokes("escape");
     s.cx.run_until_parked();
     assert!(
@@ -273,9 +271,19 @@ fn what_others_change_doesnt_undo_what_you_are_doing(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn it_is_walked_with_the_keys_and_small_in_a_low_window(cx: &mut TestAppContext) {
-    let s = owners(cx, with_emoji());
-    let stops = round(s.cx);
+fn the_keys_reach_it_all_and_it_is_small_in_a_low_window(cx: &mut TestAppContext) {
+    let mut s = owners(cx, with_emoji());
+    // The window around it hears Tab; that one is walked in `every_page_can_be_walked`.
+    let mut stops = Vec::new();
+    for _ in 0..40 {
+        s.cx.update(|window, cx| window.focus_next(cx));
+        let tree = s.tree();
+        let on = tree
+            .nodes
+            .iter()
+            .find(|n| Some(&n.key) == tree.focus.as_ref());
+        stops.extend(on.and_then(|n| n.label.clone()));
+    }
     for stop in [
         "Letters",
         "Emoji",

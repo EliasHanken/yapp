@@ -330,6 +330,9 @@ impl Shell {
         cx: &mut Context<Self>,
     ) {
         cx.notify();
+        if matches!(event, MenuEvent::Opened(_)) {
+            return;
+        }
         let target = self.workspace_menu.close(window, cx);
         let (MenuEvent::Chose(action), Some(target)) = (event, target) else {
             return;
