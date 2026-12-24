@@ -217,13 +217,18 @@ impl ShareSounds {
         let deafened = state.deafened;
         let identity = by.identity().to_string();
         let sharer = state.sharers.entry(identity.clone()).or_default();
-        let playing: Box<dyn PlayoutProcessor> = Box::new(Playing::new(
-            sharer.plays_at.clone(),
-            self.ear.clone().map(|ear| (identity, ear)),
-        ));
+        let playing: Box<dyn PlayoutProcessor> = Box::new(Playing::new(sharer.plays_at.clone()));
         #[cfg(test)]
         let playing = match &self.witness {
             Some(witness) => witness.over(playing),
+            None => playing,
+        };
+        let playing: Box<dyn PlayoutProcessor> = match self.ear.clone() {
+            Some(hear) => Box::new(ToAnEar {
+                playing,
+                who: identity,
+                hear,
+            }),
             None => playing,
         };
         track.rtc_track().set_playout_processor(playing);
@@ -277,13 +282,11 @@ struct Playing {
     /// How much of the last frame was let through, from 0 to 1: a change goes over one
     /// frame (10 ms), as a jump would click.
     was: f32,
-    /// Headless only: gets what's played, as from this person.
-    ear: Option<(String, Hear)>,
 }
 
 impl Playing {
-    fn new(at: Arc<AtomicU8>, ear: Option<(String, Hear)>) -> Self {
-        Playing { at, was: 0.0, ear }
+    fn new(at: Arc<AtomicU8>) -> Self {
+        Playing { at, was: 0.0 }
     }
 }
 
@@ -292,14 +295,22 @@ impl PlayoutProcessor for Playing {
         let to = f32::from(self.at.load(Ordering::Relaxed)) / 100.0;
         let from = std::mem::replace(&mut self.was, to);
         scale(samples, num_channels.max(1), from, to);
-        if let Some((who, hear)) = &self.ear {
-            let first: Vec<i16> = samples
-                .iter()
-                .step_by(num_channels.max(1))
-                .copied()
-                .collect();
-            hear(who, &first);
-        }
+    }
+}
+
+/// For tests and walks: hands `hear` what would be played of `who`'s share, and plays nothing.
+struct ToAnEar {
+    playing: Box<dyn PlayoutProcessor>,
+    who: String,
+    hear: Hear,
+}
+
+impl PlayoutProcessor for ToAnEar {
+    fn process(&mut self, sample_rate_hz: i32, num_channels: usize, samples: &mut [i16]) {
+        self.playing.process(sample_rate_hz, num_channels, samples);
+        let first = samples.iter().step_by(num_channels.max(1)).copied();
+        (self.hear)(&self.who, &first.collect::<Vec<i16>>());
+        samples.fill(0);
     }
 }
 
@@ -326,7 +337,7 @@ mod tests {
     const FRAME: usize = 480;
 
     /// What comes out of frames full of 10 000 and -10 000 (left and right).
-    fn played(playing: &mut Playing) -> Vec<i16> {
+    fn played(playing: &mut dyn PlayoutProcessor) -> Vec<i16> {
         let mut samples = [10_000, -10_000].repeat(FRAME);
         playing.process(48_000, 2, &mut samples);
         samples
@@ -335,7 +346,7 @@ mod tests {
     #[test]
     fn it_plays_at_its_volume_in_every_channel() {
         let at = Arc::new(AtomicU8::new(50));
-        let mut playing = Playing::new(at.clone(), None);
+        let mut playing = Playing::new(at.clone());
         played(&mut playing);
         assert_eq!(played(&mut playing), [5_000, -5_000].repeat(FRAME));
         at.store(100, Ordering::Relaxed);
@@ -344,9 +355,29 @@ mod tests {
     }
 
     #[test]
+    fn what_goes_to_an_ear_isnt_played_too() {
+        let heard = Arc::new(Mutex::new(Vec::new()));
+        let hears = heard.clone();
+        let mut to_an_ear = ToAnEar {
+            playing: Box::new(Playing::new(Arc::new(AtomicU8::new(50)))),
+            who: "bo".into(),
+            hear: Arc::new(move |who, samples| {
+                hears
+                    .lock()
+                    .unwrap()
+                    .push((who.to_owned(), samples.to_vec()));
+            }),
+        };
+        played(&mut to_an_ear);
+        assert_eq!(played(&mut to_an_ear), [0].repeat(2 * FRAME));
+        let last = heard.lock().unwrap().pop();
+        assert_eq!(last, Some(("bo".into(), [5_000].repeat(FRAME))));
+    }
+
+    #[test]
     fn a_change_of_volume_doesnt_click() {
         let at = Arc::new(AtomicU8::new(100));
-        let mut playing = Playing::new(at.clone(), None);
+        let mut playing = Playing::new(at.clone());
         let mut left: Vec<i16> = played(&mut playing).into_iter().step_by(2).collect();
         at.store(0, Ordering::Relaxed);
         left.extend(played(&mut playing).into_iter().step_by(2));

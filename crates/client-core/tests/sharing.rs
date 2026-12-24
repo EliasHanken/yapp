@@ -26,9 +26,9 @@ use url::Url;
 use yapp_client_core::call::{
     AudioDeviceLists, BoxFuture, Call, CallControls, CallEnd, CallEngine, CallError, CallEvent,
     CallEvents, CallState, CaptureEnd, Connected, DeviceKind, DeviceSelection, MeasuredStats,
-    MediaPass, PersonVolumes, Picture, PreviewSize, ScreenShare, ShareError, ShareFrame,
-    ShareFrames, SharePicking, ShareSource, ShareStarted, ShareStop, ShareSupport, ShareTarget,
-    ShareVolume,
+    MediaPass, OwnShareSound, PersonVolumes, Picture, PreviewSize, ScreenShare, ShareError,
+    ShareFrame, ShareFrames, SharePicking, ShareSoundState, ShareSource, ShareStarted, ShareStop,
+    ShareSupport, ShareTarget, ShareVolume, SoundOf,
 };
 use yapp_client_core::{ClientConfig, ClientError, ClientEvent, ClientHandle, ConnectionState};
 use yapp_domain::{ChannelId, ChannelKind, ChannelMedium, Role, Standing, UserId};
@@ -84,6 +84,8 @@ struct Placed {
     shared: Vec<ShareTarget>,
     /// Times sharing was stopped.
     stops: u32,
+    /// Each time its sound was asked for, or stopped.
+    sounds: Vec<bool>,
     /// The shares it receives now, by identity.
     watching: HashMap<String, ShareFrames>,
     /// Each volume set for a sharer, in percent, and whether before their share was
@@ -108,6 +110,8 @@ struct FakeEngine {
     refuse_shares: Arc<AtomicBool>,
     cancel_shares: Arc<AtomicBool>,
     shares_show_us: Arc<AtomicBool>,
+    /// What a share's sound is of, if it can have any.
+    sound_of: Arc<Mutex<Option<SoundOf>>>,
     /// The next share to be stopped is over once this says so.
     stopping: Arc<Mutex<Option<oneshot::Receiver<()>>>>,
 }
@@ -168,6 +172,7 @@ impl CallEngine for FakeEngine {
                     refuse_shares: self.refuse_shares.clone(),
                     cancel_shares: self.cancel_shares.clone(),
                     shares_show_us: self.shares_show_us.clone(),
+                    sound_of: self.sound_of.clone(),
                     stopping: self.stopping.clone(),
                 }),
                 input: Ok(()),
@@ -183,6 +188,7 @@ struct FakeCall {
     refuse_shares: Arc<AtomicBool>,
     cancel_shares: Arc<AtomicBool>,
     shares_show_us: Arc<AtomicBool>,
+    sound_of: Arc<Mutex<Option<SoundOf>>>,
     stopping: Arc<Mutex<Option<oneshot::Receiver<()>>>>,
 }
 
@@ -218,6 +224,7 @@ impl Call for FakeCall {
         let refused = self.refuse_shares.load(Ordering::SeqCst);
         let cancelled = self.cancel_shares.load(Ordering::SeqCst);
         let shows_this_app = self.shares_show_us.load(Ordering::SeqCst);
+        let sound = self.sound_of.lock().unwrap().clone();
         if !refused && !cancelled {
             self.with(|c| c.shared.push(target));
         }
@@ -231,6 +238,7 @@ impl Call for FakeCall {
             Ok(ShareStarted {
                 shows_this_app,
                 may_show_new_windows: false,
+                sound,
             })
         })
     }
@@ -243,6 +251,10 @@ impl Call for FakeCall {
                 let _ = stopped.await;
             }
         })
+    }
+
+    fn share_sound(&self, on: bool) {
+        self.with(|c| c.sounds.push(on));
     }
 
     fn watch(&self, identity: &str, frames: ShareFrames) {
@@ -273,6 +285,10 @@ impl FakeEngine {
 
     fn with<R>(&self, i: usize, f: impl FnOnce(&Placed) -> R) -> R {
         f(&self.calls.lock().unwrap()[i])
+    }
+
+    fn sounds(&self) -> Vec<bool> {
+        self.with(0, |c| c.sounds.clone())
     }
 
     fn report(&self, i: usize, event: CallEvent) {
@@ -1062,4 +1078,78 @@ async fn a_share_that_stops_slowly_holds_nothing_up(pool: PgPool) {
     tokio::time::timeout(T, stop).await.unwrap().unwrap();
     assert_eq!(alice.screen_share(), ScreenShare::Stopped(ShareStop::You));
     alice.share_screen(WINDOW).await.unwrap();
+}
+
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn the_sound_of_your_share_goes_along_only_once_you_turn_it_on_for_that_share(pool: PgPool) {
+    let env = env(pool).await;
+    let engine = Arc::new(FakeEngine::default());
+    let of = SoundOf::App(Some("Films".into()));
+    *engine.sound_of.lock().unwrap() = Some(of.clone());
+    let alice = device(&env, env.origin(), "alice", "alice", &engine).await;
+    let lounge = voice_channel(&env, &alice).await;
+    let is = |state: ShareSoundState| {
+        let sound = Some(OwnShareSound {
+            of: of.clone(),
+            state,
+        });
+        eventually(T, {
+            let alice = &alice;
+            move || {
+                let sound = sound.clone();
+                async move { alice.your_share_sound() == sound }
+            }
+        })
+    };
+    join(&alice, lounge).await;
+    alice.send_share_sound(true);
+    alice.share_screen(WINDOW).await.unwrap();
+    assert!(is(ShareSoundState::Off).await, "asked for before the share");
+    assert!(engine.sounds().is_empty());
+
+    alice.send_share_sound(true);
+    assert!(is(ShareSoundState::Starting).await, "not said to be on yet");
+    assert_eq!(engine.sounds(), [true]);
+    engine.report(0, CallEvent::ShareSound(ShareSoundState::On));
+    assert!(is(ShareSoundState::On).await);
+    engine.report(0, CallEvent::ShareSound(ShareSoundState::NotAllowed));
+    assert!(is(ShareSoundState::NotAllowed).await);
+    alice.send_share_sound(false);
+    assert!(is(ShareSoundState::Off).await);
+    assert_eq!(engine.sounds(), [true, false]);
+    assert_eq!(alice.screen_share(), ScreenShare::On(WINDOW), "only that");
+
+    alice.send_share_sound(true);
+    assert!(is(ShareSoundState::Starting).await);
+    engine.report(0, CallEvent::ShareSound(ShareSoundState::On));
+    assert!(is(ShareSoundState::On).await);
+    engine.report(0, CallEvent::ShareShowsThisApp(true));
+    let shows_us = || async { alice.your_share_shows_this_app() };
+    assert!(eventually(T, shows_us).await);
+    assert!(is(ShareSoundState::On).await, "as it was");
+    alice.share_screen(ShareTarget::Screen(1)).await.unwrap();
+    assert!(
+        is(ShareSoundState::Off).await,
+        "another share starts without"
+    );
+    alice.stop_screen_share().await;
+    assert_eq!(alice.your_share_sound(), None);
+    engine.report(0, CallEvent::ShareSound(ShareSoundState::On));
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert_eq!(alice.your_share_sound(), None, "a late word");
+}
+
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn a_share_that_can_have_no_sound_is_never_asked_for_any(pool: PgPool) {
+    let env = env(pool).await;
+    let engine = Arc::new(FakeEngine::default());
+    let alice = device(&env, env.origin(), "alice", "alice", &engine).await;
+    let lounge = voice_channel(&env, &alice).await;
+    join(&alice, lounge).await;
+    alice.share_screen(WINDOW).await.unwrap();
+    assert_eq!(alice.your_share_sound(), None);
+    alice.send_share_sound(true);
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert_eq!(alice.your_share_sound(), None);
+    assert!(engine.sounds().is_empty());
 }

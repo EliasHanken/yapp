@@ -2,7 +2,7 @@
 
 [Clips](2026-12-22-clips.md) and [game share](2026-12-22-game-share.md) both wait for this. Our code
 was read on main at b81efc00. **To verify** marks what nobody has tried, **estimate** what was only
-calculated. Nothing here has been built or measured.
+calculated. What has been built since is under [As built](#as-built-slices-1-to-4-macos).
 
 **The short answer: build it, the Mac first, in about four days.** Game share guessed one day; that
 was too low, because the listening side needs work too. The server nearly allows it as it is. One fact
@@ -103,6 +103,23 @@ For Bo there's no problem: the share plays through YAPP, so Bo's echo canceller 
   someone muted for everyone could still be heard through a share. One line in `SOURCES` closes that.
 - **Older apps** would play the sound without opening the share, at full volume. So listening ships
   **one release before** sending.
+
+### As built (slices 1 to 4, macOS)
+
+- **Off until you turn it on, for every share**, a window's too: question 1 below is still the
+  founder's, and off is the answer that can't share too much meanwhile.
+- **A second `SCStream` for the sound**, with the filter the picture has, instead of switches on the
+  picture's: it's started when you turn it on and stopped when you turn it off, so nothing is captured
+  before, and no trouble with it touches the picture. The system may count it as another capture
+  (**to verify**).
+- **It arrives in one channel**, at 96 kbit/s at most. Both sides are captured and sent in, and mixed:
+  LiveKit's SDK (0.13) can't tell the media server that a track is stereo, and changing that means a
+  third patched crate. Look again at the next SDK, or when somebody misses it.
+- **No release sends yet, 0.0.6 neither.** Listening is new in 0.0.6 (0.0.5 went out without it), so
+  0.0.7 is the first that may send. Until then only debug builds can, with `YAPP_SHARE_SOUND=1`: what
+  reads that isn't compiled into a release, which offers no switch. Apps up to 0.0.3 play any sound in a
+  call unasked; 0.0.4 and 0.0.5 leave a share's sound alone.
+- **Not built:** `share.sound.v1` and the ♪ for whoever watches, and Windows and Linux.
 
 ## What it costs
 
