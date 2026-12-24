@@ -387,6 +387,26 @@ pub enum ClientEvent {
     WidgetsChanged {
         channel_id: ChannelId,
     },
+    /// Which panels a channel has changed: fetch the list again if shown (see
+    /// [`ClientHandle::panels`]). `went` are those that aren't there any more, and why.
+    PanelsChanged {
+        channel_id: ChannelId,
+        went: Vec<yapp_protocol::panels::PanelWent>,
+    },
+    /// A panel this app looked at lately has another page, `rev`: fetch it if it's shown
+    /// (see [`ClientHandle::panel`]).
+    PanelChanged {
+        channel_id: ChannelId,
+        panel: crate::panels::PanelKey,
+        rev: u64,
+    },
+    /// The answer to your press on `panel` is this message in its channel: show it to
+    /// someone still on the panel. It may still be on its way here.
+    TakeThere {
+        channel_id: ChannelId,
+        panel: crate::panels::PanelKey,
+        message: MessageId,
+    },
     /// Your scheduled messages changed (#165): read them with
     /// [`ClientHandle::scheduled`]. `newly_failed` are those the server has just found it
     /// can't send: say so once.
@@ -1009,6 +1029,7 @@ impl ClientHandle {
             server_voice_messages: Default::default(),
             server_soundboard: Default::default(),
             server_games: Default::default(),
+            server_panels: Default::default(),
             dm_requests: Default::default(),
             server_friends: Default::default(),
             hosting: Default::default(),

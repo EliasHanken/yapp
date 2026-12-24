@@ -56,6 +56,7 @@ mod look;
 mod moderation;
 mod notification_prefs;
 mod open_here;
+pub mod panels;
 pub mod passkeys;
 pub mod paths;
 mod peace;

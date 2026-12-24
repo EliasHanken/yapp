@@ -113,6 +113,7 @@ impl Shell {
             self.load_channel_widgets(channel, cx);
             self.look_again_at_links(channel);
         }
+        self.panels_after_reconnect(cx);
         self.channel_people_changed(cx);
     }
 }

@@ -1,0 +1,190 @@
+//! The panels bots keep in channels (`panels.v1`, docs/plans/2026-12-23-app-panels.md): which
+//! a channel has, and their pages. A page is fetched while someone looks at it and held only
+//! in the app's memory. Its buttons are pressed as a widget's are (`interactions.rs`).
+
+use std::sync::atomic::Ordering;
+use std::time::Duration;
+
+use time::OffsetDateTime;
+use yapp_domain::{ChannelId, InstallationId, Known as _};
+use yapp_protocol::panels::{PanelAnswer, PanelDto};
+use yapp_protocol::widgets::WidgetNode;
+
+use crate::client::ClientHandle;
+use crate::error::Result;
+
+/// The longest [`a_moment`] is, in milliseconds.
+const A_MOMENT: u64 = 700;
+
+/// How long to wait before fetching a page the server told of: everyone who looks at it is
+/// told in the same instant.
+pub fn a_moment() -> Duration {
+    Duration::from_millis(fastrand::u64(0..=A_MOMENT))
+}
+
+/// Which panel of a channel.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct PanelKey {
+    pub installation: InstallationId,
+    /// Its id in the app's manifest.
+    pub panel: String,
+}
+
+impl From<&PanelDto> for PanelKey {
+    fn from(panel: &PanelDto) -> Self {
+        PanelKey {
+            installation: panel.installation_id,
+            panel: panel.panel_id.clone(),
+        }
+    }
+}
+
+/// A page as it was last heard.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PanelPage {
+    /// Only says whether another page is the same.
+    pub rev: u64,
+    pub content: Vec<WidgetNode>,
+    pub changed_at: OffsetDateTime,
+    /// Since when nothing was heard of its bot, if that's too long.
+    pub quiet_since: Option<OffsetDateTime>,
+}
+
+/// What a panel has to show.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PanelShows {
+    Page(PanelPage),
+    /// Its bot has put nothing there yet, or took it back.
+    Nothing,
+    /// Something this app is too old for.
+    NeedsNewer,
+}
+
+impl PanelShows {
+    /// What it shows after `answer`, having shown `before`. Nothing: the server says it's as
+    /// it was, but it isn't here, so ask for all of it.
+    pub fn after(answer: PanelAnswer, before: Option<PanelShows>) -> Option<PanelShows> {
+        match answer {
+            PanelAnswer::Page {
+                rev,
+                content,
+                changed_at,
+                sent_at: _,
+                quiet_since,
+            } => Some(PanelShows::Page(PanelPage {
+                rev,
+                content,
+                changed_at,
+                quiet_since,
+            })),
+            PanelAnswer::Unchanged {
+                rev, quiet_since, ..
+            } => match before {
+                Some(PanelShows::Page(page)) if page.rev == rev => {
+                    Some(PanelShows::Page(PanelPage {
+                        quiet_since,
+                        ..page
+                    }))
+                }
+                _ => None,
+            },
+            PanelAnswer::Nothing { .. } => Some(PanelShows::Nothing),
+            PanelAnswer::Unknown => Some(PanelShows::NeedsNewer),
+        }
+    }
+
+    pub fn page(&self) -> Option<&PanelPage> {
+        match self {
+            PanelShows::Page(page) => Some(page),
+            PanelShows::Nothing | PanelShows::NeedsNewer => None,
+        }
+    }
+}
+
+impl ClientHandle {
+    /// Whether the server has panels: ask for them only then.
+    pub fn server_has_panels(&self) -> bool {
+        self.shared.server_panels.load(Ordering::Relaxed)
+    }
+
+    /// The panels in `channel`, in the order of their tabs. One in a state this app doesn't
+    /// know isn't among them: it may be one not everyone should see.
+    pub async fn panels(&self, channel: ChannelId) -> Result<Vec<PanelDto>> {
+        let mut panels = self.shared.api.panels(channel).await?;
+        panels.retain(|panel| panel.state.is_known());
+        Ok(panels)
+    }
+
+    /// The page of `panel` in `channel`, or that it's still the one of `rev`.
+    pub async fn panel(
+        &self,
+        channel: ChannelId,
+        panel: &PanelKey,
+        rev: Option<u64>,
+    ) -> Result<PanelAnswer> {
+        Ok(self.shared.api.panel(channel, panel, rev).await?)
+    }
+
+    /// Pretend the server has panels, or not.
+    #[cfg(feature = "testing")]
+    pub fn pretend_server_has_panels(&self, has: bool) {
+        self.shared.server_panels.store(has, Ordering::Relaxed);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use time::macros::datetime;
+
+    const THEN: OffsetDateTime = datetime!(2026-12-24 20:41 UTC);
+
+    fn sent(rev: u64) -> PanelAnswer {
+        PanelAnswer::Page {
+            rev,
+            content: vec![WidgetNode::Text {
+                text: format!("page {rev}"),
+            }],
+            changed_at: THEN,
+            sent_at: THEN,
+            quiet_since: None,
+        }
+    }
+
+    fn unchanged(rev: u64, quiet_since: Option<OffsetDateTime>) -> PanelAnswer {
+        PanelAnswer::Unchanged {
+            rev,
+            sent_at: THEN,
+            quiet_since,
+        }
+    }
+
+    #[test]
+    fn the_same_page_stays_and_may_have_gone_quiet() {
+        let page = PanelShows::after(sent(7), None);
+        let content = page.as_ref().unwrap().page().unwrap().content.clone();
+        let quiet = PanelShows::after(unchanged(7, Some(THEN)), page).unwrap();
+        let quiet = quiet.page().unwrap();
+        assert_eq!((quiet.rev, quiet.quiet_since), (7, Some(THEN)));
+        assert_eq!(quiet.content, content);
+        let heard = PanelShows::after(unchanged(7, None), Some(PanelShows::Page(quiet.clone())));
+        assert_eq!(heard.unwrap().page().unwrap().quiet_since, None);
+    }
+
+    /// The answer was to a page we no longer hold.
+    #[test]
+    fn unchanged_from_another_page_asks_for_all_of_it() {
+        assert_eq!(PanelShows::after(unchanged(7, None), None), None);
+        let other = PanelShows::after(sent(8), None);
+        assert_eq!(PanelShows::after(unchanged(7, None), other), None);
+    }
+
+    #[test]
+    fn a_page_taken_back_and_an_answer_from_a_newer_server_leave_nothing_old() {
+        let page = PanelShows::after(sent(7), None);
+        let nothing = PanelShows::after(PanelAnswer::Nothing { rev: 8 }, page.clone());
+        assert_eq!(nothing, Some(PanelShows::Nothing));
+        let newer = PanelShows::after(PanelAnswer::Unknown, page);
+        assert_eq!(newer, Some(PanelShows::NeedsNewer));
+    }
+}

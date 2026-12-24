@@ -45,6 +45,7 @@ mod mutes;
 mod newer_server;
 mod official_apps;
 mod onboarding;
+mod panels;
 mod passkeys;
 mod peace;
 mod picture_notes;
