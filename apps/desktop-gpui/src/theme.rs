@@ -113,6 +113,8 @@ tokens! {
     danger => Danger,
     /// Under the words of a button that can't be undone, and of a mention count.
     danger_strong => DangerStrong,
+    /// Behind the icon of what you've cut off: muted, deafened.
+    danger_pill => DangerPill,
     /// Done, connected, online.
     success => Success,
     /// Needs attention soon: idle, reconnecting.
@@ -229,6 +231,7 @@ mod tests {
             Token::EdgeFocus,
             Token::Lift,
             Token::AccentPill,
+            Token::DangerPill,
             Token::MentionMe,
             Token::Selection,
             Token::FocusGlow,

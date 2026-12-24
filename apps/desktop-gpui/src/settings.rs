@@ -19,10 +19,10 @@ use crate::errors;
 use crate::form;
 use crate::icons::{Icon, icon};
 use crate::paged::{self, Frame, Paged, SaveChanges, Shown, TabGroup};
-use crate::profile_editor::{Dismiss, ProfileEditor};
+use crate::profile_editor::ProfileEditor;
 use crate::remote::Remote;
 use crate::shell::{CloseTopmost, input_colors};
-use crate::text_input::{Cancel, Changed, Submit, TextInput};
+use crate::text_input::{Changed, Submit, TextInput};
 use crate::theme::Theme;
 use crate::ui::button;
 use crate::ui::load_failed::{load_failed, retry_button};
@@ -181,7 +181,7 @@ impl SettingsTab {
             SettingsTab::Privacy => "Who can message you or ask to be friends, and crash reports.",
             SettingsTab::Invites => "Invite links that let people join this server.",
             SettingsTab::RateLimits => "Who ran into this server's limits lately.",
-            SettingsTab::About => "This version of YAPP, the server it talks to, and updates.",
+            SettingsTab::About => "New versions, this one, and the server it talks to.",
         }
     }
 
@@ -203,7 +203,7 @@ impl SettingsTab {
             SettingsTab::Privacy => "Privacy",
             SettingsTab::Invites => "Invites",
             SettingsTab::RateLimits => "Rate limits",
-            SettingsTab::About => "About",
+            SettingsTab::About => "About and updates",
         }
     }
 }
@@ -216,7 +216,7 @@ pub enum SettingsEvent {
     Confirm(Confirmation),
     /// Restart into the update that's in place (the shell keeps the drafts first).
     RestartToUpdate,
-    /// Show this version's notes again (Settings › About).
+    /// Show this version's notes again (Settings › About and updates).
     WhatsNew,
     /// Deleting the account was asked for: the server ends this session as it answers,
     /// so the shell waits for that answer before signing out.
@@ -290,7 +290,7 @@ pub struct SettingsPanel {
     /// Your AI tokens (`None` only in tests that leave it out). Its tab shows once the
     /// server has something to show ([`ai_tools::mine::AiToolsPage::offered`]).
     ai_tools: Option<Entity<ai_tools::mine::AiToolsPage>>,
-    /// The app's updater, for About (none in tests).
+    /// The app's updater, for About and updates (none in most tests).
     updates: Option<Entity<crate::updates::Updates>>,
     _subs: Vec<Subscription>,
     _tasks: Vec<Task<()>>,
@@ -362,9 +362,6 @@ impl SettingsPanel {
         let updates = crate::updates::updates(cx);
         let frame = Frame::new::<Self>(SettingsTab::Profile, &theme, window, cx);
         let mut subs = vec![
-            cx.subscribe(&profile, |_, _, _: &Dismiss, cx| {
-                cx.emit(SettingsEvent::Dismiss)
-            }),
             // Its save bar is drawn here, under the page: redraw as it changes.
             cx.observe(&profile, |_, _, cx| cx.notify()),
         ];
@@ -374,9 +371,6 @@ impl SettingsPanel {
                     this.change_password(window, cx)
                 }),
             );
-            subs.push(cx.subscribe(input, |_, _, _: &Cancel, cx| {
-                cx.emit(SettingsEvent::Dismiss)
-            }));
         }
         if let Some(updates) = &updates {
             subs.push(cx.observe(updates, |_, _, cx| cx.notify()));
@@ -450,12 +444,6 @@ impl SettingsPanel {
             let page = frame.scroll.clone();
             passkeys::PasskeysSection::new(rt.clone(), client.clone(), page, theme, window, cx)
         });
-        subs.push(cx.subscribe(
-            &passkeys,
-            |_, _, event: &passkeys::PasskeysEvent, cx| match event {
-                passkeys::PasskeysEvent::Dismiss => cx.emit(SettingsEvent::Dismiss),
-            },
-        ));
         // The password change lists them too.
         subs.push(cx.observe(&passkeys, |_, _, cx| cx.notify()));
         let delete_account = delete_account::DeleteSection::new(&theme, cx);
@@ -467,17 +455,6 @@ impl SettingsPanel {
             );
             // The button wakes as the username is typed.
             subs.push(cx.observe(input, |_, _, cx| cx.notify()));
-        }
-        for input in [
-            &two_factor.password,
-            &two_factor.code,
-            &your_data.password,
-            &delete_account.username,
-            &delete_account.password,
-        ] {
-            subs.push(cx.subscribe(input, |_, _, _: &Cancel, cx| {
-                cx.emit(SettingsEvent::Dismiss)
-            }));
         }
         let mut panel = SettingsPanel {
             theme,
@@ -1397,6 +1374,8 @@ pub(crate) fn local_link_note(link: &str) -> &'static str {
     }
 }
 
+#[cfg(test)]
+mod save_bar_tests;
 #[cfg(test)]
 mod walk_tests;
 

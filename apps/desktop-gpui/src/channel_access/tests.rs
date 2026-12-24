@@ -444,6 +444,33 @@ fn the_page_can_be_walked(cx: &mut TestAppContext) {
     }
 }
 
+#[gpui::test]
+fn escape_drops_a_name_being_typed_and_then_closes(cx: &mut TestAppContext) {
+    let mut page = shown(cx, ChannelMedium::Text);
+    page.update(|p, cx| p.change(|d| d.set_everyone(false), cx));
+    let closed = std::rc::Rc::new(std::cell::Cell::new(0));
+    let (count, view) = (closed.clone(), page.page.clone());
+    page.cx.update(|window, cx| {
+        cx.subscribe(&view, move |_, event: &AccessEvent, _| {
+            if matches!(event, AccessEvent::Close) {
+                count.set(count.get() + 1);
+            }
+        })
+        .detach();
+        let field = view.read(cx).add.focus_handle(cx);
+        window.focus(&field, cx);
+    });
+    page.cx.simulate_input("ki");
+    page.cx.simulate_keystrokes("escape");
+    let typed = |page: &mut Shown<'_>| {
+        page.page
+            .read_with(page.cx, |p, cx| p.add.read(cx).text().to_owned())
+    };
+    assert_eq!((typed(&mut page), closed.get()), (String::new(), 0));
+    page.cx.simulate_keystrokes("escape");
+    assert_eq!(closed.get(), 1);
+}
+
 /// In the app, whose dialogs scroll whole when the window is low.
 #[gpui::test]
 fn save_is_reached_in_the_smallest_window(cx: &mut TestAppContext) {
@@ -455,7 +482,7 @@ fn save_is_reached_in_the_smallest_window(cx: &mut TestAppContext) {
     );
     let (wide, high) = (px(crate::NARROWEST_WINDOW), px(400.0));
     o.cx.simulate_resize(gpui::size(wide, high));
-    o.shell(|s, window, cx| {
+    let page = o.shell(|s, window, cx| {
         let (rt, client, theme) = (s.rt.clone(), s.client.clone(), Theme::load(false));
         let target = AccessTarget {
             workspace: WorkspaceId::new(),
@@ -484,11 +511,12 @@ fn save_is_reached_in_the_smallest_window(cx: &mut TestAppContext) {
         let sub = cx.subscribe(&page, |_, _, _: &AccessEvent, _| {});
         s.open_modal(
             crate::shell::ModalKind::ChannelEditor,
-            page,
+            page.clone(),
             sub,
             window,
             cx,
         );
+        page
     });
     let on_save = |o: &mut crate::shell_fixture::Opened<'_>| {
         let tree = a11y_tree::tree(o.cx);
@@ -505,7 +533,15 @@ fn save_is_reached_in_the_smallest_window(cx: &mut TestAppContext) {
         steps += 1;
         assert!(steps < 40, "Tab never gets there");
     }
+    let scrolled = page.read_with(o.cx, |p, _| p.scroll.offset().y);
+    assert!(scrolled < px(0.0), "the cards followed too: {scrolled:?}");
     let save = o.cx.debug_bounds("access-save").expect("there's a change");
     assert!(save.top() >= px(0.0) && save.bottom() <= high, "{save:?}");
     assert!(save.left() >= px(0.0) && save.right() <= wide, "{save:?}");
+
+    // On from there the keys are at the top again, and so is what's seen.
+    o.tab_to("Back to Edit channel");
+    o.cx.run_until_parked();
+    let back = o.cx.debug_bounds("access-back").expect("the way back");
+    assert!(back.top() >= px(0.0) && back.bottom() <= high, "{back:?}");
 }

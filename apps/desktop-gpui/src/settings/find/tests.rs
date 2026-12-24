@@ -4,7 +4,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use gpui::{Global, Modifiers, TestAppContext, VisualTestContext, px};
 use yapp_client_core::call::{
     AudioDevice, AudioDeviceId, AudioDeviceLists, BoxFuture, CallControls, CallEngine, CallError,
-    CallEvents, Connected, DeviceSelection, MediaPass,
+    CallEvents, Connected, DeviceSelection, MediaPass, PersonVolumes,
 };
 use yapp_protocol::http::MediaEngine;
 
@@ -71,6 +71,7 @@ impl CallEngine for MaybeCamera {
         &self,
         _: MediaPass,
         _: CallControls,
+        _: PersonVolumes,
         _: DeviceSelection,
         _: CallEvents,
     ) -> BoxFuture<'_, Result<Connected, CallError>> {
@@ -253,6 +254,11 @@ fn a_setting_is_found_by_the_words_people_use() {
         ("blur", Video, "Effect"),
         ("mirror", Video, "Mirror my view"),
         ("screenshot", Sharing, QUICK_CAPTURE),
+        ("update", About, "Updates"),
+        ("new version", About, "Updates"),
+        ("restart", About, "Updates"),
+        ("version", About, "Version"),
+        ("about", About, "About and updates"),
     ] {
         let first = found(query).first().copied();
         assert_eq!(first, Some(Found { tab, name }), "{query}");

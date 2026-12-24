@@ -196,7 +196,7 @@ mod tests {
 
     use crate::a11y_tree;
     use crate::new_item::{NewItem, NewItemDialog};
-    use crate::running::RunEvent;
+    use crate::running::RunPage;
     use crate::shell::ModalKind;
     use crate::shell_fixture::{Opened, message, open, person, workspace};
 
@@ -277,20 +277,31 @@ mod tests {
     }
 
     #[gpui::test]
-    fn the_members_there_lead_to_the_welcome_page_there(cx: &mut TestAppContext) {
-        let both = ["Home", "Work"].map(|name| workspace(name, Role::Member, &["general"]));
-        let there = both[1].id;
+    fn a_new_section_is_offered_only_where_its_seen(cx: &mut TestAppContext) {
+        let both = ["Home", "Work"].map(|name| workspace(name, Role::Admin, &["general"]));
         let mut o = open(cx, both.into(), vec![]);
+        o.shell(|s, _, _| s.client.pretend_server_has_sections_for_tests());
+        let new_section = "New section".to_owned();
         right_click(&mut o, "ws-1");
-        o.cx.simulate_keystrokes("home");
-        let at = rows(&mut o).iter().position(|row| row == "Members");
-        for _ in 0..at.expect("a row for them") {
-            o.cx.simulate_keystrokes("down");
-        }
-        o.cx.simulate_keystrokes("enter");
-        let run = o.shell(|s, _, _| s.run_panel()).expect("open");
-        o.cx.update(|_, cx| run.update(cx, |_, cx| cx.emit(RunEvent::OpenWelcome(there))));
-        o.cx.run_until_parked();
+        assert_eq!(menu(&mut o).as_deref(), Some("Work"));
+        assert!(!rows(&mut o).contains(&new_section), "Home is the open one");
+        o.cx.simulate_keystrokes("escape");
+        right_click(&mut o, "ws-0");
+        assert_eq!(menu(&mut o).as_deref(), Some("Home"));
+        assert!(rows(&mut o).contains(&new_section));
+    }
+
+    #[gpui::test]
+    fn run_there_leads_to_the_welcome_page_there(cx: &mut TestAppContext) {
+        let both = ["Home", "Work"].map(|name| workspace(name, Role::Owner, &["general"]));
+        let mut o = open(cx, both.into(), vec![]);
+        o.shell(|s, window, cx| {
+            let (id, me) = (s.workspaces[1].id, s.workspaces[1].standing);
+            s.client.pretend_all_to_run(id, me);
+            s.open_run(1, RunPage::Welcome, window, cx).expect("yours");
+        });
+        o.tab_to("Show the welcome page");
+        o.press("enter");
         assert!(o.shell(|s, _, _| s.modal_is(ModalKind::Welcome)));
         a11y_tree::tree(o.cx).labelled("Welcome to Work");
     }

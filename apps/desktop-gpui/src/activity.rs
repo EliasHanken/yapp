@@ -228,6 +228,7 @@ impl Shell {
             ActivityEvent::Open(row) => self.open_from_activity(row, window, cx),
             ActivityEvent::Finish(rows) => self.finish_in_activity(rows.clone(), cx),
             ActivityEvent::CatchUp => self.catch_up(window, cx),
+            ActivityEvent::Join(room) => self.join_voice(*room, cx),
             ActivityEvent::Say(words) => self.show_toast(*words, None, cx),
         }
     }
@@ -461,6 +462,13 @@ impl Shell {
                 .child(back)
                 .into_any_element(),
         )
+    }
+
+    /// What its rows offer may have changed without the rows changing.
+    pub(crate) fn redraw_activity(&self, cx: &mut Context<Self>) {
+        if let Some(page) = self.activity_page() {
+            page.update(cx, |_, cx| cx.notify());
+        }
     }
 
     /// Redraw the page in `theme`.

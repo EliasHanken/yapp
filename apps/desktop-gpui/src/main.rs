@@ -23,6 +23,7 @@ mod avatar;
 mod bench;
 mod blocking;
 mod bridge;
+mod call_button;
 mod call_controls;
 mod call_details;
 mod call_refusals;
@@ -62,6 +63,8 @@ mod details;
 mod dev_camera;
 #[cfg(debug_assertions)]
 mod dev_screen;
+#[cfg(debug_assertions)]
+mod dev_update;
 mod dm_requests;
 mod draft_gif;
 mod drafts;
@@ -72,6 +75,7 @@ mod effects_picker;
 mod emoji_picker;
 mod errors;
 mod escape;
+mod files_said;
 mod first_moves;
 mod flags;
 mod form;
@@ -92,6 +96,7 @@ mod image_viewer;
 mod image_zoom;
 mod in_browser;
 mod invite_offer;
+mod job;
 mod keeping_out;
 mod keys;
 mod leaving;
@@ -163,6 +168,7 @@ mod selectable_text;
 mod selection;
 mod selection_bar;
 mod send_menu;
+mod servers;
 mod settings;
 mod share;
 mod share_picker;
@@ -203,6 +209,7 @@ mod ui_font;
 mod undo_send;
 mod unread;
 mod unsent;
+mod update_notice;
 mod updates;
 mod user_card;
 mod views;
@@ -249,8 +256,8 @@ fn main() {
         }
     };
     // Before signing in fills the data folder: is this a first install?
-    if let bridge::Source::Live { config } = &source {
-        whats_new::at_launch(&config.data_dir);
+    if let bridge::Source::Live { servers } = &source {
+        whats_new::at_launch(servers.data_dir());
     }
     let rt = match tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
@@ -315,8 +322,8 @@ fn main() {
         }
         screen_lock::watch(cx);
         #[cfg(unix)]
-        if let bridge::Source::Live { config } = &source {
-            terminal_door::open(config.data_dir.clone(), cx);
+        if let bridge::Source::Live { servers } = &source {
+            terminal_door::open(servers.data_dir().to_owned(), cx);
         }
         terminal_start::install(cx);
         let (display_id, bounds) = lifecycle::placement(size(px(1200.0), px(800.0)), cx);
@@ -392,7 +399,7 @@ const HANDS_OVER: bool = cfg!(not(target_os = "macos"));
 /// once it's free; if the folder can't be locked at all, it runs on its own as before
 /// (a warning says why).
 fn single_instance(rt: &tokio::runtime::Runtime, source: &bridge::Source) -> Option<Taking> {
-    let bridge::Source::Live { config } = source else {
+    let bridge::Source::Live { servers } = source else {
         // A fixture (benchmarks) has no data folder to share.
         return None;
     };
@@ -400,7 +407,7 @@ fn single_instance(rt: &tokio::runtime::Runtime, source: &bridge::Source) -> Opt
         return None;
     }
     let handed = app_links::to_hand_over(std::env::args());
-    let folder = bridge::instance_folder(config);
+    let folder = bridge::instance_folder(servers);
     match rt.block_on(yapp_single_instance::start(&folder, &handed)) {
         Ok(Start::First(primary)) => Some(Taking::Now(primary)),
         Ok(Start::HandedOver) => std::process::exit(0),

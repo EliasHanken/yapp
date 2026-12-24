@@ -10,7 +10,7 @@ use yapp_domain::{ChannelId, UserId, WebhookId, WorkspaceId};
 use yapp_protocol::http::UserDto;
 use yapp_protocol::webhooks::WebhookDto;
 
-use super::{WebhooksPage, new_webhook, outlived};
+use super::{Copyable, Shown, WebhooksPage, new_webhook, outlived};
 use crate::a11y_tree;
 use crate::remote::Remote;
 use crate::theme::Theme;
@@ -122,12 +122,12 @@ fn the_new_url_is_offered_to_copy_and_never_shown(cx: &mut TestAppContext) {
     let (view, cx, _rt) = page(cx, deploys, vec![hook.clone()]);
     cx.update(|_, cx| {
         view.update(cx, |p, cx| {
-            p.shown = Some(NewWebhook {
+            p.shown = Some(Shown::new(NewWebhook {
                 webhook: hook,
                 url: URL.into(),
                 github_url: GITHUB_URL.into(),
                 github_secret: SECRET.into(),
-            });
+            }));
             cx.notify();
         })
     });
@@ -225,4 +225,43 @@ fn a_webhook_may_post_in_text_channels_only() {
         .map(|(_, n)| n)
         .collect();
     assert_eq!(names, ["deploys", "ops", "random"]);
+}
+
+/// A webhook just made, with all there is to copy.
+fn new_webhook_made() -> Shown {
+    Shown::new(NewWebhook {
+        webhook: github(ChannelId::new()),
+        url: URL.into(),
+        github_url: GITHUB_URL.into(),
+        github_secret: SECRET.into(),
+    })
+}
+
+impl WebhooksPage {
+    /// A webhook was just made, and its URL is on screen.
+    pub(in crate::running) fn pretend_new_url(&mut self, cx: &mut gpui::Context<Self>) {
+        self.shown = Some(new_webhook_made());
+        cx.notify();
+    }
+
+    /// Its URL was copied.
+    pub(in crate::running) fn pretend_copied(&mut self, cx: &mut gpui::Context<Self>) {
+        self.copy(Copyable::Url, cx);
+    }
+}
+
+#[test]
+fn a_url_is_enough_to_have_copied_and_github_takes_both() {
+    use Copyable::{GithubSecret, GithubUrl, Url};
+    for (copied, enough) in [
+        (&[][..], false),
+        (&[Url], true),
+        (&[GithubUrl], false),
+        (&[GithubSecret, GithubSecret], false),
+        (&[GithubSecret, GithubUrl], true),
+    ] {
+        let mut shown = new_webhook_made();
+        shown.copied = copied.to_vec();
+        assert_eq!(shown.is_copied(), enough, "{copied:?}");
+    }
 }

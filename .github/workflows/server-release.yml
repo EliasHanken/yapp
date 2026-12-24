@@ -72,7 +72,7 @@ jobs:
         run: rustup toolchain install
       - name: Build
         env:
-          # Read by the server at compile time for Settings → About (#214).
+          # Read by the server at compile time for Settings › About and updates (#214).
           YAPP_BUILD_COMMIT: ${{ github.sha }}
         run: cargo build --release --locked -p yapp-server
       - name: Package and upload

@@ -176,6 +176,7 @@ impl Dropdown {
                         .flex_none()
                         .when(picked, |d| d.child(icon(Icon::Check, 14.0, c.accent))),
                 )
+                .children((option.sign).map(|sign| icon(sign, 14.0, c.muted).flex_none()))
                 .child(
                     div()
                         .flex_1()
@@ -240,6 +241,7 @@ impl Render for Dropdown {
             .selected_option()
             .map(|o| o.label.clone())
             .unwrap_or_else(|| "Choose…".into());
+        let sign = self.model.selected_option().and_then(|o| o.sign);
         div()
             .id(self.id.clone())
             .key_context(KEY_CONTEXT)
@@ -307,6 +309,7 @@ impl Render for Dropdown {
                     this.after(None, window, cx);
                 }
             }))
+            .children(sign.map(|sign| icon(sign, 14.0, c.muted).flex_none()))
             .child(div().flex_1().min_w_0().truncate().child(value))
             .child(icon(
                 if open { Icon::Fold } else { Icon::Unfold },

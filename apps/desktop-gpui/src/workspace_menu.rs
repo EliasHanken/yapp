@@ -18,7 +18,7 @@ use crate::running::{RunPage, pages};
 use crate::shell::Shell;
 use crate::theme::Theme;
 use crate::ui::focus::reachable;
-use crate::ui::menu::{Menu, MenuEvent, MenuItem, ShowMenu};
+use crate::ui::menu::{Edge, Menu, MenuEvent, MenuItem, ShowMenu};
 
 /// Something to do with the workspace, chosen from its menu.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -68,7 +68,8 @@ struct Facts {
     reports: u32,
     /// The server has welcome pages.
     welcome: bool,
-    /// You may arrange its channels in sections, on a server that has them.
+    /// It's the open one, and you may arrange its channels in sections, on a server that
+    /// has them.
     sections: bool,
     /// Quiet is on.
     quiet: bool,
@@ -177,7 +178,13 @@ impl Shell {
         if self.workspace_menu.target() != Some(&here) {
             return None;
         }
-        self.workspace_menu.render(
+        // An icon is narrower than the menu, with nothing to its left.
+        let edge = match from {
+            Hangs::Name => Edge::Right,
+            Hangs::Rail => Edge::Left,
+        };
+        self.workspace_menu.render_along(
+            edge,
             menu(&ws.name, &self.workspace_facts(ws, from)),
             |this: &mut Self| &mut this.workspace_menu,
             |this, event, window, cx| this.workspace_menu_chose(event, window, cx),

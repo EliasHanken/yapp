@@ -9,9 +9,12 @@ use yapp_domain::{ChannelId, Power, UserId};
 use yapp_protocol::http::MemberDto;
 
 use super::{RunEvent, RunPanel};
+use crate::calls::offers_call;
 use crate::errors;
 use crate::keeping_out::known::Term;
-use crate::person_menu::{PersonAction, person_actions, person_menu, with_channel, with_roles};
+use crate::person_menu::{
+    PersonAction, Places, Talk, person_actions, person_menu, with_channel, with_roles,
+};
 use crate::person_roles::offers_roles;
 use crate::report_sheet::ReportSubject;
 use crate::ui::menu::MenuEvent;
@@ -76,6 +79,7 @@ impl RunPanel {
                 cx.write_to_clipboard(ClipboardItem::new_string(user.username))
             }
             PersonAction::Block | PersonAction::Unblock => self.toggle_block(&user, cx),
+            PersonAction::Call => cx.emit(RunEvent::Call(user)),
             // The shell runs friendship actions (and asks before Remove).
             PersonAction::Friend(friend) => cx.emit(RunEvent::Friend(friend, user)),
             PersonAction::Report => cx.emit(RunEvent::Report(ReportSubject::Person {
@@ -85,7 +89,7 @@ impl RunPanel {
             })),
             PersonAction::SetRole(role) => self.set_role(&user, role, cx),
             PersonAction::Roles => self.show_roles_of(user.id, None, cx),
-            PersonAction::TimeOut => self.start_time_out(user, cx),
+            PersonAction::TimeOut => self.start_time_out(user, false, cx),
             PersonAction::Remove => self.remove(&user, cx),
             PersonAction::Ban => self.ban(&user, cx),
             PersonAction::LetBackIn => {
@@ -99,10 +103,10 @@ impl RunPanel {
                 }
             }
             // Not offered in the panel: its rows have no profile card or composer.
-            // How you hear them, and hosting voice, are in the voice lists and the call; someone
+            // Joining them, how you hear them, and hosting voice, are in the voice lists and the call; someone
             // is kept out of a channel from the channel, though they're let back in here too.
             PersonAction::ViewProfile
-            | PersonAction::Call
+            | PersonAction::Join(_)
             | PersonAction::Mention
             | PersonAction::Volume(_)
             | PersonAction::MuteForMe(_)
@@ -176,6 +180,10 @@ impl RunPanel {
             blocked,
             moderation,
             friend,
+            Talk {
+                call: offers_call(&self.client, &member.user),
+                join: None,
+            },
         );
         let actions = match offers_roles(&self.client, self.target.standing, member) {
             true => with_roles(actions),
@@ -187,9 +195,12 @@ impl RunPanel {
             Some(_) => with_channel(actions, true),
             None => actions,
         };
-        let here = here.as_ref().map(|((_, name), _)| name.as_str());
+        let places = Places {
+            here: here.as_ref().map(|((_, name), _)| name.as_str()),
+            ..Places::default()
+        };
         self.person_menu.render(
-            person_menu(&member.user, &actions, here),
+            person_menu(&member.user, &actions, &places),
             |this: &mut Self| &mut this.person_menu,
             |this, event, window, cx| this.person_chose(event, window, cx),
             &self.theme,

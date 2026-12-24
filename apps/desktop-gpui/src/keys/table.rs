@@ -74,7 +74,7 @@ pub const DETAILS: Key = Key::new(&["mod-i"], "Show or hide details", SHELL, || 
 pub const UNDO: Key = Key::new(&["mod-z"], "Undo what you just did", SHELL, || {
     Box::new(shell::UndoToast)
 });
-/// Out of an open menu's page first, then out of a request or to Activity.
+/// Out of an open submenu or menu first, then out of a request or to Activity.
 pub const BACK: Key = Key::new(GOES_BACK, "Back to where you came from", SHELL, || {
     Box::new(GoBack)
 });
@@ -381,6 +381,7 @@ const IN_A_CALL: &[Key] = &[MUTE, DEAFEN, ONLY_PICTURE];
 // Reading: Activity, Events, Catch up, pictures and shared terminals.
 
 pub const DONE: Key = Key::heard(&["e"], "Done with it, in Activity");
+pub const JOIN_EVENT: Key = Key::heard(&["j"], "Join an event's voice room, in Activity");
 
 pub const CATCH_UP_DONE: Key = Key::heard(&["e"], "Done with it, catching up");
 pub const CATCH_UP_REPLY: Key = Key::heard(&["r"], "Reply, catching up");
@@ -404,6 +405,7 @@ const fn in_terminal(
 
 const READING: &[Key] = &[
     DONE,
+    JOIN_EVENT,
     Key::new(
         &["g"],
         "Going, or not, in Events",
@@ -415,6 +417,12 @@ const READING: &[Key] = &[
         "Interested, or not, in Events",
         channel_events::PAGE_CONTEXT,
         || Box::new(channel_events::ToggleInterested),
+    ),
+    Key::new(
+        &["j"],
+        "Join its voice room once people gather, in Events",
+        channel_events::PAGE_CONTEXT,
+        || Box::new(channel_events::JoinVoice),
     ),
     CATCH_UP_DONE,
     CATCH_UP_REPLY,

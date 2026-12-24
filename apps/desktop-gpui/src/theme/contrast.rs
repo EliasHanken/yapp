@@ -60,7 +60,7 @@ fn pairings() -> Vec<(Token, Token, Need)> {
         }
     }
     for surface in [Bg, Sidebar, Panel] {
-        for mark in [Accent, Success, DangerStrong, Warning, Muted] {
+        for mark in [Accent, AccentStrong, Success, DangerStrong, Warning, Muted] {
             pairs.push((mark, surface, Need::Mark));
         }
     }
@@ -70,6 +70,8 @@ fn pairings() -> Vec<(Token, Token, Need)> {
         (AccentText, AccentPill, Need::Words),
         // A poll's bars, under its options' words and counts.
         (Soft, AccentPill, Need::Words),
+        // The icon of what you've cut off (`ui/look.rs`).
+        (Danger, DangerPill, Need::Mark),
         (Text, MentionMe, Need::Words),
         (Muted, MentionMe, Need::Words),
         (AccentText, MentionMe, Need::Words),
@@ -84,7 +86,7 @@ fn pairings() -> Vec<(Token, Token, Need)> {
 }
 
 /// `color` as painted over the opaque `under`.
-fn over(color: Hsla, under: Hsla) -> Rgba {
+pub(crate) fn over(color: Hsla, under: Hsla) -> Rgba {
     let (c, u) = (Rgba::from(color), Rgba::from(under));
     let mix = |a: f32, b: f32| a * c.a + b * (1.0 - c.a);
     Rgba {

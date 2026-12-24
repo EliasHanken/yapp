@@ -4,7 +4,7 @@
 //! it, the page's title, and how the keys get around.
 
 use gpui::{
-    AnyElement, App, Context, FocusHandle, Focusable, FontWeight, InteractiveElement as _,
+    AnyElement, App, Context, Entity, FocusHandle, Focusable, FontWeight, InteractiveElement as _,
     ParentElement as _, Render, Role, ScrollHandle, SharedString, Stateful,
     StatefulInteractiveElement as _, Styled as _, Window, actions, div,
     prelude::FluentBuilder as _, px,
@@ -15,12 +15,17 @@ use crate::form;
 use crate::icons::{Icon, icon};
 use crate::shell::MODAL_TOP;
 use crate::theme::Theme;
+use crate::ui::in_view::KeptInView;
 use crate::ui::section_label::section_label;
 
+#[cfg(test)]
+pub(crate) mod at_the_edge;
 pub(crate) mod find;
 mod finder;
 mod inner;
+pub(crate) mod leaving;
 
+use crate::text_input::TextInput;
 use find::{Found, Setting};
 #[cfg(test)]
 pub(crate) use finder::matches;
@@ -67,6 +72,7 @@ pub(crate) struct Frame<T> {
     pub tab: T,
     /// How far the page is scrolled.
     pub scroll: ScrollHandle,
+    kept_in_view: KeptInView,
     /// The page inside it, while there is one.
     pub inner: Inner,
     pub finder: Finder,
@@ -87,6 +93,7 @@ impl<T: Tab> Frame<T> {
         Frame {
             tab,
             scroll: ScrollHandle::default(),
+            kept_in_view: KeptInView::default(),
             inner: Inner::new(cx),
             finder: Finder::new(V::FIND, theme, window, cx),
             focus: cx.focus_handle(),
@@ -130,6 +137,11 @@ pub(crate) trait Paged: Focusable + Render {
     }
     /// What the list says beside `tab`, if anything.
     fn beside(&self, _tab: Self::Tab, _cx: &App) -> Option<AnyElement> {
+        None
+    }
+
+    /// The page's own search, if it has one: Escape there drops what's typed first.
+    fn search(&self) -> Option<&Entity<TextInput>> {
         None
     }
 
@@ -247,7 +259,8 @@ pub(crate) fn window<V: Paged>(
         let field = this.frame().finder.input.focus_handle(cx);
         window.focus(&field, cx);
     });
-    inner::goes_back(form::trap_focus(div().id(V::NAME), &frame.focus), cx)
+    let around_all = form::trap_focus(div().id(V::NAME), &frame.focus);
+    leaving::leaves_fields(inner::goes_back(around_all, cx), cx)
         .key_context(format!("{KEY_CONTEXT} {}", form::KEY_CONTEXT).as_str())
         .on_action(find)
         .role(Role::Dialog)
@@ -297,6 +310,7 @@ fn page<V: Paged>(
         )
         .child(
             div()
+                .on_children_prepainted(frame.kept_in_view.follow(scroll))
                 .id(SharedString::from(format!("{}-content", V::NAME)))
                 .flex_1()
                 .min_h_0()

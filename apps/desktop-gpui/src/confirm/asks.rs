@@ -19,6 +19,15 @@ pub fn open_link(text: &str, host: &str, address: &str) -> Ask {
     }
 }
 
+pub fn forget_server(host: &str) -> Ask {
+    Ask {
+        title: format!("Forget {host}?"),
+        detail: "What YAPP keeps from it on this computer goes too, with messages not sent yet."
+            .into(),
+        action: "Forget",
+    }
+}
+
 /// Before pictures go whose hidden notes can't be taken out.
 pub fn send_with_notes(names: &[String]) -> Ask {
     let (it, was) = match names {

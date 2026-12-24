@@ -14,8 +14,10 @@ use yapp_client_core::ClientError;
 use yapp_client_core::two_factor;
 
 use super::SignIn;
+use super::joining::said;
 use crate::errors;
 use crate::keys;
+use crate::root::host_of;
 use crate::shell::Shell;
 use crate::theme::Theme;
 use crate::ui::way_back::{self, back_to};
@@ -82,12 +84,13 @@ pub(super) fn complete(typed: &str) -> Option<String> {
 }
 
 impl SignIn {
-    /// The top of the step: the way back to the password, and what this is.
+    /// The top of the step: the way back to the password, what this is, and which server
+    /// the code goes to.
     pub(super) fn render_code_title(&self, cx: &mut Context<Self>) -> AnyElement {
         let t = self.theme;
         let key = keys::BACK_SIGNING_IN.here(cx);
         let back = cx.listener(|this, _, window, cx| this.back_to_password(window, cx));
-        div()
+        let path = div()
             .flex()
             .items_center()
             .gap(Theme::space(1))
@@ -103,7 +106,15 @@ impl SignIn {
                     .truncate()
                     .font_weight(FontWeight::SEMIBOLD)
                     .child(TITLE),
-            )
+            );
+        let server = self.code_for.as_ref();
+        let server = server.map(|s| said("code-server", format!("on {}", host_of(s)), &t));
+        div()
+            .flex()
+            .flex_col()
+            .gap(Theme::space(1))
+            .child(path)
+            .children(server)
             .into_any_element()
     }
 }
@@ -124,6 +135,7 @@ impl Shell {
 mod tests {
     use super::*;
     use crate::a11y_tree;
+    use crate::servers::Servers;
 
     const SERVER: &str = "http://127.0.0.1:7292";
 
@@ -135,16 +147,19 @@ mod tests {
     #[gpui::test]
     fn the_way_back_is_at_the_top_and_leads_to_the_password(cx: &mut gpui::TestAppContext) {
         cx.update(crate::keys::bind_keys);
-        let rt = tokio::runtime::Runtime::new().unwrap();
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
         let dir = tempfile::tempdir().unwrap();
         // Nothing listens there: this form asks nobody.
-        let nobody = "http://127.0.0.1:9".parse().unwrap();
-        let config = yapp_client_core::ClientConfig::new(nobody, dir.path().into());
+        let nobody: url::Url = "http://127.0.0.1:9".parse().unwrap();
+        let servers = Servers::new(Some(nobody.clone()), dir.path().into());
         let handle = rt.handle().clone();
         let (form, cx) =
-            cx.add_window_view(|window, cx| SignIn::new(handle, config, None, None, window, cx));
+            cx.add_window_view(|window, cx| SignIn::new(handle, servers, None, None, window, cx));
         let ask = |cx: &mut gpui::VisualTestContext| {
-            cx.update(|window, cx| form.update(cx, |f, cx| f.ask_code(window, cx)));
+            cx.update(|window, cx| form.update(cx, |f, cx| f.ask_code(nobody.clone(), window, cx)));
             cx.run_until_parked();
             assert!(a11y_tree::tree(cx).has("Heading", TITLE));
         };

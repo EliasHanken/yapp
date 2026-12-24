@@ -7,8 +7,9 @@ use gpui::{AnyElement, ClipboardItem, Context, MouseDownEvent, Window};
 use yapp_client_core::cache::ChannelSummary;
 use yapp_domain::{ChannelId, ChannelMedium};
 
-use super::{ChannelAction, ChannelFacts, MuteFor, Notify, Page, Seat, channel_menu, opens};
+use super::{ChannelAction, ChannelFacts, MuteFor, Notify, Seat, channel_menu};
 use crate::confirm::{Confirmation, asks};
+use crate::sections::Part;
 use crate::shell::Shell;
 use crate::ui::menu::MenuEvent;
 
@@ -19,21 +20,16 @@ pub(crate) enum Place {
     Header,
 }
 
-/// Which channel the open menu is for, where, and which of its pages shows.
+/// Which channel the open menu is for, and where.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct ChannelMenuTarget {
     pub channel: ChannelId,
     pub place: Place,
-    pub page: Page,
 }
 
 impl ChannelMenuTarget {
     fn new(channel: ChannelId, place: Place) -> Self {
-        ChannelMenuTarget {
-            channel,
-            place,
-            page: Page::Main,
-        }
+        ChannelMenuTarget { channel, place }
     }
 }
 
@@ -115,35 +111,24 @@ impl Shell {
         cx: &mut Context<Self>,
     ) {
         cx.notify();
-        let Some(target) = self.channel_menu.target().copied() else {
+        if matches!(event, MenuEvent::Opened(_)) {
+            return;
+        }
+        let Some(channel) = self.channel_menu.close(window, cx).map(|t| t.channel) else {
             return;
         };
         let facts = self
-            .channel_summary(target.channel)
+            .channel_summary(channel)
             .and_then(|ch| self.channel_facts(ch));
-        let (action, Some(facts)) = (event, facts) else {
-            self.channel_menu.close(window, cx);
+        let (MenuEvent::Chose(action), Some(facts)) = (event, facts) else {
             return;
         };
-        let action = match action {
-            MenuEvent::Dismissed => {
-                self.channel_menu.close(window, cx);
-                return;
-            }
-            MenuEvent::Back => return self.turn_channel_menu(Page::Main, window, cx),
-            MenuEvent::Chose(action) => action,
-        };
-        if let Some(page) = opens(action, &facts) {
-            return self.turn_channel_menu(page, window, cx);
-        }
-        self.channel_menu.close(window, cx);
-        let channel = target.channel;
         match action {
             ChannelAction::MarkRead => self.mark_channel_read(channel, cx),
             ChannelAction::JoinVoice => self.join_voice(channel, cx),
             ChannelAction::JoinMuted => self.join_voice_muted(channel, cx),
             ChannelAction::LeaveVoice => self.leave_call(cx),
-            // Only where the server mutes on and off: otherwise Mute opens a page.
+            // Only where the server mutes on and off: otherwise Mute has a submenu.
             ChannelAction::Mute => self.mute_channel(channel, MuteFor::Unmuted, cx),
             ChannelAction::MuteFor(how_long) => self.mute_channel(channel, how_long, cx),
             ChannelAction::Unmute => self.unmute_channel(channel, cx),
@@ -164,17 +149,9 @@ impl Shell {
             ChannelAction::MoveDown => self.move_channel(channel, false, cx),
             ChannelAction::MoveTo(section) => self.move_channel_to(channel, section, cx),
             ChannelAction::MoveToNew => self.new_section(Some(channel), window, cx),
-            // Pages: handled above.
+            // They have submenus.
             ChannelAction::NotifyAbout | ChannelAction::Move => {}
         }
-    }
-
-    /// Show `page` of the open menu.
-    fn turn_channel_menu(&mut self, page: Page, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(open) = self.channel_menu.target_mut() {
-            open.page = page;
-        }
-        self.channel_menu.turned_page(window, cx);
     }
 
     /// Mark everything in `channel` read, here and on your other devices.
@@ -248,8 +225,8 @@ impl Shell {
     }
 
     /// Before each draw: a channel's menu whose channel has gone (left, or removed from
-    /// the lists) closes, as does a person's whose row has, and a closed menu still
-    /// holding the keys gives them back.
+    /// the lists) closes, as does a person's whose row has, or has scrolled out of sight,
+    /// and a closed menu still holding the keys gives them back.
     pub(crate) fn settle_menus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let gone = self
             .channel_menu
@@ -263,6 +240,7 @@ impl Shell {
             self.person_menu.dismiss();
         }
         self.person_menu.settle(window, cx);
+        self.close_person_menu_unless_drawn(Part::Shell, window, cx);
         self.settle_workspace_menu(window, cx);
         self.settle_composer_menus(window, cx);
         self.settle_section_menu(window, cx);
@@ -277,12 +255,9 @@ impl Shell {
         place: Place,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
-        let target = self
-            .channel_menu
-            .target()
-            .filter(|t| t.channel == channel && t.place == place)?;
+        (self.channel_menu.target()).filter(|t| t.channel == channel && t.place == place)?;
         let facts = self.channel_facts(self.channel_summary(channel)?)?;
-        let menu = channel_menu(target.page, &facts, crate::local_time::now());
+        let menu = channel_menu(&facts, crate::local_time::now());
         self.channel_menu.render(
             menu,
             |this: &mut Self| &mut this.channel_menu,

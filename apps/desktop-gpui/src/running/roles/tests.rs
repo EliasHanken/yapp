@@ -714,6 +714,12 @@ pub(in crate::running) fn change_a_role(page: &mut RolesPage, cx: &mut gpui::Con
     page.flip(Switch::MovePeople, cx);
 }
 
+/// A role open on `page` with nothing to save.
+pub(in crate::running) fn open_a_role(page: &mut RolesPage, cx: &mut gpui::Context<RolesPage>) {
+    change_a_role(page, cx);
+    page.undo(cx);
+}
+
 pub(in crate::running) fn is_saving(page: &RolesPage) -> bool {
     !page.doing.is_empty()
 }

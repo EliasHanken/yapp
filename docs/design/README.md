@@ -54,6 +54,7 @@ use them through `Theme`; no view writes a colour, and new pieces use the compon
 | `focus_ring` | `#5266dc` | `#6d83f2` | Keyboard focus |
 | `danger` | `#c03530` | `#f07a72` | Errors, what can't be undone |
 | `danger_strong` | `#c03530` | `#c03530` | Fills under words: Delete, mention counts |
+| `danger_pill` | danger 12 % | danger 18 % | Behind the icon of what you've cut off: muted, deafened |
 | `success` | `#1a7a50` | `#3fb27f` | Online, connected |
 | `warning` | `#8f5d00` | `#e0a84a` | Idle, reconnecting |
 | `toast`, `toast_text` | `#1b1c1f`, `#f3f3f5` | `#e7e8ea`, `#111214` | Toasts and tooltips (inverted) |
@@ -74,6 +75,21 @@ use them through `Theme`; no view writes a colour, and new pieces use the compon
   on one of the eight colours (`workspace_icon.rs`). Each colour is darkened until white reads
   at 4.5:1. The open one has a ring in the text colour, 2 wide with a gap of 2; the ring turns
   `focus_ring` while it has the keys.
+
+### Buttons that are on
+
+A button says what it means, not just that it's on (`ui/look.rs`). The shape changes with the
+colour, so it also reads in grey.
+
+| Look | Means | Drawn |
+| --- | --- | --- |
+| Rest | nothing out of the ordinary; an open microphone too | grey line icon |
+| On its way | starting or stopping | accent outline |
+| Sending | people get it from you: camera, screen, terminal | `accent_strong` fill, solid icon |
+| Cut off | you're muted or deafened, or someone muted you | `danger_pill`, a line through the icon |
+| Open | the menu or panel it shows is there | `accent_pill` |
+
+A line through an icon means muted or deafened and nothing else.
 
 ### Accessibility adjustments from the mockup
 

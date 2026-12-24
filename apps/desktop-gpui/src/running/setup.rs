@@ -136,6 +136,9 @@ impl RunPanel {
         if left == RunPage::Apps && page != left {
             (setup.apps.iter()).for_each(|p| p.update(cx, |p, cx| p.forget_handover(cx)));
         }
+        if left == RunPage::Webhooks && page != left {
+            (setup.webhooks.iter()).for_each(|p| p.update(cx, |p, cx| p.forget_shown(cx)));
+        }
         match page {
             RunPage::Roles => (setup.roles.iter()).for_each(|p| p.update(cx, |p, cx| p.reload(cx))),
             RunPage::Apps => (setup.apps.iter()).for_each(|p| p.update(cx, |p, cx| p.reload(cx))),

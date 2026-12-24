@@ -13,17 +13,20 @@ use gpui::{Context, Entity, TestAppContext, VisualTestContext, Window, px, size}
 use yapp_client_core::call::{
     AudioDeviceLists, BoxFuture, CallControls, CallEngine, CallError, CallEvents, CameraEffect,
     CameraHold, CameraLook, ChosenCamera, Connected, DeviceSelection, MediaPass, OpenCamera,
-    Picture, PretendCall, PreviewRequest, SelfView, ShareFrame, ShareFrames, YourCamera,
+    PersonVolumes, Picture, PretendCall, PreviewRequest, SelfView, ShareFrame, ShareFrames,
+    SharePicking, ShareSupport, YourCamera,
 };
-use yapp_domain::{ChannelId, ChannelMedium, UserId};
+use yapp_domain::{ChannelId, ChannelMedium, Level, Role, Standing, UserId};
 use yapp_fixtures::{FixtureSpec, WorkspaceSpec};
 use yapp_protocol::http::{MediaEngine, VoiceStateDto};
 
 use crate::camera::CameraAction;
 use crate::camera_dialog::{CameraDialog, CameraDialogEvent};
+use crate::composer::ComposeTarget;
 use crate::form::testing::{offline_client_with, run_jobs_until};
 use crate::lifecycle::PutAway;
 use crate::paged::Paged as _;
+use crate::person_menu::MenuPlace;
 use crate::settings::{SettingsPanel, SettingsTab};
 use crate::share_video::Fit;
 use crate::shell::{CloseTopmost, ModalKind, OpenSettings, Shell};
@@ -37,9 +40,18 @@ pub(crate) struct OneCamera {
     frames: Arc<Mutex<Option<ShareFrames>>>,
     /// Set, it isn't closed when it's let go of, but once these are.
     slow: Arc<Mutex<Option<Vec<CameraHold>>>>,
+    /// Whether this computer can share a window or a screen too.
+    shares: bool,
 }
 
 impl OneCamera {
+    pub(crate) fn that_shares() -> Self {
+        OneCamera {
+            shares: true,
+            ..OneCamera::default()
+        }
+    }
+
     fn is_open(&self) -> bool {
         self.open.load(Ordering::SeqCst) > 0
     }
@@ -69,6 +81,14 @@ impl CallEngine for OneCamera {
         true
     }
 
+    fn share_support(&self) -> ShareSupport {
+        let mut support = ShareSupport::unavailable("Not here.");
+        if self.shares {
+            support.picking = SharePicking::List;
+        }
+        support
+    }
+
     fn preview_camera(
         &self,
         request: PreviewRequest,
@@ -87,6 +107,7 @@ impl CallEngine for OneCamera {
         &self,
         _: MediaPass,
         _: CallControls,
+        _: PersonVolumes,
         _: DeviceSelection,
         _: CallEvents,
     ) -> BoxFuture<'_, Result<Connected, CallError>> {
@@ -246,6 +267,116 @@ fn a_new_picture_draws_neither_the_channels_nor_the_messages(cx: &mut TestAppCon
         .update(|_, cx| shell.update(cx, |_, cx| cx.notify()));
     let after = call.drawn();
     assert!(before.iter().zip(after).all(|(b, a)| a > *b), "{after:?}");
+}
+
+impl InCall<'_> {
+    fn shell<R>(&mut self, f: impl FnOnce(&mut Shell, &mut Window, &mut Context<Shell>) -> R) -> R {
+        let shell = self.shell.clone();
+        let done = (self.cx).update(|window, cx| shell.update(cx, |s, cx| f(s, window, cx)));
+        self.cx.run_until_parked();
+        done
+    }
+
+    /// Open `user`'s menu at `place` by keyboard.
+    fn open_menu(&mut self, user: UserId, place: MenuPlace) {
+        self.shell(|s, window, cx| {
+            let person = s.client.known_user(user).expect("in the call");
+            s.person_keyed(person, place, window, cx);
+        });
+        assert_eq!(self.menu(), Some(place));
+    }
+
+    /// Where the open person menu hangs from.
+    fn menu(&mut self) -> Option<MenuPlace> {
+        self.shell(|s, _, _| s.person_menu.target().map(|target| target.place))
+    }
+
+    /// Someone else in the call, and the author's place on the newest message.
+    fn someone_and_newest(&mut self) -> (UserId, MenuPlace) {
+        let newest = self.shell(|s, _, _| {
+            let list = s.list.as_mut().expect("messages");
+            list.row(list.len() - 1).expect("the newest").local_id
+        });
+        let author = MenuPlace::Author(ComposeTarget::Channel, newest);
+        (self.cameras[1], author)
+    }
+}
+
+/// A picture draws the window again, but not the sections, nor the menus in them.
+#[gpui::test]
+fn a_new_picture_leaves_an_open_menu_open(cx: &mut TestAppContext) {
+    let mut call = in_call(cx, 3);
+    let (user, author) = call.someone_and_newest();
+    call.picture(user, frame((320, 180)));
+    for place in [MenuPlace::Stage(user), MenuPlace::VoiceList(user), author] {
+        call.open_menu(user, place);
+        for _ in 0..3 {
+            call.picture(user, frame((320, 180)));
+            call.cx.run_until_parked();
+        }
+        assert_eq!(call.menu(), Some(place));
+    }
+}
+
+#[gpui::test]
+fn a_new_picture_leaves_the_menu_beside_an_open_one_open(cx: &mut TestAppContext) {
+    let mut call = in_call(cx, 3);
+    let (user, author) = call.someone_and_newest();
+    call.shell(|s, _, cx| {
+        let workspace = s.workspaces[0].id;
+        let owner = Standing::before_roles(Role::Owner);
+        s.client.pretend_hosting(workspace, owner, false);
+        s.member_roles
+            .arrived_for_tests(workspace, &[(user, Level::Member)]);
+        cx.notify();
+    });
+    for place in [MenuPlace::Stage(user), MenuPlace::VoiceList(user), author] {
+        call.open_menu(user, place);
+        let mute = call.cx.debug_bounds("menu: Mute for everyone");
+        let mute = mute.expect("a host's").center();
+        call.cx.simulate_click(mute, gpui::Modifiers::none());
+        call.cx.run_until_parked();
+        let beside = |call: &mut InCall<'_>| {
+            call.shell(|_, _, cx| cx.notify());
+            call.cx.debug_bounds("menu: 15 minutes").is_some()
+        };
+        assert!(beside(&mut call), "opened from {place:?}");
+        for _ in 0..3 {
+            call.picture(user, frame((320, 180)));
+            call.cx.run_until_parked();
+        }
+        assert_eq!(call.menu(), Some(place));
+        assert!(beside(&mut call), "still open from {place:?}");
+    }
+}
+
+#[gpui::test]
+fn a_menu_stays_open_while_another_section_is_drawn_and_closes_out_of_sight(
+    cx: &mut TestAppContext,
+) {
+    let mut call = in_call(cx, 3);
+    let (user, author) = call.someone_and_newest();
+    let messages_change = |s: &mut Shell, cx: &mut Context<Shell>| {
+        s.sections.messages.update(cx, |_, cx| cx.notify());
+    };
+    let list_row = MenuPlace::VoiceList(user);
+    call.open_menu(user, list_row);
+    let before = call.drawn();
+    call.shell(|s, _, cx| messages_change(s, cx));
+    let after = call.drawn();
+    assert_eq!(after[1], before[1], "not the sidebar");
+    assert!(after[2] > before[2], "the messages");
+    assert_eq!(call.menu(), Some(list_row));
+
+    call.open_menu(user, author);
+    call.shell(|s, _, cx| messages_change(s, cx));
+    assert_eq!(call.menu(), Some(author), "its row is still there");
+    call.shell(|s, _, cx| {
+        let list = s.list.as_ref().expect("messages");
+        list.state.scroll_to(gpui::ListOffset::default());
+        messages_change(s, cx);
+    });
+    assert_eq!(call.menu(), None, "scrolled away");
 }
 
 #[gpui::test]

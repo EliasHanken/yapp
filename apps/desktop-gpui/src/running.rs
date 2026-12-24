@@ -37,6 +37,7 @@ use crate::person_roles::{PersonRoles, lowered_line};
 use crate::remote::Remote;
 use crate::role_look::{self, RoleLook, held};
 use crate::status;
+use crate::text_input::TextInput;
 use crate::theme::Theme;
 use crate::ui::button;
 use crate::ui::icon_button::{IconButton, danger_icon_button};
@@ -102,9 +103,10 @@ pub enum RunEvent {
     OpenDirect(ChannelId),
     /// Open the report sheet for this (Report…, from a person's menu).
     Report(crate::report_sheet::ReportSubject),
-    /// Show the workspace's welcome page (beta slice 6).
-    /// Of the workspace it runs, which needn't be the open one.
+    /// Show this workspace's welcome page (beta slice 6).
     OpenWelcome(WorkspaceId),
+    /// Call them (from a person's menu).
+    Call(UserDto),
     /// Do this about a friendship with them (from a person's menu).
     Friend(crate::friends::FriendAction, yapp_protocol::http::UserDto),
     /// See the app as someone with only this role would (Roles).
@@ -172,7 +174,7 @@ pub struct RunPanel {
     /// The workspace's custom emoji, for the owner and admins.
     emoji: Option<Remote<Vec<emoji::Listed>>>,
     /// The name for the next emoji added.
-    emoji_name: gpui::Entity<crate::text_input::TextInput>,
+    emoji_name: gpui::Entity<TextInput>,
     /// The welcome page's editor, for those who manage the workspace.
     welcome_editor: Option<gpui::Entity<welcome_editor::WelcomeEditor>>,
     /// Who may make temporary voice rooms, for owners and admins.
@@ -228,8 +230,7 @@ impl RunPanel {
         cx: &mut Context<Self>,
     ) -> Self {
         let colors = crate::shell::input_colors(&theme);
-        let emoji_name =
-            cx.new(|cx| crate::text_input::TextInput::new("Name, like party_parrot", colors, cx));
+        let emoji_name = cx.new(|cx| TextInput::new("Name, like party_parrot", colors, cx));
         let landing_picker = cx.new(|cx| Dropdown::new("invite-landing", "Opens in", theme, cx));
         cx.subscribe(
             &landing_picker,
@@ -842,6 +843,7 @@ impl RunPanel {
             }
         };
         section(format!("People in {}", self.target.workspace_name), &t)
+            .children(self.render_time_out(None, cx))
             .child(body)
             .when(self.target.standing.level() != Level::Owner, |d| {
                 d.child(
@@ -917,7 +919,7 @@ impl RunPanel {
             .flex_col()
             .gap(Theme::space(2))
             .child(row)
-            .children(self.render_time_out(id, cx))
+            .children(self.render_time_out(Some(id), cx))
             .children(self.render_roles_of(id, cx))
             .into_any_element()
     }
@@ -1343,6 +1345,10 @@ impl Paged for RunPanel {
         cx.emit(RunEvent::Dismiss);
     }
 
+    fn search(&self) -> Option<&gpui::Entity<TextInput>> {
+        Some(&self.finding.typed)
+    }
+
     fn inner_page(&self, cx: &App) -> Option<SharedString> {
         let roles = self.setup.roles.as_ref();
         let roles = roles.filter(|_| self.frame.tab == RunPage::Roles);
@@ -1356,14 +1362,22 @@ impl Paged for RunPanel {
     }
 
     fn has_uncopied(&self, cx: &App) -> bool {
-        let apps = self.setup.apps.as_ref();
-        let apps = apps.filter(|_| self.frame.tab == RunPage::Apps);
-        apps.is_some_and(|page| page.read(cx).has_uncopied())
+        let (apps, webhooks) = (&self.setup.apps, &self.setup.webhooks);
+        match self.frame.tab {
+            RunPage::Apps => (apps.as_ref()).is_some_and(|page| page.read(cx).has_uncopied()),
+            RunPage::Webhooks => {
+                (webhooks.as_ref()).is_some_and(|page| page.read(cx).has_uncopied())
+            }
+            _ => false,
+        }
     }
 
     fn forget_uncopied(&mut self, cx: &mut Context<Self>) {
         if let Some(apps) = &self.setup.apps {
             apps.update(cx, |page, cx| page.forget_handover(cx));
+        }
+        if let Some(webhooks) = &self.setup.webhooks {
+            webhooks.update(cx, |page, cx| page.forget_shown(cx));
         }
     }
 
