@@ -1,5 +1,6 @@
 //! The panic hook: a panic anywhere in the app becomes a report in the store, written
-//! already scrubbed, once per bug per run. The previous hook still runs after it, so
+//! already scrubbed, once per bug per run, unless it's on a thread whose panics are caught
+//! on purpose. The previous hook still runs after it, so
 //! the panic is logged as before.
 
 use std::collections::HashSet;
@@ -25,6 +26,8 @@ pub struct Reporter {
     machine: Machine,
     /// Fingerprints already written this run: a panic in a loop is one report.
     seen: Mutex<HashSet<String>>,
+    /// Threads whose panics are caught on purpose, by name.
+    caught: &'static [&'static str],
 }
 
 impl Reporter {
@@ -34,7 +37,22 @@ impl Reporter {
             app,
             machine,
             seen: Mutex::default(),
+            caught: &[],
         }
+    }
+
+    /// No reports of panics on the threads called `caught`: whoever started one catches its
+    /// panics, and the app goes on.
+    pub fn leaving_out(mut self, caught: &'static [&'static str]) -> Reporter {
+        self.caught = caught;
+        self
+    }
+
+    fn is_caught(&self) -> bool {
+        let thread = std::thread::current();
+        thread
+            .name()
+            .is_some_and(|name| self.caught.contains(&name))
     }
 
     /// Write `crash` unless the same bug was written this run. Never panics: it runs
@@ -74,8 +92,10 @@ pub fn install(reporter: Reporter) {
     let reporter = Arc::new(reporter);
     let previous = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
-        LAST_PANIC.store(seconds_now(), Ordering::Relaxed);
-        reporter.record(&crash_of(info), SystemTime::now());
+        if !reporter.is_caught() {
+            LAST_PANIC.store(seconds_now(), Ordering::Relaxed);
+            reporter.record(&crash_of(info), SystemTime::now());
+        }
         previous(info);
     }));
 }
