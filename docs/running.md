@@ -79,7 +79,7 @@ address: the sign-in screen starts with the last server used and lists the other
 the arrow in its field, where **Forget** removes one, with
 anything a session that ran out left here. While the same account is open in another copy
 of YAPP (or in the command line), messages, drafts and files stay until that one signs
-out or closes, and the sign-in screen says so. What couldn't be deleted, it says too, and
+out too, and the sign-in screen says so. What couldn't be deleted, it says too, and
 the next start tries again. The app and the command line are signed in apart: signing out
 of one doesn't sign out the other, and deletes what's kept here if the other is closed,
 also what it hasn't sent yet. A device whose session is

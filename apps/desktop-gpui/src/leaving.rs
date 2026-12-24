@@ -6,7 +6,7 @@
 use std::time::Duration;
 
 use gpui::Context;
-use yapp_client_core::LeftHere;
+use yapp_client_core::{ClientError, LeftHere};
 
 use crate::shell::Shell;
 
@@ -18,18 +18,21 @@ pub(crate) const SIGNED_OUT_ELSEWHERE: &str =
 const SIGNED_IN_SINCE: &str = "You're still signed in to this account in another copy of YAPP, \
      so your messages and drafts stay on this computer. Sign out there too to delete them.";
 const OPEN_ELSEWHERE: &str = "Your messages and drafts are still on this computer: this account \
-     is open in another copy of YAPP. Sign out there too, or close it, to delete them.";
+     is open in another copy of YAPP. Sign out there too to delete them.";
 const NOT_ALL_DELETED: &str = "YAPP couldn't delete everything on this computer. It tries again \
      the next time it starts, or you can choose Forget under Your servers.";
+const MAYBE_SIGNED_IN: &str = "YAPP couldn't delete everything on this computer. You may still \
+     be signed in here. Start YAPP again to see, or choose Forget under Your servers.";
 
 /// What the sign-in screen says: `why` you were signed out, if you didn't ask to be, and
-/// what's `left`; `None` if not all could be deleted.
-pub(crate) fn notice(why: Option<String>, left: Option<LeftHere>) -> Option<String> {
+/// what's `left`.
+pub(crate) fn notice(why: Option<String>, left: &Result<LeftHere, ClientError>) -> Option<String> {
     let left = match left {
-        Some(LeftHere::Nothing) => return why,
-        Some(LeftHere::SignedInSince) => SIGNED_IN_SINCE,
-        Some(LeftHere::ForAnotherClient) => OPEN_ELSEWHERE,
-        None => NOT_ALL_DELETED,
+        Ok(LeftHere::Nothing) => return why,
+        Ok(LeftHere::SignedInSince) => SIGNED_IN_SINCE,
+        Ok(LeftHere::ForAnotherClient) => OPEN_ELSEWHERE,
+        Err(ClientError::NotAllDeleted(_)) => NOT_ALL_DELETED,
+        Err(_) => MAYBE_SIGNED_IN,
     };
     Some(why.map_or(left.to_owned(), |why| format!("{why} {left}")))
 }
@@ -106,16 +109,20 @@ mod tests {
     #[test]
     fn signing_out_says_what_stays_and_why_if_you_didnt_ask() {
         let why = || Some(SIGNED_OUT_ELSEWHERE.to_owned());
-        assert_eq!(notice(None, Some(LeftHere::Nothing)), None);
-        assert_eq!(notice(why(), Some(LeftHere::Nothing)), why());
+        assert_eq!(notice(None, &Ok(LeftHere::Nothing)), None);
+        assert_eq!(notice(why(), &Ok(LeftHere::Nothing)), why());
         for (left, said) in [
-            (Some(LeftHere::SignedInSince), SIGNED_IN_SINCE),
-            (Some(LeftHere::ForAnotherClient), OPEN_ELSEWHERE),
-            (None, NOT_ALL_DELETED),
+            (Ok(LeftHere::SignedInSince), SIGNED_IN_SINCE),
+            (Ok(LeftHere::ForAnotherClient), OPEN_ELSEWHERE),
+            (
+                Err(ClientError::NotAllDeleted("why".into())),
+                NOT_ALL_DELETED,
+            ),
+            (Err(ClientError::Closed), MAYBE_SIGNED_IN),
         ] {
-            assert_eq!(notice(None, left).as_deref(), Some(said));
+            assert_eq!(notice(None, &left).as_deref(), Some(said));
             let both = format!("{SIGNED_OUT_ELSEWHERE} {said}");
-            assert_eq!(notice(why(), left), Some(both));
+            assert_eq!(notice(why(), &left), Some(both));
         }
     }
 

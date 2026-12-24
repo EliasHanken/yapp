@@ -490,51 +490,57 @@ impl Shared {
         self.cache_path.parent().unwrap_or(&self.cache_path)
     }
 
-    /// Whose session is saved here now, if someone signed in after this client did. A
-    /// corrupt one counts as this client's own: it's no use to anyone.
-    fn signed_in_since(&self) -> Result<Option<UserId>> {
-        let saved = match self.storage.as_ref().map(SessionStorage::load) {
-            None | Some(Err(ClientError::Corrupt(_))) => None,
-            Some(saved) => saved?,
-        };
-        let another = saved.filter(|saved| saved.token != self.api.token().expose());
-        Ok(another.map(|saved| saved.user.id))
-    }
-
-    /// Of a client that's closed: with `kept_too`, delete what this account has here, by
-    /// way of a mark ([`kept_here`]). Then the saved session, last, if it's still this
-    /// client's own: it has ended, and the next start would sign out with it.
+    /// Of a client that's closed: with `kept_too`, delete what this account has here, then
+    /// the saved session if it's still this client's own ([`kept_here::finish`]).
     ///
     /// All of it stays if the same account signed in here since. If whose session is saved
-    /// can't be told, it stays too, and that's an error.
+    /// can't be told, it stays for the next start to look at, and that's an error.
     fn delete_saved(&self, kept_too: bool) -> Result<LeftHere> {
+        let Some(storage) = &self.storage else {
+            return Ok(LeftHere::Nothing);
+        };
         let (folder, me) = (self.folder(), self.user.id);
-        let since = {
+        let own = kept_here::hash_of(self.api.token().expose());
+        let (since, marked) = {
             let _alone = open_here::at_the_session(folder);
-            let since = self.signed_in_since();
+            let saved = storage.load_unless_corrupt();
+            let since = saved.map(|saved| {
+                saved.is_some_and(|s| s.user.id == me && kept_here::hash_of(&s.token) != own)
+            });
             // Where a sign-in, which takes it away, can't come between.
-            let marks = kept_too && matches!(since, Ok(since) if since != Some(me));
-            since.map(|since| (since, marks.then(|| kept_here::mark(folder, me))))
+            let marks = kept_too && !matches!(since, Ok(true));
+            (since, marks.then(|| kept_here::mark(folder, me, &own)))
         };
         self.hold_open(None);
-        let (since, marked) = since?;
-        if since == Some(me) {
-            return Ok(LeftHere::SignedInSince);
-        }
-        let gone = marked.map(|marked| {
-            let still = || marked.is_err() || kept_here::is_marked(folder, me);
-            match kept_here::delete(folder, me, still)? {
+        let noted = matches!(marked, Some(Ok(())));
+        let left = since.and_then(|since| {
+            if since {
+                return Ok(LeftHere::SignedInSince);
+            }
+            if !kept_too {
+                let _alone = open_here::at_the_session(folder);
+                kept_here::delete_session(storage, &own)?;
+                return Ok(LeftHere::Nothing);
+            }
+            match kept_here::finish(folder, storage, me, &own, noted)? {
                 true => Ok(LeftHere::Nothing),
-                false => marked.map(|()| LeftHere::ForAnotherClient),
+                false => (marked.unwrap_or(Ok(()))).map(|()| LeftHere::ForAnotherClient),
             }
         });
-        let _alone = open_here::at_the_session(folder);
+        left.map_err(|e| match noted {
+            true => ClientError::NotAllDeleted(e.to_string()),
+            false => e,
+        })
+    }
+
+    /// [`kept_here::settle`] this account's mark: not while its client is open, unless
+    /// that's still signed in.
+    fn settle_mark(&self) {
         if let Some(storage) = &self.storage
-            && self.signed_in_since()?.is_none()
+            && let Err(e) = kept_here::settle(self.folder(), storage, self.user.id)
         {
-            storage.delete()?;
+            tracing::warn!(error = %e, "couldn't finish an account's sign-out");
         }
-        gone.unwrap_or(Ok(LeftHere::Nothing))
     }
 }
 
@@ -695,8 +701,8 @@ impl ClientHandle {
             recovery_codes_unsaved: codes_unsaved,
         };
         let folder = instance_dir(&config.data_dir, &config.server_origin);
-        // One account per instance (threat model T9).
-        kept_here::delete_others(&folder, saved.user.id)?;
+        let storage = session_storage(&config);
+        kept_here::make_room(&folder, &storage, saved.user.id)?;
         let handle = Self::start(&config, http.clone(), &saved)?;
         *handle
             .shared
@@ -722,14 +728,26 @@ impl ClientHandle {
         }
         let replaced = {
             let _alone = open_here::at_the_session(&folder);
-            let storage = session_storage(&config);
             let replaced = storage.load().ok().flatten();
-            kept_here::unmark(&folder, saved.user.id)?;
-            storage.save(&saved)?;
-            replaced
+            storage.save(&saved).map(|()| {
+                if let Err(e) = kept_here::unmark(&folder, saved.user.id) {
+                    tracing::warn!(error = %e, "an old mark stays until the next start");
+                }
+                replaced
+            })
         };
-        if let Some(replaced) = replaced {
-            handle.end_replaced(&config, http, replaced);
+        match replaced {
+            Ok(Some(replaced)) => handle.end_replaced(&config, http, replaced),
+            Ok(None) => {}
+            Err(e) => {
+                // It would go on out of sight, and count as open.
+                tokio::spawn(async move {
+                    if let Err(e) = handle.undo_sign_in().await {
+                        tracing::warn!(error = %e, "couldn't take back a sign-in");
+                    }
+                });
+                return Err(e);
+            }
         }
         Ok(handle)
     }
@@ -752,13 +770,13 @@ impl ClientHandle {
     }
 
     /// Resume the saved session, if there is a current one. Cached data is readable
-    /// immediately; syncing starts in the background.
+    /// immediately; syncing starts in the background. Sign-outs that weren't finished are
+    /// first ([`kept_here`]).
     pub async fn restore(config: ClientConfig) -> Result<Option<ClientHandle>> {
         check_origin(&config.server_origin)?;
-        let data_dir = config.data_dir.clone();
-        let finishing = move || kept_here::delete_marked_everywhere(&data_dir);
-        if tokio::task::spawn_blocking(finishing).await.is_err() {
-            tracing::warn!("deleting what's marked stopped");
+        let at = config.clone();
+        if (tokio::task::spawn_blocking(move || kept_here::settle_all(&at)).await).is_err() {
+            tracing::warn!("finishing earlier sign-outs stopped");
         }
         let Some(saved) = session_storage(&config).load()? else {
             return Ok(None);
@@ -2356,14 +2374,17 @@ impl ClientHandle {
         self.stop().await;
         self.close_files().await;
         self.shared.hold_open(None);
-        if self.shared.offline {
-            return;
-        }
         let sh = self.shared.clone();
-        let finishing = move || kept_here::delete_marked(sh.folder());
-        if tokio::task::spawn_blocking(finishing).await.is_err() {
-            tracing::warn!("deleting what's marked stopped");
+        if (tokio::task::spawn_blocking(move || sh.settle_mark()).await).is_err() {
+            tracing::warn!("finishing an earlier sign-out stopped");
         }
+    }
+
+    /// The program is about to end, without [`Self::shutdown`]: if the command line signed
+    /// this account out meanwhile, say that this client is still signed in, so what's kept
+    /// is there at the next start.
+    pub fn before_quitting(&self) {
+        self.shared.settle_mark();
     }
 
     async fn stop(&self) {

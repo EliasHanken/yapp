@@ -482,10 +482,10 @@ async fn run(cli: Cli) -> Result<ExitCode> {
         Cmd::Mcp => return mcp::run(&cli.server).await,
         Cmd::Logout => match ClientHandle::restore(config(&cli)?).await? {
             Some(c) => {
-                let left = c.logout().await.context(
-                    "logged out, but not everything on this computer could be deleted; \
-                     the next command tries again",
-                )?;
+                let left = c
+                    .logout()
+                    .await
+                    .context("logging out left something here")?;
                 println!(
                     "logged out; {}",
                     match left {
@@ -493,8 +493,8 @@ async fn run(cli: Cli) -> Result<ExitCode> {
                         LeftHere::SignedInSince =>
                             "local data stays: another copy of YAPP signed in to this account since",
                         LeftHere::ForAnotherClient =>
-                            "local data stays until the other copy of YAPP that has this account \
-                             open signs out or closes",
+                            "local data stays: this account is open in another copy of YAPP; \
+                             sign out there too to delete it",
                     }
                 );
             }

@@ -17,7 +17,7 @@ use gpui::{
 use jiff::tz::TimeZone;
 use tokio::sync::broadcast::error::RecvError;
 use yapp_client_core::cache::{ChannelSummary, DirectView, Timeline, TimelineView, WorkspaceView};
-use yapp_client_core::{ClientEvent, ClientHandle, ConnectionState, Revealed, format};
+use yapp_client_core::{ClientError, ClientEvent, ClientHandle, ConnectionState, Revealed, format};
 use yapp_domain::{
     AttachmentId, ChannelId, ChannelKind, ChannelMedium, MessageId, Seq, UserId, WorkspaceId,
 };
@@ -906,14 +906,11 @@ impl Shell {
             .take_if(|modal| matches!(modal.kind, ModalKind::Settings | ModalKind::Camera));
         let job = self.rt.spawn(client.logout());
         cx.spawn(async move |this, cx| {
-            let left = match job.await {
-                Ok(left) => left.map_err(|e| e.to_string()),
-                Err(e) => Err(e.to_string()),
-            };
+            let left = job.await.unwrap_or(Err(ClientError::Closed));
             if let Err(e) = &left {
-                eprintln!("yapp-gpui: deleting local data on sign-out failed: {e}");
+                eprintln!("yapp-gpui: signing out didn't delete everything here: {e}");
             }
-            let notice = crate::leaving::notice(notice, left.ok());
+            let notice = crate::leaving::notice(notice, &left);
             let _ = this.update(cx, |_, cx| cx.emit(SignedOut { username, notice }));
         })
         .detach();

@@ -12,12 +12,7 @@ use yapp_domain::UserId;
 pub fn instance_dir(data_dir: &Path, origin: &Url) -> PathBuf {
     let digest = Sha256::digest(origin.origin().ascii_serialization().as_bytes());
     let hex: String = digest.iter().take(8).map(|b| format!("{b:02x}")).collect();
-    instances_dir(data_dir).join(hex)
-}
-
-/// Where every instance's directory is.
-pub(crate) fn instances_dir(data_dir: &Path) -> PathBuf {
-    data_dir.join("instances")
+    data_dir.join("instances").join(hex)
 }
 
 /// Cache database for one (instance origin, user) pair (ADR-0005, threat model T9).

@@ -1,23 +1,28 @@
 //! What accounts left on this computer, and deleting it: a whole server's that's forgotten,
 //! or one account's that signed out here or gave way to another.
 //!
-//! An account's goes by way of a mark beside it, "to be deleted", so that a delete that
-//! was cut off, that failed, or that had to leave it to a client that's still open is done
-//! later: when a client closes, and at the next start ([`delete_marked`]). Signing in to
-//! the account again takes the mark away.
+//! An account's goes by way of a mark beside it, which says which session signed out. So a
+//! sign-out that was cut off, that failed, or that had to leave things to a client that's
+//! still open is finished later: when that one closes, and at the next start ([`settle`]).
+//! The mark says nothing about other sessions of the account: one that's still signed in
+//! here, as the app is after `yapp-cli logout`, takes it away.
 
 use std::borrow::Cow;
 use std::collections::BTreeSet;
 use std::io::ErrorKind::NotFound;
 use std::path::{Path, PathBuf};
 
+use sha2::{Digest as _, Sha256};
+use time::OffsetDateTime;
 use yapp_domain::UserId;
 
 use crate::cache::Cache;
 use crate::client::{ClientConfig, ClientHandle, session_storage};
 use crate::error::{ClientError, Result};
+use crate::known_servers::KnownServers;
 use crate::open_here;
-use crate::paths::{cache_path_in, instance_dir, instances_dir};
+use crate::paths::{cache_path_in, instance_dir};
+use crate::session::{SessionStorage, save_file};
 
 impl ClientHandle {
     /// Delete the saved session for `config`'s server, and every account's cache and files
@@ -110,12 +115,19 @@ fn mark_of(folder: &Path, user: UserId) -> PathBuf {
     folder.join(format!("{user}{MARK}"))
 }
 
-/// Mark what `user` has in `folder` as to be deleted.
-pub(crate) fn mark(folder: &Path, user: UserId) -> Result<()> {
-    open_here::file(folder, &name(&mark_of(folder, user))).map(drop)
+/// What a mark says of a session, never the token itself.
+pub(crate) fn hash_of(token: &str) -> String {
+    let hash = Sha256::digest(token);
+    hash.iter().map(|b| format!("{b:02x}")).collect()
 }
 
-/// It's in use again.
+/// Mark what `user` has in `folder` as to be deleted: the session with the hash
+/// `signed_out` did.
+pub(crate) fn mark(folder: &Path, user: UserId, signed_out: &str) -> Result<()> {
+    save_file(&mark_of(folder, user), signed_out.as_bytes())
+}
+
+/// It's in use again, or gone.
 pub(crate) fn unmark(folder: &Path, user: UserId) -> Result<()> {
     remove_if_exists(&mark_of(folder, user))
 }
@@ -124,56 +136,126 @@ pub(crate) fn is_marked(folder: &Path, user: UserId) -> bool {
     mark_of(folder, user).exists()
 }
 
-/// Delete all that's marked in `folder`, but for accounts with a client open. What fails
-/// stays marked.
-pub(crate) fn delete_marked(folder: &Path) {
-    let marked = kept(folder).unwrap_or_default();
-    let marked = marked.iter().filter(|path| name(path).ends_with(MARK));
-    (marked.filter_map(|path| whose(path))).for_each(|user| delete_if_marked(folder, user));
-}
-
-fn delete_if_marked(folder: &Path, user: UserId) {
-    if let Err(e) = delete(folder, user, || is_marked(folder, user)) {
-        tracing::warn!(error = %e, "couldn't delete what an account left here");
+/// [`settle`] every mark there is for the servers known here, and `config`'s.
+pub(crate) fn settle_all(config: &ClientConfig) {
+    let known = KnownServers::in_dir(&config.data_dir).list().into_iter();
+    let servers = known.map(|server| server.address);
+    let servers: BTreeSet<_> = servers.chain([config.server_origin.clone()]).collect();
+    for server_origin in servers {
+        let config = ClientConfig {
+            server_origin,
+            ..config.clone()
+        };
+        let (folder, storage) = (folder(&config), session_storage(&config));
+        let kept = kept(&folder).unwrap_or_default().into_iter();
+        let marks = kept.filter(|path| name(path).ends_with(MARK));
+        for user in marks.filter_map(|path| whose(&path)) {
+            if let Err(e) = settle(&folder, &storage, user) {
+                tracing::warn!(error = %e, "couldn't finish an account's sign-out");
+            }
+        }
     }
 }
 
-/// [`delete_marked`] for every server in `data_dir`.
-pub(crate) fn delete_marked_everywhere(data_dir: &Path) {
-    let folders = std::fs::read_dir(instances_dir(data_dir))
-        .into_iter()
-        .flatten();
-    for folder in folders.flatten() {
-        delete_marked(&folder.path());
+/// `user`'s mark in `folder`, if there is one: taken away if another session of theirs is
+/// still signed in here, else its sign-out is finished. An error leaves it.
+///
+/// `storage` is where this program keeps its session. The app can see the command line's
+/// too, but not the other way round: that would ask for the keychain.
+pub(crate) fn settle(folder: &Path, storage: &SessionStorage, user: UserId) -> Result<()> {
+    let signed_out = {
+        let _alone = open_here::at_the_session(folder);
+        let Ok(signed_out) = std::fs::read_to_string(mark_of(folder, user)) else {
+            return Ok(());
+        };
+        let beside = SessionStorage::File(folder.join(SESSION));
+        let saved = [storage.load_unless_corrupt()?, beside.load().ok().flatten()];
+        if saved.into_iter().flatten().any(|saved| {
+            saved.user.id == user
+                && saved.expires_at > OffsetDateTime::now_utc()
+                && hash_of(&saved.token) != signed_out
+        }) {
+            delete_session(storage, &signed_out)?;
+            return unmark(folder, user);
+        }
+        signed_out
+    };
+    finish(folder, storage, user, &signed_out, true).map(drop)
+}
+
+/// Finish signing `user` out: all they have in `folder` goes, then the saved session if
+/// it's still the one with the hash `signed_out`, then the mark, if it was `marked`.
+/// Answers whether it's gone: not while a client of theirs is open.
+pub(crate) fn finish(
+    folder: &Path,
+    storage: &SessionStorage,
+    user: UserId,
+    signed_out: &str,
+    marked: bool,
+) -> Result<bool> {
+    // Signing in again may have taken the mark away meanwhile.
+    let gone = delete(folder, user, || !marked || is_marked(folder, user));
+    let _alone = open_here::at_the_session(folder);
+    delete_session(storage, signed_out)?;
+    let gone = gone?;
+    if gone {
+        unmark(folder, user)?;
+    }
+    Ok(gone)
+}
+
+/// Delete the saved session if it's the one with the hash `signed_out`, or corrupt: that's
+/// no use to anyone. For whoever is [`open_here::at_the_session`].
+pub(crate) fn delete_session(storage: &SessionStorage, signed_out: &str) -> Result<()> {
+    match storage.load() {
+        Ok(Some(saved)) if hash_of(&saved.token) == signed_out => storage.delete(),
+        Err(ClientError::Corrupt(_)) => storage.delete(),
+        other => other.map(drop),
     }
 }
 
-/// `user` signs in: all that others left in `folder` goes (threat model T9). Fails only if
-/// it can't even be marked.
-pub(crate) fn delete_others(folder: &Path, user: UserId) -> Result<()> {
-    let others: BTreeSet<_> = kept(folder)?
-        .iter()
-        .filter_map(|path| whose(path))
-        .collect();
+/// `user` signs in, in place of the session in `storage`: if that was another account's,
+/// what that one left in `folder` goes (threat model T9). If it can't be read any more,
+/// all that others left does. Not what a client has open.
+pub(crate) fn make_room(folder: &Path, storage: &SessionStorage, user: UserId) -> Result<()> {
+    let (others, signed_out) = match storage.load() {
+        Ok(Some(last)) => (vec![last.user.id], hash_of(&last.token)),
+        Err(ClientError::Corrupt(_)) => {
+            let kept = kept(folder)?;
+            let all: BTreeSet<_> = kept.iter().filter_map(|path| whose(path)).collect();
+            (all.into_iter().collect(), String::new())
+        }
+        _ => return Ok(()),
+    };
     for other in others.into_iter().filter(|other| *other != user) {
-        mark(folder, other)?;
-        delete_if_marked(folder, other);
+        let marks = || {
+            if let Err(e) = mark(folder, other, &signed_out) {
+                tracing::warn!(error = %e, "deleting without a mark");
+            }
+            true
+        };
+        match delete(folder, other, marks) {
+            Ok(true) => unmark(folder, other)?,
+            Ok(false) => {}
+            Err(e) if is_marked(folder, other) => {
+                tracing::warn!(error = %e, "couldn't delete what an account left here yet");
+            }
+            Err(e) => return Err(e),
+        }
     }
     Ok(())
 }
 
-/// Delete all that `user` has in `folder`, its mark last, if it's `still` to go once
+/// Delete all that `user` has in `folder`, but for the mark, if it's `still` to go once
 /// nobody can open it. Answers whether it's gone: not while a client of theirs is open.
 /// Where there can be no lock that can't be told, and it goes.
-pub(crate) fn delete(folder: &Path, user: UserId, still: impl FnOnce() -> bool) -> Result<bool> {
+fn delete(folder: &Path, user: UserId, still: impl FnOnce() -> bool) -> Result<bool> {
     let (lock, all_alone) = match open_here::alone(folder) {
         Err(ClientError::OpenThere) => (open_here::alone_as(folder, user), false),
         lock => (lock, true),
     };
-    let its = kept(folder)?
-        .into_iter()
-        .filter(|path| whose(path) == Some(user));
-    let (content, others): (Vec<_>, Vec<_>) = its.partition(|path| is_content(path));
+    let mut content = kept(folder)?;
+    content.retain(|path| whose(path) == Some(user) && is_content(path));
     if matches!(lock, Err(ClientError::OpenThere)) || !still() {
         return Ok(content.is_empty());
     }
@@ -186,11 +268,9 @@ pub(crate) fn delete(folder: &Path, user: UserId, still: impl FnOnce() -> bool) 
         tracing::warn!(error = %e, "couldn't empty a cache that couldn't be deleted");
     }
     removed.into_iter().collect::<Result<()>>()?;
-    for path in others {
-        // Its lock only if nobody can be waiting for it.
-        if all_alone || name(&path).ends_with(MARK) {
-            remove(&path)?;
-        }
+    if all_alone {
+        // Nobody can be waiting for it.
+        remove_if_exists(&folder.join(format!("{user}{}", open_here::ACCOUNT)))?;
     }
     Ok(true)
 }

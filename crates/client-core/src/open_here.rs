@@ -72,7 +72,7 @@ fn unless_held(file: File) -> Result<File> {
 }
 
 /// `folder`'s file `name`, made if it isn't there, for this user only.
-pub(crate) fn file(folder: &Path, name: &str) -> Result<File> {
+fn file(folder: &Path, name: &str) -> Result<File> {
     private_dir(folder)?;
     let mut how = File::options();
     how.create(true).truncate(false).read(true).write(true);

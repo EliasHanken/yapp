@@ -9,6 +9,7 @@ use std::sync::Arc;
 use sqlx::PgPool;
 use support::{Env, PW};
 use yapp_client_core::cache::Timeline;
+use yapp_client_core::known_servers::KnownServers;
 use yapp_client_core::{ClientConfig, ClientError, ClientHandle, LeftHere, TokenStore};
 
 fn files_under(dir: &std::path::Path) -> Vec<String> {
@@ -201,6 +202,8 @@ async fn whats_left_for_another_goes_at_the_next_start_unless_signed_in_again(po
     let env = Env::new(pool).await;
     let config = || env.config(env.origin(), "tb");
     let elsewhere = || env.config("https://other.example".parse().unwrap(), "tb");
+    let known = KnownServers::in_dir(&config().data_dir);
+    known.used(&env.origin()).unwrap();
     let left_for_another = || async {
         let alice = alice_at(config()).await;
         write_draft(&env, &alice).await;
@@ -238,21 +241,110 @@ async fn whats_left_for_another_goes_at_the_next_start_unless_signed_in_again(po
 
 /// Quit just as it began: the mark is there, and all else still is.
 #[sqlx::test(migrations = "../../apps/server/migrations")]
-async fn a_deletion_that_was_cut_off_is_finished_by_the_next_start(pool: PgPool) {
+async fn a_sign_out_that_was_cut_off_is_finished_by_the_next_start(pool: PgPool) {
     let env = Env::new(pool).await;
     let config = || env.config(env.origin(), "tb");
     let alice = alice_at(config()).await;
     write_draft(&env, &alice).await;
-    alice.clone().shutdown().await;
-    std::fs::write(its_file(&config(), &alice, ".delete"), "").unwrap();
-    let next = restored(config()).await.expect("its session goes last");
-    assert_eq!(draft(&env, &next), "", "deleted before it opened");
+    let mark = its_file(&config(), &alice, ".delete");
+    alice.shutdown().await;
+    std::fs::write(&mark, "another session's").unwrap();
+    let next = restored(config()).await.expect("still signed in");
+    assert_eq!(draft(&env, &next), DRAFT);
     next.shutdown().await;
 
-    std::fs::write(its_file(&config(), &alice, ".delete"), "").unwrap();
-    std::fs::remove_file(session_file(&config())).unwrap();
-    assert!(restored(config()).await.is_none());
+    std::fs::write(&mark, hash_of_saved_token(&config())).unwrap();
+    assert!(restored(config()).await.is_none(), "signed out");
     assert_eq!(files_left(&config()), [""; 0]);
+}
+
+/// The app and the command line share what's kept, and are signed in apart.
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn what_the_other_programs_session_uses_stays(pool: PgPool) {
+    let env = Env::new(pool).await;
+    let store: Arc<keyring_core::CredentialStore> = keyring_core::mock::Store::new().unwrap();
+    let app = || keychain_config(&env, &store);
+    let cli = || env.config(env.origin(), "kc");
+    for (stays, signs_out) in [(app(), cli()), (cli(), app())] {
+        // It closes.
+        let open = alice_at(stays.clone()).await;
+        write_draft(&env, &open).await;
+        let other = alice_at(signs_out.clone()).await;
+        assert_eq!(other.logout().await.unwrap(), LeftHere::ForAnotherClient);
+        open.shutdown().await;
+        let open = restored(stays.clone()).await.expect("signed in");
+        assert_eq!(draft(&env, &open), DRAFT);
+
+        // It's stopped, and one of them starts.
+        open.clone().shutdown().await;
+        let running = another_program(&stays, &open);
+        let other = alice_at(signs_out.clone()).await;
+        assert_eq!(other.logout().await.unwrap(), LeftHere::ForAnotherClient);
+        drop(running);
+        if matches!(signs_out.token_store, TokenStore::Credentials(_)) {
+            // The app can read both sessions; the command line can't ask the keychain.
+            assert!(restored(signs_out).await.is_none());
+        }
+        let open = restored(stays).await.expect("signed in");
+        assert_eq!(draft(&env, &open), DRAFT);
+        assert_eq!(open.logout().await.unwrap(), LeftHere::Nothing);
+        assert_eq!(files_left(&cli()), [""; 0]);
+    }
+}
+
+/// Else the command line's next start, which can't see the app's session, would delete it.
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn an_app_that_quits_says_its_still_signed_in(pool: PgPool) {
+    let env = Env::new(pool).await;
+    let store: Arc<keyring_core::CredentialStore> = keyring_core::mock::Store::new().unwrap();
+    let cli = || env.config(env.origin(), "kc");
+    let app = alice_at(keychain_config(&env, &store)).await;
+    let mark = its_file(&cli(), &app, ".delete");
+    let left = alice_at(cli()).await.logout().await.unwrap();
+    assert_eq!(left, LeftHere::ForAnotherClient);
+    assert!(mark.exists());
+    app.before_quitting();
+    assert!(!mark.exists());
+    assert!(ClientHandle::keeps_messages(&cli()).unwrap());
+    app.shutdown().await;
+}
+
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn signing_in_as_someone_else_leaves_the_other_programs_account(pool: PgPool) {
+    let env = Env::new(pool).await;
+    let store: Arc<keyring_core::CredentialStore> = keyring_core::mock::Store::new().unwrap();
+    let app = || keychain_config(&env, &store);
+    let alice = alice_at(app()).await;
+    write_draft(&env, &alice).await;
+    alice.shutdown().await;
+    let bob = bob_at(env.config(env.origin(), "kc")).await;
+    bob.shutdown().await;
+    let alice = restored(app()).await.expect("signed in");
+    assert_eq!(draft(&env, &alice), DRAFT);
+    alice.shutdown().await;
+}
+
+/// Signed out, with what's kept still to go; the next sign-in can't save its session.
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn a_sign_in_that_cant_be_saved_leaves_nothing_unnoticed(pool: PgPool) {
+    let env = Env::new(pool).await;
+    let config = || env.config(env.origin(), "tb");
+    let alice = alice_at(config()).await;
+    write_draft(&env, &alice).await;
+    let running = another_program(&config(), &alice);
+    assert_eq!(alice.logout().await.unwrap(), LeftHere::ForAnotherClient);
+    // A folder is where the session is written first.
+    let in_the_way = session_file(&config()).with_file_name("session.token.tmp");
+    std::fs::create_dir_all(in_the_way.join("full")).unwrap();
+    drop(running);
+    let failed = ClientHandle::login(config(), "alice", PW, None).await;
+    assert!(failed.is_err());
+    std::fs::remove_dir_all(in_the_way).unwrap();
+    // It closes by itself, and what was to go still goes.
+    let gone = || async { files_left(&config()).is_empty() };
+    let gone = support::eventually(std::time::Duration::from_secs(10), gone).await;
+    assert!(gone, "{:?}", files_left(&config()));
+    ClientHandle::delete_kept(&config()).expect("nobody has it open");
 }
 
 /// What can't be deleted is said, and the next start tries again.
@@ -276,9 +368,9 @@ async fn a_failure_to_delete_is_told_and_tried_again(pool: PgPool) {
     assert_eq!(files_left(&config()), [""; 0]);
 }
 
-/// Whose session is saved can't be told, so nothing is touched.
+/// Whose session is saved can't be told, so nothing is touched until it can.
 #[sqlx::test(migrations = "../../apps/server/migrations")]
-async fn a_keychain_that_doesnt_answer_leaves_all_as_it_is(pool: PgPool) {
+async fn a_keychain_that_doesnt_answer_is_asked_again_by_the_next_start(pool: PgPool) {
     let env = Env::new(pool).await;
     let store: Arc<keyring_core::CredentialStore> = keyring_core::mock::Store::new().unwrap();
     let config = || keychain_config(&env, &store);
@@ -290,13 +382,12 @@ async fn a_keychain_that_doesnt_answer_leaves_all_as_it_is(pool: PgPool) {
     let saved = store.build("YAPP", &account, None).unwrap();
     let saved: &keyring_core::mock::Cred = saved.as_any().downcast_ref().unwrap();
     saved.set_error(keyring_core::Error::NoStorageAccess("locked".into()));
-    alice.logout().await.unwrap_err();
-    let next = restored(config())
-        .await
-        .expect("its session is still saved");
-    assert_eq!(draft(&env, &next), DRAFT);
-    assert!(signed_out(&next).await);
-    assert_eq!(next.logout().await.unwrap(), LeftHere::Nothing);
+    let told = alice.logout().await.unwrap_err();
+    assert!(matches!(told, ClientError::NotAllDeleted(_)), "{told:?}");
+    let kept = env.config(env.origin(), "kc");
+    assert!(ClientHandle::keeps_messages(&kept).unwrap());
+    assert!(restored(config()).await.is_none(), "it answers now");
+    assert_eq!(files_left(&kept), [""; 0]);
 }
 
 /// Garbage is no use to anyone, and mustn't keep what's here.
@@ -372,10 +463,10 @@ async fn signing_out_after_someone_else_signed_in_takes_only_its_own(pool: PgPoo
     bob.logout().await.unwrap();
 }
 
-/// Everything of everyone else's goes as someone signs in, also when no saved session
-/// says whose it is (threat model T9).
+/// Whose session was saved can't be read any more, so every other account's things go as
+/// someone signs in, but for one that's open (threat model T9).
 #[sqlx::test(migrations = "../../apps/server/migrations")]
-async fn signing_in_deletes_every_other_accounts(pool: PgPool) {
+async fn signing_in_over_a_corrupt_session_deletes_every_other_accounts(pool: PgPool) {
     let env = Env::new(pool).await;
     let config = || env.config(env.origin(), "tb");
     let alice = alice_at(config()).await;
@@ -384,27 +475,20 @@ async fn signing_in_deletes_every_other_accounts(pool: PgPool) {
     for end in [BACKGROUND, "-camera-background.part-7"] {
         std::fs::write(its_file(&config(), &alice, end), "a picture").unwrap();
     }
-    std::fs::remove_file(session_file(&config())).unwrap();
+
+    let open = another_program(&config(), &alice);
+    std::fs::write(session_file(&config()), "garbage").unwrap();
+    bob_at(config()).await.shutdown().await;
+    drop(open);
+    assert!(its_file(&config(), &alice, ".sqlite3").exists());
+    assert!(!its_file(&config(), &alice, ".delete").exists());
+
+    std::fs::write(session_file(&config()), "garbage").unwrap();
+    bob_at(config()).await.shutdown().await;
     let its = alice.user().id.to_string();
-    let of_alices = || {
-        let left = files_left(&config()).into_iter();
-        left.filter(|f| f.starts_with(&its)).collect::<Vec<_>>()
-    };
-
-    // Open elsewhere: not now, but once it's closed.
-    let another = another_program(&config(), &alice);
-    let bob = bob_at(config()).await;
-    assert!(of_alices().iter().any(|f| f.ends_with(".sqlite3")));
-    drop(another);
-    bob.shutdown().await;
-    assert_eq!(of_alices(), [""; 0]);
-
-    // Not open: at once.
-    std::fs::write(its_file(&config(), &alice, ".sqlite3"), "old").unwrap();
-    std::fs::write(its_file(&config(), &alice, BACKGROUND), "old").unwrap();
-    let bob = bob_at(config()).await;
-    assert_eq!(of_alices(), [""; 0]);
-    bob.shutdown().await;
+    let mut left = files_left(&config());
+    left.retain(|f| f.starts_with(&its));
+    assert_eq!(left, [""; 0]);
 }
 
 /// The session was ended from another device while YAPP was closed: the next start finds
@@ -506,6 +590,15 @@ fn files_left(config: &ClientConfig) -> Vec<String> {
 fn session_file(config: &ClientConfig) -> std::path::PathBuf {
     let folder = yapp_client_core::paths::instance_dir(&config.data_dir, &config.server_origin);
     folder.join("session.token")
+}
+
+/// What a mark says of the saved session.
+fn hash_of_saved_token(config: &ClientConfig) -> String {
+    use sha2::Digest as _;
+    let saved = std::fs::read(session_file(config)).unwrap();
+    let saved: serde_json::Value = serde_json::from_slice(&saved).unwrap();
+    let hash = sha2::Sha256::digest(saved["token"].as_str().unwrap());
+    hash.iter().map(|b| format!("{b:02x}")).collect()
 }
 
 const BACKGROUND: &str = "-camera-background.png";
