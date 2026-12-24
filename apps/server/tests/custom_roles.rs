@@ -1320,14 +1320,7 @@ async fn only_admins_hand_on_managing_roles(pool: PgPool) {
     assert_eq!(c.give(&erin.token, kim.id, crew.lead).await, DONE);
 }
 
-/// A row held by the test, until it's committed: what comes for it waits.
-async fn holding(c: &Ctx, sql: &'static str, id: uuid::Uuid) -> sqlx::PgTransaction<'static> {
-    let mut held = c.pool.begin().await.unwrap();
-    sqlx::query(sql).bind(id).execute(&mut *held).await.unwrap();
-    held
-}
-
-const WORKSPACE: &str = "SELECT 1 FROM workspaces WHERE id = $1 FOR NO KEY UPDATE";
+const WORKSPACE: &str = "SELECT 1 FROM workspaces WHERE id = ANY($1) FOR NO KEY UPDATE";
 
 /// Whoever uses a link and whoever ends it take the workspace and the link in one order.
 #[sqlx::test(migrations = "./migrations")]
@@ -1345,12 +1338,12 @@ async fn joining_and_ending_the_link_dont_wait_for_each_other(pool: PgPool) {
         // Ending it stops halfway, with the workspace its own.
         let held = match how {
             "removed" => {
-                let member = "SELECT 1 FROM memberships WHERE user_id = $1 FOR UPDATE";
-                holding(c, member, kim.id.as_uuid()).await
+                let member = "SELECT 1 FROM memberships WHERE user_id = ANY($1) FOR UPDATE";
+                c.hold(member, &[kim.id.as_uuid()]).await
             }
             _ => {
-                let role = "SELECT 1 FROM workspace_roles WHERE id = $1 FOR UPDATE";
-                holding(c, role, everyone.as_uuid()).await
+                let role = "SELECT 1 FROM workspace_roles WHERE id = ANY($1) FOR UPDATE";
+                c.hold(role, &[everyone.as_uuid()]).await
             }
         };
         let ending = async {
@@ -1362,15 +1355,9 @@ async fn joining_and_ending_the_link_dont_wait_for_each_other(pool: PgPool) {
                 _ => c.edit_role(alice, everyone, just(&[])).await,
             }
         };
-        let joining = async {
-            c.someone_waits().await;
-            let code = json!({ "code": link["code"] });
-            c.post_json(&carol, "/v1/invites/join", &code).await
-        };
-        let (ended, joined, ()) = tokio::join!(ending, joining, async {
-            c.so_many_wait(2).await;
-            held.commit().await.unwrap();
-        });
+        let code = json!({ "code": link["code"] });
+        let joining = c.post_json(&carol, "/v1/invites/join", &code);
+        let (ended, joined) = c.one_behind_the_other(held, ending, joining).await;
         assert!(ended.is_success(), "{how}: {ended}");
         assert_eq!(joined.status(), StatusCode::BAD_REQUEST, "{how}");
         assert_eq!(error_code(joined).await, "invalid_invite", "{how}");
@@ -1393,7 +1380,7 @@ async fn a_role_taken_meanwhile_counts_when_adding_something(pool: PgPool) {
     let doors = ["emoji", "sticker", "webhook", "word", "note"];
     for door in doors {
         assert_eq!(c.give(&crew.alice.token, kim.id, keeper).await, DONE);
-        let mut taking = holding(c, WORKSPACE, ws.as_uuid()).await;
+        let mut taking = c.hold(WORKSPACE, &[ws.as_uuid()]).await;
         sqlx::query("DELETE FROM member_roles WHERE user_id = $1")
             .bind(kim.id.as_uuid())
             .execute(&mut *taking)
