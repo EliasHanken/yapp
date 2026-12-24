@@ -30,6 +30,9 @@ use crate::servers::Servers;
 use crate::shell::{Shell, SignedOut, centered, mark_at, when_painted};
 use crate::sign_in::{SignIn, SignedIn};
 
+#[cfg(test)]
+mod tests;
+
 enum Screen {
     Opening,
     Failed(String),
@@ -333,8 +336,17 @@ impl Root {
         cx.notify();
     }
 
-    /// Ask about the next waiting invite, if no card is up and this screen can act.
+    /// Ask about the next waiting invite, if no card is up and this screen can act, and have
+    /// the chat know whether one is.
     fn offer_pending(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.offer_next(window, cx);
+        if let Screen::Chat { view, .. } = &self.screen {
+            let over = self.offer.is_some();
+            view.update(cx, |shell, cx| shell.set_invite_over(over, cx));
+        }
+    }
+
+    fn offer_next(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(servers) = self.servers.clone() else {
             // A fixture has no server.
             self.pending.clear();

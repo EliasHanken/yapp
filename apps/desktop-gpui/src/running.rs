@@ -355,6 +355,13 @@ impl RunPanel {
         cx.notify();
     }
 
+    /// Someone came to give the workspace's icon a picture.
+    pub(crate) fn add_icon_picture(&self, window: &Window, cx: &mut Context<Self>) {
+        if let Some(page) = &self.setup.look {
+            page.update(cx, |page, cx| page.add_picture(window, cx));
+        }
+    }
+
     /// Shown again after being put aside, as it was left. Nothing reached it meanwhile.
     pub fn came_back(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         window.focus(&self.frame.page, cx);

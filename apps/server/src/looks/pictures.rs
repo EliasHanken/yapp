@@ -225,6 +225,24 @@ pub(crate) async fn delete_files(
     left
 }
 
+/// The workspace of picture `id`, and its file's kind and size.
+async fn kept(conn: &mut PgConnection, id: LookPictureId) -> Result<(Uuid, String, i64), AppError> {
+    sqlx::query_as("SELECT workspace_id, content_type, size FROM look_pictures WHERE id = $1")
+        .bind(id.as_uuid())
+        .fetch_optional(conn)
+        .await?
+        .ok_or(AppError::NotFound)
+}
+
+/// The picture on an icon, for whoever holds an invite that says it's `id`.
+pub(crate) async fn send_to_invited(
+    state: &AppState,
+    id: LookPictureId,
+) -> Result<(HeaderMap, Body), AppError> {
+    let (_, content_type, size) = kept(&mut *state.pool.acquire().await?, id).await?;
+    pictures::send(state, &id.to_string(), &content_type, size).await
+}
+
 /// A picture for `viewer`: a member of its workspace, or an admin of the server while a
 /// report about its look is open.
 pub(super) async fn send(
@@ -233,12 +251,7 @@ pub(super) async fn send(
     id: LookPictureId,
 ) -> Result<(HeaderMap, Body), AppError> {
     let mut conn = state.pool.acquire().await?;
-    let row: Option<(Uuid, String, i64)> =
-        sqlx::query_as("SELECT workspace_id, content_type, size FROM look_pictures WHERE id = $1")
-            .bind(id.as_uuid())
-            .fetch_optional(&mut *conn)
-            .await?;
-    let (workspace, content_type, size) = row.ok_or(AppError::NotFound)?;
+    let (workspace, content_type, size) = kept(&mut conn, id).await?;
     let member = workspaces::role_of(&mut conn, viewer, WorkspaceId::from_uuid(workspace)).await?;
     if member.is_none() {
         let reported: bool = sqlx::query_scalar(

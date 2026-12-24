@@ -20,6 +20,7 @@ use yapp_domain::{
     UserId, WorkspaceId, WorkspaceName,
 };
 use yapp_protocol::http::{AuditAction, ChannelDto, MemberDto};
+use yapp_protocol::look::LookDto;
 
 use crate::channel_access::reach::Reach;
 use crate::error::AppError;
@@ -40,6 +41,7 @@ pub async fn create_workspace(
     owner: UserId,
     name: &WorkspaceName,
     template: &yapp_domain::Template,
+    look: Option<LookDto>,
 ) -> Result<WorkspaceId, AppError> {
     let mut tx = pool.begin().await?;
     // Serialize one user's creations so the cap holds under concurrency.
@@ -70,6 +72,9 @@ pub async fn create_workspace(
         .execute(&mut *tx)
         .await?;
     crate::welcome::apply_template(&mut tx, id, owner, template).await?;
+    if let Some(look) = look {
+        crate::looks::begin_with(&mut tx, id, owner, look).await?;
+    }
     tx.commit().await?;
     Ok(id)
 }

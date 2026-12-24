@@ -105,6 +105,7 @@ pub(crate) mod tests {
                 lockdown: None,
                 timed_out_until: None,
                 rules_pending: false,
+                welcome_waits: false,
                 may_start_rooms: true,
                 may_make_events: false,
                 everyone_starts_rooms: false,

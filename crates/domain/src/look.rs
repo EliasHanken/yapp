@@ -5,6 +5,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::text::{LineError, single_line};
+use crate::{ProfileColour, WorkspaceId, spread};
 
 /// An icon's picture: a still one of exactly this many pixels each way.
 pub const ICON_SIDE: u32 = 256;
@@ -90,6 +91,14 @@ impl IconShape {
 
 crate::known::known_unless_unknown!(IconShape);
 
+/// The colour and the shape workspace `id` has while nobody chose any: the same for everyone,
+/// and spread evenly over workspaces.
+pub fn made_up_look(id: WorkspaceId) -> (ProfileColour, IconShape) {
+    let (colours, shapes) = (ProfileColour::ALL, IconShape::ALL);
+    let kind = spread(id.as_uuid()) as usize % (colours.len() * shapes.len());
+    (colours[kind % colours.len()], shapes[kind / colours.len()])
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum IconTextError {
     #[error("an icon needs a letter")]
@@ -140,6 +149,19 @@ impl IconEmoji {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Everyone's app and the server make the same one up.
+    #[test]
+    fn a_made_up_look_stays_as_it_was() {
+        let id = "01941f29-7c00-7000-8000-000000000001";
+        let id: WorkspaceId = id.parse().expect("an id");
+        assert_eq!(made_up_look(id), (ProfileColour::Violet, IconShape::Moon));
+        let mut seen = std::collections::HashSet::new();
+        for _ in 0..500 {
+            seen.insert(format!("{:?}", made_up_look(WorkspaceId::new())));
+        }
+        assert!(seen.len() > 80, "{}", seen.len());
+    }
 
     #[test]
     fn a_shape_is_spelled_the_same_stored_and_sent() {

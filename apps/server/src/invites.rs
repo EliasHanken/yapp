@@ -13,7 +13,7 @@
 //! still allow it, and a join link only while its maker is still owner or admin.
 
 use crate::apps::outbox;
-use sqlx::PgPool;
+use sqlx::{PgConnection, PgPool};
 use time::OffsetDateTime;
 use uuid::Uuid;
 use yapp_domain::{
@@ -24,12 +24,14 @@ use yapp_protocol::http::{AuditAction, InviteDto, UserDto};
 use crate::auth::{self, SessionMeta, SessionRow};
 use crate::authz;
 use crate::error::AppError;
+use crate::looks;
 use crate::moderation::{self, BanLock};
 use crate::profiles::user_dto;
 use crate::sign_up_ceiling::SignUpCeilings;
 use crate::standing;
 
 use yapp_protocol::invite::CODE_PREFIX;
+use yapp_protocol::look::LookDto;
 
 pub const DEFAULT_MAX_USES: u32 = 1;
 pub const MAX_MAX_USES: u32 = 100;
@@ -337,6 +339,17 @@ pub struct Preview {
     pub workspace_name: Option<String>,
     /// It makes accounts (else it's a join link for existing accounts).
     pub creates_accounts: bool,
+    /// That workspace's icon, for the app only.
+    pub look: Option<LookDto>,
+}
+
+#[derive(sqlx::FromRow)]
+struct PreviewRow {
+    id: Option<Uuid>,
+    name: Option<String>,
+    creates_accounts: bool,
+    #[sqlx(flatten)]
+    look: looks::Stored,
 }
 
 /// What the invite page shows for `code`, if it's usable now by the same rule as signing
@@ -350,21 +363,25 @@ pub async fn preview(
         return Ok(None);
     }
     const FIND: &str = concat!(
-        "SELECT w.name, i.creates_accounts FROM invites i \
+        "SELECT w.id, w.name, i.creates_accounts, ",
+        looks::look_columns!("k"),
+        "FROM invites i \
          LEFT JOIN workspaces w ON w.id = i.workspace_id \
+         LEFT JOIN workspace_looks k ON k.workspace_id = w.id AND NOT k.is_last \
          WHERE i.token_hash = $1 AND ",
         usable!(),
         " AND ",
         authorized!()
     );
-    let found: Option<(Option<String>, bool)> = sqlx::query_as(FIND)
+    let found: Option<PreviewRow> = sqlx::query_as(FIND)
         .bind(auth::token_hash(code))
         .bind(sign_up_allowed)
         .fetch_optional(pool)
         .await?;
-    Ok(found.map(|(workspace_name, creates_accounts)| Preview {
-        workspace_name,
-        creates_accounts,
+    Ok(found.map(|row| Preview {
+        look: (row.id).map(|id| row.look.icon_only(WorkspaceId::from_uuid(id))),
+        workspace_name: row.name,
+        creates_accounts: row.creates_accounts,
     }))
 }
 
@@ -475,14 +492,7 @@ pub async fn register(
         return Err(AppError::UsernameTaken); // rolls back the invite use
     }
     if let Some(ws) = workspace {
-        sqlx::query(
-            "INSERT INTO memberships (workspace_id, user_id, role) VALUES ($1, $2, 'member') \
-             ON CONFLICT DO NOTHING",
-        )
-        .bind(ws)
-        .bind(id.as_uuid())
-        .execute(&mut *tx)
-        .await?;
+        add_member(&mut tx, ws, id).await?;
         outbox::member_joined(&mut tx, WorkspaceId::from_uuid(ws), id).await?;
     }
     let (token, session) = auth::insert_session(&mut *tx, id, meta).await?;
@@ -509,6 +519,27 @@ pub async fn register(
         landing: landing.map(ChannelId::from_uuid),
         recovery_codes,
     })
+}
+
+/// Make `user` a member of `workspace`, whose welcome page then waits for them if something is
+/// written there. False if they were one.
+async fn add_member(
+    conn: &mut PgConnection,
+    workspace: Uuid,
+    user: UserId,
+) -> Result<bool, AppError> {
+    const ADD: &str = concat!(
+        "INSERT INTO memberships (workspace_id, user_id, role, welcome_waits) \
+         SELECT w.id, $2, 'member', ",
+        crate::welcome::has_words!("w"),
+        " FROM workspaces w WHERE w.id = $1 ON CONFLICT DO NOTHING"
+    );
+    let added = sqlx::query(ADD)
+        .bind(workspace)
+        .bind(user.as_uuid())
+        .execute(conn)
+        .await?;
+    Ok(added.rows_affected() == 1)
 }
 
 /// A workspace joined with an invite.
@@ -565,16 +596,7 @@ pub async fn join(
         // Like any other unusable code: a link doesn't say who is kept out.
         return Err(AppError::InvalidInvite);
     }
-    let joined = sqlx::query(
-        "INSERT INTO memberships (workspace_id, user_id, role) VALUES ($1, $2, 'member') \
-         ON CONFLICT DO NOTHING",
-    )
-    .bind(workspace)
-    .bind(user.as_uuid())
-    .execute(&mut *tx)
-    .await?
-    .rows_affected()
-        == 1;
+    let joined = add_member(&mut tx, workspace, user).await?;
     if joined {
         sqlx::query("UPDATE invites SET uses = uses + 1 WHERE id = $1")
             .bind(invite)

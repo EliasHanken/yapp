@@ -11,12 +11,14 @@ use yapp_client_core::{ConnectionState, SendOptions};
 use yapp_domain::{ChannelKind, ChannelMedium, Power, Seq};
 
 use crate::icons::Icon;
+use crate::running::RunPage;
 use crate::settings::SettingsTab;
 use crate::settings::find::Found;
 use crate::shell::Shell;
 use crate::ui::button::secondary_button;
 use crate::ui::empty_state::{empty_state, moves_row};
 use crate::voice;
+use crate::workspace_icon::picture_of;
 
 #[cfg(test)]
 mod tests;
@@ -50,6 +52,8 @@ enum Move {
     SayHello,
     /// To your profile, which has none.
     AddPicture,
+    /// To the workspace's icon.
+    AddIconPicture,
     NewChannel,
 }
 
@@ -62,6 +66,8 @@ struct Facts {
     /// Nothing keeps you from writing here (rules to agree to, a time-out, a block).
     may_write: bool,
     has_picture: bool,
+    /// It's the first channel of a workspace whose icon you may change and has no picture.
+    may_add_icon: bool,
 }
 
 /// The moves to offer, the likeliest first: two at most.
@@ -70,6 +76,7 @@ fn moves(f: &Facts) -> Vec<Move> {
     let hello = f.may_write.then_some(SayHello);
     let picture = (!f.has_picture).then_some(AddPicture);
     let offered = match (f.place, f.manages) {
+        (Place::Channel, true) if f.may_add_icon => [Some(InvitePeople), Some(AddIconPicture)],
         (Place::Channel, true) => [Some(InvitePeople), hello],
         (Place::PrivateChannel, true) => [Some(AddPeople), hello],
         (Place::Channel | Place::PrivateChannel, false) => [hello, picture],
@@ -87,6 +94,7 @@ impl Move {
             Move::AddPeople => "Add people",
             Move::SayHello => "Say hello",
             Move::AddPicture => "Add your picture",
+            Move::AddIconPicture => "Add a picture",
             Move::NewChannel => "New channel",
         }
     }
@@ -105,6 +113,7 @@ impl Shell {
                 .is_some_and(|w| w.standing.may(Power::ManageChannels)),
             may_write: self.composer_note(cx).is_none(),
             has_picture: self.client.user().avatar.is_some(),
+            may_add_icon: self.may_add_icon(),
         };
         // A fixture has no server to do any of it with.
         let offered = match self.fixture {
@@ -125,6 +134,16 @@ impl Shell {
             .aria_label(title)
             .aria_description(hint)
             .into_any_element()
+    }
+
+    fn may_add_icon(&self) -> bool {
+        let Some(workspace) = self.workspaces.get(self.ws_ix) else {
+            return false;
+        };
+        self.client.server_has_looks()
+            && workspace.standing.may(Power::ChangeLook)
+            && workspace.channels.first().map(|first| first.id) == self.channel
+            && picture_of(&self.client.look(workspace.id)).is_none()
     }
 
     fn empty_place(&self) -> Place {
@@ -215,6 +234,11 @@ impl Shell {
             (Move::AddPicture, _) => {
                 let card = Found::on(SettingsTab::Profile, "Your card");
                 self.open_setting(card, window, cx)
+            }
+            (Move::AddIconPicture, _) => {
+                if let Some(run) = self.open_run(self.ws_ix, RunPage::Look, window, cx) {
+                    run.update(cx, |run, cx| run.add_icon_picture(window, cx));
+                }
             }
             (Move::NewChannel, _) => self.new_channel(window, cx),
             (Move::InvitePeople | Move::AddPeople | Move::SayHello, None) => {}

@@ -3,13 +3,15 @@
 use std::sync::Arc;
 
 use gpui::RenderImage;
-use yapp_domain::{IconShape, Known as _, LookPictureId, ProfileColour, UserId, WorkspaceId};
+use yapp_domain::{
+    IconShape, Known as _, LookPictureId, ProfileColour, UserId, WorkspaceId, made_up_look,
+};
 use yapp_protocol::look::{BannerDto, IconDto, LookDto, LookPageDto};
 
 use crate::avatar::Cut;
 use crate::blocking::shown_name;
 use crate::role_look::listed;
-use crate::workspace_icon::{Mark, WorkspaceIcon, made_up, picture_of};
+use crate::workspace_icon::{Mark, WorkspaceIcon, picture_of};
 
 /// What the icon shows. What was chosen for the others is kept while another is.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -118,8 +120,8 @@ impl Draft {
         }
     }
 
-    /// The look this is, with the new picture as `sent`. An emoji or a picture that isn't
-    /// picked yet leaves the name's letters.
+    /// The look this is, with the new picture as `sent`. As long as no emoji or no picture is
+    /// picked, the icon stays the saved one.
     pub(super) fn look(&self, sent: Option<LookPictureId>) -> LookDto {
         let icon = match self.shows {
             Shows::Letters => (self.letters.clone()).map(|letters| IconDto::Letters { letters }),
@@ -133,7 +135,10 @@ impl Draft {
         LookDto {
             colour: self.colour,
             shape: self.shape,
-            icon: icon.unwrap_or_default(),
+            icon: icon.unwrap_or_else(|| match self.shows {
+                Shows::Letters => IconDto::Name,
+                Shows::Emoji | Shows::Picture => self.from.icon.clone(),
+            }),
             ..self.from.clone()
         }
     }
@@ -238,10 +243,11 @@ impl Draft {
     /// Another colour and shape, whatever they are now.
     pub(super) fn shuffle(&mut self, id: WorkspaceId) {
         let now = (
-            self.colour.unwrap_or(made_up(id).0),
-            self.shape.unwrap_or(made_up(id).1),
+            self.colour.unwrap_or(made_up_look(id).0),
+            self.shape.unwrap_or(made_up_look(id).1),
         );
-        let other = std::iter::repeat_with(|| made_up(WorkspaceId::new())).find(|new| *new != now);
+        let other =
+            std::iter::repeat_with(|| made_up_look(WorkspaceId::new())).find(|new| *new != now);
         if let Some((colour, shape)) = other {
             (self.colour, self.shape) = (Some(colour), Some(shape));
         }
@@ -377,6 +383,26 @@ pub(super) mod tests {
         assert!(draft.to_send().is_none());
         draft.shows = Shows::Picture;
         assert!(draft.to_send().is_some());
+    }
+
+    #[test]
+    fn looking_at_a_kind_with_none_picked_changes_nothing() {
+        let owl = LookDto {
+            icon: IconDto::Emoji {
+                emoji: "🦉".into()
+            },
+            ..LookDto::default()
+        };
+        let mut draft = Draft::of(&owl);
+        draft.shows = Shows::Picture;
+        assert!(draft.changes().is_empty());
+        assert_eq!(draft.look(None), owl);
+        draft.shows = Shows::Letters;
+        assert_eq!(
+            draft.changes(),
+            ["the icon"],
+            "the name's letters are a pick"
+        );
     }
 
     #[test]

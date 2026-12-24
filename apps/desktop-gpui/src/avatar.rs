@@ -16,7 +16,7 @@ use gpui::{
 use tokio::sync::Semaphore;
 use unicode_segmentation::UnicodeSegmentation as _;
 use yapp_client_core::ClientHandle;
-use yapp_domain::{LookPictureId, ProfileColour, ProfileImageId, Status, UserId};
+use yapp_domain::{LookPictureId, ProfileColour, ProfileImageId, Status, UserId, spread};
 use yapp_protocol::http::UserDto;
 
 use crate::theme::Theme;
@@ -50,15 +50,6 @@ pub fn initials(name: &str) -> String {
     } else {
         letters
     }
-}
-
-/// A number from `id`, the same on every device and spread evenly over what has one.
-pub fn spread(id: uuid::Uuid) -> u64 {
-    // FNV-1a over the id's bytes: ids are time-ordered, so their leading bytes are
-    // similar for what was made together; hashing spreads them.
-    (id.as_bytes().iter()).fold(0xcbf2_9ce4_8422_2325_u64, |h, b| {
-        (h ^ u64::from(*b)).wrapping_mul(0x0100_0000_01b3)
-    })
 }
 
 /// The hue (0–1) of someone's initials background: spread evenly over people, and the
@@ -383,6 +374,20 @@ fn render_image(mut frames: Vec<image::Frame>) -> RenderImage {
         }
     }
     RenderImage::new(frames)
+}
+
+/// The picture in `file`, `side` pixels each way and standing still, or why not. Off the UI
+/// thread.
+pub async fn still(file: Vec<u8>, side: u32) -> Result<RenderImage, String> {
+    // Held while decoding; the semaphore is never closed.
+    let _turn = DECODES.acquire().await.map_err(|e| e.to_string())?;
+    let made = tokio::task::spawn_blocking(move || {
+        let picture = rendition::upright(&file)?;
+        let picture = rendition::square(&picture, side);
+        Ok(render_image(vec![image::Frame::new(picture)]))
+    });
+    let made = made.await.map_err(|e| e.to_string())?;
+    made.map_err(|e: rendition::RenditionError| e.to_string())
 }
 
 /// `user`'s picture (`picture`, if made, for this `size`) at `size`, or their initials

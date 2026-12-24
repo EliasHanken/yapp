@@ -8,6 +8,7 @@ use yapp_client_core::cache::DeliveryState;
 use yapp_client_core::call::YourCamera;
 use yapp_domain::{ChannelMedium, MessageId, Presence, RecoveryBatchId, Role};
 use yapp_protocol::profile::StatusTextDto;
+use yapp_protocol::welcome::{SuggestedChannelDto, WelcomeDto};
 
 use crate::a11y_tree::{self, A11yNode, A11yTree};
 use crate::codes_step::{CodesStep, CodesStepDone};
@@ -427,7 +428,23 @@ openings! {
         s.open_report(subject, window, cx)
     },
     WhatsNew => |s, window, cx| s.open_whats_new(window, cx),
-    Welcome => |s, window, cx| s.open_welcome(window, cx),
+    // With a thing to do; its rules are read in the same sheet.
+    Welcome => |s, window, cx| {
+        let page = WelcomeDto {
+            rules: "Be kind.".into(),
+            suggested: vec![SuggestedChannelDto {
+                channel_id: s.workspaces[0].channels[0].id,
+                name: "general".into(),
+                topic: String::new(),
+                to_do: "Say hello".into(),
+                done: false,
+            }],
+            ..WelcomeDto::default()
+        };
+        s.open_welcome(window, cx);
+        let sheet = s.modal_view::<crate::welcome_page::WelcomeSheet>(ModalKind::Welcome);
+        sheet.expect("open").update(cx, |sheet, cx| sheet.pretend_page(page, cx))
+    },
     // With the month it can pick a day in.
     EventForm => |s, window, cx| {
         let home = s.workspaces[0].id;

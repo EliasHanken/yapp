@@ -6,9 +6,13 @@
 //! - Each workspace has a description, rules and up to five suggested channels. Only
 //!   those who may `ManageSettings` (owners and admins) change them, audited. A change
 //!   to the rules is a new version.
+//! - Each suggested channel may say what to do there first, and is ticked for whoever wrote
+//!   there. Someone new is told once that the page waits for them ([`has_words`]).
 //! - Everyone else agrees to the current version before acting in the workspace:
 //!   [`crate::peace::Gate`] refuses them until then, on every send path. Agreeing names the
 //!   version read, so nobody is recorded as agreeing to rules they never saw.
+
+use std::collections::{BTreeMap, HashMap};
 
 use axum::Json;
 use axum::extract::rejection::JsonRejection;
@@ -18,7 +22,8 @@ use sqlx::{PgConnection, PgPool};
 use time::OffsetDateTime;
 use uuid::Uuid;
 use yapp_domain::{
-    ChannelId, Description, MAX_SUGGESTED_CHANNELS, Power, Rules, Template, UserId, WorkspaceId,
+    ChannelId, Description, MAX_SUGGESTED_CHANNELS, Power, Rules, Template, ToDo, UserId,
+    WorkspaceId,
 };
 use yapp_protocol::http::AuditAction;
 use yapp_protocol::welcome::{
@@ -34,6 +39,25 @@ use crate::http::{json_error, parse_id};
 use crate::peace::Gate;
 use crate::standing::{self, Standing};
 use crate::workspaces::role_of;
+
+/// Whether someone wrote something on the welcome page of the workspace called `$w` in the
+/// query. Channels a template suggests are there without anyone having done a thing, and one
+/// that's private now isn't shown.
+macro_rules! has_words {
+    ($w:literal) => {
+        concat!(
+            "(",
+            $w,
+            ".description <> '' OR ",
+            $w,
+            ".rules <> '' OR EXISTS (SELECT 1 FROM welcome_channels wc \
+             JOIN channels told ON told.id = wc.channel_id WHERE wc.workspace_id = ",
+            $w,
+            ".id AND told.kind = 'public' AND wc.to_do <> ''))"
+        )
+    };
+}
+pub(crate) use has_words;
 
 /// Whether someone with `role`, who agreed to version `accepted`, must still agree to
 /// the workspace's rules (`rules_version`, 0 when it has none): the gate's own answer.
@@ -151,8 +175,10 @@ pub async fn welcome(
     .await?;
     // Only public channels: one made private since it was suggested isn't shown. Nor is
     // one someone keeps them out of.
-    let suggested: Vec<(Uuid, String, String)> = sqlx::query_as(concat!(
-        "SELECT c.id, c.name, c.topic FROM welcome_channels wc \
+    let suggested: Vec<(Uuid, String, String, String, bool)> = sqlx::query_as(concat!(
+        "SELECT c.id, c.name, c.topic, wc.to_do, \
+         EXISTS (SELECT 1 FROM messages m WHERE m.channel_id = c.id AND m.author_id = $2 \
+             AND m.deleted_at IS NULL) FROM welcome_channels wc \
          JOIN channels c ON c.id = wc.channel_id \
          WHERE wc.workspace_id = $1 AND c.workspace_id = $1 AND c.kind = 'public' AND ",
         authz::readable_predicate!("$2"),
@@ -174,10 +200,12 @@ pub async fn welcome(
         accepted_version: accepted,
         suggested: suggested
             .into_iter()
-            .map(|(id, name, topic)| SuggestedChannelDto {
+            .map(|(id, name, topic, to_do, done)| SuggestedChannelDto {
                 channel_id: ChannelId::from_uuid(id),
                 name,
                 topic,
+                to_do,
+                done,
             })
             .collect(),
     })
@@ -202,6 +230,9 @@ pub async fn set_welcome(
     let description = Description::parse(&req.description)
         .map_err(|e| AppError::InvalidRequest(e.to_string()))?;
     let rules = Rules::parse(&req.rules).map_err(|e| AppError::InvalidRequest(e.to_string()))?;
+    let new_to_do = (req.to_do.as_ref())
+        .map(|all| to_do_in(all, &req.suggested))
+        .transpose()?;
     let mut tx = pool.begin().await?;
     standing::ensure_may(&mut tx, actor, workspace, Power::ManageSettings).await?;
     check_suggestions(&mut tx, workspace, &req.suggested).await?;
@@ -237,18 +268,23 @@ pub async fn set_welcome(
         .execute(&mut *tx)
         .await?;
     }
-    sqlx::query("DELETE FROM welcome_channels WHERE workspace_id = $1")
-        .bind(workspace.as_uuid())
-        .execute(&mut *tx)
-        .await?;
+    let was: Vec<(Uuid, String)> = sqlx::query_as(
+        "DELETE FROM welcome_channels WHERE workspace_id = $1 RETURNING channel_id, to_do",
+    )
+    .bind(workspace.as_uuid())
+    .fetch_all(&mut *tx)
+    .await?;
+    // An app from before this doesn't say: what was written stays.
+    let to_do = new_to_do.unwrap_or_else(|| was.into_iter().collect());
     for (position, channel) in (0_i16..).zip(&req.suggested) {
         sqlx::query(
-            "INSERT INTO welcome_channels (channel_id, workspace_id, position) \
-             VALUES ($1, $2, $3)",
+            "INSERT INTO welcome_channels (channel_id, workspace_id, position, to_do) \
+             VALUES ($1, $2, $3, $4)",
         )
         .bind(channel.as_uuid())
         .bind(workspace.as_uuid())
         .bind(position)
+        .bind(to_do.get(&channel.as_uuid()).map_or("", String::as_str))
         .execute(&mut *tx)
         .await?;
     }
@@ -276,6 +312,23 @@ pub async fn set_welcome(
         new_rules_version: new_version.and_then(|v| u32::try_from(v).ok()),
         members: members.into_iter().map(UserId::from_uuid).collect(),
     })
+}
+
+/// What to do in each of the `suggested` channels, checked.
+fn to_do_in(
+    all: &BTreeMap<ChannelId, String>,
+    suggested: &[ChannelId],
+) -> Result<HashMap<Uuid, String>, AppError> {
+    let one = |(channel, line): (&ChannelId, &String)| {
+        if !suggested.contains(channel) {
+            return Err(AppError::InvalidRequest(
+                "say what to do only in a suggested channel".into(),
+            ));
+        }
+        let line = ToDo::parse(line).map_err(|e| AppError::InvalidRequest(e.to_string()))?;
+        Ok((channel.as_uuid(), line.as_str().to_owned()))
+    };
+    all.iter().map(one).collect()
 }
 
 /// At most [`MAX_SUGGESTED_CHANNELS`] different public channels of `workspace`.
@@ -307,7 +360,8 @@ async fn check_suggestions(
 }
 
 /// Record that `user` agreed to version `version` of `workspace`'s rules: `Conflict`
-/// unless it's the current one, `NotFound` outside the workspace.
+/// unless it's the current one, `NotFound` outside the workspace. The welcome page doesn't
+/// wait for them any more: an app that can't say it was seen showed it with the rules.
 pub async fn accept_rules(
     pool: &PgPool,
     user: UserId,
@@ -329,7 +383,7 @@ pub async fn accept_rules(
         ));
     }
     sqlx::query(
-        "UPDATE memberships SET rules_accepted_version = $3 \
+        "UPDATE memberships SET rules_accepted_version = $3, welcome_waits = false \
          WHERE workspace_id = $1 AND user_id = $2",
     )
     .bind(workspace.as_uuid())
@@ -339,6 +393,41 @@ pub async fn accept_rules(
     .await?;
     tx.commit().await?;
     Ok(())
+}
+
+/// `user` saw `workspace`'s welcome page. False if it wasn't waiting for them.
+pub async fn seen(pool: &PgPool, user: UserId, workspace: WorkspaceId) -> Result<bool, AppError> {
+    let mut conn = pool.acquire().await?;
+    if role_of(&mut conn, user, workspace).await?.is_none() {
+        return Err(AppError::NotFound);
+    }
+    let seen = sqlx::query(
+        "UPDATE memberships SET welcome_waits = false \
+         WHERE workspace_id = $1 AND user_id = $2 AND welcome_waits",
+    )
+    .bind(workspace.as_uuid())
+    .bind(user.as_uuid())
+    .execute(&mut *conn)
+    .await?;
+    Ok(seen.rows_affected() == 1)
+}
+
+/// `POST /v1/workspaces/{id}/welcome/seen`.
+pub async fn post_seen(
+    State(state): State<AppState>,
+    session: AuthedSession,
+    Path(workspace): Path<String>,
+) -> Result<StatusCode, AppError> {
+    let workspace = parse_id::<WorkspaceId>(&workspace)?;
+    to_the_end(async move {
+        let me = session.user.id;
+        if seen(&state.pool, me, workspace).await? {
+            // It doesn't open on your other devices any more.
+            state.directory_changed(&[me]);
+        }
+        Ok(StatusCode::NO_CONTENT)
+    })
+    .await
 }
 
 /// `GET /v1/workspaces/{id}/welcome`.

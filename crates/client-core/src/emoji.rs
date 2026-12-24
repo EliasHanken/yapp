@@ -57,6 +57,49 @@ pub fn search(query: &str, limit: usize) -> Vec<&'static Emoji> {
     ranked.into_iter().take(limit).map(|(_, e)| e).collect()
 }
 
+/// Emoji the words of `name` bring to mind, one for each word and `limit` at most, in the
+/// order of the words. Only whole words count, and none of the flags: not every system
+/// draws those. Of a long name only the start is looked at.
+pub fn fitting(name: &str, limit: usize) -> Vec<&'static Emoji> {
+    let mut found: Vec<&'static Emoji> = Vec::new();
+    let start: String = name.chars().take(START).collect();
+    for word in start.split(|c: char| !c.is_alphanumeric()) {
+        let word = word.to_lowercase();
+        if word.chars().count() < 3 || SMALL_WORDS.contains(&word.as_str()) {
+            continue;
+        }
+        let one = word.strip_suffix('s').filter(|one| one.len() > 2);
+        let fits = (std::iter::once(word.as_str()).chain(one)).find_map(named);
+        if let Some(emoji) = fits.filter(|e| !found.contains(e)) {
+            found.push(emoji);
+        }
+        if found.len() == limit {
+            break;
+        }
+    }
+    found
+}
+
+/// How many characters of a name are looked at.
+const START: usize = 64;
+
+/// Words in a name that say nothing about it, though some emoji's names have them.
+const SMALL_WORDS: [&str; 12] = [
+    "the", "and", "for", "with", "our", "your", "not", "from", "without", "over", "new", "all",
+];
+
+/// The emoji called `word`, or the first with it as a word of its name.
+fn named(word: &str) -> Option<&'static Emoji> {
+    let offered = || emojis::iter().filter(|e| drawable(e) && e.group() != Group::Flags);
+    let is_word = |name: &str| {
+        name.split(|c: char| !c.is_alphanumeric())
+            .any(|w| w.eq_ignore_ascii_case(word))
+    };
+    offered()
+        .find(|e| e.shortcodes().any(|code| code == word) || e.name().eq_ignore_ascii_case(word))
+        .or_else(|| offered().find(|e| is_word(e.name()) || e.shortcodes().any(is_word)))
+}
+
 fn rank(e: &Emoji, q: &str) -> Option<u8> {
     let name = e.name().to_lowercase();
     if e.shortcodes().any(|s| s == q) {
@@ -173,6 +216,20 @@ impl ClientHandle {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_names_words_bring_emoji_to_mind() {
+        let of = |name| -> Vec<&str> { fitting(name, 3).iter().map(|e| e.as_str()).collect() };
+        assert_eq!(of("Coffee club")[0], "☕");
+        assert!(of("Night Owls").contains(&"🦉"), "one of many counts too");
+        assert_eq!(of("owl, OWL & Owls"), ["🦉"], "each once");
+        assert_eq!(of("The of and"), [""; 0]);
+        assert_eq!(of("Vlaggenmast"), [""; 0]);
+        assert_eq!(of("Norway"), [""; 0], "no flags");
+        assert_eq!(fitting("pizza music coffee owl", 3).len(), 3);
+        let far = format!("{} owl", "z".repeat(START));
+        assert!(fitting(&far, 3).is_empty(), "only the start of a long name");
+    }
 
     #[test]
     fn emoji_newer_than_the_system_fonts_are_not_offered() {
