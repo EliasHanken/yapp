@@ -4,7 +4,7 @@
 //! beside asking for the seat. Nothing here happens before you join in the sense that counts:
 //! no device is touched, and no server hears that you might.
 
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use url::Url;
@@ -17,6 +17,16 @@ use crate::engine::Shared;
 
 /// Where the last pass led: the scheme, host and port of a media server, and never a pass.
 const MEDIA_SERVER_KEY: &str = "voice.media_server";
+
+/// The same, as far as it's been read, so the next join knows it before it's on disk.
+#[derive(Debug, Default)]
+pub(crate) struct LastServer(Mutex<Option<Option<String>>>);
+
+impl LastServer {
+    fn lock(&self) -> MutexGuard<'_, Option<Option<String>>> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
 
 /// How long after you came online it's calm: the lists are in and drawn.
 const CALM: Duration = Duration::from_secs(5);
@@ -87,17 +97,23 @@ pub(crate) fn seat_given(sh: &Shared, pass: Option<&MediaGrantDto>) {
     if hint.is_some() {
         engine.expect_call(None);
     }
-    let kept = match server {
-        Some(server) => sh.cache.queue_pref(MEDIA_SERVER_KEY, &server),
+    // Held until it's on its way to disk, so two changes are kept in their order.
+    let mut last = sh.calls.last_server.lock();
+    let kept = match &server {
+        Some(server) => sh.cache.queue_pref(MEDIA_SERVER_KEY, server),
         None => sh.cache.queue_no_pref(MEDIA_SERVER_KEY),
     };
+    *last = Some(server);
+    drop(last);
     if let Err(e) = kept {
         tracing::warn!(error = %e, "remembering the media server failed");
     }
 }
 
 fn last_server(sh: &Shared) -> Option<String> {
-    sh.cache.pref(MEDIA_SERVER_KEY).ok().flatten()
+    let mut last = sh.calls.last_server.lock();
+    last.get_or_insert_with(|| sh.cache.pref(MEDIA_SERVER_KEY).ok().flatten())
+        .clone()
 }
 
 fn server_of(url: &str) -> Option<String> {
@@ -122,6 +138,7 @@ mod tests {
     #[derive(Debug, Default)]
     struct Engine {
         got_ready: Arc<AtomicU32>,
+        expected: Mutex<Vec<Option<String>>>,
     }
 
     impl CallEngine for Engine {
@@ -138,6 +155,10 @@ mod tests {
             Box::pin(async move {
                 got_ready.fetch_add(1, Ordering::SeqCst);
             })
+        }
+
+        fn expect_call(&self, url: Option<&str>) {
+            self.expected.lock().unwrap().push(url.map(str::to_owned));
         }
 
         fn connect(
@@ -171,6 +192,38 @@ mod tests {
         tokio::time::sleep(CALM).await;
         assert_eq!(got_ready(), 1);
         task.await.unwrap();
+    }
+
+    /// A join right after another finds the server though it isn't on disk yet.
+    #[tokio::test]
+    async fn the_next_join_knows_the_server_before_the_disk_does() {
+        let dir = tempfile::tempdir().unwrap();
+        let origin = Url::parse("http://127.0.0.1:9").unwrap();
+        let path = dir.path().join("c.sqlite3");
+        let c = ClientHandle::without_tasks(&path, UserId::new(), origin).unwrap();
+        let engine = Arc::new(Engine::default());
+        let _commands = c.shared.calls.set_engine(engine.clone());
+        let pass = |url: &str| MediaGrantDto {
+            engine: MediaEngine::LiveKit,
+            url: url.to_owned(),
+            room: String::new(),
+            token: "pass".to_owned(),
+            expires_at: time::OffsetDateTime::UNIX_EPOCH,
+            sources: Vec::new(),
+        };
+        let expected = || std::mem::take(&mut *engine.expected.lock().unwrap());
+        let at = |url: &str| Some(url.to_owned());
+
+        let busy = rusqlite::Connection::open(&path).unwrap();
+        busy.execute_batch("BEGIN IMMEDIATE").unwrap();
+        seat_given(&c.shared, Some(&pass("wss://one.example.org/a")));
+        seat_asked(&c.shared, ChannelId::new());
+        assert_eq!(expected(), [at("wss://one.example.org")]);
+        seat_given(&c.shared, None);
+        assert_eq!(expected(), [None]);
+        seat_asked(&c.shared, ChannelId::new());
+        assert_eq!(expected(), [], "forgotten");
+        busy.execute_batch("ROLLBACK").unwrap();
     }
 
     #[test]
