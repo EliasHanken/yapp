@@ -63,7 +63,7 @@ fn bar(cx: &mut VisualTestContext) -> Option<String> {
     let tree = a11y_tree::tree(cx);
     let bars = tree.with_role("Status").into_iter();
     let mut said = bars.filter_map(|n| n.label.clone());
-    said.find(|says| says.starts_with("You changed"))
+    said.find(|says| says.starts_with("You changed") || says == "Saving…")
 }
 
 const COLOUR_CHANGED: Option<&str> = Some("You changed the colour.");
@@ -184,6 +184,50 @@ fn a_save_that_fails_after_closing_loses_nothing(cx: &mut TestAppContext) {
     run_jobs(&o.rt, o.cx);
     open_look(&mut o, 0, LookDto::default());
     assert_eq!(bar(o.cx).as_deref(), COLOUR_CHANGED);
+}
+
+/// Opened again before that save is done: this page hears how it went.
+#[gpui::test]
+fn a_page_opened_during_a_save_waits_for_it(cx: &mut TestAppContext) {
+    let mut o = two(cx);
+    choose(o.cx, "Rose");
+    o.cx.simulate_keystrokes("cmd-s escape");
+    o.cx.run_until_parked();
+    open_look(&mut o, 0, LookDto::default());
+    assert_eq!(bar(o.cx).as_deref(), Some("Saving…"));
+    run_jobs(&o.rt, o.cx);
+    assert_eq!(bar(o.cx).as_deref(), COLOUR_CHANGED, "it failed: no server");
+}
+
+/// What you'd undo with Save is still said when you come back.
+#[gpui::test]
+fn what_others_changed_too_is_said_again(cx: &mut TestAppContext) {
+    let mut o = two(cx);
+    choose(o.cx, "Rose");
+    let teal = LookDto {
+        colour: Some(ProfileColour::Teal),
+        ..LookDto::default()
+    };
+    let said =
+        Some("You changed the colour. Mira changed the colour too. Saving uses yours.".to_owned());
+    o.cx.simulate_keystrokes("escape");
+    // Changed while it was closed, and then opened twice.
+    for _ in 0..2 {
+        open_look(&mut o, 0, teal.clone());
+        assert_eq!(bar(o.cx), said);
+        o.cx.simulate_keystrokes("escape");
+        o.cx.run_until_parked();
+    }
+}
+
+#[gpui::test]
+fn a_new_connection_asks_again_how_it_looks(cx: &mut TestAppContext) {
+    let mut p = page(cx, Standing::built_in(Role::Owner), RunPage::Look);
+    p.pretend_look();
+    let look = p.view.read_with(p.cx, |p, _| p.setup.look.clone());
+    let look = look.expect("the owner's");
+    p.view.update(p.cx, |p, cx| p.connected(cx));
+    assert_eq!(look.read_with(p.cx, |page, _| page.times_asked()), 1);
 }
 
 // ---- in sight ------------------------------------------------------------------------------

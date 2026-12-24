@@ -329,6 +329,9 @@ impl RunPanel {
     pub fn connected(&mut self, cx: &mut Context<Self>) {
         self.offer_what_you_may(cx);
         self.load(cx);
+        if let Some(page) = &self.setup.look {
+            page.update(cx, |page, cx| page.reload(cx));
+        }
         cx.notify();
     }
 
@@ -338,9 +341,6 @@ impl RunPanel {
         self.follow_standing(cx);
         self.connected(cx);
         if let Some(page) = &self.setup.roles {
-            page.update(cx, |page, cx| page.reload(cx));
-        }
-        if let Some(page) = &self.setup.look {
             page.update(cx, |page, cx| page.reload(cx));
         }
     }

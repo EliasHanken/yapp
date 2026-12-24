@@ -122,11 +122,11 @@ impl Render for LookPage {
 impl LookPage {
     /// The icon as it's being changed.
     fn icon(&mut self, name: &str, cx: &mut Context<Self>) -> WorkspaceIcon {
-        let kept = self.draft.kept_picture().and_then(|id| {
+        let kept = self.shown().kept_picture().and_then(|id| {
             let (client, rt) = (self.client.clone(), self.rt.clone());
             (self.images).picture(id, ON_INVITE, &client, &rt, cx, |page| &mut page.images)
         });
-        self.draft.icon(self.workspace, name, kept)
+        self.shown().icon(self.workspace, name, kept)
     }
 
     // ---- how it will look ----------------------------------------------------------------
@@ -469,9 +469,11 @@ impl LookPage {
         if changes.is_empty() {
             return None;
         }
-        let summary = match self.busy {
-            true => "Saving…".to_owned(),
-            false => format!("You changed {}.", listed(&changes)),
+        let changed = format!("You changed {}.", listed(&changes));
+        let summary = match (self.busy, self.changed_too(cx)) {
+            (true, _) => "Saving…".to_owned(),
+            (false, Some(too)) => format!("{changed} {too}"),
+            (false, None) => changed,
         };
         let ids = SaveBarIds {
             undo: "look-undo",

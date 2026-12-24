@@ -3,10 +3,12 @@
 use std::sync::Arc;
 
 use gpui::RenderImage;
-use yapp_domain::{IconShape, Known as _, LookPictureId, ProfileColour, WorkspaceId};
-use yapp_protocol::look::{BannerDto, IconDto, LookDto};
+use yapp_domain::{IconShape, Known as _, LookPictureId, ProfileColour, UserId, WorkspaceId};
+use yapp_protocol::look::{BannerDto, IconDto, LookDto, LookPageDto};
 
 use crate::avatar::Cut;
+use crate::blocking::shown_name;
+use crate::role_look::listed;
 use crate::workspace_icon::{Mark, WorkspaceIcon, made_up, picture_of};
 
 /// What the icon shows. What was chosen for the others is kept while another is.
@@ -39,6 +41,18 @@ pub(super) enum Picture {
     New(Cut),
 }
 
+/// Something changed here that was changed in the saved look too, and by whom.
+#[derive(Clone, Debug)]
+struct Too {
+    what: &'static str,
+    who: String,
+    /// It was you, in another window or on another device.
+    you: bool,
+}
+
+const ICON: &str = "the icon";
+const COLOUR: &str = "the colour";
+
 #[derive(Clone, Debug, Default)]
 pub(super) struct Draft {
     pub shows: Shows,
@@ -48,8 +62,10 @@ pub(super) struct Draft {
     pub picture: Option<Picture>,
     pub colour: Option<ProfileColour>,
     pub shape: Option<IconShape>,
-    /// The look it's a change of, as the server last said.
+    /// The look it's a change of, as the server last said, and which one that was.
     from: LookDto,
+    version: u32,
+    too: Vec<Too>,
 }
 
 impl Draft {
@@ -74,6 +90,24 @@ impl Draft {
             }
         }
         draft
+    }
+
+    /// The look the server says it has, with nothing changed.
+    pub(super) fn at(page: &LookPageDto) -> Draft {
+        Draft {
+            version: page.version,
+            ..Draft::of(&page.look)
+        }
+    }
+
+    /// It was saved as it was in `sent`, and `page` came of that. The letters typed since
+    /// stay.
+    pub(super) fn saved(&mut self, sent: &Draft, page: &LookPageDto) {
+        let typed = (self.letters != sent.letters).then(|| self.letters.take());
+        *self = Draft::at(page);
+        if let Some(letters) = typed {
+            self.letters = letters;
+        }
     }
 
     /// The picture that has to be sent before this can be saved.
@@ -104,10 +138,16 @@ impl Draft {
         }
     }
 
-    /// The look it's a change of is `look` now. What isn't changed here follows it.
-    pub(super) fn follow(&mut self, look: &LookDto) {
-        let now = Draft::of(look);
-        let kept_icon = self.to_send().is_some() || self.look(None).icon != self.from.icon;
+    /// The look it's a change of is the one of `page` now. What isn't changed here follows
+    /// it; what is stays, and [`changed_too`](Self::changed_too) says so.
+    pub(super) fn follow(&mut self, page: &LookPageDto, you: UserId) {
+        let now = Draft::at(page);
+        let (was, is) = (&self.from, &now.from);
+        let shape_too = self.shape != was.shape && is.shape != was.shape && self.shape != is.shape;
+        let colour_too = self.colour != was.colour && is.colour != was.colour;
+        let (sends, icon) = (self.to_send().is_some(), self.look(None).icon);
+        let kept_icon = sends || icon != was.icon;
+        let icon_too = kept_icon && is.icon != was.icon && (sends || icon != is.icon);
         if !kept_icon && now.from.icon != self.from.icon {
             self.shows = now.shows;
             self.letters = now.letters;
@@ -120,20 +160,50 @@ impl Draft {
         if self.colour == self.from.colour {
             self.colour = now.colour;
         }
-        self.from = now.from;
+        // Of several changes only who made the last is known.
+        let last = (page.changed_by.as_ref()).filter(|_| page.version <= self.version + 1);
+        for (what, changed_too) in [(ICON, icon_too || shape_too), (COLOUR, colour_too)] {
+            if !changed_too {
+                continue;
+            }
+            self.too.retain(|too| too.what != what);
+            self.too.push(Too {
+                what,
+                who: last.map_or("Someone", shown_name).to_owned(),
+                you: last.is_some_and(|who| who.id == you),
+            });
+        }
+        (self.from, self.version) = (now.from, now.version);
+        let changes = self.changes();
+        self.too.retain(|too| changes.contains(&too.what));
+    }
+
+    /// What was changed in the saved look too, a sentence for each who did: saving puts this
+    /// in its place.
+    pub(super) fn changed_too(&self) -> Vec<String> {
+        let changes = self.changes();
+        let mut said: Vec<(&Too, Vec<&'static str>)> = Vec::new();
+        for too in self.too.iter().filter(|too| changes.contains(&too.what)) {
+            match said.iter_mut().find(|(by, _)| by.who == too.who) {
+                Some((_, parts)) => parts.push(too.what),
+                None => said.push((too, vec![too.what])),
+            }
+        }
+        let sentence = |(by, parts): (&Too, Vec<&'static str>)| match by.you {
+            true => format!("You changed {} somewhere else too.", listed(&parts)),
+            false => format!("{} changed {} too.", by.who, listed(&parts)),
+        };
+        said.into_iter().map(sentence).collect()
     }
 
     /// What's changed, in words.
     pub(super) fn changes(&self) -> Vec<&'static str> {
         let (look, from) = (self.look(None), &self.from);
         let icon = self.to_send().is_some() || (&look.icon, look.shape) != (&from.icon, from.shape);
-        [
-            (icon, "the icon"),
-            (look.colour != from.colour, "the colour"),
-        ]
-        .into_iter()
-        .filter_map(|(changed, what)| changed.then_some(what))
-        .collect()
+        [(icon, ICON), (look.colour != from.colour, COLOUR)]
+            .into_iter()
+            .filter_map(|(changed, what)| changed.then_some(what))
+            .collect()
     }
 
     /// The icon it gives workspace `id`, called `name`; `kept` is the picture on the server,
@@ -188,6 +258,8 @@ impl Draft {
     pub(super) fn make_up(&mut self) {
         *self = Draft {
             from: std::mem::take(&mut self.from),
+            version: self.version,
+            too: std::mem::take(&mut self.too),
             ..Draft::default()
         };
     }
@@ -212,8 +284,13 @@ fn known(look: &LookDto) -> LookDto {
 
 #[cfg(test)]
 pub(super) mod tests {
+    use super::super::tests::page_of;
     use super::*;
     use crate::workspace_icon::tests::pixel;
+
+    fn follow(draft: &mut Draft, look: &LookDto) {
+        draft.follow(&page_of(look.clone()), UserId::new());
+    }
 
     /// A picture picked here.
     pub(crate) fn a_cut() -> Cut {
@@ -315,21 +392,69 @@ pub(super) mod tests {
         };
         let mut draft = Draft::of(&teal);
         draft.colour = Some(ProfileColour::Rose);
-        draft.follow(&theirs);
+        follow(&mut draft, &theirs);
         let mine = LookDto {
             colour: Some(ProfileColour::Rose),
             ..theirs.clone()
         };
         assert_eq!(draft.look(None), mine);
         assert_eq!(draft.changes(), ["the colour"]);
-        draft.follow(&mine);
+        assert_eq!(
+            draft.changed_too(),
+            ["Mira changed the colour too."],
+            "the letters are only theirs"
+        );
+        follow(&mut draft, &mine);
         assert!(draft.changes().is_empty(), "they chose the same");
+        assert!(draft.changed_too().is_empty());
 
         let mut picked = Draft::of(&teal);
         picked.picked(a_cut());
-        picked.follow(&theirs);
+        follow(&mut picked, &theirs);
+        assert_eq!(
+            picked.changed_too(),
+            ["Mira changed the icon and the colour too."]
+        );
         assert_eq!(picked.changes(), ["the icon", "the colour"]);
         assert_eq!(picked.look(None).banner, BannerDto::Drawn);
+    }
+
+    #[test]
+    fn who_changed_it_too_is_only_said_when_it_is_known() {
+        let look = |colour| LookDto {
+            colour: Some(colour),
+            ..LookDto::default()
+        };
+        let mut start = Draft::at(&page_of(LookDto::default()));
+        start.colour = Some(ProfileColour::Rose);
+        let mut theirs = page_of(look(ProfileColour::Teal));
+        let mira = theirs.changed_by.as_ref().expect("Mira").id;
+        let mut mine = start.clone();
+        mine.follow(&theirs, mira);
+        assert_eq!(
+            mine.changed_too(),
+            ["You changed the colour somewhere else too."]
+        );
+        // Two looks further on: the last one may have changed something else.
+        theirs.version += 2;
+        start.follow(&theirs, UserId::new());
+        assert_eq!(start.changed_too(), ["Someone changed the colour too."]);
+        start.colour = Some(ProfileColour::Teal);
+        assert!(start.changed_too().is_empty(), "theirs after all");
+    }
+
+    #[test]
+    fn letters_typed_while_it_was_saved_stay() {
+        let sent = Draft::of(&with_letters("GG"));
+        let page = page_of(with_letters("GG"));
+        let mut typed = sent.clone();
+        typed.type_letters("GO");
+        typed.saved(&sent, &page);
+        assert_eq!(typed.look(None), with_letters("GO"));
+        assert_eq!(typed.changes(), [ICON]);
+        let mut untouched = sent.clone();
+        untouched.saved(&sent, &page);
+        assert!(untouched.changes().is_empty());
     }
 
     #[test]

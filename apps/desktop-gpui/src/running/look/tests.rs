@@ -23,6 +23,11 @@ impl LookPage {
         self._tasks.clear();
         self.told(page_of(look), cx);
     }
+
+    /// How often the server was asked how it looks, since then.
+    pub(in crate::running) fn times_asked(&self) -> usize {
+        self._tasks.len()
+    }
 }
 
 /// `look`, the second one since the workspace was made.
@@ -67,7 +72,10 @@ fn shown(cx: &mut TestAppContext, standing: Standing, look: LookDto) -> Shown<'_
     let (page, cx) = cx.add_window_view(move |window, cx| {
         let named = (ws, "Night Owls".to_owned());
         let mut page = LookPage::new(handle, client, Theme::load(true), named, standing, cx);
-        page.told(page_of(look), cx);
+        // Only who may change it is told all about it.
+        if page.may.look {
+            page.told(page_of(look), cx);
+        }
         window.focus(&page.focus, cx);
         page
     });
@@ -77,6 +85,12 @@ fn shown(cx: &mut TestAppContext, standing: Standing, look: LookDto) -> Shown<'_
         cx,
         _kept: (rt, dir),
     }
+}
+
+/// Someone with that one switch.
+fn only(switch: Switch) -> Standing {
+    let on = Switches::of(&[switch]);
+    Standing::said(Role::Member, yapp_domain::Level::Staff, on)
 }
 
 fn owners(cx: &mut TestAppContext, look: LookDto) -> Shown<'_> {
@@ -112,6 +126,18 @@ impl Shown<'_> {
     fn edit(&mut self, edit: impl FnOnce(&mut LookPage, &mut Context<LookPage>)) {
         self.page.update(self.cx, edit);
         self.cx.run_until_parked();
+    }
+
+    fn type_in(&mut self, letters: &str, name: &str) {
+        let (letters, name) = (letters.to_owned(), name.to_owned());
+        self.edit(|p, cx| {
+            p.letters.update(cx, |i, cx| i.set_text(letters, cx));
+            p.name.update(cx, |i, cx| i.set_text(name, cx));
+        });
+    }
+
+    fn too(&mut self) -> Option<String> {
+        self.page.read_with(self.cx, |p, cx| p.changed_too(cx))
     }
 
     fn note(&mut self) -> Option<Result<String, String>> {
@@ -215,10 +241,6 @@ fn an_emoji_is_picked_with_the_keys_and_they_come_back(cx: &mut TestAppContext) 
 
 #[gpui::test]
 fn each_has_their_part_of_the_page(cx: &mut TestAppContext) {
-    let only = |switch| {
-        let on = Switches::of(&[switch]);
-        Standing::said(Role::Member, yapp_domain::Level::Staff, on)
-    };
     let mut s = shown(cx, only(Switch::ChangeLook), LookDto::default());
     let tree = s.tree();
     assert!(tree.has("Group", "Colour") && !tree.has("TextInput", "Name"));
@@ -287,6 +309,145 @@ fn what_others_change_doesnt_undo_what_you_are_doing(cx: &mut TestAppContext) {
     s.edit(|p, cx| p.name.update(cx, |i, cx| i.set_text("My Owls", cx)));
     s.edit(|p, cx| p.follow("Their Owls", Standing::built_in(Role::Owner), cx));
     assert!(s.drawing().starts_with("How My Owls will look"));
+}
+
+/// Yours would undo theirs unseen, so it's said beside Save.
+#[gpui::test]
+fn it_says_what_others_changed_of_what_you_change(cx: &mut TestAppContext) {
+    let mut s = owners(cx, LookDto::default());
+    s.click("look-colour-rose");
+    assert_eq!(s.too(), None);
+    s.edit(|p, cx| p.told(page_of(with_emoji()), cx));
+    let mira = "Mira changed the colour too. Saving uses yours.";
+    assert_eq!(s.too().as_deref(), Some(mira));
+
+    s.type_in("", "My Owls");
+    s.edit(|p, cx| p.follow("Day Owls", Standing::built_in(Role::Owner), cx));
+    let both = "Mira changed the colour too. Someone changed the name too, to Day Owls. Saving \
+                uses yours.";
+    assert_eq!(s.too().as_deref(), Some(both));
+    s.edit(|p, cx| p.undo(cx));
+    assert_eq!(s.too(), None);
+    assert!(s.drawing().starts_with("How Day Owls will look"));
+}
+
+#[gpui::test]
+fn who_cant_change_the_look_sees_the_one_it_has(cx: &mut TestAppContext) {
+    let mut s = shown(cx, only(Switch::ManageWorkspace), with_emoji());
+    assert_eq!(
+        s.drawing(),
+        "How Night Owls will look: the emoji owl on teal"
+    );
+    let now_is = |s: &mut Shown<'_>, look: LookDto, may| {
+        s.edit(|p, cx| {
+            p.client.pretend_look(p.workspace, look);
+            p.follow("Night Owls", may, cx);
+        });
+        s.drawing()
+    };
+    let letters = LookDto {
+        colour: Some(ProfileColour::Teal),
+        ..with_letters("OK")
+    };
+    let drawn = now_is(&mut s, letters, only(Switch::ManageWorkspace));
+    assert_eq!(drawn, "How Night Owls will look: the letters OK on teal");
+}
+
+#[gpui::test]
+fn who_can_no_longer_change_the_look_sees_the_one_it_has(cx: &mut TestAppContext) {
+    let mut s = owners(cx, with_emoji());
+    s.click("look-colour-rose");
+    s.edit(|p, cx| p.follow("Night Owls", only(Switch::ManageWorkspace), cx));
+    assert_eq!(
+        s.drawing(),
+        "How Night Owls will look: the emoji owl on teal"
+    );
+    assert_eq!(s.bar(), None);
+}
+
+/// The page fills its boxes in after a save too: that doesn't take the reason away.
+#[gpui::test]
+fn why_a_save_failed_stays_until_something_is_typed(cx: &mut TestAppContext) {
+    let mut s = owners(cx, LookDto::default());
+    s.click("look-colour-rose");
+    s.edit(|p, cx| {
+        let sent = p.unsaved_now(cx);
+        let went = Went {
+            page: Some(page_of(with_letters("OK"))),
+            failed: Some("No connection.".into()),
+            ..Went::default()
+        };
+        p.went(went, &sent, cx);
+    });
+    assert_eq!(s.note(), Some(Err("No connection.".into())));
+    assert_eq!(s.bar().as_deref(), Some("the colour"));
+    s.type_in("OK", "Owls");
+    assert_eq!(s.note(), None);
+}
+
+#[gpui::test]
+fn a_name_that_cant_be_saved_keeps_the_look_from_being_saved(cx: &mut TestAppContext) {
+    let mut s = owners(cx, LookDto::default());
+    s.click("look-colour-rose");
+    s.type_in("", " ");
+    s.edit(|p, cx| p.save(cx));
+    assert!(!s.page.read_with(s.cx, |p, _| p.busy), "nothing was sent");
+    let said = s.note().expect("said").expect_err("refused");
+    assert!(said.contains("name is empty"), "{said}");
+}
+
+#[gpui::test]
+fn what_is_typed_during_a_save_stays(cx: &mut TestAppContext) {
+    let saved = |look: LookDto, name: &str| Went {
+        page: Some(page_of(look)),
+        look_done: true,
+        name: Some(name.to_owned()),
+        failed: None,
+    };
+    let mut s = owners(cx, LookDto::default());
+    s.type_in("GG", "Owls");
+    let sent = s.page.read_with(s.cx, |p, cx| p.unsaved_now(cx));
+    s.type_in("GO", "Owls Club");
+    s.edit(|p, cx| p.went(saved(with_letters("GG"), "Owls"), &sent, cx));
+    assert!(s.drawing().contains("Owls Club will look: the letters GO"));
+    assert_eq!(s.bar().as_deref(), Some("the icon, the name"));
+
+    let sent = s.page.read_with(s.cx, |p, cx| p.unsaved_now(cx));
+    s.edit(|p, cx| p.went(saved(with_letters("GO"), "Owls Club"), &sent, cx));
+    assert_eq!(s.bar(), None);
+    assert_eq!(s.note(), Some(Ok("Saved.".into())));
+}
+
+#[gpui::test]
+fn an_older_answer_that_comes_later_says_nothing(cx: &mut TestAppContext) {
+    let mut s = owners(cx, LookDto::default());
+    s.edit(|p, cx| {
+        let newer = LookPageDto {
+            version: 3,
+            ..page_of(with_emoji())
+        };
+        p.told(newer, cx);
+        p.told(page_of(with_letters("OK")), cx);
+    });
+    assert!(s.drawing().contains("the emoji owl"));
+}
+
+#[test]
+fn a_save_whose_answer_got_lost_was_done() {
+    let page = page_of(with_emoji());
+    let mira = page.changed_by.as_ref().expect("Mira").id;
+    let went = |asked: &LookDto, version, you| {
+        let why = "No connection.".to_owned();
+        Went::refused(why, Some(page.clone()), (version, Some(asked)), you)
+    };
+    let done = went(&with_emoji(), 1, mira);
+    assert!(done.look_done && done.failed.is_none());
+
+    let other = with_letters("OK");
+    let said = |went: Went| went.failed.expect("refused");
+    assert!(said(went(&other, 1, mira)).starts_with("You changed the look somewhere else"));
+    assert!(said(went(&other, 1, UserId::new())).starts_with("Mira changed the look"));
+    assert_eq!(said(went(&other, 2, mira)), "No connection.");
 }
 
 #[gpui::test]
