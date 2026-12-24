@@ -144,6 +144,7 @@ fn the_end_of_a_poll_is_plain_marked_or_cheered(cx: &mut TestAppContext) {
     let mira = person("Mira");
     let (mut o, ws) = in_a_channel(cx, |ch| MessageDto {
         poll: Some(poll([1, 3, 0])),
+        event: None,
         ..message(ch, 1, &mira, "Dinner?")
     });
     let option = |votes: &str| format!("Sushi, 3 votes, 75 percent{votes}");

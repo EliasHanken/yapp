@@ -46,9 +46,7 @@ impl Throttle {
 /// `user` is typing in `channel`: tell its other readers, unless they were just told.
 pub async fn started(state: &AppState, user: UserId, channel: ChannelId) -> Result<(), AppError> {
     let mut conn = state.pool.acquire().await?;
-    if !authz::can_post(&mut conn, user, channel).await? {
-        return Err(authz::refusal(&mut conn, user, channel).await);
-    }
+    authz::ensure_can_post(&mut conn, user, channel).await?;
     // A blocked one-to-one conversation takes no messages, so no typing either.
     if crate::blocks::blocks_direct(&mut conn, user, channel).await? {
         return Ok(());

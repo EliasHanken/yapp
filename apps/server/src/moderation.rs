@@ -72,6 +72,9 @@ pub(crate) fn action_name(action: AuditAction) -> &'static str {
         AuditAction::VoiceSettingsChanged => "voice_settings_changed",
         AuditAction::RoomSettingsChanged => "room_settings_changed",
         AuditAction::RoomEnded => "room_ended",
+        AuditAction::EventSettingsChanged => "event_settings_changed",
+        AuditAction::EventChanged => "event_changed",
+        AuditAction::EventCancelled => "event_cancelled",
         AuditAction::LinkCardsEnabled => "link_cards_enabled",
         AuditAction::LinkCardsDisabled => "link_cards_disabled",
         AuditAction::LinkCardsHidden => "link_cards_hidden",
@@ -82,6 +85,12 @@ pub(crate) fn action_name(action: AuditAction) -> &'static str {
         AuditAction::RoleDeleted => "role_deleted",
         AuditAction::RoleGiven => "role_given",
         AuditAction::RoleTaken => "role_taken",
+        AuditAction::SectionCreated => "section_created",
+        AuditAction::SectionRenamed => "section_renamed",
+        AuditAction::SectionDeleted => "section_deleted",
+        AuditAction::ChannelMoved => "channel_moved",
+        AuditAction::ChannelAccessChanged => "channel_access_changed",
+        AuditAction::ChannelClosed => "channel_closed",
         AuditAction::Unknown => "unknown",
     }
 }
@@ -492,12 +501,17 @@ pub async fn audit_log(
          AND ($8::timestamptz IS NULL OR l.created_at <= $8) \
          AND (l.action NOT IN ('channel_ban_added', 'channel_ban_lifted') \
            OR l.target_user_id IS DISTINCT FROM $9) \
-         AND (($10 AND l.action NOT IN ('voice_moved', 'voice_disconnected') \
+         AND (($10 AND (l.action NOT IN ('voice_moved', 'voice_disconnected', 'channel_moved', \
+               'channel_access_changed', 'channel_closed') \
+             OR (l.action = 'channel_closed' AND EXISTS (SELECT 1 FROM memberships m \
+               WHERE m.workspace_id = l.workspace_id AND m.user_id = $9 \
+                 AND m.created_at <= l.created_at))) \
              AND EXISTS (SELECT 1 FROM channels c WHERE c.id = l.channel_id AND ",
         crate::authz::kept_out_predicate!("$9"),
         ") IS NOT TRUE) \
            OR (l.channel_id IS NULL AND l.action NOT IN ('message_deleted', \
-             'webhook_created', 'webhook_regenerated', 'webhook_deleted')) \
+             'webhook_created', 'webhook_regenerated', 'webhook_deleted') AND ($11 \
+             OR l.action NOT IN ('section_created', 'section_renamed', 'section_deleted'))) \
            OR EXISTS (SELECT 1 FROM channels c WHERE c.id = l.channel_id AND ",
         crate::authz::readable_predicate!("$9"),
         ")) AND (l.to_channel_id IS NULL \
@@ -520,8 +534,14 @@ pub async fn audit_log(
     // text, so it stays hidden. Who was in
     // a voice room is for those who can read it, whatever they manage; a move, for those
     // who can read both. Nobody reads of a channel they're kept out of, nor, then or
-    // later, who kept them out or why.
+    // later, who kept them out or why. Nor of who sees a channel they can't, but for admins
+    // who were here when it closed: they knew it until then, and are told that it did, in the
+    // words of that moment.
     .bind(standing.level().is_at_least(Level::Admin))
+    // A section can be one the reader isn't shown, for the channels in it: its entries are
+    // for those who manage channels, who see all sections, and a channel's move into one,
+    // which they may not see happen, for those who can read it.
+    .bind(standing.who().may(Power::ManageChannels))
     .fetch_all(&mut *conn)
     .await?;
     let has_more = rows.len() as i64 > limit;

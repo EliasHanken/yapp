@@ -109,6 +109,7 @@ pub enum Symbol {
     Clock,
     Silent,
     Poll,
+    Event,
     Voice,
     PrivateVoice,
 }

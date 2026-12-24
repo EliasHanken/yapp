@@ -1,0 +1,30 @@
+{
+  "access": {
+    "limits": [
+      {
+        "roles": [
+          {
+            "id": "01900000-0000-7000-8000-000000000003",
+            "name": "Announcers"
+          }
+        ],
+        "what": "post"
+      },
+      {
+        "what": "commands",
+        "you_may": true
+      }
+    ],
+    "opened_by": [
+      {
+        "id": "01900000-0000-7000-8000-000000000002",
+        "name": "Raid team"
+      }
+    ]
+  },
+  "id": "01900000-0000-7000-8000-000000000003",
+  "kind": "private",
+  "latest_seq": 0,
+  "name": "raid-plans",
+  "workspace_id": "01900000-0000-7000-8000-000000000002"
+}

@@ -6,6 +6,7 @@
 use std::collections::BTreeSet;
 
 use sqlx::PgConnection;
+use time::OffsetDateTime;
 use uuid::Uuid;
 use yapp_domain::{ChannelId, MessageId, UserId, mentioned_names};
 
@@ -96,6 +97,23 @@ pub(crate) async fn needed_by(
     Ok(users(people))
 }
 
+/// Those whose Activity says the event of `message` was cancelled and who haven't finished
+/// that line. Any other line about it, such as an earlier move's, is no sign they'd come.
+pub(crate) async fn unfinished_cancelling(
+    tx: &mut PgConnection,
+    message: MessageId,
+) -> Result<Vec<UserId>, AppError> {
+    let people: Vec<Uuid> = sqlx::query_scalar(
+        "SELECT user_id FROM inbox_items \
+         WHERE message_id = $1 AND kind = $2 AND done_at IS NULL",
+    )
+    .bind(message.as_uuid())
+    .bind(EventNews::Cancelled.kind())
+    .fetch_all(tx)
+    .await?;
+    Ok(users(people))
+}
+
 fn users(ids: Vec<Uuid>) -> Vec<UserId> {
     ids.into_iter().map(UserId::from_uuid).collect()
 }
@@ -150,6 +168,56 @@ pub(crate) async fn after_delete(
         .execute(tx)
         .await?;
     Ok(needed)
+}
+
+/// What became of an event someone had answered ([`crate::channel_events`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum EventNews {
+    Moved,
+    Cancelled,
+    /// Gone with its message, which is empty by now.
+    Removed,
+}
+
+impl EventNews {
+    fn kind(self) -> &'static str {
+        match self {
+            EventNews::Moved => "event_moved",
+            EventNews::Cancelled => "event_cancelled",
+            EventNews::Removed => "event_removed",
+        }
+    }
+}
+
+/// `news` of the event `message` in `channel` shows, or showed, for those of `people` who
+/// can read the channel: it starts `at` that time now, or would have. The latest news of an
+/// event takes the place of what was said before, finished or not. Whose list changed.
+pub(crate) async fn event_news(
+    tx: &mut PgConnection,
+    channel: ChannelId,
+    message: MessageId,
+    people: &[UserId],
+    news: EventNews,
+    at: OffsetDateTime,
+) -> Result<Vec<UserId>, AppError> {
+    const SQL: &str = concat!(
+        "INSERT INTO inbox_items (user_id, message_id, kind, event_at) \
+         SELECT u.id, $2, $4, $5 FROM users u JOIN channels c ON c.id = $1 \
+         WHERE u.id = ANY($3) AND ",
+        readable_predicate!("u.id"),
+        " ON CONFLICT (user_id, message_id) DO UPDATE SET kind = excluded.kind, \
+              event_at = excluded.event_at, since = now(), done_at = NULL RETURNING user_id"
+    );
+    let people: Vec<Uuid> = people.iter().map(|p| p.as_uuid()).collect();
+    let told: Vec<Uuid> = sqlx::query_scalar(SQL)
+        .bind(channel.as_uuid())
+        .bind(message.as_uuid())
+        .bind(people)
+        .bind(news.kind())
+        .bind(at)
+        .fetch_all(tx)
+        .await?;
+    Ok(users(told))
 }
 
 /// `channel` is about to be deleted with all its messages: whom they need, or needed until

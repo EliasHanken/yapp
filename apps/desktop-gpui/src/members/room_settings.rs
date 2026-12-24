@@ -1,21 +1,18 @@
 //! "Voice rooms" in the members panel (docs/plans/2026-12-22-temporary-rooms.md): who may
 //! make a temporary voice room in this workspace, and how many may be open at once, for
-//! those who manage its settings. A choice is saved when it's pressed.
+//! those who manage its settings.
 
 use gpui::{
     Context, FontWeight, IntoElement, ParentElement as _, Render, StatefulInteractiveElement as _,
-    Styled as _, Task, Window, div, prelude::FluentBuilder as _, px,
+    Styled as _, Window, div,
 };
 use yapp_client_core::ClientHandle;
 use yapp_domain::{RoomMakers, WorkspaceId};
 use yapp_protocol::rooms::RoomSettingsDto;
 
-use super::section;
-use crate::errors;
-use crate::remote::Remote;
+use super::saved_on_press::SavedOnPress;
 use crate::segmented::{segment, segmented};
 use crate::theme::Theme;
-use crate::ui::problem::problem;
 
 /// Who may make one, with the label.
 const WHO: [(RoomMakers, &str); 3] = [
@@ -42,12 +39,7 @@ pub(super) struct RoomSettings {
     rt: tokio::runtime::Handle,
     client: ClientHandle,
     workspace: WorkspaceId,
-    /// What the server holds.
-    kept: Remote<RoomSettingsDto>,
-    /// The choice being saved, shown meanwhile.
-    saving: Option<RoomSettingsDto>,
-    error: Option<String>,
-    _task: Option<Task<()>>,
+    settings: SavedOnPress<RoomSettingsDto>,
 }
 
 impl RoomSettings {
@@ -58,57 +50,28 @@ impl RoomSettings {
         workspace: WorkspaceId,
         cx: &mut Context<Self>,
     ) -> Self {
-        let (ask, handle) = (client.clone(), rt.clone());
-        let job = handle.spawn(async move { ask.room_settings(workspace).await });
-        let task = cx.spawn(async move |this, cx| {
-            let result = job.await;
-            let _ = this.update(cx, |this, cx| {
-                this.kept = Remote::from_result(result);
-                cx.notify();
-            });
-        });
+        let from = client.clone();
+        let ask = async move { from.room_settings(workspace).await };
+        let settings = SavedOnPress::read(&rt, ask, |this: &mut Self| &mut this.settings, cx);
         RoomSettings {
             theme,
             rt,
             client,
             workspace,
-            kept: Remote::Loading,
-            saving: None,
-            error: None,
-            _task: Some(task),
+            settings,
         }
     }
 
-    /// Save what `change` makes of the settings, unless that's what they are.
+    /// Save what `change` makes of the settings.
     fn save(&mut self, change: impl FnOnce(&mut RoomSettingsDto), cx: &mut Context<Self>) {
-        let Remote::Loaded(kept) = &self.kept else {
+        let Some(mut new) = self.settings.kept() else {
             return;
         };
-        let mut new = *kept;
         change(&mut new);
-        // One at a time: the next is made from what the server then holds.
-        if self.saving.is_some() || new == *kept {
-            return;
-        }
-        self.saving = Some(new);
-        self.error = None;
         let (client, ws) = (self.client.clone(), self.workspace);
-        let job = self
-            .rt
-            .spawn(async move { client.set_room_settings(ws, new).await });
-        self._task = Some(cx.spawn(async move |this, cx| {
-            let result = job.await;
-            let _ = this.update(cx, |this, cx| {
-                this.saving = None;
-                match result {
-                    Ok(Ok(kept)) => this.kept = Remote::Loaded(kept),
-                    Ok(Err(e)) => this.error = Some(errors::user_message(&e, "the server")),
-                    Err(e) => this.error = Some(e.to_string()),
-                }
-                cx.notify();
-            });
-        }));
-        cx.notify();
+        let ask = async move { client.set_room_settings(ws, new).await };
+        self.settings
+            .save(new, &self.rt, ask, |this| &mut this.settings, cx);
     }
 
     fn render_choices(&self, now: &RoomSettingsDto, cx: &mut Context<Self>) -> gpui::Div {
@@ -143,29 +106,13 @@ impl RoomSettings {
 
 impl Render for RoomSettings {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let t = self.theme;
-        let c = t.colors;
-        let body = match &self.kept {
-            Remote::Loading => div().text_color(c.muted).child("Loading…"),
-            Remote::Failed(e) => div().child(problem(e.clone(), &t)),
-            Remote::Loaded(kept) => {
-                let now = self.saving.unwrap_or(*kept);
-                self.render_choices(&now, cx)
-            }
-        };
-        section("Voice rooms".into(), &t)
-            .child(body)
-            .child(
-                div()
-                    .text_size(px(t.size.caption))
-                    .text_color(c.muted)
-                    .child(
-                        "A room someone starts for now, one each. It ends 3 minutes after \
-                         everyone has left, with its messages. Those open stay open when you \
-                         change this.",
-                    ),
-            )
-            .when_some(self.error.clone(), |d, e| d.child(problem(e, &t)))
+        self.settings.render(
+            "Voice rooms",
+            "A room someone starts for now, one each. It ends 3 minutes after everyone has \
+             left, with its messages. Those open stay open when you change this.",
+            &self.theme,
+            |now| self.render_choices(&now, cx),
+        )
     }
 }
 

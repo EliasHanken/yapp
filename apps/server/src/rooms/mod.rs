@@ -193,6 +193,7 @@ async fn open_already(
         room: Some(RoomDto {
             made_by: Some(maker),
         }),
+        access: Default::default(),
     }))
 }
 

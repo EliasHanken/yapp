@@ -89,6 +89,8 @@ struct Live {
     sampler: stats::Sampler,
     /// Reports your round trip to the server; goes with it.
     reporter: delay::Reporter,
+    /// The others speaking in it, as the engine last said: it says so only as that changes.
+    heard: Vec<HeardSpeaker>,
     /// Who shows as speaking in it.
     speaking: Speaking,
     /// Your share in it.
@@ -115,6 +117,8 @@ enum LiveShare {
         done: BoxFuture<'static, Result<ShareStarted, CallError>>,
         /// Whoever asked, waiting for the outcome.
         reply: oneshot::Sender<Result<(), ShareError>>,
+        /// Whether it shows this app, if that changed before `done` was heard.
+        shows_this_app: Option<bool>,
     },
     On(ShareTarget),
 }
@@ -264,6 +268,7 @@ impl Driver {
                         live.look_rev = Some(look_rev);
                     }
                     hush(sh, live);
+                    show_others(sh, live);
                     if live.switching.is_none() {
                         start_switch(live, devices::selection(sh));
                     }
@@ -431,10 +436,9 @@ impl Driver {
                     match event {
                         Some(CallEvent::Speakers(heard)) => {
                             if let Some(live) = self.live.as_mut() {
-                                let others = others(&self.sh, &heard);
-                                self.recent.heard(others.iter().map(|s| s.user));
-                                live.speaking.others(others, Instant::now());
-                                set_speakers(&self.sh, live.speaking.shown());
+                                live.heard = heard;
+                                let others = show_others(&self.sh, live);
+                                self.recent.heard(others);
                             }
                         }
                         Some(CallEvent::YouSpeaking(level)) => {
@@ -485,6 +489,7 @@ impl Driver {
                             tracing::info!(?end, "the share ended by itself");
                             self.stop_share(end.into());
                         }
+                        Some(CallEvent::ShareShowsThisApp(shows)) => self.share_shows_us(shows),
                         Some(CallEvent::CameraEffect(fallback)) => {
                             // From the camera up or coming up; a late word from one
                             // turned off is no news.
@@ -575,21 +580,44 @@ impl Driver {
             target,
             done: Box::pin(done),
             reply,
+            shows_this_app: None,
         };
         set_share(&self.sh, ScreenShare::Starting(target));
+    }
+
+    /// What your share captures includes this app's windows now, or no longer does.
+    fn share_shows_us(&mut self, shows: bool) {
+        match self.live.as_mut().map(|live| &mut live.share) {
+            Some(LiveShare::Starting { shows_this_app, .. }) => *shows_this_app = Some(shows),
+            Some(LiveShare::On(target)) => {
+                let started = ShareStarted {
+                    shows_this_app: shows,
+                    ..self.sh.calls.share_started()
+                };
+                if self.sh.calls.set_share(ScreenShare::On(*target), started) {
+                    let _ = self.sh.events.send(ClientEvent::ShareChanged);
+                }
+            }
+            Some(LiveShare::Off) | None => {}
+        }
     }
 
     fn share_started(&mut self, result: Result<ShareStarted, CallError>) {
         let Some(live) = self.live.as_mut() else {
             return;
         };
-        let LiveShare::Starting { target, reply, .. } =
-            std::mem::replace(&mut live.share, LiveShare::Off)
+        let LiveShare::Starting {
+            target,
+            reply,
+            shows_this_app,
+            ..
+        } = std::mem::replace(&mut live.share, LiveShare::Off)
         else {
             return;
         };
         match result {
-            Ok(started) => {
+            Ok(mut started) => {
+                started.shows_this_app = shows_this_app.unwrap_or(started.shows_this_app);
                 live.share = LiveShare::On(target);
                 if self.sh.calls.set_share(ScreenShare::On(target), started) {
                     let _ = self.sh.events.send(ClientEvent::ShareChanged);
@@ -822,14 +850,14 @@ async fn connect(sh: &Shared, engine: &dyn CallEngine, room: ChannelId) -> Resul
     // A fresh list, so that a pick unplugged since isn't asked for.
     devices::refresh(sh, engine).await;
     let devices = devices::selection(sh);
-    let controls = controls(sh);
+    let (controls, volumes) = (controls(sh), person_volume::all(sh));
     let (events, receiver) = CallEvents::channel();
     let pass = MediaPass {
         url: pass.url,
         token: pass.token,
         microphone: pass.sources.contains(&MediaSource::Microphone),
     };
-    let connecting = engine.connect(pass, controls, devices.clone(), events);
+    let connecting = engine.connect(pass, controls, volumes.clone(), devices.clone(), events);
     match tokio::time::timeout(CONNECT_TIMEOUT, connecting).await {
         Ok(Ok(super::Connected {
             call,
@@ -843,11 +871,12 @@ async fn connect(sh: &Shared, engine: &dyn CallEngine, room: ChannelId) -> Resul
                 call,
                 events: receiver,
                 controls,
-                volumes: PersonVolumes::default(),
+                volumes,
                 asked: devices,
                 switching: None,
                 sampler: stats::Sampler::new(),
                 reporter: delay::Reporter::new(),
+                heard: Vec::new(),
                 speaking: Speaking::default(),
                 share: LiveShare::Off,
                 watching: HashMap::new(),
@@ -1064,6 +1093,16 @@ fn others(sh: &Shared, heard: &[HeardSpeaker]) -> Vec<Speaker> {
             })
         })
         .collect()
+}
+
+/// Shows who of the others speaks, as last heard: also who you've come to hear again. Gives
+/// them back.
+fn show_others(sh: &Shared, live: &mut Live) -> Vec<UserId> {
+    let others = others(sh, &live.heard);
+    let users = others.iter().map(|s| s.user).collect();
+    live.speaking.others(others, Instant::now());
+    set_speakers(sh, live.speaking.shown());
+    users
 }
 
 /// Whether `user` muted themselves (deafened is muted too), as their voice state says.
