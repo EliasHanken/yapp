@@ -41,16 +41,27 @@ CREATE INDEX workspace_looks_banner ON workspace_looks (banner_picture);
 ALTER TABLE workspaces
     -- Goes up with every change, so that nobody saves over one they haven't seen.
     ADD COLUMN look_version integer NOT NULL DEFAULT 0,
-    -- The server's admins took its look away, and nobody there can change it.
-    ADD COLUMN look_locked boolean NOT NULL DEFAULT false;
+    -- The server's admins took its look away, or gave it another name, and nobody there can
+    -- change that.
+    ADD COLUMN look_locked boolean NOT NULL DEFAULT false,
+    ADD COLUMN name_locked boolean NOT NULL DEFAULT false,
+    -- `yapp-server admin looks` changed one of them, and the running server hasn't told its
+    -- members' apps yet.
+    ADD COLUMN look_untold boolean NOT NULL DEFAULT false;
+CREATE INDEX workspaces_look_untold ON workspaces (id) WHERE look_untold;
 
--- A report about a workspace's look, and which version of it was reported.
+-- A report about a workspace's look and name, and both as they were then. The pictures of a
+-- reported look stay while the report is open.
 ALTER TABLE reports
     ADD COLUMN look_of uuid REFERENCES workspaces (id) ON DELETE CASCADE,
-    ADD COLUMN look_version integer;
+    ADD COLUMN look_name text,
+    ADD COLUMN look jsonb;
 CREATE INDEX reports_look_of ON reports (look_of) WHERE look_of IS NOT NULL;
 
--- The list from 0081_channel_sections.sql, plus four.
+-- How often someone changed a look or a name is counted in the log.
+CREATE INDEX audit_log_by_action ON audit_log (workspace_id, action, id DESC);
+
+-- The list from 0081_channel_sections.sql, plus five.
 ALTER TABLE audit_log DROP CONSTRAINT audit_log_action_check;
 ALTER TABLE audit_log ADD CONSTRAINT audit_log_action_check CHECK (action IN (
     'member_removed', 'member_banned', 'member_unbanned', 'role_changed', 'message_deleted',
@@ -72,4 +83,4 @@ ALTER TABLE audit_log ADD CONSTRAINT audit_log_action_check CHECK (action IN (
     'event_settings_changed', 'event_changed', 'event_cancelled',
     'channel_access_changed', 'channel_closed',
     'section_created', 'section_renamed', 'section_deleted', 'channel_moved',
-    'look_changed', 'look_removed', 'look_allowed', 'workspace_renamed'));
+    'look_changed', 'look_removed', 'look_allowed', 'workspace_renamed', 'name_removed'));

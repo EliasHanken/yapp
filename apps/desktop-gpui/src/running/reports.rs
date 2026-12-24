@@ -364,6 +364,7 @@ pub(super) mod tests {
             note: note.into(),
             at: OffsetDateTime::UNIX_EPOCH,
             friend_request_sent_at: None,
+            seen: None,
         }
     }
 
