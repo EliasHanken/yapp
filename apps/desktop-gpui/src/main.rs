@@ -194,6 +194,7 @@ mod sounds;
 mod stage;
 mod status;
 mod status_sentence;
+mod staying;
 mod sticker_shelves;
 mod sticker_suggestions;
 mod suggestions;
@@ -333,6 +334,7 @@ fn main() {
             lifecycle::no_window(&e);
         }
         screen_lock::watch(cx);
+        staying::start(cx);
         if let bridge::Source::Live { servers } = &source {
             terminal_door::open(servers.data_dir().to_owned(), cx);
         }

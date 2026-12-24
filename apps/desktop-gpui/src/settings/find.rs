@@ -27,6 +27,8 @@ pub(crate) const SENSITIVITY: &str = "Input sensitivity";
 pub(super) const LEAVE_WHEN_ALONE: &str = "Leave when I'm alone";
 /// On Sharing, where there is quick capture.
 pub(super) const QUICK_CAPTURE: &str = "Send part of your screen";
+/// Whether YAPP stays by the clock, where it can.
+pub(crate) const STAYS: &str = "Keep running when I close the window";
 /// On Sounds, where the server has one.
 pub(super) const SOUNDBOARD: &str = "Soundboard";
 
@@ -149,6 +151,10 @@ pub(crate) fn settings_on(tab: SettingsTab) -> &'static [Setting] {
                 "preview hide content private",
             ),
             ("Calls", "ring ringing incoming notifications alerts"),
+            (
+                STAYS,
+                "background tray taskbar icon clock minimize quit exit",
+            ),
         ],
         SettingsTab::Privacy => &[
             (
@@ -200,7 +206,11 @@ pub(crate) fn available(client: &ClientHandle, tab: SettingsTab, name: &str) -> 
 
 /// Whether the search offers it: it's there ([`available`]), in the app as it runs now too.
 pub(crate) fn offered(client: &ClientHandle, tab: SettingsTab, name: &str, cx: &App) -> bool {
-    let running = name != QUICK_CAPTURE || crate::quick_capture::available(cx);
+    let running = match name {
+        QUICK_CAPTURE => crate::quick_capture::available(cx),
+        STAYS => crate::staying::offered(cx),
+        _ => true,
+    };
     running && available(client, tab, name)
 }
 

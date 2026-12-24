@@ -218,13 +218,14 @@ impl ClientHandle {
     /// of the last one. At most
     /// 20 MB and 8192 pixels a side. On an error your choice stays as it was.
     pub async fn import_camera_background(&self, path: &Path) -> Result<(), BackgroundError> {
-        let (from, to) = (
-            path.to_owned(),
-            backgrounds::yours_path(&self.shared.cache_path),
-        );
-        tokio::task::spawn_blocking(move || backgrounds::import(&from, &to))
+        let from = path.to_owned();
+        let picture = tokio::task::spawn_blocking(move || backgrounds::import(&from))
             .await
             .map_err(|e| BackgroundError::Unreadable(format!("importing stopped: {e}")))??;
+        let to = backgrounds::yours_path(&self.shared.cache_path);
+        let keep = move || Ok(backgrounds::keep(&to, &picture)?);
+        (self.shared.kept_files.unless_ended(keep).await)
+            .map_err(|e| BackgroundError::NotKept(e.to_string()))?;
         self.set_camera_effect(CameraEffect::YourImage);
         Ok(())
     }
