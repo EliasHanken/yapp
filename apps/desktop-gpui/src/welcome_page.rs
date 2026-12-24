@@ -629,10 +629,11 @@ impl Shell {
         if self.has_modal() || !self.client.server_has_welcome() {
             return;
         }
-        let Some((ws, _)) = self.open_workspace() else {
+        // Not over a conversation or a page of your own.
+        let Some(ws) = self.channel.and_then(|ch| self.workspace_of(ch)) else {
             return;
         };
-        if !(self.client.welcome_waits(ws) || self.rules_wait_here()) {
+        if !(self.client.welcome_waits(ws) || self.client.rules_pending(ws)) {
             return;
         }
         if !self.welcome_shown.0.insert(ws) {

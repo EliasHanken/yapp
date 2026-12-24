@@ -509,7 +509,7 @@ impl InviteOffer {
         let config = self.servers.config(origin);
         let code = self.offer.invite.code.clone();
         // Sharp on any screen: there's one, and it's small.
-        let side = avatar::side_px(ICON, 2.0);
+        let side = avatar::rendition::side_px(ICON, 2.0);
         let job = self.rt.spawn(async move {
             let file = ClientHandle::invite_picture(config, &code).await;
             avatar::still(file.map_err(|e| e.to_string())?, side).await

@@ -380,8 +380,7 @@ mod tests {
         let client = o.shell(|s, _, _| s.client.clone());
         let rt = o.rt.handle().clone();
         let theme = Theme::load(true);
-        let editor =
-            (o.cx).new_window_entity(|_, cx| WelcomeEditor::new(rt, client, theme, ws, cx));
+        let editor = o.cx.new(|cx| WelcomeEditor::new(rt, client, theme, ws, cx));
         let page = WelcomeDto {
             suggested: vec![SuggestedChannelDto {
                 channel_id: general,
