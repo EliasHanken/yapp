@@ -321,6 +321,38 @@ fn a_damaged_picture_says_so_and_can_only_be_saved(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn a_picture_found_damaged_as_its_drawn_says_so_in_its_place(cx: &mut TestAppContext) {
+    use crate::attachments::LocalFile;
+    let folder = tempfile::tempdir().unwrap();
+    let file = folder.path().join("cat.png");
+    let whole = yapp_picture_notes::samples::plain(yapp_picture_notes::Kind::Png);
+    std::fs::write(&file, &whole[..whole.len() / 2]).unwrap();
+    let mut o = with_a_picture(cx, LocalFile::Loading);
+    // Drawing the message asked for it already, in vain: once that's over, it's here.
+    o.run_jobs();
+    o.shell(|s, _, cx| {
+        for kept in s.local_files.values_mut() {
+            *kept = LocalFile::Ready(file.clone());
+        }
+        cx.notify();
+    });
+    let says_so = |o: &mut Opened| {
+        o.run_jobs();
+        let tree = a11y_tree::tree(o.cx);
+        let said = tree.with_role("Status").into_iter();
+        said.filter(|s| s.label.as_deref() == Some("This picture is damaged."))
+            .count()
+    };
+    assert!((0..20).any(|_| says_so(&mut o) == 1));
+    o.tab_to("Open cat.png");
+    o.press("enter");
+    assert!(o.shell(|s, _, _| s.image_viewer.is_some()));
+    // There and in the message under it.
+    assert!((0..20).any(|_| says_so(&mut o) == 2));
+    assert!(a11y_tree::tree(o.cx).has("Button", "Download…"));
+}
+
+#[gpui::test]
 fn every_button_while_editing_a_message_has_a_name(cx: &mut TestAppContext) {
     use crate::attachments::LocalFile;
     let mut o = with_a_picture(cx, LocalFile::Ready("/nowhere/cat.png".into()));

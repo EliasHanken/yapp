@@ -224,6 +224,23 @@ pub fn looks_like_image(name: &str) -> bool {
 /// brings the same one, so it's only offered as a file.
 pub(crate) const DAMAGED: &str = "This picture is damaged.";
 
+/// What stands in the place of a picture that turns out to be damaged only as it's drawn.
+pub(crate) fn damaged_in_place(t: &Theme) -> AnyElement {
+    div()
+        .id("damaged")
+        .role(Role::Status)
+        .aria_label(DAMAGED)
+        .size_full()
+        .flex()
+        .items_center()
+        .justify_center()
+        .text_center()
+        .text_size(px(t.size.caption))
+        .text_color(t.colors.muted)
+        .child(DAMAGED)
+        .into_any_element()
+}
+
 /// A file's local copy, as far as the UI knows.
 pub enum LocalFile {
     Loading,
@@ -645,7 +662,11 @@ impl Shell {
                         let source = gif_play::Source::File(path);
                         self.render_picture(gif_play::Which::File(id), source, &file.name, cx)
                     }
-                    false => (img(path).size_full().into_any_element(), None),
+                    false => {
+                        let picture = img(path).size_full();
+                        let picture = picture.with_fallback(move || damaged_in_place(&t));
+                        (picture.into_any_element(), None)
+                    }
                 };
                 let frame = frame
                     .role(Role::Button)
@@ -687,7 +708,8 @@ impl Shell {
 
     /// A sticker, moving if it does, but not in Focus.
     fn render_sticker(&self, file: &AttachmentDto, path: PathBuf) -> AnyElement {
-        let sticker = img(path).size_full();
+        let t = self.theme;
+        let sticker = (img(path).size_full()).with_fallback(move || damaged_in_place(&t));
         match self.tone_here() {
             Tone::Focus => sticker.into_any_element(),
             // An id lets it move (GPUI keeps its frame there).

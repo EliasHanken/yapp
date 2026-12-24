@@ -23,7 +23,7 @@ use yapp_client_core::cache::{MessageView, Timeline};
 use yapp_client_core::{ClientError, Toward};
 use yapp_protocol::http::AttachmentDto;
 
-use crate::attachments::{DAMAGED, LocalFile};
+use crate::attachments::{DAMAGED, LocalFile, damaged_in_place};
 use crate::errors;
 use crate::form::{step_focus_within, trap_focus};
 use crate::gallery::{Gallery, SIDE_ROOM, TOP_ROOM};
@@ -491,7 +491,7 @@ impl Shell {
                     .size_full()
                     .object_fit(ObjectFit::Contain)
                     .with_loading(|| div().child("Loading…").into_any_element())
-                    .with_fallback(|| div().child("Couldn't show this image").into_any_element()),
+                    .with_fallback(move || damaged_in_place(&t)),
             ),
             (None, true) => picture_box
                 .flex_col()
