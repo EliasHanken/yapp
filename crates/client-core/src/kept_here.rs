@@ -5,15 +5,17 @@ use std::borrow::Cow;
 use std::io::ErrorKind::NotFound;
 use std::path::{Path, PathBuf};
 
+use crate::call::backgrounds::YOURS;
 use crate::client::{ClientConfig, ClientHandle, remove_if_exists, session_storage};
-use crate::error::Result;
+use crate::error::{ClientError, Result};
 use crate::open_here;
 use crate::paths::instance_dir;
 
 impl ClientHandle {
     /// Delete the saved session for `config`'s server, and every account's cache and files
     /// there: messages, drafts, and what wasn't sent yet. [`ClientError::OpenThere`] while
-    /// a client is open on it, here or in another program.
+    /// a client is open on it, here or in another program. Where that can't be told,
+    /// because there can be no lock, only a server that keeps no messages here goes.
     ///
     /// The server isn't told, for now: a session that still works ends there when it runs
     /// out, or from another device. Its folder stays, with whatever else is in it: a
@@ -22,9 +24,12 @@ impl ClientHandle {
     /// [`ClientError::OpenThere`]: crate::ClientError::OpenThere
     pub fn delete_kept(config: &ClientConfig) -> Result<()> {
         let folder = folder(config);
-        let _alone = match folder.try_exists()? {
-            true => Some(open_here::alone(&folder)?),
-            false => None,
+        let lock = (folder.try_exists()?).then(|| open_here::alone(&folder));
+        let _alone = match lock {
+            Some(Err(ClientError::OpenThere)) => return Err(ClientError::OpenThere),
+            // An open client has a cache here, so where none is, none is open.
+            Some(Err(_)) if !Self::keeps_messages(config)? => None,
+            lock => lock.transpose()?,
         };
         session_storage(config).delete()?;
         for path in kept(config)? {
@@ -57,7 +62,7 @@ fn name(path: &Path) -> Cow<'_, str> {
 }
 
 /// What accounts left in the server's folder, as `paths.rs` names it: each one's cache with
-/// SQLite's own files beside it, its attachments, and the session.
+/// SQLite's own files beside it, its attachments, its camera background, and the session.
 fn kept(config: &ClientConfig) -> Result<Vec<PathBuf>> {
     let found = match std::fs::read_dir(folder(config)) {
         Ok(found) => found,
@@ -68,7 +73,10 @@ fn kept(config: &ClientConfig) -> Result<Vec<PathBuf>> {
     for file in found {
         let path = file?.path();
         let name = name(&path);
-        if name.ends_with("-attachments") || name.contains(".sqlite3") || name.starts_with(SESSION)
+        let ends = ["-attachments", YOURS];
+        if ends.iter().any(|end| name.ends_with(end))
+            || name.contains(".sqlite3")
+            || name.starts_with(SESSION)
         {
             kept.push(path);
         }
@@ -81,6 +89,7 @@ mod tests {
     use yapp_domain::UserId;
 
     use super::*;
+    use crate::call::backgrounds::yours_path;
     use crate::paths::{attachments_dir, cache_path};
 
     #[test]
@@ -106,6 +115,7 @@ mod tests {
             }
             let wal = cache.with_extension("sqlite3-wal");
             std::fs::write(wal, "w").unwrap();
+            std::fs::write(yours_path(&cache), "b").unwrap();
         }
         let left = |config: &ClientConfig| {
             let folder = instance_dir(dir.path(), &config.server_origin);
@@ -122,12 +132,30 @@ mod tests {
         for client in clients {
             let refused = ClientHandle::delete_kept(&a);
             assert!(matches!(refused, Err(crate::ClientError::OpenThere)));
-            assert_eq!(left(&a).len(), 6, "all of it, and the clients' lock");
+            assert_eq!(left(&a).len(), 7, "all of it, and the clients' lock");
             drop(client);
         }
         ClientHandle::delete_kept(&a).unwrap();
         assert_eq!(left(&a), ["client.lock", "instance.lock"]);
-        assert_eq!(left(&b).len(), 6, "another server's are its own");
+        assert_eq!(left(&b).len(), 7, "another server's are its own");
         assert!(!ClientHandle::keeps_messages(&a).unwrap());
+    }
+
+    #[test]
+    fn where_there_can_be_no_lock_only_a_server_with_nothing_kept_goes() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = ClientConfig::new("https://a.example".parse().unwrap(), dir.path().into());
+        let folder = folder(&config);
+        // Something else has the lock's name.
+        std::fs::create_dir_all(folder.join("client.lock")).unwrap();
+        let session = folder.join("session.token");
+        std::fs::write(&session, "ended").unwrap();
+        ClientHandle::delete_kept(&config).expect("no messages are kept");
+        assert!(!session.exists());
+
+        let cache = cache_path(dir.path(), &config.server_origin, UserId::new());
+        std::fs::write(&cache, "c").unwrap();
+        ClientHandle::delete_kept(&config).unwrap_err();
+        assert!(cache.exists());
     }
 }

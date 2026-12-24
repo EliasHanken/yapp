@@ -17,7 +17,7 @@ use gpui::{
 use jiff::tz::TimeZone;
 use tokio::sync::broadcast::error::RecvError;
 use yapp_client_core::cache::{ChannelSummary, DirectView, Timeline, TimelineView, WorkspaceView};
-use yapp_client_core::{ClientEvent, ClientHandle, ConnectionState, Revealed, format};
+use yapp_client_core::{ClientEvent, ClientHandle, ConnectionState, LeftHere, Revealed, format};
 use yapp_domain::{
     AttachmentId, ChannelId, ChannelKind, ChannelMedium, MessageId, Seq, UserId, WorkspaceId,
 };
@@ -885,7 +885,8 @@ impl Shell {
 
     /// Delete this device's session and data, then hand back to the sign-in screen. Also
     /// used when the server ends the session (signed out elsewhere, password changed):
-    /// a device that was signed out remotely keeps nothing.
+    /// a device that was signed out remotely keeps nothing, but for another copy of the
+    /// app that still uses it.
     pub(crate) fn end_session(&mut self, notice: Option<String>, cx: &mut Context<Self>) {
         if self.signing_out || self.fixture {
             return;
@@ -902,9 +903,15 @@ impl Shell {
             .take_if(|modal| matches!(modal.kind, ModalKind::Settings | ModalKind::Camera));
         let job = self.rt.spawn(client.logout());
         cx.spawn(async move |this, cx| {
-            if let Ok(Err(e)) = job.await {
-                eprintln!("yapp-gpui: deleting local data on sign-out failed: {e}");
-            }
+            let left = match job.await {
+                Ok(Ok(left)) => left,
+                Ok(Err(e)) => {
+                    eprintln!("yapp-gpui: deleting local data on sign-out failed: {e}");
+                    LeftHere::Nothing
+                }
+                Err(_) => LeftHere::Nothing,
+            };
+            let notice = crate::leaving::notice(notice, left);
             let _ = this.update(cx, |_, cx| cx.emit(SignedOut { username, notice }));
         })
         .detach();

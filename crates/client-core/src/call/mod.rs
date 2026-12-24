@@ -25,7 +25,7 @@
 //! The app can make the call quiet on this device for a while ([`quiet`]).
 
 mod announce;
-mod backgrounds;
+pub(crate) mod backgrounds;
 mod camera;
 mod camera_ask;
 mod camera_hold;

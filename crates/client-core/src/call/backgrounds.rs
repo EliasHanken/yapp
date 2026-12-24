@@ -35,13 +35,16 @@ pub enum BackgroundError {
     NotKept(String),
 }
 
+/// How the name of the file with your background ends, after the account's id.
+pub(crate) const YOURS: &str = "-camera-background.png";
+
 /// Where your background is kept: beside the account's cache, as its attachments are.
 pub(crate) fn yours_path(cache_path: &Path) -> PathBuf {
     let stem = cache_path
         .file_stem()
         .map(|s| s.to_string_lossy().into_owned())
         .unwrap_or_default();
-    cache_path.with_file_name(format!("{stem}-camera-background.png"))
+    cache_path.with_file_name(format!("{stem}{YOURS}"))
 }
 
 /// Reads the picture at `from`, prepares it and keeps it at `to`.

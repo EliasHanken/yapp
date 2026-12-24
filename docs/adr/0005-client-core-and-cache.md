@@ -23,7 +23,8 @@ commands, and know nothing about the wire protocol or storage.
   queries.
 - **One cache file per (instance origin, user):**
   `<platform data dir>/yapp/instances/<hex(sha256(origin))[0..16]>/<user_id>.sqlite3`,
-  created with user-only permissions on Unix. Logout deletes it. This prevents account
+  created with user-only permissions on Unix. Logout deletes it, unless another client on
+  this computer uses it (threat model T9). This prevents account
   mixing and keeps multi-instance support simple.
 - **Schema migrations** use `PRAGMA user_version` plus forward-only embedded SQL. An
   incompatible cache is deleted and rebuilt from the server. The cache is a cache, not a

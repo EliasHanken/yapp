@@ -6,12 +6,27 @@
 use std::time::Duration;
 
 use gpui::Context;
+use yapp_client_core::LeftHere;
 
 use crate::shell::Shell;
 
 /// What the sign-in screen says when the server ended the session by itself.
 pub(crate) const SIGNED_OUT_ELSEWHERE: &str =
     "You were signed out: your session ended or was signed out from another device.";
+
+/// What the sign-in screen says when signing out left something.
+const STILL_HERE: &str =
+    "Your messages and drafts are still on this computer: another copy of YAPP uses them.";
+
+/// What the sign-in screen says: `why` you were signed out, if you didn't ask to be, and
+/// what's `left`.
+pub(crate) fn notice(why: Option<String>, left: LeftHere) -> Option<String> {
+    let stays = (left == LeftHere::ForAnotherClient).then(|| STILL_HERE.to_owned());
+    match (why, stays) {
+        (Some(why), Some(stays)) => Some(format!("{why} {stays}")),
+        (why, stays) => why.or(stays),
+    }
+}
 
 /// What the chat says after signing in cancelled a deletion.
 pub(crate) const WELCOME_BACK: &str = "Welcome back: your account won't be deleted.";
@@ -81,6 +96,17 @@ impl Shell {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn signing_out_says_what_stays_and_why_if_you_didnt_ask() {
+        let why = || Some(SIGNED_OUT_ELSEWHERE.to_owned());
+        assert_eq!(notice(None, LeftHere::Nothing), None);
+        assert_eq!(notice(why(), LeftHere::Nothing), why());
+        let stays = notice(None, LeftHere::ForAnotherClient);
+        assert_eq!(stays.as_deref(), Some(STILL_HERE));
+        let both = notice(why(), LeftHere::ForAnotherClient).unwrap_or_default();
+        assert_eq!(both, format!("{SIGNED_OUT_ELSEWHERE} {STILL_HERE}"));
+    }
 
     #[test]
     fn a_session_ended_while_asking_waits_for_the_answer() {

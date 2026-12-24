@@ -22,7 +22,9 @@ use url::Url;
 use yapp_app_manifest::ManifestId;
 use yapp_client_core::cache::{DeliveryState, MessageView};
 use yapp_client_core::server_address::read_with_path;
-use yapp_client_core::{ClientConfig, ClientError, ClientEvent, ClientHandle, ConnectionState};
+use yapp_client_core::{
+    ClientConfig, ClientError, ClientEvent, ClientHandle, ConnectionState, LeftHere,
+};
 use yapp_domain::ChannelId;
 
 #[derive(Parser)]
@@ -478,10 +480,13 @@ async fn run(cli: Cli) -> Result<ExitCode> {
         Cmd::App(cmd) => return run_app(&cli, cmd, wait).await,
         Cmd::Mcp => return mcp::run(&cli.server).await,
         Cmd::Logout => match ClientHandle::restore(config(&cli)?).await? {
-            Some(c) => {
-                c.logout().await?;
-                println!("logged out; local data deleted");
-            }
+            Some(c) => println!(
+                "logged out; {}",
+                match c.logout().await? {
+                    LeftHere::Nothing => "local data deleted",
+                    LeftHere::ForAnotherClient => "local data stays: another copy of YAPP uses it",
+                }
+            ),
             None => println!("not logged in"),
         },
     }
