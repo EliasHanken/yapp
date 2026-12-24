@@ -306,7 +306,11 @@ impl LiveKitCall {
             watchers,
             share_sounds,
             voices,
-            sounds: CallSounds::new(),
+            sounds: CallSounds::new({
+                // A sound that plays doesn't keep the room.
+                let room = Arc::downgrade(&room);
+                move || room.upgrade().is_some_and(|room| hears_someone(&room))
+            }),
             own_volumes,
             room,
             microphone,
@@ -640,6 +644,14 @@ fn share_sound_tracks(room: &Room) -> HashSet<String> {
     let theirs = theirs.filter(|p| is_share_sound(p.source()));
     let theirs = theirs.filter_map(|p| p.track().map(|t| t.rtc_track().id()));
     ours.chain(theirs).collect()
+}
+
+/// Whether anyone's sound comes in from `room` now.
+fn hears_someone(room: &Room) -> bool {
+    let people = room.remote_participants().into_values();
+    people
+        .flat_map(|person| person.track_publications().into_values())
+        .any(|publication| matches!(publication.track(), Some(RemoteTrack::Audio(_))))
 }
 
 /// The others speaking now. Not the event's own list: LiveKit sends only the speakers

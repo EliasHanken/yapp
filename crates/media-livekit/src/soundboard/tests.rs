@@ -198,7 +198,7 @@ fn sounds(mix: &PlayoutMix) -> bool {
 async fn a_calls_sound_is_in_its_mix_until_it_ends_is_stopped_or_the_call_is_over() {
     let mix = PlayoutMix::default();
     let slot = mix.playout_source();
-    let call = CallSounds::with(slot.clone());
+    let call = CallSounds::with(slot.clone(), || true);
     let play = async |call: &CallSounds, sound: &SoundToPlay| {
         call.clone().play(sound.clone()).await.unwrap()
     };
@@ -244,7 +244,7 @@ async fn a_calls_sound_is_in_its_mix_until_it_ends_is_stopped_or_the_call_is_ove
     assert_eq!(*held.lock().unwrap(), Some(true));
 
     // The next call's sound isn't the last one's to end.
-    let next = CallSounds::with(slot);
+    let next = CallSounds::with(slot.clone(), || true);
     play(&call, &to_play(1.0)).await;
     play(&next, &to_play(1.0)).await;
     call.end();
@@ -253,4 +253,9 @@ async fn a_calls_sound_is_in_its_mix_until_it_ends_is_stopped_or_the_call_is_ove
     assert!(!sounds(&mix), "its own is");
     assert_eq!(play(&next, &to_play(1.0)).await, SoundRoute::Speakers);
     assert!(!sounds(&mix), "none starts in a call that's over");
+
+    // Alone in one, while the last one's voices are still in the mix.
+    let alone = CallSounds::with(slot, || false);
+    assert_eq!(play(&alone, &to_play(1.0)).await, SoundRoute::Speakers);
+    assert!(!sounds(&mix), "not among them");
 }

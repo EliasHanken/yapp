@@ -100,6 +100,9 @@ impl PlayoutSource for Sounding {
 #[derive(Clone)]
 pub(crate) struct CallSounds {
     slot: PlayoutSourceSlot,
+    /// Whether anyone is heard in this very call. The slot is every call's: voices of one
+    /// that is still being left are in its mix too, and a sound among them ends with them.
+    hears: Arc<dyn Fn() -> bool + Send + Sync>,
     call: Arc<Mutex<InCall>>,
 }
 
@@ -119,13 +122,18 @@ fn played() -> MutexGuard<'static, u64> {
 }
 
 impl CallSounds {
-    pub(crate) fn new() -> CallSounds {
-        CallSounds::with(LkRuntime::instance().pc_factory().playout_source())
+    /// `hears` says whether anyone is heard in the call now.
+    pub(crate) fn new(hears: impl Fn() -> bool + Send + Sync + 'static) -> CallSounds {
+        CallSounds::with(LkRuntime::instance().pc_factory().playout_source(), hears)
     }
 
-    fn with(slot: PlayoutSourceSlot) -> CallSounds {
+    fn with(
+        slot: PlayoutSourceSlot,
+        hears: impl Fn() -> bool + Send + Sync + 'static,
+    ) -> CallSounds {
         CallSounds {
             slot,
+            hears: Arc::new(hears),
             call: Arc::default(),
         }
     }
@@ -158,6 +166,9 @@ impl CallSounds {
     /// Its number in [`PLAYED`]; `None`, and it's dropped, if nobody is heard or the call
     /// is over.
     fn put(&self, sounding: Sounding) -> Option<u64> {
+        if !(self.hears)() {
+            return None;
+        }
         let mut call = self.lock();
         let mut played = played();
         if call.ended || !self.slot.set(Box::new(sounding)) {

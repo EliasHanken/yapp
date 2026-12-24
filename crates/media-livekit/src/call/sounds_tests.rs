@@ -79,3 +79,32 @@ async fn a_sound_plays_in_the_call_once_someone_is_heard_there() {
     assert!(left.load(Ordering::SeqCst));
     Box::new(bo.call).hang_up().await;
 }
+
+/// As when leaving the last call wasn't over yet: what is heard there isn't heard here, and
+/// a sound put among it would be cut off once it goes.
+#[tokio::test(flavor = "multi_thread")]
+async fn alone_in_a_call_a_sound_doesnt_play_among_another_calls_voices() {
+    let _turn = turn().await;
+    let last = ChannelId::new();
+    let Some(ada) = placed_in(last, silent()).await else {
+        return;
+    };
+    let bo = placed_in(last, silent()).await.unwrap();
+    let slot = LkRuntime::instance().pc_factory().playout_source();
+    let heard = async {
+        while !slot.set(Box::new(Left(Arc::default()))) {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    };
+    tokio::time::timeout(T, heard)
+        .await
+        .expect("the last call's");
+    slot.clear();
+
+    let next = placed_in(ChannelId::new(), silent()).await.unwrap();
+    let route = next.call.play_sound(sound()).await.unwrap();
+    assert_eq!(route, SoundRoute::Speakers);
+    for call in [next.call, ada.call, bo.call] {
+        Box::new(call).hang_up().await;
+    }
+}
