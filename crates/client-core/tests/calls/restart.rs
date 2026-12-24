@@ -2,6 +2,7 @@
 //! real server: the call goes on without a gap, as muted as it was, and if it can't, the
 //! app is told, and nothing opens the microphone but a press.
 
+use yapp_client_core::{AloneBecause, AloneTimes};
 use yapp_server::app::Config;
 
 use super::*;
@@ -131,6 +132,61 @@ async fn a_call_goes_on_through_a_restart_without_a_gap(pool: PgPool) {
     let both = || async { n.alice.voice_in(n.lounge).len() == 2 };
     assert!(eventually(BACK_ONLINE, both).await, "and alice sees him");
     n.over().await;
+}
+
+/// Back first, alice isn't alone: bob may still be on his way. Once he can't be any more,
+/// she is, and her time alone runs from then.
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn whoever_is_back_first_isnt_alone_yet(pool: PgPool) {
+    let (mut env, media) = env_with_media(pool).await;
+    let config = ClientConfig {
+        call_engine: Some(Arc::new(FakeEngine::default())),
+        alone: AloneTimes {
+            others_left: Duration::from_secs(1),
+            told_for: Duration::from_millis(500),
+            ..AloneTimes::default()
+        },
+        ..env.config(env.origin(), "alice")
+    };
+    let alice = ClientHandle::login(config, "alice", PW, None)
+        .await
+        .unwrap();
+    support::back_online(&[&alice]).await;
+    let bob = device(&env, "bob", "bob", &Arc::default()).await;
+    let lounge = voice_channel(&env, &alice).await;
+    for c in [&bob, &alice] {
+        c.join_voice(lounge).await.unwrap();
+        assert!(state_becomes(c, CallState::Connected).await);
+    }
+    let both = || async { alice.voice_in(lounge).len() == 2 };
+    assert!(eventually(T, both).await);
+
+    env.stop_server().await;
+    let away = || async { alice.connection() != ConnectionState::Online };
+    assert!(eventually(T, away).await);
+    bob.shutdown().await;
+    env.start_server_with(Config {
+        media: Some(media.clone()),
+        voice_reclaim: Duration::from_secs(20),
+        ..support::server_config()
+    })
+    .await;
+    let back = || async { alice.voice_known() && env.hub.voice_channel_of(env.s.alice).is_some() };
+    assert!(
+        eventually(BACK_ONLINE, back).await,
+        "{}",
+        alice.voice_debug()
+    );
+    tokio::time::sleep(Duration::from_secs(4)).await;
+    assert_eq!(alice.voice_here(), Some(lounge));
+    assert!(alice.others_coming_back());
+    assert_eq!(alice.leaving_alone(), None, "nor told that she leaves");
+
+    let left = || async { alice.voice_here().is_none() };
+    assert!(eventually(Duration::from_secs(40), left).await);
+    let because = alice.left_alone().map(|left| left.because);
+    assert_eq!(because, Some(AloneBecause::OthersLeft));
+    env.stop_server().await;
 }
 
 /// The media server restarted too: his call finds its way back there by itself, a little

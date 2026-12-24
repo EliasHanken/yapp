@@ -141,7 +141,7 @@ impl Voices {
 
     /// Others who were in the call with you may still be on their way back into it.
     pub(crate) fn others_coming_back(&self, now: Instant) -> bool {
-        self.lock().others_back_by.is_some_and(|by| now < by)
+        self.lock().others_coming_back(now)
     }
 }
 
@@ -151,6 +151,11 @@ impl super::State {
     fn call_lost(&mut self, channel: ChannelId) {
         self.out();
         self.left = Some(channel);
+    }
+
+    /// See [`Voices::others_coming_back`].
+    pub(super) fn others_coming_back(&self, now: Instant) -> bool {
+        self.others_back_by.is_some_and(|by| now < by)
     }
 
     /// Still on `connection`.

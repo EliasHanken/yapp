@@ -974,7 +974,8 @@ impl Voices {
     }
 
     /// The room this device's seat is in, and whether anyone but you (`me`) has a seat
-    /// there: `None` for that while seats aren't known, or you're on your way elsewhere.
+    /// there: `None` for that while seats aren't known, others may be on their way back
+    /// after a restart of the server, or you're on your way elsewhere.
     pub(crate) fn company(&self, me: UserId) -> (Option<ChannelId>, Option<bool>) {
         let state = self.lock();
         let Some(room) = state.here else {
@@ -982,7 +983,9 @@ impl Voices {
         };
         let known = state.seats_known && state.joining.is_none();
         let anyone = || (state.seats.values()).any(|s| s.channel_id == room && s.user_id != me);
-        (Some(room), known.then(anyone))
+        let more_may_come = state.others_coming_back(Instant::now());
+        let company = known.then(anyone).filter(|any| *any || !more_may_come);
+        (Some(room), company)
     }
 
     /// Where this device's seat is while the server's word on seats is missing.

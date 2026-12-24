@@ -219,6 +219,8 @@ Until now the new server knew of no seats and took everyone out at once.
   Docker send. Requests are drained first, for at most 10 s; then seat changes are carried
   out and calls dealt with, side by side, for at most 5 s. So stopping takes 15 s at most, and
   whatever stops the server must allow for that (Docker's own limit is 10 s).
+- **Alone in a call** you leave it by yourself after a while. Whoever is back first isn't
+  alone: that clock stands still while others may be on their way back.
 - **Two devices:** the seat is the device's that sat down last. One that joins after the
   restart keeps it, and the other hangs up without a word about a lost call. **An older
   app** doesn't ask: it hears that it has no seat, hangs up, and is taken out when the
