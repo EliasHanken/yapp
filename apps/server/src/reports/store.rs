@@ -10,10 +10,9 @@ use uuid::Uuid;
 use yapp_domain::{ChannelId, Level, MessageId, Power, ReportId, UserId, WorkspaceId};
 use yapp_protocol::http::AuditAction;
 use yapp_protocol::interactions::ComponentDto;
-use yapp_protocol::look::LookDto;
 use yapp_protocol::reports::{
     MAX_REPORT_NOTE_CHARS, MAX_REPORTS_PAGE, ReportEntryDto, ReportGroupDto, ReportReason,
-    ReportRequest, ReportSnapshotDto, ReportStatus, ResolveAction, SnapshotFileDto,
+    ReportRequest, ReportSnapshotDto, ReportStatus, ResolveAction, SeenLookDto, SnapshotFileDto,
 };
 
 use crate::apps::components;
@@ -156,14 +155,22 @@ pub async fn file(
             if role_of(&mut tx, reporter, l.workspace_id).await?.is_none() {
                 return Err(AppError::NotFound);
             }
+            // It keeps looking so until the report has kept it.
+            moderation::lock_bans(&mut tx, l.workspace_id, BanLock::Check).await?;
             let subject = l.workspace_id.as_uuid();
             let inserted = insert(
                 &mut tx, id, queue, reporter, subject, None, None, None, req.reason, note,
             )
             .await?;
             if inserted {
-                looks::reported::note_down(&mut tx, id, l.workspace_id).await?;
+                sqlx::query("UPDATE reports SET look_of = $2 WHERE id = $1")
+                    .bind(id.as_uuid())
+                    .bind(subject)
+                    .execute(&mut *tx)
+                    .await?;
             }
+            // Reported again: what it looks like by now is kept too.
+            looks::reported::note_down(&mut tx, reporter, l.workspace_id).await?;
             inserted.then_some(queue)
         }
         _ => {
@@ -421,8 +428,6 @@ struct EntryRow {
     created_at: OffsetDateTime,
     friend_request_sent_at: Option<OffsetDateTime>,
     look_of: Option<Uuid>,
-    look_name: Option<String>,
-    look: Option<sqlx::types::Json<LookDto>>,
 }
 
 #[derive(FromRow)]
@@ -469,7 +474,7 @@ pub async fn queue(
            u.display_name AS reporter_display_name, u.avatar_id AS reporter_avatar, \
            u.kind = 'bot' AS reporter_bot, \
            r.reason, r.note, r.status, r.created_at, r.friend_request_sent_at, \
-           r.look_of, r.look_name, r.look \
+           r.look_of \
          FROM reports r JOIN g ON r.subject = g.subject \
          LEFT JOIN users t ON t.id = r.target_user_id \
          LEFT JOIN users u ON u.id = r.reporter_id \
@@ -526,9 +531,11 @@ pub async fn queue(
             (s.message_id, dto)
         })
         .collect();
-    let looks: Vec<Uuid> = rows.iter().filter_map(|r| r.look_of).collect();
-    let looks = looks::reported::now(&mut conn, &looks).await?;
-    Ok(group(rows, queue, &mut snapshots, &looks))
+    let about_looks = || rows.iter().filter_map(|r| Some((r.id, r.look_of?)));
+    let (reports, workspaces): (Vec<Uuid>, Vec<Uuid>) = about_looks().unzip();
+    let looks = looks::reported::now(&mut conn, &workspaces).await?;
+    let mut seen = looks::reported::seen(&mut conn, &reports).await?;
+    Ok(group(rows, queue, &mut snapshots, &looks, &mut seen))
 }
 
 /// Rows already in group order into groups.
@@ -537,6 +544,7 @@ fn group(
     queue: Queue,
     snapshots: &mut HashMap<Uuid, ReportSnapshotDto>,
     looks: &HashMap<Uuid, looks::reported::Now>,
+    seen: &mut HashMap<Uuid, Vec<SeenLookDto>>,
 ) -> Vec<ReportGroupDto> {
     let mut groups: Vec<ReportGroupDto> = Vec::new();
     let mut last_subject = None;
@@ -562,7 +570,7 @@ fn group(
             note: r.note,
             at: r.created_at,
             friend_request_sent_at: r.friend_request_sent_at,
-            seen: looks::reported::seen(r.look_name, r.look),
+            seen: seen.remove(&r.id).unwrap_or_default(),
         };
         if !same {
             groups.push(ReportGroupDto {
@@ -584,7 +592,7 @@ fn group(
                 snapshot: r.message_id.and_then(|m| snapshots.remove(&m)),
                 look: r
                     .look_of
-                    .and_then(|ws| Some(looks.get(&ws)?.dto(ws, entry.seen.as_ref()))),
+                    .and_then(|ws| Some(looks.get(&ws)?.dto(ws, &entry.seen))),
             });
         }
         if let Some(g) = groups.last_mut() {
@@ -881,15 +889,14 @@ pub async fn queues_of(
         .collect())
 }
 
-/// Forget snapshots whose 90 days ran out by `now`. Returns how many.
+/// Forget reported messages and looks whose 90 days ran out by `now`. Returns how many.
 pub async fn sweep_snapshots(pool: &PgPool, now: OffsetDateTime) -> Result<u64, AppError> {
-    Ok(
-        sqlx::query("DELETE FROM report_snapshots WHERE delete_after <= $1")
-            .bind(now)
-            .execute(pool)
-            .await?
-            .rows_affected(),
-    )
+    let messages = sqlx::query("DELETE FROM report_snapshots WHERE delete_after <= $1")
+        .bind(now)
+        .execute(pool)
+        .await?;
+    let looks = looks::reported::forget(pool, now - KEEP_CLOSED).await?;
+    Ok(messages.rows_affected() + looks)
 }
 
 #[cfg(test)]

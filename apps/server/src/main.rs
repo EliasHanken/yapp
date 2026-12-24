@@ -315,9 +315,10 @@ enum AdminCommand {
     Looks {
         /// Take this workspace's icon and banner away, delete their pictures and keep it
         /// from choosing others: its id, or its name if no other workspace has it.
-        #[arg(long, value_name = "WORKSPACE", conflicts_with_all = ["allow", "rename"])]
+        #[arg(long, value_name = "WORKSPACE", conflicts_with = "allow")]
         take_away: Option<String>,
-        /// Give this workspace the name --to and keep it from choosing another.
+        /// Give this workspace the name --to and keep it from choosing another. Goes together
+        /// with --take-away.
         #[arg(
             long,
             value_name = "WORKSPACE",
@@ -328,7 +329,7 @@ enum AdminCommand {
         /// The name for --rename.
         #[arg(long, value_name = "NAME", requires = "rename")]
         to: Option<String>,
-        /// Let this workspace, whose look or name was taken away, choose again.
+        /// Let this workspace, whose look or name was taken away, choose both again.
         #[arg(long, value_name = "WORKSPACE")]
         allow: Option<String>,
         /// The server's own --data-dir, where the pictures are.
@@ -793,50 +794,54 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
             };
             let objects = data_dir.join("objects");
             let store = yapp_server::storage::ObjectStore::local(&objects);
-            if let Some(given) = take_away {
-                anyhow::ensure!(
-                    objects.is_dir(),
-                    "{} isn't there: is this the server's data folder?",
-                    objects.display()
-                );
-                anyhow::ensure!(
-                    picture_notes::are_ours(&objects)?,
-                    "run this as the user the server runs as, who owns {}",
-                    objects.display()
-                );
+            if let Some(given) = allow {
                 let found = named(&given).await?;
-                let left = operator::take_away(&pool, &store, found.id).await?;
-                println!(
-                    "took the look of {:?} ({}) away; --allow lets it choose one again",
-                    found.name, found.id
-                );
-                for picture in &left {
-                    println!(
-                        "couldn't delete {}",
-                        store.path(&picture.to_string()).display()
+                let now = operator::allow(&pool, found.id).await?;
+                print!("{}", operator::describe_now(found.id, &now, &store));
+            } else if let Some(given) = take_away.as_ref().or(rename.as_ref()) {
+                let look = take_away.is_some();
+                let to = to.as_deref().map(WorkspaceName::parse).transpose()?;
+                let found = named(given).await?;
+                if let Some(other) = rename.as_ref().filter(|other| *other != given) {
+                    anyhow::ensure!(
+                        named(other).await?.id == found.id,
+                        "--take-away and --rename name two workspaces: do one at a time"
                     );
                 }
+                if look {
+                    anyhow::ensure!(
+                        objects.is_dir(),
+                        "{} isn't there: is this the server's data folder?",
+                        objects.display()
+                    );
+                    anyhow::ensure!(
+                        picture_notes::are_ours(&objects)?,
+                        "run this as the user the server runs as, who owns {}",
+                        objects.display()
+                    );
+                }
+                let done = operator::change(&pool, &store, found.id, look, to.as_ref()).await?;
+                print!("{}", operator::describe_now(found.id, &done.now, &store));
+                for (files, what) in [
+                    (&done.undeleted, "couldn't delete"),
+                    (&done.missing, "wasn't there"),
+                ] {
+                    for picture in files {
+                        let file = store.path(&picture.to_string());
+                        println!("{what}: {}", file.display());
+                    }
+                }
                 anyhow::ensure!(
-                    left.is_empty(),
+                    done.undeleted.is_empty(),
                     "{} of its pictures are still on the disk: delete them yourself",
-                    left.len()
+                    done.undeleted.len()
                 );
-            } else if let Some((given, to)) = rename.zip(to) {
-                let to = WorkspaceName::parse(&to)?;
-                let found = named(&given).await?;
-                operator::rename(&pool, found.id, &to).await?;
-                println!(
-                    "{:?} ({}) is called {:?} now; --allow lets it choose a name again",
-                    found.name,
-                    found.id,
-                    to.as_str()
-                );
-            } else if let Some(given) = allow {
-                let found = named(&given).await?;
-                operator::allow(&pool, found.id).await?;
-                println!(
-                    "{:?} ({}) may choose a look and a name",
-                    found.name, found.id
+                anyhow::ensure!(
+                    done.missing.is_empty(),
+                    "{} of its pictures had no file: if {} isn't the server's data folder, \
+                     delete them in the right one yourself",
+                    done.missing.len(),
+                    data_dir.display()
                 );
             } else {
                 let waiting = operator::waiting(&pool).await?;
@@ -927,6 +932,25 @@ mod tests {
     use clap::{ArgAction, Command, CommandFactory};
 
     use super::Cli;
+
+    /// A look and a name can be taken away at once; what contradicts itself is refused.
+    #[test]
+    fn a_look_and_a_name_go_together() {
+        let takes = |rest: &str| {
+            let line = format!("yapp-server admin looks {rest}");
+            Cli::command().try_get_matches_from(line.split(' ')).is_ok()
+        };
+        assert!(takes("--take-away Owls --rename Owls --to Workspace"));
+        assert!(takes("--rename Owls --to Workspace"));
+        for refused in [
+            "--rename Owls",
+            "--to Workspace",
+            "--allow Owls --take-away Owls",
+        ] {
+            assert!(!takes(refused), "{refused}");
+        }
+        assert!(!takes("--allow Owls --rename Owls --to Workspace"));
+    }
 
     /// Every switch that can be set in the environment takes `1`, as the documents say.
     #[test]

@@ -343,8 +343,10 @@ sudo sh -c 'set -a; . /etc/yapp/yapp.env; runuser -u yapp -- yapp-server admin l
 The list shows each workspace as it was when it was reported, as it is now, and the look that
 can be put back, with where the pictures are on the disk. They stay there while the report is
 open. Taking the look away or renaming closes the reports about that workspace, so if both the
-picture and the name have to go, do both. The running server notices within 10 seconds and
-tells everyone's app.
+picture and the name have to go, give `--take-away` and `--rename` in one command. It prints
+what the workspace looks like then, and names pictures it couldn't delete or didn't find.
+`--allow` lets them choose both again. The running server notices within 10 seconds and tells
+everyone's app. What a report kept is deleted 90 days after it closes.
 
 An invite link opened in a browser shows a plain page that names the workspace, offers
 the app's downloads and opens the link in the app. Set `YAPP_DOWNLOADS_URL` to where people

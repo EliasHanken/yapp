@@ -148,9 +148,10 @@ pub struct ReportEntryDto {
         with = "time::serde::rfc3339::option"
     )]
     pub friend_request_sent_at: Option<OffsetDateTime>,
-    /// A report of a workspace's look: what they saw.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub seen: Option<SeenLookDto>,
+    /// A report of a workspace's look: what they saw, oldest first. More than one if they
+    /// reported it again after it changed; none 90 days after the report closed.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub seen: Vec<SeenLookDto>,
 }
 
 /// How a workspace looked and what it was called when someone reported it.
@@ -201,7 +202,8 @@ pub struct WorkspaceLookDto {
     /// The look before this one, which those who may change it can put back.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last: Option<LookDto>,
-    /// Its look or its name isn't what the first of these reports was about.
+    /// Its look or its name isn't what the first of these reports was about, while that's
+    /// kept.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub changed_since: bool,
     /// Nobody there can change the look, or the name, until an admin of the server allows it.

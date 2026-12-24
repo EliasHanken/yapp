@@ -32,7 +32,7 @@ pub fn spawn_sweeper(state: crate::app::AppState) {
             }
             match sweep_snapshots(&state.pool, time::OffsetDateTime::now_utc()).await {
                 Ok(0) => {}
-                Ok(n) => tracing::info!(swept = n, "forgot reported messages' snapshots"),
+                Ok(n) => tracing::info!(swept = n, "forgot what closed reports kept"),
                 Err(e) => tracing::warn!(error = %e, "sweeping report snapshots failed"),
             }
         }
