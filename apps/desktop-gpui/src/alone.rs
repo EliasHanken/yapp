@@ -76,8 +76,10 @@ impl Shell {
         let t = self.theme;
         let stay = form::link("voice-stay", "Stay", t.colors.accent_text, &t)
             .aria_label("Stay in the call")
-            .on_click(cx.listener(|this, _, _, cx| {
+            .on_click(cx.listener(|this, _, window, cx| {
                 this.client.stay_alone();
+                // Stay goes, and the keys were on it.
+                this.focus_where_you_were(window, cx);
                 cx.notify();
             }));
         Some(self.render_line("leaving-alone", leaving_line(left), LEAVING.into(), stay))
@@ -89,8 +91,9 @@ impl Shell {
         let t = self.theme;
         let line = left_line(left.because, &self.room_name(left.channel));
         let seen = form::link("left-alone-seen", "OK", t.colors.accent_text, &t).on_click(
-            cx.listener(|this, _, _, cx| {
+            cx.listener(|this, _, window, cx| {
                 this.client.seen_left_alone();
+                this.focus_where_you_were(window, cx);
                 cx.notify();
             }),
         );

@@ -103,6 +103,14 @@ fn your_bar_says_youre_leaving_and_the_keyboard_stays(cx: &mut TestAppContext) {
     o.cx.executor().advance_clock(Duration::from_secs(2));
     o.cx.run_until_parked();
     assert!(o.shell(|s, _, _| s.alone_ticker.is_none()));
+    writes_on(&mut o);
+}
+
+/// The button that had the keys is gone: they're back in the message box.
+fn writes_on(o: &mut Opened<'_>) {
+    o.cx.simulate_input("on we go");
+    let written = o.shell(|s, _, cx| s.composer.input.read(cx).text().to_owned());
+    assert_eq!(written, "on we go");
 }
 
 /// The bar has one line at a time, and this one can't wait.
@@ -169,6 +177,7 @@ fn afterwards_it_says_why_until_youve_seen_it(cx: &mut TestAppContext) {
     o.press("enter");
     o.cx.run_until_parked();
     assert!(!said(&mut o, LEFT));
+    writes_on(&mut o);
 }
 
 #[gpui::test]
