@@ -264,6 +264,31 @@ quiet for about 17 ms. That's probably its jitter buffer filling, but it's a gue
 adds to the connect: the app's log lines above show it for real joins. The plan's tier-2
 pre-warming waits on those numbers from the shared server.
 
+### Muting and unmuting (loopback, 2026-12-23)
+
+`call/mute_tests.rs`, headless calls that hand over 10 ms at a time as a microphone does, noise
+suppression off, 60 times each. The word starts as the mute or unmute returns. "Late": one
+message in two to LiveKit is held up for 0.3 s, as after a lost packet.
+
+| | Muting the track alone | The gate shut first |
+|---|---|---|
+| Heard after a mute, on time | 0 of 60 | 0 of 60 |
+| Heard after a mute, late | 31 of 60, 9 ms of it (8 to 9) | 0 of 60 |
+| A word right after an unmute, until it's heard | 141 ms (87 to 154) | 137 ms (82 to 152) |
+| The same, how much of its 200 ms is heard | 116 ms (98 to 176) | 116 ms (105 to 179) |
+
+So a word of 200 ms said right on unmuting loses some 80 ms, as it did before. Why isn't looked
+into. What the device takes to start again comes on top, and isn't measured.
+
+How it ends: over the first 5 ms the last sample before the mute settles to zero, along half a
+cosine, then zeros. It carries nothing said after the mute, and no step in it is larger than the
+sound's own (`gate.rs`'s tests).
+
+The same through Strong alone, offline, with a held vowel: the gate changes nothing you could hear
+(30.0 ms with and without, within 0.2 dB). But where capture stops while you're muted, as it's
+meant to on a device, Strong starts afresh, and the first 200 ms come out about 15 dB softer than
+where it goes on. That was so before the gate.
+
 ## For the plan's latency budget
 
 These rows can replace estimates in the plan's "Latency budget" table. All were
@@ -303,8 +328,8 @@ Settings for the rig:
 - **`YAPP_TEST_NETEM_CONTAINER`** also runs Strong over ±30 ms of jitter and over 5% loss
   on what LiveKit sends. It needs the netem helper from `tests/impaired.rs`'s header.
 
-**In CI**, the Linux job runs the rig and the join timeline after the full test run, in
-the step that already holds LiveKit and the netem helper. That adds about a minute. Look
+**In CI**, the job `Linux tests (media)` runs the rig and the join timeline after its
+tests, as it already holds LiveKit and the netem helper. That adds about a minute. Look
 for the `RIG-JSON` lines in that step's log. The step doesn't set a baseline: the CI
 runner needs a baseline of its own, recorded after a few runs. The first runs' JSON lines
 are the start of that.

@@ -82,10 +82,7 @@ struct Mine<'a> {
 
 /// The page, as it is before its list arrives.
 fn mine(cx: &mut TestAppContext) -> Mine<'_> {
-    cx.update(|cx| {
-        crate::form::bind_keys(cx);
-        crate::text_input::bind_keys(cx);
-    });
+    cx.update(crate::keys::bind_keys);
     let (rt, client, dir) = offline_client();
     let handle = rt.handle().clone();
     let (view, cx) = cx.add_window_view(move |_, cx| {
@@ -553,7 +550,7 @@ fn each_token_shows_what_it_reads_and_last_use_and_revoking_asks_first(cx: &mut 
     assert_eq!(asked, ["Revoke “Claude”?", "Revoke all your AI tokens?"]);
 }
 
-// ---- Settings › This workspace › AI tools ------------------------------------------------
+// ---- The workspace's own AI tools page ---------------------------------------------------
 
 struct Admin<'a> {
     view: Entity<WorkspaceAiToolsPage>,

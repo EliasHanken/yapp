@@ -1,7 +1,6 @@
 //! The public client API that UIs and the CLI use.
 
 use std::collections::HashSet;
-use std::net::IpAddr;
 use std::ops::RangeInclusive;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -11,7 +10,7 @@ use time::OffsetDateTime;
 use tokio::sync::{Notify, broadcast, watch};
 use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
-use url::{Host, Url};
+use url::Url;
 use yapp_domain::{
     AttachmentId, BodyError, ChannelId, ChannelKind, ChannelMedium, ChannelName, ClientMessageId,
     DisplayName, InviteId, MAX_ATTACHMENTS_PER_MESSAGE, MessageBody, MessageId, NewPassword,
@@ -33,9 +32,12 @@ use crate::call::CallEngine;
 use crate::downloaded;
 use crate::engine::{self, Shared, now_ms};
 use crate::error::{ClientError, Result, UploadKind, login_error};
+use crate::known_servers::KnownServers;
 use crate::paths::{attachments_dir, cache_path, instance_dir};
+use crate::picture_notes::{StuckNotes, name_of, ready_to_send};
 use crate::reads::{self, PendingReads};
 use crate::recovery_codes::RecoveryCodes;
+use crate::server_address::is_this_computer;
 use crate::session::{SavedSession, SessionStorage, TokenStore};
 
 /// How to reach a server and where to keep local data.
@@ -172,6 +174,10 @@ pub enum ConnectionState {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ClientEvent {
     Connection(ConnectionState),
+    /// The server had this device connect afresh, at once, and it stayed
+    /// [`ConnectionState::Online`]: what isn't told live may have changed meanwhile, as
+    /// when coming online.
+    Renewed,
     /// A workspace's custom emoji changed (or may have, after a reconnect): ask for them
     /// again with [`ClientHandle::custom_emoji`].
     CustomEmojiChanged {
@@ -351,6 +357,14 @@ pub enum ClientEvent {
         newly_due: Vec<yapp_protocol::reminders::ReminderDto>,
         cleared: Vec<yapp_domain::MessageId>,
     },
+    /// What's coming changed (`events.v1`): an event, who's going, or what's yours. Read it
+    /// with [`ClientHandle::coming_events`]. `newly_due` start soon or are on and this
+    /// device hasn't told of them yet (each is told once per device), with an empty name if
+    /// you blocked their maker; the reminders on the messages `cleared` are over or put away, so their notifications can go.
+    EventsChanged {
+        newly_due: Vec<Arc<yapp_protocol::channel_events::EventDto>>,
+        cleared: Vec<yapp_domain::MessageId>,
+    },
     /// Your message requests changed (`dm_requests.v1`): one came, got a new message,
     /// or was accepted or ignored (here or on another device), or the list was fetched
     /// on connecting. Read them with [`ClientHandle::dm_requests`].
@@ -438,15 +452,9 @@ pub struct ClientHandle {
 /// HTTPS to any server; plain HTTP only to this computer, since a bearer token must
 /// never cross a network in cleartext.
 pub(crate) fn check_origin(origin: &Url) -> Result<()> {
-    let loopback = match origin.host() {
-        Some(Host::Ipv4(a)) => IpAddr::V4(a).is_loopback(),
-        Some(Host::Ipv6(a)) => IpAddr::V6(a).is_loopback(),
-        Some(Host::Domain(d)) => d.eq_ignore_ascii_case("localhost"),
-        None => false,
-    };
     match origin.scheme() {
         "https" if origin.host().is_some() => Ok(()),
-        "http" if loopback => Ok(()),
+        "http" if is_this_computer(origin) => Ok(()),
         "http" => Err(ClientError::UnsupportedOrigin(
             "use https:// (plain http:// works only for a server on this computer)".into(),
         )),
@@ -459,15 +467,22 @@ pub(crate) fn check_origin(origin: &Url) -> Result<()> {
 /// The cache preference that says this device asked the account to make recovery codes.
 const CODES_ASKED: &str = "recovery_codes_asked";
 
-fn session_storage(config: &ClientConfig) -> SessionStorage {
+pub(crate) fn session_storage(config: &ClientConfig) -> SessionStorage {
     let file = instance_dir(&config.data_dir, &config.server_origin).join("session.token");
     SessionStorage::new(&config.token_store, file, &config.server_origin)
 }
 
-fn remove_if_exists(path: &Path) -> Result<()> {
+pub(crate) fn remove_if_exists(path: &Path) -> Result<()> {
     match std::fs::remove_file(path) {
         Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.into()),
         _ => Ok(()),
+    }
+}
+
+impl Shared {
+    /// Hold `lock` from now on, or with none let go: this client is closed.
+    fn hold_open(&self, lock: Option<crate::open_here::OpenHere>) {
+        *(self.open_here.lock()).unwrap_or_else(std::sync::PoisonError::into_inner) = lock;
     }
 }
 
@@ -585,6 +600,23 @@ impl ClientHandle {
         }
     }
 
+    /// The picture on the icon of the workspace that invite leads to, asked for like
+    /// [`preview_invite`](Self::preview_invite), once that said there is one.
+    pub async fn invite_picture(config: ClientConfig, code: &str) -> Result<Vec<u8>> {
+        check_origin(&config.server_origin)?;
+        let http = http_client(&config)?;
+        let req = InvitePreviewRequest {
+            code: code.to_owned(),
+        };
+        let asked = api::invite_picture(
+            &http.client,
+            &config.server_origin,
+            &req,
+            yapp_domain::MAX_ICON_BYTES,
+        );
+        Ok(asked.await?)
+    }
+
     /// Set a new password with a recovery code, when the old one is forgotten, and sign
     /// in. Every other session of the account ends, and two-step sign-in is turned off
     /// ([`ClientHandle::take_two_factor_turned_off`] says so once). A wrong, used or
@@ -658,6 +690,9 @@ impl ClientHandle {
             .passkeys
             .removed
             .store(passkeys_removed, std::sync::atomic::Ordering::Release);
+        if passkeys_removed {
+            handle.shared.passkey_here(false);
+        }
         session_storage(&config).save(&saved)?;
         Ok(handle)
     }
@@ -705,7 +740,10 @@ impl ClientHandle {
     }
 
     fn start(config: &ClientConfig, http: api::Http, saved: &SavedSession) -> Result<ClientHandle> {
+        let folder = instance_dir(&config.data_dir, &config.server_origin);
+        let open_here = crate::open_here::beside_others(&folder);
         let cache_file = cache_path(&config.data_dir, &config.server_origin, saved.user.id);
+        let cache_was_here = cache_file.exists();
         let cache = Cache::open(&cache_file)?;
         let api = Api::new(
             http,
@@ -721,8 +759,11 @@ impl ClientHandle {
             config.link_check,
             cache_file,
             Some(session_storage(config)),
+            Some(KnownServers::in_dir(&config.data_dir)),
             false,
         );
+        shared.hold_open(open_here);
+        (shared.cache_was_here).store(cache_was_here, std::sync::atomic::Ordering::Release);
         // Listening before anything can happen, so nothing is missed.
         let inbox_events = shared.events.subscribe();
         let mut tasks = vec![
@@ -732,6 +773,7 @@ impl ClientHandle {
             tokio::spawn(reads::read_sync_loop(shared.clone())),
             tokio::spawn(crate::inbox::watch(shared.clone(), inbox_events)),
             tokio::spawn(crate::inbox::run(shared.clone())),
+            tokio::spawn(crate::channel_events::run(shared.clone())),
             tokio::spawn(crate::profile_extras::local_time_loop(shared.clone())),
         ];
         shared.recovery_codes_unsaved.store(
@@ -763,21 +805,26 @@ impl ClientHandle {
         link_check: Duration,
         cache_path: PathBuf,
         storage: Option<SessionStorage>,
+        known_servers: Option<KnownServers>,
         offline: bool,
     ) -> Arc<Shared> {
         let (events, _) = broadcast::channel(1024);
         let (state, _) = watch::channel(initial);
         let friends = crate::friends::Friends::restored(&cache);
+        let channel_events = crate::channel_events::ChannelEvents::restored(&cache);
         let passkeys = crate::passkeys::Passkeys::restored(&cache);
         let cancel = CancellationToken::new();
         let inbox = crate::inbox::InboxState::restored(&cache);
         let blocks = crate::moderation::Blocks::restored(&cache);
         Arc::new(Shared {
+            open_here: Default::default(),
+            cache_was_here: Default::default(),
             api,
             cache,
             user,
             events,
             state,
+            renewing: Default::default(),
             outbox_wake: Notify::new(),
             pending_reads: PendingReads::default(),
             reads_wake: Notify::new(),
@@ -789,6 +836,7 @@ impl ClientHandle {
             cache_path,
             kept_files: Default::default(),
             storage,
+            known_servers,
             offline,
             presence: Default::default(),
             blocks,
@@ -796,9 +844,12 @@ impl ClientHandle {
             welcome: Default::default(),
             rooms: Default::default(),
             tones: Default::default(),
+            looks: Default::default(),
             waves: Default::default(),
             link_cards: Default::default(),
             kept_out: Default::default(),
+            access: Default::default(),
+            sections: Default::default(),
             scheduled: Default::default(),
             reminders: Default::default(),
             voice: Default::default(),
@@ -852,6 +903,7 @@ impl ClientHandle {
             typists: Default::default(),
             interactions: Default::default(),
             polls: Default::default(),
+            channel_events,
             directory_order: Default::default(),
             backlog: Default::default(),
         })
@@ -900,6 +952,7 @@ impl ClientHandle {
             Duration::from_secs(10),
             cache_path.to_path_buf(),
             None,
+            None,
             true,
         );
         Ok(ClientHandle {
@@ -929,7 +982,8 @@ impl ClientHandle {
     pub fn workspaces(&self) -> Result<Vec<WorkspaceView>> {
         let me = &self.shared.user;
         let mut all = self.shared.cache.workspaces(me.id, &me.username)?;
-        self.shared.api.trying_out().show_in(&mut all);
+        let access = &self.shared.access;
+        self.shared.api.trying_out().show_in(&mut all, access);
         Ok(all)
     }
 
@@ -1145,20 +1199,27 @@ impl ClientHandle {
         }
     }
 
-    /// Upload the file at `path` to send in `channel`. Needs a connection (uploads are
-    /// not queued). The file is kept here too, so showing it needs no download.
+    /// Upload the file at `path` to send in `channel`, a picture without its hidden notes.
+    /// Needs a connection (uploads are not queued). What was sent is kept here too, so
+    /// showing it needs no download.
     pub async fn upload_attachment(
         &self,
         channel: ChannelId,
         path: &Path,
     ) -> Result<AttachmentDto> {
-        let name = path
-            .file_name()
-            .map(|n| n.to_string_lossy().into_owned())
-            .unwrap_or_default();
+        self.upload_file(channel, path, StuckNotes::Refuse).await
+    }
+
+    pub(crate) async fn upload_file(
+        &self,
+        channel: ChannelId,
+        path: &Path,
+        stuck: StuckNotes,
+    ) -> Result<AttachmentDto> {
+        let name = name_of(path);
         // Before reading a file that's too large to send.
         self.check_upload_size(tokio::fs::metadata(path).await?.len())?;
-        let bytes = tokio::fs::read(path).await?;
+        let bytes = ready_to_send(path, tokio::fs::read(path).await?, stuck).await?;
         self.upload_bytes(channel, Upload::File(&name), bytes).await
     }
 
@@ -1477,8 +1538,9 @@ impl ClientHandle {
         self.apply_change(message).await
     }
 
-    async fn apply_change(&self, message: MessageDto) -> Result<()> {
+    pub(crate) async fn apply_change(&self, message: MessageDto) -> Result<()> {
         let channel = message.channel_id;
+        crate::channel_events::message_came(&self.shared, &message);
         self.shared.cache.apply_messages(vec![message]).await?;
         self.shared.messages_changed(channel);
         Ok(())
@@ -1669,7 +1731,7 @@ impl ClientHandle {
     }
 
     /// Cached messages matching `query`: words, with `from:` and `in:` filters (see
-    /// [`crate::ParsedQuery`]).
+    /// [`crate::ParsedQuery`]). Not events that are [hidden](Self::event_is_hidden).
     pub fn search(&self, query: &str, limit: usize) -> Result<Vec<SearchHit>> {
         self.search_since(query, None, limit)
     }
@@ -1689,7 +1751,9 @@ impl ClientHandle {
             channel: parsed.channel.as_deref(),
             since_ms,
         };
-        self.shared.cache.search_filtered(&query, limit)
+        let mut hits = self.shared.cache.search_filtered(&query, limit)?;
+        hits.retain(|h| h.event.as_ref().is_none_or(|e| !self.event_is_hidden(e)));
+        Ok(hits)
     }
 
     pub fn events(&self) -> broadcast::Receiver<ClientEvent> {
@@ -2207,10 +2271,62 @@ impl ClientHandle {
             self.shutdown().await;
             return Ok(());
         }
+        self.end_session().await;
+        let deleted = self.delete_saved().await;
+        self.shared.hold_open(None);
+        deleted
+    }
+
+    /// Undo signing in, for when nobody waited for it: its session ends, and what it saved
+    /// here goes. Not what was here before it: an account's messages, drafts and what
+    /// wasn't sent yet. And nothing while another client is open on this server, or once
+    /// another sign-in has saved its own session.
+    pub async fn undo_sign_in(self) -> Result<()> {
+        if self.shared.offline {
+            self.shutdown().await;
+            return Ok(());
+        }
+        self.end_session().await;
+        let sh = &self.shared;
+        sh.cache.close().await;
+        sh.kept_files.end().await;
+        sh.hold_open(None);
+        // From here on nobody opens this server, so what's true stays true.
+        let folder = sh.cache_path.parent().unwrap_or(&sh.cache_path);
+        let _alone = match crate::open_here::alone(folder) {
+            Ok(alone) => alone,
+            Err(e) => {
+                tracing::warn!(error = %e, "a sign-in was undone, but what it saved stays");
+                return Ok(());
+            }
+        };
+        if !self.saved_session_is_its_own() {
+            return Ok(());
+        }
+        if let Some(storage) = &sh.storage {
+            storage.delete()?;
+        }
+        if !sh.cache_was_here.load(std::sync::atomic::Ordering::Acquire) {
+            remove_cache_files(&sh.cache_path)?;
+        }
+        Ok(())
+    }
+
+    /// End the session at the server, if it answers, and stop syncing.
+    async fn end_session(&self) {
         if let Err(e) = self.shared.api.logout().await {
-            tracing::warn!(error = %e, "server logout failed; deleting local data anyway");
+            tracing::warn!(error = %e, "server logout failed; going on here anyway");
         }
         self.stop().await;
+    }
+
+    fn saved_session_is_its_own(&self) -> bool {
+        let saved = (self.shared.storage.as_ref()).and_then(|s| s.load().ok().flatten());
+        saved.is_some_and(|saved| saved.token == self.shared.api.token().expose())
+    }
+
+    /// Delete this account's cache, files and saved session.
+    async fn delete_saved(&self) -> Result<()> {
         let sh = &self.shared;
         let wiped = sh.cache.delete_all().await;
         sh.cache.close().await;
@@ -2233,6 +2349,7 @@ impl ClientHandle {
     pub async fn shutdown(self) {
         self.stop().await;
         self.shared.cache.close().await;
+        self.shared.hold_open(None);
     }
 
     async fn stop(&self) {

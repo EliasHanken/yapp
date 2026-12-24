@@ -1,8 +1,9 @@
 # Self-hosting a YAPP server
 
 One machine runs the server and Postgres. People connect with the desktop app over
-HTTPS. This guide is for Linux with systemd. It hasn't yet been followed end to end on
-a fresh host; that run is part of the M1 wrap-up. Report anything that doesn't match.
+HTTPS. This guide is for Linux with systemd. **Nobody has followed it from start to end on a
+fresh machine yet**; please open an issue about anything that doesn't match. YAPP is pre-alpha:
+don't run it where a security flaw would hurt anyone ([SECURITY.md](../SECURITY.md)).
 
 ## What you need
 
@@ -10,7 +11,10 @@ a fresh host; that run is part of the M1 wrap-up. Report anything that doesn't m
   (`chat.example.org` below).
 - Postgres 16 or newer on the same machine (development and tests use 18).
 - A TLS certificate for the domain. Let's Encrypt works; see below.
-- Rust 1.100 or newer to build the server. There are no prebuilt releases yet.
+- Rust 1.100 or newer to build the server. The [releases](https://github.com/EliasHanken/yapp/releases)
+  named "Server" hold a ready-made `yapp-server` for Linux (x86-64 and ARM). They're made for
+  our own server's [scripts](../deployment/hetzner/README.md) and haven't been tried with this
+  guide.
 
 ## 1. Build
 
@@ -111,7 +115,7 @@ address: past that, new links stay plain links until the next hour, and cards ke
 they're from. One person's links may cause 15 of them an hour and a workspace's 30; opening
 channels, which looks again at what's old, 5 and 10 more.
 
-A workspace's owner or admins turn this off in Settings › This workspace › GitHub. To turn
+A workspace's owner or admins turn this off under Run … in its menu, on GitHub. To turn
 it off for the whole server, start it with `--no-link-cards` (or `YAPP_NO_LINK_CARDS=1`).
 
 ### Behind a reverse proxy instead
@@ -173,15 +177,13 @@ yapp-server serve --bind 127.0.0.1:7171 \
   --public-origin https://<machine>.<tailnet>.ts.net
 ```
 
-### Voice audio (optional, early)
+### Voice audio (optional)
 
 Voice channels work without this: people see who is in them. Audio comes from a separate
 media server (LiveKit, ADR-0009). The app server hands out passes into voice rooms and
-removes people from rooms when they leave or lose access, and the desktop app connects
-audio when you join (M2a slice 3a). So far that is tested with synthetic audio between
-two clients and a LiveKit on one machine, not yet with microphones across a real
-network; device choice and per-person volume aren't in the app yet. To configure it, add
-to `/etc/yapp/yapp.env`:
+removes people from rooms when they leave or lose access, and the app connects to it for
+sound, cameras and screen shares. We develop and test with LiveKit 1.14. To configure it, add to
+`/etc/yapp/yapp.env`:
 
 ```sh
 YAPP_MEDIA_URL=wss://media.example.org        # where clients will connect
@@ -237,7 +239,7 @@ run beside the server as a second process of the same program, `yapp-server bots
 user of its own, so a bot that fails can't stop chat. They are **Who's in?**, which gathers
 people for a game or a call (`/whosin Valorant 21:00 5`), and **Game night**, with a duel
 (`/duel`), a quiz (`/quiz`) and scores (`/scores`) in a channel. Without this, the server
-runs as before, and Settings › Apps says it isn't running them.
+runs as before, and a workspace's Apps page says it isn't running them.
 
 At each start the server writes a new key to a file, and the bots' process reads it. The key
 lets its holder act as every one of those bots, so only the two users may read the file.
@@ -326,6 +328,26 @@ most 10 accounts an hour per workspace and 30 for all workspaces together
 (`YAPP_MAX_SIGN_UPS_PER_WORKSPACE_PER_HOUR`, `YAPP_MAX_SIGN_UPS_PER_HOUR`); your own
 invites count against neither.
 
+Anyone may report how a workspace they're in looks: its icon, banner and name. Those reports
+come to you, not to whoever runs the workspace, and the app has no page for them yet. List
+them, and take a workspace's icon and banner away or give it another name if you must; nobody
+there can choose new ones until you `--allow` it. Run it as the server's own user, so it can
+delete the pictures:
+
+```sh
+sudo sh -c 'set -a; . /etc/yapp/yapp.env; runuser -u yapp -- yapp-server admin looks'
+sudo sh -c 'set -a; . /etc/yapp/yapp.env; runuser -u yapp -- yapp-server admin looks --take-away <id or unique name>'
+sudo sh -c 'set -a; . /etc/yapp/yapp.env; runuser -u yapp -- yapp-server admin looks --rename <id or unique name> --to "Workspace"'
+```
+
+The list shows each workspace as it was when it was reported, as it is now, and the look that
+can be put back, with where the pictures are on the disk. They stay there while the report is
+open. Taking the look away or renaming closes the reports about that workspace, so if both the
+picture and the name have to go, give `--take-away` and `--rename` in one command. It prints
+what the workspace looks like then, and names pictures it couldn't delete or didn't find.
+`--allow` lets them choose both again. The running server notices within 10 seconds and tells
+everyone's app. What a report kept is deleted 90 days after it closes.
+
 An invite link opened in a browser shows a plain page that names the workspace, offers
 the app's downloads and opens the link in the app. Set `YAPP_DOWNLOADS_URL` to where people
 get the app (an https address, such as your releases page); without it the page has no
@@ -359,6 +381,26 @@ removes them all. If they can do neither, `yapp-server admin passkeys-off <usern
 the same way, removes every passkey of theirs. Either way, devices that are signed in stay
 signed in, also those a passkey signed in: they sign out the ones they don't know in
 Settings › Devices.
+
+Pictures are kept without their hidden notes (place, time, camera): the app takes them out
+of photos before it sends them, and the server out of profile pictures, banners, stickers
+and custom emoji. Profile pictures and banners stored by an older server are cleaned once
+with this, which must run as the server's own user:
+
+```sh
+sudo sh -c 'set -a; . /etc/yapp/yapp.env; runuser -u yapp -- yapp-server admin clean-pictures --look-only'
+sudo sh -c 'set -a; . /etc/yapp/yapp.env; runuser -u yapp -- yapp-server admin clean-pictures'
+```
+
+The first only counts them. You can stop the second with Ctrl-C: it finishes the picture at
+hand. If it's cut off or the disk is full, everyone keeps the picture they had. Run it
+again for the rest: it also deletes the old files that an earlier run left, and names those
+it can't delete. Cleaned pictures get a new id, which
+apps hear of when they next connect, so run it just before you restart the server. Backups
+made earlier still hold the old files.
+
+Never run it while a backup is being made: the backup would name pictures whose files it no
+longer finds. Make a fresh backup when it's done.
 
 ## 7. Backups
 

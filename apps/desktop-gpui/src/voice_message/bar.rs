@@ -23,6 +23,7 @@ use crate::theme::Theme;
 use crate::ui::button::primary_button;
 use crate::ui::fitting::fitting;
 use crate::ui::icon_button::{IconButton, danger_icon_button};
+use crate::ui::look::Look;
 
 pub(super) const BAR_HEIGHT: f32 = 24.0;
 pub(super) const CALL_CANT_HEAR: &str = "The call can't hear you while you listen.";
@@ -111,7 +112,7 @@ impl Shell {
                 Icon::Mic,
                 "Voice message: hold and talk, or press",
             )
-            .shortcut("mod-shift-r")
+            .shortcut(crate::keys::RECORD.shown())
             .build(&self.theme)
             .debug_selector(|| "composer-voice".into())
             .on_mouse_down(
@@ -216,7 +217,7 @@ impl Shell {
                 .pr(px(8.0))
                 .children(shows)
                 .when(with_hint, |d| {
-                    d.child(key_hint("escape", "stop", &t).flex_none())
+                    d.child(key_hint(crate::keys::CLOSE.shown(), "stop", &t).flex_none())
                 })
                 .child(
                     danger_icon_button("voice-delete", Icon::Delete, "Delete the recording", &t)
@@ -291,7 +292,7 @@ impl Shell {
                 .when(*silent, |d| {
                     d.child(
                         IconButton::new("voice-silent", Icon::BellOff, "Send silently")
-                            .toggled(true)
+                            .look(Look::Open)
                             .build(&t)
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.send_voice_message_silently(false, cx)

@@ -6,25 +6,32 @@
 //! ring in the status colour ([`presence_ring`], [`ringed`]) instead of a dot badge.
 
 use std::collections::HashMap;
-use std::path::PathBuf;
 use std::sync::Arc;
+use std::time::Instant;
 
 use gpui::{
     AnyElement, Context, Div, FontWeight, Hsla, ImageSource, IntoElement, ObjectFit,
-    ParentElement as _, RenderImage, Styled as _, StyledImage as _, div, hsla, img,
-    prelude::FluentBuilder as _, px, white,
+    ParentElement as _, RenderImage, Styled as _, StyledImage as _, div, hsla, img, px, white,
 };
 use tokio::sync::Semaphore;
 use unicode_segmentation::UnicodeSegmentation as _;
 use yapp_client_core::ClientHandle;
-use yapp_domain::{ProfileColour, ProfileImageId, Status, UserId};
+use yapp_domain::{LookPictureId, ProfileColour, ProfileImageId, Status, UserId, spread};
 use yapp_protocol::http::UserDto;
 
-use crate::attachments::LocalFile;
 use crate::theme::Theme;
 use crate::theme::contrast::{Need, legible_on};
 
+mod banner;
+mod cut;
+pub(crate) mod look_banner;
+mod picked;
 pub mod rendition;
+
+pub use banner::{Banner, BannerFile, BannerRoom, Fit};
+pub use cut::{Cut, CutFor, cut_file, cut_pasted};
+pub use look_banner::{LookBanner, LookBanners};
+pub use picked::refusal;
 
 /// Pictures being shrunk at once: an original can be a big photo, so a screen full of
 /// new faces decodes two at a time instead of all together.
@@ -50,16 +57,7 @@ pub fn initials(name: &str) -> String {
 /// The hue (0–1) of someone's initials background: spread evenly over people, and the
 /// same on every device.
 pub fn hue(user: UserId) -> f32 {
-    // FNV-1a over the id's bytes: ids are time-ordered, so their leading bytes are
-    // similar for people who joined together; hashing spreads them.
-    let hash = user
-        .as_uuid()
-        .as_bytes()
-        .iter()
-        .fold(0xcbf2_9ce4_8422_2325_u64, |h, b| {
-            (h ^ u64::from(*b)).wrapping_mul(0x0100_0000_01b3)
-        });
-    (hash % 360) as f32 / 360.0
+    (spread(user.as_uuid()) % 360) as f32 / 360.0
 }
 
 /// What someone's picture fallback and banner band are painted in: a hue (0–1), how much
@@ -214,11 +212,10 @@ impl Ring {
     }
 }
 
-/// `picture` (`size` across) inside a presence ring of `ring`'s colour. The band between
-/// them is `behind` (the colour the picture should stand apart from, such as a card over
-/// a banner), or see-through with `None`. With no ring it keeps the same footprint, so
-/// nothing moves when a status becomes known.
-pub fn ringed(picture: AnyElement, size: f32, ring: Option<Hsla>, behind: Option<Hsla>) -> Div {
+/// `picture` (`size` across) inside a presence ring of `ring`'s colour, the band between
+/// them see-through. With no ring it keeps the same footprint, so nothing moves when a
+/// status becomes known.
+pub fn ringed(picture: AnyElement, size: f32, ring: Option<Hsla>) -> Div {
     let Ring { gap, width } = Ring::for_size(size);
     // The ring's corners run parallel to the picture's, keeping YAPP's rounded square.
     div()
@@ -227,31 +224,59 @@ pub fn ringed(picture: AnyElement, size: f32, ring: Option<Hsla>, behind: Option
         .border(px(width))
         .border_color(ring.unwrap_or(gpui::transparent_black()))
         .rounded(px(corner(size) + gap + width))
-        .when_some(behind.filter(|_| ring.is_some()), |d, behind| d.bg(behind))
         .child(picture)
 }
 
-/// A profile picture made for one size.
-enum Picture {
-    Loading,
-    Ready(Arc<RenderImage>),
-    Failed,
+/// A small picture on the server: a person's, or the one on a workspace's icon.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum PictureId {
+    Person(ProfileImageId),
+    Workspace(LookPictureId),
 }
 
-/// Profile pictures and banners, fetched once each; pictures are made at the size
-/// they're drawn on this display. A view keeps one, tells it the display's scale as it
-/// renders ([`set_scale`](Self::set_scale)), and asks it for images.
+impl From<ProfileImageId> for PictureId {
+    fn from(id: ProfileImageId) -> Self {
+        PictureId::Person(id)
+    }
+}
+
+impl From<LookPictureId> for PictureId {
+    fn from(id: LookPictureId) -> Self {
+        PictureId::Workspace(id)
+    }
+}
+
+/// A picture or banner made for one size.
+enum Made<T> {
+    Loading,
+    Ready(T),
+    /// It couldn't be, when it was last tried.
+    Failed(Instant),
+}
+
+impl<T: Clone> Made<T> {
+    fn ready(&self) -> Option<T> {
+        match self {
+            Made::Ready(made) => Some(made.clone()),
+            Made::Loading | Made::Failed(_) => None,
+        }
+    }
+}
+
+/// Profile pictures and banners, and the pictures on workspaces' icons, fetched once each and made at the size they're drawn on
+/// this display. A view keeps one, tells it the display's scale as it renders
+/// ([`set_scale`](Self::set_scale)), and asks it for images.
 pub struct ProfileImages {
-    files: HashMap<ProfileImageId, LocalFile>,
-    pictures: HashMap<(ProfileImageId, u32), Picture>,
+    pictures: HashMap<(PictureId, u32), Made<Arc<RenderImage>>>,
+    banners: banner::Banners,
     scale: f32,
 }
 
 impl Default for ProfileImages {
     fn default() -> Self {
         Self {
-            files: HashMap::new(),
             pictures: HashMap::new(),
+            banners: banner::Banners::default(),
             scale: 1.0,
         }
     }
@@ -264,84 +289,45 @@ impl ProfileImages {
         self.scale = scale;
     }
 
-    /// The image's local path if it's here; otherwise start fetching it, and redraw
-    /// the view (whose cache `slot` finds) when it arrives. For banners: a picture
-    /// goes through [`picture`](Self::picture).
-    pub fn get<V: 'static>(
-        &mut self,
-        id: ProfileImageId,
-        client: &ClientHandle,
-        rt: &tokio::runtime::Handle,
-        cx: &mut Context<V>,
-        slot: fn(&mut V) -> &mut ProfileImages,
-    ) -> Option<PathBuf> {
-        match self.files.get(&id) {
-            Some(LocalFile::Ready(path)) => return Some(path.clone()),
-            Some(_) => return None,
-            None => {}
-        }
-        self.files.insert(id, LocalFile::Loading);
-        let client = client.clone();
-        let job = rt.spawn(async move { client.profile_image_file(id).await });
-        cx.spawn(async move |this, cx| {
-            let state = match job.await {
-                Ok(Ok(path)) => LocalFile::Ready(path),
-                Ok(Err(e)) => {
-                    log::warn!("fetching a profile image: {e}");
-                    LocalFile::Failed
-                }
-                Err(e) => {
-                    log::warn!("fetching a profile image: {e}");
-                    LocalFile::Failed
-                }
-            };
-            let _ = this.update(cx, |view, cx| {
-                slot(view).files.insert(id, state);
-                cx.notify();
-            });
-        })
-        .detach();
-        None
-    }
-
     /// The picture made for `size` points if it's ready (never starts one: for
     /// rendering code whose view called [`picture`](Self::picture) earlier).
-    pub fn ready_picture(&self, id: ProfileImageId, size: f32) -> Option<Arc<RenderImage>> {
-        match self.pictures.get(&(id, self.side(size))) {
-            Some(Picture::Ready(image)) => Some(image.clone()),
-            _ => None,
-        }
+    pub fn ready_picture(&self, id: impl Into<PictureId>, size: f32) -> Option<Arc<RenderImage>> {
+        self.pictures.get(&(id.into(), self.side(size)))?.ready()
+    }
+
+    /// Ask again for the pictures that couldn't be had, when they're next drawn: there's a
+    /// connection now.
+    pub fn retry_pictures(&mut self) {
+        (self.pictures).retain(|_, made| !matches!(made, Made::Failed(_)));
     }
 
     /// The picture made for `size` points if it's ready; otherwise fetch the original
     /// (once) and make it, and redraw the view (whose cache `slot` finds) when done.
     pub fn picture<V: 'static>(
         &mut self,
-        id: ProfileImageId,
+        id: impl Into<PictureId>,
         size: f32,
         client: &ClientHandle,
         rt: &tokio::runtime::Handle,
         cx: &mut Context<V>,
         slot: fn(&mut V) -> &mut ProfileImages,
     ) -> Option<Arc<RenderImage>> {
-        let key = (id, self.side(size));
-        match self.pictures.get(&key) {
-            Some(Picture::Ready(image)) => return Some(image.clone()),
-            Some(_) => return None,
-            None => {}
+        let key = (id.into(), self.side(size));
+        if let Some(made) = self.pictures.get(&key) {
+            return made.ready();
         }
-        self.pictures.insert(key, Picture::Loading);
-        let job = rt.spawn(make_picture(client.clone(), id, key.1));
+        self.pictures.insert(key, Made::Loading);
+        let job = rt.spawn(make_picture(client.clone(), key.0, key.1));
         cx.spawn(async move |this, cx| {
-            let state = match job.await {
-                Ok(Some(image)) => Picture::Ready(Arc::new(image)),
-                Ok(None) => Picture::Failed,
-                Err(e) => {
-                    log::warn!("making a profile picture: {e}");
-                    Picture::Failed
-                }
-            };
+            let image = job.await.unwrap_or_else(|e| {
+                log::warn!("making a profile picture: {e}");
+                None
+            });
             let _ = this.update(cx, |view, cx| {
+                let state = match image {
+                    Some(image) => Made::Ready(Arc::new(image)),
+                    None => Made::Failed(cx.background_executor().now()),
+                };
                 slot(view).pictures.insert(key, state);
                 cx.notify();
             });
@@ -357,11 +343,13 @@ impl ProfileImages {
 
 /// Fetch picture `id` (kept on disk after the first time) and make it `side` pixels
 /// across, off the UI thread. `None` (logged) if it can't be had.
-async fn make_picture(client: ClientHandle, id: ProfileImageId, side: u32) -> Option<RenderImage> {
-    let path = client
-        .profile_image_file(id)
-        .await
-        .inspect_err(|e| log::warn!("fetching a profile picture: {e}"))
+async fn make_picture(client: ClientHandle, id: PictureId, side: u32) -> Option<RenderImage> {
+    let file = match id {
+        PictureId::Person(id) => client.profile_image_file(id).await,
+        PictureId::Workspace(id) => client.look_picture_file(id).await,
+    };
+    let path = file
+        .inspect_err(|e| log::warn!("fetching a picture: {e}"))
         .ok()?;
     // Held while decoding; the semaphore is never closed.
     let _turn = DECODES.acquire().await.ok()?;
@@ -388,6 +376,20 @@ fn render_image(mut frames: Vec<image::Frame>) -> RenderImage {
         }
     }
     RenderImage::new(frames)
+}
+
+/// The picture in `file`, `side` pixels each way and standing still, or why not. Off the UI
+/// thread.
+pub async fn still(file: Vec<u8>, side: u32) -> Result<RenderImage, String> {
+    // Held while decoding; the semaphore is never closed.
+    let _turn = DECODES.acquire().await.map_err(|e| e.to_string())?;
+    let made = tokio::task::spawn_blocking(move || {
+        let picture = rendition::upright(&file)?;
+        let picture = rendition::square(&picture, side);
+        Ok(render_image(vec![image::Frame::new(picture)]))
+    });
+    let made = made.await.map_err(|e| e.to_string())?;
+    made.map_err(|e: rendition::RenditionError| e.to_string())
 }
 
 /// `user`'s picture (`picture`, if made, for this `size`) at `size`, or their initials

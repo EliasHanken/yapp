@@ -1,7 +1,7 @@
 [workspace]
 resolver = "3"
 # Crates are added by the M0 plan (docs/plans/2026-12-13-m0.md) as vertical slices need them.
-members = ["crates/domain", "crates/protocol", "crates/crash", "crates/app-manifest", "crates/yapp-bot", "crates/client-core", "crates/updater", "crates/update-tool", "crates/single-instance", "crates/media-livekit", "crates/fixtures", "crates/marks", "crates/official-bots", "crates/terminal", "apps/server", "apps/cli", "apps/term", "apps/desktop-gpui", "benchmarks/harness", "benchmarks/load", "examples/demo-bot", "crates/global-keys", "crates/ogg-opus"]
+members = ["crates/domain", "crates/protocol", "crates/crash", "crates/app-manifest", "crates/yapp-bot", "crates/client-core", "crates/updater", "crates/update-tool", "crates/single-instance", "crates/media-livekit", "crates/fixtures", "crates/marks", "crates/official-bots", "crates/terminal", "apps/server", "apps/cli", "apps/term", "apps/desktop-gpui", "benchmarks/harness", "benchmarks/load", "examples/demo-bot", "crates/global-keys", "crates/ogg-opus", "crates/picture-notes"]
 # Others' crates we carry a copy of (each has a README saying why); not ours to lint.
 exclude = ["third_party"]
 
@@ -58,6 +58,18 @@ opt-level = 3
 opt-level = 3
 [profile.dev.package.hybrid-array]
 opt-level = 3
+
+# The app's own tests lay out and draw whole windows, over 2,000 times: a third less work
+# with these at 1 (253 s of processor time, 168 now), and a debug app draws faster too.
+# Every dependency at 1 made it 96 s, but a build from nothing took three quarters more.
+[profile.dev.package.gpui]
+opt-level = 1
+[profile.dev.package.taffy]
+opt-level = 1
+[profile.dev.package.accesskit]
+opt-level = 1
+[profile.dev.package.tiny-skia]
+opt-level = 1
 
 # yapp-fixtures' tests make and store 100,000 messages: random numbers and SQLite.
 [profile.dev.package.rand_chacha]
@@ -129,3 +141,66 @@ inherits = "release"
 lto = "fat"
 split-debuginfo = "packed"
 strip = "symbols"
+
+# Built for size: code that runs once, or now and then, where a slower instruction isn't
+# noticed (docs/research/app-size.md has the measurements). Nothing that hears, sees or
+# draws belongs here without its own measurement.
+#
+# Reading the neural networks' files when they load. What runs them (tract-core,
+# tract-data, tract-linalg) stays fast.
+[profile.dist.package.tract-onnx]
+opt-level = "s"
+[profile.dist.package.tract-hir]
+opt-level = "s"
+[profile.dist.package.tract-nnef]
+opt-level = "s"
+[profile.dist.package.tract-pulse]
+opt-level = "s"
+# Linux's desktop services over D-Bus: notifications, the keyring, file pickers and
+# screen readers.
+[profile.dist.package.zbus]
+opt-level = "s"
+[profile.dist.package.zvariant]
+opt-level = "s"
+[profile.dist.package.zgvariant]
+opt-level = "s"
+[profile.dist.package.ashpd]
+opt-level = "s"
+[profile.dist.package.oo7]
+opt-level = "s"
+[profile.dist.package.accesskit_unix]
+opt-level = "s"
+[profile.dist.package.notify-rust]
+opt-level = "s"
+# The local cache's database: in C, measured within a few percent of -O3.
+[profile.dist.package.libsqlite3-sys]
+opt-level = "s"
+# Requests to servers: waiting for the network is all of the time they take.
+[profile.dist.package.http]
+opt-level = "s"
+[profile.dist.package.hyper]
+opt-level = "s"
+[profile.dist.package.hyper-util]
+opt-level = "s"
+[profile.dist.package.reqwest]
+opt-level = "s"
+[profile.dist.package.url]
+opt-level = "s"
+[profile.dist.package.livekit-signaling]
+opt-level = "s"
+# Picture formats GPUI brings that hardly anyone sends.
+[profile.dist.package.exr]
+opt-level = "s"
+[profile.dist.package.tiff]
+opt-level = "s"
+[profile.dist.package.qoi]
+opt-level = "s"
+# Reading patterns (what to log) and SVG files (each icon once).
+[profile.dist.package.regex-automata]
+opt-level = "s"
+[profile.dist.package.regex-syntax]
+opt-level = "s"
+[profile.dist.package.usvg]
+opt-level = "s"
+[profile.dist.package.roxmltree]
+opt-level = "s"

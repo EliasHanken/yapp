@@ -11,7 +11,8 @@ use tokio::sync::mpsc;
 use super::camera_ask::is_wanted;
 use super::{
     CallCommand, CallEngine, CallState, CameraAsk, CameraError, CameraSetup, CameraStop,
-    ChosenCamera, PreviewOf, ShareFrame, YourCamera,
+    ChosenCamera, MicrophoneState, PreviewOf, ScreenShare, ShareFrame, ShareStarted, ShareStop,
+    ShareTarget, YourCamera, microphone,
 };
 use crate::client::{ClientEvent, ClientHandle};
 
@@ -51,6 +52,16 @@ impl ClientHandle {
         calls.set_camera(camera);
     }
 
+    /// The connection of the call you're in is `state` now.
+    pub fn pretend_call_state(&self, state: CallState) {
+        self.shared.calls.set_state(state);
+    }
+
+    /// Your microphone in the call you're in is `state` now.
+    pub fn pretend_microphone(&self, state: MicrophoneState) {
+        microphone::set(&self.shared, state);
+    }
+
     /// What a preview's picture would show now, for one made up in a test.
     pub fn pretend_preview_of(&self) -> PreviewOf {
         let camera = ChosenCamera {
@@ -73,6 +84,14 @@ impl ClientHandle {
         frames.put(user, watch, frame);
     }
 
+    /// You share `target`, which captures of this app what `started` says.
+    pub fn pretend_sharing(&self, target: ShareTarget, started: ShareStarted) {
+        self.shared
+            .calls
+            .set_share(ScreenShare::On(target), started);
+        let _ = self.shared.events.send(ClientEvent::ShareChanged);
+    }
+
     /// The next picture of `user`'s share is `frame`.
     pub fn pretend_share_frame(&self, user: UserId, frame: ShareFrame) {
         let frames = &self.shared.calls.frames;
@@ -81,8 +100,8 @@ impl ClientHandle {
     }
 }
 
-/// Stands in for the driver of a call: it does what the app asked for its camera, but only
-/// when told to, as one that has something else to do first.
+/// Stands in for the driver of a call: it does what the app asked for its camera, and stops
+/// its share, but only when told to, as one that has something else to do first.
 pub struct PretendCall {
     client: ClientHandle,
     commands: mpsc::UnboundedReceiver<CallCommand>,
@@ -114,6 +133,12 @@ impl PretendCall {
                 CallCommand::CameraOff(reply) => {
                     self.camera = None;
                     sh.calls.set_camera(YourCamera::Stopped(CameraStop::You));
+                    let _ = reply.send(());
+                }
+                CallCommand::Stop(reply) => {
+                    let off = ScreenShare::Stopped(ShareStop::You);
+                    sh.calls.set_share(off, ShareStarted::default());
+                    let _ = sh.events.send(ClientEvent::ShareChanged);
                     let _ = reply.send(());
                 }
                 _ => {}

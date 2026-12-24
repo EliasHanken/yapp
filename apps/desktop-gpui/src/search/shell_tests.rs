@@ -1,12 +1,21 @@
 //! ⌘K over the whole app: where you were, what fits now, and every action by the words
 //! people use for it.
 
+use std::sync::Arc;
+
 use gpui::TestAppContext;
 use yapp_client_core::Appearance;
+use yapp_client_core::call::{PretendCall, YourCamera};
+#[cfg(unix)]
+use yapp_client_core::call::{ShareStarted, ShareTarget, YourTerminal};
 use yapp_domain::{ChannelId, Role};
 use yapp_protocol::http::VoiceStateDto;
 
 use crate::a11y_tree::{self, A11yNode};
+#[cfg(unix)]
+use crate::call_controls::shell_tests::terminal_is;
+use crate::call_controls::shell_tests::{in_call, seated};
+use crate::camera_view::shell_tests::OneCamera;
 use crate::shell::ModalKind;
 use crate::shell_fixture::{Opened, message, open, person, seq, workspace};
 
@@ -160,4 +169,138 @@ fn a_composers_action_runs_from_the_app_wide_list(cx: &mut TestAppContext) {
     assert!(!o.shell(|s, _, _| s.modal_is(ModalKind::Search)));
     let form = o.shell(|s, _, _| s.composer.model().form().is_some());
     assert!(form, "the poll's form is open");
+}
+
+/// You in a call with your camera on, and what stands in for the call.
+fn on_camera(cx: &mut TestAppContext) -> (Opened<'_>, PretendCall) {
+    let mut o = in_call(cx, YourCamera::On);
+    let call =
+        (o.shell(|s, _, _| s.client.clone())).pretend_engine(Arc::new(OneCamera::that_shares()));
+    (o, call)
+}
+
+/// Do what the call was asked, until your camera is off.
+fn camera_goes_off(o: &mut Opened<'_>, call: &mut PretendCall) -> bool {
+    let off = o.until(|s| {
+        call.catch_up();
+        s.client.camera() != YourCamera::On
+    });
+    o.shell(|_, _, cx| cx.notify());
+    o.cx.run_until_parked();
+    off
+}
+
+#[gpui::test]
+fn stop_typed_in_a_call_stops_your_camera_and_nothing_else(cx: &mut TestAppContext) {
+    let (mut o, mut call) = on_camera(cx);
+    seated(&mut o, true, false);
+    let client = o.shell(|s, _, _| s.client.clone());
+    let before = (client.voice_choice(), client.my_voice_channel());
+    o.cx.simulate_keystrokes("cmd-k");
+    o.cx.simulate_input("stop");
+    let shown = rows(&mut o);
+    assert!(
+        at(&shown, "Turn off your camera, On").is_some(),
+        "{shown:?}"
+    );
+    assert_eq!(at(&shown, "Stop everything"), Some(0), "{shown:?}");
+    o.cx.simulate_keystrokes("enter");
+    assert!(camera_goes_off(&mut o, &mut call));
+    assert_eq!((client.voice_choice(), client.my_voice_channel()), before);
+}
+
+#[gpui::test]
+fn the_call_folds_from_the_search(cx: &mut TestAppContext) {
+    let (mut o, _call) = on_camera(cx);
+    o.cx.simulate_keystrokes("cmd-k");
+    o.cx.simulate_input("fold the call");
+    let shown = rows(&mut o);
+    assert_eq!(at(&shown, "Fold the call away"), Some(0), "{shown:?}");
+    o.cx.simulate_keystrokes("enter");
+    assert!(o.shell(|s, _, _| s.stage_folded.is_some() && s.stage_folded == s.channel));
+}
+
+#[cfg(unix)]
+#[gpui::test]
+fn a_terminal_is_stopped_from_the_search(cx: &mut TestAppContext) {
+    let (mut o, _call) = on_camera(cx);
+    let mut answers = o.shell(|s, _, _| s.client.pretend_answers());
+    terminal_is(&mut o, YourTerminal::On { watchers: vec![] });
+    o.cx.simulate_keystrokes("cmd-k");
+    o.cx.simulate_input("stop sharing");
+    let shown = rows(&mut o);
+    assert_eq!(
+        at(&shown, "Stop sharing your terminal, On"),
+        Some(0),
+        "{shown:?}"
+    );
+    o.cx.simulate_keystrokes("enter");
+    assert_eq!(answers.next_answer(), Some(false), "it's told to stop");
+}
+
+#[cfg(unix)]
+#[gpui::test]
+fn everything_you_send_can_be_stopped_from_the_search(cx: &mut TestAppContext) {
+    let (mut o, _call) = on_camera(cx);
+    terminal_is(&mut o, YourTerminal::On { watchers: vec![] });
+    let client = o.shell(|s, _, _| s.client.clone());
+    client.pretend_sharing(ShareTarget::Screen(1), ShareStarted::default());
+    let shown = find(&mut o, "your");
+    for stops in [
+        "Turn off your camera",
+        "Stop sharing your screen",
+        "Stop sharing your terminal",
+    ] {
+        assert!(at(&shown, stops).is_some(), "{stops}: {shown:?}");
+    }
+    let shown = find(&mut o, "you");
+    assert!(at(&shown, "Stop everything").is_some(), "{shown:?}");
+}
+
+#[cfg(unix)]
+#[gpui::test]
+fn what_ends_while_the_search_is_open_leaves_it_and_the_choice_stays(cx: &mut TestAppContext) {
+    let (mut o, mut call) = on_camera(cx);
+    let client = o.shell(|s, _, _| s.client.clone());
+    let mut answers = client.pretend_answers();
+    terminal_is(&mut o, YourTerminal::On { watchers: vec![] });
+    o.cx.simulate_keystrokes("cmd-k");
+    o.cx.simulate_input("stop");
+    let terminal = at(&rows(&mut o), "Stop sharing your terminal").expect("is offered");
+    for _ in 0..terminal {
+        o.cx.simulate_keystrokes("down");
+    }
+    o.shell(|s, _, cx| s.stop_camera(cx));
+    assert!(camera_goes_off(&mut o, &mut call));
+    let shown = rows(&mut o);
+    assert!(at(&shown, "Turn off your camera").is_none(), "{shown:?}");
+    assert!(
+        at(&shown, "Stop everything").is_some(),
+        "the terminal is left"
+    );
+    o.cx.simulate_keystrokes("enter");
+    assert_eq!(answers.next_answer(), Some(false), "still what was chosen");
+}
+
+/// "Turn on your camera" comes where "Turn off" was, just as you press Enter.
+#[gpui::test]
+fn enter_never_runs_what_took_the_place_of_your_choice(cx: &mut TestAppContext) {
+    let _offered = crate::camera::testing::offered();
+    let (mut o, mut call) = on_camera(cx);
+    o.cx.simulate_keystrokes("cmd-k");
+    o.cx.simulate_input("your camera");
+    assert_eq!(at(&rows(&mut o), "Turn off your camera"), Some(0));
+    o.shell(|s, _, cx| s.stop_camera(cx));
+    assert!(camera_goes_off(&mut o, &mut call));
+    let shown = rows(&mut o);
+    assert!(at(&shown, "Turn off your camera").is_none(), "{shown:?}");
+    assert_eq!(at(&shown, "Turn on your camera"), Some(0), "{shown:?}");
+    o.cx.simulate_keystrokes("enter");
+    assert!(
+        o.shell(|s, _, _| s.modal_is(ModalKind::Search)),
+        "nothing ran"
+    );
+    // Chosen anew, it does what it says: shows you to yourself first.
+    o.cx.simulate_keystrokes("down enter");
+    assert!(o.shell(|s, _, _| s.modal_is(ModalKind::Camera)));
 }

@@ -45,9 +45,6 @@ actions!(
     ]
 );
 
-/// The keys that mark the open channel read, as the bar's tooltip shows them.
-pub(crate) const MARK_READ_KEYS: &str = "shift-escape";
-
 /// Where this draw put the open channel's rows, while something in it is unread.
 pub(crate) type DrawnRows = Rc<RefCell<Vec<(Seq, Bounds<Pixels>)>>>;
 
@@ -240,7 +237,7 @@ impl Shell {
                         ghost_button("mark-new-read", "Mark as read", &t)
                             .tooltip(crate::ui::tooltip::Tooltip::with_keys(
                                 "Mark as read",
-                                Some(MARK_READ_KEYS),
+                                Some(crate::keys::MARK_READ.shown()),
                                 t,
                             ))
                             .on_click(cx.listener(|this, click: &ClickEvent, window, cx| {

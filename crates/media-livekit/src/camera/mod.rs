@@ -250,7 +250,7 @@ impl Opening {
         let sending = Sending::of(self.setup.quality);
         let size = sending.size();
         let (stage, track) = Stage::new(size, self.preview, effects);
-        sent.publish(room, track, publish_options(sending))
+        sent.publish(room, LocalTrack::Video(track), publish_options(sending))
             .await
             .map_err(|e| CallError::Camera(format!("couldn't send the camera: {e}")))?;
         let into = stage.input(FPS, ended).while_wanted(turn.wanted.clone());

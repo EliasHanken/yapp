@@ -9,11 +9,12 @@ use gpui::{
 };
 use std::time::Instant;
 
-use yapp_client_core::IncomingCall;
 use yapp_client_core::cache::{DirectView, MessageView};
-use yapp_domain::ChannelId;
+use yapp_client_core::{ClientError, ClientHandle, ConnectionState, IncomingCall};
+use yapp_domain::{ChannelId, UserId};
 use yapp_protocol::http::{CallRecordDto, UserDto};
 
+use crate::blocking::shown_name;
 use crate::escape::Layer;
 use crate::icons::{Icon, icon};
 use crate::people::conversation_name;
@@ -109,6 +110,43 @@ pub(crate) fn offers_start(here: bool, going: bool) -> bool {
     !here && !going
 }
 
+/// Whether you may call `user`, as far as this app knows: someone else, not an app, and not
+/// someone you blocked. If they blocked you the server refuses, and that is said.
+fn may_call(client: &ClientHandle, user: &UserDto) -> bool {
+    user.id != client.user_id() && !user.bot && !client.is_blocked(user.id)
+}
+
+/// Whether to offer calling `user`, wherever that is: their menu, their card, and the header
+/// of your messages with them (which has its own word for a call that's going on). Not in a
+/// call with just them already.
+pub(crate) fn offers_call(client: &ClientHandle, user: &UserDto) -> bool {
+    client.connection() == ConnectionState::Online
+        && may_call(client, user)
+        && !in_call_with_just(client, user.id)
+}
+
+/// Whether you're in a call with `user` and nobody else, or calling them.
+fn in_call_with_just(client: &ClientHandle, user: UserId) -> bool {
+    let Some(mine) = client.my_voice_channel() else {
+        return false;
+    };
+    let seats = client.voice_in(mine).into_iter().map(|seat| seat.user_id);
+    let others: Vec<_> = seats.filter(|id| *id != client.user_id()).collect();
+    if !others.is_empty() {
+        return others == [user];
+    }
+    let directs = client.directs().unwrap_or_default();
+    let ours = directs.iter().find(|direct| direct.id == mine);
+    ours.is_some_and(|direct| matches!(direct.others.as_slice(), [other] if other.id == user))
+}
+
+/// Why a call to `name`, one person, was refused with `e`, if it's a refusal and not
+/// something that went wrong: a block, or who may write to them.
+fn refused(name: &str, e: &ClientError) -> Option<String> {
+    let forbidden = matches!(e, ClientError::Forbidden);
+    forbidden.then(|| format!("{name} isn't taking calls from you."))
+}
+
 /// How long the buttons of a ringing call's card have been where they are: a card turns
 /// up unasked, and a press on its way to something else mustn't answer or hang up.
 #[derive(Clone)]
@@ -146,6 +184,9 @@ impl Shell {
             return None;
         }
         let channel = self.current_direct()?.id;
+        if (self.one_to_one()).is_some_and(|other| !may_call(&self.client, other)) {
+            return None;
+        }
         let here = self.client.voice_here() == Some(channel);
         let going = !self.client.voice_in(channel).is_empty();
         let t = self.theme;
@@ -176,7 +217,48 @@ impl Shell {
             })
             .detach();
         }
-        self.join_voice(channel, cx);
+        #[cfg(test)]
+        crate::room_row::tests::asked_to_join(channel, false, cx);
+        let client = self.client.clone();
+        let job = async move { client.join_voice(channel).await };
+        let failed = move |this: &mut Self, e: &ClientError, cx: &mut Context<Self>| {
+            let conversation = this.directs.iter().find(|d| d.id == channel);
+            let others = conversation.map_or(&[][..], |d| d.others.as_slice());
+            this.call_failed(&conversation_name(others), others.len() == 1, e, cx)
+        };
+        self.voice_job_or(job, failed, cx);
+    }
+
+    /// Open the one-to-one conversation with `user` (starting it if there is none) and
+    /// start a call in it, which rings them.
+    pub(crate) fn call_person(&mut self, user: &UserDto, cx: &mut Context<Self>) {
+        let (client, id) = (self.client.clone(), user.id);
+        let name = shown_name(user).to_owned();
+        let job = (self.rt).spawn(async move { client.open_direct(&[id]).await });
+        cx.spawn(async move |this, cx| {
+            let opened = job.await;
+            let _ = this.update(cx, |this, cx| {
+                match opened {
+                    Ok(Ok(channel)) => {
+                        this.reload_workspaces();
+                        this.select_channel(channel, cx);
+                        this.place_call(channel, cx);
+                    }
+                    Ok(Err(e)) => this.call_failed(&name, true, &e, cx),
+                    Err(e) => this.show_problem(format!("Couldn't start the call: {e}")),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// The call to `name` (`one` person, or several) didn't happen: say why.
+    fn call_failed(&mut self, name: &str, one: bool, e: &ClientError, cx: &mut Context<Self>) {
+        match refused(name, e).filter(|_| one) {
+            Some(why) => self.show_problem(why),
+            None => self.show_failure(Some(&format!("Couldn't call {name}")), e, cx),
+        }
     }
 
     /// Calls ringing you, one card each, over the top right of the window: who's calling,
@@ -462,6 +544,15 @@ mod tests {
         assert_eq!(person_name(Some(&user("bob", " "))), "bob");
         assert_eq!(person_name(Some(&user("", ""))), "Someone");
         assert_eq!(person_name(None), "Someone");
+    }
+
+    #[test]
+    fn a_refused_call_says_whose_doing_it_is_and_another_failure_doesnt() {
+        assert_eq!(
+            refused("Kim", &ClientError::Forbidden).as_deref(),
+            Some("Kim isn't taking calls from you.")
+        );
+        assert_eq!(refused("Kim", &ClientError::NotFound), None);
     }
 
     #[test]

@@ -13,7 +13,7 @@ pub mod terminals;
 use std::time::Duration;
 
 use time::OffsetDateTime;
-use yapp_domain::{ChannelId, ChannelMedium, SessionId, UserId};
+use yapp_domain::{ChannelId, ChannelMedium, ChannelUse, SessionId, UserId};
 use yapp_protocol::http::RateLimitKind;
 use yapp_protocol::http::{JoinVoiceRequest, JoinVoiceResponse, MediaGrantDto, UpdateVoiceRequest};
 use yapp_protocol::ping::{MAX_RTT_MS, VoicePingRequest};
@@ -65,6 +65,10 @@ pub async fn join(
             ));
         }
         Some(Room::Voice) => {
+            // Before they'd take a seat, which others see.
+            let mut conn = state.pool.acquire().await?;
+            authz::ensure_may_use(&mut conn, user, channel, ChannelUse::Join).await?;
+            drop(conn);
             state
                 .hub
                 .join_voice(user, session, channel, req.self_mute, req.self_deaf)

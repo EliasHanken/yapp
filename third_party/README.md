@@ -41,7 +41,14 @@ webrtc-sys (C++ glue and its cxx bridges):
   libwebrtc's own mixer (`AudioMixerImpl`, through the factory's `audio_mixer`) and
   hands each source's frame to its track's processor; the comment there says how a
   source is matched to its track. A panic is caught, as in the capture hook. For making
-  everyone equally loud (`crates/media-livekit/src/even/`).
+  everyone equally loud (`crates/media-livekit/src/even/`). While `OnlyProcessed` is held,
+  a source whose track has no processor is silent. A track plays from its first packet,
+  before the app hears of it, and one that takes an ended one's place in the connection
+  isn't even announced; and libwebrtc makes a source for each SSRC that arrives
+  unannounced (up to four a connection) and plays it, which none of its public settings
+  turns off. Two counters of the process, changed and read atomically: nothing to set up
+  or free, whatever call or factory comes and goes, also as the app quits. Our calls hold
+  it from the first one on (`crates/media-livekit/src/arriving.rs`).
 - `audio_track.{h,cpp}`: `AudioTrack::set_playout_sink`, which that matching needs.
 - `audio_track.{h,cpp,rs}`: `AudioTrack::set_audio_processing_options`, calling
   libwebrtc's `SetAudioProcessingOptions` with the existing `AudioSourceOptions`.
@@ -73,14 +80,14 @@ libwebrtc (safe Rust API):
 - `PeerConnectionFactoryExt::capture_post_processor()` and
   `AudioProcessingModule::capture_post_processor()`.
 - `RtcAudioTrack::set_audio_processing_options(AudioSourceOptions)`.
-- `native::playout_processing::PlayoutProcessor`, with
+- `native::playout_processing::PlayoutProcessor` and `OnlyProcessed`, with
   `RtcAudioTrack::set_playout_processor` and `clear_playout_processor`.
 - `native::opus`: `OpusEncoder` and `OpusDecoder`, safe to use with anyone's bytes.
 - `RtcConfiguration::audio_jitter_buffer_fast_accelerate` (default false, as
   upstream) and `PeerConnectionFactoryExt::field_trial(key)`.
 
 Nothing changes for code that doesn't use these: an empty slot, or a track without a
-playout processor, leaves audio as it is.
+playout processor, leaves audio as it is unless `OnlyProcessed` is held.
 The jitter buffer trial is the exception when switched on: it applies to every factory,
 so to all received audio.
 
@@ -93,6 +100,12 @@ Left out for the app's size:
   everyone has before anyone sends it.
 
 Fixes to upstream code, to offer to LiveKit each as its own PR:
+- libwebrtc's `src/stats.rs` (`parse_report`, new) and the `get_stats` of
+  `src/native/{peer_connection,rtp_sender,rtp_receiver}.rs`: a stats report that can't be
+  read is an `RtcError`. Upstream unwraps it in a callback from C++, where a panic aborts
+  the whole app (#41). Tested in `crates/media-livekit/tests/stats_report.rs`. Offered as
+  [livekit/rust-sdks#1828](https://github.com/livekit/rust-sdks/pull/1828): drop ours once
+  a release has it.
 - `src/vaapi/h264_encoder_impl.cpp` and `src/nvidia/h264_encoder_impl.cpp` read the
   remote SDP's `profile-level-id` with `parameters.at(...)`, which throws (and, uncaught,
   crashes the app) when a peer's SDP leaves it out. Both now use
@@ -101,6 +114,9 @@ Fixes to upstream code, to offer to LiveKit each as its own PR:
   CUDA): not compiled on macOS, so not built here; CI's Linux job compiles the VA-API
   one when libva is installed. No other encoder or decoder in the crate uses `.at()` on
   SDP parameters.
+- `src/objc_video_frame_buffer.mm`: an autorelease pool around handing over a frame's
+  `CVPixelBuffer`. Without it each frame a thread of ours looked at stayed held until
+  that thread ended, and after 16,384 of them a watched share froze on macOS.
 - `src/audio_track.cpp`: a queued `NativeAudioSource` (a call without devices sends from
   one; the app's microphone doesn't) freed its buffer before it stopped the thread that
   empties it every 10 ms. Let go at the wrong moment, that thread wrote into freed
@@ -126,8 +142,9 @@ as one PR. Once a release has it, drop the copies and the `[patch.crates-io]` li
    `PeerConnectionFactoryDependencies::audio_mixer`) in the new libwebrtc's
    headers (`.libwebrtc/<tag>/include/`), and `third_party/opus/src/include/opus.h`,
    then run `cargo test -p yapp-media-livekit --test capture_hook --test playout_hook
-   --test opus_codec` and the noise tests. `crates/media-livekit/build.rs` fails the
-   build if the library lost a libopus function we call.
+   --test opus_codec --test stats_report` and the noise tests.
+   `crates/media-livekit/build.rs` fails the build if the library lost a libopus function
+   we call.
 
 ### Platforms
 

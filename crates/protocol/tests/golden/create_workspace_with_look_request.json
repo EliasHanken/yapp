@@ -1,0 +1,10 @@
+{
+  "look": {
+    "icon": {
+      "emoji": "🎲",
+      "kind": "emoji"
+    }
+  },
+  "name": "Board Games",
+  "template": "friends"
+}

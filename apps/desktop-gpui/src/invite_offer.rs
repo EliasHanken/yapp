@@ -15,28 +15,43 @@
 //! view so they're tested on their own. Joining is the root view's, which keeps a card
 //! that's joining until the answer comes.
 
+use std::sync::Arc;
+
 use gpui::{
     AnyElement, App, Context, EventEmitter, FocusHandle, Focusable, FontWeight,
-    InteractiveElement as _, IntoElement, ParentElement as _, Render, Role,
-    StatefulInteractiveElement as _, Styled as _, Window, div, prelude::FluentBuilder as _, px,
+    InteractiveElement as _, IntoElement, KeyDownEvent, ParentElement as _, Render, RenderImage,
+    Role, StatefulInteractiveElement as _, Styled as _, Window, div, prelude::FluentBuilder as _,
+    px,
 };
-use yapp_client_core::{ClientConfig, ClientError, ClientHandle};
+use yapp_client_core::{ClientError, ClientHandle};
+use yapp_domain::{IconEmoji, IconLetters, WorkspaceId};
 use yapp_protocol::http::InvitePreviewResponse;
 use yapp_protocol::invite::AppInvite;
+use yapp_protocol::look::{BannerDto, IconDto, LookDto};
 
+use crate::avatar;
 use crate::errors;
+use crate::form;
+use crate::servers::Servers;
 use crate::theme::Theme;
 use crate::ui::button;
+use crate::workspace_icon::{WorkspaceIcon, picture_of};
 
 /// The most of a workspace's name the card shows.
 const NAME_CHARS: usize = 60;
 
+/// The workspace's icon on the card.
+pub(crate) const ICON: f32 = 52.0;
+
 /// Where the app is when a link arrives.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Here {
-    /// Signed out; `current` is the host this app uses, and `known` whether it's the
-    /// link's.
-    Out { current: String, known: bool },
+    /// Signed out; `current` is the host this app uses (none before the first sign-in),
+    /// and `known` whether it's the link's.
+    Out {
+        current: Option<String>,
+        known: bool,
+    },
     /// Signed in to the link's server.
     OnItsServer,
     /// Signed in to another server, `host`.
@@ -69,6 +84,8 @@ pub(crate) struct Offer {
     pub(crate) stage: Stage,
     /// The workspace's name as the server said it, made plain ([`shown_name`]).
     workspace: Option<String>,
+    /// Its icon, if the server said ([`shown_look`]).
+    look: Option<LookDto>,
 }
 
 impl Offer {
@@ -77,11 +94,11 @@ impl Offer {
             Here::Out {
                 current,
                 known: true,
-            } => (false, true, Some(current), Stage::Checking),
+            } => (false, true, current, Stage::Checking),
             Here::Out {
                 current,
                 known: false,
-            } => (false, false, Some(current), Stage::Unknown),
+            } => (false, false, current, Stage::Unknown),
             Here::OnItsServer => (true, true, None, Stage::Checking),
             Here::OnAnotherServer { host } => (true, false, None, Stage::Elsewhere { host }),
         };
@@ -92,6 +109,7 @@ impl Offer {
             current,
             stage,
             workspace: None,
+            look: None,
         }
     }
 
@@ -123,6 +141,7 @@ impl Offer {
             }
             Ok(Some(p)) => {
                 self.workspace = p.workspace_name.as_deref().map(shown_name);
+                self.look = p.look.map(shown_look);
                 Stage::Ask {
                     creates_accounts: p.creates_accounts,
                 }
@@ -171,6 +190,8 @@ impl Offer {
     /// names no server: the host line does.
     pub(crate) fn question(&self) -> &'static str {
         match (&self.stage, &self.workspace) {
+            // At the very first start every server is another one.
+            (Stage::Unknown, _) if self.current.is_none() => "Open this invite?",
             (Stage::Unknown, _) => "Open an invite for another server?",
             (Stage::Elsewhere { .. }, _) => "This invite is for another server",
             (Stage::Failed(_), _) => "This invite can’t be used",
@@ -185,6 +206,19 @@ impl Offer {
             Stage::Ask { .. } | Stage::Acting => self.workspace.as_deref(),
             _ => None,
         }
+    }
+
+    /// Its icon, beside that; `picture` is the one on it, once that's here.
+    pub(crate) fn icon(&self, picture: Option<Arc<RenderImage>>) -> Option<WorkspaceIcon> {
+        let (name, look) = (self.workspace()?, self.look.as_ref()?);
+        // Which workspace isn't said: the server says the colour and the shape instead.
+        let nobody = WorkspaceId::from_uuid(uuid::Uuid::nil());
+        Some(WorkspaceIcon::of(nobody, name, look, picture))
+    }
+
+    /// Whether there's a picture on it to ask for.
+    fn has_picture(&self) -> bool {
+        self.may_act() && self.look.as_ref().and_then(picture_of).is_some()
     }
 
     /// The acting button's words.
@@ -210,7 +244,7 @@ impl Offer {
             Stage::Unknown => {
                 let not = match &self.current {
                     Some(current) => format!("This invite is for {host}, not {current}. "),
-                    None => format!("This app doesn’t use {host}. "),
+                    None => format!("This invite is for {host}. "),
                 };
                 format!(
                     "{not}Only go on if you trust whoever sent you this link: that server \
@@ -219,9 +253,14 @@ impl Offer {
             }
             Stage::Checking => "Asking that server about this invite…".into(),
             Stage::Ask { .. } | Stage::Acting => {
-                "The workspace’s name comes from that server. Make sure the server above is \
-                 the one you expect."
-                    .into()
+                let comes = match self.look.is_some() {
+                    true => "name and icon come",
+                    false => "name comes",
+                };
+                format!(
+                    "The workspace’s {comes} from that server. Make sure the server above is \
+                     the one you expect."
+                )
             }
             Stage::Failed(why) => why.clone(),
             Stage::Elsewhere { host: current } => format!(
@@ -235,12 +274,7 @@ impl Offer {
 /// around it), no control, formatting, direction or blank-looking filler characters
 /// (which could hide or reorder text), spaces collapsed, and cut short.
 pub(crate) fn shown_name(name: &str) -> String {
-    let words: String = name
-        .chars()
-        .map(|c| if c.is_whitespace() { ' ' } else { c })
-        .filter(|c| !c.is_control() && !is_hidden(*c) && !is_quote(*c))
-        .collect();
-    let words = words.split_whitespace().collect::<Vec<_>>().join(" ");
+    let words = plain_line(&name.replace(is_quote, ""));
     match words.chars().count() > NAME_CHARS {
         true => {
             let cut: String = words.chars().take(NAME_CHARS - 1).collect();
@@ -248,6 +282,33 @@ pub(crate) fn shown_name(name: &str) -> String {
         }
         false => words,
     }
+}
+
+/// A server-chosen icon: letters and an emoji only if they are what they say, so no words
+/// get there.
+fn shown_look(look: LookDto) -> LookDto {
+    let fine = match &look.icon {
+        IconDto::Letters { letters } => {
+            IconLetters::parse(letters).is_ok() && plain_line(letters) == *letters
+        }
+        IconDto::Emoji { emoji } => IconEmoji::parse(emoji).is_ok(),
+        IconDto::Picture { .. } | IconDto::Name | IconDto::Unknown => true,
+    };
+    LookDto {
+        icon: if fine { look.icon } else { IconDto::Name },
+        banner: BannerDto::None,
+        ..look
+    }
+}
+
+/// `text` on one line, spaces collapsed, without characters that could hide or reorder it.
+pub(crate) fn plain_line(text: &str) -> String {
+    let line: String = text
+        .chars()
+        .map(|c| if c.is_whitespace() { ' ' } else { c })
+        .filter(|c| !c.is_control() && !is_hidden(*c))
+        .collect();
+    line.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
 /// Characters that show nothing, or change how text around them reads: direction
@@ -325,7 +386,7 @@ pub(crate) fn form_fill(
     invite: &AppInvite,
     creates_accounts: bool,
     known: bool,
-    current: &str,
+    current: Option<&str>,
 ) -> Option<FormFill> {
     let host = &invite.host;
     let register_with =
@@ -333,9 +394,9 @@ pub(crate) fn form_fill(
     if register_with.is_none() && !known {
         return None;
     }
-    let notice = match known {
-        true => format!("This invite is for {host}."),
-        false => format!("This invite is for {host}, not {current}: a new account there."),
+    let notice = match current.filter(|_| !known) {
+        None => format!("This invite is for {host}."),
+        Some(current) => format!("This invite is for {host}, not {current}: a new account there."),
     };
     Some(FormFill {
         server: invite.origin.clone(),
@@ -356,12 +417,14 @@ pub enum OfferEvent {
     Join(AppInvite),
 }
 
-/// The card. `config` (pointed at the link's server) asks what the invite is for.
+/// The card. `servers` say how to reach the link's, to ask what the invite is for.
 pub struct InviteOffer {
     offer: Offer,
     rt: tokio::runtime::Handle,
-    config: ClientConfig,
+    servers: Servers,
     theme: Theme,
+    /// The picture on the workspace's icon, once it's here.
+    picture: Option<Arc<RenderImage>>,
     focus: FocusHandle,
 }
 
@@ -377,17 +440,25 @@ impl InviteOffer {
     pub fn new(
         offer: Offer,
         rt: tokio::runtime::Handle,
-        config: ClientConfig,
+        servers: Servers,
         theme: Theme,
         cx: &mut Context<Self>,
     ) -> InviteOffer {
         let mut this = InviteOffer {
             offer,
             rt,
-            config,
+            servers,
             theme,
+            picture: None,
             focus: cx.focus_handle(),
         };
+        cx.on_release(|this, cx| {
+            // Given back to GPUI, or the GPU keeps its copy.
+            if let Some(picture) = this.picture.take() {
+                cx.drop_image(picture, None);
+            }
+        })
+        .detach();
         this.preview_if_due(cx);
         this
     }
@@ -415,10 +486,7 @@ impl InviteOffer {
                 .failed("That link names no server this app can reach.".into());
             return;
         };
-        let config = ClientConfig {
-            server_origin: origin,
-            ..self.config.clone()
-        };
+        let config = self.servers.config(origin.clone());
         let code = self.offer.invite.code.clone();
         let job = self
             .rt
@@ -427,9 +495,36 @@ impl InviteOffer {
             let result = job.await.unwrap_or(Err(ClientError::Closed));
             let _ = this.update(cx, |this, cx| {
                 this.offer.previewed(result);
+                if this.offer.has_picture() {
+                    this.fetch_picture(origin, cx);
+                }
                 cx.notify();
             });
         })
+        .detach();
+    }
+
+    /// Get the picture on the workspace's icon. Without it the icon has letters.
+    fn fetch_picture(&mut self, origin: url::Url, cx: &mut Context<Self>) {
+        let config = self.servers.config(origin);
+        let code = self.offer.invite.code.clone();
+        // Sharp on any screen: there's one, and it's small.
+        let side = avatar::rendition::side_px(ICON, 2.0);
+        let job = self.rt.spawn(async move {
+            let file = ClientHandle::invite_picture(config, &code).await;
+            avatar::still(file.map_err(|e| e.to_string())?, side).await
+        });
+        cx.spawn(
+            async move |this, cx| match job.await.unwrap_or_else(|e| Err(e.to_string())) {
+                Ok(picture) => {
+                    let _ = this.update(cx, |this, cx| {
+                        this.picture = Some(Arc::new(picture));
+                        cx.notify();
+                    });
+                }
+                Err(e) => log::warn!("an invite's icon has letters: {e}"),
+            },
+        )
         .detach();
     }
 
@@ -450,8 +545,8 @@ impl InviteOffer {
         if self.offer.signed_in {
             cx.emit(OfferEvent::Join(invite));
         } else {
-            let current = self.offer.current.clone().unwrap_or_default();
-            match form_fill(&invite, creates_accounts, self.offer.known, &current) {
+            let (known, current) = (self.offer.known, self.offer.current.as_deref());
+            match form_fill(&invite, creates_accounts, known, current) {
                 Some(fill) => cx.emit(OfferEvent::Fill(FormFill {
                     workspace: self.offer.workspace.clone(),
                     ..fill
@@ -503,9 +598,13 @@ impl Render for InviteOffer {
                 .text_color(c.muted)
                 .child(text)
         };
-        div()
-            .id("invite-offer")
-            .track_focus(&self.focus)
+        form::trap_focus(div().id("invite-offer"), &self.focus)
+            .on_key_down(cx.listener(|this, e: &KeyDownEvent, _, cx| {
+                // Not while it's joining: the answer comes to this card.
+                if e.keystroke.key == "escape" && this.replaceable() {
+                    cx.emit(OfferEvent::Dismiss);
+                }
+            }))
             .role(Role::Dialog)
             .aria_label(offer.question())
             .w(px(420.0))
@@ -531,11 +630,22 @@ impl Render for InviteOffer {
             )
             // The server's own words for its workspace, on a line of their own.
             .when_some(offer.workspace().map(str::to_owned), |d, name| {
+                let icon = offer.icon(self.picture.clone());
                 d.child(label("Workspace, as that server names it")).child(
                     div()
-                        .id("invite-offer-workspace")
-                        .aria_label(name.clone())
-                        .child(name),
+                        .flex()
+                        .items_center()
+                        .gap(Theme::space(3))
+                        .children(icon.map(|icon| icon.render(ICON)))
+                        .child(
+                            div()
+                                .id("invite-offer-workspace")
+                                .flex_1()
+                                .min_w_0()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .aria_label(name.clone())
+                                .child(name),
+                        ),
                 )
             })
             .child(
@@ -556,6 +666,8 @@ fn cancel(t: &Theme, cx: &mut Context<InviteOffer>) -> impl IntoElement + use<> 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::workspace_icon::Mark;
+    use yapp_domain::{IconShape, LookPictureId, ProfileColour};
     use yapp_protocol::invite::parse_app_link;
 
     fn invite() -> AppInvite {
@@ -564,7 +676,7 @@ mod tests {
 
     fn out(known: bool) -> Here {
         Here::Out {
-            current: "home.example.net".into(),
+            current: Some("home.example.net".into()),
             known,
         }
     }
@@ -576,7 +688,83 @@ mod tests {
         Ok(Some(InvitePreviewResponse {
             workspace_name: Some(workspace.into()),
             creates_accounts,
+            look: None,
         }))
+    }
+
+    fn looking(icon: IconDto) -> Result<Option<InvitePreviewResponse>, ClientError> {
+        said("Night Owls", false).map(|said| {
+            said.map(|said| InvitePreviewResponse {
+                look: Some(LookDto {
+                    colour: Some(ProfileColour::Teal),
+                    shape: Some(IconShape::Moon),
+                    icon,
+                    banner: BannerDto::Drawn,
+                }),
+                ..said
+            })
+        })
+    }
+
+    #[test]
+    fn the_icon_comes_with_the_name_and_says_no_words() {
+        let shown = |icon| {
+            let mut offer = Offer::new(invite(), Here::OnItsServer);
+            assert_eq!(offer.icon(None), None, "nothing is known yet");
+            offer.previewed(looking(icon));
+            let has_picture = offer.has_picture();
+            let icon = offer.icon(None).expect("an icon");
+            assert_eq!(icon.colour, ProfileColour::Teal);
+            assert_eq!(icon.shape, IconShape::Moon);
+            (icon.mark, has_picture)
+        };
+        let letters = |text: &str| IconDto::Letters {
+            letters: text.into(),
+        };
+        let names = Mark::Letters("NO".into());
+        assert_eq!(shown(IconDto::Name), (names.clone(), false));
+        assert_eq!(shown(letters("GG")), (Mark::Letters("GG".into()), false));
+        for not_letters in ["chat.trusted.org", "a\u{202e}b", "a\u{3164}"] {
+            assert_eq!(shown(letters(not_letters)).0, names, "{not_letters}");
+        }
+        let emoji = |text: &str| IconDto::Emoji { emoji: text.into() };
+        assert_eq!(shown(emoji("🦉")).0, Mark::Emoji("🦉".into()));
+        assert_eq!(shown(emoji("trusted")).0, names);
+        let picture = LookPictureId::new();
+        let waiting = (names, true);
+        assert_eq!(shown(IconDto::Picture { picture }), waiting);
+
+        let mut unusable = Offer::new(invite(), Here::OnItsServer);
+        unusable.previewed(looking(IconDto::Name));
+        unusable.failed("It was taken back.".into());
+        assert_eq!(unusable.icon(None), None);
+    }
+
+    /// Before the first sign-in there's no server of one's own to hold it against, but it's
+    /// asked about all the same.
+    #[test]
+    fn the_first_invite_of_all_names_its_server_and_asks_too() {
+        let here = Here::Out {
+            current: None,
+            known: false,
+        };
+        let mut offer = Offer::new(invite(), here);
+        assert_eq!(offer.stage, Stage::Unknown);
+        assert!(!offer.needs_preview());
+        assert_eq!(offer.question(), "Open this invite?");
+        let detail = offer.detail();
+        assert!(
+            detail.starts_with("This invite is for chat.example.org. Only go on"),
+            "{detail}"
+        );
+        offer.trust();
+        assert!(offer.needs_preview());
+        let fill = form_fill(&invite(), true, false, None).expect("a form");
+        assert_eq!(fill.notice, "This invite is for chat.example.org.");
+        assert!(
+            form_fill(&invite(), false, false, None).is_none(),
+            "never signing in"
+        );
     }
 
     #[test]
@@ -620,12 +808,15 @@ mod tests {
                 .contains("only for people who already have an account")
         );
         // And the form is never set up for it either.
-        assert_eq!(form_fill(&invite(), false, false, "home.example.net"), None);
+        assert_eq!(
+            form_fill(&invite(), false, false, Some("home.example.net")),
+            None
+        );
     }
 
     #[test]
     fn the_form_says_plainly_whose_server_it_is() {
-        let fill = form_fill(&invite(), true, false, "home.example.net").unwrap();
+        let fill = form_fill(&invite(), true, false, Some("home.example.net")).unwrap();
         assert_eq!(fill.server, "https://chat.example.org");
         assert_eq!(
             fill.register_with.as_deref(),
@@ -642,7 +833,7 @@ mod tests {
             fill.notice
         );
         // The usual server: signing in to join is fine, and the username stays.
-        let fill = form_fill(&invite(), false, true, "chat.example.org").unwrap();
+        let fill = form_fill(&invite(), false, true, Some("chat.example.org")).unwrap();
         assert_eq!(fill.register_with, None);
         assert!(!fill.clear_username);
         assert_eq!(fill.then_ask, Some(invite()), "asked again once signed in");
@@ -740,5 +931,72 @@ mod tests {
         let long = shown_name(&"a".repeat(500));
         assert_eq!(long.chars().count(), NAME_CHARS);
         assert!(long.ends_with('…'));
+    }
+
+    /// The card of an invite to a server on this computer, after Continue, whose answer says
+    /// the icon is a picture and whose picture is `file`. Whether the picture came onto it.
+    fn picture_shows(cx: &mut gpui::TestAppContext, file: Vec<u8>) -> bool {
+        use crate::form::testing::{Asked, offline_client, run_jobs, run_jobs_until, serve};
+        let (rt, _client, dir) = offline_client();
+        let listener = rt.block_on(tokio::net::TcpListener::bind("127.0.0.1:0"));
+        let listener = listener.expect("a port");
+        let host = listener.local_addr().expect("its address");
+        let picture = LookPictureId::new();
+        // One that makes an account: the app doesn't know that server.
+        let said = InvitePreviewResponse {
+            creates_accounts: true,
+            ..looking(IconDto::Picture { picture }).unwrap().unwrap()
+        };
+        let said = serde_json::to_vec(&said).unwrap();
+        let asked = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let heard = asked.clone();
+        rt.spawn(serve(listener, move |a: Asked| {
+            let body = match a.path.as_str() {
+                "/v1/invites/picture" => file.clone(),
+                _ => said.clone(),
+            };
+            heard.lock().unwrap().push(format!("{} {}", a.path, a.body));
+            std::future::ready((200, body))
+        }));
+        let link = format!("yapp://invite/{host}/yapp_i_abc");
+        let offer = Offer::new(parse_app_link(&link).unwrap(), out(false));
+        let servers = Servers::new(None, dir.path().into());
+        let handle = rt.handle().clone();
+        let (card, cx) = cx.add_window_view(|_, cx| {
+            InviteOffer::new(offer, handle, servers, Theme::load(true), cx)
+        });
+        run_jobs(&rt, cx);
+        assert!(asked.lock().unwrap().is_empty(), "nothing before Continue");
+        cx.update(|_, cx| card.update(cx, |card, cx| card.trust(cx)));
+        let both = run_jobs_until(&rt, cx, |_| asked.lock().unwrap().len() == 2);
+        assert!(both, "{:?}", asked.lock().unwrap());
+        run_jobs(&rt, cx);
+        let code = r#"{"code":"yapp_i_abc"}"#;
+        assert_eq!(
+            *asked.lock().unwrap(),
+            ["preview", "picture"].map(|what| format!("/v1/invites/{what} {code}"))
+        );
+        card.read_with(cx, |card, _| {
+            assert_eq!(card.offer.workspace(), Some("Night Owls"));
+            card.picture.is_some()
+        })
+    }
+
+    #[gpui::test]
+    fn the_picture_comes_onto_the_card_after_continue(cx: &mut gpui::TestAppContext) {
+        let picture = image::RgbaImage::from_pixel(64, 32, image::Rgba([200, 40, 40, 255]));
+        assert!(picture_shows(cx, avatar::rendition::tests::png(&picture)));
+    }
+
+    /// The card is whole without it: letters stand in.
+    #[gpui::test]
+    fn a_picture_too_large_or_broken_leaves_the_letters(cx: &mut gpui::TestAppContext) {
+        let most = usize::try_from(yapp_domain::MAX_ICON_BYTES).unwrap();
+        let picture = image::RgbaImage::from_pixel(8, 8, image::Rgba([200, 40, 40, 255]));
+        // A picture with more after it would be read, but for its size.
+        let mut large = avatar::rendition::tests::png(&picture);
+        large.resize(most + 1, 0);
+        assert!(!picture_shows(cx, large));
+        assert!(!picture_shows(cx, b"not a picture".to_vec()));
     }
 }

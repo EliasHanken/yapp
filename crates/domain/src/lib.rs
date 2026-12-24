@@ -2,6 +2,8 @@
 //!
 //! This crate has no IO, UI or database dependencies (see docs/architecture.md).
 
+mod channel_event;
+mod channel_use;
 mod code_block;
 pub mod command_option;
 mod custom_emoji;
@@ -12,6 +14,7 @@ mod forum;
 mod friends;
 mod ids;
 mod known;
+mod look;
 mod lookalike;
 mod mention;
 mod model;
@@ -24,6 +27,7 @@ mod release;
 mod role_look;
 mod rooms;
 mod scheduling;
+mod section;
 mod standing;
 mod sticker;
 mod switch;
@@ -33,6 +37,12 @@ mod tone;
 mod welcome;
 pub mod when;
 
+pub use channel_event::{
+    EventError, EventMakers, EventMinutes, EventName, EventText, EventTime, MAX_EVENT_MINUTES,
+    MAX_EVENT_NAME_CHARS, MAX_EVENT_TEXT_CHARS, MAX_EVENTS_PER_PERSON, MAX_EVENTS_PER_WORKSPACE,
+    MIN_EVENT_MINUTES, RemindBefore, ZoneName,
+};
+pub use channel_use::{ChannelUse, ChannelUses, MAX_ROLES_PER_USE};
 pub use code_block::{CodeBlock, code_blocks};
 pub use custom_emoji::{
     CustomEmojiName, CustomEmojiNameError, MAX_CUSTOM_EMOJI_BYTES, MAX_CUSTOM_EMOJI_PER_WORKSPACE,
@@ -46,13 +56,18 @@ pub use friends::{
     FriendRequestsFrom, MAX_FRIENDS, MAX_INCOMING_FRIEND_REQUESTS, MAX_OUTGOING_FRIEND_REQUESTS,
 };
 pub use ids::{
-    AccessTokenId, AppId, AttachmentId, ChannelId, ClientMessageId, CustomEmojiId, DeliveryId,
-    FriendRequestId, HeldMessageId, IdParseError, InstallationId, InteractionId, InviteId,
-    MessageId, PasskeyId, PollOptionId, ProfileImageId, RecoveryBatchId, ReportId, RoleId,
-    ScheduledMessageId, SessionId, StickerId, TerminalId, UserId, WebhookId, WordFilterEntryId,
-    WorkspaceId,
+    AccessTokenId, AppId, AttachmentId, ChannelEventId, ChannelId, ClientMessageId, CustomEmojiId,
+    DeliveryId, FriendRequestId, HeldMessageId, IdParseError, InstallationId, InteractionId,
+    InviteId, LookPictureId, MessageId, PasskeyId, PollOptionId, ProfileImageId, RecoveryBatchId,
+    ReportId, RoleId, ScheduledMessageId, SectionId, SessionId, StickerId, TerminalId, UserId,
+    WebhookId, WordFilterEntryId, WorkspaceId, spread,
 };
 pub use known::Known;
+pub use look::{
+    BANNER_HEIGHT, BANNER_WIDTH, ICON_SIDE, IconEmoji, IconLetters, IconShape, IconTextError,
+    LAST_LOOK_DAYS, MAX_BANNER_BYTES, MAX_ICON_BYTES, MAX_ICON_LETTERS, MAX_LOOK_CHANGES_PER_HOUR,
+    MAX_NEW_NAMES_PER_DAY, made_up_look,
+};
 pub use mention::{
     MAX_MENTIONED, mention_at, mention_being_typed, mention_spans, mentioned_names, mentions,
 };
@@ -78,6 +93,7 @@ pub use rooms::{RoomMakers, room_name};
 pub use scheduling::{
     MAX_REMINDERS, MAX_SCHEDULE_AHEAD, MAX_SCHEDULED_PER_AUTHOR, SendAtError, check_send_at,
 };
+pub use section::{MAX_SECTION_NAME_CHARS, SectionName, SectionNameError};
 pub use standing::{Level, MAX_CUSTOM_ROLES, MAX_ROLES_PER_PERSON, Standing};
 pub use sticker::{
     MAX_PERSONAL_STICKERS, MAX_STICKER_BYTES, MAX_STICKERS_PER_WORKSPACE, StickerName,
@@ -95,5 +111,5 @@ pub use text::{
 pub use tone::Tone;
 pub use welcome::{
     Description, MAX_DESCRIPTION_CHARS, MAX_DESCRIPTION_LINES, MAX_RULES_CHARS, MAX_RULES_LINES,
-    MAX_SUGGESTED_CHANNELS, Rules, WelcomeTextError,
+    MAX_SUGGESTED_CHANNELS, MAX_TO_DO_CHARS, Rules, ToDo, WelcomeTextError,
 };

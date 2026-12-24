@@ -14,6 +14,7 @@ use yapp_protocol::inbox::InboxItemDto;
 use super::merge::{Conversation, READING_FINISHES, Sources, merge};
 use super::rows::{InboxPlace, InboxPlaceKind};
 use crate::cache::{ChannelPlace, DirectView};
+use crate::channel_events::ends_at;
 use crate::client::ClientEvent;
 use crate::engine::Shared;
 use crate::error::Result;
@@ -26,6 +27,7 @@ pub(crate) struct Look {
     items: bool,
     threads: bool,
     reminders: bool,
+    events: bool,
     requests: bool,
     reports: bool,
     blocks: bool,
@@ -33,7 +35,7 @@ pub(crate) struct Look {
     channels: HashSet<ChannelId>,
     /// These have a new name or picture.
     people: HashSet<UserId>,
-    /// Time alone changed something: a mute ended.
+    /// Time alone changed something: a mute ended, or an event.
     time: bool,
 }
 
@@ -44,6 +46,7 @@ impl Look {
             items: true,
             threads: true,
             reminders: true,
+            events: true,
             requests: true,
             reports: true,
             blocks: true,
@@ -68,6 +71,13 @@ impl Look {
     pub(super) fn reminders() -> Look {
         Look {
             reminders: true,
+            ..Look::default()
+        }
+    }
+
+    pub(super) fn events() -> Look {
+        Look {
+            events: true,
             ..Look::default()
         }
     }
@@ -99,6 +109,7 @@ impl Look {
                 self.people.insert(*user_id);
             }
             ClientEvent::RemindersChanged { .. } => self.reminders = true,
+            ClientEvent::EventsChanged { .. } => self.events = true,
             ClientEvent::DmRequestsChanged | ClientEvent::FriendsChanged => self.requests = true,
             ClientEvent::ReportsChanged { .. } => self.reports = true,
             ClientEvent::BlocksChanged => self.blocks = true,
@@ -112,6 +123,7 @@ impl Look {
             items,
             threads,
             reminders,
+            events,
             requests,
             reports,
             blocks,
@@ -120,7 +132,7 @@ impl Look {
             time,
         } = self;
         ![
-            directory, items, threads, reminders, requests, reports, blocks, time,
+            directory, items, threads, reminders, events, requests, reports, blocks, time,
         ]
         .into_iter()
         .any(|&look| look)
@@ -175,6 +187,9 @@ impl Board {
         self.look_at_marks(sh)?;
         if look.reminders {
             self.sources.reminders = sh.reminders.list().into_iter().map(Arc::new).collect();
+        }
+        if look.events || look.directory {
+            self.sources.events = sh.channel_events.reminded();
         }
         if look.requests {
             self.sources.message_requests = sh.dm_requests.list();
@@ -327,12 +342,14 @@ impl Board {
         Ok(())
     }
 
-    /// When the next mute of a conversation with something unread ends.
-    fn next_mute_end(&self, now: OffsetDateTime) -> Option<OffsetDateTime> {
-        (self.sources.conversations.values())
+    /// When time alone next changes what's shown: the mute of a conversation with something
+    /// unread ends, or an event you were reminded of.
+    fn next_change(&self, now: OffsetDateTime) -> Option<OffsetDateTime> {
+        let mutes = (self.sources.conversations.values())
             .filter(|c| c.news.unread > 0 && c.muted(now))
-            .filter_map(|c| c.direct.muted_until)
-            .min()
+            .filter_map(|c| c.direct.muted_until);
+        let events = self.sources.events.iter().filter_map(|e| ends_at(e));
+        mutes.chain(events.filter(|end| *end > now)).min()
     }
 }
 
@@ -404,9 +421,9 @@ pub(crate) async fn watch(sh: Arc<Shared>, mut events: Receiver<ClientEvent>) {
     sh.look_at_inbox(Look::everything());
     loop {
         let now = OffsetDateTime::now_utc();
-        let mute_ends = sh.inbox.board().next_mute_end(now);
-        let mute_ended = async {
-            match mute_ends {
+        let next_change = sh.inbox.board().next_change(now);
+        let time_came = async {
+            match next_change {
                 Some(end) => {
                     let left = (end - now).try_into().unwrap_or_default();
                     tokio::time::sleep(left).await
@@ -421,7 +438,7 @@ pub(crate) async fn watch(sh: Arc<Shared>, mut events: Receiver<ClientEvent>) {
                 Err(RecvError::Lagged(_)) => look = Look::everything(),
                 Err(RecvError::Closed) => return,
             },
-            () = mute_ended => look.time = true,
+            () = time_came => look.time = true,
             () = sh.cancel.cancelled() => return,
         }
         // What came meanwhile is looked at together.

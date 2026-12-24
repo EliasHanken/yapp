@@ -8,6 +8,7 @@ use yapp_domain::{
     ChannelId, InteractionId, MessageId, Presence, ReactionEmoji, Seq, Status, UserId, WorkspaceId,
 };
 
+use crate::channel_events::EventChange;
 use crate::http::{MessageDto, ReactionDto, ThreadDto, ThreadStateDto, UserDto, VoiceStateDto};
 use crate::interactions::EphemeralMessage;
 use crate::link_cards::LinkCardsChange;
@@ -133,8 +134,8 @@ pub enum ServerFrame {
     /// for a few seconds, or until their next message there arrives. Never about you.
     /// What you can read grew (a new channel or conversation, or you were added to one)
     /// or your role changed (`directory.v1`), or something else about your workspaces
-    /// did, such as their apps: fetch your workspaces and channels again, and who is in
-    /// them. This connection already receives the new channels' messages.
+    /// did, such as their apps or who is in them: fetch your workspaces and channels
+    /// again, and who is in them. This connection already receives the new channels' messages.
     #[serde(rename = "directory.changed")]
     DirectoryChanged,
     #[serde(rename = "typing.started")]
@@ -218,6 +219,15 @@ pub enum ServerFrame {
     /// it only if `rev` is newer than the poll you hold; see [`PollChange`].
     #[serde(rename = "poll.changed")]
     PollChanged(PollChange),
+    /// Someone said they're going to an event, or not any more (`events.v1`); see
+    /// [`EventChange`]. Only to apps that show events.
+    #[serde(rename = "event.changed")]
+    EventChanged(Box<EventChange>),
+    /// What events are to you changed (`events.v1`): you answered on another device, a
+    /// reminder came or was put away. Read the list again (`GET /v1/events`). Sent only to
+    /// your own devices that show events.
+    #[serde(rename = "events.changed")]
+    EventsChanged,
     /// The cards under a message's links changed (`link_cards.v1`). An app from before
     /// them ignores it, as any unknown frame.
     #[serde(rename = "link_card.changed")]
@@ -414,9 +424,9 @@ pub struct Ready {
     /// when the server wasn't told, and from older servers.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub public_origin: Option<String>,
-    /// The server's release, such as `0.0.1` or `0.0.1 (abc1234)`, for Settings → About
-    /// and bug reports: said only to signed-in connections, never on a public endpoint.
-    /// Missing from older servers.
+    /// The server's release, such as `0.0.1` or `0.0.1 (abc1234)`, for Settings › About and
+    /// updates and for bug reports: said only to signed-in connections, never on a public
+    /// endpoint. Missing from older servers.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub server_version: Option<String>,
     /// Names this run of the server (`voice.reclaim.v1`): another name than on the
@@ -507,6 +517,8 @@ const KNOWN_SERVER_FRAMES: &[&str] = &[
     "directory.changed",
     "reaction.changed",
     "poll.changed",
+    "event.changed",
+    "events.changed",
     "link_card.changed",
     "scheduled.changed",
     "reminders.changed",

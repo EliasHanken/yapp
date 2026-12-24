@@ -19,6 +19,7 @@ use yapp_protocol::http::AttachmentDto;
 
 use crate::composer::ComposeTarget;
 use crate::errors;
+use crate::files_said::files_said;
 use crate::gif_play;
 use crate::icons::{Icon, icon};
 use crate::shell::Shell;
@@ -99,22 +100,30 @@ pub(crate) fn with_suggested_extension(chosen: PathBuf, suggested: &str) -> Path
     }
 }
 
+/// What `format` is to the decoder, if it's one that comes from a clipboard and not every
+/// client shows.
+pub(crate) fn not_for_the_web(format: ImageFormat) -> Option<image::ImageFormat> {
+    match format {
+        ImageFormat::Bmp => Some(image::ImageFormat::Bmp),
+        ImageFormat::Tiff => Some(image::ImageFormat::Tiff),
+        ImageFormat::Ico => Some(image::ImageFormat::Ico),
+        ImageFormat::Pnm => Some(image::ImageFormat::Pnm),
+        ImageFormat::Png
+        | ImageFormat::Jpeg
+        | ImageFormat::Webp
+        | ImageFormat::Gif
+        | ImageFormat::Svg => None,
+    }
+}
+
 /// Pasted image data in a format every client shows inline. A bitmap pasted on
 /// Windows (Print Screen, Paint and many Win32 apps put only `CF_DIB` on the clipboard)
 /// arrives as uncompressed BMP; it and the other formats that aren't web formats are
 /// re-encoded as PNG. Data that can't be decoded is kept as it came, so the paste
 /// still goes through, as a file.
 fn web_ready(image: &Image) -> (ImageFormat, Cow<'_, [u8]>) {
-    let decode_as = match image.format {
-        ImageFormat::Bmp => image::ImageFormat::Bmp,
-        ImageFormat::Tiff => image::ImageFormat::Tiff,
-        ImageFormat::Ico => image::ImageFormat::Ico,
-        ImageFormat::Pnm => image::ImageFormat::Pnm,
-        ImageFormat::Png
-        | ImageFormat::Jpeg
-        | ImageFormat::Webp
-        | ImageFormat::Gif
-        | ImageFormat::Svg => return (image.format, Cow::Borrowed(&image.bytes)),
+    let Some(decode_as) = not_for_the_web(image.format) else {
+        return (image.format, Cow::Borrowed(&image.bytes));
     };
     let png = image::load_from_memory_with_format(&image.bytes, decode_as).and_then(|decoded| {
         let mut png = std::io::Cursor::new(Vec::new());
@@ -246,6 +255,10 @@ impl Shell {
         paths: impl IntoIterator<Item = PathBuf>,
         cx: &mut Context<Self>,
     ) {
+        // Where a line says you can't write, they'd wait in a composer that isn't there.
+        if !self.may_write_here() {
+            return;
+        }
         if let Some(timeline) = self.timeline_of(target) {
             self.add_pending(timeline, on_disk(paths), cx);
         }
@@ -445,12 +458,13 @@ impl Shell {
             } else {
                 dest
             };
+            let _ = this.update(cx, |s, cx| s.forget_image_failure(cx));
             let job = rt.spawn(async move { client.save_attachment(&file, dest).await });
             let result = job.await;
             let _ = this.update(cx, |s, cx| {
                 match result {
                     Ok(Ok(())) => return,
-                    Ok(Err(e)) => s.show_failure(Some("Not saved"), &e, cx),
+                    Ok(Err(e)) => s.show_file_failure("Not saved", &e, cx),
                     Err(e) => s.show_problem(format!("Not saved: {e}")),
                 }
                 cx.notify();
@@ -498,6 +512,8 @@ impl Shell {
             .as_ref()
             .map(|e| e.removed.clone())
             .unwrap_or_default();
+        let going = files.iter().filter(|f| removed.contains(&f.id));
+        let going = files_said(&going.cloned().collect::<Vec<_>>());
         let mut items = Vec::new();
         for (i, f) in files.iter().enumerate() {
             if removed.contains(&f.id) {
@@ -523,7 +539,6 @@ impl Shell {
                     .into_any_element(),
             );
         }
-        let n = removed.len();
         div()
             // Keep focus in the edit box (a click on a row focuses the message list).
             .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
@@ -532,12 +547,7 @@ impl Shell {
             .gap(Theme::space(2))
             .pt(Theme::space(1))
             .children(items)
-            .when(n > 0, |d| {
-                let what = if n == 1 {
-                    "1 file".to_owned()
-                } else {
-                    format!("{n} files")
-                };
+            .when_some(going, |d, what| {
                 d.child(
                     div()
                         .flex()
@@ -549,6 +559,7 @@ impl Shell {
                             div()
                                 .id("undo-remove")
                                 .role(Role::Button)
+                                .aria_label("Undo: keep the files")
                                 .map(reachable)
                                 .text_color(c.accent_text)
                                 .cursor_pointer()
@@ -610,7 +621,8 @@ impl Shell {
                     .border_color(c.line)
                     .bg(c.hover)
             })
-            .cursor_pointer();
+            .cursor_pointer()
+            .focus_visible(|s| s.border_2().border_color(c.focus_ring));
         let opened = file.clone();
         match (self.local_file(file, cx), self.local_files.get(&id)) {
             // Clickable frames are buttons, so assistive technology can find and press them.
@@ -626,6 +638,7 @@ impl Shell {
                 let frame = frame
                     .role(Role::Button)
                     .aria_label(format!("Open {}", file.name))
+                    .map(reachable)
                     .on_click(cx.listener(move |this, _, window, cx| {
                         // The row under it would take the keys back for the list.
                         cx.stop_propagation();
@@ -643,6 +656,7 @@ impl Shell {
             (None, Some(LocalFile::Failed)) => frame
                 .role(Role::Button)
                 .aria_label(format!("Couldn't load {}. Try again", file.name))
+                .map(reachable)
                 .flex()
                 .items_center()
                 .justify_center()

@@ -9,6 +9,15 @@ use uuid::Uuid;
 #[error("invalid identifier")]
 pub struct IdParseError;
 
+/// A number from `id`, the same everywhere and spread evenly over what has one.
+pub fn spread(id: Uuid) -> u64 {
+    // FNV-1a over the id's bytes: ids are time-ordered, so their leading bytes are
+    // similar for what was made together; hashing spreads them.
+    (id.as_bytes().iter()).fold(0xcbf2_9ce4_8422_2325_u64, |h, b| {
+        (h ^ u64::from(*b)).wrapping_mul(0x0100_0000_01b3)
+    })
+}
+
 macro_rules! id_type {
     ($(#[$meta:meta])* $name:ident) => {
         $(#[$meta])*
@@ -70,6 +79,10 @@ id_type!(
     ChannelId
 );
 id_type!(
+    /// A named group of a workspace's channels.
+    SectionId
+);
+id_type!(
     /// A server-assigned message identifier.
     MessageId
 );
@@ -96,6 +109,10 @@ id_type!(
 id_type!(
     /// A profile picture or banner.
     ProfileImageId
+);
+id_type!(
+    /// A picture for a workspace's icon or banner.
+    LookPictureId
 );
 id_type!(
     /// A workspace custom emoji.
@@ -141,6 +158,10 @@ id_type!(
     /// A friend request: what its sender and recipient both name it by, since the sender
     /// may not know the recipient's id (Friends).
     FriendRequestId
+);
+id_type!(
+    /// An event in a channel (docs/plans/2026-12-22-events.md). Not a bot's webhook event.
+    ChannelEventId
 );
 id_type!(
     /// One entry of a workspace's word filter (beta slice 5b).

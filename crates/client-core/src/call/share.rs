@@ -22,15 +22,19 @@
 //! app draws it ([`PreviewSize`]), and only while the app shows it.
 
 use std::any::Any;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::fmt;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use time::OffsetDateTime;
 use yapp_domain::UserId;
 use yapp_protocol::http::VoiceStateDto;
 use yapp_protocol::share::ShareKind;
+
+use super::SoundOf;
+use crate::engine::Shared;
 
 /// How long an engine waits for the person in the system's picker before giving up.
 /// client-core waits this and the time a start takes, so a late choice still starts.
@@ -88,13 +92,15 @@ pub enum SharePicking {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ShareSupport {
     pub picking: SharePicking,
-    /// Whether the sound of what is shared can go with it. Not yet on any platform
-    /// (M2b decision 4).
+    /// Whether the sound of what is shared can go with it, when the person turns it on. Not
+    /// yet in any release (M2b decision 4).
     pub system_audio: bool,
     /// Whether the app can close the system's picker ([`SharePicking::System`]) when a
     /// share is called off while it is open. macOS's can't be: the person picks or
     /// cancels there.
     pub picker_closes: bool,
+    /// Whether a whole screen is shared without this app's own windows on it.
+    pub leaves_app_out: bool,
 }
 
 impl ShareSupport {
@@ -104,6 +110,7 @@ impl ShareSupport {
             picking: SharePicking::Unavailable(why.into()),
             system_audio: false,
             picker_closes: true,
+            leaves_app_out: false,
         }
     }
 }
@@ -169,6 +176,9 @@ pub enum ShareError {
     /// You're trying out a role ([`crate::ClientHandle::try_out`]): nothing was captured.
     #[error("{}", crate::trying_out::REFUSAL)]
     TryingOut,
+    /// Only some roles may share in this room: nothing was captured.
+    #[error("only some roles may share here")]
+    NotAllowed,
     /// Capturing or sending didn't work: the window is gone, permission is missing, or
     /// this app can't share on this platform.
     #[error("couldn't share: {0}")]
@@ -207,12 +217,18 @@ pub struct PreviewSize {
 }
 
 /// A share that started.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ShareStarted {
     /// What it captures includes this app's own windows: a whole screen where they
     /// can't be left out, or a window of this app. Drawn in the app, it would show
-    /// itself, smaller and smaller.
+    /// itself, smaller and smaller. [`super::CallEvent::ShareShowsThisApp`] says when that
+    /// changes.
     pub shows_this_app: bool,
+    /// A window this app opens during it may be in it.
+    pub may_show_new_windows: bool,
+    /// What its sound would be of, if it can go with it. It doesn't until it's asked for
+    /// ([`super::Call::share_sound`]).
+    pub sound: Option<SoundOf>,
 }
 
 /// One picture of a share.
@@ -333,22 +349,44 @@ impl FrameSlots {
     }
 }
 
+/// The shares you asked to watch: whose, and since when it has been on (`None`: that
+/// wasn't known yet as you opened it).
+pub(crate) type Watching = HashMap<UserId, Option<OffsetDateTime>>;
+
 /// Of the shares you asked to watch, those still there to watch: the sharer is in your
-/// call's `room` (everyone in it) and sharing. The rest are forgotten, so a share that
-/// ends isn't received again when its sharer shares next; you open that one yourself. While
-/// others are `coming_back` after a restart of the server, one that isn't seen may go on.
+/// call's `room` (everyone in it), sharing the same share, and not someone you `blocked`, as
+/// with cameras. The rest are forgotten, so a share that ends isn't received again when its
+/// sharer shares next, not even if you weren't told of the end (you were offline), nor one
+/// of someone you unblock; you open that one yourself.
+/// While others are `coming_back` after a restart of the server, one whose sharer isn't back
+/// in their seat may go on; they take it back with their share.
 pub(crate) fn still_watchable(
-    wanted: &HashSet<UserId>,
+    wanted: &Watching,
     room: &[VoiceStateDto],
     me: UserId,
+    blocked: impl Fn(UserId) -> bool,
     coming_back: bool,
-) -> HashSet<UserId> {
-    let shares = |user| {
-        room.iter()
-            .any(|s| s.user_id == user && s.sharing.is_some())
+) -> Watching {
+    let still = |(user, opened): (&UserId, &Option<OffsetDateTime>)| {
+        if *user == me || blocked(*user) {
+            return None;
+        }
+        let Some(seat) = room.iter().find(|seat| seat.user_id == *user) else {
+            return coming_back.then_some((*user, *opened));
+        };
+        let since = seat.sharing?.since;
+        let same = opened.is_none_or(|opened| opened == since);
+        same.then_some((*user, Some(since)))
     };
-    let still = |user: &UserId| *user != me && (coming_back || shares(*user));
-    wanted.iter().copied().filter(still).collect()
+    wanted.iter().filter_map(still).collect()
+}
+
+/// Whom you've blocked changed: their shares close. Before
+/// [`ClientEvent::BlocksChanged`](crate::client::ClientEvent::BlocksChanged), so that an app
+/// drawing itself again sees them closed; a call that is up looks again then too.
+pub(crate) fn blocks_changed(sh: &Shared) {
+    sh.calls
+        .update_watching(|watching| watching.retain(|user, _| !sh.blocks.contains(*user)));
 }
 
 #[cfg(test)]
@@ -434,25 +472,65 @@ mod tests {
             self_deaf: false,
             sharing: sharing.then_some(ShareDto {
                 kind: Some(ShareKind::Window),
-                since: time::OffsetDateTime::UNIX_EPOCH,
+                since: OffsetDateTime::UNIX_EPOCH,
             }),
             camera: false,
             muted_by_staff: false,
             terminal: None,
         };
-        let wanted = HashSet::from([ada, bob, cy, me]);
+        let nobody = |_| false;
+        let on = Some(OffsetDateTime::UNIX_EPOCH);
+        let wanted = Watching::from([(ada, on), (bob, on), (cy, on), (me, on)]);
         let watchable = still_watchable(
             &wanted,
             &[seat(me, true), seat(ada, true), seat(bob, false)],
             me,
+            nobody,
             false,
         );
         assert_eq!(
             watchable,
-            HashSet::from([ada]),
+            Watching::from([(ada, on)]),
             "bob stopped, cy isn't in the call, and you don't watch yourself"
         );
-        let after_a_restart = still_watchable(&wanted, &[seat(ada, true)], me, true);
-        assert_eq!(after_a_restart, HashSet::from([ada, bob, cy]));
+
+        let earlier = Some(OffsetDateTime::UNIX_EPOCH - Duration::from_secs(60));
+        let of_ada = |opened| {
+            let wanted = Watching::from([(ada, opened)]);
+            still_watchable(&wanted, &[seat(ada, true)], me, nobody, false)
+        };
+        assert!(
+            of_ada(earlier).is_empty(),
+            "ada's next share isn't the one you opened"
+        );
+        assert_eq!(
+            of_ada(None),
+            Watching::from([(ada, on)]),
+            "opened before that was known"
+        );
+        let blocked = |user| user == ada;
+        assert!(
+            still_watchable(&wanted, &[seat(ada, true)], me, blocked, false).is_empty(),
+            "you blocked ada"
+        );
+
+        let restarted = |room: &[VoiceStateDto], blocked: &dyn Fn(UserId) -> bool| {
+            still_watchable(&wanted, room, me, blocked, true)
+        };
+        assert_eq!(
+            restarted(&[seat(ada, true)], &nobody),
+            Watching::from([(ada, on), (bob, on), (cy, on)]),
+            "bob and cy may still be on their way back"
+        );
+        assert_eq!(
+            restarted(&[seat(ada, true), seat(bob, false)], &nobody),
+            Watching::from([(ada, on), (cy, on)]),
+            "bob is back, and stopped"
+        );
+        assert_eq!(
+            restarted(&[], &blocked),
+            Watching::from([(bob, on), (cy, on)]),
+            "nor may someone you blocked come back"
+        );
     }
 }

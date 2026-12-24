@@ -272,6 +272,8 @@ async fn purge(state: &AppState, user: UserId) -> Result<(), AppError> {
     for sharer in &purged.sharers {
         state.hub.send_to_user(*sharer, &frame);
     }
+    // It's gone from the lists of who is in a workspace, too.
+    state.hub.directory_changed_in_turns(purged.sharers);
     crate::friends::changed(state, purged.friends.iter().copied());
     // It left every workspace: anything still held for it (a voice seat) goes. Others
     // only see a new name, so their connections stay.

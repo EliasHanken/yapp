@@ -3,7 +3,6 @@
 //! crates/client-core/tests/terminals.rs has the rest, without one.
 //!
 //! Skipped unless a LiveKit is running; see tests/calls.rs's header.
-#![cfg(unix)]
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 mod support;

@@ -15,9 +15,12 @@ use sqlx::PgPool;
 use support::{Ctx, error_code};
 use yapp_domain::{ChannelId, ClientMessageId, WorkspaceId, WorkspaceTemplate};
 use yapp_protocol::http::{
-    AuditAction, AuditLogResponse, CreateWorkspaceResponse, ListWorkspacesResponse, MessageDto,
+    AuditAction, AuditLogResponse, CreateInviteResponse, CreateWorkspaceResponse,
+    ListWorkspacesResponse, MessageDto, WorkspaceDto,
 };
-use yapp_protocol::version::{DIRECTORY, FEATURES_HEADER, FORUM, THREADS, THREADS_FOLLOW, WELCOME};
+use yapp_protocol::version::{
+    DIRECTORY, FEATURES_HEADER, FORUM, THREADS, THREADS_FOLLOW, WELCOME, WELCOME_TO_DO,
+};
 use yapp_protocol::welcome::WelcomeDto;
 
 impl Ctx {
@@ -52,6 +55,30 @@ impl Ctx {
 
     /// Whether `token`'s app is told rules wait for it in `ws`, naming `features`.
     async fn rules_pending(&self, token: &str, ws: WorkspaceId, features: &str) -> bool {
+        self.listed(token, ws, features).await.rules_pending
+    }
+
+    /// Whether it's told the welcome page of `ws` waits for it.
+    async fn waits(&self, token: &str, ws: WorkspaceId, features: &str) -> bool {
+        self.listed(token, ws, features).await.welcome_waits
+    }
+
+    /// Join `ws` with an invite `by` makes.
+    async fn joins(&self, token: &str, ws: WorkspaceId, by: &str) {
+        let path = format!("/v1/workspaces/{ws}/invites");
+        let made = self.post_json(by, &path, &json!({})).await;
+        let made: CreateInviteResponse = made.json().await.unwrap();
+        let body = json!({ "code": made.code });
+        let joined = self.post_json(token, "/v1/invites/join", &body).await;
+        assert_eq!(joined.status(), StatusCode::OK);
+    }
+
+    async fn seen(&self, token: &str, ws: WorkspaceId) -> StatusCode {
+        let path = format!("/v1/workspaces/{ws}/welcome/seen");
+        self.post_json(token, &path, &json!({})).await.status()
+    }
+
+    async fn listed(&self, token: &str, ws: WorkspaceId, features: &str) -> WorkspaceDto {
         let list: ListWorkspacesResponse = self
             .http
             .get(self.url("/v1/workspaces"))
@@ -63,11 +90,7 @@ impl Ctx {
             .json()
             .await
             .unwrap();
-        list.workspaces
-            .iter()
-            .find(|w| w.id == ws)
-            .unwrap()
-            .rules_pending
+        list.workspaces.into_iter().find(|w| w.id == ws).unwrap()
     }
 
     async fn create_from(&self, token: &str, name: &str, template: Value) -> reqwest::Response {
@@ -543,4 +566,167 @@ async fn a_member_who_left_and_came_back_agrees_again(pool: PgPool) {
         .unwrap();
     yapp_server::testing::add_member(&c.pool, ws, c.s.bob, "member").await;
     assert!(c.welcome(&bob, ws).await.must_accept);
+}
+
+/// Whoever joins sees a page with something on it once, on any device; whoever was there
+/// before doesn't, and neither does an app that couldn't say it was seen.
+#[sqlx::test(migrations = "./migrations")]
+async fn a_welcome_page_waits_once_for_someone_new(pool: PgPool) {
+    let c = Ctx::new(pool).await;
+    let ws = c.s.ws_a;
+    let [alice, bob, carol] = [
+        c.login("alice").await,
+        c.login("bob").await,
+        c.login("carol").await,
+    ];
+    let page = json!({ "description": "We play late.", "rules": "" });
+    let set = c.set_welcome(&alice, ws, page).await;
+    assert_eq!(set.status(), StatusCode::NO_CONTENT);
+    assert_eq!(
+        c.seen(&carol, ws).await,
+        StatusCode::NOT_FOUND,
+        "not a member yet"
+    );
+
+    c.joins(&carol, ws, &alice).await;
+    assert!(c.waits(&carol, ws, WELCOME_TO_DO).await);
+    assert!(!c.waits(&carol, ws, WELCOME).await, "an older app");
+    for before in [&alice, &bob] {
+        assert!(!c.waits(before, ws, WELCOME_TO_DO).await);
+    }
+
+    for _ in 0..2 {
+        assert_eq!(c.seen(&carol, ws).await, StatusCode::NO_CONTENT);
+    }
+    assert!(!c.waits(&carol, ws, WELCOME_TO_DO).await);
+    let elsewhere = c.login("carol").await;
+    assert!(!c.waits(&elsewhere, ws, WELCOME_TO_DO).await);
+}
+
+/// With nothing on it there's nothing to show, and a page written later isn't for whoever
+/// had joined by then.
+#[sqlx::test(migrations = "./migrations")]
+async fn an_empty_welcome_page_waits_for_nobody(pool: PgPool) {
+    let c = Ctx::new(pool).await;
+    let ws = c.s.ws_a;
+    let alice = c.login("alice").await;
+    let carol = c.login("carol").await;
+    // Channels alone, as a template suggests them, are nothing written.
+    let page = json!({ "description": "", "rules": "", "suggested": [c.s.a_general] });
+    c.set_welcome(&alice, ws, page).await;
+    c.joins(&carol, ws, &alice).await;
+    assert!(!c.waits(&carol, ws, WELCOME_TO_DO).await);
+    c.set_rules(&alice, ws, "Be kind.").await;
+    assert!(!c.waits(&carol, ws, WELCOME_TO_DO).await);
+}
+
+/// A page taken away before someone new looked doesn't open empty.
+#[sqlx::test(migrations = "./migrations")]
+async fn a_page_emptied_meanwhile_stops_waiting(pool: PgPool) {
+    let c = Ctx::new(pool).await;
+    let ws = c.s.ws_a;
+    let alice = c.login("alice").await;
+    let carol = c.login("carol").await;
+    c.set_rules(&alice, ws, "Be kind.").await;
+    c.joins(&carol, ws, &alice).await;
+    assert!(c.waits(&carol, ws, WELCOME_TO_DO).await);
+    c.set_rules(&alice, ws, "").await;
+    assert!(!c.waits(&carol, ws, WELCOME_TO_DO).await);
+}
+
+/// What to do in a channel that's private now is told to nobody, so nothing waits.
+#[sqlx::test(migrations = "./migrations")]
+async fn a_line_for_a_private_channel_waits_for_nobody(pool: PgPool) {
+    let c = Ctx::new(pool).await;
+    let (ws, general) = (c.s.ws_a, c.s.a_general);
+    let alice = c.login("alice").await;
+    let carol = c.login("carol").await;
+    let to_do = json!({ general.to_string(): "Say hello" });
+    let page = json!({ "description": "", "rules": "", "suggested": [general], "to_do": to_do });
+    let set = c.set_welcome(&alice, ws, page).await;
+    assert_eq!(set.status(), StatusCode::NO_CONTENT);
+    c.joins(&carol, ws, &alice).await;
+    assert!(c.waits(&carol, ws, WELCOME_TO_DO).await);
+    sqlx::query("UPDATE channels SET kind = 'private' WHERE id = $1")
+        .bind(general.as_uuid())
+        .execute(&c.pool)
+        .await
+        .unwrap();
+    assert!(!c.waits(&carol, ws, WELCOME_TO_DO).await);
+
+    // Nor does it wait for someone who joins only now, should the channel open up later.
+    sqlx::query("DELETE FROM memberships WHERE workspace_id = $1 AND role = 'member'")
+        .bind(ws.as_uuid())
+        .execute(&c.pool)
+        .await
+        .unwrap();
+    c.joins(&carol, ws, &alice).await;
+    sqlx::query("UPDATE channels SET kind = 'public' WHERE id = $1")
+        .bind(general.as_uuid())
+        .execute(&c.pool)
+        .await
+        .unwrap();
+    assert!(!c.waits(&carol, ws, WELCOME_TO_DO).await);
+}
+
+/// An older app can't say the page was seen, but shows it with the rules to agree to.
+#[sqlx::test(migrations = "./migrations")]
+async fn agreeing_to_the_rules_is_seeing_the_page(pool: PgPool) {
+    let c = Ctx::new(pool).await;
+    let ws = c.s.ws_a;
+    let alice = c.login("alice").await;
+    let carol = c.login("carol").await;
+    c.set_rules(&alice, ws, "Be kind.").await;
+    c.joins(&carol, ws, &alice).await;
+    assert!(c.waits(&carol, ws, WELCOME_TO_DO).await);
+    let agreed = c.accept(&carol, ws, 1).await;
+    assert_eq!(agreed.status(), StatusCode::NO_CONTENT);
+    assert!(!c.waits(&carol, ws, WELCOME_TO_DO).await);
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn a_suggested_channel_says_what_to_do_and_is_ticked_for_you_alone(pool: PgPool) {
+    let c = Ctx::new(pool).await;
+    let (ws, general) = (c.s.ws_a, c.s.a_general);
+    let alice = c.login("alice").await;
+    let bob = c.login("bob").await;
+    let with = |to_do: Value| json!({ "description": "", "rules": "", "suggested": [general], "to_do": to_do });
+    let first = async |token: &str| c.welcome(token, ws).await.suggested.remove(0);
+
+    let set = c.set_welcome(
+        &alice,
+        ws,
+        with(json!({ general.to_string(): " Say hello " })),
+    );
+    assert_eq!(set.await.status(), StatusCode::NO_CONTENT);
+    assert_eq!(first(&bob).await.to_do, "Say hello");
+    assert!(!first(&bob).await.done);
+    let said = c.say(&bob, general, "hello").await;
+    assert_eq!(said.status(), StatusCode::CREATED);
+    assert!(first(&bob).await.done);
+    assert!(!first(&alice).await.done, "nobody else's tick shows");
+
+    // An app from before this doesn't take the line away.
+    let older = json!({ "description": "Us", "rules": "", "suggested": [general] });
+    assert_eq!(
+        c.set_welcome(&alice, ws, older).await.status(),
+        StatusCode::NO_CONTENT
+    );
+    assert_eq!(first(&bob).await.to_do, "Say hello");
+
+    for (what, wrong) in [
+        ("too long", json!({ general.to_string(): "a".repeat(61) })),
+        ("hidden", json!({ general.to_string(): "a\u{202e}b" })),
+        (
+            "another channel",
+            json!({ c.s.b_general.to_string(): "Hi" }),
+        ),
+    ] {
+        let set = c.set_welcome(&alice, ws, with(wrong)).await;
+        assert_eq!(set.status(), StatusCode::BAD_REQUEST, "{what}");
+    }
+    assert_eq!(first(&bob).await.to_do, "Say hello", "nothing saved");
+    let set = c.set_welcome(&alice, ws, with(json!({}))).await;
+    assert_eq!(set.status(), StatusCode::NO_CONTENT);
+    assert_eq!(first(&bob).await.to_do, "");
 }

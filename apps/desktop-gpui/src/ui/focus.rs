@@ -6,22 +6,47 @@
 //! dialog's field on every click of a button. [`reachable`] gives a control both halves:
 //! Tab reaches it and Enter or Space presses it, while a click leaves focus where it was.
 
-use gpui::{Div, InteractiveElement as _, MouseButton, Stateful, StatefulInteractiveElement as _};
+use gpui::{
+    BoxShadow, Div, InteractiveElement as _, MouseButton, Stateful,
+    StatefulInteractiveElement as _, point, px,
+};
+
+use crate::theme::ThemeColors;
 
 /// Make `control` a tab stop that Enter and Space press once it has focus, and that a
 /// click presses without moving focus (unless nothing in the window had focus, when the
 /// control takes it). Use it instead of `.tab_stop(true)` on anything a user can press.
 pub fn reachable(control: Stateful<Div>) -> Stateful<Div> {
-    control
-        .focusable()
-        .tab_stop(true)
-        .on_mouse_down(MouseButton::Left, |_, window, cx| {
-            // GPUI moves focus on mouse down unless the default is prevented. This runs
-            // before that, for this control and every focusable element around it.
-            if window.focused(cx).is_some() {
-                window.prevent_default();
-            }
-        })
+    keeps_focus(control.focusable().tab_stop(true))
+}
+
+/// A click on `el`, or on something in it that takes no focus itself, leaves focus where it
+/// was (unless nothing in the window had it).
+pub fn keeps_focus(el: Stateful<Div>) -> Stateful<Div> {
+    el.on_mouse_down(MouseButton::Left, |_, window, cx| {
+        // GPUI moves focus on mouse down unless the default is prevented. This runs
+        // before that, for this element and every focusable one around it.
+        if window.focused(cx).is_some() {
+            window.prevent_default();
+        }
+    })
+}
+
+/// How far out [`ring_around`] goes.
+pub(crate) const RING_AROUND: f32 = 4.0;
+
+/// The keyboard's ring for a filled control, on whose edge it couldn't be seen: 2 px wide,
+/// around it with a gap of 2 px. Shadows without blur, one over the other and under the
+/// control itself, so nothing moves when it comes.
+pub(crate) fn ring_around(c: &ThemeColors) -> Vec<BoxShadow> {
+    let around = |color, spread| BoxShadow {
+        color,
+        offset: point(px(0.0), px(0.0)),
+        blur_radius: px(0.0),
+        spread_radius: px(spread),
+        inset: false,
+    };
+    vec![around(c.focus_ring, RING_AROUND), around(c.panel, 2.0)]
 }
 
 #[cfg(test)]
@@ -36,7 +61,7 @@ mod tests {
         div, px,
     };
 
-    use crate::form::{bind_keys, trap_focus};
+    use crate::form::trap_focus;
     use crate::icons::Icon;
     use crate::text_input::TextInput;
     use crate::theme::Theme;
@@ -81,10 +106,7 @@ mod tests {
     const CONTROLS: usize = 5;
 
     fn open(cx: &mut TestAppContext) -> (Entity<Dialog>, &mut VisualTestContext) {
-        cx.update(|cx| {
-            bind_keys(cx);
-            crate::text_input::bind_keys(cx);
-        });
+        cx.update(crate::keys::bind_keys);
         let (view, cx) = cx.add_window_view(|_, cx| {
             let colors = crate::shell::input_colors(&Theme::load(true));
             Dialog {

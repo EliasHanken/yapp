@@ -44,7 +44,7 @@ impl HeldBack {
 
     /// Whether it holds back what else you'd share too, and not your microphone alone.
     pub(crate) fn holds_back_all(&self) -> bool {
-        self.by != HeldBackBy::Mute
+        !matches!(self.by, HeldBackBy::Mute | HeldBackBy::Limited)
     }
 
     /// What unmuting says meanwhile.
@@ -54,6 +54,7 @@ impl HeldBack {
             HeldBackBy::Mute => "A moderator muted you here for now",
             HeldBackBy::Lockdown => "You can speak once the lockdown is lifted",
             HeldBackBy::Rules => "Agree to the rules to speak",
+            HeldBackBy::Limited => "Only some roles may do that in this channel",
             HeldBackBy::Unknown => return ClientError::Forbidden,
         };
         ClientError::Refused(why.into())

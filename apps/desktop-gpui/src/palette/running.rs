@@ -1,25 +1,16 @@
-//! Running the actions that aren't a page or panel of their own: your status, the theme,
+//! Running the actions that aren't a page or panel of their own: the theme,
 //! sharing, inviting and signing out, from either palette.
 
-use gpui::{App, Context, Window};
+use gpui::{Context, Window};
 use yapp_client_core::Appearance;
-use yapp_client_core::call::CallState;
 use yapp_client_core::composer::sources::Builtin;
-use yapp_domain::{Presence, Standing, WorkspaceId};
+use yapp_domain::{Standing, WorkspaceId};
 
-use super::Here;
 use crate::confirm::{Confirmation, asks};
+use crate::share::{ShareAction, share_action};
 use crate::shell::Shell;
 
 impl Shell {
-    /// Where you are, for the lists of actions; `in_composer` is what the composer offers.
-    pub(crate) fn here(&self, in_composer: &[Builtin], cx: &App) -> Here {
-        Here {
-            watching: self.watching_large(),
-            ..Here::now(&self.client, self.workspace_and_standing(), in_composer, cx)
-        }
-    }
-
     /// What the composer you're writing in offers, while it's on screen and you may
     /// write there.
     pub(crate) fn composers_actions(&mut self, cx: &mut Context<Self>) -> Vec<Builtin> {
@@ -35,15 +26,6 @@ impl Shell {
     /// The workspace on screen, and where you stand there.
     pub(crate) fn workspace_and_standing(&self) -> Option<(WorkspaceId, Standing)> {
         self.workspaces.get(self.ws_ix).map(|w| (w.id, w.standing))
-    }
-
-    /// Set your status, saying so if it didn't take: no menu is open to say it.
-    pub(crate) fn set_presence(&mut self, presence: Presence, cx: &mut Context<Self>) {
-        let client = self.client.clone();
-        let job = self
-            .rt
-            .spawn(async move { client.set_presence(presence).await });
-        self.say_if_it_fails("Your status didn't change", job, cx);
     }
 
     /// Change the look now, and keep it for this device.
@@ -76,14 +58,11 @@ impl Shell {
         .detach();
     }
 
-    /// Share your screen or stop, as the call's own button would now.
-    pub(crate) fn share_or_stop(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let button = crate::share::share_button(
-            self.client.call_state() == CallState::Connected,
-            &self.client.screen_share(),
-            &self.client.share_support().picking,
-        );
-        if let Some((action, _)) = button {
+    /// Share your screen, or `stop`, if that's still what the button would do: a list may
+    /// be a moment old, and "stop" must never start one.
+    pub(crate) fn turn_share(&mut self, stop: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let now = share_action(&self.client);
+        if let Some(action) = now.filter(|now| (*now == ShareAction::Stop) == stop) {
             self.press_share(action, window, cx);
         }
     }

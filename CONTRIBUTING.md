@@ -1,6 +1,7 @@
 # Contributing to YAPP
 
-How we work: branches, pull requests, tests and review. Code style is in
+Thank you for looking at how to help. First how to start, then how we work: branches, pull
+requests, tests and review. Code style is in
 [docs/conventions.md](docs/conventions.md); the reasoning behind this setup is in
 [ADR-0012](docs/adr/0012-repository-workflow.md). Read [AGENT.md](AGENT.md) once for what
 YAPP is and the rules no change may break.
@@ -13,27 +14,59 @@ contributors to sign a contributor licence agreement (see
 [ADR-0001](docs/adr/0001-licensing.md)), and that isn't in place. Until then, an issue is
 the best way to propose a change. Found a vulnerability? See [SECURITY.md](SECURITY.md).
 
-## Getting set up
+## Your first change
 
-Follow [docs/running.md](docs/running.md): the pinned Rust toolchain, Postgres in Docker,
-then the server and the desktop app. `scripts/check.sh` must pass on your machine before
-you open a pull request.
+1. **Set up.** [docs/development.md](docs/development.md) goes from an empty computer to the
+   app open on your screen, on macOS, Windows and Linux.
+2. **Pick something.** Look for
+   [good first issue](https://github.com/EliasHanken/yapp/labels/good%20first%20issue) or
+   [help wanted](https://github.com/EliasHanken/yapp/labels/help%20wanted). Say in the issue
+   that you take it, so nobody does it twice.
+3. **Find the place.** The issue names the files.
+   [Where to look](docs/architecture.md#where-to-look) is the map for everything else.
+4. **Make it, look at it, test it.** Then follow [the flow](#the-flow).
+
+Not in the core team? Steps 1 to 3 are open to you, and your pull request waits for the
+agreement described above.
+
+You can help without writing code, too: try YAPP on your computer and tell us what felt wrong.
+Windows and Linux need it most.
+
+### Ask first
+
+Open an issue, or ask in the one you took, before you spend time on:
+
+- a new feature, or a change to how one works or looks;
+- a new dependency;
+- a change to what the app and server say to each other, or to the database;
+- anything about sign-in, permissions, encryption or the licence;
+- something the [roadmap](docs/roadmap.md) lists as being built, or under "Not now".
+
+Fixing a bug, a text or a document needs no asking.
+
+### What your code is licensed under
+
+The app and the server are under AGPL-3.0. What others build on (the protocol, the client core,
+the bot kit and a few more) is under Apache-2.0 or MIT, whichever the user prefers. The
+`license` line in each crate's `Cargo.toml` says which; `license.workspace = true` means AGPL.
+The contributor agreement above is planned so that the project can also offer other licences
+later; [ADR-0001](docs/adr/0001-licensing.md) says why.
 
 ## Where work comes from
 
-Work is tracked as [GitHub issues](https://github.com/EliasHanken/yapp/issues), grouped by
-milestone, on the project board. The plans in [docs/plans/](docs/plans/) say what a milestone
-contains and why; an issue links its plan instead of repeating it. Pick an issue (start with
-**good first issue**), assign yourself, and ask in the issue when something is unclear. Found
-a bug or have an idea? Open an issue first, unless it's tiny.
+The [roadmap](docs/roadmap.md) says what comes and why. Each piece of work is one
+[GitHub issue](https://github.com/EliasHanken/yapp/issues), which says who is on it. How a
+feature should work is in its plan in [docs/plans/](docs/plans/); the issue links the plan
+instead of repeating it. Found a bug or have an idea? Open an issue.
 
 ## The flow
 
 1. **Start from `main`**, on a short-lived branch: `git switch -c <you>/<topic>`, such as
-   `markus/channel-rename`. One topic per branch; a few days at most.
+   `robin/channel-rename`. One topic per branch; a few days at most.
 2. **Write the test first**, watch it fail, then make it pass (see [Tests](#tests)).
 3. **Run `scripts/check.sh`**: formatting, clippy with warnings as errors, `cargo deny`, and
-   every test. CI runs the same on Linux and Windows; macOS is checked locally.
+   every test. CI runs the same on Linux and Windows; macOS is checked locally. If a step
+   can't run on your computer, say which in the pull request.
 4. **Push and open a draft pull request** into `main` (`gh pr create --draft`). Drafts run
    no CI, and `scripts/check.sh` already ran. When it's done, fill in the template (what
    changed, why, how you tested it, a screenshot for anything you can see) and mark it
@@ -90,7 +123,7 @@ Wrap at 72 columns.
 - **Name tests as sentences** that say what should happen:
   `a_device_knows_when_your_seat_moves_to_another`, not `test_seat_2`.
 - **Real dependencies over mocks.** Server tests run against a real Postgres
-  (`DATABASE_URL`, see docs/running.md); client tests drive a real server. Fake only what's
+  (`DATABASE_URL`, see [docs/development.md](docs/development.md#run-one-test)); client tests drive a real server. Fake only what's
   outside our control (a GIF provider, LiveKit) behind its port.
 - **A server under test gets a pool of its own:** start it on
   `yapp_server::testing::server_pool(&pool)`, not on the pool `#[sqlx::test]` hands the
@@ -108,6 +141,8 @@ Wrap at 72 columns.
 - **A pull request runs the tests its changes can break** (`scripts/affected-tests.sh`):
   those of the crates it touches and of every crate that uses them. Anything outside a
   crate, such as `Cargo.lock` or a workflow, runs them all, and so does the nightly run.
+  They run in parts beside each other ([which](docs/running.md#quality-gate)); a new crate's
+  are in the part `app` by themselves.
 - **Desktop UI:** logic gets unit tests (GPUI's `TestAppContext` for views); visible changes
   also get a pass on screen and a screenshot in the pull request. `scripts/sandbox.sh` gives
   you a throwaway copy to click through, by hand or with Claude

@@ -21,14 +21,16 @@ use tokio::sync::broadcast::error::RecvError;
 use url::Url;
 use yapp_app_manifest::ManifestId;
 use yapp_client_core::cache::{DeliveryState, MessageView};
+use yapp_client_core::server_address::read_with_path;
 use yapp_client_core::{ClientConfig, ClientError, ClientEvent, ClientHandle, ConnectionState};
 use yapp_domain::ChannelId;
 
 #[derive(Parser)]
 #[command(name = "yapp-cli", version, about = "Headless YAPP client")]
 struct Cli {
-    /// Server origin. M0 accepts only http:// loopback addresses.
-    #[arg(long, env = "YAPP_SERVER", default_value = "http://127.0.0.1:7171")]
+    /// The server's address, such as chat.example.org: https:// unless you say otherwise,
+    /// and http:// only for a server on this computer.
+    #[arg(long, env = "YAPP_SERVER", default_value = "http://127.0.0.1:7171", value_parser = read_with_path)]
     server: Url,
     /// Where accounts' caches and sessions live (default: the platform data directory).
     #[arg(long, env = "YAPP_DATA_DIR")]
@@ -373,6 +375,7 @@ async fn run(cli: Cli) -> Result<ExitCode> {
                     Ok(ClientEvent::MessagesChanged { channel_id }) => channel_id == id,
                     Ok(
                         ClientEvent::ChannelsChanged
+                        | ClientEvent::Renewed
                         | ClientEvent::PeaceChanged { .. }
                         | ClientEvent::WelcomeChanged { .. }
                         | ClientEvent::LockdownSuggested { .. }
@@ -404,6 +407,7 @@ async fn run(cli: Cli) -> Result<ExitCode> {
                         | ClientEvent::CameraFrame { .. }
                         | ClientEvent::ScheduledChanged { .. }
                         | ClientEvent::RemindersChanged { .. }
+                        | ClientEvent::EventsChanged { .. }
                         | ClientEvent::DmRequestsChanged
                         | ClientEvent::FriendsChanged
                         | ClientEvent::Waved { .. }
@@ -744,6 +748,7 @@ mod tests {
             thread_seq: None,
             thread: None,
             poll: None,
+            event: None,
             silent: false,
             deleted: false,
             forwarded: None,

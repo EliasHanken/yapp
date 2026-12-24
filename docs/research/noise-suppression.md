@@ -5,7 +5,8 @@
   measurements only: no product code changed.
 - Related: [ADR-0009](../adr/0009-media-sfu.md) (media stack),
   [LiveKit spike](livekit-spike.md), `crates/media-livekit/src/call.rs` (`open_devices`).
-- Code: [`spikes/noise-suppression/`](../../spikes/noise-suppression/), its own Cargo
+- Code: `spikes/noise-suppression/`, only on the branch of
+  [#65](https://github.com/EliasHanken/yapp/pull/65), not on `main`: its own Cargo
   workspace like `spikes/livekit/`, so check.sh and CI never build it. Its README has
   the exact commands. Raw numbers: `spikes/noise-suppression/results/`.
 - Nothing here opened a microphone or played a sound. Everything ran on WAV files.

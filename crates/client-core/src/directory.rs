@@ -141,6 +141,7 @@ mod tests {
             muted_until: None,
             slow_mode_s: 0,
             room: None,
+            access: Default::default(),
         }
     }
 
@@ -162,12 +163,18 @@ mod tests {
                 lockdown: None,
                 timed_out_until: None,
                 rules_pending: false,
+                welcome_waits: false,
                 everyone_moves: false,
                 may_start_rooms: false,
+                may_make_events: false,
+                everyone_starts_rooms: false,
+                everyone_makes_events: false,
                 link_cards_off: false,
                 kept_out: Vec::new(),
                 tone: Default::default(),
                 standing: None,
+                sections: Vec::new(),
+                look: Default::default(),
             }],
             direct: Vec::new(),
         };

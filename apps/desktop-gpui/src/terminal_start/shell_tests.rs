@@ -6,7 +6,7 @@ use std::cell::RefCell;
 use gpui::{TestAppContext, px, size};
 use time::OffsetDateTime;
 use yapp_client_core::HeldBack;
-use yapp_client_core::call::{TerminalStop, YourCamera, YourTerminal};
+use yapp_client_core::call::{CallState, TerminalStop, YourCamera, YourTerminal};
 use yapp_domain::{ChannelMedium, Role, Standing};
 use yapp_protocol::http::VoiceStateDto;
 use yapp_protocol::voice_host::HeldBackBy;
@@ -38,7 +38,7 @@ fn starts(bundle: &tempfile::TempDir, how: How) -> TerminalStart {
 /// gets the helper going by `how`.
 fn in_call(cx: &mut TestAppContext, how: Option<How>) -> Call<'_> {
     let bundle = tempfile::tempdir().expect("a bundle");
-    std::fs::write(bundle.path().join("yapp-term"), "").expect("a helper");
+    std::fs::write(bundle.path().join(HELPER), "").expect("a helper");
     if let Some(how) = how {
         cx.update(|cx| cx.set_global(starts(&bundle, how)));
     }
@@ -78,15 +78,53 @@ fn opens(works: bool) -> (Asked, How) {
 }
 
 impl Call<'_> {
-    /// Whether it's among the call's controls; the palette always says the same.
-    fn offers(&mut self) -> bool {
+    /// To More in the call's bar, by keyboard; whether it's there.
+    fn reach_more(&mut self) -> bool {
         self.app.cx.run_until_parked();
-        let shown = tree(self.app.cx)
-            .buttons_in("Call controls")
-            .contains(&LABEL.to_owned());
+        if !tree(self.app.cx).has("Button", "More") {
+            return false;
+        }
+        self.app.tab_to("Leave");
+        self.app.cx.simulate_keystrokes("shift-tab end");
+        true
+    }
+
+    /// To the button of one that runs, first in the call's bar.
+    fn reach_running(&mut self) {
+        self.app.tab_to("Leave");
+        self.app.cx.simulate_keystrokes("shift-tab home");
+    }
+
+    /// Share one from More, where it's the first there.
+    fn share_from_more(&mut self) {
+        assert!(self.reach_more());
+        self.app.press("enter");
+        self.app.cx.simulate_keystrokes("down");
+        self.app.press("enter");
+    }
+
+    /// Whether More has it, to share one; the palette always says the same.
+    fn offers(&mut self) -> bool {
+        let shown = self.reach_more() && {
+            self.app.press("enter");
+            let shown = tree(self.app.cx).has("MenuItem", LABEL);
+            self.app.cx.simulate_keystrokes("escape");
+            shown
+        };
         let listed = self.app.shell(|s, _, cx| offered(&s.client, cx));
         assert_eq!(shown, listed);
         shown
+    }
+
+    /// The button among the call's controls: whether it's on, and what a press does if that
+    /// isn't its name.
+    fn button(&mut self) -> Option<(bool, Option<String>)> {
+        self.app.cx.run_until_parked();
+        let tree = tree(self.app.cx);
+        let mut buttons = tree.with_role("Button").into_iter();
+        buttons
+            .find(|b| b.label.as_deref() == Some(LABEL))
+            .map(|b| (b.toggled.as_deref() == Some("True"), b.description.clone()))
     }
 
     fn yours_is(&mut self, state: YourTerminal) {
@@ -121,9 +159,8 @@ fn a_key_press_opens_the_helper_beside_the_app_and_shares_nothing(cx: &mut TestA
     let (asked, how) = opens(true);
     let mut call = in_call(cx, Some(how));
     assert!(call.offers());
-    call.app.tab_to(LABEL);
-    call.app.press("enter");
-    assert_eq!(*asked.borrow(), [call.bundle.path().join("yapp-term")]);
+    call.share_from_more();
+    assert_eq!(*asked.borrow(), [call.bundle.path().join(HELPER)]);
     let yours = call.app.shell(|s, _, _| s.client.your_terminal());
     assert_eq!(yours, YourTerminal::Off, "the helper asks, not the button");
     assert!(!call.dialog_is_open());
@@ -152,10 +189,10 @@ fn while_trying_out_a_role_nothing_is_opened_and_you_read_why(cx: &mut TestAppCo
     let mut call = in_call(cx, Some(how));
     (call.app).shell(|s, _, _| {
         let studio = s.workspaces[0].id;
-        s.client.try_out(studio, Standing::built_in(Role::Member));
+        s.client
+            .try_out(studio, Standing::built_in(Role::Member), Vec::new());
     });
-    call.app.tab_to(LABEL);
-    call.app.press("enter");
+    call.share_from_more();
     assert!(call.says("You're trying out a role"));
     (call.app).shell(|s, window, cx| s.run_command(Command::ShareTerminal, window, cx));
     assert!(asked.borrow().is_empty());
@@ -171,10 +208,9 @@ fn while_trying_out_a_role_nothing_is_opened_and_you_read_why(cx: &mut TestAppCo
 fn a_missing_helper_is_said_and_nothing_is_opened(cx: &mut TestAppContext) {
     let (asked, how) = opens(true);
     let mut call = in_call(cx, Some(how));
-    let helper = call.bundle.path().join("yapp-term");
+    let helper = call.bundle.path().join(HELPER);
     std::fs::remove_file(&helper).expect("gone");
-    call.app.tab_to(LABEL);
-    call.app.press("space");
+    call.share_from_more();
     assert!(call.says("yapp-term, which belongs beside the app, is missing"));
 
     // A link in its place leads out of the app: that isn't its helper either.
@@ -197,11 +233,11 @@ fn if_the_system_wont_open_it_you_read_what_to_run(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn not_offered_by_a_server_without_terminals_nor_on_a_system_without_the_helper(
+fn not_offered_by_a_server_without_terminals_nor_before_the_app_can_start_one(
     cx: &mut TestAppContext,
 ) {
     let mut call = in_call(cx, None);
-    assert!(!call.offers(), "as on Windows");
+    assert!(!call.offers());
     let start = starts(&call.bundle, opens(true).1);
     call.app.cx.update(|_, cx| cx.set_global(start));
     (call.app).shell(|s, _, cx| {
@@ -228,17 +264,23 @@ fn not_offered_while_you_may_not_share_here(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn not_offered_while_one_of_yours_asks_or_is_shared(cx: &mut TestAppContext) {
+fn while_one_of_yours_asks_or_is_shared_the_button_stops_it(cx: &mut TestAppContext) {
     let (asked, how) = opens(true);
     let mut call = in_call(cx, Some(how));
-    for state in [
-        YourTerminal::Asking,
-        YourTerminal::Starting,
-        YourTerminal::On { watchers: vec![] },
-        YourTerminal::Stopping,
+    let mut answers = call.app.shell(|s, _, _| s.client.pretend_answers());
+    for (state, on) in [
+        (YourTerminal::Asking, true),
+        (YourTerminal::Starting, true),
+        (YourTerminal::On { watchers: vec![] }, true),
+        (YourTerminal::Stopping, false),
     ] {
         call.yours_is(state.clone());
-        assert!(!call.offers(), "{state:?}");
+        let (is_on, hint) = call.button().expect("it doesn't go away");
+        assert_eq!(is_on, on, "{state:?}");
+        assert!(hint.is_some_and(|hint| hint != LABEL), "{state:?}");
+        call.reach_running();
+        call.app.press("enter");
+        assert_eq!(answers.next_answer(), Some(false), "{state:?}");
         (call.app).shell(|s, window, cx| s.start_terminal(window, cx));
     }
     assert!(asked.borrow().is_empty());
@@ -246,13 +288,32 @@ fn not_offered_while_one_of_yours_asks_or_is_shared(cx: &mut TestAppContext) {
     assert!(call.offers(), "and again once it's over");
 }
 
+/// More has its place before the call is connected, so the row doesn't move then.
+#[gpui::test]
+fn before_the_call_is_connected_its_in_more_and_cant_be_chosen(cx: &mut TestAppContext) {
+    let (asked, how) = opens(true);
+    let mut call = in_call(cx, Some(how));
+    (call.app).shell(|s, _, cx| {
+        s.client.pretend_call_state(CallState::Connecting);
+        cx.notify();
+    });
+    call.share_from_more();
+    assert!(tree(call.app.cx).has("MenuItem", LABEL), "still open");
+    assert!(asked.borrow().is_empty());
+    call.app.cx.simulate_keystrokes("escape");
+    (call.app).shell(|s, _, cx| {
+        s.client.pretend_call_state(CallState::Connected);
+        cx.notify();
+    });
+    call.share_from_more();
+    assert_eq!(asked.borrow().len(), 1);
+}
+
 #[gpui::test]
 fn where_it_cant_be_opened_the_line_to_run_is_there_to_copy(cx: &mut TestAppContext) {
     let mut call = in_call(cx, Some(How::Told));
-    let line = call.bundle.path().join("yapp-term");
-    let line = quoted(&line.to_string_lossy());
-    call.app.tab_to(LABEL);
-    call.app.press("enter");
+    let line = starts(&call.bundle, How::Told).command(&call.bundle.path().join(HELPER));
+    call.share_from_more();
     assert!(call.dialog_is_open());
     assert!(tree(call.app.cx).labelled(&line).role == "Code");
     assert!(call.app.cx.read_from_clipboard().is_none(), "not by itself");
@@ -279,30 +340,53 @@ fn the_line_makes_room_for_the_question(cx: &mut TestAppContext) {
 #[gpui::test]
 fn everything_fits_a_narrow_window(cx: &mut TestAppContext) {
     let mut call = in_call(cx, Some(How::Told));
-    let narrow = px(crate::NARROWEST_WINDOW);
-    call.app.cx.simulate_resize(size(narrow, px(400.0)));
+    call.yours_is(YourTerminal::On { watchers: vec![] });
+    let (narrow, low) = (px(crate::NARROWEST_WINDOW), px(400.0));
+    call.app.cx.simulate_resize(size(narrow, low));
     call.app.cx.run_until_parked();
-    let dock = call.app.cx.debug_bounds("call-controls").expect("the dock");
+    let bar = call.app.cx.debug_bounds("call-controls").expect("the bar");
+    let dock = call.app.cx.debug_bounds("call-dock").expect("the dock");
     let button = call
         .app
         .cx
         .debug_bounds("stage-terminal")
         .expect("a button");
     let leave = call.app.cx.debug_bounds("stage-leave").expect("Leave");
-    assert!(button.left() >= dock.left() && button.right() <= dock.right());
-    assert!(dock.right() <= leave.left() && leave.right() <= narrow);
+    let fold = call.app.cx.debug_bounds("stage-fold").expect("fold");
+    assert!(button.left() >= bar.left() && button.right() <= dock.left());
+    assert!(dock.right() <= leave.left() && leave.right() <= fold.left());
+    assert!(fold.right() <= bar.right() && bar.right() <= narrow);
+    call.yours_is(YourTerminal::Off);
 
-    // As long as a path gets, without a space to break at.
-    call.app.cx.update(|_, cx| {
-        cx.global_mut::<TerminalStart>().appimage = Some(format!("/{}", "a".repeat(180)).into())
-    });
+    // An ordinary line leaves the whole dialog in view.
     (call.app).shell(|s, window, cx| s.start_terminal(window, cx));
-    let command = (call.app.cx.debug_bounds("start-terminal-command")).expect("the line");
     let copy = (call.app.cx.debug_bounds("start-terminal-copy")).expect("Copy");
-    assert!(command.left() >= px(0.0) && command.right() <= narrow);
-    assert!(
-        command.size.height > px(60.0),
-        "it goes on below: {command:?}"
-    );
-    assert!(copy.right() <= narrow && copy.bottom() <= px(400.0));
+    assert!(copy.right() <= narrow && copy.bottom() <= low, "{copy:?}");
+    call.app.cx.simulate_keystrokes("escape");
+    call.app.cx.run_until_parked();
+    assert!(!call.dialog_is_open());
+
+    // One with a long path, without a space to break at, goes on below, and the keys reach
+    // Copy where it can be seen. How many rows it takes differs between systems, by their
+    // letters and folders: the longest is too much for this window on all of them.
+    for (letters, too_long) in [(100, false), (200, false), (400, true)] {
+        call.app.cx.update(|_, cx| {
+            let path = format!("/{}", "a".repeat(letters));
+            cx.global_mut::<TerminalStart>().data = Some(path.into())
+        });
+        (call.app).shell(|s, window, cx| s.start_terminal(window, cx));
+        let command = (call.app.cx.debug_bounds("start-terminal-command")).expect("the line");
+        let copy = (call.app.cx.debug_bounds("start-terminal-copy")).expect("Copy");
+        assert!(command.left() >= px(0.0) && command.right() <= narrow);
+        assert!(command.bottom() <= copy.top(), "{command:?} {copy:?}");
+        assert!(copy.bottom() > low || !too_long, "{copy:?}");
+        call.app.tab_to("Copy");
+        call.app.cx.run_until_parked();
+        let copy = (call.app.cx.debug_bounds("start-terminal-copy")).expect("Copy");
+        assert!(copy.top() >= px(0.0) && copy.bottom() <= low, "{copy:?}");
+        assert!(copy.left() >= px(0.0) && copy.right() <= narrow, "{copy:?}");
+        call.app.cx.simulate_keystrokes("escape");
+        call.app.cx.run_until_parked();
+        assert!(!call.dialog_is_open());
+    }
 }

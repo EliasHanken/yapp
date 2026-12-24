@@ -118,7 +118,7 @@ impl<A> MenuSlider<A> {
     }
 
     /// What it becomes when moved from where it is.
-    pub(super) fn mover(&self) -> Rc<dyn Fn(Move) -> A>
+    pub(super) fn mover(&self) -> Mover<A>
     where
         A: 'static,
     {
@@ -126,6 +126,9 @@ impl<A> MenuSlider<A> {
         Rc::new(move |to| action(scale.moved(at, to)))
     }
 }
+
+/// What a slider becomes when moved.
+pub(super) type Mover<A> = Rc<dyn Fn(Move) -> A>;
 
 /// The slider with this id is being dragged.
 struct Dragged(SharedString);
@@ -317,7 +320,7 @@ mod tests {
 
     use gpui::{Modifiers, TestAppContext, VisualTestContext, point};
 
-    use super::super::{Menu, MenuEvent, MenuItem, MenuState, bind_keys};
+    use super::super::{Menu, MenuEvent, MenuItem, MenuState};
     use super::*;
     use crate::a11y_tree;
 
@@ -387,7 +390,7 @@ mod tests {
     type Heard = Rc<RefCell<Vec<(&'static str, u8)>>>;
 
     fn open(cx: &mut TestAppContext) -> (&mut VisualTestContext, Heard) {
-        cx.update(bind_keys);
+        cx.update(crate::keys::bind_keys);
         let heard = Heard::default();
         let log = heard.clone();
         let (view, cx) = cx.add_window_view(move |_, cx| Volumes {

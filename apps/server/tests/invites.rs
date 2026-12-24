@@ -9,6 +9,7 @@ use serde_json::{Value, json};
 use sqlx::PgPool;
 use support::{Ctx, PW, error_code};
 use yapp_domain::UserId;
+use yapp_protocol::gateway::ServerFrame;
 use yapp_protocol::http::{
     AccountDto, CreateInviteResponse, ListInvitesResponse, ListWorkspacesResponse, LoginResponse,
 };
@@ -85,8 +86,13 @@ async fn an_invited_person_registers_signed_in_and_joins_the_workspace(pool: PgP
         Some("Workspace A")
     );
 
+    let mut admins = c.gateway_with(&admin, &["directory.v1"]).await;
     let r = c.register(&created.code, "Dana", NEW_PW).await;
     assert_eq!(r.status(), StatusCode::OK);
+    support::next_matching(&mut admins, "who is there changed", |f| {
+        matches!(f, ServerFrame::DirectoryChanged).then_some(())
+    })
+    .await;
     let signed_in: LoginResponse = r.json().await.unwrap();
     assert_eq!(signed_in.user.username, "dana");
     assert_eq!(signed_in.user.display_name, "Dana Doe");

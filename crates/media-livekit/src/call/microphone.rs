@@ -19,19 +19,23 @@
 //! before is closed for good, and goes out if the SDK still puts it back late: others
 //! never get you twice.
 
+use std::ops::Deref;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use livekit::prelude::*;
+use tokio::runtime::Handle;
 use tokio::sync::Notify;
 use tokio::time::Instant;
 use yapp_client_core::call::{CallEvent, CallEvents, MicrophoneState};
 
 use super::fresh_start::{FreshStarts, Next};
 use super::{microphone_publish_options, set_chain};
+use crate::gate::Gate;
 use crate::noise::Chain;
 use crate::reception::{self, Numbers, Reception, Unanswered};
+use crate::rights::allowed;
 use crate::taking_out::take_out;
 
 /// The waits before each try to bring the microphone back.
@@ -75,6 +79,8 @@ pub(super) struct Microphone {
 /// The track that is your microphone now, and how it is to be.
 struct Now {
     track: LocalAudioTrack,
+    /// What the sound goes through before any track of it: open only while it sends.
+    gate: Gate,
     /// Whether it should send, as last applied.
     sending: bool,
     /// Libwebrtc's part of the noise suppression, once it was set.
@@ -83,6 +89,10 @@ struct Now {
 
 impl Now {
     fn carry_out(&self) {
+        // First, so what's said from here on isn't sent even if the server hears of the
+        // mute late. Shut only while it isn't to send, which is when a silent microphone
+        // isn't looked after either: it's never taken for one that's stuck.
+        self.gate.set_open(self.sending);
         if self.sending {
             self.track.unmute();
         } else {
@@ -101,6 +111,25 @@ impl Now {
     }
 }
 
+/// Your microphone for as long as a call lasts, being connected included. However the call
+/// ends, nothing you say goes out from there on, also while leaving the room takes long or
+/// fails.
+pub(super) struct InCall(pub(super) Microphone);
+
+impl Deref for InCall {
+    type Target = Microphone;
+
+    fn deref(&self) -> &Microphone {
+        &self.0
+    }
+}
+
+impl Drop for InCall {
+    fn drop(&mut self) {
+        self.0.end();
+    }
+}
+
 fn close(track: &LocalAudioTrack) {
     track.mute();
     // Muting a muted track does nothing, and publishing may have enabled this one just as
@@ -109,11 +138,12 @@ fn close(track: &LocalAudioTrack) {
 }
 
 impl Microphone {
-    /// `track`, muted from here on unless it's to `send`.
-    pub(super) fn new(track: LocalAudioTrack, send: bool) -> Self {
+    /// `track`, whose sound comes through `gate`, muted from here on unless it's to `send`.
+    pub(super) fn new(track: LocalAudioTrack, gate: Gate, send: bool) -> Self {
         let microphone = Microphone {
             now: Arc::new(Mutex::new(Now {
                 track,
+                gate,
                 sending: send,
                 chain: None,
             })),
@@ -140,6 +170,20 @@ impl Microphone {
         }
         if send && self.unseen.swap(false, Ordering::SeqCst) {
             self.look();
+        }
+    }
+
+    /// The call ends: silent for good, whatever is still under way with it.
+    pub(super) fn end(&self) {
+        let mut now = self.lock();
+        now.sending = false;
+        now.gate.set_open(false);
+        // Muted too: once our processor is out of the capture hook, there's no gate. The SDK
+        // tells the server of a mute, which it can't outside a runtime.
+        if Handle::try_current().is_ok() {
+            close(&now.track);
+        } else {
+            now.track.disable();
         }
     }
 
@@ -377,26 +421,11 @@ pub(super) fn standing(room: &Room, track: &str) -> Standing {
         Standing::Away
     } else if published {
         Standing::InTheRoom
-    } else if allowed(&me) {
+    } else if allowed(&me, TrackSource::Microphone) {
         Standing::Missing
     } else {
         Standing::NotAllowed
     }
-}
-
-/// Whether the server lets `me` speak here, as far as it said.
-pub(super) fn allowed(me: &LocalParticipant) -> bool {
-    me.permission().is_none_or(|may| {
-        let sources = may.can_publish_sources().map(TrackSource::from);
-        may_speak(may.can_publish, sources)
-    })
-}
-
-/// Whether someone may send a microphone who may publish at all, or not, and `sources`;
-/// none named: all of them.
-pub(super) fn may_speak(can_publish: bool, sources: impl Iterator<Item = TrackSource>) -> bool {
-    let mut sources = sources.peekable();
-    can_publish && (sources.peek().is_none() || sources.any(|s| s == TrackSource::Microphone))
 }
 
 /// Bring the microphone back whenever it's `asked` for, and look at one still `unseen` every
@@ -569,7 +598,7 @@ mod tests {
             1000,
         ));
         let track = LocalAudioTrack::create_audio_track("microphone", source);
-        Microphone::new(track, send)
+        Microphone::new(track, Gate::default(), send)
     }
 
     /// Whichever comes first, the unmute or the look that ends without having seen it send.
@@ -586,13 +615,22 @@ mod tests {
         assert!(microphone.is_unseen(), "looked at again by itself");
     }
 
-    #[test]
-    fn who_may_speak() {
-        use TrackSource::{Camera, Microphone};
-        let may = |can_publish, sources: &[_]| may_speak(can_publish, sources.iter().copied());
-        assert!(may(true, &[]));
-        assert!(may(true, &[Camera, Microphone]));
-        assert!(!may(true, &[Camera]), "a camera only");
-        assert!(!may(false, &[]));
+    /// Nothing of the call that comes late opens it: a reconnect that puts it back, or a try
+    /// to bring it back.
+    #[tokio::test]
+    async fn once_the_call_is_over_nothing_opens_it() {
+        let microphone = InCall(microphone(true));
+        let late = microphone.0.clone();
+        let is_open = || {
+            let now = late.lock();
+            now.gate.is_open() || !now.track.is_muted()
+        };
+        assert!(is_open());
+        drop(microphone);
+        assert!(!is_open(), "at once");
+        late.lock().carry_out();
+        assert!(!is_open());
+        late.renew();
+        assert!(!is_open(), "nor a new track of it");
     }
 }

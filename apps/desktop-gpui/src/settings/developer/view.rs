@@ -17,9 +17,9 @@ use super::{DeveloperPage, Said};
 use crate::form;
 use crate::icons::{Icon, icon};
 use crate::remote::Remote;
+use crate::running::apps::status::delivery_line;
+use crate::running::apps::{card, handover_box, review_card, scope_list};
 use crate::segmented::{segment, segmented};
-use crate::settings::apps::status::delivery_line;
-use crate::settings::apps::{card, handover_box, review_card, scope_list};
 use crate::settings::{helper_text, section};
 use crate::theme::Theme;
 use crate::ui::button::{ghost_button, primary_button, secondary_button};
@@ -33,7 +33,8 @@ use crate::ui::section_label::section_label;
 const LOG_FILTER_WIDTH: f32 = 200.0;
 
 impl Render for DeveloperPage {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.hand_keys(window, cx);
         let t = self.theme;
         let body = match self.open_app_dto().cloned() {
             Some(app) => self.render_app(&app, cx).into_any_element(),
@@ -46,6 +47,7 @@ impl Render for DeveloperPage {
                 .into_any_element(),
         };
         div()
+            .track_focus(&self.focus)
             .flex()
             .flex_col()
             .gap(Theme::space(4))
@@ -142,6 +144,7 @@ impl DeveloperPage {
                 reach.to_lowercase()
             )))
             .map(reachable)
+            .when(self.was_open == Some(id), |d| d.track_focus(&self.row))
             .flex()
             .items_center()
             .gap(Theme::space(3))
@@ -191,13 +194,6 @@ impl DeveloperPage {
             .flex_col()
             .gap(Theme::space(4))
             .child(
-                div().flex().child(
-                    form::link("developer-back", "‹ Your apps", c.accent_text, &t)
-                        .aria_label("Back to your apps")
-                        .on_click(cx.listener(|this, _, _, cx| this.close_app(cx))),
-                ),
-            )
-            .child(
                 div()
                     .id("developer-app-header")
                     .role(Role::Group)
@@ -216,18 +212,15 @@ impl DeveloperPage {
                             .flex()
                             .items_center()
                             .gap(Theme::space(2))
+                            .child(state_badge(state, &t))
                             .child(
                                 div()
-                                    .text_size(px(t.size.title))
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .child(s.name.clone()),
-                            )
-                            .child(state_badge(state, &t)),
-                    )
-                    .child(
-                        div()
-                            .text_color(c.muted)
-                            .child(format!("{} · version {}", s.manifest_id, s.version)),
+                                    .flex_1()
+                                    .min_w_0()
+                                    .truncate()
+                                    .text_color(c.muted)
+                                    .child(format!("{} · version {}", s.manifest_id, s.version)),
+                            ),
                     )
                     .children(s.description.clone().map(|d| div().child(d))),
             )
@@ -348,7 +341,7 @@ impl DeveloperPage {
                 )
                 .into_any_element(),
         };
-        let token = self.handover.as_ref().filter(|h| h.token().is_some());
+        let token = self.handover.as_ref().filter(|h| h.has_token());
         section(&t, "Workspaces")
             .child(list)
             .child(self.render_add(state, cx))
@@ -615,7 +608,7 @@ impl DeveloperPage {
         let secret = self
             .handover
             .as_ref()
-            .filter(|h| h.token().is_none() && h.webhook_secret().is_some());
+            .filter(|h| !h.has_token() && h.has_webhook_secret());
         let overlap = self
             .overlap
             .filter(|(app, _)| Some(*app) == self.open)

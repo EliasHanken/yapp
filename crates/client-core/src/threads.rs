@@ -210,10 +210,17 @@ pub(crate) async fn load_older(sh: &Shared, channel: ChannelId, root: MessageId)
     let Some(before) = sh.cache.thread_older_cursor(root)? else {
         return Ok(0);
     };
-    let page = sh
-        .api
-        .thread_page(channel, root, Page::Before(before))
-        .await?;
+    load_page(sh, channel, root, Page::Before(before)).await
+}
+
+/// Fetch `page` of the replies in the thread under `root`. Returns how many arrived.
+pub(crate) async fn load_page(
+    sh: &Shared,
+    channel: ChannelId,
+    root: MessageId,
+    page: Page,
+) -> Result<usize> {
+    let page = sh.api.thread_page(channel, root, page).await?;
     let n = page.messages.len();
     let delta = sh.cache.apply_messages(with_root(page)).await?;
     sh.applied(&delta);

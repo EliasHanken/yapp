@@ -28,8 +28,8 @@ use yapp_client_core::call::{
     CallEngine, CallError, CallEvent, CallEvents, CallState, CameraEffect, CameraEffectFallback,
     CameraError, CameraHold, CameraLook, CameraPreview, CameraQuality, CameraSetup, CameraStop,
     CameraView, CaptureEnd, ChosenCamera, Connected, DeviceKind, DeviceSelection, MeasuredStats,
-    MediaPass, OpenCamera, Picture, PreviewEnd, PreviewNews, PreviewOf, PreviewRequest,
-    PreviewSize, SelfView, ShareFrame, ShareFrames, TileSize, YourCamera,
+    MediaPass, OpenCamera, PersonVolumes, Picture, PreviewEnd, PreviewNews, PreviewOf,
+    PreviewRequest, PreviewSize, SelfView, ShareFrame, ShareFrames, TileSize, YourCamera,
 };
 use yapp_client_core::{ClientConfig, ClientEvent, ClientHandle, ConnectionState};
 use yapp_domain::{ChannelId, ChannelKind, ChannelMedium, UserId};
@@ -53,7 +53,7 @@ async fn a_camera_that_is_on_is_told_again_while_trying_out_a_role(pool: PgPool)
     assert!(env.hub.camera_on(env.s.alice, room));
 
     let member = yapp_domain::Standing::built_in(yapp_domain::Role::Member);
-    alice.try_out(env.s.ws_a, member);
+    alice.try_out(env.s.ws_a, member, Vec::new());
     support::cut_off(&proxy, &alice).await;
     proxy.set_accepting(true);
     support::back_online(&[&alice]).await;
@@ -262,6 +262,7 @@ impl CallEngine for FakeEngine {
         &self,
         _: MediaPass,
         _: CallControls,
+        _: PersonVolumes,
         _: DeviceSelection,
         events: CallEvents,
     ) -> BoxFuture<'_, Result<Connected, CallError>> {

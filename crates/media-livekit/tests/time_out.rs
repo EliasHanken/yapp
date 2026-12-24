@@ -11,6 +11,8 @@ mod support;
 
 use std::time::{Duration, Instant};
 
+use base64::Engine as _;
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use livekit::options::TrackPublishOptions;
 use livekit::prelude::*;
 use livekit::webrtc::audio_source::native::NativeAudioSource;
@@ -22,7 +24,7 @@ use yapp_client_core::call::CallState;
 use yapp_domain::{ChannelId, UserId};
 use yapp_protocol::share::MediaSource;
 use yapp_server::media::livekit::{ApiSecret, LiveKit, LiveKitConfig};
-use yapp_server::media::{MaySend, MediaBackend, Occupant, Pass};
+use yapp_server::media::{Credential, MaySend, MediaBackend, Occupant, Pass};
 
 static ONE_AT_A_TIME: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
@@ -250,8 +252,16 @@ async fn a_new_second() {
     tokio::time::sleep(Duration::from_millis(1000 - u64::from(into))).await;
 }
 
-/// LiveKit renews the pass of whoever connects within moments. Taking them out in the same
-/// second ends that one as well.
+/// The second `token` counts from.
+fn issued(token: &str) -> i64 {
+    let claims = token.split('.').nth(1).expect("a token's claims");
+    let claims = URL_SAFE_NO_PAD.decode(claims).unwrap();
+    let claims: serde_json::Value = serde_json::from_slice(&claims).unwrap();
+    claims["nbf"].as_i64().expect("from when it counts")
+}
+
+/// LiveKit renews the pass of whoever connects, and again as what they may do changes.
+/// Taking them out in the same second ends that one as well, and one of ours from then.
 #[tokio::test]
 async fn a_pass_renewed_in_the_second_someone_is_taken_out_ends_too() {
     let Some(env) = livekit() else { return };
@@ -260,31 +270,46 @@ async fn a_pass_renewed_in_the_second_someone_is_taken_out_ends_too() {
     let mut measured = 0;
     for _ in 0..10 {
         let (bob, lounge) = (UserId::new(), ChannelId::new());
+        let who = Occupant::of(bob, lounge);
+        let pass = || {
+            let now = OffsetDateTime::now_utc();
+            media.admit(&Pass {
+                user: bob,
+                channel: lounge,
+                not_before: now,
+                expires_at: now + time::Duration::minutes(1),
+                sources: ALL.to_vec(),
+            })
+        };
+        let connect = async |pass: &Credential| {
+            Room::connect(&pass.url, &pass.token, RoomOptions::default()).await
+        };
+        let first = pass();
+        let (room, mut events) = connect(&first).await.unwrap();
+
+        // However long connecting took, this one is from the second that begins now.
         a_new_second().await;
-        let now = OffsetDateTime::now_utc();
-        let pass = media.admit(&Pass {
-            user: bob,
-            channel: lounge,
-            not_before: now,
-            expires_at: now + time::Duration::minutes(1),
-            sources: ALL.to_vec(),
-        });
-        let (room, mut events) = Room::connect(&pass.url, &pass.token, RoomOptions::default())
-            .await
-            .unwrap();
+        let second = OffsetDateTime::now_utc().unix_timestamp();
+        media.restrict(&who, &only(SHARE)).await.unwrap();
         let renewed = tokio::time::timeout(T, async {
             loop {
-                if let Some(RoomEvent::TokenRefreshed { token }) = events.recv().await {
+                if let Some(RoomEvent::TokenRefreshed { token }) = events.recv().await
+                    && issued(&token) >= second
+                {
                     break token;
                 }
             }
         });
         let renewed = renewed.await.expect("LiveKit renews the pass");
-        media.evict(&Occupant::of(bob, lounge)).await.unwrap();
-        let same_second = OffsetDateTime::now_utc().unix_timestamp() == now.unix_timestamp();
-        for token in [&pass.token, &renewed] {
-            let back = Room::connect(&pass.url, token, RoomOptions::default()).await;
-            assert!(back.is_err(), "same second: {same_second}");
+        let ours = pass();
+        media.evict(&who).await.unwrap();
+        let same_second = OffsetDateTime::now_utc().unix_timestamp() == issued(&renewed);
+        let renewed = Credential {
+            url: first.url.clone(),
+            token: renewed,
+        };
+        for pass in [&first, &renewed, &ours] {
+            assert!(connect(pass).await.is_err(), "same second: {same_second}");
         }
         room.close().await.ok();
         measured += usize::from(same_second);
@@ -292,7 +317,7 @@ async fn a_pass_renewed_in_the_second_someone_is_taken_out_ends_too() {
             return;
         }
     }
-    panic!("only {measured} of 10 were taken out in the second they came");
+    panic!("only {measured} of 10 were taken out in the second their pass was renewed");
 }
 
 /// Someone whose app follows the rules is back by itself after being taken out, though

@@ -1,14 +1,14 @@
 //! Voice channels in the app (M2a slice 1, no audio yet). Under each voice channel in
 //! the sidebar, who is in it and whether they muted or deafened themselves. An open
-//! voice channel's header offers Join. While you're in voice, a bar above your card
-//! shows where, with mute, deafen and leave.
+//! voice channel's header offers Join. While you're in voice, the top of your bar shows
+//! where, with leave, mute, deafen, your camera and your screen.
 
 use std::collections::HashMap;
 use std::future::Future;
 
 use gpui::{
-    Anchor, AnyElement, AppContext as _, Context, FontWeight, InteractiveElement as _,
-    IntoElement as _, MouseButton, ParentElement as _, Role, SharedString,
+    Anchor, AnyElement, AppContext as _, Context, Div, FontWeight, InteractiveElement as _,
+    IntoElement as _, MouseButton, ParentElement as _, Role, SharedString, Stateful,
     StatefulInteractiveElement as _, Styled as _, anchored, deferred, div, point,
     prelude::FluentBuilder as _, px,
 };
@@ -28,7 +28,7 @@ use crate::room_row;
 use crate::shell::Shell;
 use crate::theme::Theme;
 use crate::ui::focus::reachable;
-use crate::ui::icon_button::danger_icon_button;
+use crate::ui::icon_button::IconButton;
 use crate::ui::menu::ShowMenu;
 use crate::ui::tooltip::Tooltip;
 use crate::voice_host::{self, Carried, PersonDrag};
@@ -218,11 +218,12 @@ pub(crate) enum Tone {
     Bad,
 }
 
-/// The voice bar's two lines: how the call is doing, and where or what to do.
+/// What the bar says of your call: where it is, or what's wrong with it; and under that how
+/// it's doing or what to do, when that's worth saying.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct CallLine {
     pub heading: String,
-    pub detail: String,
+    pub detail: Option<String>,
     pub tone: Tone,
 }
 
@@ -230,21 +231,34 @@ impl CallLine {
     fn new(heading: &str, detail: &str, tone: Tone) -> Self {
         CallLine {
             heading: heading.into(),
-            detail: detail.into(),
+            detail: Some(detail.into()),
             tone,
         }
+    }
+
+    /// All of it for a screen reader, for a call in `place`.
+    fn said(&self, place: &str) -> String {
+        let heading = Some(self.heading.as_str()).filter(|heading| *heading != place);
+        let rest = heading.into_iter().chain(self.detail.as_deref());
+        rest.fold(format!("In voice: {place}"), |said, more| {
+            format!("{said}, {more}")
+        })
     }
 }
 
 /// The voice bar for a seat in `channel`: on this device (`here`) it follows the call.
 pub(crate) fn call_line(here: bool, state: CallState, channel: &str) -> CallLine {
     if !here {
-        return CallLine::new("In voice on another device", channel, Tone::Good);
+        return CallLine::new(channel, "On another device", Tone::Good);
     }
     match state {
-        CallState::Idle | CallState::Connected => CallLine::new("In voice", channel, Tone::Good),
-        CallState::Connecting => CallLine::new("Connecting…", channel, Tone::Quiet),
-        CallState::Reconnecting => CallLine::new("Reconnecting…", channel, Tone::Warn),
+        CallState::Idle | CallState::Connected => CallLine {
+            heading: channel.into(),
+            detail: None,
+            tone: Tone::Good,
+        },
+        CallState::Connecting => CallLine::new(channel, "Connecting…", Tone::Quiet),
+        CallState::Reconnecting => CallLine::new(channel, "Reconnecting…", Tone::Warn),
         CallState::Unavailable => CallLine::new(
             "In voice, no audio",
             "This server has no voice service",
@@ -275,6 +289,28 @@ pub(crate) fn microphone_line(
         MicrophoneState::NotAllowed => ("You can't speak here right now", Tone::Warn),
     };
     Some(CallLine::new("Others can't hear you", detail, tone))
+}
+
+/// Why nobody hears you though you're in the call, whatever your mute, as a sentence for the
+/// microphone's button. `None` while your microphone is there, and while you're still joining:
+/// what you choose then shows on the button, and goes with the join.
+pub(crate) fn no_microphone(call: CallState, microphone: MicrophoneState) -> Option<&'static str> {
+    match (call, microphone) {
+        (CallState::NoDevices, _) => Some("Your microphone is unavailable."),
+        (CallState::Unavailable, _) => Some("This server has no voice service."),
+        (CallState::Reconnecting, _) => Some("The call is reconnecting."),
+        (CallState::Connected, MicrophoneState::GettingBack) => {
+            Some("Your microphone is coming back.")
+        }
+        (CallState::Connected, MicrophoneState::Lost) => {
+            Some("Your microphone dropped out of the call.")
+        }
+        (CallState::Connected, MicrophoneState::NotAllowed) => {
+            Some("You can't speak here right now.")
+        }
+        (CallState::Connected, MicrophoneState::InTheCall)
+        | (CallState::Idle | CallState::Connecting, _) => None,
+    }
 }
 
 /// A channel named in running text: `#name` for a text channel, the bare name for a
@@ -492,7 +528,6 @@ impl Shell {
             })
     }
 
-    /// Above your card while you're in voice: where, and mute, deafen and leave.
     /// How the connection is, once there are numbers: only for a call up on this device.
     /// The voice bar's connection bars, and the call details over them, show only then.
     pub(crate) fn connection_quality(&self) -> Option<CallQuality> {
@@ -516,7 +551,10 @@ impl Shell {
             .unwrap_or_default()
     }
 
-    pub(crate) fn render_voice_bar(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+    /// The top of your bar while you're in voice: where, how the connection is, and Leave;
+    /// what's wrong, if something is; then the microphone, the headphones, the camera and
+    /// your screen.
+    pub(crate) fn render_voice_bar(&self, cx: &mut Context<Self>) -> Option<Stateful<Div>> {
         let channel = self.client.my_voice_channel()?;
         let t = self.theme;
         let c = t.colors;
@@ -524,101 +562,106 @@ impl Shell {
         let here = self.client.voice_here() == Some(channel);
         let call = self.client.call_state();
         let microphone = self.client.microphone_state();
-        let CallLine {
-            mut heading,
-            mut detail,
-            mut tone,
-        } = microphone_line(here, call, microphone).unwrap_or_else(|| call_line(here, call, &name));
+        let mut line =
+            microphone_line(here, call, microphone).unwrap_or_else(|| call_line(here, call, &name));
         // Someone else keeps you quiet: that says more than what it does to the call.
         let held = (here && call == CallState::Connected)
             .then(|| self.client.microphone_held_back())
             .flatten()
             .and_then(voice_host::held_back);
         if let Some((why, how_long)) = held {
-            (heading, detail, tone) = (why.to_owned(), how_long, Tone::Warn);
+            line = CallLine::new(why, &how_long, Tone::Warn);
         }
         // In a working call with push-to-talk, the second line says how to talk instead.
-        if tone == Tone::Good && here && self.client.voice_input() == VoiceInput::PushToTalk {
-            detail = match self.client.push_to_talk_key() {
+        let talks = line.tone == Tone::Good && here;
+        if talks && self.client.voice_input() == VoiceInput::PushToTalk {
+            line.detail = Some(match self.client.push_to_talk_key() {
                 _ if self.client.mic_open() => "Talking".to_owned(),
                 Some(key) => format!("Hold {} to talk", crate::push_to_talk::key_label(&key)),
                 None => "Set a push-to-talk key in Settings".to_owned(),
-            };
+            });
         }
-        let heading_color = tone_color(tone, &c);
-        let quality = self.connection_quality();
+        let color = tone_color(line.tone, &c);
         let no_devices = here && call == CallState::NoDevices;
         let lost = here && call == CallState::Connected && microphone == MicrophoneState::Lost;
         // A call that isn't going well says why in full: its lines wrap instead of being
-        // cut short, and have the sidebar's width, with the buttons under them.
-        let explain = matches!(tone, Tone::Warn | Tone::Bad);
-        // With the camera's button too, the buttons sit closer, to leave room for the words.
-        let camera = self.render_voice_bar_camera(cx);
-        let gap = Theme::space(if camera.is_some() { 1 } else { 2 });
+        // cut short.
+        let explain = matches!(line.tone, Tone::Warn | Tone::Bad);
+        let said = SharedString::from(line.said(&name));
+        let leave = IconButton::new("voice-leave", Icon::LeaveVoice, "Leave voice")
+            .tint(c.danger)
+            .build(&t)
+            .on_click(cx.listener(|this, _, _, cx| this.leave_call(cx)));
+        let place = div()
+            .flex()
+            .items_center()
+            .gap(px(4.0))
+            .pt(px(3.0))
+            .pl(px(8.0))
+            .pr(px(3.0))
+            .child(icon(Icon::Voice, t.layout.icon, color))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .pl(px(3.0))
+                    .text_size(px(t.size.small))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(color)
+                    .when(!explain, |d| d.truncate())
+                    .child(line.heading),
+            )
+            .children((self.connection_quality()).map(|q| self.render_signal(signal(q), cx)))
+            .child(leave);
+        let more = div()
+            .debug_selector(|| "voice-bar-words".to_owned())
+            .px(px(8.0))
+            .flex()
+            .flex_col()
+            .text_size(px(t.size.caption))
+            .children(line.detail.map(|detail| {
+                div()
+                    .text_color(c.muted)
+                    .when(!explain, |d| d.truncate())
+                    .child(detail)
+            }))
+            .when(no_devices, |d| d.child(self.render_no_devices_actions(cx)))
+            .when(lost, |d| d.child(self.render_lost_microphone_action(cx)))
+            .when_some(here.then(|| self.not_told()).flatten(), |d, line| {
+                d.child(self.render_not_told(line, cx))
+            })
+            .children(
+                here.then(|| self.render_call_rules_note(channel, cx))
+                    .flatten(),
+            );
+        let controls = [
+            self.render_microphone("voice-bar", cx),
+            self.render_headphones("voice-bar", cx),
+        ]
+        .into_iter()
+        .chain(self.render_voice_bar_camera(cx))
+        .chain(self.render_share("voice-bar-share", cx))
+        .map(|button| button.w_auto().flex_1());
+        let controls: Vec<_> = controls.collect();
         Some(
             div()
                 .id("voice-bar")
                 .role(Role::Region)
-                .aria_label(SharedString::from(format!("{heading}: {name}")))
-                .flex_none()
+                .aria_label(said)
                 .flex()
-                .map(|d| match explain {
-                    true => d.flex_col(),
-                    false => d.items_center(),
-                })
-                .gap(gap)
-                .px(Theme::space(3))
-                .py(Theme::space(2))
-                .border_t_1()
-                .border_color(c.line)
-                .child(
-                    div()
-                        .debug_selector(|| "voice-bar-words".to_owned())
-                        .when(!explain, |d| d.flex_1())
-                        .min_w_0()
-                        .flex()
-                        .flex_col()
-                        .child(
-                            div()
-                                .text_size(px(t.size.small))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(heading_color)
-                                .when(!explain, |d| d.truncate())
-                                .child(heading),
-                        )
-                        .child(
-                            div()
-                                .text_size(px(t.size.caption))
-                                .text_color(c.muted)
-                                .when(!explain, |d| d.truncate())
-                                .child(detail),
-                        )
-                        .when(no_devices, |d| d.child(self.render_no_devices_actions(cx)))
-                        .when(lost, |d| d.child(self.render_lost_microphone_action(cx)))
-                        .when_some(here.then(|| self.not_told()).flatten(), |d, line| {
-                            d.child(self.render_not_told(line, cx))
-                        })
-                        .children(
-                            here.then(|| self.render_call_rules_note(channel, cx))
-                                .flatten(),
-                        ),
-                )
+                .flex_col()
+                .child(place)
+                .child(more)
                 .child(
                     div()
                         .debug_selector(|| "voice-bar-buttons".to_owned())
-                        .flex_none()
                         .flex()
-                        .items_center()
-                        .gap(gap)
-                        .children(quality.map(|q| self.render_signal(signal(q), cx)))
-                        .children(camera)
-                        .children(self.render_mic_and_ears("voice-bar", cx))
-                        .child(
-                            danger_icon_button("voice-leave", Icon::LeaveVoice, "Leave voice", &t)
-                                .on_click(cx.listener(|this, _, _, cx| this.leave_call(cx))),
-                        ),
-                )
-                .into_any_element(),
+                        // Room for the keyboard's ring, 4 px around a button.
+                        .gap(px(5.0))
+                        .px(px(5.0))
+                        .py(px(4.0))
+                        .children(controls),
+                ),
         )
     }
 
@@ -653,8 +696,10 @@ impl Shell {
                     .pb(px(8.0))
                     .rounded(px(t.radius.sm))
                     .cursor_pointer()
-                    .when(open, |d| d.bg(c.hover))
-                    .hover(|st| st.bg(c.hover))
+                    .map(|d| match open {
+                        true => d.bg(c.accent_pill),
+                        false => d.hover(|st| st.bg(c.hover)),
+                    })
                     .focus_visible(|st| st.bg(c.hover))
                     .on_click(cx.listener(|this, click, _, cx| {
                         this.call_details.clicked(popover::pressed_at(click));
@@ -773,10 +818,28 @@ impl Shell {
     }
 
     /// Run a voice change on the client's runtime; a failure shows where the composer's
-    /// errors do. The change itself arrives as [`yapp_client_core::ClientEvent::VoiceChanged`].
+    /// errors do, or in a toast while a page covers it. The change itself arrives as
+    /// [`yapp_client_core::ClientEvent::VoiceChanged`].
     pub(crate) fn voice_job(
         &mut self,
         job: impl Future<Output = Result<(), ClientError>> + Send + 'static,
+        cx: &mut Context<Self>,
+    ) {
+        let failed = |this: &mut Self, e: &ClientError, cx: &mut Context<Self>| {
+            if this.page_open() {
+                this.show_toast(crate::errors::user_message(e, "the server"), None, cx);
+            } else {
+                this.show_failure(None, e, cx);
+            }
+        };
+        self.voice_job_or(job, failed, cx)
+    }
+
+    /// [`Self::voice_job`], where `failed` says it in its own words.
+    pub(crate) fn voice_job_or(
+        &mut self,
+        job: impl Future<Output = Result<(), ClientError>> + Send + 'static,
+        failed: impl FnOnce(&mut Self, &ClientError, &mut Context<Self>) + 'static,
         cx: &mut Context<Self>,
     ) {
         let job = self.rt.spawn(job);
@@ -785,7 +848,7 @@ impl Shell {
             let _ = this.update(cx, |this, cx| {
                 match result {
                     Ok(Ok(())) => {}
-                    Ok(Err(e)) => this.show_failure(None, &e, cx),
+                    Ok(Err(e)) => failed(this, &e, cx),
                     Err(e) => this.show_problem(e.to_string()),
                 }
                 cx.notify();
@@ -936,15 +999,19 @@ mod tests {
         let line = |here, state| call_line(here, state, "lounge");
         assert_eq!(
             line(true, CallState::Connected),
-            CallLine::new("In voice", "lounge", Tone::Good)
+            CallLine {
+                heading: "lounge".into(),
+                detail: None,
+                tone: Tone::Good
+            }
         );
         assert_eq!(
             line(true, CallState::Connecting),
-            CallLine::new("Connecting…", "lounge", Tone::Quiet)
+            CallLine::new("lounge", "Connecting…", Tone::Quiet)
         );
         assert_eq!(
             line(true, CallState::Reconnecting),
-            CallLine::new("Reconnecting…", "lounge", Tone::Warn)
+            CallLine::new("lounge", "Reconnecting…", Tone::Warn)
         );
         assert_eq!(
             line(true, CallState::Unavailable),
@@ -965,7 +1032,22 @@ mod tests {
         // On another device, this one's call doesn't matter.
         assert_eq!(
             line(false, CallState::Idle),
-            CallLine::new("In voice on another device", "lounge", Tone::Good)
+            CallLine::new("lounge", "On another device", Tone::Good)
+        );
+    }
+
+    #[test]
+    fn a_screen_reader_hears_the_place_and_whats_wrong() {
+        let said = |line: CallLine| line.said("lounge");
+        let call = |state| call_line(true, state, "lounge");
+        assert_eq!(said(call(CallState::Connected)), "In voice: lounge");
+        assert_eq!(
+            said(call(CallState::Reconnecting)),
+            "In voice: lounge, Reconnecting…"
+        );
+        assert_eq!(
+            said(call(CallState::Unavailable)),
+            "In voice: lounge, In voice, no audio, This server has no voice service"
         );
     }
 

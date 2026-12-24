@@ -23,8 +23,8 @@ use crate::ui::button;
 use crate::ui::check_box::check_row;
 use crate::ui::load_failed::{load_failed, retry_button};
 
-const INTRO: &str = "Sign in with Touch ID, Windows Hello or a security key, with nothing to \
-    type. You can still sign in with your password.";
+const INTRO: &str = "Sign in with Touch ID, Windows Hello or a security key, without your \
+    password or a code. You can still use your password.";
 const NEW_NAME: &str = "Give it a name you'll know it by, such as the computer or key it's on. \
     If your browser said it didn't work, this one isn't yours: remove it.";
 /// One made for an address the server has left.

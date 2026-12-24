@@ -165,7 +165,7 @@ async fn a_call_goes_on_through_a_restart_while_trying_out_a_role(pool: PgPool) 
     let mut n = night(pool).await;
     let mut events = n.bob.events();
     let member = yapp_domain::Standing::built_in(yapp_domain::Role::Member);
-    n.bob.try_out(n.env.s.ws_a, member);
+    n.bob.try_out(n.env.s.ws_a, member, Vec::new());
     n.stops().await;
     n.starts(Duration::from_secs(60)).await;
     assert!(n.bob_is_back().await, "{}", n.bob.voice_debug());

@@ -213,7 +213,7 @@ impl EffectsPicker {
             .id(said)
             .role(Role::RadioButton)
             .aria_label(said)
-            .aria_selected(chosen)
+            .aria_toggled(chosen.into())
             .map(reachable)
             .flex()
             .flex_col()

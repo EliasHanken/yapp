@@ -1,31 +1,64 @@
-//! A workspace's welcome page (beta slice 6, docs/plans/2026-12-18-beta-slice6.md): what
-//! the workspace is, its rules and where to start, in a sheet with a heading structure.
-//! Where rules wait for you, it ends with "I agree to the rules of …", a real button that
-//! says what it agrees to; the composer stays closed until then, and in a call there you
-//! listen without being heard. The sheet opens by itself once per run when you open a
-//! workspace whose rules wait for you, and from the members panel and the palette at any
-//! time. Everything in it is plain text: no links,
-//! mentions or formatting.
+//! A workspace's welcome page (beta slice 6, docs/plans/2026-12-18-beta-slice6.md; warmer
+//! since slice 5 of docs/plans/2026-12-23-community-look.md): its icon, what it is, and what
+//! to do first ([`things`]), in a sheet with a heading structure. Where rules wait for you,
+//! they come first, and end with "I agree to the rules of …", a real button that says what it
+//! agrees to; the composer stays closed until then, and in a call there you listen without
+//! being heard. The sheet opens by itself once for someone new, if somebody wrote something on
+//! it, and once per run while rules wait for you; and from the workspace's menu and the
+//! palette at any time. Everything in it is plain text: no links, mentions or formatting.
 
 use std::collections::HashSet;
 
 use gpui::{
-    AnyElement, App, AppContext as _, Context, EventEmitter, FocusHandle, Focusable, FontWeight,
-    InteractiveElement as _, IntoElement, ParentElement as _, Render, Role, SharedString,
-    StatefulInteractiveElement as _, Styled as _, Task, Window, div, prelude::FluentBuilder as _,
-    px,
+    AnyElement, App, AppContext as _, Context, Div, EventEmitter, FocusHandle, Focusable,
+    FontWeight, InteractiveElement as _, IntoElement, ParentElement as _, Render, Role,
+    ScrollHandle, SharedString, StatefulInteractiveElement as _, Styled as _, Task, Window,
+    actions, div, prelude::FluentBuilder as _, px,
 };
 use yapp_client_core::ClientHandle;
+use yapp_client_core::cache::WorkspaceView;
 use yapp_domain::{ChannelId, WorkspaceId};
 use yapp_protocol::welcome::WelcomeDto;
 
+use self::things::{Goes, Thing, heading_of, things};
+use crate::avatar::{LookBanners, ProfileImages};
 use crate::form;
 use crate::icons::{Icon, icon};
 use crate::remote::Remote;
-use crate::shell::{ModalKind, Shell};
+use crate::shell::{MODAL_TOP, ModalKind, Shell};
 use crate::theme::Theme;
 use crate::ui::button;
+use crate::ui::in_view::in_view;
 use crate::ui::problem::problem;
+use crate::ui::way_back::{self, GoBack, back_to};
+use crate::workspace_banner::{self, Room, WorkspaceBanner};
+use crate::workspace_icon::{WorkspaceIcon, picture_of};
+
+#[cfg(test)]
+mod tests;
+mod things;
+
+actions!(yapp, [LineUp, LineDown, ScreenUp, ScreenDown]);
+
+/// Where the keys that move through the page work.
+pub(crate) const KEY_CONTEXT: &str = "WelcomePage";
+
+/// The workspace's icon at the top, and the round place for a tick.
+const ICON: f32 = 44.0;
+const TICK: f32 = 18.0;
+
+/// How wide the sheet is, and its line. A window lower than this has no room for a banner.
+const WIDE: f32 = 480.0;
+const LINE: f32 = 1.0;
+const BANNER_FROM: f32 = 640.0;
+
+/// The highest the words get, and what's around them in the sheet.
+const WORDS_HIGH: f32 = 420.0;
+const AROUND: f32 = 170.0;
+
+/// How far an arrow key moves them, and how much of what's shown Page Up and Down do.
+const A_LINE: f32 = 40.0;
+const A_SCREEN: f32 = 0.85;
 
 /// What the sheet asks of the shell.
 pub(crate) enum WelcomeEvent {
@@ -36,15 +69,32 @@ pub(crate) enum WelcomeEvent {
     Agreed,
 }
 
+/// Who opened the sheet.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum OpenedBy {
+    You,
+    /// It waited for someone new. It goes again if there's nothing on it for them.
+    Itself,
+}
+
 pub(crate) struct WelcomeSheet {
+    opened_by: OpenedBy,
     theme: Theme,
     rt: tokio::runtime::Handle,
     client: ClientHandle,
     workspace: WorkspaceId,
     workspace_name: String,
     page: Remote<WelcomeDto>,
+    /// You agreed to the rules while this was open.
+    agreed_now: bool,
+    /// You're reading the rules again, from the things to do.
+    reading: bool,
     busy: bool,
     error: Option<String>,
+    /// The icon's picture.
+    images: ProfileImages,
+    banners: LookBanners,
+    scroll: ScrollHandle,
     focus: FocusHandle,
     _task: Option<Task<()>>,
 }
@@ -62,22 +112,29 @@ impl WelcomeSheet {
         rt: tokio::runtime::Handle,
         client: ClientHandle,
         theme: Theme,
-        workspace: WorkspaceId,
-        workspace_name: String,
+        (workspace, workspace_name): (WorkspaceId, String),
+        opened_by: OpenedBy,
         cx: &mut Context<Self>,
     ) -> Self {
         let mut sheet = WelcomeSheet {
+            opened_by,
             theme,
             rt,
             client,
             workspace,
             workspace_name,
             page: Remote::Loading,
+            agreed_now: false,
+            reading: false,
             busy: false,
             error: None,
+            images: ProfileImages::default(),
+            banners: LookBanners::default(),
+            scroll: ScrollHandle::default(),
             focus: cx.focus_handle(),
             _task: None,
         };
+        cx.on_release(|sheet, cx| sheet.banners.let_go(cx)).detach();
         sheet.load(cx);
         sheet
     }
@@ -89,14 +146,34 @@ impl WelcomeSheet {
             let page = Remote::from_result(job.await);
             let _ = this.update(cx, |this, cx| {
                 this.page = page;
+                if let Some(page) = this.page.loaded() {
+                    this.tell_its_seen();
+                    if this.opened_by == OpenedBy::Itself && is_empty(page) {
+                        cx.emit(WelcomeEvent::Close);
+                    }
+                }
                 cx.notify();
             });
         }));
     }
 
-    /// Agree to the version shown. If it changed meanwhile, the server says so: the
-    /// page is read again, with what it said.
-    fn agree(&mut self, cx: &mut Context<Self>) {
+    /// Someone new has it before them now, so it doesn't open by itself again. If the server
+    /// can't be told, it opens once more another time.
+    fn tell_its_seen(&self) {
+        let (client, ws) = (self.client.clone(), self.workspace);
+        if !client.welcome_waits(ws) {
+            return;
+        }
+        self.rt.spawn(async move {
+            if let Err(e) = client.welcome_seen(ws).await {
+                log::warn!("a welcome page will open once more: {e}");
+            }
+        });
+    }
+
+    /// Agree to the version shown, then go on to what to do first. If it changed meanwhile,
+    /// the server says so: the page is read again, with what it said.
+    fn agree(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Remote::Loaded(page) = &self.page else {
             return;
         };
@@ -109,12 +186,12 @@ impl WelcomeSheet {
             .spawn(async move { client.accept_rules(ws, version).await });
         self.busy = true;
         self.error = None;
-        self._task = Some(cx.spawn(async move |this, cx| {
+        self._task = Some(cx.spawn_in(window, async move |this, cx| {
             let result = job.await;
-            let _ = this.update(cx, |this, cx| {
+            let _ = this.update_in(cx, |this, window, cx| {
                 this.busy = false;
                 match Remote::from_result(result) {
-                    Remote::Loaded(()) => cx.emit(WelcomeEvent::Agreed),
+                    Remote::Loaded(()) => this.agreed(window, cx),
                     // Most likely the rules changed meanwhile: show what's current.
                     Remote::Failed(why) => {
                         this.error = Some(why);
@@ -128,16 +205,75 @@ impl WelcomeSheet {
         }));
         cx.notify();
     }
-}
 
-/// Whether a page has anything to show.
-pub(crate) fn has_content(page: &WelcomeDto) -> bool {
-    !page.description.is_empty() || !page.rules.is_empty() || !page.suggested.is_empty()
+    fn agreed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        cx.emit(WelcomeEvent::Agreed);
+        let Remote::Loaded(page) = &mut self.page else {
+            return;
+        };
+        page.must_accept = false;
+        page.accepted_version = page.rules_version;
+        self.agreed_now = true;
+        match page.suggested.is_empty() {
+            true => cx.emit(WelcomeEvent::Close),
+            false => self.turned(window, cx),
+        }
+    }
+
+    /// Read the rules again, or go back from them.
+    fn read_rules(&mut self, reading: bool, window: &mut Window, cx: &mut Context<Self>) {
+        self.reading = reading;
+        self.turned(window, cx);
+    }
+
+    /// Something else is shown now: from its top, and the button that led to it is gone.
+    fn turned(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.scroll.set_offset(Default::default());
+        window.focus(&self.focus, cx);
+        cx.notify();
+    }
+
+    fn go_back(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        match self.reading {
+            true => self.read_rules(false, window, cx),
+            false => cx.propagate(),
+        }
+    }
+
+    /// Move the words `by` pixels up, as far as they go.
+    fn read_on(&mut self, by: f32, cx: &mut Context<Self>) {
+        let mut at = self.scroll.offset();
+        at.y = (at.y - px(by)).clamp(-self.scroll.max_offset().y, px(0.0));
+        self.scroll.set_offset(at);
+        cx.notify();
+    }
+
+    fn a_screen(&self) -> f32 {
+        f32::from(self.scroll.bounds().size.height) * A_SCREEN
+    }
+
+    #[cfg(test)]
+    pub(crate) fn pretend_page(&mut self, page: WelcomeDto, cx: &mut Context<Self>) {
+        self._task = None;
+        self.page = Remote::Loaded(page);
+        cx.notify();
+    }
 }
 
 /// "I agree to the rules of {workspace}": the button's words and its name.
 pub(crate) fn agree_label(workspace: &str) -> String {
     format!("I agree to the rules of {workspace}")
+}
+
+/// Whether the rules are what's shown: they come first while they wait for you, and are all
+/// there is where nothing is suggested.
+fn shows_rules(page: &WelcomeDto, reading: bool) -> bool {
+    !page.rules.is_empty() && (page.must_accept || reading || page.suggested.is_empty())
+}
+
+/// Whether there's nothing on it for you.
+fn is_empty(page: &WelcomeDto) -> bool {
+    page.description.is_empty() && page.rules.is_empty() && page.suggested.is_empty()
 }
 
 /// When the rules last changed, as "Updated 18 Dec".
@@ -181,80 +317,196 @@ fn paragraphs(id: &'static str, text: &str, t: &Theme) -> AnyElement {
         .into_any_element()
 }
 
-/// The page's parts, under the title: About, Rules and Where to start.
-pub(crate) fn render_page(
-    page: &WelcomeDto,
-    t: &Theme,
-    open: impl Fn(ChannelId) -> Box<dyn Fn(&gpui::ClickEvent, &mut Window, &mut App)>,
-) -> Vec<AnyElement> {
-    let c = t.colors;
-    let mut parts = Vec::new();
-    if !has_content(page) {
-        parts.push(
+/// The rules, and when they last changed.
+fn render_rules(page: &WelcomeDto, t: &Theme) -> Div {
+    div()
+        .flex()
+        .flex_col()
+        .gap(Theme::space(2))
+        .child(heading("welcome-rules", "Rules", 2, t))
+        .child(paragraphs("welcome-rules-text", &page.rules, t))
+        .children(updated(page).map(|updated| {
             div()
-                .text_color(c.muted)
-                .child("There's no welcome page here yet.")
-                .into_any_element(),
+                .text_size(px(t.size.caption))
+                .text_color(t.colors.muted)
+                .child(updated)
+        }))
+}
+
+impl WelcomeSheet {
+    /// The workspace's icon as you see it.
+    fn icon(&mut self, cx: &mut Context<Self>) -> WorkspaceIcon {
+        let look = self.client.look_for_you(self.workspace);
+        let picture = picture_of(&look).and_then(|id| {
+            let (client, rt) = (self.client.clone(), self.rt.clone());
+            (self.images).picture(id, ICON, &client, &rt, cx, |sheet| &mut sheet.images)
+        });
+        WorkspaceIcon::of(self.workspace, &self.workspace_name, &look, picture)
+    }
+
+    /// What's under its name in the channel list too, across the top of the sheet, if there's
+    /// room; nothing is written on it.
+    fn banner(&mut self, window: &Window, cx: &mut Context<Self>) -> Option<Div> {
+        let low = f32::from(window.viewport_size().height) < BANNER_FROM;
+        if low || self.reading {
+            return None;
+        }
+        let look = self.client.look_for_you(self.workspace);
+        let width = WIDE - 2.0 * LINE;
+        let (client, rt) = (self.client.clone(), self.rt.clone());
+        let picture = self.banners.show(
+            workspace_banner::picture_of(&look),
+            (width, workspace_banner::height(width)),
+            window.scale_factor(),
+            (&client, &rt),
+            cx,
+            |sheet| &mut sheet.banners,
         );
-        return parts;
+        let banner = WorkspaceBanner::of(&look, picture)?;
+        let icon = WorkspaceIcon::of(self.workspace, &self.workspace_name, &look, None);
+        let t = self.theme;
+        let room = Room {
+            width,
+            corner: t.radius.md - LINE,
+            into: t.colors.bg,
+        };
+        Some(
+            (banner.render(&icon, room))
+                .mx(-Theme::space(5))
+                .mt(-Theme::space(5)),
+        )
     }
-    if !page.description.is_empty() {
-        parts.push(heading("welcome-about", "About", 2, t));
-        parts.push(paragraphs("welcome-description", &page.description, t));
+
+    /// The icon and the title, or the way back from the rules.
+    fn render_top(&mut self, title: &str, cx: &mut Context<Self>) -> AnyElement {
+        let t = self.theme;
+        if self.reading {
+            let key = crate::keys::BACK.here(cx);
+            let back = back_to("welcome-back", "Welcome", Some(key), &t)
+                .on_click(cx.listener(|this, _, window, cx| this.read_rules(false, window, cx)));
+            return div()
+                .flex()
+                .items_center()
+                .gap(Theme::space(1))
+                .text_size(px(t.size.title))
+                .child(back)
+                .child(way_back::inside(&t))
+                .child(heading("welcome-title", "The rules", 1, &t))
+                .into_any_element();
+        }
+        let icon = self.icon(cx);
+        div()
+            .flex()
+            .items_center()
+            .gap(Theme::space(3))
+            .child(icon.render(ICON))
+            .child(div().flex_1().min_w_0().child(heading(
+                "welcome-title",
+                title.to_owned(),
+                1,
+                &t,
+            )))
+            .into_any_element()
     }
-    if !page.rules.is_empty() {
-        parts.push(heading("welcome-rules", "Rules", 2, t));
-        parts.push(paragraphs("welcome-rules-text", &page.rules, t));
-        if let Some(updated) = updated(page) {
+
+    /// What's under the title: what it is, then the rules or what to do first.
+    fn render_page(&self, page: &WelcomeDto, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let t = self.theme;
+        let mut parts = Vec::new();
+        if !page.description.is_empty() && !self.reading {
+            parts.push(paragraphs("welcome-description", &page.description, &t));
+        }
+        if shows_rules(page, self.reading) {
+            parts.push(render_rules(page, &t).into_any_element());
+            return parts;
+        }
+        let things = things(page, self.agreed_now);
+        if !things.is_empty() {
+            let title = heading_of(&things);
+            parts.push(heading("welcome-start", title.clone(), 2, &t));
+            let rows = things.iter().enumerate();
+            let rows = rows.map(|(i, thing)| self.render_thing(i, thing, cx));
             parts.push(
                 div()
-                    .text_size(px(t.size.caption))
-                    .text_color(c.muted)
-                    .child(updated)
+                    .id("welcome-things")
+                    .role(Role::List)
+                    .aria_label(title)
+                    .flex()
+                    .flex_col()
+                    .gap(Theme::space(2))
+                    .children(rows)
                     .into_any_element(),
             );
         }
+        if parts.is_empty() {
+            parts.push(
+                div()
+                    .text_color(t.colors.muted)
+                    .child("There's no welcome page here yet.")
+                    .into_any_element(),
+            );
+        }
+        parts
     }
-    if !page.suggested.is_empty() {
-        parts.push(heading("welcome-start", "Where to start", 2, t));
-        parts.push(
-            div()
-                .flex()
-                .flex_col()
-                .gap(Theme::space(1))
-                .children(page.suggested.iter().enumerate().map(|(i, s)| {
-                    let label = format!("Open #{}", s.name);
-                    div()
-                        .flex()
-                        .flex_col()
-                        .child(
-                            div().flex().child(
-                                button::ghost_button(("welcome-open", i), label, t)
-                                    .on_click(open(s.channel_id)),
-                            ),
-                        )
-                        .when(!s.topic.is_empty(), |d| {
-                            d.child(
-                                div()
-                                    .px(Theme::space(2))
-                                    .text_size(px(t.size.caption))
-                                    .text_color(c.muted)
-                                    .child(s.topic.clone()),
-                            )
-                        })
-                }))
-                .into_any_element(),
-        );
+
+    /// One thing to do: whether you have, what and where, and the way there.
+    fn render_thing(&self, i: usize, thing: &Thing, cx: &mut Context<Self>) -> AnyElement {
+        let t = self.theme;
+        let c = t.colors;
+        let tick = div()
+            .flex_none()
+            .size(px(TICK))
+            .rounded_full()
+            .border_1()
+            .flex()
+            .items_center()
+            .justify_center();
+        let tick = match thing.done {
+            true => tick
+                .bg(c.accent_strong)
+                .border_color(c.accent_strong)
+                .child(icon(Icon::Check, 11.0, c.on_strong)),
+            false => tick.border_color(c.muted),
+        };
+        let (words, goes) = (thing.goes.words(), thing.goes.clone());
+        let go = button::secondary_button(("welcome-go", i), words, &t)
+            .aria_label(goes.spoken())
+            .flex_none()
+            .on_click(cx.listener(move |this, _, window, cx| match &goes {
+                Goes::ToRules => this.read_rules(true, window, cx),
+                Goes::To { channel, .. } => cx.emit(WelcomeEvent::OpenChannel(*channel)),
+            }));
+        let row = div()
+            .id(("welcome-thing", i))
+            .role(Role::ListItem)
+            .aria_label(thing.spoken())
+            .flex()
+            .items_center()
+            .gap(Theme::space(3))
+            .child(tick)
+            .child(div().flex_1().min_w_0().child(thing.what.clone()).when(
+                !thing.about.is_empty(),
+                |d| {
+                    d.child(
+                        div()
+                            .text_size(px(t.size.caption))
+                            .text_color(c.muted)
+                            .child(thing.about.clone()),
+                    )
+                },
+            ))
+            .child(go);
+        in_view(("welcome-thing-part", i), row).into_any_element()
     }
-    parts
 }
 
 impl Render for WelcomeSheet {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = self.theme;
         let c = t.colors;
         let title = format!("Welcome to {}", self.workspace_name);
-        let entity = cx.entity().downgrade();
+        let banner = self.banner(window, cx);
+        let top = self.render_top(&title, cx);
         let body: Vec<AnyElement> = match &self.page {
             Remote::Loading => vec![
                 div()
@@ -262,24 +514,28 @@ impl Render for WelcomeSheet {
                     .child("Loading…")
                     .into_any_element(),
             ],
-            Remote::Failed(why) => {
-                vec![problem(why.clone(), &t).into_any_element()]
-            }
-            Remote::Loaded(page) => render_page(page, &t, |channel| {
-                let entity = entity.clone();
-                Box::new(move |_, _, cx| {
-                    let _ = entity.update(cx, |_, cx| cx.emit(WelcomeEvent::OpenChannel(channel)));
-                })
-            }),
+            Remote::Failed(why) => vec![problem(why.clone(), &t).into_any_element()],
+            Remote::Loaded(page) => self.render_page(page, cx),
         };
         let must_accept = matches!(&self.page, Remote::Loaded(p) if p.must_accept);
-        let agreed = matches!(&self.page, Remote::Loaded(p)
-            if !p.must_accept && !p.rules.is_empty() && p.accepted_version == p.rules_version);
+        let agreed = matches!(&self.page, Remote::Loaded(p) if things::agreed(p)
+            && shows_rules(p, self.reading));
         let agree = agree_label(&self.workspace_name);
+        // In a low window the words scroll: the title and the buttons stay in view.
+        let over = banner
+            .as_ref()
+            .map_or(0.0, |_| workspace_banner::height(WIDE));
+        let room = window.viewport_size().height - px(MODAL_TOP + AROUND + over);
         form::trap_focus(div().id("welcome-page"), &self.focus)
+            .key_context(format!("{} {KEY_CONTEXT}", form::KEY_CONTEXT).as_str())
+            .on_action(cx.listener(|this, _: &GoBack, window, cx| this.go_back(window, cx)))
+            .on_action(cx.listener(|this, _: &LineUp, _, cx| this.read_on(-A_LINE, cx)))
+            .on_action(cx.listener(|this, _: &LineDown, _, cx| this.read_on(A_LINE, cx)))
+            .on_action(cx.listener(|this, _: &ScreenUp, _, cx| this.read_on(-this.a_screen(), cx)))
+            .on_action(cx.listener(|this, _: &ScreenDown, _, cx| this.read_on(this.a_screen(), cx)))
             .role(Role::Dialog)
-            .aria_label(SharedString::from(title.clone()))
-            .w(px(480.0))
+            .aria_label(SharedString::from(title))
+            .w(px(WIDE))
             .p(Theme::space(5))
             .flex()
             .flex_col()
@@ -290,22 +546,17 @@ impl Render for WelcomeSheet {
             .bg(c.bg)
             .text_color(c.text)
             .text_size(px(t.size.small))
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(Theme::space(2))
-                    .child(icon(Icon::Info, t.layout.icon, c.accent_text))
-                    .child(heading("welcome-title", title, 1, &t)),
-            )
+            .children(banner)
+            .child(top)
             .child(
                 div()
                     .id("welcome-body")
                     .flex()
                     .flex_col()
-                    .gap(Theme::space(2))
-                    .max_h(px(420.0))
+                    .gap(Theme::space(3))
+                    .max_h(room.clamp(px(80.0), px(WORDS_HIGH)))
                     .overflow_y_scroll()
+                    .track_scroll(&self.scroll)
                     .children(body),
             )
             .when_some(self.error.clone(), |d, e| d.child(problem(e, &t)))
@@ -334,7 +585,9 @@ impl Render for WelcomeSheet {
                     .when(must_accept, |d| {
                         d.child(
                             button::primary_button("welcome-agree", agree, !self.busy, &t)
-                                .on_click(cx.listener(|this, _, _, cx| this.agree(cx))),
+                                .on_click(
+                                    cx.listener(|this, _, window, cx| this.agree(window, cx)),
+                                ),
                         )
                     }),
             )
@@ -378,6 +631,13 @@ fn call_rules_note(
 #[derive(Default)]
 pub(crate) struct ShownThisRun(HashSet<WorkspaceId>);
 
+impl ShownThisRun {
+    /// You're in `workspaces` now: one you left starts anew if you come back.
+    pub(crate) fn keep_only(&mut self, workspaces: &[WorkspaceView]) {
+        self.0.retain(|id| workspaces.iter().any(|w| w.id == *id));
+    }
+}
+
 impl Shell {
     /// The open workspace, its id and name.
     fn open_workspace(&self) -> Option<(WorkspaceId, String)> {
@@ -393,10 +653,22 @@ impl Shell {
             .is_some_and(|ws| self.client.rules_pending(ws))
     }
 
-    /// The welcome page of the open workspace (members panel, palette, composer).
+    /// The welcome page of the open workspace (its menu, the Welcome page, the palette, the composer).
     pub(crate) fn open_welcome(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some((ws, name)) = self.open_workspace() {
-            self.open_welcome_of(ws, name, window, cx);
+            self.open_welcome_of(ws, name, OpenedBy::You, window, cx);
+        }
+    }
+
+    /// The welcome page of the workspace at `ix`.
+    pub(crate) fn open_welcome_in(
+        &mut self,
+        ix: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(ws) = self.workspaces.get(ix) {
+            self.open_welcome_of(ws.id, ws.name.clone(), OpenedBy::You, window, cx);
         }
     }
 
@@ -404,16 +676,18 @@ impl Shell {
         &mut self,
         ws: WorkspaceId,
         name: String,
+        opened_by: OpenedBy,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let (rt, client, theme) = (self.rt.clone(), self.client.clone(), self.theme);
-        let sheet = cx.new(|cx| WelcomeSheet::new(rt, client, theme, ws, name, cx));
+        let sheet = cx.new(|cx| WelcomeSheet::new(rt, client, theme, (ws, name), opened_by, cx));
         let sub = cx.subscribe_in(
             &sheet,
             window,
             |this, _, event: &WelcomeEvent, window, cx| match event {
-                WelcomeEvent::Close | WelcomeEvent::Agreed => this.close_modal(window, cx),
+                WelcomeEvent::Close => this.close_modal(window, cx),
+                WelcomeEvent::Agreed => cx.notify(),
                 WelcomeEvent::OpenChannel(channel) => {
                     this.close_modal(window, cx);
                     this.select_channel(*channel, cx);
@@ -423,19 +697,34 @@ impl Shell {
         self.open_modal(ModalKind::Welcome, sheet, sub, window, cx);
     }
 
-    /// While drawing: if rules wait for you in the open workspace and its page hasn't
-    /// opened by itself this run, open it, once nothing else is open.
+    /// While drawing: open the welcome page that's due, if there is one.
     pub(crate) fn welcome_when_due(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.has_modal() || !self.client.server_has_welcome() || !self.rules_wait_here() {
+        if self.welcome_due().is_none() {
             return;
         }
-        let Some((ws, _)) = self.open_workspace() else {
-            return;
-        };
-        if !self.welcome_shown.0.insert(ws) {
-            return;
+        cx.defer_in(window, |this, window, cx| {
+            // Something may have come before it since.
+            if let Some((ws, name)) = this.welcome_due() {
+                this.welcome_shown.0.insert(ws);
+                this.open_welcome_of(ws, name, OpenedBy::Itself, window, cx);
+            }
+        });
+    }
+
+    /// The open channel's workspace, if you're new there or its rules wait for you, and its
+    /// page hasn't opened by itself this run. Not while anything else asks for an answer, nor
+    /// over a conversation or a page of your own.
+    fn welcome_due(&self) -> Option<(WorkspaceId, String)> {
+        if self.window_covered() || !self.client.server_has_welcome() {
+            return None;
         }
-        cx.defer_in(window, |this, window, cx| this.open_welcome(window, cx));
+        let ws = self.channel.and_then(|ch| self.workspace_of(ch))?;
+        let waits = self.client.welcome_waits(ws) || self.client.rules_pending(ws);
+        if !waits || self.welcome_shown.0.contains(&ws) {
+            return None;
+        }
+        let here = self.workspaces.iter().find(|w| w.id == ws)?;
+        Some((ws, here.name.clone()))
     }
 
     /// In place of the composer while rules wait for you: what to do, and the way there.
@@ -490,118 +779,8 @@ impl Shell {
         let name = self.workspaces.iter().find(|w| w.id == ws)?.name.clone();
         let of = name.clone();
         let read = cx.listener(move |this, _, window, cx| {
-            this.open_welcome_of(ws, of.clone(), window, cx);
+            this.open_welcome_of(ws, of.clone(), OpenedBy::You, window, cx);
         });
         Some(call_rules_note(&name, &self.theme, read))
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use gpui::TestAppContext;
-    use yapp_protocol::welcome::SuggestedChannelDto;
-
-    use super::*;
-    use crate::a11y_tree;
-
-    fn page() -> WelcomeDto {
-        WelcomeDto {
-            description: "A place for board games.".into(),
-            rules: "Be kind.\nNo spam.".into(),
-            rules_version: 2,
-            rules_changed_at: None,
-            accepted_version: 1,
-            must_accept: true,
-            suggested: vec![SuggestedChannelDto {
-                channel_id: ChannelId::new(),
-                name: "help".into(),
-                topic: "Ask anything".into(),
-            }],
-        }
-    }
-
-    struct Page(WelcomeDto);
-
-    impl Render for Page {
-        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-            let t = Theme::load(true);
-            div()
-                .child(heading("welcome-title", "Welcome to Games", 1, &t))
-                .children(render_page(&self.0, &t, |_| Box::new(|_, _, _| {})))
-                .child(button::primary_button(
-                    "welcome-agree",
-                    agree_label("Games"),
-                    true,
-                    &t,
-                ))
-        }
-    }
-
-    #[gpui::test]
-    fn the_welcome_page_has_headings(cx: &mut TestAppContext) {
-        let (_, cx) = cx.add_window_view(|_, _| Page(page()));
-        let tree = a11y_tree::tree(cx);
-        let headings: Vec<&str> = tree
-            .with_role("Heading")
-            .iter()
-            .filter_map(|h| h.label.as_deref())
-            .collect();
-        assert_eq!(
-            headings,
-            ["Welcome to Games", "About", "Rules", "Where to start"]
-        );
-        assert_eq!(
-            tree.labelled("Open #help").role,
-            "Button",
-            "a suggestion is a button that says where it goes"
-        );
-    }
-
-    #[gpui::test]
-    fn the_agree_button_names_the_workspace(cx: &mut TestAppContext) {
-        let (_, cx) = cx.add_window_view(|_, _| Page(page()));
-        let tree = a11y_tree::tree(cx);
-        let agree = tree.labelled("I agree to the rules of Games");
-        assert_eq!(agree.role, "Button");
-    }
-
-    #[test]
-    fn rules_hold_you_back_in_the_same_words_everywhere() {
-        assert_eq!(
-            rules_line("Games", "post"),
-            "Agree to the rules of Games to post."
-        );
-        assert_eq!(
-            rules_line("Games", "speak"),
-            "Agree to the rules of Games to speak."
-        );
-    }
-
-    struct Silenced;
-
-    impl Render for Silenced {
-        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-            call_rules_note("Games", &Theme::load(true), |_, _, _| {})
-        }
-    }
-
-    #[gpui::test]
-    fn someone_silenced_by_rules_can_read_them_from_the_call(cx: &mut TestAppContext) {
-        let (_, cx) = cx.add_window_view(|_, _| Silenced);
-        let tree = a11y_tree::tree(cx);
-        tree.labelled("Rules to agree to");
-        tree.labelled("Read the rules");
-    }
-
-    #[test]
-    fn an_empty_page_has_nothing_to_show() {
-        let empty = WelcomeDto {
-            description: String::new(),
-            rules: String::new(),
-            suggested: Vec::new(),
-            ..page()
-        };
-        assert!(!has_content(&empty));
-        assert!(has_content(&page()));
     }
 }

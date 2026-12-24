@@ -12,14 +12,17 @@ use gpui::{
 use yapp_client_core::ClientHandle;
 use yapp_domain::{ChannelId, ChannelName};
 
+use crate::channel_access::{AccessEvent, AccessPage, AccessTarget, words::summary_now};
 use crate::errors;
 use crate::form;
-use crate::icons::Icon;
+use crate::icons::{Icon, icon};
 use crate::segmented::{segment, segmented};
+use crate::settings::choice_card;
 use crate::shell::input_colors;
 use crate::text_input::{Cancel, Changed, Submit, TextInput};
 use crate::theme::Theme;
 use crate::ui::button;
+use crate::ui::focus::reachable;
 use crate::ui::icon_button::icon_button;
 use crate::ui::problem::{not_yet, problem};
 
@@ -96,8 +99,16 @@ pub struct ChannelTarget {
     pub room: bool,
     /// Its slow mode in seconds, when you may set it (and the server has it).
     pub slow_mode: Option<u32>,
+    /// Who can see and use it, when you may change that (and the server has it).
+    pub access: Option<EditableAccess>,
     /// Start in the topic field (opened from the topic) rather than the name.
     pub focus_topic: bool,
+}
+
+/// Who can see and use the channel, as the card shows it and its page opens.
+pub struct EditableAccess {
+    pub(crate) target: AccessTarget,
+    pub summary: String,
 }
 
 pub enum ChannelEditorEvent {
@@ -116,6 +127,9 @@ pub struct ChannelEditor {
     room: bool,
     /// The slow mode it has, and the one picked, when you may set it.
     slow_mode: Option<(u32, u32)>,
+    access: Option<EditableAccess>,
+    /// The page about that is shown instead, with what's typed here kept.
+    access_page: Option<(Entity<AccessPage>, Subscription)>,
     name: Entity<TextInput>,
     topic: Entity<TextInput>,
     error: Option<String>,
@@ -143,6 +157,7 @@ impl ChannelEditor {
             renames,
             room,
             slow_mode,
+            access,
             focus_topic,
         } = target;
         let colors = input_colors(&theme);
@@ -182,6 +197,8 @@ impl ChannelEditor {
             renames,
             room,
             slow_mode: slow_mode.map(|s| (s, s)),
+            access,
+            access_page: None,
             name,
             topic,
             error: None,
@@ -190,6 +207,63 @@ impl ChannelEditor {
             _subs: subs,
             _task: None,
         }
+    }
+
+    /// Show who can see and use the channel, on a page of its own.
+    fn open_access(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(access) = &self.access else {
+            return;
+        };
+        let (rt, client, theme) = (self.rt.clone(), self.client.clone(), self.theme);
+        let target = access.target.clone();
+        let page = cx.new(|cx| AccessPage::new(rt, client, theme, target, cx));
+        page.update(cx, |p, cx| p.reload(cx));
+        let sub = cx.subscribe_in(&page, window, |this, _, event, window, cx| match event {
+            AccessEvent::Close => cx.emit(ChannelEditorEvent::Dismiss),
+            AccessEvent::Back => {
+                this.access_page = None;
+                if let Some(access) = &mut this.access {
+                    access.summary = summary_now(&this.client, access.target.channel);
+                }
+                window.focus(&this.focus, cx);
+                cx.notify();
+            }
+        });
+        window.focus(&page.focus_handle(cx), cx);
+        self.access_page = Some((page, sub));
+        cx.notify();
+    }
+
+    /// "Who can see and use it", with how it is now: opens its page.
+    fn render_access(&self, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
+        let access = self.access.as_ref()?;
+        let t = self.theme;
+        let c = t.colors;
+        let title = "Who can see and use it";
+        let said = SharedString::from(format!("{title}. {}", access.summary));
+        let words = div()
+            .flex_1()
+            .min_w_0()
+            .child(div().font_weight(FontWeight::MEDIUM).child(title))
+            .child(div().text_color(c.muted).child(access.summary.clone()));
+        Some(
+            choice_card(&t)
+                .id("channel-editor-access")
+                .role(Role::Button)
+                .aria_label(said)
+                .map(reachable)
+                .flex_row()
+                .items_center()
+                .gap(Theme::space(3))
+                .cursor_pointer()
+                .hover(|s| s.bg(c.hover))
+                .focus_visible(|s| s.border_color(c.focus_ring))
+                .on_click(cx.listener(|this, _, window, cx| this.open_access(window, cx)))
+                .child(icon(Icon::PrivateChannel, 16.0, c.muted))
+                .child(words)
+                .child(icon(Icon::Disclose, 14.0, c.muted))
+                .into_any_element(),
+        )
     }
 
     fn edits_topic(&self) -> bool {
@@ -314,6 +388,9 @@ impl Focusable for ChannelEditor {
 
 impl Render for ChannelEditor {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if let Some((page, _)) = &self.access_page {
+            return page.clone().into_any_element();
+        }
         let t = self.theme;
         let c = t.colors;
         let title: SharedString = format!("Edit #{}", self.current_name).into();
@@ -361,6 +438,7 @@ impl Render for ChannelEditor {
                 )
             })
             .children(self.render_slow_mode(cx))
+            .children(self.render_access(cx))
             .when_some(self.error.clone(), |d, e| {
                 d.child(problem(e, &t).font_weight(FontWeight::MEDIUM))
             })
@@ -380,6 +458,7 @@ impl Render for ChannelEditor {
                             .on_click(cx.listener(|this, _, window, cx| this.submit(window, cx))),
                     ),
             )
+            .into_any_element()
     }
 }
 
@@ -392,10 +471,7 @@ mod tests {
 
     #[gpui::test]
     fn tab_walks_both_fields_and_the_buttons_and_wraps_inside_the_dialog(cx: &mut TestAppContext) {
-        cx.update(|cx| {
-            form::bind_keys(cx);
-            crate::text_input::bind_keys(cx);
-        });
+        cx.update(crate::keys::bind_keys);
         let (rt, client, _dir) = offline_client();
         let target = ChannelTarget {
             channel: ChannelId::new(),
@@ -404,6 +480,7 @@ mod tests {
             renames: true,
             room: false,
             slow_mode: None,
+            access: None,
             focus_topic: false,
         };
         let handle = rt.handle().clone();
