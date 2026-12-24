@@ -30,8 +30,21 @@ enum Cmd {
     },
     /// Print the username of the community's owner.
     Owner,
+    /// Print the community's name.
+    Place,
     /// Add YAPP's own bots.
     Bots,
+    /// Let an installed app into a channel and use one of its commands there as the owner,
+    /// until it says something new.
+    Use {
+        /// The app's id, as in its manifest.
+        #[arg(long)]
+        app: String,
+        #[arg(long)]
+        channel: String,
+        command: String,
+        text: String,
+    },
 }
 
 fn offset(text: &str) -> Result<UtcOffset, String> {
@@ -62,6 +75,17 @@ async fn main() -> Result<()> {
             }
         }
         Cmd::Owner => println!("{}", story.owner().name),
+        Cmd::Place => println!("{}", story.community.name),
+        Cmd::Use {
+            app,
+            channel,
+            command,
+            text,
+        } => {
+            let said =
+                yapp_lab::bots::use_command(&cli.server, &story, &app, &channel, &command, &text);
+            println!("#{channel}: {}", said.await?);
+        }
         Cmd::Bots => {
             let bots = yapp_lab::bots::add_official(&cli.server, &story).await?;
             println!("bots: {}", bots.join(", "));

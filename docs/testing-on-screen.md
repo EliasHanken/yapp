@@ -57,6 +57,9 @@ scripts/lab.sh reset             # stop, and delete its database and files
   log. `break` does it for real: `crash` kills the program, `hang` freezes it, `disk` fills
   its 32 MB. It can use 256 MB of memory and one processor, has no rights, sees nothing of
   your computer but a copy of its own script, and is gone when it stops.
+- **#control-room** has a bot, [Server watch](../examples/server-watch), that shows how the
+  machine is in one message and keeps it true. Break the machine and look there; a change
+  takes up to ten seconds. Mira is named while it's broken, so it shows in her Activity.
 - Beside the game, a pretend greenhouse answers on `http://127.0.0.1:7296`: something to
   watch that isn't a game.
 - It's isolated like the sandbox: port 7295, database `yapp_lab`, files in

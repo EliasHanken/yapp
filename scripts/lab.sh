@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # The test lab: a throwaway YAPP with a community that looks lived in (ten made-up people,
 # two weeks of messages, YAPP's own bots) and a pretend machine in Docker running a game
-# server that can be broken. For trying what a small demo can't show, and what watches over
-# a machine. See docs/testing-on-screen.md.
+# server that can be broken, with a bot in #control-room that watches it
+# (examples/server-watch). For trying what a small demo can't show, and what watches over a
+# machine. See docs/testing-on-screen.md.
 #
 # Usage:
 #   scripts/lab.sh up                      build and start all of it; the first time, seed
@@ -91,6 +92,45 @@ start_machine() {
   fail "the machine didn't start"
 }
 
+# ---- the bot that watches it ------------------------------------------------------------
+
+watch="$dir/server-watch"
+
+# It runs beside the machine, not in it: we have no way to build it for Linux here.
+install_watch() {
+  mkdir -p "$watch"
+  cp examples/server-watch/yapp-app.toml "$watch/"
+  cat >"$watch/server-watch.toml" <<EOF
+every = 10
+admins = ["$(lab owner)"]
+
+[[watch]]
+id = "mossgate"
+name = "Mossgate"
+command = ["$(command -v docker)", "exec", "$machine", "/opt/mossgate/mossgate", "status"]
+tell = ["$(lab owner)"]
+
+[[watch]]
+id = "greenhouse"
+name = "The greenhouse"
+url = "http://127.0.0.1:$greenhouse_port"
+EOF
+  sign_in "$(lab owner)"
+  target/debug/yapp-cli --server "$server" --data-dir "$dir/$(lab owner)" \
+    app install "$(lab place)" --dir "$watch" >"$dir/install.log"
+}
+
+start_watch() {
+  stop "$dir/server-watch.pid" yapp-server-watch
+  YAPP_SERVER="$server" YAPP_BOT_TOKEN_FILE="$watch/.yapp/bot-token" \
+    SERVER_WATCH_CONFIG="$watch/server-watch.toml" \
+    start server-watch target/debug/yapp-server-watch
+}
+
+put_up() {
+  lab use --app dev.yapp.server-watch --channel control-room watch "$1"
+}
+
 stop_machine() {
   if machine_runs; then
     docker stop "$machine" >/dev/null
@@ -102,6 +142,8 @@ stop_machine() {
 
 down() {
   stop_apps
+  # Before the machine, or it would say that it lost it.
+  stop "$dir/server-watch.pid" yapp-server-watch
   stop "$dir/bots.pid" yapp-server
   stop "$dir/server.pid" yapp-server
   stop_machine
@@ -114,7 +156,7 @@ reset() {
 }
 
 up() {
-  cargo build -q -p yapp-server -p yapp-cli -p yapp-lab
+  cargo build -q -p yapp-server -p yapp-cli -p yapp-lab -p yapp-server-watch
   # Seeded by halves is worse than not at all: start over.
   if [[ ! -f "$dir/seeded" ]]; then
     reset >/dev/null
@@ -123,17 +165,23 @@ up() {
   make_database
   start_server --bots-key-file "$dir/bots.key"
   start_bots
-  if [[ ! -f "$dir/seeded" ]]; then
+  start_machine
+  if [[ -f "$dir/seeded" ]]; then
+    start_watch
+  else
     seed
     lab bots
+    install_watch
+    start_watch
+    put_up mossgate
+    put_up greenhouse
     touch "$dir/seeded"
   fi
-  start_machine
   status
   echo "lab: open it with scripts/lab.sh app, break it with scripts/lab.sh break crash"
 }
 
-say() { printf '%-12s %s\n' "$1" "$2"; }
+say() { printf '%-13s %s\n' "$1" "$2"; }
 
 status() {
   if [[ -n "$(running_pid "$dir/server.pid" yapp-server)" ]]; then
@@ -145,6 +193,11 @@ status() {
     say bots "running (log $dir/bots.log)"
   else
     say bots "not running"
+  fi
+  if [[ -n "$(running_pid "$dir/server-watch.pid" yapp-server-watch)" ]]; then
+    say server-watch "running, in #control-room (log $dir/server-watch.log)"
+  else
+    say server-watch "not running"
   fi
   if machine_runs; then
     say machine "$machine: $(on_machine status)"
