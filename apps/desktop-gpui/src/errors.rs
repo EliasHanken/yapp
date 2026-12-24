@@ -87,6 +87,7 @@ pub fn what_is_limited(limit: Option<RateLimitKind>) -> &'static str {
         Some(RateLimitKind::VoiceHost) => "Too many moves, disconnects and mutes",
         Some(RateLimitKind::Rooms) => "Too many rooms made or renamed for now",
         Some(RateLimitKind::Waves) => "You waved at them already",
+        Some(RateLimitKind::Sounds) => "Too many sounds in this call for now",
         Some(RateLimitKind::Roles) => "Too many changes to roles for now",
         Some(RateLimitKind::ServerBusy) => "The server is busy",
         Some(RateLimitKind::Unknown) | None => "Too many attempts",

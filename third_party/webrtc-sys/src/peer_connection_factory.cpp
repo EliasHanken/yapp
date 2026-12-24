@@ -264,8 +264,11 @@ PeerConnectionFactory::PeerConnectionFactory(
       std::make_unique<CaptureProcessorForwarder>(capture_processor_));
   dependencies.audio_processing_builder = std::move(audio_processing);
   // YAPP patch: runs tracks' playout processors; without one, a track plays as
-  // it would through libwebrtc's own mixer.
-  dependencies.audio_mixer = webrtc::make_ref_counted<PlayoutMixer>();
+  // it would through libwebrtc's own mixer. The slot adds the application's own
+  // sound to the same mix.
+  auto playout_mixer = webrtc::make_ref_counted<PlayoutMixer>();
+  playout_source_ = new_playout_source_slot(playout_mixer);
+  dependencies.audio_mixer = playout_mixer;
 
   webrtc::EnableMedia(dependencies);
   peer_factory_ =
@@ -368,6 +371,11 @@ std::shared_ptr<AudioDeviceController> PeerConnectionFactory::audio_device() con
 std::shared_ptr<CaptureProcessorSlot> PeerConnectionFactory::capture_processor()
     const {
   return capture_processor_;
+}
+
+std::shared_ptr<PlayoutSourceSlot> PeerConnectionFactory::playout_source()
+    const {
+  return playout_source_;
 }
 
 // YAPP patch: what this factory's environment answers for a field trial, so

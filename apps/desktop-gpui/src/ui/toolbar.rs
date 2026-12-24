@@ -83,26 +83,29 @@ impl<B: Copy + PartialEq + 'static> Toolbar<B> {
         slot: fn(&mut V) -> &mut Toolbar<B>,
         cx: &mut Context<V>,
     ) -> Stateful<Div> {
+        el.on_action(cx.listener(move |this, _: &tabs::Before, window, cx| {
+            slot(this).go(|i, _| i.saturating_sub(1), window, cx)
+        }))
+        .on_action(cx.listener(move |this, _: &tabs::After, window, cx| {
+            slot(this).go(|i, last| (i + 1).min(last), window, cx)
+        }))
+        .on_action(
+            cx.listener(move |this, _: &tabs::First, window, cx| {
+                slot(this).go(|_, _| 0, window, cx)
+            }),
+        )
+        .on_action(cx.listener(move |this, _: &tabs::Last, window, cx| {
+            slot(this).go(|_, last| last, window, cx)
+        }))
+    }
+
+    /// `el` as `button`, which [`Self::shows`] was told of. The bar's keys are its buttons'
+    /// alone: what opens from one, inside the bar, has its own.
+    pub fn button(&self, button: B, el: Stateful<Div>) -> Stateful<Div> {
         let mut place = KeyContext::default();
         place.add(tabs::KEY_CONTEXT);
         place.add(KEY_CONTEXT);
-        el.key_context(place)
-            .on_action(cx.listener(move |this, _: &tabs::Before, window, cx| {
-                slot(this).go(|i, _| i.saturating_sub(1), window, cx)
-            }))
-            .on_action(cx.listener(move |this, _: &tabs::After, window, cx| {
-                slot(this).go(|i, last| (i + 1).min(last), window, cx)
-            }))
-            .on_action(cx.listener(move |this, _: &tabs::First, window, cx| {
-                slot(this).go(|_, _| 0, window, cx)
-            }))
-            .on_action(cx.listener(move |this, _: &tabs::Last, window, cx| {
-                slot(this).go(|_, last| last, window, cx)
-            }))
-    }
-
-    /// `el` as `button`, which [`Self::shows`] was told of.
-    pub fn button(&self, button: B, el: Stateful<Div>) -> Stateful<Div> {
+        let el = el.key_context(place);
         match self.handle(button) {
             Some(focus) => el.track_focus(&focus.clone().tab_stop(self.at == Some(button))),
             None => el,

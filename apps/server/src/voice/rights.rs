@@ -39,7 +39,7 @@ pub(super) async fn refresh(
 }
 
 /// [`refresh`] for something only a seat there allows: `NotFound` without one.
-pub(super) async fn seated(
+pub(crate) async fn seated(
     state: &AppState,
     user: UserId,
     channel: ChannelId,
@@ -49,7 +49,7 @@ pub(super) async fn seated(
 }
 
 /// Why `user` may not speak in `channel`.
-pub(super) async fn why_silent(state: &AppState, user: UserId, channel: ChannelId) -> AppError {
+pub(crate) async fn why_silent(state: &AppState, user: UserId, channel: ChannelId) -> AppError {
     let why = async {
         let mut conn = state.pool.acquire().await?;
         crate::peace::ensure_may_act(&mut conn, user, channel).await?;

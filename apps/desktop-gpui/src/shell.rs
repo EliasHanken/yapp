@@ -245,6 +245,8 @@ pub struct Shell {
     pub(crate) toasts: crate::ui::toast::Toasts<Shell>,
     /// The call's details over the voice bar's connection bars.
     pub(crate) call_details: crate::popover::PopoverToggle,
+    /// The call's sounds, and who played what.
+    pub(crate) soundboard: crate::soundboard::Soundboard,
     /// The call's report was just copied (cleared when the details open again).
     pub(crate) call_report_copied: bool,
     pub(crate) call_details_scroll: ScrollHandle,
@@ -672,6 +674,7 @@ impl Shell {
             poll_voters: Default::default(),
             toasts: Default::default(),
             call_details: Default::default(),
+            soundboard: Default::default(),
             call_report_copied: false,
             call_details_scroll: Default::default(),
             call_figures: Default::default(),
@@ -1105,6 +1108,7 @@ impl Shell {
                 self.forget_unwatched_videos(cx);
                 self.forget_unwatched_terminals();
                 self.camera_dialog_follows_call(cx);
+                self.sounds_changed(cx);
                 self.terminal_dialog_follows_call(cx);
             }
             Some(ClientEvent::VoiceDisconnected { by, channel_id }) => {
@@ -1153,6 +1157,28 @@ impl Shell {
                 | ClientEvent::NoiseSuppressionChanged
                 | ClientEvent::EvenVoicesChanged,
             ) => self.redraw_modal(cx),
+            // Settings' Sounds page, the call's sounds and a person's menu read it while
+            // rendering.
+            Some(ClientEvent::SoundboardPrefsChanged) => {
+                self.sounds_changed(cx);
+                self.redraw_modal(cx);
+            }
+            Some(ClientEvent::PlaySound(sound)) => {
+                self.play_to_you(sound);
+                return;
+            }
+            Some(ClientEvent::SoundPlayed { by, name }) => self.sound_played(by, name, cx),
+            Some(ClientEvent::CallSoundsChanged) => self.sounds_changed(cx),
+            // The core reads your call's anew and says so.
+            Some(ClientEvent::SoundsChanged { workspace_id }) => {
+                if let Some(run) = self
+                    .run_panel()
+                    .filter(|p| p.read(cx).workspace() == workspace_id)
+                {
+                    run.update(cx, |run, cx| run.sounds_changed(cx));
+                }
+                return;
+            }
             Some(ClientEvent::TypingChanged { channel_id }) => self.typing_changed(channel_id, cx),
             // How apps are answering, and their answers only you see, are read while
             // rendering.
@@ -1204,7 +1230,10 @@ impl Shell {
                 self.custom_emoji_changed(workspace_id, cx)
             }
             Some(ClientEvent::StickersChanged(which)) => self.stickers_changed(Some(which), cx),
-            Some(ClientEvent::Connection(state)) => self.connection_is(state, cx),
+            Some(ClientEvent::Connection(state)) => {
+                self.connection_is(state, cx);
+                self.sounds_changed(cx);
+            }
             Some(ClientEvent::Renewed) => self.connection_renewed(cx),
             Some(ClientEvent::ChannelsChanged) | None => {
                 if ev.is_none() {
@@ -1580,6 +1609,7 @@ impl Shell {
             Layer::CallDetails => {
                 self.call_details.is_open() && self.connection_quality().is_some()
             }
+            Layer::Sounds => self.sounds_open(),
             Layer::EnlargedShare => self.watching_large() && !self.chat_beside,
             Layer::EnlargedBesideChat => self.watching_large() && self.chat_beside,
             Layer::Edit => self.editing.is_some(),
@@ -1723,6 +1753,7 @@ impl Shell {
         self.retheme_requests(cx);
         self.retheme_friends(cx);
         self.retheme_activity(cx);
+        self.retheme_sounds(cx);
         self.retheme_events(cx);
         self.retheme_terminals(cx);
         cx.notify();
@@ -2376,6 +2407,7 @@ impl Shell {
             Command::MarkWorkspaceRead => self.mark_workspace_read(self.ws_ix, cx),
             Command::ToggleMute => self.toggle_microphone(cx),
             Command::ToggleDeafen => self.toggle_deafen(cx),
+            Command::Sounds => self.open_sounds(window, cx),
             Command::LeaveVoice => self.leave_call(cx),
             Command::OnlyPicture => self.toggle_only_picture(cx),
             Command::CaptureScreen => crate::quick_capture::start(cx),
@@ -3259,6 +3291,7 @@ impl Render for Shell {
         self.settle_menus(window, cx);
         self.defer_crash_offer(window, cx);
         self.settle_watching(window);
+        self.settle_sounds(window, cx);
         self.settle_search(cx);
         self.keep_open_what_you_write_in(window, cx);
         self.follow_joining();
@@ -3351,6 +3384,11 @@ impl Render for Shell {
             .on_action(
                 cx.listener(|this, _: &crate::call_controls::ToggleDeafen, _, cx| {
                     this.toggle_deafen(cx)
+                }),
+            )
+            .on_action(
+                cx.listener(|this, _: &crate::soundboard::ToggleSounds, window, cx| {
+                    this.toggle_sounds(window, cx)
                 }),
             )
             .on_action(

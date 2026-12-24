@@ -281,6 +281,24 @@ pub enum ClientEvent {
     /// How loud someone is for you changed, or whether you've muted them for yourself
     /// (see [`ClientHandle::person_volume`]).
     PersonVolumesChanged,
+    /// How this device plays sounds in calls changed (see
+    /// [`ClientHandle::soundboard_prefs`]).
+    SoundboardPrefsChanged,
+    /// A sound for the app to play on the speakers chosen for calls: someone played it in
+    /// your call, and nobody else is heard there now. Evened out as the call would.
+    PlaySound(crate::call::SoundToPlay),
+    /// Someone in your call played a sound, whether or not you hear it: show who and what.
+    SoundPlayed {
+        by: UserId,
+        /// `None` for one this device doesn't know yet.
+        name: Option<yapp_domain::SoundName>,
+    },
+    /// What [`ClientHandle::call_sounds`] says changed.
+    CallSoundsChanged,
+    /// A workspace's sounds changed: ask for them again with [`ClientHandle::sounds`].
+    SoundsChanged {
+        workspace_id: WorkspaceId,
+    },
     /// Your own screen share started, stopped or changed (see
     /// [`ClientHandle::screen_share`]).
     ShareChanged,
@@ -853,6 +871,7 @@ impl ClientHandle {
             declines: Default::default(),
             calls: Default::default(),
             custom_emoji: Default::default(),
+            soundboard: Default::default(),
             upload_limit: Default::default(),
             server_threads: Default::default(),
             server_threads_also: Default::default(),
@@ -882,6 +901,7 @@ impl ClientHandle {
             server_apps_dev: Default::default(),
             server_official_apps: Default::default(),
             server_voice_messages: Default::default(),
+            server_soundboard: Default::default(),
             dm_requests: Default::default(),
             server_friends: Default::default(),
             hosting: Default::default(),

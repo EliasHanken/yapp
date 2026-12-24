@@ -437,7 +437,8 @@ impl Shell {
                         &person,
                         delay.filter(|_| size.camera_says_delay()),
                         &t,
-                    )),
+                    ))
+                    .children(self.played_sign("camera", user)),
             );
         self.face_with_menu_key(tile, &for_keys, cx)
             .into_any_element()

@@ -46,6 +46,7 @@ mod quiet;
 mod report;
 pub(crate) mod share;
 mod share_volume;
+mod sound;
 mod speaking;
 mod stats;
 pub(crate) mod terminals;
@@ -77,7 +78,7 @@ pub use devices::{
     AudioDevice, AudioDeviceId, AudioDeviceLists, AudioDevices, ChosenDevice, DeviceChoice,
     DeviceConnection, DeviceKind, DeviceSelection, DulledHeadset, find_device,
 };
-pub(crate) use driver::run;
+pub(crate) use driver::{deafened, run};
 pub use effects::{
     BACKGROUND_SIZE, BackgroundPicture, BlurStrength, BuiltinBackground, CameraEffect,
     CameraEffectFallback, CameraLook,
@@ -88,6 +89,7 @@ pub use noise::{NoiseFallback, NoiseSuppression, NoiseSuppressionState};
 pub use own_share_sound::PretendShareSound;
 pub use own_share_sound::{OwnShareSound, ShareSoundState, SoundOf};
 use person_volume::Choices;
+pub(crate) use person_volume::heard_at;
 pub use person_volume::{PersonVolume, PersonVolumes};
 #[cfg(feature = "testing")]
 pub use pretend::PretendCall;
@@ -98,6 +100,7 @@ pub use share::{
     SharePicking, ShareSource, ShareStarted, ShareStop, ShareSupport, ShareTarget,
 };
 pub use share_volume::ShareVolume;
+pub use sound::{SoundRoute, SoundToPlay, StopSound};
 pub use stats::{
     CallQuality, CallStats, MeasuredPerson, MeasuredShare, MeasuredStats, NoiseFrames, PersonStats,
     Reception, ShareRecovery, ShareStats, ShareVideo,
@@ -204,6 +207,17 @@ pub trait Call: Send {
     /// Start or stop sending and hearing, change noise suppression, or even voices out
     /// or not. Takes effect at once, without reconnecting.
     fn apply(&self, controls: CallControls);
+
+    /// Play `sound` with the voices, made as loud as every other sound and a little under
+    /// them, in place of one still playing; it ends with the call. The file is anyone's: one
+    /// that isn't a sound, or is longer than [`LONGEST`], is refused. Done once it plays, or
+    /// says that it doesn't here ([`SoundRoute::Speakers`]).
+    ///
+    /// [`LONGEST`]: yapp_protocol::soundboard::LONGEST
+    fn play_sound(&self, sound: SoundToPlay) -> BoxFuture<'static, Result<SoundRoute, CallError>> {
+        let _ = sound;
+        Box::pin(async { Err(CallError::Sound("this app plays no sounds in calls".into())) })
+    }
 
     /// Switch the microphone or the speakers to `device` (`None`: the system default)
     /// without reconnecting. On an error the call keeps the device it had. May run long
@@ -499,6 +513,9 @@ pub enum CallError {
     /// The camera couldn't be sent: opening or publishing failed, or the engine can't.
     #[error("{0}")]
     Camera(String),
+    /// A soundboard's sound couldn't be played.
+    #[error("{0}")]
+    Sound(String),
     /// The system doesn't let this app use the camera.
     #[error("this app may not use the camera")]
     CameraDenied,
@@ -570,6 +587,8 @@ pub(crate) enum CallCommand {
     CameraOn(CameraAsk, oneshot::Sender<Result<(), CameraError>>),
     CameraOff(oneshot::Sender<()>),
     BringMicrophoneBack,
+    /// Play it, if that's no later than this.
+    PlaySound(SoundToPlay, tokio::time::Instant),
 }
 
 #[derive(Debug, Default)]
@@ -769,6 +788,11 @@ impl Calls {
         let (tx, rx) = mpsc::unbounded_channel();
         let _ = self.commands.set(tx);
         rx
+    }
+
+    /// Have the call that is up play `sound`, by `latest`; without one, nothing plays.
+    pub(crate) fn play_sound(&self, sound: SoundToPlay, latest: tokio::time::Instant) {
+        self.command(CallCommand::PlaySound(sound, latest));
     }
 
     /// Hand `command` to the driver; false without one.
