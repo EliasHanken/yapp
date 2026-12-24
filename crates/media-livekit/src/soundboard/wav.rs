@@ -6,9 +6,9 @@ use std::ops::RangeInclusive;
 use super::original::NoSound;
 
 /// What sound cards and programs use.
-const RATES: RangeInclusive<u32> = 8_000..=192_000;
+pub(super) const RATES: RangeInclusive<u32> = 8_000..=192_000;
 /// Up to 7.1.
-const MOST_CHANNELS: usize = 8;
+pub(super) const MOST_CHANNELS: usize = 8;
 
 const PCM: u16 = 1;
 const FLOAT: u16 = 3;
