@@ -43,6 +43,7 @@ pub(crate) mod person_volume;
 #[cfg(feature = "testing")]
 mod pretend;
 mod quiet;
+pub(crate) mod ready;
 mod report;
 pub(crate) mod share;
 mod share_volume;
@@ -172,6 +173,22 @@ pub trait CallEngine: Send + Sync + fmt::Debug {
     /// Must never capture anything or ask for a permission.
     fn share_sources(&self) -> BoxFuture<'_, Result<Vec<ShareSource>, CallError>> {
         Box::pin(async { Ok(Vec::new()) })
+    }
+
+    /// Do ahead what the first call in a run would otherwise wait for. Client-core asks once,
+    /// a while after you came online. Must not touch a device (not even list them), ask for a
+    /// permission, or send anything to anyone. Nothing by default.
+    fn get_ready(&self) -> BoxFuture<'static, ()> {
+        Box::pin(async {})
+    }
+
+    /// You've just asked for a seat, and the call will likely be on the media server at
+    /// `url`: the engine may open the connection the call will want, as long as it sends
+    /// nothing over it. Only a hint, from the last pass: the call may go elsewhere, or not
+    /// come at all, and must come up all the same if the connection doesn't. `None`: no call
+    /// comes, so let go of it. Must return at once. Nothing by default.
+    fn expect_call(&self, url: Option<&str>) {
+        let _ = url;
     }
 
     /// Join the room `pass` lets you into, publish the microphone, and play what others
@@ -650,6 +667,10 @@ struct CallsInner {
 }
 
 impl Calls {
+    pub(crate) fn state(&self) -> CallState {
+        self.lock().state
+    }
+
     /// Returns whether it changed.
     pub(crate) fn set_state(&self, state: CallState) -> bool {
         std::mem::replace(&mut self.lock().state, state) != state

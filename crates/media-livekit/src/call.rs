@@ -42,6 +42,7 @@ use crate::sent::Sent;
 use crate::share::sound::{ShareSounds, is_share_sound};
 use crate::share::watch::{Watchers, always_heard, ask_again, hear_everyone};
 use crate::share::{OwnSound, Sharer};
+use crate::signalling;
 use crate::soundboard::CallSounds;
 use crate::stats::{self, Totals};
 use crate::{Audio, LiveKitEngine};
@@ -205,6 +206,8 @@ impl LiveKitCall {
             options.publish_tracks = vec![(LocalTrack::Audio(track), microphone_publish_options())];
         }
         silent_until_ours();
+        signalling::ours();
+        let prepared = started.elapsed();
         let (room, room_events) = Room::connect(&pass.url, &pass.token, options)
             .await
             .map_err(|e| CallError::Connect(without(&e.to_string(), &pass.token)))?;
@@ -212,7 +215,8 @@ impl LiveKitCall {
         // part as "connection setup took".
         tracing::info!(
             devices_ms = devices_opened.map(|d| d.as_millis()),
-            room_ms = (started.elapsed() - devices_opened.unwrap_or_default()).as_millis(),
+            audio_ms = (prepared - devices_opened.unwrap_or_default()).as_millis(),
+            room_ms = (started.elapsed() - prepared).as_millis(),
             "call connected"
         );
         let publications = room.local_participant().track_publications();

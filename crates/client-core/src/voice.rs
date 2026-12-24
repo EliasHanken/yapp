@@ -10,6 +10,7 @@ use yapp_domain::{ChannelId, ChannelUse, UserId};
 use yapp_protocol::http::{JoinVoiceRequest, MediaGrantDto, UpdateVoiceRequest, VoiceStateDto};
 use yapp_protocol::share::{ShareKind, StartShareRequest};
 
+use crate::call::ready;
 use crate::client::{ClientEvent, ClientHandle, ConnectionState};
 use crate::engine::Shared;
 use crate::error::ClientError;
@@ -247,7 +248,11 @@ impl ClientHandle {
         // Joining again is also how you ask a call that couldn't open the microphone to
         // try again.
         self.shared.calls.want_retry();
-        let joined = self.shared.api.join_voice(channel, &req).await?;
+        ready::seat_asked(&self.shared, channel);
+        let joined = self.shared.api.join_voice(channel, &req).await;
+        let pass = joined.as_ref().ok().and_then(|j| j.media.as_ref());
+        ready::seat_answered(&self.shared, pass);
+        let joined = joined?;
         let states = joined.states;
         learn_unknown(&self.shared, states.iter().map(|s| s.user_id));
         self.shared.voice.joined_room(

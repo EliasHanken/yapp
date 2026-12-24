@@ -12,6 +12,7 @@
 //! same flow against a real LiveKit. Being moved and hosting others is `calls/hosted.rs`.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
+mod expecting;
 mod hosted;
 mod person_volume;
 mod sounds;
@@ -51,7 +52,7 @@ const MEDIA_URL: &str = "wss://media.example.test";
 struct FakeMediaServer {
     minted: AtomicU32,
     /// Where the passes point; [`MEDIA_URL`] unless set.
-    url: Option<&'static str>,
+    url: Mutex<Option<&'static str>>,
 }
 
 impl MediaBackend for FakeMediaServer {
@@ -62,7 +63,7 @@ impl MediaBackend for FakeMediaServer {
     fn admit(&self, _: &Pass) -> Credential {
         let n = self.minted.fetch_add(1, Ordering::SeqCst) + 1;
         Credential {
-            url: self.url.unwrap_or(MEDIA_URL).into(),
+            url: self.url.lock().unwrap().unwrap_or(MEDIA_URL).into(),
             token: format!("pass-{n}"),
         }
     }
@@ -149,6 +150,8 @@ struct FakeEngine {
     slow_sounds: Arc<AtomicBool>,
     /// What calls measure; see [`Stats`].
     stats: Arc<Stats>,
+    /// Where it was told a call would be, and `None` for no call after all.
+    expected: Mutex<Vec<Option<String>>>,
 }
 
 /// What the fake's calls measure, and how often they were asked.
@@ -196,6 +199,11 @@ impl CallEngine for FakeEngine {
             }
             Ok(plugged)
         })
+    }
+
+    fn expect_call(&self, url: Option<&str>) {
+        let mut expected = self.expected.lock().unwrap();
+        expected.push(url.map(str::to_owned));
     }
 
     fn connect(
@@ -2293,7 +2301,7 @@ async fn a_call_report_says_how_it_goes_and_names_no_one(pool: PgPool) {
     // A media server's address can carry an IP address, the room and the pass.
     const SECRET_URL: &str = "wss://203.0.113.7:7880/rtc?room=lounge-room&access_token=tok-in-url";
     let media = FakeMediaServer {
-        url: Some(SECRET_URL),
+        url: Mutex::new(Some(SECRET_URL)),
         ..FakeMediaServer::default()
     };
     let (env, _) = env_with(pool, media).await;

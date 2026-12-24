@@ -34,6 +34,12 @@
   `UpdateParticipant`, always with the full set: LiveKit switches off what is left out.
   It counts as shared only once LiveKit has said yes. The sharer addresses each message to
   those the app server lists, and LiveKit hands it to nobody else.
+- The app opens signalling's connection itself and hands it to the SDK
+  (`livekit_net::set_ws_client`, `media-livekit/src/signalling.rs`): it checks certificates
+  as the rest of the app does (ADR-0006), and it can be opened on the click, while the seat
+  is being asked for. The SDK's own reads the system's certificates anew for each
+  connection (docs/benchmarks/voice.md, T115). It stays in use where a proxy is named in
+  the environment. An SDK update must be checked against the list at the top of that file.
 - Transport encryption (DTLS-SRTP) is not E2EE, and we will not describe it as such.
 - No recording by default.
 - **str0m** (MIT OR Apache-2.0, sans-IO) is a research track for a custom Rust SFU,

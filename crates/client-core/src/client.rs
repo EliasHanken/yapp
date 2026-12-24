@@ -795,6 +795,10 @@ impl ClientHandle {
         );
         if let Some(call_engine) = config.call_engine.clone() {
             let commands = shared.calls.set_engine(call_engine.clone());
+            tasks.push(tokio::spawn(crate::call::ready::when_calm(
+                shared.clone(),
+                call_engine.clone(),
+            )));
             tasks.push(tokio::spawn(crate::call::run(
                 shared.clone(),
                 call_engine,
