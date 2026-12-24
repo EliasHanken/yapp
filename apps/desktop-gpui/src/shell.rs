@@ -3332,7 +3332,7 @@ impl Render for Shell {
                 let header = self.render_header(cx);
                 let catch_up = self.render_catch_up(cx);
                 let sharing_bar = self.render_sharing_bar(cx);
-                let your_terminal = self.render_your_terminal(cx);
+                let your_terminal = self.render_your_terminal(window, cx);
                 let camera_note = self.render_camera_note(cx);
                 let effect_note = self.render_camera_effect_note(cx);
                 let listening_line = self.render_listening_line(cx);
