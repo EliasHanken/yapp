@@ -322,6 +322,13 @@ pub enum ClientEvent {
         /// `None` for one this device doesn't know yet.
         name: Option<yapp_domain::SoundName>,
     },
+    /// The server's games were fetched ([`ClientHandle::games`]): do as
+    /// [`ClientHandle::forget_gone_games`] says.
+    GamesChanged,
+    /// How it goes with a game here changed ([`ClientHandle::game_now`]).
+    GameNowChanged {
+        game: yapp_domain::GameId,
+    },
     /// What [`ClientHandle::call_sounds`] says changed.
     CallSoundsChanged,
     /// A workspace's sounds changed: ask for them again with [`ClientHandle::sounds`].
@@ -976,6 +983,7 @@ impl ClientHandle {
             custom_emoji: Default::default(),
             soundboard: Default::default(),
             room_bells: Default::default(),
+            games: Default::default(),
             upload_limit: Default::default(),
             server_threads: Default::default(),
             server_threads_also: Default::default(),
@@ -1006,6 +1014,7 @@ impl ClientHandle {
             server_official_apps: Default::default(),
             server_voice_messages: Default::default(),
             server_soundboard: Default::default(),
+            server_games: Default::default(),
             dm_requests: Default::default(),
             server_friends: Default::default(),
             server_direct_calls: Default::default(),
@@ -2481,6 +2490,7 @@ impl ClientHandle {
         for t in tasks {
             let _ = t.await;
         }
+        self.shared.games.end().await;
     }
 }
 

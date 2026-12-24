@@ -9354,6 +9354,7 @@ dependencies = [
  "futures-core",
  "futures-sink",
  "futures-util",
+ "libc",
  "pin-project-lite",
  "tokio",
 ]
@@ -11484,6 +11485,7 @@ dependencies = [
  "yapp-terminal",
  "yapp-updater",
  "yapp-video-file",
+ "yapp-web-game",
  "zbus-secret-service-keyring-store",
 ]
 
@@ -11552,6 +11554,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "yapp-game-package"
+version = "0.0.1"
+dependencies = [
+ "serde",
+ "serde_json",
+ "sha2 0.11.3",
+ "tempfile",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "yapp-global-keys"
 version = "0.0.1"
 dependencies = [
@@ -11603,6 +11616,25 @@ dependencies = [
  "yapp-single-instance",
  "yapp-terminal",
  "zbus 5.19.0",
+]
+
+[[package]]
+name = "yapp-lab"
+version = "0.0.1"
+dependencies = [
+ "anyhow",
+ "clap",
+ "reqwest 0.13.5",
+ "rustls",
+ "serde",
+ "sqlx",
+ "time",
+ "tokio",
+ "toml 1.2.3+spec-1.1.0",
+ "url",
+ "yapp-domain",
+ "yapp-protocol",
+ "yapp-server",
 ]
 
 [[package]]
@@ -11783,6 +11815,7 @@ dependencies = [
  "tokio-rustls",
  "tokio-tungstenite 0.30.0",
  "tokio-util",
+ "toml 1.2.3+spec-1.1.0",
  "tower-http 0.7.1",
  "tracing",
  "tracing-subscriber",
@@ -11801,7 +11834,30 @@ dependencies = [
  "yapp-picture-size",
  "yapp-protocol",
  "yapp-server",
+ "yapp-web-game",
  "zip",
+]
+
+[[package]]
+name = "yapp-server-watch"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "reqwest 0.13.5",
+ "rustls",
+ "serde",
+ "serde_json",
+ "sqlx",
+ "time",
+ "tokio",
+ "toml 1.2.3+spec-1.1.0",
+ "tracing",
+ "tracing-subscriber",
+ "yapp-app-manifest",
+ "yapp-bot",
+ "yapp-domain",
+ "yapp-protocol",
+ "yapp-server",
 ]
 
 [[package]]
@@ -11875,6 +11931,15 @@ dependencies = [
  "fastrand",
  "thiserror 2.0.21",
  "yapp-video-file",
+]
+
+[[package]]
+name = "yapp-web-game"
+version = "0.0.1"
+dependencies = [
+ "serde",
+ "serde_json",
+ "yapp-game-package",
 ]
 
 [[package]]

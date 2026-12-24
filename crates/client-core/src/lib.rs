@@ -38,6 +38,7 @@ pub mod format;
 mod forums;
 mod forwards;
 pub mod friends;
+mod games;
 pub mod gifs;
 mod hidden_notes;
 mod images;
@@ -112,6 +113,7 @@ pub use client::{
 };
 pub use custom_emoji::CustomEmojiList;
 pub use error::{ClientError, UploadKind, size_text};
+pub use games::{GameList, GameNow, GameStop, GameWindow, OLDEST_MACOS};
 pub use hidden_notes::{StuckFile, name_of, names_of};
 pub use images::{MoreImages, Toward};
 pub use inbox::{Inbox, InboxAbout, InboxKey, InboxPlace, InboxPlaceKind, InboxRow, InboxUndo};

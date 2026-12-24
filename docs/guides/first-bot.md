@@ -243,6 +243,9 @@ workspace. Real events are never recorded to replay later.
   buttons. Its buttons come back as interactions, like
   a message's. The demo bot's `/standup` does exactly this:
   [examples/demo-bot](../../examples/demo-bot) (`/roll`, `/remind` and `/standup`).
+- **A message that stays true.** Post once, keep its id with `client.store`, and `edit` it
+  from then on: [examples/server-watch](../../examples/server-watch) shows how a server is
+  this way, through restarts of the bot and of YAPP.
 - **Everything else** the bot may do is on `yapp_bot::Client`: post, edit and delete its
   own messages, react, read history (`messages:read`) and list members
   (`members:read`). Events other than interactions (a message posted, someone joining)

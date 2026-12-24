@@ -107,6 +107,8 @@ pub struct FakeMedia {
     pub answer: Gate,
     /// Once it looked who is in its rooms, before the answer.
     pub list: Gate,
+    /// Once it looked who is in one of them, before the answer.
+    pub look: Gate,
 }
 
 impl FakeMedia {
@@ -245,6 +247,7 @@ impl MediaBackend for FakeMedia {
         Box::pin(async move {
             let mut present = self.occupants().await?;
             present.retain(|p| p.who.room == room);
+            self.look.pass().await;
             Ok(present)
         })
     }

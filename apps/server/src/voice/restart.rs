@@ -105,9 +105,9 @@ const NOT_THERE_YET: AppError = AppError::Unavailable("you aren't in that call's
 
 /// Give `user` back the seat in `channel` that `session` held when the server stopped, as
 /// muted and deafened as their app says, and sharing what it still shares. `NotFound` for
-/// good: the moment is over, they sit elsewhere now, the call is over, or they may not be
-/// there any more. While the media server doesn't have them in that room,
-/// [`NOT_THERE_YET`].
+/// good: the moment is over, they sit elsewhere now, the call is over, they left or asked
+/// again since, or they may not be there any more. While the media server doesn't have them
+/// in that room, [`NOT_THERE_YET`].
 ///
 /// Two who heard each other directly go on so while this server is away, and it has offered
 /// them nothing yet: back in a conversation's call they're told so, as when joining, and
@@ -120,6 +120,7 @@ pub async fn reclaim(
     req: ReclaimVoiceRequest,
     features: ClientFeatures,
 ) -> Result<JoinVoiceResponse, AppError> {
+    let asked = state.hub.seat_turn();
     let _moment = (state.voice_restart.open().await).ok_or(AppError::NotFound)?;
     (state.voice_restart.asks)
         .check(&user.to_string())
@@ -138,7 +139,7 @@ pub async fn reclaim(
     let mut conn = state.pool.acquire().await?;
     let may = authz::media_rights(&mut conn, user, channel).await?;
     drop(conn);
-    if !may.join || !state.hub.may_reclaim(user, session, channel, call) {
+    if !may.join || !state.hub.may_reclaim(user, session, channel, asked, call) {
         return Err(AppError::NotFound);
     }
     let who = Occupant::of(user, channel);
@@ -159,7 +160,7 @@ pub async fn reclaim(
         }),
     };
     (state.hub)
-        .reclaim_seat(user, session, channel, arrival, call)
+        .reclaim_seat(user, session, channel, asked, arrival, call)
         .map_err(refused)?;
     state.hub.hold_to(user, channel, turn, may);
     // As when joining: something may have changed since, before there was a seat to hold
@@ -216,7 +217,10 @@ pub(crate) async fn moment(state: &AppState, media: &dyn MediaBackend) {
 /// Hold those in a room without a seat there to what the database says they may do now:
 /// out if they may not be there, sit elsewhere or may have been signed out ([`signed_out`]),
 /// and sending no more than they may. No data either: that's for a terminal shared from a
-/// seat, and none is shared across a restart.
+/// seat, and none is shared across a restart. A second microphone stays: they may have been
+/// talking aside (`voice.aside.v1`) when the server stopped, and it isn't known to whom. No
+/// app plays it before it's said anew, and once they have their seat it's for the checks of
+/// the rooms ([`crate::media::reconcile`]).
 async fn hold(state: &AppState, media: &dyn MediaBackend) -> Result<(), AppError> {
     let present = media.occupants().await.map_err(AppError::Internal)?;
     let mut unseated: Vec<(Present, (UserId, ChannelId))> = Vec::new();

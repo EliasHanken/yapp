@@ -259,6 +259,8 @@ struct Account {
     friends: crate::friends::Exported,
     /// Who their calls may connect to directly (direct calls).
     direct_connections: &'static str,
+    /// Others in a call may talk to them aside (side talk).
+    aside_reachable: bool,
     /// The workspaces they're in, and their own roles there (`roles.v1`).
     workspaces: Vec<crate::roles::Held>,
 }
@@ -303,6 +305,7 @@ async fn account(pool: &PgPool, user: UserId, zip: &mut ExportZip) -> Result<Acc
     let friend_requests_from = crate::friends::requests_from(pool, user).await?.as_str();
     let friends = crate::friends::exported(pool, user).await?;
     let direct_connections = crate::direct_calls::connections(pool, user).await?.as_str();
+    let aside_reachable = crate::voice::asides::reachable(pool, user).await?;
     let workspaces = crate::roles::exported(pool, user).await?;
     let avatar = picture(pool, zip, avatar, "avatar").await?;
     let banner = picture(pool, zip, banner, "banner").await?;
@@ -321,6 +324,7 @@ async fn account(pool: &PgPool, user: UserId, zip: &mut ExportZip) -> Result<Acc
         friend_requests_from,
         friends,
         direct_connections,
+        aside_reachable,
         workspaces,
     })
 }

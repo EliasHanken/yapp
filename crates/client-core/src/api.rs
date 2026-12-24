@@ -17,6 +17,7 @@ use yapp_domain::{
     MessageId, ProfileImageId, ReactionEmoji, RecoveryBatchId, Role, RoleId, Seq, SessionId,
     SoundId, StickerId, StickerName, UserId, WorkspaceId,
 };
+use yapp_protocol::games::{GameDto, GameListResponse};
 use yapp_protocol::http::{
     AccountDto, AttachmentDto, AuditAction, AuditLogResponse, BanDto, BanRequest,
     ChangePasswordRequest, ConfirmRecoveryCodesRequest, CreateChannelRequest,
@@ -1784,6 +1785,21 @@ impl Api {
     ) -> Result<Option<Vec<u8>>, ApiError> {
         self.download(&format!("/v1/sounds/{id}"), Some(at_most))
             .await
+    }
+
+    pub(crate) async fn games(&self) -> Result<Vec<GameDto>, ApiError> {
+        let r: GameListResponse = self.get_json("/v1/games").await?;
+        Ok(r.games)
+    }
+
+    /// `game`'s package, or `None` if it's longer than `at_most` bytes.
+    pub(crate) async fn game_package(
+        &self,
+        game: &GameDto,
+        at_most: u64,
+    ) -> Result<Option<Vec<u8>>, ApiError> {
+        let path = format!("/v1/games/{}/packages/{}", game.id, game.digest);
+        self.download(&path, Some(at_most)).await
     }
 
     /// Add `file` to `workspace`'s sounds, called and marked as `label` says.

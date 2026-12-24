@@ -1,0 +1,1121 @@
+# The community the lab seeds (docs/testing-on-screen.md). All of it is made up: no real
+# people, places or products, and keep it that way, since this file is public.
+#
+# - `at` is "-3 19:05" (a day before today, on the clocks of whoever seeds), "+3 20:00"
+#   (ahead, for the event) or "25 min ago".
+# - Within a channel, messages go oldest first; so do the replies in a thread.
+# - `id` names a message so a later one can answer it with `re`.
+# - `text` may mention people by username. Reactions go by who gave them.
+# `cargo test -p yapp-lab` checks all of it.
+
+[community]
+name = "Tin Kettle Club"
+
+[[people]]
+name = "mira"
+shown = "Mira"
+role = "owner"
+colour = "teal"
+bio = "Started this place. Tea first, then everything else."
+status = "Counting bridges"
+
+[[people]]
+name = "tamsin"
+shown = "Tamsin"
+role = "admin"
+colour = "violet"
+bio = "Keeps the game server alive, mostly."
+
+[[people]]
+name = "ines"
+shown = "Inês"
+role = "moderator"
+colour = "rose"
+bio = "Friendly until the rules come out."
+
+[[people]]
+name = "bram"
+shown = "Bram"
+role = "member"
+roles = ["Event crew"]
+colour = "amber"
+bio = "If it has a date, I made the poll."
+
+[[people]]
+name = "lumi"
+shown = "Lumi"
+role = "member"
+roles = ["Event crew"]
+colour = "blue"
+status = "Out until Sunday"
+
+[[people]]
+name = "kofi"
+shown = "Kofi"
+role = "member"
+colour = "green"
+bio = "Cook, gardener, terrible at jumping puzzles."
+
+[[people]]
+name = "pavel"
+shown = "Pavel"
+role = "member"
+colour = "slate"
+
+[[people]]
+name = "rosa"
+shown = "Rosa"
+role = "member"
+colour = "coral"
+bio = "I build towers. Only towers."
+
+[[people]]
+name = "silas"
+shown = "Silas"
+role = "member"
+
+[[people]]
+name = "wren"
+shown = "Wren"
+role = "member"
+colour = "teal"
+bio = "New here!"
+
+# A role of the community's own, beside the ones every workspace has.
+[[roles]]
+name = "Event crew"
+icon = "ticket"
+colour = "amber"
+switches = ["manage_events", "host_rooms"]
+
+[[sections]]
+name = "Hangout"
+channels = ["general", "kitchen", "music"]
+
+[[sections]]
+name = "Mossgate"
+channels = ["mossgate", "ideas", "campfire"]
+
+[[sections]]
+name = "Behind the scenes"
+channels = ["surprise", "staff", "control-room"]
+
+# #general comes with the workspace. `only` makes a channel private, with those people; the
+# first of them makes it, so that's the owner or an admin.
+[[channels]]
+name = "general"
+topic = "Whatever's on your mind"
+
+[[channels]]
+name = "kitchen"
+topic = "What's cooking, and what burned"
+
+[[channels]]
+name = "music"
+topic = "One song at a time"
+
+[[channels]]
+name = "mossgate"
+topic = "Our game server: builds, plans, and who took the ladder"
+
+[[channels]]
+name = "ideas"
+medium = "forum"
+topic = "One idea a post"
+
+[[channels]]
+name = "campfire"
+medium = "voice"
+
+[[channels]]
+name = "surprise"
+only = ["tamsin", "bram", "rosa", "silas"]
+
+[[channels]]
+name = "staff"
+only = ["mira", "tamsin", "ines"]
+
+[[channels]]
+name = "control-room"
+only = ["mira", "tamsin"]
+
+[event]
+at = "-2 18:10"
+in = "mossgate"
+by = "lumi"
+name = "Bridge night"
+text = "We finish the long bridge together. Bring stone, and something warm to drink."
+starts = "+3 20:00"
+minutes = 120
+room = "campfire"
+going = ["lumi", "mira", "rosa", "wren"]
+interested = ["pavel"]
+
+[[messages]]
+at = "-14 18:02"
+in = "general"
+by = "mira"
+text = "Right, new place, same people. Welcome in! Shoes off, kettle's on."
+reactions = { "🎉" = ["tamsin", "kofi", "rosa"], "🫖" = ["ines"] }
+
+[[messages]]
+at = "-14 18:05"
+in = "general"
+by = "kofi"
+text = "It has a kitchen. I'm staying."
+reactions = { "😄" = ["mira", "lumi"] }
+
+[[messages]]
+at = "-14 18:09"
+in = "general"
+by = "tamsin"
+text = "Mossgate is moving too. Same world, better machine. I'll write in #mossgate when it's up."
+
+[[messages]]
+at = "-14 18:31"
+in = "general"
+by = "pavel"
+text = "Took me three tries to find the door, but here I am"
+
+[[messages]]
+at = "-14 19:12"
+in = "general"
+by = "ines"
+text = "Quick word on rules, there are two: be kind, and don't post the ending of anything in the first week."
+id = "rules"
+reactions = { "👍" = ["mira", "pavel", "lumi", "bram"] }
+
+[[messages]]
+at = "-14 19:15"
+in = "general"
+by = "silas"
+text = "Does the ending of a recipe count?"
+re = "rules"
+
+[[messages]]
+at = "-14 19:16"
+in = "general"
+by = "ines"
+text = "Especially recipes."
+reactions = { "😂" = ["silas", "kofi", "mira"] }
+
+[[messages]]
+at = "-14 20:40"
+in = "mossgate"
+by = "tamsin"
+text = "Mossgate is up. The old world came along whole, chests and all."
+reactions = { "🎉" = ["rosa", "pavel", "mira", "silas"] }
+
+[[messages]]
+at = "-14 20:44"
+in = "mossgate"
+by = "rosa"
+text = "My tower survived?"
+
+[[messages]]
+at = "-14 20:45"
+in = "mossgate"
+by = "tamsin"
+text = "All four of them."
+
+[[messages]]
+at = "-14 20:46"
+in = "mossgate"
+by = "rosa"
+text = "There were five."
+
+[[messages]]
+at = "-14 20:52"
+in = "mossgate"
+by = "pavel"
+text = "The fifth one was a chimney, Rosa."
+reactions = { "😂" = ["tamsin", "rosa", "silas", "kofi"] }
+
+[[messages]]
+at = "-14 21:30"
+in = "staff"
+by = "mira"
+text = "This channel is for the three of us: people trouble, not server trouble. Server things go to #control-room."
+
+[[messages]]
+at = "-14 21:33"
+in = "staff"
+by = "ines"
+text = "Clear. I'll do evenings during the week if one of you takes the weekend."
+
+[[messages]]
+at = "-14 21:34"
+in = "staff"
+by = "tamsin"
+text = "I have the weekend."
+reactions = { "👍" = ["ines", "mira"] }
+
+[[messages]]
+at = "-13 08:20"
+in = "general"
+by = "lumi"
+text = "Morning! First frost here. The cat has moved into the laundry basket for good."
+reactions = { "🐈" = ["mira", "wren", "kofi"] }
+
+[[messages]]
+at = "-13 08:26"
+in = "general"
+by = "wren"
+text = "Hi all, I'm Wren, Lumi dragged me along. I'm told there's a game and soup?"
+id = "wren-hi"
+reactions = { "👋" = ["mira", "tamsin", "ines", "bram", "kofi", "rosa"] }
+
+[[messages]]
+at = "-13 08:31"
+in = "general"
+by = "mira"
+text = "Both, in that order or the other. Welcome, Wren!"
+re = "wren-hi"
+
+[[messages]]
+at = "-13 08:33"
+in = "general"
+by = "lumi"
+text = "Dragged is a strong word. Lured."
+
+[[messages]]
+at = "-13 12:14"
+in = "kitchen"
+by = "kofi"
+text = "Lentil soup, version nine. Roast the garlic first, it changes everything."
+id = "soup"
+reactions = { "😋" = ["wren", "silas", "mira"] }
+thread = [
+  { at = "-13 12:20", by = "wren", text = "How long for the garlic?" },
+  { at = "-13 12:24", by = "kofi", text = "Forty minutes, whole head, a bit of oil, until it's soft like butter." },
+  { at = "-13 19:41", by = "wren", text = "Made it. My whole flat smells wonderful." },
+  { at = "-13 19:45", by = "kofi", text = "That's the point of it, the soup is a side effect." },
+]
+
+[[messages]]
+at = "-13 12:40"
+in = "kitchen"
+by = "silas"
+text = "Version nine? What was wrong with eight?"
+
+[[messages]]
+at = "-13 12:43"
+in = "kitchen"
+by = "kofi"
+text = "We don't talk about eight."
+reactions = { "🤐" = ["ines", "silas"] }
+
+[[messages]]
+at = "-13 17:05"
+in = "mossgate"
+by = "pavel"
+text = "Who took the ladder at the north mine?"
+
+[[messages]]
+at = "-13 17:06"
+in = "mossgate"
+by = "pavel"
+text = "I'm asking from the bottom of the north mine."
+id = "ladder"
+reactions = { "😂" = ["rosa", "tamsin", "mira", "lumi"] }
+
+[[messages]]
+at = "-13 17:11"
+in = "mossgate"
+by = "rosa"
+text = "It's in the tower. The tower needed a ladder."
+re = "ladder"
+
+[[messages]]
+at = "-13 17:12"
+in = "mossgate"
+by = "pavel"
+text = "The chimney needed a ladder?"
+
+[[messages]]
+at = "-13 17:20"
+in = "mossgate"
+by = "tamsin"
+text = "On my way with a rope, Pavel. Don't touch the water."
+
+[[messages]]
+at = "-13 21:10"
+in = "music"
+by = "bram"
+text = "New rule for this channel: one song a day, and say why. I'll start: anything with a cello before breakfast. It makes toast feel important."
+reactions = { "🎻" = ["lumi", "ines"] }
+
+[[messages]]
+at = "-13 21:18"
+in = "music"
+by = "lumi"
+text = "Rain on a tin roof, forty minutes, no talking. It counts."
+
+[[messages]]
+at = "-13 21:22"
+in = "music"
+by = "bram"
+text = "It doesn't, but I like it, so it does."
+
+[[messages]]
+at = "-12 09:02"
+in = "general"
+by = "bram"
+text = "Who's around on the 2nd weekend of next month? I'm thinking a walk and a very long lunch."
+
+[[messages]]
+at = "-12 09:10"
+in = "general"
+by = "ines"
+text = "In, if lunch is longer than the walk."
+reactions = { "👆" = ["kofi", "mira"] }
+
+[[messages]]
+at = "-12 09:14"
+in = "general"
+by = "silas"
+text = "Working on Saturday, free on Sunday."
+
+[[messages]]
+at = "-12 09:40"
+in = "general"
+by = "bram"
+text = "Then Sunday it is. I'll look for a path without hills. Kofi, you're in charge of the thermos."
+
+[[messages]]
+at = "-12 13:02"
+in = "surprise"
+by = "bram"
+text = "OK, quietly: it's Mira's birthday in three weeks. Ideas? Budget is small, enthusiasm is large."
+
+[[messages]]
+at = "-12 13:09"
+in = "surprise"
+by = "rosa"
+text = "A tower."
+
+[[messages]]
+at = "-12 13:10"
+in = "surprise"
+by = "silas"
+text = "In the game, or in the garden?"
+
+[[messages]]
+at = "-12 13:11"
+in = "surprise"
+by = "rosa"
+text = "Yes."
+reactions = { "😂" = ["bram", "silas"] }
+
+[[messages]]
+at = "-12 13:30"
+in = "surprise"
+by = "bram"
+text = "What about a teapot with everyone's name on it? I know someone with a kiln."
+id = "teapot"
+reactions = { "❤️" = ["rosa", "silas"] }
+
+[[messages]]
+at = "-12 13:34"
+in = "surprise"
+by = "silas"
+text = "That's the one. I'll collect names without saying why."
+re = "teapot"
+
+[[messages]]
+at = "-12 18:45"
+in = "mossgate"
+by = "mira"
+text = "I drew a line on the map from the harbour to the lighthouse. 214 blocks. That's a bridge, isn't it?"
+id = "bridge"
+reactions = { "🌉" = ["rosa", "wren", "tamsin"], "😱" = ["pavel"] }
+thread = [
+  { at = "-12 18:52", by = "rosa", text = "It's a bridge with two towers." },
+  { at = "-12 18:55", by = "mira", text = "I walked into that one." },
+  { at = "-12 19:03", by = "tamsin", text = "Stone or wood? Wood burns, and we have Pavel." },
+  { at = "-12 19:04", by = "pavel", text = "One time." },
+  { at = "-12 19:20", by = "wren", text = "I can bring stone, I've been digging in the wrong direction for two days anyway." },
+  { at = "-12 19:31", by = "mira", text = "Stone it is. Wren, you're the quarry now." },
+]
+
+[[messages]]
+at = "-12 20:15"
+in = "mossgate"
+by = "silas"
+text = "I have 300 planks and no plan, if anybody needs either."
+
+[[messages]]
+at = "-12 22:05"
+in = "control-room"
+by = "tamsin"
+text = "Where things are: the game runs on the small box in my hallway, 256 MB for the game itself, a backup every night at 4. If it goes down, it's me or you."
+
+[[messages]]
+at = "-12 22:08"
+in = "control-room"
+by = "mira"
+text = "And if you're asleep?"
+
+[[messages]]
+at = "-12 22:09"
+in = "control-room"
+by = "tamsin"
+text = "Then it's down until breakfast. We should have something that tells us."
+reactions = { "👍" = ["mira"] }
+
+[[messages]]
+at = "-11 07:50"
+in = "general"
+by = "kofi"
+text = "Snow! Actual snow! The bus driver was singing."
+reactions = { "❄️" = ["mira", "lumi", "wren", "rosa"] }
+
+[[messages]]
+at = "-11 07:58"
+in = "general"
+by = "rosa"
+text = "Nothing here but grey. Send some over."
+
+[[messages]]
+at = "-11 08:12"
+in = "general"
+by = "wren"
+text = "Can someone explain the chimney thing to me?"
+
+[[messages]]
+at = "-11 08:14"
+in = "general"
+by = "pavel"
+text = "No."
+
+[[messages]]
+at = "-11 08:14"
+in = "general"
+by = "rosa"
+text = "It's a tower."
+reactions = { "🗼" = ["silas", "wren"], "🏭" = ["pavel", "tamsin", "kofi"] }
+
+[[messages]]
+at = "-11 12:30"
+in = "kitchen"
+by = "ines"
+text = "Bread question: mine is flat. Not a bit flat. A plate."
+id = "bread"
+
+[[messages]]
+at = "-11 12:41"
+in = "kitchen"
+by = "kofi"
+text = "Cold kitchen? Give it twice the time, next to something warm. And weigh the water, don't guess it."
+re = "bread"
+reactions = { "🙏" = ["ines"] }
+
+[[messages]]
+at = "-11 12:44"
+in = "kitchen"
+by = "ines"
+text = "I guessed the water."
+
+[[messages]]
+at = "-11 12:45"
+in = "kitchen"
+by = "kofi"
+text = "I know."
+reactions = { "😂" = ["ines", "mira", "wren"] }
+
+[[messages]]
+at = "-11 19:30"
+in = "mossgate"
+by = "wren"
+text = "First 600 stones are in the chest by the harbour. It has a sign that says NOT A PLATE, so Inês can find it."
+
+[[messages]]
+at = "-11 19:36"
+in = "mossgate"
+by = "tamsin"
+text = "The first pillar stands. It's crooked, so we'll call it a feature."
+
+[[messages]]
+at = "-11 20:02"
+in = "ideas"
+by = "wren"
+title = "A map that everyone can draw on"
+text = "Before we build something, we could draw it first. A big wall near the harbour with the map on it, and coloured wool for plans.\n\nI'd make the wall if somebody helps with the colours."
+reactions = { "💡" = ["mira", "rosa", "lumi"] }
+thread = [
+  { at = "-11 20:30", by = "lumi", text = "I'll do the colours. Blue for water, red for \"Rosa wants a tower here\"." },
+  { at = "-11 20:33", by = "rosa", text = "You'll run out of red." },
+  { at = "-10 09:15", by = "mira", text = "Yes to this. There's room behind the bakery." },
+  { at = "-9 18:20", by = "wren", text = "The wall is up! 32 by 32. Bring wool." },
+]
+
+[[messages]]
+at = "-10 09:00"
+in = "general"
+by = "mira"
+text = "Reminder that the club has no membership fee and never will. People keep asking where to pay for the kettle."
+
+[[messages]]
+at = "-10 09:21"
+in = "general"
+by = "silas"
+text = "Then I'd like my money back"
+reactions = { "😂" = ["mira", "bram", "ines"] }
+
+[[messages]]
+at = "-10 14:02"
+in = "music"
+by = "wren"
+text = "Today's: an old waltz my neighbour plays, always the same wrong note in the middle. I'd miss it if she got it right."
+reactions = { "❤️" = ["bram", "lumi", "mira", "kofi"] }
+
+[[messages]]
+at = "-10 14:20"
+in = "music"
+by = "kofi"
+text = "That's the best reason in here so far."
+
+[[messages]]
+at = "-10 18:05"
+in = "mossgate"
+by = "bram"
+text = ""
+poll = { question = "What do we build after the bridge?", options = ["A market square", "A railway", "A garden maze", "Another tower"], votes = { mira = 2, tamsin = 1, ines = 2, bram = 0, lumi = 2, kofi = 2, pavel = 1, rosa = 3, silas = 1, wren = 0 } }
+
+[[messages]]
+at = "-10 18:09"
+in = "mossgate"
+by = "rosa"
+text = "I voted fairly."
+
+[[messages]]
+at = "-10 18:10"
+in = "mossgate"
+by = "pavel"
+text = "We can see the votes, Rosa."
+reactions = { "👀" = ["silas", "mira", "rosa"] }
+
+[[messages]]
+at = "-10 21:40"
+in = "staff"
+by = "ines"
+text = "Someone new asked for an invite for \"a few friends\", which turned out to be thirty. I said we'd rather start with two."
+
+[[messages]]
+at = "-10 21:44"
+in = "staff"
+by = "mira"
+text = "Good call. Two at a time, and somebody here has to know them."
+
+[[messages]]
+at = "-9 08:05"
+in = "general"
+by = "tamsin"
+text = "Coffee machine broke. If I'm short with anyone today, that's why."
+id = "coffee"
+reactions = { "😢" = ["mira", "kofi", "bram"] }
+
+[[messages]]
+at = "-9 08:07"
+in = "general"
+by = "kofi"
+text = "Pan, water, coffee, four minutes, pour slowly. You'll live."
+re = "coffee"
+
+[[messages]]
+at = "-9 08:32"
+in = "general"
+by = "tamsin"
+text = "I live. Thank you, Kofi."
+
+[[messages]]
+at = "-9 12:15"
+in = "kitchen"
+by = "mira"
+text = "What do I do with six kilos of apples? My aunt came by."
+thread = [
+  { at = "-9 12:18", by = "kofi", text = "Sauce, cake, sauce, cake, and dry the rest." },
+  { at = "-9 12:22", by = "ines", text = "Bring them to the walk. Lunch is long." },
+  { at = "-9 12:29", by = "silas", text = "I know a horse." },
+]
+
+[[messages]]
+at = "-9 18:22"
+in = "mossgate"
+by = "lumi"
+text = "The map wall has its first drawing. It's a boat. I don't know who made it, but it's lovely."
+reactions = { "⛵" = ["wren", "mira"] }
+
+[[messages]]
+at = "-9 22:47"
+in = "control-room"
+by = "tamsin"
+text = "It crashed at 22:31, back at 22:40. Out of memory: eleven people at once, that's our record."
+id = "crash"
+
+[[messages]]
+at = "-9 22:51"
+in = "control-room"
+by = "mira"
+text = "How did you notice?"
+re = "crash"
+
+[[messages]]
+at = "-9 22:52"
+in = "control-room"
+by = "tamsin"
+text = "Pavel called me. On the phone. Like in the old days."
+reactions = { "😂" = ["mira"], "📞" = ["mira"] }
+
+[[messages]]
+at = "-9 22:55"
+in = "mossgate"
+by = "pavel"
+text = "It's back! I lost two minutes and a fish."
+
+[[messages]]
+at = "-8 09:12"
+in = "general"
+by = "lumi"
+text = "Looking for a book for a long train ride. No sad dogs, please."
+
+[[messages]]
+at = "-8 09:20"
+in = "general"
+by = "ines"
+text = "The one about the lighthouse keeper who gets post for the wrong lighthouse. I'll bring it on Sunday."
+reactions = { "📚" = ["lumi"] }
+
+[[messages]]
+at = "-8 09:24"
+in = "general"
+by = "silas"
+text = "Is there a dog?"
+
+[[messages]]
+at = "-8 09:25"
+in = "general"
+by = "ines"
+text = "A cheerful one."
+
+[[messages]]
+at = "-8 16:40"
+in = "surprise"
+by = "silas"
+text = "I have eight names. I told everyone it's for a seating plan."
+
+[[messages]]
+at = "-8 16:48"
+in = "surprise"
+by = "bram"
+text = "A seating plan for what?"
+
+[[messages]]
+at = "-8 16:49"
+in = "surprise"
+by = "silas"
+text = "Nobody asked. It's a bit worrying."
+reactions = { "😂" = ["rosa", "bram"] }
+
+[[messages]]
+at = "-8 19:05"
+in = "ideas"
+by = "pavel"
+title = "Ladders that stay where they are"
+text = "A small request from the north mine: a chest with spare ladders at every shaft. Ten each. With a sign."
+reactions = { "🪜" = ["rosa", "tamsin", "silas", "mira"] }
+thread = [
+  { at = "-8 19:12", by = "rosa", text = "I feel this is about me." },
+  { at = "-8 19:13", by = "pavel", text = "It's about safety. And you." },
+  { at = "-8 20:01", by = "tamsin", text = "Done for north and east. West has bees." },
+]
+
+[[messages]]
+at = "-8 20:30"
+in = "mossgate"
+by = "rosa"
+text = "Bridge at 90 of 214. Both towers have foundations. I'm calm about it."
+
+[[messages]]
+at = "-7 08:44"
+in = "general"
+by = "bram"
+text = "Found a path: 9 km, one hill, a bakery at each end. Sunday the 2nd week, meet at ten by the station clock."
+id = "walk"
+reactions = { "🥾" = ["ines", "kofi", "mira", "silas", "wren"], "🥐" = ["rosa", "ines"] }
+thread = [
+  { at = "-7 08:50", by = "kofi", text = "One hill?" },
+  { at = "-7 08:52", by = "bram", text = "A small one. It has a bench." },
+  { at = "-7 09:30", by = "wren", text = "Can I bring my sister? She's quiet and has a car." },
+  { at = "-7 09:34", by = "bram", text = "She can be loud, too. Yes." },
+  { at = "-6 17:10", by = "mira", text = "I'll bring apples. Many apples." },
+]
+
+[[messages]]
+at = "-7 12:20"
+in = "kitchen"
+by = "wren"
+text = "Soup, week two. I added a lemon. Was that allowed?"
+
+[[messages]]
+at = "-7 12:26"
+in = "kitchen"
+by = "kofi"
+text = "Version ten. It's yours, write it down."
+reactions = { "🍋" = ["wren", "silas"] }
+
+[[messages]]
+at = "-7 20:15"
+in = "mossgate"
+by = "silas"
+text = "Who keeps leaving soup in my chest?"
+
+[[messages]]
+at = "-7 20:16"
+in = "mossgate"
+by = "wren"
+text = "Version ten."
+reactions = { "😂" = ["kofi", "silas", "mira", "lumi"] }
+
+[[messages]]
+at = "-7 21:02"
+in = "music"
+by = "ines"
+text = "Something loud for cleaning windows. Drums, no words, very fast. I did eleven windows. I have nine."
+
+[[messages]]
+at = "-6 08:15"
+in = "general"
+by = "mira"
+text = "The heating is off in the whole street, so I'm wearing everything I own."
+
+[[messages]]
+at = "-6 08:19"
+in = "general"
+by = "rosa"
+text = "Like a tower of jumpers."
+reactions = { "🧶" = ["mira", "lumi"] }
+
+[[messages]]
+at = "-6 13:50"
+in = "general"
+by = "silas"
+text = "Small win: I fixed the drawer that hasn't closed since spring. It was a spoon."
+reactions = { "🥄" = ["mira", "wren", "kofi", "bram", "ines"] }
+
+[[messages]]
+at = "-6 18:30"
+in = "mossgate"
+by = "tamsin"
+text = "Short break tonight at 21:00, ten minutes, for more disk space."
+id = "break"
+
+[[messages]]
+at = "-6 18:34"
+in = "mossgate"
+by = "pavel"
+text = "I'll climb out first."
+re = "break"
+reactions = { "👍" = ["tamsin", "rosa"] }
+
+[[messages]]
+at = "-6 21:12"
+in = "mossgate"
+by = "tamsin"
+text = "Back, with room for a few thousand more towers. Don't take that as an invitation."
+
+[[messages]]
+at = "-6 21:20"
+in = "control-room"
+by = "tamsin"
+text = "For the record: the disk was at 94 %. The world grows by about 1 % a day, so check it once a month."
+
+[[messages]]
+at = "-6 21:25"
+in = "control-room"
+by = "mira"
+text = "I'd rather have a line that says it than remember it."
+
+[[messages]]
+at = "-5 09:05"
+in = "general"
+by = "kofi"
+text = "The tomatoes on my window sill have flowers. In this weather. Nobody told them."
+reactions = { "🍅" = ["wren", "mira", "ines", "lumi"] }
+
+[[messages]]
+at = "-5 12:10"
+in = "kitchen"
+by = "bram"
+text = "What do people take on a 9 km walk that isn't a sandwich?"
+
+[[messages]]
+at = "-5 12:16"
+in = "kitchen"
+by = "ines"
+text = "My bread. It's flat, it stacks."
+reactions = { "💯" = ["kofi", "bram", "silas"] }
+
+[[messages]]
+at = "-5 12:20"
+in = "kitchen"
+by = "kofi"
+text = "Egg muffins, a jar of pickles, and the thermos. I have a list."
+
+[[messages]]
+at = "-5 19:44"
+in = "mossgate"
+by = "rosa"
+text = "160 of 214! And the first tower has a window that looks at the second tower."
+reactions = { "🗼" = ["mira", "wren", "tamsin", "lumi"] }
+
+[[messages]]
+at = "-5 19:50"
+in = "mossgate"
+by = "mira"
+text = "That's romantic."
+
+[[messages]]
+at = "-5 21:15"
+in = "ideas"
+by = "mira"
+title = "Quiet hour on Sundays"
+text = "One hour a week where we all build and nobody talks, with music from the music channel. Sundays at 19:00?"
+reactions = { "🤫" = ["lumi", "ines"], "👍" = ["bram", "wren", "kofi"] }
+thread = [
+  { at = "-5 21:20", by = "bram", text = "I'll pick the music. Cello." },
+  { at = "-5 21:22", by = "lumi", text = "Rain." },
+  { at = "-5 21:25", by = "bram", text = "Cello in the rain." },
+]
+
+[[messages]]
+at = "-4 08:30"
+in = "general"
+by = "wren"
+text = "Two weeks ago I knew one of you. This is nice."
+reactions = { "❤️" = ["mira", "lumi", "kofi", "bram", "ines", "rosa", "silas"] }
+
+[[messages]]
+at = "-4 08:41"
+in = "general"
+by = "mira"
+text = "It is. Also you own a quarry now."
+
+[[messages]]
+at = "-4 15:00"
+in = "surprise"
+by = "bram"
+text = "The teapot is in the kiln. If it cracks, I was never here."
+reactions = { "🤞" = ["rosa", "silas"] }
+
+[[messages]]
+at = "-4 18:20"
+in = "staff"
+by = "tamsin"
+text = "Two people argued about a sheep last night. In the game. I moved the sheep."
+
+[[messages]]
+at = "-4 18:23"
+in = "staff"
+by = "ines"
+text = "Wise. I'll have a word with both, and one with the sheep."
+reactions = { "🐑" = ["mira", "tamsin"] }
+
+[[messages]]
+at = "-4 20:05"
+in = "music"
+by = "silas"
+text = "A choir from a village with forty people. You can hear that one of them is the baker, I can't explain it."
+
+[[messages]]
+at = "-4 20:11"
+in = "music"
+by = "lumi"
+text = "Listened twice. It's the one who's early on every line."
+reactions = { "👂" = ["silas", "bram"] }
+
+[[messages]]
+at = "-3 09:10"
+in = "general"
+by = "ines"
+text = "Who has a big pot I can borrow until Sunday?"
+
+[[messages]]
+at = "-3 09:13"
+in = "general"
+by = "kofi"
+text = "How big? I have three sizes: soup, party, bath."
+reactions = { "🛁" = ["ines", "silas", "wren"] }
+
+[[messages]]
+at = "-3 09:14"
+in = "general"
+by = "ines"
+text = "Party, please."
+
+[[messages]]
+at = "-3 17:30"
+in = "mossgate"
+by = "wren"
+text = "I counted the stone. We need 340 more for the last stretch, and I've found a hill I don't like."
+
+[[messages]]
+at = "-3 17:35"
+in = "mossgate"
+by = "silas"
+text = "I'll help, I dislike it too."
+
+[[messages]]
+at = "-3 20:40"
+in = "control-room"
+by = "mira"
+text = "The game was slow around eight. Did you see that?"
+
+[[messages]]
+at = "-3 20:49"
+in = "control-room"
+by = "tamsin"
+text = "Memory again, it was close to the edge. I want a bot that keeps one message here with how it's doing. No pings unless it's down."
+reactions = { "👍" = ["mira"] }
+
+[[messages]]
+at = "-2 08:22"
+in = "general"
+by = "pavel"
+text = "It's so foggy that I said hello to a post box."
+
+[[messages]]
+at = "-2 08:25"
+in = "general"
+by = "rosa"
+text = "Did it answer?"
+
+[[messages]]
+at = "-2 08:26"
+in = "general"
+by = "pavel"
+text = "It was very reserved."
+reactions = { "📮" = ["rosa", "mira", "ines"], "😂" = ["bram", "wren"] }
+
+[[messages]]
+at = "-2 12:35"
+in = "kitchen"
+by = "ines"
+text = "The bread rose. IT ROSE. Thank you, Kofi."
+reactions = { "🍞" = ["kofi", "mira", "wren", "silas", "bram"], "🎉" = ["kofi", "lumi"] }
+
+[[messages]]
+at = "-2 12:38"
+in = "kitchen"
+by = "kofi"
+text = "You weighed the water."
+
+[[messages]]
+at = "-2 12:39"
+in = "kitchen"
+by = "ines"
+text = "I weighed the water."
+
+[[messages]]
+at = "-2 18:14"
+in = "mossgate"
+by = "rosa"
+text = "I'll be there with 214 torches."
+
+[[messages]]
+at = "-2 18:22"
+in = "mossgate"
+by = "pavel"
+text = "I might be late, save me a small job far away from any water."
+reactions = { "🛟" = ["tamsin", "lumi"] }
+
+[[messages]]
+at = "-2 21:30"
+in = "surprise"
+by = "bram"
+text = "It didn't crack! It's a little crooked, like the first pillar."
+reactions = { "🫖" = ["rosa", "silas"], "🎉" = ["rosa"] }
+
+[[messages]]
+at = "-1 08:10"
+in = "general"
+by = "lumi"
+text = "Off to the train with Inês's book. Back for bridge night!"
+reactions = { "🚆" = ["ines", "wren", "mira"] }
+
+[[messages]]
+at = "-1 08:15"
+in = "general"
+by = "bram"
+text = "Final list for the walk: Inês, Kofi, Mira, Silas, Wren and her sister, me. Rosa meets us at the second bakery."
+
+[[messages]]
+at = "-1 08:19"
+in = "general"
+by = "rosa"
+text = "I'm guarding it."
+
+[[messages]]
+at = "-1 12:05"
+in = "kitchen"
+by = "silas"
+text = "Tried version ten. Forgot the lentils. It's a nice lemon garlic water."
+reactions = { "😂" = ["wren", "kofi", "ines", "mira"] }
+
+[[messages]]
+at = "-1 18:50"
+in = "mossgate"
+by = "wren"
+text = "The hill is gone. 352 stones in the harbour chest."
+reactions = { "💪" = ["silas", "rosa", "mira"] }
+
+[[messages]]
+at = "-1 18:58"
+in = "mossgate"
+by = "tamsin"
+text = "201 of 214. We could finish it tonight, but then bridge night is a party. So: nobody touches it."
+
+[[messages]]
+at = "-1 19:02"
+in = "mossgate"
+by = "rosa"
+text = "I'm touching nothing. I'm looking at it from a tower."
+reactions = { "🗼" = ["pavel", "wren"] }
+
+[[messages]]
+at = "-1 20:30"
+in = "music"
+by = "mira"
+text = "Slow accordion, for the evening before something nice."
+reactions = { "🪗" = ["lumi", "bram"] }
+
+[[messages]]
+at = "-1 21:45"
+in = "staff"
+by = "ines"
+text = "Quiet week. The sheep are getting along."
+
+[[messages]]
+at = "35 min ago"
+in = "general"
+by = "kofi"
+text = "Thermos is washed, list is done. @mira how many apples are we talking about, exactly?"
+
+[[messages]]
+at = "31 min ago"
+in = "general"
+by = "silas"
+text = "I also know a second horse."
+reactions = { "🐴" = ["wren", "kofi"] }
+
+[[messages]]
+at = "22 min ago"
+in = "mossgate"
+by = "pavel"
+text = "Is it just me, or is the game a bit slow again?"
+
+[[messages]]
+at = "18 min ago"
+in = "control-room"
+by = "tamsin"
+text = "@mira I'm putting that watcher in here today. If it's any good, we keep it."

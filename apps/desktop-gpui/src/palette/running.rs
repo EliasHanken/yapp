@@ -20,7 +20,7 @@ impl Shell {
         if covered || self.timeline_of(target).is_none() || self.composer_note(cx).is_some() {
             return Vec::new();
         }
-        self.builtins_here(target)
+        self.builtins_here(target, cx)
     }
 
     /// The workspace on screen, and where you stand there.

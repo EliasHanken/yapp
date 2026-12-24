@@ -96,6 +96,7 @@ mod forum_view;
 mod forward;
 mod friends;
 mod gallery;
+mod games;
 mod gif_images;
 mod gif_library;
 mod gif_play;
@@ -337,6 +338,9 @@ fn main() {
             terminal_door::open(servers.data_dir().to_owned(), cx);
         }
         terminal_start::install(cx);
+        if let bridge::Source::Live { servers } = &source {
+            games::install(servers.data_dir().to_owned(), cx);
+        }
         let (display_id, bounds) = lifecycle::placement(size(px(1200.0), px(800.0)), cx);
         let opening = cx.open_window(
             WindowOptions {

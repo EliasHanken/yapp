@@ -52,6 +52,7 @@ pub enum Command {
     LeaveVoice,
     ShareScreen,
     ShareTerminal,
+    Games,
     StopSharing,
     /// Leave only the share or camera you watch, or bring the rest back.
     OnlyPicture,
@@ -80,7 +81,7 @@ pub enum Command {
 impl Command {
     /// All but the composer's own, whose list is the composer's
     /// (`composer::sources::builtins`).
-    pub(crate) const ALL: [Command; 52] = [
+    pub(crate) const ALL: [Command; 53] = [
         Command::Settings,
         Command::NewChannel,
         Command::NewConversation,
@@ -110,6 +111,7 @@ impl Command {
         Command::LeaveVoice,
         Command::ShareScreen,
         Command::ShareTerminal,
+        Command::Games,
         Command::StopSharing,
         Command::OnlyPicture,
         Command::CaptureScreen,
@@ -167,6 +169,7 @@ impl Command {
             Command::LeaveVoice => "Leave voice",
             Command::ShareScreen => "Share your screen",
             Command::ShareTerminal => crate::terminal_start::LABEL,
+            Command::Games => crate::games::LABEL,
             Command::StopSharing => "Stop sharing your screen",
             Command::OnlyPicture => "Show only the picture, or everything again",
             Command::CaptureScreen => "Send part of your screen",
@@ -227,6 +230,7 @@ impl Command {
             Command::LeaveVoice => "hang up end call disconnect quit",
             Command::ShareScreen => "present stream show window",
             Command::ShareTerminal => "shell console command line yapp-term stream show",
+            Command::Games => "games fun arcade puzzle",
             Command::StopSharing => "present stream end",
             Command::OnlyPicture => "full screen fullscreen watch large hide focus",
             Command::CaptureScreen => "screenshot snip picture capture",
@@ -291,6 +295,7 @@ impl Command {
             | Command::MarkWorkspaceRead
             | Command::LeaveVoice
             | Command::ShareTerminal
+            | Command::Games
             | Command::StopTerminal
             | Command::CaptureScreen
             | Command::Camera
@@ -336,6 +341,7 @@ impl Command {
             Command::LeaveVoice => Icon::LeaveVoice,
             Command::ShareScreen => Icon::Share,
             Command::ShareTerminal => Icon::Terminal,
+            Command::Games => Icon::Play,
             Command::StopSharing => Icon::StopSharing,
             Command::OnlyPicture => Icon::Enlarge,
             Command::CaptureScreen => crate::quick_capture::ICON,
@@ -376,6 +382,7 @@ impl Command {
             Command::Sounds => here.sounds,
             Command::ShareScreen => here.may_share,
             Command::ShareTerminal => here.terminal,
+            Command::Games => here.games,
             Command::StopSharing => here.sharing,
             Command::OnlyPicture => here.watching,
             Command::StartRoom | Command::StartPrivateRoom => here.rooms,

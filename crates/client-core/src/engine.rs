@@ -18,10 +18,10 @@ use yapp_protocol::http::{
 };
 use yapp_protocol::version::{
     APPS_DEV, CALLS_DIRECT, CHANNEL_BANS, CRASH_REPORTS, DM_REQUESTS, EVENTS, FILES_AND_LINKS,
-    FORUM, FORWARD, FRIENDS, INBOX, LINK_CARDS, LOOK, MCP, MODERATION, MUTE_TIMED, OFFICIAL_APPS,
-    PASSKEYS, PROFILE_EXTRAS, PROTOCOL_VERSION, READ_UNREAD, REMINDERS, ROLES, ROOMS, SOUNDBOARD,
-    TERMINAL, THREADS, THREADS_ALSO, THREADS_FOLLOW, TONE, TWO_FACTOR, VOICE_HOST, VOICE_MESSAGES,
-    VOICE_PING, WAVES, WEBHOOKS, WELCOME, WELCOME_TO_DO,
+    FORUM, FORWARD, FRIENDS, GAMES, INBOX, LINK_CARDS, LOOK, MCP, MODERATION, MUTE_TIMED,
+    OFFICIAL_APPS, PASSKEYS, PROFILE_EXTRAS, PROTOCOL_VERSION, READ_UNREAD, REMINDERS, ROLES,
+    ROOMS, SOUNDBOARD, TERMINAL, THREADS, THREADS_ALSO, THREADS_FOLLOW, TONE, TWO_FACTOR,
+    VOICE_HOST, VOICE_MESSAGES, VOICE_PING, WAVES, WEBHOOKS, WELCOME, WELCOME_TO_DO,
 };
 
 use crate::api::{Api, ApiError, Page};
@@ -125,6 +125,8 @@ pub(crate) struct Shared {
     /// Sounds in your call.
     pub(crate) soundboard: crate::soundboard::Soundboard,
     pub(crate) room_bells: crate::room_bells::RoomBells,
+    /// The server's games, and those open here.
+    pub(crate) games: crate::games::Games,
     /// The server's largest upload in bytes, from `ready`; 0 until known.
     pub(crate) upload_limit: std::sync::atomic::AtomicU64,
     /// The server has threads (`threads.v1` in `ready`); false until known.
@@ -184,6 +186,8 @@ pub(crate) struct Shared {
     pub(crate) server_voice_messages: std::sync::atomic::AtomicBool,
     /// Whether it has a soundboard (`soundboard.v1`).
     pub(crate) server_soundboard: std::sync::atomic::AtomicBool,
+    /// Whether it has games (`games.v1`).
+    pub(crate) server_games: std::sync::atomic::AtomicBool,
     /// Your message requests, as the server last said.
     pub(crate) dm_requests: crate::dm_requests::DmRequests,
     /// Whether it has friends (`friends.v1`).
@@ -709,6 +713,12 @@ async fn handle_frame(sh: &Arc<Shared>, frame: ServerFrame, attempt: &mut u32) -
             );
             // They may have changed while we weren't listening.
             crate::soundboard::look_again(sh, None);
+            let games = ready.features.iter().any(|f| f == GAMES);
+            sh.server_games
+                .store(games, std::sync::atomic::Ordering::Relaxed);
+            if games {
+                crate::games::look_again(sh);
+            }
             let reminders = ready.features.iter().any(|f| f == REMINDERS);
             sh.server_reminders
                 .store(reminders, std::sync::atomic::Ordering::Relaxed);

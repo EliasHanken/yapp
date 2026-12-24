@@ -36,6 +36,7 @@ use yapp_protocol::rooms::StartRoomResponse;
 use yapp_protocol::share::{MediaSource, ShareDto, ShareKind};
 use yapp_protocol::terminal::TerminalShareDto;
 use yapp_server::app::{AppState, Config, spawn};
+use yapp_server::media::{Suspects, reconcile};
 use yapp_server::testing::add_member;
 
 /// Rooms aren't checked against the seats, but for what the restart itself does.
@@ -52,6 +53,7 @@ const APP: &[&str] = &[
     "voice.host.v1",
     "voice.reclaim.v1",
     "terminal.v1",
+    "voice.aside.v1",
 ];
 
 /// Alice (the owner of workspace A) and bob, and a server that can restart under them.
@@ -377,6 +379,58 @@ async fn stopping_before_everyone_is_back_takes_nobody_out(pool: PgPool) {
     assert_eq!(back, StatusCode::OK);
 }
 
+/// The media server is slow, bob's app stops waiting for his seat, and he leaves: the seat
+/// that was asked for first isn't given to him after that.
+#[sqlx::test(migrations = "./migrations")]
+async fn leaving_stands_when_the_seat_asked_back_comes_after_it(pool: PgPool) {
+    let night = Night::new(pool).await;
+    let room = night.room("public").await;
+    let _bob = night.sits(&night.bob, room).await;
+    let night = night.restarts(LONG, &[]).await;
+    let _ws = night.c.gateway_with(&night.bob, APP).await;
+    night.media.look.hold_next();
+    let asks = night.reclaim(&night.bob, room, json!({}));
+    let meanwhile = async {
+        night.media.look.reached().await;
+        night.hangs_up(&night.bob).await;
+        night.media.look.let_go();
+    };
+    let (back, ()) = tokio::join!(asks, meanwhile);
+    assert_eq!(back.status(), StatusCode::NOT_FOUND);
+    assert_eq!(night.seat_of(night.c.s.bob), None);
+}
+
+/// It asked again meanwhile, and that one was answered first: the older one neither unmutes
+/// him nor brings back a seat that ended since.
+#[sqlx::test(migrations = "./migrations")]
+async fn asking_for_a_seat_twice_leaves_it_to_the_later_one(pool: PgPool) {
+    let night = Night::new(pool).await;
+    let room = night.room("public").await;
+    let _bob = night.sits(&night.bob, room).await;
+    let mut night = night;
+    for leaves in [false, true] {
+        night = night.restarts(LONG, &[]).await;
+        let bob = night.c.s.bob;
+        let _ws = night.c.gateway_with(&night.bob, APP).await;
+        night.media.look.hold_next();
+        let older = night.reclaim(&night.bob, room, json!({}));
+        let meanwhile = async {
+            night.media.look.reached().await;
+            let muted = json!({ "self_mute": true });
+            let back = night.reclaim(&night.bob, room, muted).await;
+            assert_eq!(back.status(), StatusCode::OK);
+            if leaves {
+                night.hangs_up(&night.bob).await;
+            }
+            night.media.look.let_go();
+        };
+        let (older, ()) = tokio::join!(older, meanwhile);
+        assert_eq!(older.status(), StatusCode::NOT_FOUND, "leaves: {leaves}");
+        let seat = night.c.seat(room, bob);
+        assert_eq!(seat.map(|s| s.self_mute), (!leaves).then_some(true));
+    }
+}
+
 /// Still without his seat, bob may send data, and is told not to. Before that arrives he's
 /// back and timed out: what was found out about him before doesn't undo it.
 #[sqlx::test(migrations = "./migrations")]
@@ -486,6 +540,47 @@ async fn a_shared_terminal_ends_with_the_restart(pool: PgPool) {
     assert_eq!(sends_data(&night), Some(true));
     assert_eq!(watch(&night).await, StatusCode::NO_CONTENT);
     assert!(night.c.seat(room, alice).is_some());
+}
+
+/// Who may hear it was on the seat, so it's chosen anew. The track itself may still be up:
+/// that takes nobody out of a call that goes on, until they've had time to see to it.
+#[sqlx::test(migrations = "./migrations")]
+async fn talking_aside_ends_with_the_restart_and_ends_no_call(pool: PgPool) {
+    let night = Night::new(pool).await;
+    let room = night.room("public").await;
+    let _in_it = (
+        night.sits(&night.alice, room).await,
+        night.sits(&night.bob, room).await,
+    );
+    let (alice, bob) = (night.c.s.alice, night.c.s.bob);
+    let choose = async |night: &Night| {
+        let (path, to) = ("/v1/voice/aside", json!({ "to": [alice] }));
+        let r = night.c.ask(&night.bob, Method::PUT, path, &to).await;
+        r.status()
+    };
+    assert_eq!(choose(&night).await, StatusCode::NO_CONTENT);
+    let both = [MediaSource::Microphone; 2];
+    night.media.publishes(bob, room, &both);
+
+    let night = night.restarts(LONG, &[]).await;
+    let _alice = night.comes_back(&night.alice, room).await;
+    // Longer than it takes to look at who is still in a room.
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    assert!(night.bob_may_send(room).is_some(), "he isn't back yet");
+    let (_bob_ws, back) = night.comes_back(&night.bob, room).await;
+    assert_eq!(back, StatusCode::OK);
+    assert_eq!(night.c.seat(room, bob).unwrap().aside, None);
+    let mut suspects = Suspects::default();
+    let hub = &night.c.srv.state().hub;
+    let check = async |suspects: &mut Suspects| {
+        reconcile(night.media.as_ref(), hub, suspects)
+            .await
+            .unwrap();
+        night.bob_may_send(room).is_some()
+    };
+    assert!(check(&mut suspects).await, "time to choose again");
+    assert_eq!(choose(&night).await, StatusCode::NO_CONTENT);
+    assert!(check(&mut suspects).await && check(&mut suspects).await);
 }
 
 /// A room nobody has been in for a while ends, but not while those who were in it may be
@@ -1046,7 +1141,7 @@ async fn a_call_a_crash_left_kept_is_recorded_as_it_was(pool: PgPool) {
                 SELECT id, :bob, now() - interval '9 minutes', now() - interval '4 minutes' \
                 FROM channels WHERE kind = 'direct'";
     let started = OffsetDateTime::now_utc();
-    let night = night.restarts(Duration::from_secs(1), &[left]).await;
+    let night = night.restarts(SHORT, &[left]).await;
     assert!(night.c.srv.state().hub.call_going(dm), "taken up");
     let [record] = comes_to_records(&night, 1).await[..] else {
         panic!("one record");

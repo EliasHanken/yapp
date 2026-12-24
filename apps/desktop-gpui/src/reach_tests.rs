@@ -534,6 +534,12 @@ openings! {
         s.name_a_new_section(home, window, cx)
     },
     StartTerminal => |s, window, cx| s.open_terminal_dialog("yapp-term".into(), window, cx),
+    Games => |s, window, cx| {
+        crate::games::shell_tests::pretend_window(cx);
+        s.client
+            .pretend_games(vec![crate::games::shell_tests::game("2048")]);
+        s.open_games(window, cx)
+    },
     // One that's made up: no camera of this computer is looked for or opened.
     Camera => |s, window, cx| {
         let camera = crate::camera_view::shell_tests::OneCamera::default();

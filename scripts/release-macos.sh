@@ -174,6 +174,11 @@ mkdir -p "$app/Contents/MacOS"
 cp "$binary" "$app/Contents/MacOS/yapp-gpui"
 # Shares a terminal in a call; people start it in their own terminal.
 cp "$helper" "$app/Contents/MacOS/yapp-term"
+for program in "$app"/Contents/MacOS/*; do
+    # What the game window's `trial` feature says as it starts (spikes/web-games/window).
+    ! grep -q "yapp-game: a trial, never for a release" "$program" \
+        || { echo "$program is a trial build of the game window" >&2; exit 1; }
+done
 sed "s/@@VERSION@@/$version/g" packaging/macos/Info.plist > "$app/Contents/Info.plist"
 plutil -lint -s "$app/Contents/Info.plist"
 bundle_id=$(plutil -extract CFBundleIdentifier raw "$app/Contents/Info.plist")

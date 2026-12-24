@@ -349,6 +349,31 @@ what the workspace looks like then, and names pictures it couldn't delete or did
 `--allow` lets them choose both again. The running server notices within 10 seconds and tells
 everyone's app. What a report kept is deleted 90 days after it closes.
 
+People can play only the games you approve. A web game is a folder with an `index.html`, everything it
+loads, and a `yapp-game.toml`. It runs in a window of its own without internet, so whatever it would fetch
+from elsewhere is missing. **Look before you add one:** its files, its licence, and who made its pictures, sounds and
+fonts. A folder can say "MIT" and hold a font that isn't free to pass on.
+
+```toml
+name = "2048"
+maker = "Gabriele Cirulli"
+version = "478b6ec"
+licence = "MIT"
+# You played it with the keyboard alone.
+by_keyboard = true
+```
+
+```sh
+sudo sh -c 'set -a; . /etc/yapp/yapp.env; runuser -u yapp -- yapp-server admin games add <folder>'
+sudo sh -c 'set -a; . /etc/yapp/yapp.env; runuser -u yapp -- yapp-server admin games list'
+sudo sh -c 'set -a; . /etc/yapp/yapp.env; runuser -u yapp -- yapp-server admin games remove <name>'
+```
+
+`add` prints what it left out: hidden files, links, and kinds a page has no use for. A game has at most 64 MB and 2,000
+files, a server 50 games. Adding one with the same name and maker replaces it, and what people had saved in it stays.
+Another maker's game with that name is refused, as it would read those saves: `remove` the old one first. After
+`remove` they go: each app deletes them when it next looks at the list.
+
 An invite link opened in a browser shows a plain page that names the workspace, offers
 the app's downloads and opens the link in the app. Set `YAPP_DOWNLOADS_URL` to where people
 get the app (an https address, such as your releases page); without it the page has no
