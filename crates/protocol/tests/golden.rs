@@ -518,7 +518,7 @@ fn negotiation() {
     );
     assert_eq!(
         yapp_protocol::version::FEATURES.last(),
-        Some(&yapp_protocol::version::GAMES),
+        Some(&yapp_protocol::version::PANELS),
         "new features go at the end"
     );
     assert_eq!(yapp_protocol::version::WEBHOOKS, "webhooks.v1");
@@ -544,6 +544,7 @@ fn negotiation() {
     assert_eq!(yapp_protocol::version::WAVES, "waves.v1");
     assert_eq!(yapp_protocol::version::SOUNDBOARD, "soundboard.v1");
     assert_eq!(yapp_protocol::version::GAMES, "games.v1");
+    assert_eq!(yapp_protocol::version::PANELS, "panels.v1");
 }
 
 #[test]
@@ -3969,9 +3970,9 @@ fn direct_call_types() {
 #[test]
 fn the_app_doesnt_name_a_feature_before_it_speaks_it() {
     use yapp_protocol::version::{
-        CALLS_DIRECT, FEATURES, SERVER_ONLY_FEATURES, VOICE_ASIDE, app_features,
+        CALLS_DIRECT, FEATURES, PANELS, SERVER_ONLY_FEATURES, VOICE_ASIDE, app_features,
     };
-    assert_eq!(SERVER_ONLY_FEATURES, [CALLS_DIRECT, VOICE_ASIDE]);
+    assert_eq!(SERVER_ONLY_FEATURES, [CALLS_DIRECT, VOICE_ASIDE, PANELS]);
     let named = app_features();
     assert!(SERVER_ONLY_FEATURES.iter().all(|f| !named.contains(f)));
     let rest: Vec<&str> = FEATURES

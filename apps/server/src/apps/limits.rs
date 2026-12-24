@@ -29,6 +29,14 @@ pub struct Budget {
     pub storage_writes_per_minute: u32,
     /// Bare acknowledgements of nothing: a press unknown, answered already or expired.
     pub failed_acks_per_minute: u32,
+    /// Pages sent for its panels, and cleared: every one, the same again and refused ones too.
+    pub panel_requests_per_minute: u32,
+    /// Of those, the ones that change a panel ([`super::panels`]).
+    pub panel_changes_per_minute: u32,
+    /// How long one panel's page stays before it may change again.
+    pub panel_change_every: Duration,
+    /// What a day's changed pages weigh together, in bytes.
+    pub panel_bytes_per_day: u32,
 }
 
 impl Default for Budget {
@@ -42,6 +50,10 @@ impl Default for Budget {
             channel_writes_per_second: 1,
             storage_writes_per_minute: 60,
             failed_acks_per_minute: 60,
+            panel_requests_per_minute: 60,
+            panel_changes_per_minute: 20,
+            panel_change_every: Duration::from_secs(2),
+            panel_bytes_per_day: 50_000_000,
         }
     }
 }
@@ -95,6 +107,10 @@ pub enum Use {
     /// to a channel's writes a second, since people's clicks set the pace (each person's
     /// own are limited).
     Answer,
+    /// Sending or clearing a panel's page, whatever becomes of it.
+    Panel,
+    /// Changing a panel's page to one of so many bytes.
+    PanelChange(u32),
 }
 
 /// A request over a limit: when to try again, and which limit it was, in words.
@@ -112,13 +128,69 @@ enum Counter {
     Channel(ChannelId),
     Storage,
     FailedAcks,
+    Panel,
+    PanelChanges,
+    PanelBytes,
+}
+
+/// What one window has counted, oldest first.
+#[derive(Debug, Default)]
+struct Hits {
+    /// When, and how much each weighs: 1, or its bytes.
+    each: VecDeque<(Instant, u64)>,
+    sum: u64,
+}
+
+impl Hits {
+    fn trim(&mut self, now: Instant, span: Duration) {
+        while let Some(&(at, weight)) = self.each.front()
+            && now.duration_since(at) >= span
+        {
+            self.each.pop_front();
+            self.sum -= weight;
+        }
+    }
+
+    /// Those closer than a thousandth of the window are kept as one, so that a day's take
+    /// little memory.
+    fn add(&mut self, now: Instant, weight: u64, span: Duration) {
+        self.sum += weight;
+        match self.each.back_mut() {
+            Some((at, held)) if now.duration_since(*at) < span / 1_000 => *held += weight,
+            _ => self.each.push_back((now, weight)),
+        }
+    }
+
+    /// Take one back.
+    fn undo(&mut self) {
+        let Some((_, weight)) = self.each.back_mut() else {
+            return;
+        };
+        *weight -= 1;
+        self.sum -= 1;
+        if *weight == 0 {
+            self.each.pop_back();
+        }
+    }
+
+    /// How long until `weight` more fits under `max`: `None` if it does now.
+    fn wait(&self, weight: u64, max: u32, now: Instant, span: Duration) -> Option<Duration> {
+        let over = (self.sum + weight).checked_sub(u64::from(max) + 1)? + 1;
+        let mut gone = 0;
+        let leaves = self.each.iter().find(|(_, weight)| {
+            gone += weight;
+            gone >= over
+        });
+        let waited = leaves.map_or(Duration::ZERO, |(at, _)| now.duration_since(*at));
+        Some(span.saturating_sub(waited))
+    }
 }
 
 /// Sliding windows per installation, in memory (like the per-person limits: a restart
 /// forgets them).
 #[derive(Debug, Default)]
 pub struct BotLimiter {
-    windows: Mutex<HashMap<(InstallationId, Counter), VecDeque<Instant>>>,
+    windows: Mutex<HashMap<(InstallationId, Counter), Hits>>,
 }
 
 /// Past this many windows, empty ones are swept out before counting.
@@ -134,7 +206,35 @@ impl BotLimiter {
         what: Use,
         now: Instant,
     ) -> Result<(), Refused> {
+        let weight = match what {
+            Use::PanelChange(bytes) => u64::from(bytes),
+            _ => 1,
+        };
+        let weight = |counter| match counter {
+            Counter::PanelBytes => weight,
+            _ => 1,
+        };
         let windows: Vec<(Counter, u32, Duration, &'static str)> = match what {
+            Use::Panel => vec![(
+                Counter::Panel,
+                budget.panel_requests_per_minute,
+                MINUTE,
+                "panel requests a minute",
+            )],
+            Use::PanelChange(_) => vec![
+                (
+                    Counter::PanelChanges,
+                    budget.panel_changes_per_minute,
+                    MINUTE,
+                    "panel changes a minute",
+                ),
+                (
+                    Counter::PanelBytes,
+                    budget.panel_bytes_per_day,
+                    DAY,
+                    "bytes of panels a day",
+                ),
+            ],
             Use::Read => vec![(
                 Counter::Reads,
                 budget.reads_per_minute,
@@ -191,21 +291,22 @@ impl BotLimiter {
         let mut all = self.windows.lock().unwrap_or_else(|p| p.into_inner());
         if all.len() > SWEEP_ABOVE {
             all.retain(|(_, counter), hits| {
-                trim(hits, now, span(*counter));
-                !hits.is_empty()
+                hits.trim(now, span(*counter));
+                !hits.each.is_empty()
             });
         }
         let mut refused: Option<Refused> = None;
         for &(counter, max, span, limit) in &windows {
             // Looked up, not inserted: a refused request leaves no window behind.
-            let held = all.get_mut(&(installation, counter)).map_or(0, |hits| {
-                trim(hits, now, span);
-                hits.len()
-            });
-            if held >= max as usize {
-                let hits = all.get(&(installation, counter));
-                let oldest = hits.and_then(|h| h.front()).copied().unwrap_or(now);
-                let wait = span.saturating_sub(now.duration_since(oldest));
+            let none = Hits::default();
+            let held = match all.get_mut(&(installation, counter)) {
+                Some(hits) => {
+                    hits.trim(now, span);
+                    &*hits
+                }
+                None => &none,
+            };
+            if let Some(wait) = held.wait(weight(counter), max, now, span) {
                 let retry_after_s = wait.as_secs() + u64::from(wait.subsec_nanos() > 0);
                 let retry_after_s = retry_after_s.max(1);
                 if refused.is_none_or(|r| r.retry_after_s < retry_after_s) {
@@ -219,10 +320,9 @@ impl BotLimiter {
         if let Some(r) = refused {
             return Err(r);
         }
-        for (counter, ..) in windows {
-            all.entry((installation, counter))
-                .or_default()
-                .push_back(now);
+        for (counter, _, span, _) in windows {
+            let hits = all.entry((installation, counter)).or_default();
+            hits.add(now, weight(counter), span);
         }
         Ok(())
     }
@@ -231,22 +331,21 @@ impl BotLimiter {
     pub fn acknowledged(&self, installation: InstallationId) {
         let mut all = self.windows.lock().unwrap_or_else(|p| p.into_inner());
         if let Some(hits) = all.get_mut(&(installation, Counter::FailedAcks)) {
-            hits.pop_back();
+            hits.undo();
         }
     }
 }
 
 fn span(counter: Counter) -> Duration {
     match counter {
-        Counter::Reads | Counter::WritesMinute | Counter::Storage | Counter::FailedAcks => MINUTE,
-        Counter::WritesDay => DAY,
+        Counter::Reads
+        | Counter::WritesMinute
+        | Counter::Storage
+        | Counter::FailedAcks
+        | Counter::Panel
+        | Counter::PanelChanges => MINUTE,
+        Counter::WritesDay | Counter::PanelBytes => DAY,
         Counter::Channel(_) => SECOND,
-    }
-}
-
-fn trim(hits: &mut VecDeque<Instant>, now: Instant, span: Duration) {
-    while hits.front().is_some_and(|t| now.duration_since(*t) >= span) {
-        hits.pop_front();
     }
 }
 
@@ -414,6 +513,39 @@ mod tests {
         assert!(l.take(i, own, Use::Acknowledge, t).is_err());
         assert!(l.take(i, own, Use::Answer, t).is_ok(), "no write was used");
         assert!(l.take(i, own, Use::Acknowledge, t + MINUTE).is_ok());
+    }
+
+    #[test]
+    fn a_days_pages_weigh_so_much_and_say_when_theres_room_for_the_next() {
+        let l = BotLimiter::default();
+        let i = InstallationId::new();
+        let t = Instant::now();
+        let hour = 60 * MINUTE;
+        let own = Budget {
+            panel_changes_per_minute: 2,
+            panel_bytes_per_day: 100,
+            ..Budget::default()
+        };
+        assert!(l.take(i, own, Use::PanelChange(60), t).is_ok());
+        assert!(l.take(i, own, Use::PanelChange(30), t + hour).is_ok());
+        let later = t + 2 * hour;
+        // 10 fit now, 70 once the first has gone, and 80 only after the second.
+        let r = l.take(i, own, Use::PanelChange(70), later).unwrap_err();
+        assert_eq!(
+            (r.retry_after_s, r.limit),
+            (22 * 3_600, "bytes of panels a day")
+        );
+        let r = l.take(i, own, Use::PanelChange(80), later).unwrap_err();
+        assert_eq!(r.retry_after_s, 23 * 3_600);
+        assert!(l.take(i, own, Use::PanelChange(10), later).is_ok());
+        assert!(
+            l.take(i, own, Use::PanelChange(0), later).is_ok(),
+            "cleared"
+        );
+        let r = l.take(i, own, Use::PanelChange(0), later).unwrap_err();
+        assert_eq!(r.limit, "panel changes a minute");
+        assert!(l.take(i, own, Use::Panel, later).is_ok(), "counted apart");
+        assert!(l.take(i, own, Use::PanelChange(60), t + DAY).is_ok());
     }
 
     #[test]

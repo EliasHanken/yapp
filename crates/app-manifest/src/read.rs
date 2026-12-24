@@ -5,6 +5,7 @@ use std::collections::{BTreeSet, HashSet};
 
 use toml::{Table, Value};
 
+use crate::developer::skeleton;
 use crate::names::{check_key, check_name, one_line};
 use yapp_domain::command_option::{MAX_CHOICE_CHARS, MAX_CHOICES, MAX_HINT_CHARS, MAX_OPTIONS};
 
@@ -587,9 +588,15 @@ impl Reader {
             let id = self.parsed(t, &path, "id", bounds::KEY_CHARS, named(check_name));
             self.unique(&mut seen, &path, "id", &id);
             let slot = self.parsed(t, &path, "slot", bounds::KEY_CHARS, |s| {
-                WidgetSlot::parse(s).ok_or(Problem::Invalid("must be `channel.details`"))
+                WidgetSlot::parse(s).ok_or(Problem::Invalid(
+                    "must be `channel.details` or `channel.panel`",
+                ))
             });
             let title = self.text(t, &path, "title", bounds::TITLE_CHARS, true);
+            if slot == Some(WidgetSlot::ChannelPanel) && title.as_deref().is_some_and(is_our_tab) {
+                let problem = Problem::Invalid("Chat, Panels and Details are names of YAPP's own");
+                self.fail(&at(&path, "title"), problem);
+            }
             if self.skip_unread(mark) {
                 continue;
             }
@@ -653,6 +660,14 @@ impl Reader {
             writes_per_day: self.limit(t, "writes_per_day", bounds::WRITES_PER_DAY),
         }
     }
+}
+
+/// Whether a panel's `title` reads like a tab that's there without it.
+fn is_our_tab(title: &str) -> bool {
+    let title = skeleton(title);
+    ["Chat", "Panels", "Details"]
+        .iter()
+        .any(|ours| skeleton(ours) == title)
 }
 
 /// A name check that keeps the name.

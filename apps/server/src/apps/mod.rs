@@ -24,6 +24,7 @@ pub mod limits;
 pub mod live;
 pub mod official;
 pub mod outbox;
+pub mod panels;
 pub mod queue;
 pub mod registry;
 pub mod rules;

@@ -68,6 +68,7 @@ mod moderation;
 mod mutes;
 mod official_apps;
 mod onboarding;
+mod panels;
 mod picture_notes;
 mod pins;
 mod polls;

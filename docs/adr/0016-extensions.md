@@ -690,3 +690,26 @@ official bot on that server until its next start: post as them, and read what th
 let them read. That is the server's user, the bots' user and root. A bug in one official
 bot reaches all of them, so they stay few, small and ours. Revisit before 50 installations
 (one gateway connection for a whole app), or if anyone but YAPP is to have such a key.
+
+## Amendment 2026-12-24: panels, and host API 1.1
+
+From the [app panels plan](../plans/2026-12-23-app-panels.md) (approved by the founder, 2026-12-24). A second place
+for what section 8 describes: a page on a tab of its own in a channel.
+
+- **A slot, not a new kind of thing.** `slot = "channel.panel"` in a `[[widgets]]` entry, under the `widgets` scope, whose
+  buttons come back as `widget_button`. The host API goes from 1.0 to 1.1. An app that says `^1` runs on both; one that
+  says `^1.1` offers nothing after a rollback, so we keep telling people to write `^1`. An older server leaves the entry
+  out and keeps the rest of the app.
+- **An id belongs to one slot.** Looking a widget up by its id alone would let a panel's page be set as a widget, so each
+  lookup names the slot too.
+- **A person puts it there.** Unlike a widget in Details, which a bot sets wherever it may post, a panel is only where
+  someone who manages the channel added it. So the bot needs to read the channel, and not to post in it.
+- **What a bot sends is checked more strictly, and answered more kindly**, than section 8 says for widgets: an unknown
+  field is refused by name, words are mended, and all that's wrong is told at once (`invalid_page`). Widgets and cards
+  stay as they were.
+- **Limits of its own**, beside section 6's: 60 pages a minute counted before they're read, 20 changes a minute, one in 2
+  seconds for each panel, 50 MB a day. Counted as writes, a live score would use up what the bot needs for answers.
+- **`panel.added` and `panel.removed`** reach the bot without a subscription, as `app.ping` does, and are checked again
+  before they're sent. They're a hint: `GET /v1/bot/panels` is the truth.
+- **`take_there`** in an answer takes the one who pressed to the message it posted. Only for a press on a panel, which has
+  a place to go from.

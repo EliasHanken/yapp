@@ -15,7 +15,7 @@ use yapp_domain::{ChannelId, DeliveryId, InstallationId, InteractionId, MessageI
 use yapp_protocol::bot::BotMemberDto;
 use yapp_protocol::events::{EVENT_VERSION, Event, EventEnvelope};
 use yapp_protocol::gateway::ServerFrame;
-use yapp_protocol::http::{ErrorBody, ErrorCode, ErrorDetail, UserDto};
+use yapp_protocol::http::{AuditAction, ErrorBody, ErrorCode, ErrorDetail, UserDto};
 use yapp_protocol::interactions::{
     BotAnswerRequest, ButtonStyle, InteractRequest, InteractionAction, InteractionData,
 };
@@ -496,10 +496,14 @@ fn what_was_there_is_as_it_was() {
     assert!(BotAnswerRequest::default().is_bare());
 }
 
-/// 1a gives the feature its name. The server lists it when it has the routes.
 #[test]
-fn nobody_says_they_speak_panels_yet() {
-    use yapp_protocol::version::{FEATURES, PANELS};
-    assert_eq!(PANELS, "panels.v1");
-    assert!(!FEATURES.contains(&PANELS));
+fn golden_audit_actions() {
+    check(
+        "audit_actions_panels",
+        &[
+            AuditAction::PanelAdded,
+            AuditAction::PanelShown,
+            AuditAction::PanelRemoved,
+        ],
+    );
 }

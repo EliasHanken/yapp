@@ -5,6 +5,8 @@
 //! nobody can take it.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
+#[path = "support/apps.rs"]
+mod app_support;
 #[path = "support/mod.rs"]
 mod support;
 
@@ -631,6 +633,8 @@ const EMPTIED: &[(&str, &str)] = &[
     ("friend_requests", "to_id"),
     // A temporary voice room goes on for whoever is in it, as nobody's.
     ("temporary_rooms", "made_by"),
+    // A panel stays for the channel, whoever added it.
+    ("app_panels", "added_by"),
 ];
 
 /// A temporary room that ends while someone who was in it is being deleted ends first,
@@ -761,6 +765,20 @@ async fn an_emptied_account_leaves_nothing_personal_in_any_table(pool: sqlx::PgP
     .execute(&c.pool)
     .await
     .unwrap();
+    // A panel he added, of an app of Alice's.
+    let alice = c.login("alice").await;
+    let panel = "[[widgets]]\nid = \"scores\"\nslot = \"channel.panel\"\ntitle = \"Scores\"\n";
+    let app = (c.bot_app(&alice, "com.example.game", &["widgets"], panel)).await;
+    sqlx::query(
+        "INSERT INTO app_panels (installation_id, panel_id, channel_id, added_by) \
+         VALUES ($1, 'scores', $2, $3)",
+    )
+    .bind(app.installation.id.as_uuid())
+    .bind(c.s.a_general.as_uuid())
+    .bind(c.s.bob.as_uuid())
+    .execute(&c.pool)
+    .await
+    .unwrap();
     // And an export waiting to be downloaded.
     sqlx::query(
         "INSERT INTO account_exports (id, user_id, state, size, ready_at, expires_at) \
@@ -829,6 +847,11 @@ async fn an_emptied_account_leaves_nothing_personal_in_any_table(pool: sqlx::PgP
             "{table}.{column} still holds the deleted account's rows"
         );
     }
+    let panels: i64 = sqlx::query_scalar("SELECT count(*) FROM app_panels")
+        .fetch_one(&c.pool)
+        .await
+        .unwrap();
+    assert_eq!(panels, 1, "a panel stays for the channel");
     let handle: Option<uuid::Uuid> =
         sqlx::query_scalar("SELECT passkey_handle FROM users WHERE id = $1")
             .bind(c.s.bob.as_uuid())
