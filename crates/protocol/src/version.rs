@@ -302,6 +302,12 @@ pub const VOICE_RECLAIM: &str = "voice.reclaim.v1";
 /// can't, and see no more than a ring without a sound.
 pub const VOICE_ASIDE: &str = "voice.aside.v1";
 
+/// Panels ([`crate::panels`]): pages bots keep in channels, their routes and the
+/// `panels.changed` and `panel.changed` frames, which reach only connections that name this.
+/// Not in [`FEATURES`] yet: the server lists it when it has the routes, and the app names it
+/// when it draws them.
+pub const PANELS: &str = "panels.v1";
+
 /// Optional capabilities this build supports. The effective set is the intersection.
 pub const FEATURES: &[&str] = &[
     "resume.v1",

@@ -326,7 +326,8 @@ async fn a_widget_button_reaches_its_bot_and_only_one_that_is_there(pool: PgPool
         got.action,
         InteractionAction::WidgetButton {
             widget_id: "poll".into(),
-            custom_id: "vote:pizza".into()
+            custom_id: "vote:pizza".into(),
+            row: None,
         }
     );
     assert_eq!(got.user.username, "bob");
@@ -486,4 +487,46 @@ async fn widgets_go_with_their_channel(pool: PgPool) {
         .await
         .unwrap();
     assert_eq!(left, 0);
+}
+
+/// The wire has rows, presses on them and `take_there` (`panels.v1`); widgets have none.
+#[sqlx::test(migrations = "./migrations")]
+async fn what_only_panels_have_is_refused(pool: PgPool) {
+    let c = Ctx::with_config(pool, quick()).await;
+    let (alice, bob) = (c.login("alice").await, c.login("bob").await);
+    let poll = c.widget_app(&alice, "com.example.poll", &["widgets"]).await;
+    let rows = json!([{ "type": "rows", "rows": [{ "id": "a", "title": "Ada" }] }]);
+    let r = c.set_widget(&poll.token, c.s.a_general, "poll", rows).await;
+    assert_eq!(r.status(), StatusCode::BAD_REQUEST);
+
+    let button = json!([{ "type": "button", "custom_id": "in", "label": "In" }]);
+    let r = c
+        .set_widget(&poll.token, c.s.a_general, "poll", button)
+        .await;
+    assert_eq!(r.status(), StatusCode::OK);
+    let r = c
+        .post_json(
+            &bob,
+            &format!("/v1/channels/{}/interactions", c.s.a_general),
+            &json!({ "type": "widget_button", "installation_id": poll.installation.id,
+                     "widget_id": "poll", "custom_id": "in", "row": "a" }),
+        )
+        .await;
+    assert_eq!(r.status(), StatusCode::NOT_FOUND);
+
+    let id = c
+        .press(&bob, c.s.a_general, &poll, "poll", "in")
+        .await
+        .json::<InteractResponse>()
+        .await
+        .unwrap()
+        .interaction_id;
+    let r = c
+        .post_json(
+            &poll.token,
+            &format!("/v1/bot/interactions/{id}/answer"),
+            &json!({ "body": "Here", "take_there": true }),
+        )
+        .await;
+    assert_eq!(r.status(), StatusCode::BAD_REQUEST);
 }

@@ -314,6 +314,7 @@ fn golden_error() {
                 message: "not found".into(),
                 limit: None,
                 user_id: None,
+                problems: Vec::new(),
             },
         },
     );
@@ -325,6 +326,7 @@ fn golden_error() {
                 message: "rate limited".into(),
                 limit: Some(RateLimitKind::Calls),
                 user_id: None,
+                problems: Vec::new(),
             },
         },
     );
@@ -582,6 +584,7 @@ fn golden_sessions_and_password_change() {
                 message: "current password is wrong".into(),
                 limit: None,
                 user_id: None,
+                problems: Vec::new(),
             },
         },
     );
@@ -704,6 +707,7 @@ fn golden_invites_and_registration() {
                     message: message.into(),
                     limit: None,
                     user_id: None,
+                    problems: Vec::new(),
                 },
             },
         );
@@ -914,6 +918,7 @@ fn workspace_management_types() {
                 message: "a channel with that name exists".into(),
                 limit: None,
                 user_id: None,
+                problems: Vec::new(),
             },
         },
     );
@@ -1715,6 +1720,7 @@ fn camera_types() {
                 message: "12 cameras are on in this call: that's as many as a call may have".into(),
                 limit: None,
                 user_id: None,
+                problems: Vec::new(),
             },
         },
     );
@@ -1861,6 +1867,7 @@ fn voice_host_types() {
                 message: "a moderator muted you here until 2026-12-22 15:40".into(),
                 limit: None,
                 user_id: None,
+                problems: Vec::new(),
             },
         },
     );
@@ -2625,6 +2632,7 @@ fn poll_types() {
                 message: "this poll has ended".into(),
                 limit: None,
                 user_id: None,
+                problems: Vec::new(),
             },
         },
     );
@@ -2847,6 +2855,7 @@ fn report_types() {
                 message: "this report was closed already".into(),
                 limit: None,
                 user_id: None,
+                problems: Vec::new(),
             },
         },
     );
@@ -3318,6 +3327,7 @@ fn golden_welcome() {
                     .into(),
                 limit: None,
                 user_id: None,
+                problems: Vec::new(),
             },
         },
     );
@@ -3551,6 +3561,7 @@ fn dm_safety_types_are_frozen() {
                 message: "Bob only takes messages from people they already talk to".into(),
                 limit: None,
                 user_id: None,
+                problems: Vec::new(),
             },
         },
     );
@@ -3873,6 +3884,7 @@ fn friends_types_are_frozen() {
                     message: message.into(),
                     limit: None,
                     user_id: None,
+                    problems: Vec::new(),
                 },
             },
         );
@@ -4203,6 +4215,7 @@ fn golden_passkeys() {
                 message: "that passkey didn't work: start again".into(),
                 limit: None,
                 user_id: None,
+                problems: Vec::new(),
             },
         },
     );
@@ -5065,6 +5078,7 @@ fn aside_types() {
                 message: "Mira can't be reached aside".into(),
                 limit: None,
                 user_id: Some(mira),
+                problems: Vec::new(),
             },
         },
     );

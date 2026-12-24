@@ -1,0 +1,13 @@
+{
+  "d": {
+    "channel_id": "01900000-0000-7000-8000-00000000000a",
+    "went": [
+      {
+        "installation_id": "01900000-0000-7000-8000-000000000014",
+        "panel_id": "thursday",
+        "why": "bot_left"
+      }
+    ]
+  },
+  "t": "panels.changed"
+}

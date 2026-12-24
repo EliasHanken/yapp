@@ -20,6 +20,7 @@ yapp-domain = { path = "../../crates/domain" }
 yapp-protocol = { path = "../../crates/protocol" }
 yapp-crash = { path = "../../crates/crash" }
 yapp-app-manifest = { path = "../../crates/app-manifest" }
+yapp-app-content = { path = "../../crates/app-content" }
 yapp-official-bots = { path = "../../crates/official-bots" }
 # Reads the recording in a voice message; no codec.
 yapp-ogg-opus = { path = "../../crates/ogg-opus" }
