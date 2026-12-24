@@ -29,14 +29,7 @@ impl KeptFiles {
             return Ok(path);
         }
         let bytes = fetch.await?;
-        let ended = self.ended.clone();
-        // One job under one lock: a caller that gives up doesn't stop a write, so `end`
-        // has to be able to wait for it, and so has the next to write there.
-        let writing = tokio::task::spawn_blocking(move || {
-            let ended = ended.lock().unwrap_or_else(PoisonError::into_inner);
-            if *ended {
-                return Err(ClientError::Closed);
-            }
+        self.unless_ended(move || {
             if path.try_exists()? {
                 return Ok(path);
             }
@@ -45,6 +38,24 @@ impl KeptFiles {
             }
             downloaded::write(&path, &bytes[..])?;
             Ok(path)
+        })
+        .await
+    }
+
+    /// Run `write`, or answer [`ClientError::Closed`] after [`end`](Self::end).
+    pub(crate) async fn unless_ended<T: Send + 'static>(
+        &self,
+        write: impl FnOnce() -> Result<T> + Send + 'static,
+    ) -> Result<T> {
+        let ended = self.ended.clone();
+        // One job under one lock: a caller that gives up doesn't stop a write, so `end`
+        // has to be able to wait for it, and so has the next to write there.
+        let writing = tokio::task::spawn_blocking(move || {
+            let ended = ended.lock().unwrap_or_else(PoisonError::into_inner);
+            if *ended {
+                return Err(ClientError::Closed);
+            }
+            write()
         });
         writing.await.map_err(|_| ClientError::Closed)?
     }

@@ -17,7 +17,13 @@ pub fn instance_dir(data_dir: &Path, origin: &Url) -> PathBuf {
 
 /// Cache database for one (instance origin, user) pair (ADR-0005, threat model T9).
 pub fn cache_path(data_dir: &Path, origin: &Url, user: UserId) -> PathBuf {
-    instance_dir(data_dir, origin).join(format!("{user}.sqlite3"))
+    cache_path_in(&instance_dir(data_dir, origin), user)
+}
+
+/// The same, in the instance's directory `dir`. All that an account keeps there has a name
+/// that starts with its id: that's how it's found and deleted ([`crate::kept_here`]).
+pub(crate) fn cache_path_in(dir: &Path, user: UserId) -> PathBuf {
+    dir.join(format!("{user}.sqlite3"))
 }
 
 /// Where an account's downloaded and sent files are kept, beside its cache.

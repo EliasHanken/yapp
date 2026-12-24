@@ -209,6 +209,25 @@ async fn a_pending_row_shows_you_as_you_are_now() {
     );
 }
 
+/// A list asked for before someone changed has them as they were: it takes nothing back.
+#[tokio::test]
+async fn an_older_list_doesnt_undo_a_change() {
+    let f = fixture().await;
+    let named = |name: &str| UserDto {
+        display_name: name.into(),
+        ..f.me.clone()
+    };
+    let name = || f.cache.user(f.me.id).unwrap().unwrap().display_name;
+    let before = std::time::Instant::now();
+    f.cache.store_user(named("New")).await.unwrap();
+    let learned = f.cache.learn_users(vec![named("Old")], before).await;
+    assert_eq!((learned.unwrap(), name()), (Vec::new(), "New".into()));
+
+    let after = std::time::Instant::now();
+    let learned = f.cache.learn_users(vec![named("Newer")], after).await;
+    assert_eq!((learned.unwrap(), name()), (vec![f.me.id], "Newer".into()));
+}
+
 /// Until the cache knows you, the copy you signed in with stands in.
 #[tokio::test]
 async fn a_first_send_stores_you() {
@@ -1774,8 +1793,8 @@ async fn a_poll_keeps_your_picks_and_its_newest_counts() {
     assert!(v.is_empty() || v.rows(0..1).unwrap()[0].poll.is_none());
 }
 
-/// What logout deletes before it removes the files: if they can't be removed, or an
-/// offline handle leaves them, nothing of the account's friends is left in them.
+/// What logout deletes if it can't remove the files: nothing of the account's friends is
+/// left in them.
 #[tokio::test]
 async fn deleting_everything_forgets_friends_too() {
     let f = fixture().await;
@@ -1789,7 +1808,7 @@ async fn deleting_everything_forgets_friends_too() {
     };
     f.cache.store_friends(Some(&lists)).await.unwrap();
     assert_eq!(f.cache.friends().unwrap(), Some(lists));
-    f.cache.delete_all().await.unwrap();
+    Cache::empty(&f._dir.path().join("c.sqlite3")).unwrap();
     assert_eq!(f.cache.friends().unwrap(), None);
 }
 

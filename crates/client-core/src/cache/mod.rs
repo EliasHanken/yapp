@@ -12,6 +12,7 @@ mod friends;
 mod images;
 mod inbox;
 mod link_cards;
+mod people;
 mod played;
 mod polls;
 mod prefs;
@@ -57,7 +58,7 @@ pub use view::{DeliveryState, MessageView, Quote, Quoted, ThreadSummary, Timelin
 const SCHEMA_VERSION: i64 = 38;
 
 /// Every table that holds this account's data on this device, children first:
-/// [`Cache::delete_all`] empties them all, so a logout whose file removal fails leaves
+/// [`Cache::empty`] empties them all, so a logout whose file removal fails leaves
 /// nothing behind. `messages_fts` follows `messages` through its trigger. A test checks
 /// this list against the schema, so a new table can't be missed.
 const DEVICE_TABLES: &[&str] = &[
@@ -104,6 +105,7 @@ pub(crate) struct Inner {
     reads: read::ReadPool,
     /// What wasn't sent in channels that went.
     left: unsent::Left,
+    people_changed: people::ChangedAt,
 }
 
 /// Handle to one account's cache. Cheap to clone.
@@ -1024,6 +1026,7 @@ impl Cache {
                 writer: writer::Writer::spawn(conn)?,
                 reads: read::ReadPool::new(path.to_path_buf()),
                 left: unsent::Left::default(),
+                people_changed: people::ChangedAt::default(),
             }),
         })
     }
@@ -1248,15 +1251,6 @@ impl Cache {
             .await
     }
 
-    /// Store a user's current name and picture (they changed, or we learned them).
-    pub async fn store_user(&self, user: UserDto) -> Result<()> {
-        self.inner
-            .writer
-            .run(move |conn| upsert_user(conn, &user))
-            .await
-    }
-
-    /// A cached user, if known.
     /// The cached person with this username (any case), if any.
     pub fn user_id_by_username(&self, username: &str) -> Result<Option<UserId>> {
         self.inner.reads.with(|conn| {
@@ -1268,26 +1262,6 @@ impl Cache {
                 )
                 .optional()?;
             Ok(id.map(UserId::from_uuid))
-        })
-    }
-
-    pub fn user(&self, id: yapp_domain::UserId) -> Result<Option<UserDto>> {
-        self.inner.reads.with(|conn| {
-            Ok(conn
-                .query_row(
-                    "SELECT username, display_name, avatar_id, bot FROM users WHERE id = ?1",
-                    [blob(id.as_uuid())],
-                    |r| {
-                        Ok(UserDto {
-                            id,
-                            username: r.get(0)?,
-                            display_name: r.get(1)?,
-                            avatar: opt_uuid_at(r, 2)?.map(ProfileImageId::from_uuid),
-                            bot: r.get(3)?,
-                        })
-                    },
-                )
-                .optional()?)
         })
     }
 
@@ -1670,20 +1644,15 @@ impl Cache {
         self.inner.writer.close().await;
     }
 
-    /// Delete every row of every table in [`DEVICE_TABLES`], in one transaction
-    /// (before deleting the file on logout).
-    pub async fn delete_all(&self) -> Result<()> {
-        self.inner
-            .writer
-            .run(|conn| {
-                let tx = conn.transaction()?;
-                for table in DEVICE_TABLES {
-                    tx.execute(&format!("DELETE FROM {table}"), [])?;
-                }
-                tx.commit()?;
-                Ok(())
-            })
-            .await
+    /// Delete every row of every table in [`DEVICE_TABLES`] of the closed cache at `path`,
+    /// in one transaction: for when its file can't be deleted.
+    pub fn empty(path: &Path) -> Result<()> {
+        let mut conn = Connection::open(path)?;
+        let tx = conn.transaction()?;
+        for table in DEVICE_TABLES {
+            tx.execute(&format!("DELETE FROM {table}"), [])?;
+        }
+        Ok(tx.commit()?)
     }
 
     // ---- reads --------------------------------------------------------------------
@@ -2827,14 +2796,14 @@ mod forget_tests {
             )
             .unwrap();
         }
-        cache.delete_all().await.unwrap();
+        cache.close().await;
+        Cache::empty(&path).unwrap();
         let conn = rusqlite::Connection::open(&path).unwrap();
         for table in DEVICE_TABLES {
             let n: i64 = conn
                 .query_row(&format!("SELECT count(*) FROM {table}"), [], |r| r.get(0))
                 .unwrap();
-            assert_eq!(n, 0, "{table} kept rows after delete_all");
+            assert_eq!(n, 0, "{table} kept rows");
         }
-        cache.close().await;
     }
 }

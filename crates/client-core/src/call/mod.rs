@@ -43,6 +43,7 @@ pub(crate) mod person_volume;
 #[cfg(feature = "testing")]
 mod pretend;
 mod quiet;
+pub(crate) mod ready;
 mod report;
 pub(crate) mod share;
 mod share_volume;
@@ -73,7 +74,7 @@ pub use camera_preview::{
 };
 pub use camera_settings::{Camera, CameraQuality, CameraSettings, CameraSetup, ChosenCamera};
 pub(crate) use delay::received_pings;
-pub use delay::{CallPath, PersonDelay, VoiceDelays, delay_of};
+pub use delay::{CallPath, DelayPart, PersonDelay, VoiceDelays, delay_of};
 pub use devices::{
     AudioDevice, AudioDeviceId, AudioDeviceLists, AudioDevices, ChosenDevice, DeviceChoice,
     DeviceConnection, DeviceKind, DeviceSelection, DulledHeadset, find_device,
@@ -174,6 +175,22 @@ pub trait CallEngine: Send + Sync + fmt::Debug {
         Box::pin(async { Ok(Vec::new()) })
     }
 
+    /// Do ahead what the first call in a run would otherwise wait for. Client-core asks once,
+    /// a while after you came online. Must not touch a device (not even list them), ask for a
+    /// permission, or send anything to anyone. Nothing by default.
+    fn get_ready(&self) -> BoxFuture<'static, ()> {
+        Box::pin(async {})
+    }
+
+    /// You've just asked for a seat, and the call will likely be on the media server at
+    /// `url`: the engine may open the connection the call will want, as long as it sends
+    /// nothing over it. Only a hint, from the last pass: the call may go elsewhere, or not
+    /// come at all, and must come up all the same if the connection doesn't. `None`: no call
+    /// comes, so let go of it. Must return at once. Nothing by default.
+    fn expect_call(&self, url: Option<&str>) {
+        let _ = url;
+    }
+
     /// Join the room `pass` lets you into, publish the microphone, and play what others
     /// send. `controls`, `people` and `devices` hold from the first moment: a muted join
     /// never sends a sound, someone muted for you is never heard, and a picked microphone
@@ -270,6 +287,13 @@ pub trait Call: Send {
     /// picture goes on either way.
     fn share_sound(&self, on: bool) {
         let _ = on;
+    }
+
+    /// Whether our server says you may not speak in the call. The microphone is off then
+    /// anyway ([`CallControls::send`]); this keeps the sound of your shares out of the call
+    /// too, whatever the media server would let you send, and until it's said otherwise.
+    fn hold_back(&self, held: bool) {
+        let _ = held;
     }
 
     /// Receive the screen share of `identity` (the media server's name for them), now
@@ -573,6 +597,8 @@ pub(crate) struct Calls {
     pub(crate) terminals: terminals::Terminals,
     /// Whether the app keeps the call quiet on this device for now.
     pub(crate) quiet: quiet::Quiet,
+    /// Where the next call will likely be.
+    last_server: ready::LastServer,
 }
 
 /// What the app asks of the driver.
@@ -650,6 +676,10 @@ struct CallsInner {
 }
 
 impl Calls {
+    pub(crate) fn state(&self) -> CallState {
+        self.lock().state
+    }
+
     /// Returns whether it changed.
     pub(crate) fn set_state(&self, state: CallState) -> bool {
         std::mem::replace(&mut self.lock().state, state) != state

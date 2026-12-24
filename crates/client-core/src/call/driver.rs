@@ -79,6 +79,8 @@ struct Live {
     call: Box<dyn Call>,
     events: mpsc::UnboundedReceiver<CallEvent>,
     controls: CallControls,
+    /// Whether it was told that you may not speak in it.
+    held_back: bool,
     /// How loud it was told to play whom; the usual for everyone else.
     volumes: PersonVolumes,
     /// The devices it was last asked to use, whether or not that worked: one that
@@ -265,6 +267,13 @@ impl Driver {
                     if controls != live.controls {
                         live.call.apply(controls);
                         live.controls = controls;
+                    }
+                    // Offline and until the server has said who sits where, it holds on.
+                    let held =
+                        sh.voice.held_back().is_some() || live.held_back && !sh.voice.seats_known();
+                    if held != live.held_back {
+                        live.call.hold_back(held);
+                        live.held_back = held;
                     }
                     follow_volumes(sh, live);
                     let look_rev = effects::revision(sh);
@@ -905,6 +914,7 @@ async fn connect(sh: &Shared, engine: &dyn CallEngine, room: ChannelId) -> Resul
     if sh.voice.joining() == Some(room) {
         return Err(NoCall::Joining);
     }
+    let started = Instant::now();
     // Known before anyone is heard: someone you've blocked is muted from the start.
     let (pass, ()) = tokio::join!(voice::media_grant(sh), blocks_read(sh));
     let pass = match pass {
@@ -924,8 +934,10 @@ async fn connect(sh: &Shared, engine: &dyn CallEngine, room: ChannelId) -> Resul
         tracing::warn!(engine = ?pass.engine, "the server's media service isn't one this app speaks");
         return Err(NoCall::Unavailable);
     }
+    let admitted = started.elapsed();
     // A fresh list, so that a pick unplugged since isn't asked for.
     devices::refresh(sh, engine).await;
+    let listed = started.elapsed();
     let devices = devices::selection(sh);
     let (controls, volumes) = (controls(sh), person_volume::all(sh));
     let (events, receiver) = CallEvents::channel();
@@ -941,6 +953,13 @@ async fn connect(sh: &Shared, engine: &dyn CallEngine, room: ChannelId) -> Resul
             input,
             output,
         })) => {
+            // Where a join's time went on this device; the engine logs its own part.
+            tracing::info!(
+                pass_ms = admitted.as_millis(),
+                list_ms = (listed - admitted).as_millis(),
+                engine_ms = (started.elapsed() - listed).as_millis(),
+                "in the call"
+            );
             switch_failed(sh, DeviceKind::Input, input.err().map(|e| e.to_string()));
             switch_failed(sh, DeviceKind::Output, output.err().map(|e| e.to_string()));
             Ok(Live {
@@ -948,6 +967,7 @@ async fn connect(sh: &Shared, engine: &dyn CallEngine, room: ChannelId) -> Resul
                 call,
                 events: receiver,
                 controls,
+                held_back: false,
                 volumes,
                 asked: devices,
                 switching: None,

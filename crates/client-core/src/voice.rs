@@ -10,15 +10,18 @@ use yapp_domain::{ChannelId, ChannelUse, UserId};
 use yapp_protocol::http::{JoinVoiceRequest, MediaGrantDto, UpdateVoiceRequest, VoiceStateDto};
 use yapp_protocol::share::{ShareKind, StartShareRequest};
 
+use crate::call::ready;
 use crate::client::{ClientEvent, ClientHandle, ConnectionState};
 use crate::engine::Shared;
 use crate::error::ClientError;
 use crate::voice_host::HeldBack;
 
 mod arrival;
+mod fresh_start;
 
 pub(crate) use arrival::cut_short;
 pub use arrival::{MOVED_PAUSE, MovedYou};
+pub(crate) use fresh_start::seat_said;
 
 /// The pass from joining is fetched afresh instead when it has less than this left
 /// (passes last a minute).
@@ -247,7 +250,9 @@ impl ClientHandle {
         // Joining again is also how you ask a call that couldn't open the microphone to
         // try again.
         self.shared.calls.want_retry();
+        ready::seat_asked(&self.shared, channel);
         let joined = self.shared.api.join_voice(channel, &req).await?;
+        ready::seat_given(&self.shared, joined.media.as_ref());
         let states = joined.states;
         learn_unknown(&self.shared, states.iter().map(|s| s.user_id));
         self.shared.voice.joined_room(
@@ -279,21 +284,7 @@ impl ClientHandle {
     /// seat it goes on reporting here doesn't bring the call back; others may see you
     /// in the room until a leave gets through, so the app should offer to try again.
     pub async fn leave_voice(&self) -> Result<(), ClientError> {
-        let me = self.shared.user.id;
-        // Not even in this same call, should you be back in it soon.
-        self.shared.calls.take_back_camera();
-        self.shared.voice.leave_here(me);
-        self.voice_changed();
-        let _turn = self.shared.voice.turn().lock().await;
-        if let Err(e) = self.shared.api.leave_voice().await {
-            self.shared.voice.leave_failed();
-            self.voice_changed();
-            return Err(e.into());
-        }
-        // A frame sent before the server took the leave may have shown us again.
-        self.shared.voice.left(me);
-        self.voice_changed();
-        Ok(())
+        leave(&self.shared).await
     }
 
     /// Unmuting is refused, with the reason, while [`Self::microphone_held_back`].
@@ -341,7 +332,7 @@ impl ClientHandle {
     /// is on its way, the join tells it once there. Errors are from telling the server.
     async fn change_choice(
         &self,
-        change: impl FnOnce(VoiceChoice) -> VoiceChoice,
+        change: impl Fn(VoiceChoice) -> VoiceChoice,
     ) -> Result<(), ClientError> {
         let tell_now = self.shared.voice.choose(self.shared.user.id, change);
         self.voice_changed();
@@ -375,6 +366,26 @@ impl ClientHandle {
     fn voice_changed(&self) {
         voice_changed(&self.shared);
     }
+}
+
+/// See [`ClientHandle::leave_voice`].
+pub(crate) async fn leave(sh: &Shared) -> Result<(), ClientError> {
+    let me = sh.user.id;
+    // Not even in this same call, should you be back in it soon.
+    sh.calls.take_back_camera();
+    ready::leaving(sh);
+    sh.voice.leave_here(me);
+    voice_changed(sh);
+    let _turn = sh.voice.turn().lock().await;
+    if let Err(e) = sh.api.leave_voice().await {
+        sh.voice.leave_failed();
+        voice_changed(sh);
+        return Err(e.into());
+    }
+    // A frame sent before the server took the leave may have shown us again.
+    sh.voice.left(me);
+    voice_changed(sh);
+    Ok(())
 }
 
 pub(crate) fn voice_changed(sh: &Shared) {
@@ -486,6 +497,7 @@ impl Drop for Joining<'_> {
     fn drop(&mut self) {
         // Answered: `joined_room` has already cleared it, and announced the seat.
         if self.sh.voice.join_ended(self.channel, &self.ticket) {
+            ready::no_call(self.sh);
             // Still in a room someone moved you to: you were on your way out of it.
             cut_short(self.sh);
             tell_kept(self.sh);
@@ -550,14 +562,9 @@ pub(crate) fn learn_unknown(sh: &Arc<Shared>, users: impl IntoIterator<Item = Us
     let sh = sh.clone();
     tokio::spawn(async move {
         loop {
+            let asked = std::time::Instant::now();
             match sh.api.people().await {
-                Ok(people) => {
-                    for person in people {
-                        if let Err(e) = sh.cache.store_user(person).await {
-                            tracing::warn!(error = %e, "storing a person failed");
-                        }
-                    }
-                }
+                Ok(people) => sh.learn_people(&people, asked).await,
                 Err(e) => tracing::warn!(error = %e, "looking up people in voice failed"),
             }
             let again = sh.voice.lookup_done();
@@ -578,8 +585,6 @@ pub(crate) struct JoinTicket {
     connection: u64,
     /// The choice it carries.
     telling: Telling,
-    /// `Mine::wanted` when it began.
-    wanted: VoiceChoice,
     /// `Mine::join_words` when it began.
     join_words: u64,
 }
@@ -609,6 +614,8 @@ struct State {
     pass: Option<MediaGrantDto>,
     /// A join from this device is waiting for the server's answer.
     joining: Option<ChannelId>,
+    /// That join is to be muted whatever your choice was, and you haven't unmuted since.
+    joining_muted: bool,
     /// `connections` when that join began.
     joining_on: u64,
     /// Counts changes to `here`. A join's answer may arrive after the gateway already
@@ -627,6 +634,10 @@ struct State {
     pass_spent: bool,
     /// The voice channel whose seat this device holds.
     here: Option<ChannelId>,
+    /// The gateway has said where that is since this client started.
+    seat_told: bool,
+    /// See [`Voices::beside_another`].
+    beside_another: bool,
     /// Counts the gateway's `ready`s, naming the connection now up (or last up).
     connections: u64,
     /// The gateway is up, from its `ready` until it drops. Offline a change is kept,
@@ -934,6 +945,18 @@ impl Voices {
         self.lock().here
     }
 
+    /// The room this device's seat is in, and whether anyone but you (`me`) has a seat
+    /// there: `None` for that while seats aren't known, or you're on your way elsewhere.
+    pub(crate) fn company(&self, me: UserId) -> (Option<ChannelId>, Option<bool>) {
+        let state = self.lock();
+        let Some(room) = state.here else {
+            return (None, None);
+        };
+        let known = state.seats_known && state.joining.is_none();
+        let anyone = || (state.seats.values()).any(|s| s.channel_id == room && s.user_id != me);
+        (Some(room), known.then(anyone))
+    }
+
     /// Where this device's seat is while the server's word on seats is missing.
     fn here_unseen(&self) -> Option<ChannelId> {
         let state = self.lock();
@@ -1035,6 +1058,7 @@ impl Voices {
             state.mine.floor = VoiceChoice::default();
         }
         state.joining = Some(channel);
+        state.joining_muted = muted;
         state.asked = Some(channel);
         state.joining_on = state.connections;
         state.mine.give_up_louder();
@@ -1053,7 +1077,6 @@ impl Voices {
             here_changes: state.here_changes,
             connection: state.connections,
             telling,
-            wanted,
             join_words: state.mine.join_words,
         }
     }
@@ -1234,13 +1257,17 @@ impl Voices {
         // The server took the join's choice. Its answer is its word on your seat too,
         // unless the gateway has said something since the join began.
         let seat = state.seats.get(&me).copied();
+        // Joined muted, that's your choice from here on. Deafened, no word of the server's
+        // shows it.
+        let muted = std::mem::take(&mut state.joining_muted) && state.here.is_some();
         let mine = &mut state.mine;
+        mine.wanted.self_mute |= muted;
         mine.wait_for_echo(&ticket.telling, Instant::now());
         // Stale (left meanwhile, or moved on): it says nothing of your seat now.
         if fresh {
             mine.floor = ticket.telling.sent;
             // Something louder pressed since, and lost with the connection, still is.
-            mine.failed = !mine.unsent && louder(mine.wanted, ticket.wanted);
+            mine.failed = !mine.unsent && louder(mine.wanted, ticket.telling.sent);
             if !mine_newer {
                 mine.server = seat;
             }
@@ -1250,15 +1277,18 @@ impl Voices {
     /// You chose `change` of your latest choice. Returns whether to tell the server now:
     /// not out of voice (the next join carries it), nor while a join is on its way
     /// (that join tells it once there), nor while disconnected ([`Mine::keep_if_quieter`]).
-    pub(crate) fn choose(
-        &self,
-        me: UserId,
-        change: impl FnOnce(VoiceChoice) -> VoiceChoice,
-    ) -> bool {
+    pub(crate) fn choose(&self, me: UserId, change: impl Fn(VoiceChoice) -> VoiceChoice) -> bool {
         let mut state = self.lock();
         state.mine.me = Some(me);
         state.mine.give_up_louder();
-        state.mine.wanted = change(state.mine.wanted);
+        let wanted = state.mine.wanted;
+        state.mine.wanted = change(wanted);
+        // Deafening leaves a join on its way as muted as it was asked to be.
+        let there = change(VoiceChoice {
+            self_mute: true,
+            ..wanted
+        });
+        state.joining_muted &= there.self_mute;
         state.mute_if_held_back();
         let joining = state.joining.is_some();
         let seated = state.seated();
@@ -2224,6 +2254,124 @@ mod tests {
         assert_eq!(voices.choice(), MUTED, "muted in the new call");
         voices.joined(me, seat(me, new, true, false));
         assert_eq!(voices.choice(), MUTED, "and its echo makes it your choice");
+    }
+
+    /// The answer is enough to make muted your choice: moving on before the gateway has
+    /// said the seat is yours takes the mute along.
+    #[test]
+    fn joined_muted_and_moving_on_at_once_stays_muted() {
+        let (voices, me, _old) = seated();
+        let (first, next) = (ChannelId::new(), ChannelId::new());
+        let ticket = voices.begin_join_as(first, true);
+        voices.joined_room(me, first, vec![seat(me, first, true, false)], None, ticket);
+        let ticket = voices.begin_join(next);
+        let there = seat(me, next, ticket.telling.sent.self_mute, false);
+        voices.joined(me, seat(me, first, true, false));
+        voices.joined_room(me, next, vec![there], None, ticket);
+        voices.joined(me, there);
+        assert_eq!(voices.choice(), MUTED);
+        assert!(there.self_mute, "and everyone sees it");
+    }
+
+    /// Unmute pressed while a join muted is on its way is for the new seat: the answer
+    /// doesn't take it back.
+    #[test]
+    fn an_unmute_pressed_while_joining_muted_counts() {
+        let (voices, me, _old) = seated();
+        let new = ChannelId::new();
+        let ticket = voices.begin_join_as(new, true);
+        assert!(!voices.choose(me, |_| OPEN), "the join tells it once there");
+        voices.joined_room(me, new, vec![seat(me, new, true, false)], None, ticket);
+        assert_eq!(voices.next_tell().map(|t| t.sent), Some(OPEN));
+    }
+
+    /// Join muted, with the server's words on the new seat before its answer or after it,
+    /// and `presses` meanwhile: deafen (or hear again) before the first of the two,
+    /// between them or after both. In the end you hear again; whether you were muted
+    /// throughout, here and for the server.
+    fn stays_muted_joining(deafened: bool, words_first: bool, presses: &[(usize, bool)]) -> bool {
+        let (me, room) = (UserId::new(), ChannelId::new());
+        let voices = Voices::default();
+        let deafen = |self_deaf| voices.choose(me, |c| VoiceChoice { self_deaf, ..c });
+        voices.connected();
+        voices.replace(me, Vec::new());
+        voices.set_here(None);
+        deafen(deafened);
+        let ticket = voices.begin_join_as(room, true);
+        let first = seat(me, room, true, deafened);
+        let (mut shown, mut echoes, mut muted) = (first, Vec::new(), true);
+        let mut answered = false;
+        for step in 0..4 {
+            match step {
+                0 => {}
+                3 => {
+                    echoes.drain(..).for_each(|echo| voices.joined(me, echo));
+                    deafen(false);
+                }
+                _ if words_first == (step == 1) => {
+                    voices.joined(me, first);
+                    voices.set_here(Some(room));
+                }
+                _ => {
+                    voices.joined_room(me, room, vec![first], None, ticket);
+                    answered = true;
+                }
+            }
+            for (_, deaf) in presses.iter().filter(|(at, _)| *at == step) {
+                deafen(*deaf);
+            }
+            while answered && let Some(telling) = voices.next_tell() {
+                voices.answered(&telling);
+                let sent = telling.sent;
+                let now = seat(me, room, sent.self_mute || sent.self_deaf, sent.self_deaf);
+                if now != shown {
+                    echoes.push(now);
+                    shown = now;
+                }
+            }
+            muted &= shown.self_mute;
+            muted &= voices.here().is_none() || voices.choice() != OPEN;
+        }
+        echoes.drain(..).for_each(|echo| voices.joined(me, echo));
+        muted && voices.choice() == MUTED && shown.self_mute
+    }
+
+    /// Whether you were deafened before a join muted, deafen while it's on its way or
+    /// after, and wherever you hear again: you're still muted.
+    #[test]
+    fn joined_muted_you_hear_again_muted_whenever_you_deafened() {
+        let mut opened = Vec::new();
+        for words_first in [false, true] {
+            let mut check = |deafened, presses: &[(usize, bool)]| {
+                if !stays_muted_joining(deafened, words_first, presses) {
+                    opened.push((deafened, words_first, presses.to_vec()));
+                }
+            };
+            check(true, &[]);
+            for deafen in 0..3 {
+                check(true, &[(deafen, false)]);
+                check(false, &[(deafen, true)]);
+                for hear in deafen..3 {
+                    check(false, &[(deafen, true), (hear, false)]);
+                }
+            }
+        }
+        assert!(opened.is_empty(), "{}: {opened:#?}", opened.len());
+    }
+
+    /// Unmute pressed while a join muted is on its way, and lost with the connection, is
+    /// over, which is said; the next join doesn't carry it either.
+    #[test]
+    fn an_unmute_lost_while_joining_muted_is_over() {
+        let (voices, me, _old) = seated();
+        let (first, next) = (ChannelId::new(), ChannelId::new());
+        let ticket = voices.begin_join_as(first, true);
+        voices.choose(me, |_| OPEN);
+        voices.forget();
+        voices.joined_room(me, first, vec![seat(me, first, true, false)], None, ticket);
+        assert_eq!(voices.choice(), MUTED);
+        assert_eq!(voices.louder_not_told(), Some(OPEN));
+        assert_eq!(voices.begin_join(next).telling.sent, MUTED);
     }
 
     /// A join muted that fails leaves you as you were: unmuted where you are, and the

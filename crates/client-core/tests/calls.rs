@@ -9,9 +9,13 @@
 //! The media server is outside our control, so both ends of it are fakes behind their
 //! ports: [`FakeMediaServer`] on the server (it mints passes), [`FakeEngine`] in the app
 //! (it records what client-core asks of the call). crates/media-livekit's tests run the
-//! same flow against a real LiveKit. Being moved and hosting others is `calls/hosted.rs`.
+//! same flow against a real LiveKit. Being moved and hosting others is `calls/hosted.rs`,
+//! and leaving by yourself once you're alone `calls/alone.rs`.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
+mod alone;
+mod expecting;
+mod fresh_start;
 mod hosted;
 mod person_volume;
 mod sounds;
@@ -51,7 +55,7 @@ const MEDIA_URL: &str = "wss://media.example.test";
 struct FakeMediaServer {
     minted: AtomicU32,
     /// Where the passes point; [`MEDIA_URL`] unless set.
-    url: Option<&'static str>,
+    url: Mutex<Option<&'static str>>,
 }
 
 impl MediaBackend for FakeMediaServer {
@@ -62,7 +66,7 @@ impl MediaBackend for FakeMediaServer {
     fn admit(&self, _: &Pass) -> Credential {
         let n = self.minted.fetch_add(1, Ordering::SeqCst) + 1;
         Credential {
-            url: self.url.unwrap_or(MEDIA_URL).into(),
+            url: self.url.lock().unwrap().unwrap_or(MEDIA_URL).into(),
             token: format!("pass-{n}"),
         }
     }
@@ -149,6 +153,8 @@ struct FakeEngine {
     slow_sounds: Arc<AtomicBool>,
     /// What calls measure; see [`Stats`].
     stats: Arc<Stats>,
+    /// Where it was told a call would be, and `None` for no call after all.
+    expected: Mutex<Vec<Option<String>>>,
 }
 
 /// What the fake's calls measure, and how often they were asked.
@@ -196,6 +202,11 @@ impl CallEngine for FakeEngine {
             }
             Ok(plugged)
         })
+    }
+
+    fn expect_call(&self, url: Option<&str>) {
+        let mut expected = self.expected.lock().unwrap();
+        expected.push(url.map(str::to_owned));
     }
 
     fn connect(
@@ -784,6 +795,45 @@ async fn a_dropped_call_comes_back_with_a_fresh_pass(pool: PgPool) {
     assert_eq!(media.minted.load(Ordering::SeqCst), 2);
     assert_eq!(controls, MUTED, "still muted");
     assert!(engine.call(0).unwrap().2, "the old call was let go");
+}
+
+/// Nothing that was closed is open in the call that comes back, not for a moment.
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn a_call_that_comes_back_opens_nothing(pool: PgPool) {
+    let (env, _) = env_with_media(pool).await;
+    let engine = Arc::new(FakeEngine::default());
+    let alice = device(&env, "alice", "alice", &engine).await;
+    let lounge = voice_channel(&env, &alice).await;
+    alice.join_voice(lounge).await.unwrap();
+    assert!(state_becomes(&alice, CallState::Connected).await);
+    let comes_back = async |n: usize, as_before: CallControls| {
+        let was = || async { engine.call(n - 1).is_some_and(|(_, c, _)| c == as_before) };
+        assert!(eventually(T, was).await);
+        engine.report(n - 1, CallEvent::Ended(CallEnd::Lost));
+        let again =
+            || async { engine.placed() == n + 1 && alice.call_state() == CallState::Connected };
+        assert!(eventually(T, again).await, "connected again");
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        let all = engine.calls.lock().unwrap()[n].controls.clone();
+        assert!(all.iter().all(|c| *c == as_before), "{all:?}");
+    };
+
+    alice.set_self_deaf(true).await.unwrap();
+    let deaf = CallControls {
+        deafened: true,
+        ..MUTED
+    };
+    comes_back(1, deaf).await;
+    alice.unmute_and_undeafen().await.unwrap();
+
+    // Push-to-talk, let go of; and pressed no more by the time it's back.
+    alice.set_voice_input(VoiceInput::PushToTalk).await.unwrap();
+    comes_back(2, MUTED).await;
+    alice.set_talking(true);
+    let open = || async { engine.call(2).is_some_and(|(_, c, _)| c == OPEN) };
+    assert!(eventually(T, open).await);
+    alice.set_talking(false);
+    comes_back(3, MUTED).await;
 }
 
 #[sqlx::test(migrations = "../../apps/server/migrations")]
@@ -2293,7 +2343,7 @@ async fn a_call_report_says_how_it_goes_and_names_no_one(pool: PgPool) {
     // A media server's address can carry an IP address, the room and the pass.
     const SECRET_URL: &str = "wss://203.0.113.7:7880/rtc?room=lounge-room&access_token=tok-in-url";
     let media = FakeMediaServer {
-        url: Some(SECRET_URL),
+        url: Mutex::new(Some(SECRET_URL)),
         ..FakeMediaServer::default()
     };
     let (env, _) = env_with(pool, media).await;
@@ -2640,6 +2690,7 @@ async fn each_persons_delay_is_both_round_trips_and_the_buffer(pool: PgPool) {
         delay: Some(ms(80)),
         their_round_trip: Some(ms(60)),
         jitter_buffer: Some(ms(30)),
+        mostly: None,
     };
     assert!(
         eventually(T, || async {
@@ -2667,7 +2718,7 @@ async fn each_persons_delay_is_both_round_trips_and_the_buffer(pool: PgPool) {
         "and the other way: 40 / 2 + 60 / 2 + 20"
     );
 
-    // Bob goes quiet: there's nothing in the buffer to measure, so the last reading holds.
+    // Bob goes quiet: there's nothing in the buffer to measure, so the last reading holds a while.
     *alice_engine.stats.now.lock().unwrap() = relayed(40, env.s.bob, None);
     let samples = alice_engine.stats.samples.load(Ordering::SeqCst);
     assert!(
@@ -2834,6 +2885,7 @@ async fn figures_go_with_the_call_and_with_whoever_leaves(pool: PgPool) {
             delay: None,
             their_round_trip: None,
             jitter_buffer: None,
+            mostly: None,
         }),
         "a rejoiner starts without figures"
     );
