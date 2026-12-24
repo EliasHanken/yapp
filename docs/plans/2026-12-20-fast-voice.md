@@ -817,4 +817,7 @@ Chosen, why, the self-critique, and when to look again.
     - A new sample redraws only for figures that are on screen; with a screen reader, for
       all.
     - Call details is never higher than the window: its rows scroll, by the wheel, or with
-      ↑, ↓, Page Up and Page Down once Tab is on them, and Copy report stays in view.
+      ↑, ↓, Page Up and Page Down, and Copy report stays in view. Opened by the keyboard it
+      has the keys and Tab stays in it; Escape gives them back to the connection bars, and a
+      call that ends gives them where you were. Opened with the mouse, whatever had the keys
+      keeps them.

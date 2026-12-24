@@ -244,12 +244,9 @@ pub struct Shell {
     /// The toast over the page ("Muted #general. Undo").
     pub(crate) toasts: crate::ui::toast::Toasts<Shell>,
     /// The call's details over the voice bar's connection bars.
-    pub(crate) call_details: crate::popover::PopoverToggle,
+    pub(crate) call_details: crate::call_details::CallDetails,
     /// The call's sounds, and who played what.
     pub(crate) soundboard: crate::soundboard::Soundboard,
-    /// The call's report was just copied (cleared when the details open again).
-    pub(crate) call_report_copied: bool,
-    pub(crate) call_details_scroll: ScrollHandle,
     /// What's drawn from the call's numbers, made once per draw: a new sample redraws
     /// only if it changes this.
     pub(crate) call_figures: crate::call_delay::CallFigures,
@@ -673,10 +670,8 @@ impl Shell {
             mute_end_watch: None,
             poll_voters: Default::default(),
             toasts: Default::default(),
-            call_details: Default::default(),
+            call_details: crate::call_details::CallDetails::new(cx),
             soundboard: Default::default(),
-            call_report_copied: false,
-            call_details_scroll: Default::default(),
             call_figures: Default::default(),
             figures_on_screen: Vec::new(),
             idle: crate::idle::IdleWatch::new(Instant::now()),
@@ -3296,6 +3291,7 @@ impl Render for Shell {
         self.keep_open_what_you_write_in(window, cx);
         self.follow_joining();
         self.return_keys(window, cx);
+        self.settle_call_details(window, cx);
         self.make_call_figures();
         let t = self.theme;
         let c = t.colors;

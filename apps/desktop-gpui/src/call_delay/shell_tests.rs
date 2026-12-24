@@ -6,7 +6,8 @@ use std::cell::Cell;
 use std::rc::Rc;
 use std::time::Duration;
 
-use gpui::{TestAppContext, px, size};
+use gpui::{Modifiers, TestAppContext, px, size};
+use yapp_client_core::ClientEvent;
 use yapp_client_core::call::{CallPath, CallState, CallStats, PersonStats, Reception, YourCamera};
 use yapp_domain::{ChannelId, ChannelMedium, Role, UserId};
 use yapp_protocol::http::{UserDto, VoiceStateDto};
@@ -147,11 +148,51 @@ impl Call<'_> {
         self.said_in("Delay to you")
     }
 
+    /// With the mouse, on the connection bars.
     fn open_call_details(&mut self) {
-        self.app.shell(|s, _, cx| {
-            s.call_details.clicked(None);
-            cx.notify();
-        });
+        let bars = self.app.cx.debug_bounds("voice-signal").expect("the bars");
+        (self.app.cx).simulate_click(bars.center(), Modifiers::none());
+    }
+
+    /// With Enter, on the connection bars.
+    fn open_call_details_by_keyboard(&mut self) {
+        (self.app).shell(|s, window, cx| window.focus(&s.call_details.bars, cx));
+        self.app.press("enter");
+        self.app.cx.run_until_parked();
+    }
+
+    fn details_are_open(&mut self) -> bool {
+        self.app.shell(|s, _, _| s.call_details.is_open())
+    }
+
+    /// What has the keys, by name.
+    fn keys_on(&mut self) -> Option<String> {
+        let tree = a11y_tree::tree(self.app.cx);
+        let on = (tree.nodes.iter()).find(|n| Some(&n.key) == tree.focus.as_ref())?;
+        on.label.clone()
+    }
+
+    /// The same after pressing `key` once.
+    fn keys_after(&mut self, key: &'static str) -> Option<String> {
+        self.app.cx.simulate_keystrokes(key);
+        self.keys_on()
+    }
+
+    /// Give the message box the keys; what has them then.
+    fn in_the_message_box(&mut self) -> Option<gpui::FocusHandle> {
+        self.app.shell(|s, window, cx| s.focus_composer(window, cx));
+        self.focused()
+    }
+
+    fn focused(&mut self) -> Option<gpui::FocusHandle> {
+        self.app.shell(|_, window, cx| window.focused(cx))
+    }
+
+    /// In the narrowest and a low window.
+    fn in_a_low_window(&mut self) {
+        let low = size(px(crate::NARROWEST_WINDOW), px(400.0));
+        self.app.cx.simulate_resize(low);
+        self.app.cx.run_until_parked();
     }
 
     /// Whether `user`'s figure is drawn, and how much of the window it takes.
@@ -378,42 +419,24 @@ fn figures_too_small_to_draw_draw_nothing_again(cx: &mut TestAppContext) {
     assert_eq!(call.tiles()[0], "Mira, delay good");
 }
 
+const ROWS: Option<&str> = Some("The call's numbers");
+const COPY: Option<&str> = Some("Copy report");
+
 /// In a low window the rows scroll, by the keys and the wheel, and Copy report stays.
 #[gpui::test]
 fn call_details_fit_a_low_window(cx: &mut TestAppContext) {
-    let mut call = in_call_with(
-        "Mira with a name that goes on for longer than its column",
-        cx,
-        true,
-    );
+    let long = "Mira with a name that goes on for longer than its column";
+    let mut call = in_call_with(long, cx, true);
     call.pings(100, 40);
-    call.app
-        .cx
-        .simulate_resize(size(px(crate::NARROWEST_WINDOW), px(400.0)));
-    call.open_call_details();
-    call.app.cx.run_until_parked();
+    call.in_a_low_window();
+    call.open_call_details_by_keyboard();
     let rows = call.app.cx.debug_bounds("call-details-rows").expect("open");
-    assert!(
-        rows.top() > px(0.0) && rows.bottom() < px(400.0),
-        "{rows:?}"
-    );
-    let scroll = call.app.shell(|s, _, _| s.call_details_scroll.clone());
+    let inside = rows.top() > px(0.0) && rows.bottom() < px(400.0);
+    assert!(inside, "{rows:?}");
+    let scroll = call.app.shell(|s, _, _| s.call_details.scroll.clone());
     assert!(scroll.max_offset().y > px(0.0), "more than fits");
-    let tree = a11y_tree::tree(call.app.cx);
-    assert!(tree.has("Button", "Copy report"));
+    assert_eq!(call.keys_on().as_deref(), ROWS, "at once");
 
-    // By Tab until the rows have the keys.
-    for _ in 0..200 {
-        let tree = a11y_tree::tree(call.app.cx);
-        let on = tree
-            .nodes
-            .iter()
-            .find(|n| Some(&n.key) == tree.focus.as_ref());
-        if on.is_some_and(|n| n.label.as_deref() == Some("The call's numbers")) {
-            break;
-        }
-        call.app.cx.simulate_keystrokes("tab");
-    }
     call.app.cx.simulate_keystrokes("down");
     assert_eq!(scroll.offset().y, px(-crate::ui::scroll_keys::A_LINE));
     for _ in 0..9 {
@@ -426,4 +449,58 @@ fn call_details_fit_a_low_window(cx: &mut TestAppContext) {
         ..Default::default()
     });
     assert_eq!(scroll.offset().y, px(30.0) - scroll.max_offset().y);
+}
+
+/// Tab stays in the panel while it has the keys, and Escape gives them back to the bars.
+#[gpui::test]
+fn opened_by_the_keyboard_the_details_have_the_keys(cx: &mut TestAppContext) {
+    let mut call = in_call(cx, true);
+    call.pings(100, 40);
+    call.open_call_details_by_keyboard();
+    assert_eq!(call.keys_on().as_deref(), COPY, "everything fits");
+    for key in ["tab", "shift-tab"] {
+        assert_eq!(call.keys_after(key).as_deref(), ROWS, "{key}");
+        assert_eq!(call.keys_after(key).as_deref(), COPY, "{key}");
+    }
+    call.app.cx.simulate_keystrokes("escape");
+    assert!(!call.details_are_open());
+    let bars = call.app.shell(|s, _, _| s.call_details.bars.clone());
+    assert_eq!(call.focused(), Some(bars));
+
+    call.in_a_low_window();
+    call.open_call_details_by_keyboard();
+    assert_eq!(call.keys_on().as_deref(), ROWS, "they scroll");
+    assert_eq!(call.keys_after("tab").as_deref(), COPY);
+}
+
+#[gpui::test]
+fn a_call_that_ends_under_the_details_gives_the_keys_where_you_were(cx: &mut TestAppContext) {
+    let mut call = in_call(cx, true);
+    let message_box = call.in_the_message_box();
+    call.open_call_details_by_keyboard();
+    assert_eq!(call.keys_on().as_deref(), COPY);
+    call.app.shell(|s, _, cx| {
+        s.client.pretend_call_state(CallState::Idle);
+        s.on_event(Some(ClientEvent::CallChanged), cx);
+    });
+    assert!(!call.details_are_open());
+    assert_eq!(call.focused(), message_box);
+}
+
+#[gpui::test]
+fn opened_with_the_mouse_the_details_leave_the_keys_in_the_message_box(cx: &mut TestAppContext) {
+    let mut call = in_call(cx, true);
+    let message_box = call.in_the_message_box();
+    call.open_call_details();
+    assert!(call.details_are_open());
+    assert_eq!(call.focused(), message_box);
+    // A press on its title neither closes it nor takes them.
+    let rows = call.app.cx.debug_bounds("call-details-rows").expect("open");
+    let title = gpui::point(rows.left() + px(20.0), rows.top() - px(24.0));
+    call.app.cx.simulate_click(title, Modifiers::none());
+    assert!(call.details_are_open());
+    assert_eq!(call.focused(), message_box);
+    call.app.cx.simulate_keystrokes("escape");
+    assert!(!call.details_are_open());
+    assert_eq!(call.focused(), message_box);
 }

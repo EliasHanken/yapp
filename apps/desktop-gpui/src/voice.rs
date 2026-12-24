@@ -701,6 +701,8 @@ impl Shell {
                     .aria_label(SharedString::from(format!("{}, call details", s.label)))
                     .aria_expanded(open)
                     .map(reachable)
+                    .track_focus(&self.call_details.bars)
+                    .debug_selector(|| "voice-signal".into())
                     .tooltip(Tooltip::builder(s.label, t))
                     .flex()
                     .items_end()
@@ -715,11 +717,8 @@ impl Shell {
                         false => d.hover(|st| st.bg(c.hover)),
                     })
                     .focus_visible(|st| st.bg(c.hover))
-                    .on_click(cx.listener(|this, click, _, cx| {
-                        this.call_details.clicked(popover::pressed_at(click));
-                        this.call_report_copied = false;
-                        this.call_details_scroll.set_offset(Default::default());
-                        cx.notify();
+                    .on_click(cx.listener(|this, click, window, cx| {
+                        this.press_connection_bars(click, window, cx)
                     }))
                     .children(bars),
             )
