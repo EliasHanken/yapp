@@ -15,7 +15,8 @@ icons without `-solid`: filled, for what you're sending now.
 
 `git-pull-request.svg`, `circle-dot.svg`, `workflow.svg` and `corner-down-left.svg` are drawn by hand after Lucide's
 icons of those names (no package at hand); replace them with the package's at the next
-update.
+update. `panel-top-close.svg` and `panel-top-open.svg` are Lucide's own, from the older 1.49.0:
+replace them then too.
 
 ## Why Lucide
 

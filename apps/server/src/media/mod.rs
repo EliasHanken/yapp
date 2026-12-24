@@ -185,7 +185,7 @@ type Needs = fn(MediaRights) -> bool;
 const SOURCES: [(MediaSource, Needs); 4] = [
     (MediaSource::Microphone, |r| r.speak),
     (MediaSource::ScreenShare, |r| r.share_screen),
-    (MediaSource::ScreenShareAudio, |r| r.share_screen),
+    (MediaSource::ScreenShareAudio, |r| r.share_screen && r.speak),
     (MediaSource::Camera, |r| r.camera),
 ];
 
@@ -605,7 +605,8 @@ mod tests {
         assert_eq!(sources(rights(true, false, false)), vec![Microphone]);
         assert_eq!(
             sources(rights(false, true, false)),
-            vec![ScreenShare, ScreenShareAudio]
+            vec![ScreenShare],
+            "someone who may not speak isn't heard through a share either"
         );
         assert_eq!(sources(rights(false, false, true)), vec![Camera]);
         assert!(sources(rights(false, false, false)).is_empty());

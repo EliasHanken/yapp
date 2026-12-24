@@ -240,6 +240,7 @@ impl Shell {
             self.person_menu.dismiss();
         }
         self.person_menu.settle(window, cx);
+        self.settle_call_bar(window, cx);
         self.close_person_menu_unless_drawn(Part::Shell, window, cx);
         self.settle_workspace_menu(window, cx);
         self.settle_composer_menus(window, cx);

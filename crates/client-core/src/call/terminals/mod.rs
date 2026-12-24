@@ -153,9 +153,13 @@ impl ClientHandle {
     /// server knows of terminals, you may share here, and none asks or is shared yet. The
     /// server has the last word; this is so the app offers it only where it would work.
     pub fn may_start_terminal(&self) -> bool {
+        self.call_state() == super::CallState::Connected && self.may_start_terminal_once_up()
+    }
+
+    /// The same, but for the call being up: whether one could be shared once it is.
+    pub fn may_start_terminal_once_up(&self) -> bool {
         let sh = &self.shared;
         here(sh).is_some()
-            && self.call_state() == super::CallState::Connected
             && sh
                 .server_terminal
                 .load(std::sync::atomic::Ordering::Relaxed)

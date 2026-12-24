@@ -292,12 +292,13 @@ pub(crate) fn microphone_line(
 }
 
 /// Why nobody hears you though you're in the call, whatever your mute, as a sentence for the
-/// microphone's button. `None` while your microphone is there, and while the call is on its
-/// way, which the button leaves to the voice bar.
+/// microphone's button. `None` while your microphone is there, and while you're still joining:
+/// what you choose then shows on the button, and goes with the join.
 pub(crate) fn no_microphone(call: CallState, microphone: MicrophoneState) -> Option<&'static str> {
     match (call, microphone) {
         (CallState::NoDevices, _) => Some("Your microphone is unavailable."),
         (CallState::Unavailable, _) => Some("This server has no voice service."),
+        (CallState::Reconnecting, _) => Some("The call is reconnecting."),
         (CallState::Connected, MicrophoneState::GettingBack) => {
             Some("Your microphone is coming back.")
         }
@@ -308,7 +309,7 @@ pub(crate) fn no_microphone(call: CallState, microphone: MicrophoneState) -> Opt
             Some("You can't speak here right now.")
         }
         (CallState::Connected, MicrophoneState::InTheCall)
-        | (CallState::Idle | CallState::Connecting | CallState::Reconnecting, _) => None,
+        | (CallState::Idle | CallState::Connecting, _) => None,
     }
 }
 
@@ -633,10 +634,14 @@ impl Shell {
                 here.then(|| self.render_call_rules_note(channel, cx))
                     .flatten(),
             );
-        let controls = (self.render_mic_and_ears("voice-bar", cx).into_iter())
-            .chain(self.render_voice_bar_camera(cx))
-            .chain(self.render_share("voice-bar-share", cx))
-            .map(|button| button.w_auto().flex_1());
+        let controls = [
+            self.render_microphone("voice-bar", cx),
+            self.render_headphones("voice-bar", cx),
+        ]
+        .into_iter()
+        .chain(self.render_voice_bar_camera(cx))
+        .chain(self.render_share("voice-bar-share", cx))
+        .map(|button| button.w_auto().flex_1());
         let controls: Vec<_> = controls.collect();
         Some(
             div()
@@ -651,10 +656,10 @@ impl Shell {
                     div()
                         .debug_selector(|| "voice-bar-buttons".to_owned())
                         .flex()
-                        .gap(px(3.0))
-                        .px(px(3.0))
-                        .pt(px(2.0))
-                        .pb(px(4.0))
+                        // Room for the keyboard's ring, 4 px around a button.
+                        .gap(px(5.0))
+                        .px(px(5.0))
+                        .py(px(4.0))
                         .children(controls),
                 ),
         )

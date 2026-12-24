@@ -91,6 +91,21 @@ colour, so it also reads in grey.
 
 A line through an icon means muted or deafened and nothing else.
 
+### The call's bar
+
+`call_bar.rs` says what's in it, from how the call is and how wide the bar is. Microphone,
+headphones, camera, screen and More are always there, in that order. What else runs comes out
+on their left, so they never move under your hand. Something at rest may wait in More;
+something that isn't at rest never hides. Leave stands apart, and fold is alone at the far
+right.
+
+Before the call is connected, what needs it (camera, screen, terminal) is there already,
+dimmed and with the reason in its tooltip. So nothing slides under a press when the call
+comes up.
+
+By keyboard it's one Tab stop (`ui/toolbar.rs`): ← → Home End move in it. Leave and fold are
+stops of their own, so no arrow lands on Leave by mistake.
+
 ### Accessibility adjustments from the mockup
 
 WCAG AA asks 4.5:1 for text and 3:1 for marks without words. `theme/contrast.rs` checks
