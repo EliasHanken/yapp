@@ -59,10 +59,11 @@ pub fn search(query: &str, limit: usize) -> Vec<&'static Emoji> {
 
 /// Emoji the words of `name` bring to mind, one for each word and `limit` at most, in the
 /// order of the words. Only whole words count, and none of the flags: not every system
-/// draws those.
+/// draws those. Of a long name only the start is looked at.
 pub fn fitting(name: &str, limit: usize) -> Vec<&'static Emoji> {
     let mut found: Vec<&'static Emoji> = Vec::new();
-    for word in name.split(|c: char| !c.is_alphanumeric()) {
+    let start: String = name.chars().take(START).collect();
+    for word in start.split(|c: char| !c.is_alphanumeric()) {
         let word = word.to_lowercase();
         if word.chars().count() < 3 || SMALL_WORDS.contains(&word.as_str()) {
             continue;
@@ -78,6 +79,9 @@ pub fn fitting(name: &str, limit: usize) -> Vec<&'static Emoji> {
     }
     found
 }
+
+/// How many characters of a name are looked at.
+const START: usize = 64;
 
 /// Words in a name that say nothing about it, though some emoji's names have them.
 const SMALL_WORDS: [&str; 12] = [
@@ -223,6 +227,8 @@ mod tests {
         assert_eq!(of("Vlaggenmast"), [""; 0]);
         assert_eq!(of("Norway"), [""; 0], "no flags");
         assert_eq!(fitting("pizza music coffee owl", 3).len(), 3);
+        let far = format!("{} owl", "z".repeat(START));
+        assert!(fitting(&far, 3).is_empty(), "only the start of a long name");
     }
 
     #[test]

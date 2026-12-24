@@ -47,6 +47,10 @@ struct Sheet<'a> {
 
 /// The sheet of a workspace whose server has `page` and takes what's sent.
 fn sheet(cx: &mut TestAppContext, page: WelcomeDto) -> Sheet<'_> {
+    sheet_by(cx, page, OpenedBy::You)
+}
+
+fn sheet_by(cx: &mut TestAppContext, page: WelcomeDto, opened_by: OpenedBy) -> Sheet<'_> {
     cx.update(crate::keys::bind_keys);
     let asked = Arc::<Mutex<Vec<String>>>::default();
     let (seen, page) = (asked.clone(), serde_json::to_string(&page).unwrap());
@@ -69,8 +73,8 @@ fn sheet(cx: &mut TestAppContext, page: WelcomeDto) -> Sheet<'_> {
             handle,
             client,
             Theme::load(true),
-            ws,
-            "Night Owls".into(),
+            (ws, "Night Owls".into()),
+            opened_by,
             cx,
         )
     });
@@ -243,6 +247,42 @@ fn it_opens_by_itself_once_for_someone_new(cx: &mut TestAppContext) {
     o.cx.simulate_keystrokes("escape");
     o.shell(|_, _, cx| cx.notify());
     assert!(!o.shell(|s, _, _| s.has_modal()), "Esc closes it for good");
+}
+
+/// Someone may be kept out of the only channel it speaks of.
+#[gpui::test]
+fn one_with_nothing_for_you_goes_again(cx: &mut TestAppContext) {
+    let s = sheet_by(cx, WelcomeDto::default(), OpenedBy::Itself);
+    let seen = s.asked.clone();
+    assert!(run_jobs_until(&s.rt, s.cx, |_| {
+        seen.lock().unwrap().iter().any(|a| a == "POST seen")
+    }));
+    assert_eq!(*s.said.lock().unwrap(), ["close"]);
+}
+
+#[gpui::test]
+fn one_you_opened_yourself_stays_though_its_empty(cx: &mut TestAppContext) {
+    let s = sheet(cx, WelcomeDto::default());
+    assert!(s.said.lock().unwrap().is_empty());
+}
+
+/// You left the workspace and came back while the app ran.
+#[gpui::test]
+fn coming_back_it_opens_again(cx: &mut TestAppContext) {
+    let mut o = opened(cx);
+    let home = o.shell(|s, _, _| s.workspaces[0].clone());
+    o.shell(|s, _, cx| {
+        s.client.pretend_welcome_waits(home.id);
+        cx.notify();
+    });
+    assert!(o.shell(|s, _, _| s.modal_is(ModalKind::Welcome)));
+    o.cx.simulate_keystrokes("escape");
+    o.shell(|s, _, cx| {
+        let without: Vec<_> = s.workspaces[1..].to_vec();
+        s.welcome_shown.keep_only(&without);
+        cx.notify();
+    });
+    assert!(o.shell(|s, _, _| s.modal_is(ModalKind::Welcome)), "anew");
 }
 
 #[gpui::test]

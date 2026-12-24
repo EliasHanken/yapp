@@ -110,6 +110,9 @@ impl NewItemDialog {
             // Re-render the channel name preview as it is typed.
             cx.subscribe(&name, |this, _, _: &Changed, cx| {
                 this.error = None;
+                if matches!(this.item, NewItem::Workspace) {
+                    this.icons.named(&this.icon_name(cx));
+                }
                 cx.notify();
             }),
         ];
@@ -123,7 +126,7 @@ impl NewItemDialog {
             private: false,
             medium: ChannelMedium::Text,
             template: WorkspaceTemplate::Blank,
-            icons: Icons::new(),
+            icons: Icons::new(EXAMPLE),
             error: None,
             busy: false,
             scroll: ScrollHandle::new(),

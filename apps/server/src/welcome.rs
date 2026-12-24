@@ -41,7 +41,8 @@ use crate::standing::{self, Standing};
 use crate::workspaces::role_of;
 
 /// Whether someone wrote something on the welcome page of the workspace called `$w` in the
-/// query. Channels a template suggests are there without anyone having done a thing.
+/// query. Channels a template suggests are there without anyone having done a thing, and one
+/// that's private now isn't shown.
 macro_rules! has_words {
     ($w:literal) => {
         concat!(
@@ -49,9 +50,10 @@ macro_rules! has_words {
             $w,
             ".description <> '' OR ",
             $w,
-            ".rules <> '' OR EXISTS (SELECT 1 FROM welcome_channels wc WHERE wc.workspace_id = ",
+            ".rules <> '' OR EXISTS (SELECT 1 FROM welcome_channels wc \
+             JOIN channels told ON told.id = wc.channel_id WHERE wc.workspace_id = ",
             $w,
-            ".id AND wc.to_do <> ''))"
+            ".id AND told.kind = 'public' AND wc.to_do <> ''))"
         )
     };
 }
@@ -358,7 +360,8 @@ async fn check_suggestions(
 }
 
 /// Record that `user` agreed to version `version` of `workspace`'s rules: `Conflict`
-/// unless it's the current one, `NotFound` outside the workspace.
+/// unless it's the current one, `NotFound` outside the workspace. The welcome page doesn't
+/// wait for them any more: an app that can't say it was seen showed it with the rules.
 pub async fn accept_rules(
     pool: &PgPool,
     user: UserId,
@@ -380,7 +383,7 @@ pub async fn accept_rules(
         ));
     }
     sqlx::query(
-        "UPDATE memberships SET rules_accepted_version = $3 \
+        "UPDATE memberships SET rules_accepted_version = $3, welcome_waits = false \
          WHERE workspace_id = $1 AND user_id = $2",
     )
     .bind(workspace.as_uuid())

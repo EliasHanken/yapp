@@ -4,7 +4,7 @@ use gpui::{
     Context, InteractiveElement as _, IntoElement, ParentElement as _, Role,
     StatefulInteractiveElement as _, Styled as _, div, px,
 };
-use yapp_client_core::emoji;
+use yapp_client_core::emoji::{self, Emoji};
 use yapp_domain::{ProfileColour, WorkspaceId, made_up_look, spread};
 use yapp_protocol::look::{IconDto, LookDto};
 
@@ -29,21 +29,29 @@ const LARGE: f32 = 56.0;
 pub(super) struct Icons {
     /// What the made-up ones come from, each of another colour.
     seeds: [WorkspaceId; MADE_UP],
+    /// What the name brings to mind.
+    fitting: Vec<&'static Emoji>,
     /// Chosen with a click or a key. Until then it's the first.
     picked: Option<LookDto>,
 }
 
 impl Icons {
-    pub(super) fn new() -> Icons {
+    pub(super) fn new(name: &str) -> Icons {
         Icons {
             seeds: seeds(),
+            fitting: emoji::fitting(name, EMOJI),
             picked: None,
         }
     }
 
-    /// The looks to choose from for a workspace called `name`. The chosen one stays among
-    /// them when the name no longer brings it to mind.
-    fn offered(&self, name: &str) -> Vec<LookDto> {
+    /// The workspace is to be called `name`.
+    pub(super) fn named(&mut self, name: &str) {
+        self.fitting = emoji::fitting(name, EMOJI);
+    }
+
+    /// The looks to choose from. The chosen one stays among them when the name no longer
+    /// brings it to mind.
+    fn offered(&self) -> Vec<LookDto> {
         let made_up = self.seeds.map(|seed| {
             let (colour, shape) = made_up_look(seed);
             LookDto {
@@ -52,7 +60,7 @@ impl Icons {
                 ..LookDto::default()
             }
         });
-        let emoji = emoji::fitting(name, EMOJI).into_iter();
+        let emoji = self.fitting.iter();
         let mut all: Vec<LookDto> = made_up
             .into_iter()
             .chain(emoji.map(|e| self.with(e.as_str())))
@@ -81,7 +89,7 @@ impl Icons {
 
     /// The look the workspace gets.
     pub(super) fn chosen(&self) -> LookDto {
-        let first = || self.offered("").swap_remove(0);
+        let first = || self.offered().swap_remove(0);
         self.picked.clone().unwrap_or_else(first)
     }
 
@@ -92,11 +100,11 @@ impl Icons {
     /// Other made-up ones and other colours. A chosen emoji stays, on its new colour, and of
     /// the made-up ones the same place stays chosen.
     fn shuffle(&mut self) {
-        let place = (self.offered("").iter()).position(|look| Some(look) == self.picked.as_ref());
+        let place = (self.offered().iter()).position(|look| Some(look) == self.picked.as_ref());
         self.seeds = seeds();
         self.picked = match self.picked.take().map(|picked| picked.icon) {
             Some(IconDto::Emoji { emoji }) => Some(self.with(&emoji)),
-            Some(_) => place.and_then(|place| self.offered("").get(place).cloned()),
+            Some(_) => place.and_then(|place| self.offered().get(place).cloned()),
             None => None,
         };
     }
@@ -131,7 +139,7 @@ fn in_words(icon: &WorkspaceIcon) -> String {
 
 impl NewItemDialog {
     /// The name its icon is drawn for: until one is typed, the example in the field.
-    fn icon_name(&self, cx: &gpui::App) -> String {
+    pub(super) fn icon_name(&self, cx: &gpui::App) -> String {
         match self.name.read(cx).text().trim() {
             "" => super::EXAMPLE.to_owned(),
             name => name.to_owned(),
@@ -157,7 +165,7 @@ impl NewItemDialog {
         let t = self.theme;
         let name = self.icon_name(cx);
         let chosen = self.icons.chosen();
-        let icons = (self.icons.offered(&name).into_iter().enumerate()).map(|(at, look)| {
+        let icons = (self.icons.offered().into_iter().enumerate()).map(|(at, look)| {
             let icon = self.drawn(&look, &name);
             choice(
                 format!("new-icon-{at}"),
@@ -226,13 +234,16 @@ mod tests {
 
     #[test]
     fn three_are_made_up_and_the_name_brings_emoji() {
-        let icons = Icons::new();
-        assert_eq!(icons.offered("").len(), MADE_UP);
-        assert_eq!(icons.offered("Vlaggenmast").len(), MADE_UP, "none fits");
-        let some = icons.offered("Night Owls");
+        let mut icons = Icons::new("");
+        let made_up = icons.offered();
+        assert_eq!(made_up.len(), MADE_UP);
+        icons.named("Vlaggenmast");
+        assert_eq!(icons.offered().len(), MADE_UP, "none fits");
+        icons.named("Night Owls");
+        let some = icons.offered();
         assert!(emoji_in(&some).contains(&"🦉"), "{some:?}");
         assert!(some.len() <= MADE_UP + EMOJI);
-        assert_eq!(some[..MADE_UP], icons.offered("")[..]);
+        assert_eq!(some[..MADE_UP], made_up[..]);
         let colours: std::collections::HashSet<_> =
             some[..MADE_UP].iter().map(|look| look.colour).collect();
         assert_eq!(colours.len(), MADE_UP, "each another colour");
@@ -241,25 +252,27 @@ mod tests {
 
     #[test]
     fn typing_on_keeps_what_was_chosen() {
-        let mut icons = Icons::new();
+        let mut icons = Icons::new("Owls");
         let owl = icons.with("🦉");
-        assert!(icons.offered("Owls").contains(&owl));
+        assert!(icons.offered().contains(&owl));
         icons.pick(owl.clone());
-        let later = icons.offered("Ow");
+        icons.named("Ow");
+        let later = icons.offered();
         assert_eq!(later.last(), Some(&owl), "still there to see");
         assert_eq!(icons.chosen(), owl);
-        assert_eq!(emoji_in(&icons.offered("Owls")), ["🦉"], "and only once");
+        icons.named("Owls");
+        assert_eq!(emoji_in(&icons.offered()), ["🦉"], "and only once");
     }
 
     #[test]
     fn shuffling_keeps_the_place_or_the_emoji() {
-        let mut icons = Icons::new();
+        let mut icons = Icons::new("");
         icons.shuffle();
         assert_eq!(icons.picked, None);
-        let second = icons.offered("").swap_remove(1);
+        let second = icons.offered().swap_remove(1);
         icons.pick(second);
         icons.shuffle();
-        assert_eq!(icons.chosen(), icons.offered("").swap_remove(1));
+        assert_eq!(icons.chosen(), icons.offered().swap_remove(1));
         let owl = icons.with("🦉");
         icons.pick(owl);
         icons.shuffle();

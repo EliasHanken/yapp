@@ -26,6 +26,7 @@ use crate::theme::Theme;
 use crate::ui::button::secondary_button;
 use crate::ui::choice::choice;
 use crate::ui::in_view::{InView, in_view};
+use crate::ui::load_failed::{load_failed, retry_button};
 use crate::ui::problem::{not_yet, outcome, problem};
 use crate::ui::save_bar::{SaveBarIds, save_bar};
 use crate::workspace_icon::{Mark, WorkspaceIcon};
@@ -59,7 +60,12 @@ impl Render for LookPage {
         let look: Vec<AnyElement> = match &self.saved {
             _ if !self.may.look => Vec::new(),
             Remote::Loading => vec![helper_text("Loading…", &t).into_any_element()],
-            Remote::Failed(why) => vec![problem(why.clone(), &t).into_any_element()],
+            Remote::Failed(why) => {
+                let again = retry_button("look-retry", &t)
+                    .on_click(cx.listener(|this, _, _, cx| this.reload(cx)));
+                let again = in_view("look-retry-part", again);
+                vec![load_failed(why.clone(), again, &t).into_any_element()]
+            }
             Remote::Loaded(_) if locked => vec![
                 not_yet(
                     "The server's admins took this workspace's icon and banner away. Nobody here \

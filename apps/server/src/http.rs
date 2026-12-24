@@ -508,7 +508,7 @@ pub async fn preview_invite(
 }
 
 /// `POST /v1/invites/picture`: the picture on the icon of the workspace it joins, if it has
-/// one.
+/// one. Nothing on the way keeps it: the link may stop working any moment.
 pub async fn invite_picture(
     State(state): State<AppState>,
     client: Client,
@@ -518,7 +518,12 @@ pub async fn invite_picture(
     let Some(IconDto::Picture { picture }) = icon else {
         return Err(AppError::NotFound);
     };
-    crate::looks::send_to_invited(&state, picture).await
+    let (mut headers, file) = crate::looks::send_to_invited(&state, picture).await?;
+    headers.insert(
+        header::CACHE_CONTROL,
+        axum::http::HeaderValue::from_static("no-store"),
+    );
+    Ok((headers, file))
 }
 
 /// Join an invite's workspace with the signed-in account.
