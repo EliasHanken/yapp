@@ -1,5 +1,5 @@
 //! Someone's banner, made the size a profile card draws it, as their picture is
-//! ([`rendition`]). Decoding it also tells whether it's see-through: a logo on nothing is
+//! ([`yapp_rendition`]). Decoding it also tells whether it's see-through: a logo on nothing is
 //! drawn whole on their colour, and a photo fills the banner and is cut at its edges.
 //!
 //! All of it happens once for each banner and display scale, off the UI thread, and the
@@ -15,8 +15,8 @@ use gpui::{Context, RenderImage};
 use image::{Frame, RgbaImage};
 use yapp_client_core::ClientHandle;
 use yapp_domain::ProfileImageId;
+use yapp_rendition::RenditionError;
 
-use super::rendition::{self, RenditionError};
 use super::{DECODES, Made, ProfileImages, render_image};
 
 /// How much of a banner, in hundredths, must let the card through before it's a logo and
@@ -209,7 +209,7 @@ async fn make(client: ClientHandle, file: BannerFile, room: Pixels) -> Option<Ba
 
 /// `bytes` (a PNG, JPEG, GIF or WebP) made for `room`, and how it sits there.
 fn fitted(bytes: &[u8], room: Pixels) -> Result<(RgbaImage, Fit), RenditionError> {
-    let mut picture = rendition::upright(bytes)?;
+    let mut picture = yapp_rendition::upright(bytes)?;
     let whole = picture.dimensions();
     if whole.0 == 0 || whole.1 == 0 {
         return Err(RenditionError::Empty);
@@ -222,7 +222,7 @@ fn fitted(bytes: &[u8], room: Pixels) -> Result<(RgbaImage, Fit), RenditionError
     // Clear pixels have a colour too, often black. Weighed by how solid they are, they
     // leave no dark edge round a logo when it's made smaller.
     weigh(&mut picture);
-    let mut made = rendition::centre(&picture, part, size);
+    let mut made = yapp_rendition::centre(&picture, part, size);
     unweigh(&mut made);
     Ok((made, fit))
 }

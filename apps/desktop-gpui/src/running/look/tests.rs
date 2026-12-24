@@ -5,11 +5,11 @@ use gpui::{ClipboardItem, Entity, TestAppContext, VisualTestContext, px, size};
 use time::macros::datetime;
 use yapp_domain::{Role, Switch, Switches};
 use yapp_protocol::look::{IconDto, LastLookDto};
+use yapp_rendition::samples::png;
 
 use super::draft::tests::{a_cut, with_letters};
 use super::*;
 use crate::a11y_tree::{self, A11yTree};
-use crate::avatar::rendition::tests::png;
 use crate::form::testing::{offline_client, run_jobs_until};
 use crate::reach_tests::press;
 

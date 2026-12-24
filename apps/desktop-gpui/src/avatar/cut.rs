@@ -12,10 +12,10 @@ use image::{DynamicImage, Frame, ImageError, ImageFormat, Rgba, RgbaImage};
 use yapp_domain::{
     BANNER_HEIGHT, BANNER_WIDTH, ICON_SIDE, MAX_BANNER_BYTES, MAX_ICON_BYTES, ProfileColour,
 };
+use yapp_rendition::RenditionError;
 
 use super::picked::in_words;
-use super::rendition::RenditionError;
-use super::{DECODES, Paint, render_image, rendition};
+use super::{DECODES, Paint, render_image};
 use crate::attachments::not_for_the_web;
 use crate::role_look::COLOURS;
 
@@ -65,15 +65,15 @@ pub struct Cut {
 pub async fn cut_file(path: PathBuf, what: CutFor) -> Result<Cut, String> {
     let read = tokio::task::spawn_blocking(move || picked(&path)).await;
     let bytes = read.unwrap_or_else(|e| Err(format!("That file can't be read: {e}")))?;
-    cut(move || rendition::upright(&bytes), what).await
+    cut(move || yapp_rendition::upright(&bytes), what).await
 }
 
 /// [`cut_file`], for a pasted picture. Some apps put only formats there that aren't taken as
 /// a file.
 pub async fn cut_pasted(image: gpui::Image, what: CutFor) -> Result<Cut, String> {
     let open = move || match not_for_the_web(image.format) {
-        Some(format) => rendition::upright_as(&image.bytes, format),
-        None => rendition::upright(&image.bytes),
+        Some(format) => yapp_rendition::upright_as(&image.bytes, format),
+        None => yapp_rendition::upright(&image.bytes),
     };
     cut(open, what).await
 }
@@ -119,7 +119,7 @@ fn made(picture: &RgbaImage, what: CutFor) -> Result<Cut, String> {
         return Err(in_words(&RenditionError::Empty));
     }
     let size = (what.width, what.height);
-    let picture = rendition::centre(picture, middle((width, height), size), size);
+    let picture = yapp_rendition::centre(picture, middle((width, height), size), size);
     let file = as_file(&picture).map_err(|e| format!("That picture can't be kept: {e}"))?;
     if file.len() as u64 > what.max_bytes {
         return Err("That picture has too much in it to be made small. Pick another.".to_owned());
@@ -206,8 +206,8 @@ fn vote(pixel: &Rgba<u8>) -> (usize, f32) {
 pub(crate) mod tests {
     use yapp_picture_notes::samples::with_notes;
     use yapp_picture_notes::{Kind, without_notes};
+    use yapp_rendition::samples::{png, png_claiming};
 
-    use super::super::rendition::tests::{png, png_claiming};
     use super::*;
 
     fn block_on<T>(what: impl Future<Output = T>) -> T {
@@ -216,7 +216,7 @@ pub(crate) mod tests {
     }
 
     fn icon(bytes: Vec<u8>) -> Result<Cut, String> {
-        block_on(cut(move || rendition::upright(&bytes), CutFor::ICON))
+        block_on(cut(move || yapp_rendition::upright(&bytes), CutFor::ICON))
     }
 
     /// A picture `width` by `height`: one colour, with stripes of another at both ends.

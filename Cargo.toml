@@ -28,6 +28,7 @@ members = [
     "crates/picture-size",
     "crates/play-pack",
     "crates/protocol",
+    "crates/rendition",
     "crates/single-instance",
     "crates/terminal",
     "crates/update-tool",

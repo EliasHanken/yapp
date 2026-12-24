@@ -12,7 +12,7 @@ use yapp_client_core::ClientHandle;
 use yapp_domain::LookPictureId;
 
 use super::cut::middle;
-use super::{DECODES, render_image, rendition};
+use super::{DECODES, render_image};
 use crate::job::Job;
 
 /// How many are kept.
@@ -173,14 +173,14 @@ async fn make(client: ClientHandle, (id, size): Key) -> Option<RenderImage> {
         let bytes = std::fs::read(&path)
             .inspect_err(|e| log::warn!("reading a workspace's banner: {e}"))
             .ok()?;
-        let picture = rendition::upright(&bytes)
+        let picture = yapp_rendition::upright(&bytes)
             .inspect_err(|e| log::warn!("making a workspace's banner: {e}"))
             .ok()?;
         let whole = picture.dimensions();
         if whole.0 == 0 || whole.1 == 0 {
             return None;
         }
-        let picture = rendition::centre(&picture, middle(whole, size), size);
+        let picture = yapp_rendition::centre(&picture, middle(whole, size), size);
         Some(render_image(vec![Frame::new(picture)]))
     });
     made.await
@@ -192,9 +192,9 @@ async fn make(client: ClientHandle, (id, size): Key) -> Option<RenderImage> {
 #[cfg(test)]
 mod tests {
     use gpui::{AppContext as _, Entity, TestAppContext, VisualTestContext};
+    use yapp_rendition::samples::png;
 
     use super::*;
-    use crate::avatar::rendition::tests::png;
     use crate::form::testing::{offline_client, run_jobs_until};
 
     #[derive(Default)]

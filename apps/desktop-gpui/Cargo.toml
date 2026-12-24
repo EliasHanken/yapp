@@ -28,6 +28,7 @@ yapp-global-keys = { path = "../../crates/global-keys" }
 yapp-marks = { path = "../../crates/marks" }
 yapp-media-livekit = { path = "../../crates/media-livekit" }
 yapp-picture-size = { path = "../../crates/picture-size" }
+yapp-rendition = { path = "../../crates/rendition" }
 yapp-protocol = { path = "../../crates/protocol" }
 yapp-single-instance = { path = "../../crates/single-instance" }
 # The screens of shared terminals, and where `yapp-term` reaches the app.
@@ -61,6 +62,7 @@ url = "2"
 uuid = "1"
 
 [dev-dependencies]
+yapp-rendition = { path = "../../crates/rendition", features = ["samples"] }
 # Its test hooks (`pretend_server_has`), for views over an offline client.
 yapp-client-core = { path = "../../crates/client-core", features = ["testing"] }
 yapp-picture-notes = { path = "../../crates/picture-notes", features = ["samples"] }

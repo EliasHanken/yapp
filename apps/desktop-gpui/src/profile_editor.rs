@@ -1375,7 +1375,7 @@ mod tests {
 
     #[gpui::test]
     fn a_picture_nobody_would_see_is_refused_where_its_picked(cx: &mut TestAppContext) {
-        use crate::avatar::rendition::tests::{png, png_claiming};
+        use yapp_rendition::samples::{png, png_claiming};
         let (view, cx, rt) = editor(cx, false);
         // The runtime is driven here, so let the profile it asked for fail first.
         assert!(form::testing::run_jobs_until(&rt, cx, |cx| {

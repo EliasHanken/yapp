@@ -13255,6 +13255,7 @@ dependencies = [
  "yapp-picture-notes",
  "yapp-picture-size",
  "yapp-protocol",
+ "yapp-rendition",
  "yapp-single-instance",
  "yapp-terminal",
  "zbus 5.19.0",
@@ -13458,6 +13459,18 @@ dependencies = [
  "time",
  "uuid",
  "yapp-domain",
+]
+
+[[package]]
+name = "yapp-rendition"
+version = "0.0.1"
+dependencies = [
+ "image",
+ "log",
+ "thiserror 2.0.21",
+ "yapp-picture-notes",
+ "yapp-picture-size",
+ "yapp-rendition",
 ]
 
 [[package]]

@@ -63,7 +63,7 @@ crate's `tests/` folder ([CONTRIBUTING.md](../CONTRIBUTING.md#tests)).
 | Crate or app | Licence | What it does | YAPP crates it uses |
 |---|---|---|---|
 | `apps/server` | AGPL-3.0-only | HTTP API, live gateway, sign-in, permissions, storage | domain, protocol, app-manifest, crash, official-bots, ogg-opus, picture-notes, picture-size, web-game |
-| `apps/desktop-gpui` | AGPL-3.0-only | The desktop app (GPUI) | client-core, box-game, media-livekit, protocol, domain, app-manifest, crash, global-keys, marks, picture-size, single-instance, terminal |
+| `apps/desktop-gpui` | AGPL-3.0-only | The desktop app (GPUI) | client-core, box-game, media-livekit, protocol, domain, app-manifest, crash, global-keys, marks, picture-size, rendition, single-instance, terminal |
 | `apps/cli` | AGPL-3.0-only | A client without a window: scripts, tests, MCP | client-core, protocol, domain, app-manifest, fixtures, yapp-bot |
 | `apps/term` | AGPL-3.0-only | `yapp-term`: runs a person's shell and hands its screen to the app. No network, no token | terminal |
 | `apps/game-window` | AGPL-3.0-only | `yapp-game`: shows one approved web game in the system's web view, without internet ([ADR-0021](adr/0021-web-games.md)) | web-game |
@@ -76,6 +76,7 @@ crate's `tests/` folder ([CONTRIBUTING.md](../CONTRIBUTING.md#tests)).
 | `crates/ogg-opus` | Apache-2.0 OR MIT | Reads and writes the files of voice messages | none |
 | `crates/picture-notes` | Apache-2.0 OR MIT | Takes the hidden notes out of pictures, without encoding them again | none |
 | `crates/picture-size` | Apache-2.0 OR MIT | Says how large a picture is, every part of it, and whether it can be shown | none |
+| `crates/rendition` | AGPL-3.0-only | Decodes someone's picture under limits and makes it the size it's drawn | picture-size |
 | `crates/video-file` | Apache-2.0 OR MIT | Takes the hidden notes out of MP4 and MOV videos, without encoding them again | none |
 | `crates/updater` | Apache-2.0 OR MIT | Checks signed updates ([ADR-0018](adr/0018-auto-updater.md)) | none |
 | `crates/app-manifest` | Apache-2.0 OR MIT | Reads and checks an app's `yapp-app.toml` | domain |

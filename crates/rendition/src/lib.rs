@@ -1,4 +1,4 @@
-//! A profile picture made the size it's drawn (#146).
+//! A picture made the size it's drawn (#146).
 //!
 //! GPUI samples an image with a plain linear filter and no mipmaps, so an original photo
 //! (often thousands of pixels across) drawn into a 48-pixel square skips most of its
@@ -10,6 +10,12 @@
 //! bounded size (each copy of a still picture is at most [`MAX_SOURCE_PIXELS`]), and a
 //! bounded total for an animation's frames ([`MAX_ANIMATION_PIXELS`], [`MAX_FRAMES`],
 //! [`MAX_ANIMATION_TIME`]), so one picture can't take unbounded memory or time.
+//!
+//! A crate of its own because a release builds the app's windows for size, and this goes
+//! over every pixel (`docs/research/app-size.md`).
+
+#[cfg(feature = "samples")]
+pub mod samples;
 
 use std::io::Cursor;
 use std::time::{Duration, Instant};
@@ -144,7 +150,7 @@ fn check_size(decoder: &impl ImageDecoder) -> Result<(), RenditionError> {
 
 /// `bytes` (a PNG, JPEG, GIF or WebP) whole and at its own size, under the same limits; an
 /// animation's first frame.
-pub(super) fn upright(bytes: &[u8]) -> Result<RgbaImage, RenditionError> {
+pub fn upright(bytes: &[u8]) -> Result<RgbaImage, RenditionError> {
     let format = format_of(bytes)?;
     match format {
         ImageFormat::Png | ImageFormat::Jpeg | ImageFormat::Gif | ImageFormat::WebP => {
@@ -155,7 +161,7 @@ pub(super) fn upright(bytes: &[u8]) -> Result<RgbaImage, RenditionError> {
 }
 
 /// [`upright`], for a picture that's known to be of this `format`.
-pub(super) fn upright_as(bytes: &[u8], format: ImageFormat) -> Result<RgbaImage, RenditionError> {
+pub fn upright_as(bytes: &[u8], format: ImageFormat) -> Result<RgbaImage, RenditionError> {
     let mut reader = ImageReader::with_format(Cursor::new(bytes), format);
     reader.limits(limits());
     turned(reader.into_decoder()?)
@@ -208,7 +214,7 @@ where
 }
 
 /// `picture`'s centre square, `side` pixels across.
-pub(super) fn square(picture: &RgbaImage, side: u32) -> RgbaImage {
+pub fn square(picture: &RgbaImage, side: u32) -> RgbaImage {
     let (width, height) = picture.dimensions();
     let edge = width.min(height).max(1);
     centre(picture, (edge, edge), (side, side))
@@ -217,7 +223,7 @@ pub(super) fn square(picture: &RgbaImage, side: u32) -> RgbaImage {
 /// The middle of `picture`, `part` big, made `size` big. A big reduction is first averaged
 /// down to twice the size (fast, and nothing is skipped), then Lanczos makes the last
 /// step sharp.
-pub(super) fn centre(picture: &RgbaImage, part: (u32, u32), size: (u32, u32)) -> RgbaImage {
+pub fn centre(picture: &RgbaImage, part: (u32, u32), size: (u32, u32)) -> RgbaImage {
     let (left, top) = (
         picture.width().saturating_sub(part.0) / 2,
         picture.height().saturating_sub(part.1) / 2,
@@ -233,24 +239,12 @@ pub(super) fn centre(picture: &RgbaImage, part: (u32, u32), size: (u32, u32)) ->
 }
 
 #[cfg(test)]
-pub(crate) mod tests {
+mod tests {
     use image::codecs::gif::GifEncoder;
-    use image::{Delay, ImageEncoder as _, Rgba};
+    use image::{Delay, Rgba};
 
+    use super::samples::{png, png_claiming};
     use super::*;
-
-    pub(crate) fn png(picture: &RgbaImage) -> Vec<u8> {
-        let mut bytes = Vec::new();
-        image::codecs::png::PngEncoder::new(&mut bytes)
-            .write_image(
-                picture.as_raw(),
-                picture.width(),
-                picture.height(),
-                image::ExtendedColorType::Rgba8,
-            )
-            .expect("encoding a test PNG");
-        bytes
-    }
 
     #[test]
     fn the_side_is_the_device_pixels_it_covers() {
@@ -368,33 +362,6 @@ pub(crate) mod tests {
             rendition(&png(&picture), 48),
             Err(RenditionError::Decode(_))
         ));
-    }
-
-    /// A PNG whose header claims `width`×`height` (its pixel data is a 1×1 picture's:
-    /// nothing past the header may be decoded).
-    pub(crate) fn png_claiming(width: u32, height: u32) -> Vec<u8> {
-        let mut bytes = png(&RgbaImage::from_pixel(1, 1, Rgba([0, 0, 0, 255])));
-        // Signature (8), IHDR length (4) and type (4), then width and height.
-        bytes[16..20].copy_from_slice(&width.to_be_bytes());
-        bytes[20..24].copy_from_slice(&height.to_be_bytes());
-        let crc = crc32(&bytes[12..29]);
-        bytes[29..33].copy_from_slice(&crc.to_be_bytes());
-        bytes
-    }
-
-    fn crc32(data: &[u8]) -> u32 {
-        let mut crc = 0xffff_ffff_u32;
-        for byte in data {
-            crc ^= u32::from(*byte);
-            for _ in 0..8 {
-                crc = if crc & 1 == 1 {
-                    (crc >> 1) ^ 0xedb8_8320
-                } else {
-                    crc >> 1
-                };
-            }
-        }
-        !crc
     }
 
     #[test]

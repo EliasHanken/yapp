@@ -1,0 +1,28 @@
+[package]
+name = "yapp-rendition"
+version = "0.0.1"
+description = "Someone's PNG, JPEG, GIF or WebP, decoded under limits and made the size it's drawn."
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[features]
+# Small made-up pictures, for tests here and in the app.
+samples = []
+
+[dependencies]
+image = { version = "0.25", default-features = false, features = ["gif", "jpeg", "png", "webp"] }
+log = "0.4"
+thiserror = "2"
+yapp-picture-size = { path = "../picture-size" }
+
+[dev-dependencies]
+yapp-picture-notes = { path = "../picture-notes", features = ["samples"] }
+yapp-rendition = { path = ".", features = ["samples"] }
+# A format that's refused.
+image = { version = "0.25", default-features = false, features = ["bmp"] }
+
+[lints]
+workspace = true
