@@ -476,6 +476,8 @@ fn a_file_from_elsewhere_is_still_one_stream_of_opus_that_isnt_too_long() {
             Err(Error::Channels(channels))
         );
     }
+    let surround = [head(6, 0, 1), vec![4, 2, 0, 4, 1, 2, 3, 5]].concat();
+    assert_eq!(with_head(surround), Err(Error::Channels(6)));
     assert_eq!(with_head(head(2, 0, 1)), Err(Error::Header), "a mapping");
     assert_eq!(with_head(b"\x01vorbis".to_vec()), Err(Error::NotOpus));
     assert_eq!(elsewhere(&good[..2]), Err(Error::Empty), "only headers");

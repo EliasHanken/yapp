@@ -216,6 +216,7 @@ fn read_head(page: &Page, maker: Maker) -> Result<u16, Error> {
         gain_low,
         gain_high,
         mapping,
+        ref more @ ..,
     ] = head
     else {
         return Err(Error::Header);
@@ -226,7 +227,7 @@ fn read_head(page: &Page, maker: Maker) -> Result<u16, Error> {
     let gain = [gain_low, gain_high] != [0, 0] && maker == Maker::Yapp;
     let alone = page.segments.len() == 1;
     // Any version below 16 reads as version 1.
-    if version >= 16 || gain || mapping != 0 || !alone || page.last {
+    if !more.is_empty() || version >= 16 || gain || mapping != 0 || !alone || page.last {
         return Err(Error::Header);
     }
     Ok(u16::from_le_bytes([skip_low, skip_high]))

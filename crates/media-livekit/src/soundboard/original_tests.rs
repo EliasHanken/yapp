@@ -192,6 +192,10 @@ fn a_wav_may_say_little_about_itself_but_must_be_one() {
     let file = riff(&[chunk(b"fmt ", &extensible), data.clone()]);
     assert_eq!(Original::read(&file).unwrap().length(), SECOND);
 
+    data[4..8].copy_from_slice(&0_u32.to_le_bytes());
+    let file = riff(&[chunk(b"fmt ", &extensible), data.clone()]);
+    assert_eq!(Original::read(&file).unwrap().length(), SECOND);
+
     let read = |chunks: &[Vec<u8>]| Original::read(&riff(chunks)).err();
     let with = |format: Vec<u8>| read(&[chunk(b"fmt ", &format), data.clone()]);
     assert_eq!(with(format(1, 1, 48_000, 16)), None);
@@ -224,9 +228,23 @@ fn what_it_cant_use_is_said_plainly() {
     assert_eq!(read(b"ID3\x04rest of it"), Some(NoSound::Mp3));
     assert_eq!(read(&[0xFF, 0xFB, 0x90, 0x64]), Some(NoSound::Mp3));
     assert_eq!(read(&[0xFF, 0xF1, 0x50, 0x80]), Some(NoSound::OtherFile));
+    let text: Vec<u8> = "\u{FEFF}notes"
+        .encode_utf16()
+        .flat_map(u16::to_le_bytes)
+        .collect();
+    assert_eq!(read(&text), Some(NoSound::OtherFile), "begins like an MP3");
     assert_eq!(read(b""), Some(NoSound::OtherFile));
     assert_eq!(read(b"RIFF1234AVI rest"), Some(NoSound::OtherFile));
     assert_eq!(read(b"OggS, or so it says"), Some(NoSound::Damaged));
+    // A page with one packet, where its header and its table end.
+    let ogg = |packet: &[u8]| {
+        let mut page = b"OggS\0\x02".to_vec();
+        page.resize(26, 0);
+        page.extend([1, packet.len() as u8]);
+        page.extend(packet);
+        page
+    };
+    assert_eq!(read(&ogg(b"\x01vorbis\0\0")), Some(NoSound::Vorbis));
     assert!(NoSound::Mp3.to_string().contains("WAV"));
     let long = wav(&vec![0.1; 301 * 8_000], 1, 1, 8_000, 8);
     assert_eq!(read(&long), Some(NoSound::TooLong));

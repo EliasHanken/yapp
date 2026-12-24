@@ -78,7 +78,8 @@ impl<'a> Wav<'a> {
         while let Some((head, body)) = rest.split_at_checked(8) {
             let size = u32::from_le_bytes([head[4], head[5], head[6], head[7]]) as usize;
             // Programs that write as they record may never have filled in the size.
-            let chunk = body.get(..size).unwrap_or(body);
+            let unsaid = size == 0 && head.starts_with(b"data");
+            let chunk = body.get(..size).filter(|_| !unsaid).unwrap_or(body);
             match &head[..4] {
                 b"fmt " => format = Some(read_format(chunk)?),
                 b"data" => {
@@ -104,15 +105,14 @@ impl<'a> Wav<'a> {
         self.data.len() / (self.form.bytes() * self.channels)
     }
 
-    /// All its channels as one.
-    pub(super) fn samples(&self) -> impl Iterator<Item = f32> {
+    /// Sample `at`, all its channels as one: silence past its end.
+    pub(super) fn sample(&self, at: usize) -> f32 {
         let size = self.form.bytes();
-        self.data
-            .chunks_exact(size * self.channels)
-            .map(move |frame| {
-                let all: f32 = frame.chunks_exact(size).map(|s| self.form.read(s)).sum();
-                all / self.channels as f32
-            })
+        let frame = size * self.channels;
+        let from = at.saturating_mul(frame);
+        let bytes = self.data.get(from..from.saturating_add(frame));
+        let channels = bytes.unwrap_or_default().chunks_exact(size);
+        channels.map(|s| self.form.read(s)).sum::<f32>() / self.channels as f32
     }
 }
 
