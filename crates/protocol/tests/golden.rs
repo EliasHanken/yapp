@@ -4072,7 +4072,7 @@ fn an_older_app_reads_a_direct_offer_as_a_plain_join_and_skips_its_frames() {
         ServerFrame::CallSignal {
             channel_id: ChannelId::from_uuid(uid(3)),
             from: UserId::from_uuid(uid(6)),
-            signal: String::new(),
+            signal: "".into(),
         },
     ] {
         let text = serde_json::to_string(&frame).unwrap();

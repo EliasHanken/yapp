@@ -324,7 +324,7 @@ async fn an_app_that_doesnt_speak_it_never_goes_direct_whatever_it_is_told(pool:
                 let frame = ServerFrame::CallSignal {
                     channel_id: room,
                     from: other.id,
-                    signal,
+                    signal: signal.into(),
                 };
                 side.app.pretend_server_says(frame).await;
             }

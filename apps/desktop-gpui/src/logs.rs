@@ -2,13 +2,11 @@
 //! startup and window visibility changes. Nothing logged carries a token or somebody's
 //! network address.
 
-use tracing::{Level, Subscriber};
-use tracing_subscriber::filter::filter_fn;
+use tracing_subscriber::EnvFilter;
+use tracing_subscriber::filter::{LevelFilter, filter_fn};
 use tracing_subscriber::fmt::MakeWriter;
 use tracing_subscriber::layer::SubscriberExt as _;
-use tracing_subscriber::registry::LookupSpan;
-use tracing_subscriber::util::SubscriberInitExt as _;
-use tracing_subscriber::{EnvFilter, Layer};
+use tracing_subscriber::util::SubscriberInitExt;
 
 /// What libwebrtc's own log comes as.
 const LIBWEBRTC: &str = "libwebrtc";
@@ -18,19 +16,18 @@ pub fn start() {
     writing(std::io::stderr, said).init();
 }
 
-/// Writes what was `said` to be, less what [`names_nobody`] keeps out.
-fn writing<W>(to: W, said: EnvFilter) -> impl Subscriber + Send + Sync + 'static
+/// Writes what is `said` to be written. Of libwebrtc's log that's warnings and errors at most,
+/// even when more is asked for: below that it writes down the addresses it connects to, which
+/// in a direct call are the other person's.
+fn writing<W>(to: W, said: EnvFilter) -> impl SubscriberInitExt
 where
     W: for<'w> MakeWriter<'w> + Send + Sync + 'static,
 {
     let log = tracing_subscriber::fmt().with_writer(to);
-    log.with_env_filter(said).finish().with(names_nobody())
-}
-
-/// Below a warning libwebrtc writes down the addresses it connects to, which in a direct call
-/// are the other person's: not even when asked for.
-fn names_nobody<S: Subscriber + for<'a> LookupSpan<'a>>() -> impl Layer<S> {
-    filter_fn(|of| of.target() != LIBWEBRTC || *of.level() <= Level::WARN)
+    let log = log.with_env_filter(said).finish();
+    log.with(filter_fn(|line| {
+        line.target() != LIBWEBRTC || *line.level() <= LevelFilter::WARN
+    }))
 }
 
 #[cfg(test)]
@@ -57,14 +54,13 @@ mod tests {
     fn written(said: &str) -> String {
         let all = Written::default();
         let to = all.clone();
-        let log = writing(move || to.clone(), said.into());
-        tracing::subscriber::with_default(log, || {
-            tracing::trace!(target: LIBWEBRTC, "traced 192.0.2.7");
-            tracing::debug!(target: LIBWEBRTC, "debugged 192.0.2.7");
-            tracing::info!(target: LIBWEBRTC, "told 192.0.2.7");
-            tracing::warn!(target: LIBWEBRTC, "warned");
-            tracing::debug!("ours");
-        });
+        let _writing = writing(move || to.clone(), said.into()).set_default();
+        // As libwebrtc's lines come: by way of `log`.
+        log::trace!(target: LIBWEBRTC, "traced 192.0.2.7");
+        log::debug!(target: LIBWEBRTC, "debugged 192.0.2.7");
+        log::info!(target: LIBWEBRTC, "told 192.0.2.7");
+        log::warn!(target: LIBWEBRTC, "warned");
+        log::debug!("ours");
         let all = all.0.lock().unwrap();
         String::from_utf8(all.clone()).unwrap()
     }
