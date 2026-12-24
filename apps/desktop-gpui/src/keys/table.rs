@@ -11,7 +11,7 @@ use crate::{
     activity, call_controls, catch_up, catching_up, channel_events, channel_sections,
     composer_palette, confirm, dm_requests, dropdown, emoji_picker, form, gif_shelf, message_row,
     paged, quick_capture, search, settings, sign_in, tabbing, terminal_screen, text_input,
-    voice_message, watch_and_talk,
+    voice_message, watch_and_talk, welcome_page,
 };
 
 /// Every key there is, by group.
@@ -587,7 +587,7 @@ const USUAL_IN_TEXT: &[Key] = &[
     in_text(&["mod-v"], "Paste", || Box::new(text_input::Paste)),
     Key::new(
         &["mod-v"],
-        "Paste a picture for the icon",
+        "Paste a picture for the icon, or for the banner in its part",
         look::KEY_CONTEXT,
         || Box::new(look::PastePicture),
     ),
@@ -652,6 +652,10 @@ const fn in_month(keys: &'static [&'static str], does: &'static str, action: sup
 
 const fn in_roles(keys: &'static [&'static str], does: &'static str, action: super::Does) -> Key {
     Key::new(keys, does, roles::KEY_CONTEXT, action)
+}
+
+const fn in_welcome(keys: &'static [&'static str], does: &'static str, action: super::Does) -> Key {
+    Key::new(keys, does, welcome_page::KEY_CONTEXT, action)
 }
 
 const fn in_requests(
@@ -792,6 +796,16 @@ const USUAL_IN_LISTS: &[Key] = &[
     in_roles(&["down"], "Down", || Box::new(roles::NextRole)).goes_on(),
     in_roles(&["right"], "Open the role", || Box::new(roles::OpenRole)),
     in_roles(&["left"], "Back to the roles", || Box::new(GoBack)),
+    in_welcome(&["up"], "Up", || Box::new(welcome_page::LineUp)).goes_on(),
+    in_welcome(&["down"], "Down", || Box::new(welcome_page::LineDown)).goes_on(),
+    in_welcome(&["pageup"], "A page up", || {
+        Box::new(welcome_page::ScreenUp)
+    })
+    .goes_on(),
+    in_welcome(&["pagedown"], "A page down", || {
+        Box::new(welcome_page::ScreenDown)
+    })
+    .goes_on(),
     in_requests(&["up"], "Up", || Box::new(dm_requests::Previous)).goes_on(),
     in_requests(&["down"], "Down", || Box::new(dm_requests::Next)).goes_on(),
     in_requests(&["right"], "Open the request", || {

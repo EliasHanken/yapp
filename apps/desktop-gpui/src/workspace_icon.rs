@@ -8,11 +8,10 @@ use gpui::{
     AnyElement, Div, FontWeight, Hsla, IntoElement as _, ParentElement as _, RenderImage,
     Styled as _, StyledImage as _, div, img, px, svg, white,
 };
-use yapp_domain::{IconShape, Known as _, LookPictureId, ProfileColour, WorkspaceId};
+use yapp_domain::{IconShape, Known as _, LookPictureId, ProfileColour, WorkspaceId, made_up_look};
 use yapp_protocol::look::{IconDto, LookDto};
 
-use crate::avatar::{Paint, initials, spread};
-use crate::role_look::COLOURS;
+use crate::avatar::{Paint, initials};
 use crate::theme::contrast::{Need, darkened_under};
 
 /// The corner of an icon, as a part of its size.
@@ -39,7 +38,7 @@ const UNKNOWN: Paint = Paint {
 };
 
 /// What's drawn for `shape`, on a square of 36.
-fn drawing(shape: IconShape) -> &'static str {
+pub(crate) fn drawing(shape: IconShape) -> &'static str {
     match shape {
         IconShape::Slope => r#"<path d="M0 36 36 0v36z"/>"#,
         IconShape::Moon => r#"<circle cx="29" cy="30" r="19"/>"#,
@@ -102,7 +101,7 @@ impl WorkspaceIcon {
                 Mark::Letters(initials(name))
             }
         };
-        let (colour, shape) = made_up(id);
+        let (colour, shape) = made_up_look(id);
         WorkspaceIcon {
             mark,
             colour: (look.colour.filter(|c| c.is_known())).unwrap_or(colour),
@@ -111,7 +110,7 @@ impl WorkspaceIcon {
     }
 
     /// Its colour, dark enough for white letters, and its shape's.
-    fn fills(&self) -> (Hsla, Hsla) {
+    pub(crate) fn fills(&self) -> (Hsla, Hsla) {
         let paint = Paint::chosen(Some(self.colour)).unwrap_or(UNKNOWN);
         let fill = darkened_under(white(), paint.fill(), Need::Words);
         let deep = Hsla {
@@ -174,15 +173,6 @@ fn words(text: &str, size: f32) -> AnyElement {
         .into_any_element()
 }
 
-/// The colour and the shape workspace `id` has while nobody chose any.
-pub(crate) fn made_up(id: WorkspaceId) -> (ProfileColour, IconShape) {
-    let kind = spread(id.as_uuid()) as usize % (COLOURS.len() * IconShape::ALL.len());
-    (
-        COLOURS[kind % COLOURS.len()],
-        IconShape::ALL[kind / COLOURS.len()],
-    )
-}
-
 /// The picture on `look`'s icon, if it has one.
 pub(crate) fn picture_of(look: &LookDto) -> Option<LookPictureId> {
     match look.icon {
@@ -201,6 +191,7 @@ pub(crate) mod tests {
     use std::collections::HashSet;
 
     use super::*;
+    use crate::role_look::COLOURS;
     use crate::theme::contrast::ratio;
 
     fn id(text: &str) -> WorkspaceId {
@@ -277,7 +268,7 @@ pub(crate) mod tests {
     #[test]
     fn workspaces_made_after_each_other_get_every_kind() {
         let kinds: HashSet<String> = (0..2000)
-            .map(|_| format!("{:?}", made_up(WorkspaceId::new())))
+            .map(|_| format!("{:?}", made_up_look(WorkspaceId::new())))
             .collect();
         assert_eq!(kinds.len(), COLOURS.len() * IconShape::ALL.len());
     }

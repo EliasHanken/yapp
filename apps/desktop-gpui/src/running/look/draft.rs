@@ -3,13 +3,15 @@
 use std::sync::Arc;
 
 use gpui::RenderImage;
-use yapp_domain::{IconShape, Known as _, LookPictureId, ProfileColour, UserId, WorkspaceId};
+use yapp_domain::{
+    IconShape, Known as _, LookPictureId, ProfileColour, UserId, WorkspaceId, made_up_look,
+};
 use yapp_protocol::look::{BannerDto, IconDto, LookDto, LookPageDto};
 
 use crate::avatar::Cut;
 use crate::blocking::shown_name;
 use crate::role_look::listed;
-use crate::workspace_icon::{Mark, WorkspaceIcon, made_up, picture_of};
+use crate::workspace_icon::{Mark, WorkspaceIcon, picture_of};
 
 /// What the icon shows. What was chosen for the others is kept while another is.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -41,6 +43,34 @@ pub(super) enum Picture {
     New(Cut),
 }
 
+/// What's under the name. A picked picture is kept while another is chosen.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) enum Under {
+    #[default]
+    Nothing,
+    Drawn,
+    Picture,
+}
+
+impl Under {
+    pub(super) const ALL: [Under; 3] = [Under::Nothing, Under::Drawn, Under::Picture];
+
+    pub(super) fn label(self) -> &'static str {
+        match self {
+            Under::Nothing => "None",
+            Under::Drawn => "Drawn",
+            Under::Picture => "Picture",
+        }
+    }
+}
+
+/// The pictures a look needs that are on the server by now.
+#[derive(Clone, Copy, Debug, Default)]
+pub(super) struct Sent {
+    pub icon: Option<LookPictureId>,
+    pub banner: Option<LookPictureId>,
+}
+
 /// Something changed here that was changed in the saved look too, and by whom.
 #[derive(Clone, Debug)]
 struct Too {
@@ -52,6 +82,7 @@ struct Too {
 
 const ICON: &str = "the icon";
 const COLOUR: &str = "the colour";
+const BANNER: &str = "the banner";
 
 #[derive(Clone, Debug, Default)]
 pub(super) struct Draft {
@@ -62,6 +93,8 @@ pub(super) struct Draft {
     pub picture: Option<Picture>,
     pub colour: Option<ProfileColour>,
     pub shape: Option<IconShape>,
+    pub under: Under,
+    pub banner: Option<Picture>,
     /// The look it's a change of, as the server last said, and which one that was.
     from: LookDto,
     version: u32,
@@ -89,6 +122,14 @@ impl Draft {
                 draft.picture = Some(Picture::Kept(*picture));
             }
         }
+        match look.banner {
+            BannerDto::None | BannerDto::Unknown => {}
+            BannerDto::Drawn => draft.under = Under::Drawn,
+            BannerDto::Picture { picture } => {
+                draft.under = Under::Picture;
+                draft.banner = Some(Picture::Kept(picture));
+            }
+        }
         draft
     }
 
@@ -110,7 +151,7 @@ impl Draft {
         }
     }
 
-    /// The picture that has to be sent before this can be saved.
+    /// The picture for the icon that has to be sent before this can be saved.
     pub(super) fn to_send(&self) -> Option<&Cut> {
         match (self.shows, &self.picture) {
             (Shows::Picture, Some(Picture::New(cut))) => Some(cut),
@@ -118,23 +159,45 @@ impl Draft {
         }
     }
 
-    /// The look this is, with the new picture as `sent`. An emoji or a picture that isn't
-    /// picked yet leaves the name's letters.
-    pub(super) fn look(&self, sent: Option<LookPictureId>) -> LookDto {
+    /// The one for the banner, likewise.
+    pub(super) fn banner_to_send(&self) -> Option<&Cut> {
+        match (self.under, &self.banner) {
+            (Under::Picture, Some(Picture::New(cut))) => Some(cut),
+            _ => None,
+        }
+    }
+
+    /// The look this is, with its new pictures as `sent`. As long as no emoji or no
+    /// picture is picked, that part stays the saved one.
+    pub(super) fn look(&self, sent: Sent) -> LookDto {
         let icon = match self.shows {
             Shows::Letters => (self.letters.clone()).map(|letters| IconDto::Letters { letters }),
             Shows::Emoji => self.emoji.clone().map(|emoji| IconDto::Emoji { emoji }),
             Shows::Picture => match &self.picture {
                 Some(Picture::Kept(picture)) => Some(IconDto::Picture { picture: *picture }),
-                Some(Picture::New(_)) => sent.map(|picture| IconDto::Picture { picture }),
+                Some(Picture::New(_)) => (sent.icon).map(|picture| IconDto::Picture { picture }),
                 None => None,
             },
+        };
+        let banner = match (self.under, &self.banner) {
+            (Under::Nothing, _) => Some(BannerDto::None),
+            (Under::Picture, None) => None,
+            (Under::Drawn, _) => Some(BannerDto::Drawn),
+            (Under::Picture, Some(Picture::Kept(picture))) => {
+                Some(BannerDto::Picture { picture: *picture })
+            }
+            (Under::Picture, Some(Picture::New(_))) => {
+                (sent.banner).map(|picture| BannerDto::Picture { picture })
+            }
         };
         LookDto {
             colour: self.colour,
             shape: self.shape,
-            icon: icon.unwrap_or_default(),
-            ..self.from.clone()
+            icon: icon.unwrap_or_else(|| match self.shows {
+                Shows::Letters => IconDto::Name,
+                Shows::Emoji | Shows::Picture => self.from.icon.clone(),
+            }),
+            banner: banner.unwrap_or(self.from.banner),
         }
     }
 
@@ -142,11 +205,16 @@ impl Draft {
     /// it; what is stays, and [`changed_too`](Self::changed_too) says so.
     pub(super) fn follow(&mut self, page: &LookPageDto, you: UserId) {
         let now = Draft::at(page);
+        let mine = self.look(Sent::default());
         let (was, is) = (&self.from, &now.from);
         let shape_too = self.shape != was.shape && is.shape != was.shape && self.shape != is.shape;
         let colour_too = self.colour != was.colour && is.colour != was.colour;
-        let (sends, icon) = (self.to_send().is_some(), self.look(None).icon);
+        let (sends, icon) = (self.to_send().is_some(), mine.icon);
         let kept_icon = sends || icon != was.icon;
+        let sends_banner = self.banner_to_send().is_some();
+        let kept_banner = sends_banner || mine.banner != was.banner;
+        let banner_too =
+            kept_banner && is.banner != was.banner && (sends_banner || mine.banner != is.banner);
         let icon_too = kept_icon && is.icon != was.icon && (sends || icon != is.icon);
         if !kept_icon && now.from.icon != self.from.icon {
             self.shows = now.shows;
@@ -160,9 +228,17 @@ impl Draft {
         if self.colour == self.from.colour {
             self.colour = now.colour;
         }
+        if !kept_banner && now.from.banner != self.from.banner {
+            self.under = now.under;
+            self.banner = now.banner;
+        }
         // Of several changes only who made the last is known.
         let last = (page.changed_by.as_ref()).filter(|_| page.version <= self.version + 1);
-        for (what, changed_too) in [(ICON, icon_too || shape_too), (COLOUR, colour_too)] {
+        for (what, changed_too) in [
+            (ICON, icon_too || shape_too),
+            (COLOUR, colour_too),
+            (BANNER, banner_too),
+        ] {
             if !changed_too {
                 continue;
             }
@@ -198,12 +274,17 @@ impl Draft {
 
     /// What's changed, in words.
     pub(super) fn changes(&self) -> Vec<&'static str> {
-        let (look, from) = (self.look(None), &self.from);
+        let (look, from) = (self.look(Sent::default()), &self.from);
         let icon = self.to_send().is_some() || (&look.icon, look.shape) != (&from.icon, from.shape);
-        [(icon, ICON), (look.colour != from.colour, COLOUR)]
-            .into_iter()
-            .filter_map(|(changed, what)| changed.then_some(what))
-            .collect()
+        let banner = self.banner_to_send().is_some() || look.banner != from.banner;
+        [
+            (icon, ICON),
+            (look.colour != from.colour, COLOUR),
+            (banner, BANNER),
+        ]
+        .into_iter()
+        .filter_map(|(changed, what)| changed.then_some(what))
+        .collect()
     }
 
     /// The icon it gives workspace `id`, called `name`; `kept` is the picture on the server,
@@ -214,7 +295,7 @@ impl Draft {
         name: &str,
         kept: Option<Arc<RenderImage>>,
     ) -> WorkspaceIcon {
-        let icon = WorkspaceIcon::of(id, name, &self.look(None), kept);
+        let icon = WorkspaceIcon::of(id, name, &self.look(Sent::default()), kept);
         match self.to_send() {
             Some(cut) => WorkspaceIcon {
                 mark: Mark::Picture(cut.picture.clone()),
@@ -226,7 +307,24 @@ impl Draft {
 
     /// The picture on the server it shows.
     pub(super) fn kept_picture(&self) -> Option<LookPictureId> {
-        picture_of(&self.look(None))
+        picture_of(&self.look(Sent::default()))
+    }
+
+    /// A picture for the banner was picked.
+    pub(super) fn picked_banner(&mut self, cut: Cut) {
+        self.under = Under::Picture;
+        self.banner = Some(Picture::New(cut));
+    }
+
+    /// The pictures picked here, shown now or not.
+    pub(super) fn pictures(&self) -> Vec<Arc<RenderImage>> {
+        [&self.picture, &self.banner]
+            .into_iter()
+            .filter_map(|one| match one {
+                Some(Picture::New(cut)) => Some(cut.picture.clone()),
+                Some(Picture::Kept(_)) | None => None,
+            })
+            .collect()
     }
 
     /// Letters typed for the icon. Without any, they're the name's and follow it.
@@ -238,10 +336,11 @@ impl Draft {
     /// Another colour and shape, whatever they are now.
     pub(super) fn shuffle(&mut self, id: WorkspaceId) {
         let now = (
-            self.colour.unwrap_or(made_up(id).0),
-            self.shape.unwrap_or(made_up(id).1),
+            self.colour.unwrap_or(made_up_look(id).0),
+            self.shape.unwrap_or(made_up_look(id).1),
         );
-        let other = std::iter::repeat_with(|| made_up(WorkspaceId::new())).find(|new| *new != now);
+        let other =
+            std::iter::repeat_with(|| made_up_look(WorkspaceId::new())).find(|new| *new != now);
         if let Some((colour, shape)) = other {
             (self.colour, self.shape) = (Some(colour), Some(shape));
         }
@@ -254,9 +353,11 @@ impl Draft {
         self.picture = Some(Picture::New(cut));
     }
 
-    /// Back to what nobody chose.
+    /// Back to the icon and the colour nobody chose. The banner stays.
     pub(super) fn make_up(&mut self) {
         *self = Draft {
+            under: self.under,
+            banner: self.banner.take(),
             from: std::mem::take(&mut self.from),
             version: self.version,
             too: std::mem::take(&mut self.too),
@@ -316,13 +417,20 @@ pub(super) mod tests {
             emoji: "🦉".into()
         };
         let picture = LookPictureId::new();
-        let banner = BannerDto::Drawn;
-        for icon in [
+        for (n, icon) in [
             IconDto::Name,
             with_letters("GG").icon,
             emoji,
             IconDto::Picture { picture },
-        ] {
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let banner = match n {
+                0 => BannerDto::None,
+                1 => BannerDto::Drawn,
+                _ => BannerDto::Picture { picture },
+            };
             let look = LookDto {
                 colour: Some(ProfileColour::Teal),
                 shape: Some(IconShape::Moon),
@@ -330,7 +438,7 @@ pub(super) mod tests {
                 banner,
             };
             let draft = Draft::of(&look);
-            assert_eq!(draft.look(None), look);
+            assert_eq!(draft.look(Sent::default()), look);
             assert!(draft.changes().is_empty(), "{look:?}");
         }
     }
@@ -345,16 +453,16 @@ pub(super) mod tests {
         };
         let draft = Draft::of(&newer);
         assert!(draft.changes().is_empty());
-        assert!(draft.look(None).is_known());
+        assert!(draft.look(Sent::default()).is_known());
     }
 
     #[test]
     fn without_letters_of_its_own_the_icon_has_the_names() {
         let mut draft = Draft::of(&with_letters("GG"));
         draft.type_letters("  ");
-        assert_eq!(draft.look(None).icon, IconDto::Name);
+        assert_eq!(draft.look(Sent::default()).icon, IconDto::Name);
         draft.type_letters(" 7 ");
-        assert_eq!(draft.look(None), with_letters("7"));
+        assert_eq!(draft.look(Sent::default()), with_letters("7"));
     }
 
     #[test]
@@ -365,10 +473,17 @@ pub(super) mod tests {
         assert!(draft.changes().is_empty(), "none is picked yet");
         draft.picked(a_cut());
         assert_eq!(draft.changes(), ["the icon", "the colour"]);
-        assert_eq!(draft.look(None).colour, Some(ProfileColour::Coral));
-        let sent = LookPictureId::new();
         assert_eq!(
-            draft.look(Some(sent)).icon,
+            draft.look(Sent::default()).colour,
+            Some(ProfileColour::Coral)
+        );
+        let sent = LookPictureId::new();
+        let with = |icon| Sent {
+            icon: Some(icon),
+            ..Sent::default()
+        };
+        assert_eq!(
+            draft.look(with(sent)).icon,
             IconDto::Picture { picture: sent }
         );
 
@@ -377,6 +492,26 @@ pub(super) mod tests {
         assert!(draft.to_send().is_none());
         draft.shows = Shows::Picture;
         assert!(draft.to_send().is_some());
+    }
+
+    #[test]
+    fn looking_at_a_kind_with_none_picked_changes_nothing() {
+        let owl = LookDto {
+            icon: IconDto::Emoji {
+                emoji: "🦉".into()
+            },
+            ..LookDto::default()
+        };
+        let mut draft = Draft::of(&owl);
+        draft.shows = Shows::Picture;
+        assert!(draft.changes().is_empty());
+        assert_eq!(draft.look(Sent::default()), owl);
+        draft.shows = Shows::Letters;
+        assert_eq!(
+            draft.changes(),
+            ["the icon"],
+            "the name's letters are a pick"
+        );
     }
 
     #[test]
@@ -397,7 +532,7 @@ pub(super) mod tests {
             colour: Some(ProfileColour::Rose),
             ..theirs.clone()
         };
-        assert_eq!(draft.look(None), mine);
+        assert_eq!(draft.look(Sent::default()), mine);
         assert_eq!(draft.changes(), ["the colour"]);
         assert_eq!(
             draft.changed_too(),
@@ -416,7 +551,37 @@ pub(super) mod tests {
             ["Mira changed the icon and the colour too."]
         );
         assert_eq!(picked.changes(), ["the icon", "the colour"]);
-        assert_eq!(picked.look(None).banner, BannerDto::Drawn);
+        assert_eq!(picked.look(Sent::default()).banner, BannerDto::Drawn);
+    }
+
+    #[test]
+    fn a_banner_is_picked_apart_from_the_icon() {
+        let saved = with_letters("GG");
+        let mut draft = Draft::at(&page_of(saved.clone()));
+        draft.under = Under::Picture;
+        assert!(draft.changes().is_empty(), "none is picked yet");
+        draft.picked_banner(a_cut());
+        assert_eq!(draft.changes(), ["the banner"], "the colour stays");
+        let sent = LookPictureId::new();
+        let look = draft.look(Sent {
+            banner: Some(sent),
+            ..Sent::default()
+        });
+        assert_eq!(look.banner, BannerDto::Picture { picture: sent });
+        assert_eq!(look.icon, saved.icon);
+
+        // Somebody else drew one meanwhile: yours stays, and an untouched one follows.
+        let theirs = LookDto {
+            banner: BannerDto::Drawn,
+            ..saved.clone()
+        };
+        follow(&mut draft, &theirs);
+        assert_eq!(draft.changed_too(), ["Mira changed the banner too."]);
+        assert!(draft.banner_to_send().is_some());
+        let mut untouched = Draft::at(&page_of(saved.clone()));
+        follow(&mut untouched, &theirs);
+        assert_eq!(untouched.under, Under::Drawn);
+        assert!(untouched.changes().is_empty());
     }
 
     #[test]
@@ -450,7 +615,7 @@ pub(super) mod tests {
         let mut typed = sent.clone();
         typed.type_letters("GO");
         typed.saved(&sent, &page);
-        assert_eq!(typed.look(None), with_letters("GO"));
+        assert_eq!(typed.look(Sent::default()), with_letters("GO"));
         assert_eq!(typed.changes(), [ICON]);
         let mut untouched = sent.clone();
         untouched.saved(&sent, &page);
@@ -471,6 +636,6 @@ pub(super) mod tests {
             assert_ne!((draft.colour, draft.shape), before);
         }
         draft.make_up();
-        assert_eq!(draft.look(None), saved);
+        assert_eq!(draft.look(Sent::default()), saved);
     }
 }

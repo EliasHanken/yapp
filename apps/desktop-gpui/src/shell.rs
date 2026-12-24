@@ -23,7 +23,7 @@ use yapp_domain::{
 };
 
 use crate::attachments::LocalFile;
-use crate::avatar::ProfileImages;
+use crate::avatar::{LookBanners, ProfileImages};
 use crate::bench;
 use crate::camera::CameraAction;
 use crate::channel_menu::opening::Place;
@@ -66,6 +66,7 @@ use crate::ui::way_back;
 use crate::unread;
 use crate::voice;
 use crate::watch_and_talk::Chat;
+use crate::workspace_banner::Tint;
 
 actions!(
     yapp,
@@ -309,6 +310,8 @@ pub struct Shell {
     pub(crate) composer_notice: Option<crate::composer_notice::ComposerNotice>,
     /// The workspaces whose welcome page opened by itself this run (beta slice 6).
     pub(crate) welcome_shown: crate::welcome_page::ShownThisRun,
+    /// An invite is asked about over the whole window, by what's around the shell.
+    invite_over: bool,
     /// Counts a wait under the composer down, and clears it when it's over.
     pub(crate) notice_ticker: Option<Task<()>>,
     /// Redraws while slow mode counts down or a time-out is due to end (beta slice 5b).
@@ -362,6 +365,8 @@ pub struct Shell {
     pub(crate) pictures: crate::gif_play::Pictures,
     /// Local copies of profile pictures and banners, as fetched.
     pub(crate) profile_images: ProfileImages,
+    /// What's under the open workspace's name.
+    pub(crate) look_banners: LookBanners,
     pub(crate) channel_members: crate::details::ChannelMembers,
     /// What the details panel says of the open channel.
     pub(crate) going_on: crate::details::GoingOn,
@@ -691,6 +696,7 @@ impl Shell {
             drafts,
             composer_notice: None,
             welcome_shown: Default::default(),
+            invite_over: false,
             notice_ticker: None,
             peace_ticker: None,
             lockdown_suggested: None,
@@ -733,6 +739,7 @@ impl Shell {
             local_files: HashMap::new(),
             pictures: Default::default(),
             profile_images: ProfileImages::default(),
+            look_banners: LookBanners::default(),
             channel_members: Default::default(),
             going_on: Default::default(),
             details_joins: HashMap::new(),
@@ -796,6 +803,8 @@ impl Shell {
         };
         crate::quitting::asked_by(cx.weak_entity(), window.window_handle(), cx);
         shell.listen(window, cx);
+        cx.on_release(|shell, cx| shell.look_banners.let_go(cx))
+            .detach();
         if !fixture {
             shell.watch_idle(cx);
         }
@@ -1274,6 +1283,7 @@ impl Shell {
         {
             Ok((ws, directs)) => {
                 self.workspaces = ws;
+                self.welcome_shown.keep_only(&self.workspaces);
                 self.directs = directs;
                 self.ws_ix = self.ws_ix.min(self.workspaces.len().saturating_sub(1));
                 self.channel_list.reload(&self.client, &self.workspaces);
@@ -1712,6 +1722,17 @@ impl Shell {
 
     pub(crate) fn modal_is(&self, kind: ModalKind) -> bool {
         self.modal.as_ref().is_some_and(|m| m.kind == kind)
+    }
+
+    /// Whether an invite is asked about over the window: nothing opens by itself under it.
+    pub(crate) fn set_invite_over(&mut self, over: bool, cx: &mut Context<Self>) {
+        if std::mem::replace(&mut self.invite_over, over) != over {
+            cx.notify();
+        }
+    }
+
+    pub(crate) fn invite_over(&self) -> bool {
+        self.invite_over
     }
 
     /// Whether a panel (search, settings, a list) is open over the chat.
@@ -2503,6 +2524,7 @@ impl Shell {
         let direct_leads = self.direct_leads(cx);
         let friends = self.render_sidebar_friends(cx);
         let start_room = self.render_start_room(cx);
+        let (banner, tint) = self.look_of_the_list(window, cx);
         let ws = self.workspaces.get(self.ws_ix);
         let group = || div().flex().flex_col().gap(px(1.0));
         let label = |text: &'static str| section_label(text, &t).px(Theme::space(2)).py(px(4.0));
@@ -2537,6 +2559,7 @@ impl Shell {
                         in_call: false,
                         locked: voice::needs_lock(ch),
                         person: None,
+                        tint,
                     },
                     cx,
                 );
@@ -2625,6 +2648,7 @@ impl Shell {
                             [one] => Some(one.clone()),
                             _ => None,
                         },
+                        tint: None,
                     },
                     cx,
                 )
@@ -2664,6 +2688,7 @@ impl Shell {
                     .flex()
                     .flex_col()
                     .gap(px(14.0))
+                    .children(banner)
                     .child(self.render_places(cx))
                     .child(
                         group()
@@ -2829,7 +2854,9 @@ impl Shell {
             in_call,
             locked,
             person,
+            tint,
         } = item;
+        let tint = tint.filter(|_| self.channel == Some(channel));
         let t = self.theme;
         let c = t.colors;
         // Under Activity, the requests or Friends page, the channel isn't on screen.
@@ -2860,7 +2887,12 @@ impl Shell {
         };
         let lead = match lead {
             Lead::Icon(glyph) => {
-                icon(glyph, t.layout.icon, if active { c.text } else { c.muted }).into_any_element()
+                let mark = match (active, tint) {
+                    (true, Some(tint)) => tint.mark,
+                    (true, None) => c.text,
+                    (false, _) => c.muted,
+                };
+                icon(glyph, t.layout.icon, mark).into_any_element()
             }
             Lead::Avatar(avatar) => avatar,
         };
@@ -2868,6 +2900,7 @@ impl Shell {
         let mut row = Row::new(id, label)
             .lead(lead)
             .selected(active)
+            .chosen_on(tint.map(|tint| tint.background))
             .strong(badge.is_some())
             .faded(muted);
         if locked {
@@ -3595,6 +3628,8 @@ struct SidebarItem {
     locked: bool,
     /// The other person in a one-to-one conversation: a right-click opens their menu.
     person: Option<yapp_protocol::http::UserDto>,
+    /// How it looks while it's the open one, if not as everywhere.
+    tint: Option<Tint>,
 }
 
 /// What starts a sidebar row.

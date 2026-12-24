@@ -233,6 +233,24 @@ fn a_new_connection_asks_again_how_it_looks(cx: &mut TestAppContext) {
     assert_eq!(look.read_with(p.cx, |page, _| page.times_asked()), 1);
 }
 
+/// Without an answer it isn't left at why: whatever is heard of the workspace next asks
+/// again, and so does a button.
+#[gpui::test]
+fn a_page_that_couldnt_be_told_asks_again(cx: &mut TestAppContext) {
+    let mut p = page(cx, Standing::built_in(Role::Owner), RunPage::Look);
+    p.pretend_look();
+    let look = p.view.read_with(p.cx, |p, _| p.setup.look.clone());
+    let look = look.expect("the owner's");
+    look.update(p.cx, |page, cx| page.pretend_unanswered(cx));
+    let asked = |cx: &mut VisualTestContext| look.read_with(cx, |page, _| page.times_asked());
+    choose(p.cx, "Try again");
+    assert_eq!(asked(p.cx), 1);
+    look.update(p.cx, |page, cx| {
+        page.follow("Gamers", Standing::built_in(Role::Owner), cx)
+    });
+    assert_eq!(asked(p.cx), 2);
+}
+
 // ---- in sight ------------------------------------------------------------------------------
 
 /// What's seen of the page under what's pinned on top of it.
@@ -310,4 +328,50 @@ fn what_the_keys_come_to_is_in_sight(cx: &mut TestAppContext) {
             assert!(!elsewhere.iter().any(|n| n == name), "{name}");
         }
     }
+}
+
+/// From "Add a picture": Picture is chosen and its button has the keys, though the icon is an
+/// emoji, and nothing counts as changed.
+#[gpui::test]
+fn a_page_opened_to_add_a_picture_is_ready_for_it(cx: &mut TestAppContext) {
+    let owl = LookDto {
+        icon: IconDto::Emoji {
+            emoji: "🦉".into()
+        },
+        ..LookDto::default()
+    };
+    let mut o = two(cx);
+    let adds = |o: &mut Opened<'_>, look: LookDto| {
+        o.shell(|s, window, cx| {
+            let run = s.open_run(0, RunPage::Look, window, cx).expect("open");
+            run.update(cx, |run, cx| run.add_icon_picture(window, cx));
+        });
+        let run = o.shell(|s, _, _| s.run_panel()).expect("open");
+        let page = run.read_with(o.cx, |p, _| p.setup.look.clone());
+        (page.expect("yours")).update(o.cx, |page, cx| page.pretend_looks(look, cx));
+        o.cx.run_until_parked();
+    };
+    let has_keys = |o: &mut Opened<'_>| {
+        let tree = a11y_tree::tree(o.cx);
+        let on = (tree.nodes.iter()).find(|n| Some(&n.key) == tree.focus.as_ref());
+        on.and_then(|n| n.label.clone())
+    };
+    adds(&mut o, owl.clone());
+    assert_eq!(has_keys(&mut o).as_deref(), Some("Choose a picture…"));
+    assert_eq!(bar(o.cx), None, "nothing is changed");
+    let tree = a11y_tree::tree(o.cx);
+    let drawn = tree.with_role("Image").into_iter();
+    let drawn: Vec<String> = drawn.filter_map(|n| n.label.clone()).collect();
+    assert!(
+        drawn.iter().any(|l| l.contains("the emoji owl")),
+        "it still has its own: {drawn:?}"
+    );
+
+    // What wasn't saved the last time is what's shown first.
+    choose(o.cx, "Rose");
+    o.cx.simulate_keystrokes("escape");
+    o.cx.run_until_parked();
+    adds(&mut o, owl);
+    assert_eq!(bar(o.cx).as_deref(), COLOUR_CHANGED);
+    assert_ne!(has_keys(&mut o).as_deref(), Some("Choose a picture…"));
 }

@@ -106,25 +106,40 @@ Picture, emoji or letters, one of eight colours, and a new name.
   away with the list. None at first. "Drawn" makes one from the workspace's shape, with no file.
   The open channel gets a light tint. Settings, Appearance: "Show banners" and "Show community
   colours". "Only for you" gets "Show its banner".
-- **Tests:** words on the tint read at 7 to 1 or better for all eight colours, dark and light. The
+  Going back to one of the last four workspaces shows its banner at once. One that can't be
+  fetched is tried again after 5 seconds, then after longer and longer, up to 5 minutes.
+- **Tests:** words on the tint read at 7 to 1 or better for all eight colours, dark and light, and
+  the open channel stands out from the list at least as much as it does without a colour. The
   fade ends in exactly the list's background, in dark and light, and no row starts before it does.
-  Only the open workspace's banner is in memory. The unread count and the keyboard's ring still
-  stand out. A missing file leaves no hole. Measure memory with 30 workspaces: about 1 MB is
-  worked out, not measured.
+  The unread count and the keyboard's ring still stand out. A missing file leaves no hole.
+- **Memory:** the banners of the last four workspaces you had open are kept, whatever number you're
+  in; every other is given back, on the graphics card too, and one that isn't shown any more
+  isn't fetched further. Measured with 30 workspaces, at the list's usual width on a sharp screen:
+  4 × 293,280 bytes, about 1.2 MB. The graphics card's own copies aren't counted.
 - **Migration:** no, if slice 2 made the place for it.
 - **What can go wrong:** a banner can hold rude words or a fake button. It can't be clicked, and
   it can be hidden and reported like the icon.
 
 ## Slice 5. A warmer welcome (medium)
 
-- **Server:** each suggested channel may have a line of up to 60 characters. An invite's answer in
-  the app may carry the icon. The browser page for a link stays without pictures.
-- **App:** the welcome shows banner, icon, a few words and up to three things to do first. It
-  opens once for each new person, if someone filled it in. Rules come first. A tick shows when you
-  have written there, and only you see it. The invite card in the app shows the icon.
+- **Server:** each suggested channel may have a line of up to 60 characters (`welcome.v2`). An
+  invite's answer in the app carries the icon, with its made-up colour and shape filled in, so the
+  workspace's id stays untold; `POST /v1/invites/picture` gives the picture on it, by the same rule
+  and limit. The browser page for a link stays without pictures.
+- **App:** the welcome shows banner, icon, a few words and what to do first. In a low window
+  the banner gives way to the words. It opens once for each new person, if someone wrote something
+  on it. Rules come first. A tick shows when you have written there, and only you see it. The
+  invite card in the app shows the icon.
+- **Still up to five channels**, not three: pages have five already, and none is hidden.
+- **Whoever was there before isn't asked:** a page waits only for someone who joins with an invite
+  while something is written on it. The server keeps that until the page was seen on any device.
 - **Tests:** opens once, also after a restart. Not for people who were there before. A channel
   that is gone or closed to the person isn't shown. A withdrawn or expired invite gives no icon.
   An older app shows the channels without the lines.
+- **Nothing comes under a question:** the welcome waits until no dialog and no invite is asked about.
+  One that opened by itself and has nothing for you goes again.
+- **Known, not now:** two people who edit the welcome page at the same time: the last one to save
+  wins, without a word. The look has a version for that; the welcome page has none yet.
 - **Migration:** yes, a small one.
 - **What can go wrong:** an invite shows a picture to someone who hasn't joined. Only a valid
   invite gives it, only the icon, with the same limit on tries as the name. The app asks for it

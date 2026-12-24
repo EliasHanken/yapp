@@ -6,10 +6,11 @@ use gpui::{
     ParentElement as _, Pixels, Render, Role, SharedString, Stateful,
     StatefulInteractiveElement as _, Styled as _, Window, div, prelude::FluentBuilder as _, px,
 };
+use yapp_client_core::LookPlace;
 use yapp_domain::{IconShape, MAX_ICON_LETTERS, ProfileColour};
 use yapp_protocol::look::LookPageDto;
 
-use super::draft::Shows;
+use super::draft::{Picture, Sent, Shows, Under};
 use super::{KEY_CONTEXT, LookPage, PastePicture};
 use crate::avatar::{Paint, colour_name, initials};
 use crate::blocking::shown_name;
@@ -18,43 +19,57 @@ use crate::paged::find::Findable as _;
 use crate::paged::{PAGE_TOP, PINNED, Pinned};
 use crate::remote::Remote;
 use crate::role_look::{COLOURS, listed};
-use crate::running::pages::{LOOK_COLOUR, LOOK_ICON, LOOK_NAME};
+use crate::running::pages::{LOOK_BANNER, LOOK_COLOUR, LOOK_ICON, LOOK_NAME};
 use crate::segmented::{segment, segmented};
 use crate::settings::ai_tools::day;
 use crate::settings::helper_text;
 use crate::theme::Theme;
 use crate::ui::button::secondary_button;
-use crate::ui::focus::reachable;
+use crate::ui::choice::choice;
 use crate::ui::in_view::{InView, in_view};
-use crate::ui::problem::{not_yet, outcome, problem};
+use crate::ui::load_failed::{load_failed, retry_button};
+use crate::ui::problem::{not_yet, outcome};
 use crate::ui::save_bar::{SaveBarIds, save_bar};
-use crate::ui::tooltip::Tooltip;
+use crate::workspace_banner::{self, Room, WorkspaceBanner};
 use crate::workspace_icon::{Mark, WorkspaceIcon};
 
 /// In a window lower than this, the drawing gives way to the icon alone.
 const LOW: f32 = 560.0;
 
-/// The icon in the drawing's rail, and each shape to pick.
+/// The icon in the drawing's rail, on an invite, on the welcome page; and each shape to pick.
 const IN_RAIL: f32 = 36.0;
+const ON_INVITE: f32 = 40.0;
+const ON_WELCOME: f32 = 24.0;
 const SHAPE: f32 = 32.0;
 
 /// How wide the drawing's channel list is.
 const IN_LIST: f32 = 168.0;
 
+/// How wide the places beside it are.
+const ELSEWHERE: f32 = 184.0;
+
 impl Render for LookPage {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = self.theme;
         self.images.set_scale(window.scale_factor());
+        self.show_where_to_add(window, cx);
+        self.give_back(self.draft.pictures(), cx);
         let name = self.new_name(cx);
         let first = initials(&name);
         self.letters
             .update(cx, |input, cx| input.set_placeholder(first, cx));
         let icon = self.icon(&name, cx);
+        let banner = self.banner(window, cx);
         let locked = self.is_locked();
         let look: Vec<AnyElement> = match &self.saved {
             _ if !self.may.look => Vec::new(),
             Remote::Loading => vec![helper_text("Loading…", &t).into_any_element()],
-            Remote::Failed(why) => vec![problem(why.clone(), &t).into_any_element()],
+            Remote::Failed(why) => {
+                let again = retry_button("look-retry", &t)
+                    .on_click(cx.listener(|this, _, _, cx| this.reload(cx)));
+                let again = in_view("look-retry-part", again);
+                vec![load_failed(why.clone(), again, &t).into_any_element()]
+            }
             Remote::Loaded(_) if locked => vec![
                 not_yet(
                     "The server's admins took this workspace's icon and banner away. Nobody here \
@@ -68,6 +83,7 @@ impl Render for LookPage {
                 vec![
                     self.render_icon(&icon, window, cx).into_any_element(),
                     self.render_colours(&icon, cx).into_any_element(),
+                    self.render_under(cx).into_any_element(),
                     self.render_ways_back(&page, cx).into_any_element(),
                 ]
             }
@@ -84,7 +100,7 @@ impl Render for LookPage {
         let low = f32::from(window.viewport_size().height) < LOW;
         let mut parts = look;
         // The name goes before the ways back, as it's changed with Save too.
-        let at = parts.len().min(2);
+        let at = parts.len().min(3);
         let named = rename.map(|field| {
             let field = div().findable(LOOK_NAME).child(field);
             in_view("look-name-part", field).into_any_element()
@@ -102,8 +118,14 @@ impl Render for LookPage {
             .id("look-page")
             .key_context(KEY_CONTEXT)
             .track_focus(&self.focus)
-            .on_action(cx.listener(|this, _: &PastePicture, _, cx| this.paste_picture(cx)))
-            .on_drop(cx.listener(|this, paths: &ExternalPaths, _, cx| this.dropped(paths, cx)))
+            .on_action(
+                cx.listener(|this, _: &PastePicture, _, cx| {
+                    this.paste_picture(LookPlace::Icon, cx)
+                }),
+            )
+            .on_drop(cx.listener(|this, paths: &ExternalPaths, _, cx| {
+                this.dropped(LookPlace::Icon, paths, cx)
+            }))
             .flex()
             .flex_col()
             .gap(Theme::space(5))
@@ -111,9 +133,10 @@ impl Render for LookPage {
             .child(match low {
                 true => {
                     let line = in_one_line(&icon, &name);
-                    self.drawn("look-drawing-small", &icon, &name).child(line)
+                    self.drawn("look-drawing-small", &icon, banner.as_ref(), &name)
+                        .child(line)
                 }
-                false => self.render_drawing(&icon, &name),
+                false => self.render_drawing(&icon, banner.as_ref(), &name),
             })
             .children(parts)
             .when_some(self.note.clone(), |d, note| d.child(outcome(note, &t)))
@@ -125,19 +148,56 @@ impl LookPage {
     fn icon(&mut self, name: &str, cx: &mut Context<Self>) -> WorkspaceIcon {
         let kept = self.shown().kept_picture().and_then(|id| {
             let (client, rt) = (self.client.clone(), self.rt.clone());
-            (self.images).picture(id, IN_RAIL, &client, &rt, cx, |page| &mut page.images)
+            (self.images).picture(id, ON_INVITE, &client, &rt, cx, |page| &mut page.images)
         });
         self.shown().icon(self.workspace, name, kept)
+    }
+
+    /// The banner as it's being changed.
+    fn banner(&mut self, window: &Window, cx: &mut Context<Self>) -> Option<WorkspaceBanner> {
+        let look = self.shown().look(Sent::default());
+        let (client, rt) = (self.client.clone(), self.rt.clone());
+        let kept = self.banners.show(
+            workspace_banner::picture_of(&look),
+            (IN_LIST * 2.0, workspace_banner::height(IN_LIST * 2.0)),
+            window.scale_factor(),
+            (&client, &rt),
+            cx,
+            |page| &mut page.banners,
+        );
+        match self.shown().banner_to_send() {
+            Some(cut) => Some(WorkspaceBanner::Picture(cut.picture.clone())),
+            None => WorkspaceBanner::of(&look, kept),
+        }
     }
 
     // ---- how it will look ----------------------------------------------------------------
 
     /// The app's window with the workspace open: the icon in the rail, the name over the
-    /// channels, and the rest only hinted at.
-    fn render_drawing(&self, icon: &WorkspaceIcon, name: &str) -> Stateful<Div> {
+    /// channels, and the rest only hinted at. Beside it an invite and the welcome page.
+    fn render_drawing(
+        &self,
+        icon: &WorkspaceIcon,
+        banner: Option<&WorkspaceBanner>,
+        name: &str,
+    ) -> Stateful<Div> {
         let t = self.theme;
         let c = t.colors;
         let line = |width: f32| div().h(px(8.0)).w(px(width)).rounded_full().bg(c.line);
+        let open = workspace_banner::tint(icon, &t).background;
+        let channel = |(width, is_open): (f32, bool)| {
+            div()
+                .px(Theme::space(1))
+                .py(px(7.0))
+                .rounded(px(t.radius.sm))
+                .when(is_open, |d| d.bg(open))
+                .child(line(width))
+        };
+        // Higher with a banner in it.
+        let height = match banner {
+            Some(_) => 136.0 + workspace_banner::height(IN_LIST),
+            None => 136.0,
+        };
         let rail = div()
             .flex_none()
             .px(Theme::space(2))
@@ -156,22 +216,36 @@ impl LookPage {
         let list = div()
             .flex_none()
             .w(px(IN_LIST))
-            .p(Theme::space(3))
             .bg(c.sidebar)
             .border_r_1()
             .border_color(c.line)
             .flex()
             .flex_col()
-            .gap(Theme::space(3))
             .child(
                 div()
-                    .min_w_0()
+                    .p(Theme::space(3))
                     .truncate()
                     .text_size(px(t.size.body))
                     .font_weight(FontWeight::SEMIBOLD)
                     .child(name.to_owned()),
             )
-            .children([88.0, 64.0, 104.0].map(line));
+            .children(banner.map(|banner| {
+                let room = Room {
+                    width: IN_LIST,
+                    corner: 0.0,
+                    into: c.sidebar,
+                };
+                banner.render(icon, room).w_full()
+            }))
+            .child(
+                // Its channels, with the open one on top.
+                div()
+                    .px(Theme::space(2))
+                    .flex()
+                    .flex_col()
+                    .gap(px(2.0))
+                    .children([(88.0, true), (64.0, false), (104.0, false)].map(channel)),
+            );
         let message = |long: f32| {
             div()
                 .flex()
@@ -196,8 +270,10 @@ impl LookPage {
             .justify_end()
             .gap(Theme::space(3))
             .children([176.0, 128.0].map(message));
-        self.drawn("look-drawing", icon, name)
-            .h(px(136.0))
+        let window = div()
+            .flex_1()
+            .min_w(px(IN_LIST + 100.0))
+            .h(px(height))
             .flex()
             .rounded(px(t.radius.md))
             .border_1()
@@ -205,7 +281,66 @@ impl LookPage {
             .overflow_hidden()
             .child(rail)
             .child(list)
-            .child(messages)
+            .child(messages);
+        let card = |title: &'static str, size: f32, on_top: Option<Div>| {
+            div()
+                .flex()
+                .flex_col()
+                .gap(Theme::space(1))
+                .child(
+                    div()
+                        .text_size(px(t.size.caption))
+                        .text_color(c.muted)
+                        .child(title),
+                )
+                .child(
+                    div()
+                        .rounded(px(t.radius.md))
+                        .border_1()
+                        .border_color(c.line)
+                        .bg(c.panel)
+                        .children(on_top)
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(Theme::space(2))
+                                .p(Theme::space(2))
+                                .child(icon.render(size))
+                                .child(
+                                    div()
+                                        .min_w_0()
+                                        .truncate()
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .child(name.to_owned()),
+                                ),
+                        ),
+                )
+        };
+        let on_welcome = banner.map(|banner| {
+            // Inside the card's line.
+            let room = Room {
+                width: ELSEWHERE - 2.0,
+                corner: t.radius.md - 1.0,
+                into: c.panel,
+            };
+            (banner.render(icon, room)).debug_selector(|| "look-welcome-banner".to_owned())
+        });
+        let elsewhere = div()
+            .flex_none()
+            .w(px(ELSEWHERE))
+            .flex()
+            .flex_col()
+            .justify_between()
+            .gap(Theme::space(2))
+            .child(card("In an invite", ON_INVITE, None))
+            .child(card("On the welcome page", ON_WELCOME, on_welcome));
+        self.drawn("look-drawing", icon, banner, name)
+            .flex()
+            .flex_wrap()
+            .gap(Theme::space(4))
+            .child(window)
+            .child(elsewhere)
     }
 
     /// The drawing in one line, for the window around the page to keep on top once that has
@@ -226,7 +361,13 @@ impl LookPage {
     }
 
     /// A drawing, which says in words what's on it.
-    fn drawn(&self, id: &'static str, icon: &WorkspaceIcon, name: &str) -> Stateful<Div> {
+    fn drawn(
+        &self,
+        id: &'static str,
+        icon: &WorkspaceIcon,
+        banner: Option<&WorkspaceBanner>,
+        name: &str,
+    ) -> Stateful<Div> {
         let on = match &icon.mark {
             Mark::Letters(letters) => format!("the letters {letters}"),
             Mark::Emoji(emoji) => {
@@ -236,12 +377,19 @@ impl LookPage {
             Mark::Picture(_) => "a picture".to_owned(),
         };
         let colour = colour_name(icon.colour).to_lowercase();
+        let under = match banner {
+            Some(WorkspaceBanner::Drawn) => ", with a drawn banner",
+            Some(WorkspaceBanner::Picture(_) | WorkspaceBanner::Coming) => {
+                ", with a picture as its banner"
+            }
+            None => "",
+        };
         div()
             .id(id)
             .debug_selector(move || id.to_owned())
             .role(Role::Image)
             .aria_label(SharedString::from(format!(
-                "How {name} will look: {on} on {colour}"
+                "How {name} will look: {on} on {colour}{under}"
             )))
     }
 
@@ -351,24 +499,8 @@ impl LookPage {
 
     fn render_picture(&self, cx: &mut Context<Self>) -> Div {
         let t = self.theme;
-        let choose = match (self.cutting, &self.draft.picture) {
-            (true, _) => "Getting it ready…",
-            (false, Some(_)) => "Choose another…",
-            (false, None) => "Choose a picture…",
-        };
         column()
-            .child(in_view(
-                "look-picture-part",
-                wrapped()
-                    .child(
-                        secondary_button("look-picture-choose", choose, &t)
-                            .on_click(cx.listener(|this, _, _, cx| this.choose_picture(cx))),
-                    )
-                    .child(
-                        secondary_button("look-picture-paste", "Paste", &t)
-                            .on_click(cx.listener(|this, _, _, cx| this.paste_picture(cx))),
-                    ),
-            ))
+            .child(self.picture_buttons(LookPlace::Icon, self.draft.picture.as_ref(), cx))
             .child(helper_text(
                 "Or drop one on this page. PNG, JPEG, GIF or WebP, up to 20 MB. The middle is \
                  kept, standing still, and nothing about where or when it was taken goes along.",
@@ -390,6 +522,85 @@ impl LookPage {
                 .role(Role::RadioGroup)
                 .aria_label("Which colour")
                 .children(each_in_view("look-colour-part", colours)),
+        )
+    }
+
+    // ---- under the name -------------------------------------------------------------------
+
+    fn render_under(&self, cx: &mut Context<Self>) -> Stateful<Div> {
+        let t = self.theme;
+        let kinds = Under::ALL.map(|under| {
+            let id = SharedString::from(format!("look-banner-{}", under.label().to_lowercase()));
+            segment(id, under.label(), self.draft.under == under, &t)
+                .on_click(cx.listener(move |this, _, _, cx| this.put_under(under, cx)))
+        });
+        let says = match self.draft.under {
+            Under::Nothing => "Under the name, on top of the channels.",
+            Under::Drawn => "Made from the icon's shape and colour.",
+            Under::Picture => {
+                "Or drop one here. PNG, JPEG, GIF or WebP, up to 20 MB. It's three times as wide \
+                 as it's high: the middle is kept, standing still, and its lower edge fades away."
+            }
+        };
+        let picture = (self.draft.under == Under::Picture)
+            .then(|| self.picture_buttons(LookPlace::Banner, self.draft.banner.as_ref(), cx));
+        part(LOOK_BANNER, &t)
+            // Before the page around it takes it for the icon.
+            .on_action(cx.listener(|this, _: &PastePicture, _, cx| {
+                this.paste_picture(LookPlace::Banner, cx)
+            }))
+            .on_drop(cx.listener(|this, paths: &ExternalPaths, _, cx| {
+                this.dropped(LookPlace::Banner, paths, cx)
+            }))
+            .child(in_view(
+                "look-banner-kinds-part",
+                segmented("look-banner", "What's under the name", &t).children(kinds),
+            ))
+            .children(picture)
+            .child(helper_text(says, &t))
+    }
+
+    /// The ways to pick the picture at `place`, where `now` is.
+    fn picture_buttons(
+        &self,
+        place: LookPlace,
+        now: Option<&Picture>,
+        cx: &mut Context<Self>,
+    ) -> InView {
+        let t = self.theme;
+        let choose = match (self.cutting == Some(place), now) {
+            (true, _) => "Getting it ready…",
+            (false, Some(_)) => "Choose another…",
+            (false, None) => "Choose a picture…",
+        };
+        let (part, choose_id, paste_id) = match place {
+            LookPlace::Icon => (
+                "look-picture-part",
+                "look-picture-choose",
+                "look-picture-paste",
+            ),
+            LookPlace::Banner => (
+                "look-banner-part",
+                "look-banner-choose",
+                "look-banner-paste",
+            ),
+        };
+        in_view(
+            part,
+            wrapped()
+                .child(
+                    secondary_button(choose_id, choose, &t)
+                        .when(place == LookPlace::Icon, |d| {
+                            d.track_focus(&self.picture_button)
+                        })
+                        .on_click(
+                            cx.listener(move |this, _, _, cx| this.choose_picture(place, cx)),
+                        ),
+                )
+                .child(
+                    secondary_button(paste_id, "Paste", &t)
+                        .on_click(cx.listener(move |this, _, _, cx| this.paste_picture(place, cx))),
+                ),
         )
     }
 
@@ -422,7 +633,7 @@ impl LookPage {
                 .role(Role::Note)
                 .aria_label(says)
         });
-        let nobodys = self.draft.look(None);
+        let nobodys = self.draft.look(Sent::default());
         let made_up = nobodys.colour.is_none()
             && nobodys.shape.is_none()
             && nobodys.icon == yapp_protocol::look::IconDto::Name
@@ -519,37 +730,8 @@ fn part(name: &'static str, t: &Theme) -> Stateful<Div> {
     )
 }
 
-/// One of a few to choose from, with a ring round the chosen one.
-fn choice(id: String, name: String, chosen: bool, round: f32, t: &Theme) -> Stateful<Div> {
-    let c = t.colors;
-    let selector = id.clone();
-    div()
-        .id(SharedString::from(id))
-        .debug_selector(move || selector.clone())
-        .role(Role::RadioButton)
-        .aria_label(SharedString::from(name.clone()))
-        .aria_toggled(chosen.into())
-        .map(reachable)
-        .tooltip(Tooltip::builder(name, *t))
-        .flex_none()
-        .p(px(2.0))
-        .rounded(px(round))
-        .border_2()
-        .border_color(match chosen {
-            true => c.text,
-            false => gpui::transparent_black(),
-        })
-        .cursor_pointer()
-        .focus_visible(|s| s.border_color(c.focus_ring))
-}
-
 /// A colour to choose.
-pub(crate) fn swatch(
-    of: &'static str,
-    colour: ProfileColour,
-    chosen: bool,
-    t: &Theme,
-) -> Stateful<Div> {
+fn swatch(of: &'static str, colour: ProfileColour, chosen: bool, t: &Theme) -> Stateful<Div> {
     const SIZE: f32 = 24.0;
     let name = colour_name(colour);
     let fill = Paint::chosen(Some(colour)).map(Paint::fill);
