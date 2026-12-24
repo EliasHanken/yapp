@@ -10,6 +10,7 @@
 //! nothing but [`MAX_INDEX`] is held in memory.
 
 mod about;
+mod coded;
 mod entry;
 mod kind;
 mod movie;

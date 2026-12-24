@@ -224,6 +224,14 @@ impl<'a> Tables<'a> {
         Ok(Some(tables))
     }
 
+    /// The most any sample is moved by, sooner or later, from when it's decoded.
+    pub(crate) fn longest_delay(&self) -> u64 {
+        let rows = self.delays.iter().flat_map(Table::rows::<2>);
+        // Old MOVs write one below zero without saying that they can be.
+        let by = rows.map(|[_, by]| by.cast_signed().unsigned_abs());
+        by.max().unwrap_or(0).into()
+    }
+
     /// Where each chunk is: from where they begin, how many samples each has, and how long
     /// those are.
     fn find_chunks(&self, stbl: &[u8], entries: u32) -> Result<Vec<Range<u64>>, Error> {

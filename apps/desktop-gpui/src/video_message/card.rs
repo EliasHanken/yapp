@@ -5,11 +5,12 @@ use std::cell::Cell;
 use std::rc::Rc;
 use std::time::Duration;
 
+use gpui::accesskit::ActionData;
 use gpui::{
-    AnyElement, Bounds, ClickEvent, Context, Div, InteractiveElement as _, IntoElement as _,
-    KeyDownEvent, ParentElement as _, Pixels, Role, SharedString, Stateful,
-    StatefulInteractiveElement as _, Styled as _, canvas, div, prelude::FluentBuilder as _, px,
-    relative,
+    AccessibleAction, AnyElement, App, Bounds, ClickEvent, Context, Div, InteractiveElement as _,
+    IntoElement as _, KeyDownEvent, ParentElement as _, Pixels, Role, SharedString, Stateful,
+    StatefulInteractiveElement as _, Styled as _, Window, canvas, div, prelude::FluentBuilder as _,
+    px, relative,
 };
 use yapp_client_core::cache::MessageView;
 use yapp_protocol::http::AttachmentDto;
@@ -31,6 +32,15 @@ const MIN_WIDTH: f32 = 240.0;
 const CALL_CANT_HEAR: &str = "The call can't hear you while its sound plays.";
 const DAMAGED: &str = "This video is damaged and can't be played.";
 const NOT_HERE: &str = "This computer can't play it. Save it to open it in another app.";
+
+/// What the button that plays it shows, and its name.
+fn watch_button(standing: Standing) -> (Icon, &'static str) {
+    match standing {
+        Standing::Playing => (Icon::Pause, "Pause"),
+        Standing::Fetching { .. } => (Icon::Stop, "Stop loading"),
+        Standing::Stopped | Standing::Paused => (Icon::Play, "Play"),
+    }
+}
 
 /// What a screen reader calls a video in a message.
 fn label(seen: &Seen, standing: Standing) -> String {
@@ -122,7 +132,7 @@ impl Shell {
     }
 
     /// The picture, or before there's one its name. A click plays or pauses, as the button
-    /// under it does, which is there for the keyboard.
+    /// under it does, which is there for the keyboard: Tab stops at that one only.
     fn render_video_picture(
         &self,
         seen: &Rc<Seen>,
@@ -134,12 +144,19 @@ impl Shell {
         let c = t.colors;
         let on = (self.video_player.on.as_ref()).filter(|on| on.is(seen));
         let drawn = on.map(|on| on.drawn.clone());
-        let picture = on.and_then(|on| on.picture.clone());
-        let clicked = seen.clone();
+        let picture = self.video_player.picture(seen).cloned();
+        let name = crate::invite_offer::plain_line(&seen.file.name);
+        let press = match standing {
+            Standing::Stopped | Standing::Paused => SharedString::from(format!("Play {name}")),
+            Standing::Playing | Standing::Fetching { .. } => watch_button(standing).1.into(),
+        };
+        let (clicked, pressed) = (seen.clone(), seen.clone());
         let is_empty = picture.is_none();
         div()
             .id("video-picture")
             .debug_selector(|| "video-picture".into())
+            .role(Role::Button)
+            .aria_label(press)
             .relative()
             .w_full()
             .h(px(height))
@@ -152,6 +169,13 @@ impl Shell {
                 cx.stop_propagation();
                 this.press_watch(&clicked, window, cx)
             }))
+            // GPUI would click its middle, which can be scrolled out of sight.
+            .on_a11y_action(AccessibleAction::Click, {
+                let shell = cx.weak_entity();
+                move |_, window, cx| {
+                    let _ = shell.update(cx, |this, cx| this.press_watch(&pressed, window, cx));
+                }
+            })
             .children(picture)
             .when(standing != Standing::Playing, |d| {
                 d.child(
@@ -186,7 +210,7 @@ impl Shell {
                         .truncate()
                         .text_size(px(t.size.caption))
                         .text_color(c.muted)
-                        .child(crate::invite_offer::plain_line(&seen.file.name)),
+                        .child(name),
                 )
             })
             .when(standing == Standing::Fetching { slow: true }, |d| {
@@ -226,11 +250,7 @@ impl Shell {
         standing: Standing,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
-        let (glyph, label) = match standing {
-            Standing::Playing => (Icon::Pause, "Pause"),
-            Standing::Fetching { .. } => (Icon::Stop, "Stop loading"),
-            Standing::Stopped | Standing::Paused => (Icon::Play, "Play"),
-        };
+        let (glyph, label) = watch_button(standing);
         let seen = seen.clone();
         IconButton::new("video-play", glyph, label)
             .build(&self.theme)
@@ -281,6 +301,21 @@ impl Shell {
         let part = at.as_secs_f32() / length.as_secs_f32().max(0.001);
         let line_at: Rc<Cell<Bounds<Pixels>>> = Rc::default();
         let (clicked_at, clicked, keyed) = (line_at.clone(), seen.clone(), seen.clone());
+        // What a screen reader does with a slider: move it by a step, or set it.
+        let moves = |to: fn(Duration, Duration, Option<&ActionData>) -> Option<Duration>| {
+            let (shell, seen) = (cx.weak_entity(), seen.clone());
+            move |data: Option<&ActionData>, window: &mut Window, cx: &mut App| {
+                let _ = shell.update(cx, |this, cx| {
+                    let at = this.video_player.position(&seen);
+                    if let Some(to) = to(at, seen.length(), data) {
+                        this.go_to_video_place(&seen, to, false, window, cx);
+                    }
+                });
+            }
+        };
+        let further = moves(|at, length, _| keyed_place(at, length, "right"));
+        let back = moves(|at, length, _| keyed_place(at, length, "left"));
+        let set = moves(|_, length, data| set_place(length, data));
         div()
             .id("video-place")
             .role(Role::Slider)
@@ -293,6 +328,9 @@ impl Shell {
             .aria_numeric_value(at.as_secs() as f64)
             .aria_min_numeric_value(0.0)
             .aria_max_numeric_value(length.as_secs().max(1) as f64)
+            .on_a11y_action(AccessibleAction::Increment, further)
+            .on_a11y_action(AccessibleAction::Decrement, back)
+            .on_a11y_action(AccessibleAction::SetValue, set)
             .debug_selector(|| "video-place".into())
             .map(reachable)
             .relative()
@@ -303,8 +341,10 @@ impl Shell {
             .flex()
             .items_center()
             .rounded(px(t.radius.sm))
+            .border_1()
+            .border_color(gpui::transparent_black())
             .cursor_pointer()
-            .focus_visible(|s| s.bg(c.hover))
+            .focus_visible(|s| s.border_color(c.focus_ring))
             .on_key_down(cx.listener(move |this, ev: &KeyDownEvent, window, cx| {
                 if ev.keystroke.modifiers.modified() {
                     return;
@@ -331,7 +371,7 @@ impl Shell {
                     .w_full()
                     .h(px(4.0))
                     .rounded_full()
-                    .bg(c.soft)
+                    .bg(c.line)
                     .child(
                         div()
                             .h_full()
@@ -349,8 +389,32 @@ impl Shell {
     }
 }
 
+/// The place, in seconds, that assistive technology sets a video of this length to.
+fn set_place(length: Duration, data: Option<&ActionData>) -> Option<Duration> {
+    let Some(ActionData::NumericValue(seconds)) = data else {
+        return None;
+    };
+    Duration::try_from_secs_f64(seconds.clamp(0.0, length.as_secs_f64())).ok()
+}
+
 /// The place in a video of this length that a click at `x` on its line means.
 fn along(x: Pixels, line: Bounds<Pixels>, length: Duration) -> Duration {
     let part = f32::from(x - line.left()) / f32::from(line.size.width).max(1.0);
     length.mul_f32(part.clamp(0.0, 1.0))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_place_set_from_outside_is_in_the_video() {
+        let length = Duration::from_millis(9_500);
+        let set = |to| set_place(length, Some(&ActionData::NumericValue(to)));
+        assert_eq!(set(4.0), Some(Duration::from_secs(4)));
+        assert_eq!(set(-1.0), Some(Duration::ZERO));
+        assert_eq!(set(f64::INFINITY), Some(length));
+        assert_eq!(set(f64::NAN), None);
+        assert_eq!(set_place(length, None), None);
+    }
 }

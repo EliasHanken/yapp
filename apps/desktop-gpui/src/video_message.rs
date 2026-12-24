@@ -12,6 +12,7 @@ mod film;
 mod playing;
 #[cfg(test)]
 mod pretend;
+mod stills;
 #[cfg(test)]
 mod tests;
 
@@ -22,7 +23,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use gpui::{Context, Entity, Task, Window};
+use gpui::{App, Context, Entity, Task, Window};
 use yapp_client_core::ClientError;
 use yapp_client_core::cache::MessageView;
 use yapp_domain::{AttachmentId, ChannelId, MessageId};
@@ -40,6 +41,7 @@ use crate::voice_message::{in_words, total};
 
 use film::Source;
 use playing::{CantShow, Pictures, Playing, Start};
+use stills::Stills;
 
 /// How often what plays is looked at.
 const TICK: Duration = Duration::from_millis(100);
@@ -84,6 +86,11 @@ impl Seen {
     fn length(&self) -> Duration {
         length(self.video)
     }
+
+    /// The same file, in the same pane.
+    fn is(&self, other: &Seen) -> bool {
+        self.file.id == other.file.id && self.pane == other.pane
+    }
 }
 
 /// The video you began to watch: what plays, or stands still where you paused it.
@@ -126,7 +133,7 @@ impl On {
     }
 
     fn is(&self, seen: &Seen) -> bool {
-        self.seen.file.id == seen.file.id && self.seen.pane == seen.pane
+        self.seen.is(seen)
     }
 }
 
@@ -156,6 +163,8 @@ struct Shown {
 #[derive(Default)]
 pub(crate) struct VideoPlayer {
     on: Option<On>,
+    /// What others stopped at.
+    stills: Stills,
     /// Where you were in the others, until you quit.
     left_at: HashMap<AttachmentId, Duration>,
     refused: HashMap<AttachmentId, CantShow>,
@@ -203,8 +212,16 @@ impl VideoPlayer {
         }
     }
 
+    /// The picture `seen` stands still at, or shows now.
+    fn picture(&self, seen: &Seen) -> Option<&Entity<Video>> {
+        match &self.on {
+            Some(on) if on.is(seen) => on.picture.as_ref(),
+            _ => self.stills.of(seen),
+        }
+    }
+
     /// Stop it where it is, its picture staying. Whether something was on.
-    pub(crate) fn pause(&mut self) -> bool {
+    pub(crate) fn pause(&mut self, cx: &mut App) -> bool {
         match self.on.as_mut() {
             Some(on) if matches!(on.state, State::Playing(_)) => {
                 on.state = State::Paused {
@@ -216,20 +233,30 @@ impl VideoPlayer {
                 true
             }
             Some(on) if matches!(on.state, State::Fetching { .. }) => {
-                self.leave();
+                self.leave(cx);
                 true
             }
             _ => false,
         }
     }
 
-    /// Be done with what's on, keeping where you were. Its last picture is handed back, to
-    /// be let go of.
-    fn leave(&mut self) -> Option<Entity<Video>> {
+    /// Be done with what's on, keeping where you were and its last picture.
+    fn leave(&mut self, cx: &mut App) {
         self.shown = None;
-        let on = self.on.take()?;
+        let Some(on) = self.on.take() else {
+            return;
+        };
         self.keep_place(on.seen.file.id, on.position(), on.seen.length());
-        on.picture
+        if let Some(picture) = on.picture {
+            self.stills.keep(on.seen, picture, cx);
+        }
+    }
+
+    /// Forget all of them, as when you sign out.
+    pub(crate) fn end(&mut self, cx: &mut App) {
+        self.leave(cx);
+        self.stills.keep_only(|_| false, cx);
+        *self = VideoPlayer::default();
     }
 
     fn keep_place(&mut self, file: AttachmentId, at: Duration, length: Duration) {
@@ -260,6 +287,13 @@ impl VideoPlayer {
             }
         });
         std::mem::replace(&mut self.shown, shown) != shown
+    }
+}
+
+/// Deletes what a YAPP that crashed left of the videos it played, on a thread of its own.
+pub(crate) fn sweep() {
+    if videos::PLAYS {
+        std::thread::spawn(videos::sweep);
     }
 }
 
@@ -349,6 +383,7 @@ impl Shell {
         cx: &mut Context<Self>,
     ) {
         self.leave_video(cx);
+        let picture = self.video_player.stills.take(seen);
         let (client, file) = (self.client.clone(), seen.file.clone());
         let job = (self.rt).spawn(async move { client.attachment_file(&file).await });
         let stops = Job(job.abort_handle());
@@ -372,7 +407,7 @@ impl Shell {
                 _job: (stops, task),
             },
             source: None,
-            picture: None,
+            picture,
             pictures: None,
             told_no_sound: false,
             // You pressed it: it's there until a draw says otherwise.
@@ -418,7 +453,8 @@ impl Shell {
             return;
         };
         let start = Start { from, muted, still };
-        let (playing, pictures) = Playing::start(devices, source, start);
+        let (playing, pictures) = Playing::new(devices, source, start);
+        // The last one it stopped at stays until these come.
         on.pictures = Some(show_pictures(pictures, cx));
         on.state = match still {
             true => State::Paused {
@@ -427,6 +463,24 @@ impl Shell {
             },
             false => State::Playing(playing),
         };
+        self.let_video_go(cx);
+    }
+
+    /// Have what plays do what it was told, once a call can't hear what comes of it.
+    fn let_video_go(&mut self, cx: &mut Context<Self>) {
+        self.keep_call_quiet(cx);
+        if let Some(On {
+            state:
+                State::Playing(playing)
+                | State::Paused {
+                    look: Some(playing),
+                    ..
+                },
+            ..
+        }) = &mut self.video_player.on
+        {
+            playing.go();
+        }
     }
 
     /// Go `to` this far in, playing it if `play` or if it already is.
@@ -447,7 +501,10 @@ impl Shell {
         };
         match &mut on.state {
             State::Fetching { from, .. } => *from = to,
-            State::Playing(playing) => playing.seek(to),
+            State::Playing(playing) => {
+                playing.seek(to);
+                self.let_video_go(cx);
+            }
             State::Paused { .. } if play => self.watch(seen, to, window, cx),
             State::Paused { .. } => {
                 self.start_video(to, true, cx);
@@ -463,17 +520,17 @@ impl Shell {
         if let Some(On {
             state: State::Playing(playing),
             ..
-        }) = &player.on
+        }) = &mut player.on
         {
             playing.mute(player.muted);
         }
-        self.keep_call_quiet(cx);
+        self.let_video_go(cx);
         cx.notify();
     }
 
     /// Stop it where it is.
     pub(crate) fn pause_video(&mut self, cx: &mut Context<Self>) {
-        if self.video_player.pause() {
+        if self.video_player.pause(cx) {
             self.keep_call_quiet(cx);
             cx.notify();
         }
@@ -481,9 +538,7 @@ impl Shell {
 
     /// Be done with the video that's on.
     fn leave_video(&mut self, cx: &mut Context<Self>) {
-        if let Some(picture) = self.video_player.leave() {
-            Video::end(&picture, cx);
-        }
+        self.video_player.leave(cx);
         self.keep_call_quiet(cx);
         cx.notify();
     }
@@ -511,13 +566,15 @@ impl Shell {
 
     /// Messages changed: a video that's gone, or whose author you blocked, isn't shown.
     pub(crate) fn mind_what_is_watched(&mut self, cx: &mut Context<Self>) {
-        let Some(on) = &self.video_player.on else {
-            return;
+        let is_there = |this: &Self, seen: &Seen| {
+            this.file_is_there(seen.channel, seen.id, seen.local_id, seen.file.id)
         };
-        let seen = &on.seen;
-        if !self.file_is_there(seen.channel, seen.id, seen.local_id, seen.file.id) {
+        if (self.video_player.on.as_ref()).is_some_and(|on| !is_there(self, &on.seen)) {
             self.leave_video(cx);
         }
+        let mut stills = std::mem::take(&mut self.video_player.stills);
+        stills.keep_only(|seen| is_there(self, seen), cx);
+        self.video_player.stills = stills;
     }
 
     /// While it plays or loads: draw how far it is, and act when it ends.
@@ -587,8 +644,10 @@ impl Shell {
             Err(why) => {
                 let file = on.seen.file.id;
                 self.leave_video(cx);
-                self.video_player.left_at.remove(&file);
-                self.video_player.refused.insert(file, why);
+                let player = &mut self.video_player;
+                player.stills.keep_only(|seen| seen.file.id != file, cx);
+                player.left_at.remove(&file);
+                player.refused.insert(file, why);
             }
         }
     }

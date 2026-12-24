@@ -3,8 +3,7 @@
 use std::time::Duration;
 
 use crate::Error;
-use crate::about::Codec;
-use crate::entry::{self, Entries};
+use crate::entry::{self, Entries, Picture};
 use crate::parts::{Fields, Name, Put, find, is_long, need, part, parts};
 use crate::tables::{Places, Tables};
 
@@ -13,6 +12,9 @@ pub(crate) enum Role {
     Picture,
     Sound,
 }
+
+/// The most stretches a track can be cut into. Phones and encoders write one or two.
+const MAX_EDITS: usize = 1024;
 
 /// A track that's kept, as far as it goes into the new file.
 pub(crate) struct Track<'a> {
@@ -87,6 +89,10 @@ impl<'a> Seen<'a> {
         let Some(tables) = Tables::read(stbl, entries.count)? else {
             return Ok(None);
         };
+        // One that comes later than all of them last wouldn't be waited for.
+        if tables.longest_delay() > tables.length.saturating_add(timescale.into()) {
+            return Err(Error::Damaged);
+        }
         let edits = match find(self.trak, b"edts")? {
             Some(edts) => find(edts, b"elst")?.map(edits).transpose()?,
             None => None,
@@ -130,10 +136,25 @@ fn edits(elst: &[u8]) -> Result<&[u8], Error> {
     let mut fields = Fields::new(elst);
     let (long, _) = fields.long()?;
     let count = fields.u32()? as usize;
+    if count > MAX_EDITS {
+        return Err(Error::Damaged);
+    }
     let row = if long { 20 } else { 12 };
     let rows = count.checked_mul(row).ok_or(Error::Damaged)?;
     fields.take(rows)?;
     Ok(&elst[..8 + rows])
+}
+
+/// Whether pictures are only turned by quarters, mirrored and moved: neither enlarged nor
+/// slanted.
+fn is_quarter_turn(matrix: [u32; 9]) -> bool {
+    const ONE: u32 = 1 << 16;
+    const WHOLE: u32 = 1 << 30;
+    let [a, b, u, c, d, v, _, _, w] = matrix;
+    let one = |n: u32| n == ONE || n == ONE.wrapping_neg();
+    let straight = one(a) && one(d) && (b, c) == (0, 0);
+    let turned = one(b) && one(c) && (a, d) == (0, 0);
+    (straight || turned) && (u, v, w) == (0, 0, WHOLE)
 }
 
 impl Track<'_> {
@@ -155,9 +176,11 @@ impl Track<'_> {
         self.tables.samples
     }
 
-    /// Its codec, and the size its pictures are shown at.
-    pub(crate) fn picture(&self) -> Option<(Codec, u32, u32)> {
-        let (codec, width, height) = self.entries.picture?;
+    /// Its pictures, and the size they're shown at. Theirs isn't known if they're shown in
+    /// a way nobody films in.
+    pub(crate) fn picture(&self) -> Option<(Picture, (u32, u32))> {
+        let mut picture = self.entries.picture?;
+        let (width, height) = picture.size;
         let number = |at: usize| {
             let four = self.shape[at..].first_chunk();
             u32::from_be_bytes(four.copied().unwrap_or_default())
@@ -167,12 +190,21 @@ impl Track<'_> {
             0 => coded.into(),
             said => said,
         };
-        let (width, height) = (or(number(36), width), or(number(40), height));
+        let shown = (or(number(36), width), or(number(40), height));
+        // Films are squeezed to half their width at most.
+        let near = |shown: u32, coded: u16| {
+            let coded = u32::from(coded);
+            shown <= coded * 2 && coded <= shown.saturating_mul(2)
+        };
+        let matrix = std::array::from_fn(|n| number(4 * n));
+        if !is_quarter_turn(matrix) || !near(shown.0, width) || !near(shown.1, height) {
+            picture.coded = None;
+        }
         // A quarter turn has nothing on the matrix's diagonal.
         let on_its_side = number(0) == 0 && number(16) == 0 && number(4) != 0;
         Some(match on_its_side {
-            true => (codec, height, width),
-            false => (codec, width, height),
+            true => (picture, (shown.1, shown.0)),
+            false => (picture, shown),
         })
     }
 
@@ -253,5 +285,49 @@ impl Track<'_> {
             // Nor the name of the program that wrote it: an empty one.
             out.put(&[0; 13]);
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_quarter_turns_and_mirrors_are_known() {
+        const ONE: u32 = 1 << 16;
+        const LESS: u32 = ONE.wrapping_neg();
+        let shape = |a, b, c, d| [a, b, 0, c, d, 0, 1080 << 16, 0, 1 << 30];
+        for (a, b, c, d) in [
+            (ONE, 0, 0, ONE),
+            (0, ONE, LESS, 0),
+            (LESS, 0, 0, LESS),
+            (0, LESS, ONE, 0),
+            (LESS, 0, 0, ONE),
+        ] {
+            assert!(is_quarter_turn(shape(a, b, c, d)));
+        }
+        for (a, b, c, d) in [
+            (ONE * 100, 0, 0, ONE),
+            (ONE, 1, 0, ONE),
+            (ONE, ONE, ONE, ONE),
+            (0, 0, 0, 0),
+            (46_341, 46_341, 46_341, 46_341),
+        ] {
+            assert!(!is_quarter_turn(shape(a, b, c, d)), "{a} {b} {c} {d}");
+        }
+        let mut leaning = shape(ONE, 0, 0, ONE);
+        leaning[2] = 1;
+        assert!(!is_quarter_turn(leaning));
+    }
+
+    #[test]
+    fn only_so_many_edits_are_kept() {
+        let list = |count: usize| {
+            let mut out = vec![0; 8 + 12 * count];
+            out[4..8].copy_from_slice(&(count as u32).to_be_bytes());
+            out
+        };
+        assert!(edits(&list(MAX_EDITS)).is_ok());
+        assert_eq!(edits(&list(MAX_EDITS + 1)), Err(Error::Damaged));
     }
 }

@@ -54,14 +54,15 @@ fn open_playing(
     open_with(cx, true, messages)
 }
 
-/// Two videos from Kim, already here, and `more` messages after them.
-fn open_after(cx: &mut TestAppContext, more: i64) -> Opened<'_> {
+/// `videos` from Kim, already here, and `more` messages after them.
+fn open_after(cx: &mut TestAppContext, videos: usize, more: i64) -> Opened<'_> {
+    let first = videos as i64 + 1;
     let mut o = open_playing(cx, |channel| {
-        let videos = [1, 2].map(|n| said(channel, n, VideoCodec::H264));
-        let texts = (3..3 + more).map(|n| message(channel, n, &person("Kim"), "And more"));
-        videos.into_iter().chain(texts).collect()
+        let videos = (1..first).map(|n| said(channel, n, VideoCodec::H264));
+        let texts = (first..first + more).map(|n| message(channel, n, &person("Kim"), "And more"));
+        videos.chain(texts).collect()
     });
-    for n in 0..2 {
+    for n in 0..videos {
         let file = video(&mut o, n).file.clone();
         let kept = o.client.pretend_downloaded(&file, b"pretended".to_vec());
         o.rt.block_on(kept).expect("kept");
@@ -70,7 +71,7 @@ fn open_after(cx: &mut TestAppContext, more: i64) -> Opened<'_> {
 }
 
 fn open(cx: &mut TestAppContext) -> Opened<'_> {
-    open_after(cx, 0)
+    open_after(cx, 2, 0)
 }
 
 fn row(shell: &Shell, n: usize) -> MessageView {
@@ -110,6 +111,15 @@ fn picture(o: &mut Opened<'_>) -> Option<Duration> {
     })
 }
 
+/// The same for the picture video `n` stands still at.
+fn still(o: &mut Opened<'_>, n: usize) -> Option<Duration> {
+    let seen = video(o, n);
+    o.update(|s, _, cx| {
+        let picture = s.video_player.picture(&seen)?;
+        Some(MS(100) * (picture.read(cx).size().0 - 1))
+    })
+}
+
 /// Play `n` until it's a little further.
 fn play(o: &mut Opened<'_>, n: usize) {
     let from = place(o, n);
@@ -128,7 +138,14 @@ fn it_plays_pauses_and_goes_on(cx: &mut TestAppContext) {
     let shows = picture(&mut o).expect("a picture");
     assert!(place(&mut o, 0).abs_diff(shows) < MS(500), "{shows:?}");
     let tree = a11y_tree::tree(o.cx);
-    assert_eq!(tree.labelled("Pause").role, "Button");
+    let pauses = |n: &&a11y_tree::A11yNode| n.label.as_deref() == Some("Pause");
+    let buttons = tree.with_role("Button");
+    assert_eq!(
+        buttons.iter().filter(|n| pauses(n)).count(),
+        2,
+        "its picture is one"
+    );
+    assert!(tree.has("Button", "Play harbour.mp4"), "the other's");
 
     press(&mut o, 0);
     let (at, shows) = (place(&mut o, 0), picture(&mut o));
@@ -145,6 +162,56 @@ fn it_plays_pauses_and_goes_on(cx: &mut TestAppContext) {
     play(&mut o, 1);
     assert_eq!(standing(&mut o, 0), Standing::Stopped);
     assert!(place(&mut o, 0) >= left);
+}
+
+/// As one that's paused does, but only the last few of them.
+#[gpui::test]
+fn stopped_for_another_it_keeps_its_last_picture(cx: &mut TestAppContext) {
+    let count = stills::KEPT + 2;
+    let mut o = open_after(cx, count, 0);
+    for n in 0..count {
+        play(&mut o, n);
+    }
+    let shown: Vec<bool> = (0..count).map(|n| still(&mut o, n).is_some()).collect();
+    assert!(!shown[0], "too long ago");
+    assert!(shown[1..].iter().all(|shown| *shown), "{shown:?}");
+    // On from there, and its picture is there before the first new one.
+    let last = still(&mut o, 2);
+    press(&mut o, 2);
+    assert_eq!(picture(&mut o), last);
+    o.wait_until("it plays", |o| picture(o) > last);
+
+    let gone = video(&mut o, 3).channel;
+    o.update(|s, _, cx| {
+        let is_left = |seen: &Seen| seen.channel != gone;
+        s.video_player.stills.keep_only(is_left, cx);
+        assert_eq!(s.video_player.stills.count(), 0);
+    });
+}
+
+/// What a screen reader does with its line, also before it was ever played.
+#[gpui::test]
+fn its_place_can_be_set(cx: &mut TestAppContext) {
+    let mut o = open(cx);
+    let tree = a11y_tree::tree(o.cx);
+    let line = tree.labelled("Place in the video");
+    for action in ["SetValue", "Increment", "Decrement"] {
+        assert!(line.accepts(action), "{action}: {:?}", line.actions);
+    }
+}
+
+/// A picture can say it's due long after the end: nobody waits for it, with the microphone
+/// off all the while.
+#[gpui::test]
+fn it_ends_when_it_says_it_does(cx: &mut TestAppContext) {
+    Film::in_this_test(|film| {
+        film.length = MS(700);
+        film.trouble = Some(Trouble::LastIsLate);
+    });
+    let mut o = open(cx);
+    press(&mut o, 0);
+    o.wait_until("its end", |o| standing(o, 0) == Standing::Paused);
+    assert_eq!(place(&mut o, 0), MS(700));
 }
 
 #[gpui::test]
@@ -265,6 +332,44 @@ fn a_call_doesnt_hear_its_sound(cx: &mut TestAppContext) {
     faded(&mut o);
 }
 
+/// It has sound, but none for a long while: you're heard again until there's more.
+#[gpui::test]
+fn a_call_hears_you_while_its_silent(cx: &mut TestAppContext) {
+    Film::in_this_test(|film| film.quiet = (MS(300), MS(2_500)));
+    let mut o = open(cx);
+    join(&mut o);
+    press(&mut o, 0);
+    let sounds = |o: &mut Opened<'_>| o.update(|s, _, _| s.video_player.sounds());
+    o.wait_until("it plays", |o| standing(o, 0) == Standing::Playing);
+    assert!(sounds(&mut o));
+    o.wait_until("its silence", |o| !sounds(o));
+    assert!(place(&mut o, 0) >= MS(1_000), "not at once");
+    o.cx.executor().advance_clock(LAST_SOUND);
+    o.cx.run_until_parked();
+    assert_eq!(o.client.call_quiet(), None);
+    // Back to its sound: the call is quiet before there's any.
+    let seen = video(&mut o, 0);
+    o.update(|s, window, cx| s.go_to_video_place(&seen, MS(0), false, window, cx));
+    assert_eq!(o.client.call_quiet(), Some(CallQuiet::Microphone));
+    o.wait_until("its silence", |o| !sounds(o));
+    o.wait_until("its sound again", sounds);
+    assert_eq!(standing(&mut o, 0), Standing::Playing);
+}
+
+/// The microphone doesn't go on and off between two words.
+#[gpui::test]
+fn a_short_pause_is_nothing_to_a_call(cx: &mut TestAppContext) {
+    Film::in_this_test(|film| film.quiet = (MS(300), MS(1_000)));
+    let mut o = open(cx);
+    join(&mut o);
+    press(&mut o, 0);
+    o.wait_until("it plays", |o| standing(o, 0) == Standing::Playing);
+    o.wait_until("the end of the pause", |o| {
+        assert!(o.update(|s, _, _| s.video_player.sounds()));
+        place(o, 0) > MS(1_100)
+    });
+}
+
 #[gpui::test]
 fn one_without_sound_leaves_the_call_alone(cx: &mut TestAppContext) {
     Film::in_this_test(|film| film.has_sound = false);
@@ -290,7 +395,7 @@ fn without_speakers_its_pictures_play(cx: &mut TestAppContext) {
 #[gpui::test]
 fn out_of_sight_it_pauses(cx: &mut TestAppContext) {
     // Enough to fill the window, and all loaded at once: older ones would move the rest.
-    let mut o = open_after(cx, 46);
+    let mut o = open_after(cx, 2, 46);
     let see = |o: &mut Opened<'_>, top: bool| {
         o.update(|s, _, cx| {
             let list = s.list.as_ref().expect("a list");

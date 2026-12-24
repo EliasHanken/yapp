@@ -939,7 +939,8 @@ impl Shell {
         self.signing_out = true;
         // Before the server is asked: from here on no picture is taken or sent.
         crate::quick_capture::end(cx);
-        self.video_player = Default::default();
+        self.video_player.end(cx);
+        crate::video_message::sweep();
         self.voice_messages.drop_it();
         let client = self.client.clone();
         let username = client.user().username.clone();

@@ -439,3 +439,58 @@ fn a_file_that_became_shorter_since_is_noticed() {
     let written = read.write(&mut Cursor::new(cut), &mut Vec::new());
     assert_eq!(written, Err(Error::Damaged));
 }
+
+/// The track says 1920 by 1080, and would be taken at its word.
+#[test]
+fn pictures_of_another_size_than_the_file_says_dont_play() {
+    let about = |bytes: &[u8]| {
+        let video = Video::read(&mut Cursor::new(bytes));
+        video.expect("a video").about()
+    };
+    for codec in [*b"avc1", *b"hvc1", *b"av01"] {
+        let good = Recipe {
+            codec,
+            ..Recipe::MP4
+        };
+        assert_eq!(about(&good.video()).coded, Some((1920, 1088)));
+        let huge = Recipe {
+            coded: (16_384, 16_384),
+            ..good
+        };
+        assert!(!about(&huge.video()).plays(), "{codec:?}");
+    }
+    let good = Recipe::MP4.video();
+    // A hundred by a hundred, and a hundred times as large.
+    let small = changed(
+        &good,
+        &[[7, 0x80, 0, 0], [4, 0x38, 0, 0]].concat(),
+        &[[0, 100, 0, 0], [0, 100, 0, 0]].concat(),
+    );
+    let turned = [0, 1, 0, 0, 0, 0, 0, 0, 0xFF, 0xFF, 0, 0];
+    let enlarged = changed(
+        &good,
+        &turned,
+        &[0, 100, 0, 0, 0, 0, 0, 0, 0xFF, 0x9C, 0, 0],
+    );
+    for bytes in [small, enlarged] {
+        assert_ne!(bytes, good);
+        assert!(!about(&bytes).plays());
+    }
+}
+
+/// The last picture due in weeks: whoever waits for it keeps the microphone off till then.
+#[test]
+fn a_picture_that_comes_absurdly_late_is_refused() {
+    let good = Recipe::MP4.video();
+    let table = good.windows(4).position(|w| w == b"ctts").unwrap() + 12;
+    for (late, ok) in [(600, true), (0x7FFF_FFFF, false), (0x8000_0000_u32, false)] {
+        let mut video = good.clone();
+        video[table + 4..table + 8].copy_from_slice(&late.to_be_bytes());
+        let read = Video::read(&mut Cursor::new(video)).map(|_| ());
+        assert_eq!(
+            read,
+            if ok { Ok(()) } else { Err(Error::Damaged) },
+            "{late}"
+        );
+    }
+}

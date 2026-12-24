@@ -18,6 +18,10 @@ pub struct About {
     /// Its size as it's shown: turned the way it's to be.
     pub width: u32,
     pub height: u32,
+    /// The size its pictures are encoded in, before cropping: the largest its codec's
+    /// settings name. `None` if they name none, if what the file says of their size is
+    /// another, or if they're shown in some other way than upright, turned or mirrored.
+    pub coded: Option<(u32, u32)>,
     pub codec: Codec,
     pub pictures: u32,
     pub sound: bool,
@@ -34,14 +38,16 @@ pub const MOST_A_SECOND: u32 = 60;
 impl About {
     /// Whether it's within what plays in a message.
     pub fn plays(&self) -> bool {
-        let sides = (self.width.min(self.height), self.width.max(self.height));
+        let fits = |(width, height): (u32, u32)| {
+            let (short, long) = (width.min(height), width.max(height));
+            short > 0 && short <= SHORT_SIDE && long <= LONG_SIDE
+        };
         // Two more, since a second is seldom cut exactly.
         let most = (self.length.as_secs_f64() * f64::from(MOST_A_SECOND)).ceil() as u64 + 2;
         !self.length.is_zero()
             && self.length <= LONGEST
-            && sides.0 > 0
-            && sides.0 <= SHORT_SIDE
-            && sides.1 <= LONG_SIDE
+            && fits((self.width, self.height))
+            && self.coded.is_some_and(fits)
             && u64::from(self.pictures) <= most
     }
 }
@@ -56,6 +62,7 @@ mod tests {
             length: Duration::from_secs(10),
             width: 1080,
             height: 1920,
+            coded: Some((1920, 1088)),
             codec: Codec::Hevc,
             pictures: 601,
             sound: true,
@@ -79,6 +86,14 @@ mod tests {
             About {
                 width: SHORT_SIDE + 1,
                 height: SHORT_SIDE + 1,
+                ..good
+            },
+            About {
+                coded: None,
+                ..good
+            },
+            About {
+                coded: Some((16_384, 16_384)),
                 ..good
             },
             About {

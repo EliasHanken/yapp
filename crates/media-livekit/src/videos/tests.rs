@@ -230,6 +230,38 @@ fn a_shorter_or_later_sound_stays_in_step() {
     assert!((begins - 0.3).abs() < 0.001, "it begins at {begins}");
 }
 
+/// Known early enough to have a call not hear it, and no longer than it's heard.
+#[test]
+fn its_said_when_there_is_sound_to_come() {
+    let video = Pretend {
+        sound: MS(1_000),
+        ..Pretend::new(MS(3_000), MS(1_500))
+    };
+    let (mut player, mut speakers) = Player::new(video.opened(), MS(0), RATE).expect("open");
+    let mut said = Vec::new();
+    for round in 0..250 {
+        player.decode_ahead().expect("decoded");
+        let before = said.last().is_some_and(|(_, sounds)| *sounds);
+        let sounds = player.sounds_soon();
+        if sounds != before {
+            said.push((round * 10, sounds));
+        }
+        hear(&mut speakers);
+    }
+    let [(begins, true), (ends, false)] = said[..] else {
+        panic!("{said:?}");
+    };
+    assert!((590..=620).contains(&begins), "{begins}");
+    assert!((1_500..=1_510).contains(&ends), "{ends}");
+    // A jump into it, and out of it.
+    player.seek(MS(1_200)).expect("a jump");
+    player.decode_ahead().expect("decoded");
+    assert!(player.sounds_soon());
+    player.seek(MS(2_000)).expect("a jump");
+    player.decode_ahead().expect("decoded");
+    assert!(!player.sounds_soon());
+}
+
 #[test]
 fn muted_it_goes_on_and_stopped_it_doesnt() {
     let video = Pretend::new(MS(2_000), MS(2_000));
@@ -281,4 +313,34 @@ fn what_was_prepared_is_deleted_again() {
     assert!(copy.exists());
     drop(prepared);
     assert!(!copy.exists() && path.exists());
+}
+
+#[test]
+fn only_copies_nobody_uses_are_swept_up() {
+    let dir = tempfile::tempdir().expect("a folder");
+    let at = |name: &str| dir.path().join(name);
+    for name in [
+        "yapp-video-a1B2c3.mp4",
+        "yapp-video-a1B2c3.mov",
+        "yapp-video-a1B2c3.mp4.part",
+        "yapp-video-holiday.mp4",
+        "yapp-video-.mp4",
+        "my yapp-video-a1B2c3.mp4",
+    ] {
+        std::fs::write(at(name), b"left").expect("written");
+    }
+    std::fs::create_dir(at("yapp-video-folder.mp4")).expect("made");
+    let used = copy_in(dir.path(), ".mov").expect("made");
+    sweep_in(dir.path()).expect("swept");
+    assert!(used.path().exists(), "it's in use");
+    assert!(!at("yapp-video-a1B2c3.mp4").exists());
+    assert!(!at("yapp-video-a1B2c3.mov").exists());
+    let left = std::fs::read_dir(dir.path()).expect("a folder").count();
+    assert_eq!(left, 6, "everything else stays");
+
+    // The YAPP that used it crashed: nothing deleted it, and nothing holds it any more.
+    let (held, path) = used.keep().expect("kept");
+    drop(held);
+    sweep_in(dir.path()).expect("swept");
+    assert!(!path.exists());
 }

@@ -3,6 +3,7 @@
 
 use crate::Error;
 use crate::about::Codec;
+use crate::coded;
 use crate::parts::{Fields, Name, Put, find, need, part, parts};
 use crate::track::Role;
 
@@ -15,8 +16,47 @@ const MAX_SETUP: usize = 4096;
 pub(crate) struct Entries {
     pub(crate) written: Vec<u8>,
     pub(crate) count: u32,
-    /// Of the first: its codec, and the width and height of its pictures.
-    pub(crate) picture: Option<(Codec, u16, u16)>,
+    pub(crate) picture: Option<Picture>,
+}
+
+/// What a picture track's descriptions say of it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Picture {
+    pub(crate) codec: Codec,
+    /// The size of its pictures.
+    pub(crate) size: (u16, u16),
+    /// See [`crate::About::coded`].
+    pub(crate) coded: Option<(u32, u32)>,
+}
+
+impl Picture {
+    /// This one, or this and another in the same track: pictures up to the larger of both.
+    fn and(self, other: Picture) -> Picture {
+        let same = self.codec == other.codec && self.size == other.size;
+        Picture {
+            coded: self.coded.zip(other.coded).filter(|_| same).map(larger),
+            ..self
+        }
+    }
+}
+
+fn larger((a, b): ((u32, u32), (u32, u32))) -> (u32, u32) {
+    (a.0.max(b.0), a.1.max(b.1))
+}
+
+/// The largest size `read` finds in `sets`, if each is `size` but for what's cropped off:
+/// less than one block of the largest kind.
+fn coded_as(
+    sets: &[&[u8]],
+    read: fn(&[u8]) -> Result<(u32, u32), Error>,
+    size: (u16, u16),
+) -> Option<(u32, u32)> {
+    let cropped = |coded: u32, shown: u16| matches!(coded.checked_sub(shown.into()), Some(0..64));
+    let sizes = sets.iter().map(|set| {
+        let coded = read(set).ok();
+        coded.filter(|coded| cropped(coded.0, size.0) && cropped(coded.1, size.1))
+    });
+    sizes.reduce(|a, b| a.zip(b).map(larger)).flatten()
 }
 
 /// The descriptions of `role`'s track, from the bytes of its `stsd`. `whole` says of each
@@ -31,7 +71,7 @@ pub(crate) fn rewrite(stsd: &[u8], role: Role, whole: &[bool]) -> Result<Entries
     let mut out = Vec::new();
     out.put_u32(u32::from(version) << 24);
     out.put_u32(count);
-    let mut first = None;
+    let mut seen = None;
     let mut entries = parts(fields.rest());
     for _ in 0..count {
         let (codec, body) = entries.next().ok_or(Error::Damaged)??;
@@ -46,9 +86,8 @@ pub(crate) fn rewrite(stsd: &[u8], role: Role, whole: &[bool]) -> Result<Entries
         }
         let written = match role {
             Role::Picture => {
-                let (kind, written) = picture(&codec, fields.clone())?;
-                fields.take(16)?;
-                first = first.or(Some((kind, fields.u16()?, fields.u16()?)));
+                let (this, written) = picture(&codec, fields)?;
+                seen = Some(seen.map_or(this, |seen: Picture| seen.and(this)));
                 written
             }
             Role::Sound => sound(&codec, fields, version)?,
@@ -62,17 +101,20 @@ pub(crate) fn rewrite(stsd: &[u8], role: Role, whole: &[bool]) -> Result<Entries
     Ok(Entries {
         written: out,
         count,
-        picture: first,
+        picture: seen,
     })
 }
 
-fn picture(codec: &Name, mut fields: Fields) -> Result<(Codec, Vec<u8>), Error> {
+fn picture(name: &Name, mut fields: Fields) -> Result<(Picture, Vec<u8>), Error> {
     let mut out = Vec::new();
     // Version and revision, who made the encoder, and qualities from 1991.
     fields.take(16)?;
     out.put(&[0; 16]);
-    // Width, height, density, a reserved field and the pictures in a sample.
-    out.put(fields.take(18)?);
+    let size = (fields.u16()?, fields.u16()?);
+    out.put_u16(size.0);
+    out.put_u16(size.1);
+    // Density, a reserved field and the pictures in a sample.
+    out.put(fields.take(14)?);
     // The encoder's or the camera's name.
     fields.take(32)?;
     out.put(&[0; 32]);
@@ -80,18 +122,18 @@ fn picture(codec: &Name, mut fields: Fields) -> Result<(Codec, Vec<u8>), Error> 
     out.put(fields.take(4)?);
     let rest = fields.rest();
     let setup = |name| need(rest, name);
-    let kind = match codec {
+    let (codec, coded) = match name {
         b"avc1" | b"avc3" => {
-            avc(&mut out, setup(b"avcC")?)?;
-            Codec::H264
+            let sets = avc(&mut out, setup(b"avcC")?)?;
+            (Codec::H264, coded_as(&sets, coded::h264, size))
         }
         b"hvc1" | b"hev1" => {
-            hevc(&mut out, setup(b"hvcC")?)?;
-            Codec::Hevc
+            let sets = hevc(&mut out, setup(b"hvcC")?)?;
+            (Codec::Hevc, coded_as(&sets, coded::hevc, size))
         }
         b"av01" => {
-            av1(&mut out, setup(b"av1C")?)?;
-            Codec::Av1
+            let heads = av1(&mut out, setup(b"av1C")?)?;
+            (Codec::Av1, coded_as(&heads, coded::av1, size))
         }
         _ => return Err(Error::OtherKind),
     };
@@ -102,7 +144,7 @@ fn picture(codec: &Name, mut fields: Fields) -> Result<(Codec, Vec<u8>), Error> 
             part(&mut out, &name, |out| out.put(body));
         }
     }
-    Ok((kind, out))
+    Ok((Picture { codec, size, coded }, out))
 }
 
 /// What says how the decoded pictures are to look, each with the sizes it can have: all of
@@ -127,12 +169,13 @@ const LOOKS: [(&Name, &[usize]); 11] = [
 
 /// Takes `count` sets of a codec's settings over, each with its length before it. Each has
 /// to be what `is` says of its first byte: anything can be written here, notes too.
-fn sets(
-    fields: &mut Fields,
+fn sets<'a>(
+    fields: &mut Fields<'a>,
     kept: &mut Vec<u8>,
     count: u16,
     is: impl Fn(u8) -> bool,
-) -> Result<(), Error> {
+) -> Result<Vec<&'a [u8]>, Error> {
+    let mut sets = Vec::new();
     for _ in 0..count {
         let length = fields.u16()?;
         let set = fields.take(length.into())?;
@@ -141,12 +184,14 @@ fn sets(
         }
         kept.put_u16(length);
         kept.put(set);
+        sets.push(set);
     }
-    Ok(())
+    Ok(sets)
 }
 
-/// H.264's setup, up to the end of what it says it holds.
-fn avc(out: &mut Vec<u8>, setup: &[u8]) -> Result<(), Error> {
+/// H.264's setup, up to the end of what it says it holds. The sets for all of the pictures
+/// are handed back.
+fn avc<'a>(out: &mut Vec<u8>, setup: &'a [u8]) -> Result<Vec<&'a [u8]>, Error> {
     // What a set is for: all of the pictures, single ones, or their see-through part.
     let is = |kind: u8| move |first: u8| first & 0x1F == kind;
     let mut fields = Fields::new(setup);
@@ -156,7 +201,7 @@ fn avc(out: &mut Vec<u8>, setup: &[u8]) -> Result<(), Error> {
         return Err(Error::Damaged);
     }
     kept.put(&[version, profile, compatible, level, length, count]);
-    sets(&mut fields, &mut kept, u16::from(count & 0x1F), is(7))?;
+    let whole = sets(&mut fields, &mut kept, u16::from(count & 0x1F), is(7))?;
     let more = fields.u8()?;
     kept.put(&[more]);
     sets(&mut fields, &mut kept, more.into(), is(8))?;
@@ -166,28 +211,34 @@ fn avc(out: &mut Vec<u8>, setup: &[u8]) -> Result<(), Error> {
         kept.put(&[colours, bright, coloured, extra]);
         sets(&mut fields, &mut kept, extra.into(), is(13))?;
     }
-    as_it_is(out, b"avcC", &kept)
+    as_it_is(out, b"avcC", &kept)?;
+    Ok(whole)
 }
 
 /// HEVC's setup: its numbers and the three kinds of sets a decoder needs. The others are
-/// words of the encoder and the camera.
-fn hevc(out: &mut Vec<u8>, setup: &[u8]) -> Result<(), Error> {
+/// words of the encoder and the camera. Those that name the size are handed back.
+fn hevc<'a>(out: &mut Vec<u8>, setup: &'a [u8]) -> Result<Vec<&'a [u8]>, Error> {
     const NEEDED: std::ops::RangeInclusive<u8> = 32..=34;
+    const NAMES_THE_SIZE: u8 = 33;
     let mut fields = Fields::new(setup);
     let numbers = fields.take(22)?;
     if numbers.first() != Some(&1) {
         return Err(Error::Damaged);
     }
     let mut kinds = 0;
+    let mut sized = Vec::new();
     let mut kept = Vec::new();
     for _ in 0..fields.u8()? {
         let head = fields.u8()?;
         let kind = head & 0x3F;
         let count = fields.u16()?;
         let mut these = Vec::new();
-        sets(&mut fields, &mut these, count, |first| {
+        let read = sets(&mut fields, &mut these, count, |first| {
             first >> 1 & 0x3F == kind
         })?;
+        if kind == NAMES_THE_SIZE {
+            sized.extend(read);
+        }
         if NEEDED.contains(&kind) {
             kinds += 1;
             kept.put(&[head]);
@@ -195,17 +246,20 @@ fn hevc(out: &mut Vec<u8>, setup: &[u8]) -> Result<(), Error> {
             kept.put(&these);
         }
     }
-    as_it_is(out, b"hvcC", &[numbers, &[kinds], &kept].concat())
+    as_it_is(out, b"hvcC", &[numbers, &[kinds], &kept].concat())?;
+    Ok(sized)
 }
 
-/// AV1's setup: four bytes, and of what follows only the head of the sequence.
-fn av1(out: &mut Vec<u8>, setup: &[u8]) -> Result<(), Error> {
+/// AV1's setup: four bytes, and of what follows only the head of the sequence, which is
+/// handed back.
+fn av1<'a>(out: &mut Vec<u8>, setup: &'a [u8]) -> Result<Vec<&'a [u8]>, Error> {
     const HEAD: u8 = 1;
     let mut fields = Fields::new(setup);
     let mut kept = fields.take(4)?.to_vec();
     if kept.first() != Some(&0x81) {
         return Err(Error::Damaged);
     }
+    let mut heads = Vec::new();
     while !fields.rest().is_empty() {
         let before = fields.rest();
         let first = fields.u8()?;
@@ -217,12 +271,14 @@ fn av1(out: &mut Vec<u8>, setup: &[u8]) -> Result<(), Error> {
             true => little_length(&mut fields)?,
             false => fields.rest().len(),
         };
-        fields.take(length)?;
+        let body = fields.take(length)?;
         if kind == HEAD {
+            heads.push(body);
             kept.put(&before[..before.len() - fields.rest().len()]);
         }
     }
-    as_it_is(out, b"av1C", &kept)
+    as_it_is(out, b"av1C", &kept)?;
+    Ok(heads)
 }
 
 /// A length in up to four bytes of seven bits each, the lowest first.
@@ -390,9 +446,9 @@ mod tests {
     use super::*;
 
     /// What `write` makes of `setup`, without the part around it.
-    fn kept(
-        write: impl Fn(&mut Vec<u8>, &[u8]) -> Result<(), Error>,
-        setup: &[u8],
+    fn kept<'a, T>(
+        write: impl Fn(&mut Vec<u8>, &'a [u8]) -> Result<T, Error>,
+        setup: &'a [u8],
     ) -> Result<Vec<u8>, Error> {
         let mut out = Vec::new();
         write(&mut out, setup)?;
@@ -448,5 +504,36 @@ mod tests {
         let needed = list(b"\x40\x01VP");
         assert_eq!(kept(hevc, &needed), Ok(needed));
         assert_eq!(kept(hevc, &list(b"\x4E\x01VP")), Err(Error::Damaged));
+    }
+
+    /// What a decoder goes by has to be what the file says, but for a cropped edge.
+    #[test]
+    fn a_size_counts_only_if_all_agree() {
+        let sets: Vec<_> = [(1920, 1088), (1984, 1088), (1904, 1088), (16_384, 16_384)]
+            .map(|(width, height)| crate::samples::h264_set(width, height))
+            .into();
+        let sets: Vec<&[u8]> = sets.iter().map(Vec::as_slice).collect();
+        let read = |sets: &[&[u8]]| coded_as(sets, coded::h264, (1920, 1080));
+        assert_eq!(read(&sets[..1]), Some((1920, 1088)));
+        for other in &sets[1..] {
+            assert_eq!(read(&[sets[0], other]), None);
+        }
+        assert_eq!(read(&[]), None, "it isn't said");
+        let one = Picture {
+            codec: Codec::H264,
+            size: (1920, 1080),
+            coded: Some((1920, 1088)),
+        };
+        let taller = Picture {
+            coded: Some((1920, 1104)),
+            ..one
+        };
+        assert_eq!(one.and(taller).coded, Some((1920, 1104)));
+        let huge = Picture {
+            size: (16_384, 16_384),
+            coded: Some((16_384, 16_384)),
+            ..one
+        };
+        assert_eq!(one.and(huge).coded, None, "a second description");
     }
 }

@@ -14,11 +14,13 @@ mod player;
 #[cfg(test)]
 mod tests;
 
-use std::fs::File;
+use std::ffi::OsStr;
+use std::fs::{self, File, TryLockError};
+use std::io;
 use std::path::Path;
 use std::time::Duration;
 
-use tempfile::TempPath;
+use tempfile::{NamedTempFile, TempPath};
 use yapp_client_core::call::ShareFrame;
 use yapp_video_file::{About, Error, Video};
 
@@ -75,8 +77,70 @@ pub trait Decoder {
 /// A video ready to be decoded: a file our own reader wrote, deleted when this is dropped.
 #[derive(Debug)]
 pub struct Prepared {
+    /// Held for as long as it's used: no other YAPP sweeps the file up meanwhile. Before
+    /// it, so it's let go of first.
+    _in_use: File,
     file: TempPath,
     about: About,
+}
+
+/// What the copies are called: this, a few letters and digits, and what a video ends in.
+const COPY: &str = "yapp-video-";
+const LETTERS: usize = 6;
+
+/// A new file in `folder` for a copy, marked as in use.
+fn copy_in(folder: &Path, ending: &str) -> io::Result<NamedTempFile> {
+    loop {
+        let copy = tempfile::Builder::new()
+            .prefix(COPY)
+            .rand_bytes(LETTERS)
+            // What the system's reader goes by.
+            .suffix(ending)
+            .tempfile_in(folder)?;
+        copy.as_file().lock_shared()?;
+        // Another YAPP may have swept it up in the moment before it was marked.
+        if copy.path().exists() {
+            return Ok(copy);
+        }
+    }
+}
+
+/// Deletes the copies a YAPP that crashed left behind. Those still in use, by this one or
+/// another, stay. Reads the folder for temporary files: not on a thread that mustn't wait.
+pub fn sweep() {
+    if let Err(e) = sweep_in(&std::env::temp_dir()) {
+        log::warn!("copies of videos may be left behind: {e}");
+    }
+}
+
+fn sweep_in(folder: &Path) -> io::Result<()> {
+    for entry in fs::read_dir(folder)? {
+        let entry = entry?;
+        // A link isn't followed, and what isn't a plain file isn't opened.
+        if !is_copy(&entry.file_name()) || !entry.file_type()?.is_file() {
+            continue;
+        }
+        let swept = File::open(entry.path()).and_then(|file| match file.try_lock() {
+            Ok(()) => fs::remove_file(entry.path()),
+            Err(TryLockError::WouldBlock) => Ok(()),
+            Err(TryLockError::Error(e)) => Err(e),
+        });
+        // Gone already, or somebody else's: the others are still looked at.
+        if let Err(e) = swept {
+            log::debug!("a copy of a video stays: {e}");
+        }
+    }
+    Ok(())
+}
+
+/// Whether a file's name is one [`copy_in`] gives.
+fn is_copy(name: &OsStr) -> bool {
+    let letters = name.to_str().and_then(|name| {
+        let rest = name.strip_prefix(COPY)?;
+        rest.strip_suffix(".mp4")
+            .or_else(|| rest.strip_suffix(".mov"))
+    });
+    letters.is_some_and(|l| l.len() == LETTERS && l.bytes().all(|b| b.is_ascii_alphanumeric()))
 }
 
 impl Prepared {
@@ -97,15 +161,12 @@ impl Prepared {
                 "it's longer or larger than it said".into(),
             ));
         }
-        let mut written = tempfile::Builder::new()
-            .prefix("yapp-video-")
-            // What the system's reader goes by.
-            .suffix(video.ending())
-            .tempfile()
-            .map_err(here)?;
+        let mut written = copy_in(&std::env::temp_dir(), video.ending()).map_err(here)?;
         video.write(&mut file, &mut written).map_err(refused)?;
+        let (in_use, file) = written.into_parts();
         Ok(Prepared {
-            file: written.into_temp_path(),
+            _in_use: in_use,
+            file,
             about,
         })
     }

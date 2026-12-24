@@ -85,6 +85,11 @@ async fn what_cant_play_stays_a_plain_file(pool: PgPool) {
     };
     // The movie counts 600 to a second; at one, its 1200 are twenty minutes.
     let slow = changed(&600_u32.to_be_bytes(), &1_u32.to_be_bytes());
+    let huge = Recipe {
+        coded: (16_384, 16_384),
+        ..Recipe::MP4
+    };
+    let huge = huge.video();
     for (what, bytes) in [
         ("an unknown codec", changed(b"avc1", b"apcn")),
         (
@@ -94,6 +99,7 @@ async fn what_cant_play_stays_a_plain_file(pool: PgPool) {
         ("cut off", good[..good.len() / 3].to_vec()),
         ("sound alone", changed(b"vide", b"text")),
         ("over ten minutes", slow),
+        ("larger than it says", huge),
         ("only a name", b"not a video at all".to_vec()),
     ] {
         let file = c.send_file(&alice, c.s.a_general, bytes).await;

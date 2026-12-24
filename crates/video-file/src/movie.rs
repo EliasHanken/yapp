@@ -160,6 +160,10 @@ fn part_at(file: &mut (impl Read + Seek), at: u64, end: u64) -> Result<(Name, Ra
     }
 }
 
+/// The matrix that leaves everything as it is.
+const UPRIGHT: [u8; 36] =
+    *b"\0\x01\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\x01\0\0\0\0\0\0\0\0\0\0\0\0\0\0\x40\0\0\0";
+
 /// What's kept of the index.
 struct Movie<'a> {
     timescale: u32,
@@ -204,13 +208,16 @@ impl<'a> Movie<'a> {
             return Err(without_pictures(moov, &seen));
         };
         let sound = choose(&seen, Role::Sound)?;
-        let (codec, width, height) = picture.picture().ok_or(Error::NotAVideo)?;
+        let (pictures, (width, height)) = picture.picture().ok_or(Error::NotAVideo)?;
+        let upright = matrix == UPRIGHT;
         let lengths = [Some(&picture), sound.as_ref()].into_iter().flatten();
         let about = About {
             length: (lengths.map(|t| t.plays_for(timescale)).max()).unwrap_or_default(),
             width,
             height,
-            codec,
+            // Nobody turns the whole film as well.
+            coded: pictures.coded.filter(|_| upright),
+            codec: pictures.codec,
             pictures: picture.samples(),
             sound: sound.is_some(),
         };

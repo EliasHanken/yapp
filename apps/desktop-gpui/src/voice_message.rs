@@ -378,7 +378,7 @@ impl Shell {
     fn open_microphone(&mut self, pressed: Option<Instant>) -> Stage {
         // What played isn't to be recorded either.
         let video_sounded = self.video_player.sounds();
-        self.video_player.pause();
+        self.video_player.pause(cx);
         let sounded = self.voice_messages.listener.stop() || video_sounded;
         let wait = match self.client.my_voice_channel() {
             None if !sounded => Duration::ZERO,
@@ -646,8 +646,8 @@ impl Shell {
         }
     }
 
-    /// Have any call as quiet as the voice message, or the video, needs. What you choose there yourself
-    /// (muting, another room) is left alone, and acts once this is over.
+    /// Have any call as quiet as the voice message, or the video, needs. What you choose
+    /// there yourself (muting, another room) is left alone, and acts once this is over.
     pub(crate) fn keep_call_quiet(&mut self, cx: &mut Context<Self>) {
         let video = (self.video_player.sounds()).then_some(CallQuiet::Microphone);
         let wanted = self.voice_messages.call_quiet().or(video);

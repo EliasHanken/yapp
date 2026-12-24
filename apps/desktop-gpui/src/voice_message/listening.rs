@@ -329,7 +329,7 @@ impl Shell {
         let file = recorded.file.clone();
         let listener = &mut self.voice_messages.listener;
         if !listener.stop_draft() {
-            self.video_player.pause();
+            self.video_player.pause(cx);
             let devices = Devices::chosen(&self.client);
             let playing = Playing::start(devices, file, Duration::ZERO, 1.0);
             listener.begin(What::Draft, State::Playing(playing));

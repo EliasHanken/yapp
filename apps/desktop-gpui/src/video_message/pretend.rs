@@ -18,12 +18,16 @@ pub(super) enum Trouble {
     NotHere,
     /// Its pictures stop making sense this far in.
     BreaksOffAt(Duration),
+    /// Its last picture is due an hour after its end.
+    LastIsLate,
 }
 
 #[derive(Debug, Clone, Copy)]
 pub(super) struct Film {
     pub(super) length: Duration,
     pub(super) has_sound: bool,
+    /// Its sound is silence between these.
+    pub(super) quiet: (Duration, Duration),
     pub(super) trouble: Option<Trouble>,
 }
 
@@ -31,6 +35,7 @@ thread_local! {
     static IN_THIS_TEST: Cell<Film> = const { Cell::new(Film {
         length: Duration::from_secs(24),
         has_sound: true,
+        quiet: (Duration::ZERO, Duration::ZERO),
         trouble: None,
     }) };
 }
@@ -89,8 +94,14 @@ impl Decoder for Reel {
         {
             return Err(Refused::Damaged("asked for".into()));
         }
+        let late = self.film.trouble == Some(Trouble::LastIsLate);
+        let at = match late && at == self.film.length {
+            true => at + Duration::from_secs(3_600),
+            false => at,
+        };
+        let is_there = at < self.film.length || at >= Duration::from_secs(3_600);
         let width = (at.as_millis() / PICTURE.as_millis()) as u32 + 1;
-        Ok((at < self.film.length).then(|| Frame {
+        Ok(is_there.then(|| Frame {
             at,
             picture: ShareFrame {
                 width,
@@ -106,9 +117,11 @@ impl Decoder for Reel {
         };
         self.sound += SOUND;
         let samples = rate as usize / 50 * 2;
+        let (from, to) = self.film.quiet;
+        let loud = if (from..to).contains(&at) { 0.0 } else { 0.1 };
         Ok((at < self.film.length).then(|| Sound {
             at,
-            samples: vec![0.1; samples],
+            samples: vec![loud; samples],
         }))
     }
 }

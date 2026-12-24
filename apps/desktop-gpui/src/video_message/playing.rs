@@ -1,7 +1,8 @@
 //! Playing a video, on a thread of its own. It stops when the [`Playing`] is dropped.
 //!
 //! While its sound plays, a call doesn't hear you. So it always ends, whatever happens to
-//! that thread or to the speakers: see [`EndsAnyhow`] and [`Patience`].
+//! that thread or to the speakers: see [`EndsAnyhow`] and [`Patience`]. And what makes it
+//! sound waits for [`Playing::go`], so that the call can be made quiet first.
 
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
@@ -18,6 +19,11 @@ use crate::voice_message::patience::Patience;
 
 /// Nothing shown or heard for this long, getting it ready included, and it's given up.
 const STUCK_AFTER: Duration = Duration::from_secs(5);
+/// How much longer than it says it is it may take: its pictures can end a little late.
+const LATE: Duration = Duration::from_millis(500);
+/// No sound for this long, and a call hears you again until there's more. Shorter pauses,
+/// as between two sentences, would only have your microphone go on and off.
+const QUIET_FOR: Duration = Duration::from_secs(1);
 /// How long the speakers stay open once it's stopped, for its last sound to fade out.
 const FADES_OUT: Duration = Duration::from_millis(50);
 /// A jump to its very end shows what's there: the last this much.
@@ -53,7 +59,6 @@ pub(super) struct Start {
     pub(super) still: bool,
 }
 
-#[derive(Default)]
 struct Shared {
     place: Mutex<Place>,
     /// How often a picture was shown or sound was taken.
@@ -61,8 +66,8 @@ struct Shared {
     /// Nobody watches any more: not another sound, even from speakers that open only now.
     stopped: AtomicBool,
     muted: AtomicBool,
-    /// Whether it sounds, known before the speakers open.
-    has_sound: OnceLock<bool>,
+    /// It has none, as is known once it's opened.
+    has_no_sound: AtomicBool,
     /// Why it's played without its sound.
     no_speakers: OnceLock<String>,
     /// Set once: it played to its end, or why it couldn't.
@@ -70,14 +75,32 @@ struct Shared {
 }
 
 /// How far into the video it is.
-#[derive(Default)]
 struct Place {
     at: Duration,
+    /// Whether the speakers play something other than silence there, or are about to.
+    sounds: bool,
     /// How many jumps were asked for: where it is before it made them all is no news.
     jumps: u64,
 }
 
 impl Shared {
+    fn new(start: Start) -> Shared {
+        Shared {
+            place: Mutex::new(Place {
+                at: start.from,
+                // Until it's known: rather a moment of quiet than a sound in the call.
+                sounds: true,
+                jumps: 0,
+            }),
+            moved: AtomicU64::default(),
+            stopped: AtomicBool::default(),
+            muted: AtomicBool::new(start.muted),
+            has_no_sound: AtomicBool::new(start.still),
+            no_speakers: OnceLock::default(),
+            end: OnceLock::default(),
+        }
+    }
+
     fn place(&self) -> MutexGuard<'_, Place> {
         // Nothing here holds an invariant a panic midway could break.
         self.place.lock().unwrap_or_else(PoisonError::into_inner)
@@ -105,7 +128,16 @@ pub(super) struct Playing {
     shared: Arc<Shared>,
     /// Places to jump to. Closed as this is dropped, which ends the thread.
     jumps: Sender<Duration>,
+    muted: bool,
+    waiting: Waiting,
     patience: Patience,
+}
+
+/// What [`Playing::go`] does.
+#[derive(Default)]
+struct Waiting {
+    thread: Option<Box<dyn FnOnce() + Send>>,
+    jump: Option<Duration>,
 }
 
 impl Drop for Playing {
@@ -115,46 +147,55 @@ impl Drop for Playing {
 }
 
 impl Playing {
-    pub(super) fn start(
-        devices: Devices,
-        source: Arc<Source>,
-        start: Start,
-    ) -> (Playing, Pictures) {
-        let shared = Arc::new(Shared::default());
-        shared.place().at = start.from;
-        shared.muted.store(start.muted, Ordering::Relaxed);
-        if start.still {
-            let _ = shared.has_sound.set(false);
-        }
+    /// It begins with [`Self::go`].
+    pub(super) fn new(devices: Devices, source: Arc<Source>, start: Start) -> (Playing, Pictures) {
+        let shared = Arc::new(Shared::new(start));
         let (jumps, asked) = mpsc::channel();
         let (show, pictures) = watch::channel(None);
         let thread = {
             let shared = shared.clone();
-            std::thread::Builder::new()
-                .name("yapp-video-playing".into())
-                .spawn(move || {
-                    let _ends = EndsAnyhow(shared.clone());
-                    let stage = Stage {
-                        shared: &shared,
-                        show,
-                        asked,
-                    };
-                    let end = match start.still {
-                        true => stage.look(&source, start.from),
-                        false => stage.play(&devices, &source, start.from),
-                    };
-                    let _ = shared.end.set(end);
-                })
+            move || {
+                let _ends = EndsAnyhow(shared.clone());
+                let stage = Stage {
+                    shared: &shared,
+                    show,
+                    asked,
+                };
+                let end = match start.still {
+                    true => stage.look(&source, start.from),
+                    false => stage.play(&devices, &source, start.from),
+                };
+                let _ = shared.end.set(end);
+            }
         };
-        if let Err(e) = thread {
-            let _ = shared.end.set(Err(CantShow::Failed(e.to_string())));
-        }
         let playing = Playing {
             shared,
             jumps,
+            muted: start.muted,
+            waiting: Waiting {
+                thread: Some(Box::new(thread)),
+                jump: None,
+            },
             patience: Patience::new(Instant::now()),
         };
         (playing, pictures)
+    }
+
+    /// Do what was asked since the last time. [`Self::sounds`] says before whether it will.
+    pub(super) fn go(&mut self) {
+        self.shared.muted.store(self.muted, Ordering::Relaxed);
+        if let Some(to) = self.waiting.jump.take() {
+            // Ended already: `end` says so.
+            let _ = self.jumps.send(to);
+        }
+        if let Some(thread) = self.waiting.thread.take() {
+            let begun = std::thread::Builder::new()
+                .name("yapp-video-playing".into())
+                .spawn(thread);
+            if let Err(e) = begun {
+                let _ = self.shared.end.set(Err(CantShow::Failed(e.to_string())));
+            }
+        }
     }
 
     /// Look at it now and then while it plays: it ends if nothing happens.
@@ -173,25 +214,25 @@ impl Playing {
         self.shared.place().at
     }
 
-    /// Go on `to` this far in.
-    pub(super) fn seek(&self, to: Duration) {
+    /// Go on `to` this far in, after [`Self::go`].
+    pub(super) fn seek(&mut self, to: Duration) {
+        // One that waits still is asked for once.
+        let is_another = self.waiting.jump.replace(to).is_none();
         let mut place = self.shared.place();
-        (place.at, place.jumps) = (to, place.jumps + 1);
-        drop(place);
-        // Ended already: `end` says so.
-        let _ = self.jumps.send(to);
+        (place.at, place.sounds) = (to, true);
+        place.jumps += u64::from(is_another);
     }
 
-    pub(super) fn mute(&self, muted: bool) {
-        self.shared.muted.store(muted, Ordering::Relaxed);
+    /// Its sound off, or on again, after [`Self::go`].
+    pub(super) fn mute(&mut self, muted: bool) {
+        self.muted = muted;
     }
 
-    /// Whether the speakers play it, or are about to.
+    /// Whether the speakers play something of it, or are about to.
     pub(super) fn sounds(&self) -> bool {
-        // Until it's known: rather a moment of quiet than a sound in the call.
-        let has_sound = self.shared.has_sound.get().copied().unwrap_or(true);
-        has_sound
-            && !self.shared.muted.load(Ordering::Relaxed)
+        self.shared.place().sounds
+            && !self.muted
+            && !self.shared.has_no_sound.load(Ordering::Relaxed)
             && self.shared.no_speakers.get().is_none()
     }
 
@@ -225,13 +266,18 @@ impl Stage<'_> {
 
     fn play(&self, devices: &Devices, source: &Source, from: Duration) -> Result<(), CantShow> {
         let film = source.film()?;
-        let _ = self.shared.has_sound.set(film.has_sound());
+        if !film.has_sound() {
+            self.shared.has_no_sound.store(true, Ordering::Relaxed);
+        }
         self.shared.moved();
+        let over = film.length() + LATE;
         let (mut player, mut speakers) = match film.has_sound() {
             true => self.with_sound(devices, &film, from)?,
             false => (silent(&film, from)?, None),
         };
         let (mut at, mut jumps) = (from, 0);
+        // Since when there's no sound to come.
+        let mut quiet_since = None;
         loop {
             if speakers.as_ref().is_some_and(Open::is_broken) {
                 speakers = None;
@@ -248,12 +294,21 @@ impl Stage<'_> {
             if position != at {
                 at = position;
                 self.shared.moved();
-                let mut place = self.shared.place();
-                if place.jumps == jumps {
-                    place.at = position;
-                }
             }
-            if player.is_finished(now) {
+            let sounds = match player.sounds_soon() {
+                true => {
+                    quiet_since = None;
+                    true
+                }
+                false => now.duration_since(*quiet_since.get_or_insert(now)) < QUIET_FOR,
+            };
+            let mut place = self.shared.place();
+            if place.jumps == jumps {
+                (place.at, place.sounds) = (position, sounds);
+            }
+            drop(place);
+            // A picture can say it's due long after the end.
+            if player.is_finished(now) || position >= over {
                 return Ok(());
             }
             let rest = player.rests_for(now).max(Duration::from_millis(1));
@@ -274,7 +329,7 @@ impl Stage<'_> {
                         jumps += 1;
                     }
                     player.seek(to)?;
-                    at = to;
+                    (at, quiet_since) = (to, None);
                 }
             }
         }

@@ -6,6 +6,7 @@
 //! and a lock-free queue between them lets neither wait for the other.
 
 use std::collections::VecDeque;
+use std::ops::Range;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
@@ -22,6 +23,8 @@ const FADE_MS: f32 = 5.0;
 const IN_STEP: Duration = Duration::from_millis(20);
 /// How long the last picture stays, at least.
 const LAST_SHOWS: Duration = Duration::from_millis(33);
+/// Quieter than this nobody hears it, nor would a call.
+const AUDIBLE: f32 = 0.001;
 /// The longest [`Player::rests_for`]: sound has to be decoded meanwhile.
 const REST: Duration = Duration::from_millis(50);
 
@@ -64,6 +67,9 @@ struct Queue {
     from: Duration,
     queued_before: u64,
     silent_before: u64,
+    /// The stretches of it that aren't silence and may not have been heard yet, counted as
+    /// `queued` is.
+    loud: VecDeque<Range<u64>>,
     heard: Arc<Heard>,
 }
 
@@ -117,6 +123,7 @@ impl Player {
             from,
             queued_before: 0,
             silent_before: 0,
+            loud: VecDeque::new(),
             heard: heard.clone(),
         });
         let speakers = Speakers {
@@ -192,6 +199,15 @@ impl Player {
         due
     }
 
+    /// Whether the speakers play something other than silence, or will within as long as
+    /// it's decoded ahead.
+    pub fn sounds_soon(&mut self) -> bool {
+        match &mut self.clock {
+            Clock::Wall { .. } => false,
+            Clock::Sound(sound) => sound.is_loud_soon(),
+        }
+    }
+
     /// How long nothing is due, at most as long as the sound may be left alone.
     pub fn rests_for(&self, now: Instant) -> Duration {
         let position = self.position(now);
@@ -258,16 +274,30 @@ impl Queue {
             return self.heard.is_over.store(true, Ordering::Release);
         };
         let ready = self.from + self.time(self.queued - self.queued_before);
-        let samples = |time: Duration| (time.as_micros() as u64 * self.rate / 1_000_000) * 2;
+        let count = |time: Duration| (time.as_micros() as u64 * self.rate / 1_000_000) * 2;
+        let mut samples = sound.samples;
         if sound.at > ready + IN_STEP {
-            self.silence = samples(sound.at - ready);
-            self.left.extend(sound.samples);
+            self.silence = count(sound.at - ready);
         } else if ready > sound.at + IN_STEP {
-            let early = samples(ready - sound.at) as usize;
-            self.left.extend(sound.samples.into_iter().skip(early));
-        } else {
-            self.left.extend(sound.samples);
+            let early = count(ready - sound.at) as usize;
+            samples.drain(..early.min(samples.len()));
         }
+        let is_loud = |sample: &f32| sample.abs() > AUDIBLE;
+        if let Some(first) = samples.iter().position(is_loud)
+            && let Some(last) = samples.iter().rposition(is_loud)
+        {
+            // All before it is in the queue already, but for the silence.
+            let begins = self.queued + self.silence;
+            (self.loud).push_back(begins + first as u64..begins + last as u64 + 1);
+        }
+        self.left.extend(samples);
+    }
+
+    fn is_loud_soon(&mut self) -> bool {
+        let taken = self.heard.taken.load(Ordering::Relaxed);
+        while self.loud.pop_front_if(|loud| loud.end <= taken).is_some() {}
+        let soon = taken + self.rate * 2 * AHEAD_MS / 1000;
+        self.loud.front().is_some_and(|loud| loud.start <= soon)
     }
 
     /// How long `samples` of both channels last.
@@ -277,6 +307,7 @@ impl Queue {
 
     fn jump(&mut self, to: Duration) {
         self.left.clear();
+        self.loud.clear();
         self.silence = 0;
         self.heard.is_over.store(false, Ordering::Release);
         self.from = to;

@@ -37,6 +37,7 @@ use objc2_core_video::{
 };
 use objc2_foundation::{NSArray, NSDictionary, NSNumber, NSString, NSURL};
 use yapp_client_core::call::{Picture, ShareFrame};
+use yapp_video_file::{LONG_SIDE, SHORT_SIDE};
 
 use super::{Decoder, Frame, Refused, Sound, Wanted};
 use crate::share::PixelBuffer;
@@ -290,6 +291,12 @@ fn pictures(
             Some(&asked),
         );
         let composition = AVVideoComposition::videoCompositionWithPropertiesOfAsset(asset);
+        // What it draws before it's made as small as asked for.
+        let size = composition.renderSize();
+        let (short, long) = (size.width.min(size.height), size.width.max(size.height));
+        if short > SHORT_SIDE.into() || long > LONG_SIDE.into() {
+            return Err(Refused::Damaged("its pictures are drawn too large".into()));
+        }
         output.setVideoComposition(Some(&composition));
         Ok(Retained::into_super(output))
     }
