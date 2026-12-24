@@ -4,7 +4,7 @@
 //! as on messages.
 
 use gpui::{
-    AnyElement, Context, FocusHandle, FontWeight, InteractiveElement as _, IntoElement,
+    AnyElement, ClickEvent, Context, FocusHandle, FontWeight, InteractiveElement as _, IntoElement,
     MouseButton, MouseDownEvent, ParentElement as _, Role, SharedString,
     StatefulInteractiveElement as _, Styled as _, div, prelude::FluentBuilder as _, px,
 };
@@ -179,7 +179,9 @@ impl Shell {
         let style = if on { ButtonStyle::Secondary } else { style };
         let said = label.to_owned();
         let works = !off && state != Some(InteractionState::Waiting);
+        let mark = self.mark_button(&at);
         let chip = chip(id, label, style, state, &bot, &t)
+            .when_some(mark, |d, mark| d.relative().child(mark))
             .when(on, |d| {
                 d.aria_toggled(true.into())
                     .bg(c.accent_pill)
@@ -205,13 +207,13 @@ impl Shell {
                 let begins = pressed.clone();
                 d.on_mouse_down(
                     MouseButton::Left,
-                    cx.listener(move |this, down: &MouseDownEvent, _, _| {
-                        this.press_begins(&begins, down.position);
+                    cx.listener(move |this, down: &MouseDownEvent, _, cx| {
+                        this.press_begins(&begins, down.position, cx);
                     }),
                 )
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.press_ends();
-                    this.press_bot_button(pressed.clone(), cx);
+                .on_click(cx.listener(move |this, click: &ClickEvent, _, cx| {
+                    let with_keys = matches!(click, ClickEvent::Keyboard(_));
+                    this.press_clicked(&pressed, with_keys, cx);
                 }))
             });
         div().flex().child(chip).into_any_element()

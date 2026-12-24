@@ -1,7 +1,9 @@
 //! Rows on a panel: how they line up, move to a new place, take the keys and the mouse, and
 //! what's said of them.
 
-use gpui::{Bounds, Modifiers, MouseButton, Pixels};
+use std::time::Duration;
+
+use gpui::{Bounds, Modifiers, MouseButton, Pixels, Point, ScrollDelta, ScrollEvent, point};
 
 use super::*;
 
@@ -57,6 +59,40 @@ fn cheered(o: &mut Opened<'_>) -> Option<String> {
         let pressed = s.panels.open.as_mut().expect("open").pressed.take()?;
         pressed.row().map(str::to_owned)
     })
+}
+
+/// A machine whose button does `what` now.
+fn mill(what: &str) -> WidgetNode {
+    let row = PanelRow {
+        title: Some("The mill".into()),
+        button: Some(RowButton::new(what, what)),
+        ..PanelRow::new("mill")
+    };
+    WidgetNode::Rows { rows: vec![row] }
+}
+
+/// What was pressed since this was last asked.
+fn did(o: &mut Opened<'_>) -> Option<String> {
+    o.shell(|s, _, _| {
+        let pressed = s.panels.open.as_mut().expect("open").pressed.take()?;
+        Some(pressed.custom_id().to_owned())
+    })
+}
+
+fn moves_to(o: &mut Opened<'_>, to: Point<Pixels>) {
+    o.cx.simulate_mouse_move(to, None, Modifiers::default());
+}
+
+/// Down and up where the pointer is.
+fn clicks(o: &mut Opened<'_>, at: Point<Pixels>) -> Option<String> {
+    o.cx.simulate_click(at, Modifiers::default());
+    cheered(o)
+}
+
+/// Time goes by, and it's drawn again.
+fn waits(o: &mut Opened<'_>, ms: u64) {
+    o.cx.executor().advance_clock(Duration::from_millis(ms));
+    o.shell(|_, _, cx| cx.notify());
 }
 
 #[gpui::test]
@@ -159,6 +195,115 @@ fn a_press_goes_to_the_row_it_began_on(cx: &mut TestAppContext) {
     assert_eq!(cheered(&mut o), None);
 }
 
+/// The row stays and its button becomes another: what was there when you began is pressed,
+/// which its bot no longer has, or nothing.
+#[gpui::test]
+fn a_press_never_goes_to_what_its_button_became(cx: &mut TestAppContext) {
+    let mut o = on(cx, vec![mill("stop")]);
+    let (left, none) = (MouseButton::Left, Modifiers::default());
+    let button = at(&mut o, "panel-row-mill-button").center();
+    moves_to(&mut o, button);
+    o.cx.simulate_mouse_down(button, left, none);
+    shows(&mut o, vec![mill("start")]);
+    o.cx.simulate_mouse_up(button, left, none);
+    assert_eq!(did(&mut o).as_deref(), Some("stop"));
+
+    o.cx.simulate_keystrokes("tab right enter");
+    assert_eq!(lit(&mut o), "start");
+    shows(&mut o, vec![mill("stop")]);
+    assert_eq!(lit(&mut o), "stop", "the keys stay");
+    o.comes_up("enter");
+    assert_eq!(did(&mut o), None);
+    // Held on, it's still that one press.
+    o.cx.simulate_keystrokes("enter");
+    shows(&mut o, vec![mill("start")]);
+    o.goes_on("enter", 3);
+    o.comes_up("enter");
+    assert_eq!(did(&mut o), None);
+    o.press("enter");
+    assert_eq!(did(&mut o).as_deref(), Some("start"));
+}
+
+/// What you were about to press went, and another row's button is there: you saw the old one.
+#[gpui::test]
+fn a_button_that_came_under_a_still_pointer_waits_a_moment(cx: &mut TestAppContext) {
+    let mut o = on(cx, vec![ladder(&["Ada", "Bo", "Cy"])]);
+    o.cx.update(|_, cx| cx.set_reduce_motion(true));
+    let pointer = at(&mut o, "panel-row-bo-button").center();
+    let below = at(&mut o, "panel-row-cy-button").center();
+    moves_to(&mut o, pointer);
+    waits(&mut o, 1000);
+    shows(&mut o, vec![ladder(&["Bo", "Ada", "Cy"])]);
+    assert_eq!(clicks(&mut o, pointer), None);
+    waits(&mut o, 100);
+    assert_eq!(clicks(&mut o, pointer), None);
+    waits(&mut o, 250);
+    assert_eq!(clicks(&mut o, pointer).as_deref(), Some("ada"));
+
+    // One you move to is pressed at once, and one that stayed.
+    shows(&mut o, vec![ladder(&["Ada", "Bo", "Cy"])]);
+    moves_to(&mut o, below);
+    assert_eq!(clicks(&mut o, below).as_deref(), Some("cy"));
+    shows(&mut o, vec![ladder(&["Bo", "Ada", "Cy"])]);
+    assert_eq!(clicks(&mut o, below).as_deref(), Some("cy"));
+
+    // The keys were on their row all the time.
+    o.cx.simulate_keystrokes("tab right");
+    let on = lit(&mut o);
+    shows(&mut o, vec![ladder(&["Cy", "Ada", "Bo"])]);
+    o.press("enter");
+    let pressed = cheered(&mut o).expect("a press");
+    assert_eq!(on.to_lowercase(), format!("cheer {pressed}"));
+}
+
+/// Scrolling is your own doing: what's under the pointer then is what you see there.
+#[gpui::test]
+fn a_press_right_after_scrolling_counts(cx: &mut TestAppContext) {
+    let names: Vec<String> = (0..50).map(|n| format!("P{n}")).collect();
+    let names: Vec<&str> = names.iter().map(String::as_str).collect();
+    let mut o = on(cx, vec![ladder(&names)]);
+    let pointer = at(&mut o, "panel-row-p4-button").center();
+    let row = at(&mut o, "panel-row-p5").top() - at(&mut o, "panel-row-p4").top();
+    moves_to(&mut o, pointer);
+    waits(&mut o, 1000);
+    o.cx.simulate_event(ScrollEvent {
+        position: pointer,
+        delta: ScrollDelta::Pixels(point(px(0.0), -row * 3.0)),
+        ..ScrollEvent::default()
+    });
+    assert_eq!(clicks(&mut o, pointer).as_deref(), Some("p7"));
+}
+
+/// Let go beside the button it began on, a press is taken back.
+#[gpui::test]
+fn a_press_is_taken_back_off_its_button_or_by_another(cx: &mut TestAppContext) {
+    let mut o = on(cx, vec![ladder(&["Ada", "Bo", "Cy"])]);
+    let (left, none) = (MouseButton::Left, Modifiers::default());
+    let button = at(&mut o, "panel-row-bo-button");
+    let edge = point(button.left() + px(2.0), button.center().y);
+    o.cx.simulate_mouse_down(edge, left, none);
+    o.cx.simulate_mouse_up(edge - point(px(4.0), px(0.0)), left, none);
+    assert_eq!(cheered(&mut o), None);
+
+    o.cx.simulate_mouse_down(edge, left, none);
+    let beside = at(&mut o, "panel-row-cy-name").center();
+    o.cx.simulate_mouse_down(beside, MouseButton::Right, none);
+    shows(&mut o, vec![ladder(&["Bo", "Ada", "Cy"])]);
+    o.cx.simulate_mouse_up(edge, left, none);
+    assert_eq!(cheered(&mut o), None);
+}
+
+#[gpui::test]
+fn tab_comes_back_to_the_row_it_left_wherever_that_is(cx: &mut TestAppContext) {
+    let mut o = on(cx, vec![ladder(&["Ada", "Bo", "Cy"]), button("a")]);
+    o.cx.simulate_keystrokes("tab down tab");
+    assert_eq!(lit(&mut o), "Press a");
+    let list = ladder(&["Bo", "Cy", "Ada"]);
+    shows(&mut o, vec![list, button("a")]);
+    o.cx.simulate_keystrokes("shift-tab");
+    assert_eq!(lit(&mut o), "1, Bo, 3");
+}
+
 #[gpui::test]
 fn a_row_glides_to_its_new_place_unless_motion_is_less(cx: &mut TestAppContext) {
     let mut o = on(cx, vec![ladder(&["Ada", "Bo", "Cy"])]);
@@ -221,7 +366,16 @@ fn your_own_row_is_marked_and_said(cx: &mut TestAppContext) {
     };
     let rows = vec![mine, pretends];
     shows(&mut o, vec![WidgetNode::Rows { rows }]);
-    assert!(says(&mut o, "Ada, you, 14"));
+    let tree = a11y_tree::tree(o.cx);
+    let ours = "Your row, marked by YAPP";
+    let marks = (tree.nodes.iter()).filter(|n| n.label.as_deref() == Some(ours));
+    assert_eq!(marks.count(), 1);
+    // Said with the row when the arrows come to it, and never as the row's own words.
+    let described: Vec<_> = (tree.nodes.iter())
+        .filter(|n| n.description.as_deref() == Some(ours))
+        .map(|n| n.label.clone().unwrap_or_default())
+        .collect();
+    assert_eq!(described, ["Ada, 14"]);
     assert!(maybe_at(&mut o, "panel-row-mine-you").is_some());
     assert!(maybe_at(&mut o, "panel-row-another-you").is_none());
     // It reaches out past what a bot fills.

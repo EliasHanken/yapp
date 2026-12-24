@@ -421,6 +421,50 @@ fn an_open_page_is_asked_for_every_minute(cx: &mut TestAppContext) {
     assert_eq!(in_a_minute(false), 0, "not in the background");
 }
 
+/// Only you, or the panel itself going, puts it away: not what comes late or again.
+#[gpui::test]
+fn nothing_that_arrives_late_closes_it(cx: &mut TestAppContext) {
+    use yapp_client_core::ConnectionState::{Connecting, Online};
+    let (mut o, channel_id) = games(cx, &["Scores"]);
+    let key = open_nth(&mut o, 0);
+    answers(&mut o, Ok(page(7, vec![text("Ada leads")])));
+    let first = message(channel_id, 1, &person("Ann"), "Who's in?");
+    let kept = o.cache.apply_messages(vec![first]);
+    o.rt.block_on(kept).expect("kept");
+    let went = Vec::new();
+    let late = [
+        (
+            "messages",
+            Some(ClientEvent::MessagesChanged { channel_id }),
+        ),
+        ("the channels", Some(ClientEvent::ChannelsChanged)),
+        (
+            "a lost connection",
+            Some(ClientEvent::Connection(Connecting)),
+        ),
+        ("its return", Some(ClientEvent::Connection(Online))),
+        ("a new session", Some(ClientEvent::Renewed)),
+        (
+            "the list",
+            Some(ClientEvent::PanelsChanged { channel_id, went }),
+        ),
+        ("missed events", None),
+    ];
+    for (what, event) in late {
+        o.shell(|s, _, cx| s.on_event(event, cx));
+        o.run_jobs();
+        o.shell(|s, _, cx| s.panels_listed(channel_id, s.panels_here().to_vec(), cx));
+        assert_eq!(
+            o.shell(|s, _, _| s.open_panel().map(PanelKey::from))
+                .as_ref(),
+            Some(&key),
+            "{what}"
+        );
+        let on_page = o.shell(|s, window, _| s.panels.page.is_focused(window));
+        assert!(on_page, "{what} took the keys");
+    }
+}
+
 #[gpui::test]
 fn messages_stay_unread_under_a_panel(cx: &mut TestAppContext) {
     let (mut o, channel) = games(cx, &["Scores"]);
@@ -1033,13 +1077,31 @@ fn drawing_the_fullest_pages_is_measured(cx: &mut TestAppContext) {
         ("150 blocks", blocks.collect()),
         ("50 rows", rows(1)),
         ("150 rows", rows(3)),
+        ("150 rows changing places", rows(3)),
     ];
     open_nth(&mut o, 0);
     for (rev, (name, content)) in (2u64..).zip(pages) {
         let bytes = serde_json::to_vec(&content).expect("json").len();
         answers(&mut o, Ok(page(rev, content)));
         let mut spent = Vec::new();
+        let page = o.shell(|s, _, _| {
+            let open = s.panels.open.as_ref()?;
+            Some(s.panels.held.get(&open.key)?.page()?.clone())
+        });
         for n in 0..120 {
+            // A new order every tenth frame, which glides for the next nine.
+            if name.ends_with("places") && n % 10 == 0 {
+                let mut page = page.clone().expect("a page");
+                page.rev += 1 + n;
+                for node in &mut page.content {
+                    if let WidgetNode::Rows { rows } = node {
+                        rows.rotate_left(1 + n as usize % 7);
+                    }
+                }
+                answers(&mut o, Ok(super::tests::page(page.rev, page.content)));
+            }
+            o.cx.executor()
+                .advance_clock(std::time::Duration::from_millis(16));
             let start = std::time::Instant::now();
             o.shell(|_, _, cx| cx.notify());
             // The first rounds warm up: text laid out.

@@ -341,8 +341,18 @@ impl Thursday {
                 label: Some("Who's in".into()),
                 ids: self.coming.clone(),
             },
-            button("in", "I'm in", ButtonStyle::Primary),
-            button("out", "I can't", ButtonStyle::Secondary),
+            // On a row, so that whoever comes sees theirs checked.
+            WidgetNode::Rows {
+                rows: vec![PanelRow {
+                    icon: Some(RowIcon::Calendar),
+                    title: Some("Are you coming?".into()),
+                    button: Some(RowButton {
+                        on: self.coming.clone(),
+                        ..RowButton::new("in", "I'm in")
+                    }),
+                    ..PanelRow::new("coming")
+                }],
+            },
             heading("What we need"),
             WidgetNode::Rows {
                 rows: rows.collect(),
@@ -350,23 +360,24 @@ impl Thursday {
         ]
     }
 
-    fn comes(&mut self, who: UserId, comes: bool) {
-        self.coming.retain(|id| *id != who);
-        if comes {
-            self.coming.push(who);
-        }
+    /// `who` pressed "I'm in": they come, or not any more.
+    fn comes(&mut self, who: UserId) {
+        turn(&mut self.coming, who);
     }
 
     /// `who` pressed the button on `row`: it's theirs, or not any more.
     fn brings(&mut self, who: UserId, row: &str) {
-        let at = Self::NEEDS.iter().position(|(id, ..)| *id == row);
-        let Some(on) = at.map(|at| &mut self.bringing[at]) else {
-            return;
-        };
-        match on.iter().position(|id| *id == who) {
-            Some(at) => drop(on.remove(at)),
-            None => on.push(who),
+        if let Some(at) = Self::NEEDS.iter().position(|(id, ..)| *id == row) {
+            turn(&mut self.bringing[at], who);
         }
+    }
+}
+
+/// `who` is among `them`, or not any more.
+fn turn(them: &mut Vec<UserId>, who: UserId) {
+    match them.iter().position(|id| *id == who) {
+        Some(at) => drop(them.remove(at)),
+        None => them.push(who),
     }
 }
 

@@ -228,6 +228,9 @@ impl Shell {
             _ => None,
         };
         self.settle_rows(page.map_or(&[], |page| page.content.as_slice()), window, cx);
+        if let Some(open) = &self.panels.open {
+            open.buttons.begin();
+        }
         let quiet = page.and_then(|page| page.quiet_since);
         let words = match (page, online, failed, quiet) {
             (None, ..) => None,
@@ -302,6 +305,13 @@ impl Shell {
                 .children(answers)
                 .child(
                     scrolls(keeps_focus(page_area.id("panel-page")), &scroll)
+                        .capture_any_mouse_down(cx.listener(|this, _, _, _| this.press_ends()))
+                        // A key held down is one press, on what it went down on.
+                        .capture_key_down(|key, window, _| {
+                            if key.is_held && matches!(&*key.keystroke.key, "enter" | "space") {
+                                window.prevent_default();
+                            }
+                        })
                         .on_mouse_up(
                             MouseButton::Left,
                             cx.listener(|this, up: &MouseUpEvent, _, cx| {

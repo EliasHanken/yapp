@@ -67,14 +67,7 @@ async fn bot(server: &str, owner: &str, place: &str) -> Result<Bot> {
             press.reply_private("First to 11, and two ahead. Whoever loses makes the tea.")
         })
         .button("again", play_again)
-        .button(
-            "in",
-            of_thursday(|thursday, who, _| thursday.comes(who, true)),
-        )
-        .button(
-            "out",
-            of_thursday(|thursday, who, _| thursday.comes(who, false)),
-        )
+        .button("in", of_thursday(|thursday, who, _| thursday.comes(who)))
         .button("bring", of_thursday(Thursday::brings))
         .button("mix", of_ladder(|ladder, _, _| ladder.mix()))
         .button("up", of_ladder(|ladder, _, row| ladder.up(row)))

@@ -3,6 +3,7 @@
 //! you look at it. A channel opens on its chat, and nothing in the chat is read while a panel
 //! is over it. Pages are held only for the open channel, and only in memory.
 
+mod buttons;
 mod drawing;
 mod presses;
 mod rows;
@@ -14,16 +15,16 @@ use std::collections::HashMap;
 use std::rc::Rc;
 use std::time::Duration;
 
-use gpui::{Context, FocusHandle, Pixels, Point, ScrollHandle, Task, Window, actions};
+use gpui::{Context, FocusHandle, Pixels, ScrollHandle, Task, Window, actions};
 use yapp_client_core::panels::{PanelKey, PanelShows, a_moment};
 use yapp_client_core::{ClientError, ConnectionState};
 use yapp_domain::{ChannelId, ChannelMedium, UserId};
 use yapp_protocol::panels::{PanelAnswer, PanelDto, PanelGone, PanelState, PanelWent};
 
-use self::presses::{Going, Press};
+use self::buttons::Buttons;
+use self::presses::{Going, Press, Pressing};
 pub(crate) use self::rows::BUTTON_CONTEXT;
 use self::rows::RowList;
-use crate::app_widgets::BotPress;
 use crate::composer::ComposeTarget;
 use crate::errors;
 use crate::search::PanelEntry;
@@ -86,8 +87,10 @@ struct OpenPanel {
     _clock: Task<()>,
     /// It was told that the page changed, and waits a moment before asking.
     told: Option<Task<()>>,
-    /// The mouse is down on a button of it, since it was here.
-    pressing: Option<(BotPress, Point<Pixels>)>,
+    /// Where its buttons are drawn.
+    buttons: Buttons,
+    /// The mouse is down on one of them.
+    pressing: Option<Pressing>,
     pressed: Option<Press>,
     going: Option<Going>,
 }
@@ -377,6 +380,7 @@ impl Shell {
             in_sight: self.window_active,
             _clock: clock,
             told: None,
+            buttons: Buttons::default(),
             pressing: None,
             pressed: None,
             going: None,

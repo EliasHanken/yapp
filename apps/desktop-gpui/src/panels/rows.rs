@@ -44,6 +44,8 @@ const MOST_AFTER: f32 = 0.42;
 const AROUND_BUTTON: f32 = 40.0;
 /// How far your own row's mark reaches out of the page's column, on both sides.
 const YOURS: f32 = 8.0;
+/// What a screen reader says of your own row, apart from the bot's words on it.
+const YOUR_ROW: &str = "Your row, marked by YAPP";
 /// Longer words than these may be cut after two lines, so they're in a tooltip too.
 const LONG_NAME: usize = 24;
 const LONG_NOTE: usize = 40;
@@ -148,9 +150,15 @@ impl Shell {
                 open.rows.push(RowList::new(open.scroll.clone(), cx));
             }
             let list = &mut open.rows[n];
+            if rows.iter().map(|row| &row.id).eq(&list.ids) {
+                continue;
+            }
+            let lit = list.lit().cloned();
+            list.ids = rows.iter().map(|row| row.id.clone()).collect();
             list.grid.holds(rows.len());
-            if !rows.iter().map(|row| &row.id).eq(&list.ids) {
-                list.ids = rows.iter().map(|row| row.id.clone()).collect();
+            // Where Tab comes back to, too.
+            if let Some(at) = lit.and_then(|lit| list.ids.iter().position(|id| *id == lit)) {
+                list.grid.light(at);
             }
         }
         open.rows.truncate(now.len());
@@ -212,6 +220,7 @@ impl Shell {
         for (i, row) in shown.into_iter().enumerate() {
             let id = SharedString::from(format!("panel-row-{}", row.row.id));
             let said = SharedString::from(row.said.clone());
+            let yours = row.yours;
             let inside = self.draw_panel_row(on, i, row, &columns, window, cx);
             let Some(list) = self.panels.open.as_ref().and_then(|open| open.rows.get(n)) else {
                 break;
@@ -223,6 +232,7 @@ impl Shell {
             let place = list.grid.placed(i, place, window);
             let row = gliding.row(id.into(), i, inside);
             let place = place.role(Role::ListItem).aria_label(said);
+            let place = place.when(yours, |d| d.aria_description(YOUR_ROW));
             drawn.push(place.relative().child(row).into_any_element());
         }
         // Named for its panel, so another's rows with the same ids stand still.
@@ -367,7 +377,8 @@ impl Shell {
         let button = (row.button.as_ref()).map(|button| {
             let me = self.client.user_id();
             let button = BotButton {
-                id: SharedString::from(format!("panel-row-{}-button", row.id)),
+                // Named for what it does too: a press on what it was isn't one on this.
+                id: SharedString::from(format!("panel-row-{}-button-{}", row.id, button.custom_id)),
                 at: WidgetButton {
                     channel,
                     installation: panel.installation_id,
@@ -382,7 +393,9 @@ impl Shell {
                 off,
                 reach: Reach::ByItsRow(button_keys),
             };
-            self.render_row_button(button, n, cx)
+            (self.render_row_button(button, n, cx))
+                .debug_selector(named("button"))
+                .into_any_element()
         });
         let (beside, under) = match columns.narrow {
             true => (None, button),
@@ -492,8 +505,7 @@ impl Shell {
         button: BotButton<'_>,
         n: usize,
         cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let id = button.id.clone();
+    ) -> gpui::Div {
         let leaves = |step: Option<Step>| {
             move |this: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
                 this.leave_row_button(n, step, window, cx)
@@ -505,13 +517,11 @@ impl Shell {
             leaves(Some(Step::Down)),
         );
         div()
-            .debug_selector(move || id.to_string())
             .key_context(BUTTON_CONTEXT)
             .on_action(cx.listener(move |this, _: &grid::Left, window, cx| back(this, window, cx)))
             .on_action(cx.listener(move |this, _: &grid::Up, window, cx| up(this, window, cx)))
             .on_action(cx.listener(move |this, _: &grid::Down, window, cx| down(this, window, cx)))
             .child(self.render_bot_button(button, cx))
-            .into_any_element()
     }
 
     fn leave_row_button(
@@ -606,6 +616,8 @@ fn you(id: &str, t: &Theme) -> impl IntoElement {
     let c = t.colors;
     div()
         .id(SharedString::from(format!("panel-row-{id}-mark")))
+        .role(Role::Note)
+        .aria_label(YOUR_ROW)
         .flex_none()
         .self_center()
         .px(px(6.0))

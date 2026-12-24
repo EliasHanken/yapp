@@ -200,14 +200,14 @@ impl<'a> Reader<'a> {
         lines.join("\n")
     }
 
-    /// All a row says, from left to right: "1, Ada, you, in 3 games, 14, something's wrong".
+    /// All a row says, from left to right: "1, Ada, in 3 games, 14, something's wrong".
+    /// Not that it's the reader's own ([`Self::is_you`]): a bot could write the same.
     pub fn say_row(&self, row: &PanelRow) -> String {
         let at = row.at.map(|at| self.moment(at));
         let bar = row.bar.map(|full| format!("{full} %"));
         let parts = [
             row.lead.as_deref(),
             Some(self.row_name(row)),
-            self.is_you(row).then_some("you"),
             row.note.as_deref(),
             row.value.as_deref(),
             row.value_note.as_deref(),
@@ -535,7 +535,7 @@ mod tests {
     }
 
     #[test]
-    fn your_own_row_says_so() {
+    fn a_row_says_the_same_to_whom_its_about() {
         let here = [person("Ada")];
         let r = Reader {
             you: here[0].id,
@@ -548,7 +548,8 @@ mod tests {
             bar: Some(100),
             ..PanelRow::new("a")
         };
-        assert_eq!(r.say_row(&row(here[0].id)), "1, Ada, you, 14, 100 %");
+        assert_eq!(r.say_row(&row(here[0].id)), "1, Ada, 14, 100 %");
+        assert!(r.is_you(&row(here[0].id)) && !r.is_you(&row(UserId::new())));
         assert_eq!(r.say_row(&row(UserId::new())), "1, Someone else, 14, 100 %");
     }
 
