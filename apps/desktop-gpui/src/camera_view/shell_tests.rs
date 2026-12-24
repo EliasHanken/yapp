@@ -16,7 +16,7 @@ use yapp_client_core::call::{
     PersonVolumes, Picture, PretendCall, PreviewRequest, SelfView, ShareFrame, ShareFrames,
     SharePicking, ShareSupport, YourCamera,
 };
-use yapp_domain::{ChannelId, ChannelMedium, UserId};
+use yapp_domain::{ChannelId, ChannelMedium, Level, Role, Standing, UserId};
 use yapp_fixtures::{FixtureSpec, WorkspaceSpec};
 use yapp_protocol::http::{MediaEngine, VoiceStateDto};
 
@@ -315,6 +315,38 @@ fn a_new_picture_leaves_an_open_menu_open(cx: &mut TestAppContext) {
             call.cx.run_until_parked();
         }
         assert_eq!(call.menu(), Some(place));
+    }
+}
+
+#[gpui::test]
+fn a_new_picture_leaves_the_menu_beside_an_open_one_open(cx: &mut TestAppContext) {
+    let mut call = in_call(cx, 3);
+    let (user, author) = call.someone_and_newest();
+    call.shell(|s, _, cx| {
+        let workspace = s.workspaces[0].id;
+        let owner = Standing::before_roles(Role::Owner);
+        s.client.pretend_hosting(workspace, owner, false);
+        s.member_roles
+            .arrived_for_tests(workspace, &[(user, Level::Member)]);
+        cx.notify();
+    });
+    for place in [MenuPlace::Stage(user), MenuPlace::VoiceList(user), author] {
+        call.open_menu(user, place);
+        let mute = call.cx.debug_bounds("menu: Mute for everyone");
+        let mute = mute.expect("a host's").center();
+        call.cx.simulate_click(mute, gpui::Modifiers::none());
+        call.cx.run_until_parked();
+        let beside = |call: &mut InCall<'_>| {
+            call.shell(|_, _, cx| cx.notify());
+            call.cx.debug_bounds("menu: 15 minutes").is_some()
+        };
+        assert!(beside(&mut call), "opened from {place:?}");
+        for _ in 0..3 {
+            call.picture(user, frame((320, 180)));
+            call.cx.run_until_parked();
+        }
+        assert_eq!(call.menu(), Some(place));
+        assert!(beside(&mut call), "still open from {place:?}");
     }
 }
 
