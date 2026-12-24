@@ -20,7 +20,7 @@ use yapp_server::media::{MaySend, MediaBackend as _, Occupant};
 
 use super::reconnect_tests::{T, Turn, livekit, pass, turn};
 use super::*;
-use crate::arriving::witness::{Witness, comes_without_a_word, loudest};
+use crate::arriving::witness::{Witness, comes_without_a_word, loudest, unsaid};
 use crate::capture::test_screens::Tone;
 use crate::capture::{
     Capture, CaptureError, FrameOut, FrameSize, OpenSource, ScreenSource, ShareSound, SoundOut,
@@ -367,24 +367,12 @@ impl Heard {
         );
     }
 
-    /// Asks for the sound of ada's share so that it never comes. The SDK sends each change
-    /// in a task of its own: of two made together on one thread the later mostly goes first,
-    /// so the server's last word is "no" while the SDK takes it as asked for.
+    /// Asks for the sound of ada's share so that it never comes: the SDK takes it as asked
+    /// for, and the server never hears of it. In the app that's when a "no" from before gets
+    /// there after it.
     async fn asks_in_vain(&self) {
-        for _ in 0..40 {
-            let sound = self.sound().unwrap();
-            tokio::spawn(async move {
-                sound.set_subscribed(false);
-                sound.set_subscribed(true);
-            })
-            .await
-            .unwrap();
-            tokio::time::sleep(Duration::from_secs(1)).await;
-            if !self.sound().unwrap().is_subscribed() {
-                return;
-            }
-        }
-        panic!("it came each time");
+        unsaid(&self.sound().unwrap(), true);
+        self.nothing_comes("asked for in vain").await;
     }
 
     /// Nothing of a share is heard, and nothing of it sent to you.

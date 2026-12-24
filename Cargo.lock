@@ -11562,6 +11562,7 @@ name = "yapp-media-livekit"
 version = "0.0.1"
 dependencies = [
  "anyhow",
+ "base64 0.23.1",
  "block2 0.6.2",
  "deep_filter",
  "dispatch2",

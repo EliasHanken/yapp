@@ -258,7 +258,7 @@ pub(crate) mod witness {
     /// here it never hears that the track was given back, which comes to the same: the sound
     /// goes on, and to the SDK it's gone.
     pub(crate) async fn comes_without_a_word(track: &RemoteTrackPublication) {
-        give_back_unsaid(track);
+        unsaid(track, false);
         track.set_subscribed(true);
         let before = OnlyProcessed::silenced();
         let goes_on = async {
@@ -273,14 +273,15 @@ pub(crate) mod witness {
     /// Frames of 10 ms: more than still come of a track the server has stopped sending.
     const GOES_ON: u64 = 50;
 
-    /// The SDK tells the server in a task of its own. This one's runtime never runs.
-    fn give_back_unsaid(track: &RemoteTrackPublication) {
+    /// To the SDK `track` is `wanted` or not from now on, and the media server never hears
+    /// of it: it's told in a task of its own, and this one's runtime never runs.
+    pub(crate) fn unsaid(track: &RemoteTrackPublication, wanted: bool) {
         let never_runs = tokio::runtime::Builder::new_current_thread()
             .build()
             .unwrap();
         {
             let _within = never_runs.enter();
-            track.set_subscribed(false);
+            track.set_subscribed(wanted);
         }
         never_runs.shutdown_background();
     }

@@ -82,6 +82,8 @@ yapp-server = { path = "../../apps/server", features = ["testing"] }
 yapp-domain = { path = "../domain" }
 yapp-terminal = { path = "../terminal" }
 anyhow = "1"
+# To read what a token of LiveKit's says, as the server does.
+base64 = "0.23"
 fastrand = "2"
 hound = "3.5"
 # For the server's own test helpers (apps/server/tests/support), as the server has them.
