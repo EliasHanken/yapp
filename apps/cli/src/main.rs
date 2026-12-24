@@ -18,6 +18,8 @@ use anyhow::{Context as _, Result, anyhow, bail};
 use clap::{Parser, Subcommand};
 use serde::Serialize;
 use tokio::sync::broadcast::error::RecvError;
+use tracing_subscriber::layer::SubscriberExt as _;
+use tracing_subscriber::util::SubscriberInitExt as _;
 use url::Url;
 use yapp_app_manifest::ManifestId;
 use yapp_client_core::cache::{DeliveryState, MessageView};
@@ -767,6 +769,10 @@ async fn main() -> ExitCode {
         .with_env_filter(
             tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "warn".into()),
         )
+        .finish()
+        .with(tracing_subscriber::filter::filter_fn(
+            yapp_client_core::may_log,
+        ))
         .init();
     match run(Cli::parse()).await {
         Ok(code) => code,

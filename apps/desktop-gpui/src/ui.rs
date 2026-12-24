@@ -15,6 +15,7 @@
 //! - [`grid`]: things to pick from in rows or columns, walked with the arrows.
 //! - [`row`]: one entry in a list: an icon, a label, something at the end.
 //! - [`section_label`]: the small heading over a group of rows.
+//! - `scroll_keys`: the arrows and Page Up and Page Down, for words that scroll.
 //! - [`property_row`]: a key and its value, as in a call's details.
 //! - [`menu`]: a list of actions that opens from a button or (later) a right click.
 //! - [`steady`]: a button that turns up under the pointer and must not be hit by accident.
@@ -53,6 +54,7 @@ pub mod property_row;
 pub mod qr_code;
 pub mod row;
 pub mod save_bar;
+pub(crate) mod scroll_keys;
 pub mod section_label;
 pub mod shortcut;
 pub mod steady;

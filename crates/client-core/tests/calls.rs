@@ -14,6 +14,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 mod alone;
+mod expecting;
 mod hosted;
 mod person_volume;
 mod restart;
@@ -54,7 +55,7 @@ const MEDIA_URL: &str = "wss://media.example.test";
 struct FakeMediaServer {
     minted: AtomicU32,
     /// Where the passes point; [`MEDIA_URL`] unless set.
-    url: Option<&'static str>,
+    url: Mutex<Option<&'static str>>,
     /// Those it gave a pass to and hasn't taken out: in their rooms, as it sees it.
     present: Mutex<Vec<Occupant>>,
     /// While true, who is in a room isn't answered.
@@ -75,7 +76,7 @@ impl MediaBackend for FakeMediaServer {
         present.push(who);
         let n = self.minted.fetch_add(1, Ordering::SeqCst) + 1;
         Credential {
-            url: self.url.unwrap_or(MEDIA_URL).into(),
+            url: self.url.lock().unwrap().unwrap_or(MEDIA_URL).into(),
             token: format!("pass-{n}"),
         }
     }
@@ -178,6 +179,8 @@ struct FakeEngine {
     slow_sounds: Arc<AtomicBool>,
     /// What calls measure; see [`Stats`].
     stats: Arc<Stats>,
+    /// Where it was told a call would be, and `None` for no call after all.
+    expected: Mutex<Vec<Option<String>>>,
 }
 
 /// What the fake's calls measure, and how often they were asked.
@@ -225,6 +228,11 @@ impl CallEngine for FakeEngine {
             }
             Ok(plugged)
         })
+    }
+
+    fn expect_call(&self, url: Option<&str>) {
+        let mut expected = self.expected.lock().unwrap();
+        expected.push(url.map(str::to_owned));
     }
 
     fn connect(
@@ -2361,7 +2369,7 @@ async fn a_call_report_says_how_it_goes_and_names_no_one(pool: PgPool) {
     // A media server's address can carry an IP address, the room and the pass.
     const SECRET_URL: &str = "wss://203.0.113.7:7880/rtc?room=lounge-room&access_token=tok-in-url";
     let media = FakeMediaServer {
-        url: Some(SECRET_URL),
+        url: Mutex::new(Some(SECRET_URL)),
         ..FakeMediaServer::default()
     };
     let (env, _) = env_with(pool, media).await;
@@ -2708,6 +2716,7 @@ async fn each_persons_delay_is_both_round_trips_and_the_buffer(pool: PgPool) {
         delay: Some(ms(80)),
         their_round_trip: Some(ms(60)),
         jitter_buffer: Some(ms(30)),
+        mostly: None,
     };
     assert!(
         eventually(T, || async {
@@ -2735,7 +2744,7 @@ async fn each_persons_delay_is_both_round_trips_and_the_buffer(pool: PgPool) {
         "and the other way: 40 / 2 + 60 / 2 + 20"
     );
 
-    // Bob goes quiet: there's nothing in the buffer to measure, so the last reading holds.
+    // Bob goes quiet: there's nothing in the buffer to measure, so the last reading holds a while.
     *alice_engine.stats.now.lock().unwrap() = relayed(40, env.s.bob, None);
     let samples = alice_engine.stats.samples.load(Ordering::SeqCst);
     assert!(
@@ -2902,6 +2911,7 @@ async fn figures_go_with_the_call_and_with_whoever_leaves(pool: PgPool) {
             delay: None,
             their_round_trip: None,
             jitter_buffer: None,
+            mostly: None,
         }),
         "a rejoiner starts without figures"
     );
