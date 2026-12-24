@@ -270,6 +270,11 @@ opt-level = "s"
 opt-level = "s"
 [profile.dist.package.roxmltree]
 opt-level = "s"
+# The app's own windows: what they do in a frame costs the same either way, as the time goes
+# to GPUI's drawing. Only because the program is put together by another package
+# (apps/desktop): in yapp-gpui itself this would reach everything it links, calls too.
+[profile.dist.package.yapp-gpui]
+opt-level = "s"
 
 # The game window ships beside the app and is built by itself: a game's speed is the web
 # view's, so all of it goes for size (1.35 MB with the app's own settings, 0.66 with these).
