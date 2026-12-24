@@ -15,6 +15,7 @@ mod half_made;
 mod inside;
 mod look;
 mod secrets;
+mod sound_form;
 mod walk;
 
 /// Someone with only `switches`.

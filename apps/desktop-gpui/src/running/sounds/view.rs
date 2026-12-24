@@ -20,6 +20,7 @@ use crate::theme::Theme;
 use crate::ui::button::primary_button;
 use crate::ui::empty_state::empty_state;
 use crate::ui::icon_button::IconButton;
+use crate::ui::in_view::in_view;
 use crate::ui::load_failed::{load_failed, retry_button};
 use crate::ui::switch::switch_row;
 
@@ -39,7 +40,7 @@ impl Render for SoundsPage {
         match &self.form {
             Some((form, _)) => page.child(form.clone()),
             None => page
-                .child(self.render_switch(cx))
+                .child(in_view("sounds-switch-part", self.render_switch(cx)))
                 .children(notice_line("sounds-notice", self.notice.clone(), &t))
                 .child(self.render_list(cx)),
         }
@@ -123,7 +124,7 @@ impl SoundsPage {
             .flex()
             .flex_col()
             .gap(Theme::space(3))
-            .children(adds)
+            .children(adds.map(|adds| in_view("sounds-add-part", adds)))
             .children(note)
             .child(list)
             .into_any_element()
@@ -194,7 +195,7 @@ impl SoundsPage {
                     );
             [change, delete]
         });
-        div()
+        let row = div()
             .id(button_id("row"))
             .role(Role::ListItem)
             .aria_label(SharedString::from(format!("{name}, {about}")))
@@ -227,7 +228,7 @@ impl SoundsPage {
                     ),
             )
             .child(play)
-            .children(yours.into_iter().flatten())
-            .into_any_element()
+            .children(yours.into_iter().flatten());
+        in_view(button_id("part"), row).into_any_element()
     }
 }

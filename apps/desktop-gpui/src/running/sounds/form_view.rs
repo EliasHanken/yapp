@@ -20,6 +20,7 @@ use crate::theme::Theme;
 use crate::ui::button::{ghost_button, primary_button, secondary_button};
 use crate::ui::card_parts::group;
 use crate::ui::check_box::check_row;
+use crate::ui::in_view::in_view;
 use crate::ui::problem::problem;
 
 const WHICH_FILES: &str = "A WAV or Ogg Opus file on this device. Up to 5 seconds of it become \
@@ -36,6 +37,7 @@ impl Render for SoundForm {
                 let rights = check_row("sound-may-share", MAY_SHARE, *may_share, &t)
                     .debug_selector(|| "sound-may-share".into())
                     .on_click(cx.listener(|this, _, _, cx| this.flip_may_share(cx)));
+                let rights = in_view("sound-rights-part", rights);
                 (Some(self.render_file(file, cx)), Some(rights))
             }
             What::Change(_) => (None, None),
@@ -48,40 +50,70 @@ impl Render for SoundForm {
             .children(file)
             .child(self.render_label(window, cx))
             .children(rights)
-            .children((self.problem.clone()).map(|why| problem(why, &t)))
-            .child(self.render_buttons(cx))
+            .child(in_view(
+                "sound-end-part",
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(Theme::space(4))
+                    .children((self.problem.clone()).map(|why| problem(why, &t)))
+                    .child(self.render_buttons(cx)),
+            ))
     }
 }
 
 impl SoundForm {
     fn render_file(&self, file: &Chosen, cx: &mut Context<Self>) -> AnyElement {
         let t = self.theme;
-        let choose = |label: &'static str| {
-            secondary_button("sound-choose", label, &t)
-                .debug_selector(|| "sound-choose".into())
-                .track_focus(&self.choose)
-                .on_click(cx.listener(|this, _, _, cx| this.choose_file(cx)))
+        let choose = match file.is_none() {
+            true => "Choose a file…",
+            false => "Another file…",
         };
-        let card = group("The sound", &t);
-        match file {
-            Chosen::None => card
-                .child(helper_text(WHICH_FILES, &t))
-                .child(div().flex().child(choose("Choose a file…"))),
-            Chosen::Reading => card
+        let choose = secondary_button("sound-choose", choose, &t)
+            .debug_selector(|| "sound-choose".into())
+            .track_focus(&self.choose)
+            .on_click(cx.listener(|this, _, _, cx| this.choose_file(cx)));
+        let hear = file.read.as_ref().map(|_| self.render_hear(cx));
+        // The keys are here when the file has been read: the same part, wherever it is now.
+        let buttons = in_view(
+            "sound-file-part",
+            div()
+                .flex()
+                .flex_col()
+                .gap(Theme::space(2))
                 .child(
-                    helper_text("Reading the file…", &t)
-                        .id("sound-reading")
-                        .role(Role::Status)
-                        .aria_label("Reading the file…"),
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .gap(Theme::space(2))
+                        .children(hear)
+                        .child(choose),
                 )
-                .child(div().flex().child(choose("Another file…"))),
-            Chosen::Read(read) => {
-                let another = choose("Another file…");
-                card.child(self.render_read(read, cx))
-                    .child(self.render_hear(another, cx))
-            }
+                .children(self.render_other_file(file))
+                .children(file.read.as_ref().map(|_| self.render_loudness())),
+        );
+        let card = group("The sound", &t);
+        match &file.read {
+            Some(read) => card.child(self.render_read(read, cx)),
+            None => card.child(helper_text(WHICH_FILES, &t)),
         }
+        .child(buttons)
         .into_any_element()
+    }
+
+    /// What became of the file that was chosen last, unless it's the one that's here.
+    fn render_other_file(&self, file: &Chosen) -> Option<AnyElement> {
+        let t = self.theme;
+        if file.is_reading() {
+            let reading = helper_text("Reading the file…", &t)
+                .id("sound-reading")
+                .role(Role::Status)
+                .aria_label("Reading the file…");
+            return Some(reading.into_any_element());
+        }
+        let why = file.refused.clone()?;
+        let why = problem(why, &t).debug_selector(|| "sound-refused".into());
+        Some(why.into_any_element())
     }
 
     /// The file, and which part of it is the sound.
@@ -102,39 +134,26 @@ impl SoundForm {
             .children(sliders(read.part, &read.drawn, Self::move_part, &t, cx))
     }
 
-    fn render_hear(&self, another: impl IntoElement, cx: &mut Context<Self>) -> Div {
-        let t = self.theme;
-        let label = if self.hearing.is_on() {
-            "Stop"
-        } else {
-            "Hear it"
+    fn render_hear(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let label = match self.hearing.is_on() {
+            true => "Stop",
+            false => "Hear it",
         };
+        secondary_button("sound-hear", label, &self.theme)
+            .debug_selector(|| "sound-hear".into())
+            .on_click(cx.listener(|this, _, _, cx| this.hear(cx)))
+    }
+
+    /// How loud you hear it, and that your call doesn't.
+    fn render_loudness(&self) -> impl IntoElement + use<> {
         let note = match self.hearing.is_on() && self.in_a_call() {
             true => CALL_CANT_HEAR,
             false => "As loud as others will hear it, however loud the file is.",
         };
-        div()
-            .flex()
-            .flex_col()
-            .gap(Theme::space(2))
-            .child(
-                div()
-                    .flex()
-                    .flex_wrap()
-                    .gap(Theme::space(2))
-                    .child(
-                        secondary_button("sound-hear", label, &t)
-                            .debug_selector(|| "sound-hear".into())
-                            .on_click(cx.listener(|this, _, _, cx| this.hear(cx))),
-                    )
-                    .child(another),
-            )
-            .child(
-                helper_text(note, &t)
-                    .id("sound-hear-note")
-                    .role(Role::Status)
-                    .aria_label(note),
-            )
+        helper_text(note, &self.theme)
+            .id("sound-hear-note")
+            .role(Role::Status)
+            .aria_label(note)
     }
 
     fn render_label(
@@ -182,8 +201,12 @@ impl SoundForm {
                 .on_click(cx.listener(|this, _, window, cx| this.no_emoji(window, cx)))
         });
         group("What it's called", &t)
-            .child(form::field("Name", &self.name, &t, window, cx))
-            .child(
+            .child(in_view(
+                "sound-name-part",
+                form::field("Name", &self.name, &t, window, cx),
+            ))
+            .child(in_view(
+                "sound-emoji-part",
                 div()
                     .flex()
                     .flex_wrap()
@@ -192,7 +215,7 @@ impl SoundForm {
                     .child(div().text_size(px(t.size.title)).child(face))
                     .child(pick)
                     .children(none),
-            )
+            ))
             .children(picker)
     }
 

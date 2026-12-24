@@ -12,7 +12,6 @@ use gpui::{
 };
 use yapp_domain::{ReactionEmoji, Role, SoundName, Switch, Switches};
 
-use super::form::Chosen;
 use super::*;
 use crate::a11y_tree;
 
@@ -66,13 +65,28 @@ pub(in crate::running) fn fill_in(
     page.arrived(vec![sound("Horn", None), sound("Gong", None)], cx);
     if adding {
         page.add(cx);
-        let (form, _) = page.form.as_ref().expect("theirs to add");
-        form.update(cx, |form, cx| {
-            let read = form::draw(&wav(9_000)).map_err(|e| e.to_string());
-            form.file_read(std::path::Path::new("Bell.wav"), read, cx);
-        });
+        file_comes(page, 9_000, cx);
     }
     cx.notify();
+}
+
+/// The file of the sound that's being added is there, and lasts `millis`.
+pub(in crate::running) fn file_comes(
+    page: &mut SoundsPage,
+    millis: u32,
+    cx: &mut Context<SoundsPage>,
+) {
+    let (form, _) = page.form.as_ref().expect("theirs to add");
+    form.update(cx, |form, cx| {
+        let read = form::draw(&wav(millis)).map_err(|e| e.to_string());
+        form.file_read(std::path::Path::new("Bell.wav"), read, cx);
+    });
+}
+
+/// The page that changes the first of them.
+pub(in crate::running) fn change_first(page: &mut SoundsPage, cx: &mut Context<SoundsPage>) {
+    let first = page.sounds.loaded().expect("filled in")[0].clone();
+    page.change(first, cx);
 }
 
 fn sound(name: &str, by: Option<UserId>) -> SoundDto {
@@ -217,15 +231,12 @@ impl Page<'_> {
     /// Which part of the file is the sound, in milliseconds.
     fn part(&mut self) -> Option<(u128, u128)> {
         let form = self.form()?;
-        form.read_with(self.cx, |f, _| match &f.what {
-            What::Add {
-                file: Chosen::Read(read),
-                ..
-            } => Some((
-                read.part.start().as_millis(),
-                read.part.length().as_millis(),
-            )),
-            _ => None,
+        form.read_with(self.cx, |f, _| {
+            let What::Add { file, .. } = &f.what else {
+                return None;
+            };
+            let part = file.read.as_ref()?.part;
+            Some((part.start().as_millis(), part.length().as_millis()))
         })
     }
 
@@ -324,7 +335,9 @@ fn a_sound_is_made_with_the_keys_alone(cx: &mut TestAppContext) {
     p.keys("right right shift-right");
     assert_eq!(p.part(), Some((1_200, 1_100)));
     p.keys("end");
-    assert_eq!(p.part(), Some((7_900, 1_100)));
+    assert_eq!(p.part(), Some((8_900, 100)), "the last there is");
+    p.keys("home");
+    assert_eq!(p.part(), Some((0, 1_100)));
 
     // It says what's missing, and is sent once nothing is: there's no server here.
     p.click("sound-save");
@@ -356,9 +369,38 @@ fn a_file_that_cant_be_used_says_why(cx: &mut TestAppContext) {
     let path = p.dir.path().join("song.mp3");
     std::fs::write(&path, b"ID3 and so on").unwrap();
     p.on_form(|f, cx| f.take_file(path, cx));
-    assert!(p.until(|p| p.problem().is_some()));
-    assert!(p.problem().unwrap().contains("MP3"));
+    assert!(p.until(|p| !p.labels("Alert").is_empty()));
+    assert!(p.labels("Alert")[0].contains("MP3"));
     assert!(p.labels("Button").contains(&"Choose a file…".into()));
+}
+
+#[gpui::test]
+fn a_wrong_file_leaves_the_one_there_is_and_its_part(cx: &mut TestAppContext) {
+    let mut p = page(cx, adds());
+    p.adding("horn.wav", 9_000);
+    p.keys("shift-tab shift-tab shift-tab right right");
+    let part = p.part();
+    assert_eq!(part, Some((200, 5_000)));
+    let path = p.dir.path().join("song.mp3");
+    std::fs::write(&path, b"ID3 and so on").unwrap();
+    p.on_form(|f, cx| f.take_file(path, cx));
+    assert_eq!(p.part(), part, "while the other is read");
+    p.click("sound-save");
+    let waits = p.problem().unwrap();
+    assert!(waits.contains("being read"), "{waits}");
+    assert!(p.until(|p| p.labels("Alert").iter().any(|why| why.contains("MP3"))));
+    assert_eq!((p.part(), p.problem()), (part, None));
+    // Said where you chose it.
+    let bounds = |p: &mut Page<'_>, what| p.cx.debug_bounds(what).expect(what);
+    let button = bounds(&mut p, "sound-choose");
+    let why = bounds(&mut p, "sound-refused");
+    let gap = f32::from(why.top() - button.bottom());
+    assert!((0.0..=20.0).contains(&gap), "{gap}");
+
+    let path = p.wav("bell.wav", 2_000);
+    p.on_form(|f, cx| f.take_file(path, cx));
+    assert!(p.until(|p| p.part() == Some((0, 2_000))), "a good one");
+    assert!(p.cx.debug_bounds("sound-refused").is_none());
 }
 
 #[gpui::test]

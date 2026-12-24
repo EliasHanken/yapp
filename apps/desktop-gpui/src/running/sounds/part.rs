@@ -1,6 +1,7 @@
 //! Which part of a file becomes the sound: where it starts and how long it is, in steps of a
 //! tenth of a second. Both are sliders, for the pointer and for the keys alone: ← → a step,
-//! with Shift a second, Page Up and Page Down ten, Home and End to the ends.
+//! with Shift a second, Page Up and Page Down further ([`Part::page`]), Home and End to the
+//! ends.
 
 use std::cell::Cell;
 use std::rc::Rc;
@@ -16,6 +17,7 @@ use yapp_protocol::soundboard::LONGEST;
 
 use crate::theme::Theme;
 use crate::ui::focus::reachable;
+use crate::ui::in_view::in_view;
 
 /// How many bars the file is drawn as.
 pub(super) const BARS: usize = 96;
@@ -32,7 +34,9 @@ const STEP: Duration = Duration::from_millis(100);
 pub(super) struct Part {
     whole: u32,
     start: u32,
-    length: u32,
+    /// How long it's to be, as far as the file goes on after `start`: starting nearer to the
+    /// end cuts from the front, and starting earlier again gives that back.
+    wanted: u32,
 }
 
 /// What a slider moves.
@@ -66,7 +70,7 @@ impl Part {
         Part {
             whole,
             start: 0,
-            length: whole.min(Self::longest()),
+            wanted: whole.min(Self::longest()),
         }
     }
 
@@ -79,14 +83,31 @@ impl Part {
     }
 
     pub(super) fn length(self) -> Duration {
-        STEP * self.length
+        STEP * self.tenths()
+    }
+
+    /// How long it is.
+    fn tenths(self) -> u32 {
+        self.wanted.min(self.whole - self.start)
     }
 
     /// Where `end` is, and the least and the most it can be.
     fn range(self, end: End) -> (u32, u32, u32) {
         match end {
-            End::Start => (self.start, 0, self.whole - self.length),
-            End::Length => (self.length, 1, Self::longest().min(self.whole - self.start)),
+            End::Start => (self.start, 0, self.whole - 1),
+            End::Length => {
+                let most = Self::longest().min(self.whole - self.start);
+                (self.tenths(), 1, most)
+            }
+        }
+    }
+
+    /// How far a page key goes: a tenth of the file, but at least half a second and at most
+    /// ten; a second of the length, which is five at most.
+    fn page(self, end: End) -> u32 {
+        match end {
+            End::Start => (self.whole / 10).clamp(5, 100),
+            End::Length => 10,
         }
     }
 
@@ -96,7 +117,7 @@ impl Part {
         let at = at.clamp(least, most);
         match end {
             End::Start => Part { start: at, ..self },
-            End::Length => Part { length: at, ..self },
+            End::Length => Part { wanted: at, ..self },
         }
     }
 
@@ -111,8 +132,8 @@ impl Part {
         let to = match key.key.as_str() {
             "left" | "down" => at.saturating_sub(step),
             "right" | "up" => at + step,
-            "pagedown" => at.saturating_sub(100),
-            "pageup" => at + 100,
+            "pagedown" => at.saturating_sub(self.page(end)),
+            "pageup" => at + self.page(end),
             "home" => least,
             "end" => most,
             _ => return None,
@@ -170,13 +191,13 @@ pub(super) fn sliders<V: 'static>(
             .justify_between()
             .child(end.label())
             .child(div().text_color(t.colors.muted).child(part.said(end)));
-        div()
+        let slider = div()
             .flex()
             .flex_col()
             .gap(Theme::space(1))
             .child(words)
-            .child(slider(part, end, picture, moved, t, cx))
-            .into_any_element()
+            .child(slider(part, end, picture, moved, t, cx));
+        in_view(SharedString::from(format!("{}-part", end.id())), slider).into_any_element()
     })
 }
 
@@ -262,7 +283,7 @@ fn drawing(part: Part, drawn: &[f32], t: &Theme) -> AnyElement {
     let whole = part.whole as f32;
     let (from, to) = (
         part.start as f32 / whole,
-        (part.start + part.length) as f32 / whole,
+        (part.start + part.tenths()) as f32 / whole,
     );
     let bars = drawn.iter().enumerate().map(|(i, loud)| {
         let middle = (i as f32 + 0.5) / drawn.len() as f32;
@@ -303,7 +324,7 @@ fn drawing(part: Part, drawn: &[f32], t: &Theme) -> AnyElement {
 /// A line filled up to its knob, as long as the longest sound.
 fn line(part: Part, t: &Theme) -> AnyElement {
     let c = t.colors;
-    let along = part.length as f32 / Part::longest() as f32;
+    let along = part.tenths() as f32 / Part::longest() as f32;
     let line = || {
         div()
             .absolute()
@@ -356,29 +377,65 @@ mod tests {
             &["right", "right", "shift-right", "left"],
         );
         assert_eq!(millis(there), (1_100, 5_000));
-        let last = after(there, End::Start, &["end"]);
-        assert_eq!(millis(last), (7_300, 5_000));
-        assert_eq!(after(last, End::Start, &["pageup"]), last);
-        let short = after(last, End::Length, &["home"]);
-        assert_eq!(millis(short), (7_300, 100));
+        let short = after(there, End::Length, &["home"]);
+        assert_eq!(millis(short), (1_100, 100));
         let end = after(short, End::Start, &["end"]);
         assert_eq!(millis(end), (12_200, 100), "to its last moment");
         assert_eq!(after(end, End::Length, &["right"]), end);
         assert_eq!(millis(after(end, End::Start, &["home"])), (0, 100));
-        assert_eq!(
-            millis(after(short, End::Length, &["pageup"])),
-            (7_300, 5_000)
+        assert_eq!(millis(after(short, End::Length, &["end"])), (1_100, 5_000));
+    }
+
+    #[test]
+    fn past_the_last_full_part_the_start_cuts_from_the_front() {
+        let all = Part::of(Duration::from_millis(3_900));
+        assert_eq!(millis(all), (0, 3_900));
+        let cut = after(all, End::Start, &["right", "right", "shift-right"]);
+        assert_eq!(millis(cut), (1_200, 2_700), "the end stays");
+        assert_eq!(millis(after(cut, End::Start, &["left"])), (1_100, 2_800));
+        assert_eq!(after(cut, End::Start, &["home"]), all, "none of it is lost");
+        let least = after(cut, End::Start, &["end"]);
+        assert_eq!(millis(least), (3_800, 100), "the shortest there is");
+        assert_eq!(after(least, End::Start, &["right"]), least);
+
+        // Two seconds are chosen: as long as there's room, that's what it stays.
+        let two = after(
+            Part::of(Duration::from_secs(9)),
+            End::Length,
+            &["home", "shift-right", "shift-right", "left"],
         );
+        assert_eq!(millis(two), (0, 2_000));
+        assert_eq!(millis(two.pointed(End::Start, 0.5)), (4_500, 2_000));
+        let late = two.pointed(End::Start, 8.5 / 9.0);
+        assert_eq!(millis(late), (8_500, 500));
+        assert_eq!(millis(late.pointed(End::Start, 0.0)), (0, 2_000));
+        // What you make it then is what it stays.
+        let made = after(late, End::Length, &["left"]);
+        assert_eq!(millis(after(made, End::Start, &["home"])), (0, 400));
+    }
+
+    #[test]
+    fn page_keys_go_as_far_as_the_file_is_long() {
+        for (whole, far) in [(3, 500), (30, 3_000), (290, 10_000)] {
+            let part = Part::of(Duration::from_secs(whole));
+            let there = after(part, End::Start, &["pageup"]);
+            assert_eq!(there.start().as_millis(), far, "{whole} s");
+            assert_eq!(after(there, End::Start, &["pagedown"]), part, "{whole} s");
+        }
+        let part = Part::of(Duration::from_secs(9));
+        let there = after(part, End::Length, &["pagedown", "pagedown"]);
+        assert_eq!(millis(there), (0, 3_000));
+        assert_eq!(millis(after(there, End::Length, &["pageup"])), (0, 4_000));
     }
 
     #[test]
     fn a_short_file_is_all_of_it_and_the_pointer_stays_in_too() {
         let all = Part::of(Duration::from_millis(1_250));
         assert_eq!(millis(all), (0, 1_200));
-        assert_eq!(all.pointed(End::Start, 0.9), all, "there's no more");
         let half = all.pointed(End::Length, 0.12);
         assert_eq!(millis(half), (0, 600));
-        assert_eq!(millis(half.pointed(End::Start, 2.0)), (600, 600));
+        assert_eq!(millis(half.pointed(End::Start, 0.5)), (600, 600));
+        assert_eq!(millis(half.pointed(End::Start, 2.0)), (1_100, 100));
         assert_eq!(millis(Part::of(Duration::ZERO)), (0, 100));
     }
 

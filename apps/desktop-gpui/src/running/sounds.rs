@@ -301,7 +301,7 @@ impl SoundsPage {
     /// Whether to leave is being asked: nothing is sent behind the question.
     pub(super) fn asked_to_leave(&mut self, cx: &mut Context<Self>) {
         if let Some((form, _)) = &self.form {
-            form.update(cx, |form, cx| form.stop_saving(cx));
+            form.update(cx, |form, cx| form.asked_to_leave(cx));
         }
     }
 

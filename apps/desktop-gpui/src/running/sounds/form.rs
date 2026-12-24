@@ -61,8 +61,6 @@ pub(super) struct SoundForm {
     pub(super) pick_emoji: FocusHandle,
     _subs: Vec<Subscription>,
     _choosing: Option<Task<()>>,
-    /// Apart from choosing: asking for another file and changing your mind keeps this one.
-    _reading: Option<Task<()>>,
     saving: Option<Saving>,
 }
 
@@ -84,11 +82,23 @@ pub(super) enum What {
 
 /// The file a sound is made of.
 #[derive(Default)]
-pub(super) enum Chosen {
-    #[default]
-    None,
-    Reading,
-    Read(Read),
+pub(super) struct Chosen {
+    /// It stays until another one is read.
+    pub(super) read: Option<Read>,
+    reading: Option<Task<()>>,
+    /// Why the last one you chose isn't it.
+    pub(super) refused: Option<String>,
+}
+
+impl Chosen {
+    pub(super) fn is_reading(&self) -> bool {
+        self.reading.is_some()
+    }
+
+    /// Whether there's no file and none is coming.
+    pub(super) fn is_none(&self) -> bool {
+        self.read.is_none() && !self.is_reading()
+    }
 }
 
 pub(super) struct Read {
@@ -182,7 +192,6 @@ impl SoundForm {
             pick_emoji: cx.focus_handle().tab_stop(true),
             _subs: subs,
             _choosing: None,
-            _reading: None,
             saving: None,
         }
     }
@@ -218,11 +227,8 @@ impl SoundForm {
 
     fn read_file(&self) -> Option<&Read> {
         match &self.what {
-            What::Add {
-                file: Chosen::Read(read),
-                ..
-            } => Some(read),
-            _ => None,
+            What::Add { file, .. } => file.read.as_ref(),
+            What::Change(_) => None,
         }
     }
 
@@ -243,14 +249,9 @@ impl SoundForm {
         }));
     }
 
-    /// Read the file at `path`, in place of the one there was.
+    /// Read the file at `path`, to have it in place of the one there is.
     pub(super) fn take_file(&mut self, path: PathBuf, cx: &mut Context<Self>) {
-        self.hearing.stop();
         self.problem = None;
-        let Some(file) = self.file_mut() else {
-            return;
-        };
-        *file = Chosen::Reading;
         let job = self.rt.spawn({
             let path = path.clone();
             async move {
@@ -258,51 +259,59 @@ impl SoundForm {
                 read.unwrap_or_else(|e| Err(e.to_string()))
             }
         });
-        self._reading = Some(cx.spawn(async move |this, cx| {
+        let Some(file) = self.file_mut() else {
+            return;
+        };
+        file.refused = None;
+        file.reading = Some(cx.spawn(async move |this, cx| {
             let read = job.await.unwrap_or_else(|e| Err(e.to_string()));
             let _ = this.update(cx, |this, cx| this.file_read(&path, read, cx));
         }));
         cx.notify();
     }
 
+    /// The file at `path` was read, or can't be used: then the one before stays, as it was cut.
     pub(super) fn file_read(
         &mut self,
         path: &Path,
         read: Result<Drawn, String>,
         cx: &mut Context<Self>,
     ) {
-        let chosen = match read {
+        // Such as that it was still being read.
+        self.problem = None;
+        let Some(file) = self.file_mut() else {
+            return;
+        };
+        file.reading = None;
+        match read {
             Ok((original, drawn)) => {
-                if self.name.read(cx).text().trim().is_empty() {
-                    let name = name_from_file(path);
-                    self.name.update(cx, |input, cx| input.set_text(name, cx));
-                }
                 let called = path.file_name().unwrap_or_default().to_string_lossy();
-                Chosen::Read(Read {
+                file.read = Some(Read {
                     part: Part::of(original.length()),
                     called: called.into_owned().into(),
                     original: Arc::new(original),
                     drawn,
-                })
+                });
+                self.hearing.stop();
+                if self.name.read(cx).text().trim().is_empty() {
+                    let name = name_from_file(path);
+                    self.name.update(cx, |input, cx| input.set_text(name, cx));
+                }
             }
-            Err(why) => {
-                self.problem = Some(why);
-                Chosen::None
-            }
-        };
-        if let Some(file) = self.file_mut() {
-            *file = chosen;
+            Err(why) => file.refused = Some(why),
         }
         cx.notify();
     }
 
     /// The part that's heard is another one now: what plays was the one before.
     pub(super) fn move_part(&mut self, part: Part, cx: &mut Context<Self>) {
-        let Some(Chosen::Read(read)) = self.file_mut() else {
+        let Some(file) = self.file_mut() else {
             return;
         };
-        if read.part != part {
+        if let Some(read) = file.read.as_mut().filter(|read| read.part != part) {
             read.part = part;
+            // You go on with this one.
+            file.refused = None;
             self.hearing.stop();
             self.problem = None;
             cx.notify();
@@ -394,7 +403,7 @@ impl SoundForm {
             What::Add {
                 file, may_share, ..
             } => {
-                let nothing_yet = matches!(file, Chosen::None) && name.trim().is_empty();
+                let nothing_yet = file.is_none() && name.trim().is_empty();
                 !nothing_yet || self.emoji.is_some() || *may_share
             }
             What::Change(sound) => name != sound.name.as_str() || self.emoji != sound.emoji,
@@ -405,10 +414,13 @@ impl SoundForm {
 
     /// The name it's to have, or what is still missing.
     pub(super) fn ready(&self, cx: &App) -> Result<SoundName, String> {
-        if let What::Add { file, .. } = &self.what
-            && !matches!(file, Chosen::Read(_))
-        {
-            return Err("Choose a file first.".into());
+        if let What::Add { file, .. } = &self.what {
+            if file.is_reading() {
+                return Err("The file is still being read.".into());
+            }
+            if file.read.is_none() {
+                return Err("Choose a file first.".into());
+            }
         }
         let name = self.name.read(cx).text();
         if name.trim().is_empty() {
@@ -427,9 +439,13 @@ impl SoundForm {
         self.saving.is_some()
     }
 
-    /// Give up sending it: the server drops what it didn't get whole.
-    pub(super) fn stop_saving(&mut self, cx: &mut Context<Self>) {
+    /// Whether to leave is being asked. Sending it is given up: the server drops what it
+    /// didn't get whole. The picker goes first: it would be over the question.
+    pub(super) fn asked_to_leave(&mut self, cx: &mut Context<Self>) {
         self.saving = None;
+        if let Some((picker, _)) = &self.picker {
+            picker.update(cx, |_, cx| cx.emit(EmojiEvent::Dismiss));
+        }
         cx.notify();
     }
 
@@ -457,7 +473,9 @@ impl SoundForm {
             }
             What::Add {
                 workspace,
-                file: Chosen::Read(read),
+                file: Chosen {
+                    read: Some(read), ..
+                },
                 ..
             } => {
                 let (workspace, original, part) = (*workspace, read.original.clone(), read.part);

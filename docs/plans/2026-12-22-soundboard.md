@@ -188,11 +188,16 @@ are its second part.
   many `.ogg` files are, are told apart and turned down in words; each needs a library
   (question 1). So is Opus in surround.
 - **The part** is where it starts and how long it is, in tenths of a second: two sliders, the
-  first over the file's drawing. In a file of minutes the pointer is coarse; the keys aren't.
+  first over the file's drawing. In a file of minutes the pointer is coarse; the keys aren't:
+  Page Up and Page Down go a tenth of the file (half a second to ten), and a second of the
+  length. Where the file doesn't go on for as long as the part is, a later start cuts from its
+  front, and an earlier one gives that back.
+- **Another file** that can't be used changes nothing: the one there is stays, as it was cut, and
+  the reason is said under the button.
 - **What is sent** is always a file the app makes of that part: nothing of the original's name or
   tags is in it. The name offered is the file's, to change before it's added.
 - **Leaving one half made** asks once, whichever way: Back, Cancel, Escape, a click outside.
-  While it's being sent that gives it up.
+  While it's being sent that gives it up. With the emoji picker open, Escape closes only that.
 - The emoji is picked in the picker reactions use, with standard ones only: one of the
   workspace's own could be deleted under the sound.
 
@@ -216,8 +221,10 @@ are its second part.
    call's panel.
 10. The same from "Add a sound…" in the call's panel, with someone else in the call: they hear
     neither the sound you try nor you while it plays.
-11. Leave one half made, each way out; and unmute in a call while you try one.
-12. An MP3, a photo renamed `.wav`, a file of ten minutes: each says why not.
+11. Leave one half made, each way out; Escape with the emoji picker open; and unmute in a call
+    while you try one.
+12. An MP3, a photo renamed `.wav`, a file of ten minutes: each says why not, and after a good
+    file, that one stays with its part.
 13. Hear one in the list, and in a call: as loud both times. Change its name, then delete it while
     someone has the panel open.
 
