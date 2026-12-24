@@ -134,8 +134,8 @@ pub enum ServerFrame {
     /// for a few seconds, or until their next message there arrives. Never about you.
     /// What you can read grew (a new channel or conversation, or you were added to one)
     /// or your role changed (`directory.v1`), or something else about your workspaces
-    /// did, such as their apps: fetch your workspaces and channels again, and who is in
-    /// them. This connection already receives the new channels' messages.
+    /// did, such as their apps or who is in them: fetch your workspaces and channels
+    /// again, and who is in them. This connection already receives the new channels' messages.
     #[serde(rename = "directory.changed")]
     DirectoryChanged,
     #[serde(rename = "typing.started")]

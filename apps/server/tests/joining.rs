@@ -7,8 +7,9 @@ mod support;
 use reqwest::StatusCode;
 use serde_json::json;
 use sqlx::PgPool;
-use support::{Ctx, error_code};
+use support::{Ctx, Ws, error_code};
 use yapp_domain::WorkspaceId;
+use yapp_protocol::gateway::ServerFrame;
 use yapp_protocol::http::{
     CreateInviteResponse, JoinWorkspaceResponse, ListInvitesResponse, ListWorkspacesResponse,
 };
@@ -224,4 +225,59 @@ async fn a_link_works_only_while_its_maker_may_invite(pool: PgPool) {
     let r = c.join(&carol, &invite.code).await;
     assert_eq!(r.status(), StatusCode::BAD_REQUEST);
     assert_eq!(error_code(r).await, "invalid_invite");
+}
+
+/// `ws` is told to ask again who is where.
+async fn told(ws: &mut Ws) {
+    support::next_matching(ws, "directory.changed", |f| {
+        matches!(f, ServerFrame::DirectoryChanged).then_some(())
+    })
+    .await;
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn the_people_there_hear_that_someone_came_or_went_and_nobody_else(pool: PgPool) {
+    const HEARS: &[&str] = &["resume.v1", "directory.v1"];
+    let c = Ctx::new(pool).await;
+    let (alice, bob, carol) = (
+        c.login("alice").await,
+        c.login("bob").await,
+        c.login("carol").await,
+    );
+    let member = |user| format!("/v1/workspaces/{}/members/{user}", c.s.ws_b);
+    let gone = async |token: &str, path: String| {
+        let asked = c.http.delete(c.url(&path)).bearer_auth(token).send().await;
+        assert_eq!(asked.unwrap().status(), StatusCode::NO_CONTENT);
+    };
+    let invite = c.workspace_invite(&carol, c.s.ws_b).await;
+    let code = invite.json::<CreateInviteResponse>().await.unwrap().code;
+    let mut carols = c.gateway_with(&carol, HEARS).await;
+    let mut alices = c.gateway_with(&alice, HEARS).await;
+
+    assert_eq!(c.join(&bob, &code).await.status(), StatusCode::OK);
+    told(&mut carols).await;
+    gone(&bob, member(c.s.bob)).await;
+    told(&mut carols).await;
+    assert_eq!(c.join(&bob, &code).await.status(), StatusCode::OK);
+    told(&mut carols).await;
+    gone(&carol, member(c.s.bob)).await;
+    told(&mut carols).await;
+    sqlx::query("UPDATE invites SET max_uses = 9")
+        .execute(&c.pool)
+        .await
+        .unwrap();
+    assert_eq!(c.join(&bob, &code).await.status(), StatusCode::OK);
+    told(&mut carols).await;
+    let ban = c
+        .http
+        .put(c.url(&format!("/v1/workspaces/{}/bans/{}", c.s.ws_b, c.s.bob)))
+        .bearer_auth(&carol)
+        .json(&json!({ "reason": "" }))
+        .send();
+    assert_eq!(ban.await.unwrap().status(), StatusCode::NO_CONTENT);
+    told(&mut carols).await;
+
+    // Alice, who isn't there, hears nothing: the next thing said to her is her own.
+    let quiet = tokio::time::timeout(std::time::Duration::from_millis(300), told(&mut alices));
+    assert!(quiet.await.is_err(), "nothing of it reaches her");
 }

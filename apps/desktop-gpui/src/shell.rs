@@ -424,6 +424,8 @@ pub struct Shell {
     /// The role you're trying out, if you are.
     pub(crate) trying_out: Option<crate::trying_out::TryingOut>,
     pub(crate) connection: ConnectionState,
+    /// It was lost only just, which isn't shown yet (`connection.rs`).
+    pub(crate) short_drop: Option<crate::connection::ShortDrop>,
     /// Where you left off, kept on this device: each workspace's channel and the details
     /// panel (`coming_back.rs`).
     pub(crate) left_at: yapp_client_core::LeftAt,
@@ -620,6 +622,7 @@ impl Shell {
             load_error: None,
             // What it really is comes once this listens (`Shell::follow_connection`).
             connection: ConnectionState::Connecting,
+            short_drop: None,
             client,
             fixture,
             signing_out: false,
@@ -1201,6 +1204,7 @@ impl Shell {
                 self.connection_is(state, cx);
                 self.sounds_changed(cx);
             }
+            Some(ClientEvent::Renewed) => self.connection_renewed(cx),
             Some(ClientEvent::ChannelsChanged) | None => {
                 if ev.is_none() {
                     self.follow_connection(cx);
@@ -3376,7 +3380,7 @@ impl Render for Shell {
                 let wide = window.viewport_size().width >= px(INSPECTOR_MIN_WINDOW);
                 // Offline, then a lockdown (or its suggestion) where you are.
                 let banner: Vec<AnyElement> =
-                    crate::offline_banner::banner(&t, self.fixture, &self.connection)
+                    crate::offline_banner::banner(&t, self.fixture, self.shown_connection())
                         .into_iter()
                         .chain(self.render_trying_out(cx))
                         .chain(self.render_peace_banner(cx))

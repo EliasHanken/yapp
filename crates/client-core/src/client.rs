@@ -174,6 +174,10 @@ pub enum ConnectionState {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ClientEvent {
     Connection(ConnectionState),
+    /// The server had this device connect afresh, at once, and it stayed
+    /// [`ConnectionState::Online`]: what isn't told live may have changed meanwhile, as
+    /// when coming online.
+    Renewed,
     /// A workspace's custom emoji changed (or may have, after a reconnect): ask for them
     /// again with [`ClientHandle::custom_emoji`].
     CustomEmojiChanged {
@@ -833,6 +837,7 @@ impl ClientHandle {
             user,
             events,
             state,
+            renewing: Default::default(),
             outbox_wake: Notify::new(),
             pending_reads: PendingReads::default(),
             reads_wake: Notify::new(),

@@ -41,7 +41,7 @@ impl Shell {
         let shown = if self.fixture {
             Status::Offline
         } else {
-            self.client.my_status()
+            self.shown_status()
         };
         let sentence = self.my_sentence();
         let ends = sentence.as_ref().and_then(|s| s.clear_at);
@@ -50,7 +50,7 @@ impl Shell {
         let ringed = self.render_status_ring(picture, shown, None);
         let ringed = self.lit_faces.note(Face::Yours, ringed);
         let caption = caption(
-            &self.connection,
+            self.shown_connection(),
             self.fixture,
             self.client.my_presence(),
             shown,
@@ -144,7 +144,7 @@ impl Shell {
         let level = self.speaking_level(me.id, cx)?;
         let colour = self.client.my_colour();
         let picture = self.render_avatar_in(&me, AVATAR.px(), colour, cx);
-        let lit = self.render_status_ring(picture, self.client.my_status(), Some(level));
+        let lit = self.render_status_ring(picture, self.shown_status(), Some(level));
         Some(
             lit.debug_selector(|| "lit-yours".to_owned())
                 .into_any_element(),
@@ -411,6 +411,25 @@ mod tests {
         ));
         assert_eq!(you.role, "Button");
         assert!(tree.children_of(you).iter().all(|n| n.role != "Button"));
+    }
+
+    #[gpui::test]
+    fn a_connection_lost_only_just_doesnt_show_on_you(cx: &mut TestAppContext) {
+        let (mut o, _) = home(cx);
+        let name = o.shell(|s, _, _| s.client.user().display_name.clone());
+        let says = |o: &mut Opened<'_>, what: &str| {
+            a11y_tree::tree(o.cx).labelled(&format!("{name}, {what}. Your profile"));
+        };
+        says(&mut o, "Online");
+        o.shell(|s, _, _| {
+            let gone = ConnectionState::Offline { retry_in_ms: 700 };
+            s.client.pretend_connection(gone);
+        });
+        o.cx.run_until_parked();
+        says(&mut o, "Online");
+        o.cx.executor().advance_clock(crate::connection::SHORT_DROP);
+        o.cx.run_until_parked();
+        says(&mut o, "Offline · retrying in 1 s");
     }
 
     #[gpui::test]

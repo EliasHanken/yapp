@@ -33,6 +33,7 @@ use crate::fetching::fetch_until_held;
 use crate::known_servers::KnownServers;
 use crate::presence::Presences;
 use crate::reads::PendingReads;
+use crate::renewal::Next;
 use crate::session::SessionStorage;
 
 const RECONNECT_BASE_MS: u64 = 250;
@@ -62,6 +63,8 @@ pub(crate) struct Shared {
     /// Held while read marks go to the server, so a Mark unread and the batch of reads
     /// before it reach it in the order made.
     pub(crate) reads_turn: tokio::sync::Mutex<()>,
+    /// The connection is being renewed (see `renewal.rs`).
+    pub(crate) renewing: std::sync::atomic::AtomicBool,
     pub(crate) cancel: CancellationToken,
     /// Ends your call, your camera's preview and all they have open: with `cancel`, and
     /// before it when you sign out, which has more to do first.
@@ -249,13 +252,17 @@ impl Shared {
             }
             // Custom emoji may have changed while we weren't listening: fetch them again.
             if s == ConnectionState::Online {
-                for workspace_id in self.custom_emoji.forget_all() {
-                    let _ = self
-                        .events
-                        .send(ClientEvent::CustomEmojiChanged { workspace_id });
-                }
+                self.custom_emoji_may_have_changed();
             }
             let _ = self.events.send(ClientEvent::Connection(s));
+        }
+    }
+
+    pub(crate) fn custom_emoji_may_have_changed(&self) {
+        for workspace_id in self.custom_emoji.forget_all() {
+            let _ = self
+                .events
+                .send(ClientEvent::CustomEmojiChanged { workspace_id });
         }
     }
 
@@ -358,6 +365,8 @@ pub(crate) fn now_ms() -> i64 {
 
 enum Outcome {
     Retry,
+    /// The server wants a fresh connection (see `renewal.rs`).
+    Renew,
     AuthExpired,
 }
 
@@ -365,24 +374,43 @@ enum Outcome {
 
 pub(crate) async fn gateway_loop(sh: Arc<Shared>) {
     let mut attempt: u32 = 0;
+    let mut row = crate::renewal::Row::default();
     loop {
-        if !matches!(*sh.state.borrow(), ConnectionState::Offline { .. }) {
+        let renewing = sh.renewing.load(std::sync::atomic::Ordering::Relaxed);
+        if !renewing && !matches!(*sh.state.borrow(), ConnectionState::Offline { .. }) {
             sh.set_state(ConnectionState::Connecting);
         }
+        let began = Instant::now();
         let outcome = tokio::select! {
             o = run_connection(&sh, &mut attempt) => o,
+            never = crate::renewal::mind_the_time(&sh), if renewing => match never {},
             () = sh.cancel.cancelled() => return,
         };
-        if let Outcome::AuthExpired = outcome {
-            sh.set_state(ConnectionState::AuthExpired);
-            return;
-        }
-        // Full jitter: uniform in [0, min(cap, base * 2^attempt)].
+        let failures = match outcome {
+            Outcome::AuthExpired => {
+                sh.set_state(ConnectionState::AuthExpired);
+                return;
+            }
+            Outcome::Retry => {
+                attempt = attempt.saturating_add(1);
+                attempt - 1
+            }
+            Outcome::Renew => match row.asked(began.elapsed()) {
+                Next::AtOnce => {
+                    sh.renewing
+                        .store(true, std::sync::atomic::Ordering::Relaxed);
+                    continue;
+                }
+                Next::AfterFailures(n) => n,
+            },
+        };
+        sh.renewing
+            .store(false, std::sync::atomic::Ordering::Relaxed);
+        // Full jitter: uniform in [0, min(cap, base * 2^failures)].
         let ceiling = RECONNECT_BASE_MS
-            .saturating_mul(1 << attempt.min(8))
+            .saturating_mul(1 << failures.min(8))
             .min(RECONNECT_CAP_MS);
         let delay = fastrand::u64(0..=ceiling);
-        attempt = attempt.saturating_add(1);
         sh.set_state(ConnectionState::Offline { retry_in_ms: delay });
         tokio::select! {
             () = tokio::time::sleep(Duration::from_millis(delay)) => {}
@@ -511,6 +539,7 @@ async fn run_connection(sh: &Arc<Shared>, attempt: &mut u32) -> Outcome {
                 let code = frame.map(|f| u16::from(f.code));
                 return match code {
                     Some(close::AUTH_FAILED | close::SESSION_REVOKED) => Outcome::AuthExpired,
+                    Some(close::RESYNC_REQUIRED) => Outcome::Renew,
                     _ => Outcome::Retry,
                 };
             }
@@ -712,7 +741,7 @@ async fn handle_frame(sh: &Arc<Shared>, frame: ServerFrame, attempt: &mut u32) -
                 Ok(mark) => sh.backlog.set(mark),
                 Err(e) => tracing::warn!(error = %e, "reading the backlog mark failed"),
             }
-            sh.set_state(ConnectionState::Online);
+            crate::renewal::connected(sh);
             // Every device starts out active on the server: say so if this one isn't.
             if sh.presence.idle() {
                 let sh = sh.clone();
@@ -874,8 +903,9 @@ async fn handle_frame(sh: &Arc<Shared>, frame: ServerFrame, attempt: &mut u32) -
             }
             sh.presence_changed();
         }
-        // The server closes with RESYNC_REQUIRED next; reconnecting resumes from cursors.
-        ServerFrame::ResyncRequired {} => {}
+        // The server closes with RESYNC_REQUIRED next, having forgotten this connection;
+        // the new one resumes from cursors.
+        ServerFrame::ResyncRequired {} => return Some(Outcome::Renew),
         ServerFrame::ReportsChanged { workspace_id, open } => {
             crate::reports::changed(sh, workspace_id, open);
         }

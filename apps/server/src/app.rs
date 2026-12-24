@@ -398,6 +398,8 @@ pub struct AppState {
     pub typing: Arc<crate::typing::Throttle>,
     /// When each workspace was last suggested a lockdown (beta slice 5b).
     pub lockdown_suggested: Arc<crate::peace::Suggested>,
+    /// Workspaces whose members are being told that who is there changed.
+    pub members_told: Arc<crate::members_told::Rounds>,
     /// Wakes the export builder when someone asks for one (beta slice 7).
     pub exports_wake: Arc<tokio::sync::Notify>,
     /// Posts through each incoming webhook, and each workspace's webhooks together.
@@ -575,6 +577,7 @@ impl AppState {
             gateway_tasks: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
             typing: Arc::default(),
             lockdown_suggested: Arc::default(),
+            members_told: Arc::default(),
             exports_wake: Arc::default(),
         }
     }

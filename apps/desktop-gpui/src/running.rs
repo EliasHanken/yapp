@@ -147,6 +147,8 @@ pub struct RunPanel {
     channel_members: Option<Remote<Vec<UserDto>>>,
     /// Counts the times they were asked for, so an older answer never replaces a newer one.
     channel_asks: u64,
+    /// Counts what was asked for `members`, likewise.
+    people_asks: u64,
     /// The workspace's roles, on a server that has custom ones.
     roles: Vec<RoleDto>,
     /// Each one's roles as their row shows them, worked out as they arrive.
@@ -202,6 +204,23 @@ const ROW_AVATAR: f32 = crate::ui::avatar::AvatarSize::Message.px();
 /// Roles shown in a row before the rest is counted.
 const ROW_ROLES: usize = 3;
 
+/// Everyone in `workspace`, and its roles; without those the built-in ones show as they
+/// always did.
+async fn people_and_roles(
+    client: ClientHandle,
+    workspace: WorkspaceId,
+) -> (Result<Vec<MemberDto>, ClientError>, Vec<RoleDto>) {
+    let members = client.members(workspace).await;
+    let roles = match client.server_has_roles() {
+        true => client.roles(workspace).await.unwrap_or_else(|e| {
+            log::warn!("loading the workspace's roles: {e}");
+            Vec::new()
+        }),
+        false => Vec::new(),
+    };
+    (members, roles)
+}
+
 impl RunPanel {
     /// Start fetching the pictures of everyone listed, so rows can show them.
     fn fetch_pictures(&mut self, cx: &mut Context<Self>) {
@@ -256,6 +275,7 @@ impl RunPanel {
             client,
             channel_members: target.private_channel.as_ref().map(|_| Remote::Loading),
             channel_asks: 0,
+            people_asks: 0,
             invites: None,
             invite_note: None,
             invite_form: {
@@ -372,9 +392,43 @@ impl RunPanel {
     /// there now, and yours to do.
     pub fn channels_changed(&mut self, cx: &mut Context<Self>) {
         self.follow_standing(cx);
+        self.refresh_people(cx);
         self.refresh_channel_members(cx);
         if self.target.standing.may(Power::ManageInvites) {
             self.refresh_landing_choices(cx);
+            cx.notify();
+        }
+    }
+
+    /// Someone may have come or gone: ask again who is here, with those from before shown
+    /// until then.
+    fn refresh_people(&mut self, cx: &mut Context<Self>) {
+        self.people_asks += 1;
+        let this_ask = self.people_asks;
+        let job = (self.rt).spawn(people_and_roles(self.client.clone(), self.target.workspace));
+        self._tasks.push(cx.spawn(async move |this, cx| {
+            let (members, roles) = match job.await {
+                Ok((members, roles)) => (Remote::from_result(Ok(members)), roles),
+                Err(e) => (Remote::Failed(e.to_string()), Vec::new()),
+            };
+            let _ = this.update(cx, |this, cx| {
+                this.people_answered(this_ask, members, roles, cx)
+            });
+        }));
+    }
+
+    /// The answer to `ask`: nothing if something newer was asked, or if it failed and those
+    /// from before are here.
+    fn people_answered(
+        &mut self,
+        ask: u64,
+        members: Remote<Vec<MemberDto>>,
+        roles: Vec<RoleDto>,
+        cx: &mut Context<Self>,
+    ) {
+        let better = members.loaded().is_some() || self.members.loaded().is_none();
+        if ask == self.people_asks && better {
+            self.people_arrived(members, roles, cx);
             cx.notify();
         }
     }
@@ -442,7 +496,8 @@ impl RunPanel {
         let workspace = self.target.workspace;
         let channel = self.target.private_channel.as_ref().map(|(id, _)| *id);
         self.channel_asks += 1;
-        let this_ask = self.channel_asks;
+        self.people_asks += 1;
+        let (this_ask, people_ask) = (self.channel_asks, self.people_asks);
         let (invites, emoji) = (
             self.target.standing.may(Power::ManageInvites),
             self.target.standing.may(Power::ManageEmoji),
@@ -458,15 +513,7 @@ impl RunPanel {
                 .get(workspace, &client, &rt, cx, |panel| &mut panel.apps);
         }
         let job = self.rt.spawn(async move {
-            let members = client.members(workspace).await;
-            // Without them the built-in roles show as they always did.
-            let roles = match client.server_has_roles() {
-                true => client.roles(workspace).await.unwrap_or_else(|e| {
-                    log::warn!("loading the workspace's roles: {e}");
-                    Vec::new()
-                }),
-                false => Vec::new(),
-            };
+            let (members, roles) = people_and_roles(client.clone(), workspace).await;
             let in_channel = match channel {
                 Some(ch) => Some(client.channel_members(ch).await),
                 None => None,
@@ -495,7 +542,9 @@ impl RunPanel {
             let _ = this.update(cx, |this, cx| {
                 match result {
                     Ok((members, roles, in_channel, invites, emoji, sign_up)) => {
-                        this.people_arrived(Remote::from_result(Ok(members)), roles, cx);
+                        if people_ask == this.people_asks {
+                            this.people_arrived(Remote::from_result(Ok(members)), roles, cx);
+                        }
                         if this_ask == this.channel_asks {
                             this.channel_members = in_channel.map(|r| Remote::from_result(Ok(r)));
                         }

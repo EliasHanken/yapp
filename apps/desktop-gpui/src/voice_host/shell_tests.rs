@@ -20,7 +20,7 @@ use yapp_protocol::voice_host::HeldBackBy;
 use super::CantTake;
 use super::dragging::Landing;
 use crate::a11y_tree;
-use crate::form::testing::{offline_client_with, run_jobs_until};
+use crate::form::testing::{offline_client_with, run_jobs, run_jobs_until};
 use crate::shell::Shell;
 use crate::shell_fixture::not_for_you;
 use crate::sounds::{Sound, Sounds};
@@ -188,6 +188,14 @@ impl Rooms<'_> {
         })
     }
 
+    /// That moving Kim isn't tried. Offline a try fails, and says so, within a few of the
+    /// rounds this waits.
+    fn didnt_try_to_move(&mut self) -> bool {
+        run_jobs(&self.rt, self.cx);
+        self.toast()
+            .is_none_or(|said| !said.starts_with("Kim wasn't moved"))
+    }
+
     fn labels(&mut self, role: &str) -> Vec<String> {
         let tree = a11y_tree::tree(self.cx);
         let nodes = tree.with_role(role);
@@ -241,7 +249,7 @@ fn a_click_that_slips_a_little_moves_nobody(cx: &mut TestAppContext) {
     r.move_to(slipped);
     assert_eq!(r.landing(r.studio), None);
     r.let_go(slipped);
-    assert!(!r.tried_to_move());
+    assert!(r.didnt_try_to_move());
     assert_eq!(r.toast(), None);
 }
 
@@ -254,13 +262,13 @@ fn escape_or_letting_go_elsewhere_puts_them_back(cx: &mut TestAppContext) {
     r.cx.run_until_parked();
     assert_eq!(r.landing(r.studio), None);
     r.let_go(studio);
-    assert!(!r.tried_to_move(), "after Escape");
+    assert!(r.didnt_try_to_move(), "after Escape");
 
     let nowhere = gpui::point(px(700.0), px(300.0));
     r.carry_kim(nowhere);
     r.let_go(nowhere);
     assert_eq!(r.landing(r.studio), None);
-    assert!(!r.tried_to_move(), "let go beside the rooms");
+    assert!(r.didnt_try_to_move(), "let go beside the rooms");
 }
 
 #[gpui::test]
@@ -270,7 +278,7 @@ fn a_room_that_cant_take_them_says_why(cx: &mut TestAppContext) {
     r.carry_kim(office);
     r.let_go(office);
     assert_eq!(r.toast().as_deref(), Some("Kim can't join Office"));
-    assert!(!r.tried_to_move());
+    assert!(r.didnt_try_to_move());
 }
 
 #[gpui::test]
@@ -292,7 +300,7 @@ fn someone_you_may_not_move_cant_be_dragged(cx: &mut TestAppContext) {
     r.carry_kim(studio);
     assert_eq!(r.landing(r.studio), None);
     r.let_go(studio);
-    assert!(!r.tried_to_move());
+    assert!(r.didnt_try_to_move());
     // Until the workspace lets everyone.
     let me = Standing::before_roles(Role::Member);
     r.client.pretend_hosting(r.workspace, me, true);
