@@ -121,8 +121,8 @@ async fn a_restarted_server_forgets_voice_and_so_does_the_client(pool: PgPool) {
     env.start_server().await;
     support::back_online(&[&alice]).await;
     // The new server holds no seats; the snapshot says so.
-    tokio::time::sleep(Duration::from_millis(300)).await;
-    assert_eq!(alice.my_voice_channel(), None);
+    let out = || async { alice.my_voice_channel().is_none() };
+    assert!(eventually(T, out).await, "out of voice");
 }
 
 #[sqlx::test(migrations = "../../apps/server/migrations")]

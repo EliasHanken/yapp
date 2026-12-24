@@ -214,8 +214,10 @@ fn roles(content: &CardContent, on: OnAction, t: &Theme) -> Option<Div> {
             .aria_expanded(open)
             .map(reachable)
             .cursor_pointer()
-            .when(open, |d| d.bg(c.hover).text_color(c.text))
-            .hover(|s| s.bg(c.hover).text_color(c.text))
+            .map(|d| match open {
+                true => d.bg(c.accent_pill).text_color(c.accent_text),
+                false => d.hover(|s| s.bg(c.hover).text_color(c.text)),
+            })
             .focus_visible(|s| s.border_color(c.focus_ring))
             .debug_selector(move || format!("{:?}", CardAction::ExplainRole(i)))
             .on_click(move |click, window, cx| on(CardAction::ExplainRole(i), click, window, cx))

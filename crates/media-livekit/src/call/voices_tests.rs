@@ -1,18 +1,21 @@
-//! Of the sound others send, you hear their voices, and nothing else unasked.
+//! Of the sound others send, you hear their voices, as loud as you chose from the first
+//! moment, and nothing else unasked.
 //! Against a real LiveKit; skipped unless one is running (tests/calls.rs's header says how).
 
 use std::time::Duration;
 
 use livekit::webrtc::audio_source::RtcAudioSource;
+use livekit::webrtc::native::playout_processing::OnlyProcessed;
+use yapp_client_core::call::NoiseSuppression;
 use yapp_domain::ChannelId;
 use yapp_protocol::share::MediaSource;
 use yapp_server::media::MediaBackend as _;
 use yapp_server::media::livekit::LiveKit;
 
-use super::reconnect_tests::{T, livekit, pass, placed_in, turn};
+use super::reconnect_tests::{T, Turn, livekit, pass, placed_in, turn};
 use super::*;
-use crate::gate::{Gate, Gated};
-use crate::noise::CaptureNoise;
+use crate::arriving::witness::{Witness, comes_without_a_word};
+use crate::gate::Gated;
 use crate::{Headless, Pace};
 
 /// As quiet as nobody speaking: a tone's loudest sample is 8000.
@@ -29,12 +32,8 @@ async fn sound_from(room: &Room, source: TrackSource) -> RoomResult<JoinHandle<(
     };
     let me = room.local_participant();
     me.publish_track(LocalTrack::Audio(track), options).await?;
-    let (unchanged, _) = CaptureNoise::new(None);
     let tone = Headless::tone(440.0);
-    let gate = Gate::default();
-    gate.set_open(true);
-    let processor = Gated::new(unchanged, gate);
-    Ok(headless::speak(sound, tone, Pace::Queued, processor))
+    Ok(headless::speak(sound, tone, Pace::Queued, Gated::passing()))
 }
 
 /// Someone in `channel` with a bare LiveKit client, who may send everything there is.
@@ -141,4 +140,191 @@ async fn the_server_reads_an_apps_tracks_as_what_they_are() {
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
     Box::new(you.call).hang_up().await;
+}
+
+/// You in a call with someone, who may speak; what's played of them is seen.
+struct Heard {
+    _turn: Turn,
+    ada: Room,
+    you: LiveKitCall,
+    played: Witness,
+}
+
+impl Heard {
+    /// You chose `volume` for ada, or are deafened, before you came.
+    async fn in_a_call(volume: PersonVolume, deafened: bool, speaks: bool) -> Option<Heard> {
+        let turn = turn().await;
+        let media = livekit()?;
+        let channel = ChannelId::new();
+        let ada = someone(&media, channel).await;
+        if speaks {
+            sound_from(&ada, TrackSource::Microphone).await.unwrap();
+        }
+        let engine = LiveKitEngine::headless(Headless {
+            say: Arc::new(|_, samples| samples.fill(0)),
+            hear: None,
+            pace: Pace::default(),
+        });
+        let played = Witness::default();
+        engine.voices.witnessed_by(played.clone());
+        let identity = ada.local_participant().identity();
+        let (you, _) = LiveKitCall::connect(
+            engine,
+            pass(&media, channel, &[MediaSource::Microphone]),
+            controls(deafened),
+            PersonVolumes::from([(identity.as_str().parse().unwrap(), volume)]),
+            DeviceSelection::default(),
+            CallEvents::channel().0,
+        )
+        .await
+        .unwrap();
+        Some(Heard {
+            _turn: turn,
+            ada,
+            you,
+            played,
+        })
+    }
+
+    fn voice(&self) -> Option<RemoteTrackPublication> {
+        let ada = self.ada.local_participant().identity();
+        let theirs = self.you.room.remote_participants().remove(&ada)?;
+        let mut all = theirs.track_publications().into_values();
+        all.find(|track| track.source() == TrackSource::Microphone)
+    }
+
+    /// Something of ada is played, our processor on it, that hadn't come by now; how long
+    /// that took.
+    async fn is_heard(&self) -> Duration {
+        let (from, before) = (Instant::now(), self.played.frames().len());
+        while self.played.frames().len() < before + 20 {
+            assert!(from.elapsed() < T, "not heard");
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        from.elapsed()
+    }
+
+    async fn ends(self) {
+        Box::new(self.you).hang_up().await;
+        self.ada.close().await.ok();
+    }
+}
+
+fn controls(deafened: bool) -> CallControls {
+    CallControls {
+        send: false,
+        deafened,
+        noise_suppression: NoiseSuppression::Off,
+        even_voices: false,
+    }
+}
+
+/// However late we come to it, as on a busy machine.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_voice_is_silent_until_your_volume_is_on_it() {
+    let Some(heard) = Heard::in_a_call(PersonVolume::new(10), false, false).await else {
+        return;
+    };
+    let busy = heard.you.own_volumes.held_up();
+    let silenced = OnlyProcessed::silenced();
+    sound_from(&heard.ada, TrackSource::Microphone)
+        .await
+        .unwrap();
+    let until = Instant::now() + T;
+    let came = loop {
+        assert!(Instant::now() < until, "it never came");
+        if let Some(RemoteTrack::Audio(track)) = heard.voice().and_then(|voice| voice.track()) {
+            let came = Arc::new(Mutex::new(0));
+            let count = came.clone();
+            let hear = move |_: &str, samples: &[i16]| {
+                *count.lock().unwrap() +=
+                    u64::from(samples.iter().any(|s| s.unsigned_abs() > SILENT));
+            };
+            let ear = headless::listen(&track, String::new(), Arc::new(hear));
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            ear.abort();
+            let came = *came.lock().unwrap();
+            break came;
+        }
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    };
+    assert!(came > 5, "only {came} frames");
+    let silenced = OnlyProcessed::silenced() - silenced;
+    assert!(
+        silenced >= came,
+        "{silenced} of {came} frames weren't played"
+    );
+    assert!(heard.played.frames().is_empty(), "ours isn't on it yet");
+
+    drop(busy);
+    heard.is_heard().await;
+    heard.played.was_never_louder_than(10);
+    heard.ends().await;
+}
+
+/// Also when they or you connect again, or their microphone comes back.
+#[tokio::test(flavor = "multi_thread")]
+async fn someone_muted_for_you_is_never_heard_nor_anyone_while_youre_deafened() {
+    let loud = PersonVolume::default();
+    for (volume, deafened) in [(loud.muted(true), false), (loud, true)] {
+        let Some(heard) = Heard::in_a_call(volume, deafened, true).await else {
+            return;
+        };
+        let while_it_comes = Duration::from_millis(1500);
+        tokio::time::sleep(while_it_comes).await;
+        let me = heard.ada.local_participant();
+        for sid in me.track_publications().keys() {
+            me.unpublish_track(sid).await.unwrap();
+        }
+        sound_from(&heard.ada, TrackSource::Microphone)
+            .await
+            .unwrap();
+        tokio::time::sleep(while_it_comes).await;
+        let full = livekit::SimulateScenario::FullReconnect;
+        heard.you.room.simulate_scenario(full).await.unwrap();
+        tokio::time::sleep(while_it_comes * 2).await;
+        heard.played.was_never_louder_than(0);
+
+        heard.you.apply(controls(false));
+        let ada = heard.ada.local_participant().identity();
+        heard.you.set_person_volume(ada.as_str(), loud);
+        heard.is_heard().await;
+        heard.ends().await;
+    }
+}
+
+/// The SDK says nothing of a track that takes the place of one just gone.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_voice_that_comes_without_a_word_is_heard_soon() {
+    let Some(heard) = Heard::in_a_call(PersonVolume::default(), false, true).await else {
+        return;
+    };
+    heard.is_heard().await;
+    comes_without_a_word(&heard.voice().unwrap()).await;
+    let after = heard.is_heard().await;
+    println!("heard again after {after:?}");
+    assert!(after < Duration::from_secs(5), "after {after:?}");
+    heard.ends().await;
+}
+
+/// The connection drops between giving a voice back and asking for it again.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_voice_given_back_as_the_connection_drops_is_heard_after_it() {
+    let Some(heard) = Heard::in_a_call(PersonVolume::default(), false, true).await else {
+        return;
+    };
+    heard.is_heard().await;
+    let voice = heard.voice().unwrap();
+    comes_without_a_word(&voice).await;
+    let began = Instant::now();
+    while voice.is_desired() {
+        assert!(began.elapsed() < T, "never given back");
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    let drops = livekit::SimulateScenario::SignalReconnect;
+    heard.you.room.simulate_scenario(drops).await.unwrap();
+    let after = heard.is_heard().await;
+    println!("heard again after {after:?}");
+    assert!(after < Duration::from_secs(8), "after {after:?}");
+    heard.ends().await;
 }

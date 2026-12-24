@@ -19,6 +19,7 @@ use crate::settings::find::Findable as _;
 use crate::status_sentence;
 use crate::theme::Theme;
 use crate::ui::focus::reachable;
+use crate::ui::in_view::in_view;
 
 impl ProfileEditor {
     /// The time where you are at `now`, as others will see it on your card.
@@ -81,12 +82,9 @@ impl ProfileEditor {
                 &planned.text,
                 &t,
             ))
-            .child(status_sentence::ends(
-                "status-end",
-                &marked,
-                &t,
-                cx,
-                Self::choose_status_end,
+            .child(in_view(
+                "status-ends",
+                status_sentence::ends("status-end", &marked, &t, cx, Self::choose_status_end),
             ))
             .child(status_sentence::end_note(
                 "profile-status-goes",
@@ -104,7 +102,10 @@ impl ProfileEditor {
             .flex_col()
             .gap(Theme::space(2))
             .child(heading("Your colour"))
-            .child(div().flex().flex_wrap().gap(px(6.0)).children(swatches))
+            .child(in_view(
+                "swatches",
+                div().flex().flex_wrap().gap(px(6.0)).children(swatches),
+            ))
             .child(
                 div()
                     .text_size(px(t.size.caption))
@@ -158,7 +159,7 @@ impl ProfileEditor {
             .flex_col()
             .gap(Theme::space(1))
             .child(heading("On your card"))
-            .child(local_time);
+            .child(in_view("local-time", local_time));
         Some(
             div()
                 .flex_1()

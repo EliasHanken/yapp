@@ -1,5 +1,6 @@
-//! The open workspace's menu, from its name over the sidebar: a click, Enter, a
-//! right-click or ⇧F10. Which rows it has, by your role, is plain data ([`actions`]).
+//! A workspace's menu: the open one's from its name over the sidebar (a click, Enter, a
+//! right-click or ⇧F10), any of them from its icon in the rail (a right-click or ⇧F10).
+//! Which rows it has, by your role, is plain data ([`actions`]).
 //! Everything in it can also be done elsewhere; this is where people look for it.
 
 use gpui::prelude::FluentBuilder as _;
@@ -9,24 +10,28 @@ use gpui::{
     px,
 };
 use yapp_client_core::cache::WorkspaceView;
-use yapp_domain::{ChannelKind, ChannelMedium, Level, Power, Standing, WorkspaceId};
+use yapp_domain::{ChannelId, ChannelKind, ChannelMedium, Level, Power, Standing, WorkspaceId};
 
 use crate::confirm::{Confirmation, asks};
 use crate::icons::{Icon, icon};
+use crate::running::{RunPage, pages};
 use crate::shell::Shell;
 use crate::theme::Theme;
 use crate::ui::focus::reachable;
-use crate::ui::menu::{Menu, MenuEvent, MenuItem, ShowMenu};
+use crate::ui::menu::{Edge, Menu, MenuEvent, MenuItem, ShowMenu};
 
 /// Something to do with the workspace, chosen from its menu.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Action {
-    /// What's unread, everywhere, one conversation at a time.
+    /// What's unread, everywhere, one conversation at a time. It takes you there, so only
+    /// the open workspace's name offers it.
     CatchUp,
     MarkRead,
     InvitePeople,
     NewChannel,
     NewSection,
+    /// The page that runs it, for those who help with that.
+    Run,
     Members,
     Welcome,
     /// Gather the channels you haven't opened for a while, or put them back.
@@ -35,17 +40,36 @@ pub(crate) enum Action {
     Leave,
 }
 
+/// What the menu is open for: a workspace, and where it hangs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct MenuFor {
+    pub workspace: WorkspaceId,
+    pub from: Hangs,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Hangs {
+    /// The open workspace's name.
+    Name,
+    /// Its icon in the rail.
+    Rail,
+}
+
 /// What the menu needs to know about the workspace and you.
 #[derive(Debug, Clone, Copy)]
 struct Facts {
+    from: Hangs,
     standing: Standing,
     /// Something in one of its channels is unread.
     unread: bool,
+    /// More is yours to run here than what every member may do.
+    runs: bool,
     /// Reports waiting for a moderator; none unless you're one.
     reports: u32,
     /// The server has welcome pages.
     welcome: bool,
-    /// You may arrange its channels in sections, on a server that has them.
+    /// It's the open one, and you may arrange its channels in sections, on a server that
+    /// has them.
     sections: bool,
     /// Quiet is on.
     quiet: bool,
@@ -64,12 +88,17 @@ fn actions(f: &Facts) -> Vec<Vec<Action>> {
     .filter_map(|(may, action)| may.then_some(action))
     .collect();
     let groups = [
-        f.unread.then_some(vec![CatchUp, MarkRead]),
-        (!making.is_empty()).then_some(making),
-        Some(match f.welcome {
-            true => vec![Members, Welcome],
-            false => vec![Members],
+        f.unread.then_some(match f.from {
+            Hangs::Name => vec![CatchUp, MarkRead],
+            Hangs::Rail => vec![MarkRead],
         }),
+        (!making.is_empty()).then_some(making),
+        Some(
+            [(f.runs, Run), (true, Members), (f.welcome, Welcome)]
+                .into_iter()
+                .filter_map(|(there, action)| there.then_some(action))
+                .collect(),
+        ),
         Some(vec![Quiet]),
         // An owner has to hand the workspace over first, which YAPP can't do yet.
         (f.standing.level() != Level::Owner).then_some(vec![Leave]),
@@ -84,13 +113,14 @@ fn menu(name: &str, f: &Facts) -> Menu<Action> {
             menu = menu.separator();
         }
         for action in group {
-            menu = menu.item(item(action, f));
+            menu = menu.item(item(action, name, f));
         }
     }
     menu
 }
 
-fn item(action: Action, f: &Facts) -> MenuItem<Action> {
+fn item(action: Action, name: &str, f: &Facts) -> MenuItem<Action> {
+    let run = format!("Run {name}…");
     let (glyph, label) = match action {
         Action::CatchUp => (Icon::Show, "Catch up"),
         Action::MarkRead => (Icon::Check, "Mark all as read"),
@@ -98,14 +128,15 @@ fn item(action: Action, f: &Facts) -> MenuItem<Action> {
         Action::NewChannel => (Icon::Add, "New channel"),
         Action::NewSection => (Icon::Add, "New section"),
         Action::Quiet => (Icon::Hide, "Put quiet channels away"),
+        Action::Run => (Icon::Settings, run.as_str()),
         Action::Members => (Icon::Members, "Members"),
         Action::Welcome => (Icon::Info, "Welcome page and rules"),
         Action::Leave => (Icon::SignOut, "Leave workspace"),
     };
-    let item = MenuItem::new(action, label).icon(glyph);
+    let item = MenuItem::new(action, label.to_owned()).icon(glyph);
     match (action, f.reports) {
-        (Action::Members, 1) => item.detail("1 report waiting"),
-        (Action::Members, n) if n > 1 => item.detail(format!("{n} reports waiting")),
+        (Action::Run, 1) => item.detail("1 report waiting"),
+        (Action::Run, n) if n > 1 => item.detail(format!("{n} reports waiting")),
         (Action::Leave, _) => item.danger(),
         (Action::Quiet, _) => item
             .checked(f.quiet)
@@ -115,15 +146,51 @@ fn item(action: Action, f: &Facts) -> MenuItem<Action> {
 }
 
 impl Shell {
-    fn workspace_facts(&self, ws: &WorkspaceView) -> Facts {
+    fn workspace_facts(&self, ws: &WorkspaceView, from: Hangs) -> Facts {
         Facts {
+            from,
             standing: ws.standing,
             unread: ws.channels.iter().any(|c| c.unread > 0),
+            runs: pages::helps_run(ws.standing, &self.client),
             reports: self.client.open_reports(ws.id),
             welcome: self.client.server_has_welcome(),
-            sections: self.may_arrange_here(),
+            // They're made where you see them.
+            sections: self.may_arrange_here() && self.is_open_workspace(ws.id),
             quiet: self.channel_list.quiet(),
         }
+    }
+
+    fn is_open_workspace(&self, id: WorkspaceId) -> bool {
+        (self.workspaces.get(self.ws_ix)).is_some_and(|w| w.id == id)
+    }
+
+    /// The menu of `ws` where it hangs `from`, if it's open there.
+    pub(crate) fn render_workspace_menu(
+        &self,
+        ws: &WorkspaceView,
+        from: Hangs,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let here = MenuFor {
+            workspace: ws.id,
+            from,
+        };
+        if self.workspace_menu.target() != Some(&here) {
+            return None;
+        }
+        // An icon is narrower than the menu, with nothing to its left.
+        let edge = match from {
+            Hangs::Name => Edge::Right,
+            Hangs::Rail => Edge::Left,
+        };
+        self.workspace_menu.render_along(
+            edge,
+            menu(&ws.name, &self.workspace_facts(ws, from)),
+            |this: &mut Self| &mut this.workspace_menu,
+            |this, event, window, cx| this.workspace_menu_chose(event, window, cx),
+            &self.theme,
+            cx,
+        )
     }
 
     /// The open workspace's name over the sidebar, a button that opens its menu.
@@ -131,7 +198,6 @@ impl Shell {
         let t = self.theme;
         let c = t.colors;
         let ws = self.workspaces.get(self.ws_ix)?;
-        let id = ws.id;
         let name = || {
             div()
                 .min_w_0()
@@ -142,15 +208,11 @@ impl Shell {
         if self.fixture {
             return Some(name().px(Theme::space(2)).into_any_element());
         }
-        let menu = (self.workspace_menu.target() == Some(&id)).then(|| {
-            self.workspace_menu.render(
-                menu(&ws.name, &self.workspace_facts(ws)),
-                |this: &mut Self| &mut this.workspace_menu,
-                |this, event, window, cx| this.workspace_menu_chose(event, window, cx),
-                &t,
-                cx,
-            )
-        });
+        let here = MenuFor {
+            workspace: ws.id,
+            from: Hangs::Name,
+        };
+        let menu = self.render_workspace_menu(ws, Hangs::Name, cx);
         Some(
             div()
                 .id("workspace-name")
@@ -173,23 +235,23 @@ impl Shell {
                 .hover(|s| s.bg(c.hover))
                 .focus_visible(|s| s.border_color(c.focus_ring))
                 .on_click(cx.listener(move |this, click, window, cx| {
-                    this.workspace_menu.button_clicked(id, click, window, cx);
+                    this.workspace_menu.button_clicked(here, click, window, cx);
                     cx.notify();
                 }))
                 .on_mouse_down(
                     MouseButton::Right,
                     cx.listener(move |this, press, window, cx| {
-                        this.workspace_menu.right_clicked(id, press, window, cx);
+                        this.workspace_menu.right_clicked(here, press, window, cx);
                         cx.notify();
                     }),
                 )
                 .on_action(cx.listener(move |this, _: &ShowMenu, window, cx| {
-                    this.workspace_menu.keyed(id, window, cx);
+                    this.workspace_menu.keyed(here, window, cx);
                     cx.notify();
                 }))
                 .child(name())
                 .child(icon(Icon::Unfold, 14.0, c.muted).flex_none())
-                .children(menu.flatten())
+                .children(menu)
                 .into_any_element(),
         )
     }
@@ -201,33 +263,59 @@ impl Shell {
         cx: &mut Context<Self>,
     ) {
         cx.notify();
-        let id = self.workspace_menu.close(window, cx);
-        let (MenuEvent::Chose(action), Some(id)) = (event, id) else {
+        let target = self.workspace_menu.close(window, cx);
+        let (MenuEvent::Chose(action), Some(target)) = (event, target) else {
             return;
         };
+        let id = target.workspace;
         let Some(ix) = self.workspaces.iter().position(|w| w.id == id) else {
             return;
         };
+        self.do_in_workspace(ix, action, window, cx);
+    }
+
+    /// Do `action` in the workspace at `ix`.
+    pub(crate) fn do_in_workspace(
+        &mut self,
+        ix: usize,
+        action: Action,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         match action {
             Action::CatchUp => self.catch_up(window, cx),
-            Action::MarkRead => self.mark_workspace_read(cx),
+            Action::MarkRead => self.mark_workspace_read(ix, cx),
             Action::InvitePeople => self.invite_people(ix, window, cx),
-            Action::NewChannel => self.new_channel(window, cx),
+            Action::NewChannel => self.new_channel_in(self.workspaces[ix].id, window, cx),
             Action::NewSection => self.new_section(None, window, cx),
             Action::Quiet => self.toggle_quiet(cx),
-            Action::Members => self.open_members_with(ix, None, None, window, cx),
-            Action::Welcome => self.open_welcome(window, cx),
-            Action::Leave => self.ask_to_leave_workspace(id, ix, window, cx),
+            Action::Run => {
+                let pages = pages::pages_for(self.workspaces[ix].standing, &self.client);
+                if let Some(first) = pages.first() {
+                    self.open_run(ix, *first, window, cx);
+                }
+            }
+            Action::Members => {
+                self.open_run(ix, RunPage::People, window, cx);
+            }
+            Action::Welcome => self.open_welcome_in(ix, window, cx),
+            Action::Leave => self.ask_to_leave_workspace(self.workspaces[ix].id, ix, window, cx),
         }
     }
 
-    /// Make an invite link to the workspace at `ix`. It opens in the open channel, if
-    /// anyone may read that.
+    /// Make an invite link to the workspace at `ix`.
     pub(crate) fn invite_people(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
-        let landing = (self.current_channel())
-            .filter(|ch| ch.kind == ChannelKind::Public && ch.medium == ChannelMedium::Text);
-        let landing = landing.map(|ch| ch.id);
-        self.open_members_with(ix, None, landing, window, cx);
+        let landing = self.landing_in(ix);
+        self.open_run_with(ix, RunPage::Invites, None, landing, window, cx);
+    }
+
+    /// Where an invite to the workspace at `ix` opens: the open channel, if it's there and
+    /// anyone may read it.
+    pub(crate) fn landing_in(&self, ix: usize) -> Option<ChannelId> {
+        (self.current_channel())
+            .filter(|_| ix == self.ws_ix)
+            .filter(|ch| ch.kind == ChannelKind::Public && ch.medium == ChannelMedium::Text)
+            .map(|ch| ch.id)
     }
 
     /// Leave workspace `id` (at `ix`), once you've said yes.
@@ -261,11 +349,18 @@ impl Shell {
         self.ask(confirmation, window, cx);
     }
 
-    /// Before each draw: a menu whose workspace isn't the open one any more closes, and
-    /// a closed one gives the keys back.
+    /// Before each draw: a menu whose workspace is gone closes, as does one from the name
+    /// once another workspace is open, and a closed one gives the keys back.
     pub(crate) fn settle_workspace_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let open = self.workspaces.get(self.ws_ix).map(|w| w.id);
-        if (self.workspace_menu.target().copied()).is_some_and(|id| Some(id) != open) {
+        let hangs = |menu: &MenuFor| match menu.from {
+            Hangs::Name => self.is_open_workspace(menu.workspace),
+            Hangs::Rail => self.workspaces.iter().any(|w| w.id == menu.workspace),
+        };
+        if self
+            .workspace_menu
+            .target()
+            .is_some_and(|menu| !hangs(menu))
+        {
             self.workspace_menu.dismiss();
         }
         self.workspace_menu.settle(window, cx);
@@ -285,8 +380,10 @@ mod tests {
 
     fn facts(role: Role) -> Facts {
         Facts {
+            from: Hangs::Name,
             standing: Standing::before_roles(role),
             unread: false,
+            runs: role != Role::Member,
             reports: 0,
             welcome: true,
             sections: false,
@@ -298,14 +395,22 @@ mod tests {
     fn everyone_gets_only_what_they_may_do() {
         let rows = |role| actions(&facts(role)).concat();
         assert_eq!(rows(Role::Member), [Members, Welcome, Quiet, Leave]);
-        assert_eq!(rows(Role::Moderator), [Members, Welcome, Quiet, Leave]);
+        assert_eq!(rows(Role::Moderator), [Run, Members, Welcome, Quiet, Leave]);
         assert_eq!(
             rows(Role::Admin),
-            [InvitePeople, NewChannel, Members, Welcome, Quiet, Leave]
+            [
+                InvitePeople,
+                NewChannel,
+                Run,
+                Members,
+                Welcome,
+                Quiet,
+                Leave
+            ]
         );
         assert_eq!(
             rows(Role::Owner),
-            [InvitePeople, NewChannel, Members, Welcome, Quiet],
+            [InvitePeople, NewChannel, Run, Members, Welcome, Quiet],
             "an owner can't leave"
         );
         let sections = |role| {
@@ -333,6 +438,15 @@ mod tests {
                 vec![Quiet],
                 vec![Leave]
             ]
+        );
+        let from_its_icon = Facts {
+            from: Hangs::Rail,
+            ..f
+        };
+        assert_eq!(
+            actions(&from_its_icon)[0],
+            [MarkRead],
+            "from an icon nothing takes you away"
         );
     }
 
@@ -396,6 +510,6 @@ mod tests {
         o.press("enter");
         assert_eq!(rows(&mut o)[..2], ["Invite people", "New channel"]);
         o.cx.simulate_keystrokes("home enter");
-        assert!(o.shell(|s, _, _| s.modal_is(ModalKind::Members)));
+        assert!(o.shell(|s, _, _| s.modal_is(ModalKind::Run)));
     }
 }

@@ -7,10 +7,10 @@ use std::rc::Rc;
 
 use gpui::{Context, Window};
 use time::{OffsetDateTime, PrimitiveDateTime};
-use yapp_client_core::SendOptions;
 use yapp_client_core::cache::Timeline;
 use yapp_client_core::scheduled::form::{edit_scheduled_form, later_text, send_later_form};
 use yapp_client_core::scheduled::when::describe;
+use yapp_client_core::{ClientError, SendOptions};
 use yapp_domain::{ChannelId, MessageBody, ScheduledMessageId};
 use yapp_protocol::scheduled::ScheduledMessageDto;
 
@@ -19,6 +19,9 @@ use crate::composer::ComposeTarget;
 use crate::local_time;
 use crate::shell::Shell;
 use crate::ui::toast::OnUndo;
+
+/// A scheduled message you'd change or cancel isn't waiting any more.
+pub(crate) const SENT_ALREADY: &str = "Already sent, or cancelled somewhere else";
 
 impl Shell {
     /// Schedule the channel composer's text for `at` on the wall clock. Text only: files
@@ -126,14 +129,18 @@ impl Shell {
     /// Change scheduled message `id`: its text and time in the composer's form.
     pub(crate) fn change_scheduled(&mut self, id: ScheduledMessageId, cx: &mut Context<Self>) {
         let Some(m) = self.client.scheduled().into_iter().find(|m| m.id == id) else {
-            return;
+            return self.show_toast(SENT_ALREADY, None, cx);
         };
         let form = edit_scheduled_form(&m.body, local_time::wall_clock(m.send_at));
         self.open_form(ComposeTarget::Channel, form, FormFor::EditScheduled(id), cx);
     }
 
-    /// Cancel scheduled message `id` (or remove one that couldn't be sent).
+    /// Cancel scheduled message `id` (or remove one that couldn't be sent). One that isn't
+    /// waiting any more was sent.
     pub(crate) fn cancel_scheduled(&mut self, id: ScheduledMessageId, cx: &mut Context<Self>) {
+        if self.client.scheduled().iter().all(|m| m.id != id) {
+            return self.show_toast(SENT_ALREADY, None, cx);
+        }
         let client = self.client.clone();
         let job = self
             .rt
@@ -143,6 +150,7 @@ impl Shell {
             let _ = this.update(cx, |s, cx| {
                 match result {
                     Ok(Ok(())) => s.show_toast("Won't be sent", None, cx),
+                    Ok(Err(ClientError::NotFound)) => s.show_toast(SENT_ALREADY, None, cx),
                     Ok(Err(e)) => s.show_failure(Some("Not cancelled"), &e, cx),
                     Err(e) => s.show_problem(format!("Not cancelled: {e}")),
                 }

@@ -72,7 +72,7 @@ pub fn mention_row(mention: &Mention, place: Option<&ChannelEntry>, tz: &TimeZon
         target: in_thread.unwrap_or(Target::Local(m.local_id)),
         message: m.id,
         title: title(&m.author.display_name, place, in_thread.is_some()),
-        text: preview(&m.body, m.attachments.len(), m.gif.is_some()),
+        text: preview(&m.body, &m.attachments, m.gif.is_some()),
         when: moment_label(m.created_at_ms, tz),
     }
 }
@@ -87,7 +87,7 @@ pub fn server_row(m: &MessageDto, place: Option<&ChannelEntry>, tz: &TimeZone) -
         target,
         message: Some(m.id),
         title: title(&m.author.display_name, place, m.thread_root.is_some()),
-        text: preview(&m.body, m.attachments.len(), m.gif.is_some()),
+        text: preview(&m.body, &m.attachments, m.gif.is_some()),
         when: moment_label((m.created_at.unix_timestamp_nanos() / 1_000_000) as i64, tz),
     })
 }
@@ -497,7 +497,7 @@ pub(crate) mod tests {
                 seq: m.seq.unwrap()
             }
         );
-        assert_eq!((row.message, row.text.as_str()), (Some(m.id), "A file"));
+        assert_eq!((row.message, row.text.as_str()), (Some(m.id), "Photo"));
         assert_eq!(row.when, "1 Jan 1970, 00:00");
         assert_eq!(row.title, m.author.display_name, "not in a thread");
     }

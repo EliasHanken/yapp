@@ -4,9 +4,10 @@
 //!   a workspace that allows it, with your password (and two-step code); copy it, or a
 //!   config block for your AI tool, from the box that shows it once; see your tokens and
 //!   when each was last used; revoke one, or all.
-//! - **Settings › This workspace › AI tools** ([`workspace::WorkspaceAiToolsPage`]), for
-//!   owners and admins: the switch that lets members' AI tools read the workspace, the
-//!   members' tokens (never a token itself, never what anyone asked), and Revoke.
+//! - **A workspace's own AI tools page** ([`workspace::WorkspaceAiToolsPage`]), beside its
+//!   other pages ([`crate::running`]), for those who manage it: the switch that lets
+//!   members' AI tools read the workspace, the members' tokens (never a token itself,
+//!   never what anyone asked), and Revoke.
 //!
 //! Both show only on a server that has them; the server checks every step again.
 
@@ -25,7 +26,7 @@ pub(super) mod mine;
 mod mine_view;
 #[cfg(test)]
 mod tests;
-pub(super) mod workspace;
+pub(crate) mod workspace;
 
 /// What a token reads, in a line: "Channels and messages, public channels only".
 pub fn what_it_reads(token: &AiTokenDto) -> String {

@@ -19,6 +19,32 @@ pub fn open_link(text: &str, host: &str, address: &str) -> Ask {
     }
 }
 
+pub fn forget_server(host: &str) -> Ask {
+    Ask {
+        title: format!("Forget {host}?"),
+        detail: "What YAPP keeps from it on this computer goes too, with messages not sent yet."
+            .into(),
+        action: "Forget",
+    }
+}
+
+/// Before pictures go whose hidden notes can't be taken out.
+pub fn send_with_notes(names: &[String]) -> Ask {
+    let (it, was) = match names {
+        [_] => ("it", "it was"),
+        _ => ("them", "they were"),
+    };
+    Ask {
+        title: format!("Send {} with hidden notes?", names.join(", ")),
+        detail: format!(
+            "A picture can carry notes you don't see, such as where {was} taken. YAPP takes \
+             them out of JPEG, PNG, GIF and WebP pictures, but couldn't here. To send {it} \
+             without, save {it} as one of those first."
+        ),
+        action: "Send as it is",
+    }
+}
+
 pub fn remove_member(name: &str, workspace: &str) -> Ask {
     Ask {
         title: format!("Remove {name} from {workspace}?"),
@@ -127,8 +153,8 @@ pub fn block(name: &str) -> Ask {
         detail: format!(
             "Neither of you can send direct messages to the other, a call between you ends, \
              and {name}'s messages elsewhere are folded away for you. In voice they're \
-             muted for you, but they can still hear you. You can unblock them in Settings → \
-             Blocked."
+             muted for you and what they share stays closed, but they can still hear you. You \
+             can unblock them in Settings → Blocked."
         ),
         action: "Block",
     }
@@ -207,6 +233,15 @@ pub fn new_app_webhook_secret(name: &str) -> Ask {
                  without missing events. End the overlap sooner once it has the new one."
             .into(),
         action: "Make new secret",
+    }
+}
+
+/// Leaving a secret on screen that's shown only this once.
+pub fn leave_uncopied() -> Ask {
+    Ask {
+        title: "You haven't copied this".into(),
+        detail: "It won't be shown again.".into(),
+        action: "Leave",
     }
 }
 
@@ -404,6 +439,17 @@ mod tests {
         assert!(delete_emoji("party", "Gamers").title.contains(":party:"));
         assert!(delete_sticker("cat", false).title.contains("cat"));
         assert!(delete_message("hello there").title.contains("hello there"));
+    }
+
+    #[test]
+    fn sending_with_notes_names_the_pictures_and_says_what_to_do_instead() {
+        let one = send_with_notes(&["a.heic".into()]);
+        assert_eq!(one.title, "Send a.heic with hidden notes?");
+        assert!(one.detail.contains("where it was taken"));
+        assert!(one.detail.contains("save it as one of those first"));
+        let two = send_with_notes(&["a.heic".into(), "b.tif".into()]);
+        assert_eq!(two.title, "Send a.heic, b.tif with hidden notes?");
+        assert!(two.detail.contains("where they were taken"));
     }
 
     #[test]

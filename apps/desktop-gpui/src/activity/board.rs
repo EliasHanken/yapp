@@ -8,7 +8,7 @@ use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 use std::sync::Arc;
 
-use yapp_client_core::{Inbox, InboxKey, InboxRow};
+use yapp_client_core::{Inbox, InboxAbout, InboxKey, InboxRow};
 
 use super::words::Words;
 
@@ -101,6 +101,15 @@ impl Board {
     /// The row `key`, if it's listed and still needs you.
     pub(super) fn row(&self, key: InboxKey) -> Option<&Listed> {
         self.rows.get(&key)?.as_ref()
+    }
+
+    /// The time has passed for what an event's row says.
+    pub(super) fn reword_events(&mut self) {
+        for listed in self.rows.values_mut().flatten() {
+            if matches!(listed.row.about, InboxAbout::Event { .. }) {
+                listed.words = Words::of(&listed.row);
+            }
+        }
     }
 
     /// Everything listed that still needs you.

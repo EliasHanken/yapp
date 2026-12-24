@@ -14,6 +14,7 @@ use gpui::{
 use yapp_client_core::cache::MessageView;
 use yapp_domain::ChannelMedium;
 
+use crate::call_controls::BarPlace;
 use crate::composer::ComposeTarget;
 use crate::icons::{Icon, icon};
 use crate::keys;
@@ -73,7 +74,7 @@ fn in_a_line(message: &MessageView) -> String {
         (Some(_), _) if message.body.trim().is_empty() => "A poll".to_owned(),
         (_, Some(_)) if message.body.trim().is_empty() => "A forwarded message".to_owned(),
         _ => {
-            let (files, gif) = (message.attachments.len(), message.gif.is_some());
+            let (files, gif) = (&message.attachments, message.gif.is_some());
             replies::preview(&message.body, files, gif)
         }
     }
@@ -194,7 +195,8 @@ impl Shell {
         let people = self.client.voice_in(channel);
         let faces = self.render_stage_strip(&people, cx);
         // Folding the call away means nothing here, as in an empty room.
-        let buttons = self.render_call_controls(StageMode::Live, channel, voice_room, true, cx);
+        let buttons =
+            self.render_call_controls(StageMode::Live, BarPlace::Beside, voice_room, true, cx);
         Some(
             div()
                 .id("call-strip")

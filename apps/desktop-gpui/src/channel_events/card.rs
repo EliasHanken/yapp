@@ -12,15 +12,19 @@ use gpui::{
 use jiff::tz::TimeZone;
 use time::OffsetDateTime;
 use yapp_client_core::channel_events::is_over;
-use yapp_domain::RemindBefore;
+use yapp_domain::{ChannelId, RemindBefore};
 use yapp_protocol::channel_events::{EventDay, EventDto, MyEventDto};
 
+use super::joining::{Door, VoicePlace};
 use super::words;
 use crate::icons::{Icon, icon};
+use crate::room_row::ONLY_SOME_JOIN;
 use crate::theme::Theme;
+use crate::ui::button;
 use crate::ui::focus::reachable;
 use crate::ui::menu::{Menu, MenuItem};
 use crate::ui::pill;
+use crate::ui::steady::steady_button;
 
 /// The widest an event's card gets, as a poll's.
 pub(super) const CARD_WIDTH: f32 = 420.0;
@@ -35,6 +39,8 @@ pub(crate) enum Act {
     Cancel,
     Delete,
     ShowInChannel,
+    /// Join its voice channel, this one.
+    Join(ChannelId),
 }
 
 /// What a press does, whoever draws the card.
@@ -45,8 +51,8 @@ pub(super) struct Around<'a> {
     pub(super) t: Theme,
     pub(super) tz: &'a TimeZone,
     pub(super) now: OffsetDateTime,
-    /// The voice channel it's in, by name, if you can see it.
-    pub(super) voice: Option<String>,
+    /// The voice channel it's in, if you can see it.
+    pub(super) voice: Option<VoicePlace>,
     /// An answer of yours is on its way: nothing is pressed meanwhile.
     pub(super) busy: bool,
     /// On the page its name is the page's.
@@ -166,7 +172,7 @@ pub(super) fn body(
         .filter(|_| !event.cancelled)
         .and_then(|d| words::elsewhere(event, d, around.tz));
     let place = match (&around.voice, event.in_voice) {
-        (Some(name), _) => Some(format!("In {name}")),
+        (Some(voice), _) => Some(format!("In {}", voice.name)),
         (None, true) => Some("In a voice room you can’t see".to_owned()),
         (None, false) => None,
     };
@@ -223,13 +229,13 @@ pub(super) fn body(
         })
 }
 
-/// "Still coming?" after a move, then Going and Interested.
+/// "Still coming?" after a move, then Going and Interested, and Join once people gather.
 fn answers(event: &EventDto, around: &Around<'_>, act: OnAct) -> Option<AnyElement> {
     let (t, c) = (around.t, around.t.colors);
     let mine = event.mine.clone().unwrap_or_default();
     let day = EventDay(event.dates.first()?.day);
     let (going, asked_again) = (mine.going.contains(&day), mine.asked_again.contains(&day));
-    let button = |id: &str, label: &'static str, on: bool, does: Act| {
+    let choice = |id: &str, label: &'static str, on: bool, does: Act| {
         let act = act.clone();
         answer(
             SharedString::from(format!("event-{id}-{}", event.message_id)),
@@ -243,6 +249,29 @@ fn answers(event: &EventDto, around: &Around<'_>, act: OnAct) -> Option<AnyEleme
             d.on_click(move |_, window, cx| act(does, window, cx))
         })
     };
+    let join = around.voice.as_ref().map(|voice| match voice.door {
+        Door::Quiet => None,
+        Door::OnlySome => Some(
+            div()
+                .debug_selector(|| "event-only-some".into())
+                .text_color(c.muted)
+                .child(ONLY_SOME_JOIN)
+                .into_any_element(),
+        ),
+        Door::Open(way) => {
+            let id = SharedString::from(format!("event-join-{}", event.message_id));
+            let (selector, act) = (id.to_string(), act.clone());
+            let name = format!("{} {}, {}", way.word, voice.name, event.name);
+            let button = button::primary_button(id.clone(), way.word, true, &t)
+                .aria_label(SharedString::from(name))
+                .debug_selector(move || selector);
+            // It comes by itself, and moves when an answer beside it goes.
+            let steady = steady_button(id, button, move |window, cx| {
+                act(Act::Join(way.room), window, cx)
+            });
+            Some(steady.into_any_element())
+        }
+    });
     Some(
         div()
             .flex()
@@ -260,22 +289,25 @@ fn answers(event: &EventDto, around: &Around<'_>, act: OnAct) -> Option<AnyEleme
                 div()
                     .flex()
                     .flex_wrap()
+                    .items_center()
                     .gap(Theme::space(2))
-                    .child(button("going", "Going", going, Act::Going(day, !going)))
+                    .child(choice("going", "Going", going, Act::Going(day, !going)))
                     .when(asked_again, |d| {
-                        d.child(button(
+                        d.child(choice(
                             "not-going",
                             "Not any more",
                             false,
                             Act::Going(day, false),
                         ))
                     })
-                    .child(button(
+                    .child(choice(
                         "interested",
                         "Interested",
                         mine.interested,
                         Act::Interested(!mine.interested),
-                    )),
+                    ))
+                    // Last: it comes by itself, and must not push an answer from under a click.
+                    .children(join.flatten()),
             )
             .into_any_element(),
     )

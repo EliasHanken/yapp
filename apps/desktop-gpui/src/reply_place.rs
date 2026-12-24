@@ -59,7 +59,7 @@ impl Shell {
         let message = ChipMessage {
             id,
             author: row.author.display_name.clone(),
-            snippet: preview(&row.body, row.attachments.len(), row.gif.is_some()),
+            snippet: preview(&row.body, &row.attachments, row.gif.is_some()),
         };
         composer.reply_to(match target {
             ComposeTarget::Channel => in_channel(row, message, threads),

@@ -60,7 +60,7 @@ fn pairings() -> Vec<(Token, Token, Need)> {
         }
     }
     for surface in [Bg, Sidebar, Panel] {
-        for mark in [Accent, Success, DangerStrong, Warning, Muted] {
+        for mark in [Accent, AccentStrong, Success, DangerStrong, Warning, Muted] {
             pairs.push((mark, surface, Need::Mark));
         }
     }
@@ -70,6 +70,8 @@ fn pairings() -> Vec<(Token, Token, Need)> {
         (AccentText, AccentPill, Need::Words),
         // A poll's bars, under its options' words and counts.
         (Soft, AccentPill, Need::Words),
+        // The icon of what you've cut off (`ui/look.rs`).
+        (Danger, DangerPill, Need::Mark),
         (Text, MentionMe, Need::Words),
         (Muted, MentionMe, Need::Words),
         (AccentText, MentionMe, Need::Words),
@@ -84,7 +86,7 @@ fn pairings() -> Vec<(Token, Token, Need)> {
 }
 
 /// `color` as painted over the opaque `under`.
-fn over(color: Hsla, under: Hsla) -> Rgba {
+pub(crate) fn over(color: Hsla, under: Hsla) -> Rgba {
     let (c, u) = (Rgba::from(color), Rgba::from(under));
     let mix = |a: f32, b: f32| a * c.a + b * (1.0 - c.a);
     Rgba {
@@ -147,6 +149,19 @@ pub(crate) fn legible_on(theme: &Theme, color: Hsla, surfaces: &[Hsla], need: Ne
         })
         .find(|c| reads(*c))
         .unwrap_or(Hsla { l: toward, ..color })
+}
+
+/// `fill` with its lightness lowered until `words` reach `need` on it: a colour under
+/// white letters. Hue and saturation stay.
+pub(crate) fn darkened_under(words: Hsla, fill: Hsla, need: Need) -> Hsla {
+    let reads = |c: &Hsla| ratio(words.into(), (*c).into()) >= need.ratio();
+    (0..=100)
+        .map(|step| Hsla {
+            l: fill.l * (1.0 - step as f32 / 100.0),
+            ..fill
+        })
+        .find(reads)
+        .unwrap_or(Hsla { l: 0.0, ..fill })
 }
 
 #[cfg(test)]
@@ -235,6 +250,27 @@ mod tests {
                 false => assert!(moved.l < color.l, "darker on light"),
             }
         }
+    }
+
+    #[test]
+    fn a_colour_under_white_words_gets_only_as_dark_as_they_need() {
+        let white = gpui::white();
+        let bright = gpui::hsla(0.45, 0.5, 0.45, 1.0);
+        assert!(
+            ratio(white.into(), bright.into()) < 4.5,
+            "too bright as it is"
+        );
+        let under = darkened_under(white, bright, Need::Words);
+        let got = ratio(white.into(), under.into());
+        assert!((4.5..4.8).contains(&got), "{got:.2}");
+        assert_eq!((under.h, under.s), (bright.h, bright.s));
+
+        let dark = gpui::hsla(0.7, 0.5, 0.3, 1.0);
+        assert_eq!(
+            darkened_under(white, dark, Need::Words),
+            dark,
+            "left as it is"
+        );
     }
 
     #[test]

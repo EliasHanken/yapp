@@ -6,7 +6,12 @@
 //! dialog's field on every click of a button. [`reachable`] gives a control both halves:
 //! Tab reaches it and Enter or Space presses it, while a click leaves focus where it was.
 
-use gpui::{Div, InteractiveElement as _, MouseButton, Stateful, StatefulInteractiveElement as _};
+use gpui::{
+    BoxShadow, Div, InteractiveElement as _, MouseButton, Stateful,
+    StatefulInteractiveElement as _, point, px,
+};
+
+use crate::theme::ThemeColors;
 
 /// Make `control` a tab stop that Enter and Space press once it has focus, and that a
 /// click presses without moving focus (unless nothing in the window had focus, when the
@@ -25,6 +30,23 @@ pub fn keeps_focus(el: Stateful<Div>) -> Stateful<Div> {
             window.prevent_default();
         }
     })
+}
+
+/// How far out [`ring_around`] goes.
+pub(crate) const RING_AROUND: f32 = 4.0;
+
+/// The keyboard's ring for a filled control, on whose edge it couldn't be seen: 2 px wide,
+/// around it with a gap of 2 px. Shadows without blur, one over the other and under the
+/// control itself, so nothing moves when it comes.
+pub(crate) fn ring_around(c: &ThemeColors) -> Vec<BoxShadow> {
+    let around = |color, spread| BoxShadow {
+        color,
+        offset: point(px(0.0), px(0.0)),
+        blur_radius: px(0.0),
+        spread_radius: px(spread),
+        inset: false,
+    };
+    vec![around(c.focus_ring, RING_AROUND), around(c.panel, 2.0)]
 }
 
 #[cfg(test)]

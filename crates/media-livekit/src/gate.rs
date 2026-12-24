@@ -51,6 +51,14 @@ impl Gated {
         }
     }
 
+    /// For sound that isn't your microphone's: it passes as it comes.
+    pub(crate) fn passing() -> Self {
+        let (unchanged, _) = CaptureNoise::new(None);
+        let gate = Gate::default();
+        gate.set_open(true);
+        Gated::new(unchanged, gate)
+    }
+
     /// One 10 ms mono frame, in place, as [`CaptureNoise::process_frame`] takes it.
     pub(crate) fn process_frame(&mut self, samples: &mut [f32]) {
         let open = self.gate.is_open();

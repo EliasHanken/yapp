@@ -61,6 +61,9 @@ pub enum ClientError {
     Io(#[from] std::io::Error),
     #[error("the client has shut down")]
     Closed,
+    /// What a server left here can't be deleted while a client is open on it.
+    #[error("YAPP is open there; close it first")]
+    OpenThere,
     #[error("unknown channel")]
     UnknownChannel,
     #[error("local cache has incompatible schema version {version}")]
@@ -123,6 +126,13 @@ pub enum ClientError {
         what: UploadKind,
         max_bytes: Option<u64>,
     },
+    /// The pictures `files` can carry hidden notes, and they can't be taken out: nothing was
+    /// sent.
+    #[error(
+        "the hidden notes in {} can't be taken out, such as where it was taken",
+        crate::picture_notes::names_of(files)
+    )]
+    NotesStay { files: Vec<std::path::PathBuf> },
     #[error("keychain error: {0}")]
     Keychain(String),
     #[error("{0}")]

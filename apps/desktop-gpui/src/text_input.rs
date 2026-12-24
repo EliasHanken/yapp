@@ -53,6 +53,7 @@ use yapp_client_core::composer::ListKey;
 use yapp_client_core::format::{self, Format};
 
 use crate::rich_text::{RichColors, styled_runs, underlined};
+use crate::ui::in_view::has_keys_at;
 
 actions!(
     text_input,
@@ -717,6 +718,12 @@ impl TextInput {
         Some(bounds.origin + in_view(at - self.scroll, bounds.size))
     }
 
+    /// Where its text is on screen, as of the last frame.
+    #[cfg(test)]
+    pub(crate) fn drawn_at(&self) -> Option<Bounds<Pixels>> {
+        self.last_bounds
+    }
+
     /// Toggle `format` on the selection: wrap it in markers, or take them off; what
     /// was selected stays selected (a new link selects its address, to type). Code is
     /// the one Code action ([`format::code`]): inline on part of a line, a block over
@@ -1240,10 +1247,18 @@ impl Element for TextElement {
             text: input.content.clone(),
             size: bounds.size,
         };
+        let moved = has_keys && input.revealed.as_ref() != Some(&now);
         let scroll = self.input.update(cx, |input, _| {
             input.scroll_to_show(now, caret, content, has_keys)
         });
         let origin = bounds.origin - scroll;
+        // What it's in may have to scroll as well.
+        if has_keys {
+            has_keys_at(caret + origin, window, cx);
+        }
+        if moved {
+            window.request_autoscroll(caret + origin);
+        }
 
         let blocks = (block_rows.into_iter())
             .map(|(rows, fill)| block_quad(&layout, rows, origin, bounds.size.width, fill))
