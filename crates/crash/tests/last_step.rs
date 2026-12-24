@@ -1,5 +1,5 @@
-//! The app's last step: a panic on the main thread ends the app, so it's taken then, and one
-//! on another thread doesn't. Alone here, as a process has one last step and one panic hook.
+//! The app's last step: it's taken after a panic on a thread that ends the app with it, and
+//! not after one on another. Alone here, as a process has one last step and one panic hook.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -27,4 +27,5 @@ fn only_a_panic_that_ends_the_app_takes_it() {
     };
     assert_eq!(panics_on("yapp-client"), 0);
     assert_eq!(panics_on("main"), 1);
+    assert_eq!(panics_on(yapp_crash::last_step::ICON_THREAD), 2);
 }

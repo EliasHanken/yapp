@@ -63,10 +63,14 @@ pub(crate) fn hide_on_close(window: &Window, cx: &App, hide: impl Fn(&mut App) +
 /// The Dock icon was clicked with no window showing (say, it's minimized): show the main
 /// one. Registered with the application at start.
 pub fn bring_back(cx: &mut App) {
-    if let Some(&MainWindow(main)) = cx.try_global::<MainWindow>() {
+    if let Some(main) = main_window(cx) {
         let _ = main.update(cx, |_, window, cx| crate::staying::come_forward(window, cx));
     }
     cx.activate(true);
+}
+
+pub(crate) fn main_window(cx: &App) -> Option<AnyWindowHandle> {
+    cx.try_global::<MainWindow>().map(|main| main.0)
 }
 
 /// Bring the main `window` to the front, wherever it is: behind others, minimized or put
@@ -81,7 +85,7 @@ pub(crate) fn come_forward(window: &mut Window, cx: &mut App) {
 pub(crate) fn ask_for_attention(cx: &mut App) {
     // Later, for a caller that has the window in hand.
     cx.defer(|cx| {
-        if let Some(&MainWindow(main)) = cx.try_global::<MainWindow>() {
+        if let Some(main) = main_window(cx) {
             let _ = main.update(cx, |_, window, _| window.request_attention());
         }
     });

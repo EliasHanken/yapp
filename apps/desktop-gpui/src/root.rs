@@ -284,6 +284,7 @@ impl Root {
     ) {
         quick_capture::end(cx);
         crate::terminal_door::leads_to(None, cx);
+        crate::staying::signed_out(cx);
         let Some(servers) = self.servers.clone() else {
             self.screen = Screen::Failed("Signed out.".into());
             cx.notify();

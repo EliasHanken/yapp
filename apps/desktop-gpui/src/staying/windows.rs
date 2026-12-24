@@ -7,10 +7,11 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use gpui::{App, Window};
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+use tokio::sync::oneshot;
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::UI::HiDpi::{GetDpiForWindow, GetSystemMetricsForDpi};
 use windows::Win32::UI::Shell::{
@@ -19,14 +20,15 @@ use windows::Win32::UI::Shell::{
     NOTIFYICONDATAW_0, Shell_NotifyIconW,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    AppendMenuW, CreateIconFromResourceEx, CreatePopupMenu, CreateWindowExW, DefWindowProcW,
-    DestroyIcon, DestroyMenu, DispatchMessageW, GetMessageW, GetSystemMetrics, HICON, HMENU,
-    IsWindowVisible, KillTimer, LR_DEFAULTCOLOR, MF_GRAYED, MF_SEPARATOR, MF_STRING, MSG,
-    PostMessageW, RegisterClassW, RegisterWindowMessageW, SM_CXSMICON, SM_MENUDROPALIGNMENT,
-    SW_HIDE, SW_SHOW, SetForegroundWindow, SetMenuDefaultItem, SetTimer, ShowWindow,
-    TPM_BOTTOMALIGN, TPM_LEFTALIGN, TPM_NONOTIFY, TPM_RETURNCMD, TPM_RIGHTALIGN, TPM_RIGHTBUTTON,
-    TrackPopupMenuEx, WINDOW_STYLE, WM_APP, WM_CLOSE, WM_CONTEXTMENU, WM_DPICHANGED, WM_NULL,
-    WM_TIMER, WNDCLASSW, WS_EX_TOOLWINDOW,
+    AppendMenuW, ChangeWindowMessageFilterEx, CreateIconFromResourceEx, CreatePopupMenu,
+    CreateWindowExW, DefWindowProcW, DestroyIcon, DestroyMenu, DestroyWindow, DispatchMessageW,
+    GetMessageW, GetSystemMetrics, HICON, HMENU, IsWindowVisible, KillTimer, LR_DEFAULTCOLOR,
+    MF_GRAYED, MF_SEPARATOR, MF_STRING, MSG, MSGFLT_ALLOW, PostMessageW, RegisterClassW,
+    RegisterWindowMessageW, SM_CXSMICON, SM_MENUDROPALIGNMENT, SW_HIDE, SW_SHOW, SW_SHOWNA,
+    SetForegroundWindow, SetMenuDefaultItem, SetTimer, ShowWindow, TPM_BOTTOMALIGN, TPM_LEFTALIGN,
+    TPM_NONOTIFY, TPM_RETURNCMD, TPM_RIGHTALIGN, TPM_RIGHTBUTTON, TrackPopupMenuEx, WINDOW_STYLE,
+    WM_APP, WM_CLOSE, WM_CONTEXTMENU, WM_DPICHANGED, WM_NULL, WM_TIMER, WNDCLASSW,
+    WS_EX_TOOLWINDOW,
 };
 use windows::core::{HSTRING, w};
 
@@ -37,6 +39,10 @@ use super::{Item, Press, Shows, Taskbar, Told};
 const FROM_ICON: u32 = WM_APP;
 /// The app has something new for the icon to show.
 const SHOW: u32 = WM_APP + 1;
+/// The app asks whether the icon is by the clock right now.
+const LOOK: u32 = WM_APP + 2;
+/// The app ends, and waits for the icon to go.
+const GO: u32 = WM_APP + 3;
 /// Chosen with Enter or Space, as [`NIN_SELECT`] is with the mouse (`NIN_KEYSELECT`, which
 /// the crate lacks).
 const KEY_SELECT: u32 = NIN_SELECT | 1;
@@ -59,11 +65,40 @@ thread_local! {
     static ICON: RefCell<Option<Icon>> = const { RefCell::new(None) };
 }
 
-/// The app's end: what to show, and the window to wake for it.
+/// The app's end: what to show, the window to wake for it, and who waits for an answer to
+/// which message.
 #[derive(Default)]
 struct Asked {
     shows: Mutex<Option<Shows>>,
     window: AtomicIsize,
+    waiting: Mutex<Vec<(u32, oneshot::Sender<bool>)>>,
+}
+
+impl Asked {
+    /// Ask the icon's thread, so a taskbar that hangs holds up nobody else.
+    fn ask(&self, message: u32) -> oneshot::Receiver<bool> {
+        let (answer, answered) = oneshot::channel();
+        self.waiting().push((message, answer));
+        let window = window_of(self.window.load(Ordering::SeqCst));
+        if !window.is_some_and(|window| post(window, message, WPARAM(0), LPARAM(0))) {
+            // Nobody is there to answer.
+            self.waiting().clear();
+        }
+        answered
+    }
+
+    fn answer(&self, message: u32, answer: bool) {
+        for (_, waits) in self
+            .waiting()
+            .extract_if(.., |(asked, _)| *asked == message)
+        {
+            let _ = waits.send(answer);
+        }
+    }
+
+    fn waiting(&self) -> MutexGuard<'_, Vec<(u32, oneshot::Sender<bool>)>> {
+        self.waiting.lock().unwrap_or_else(PoisonError::into_inner)
+    }
 }
 
 struct Clock(Arc<Asked>);
@@ -73,7 +108,7 @@ pub(super) fn start(tell: impl Fn(Told) + Send + 'static) -> Option<Rc<dyn Taskb
     let asked = Arc::new(Asked::default());
     let ours = asked.clone();
     let started = std::thread::Builder::new()
-        .name("yapp-clock-icon".into())
+        .name(yapp_crash::last_step::ICON_THREAD.into())
         .spawn(move || {
             if let Err(e) = listen(ours, Box::new(tell)) {
                 log::warn!("no icon by the clock, so closing the window quits: {e}");
@@ -96,8 +131,13 @@ impl Taskbar for Clock {
         }
     }
 
-    fn end(&self) {
-        take_away();
+    fn is_there(&self) -> oneshot::Receiver<bool> {
+        self.0.ask(LOOK)
+    }
+
+    fn end(&self) -> oneshot::Receiver<bool> {
+        ENDED.store(true, Ordering::SeqCst);
+        self.0.ask(GO)
     }
 
     fn hide_window(&self, window: &Window, cx: &mut App) {
@@ -112,17 +152,21 @@ impl Taskbar for Clock {
         .detach();
     }
 
-    fn show_window(&self, window: &mut Window, cx: &mut App) {
-        // SAFETY: a plain question; a handle whose window is gone isn't visible.
-        let hidden = handle(window).filter(|w| !unsafe { IsWindowVisible(*w) }.as_bool());
-        let Some(hidden) = hidden else {
-            return window.activate_window();
-        };
+    fn show_window(&self, window: &mut Window, in_front: bool, cx: &mut App) {
+        let shown = handle(window);
         let window = Window::window_handle(window);
         cx.spawn(async move |cx| {
-            // SAFETY: as in `hide_window`. It comes back as large as it was.
-            let _ = unsafe { ShowWindow(hidden, SW_SHOW) };
-            let _ = window.update(cx, |_, window, _| window.activate_window());
+            // Asked here, as it may only be about to be hidden.
+            // SAFETY: a plain question; a handle whose window is gone isn't visible.
+            let hidden = shown.filter(|w| !unsafe { IsWindowVisible(*w) }.as_bool());
+            if let Some(hidden) = hidden {
+                let how = if in_front { SW_SHOW } else { SW_SHOWNA };
+                // SAFETY: as in `hide_window`. It comes back as large as it was.
+                let _ = unsafe { ShowWindow(hidden, how) };
+            }
+            if in_front {
+                let _ = window.update(cx, |_, window, _| window.activate_window());
+            }
         })
         .detach();
     }
@@ -139,11 +183,14 @@ fn window_of(handle: isize) -> Option<HWND> {
     (handle != 0).then_some(HWND(handle as *mut _))
 }
 
-fn post(window: HWND, message: u32, w: WPARAM, l: LPARAM) {
+/// Whether `message` is on its way to `window`.
+fn post(window: HWND, message: u32, w: WPARAM, l: LPARAM) -> bool {
     // SAFETY: a plain call with values only; a handle whose window is gone is refused.
-    if let Err(e) = unsafe { PostMessageW(Some(window), message, w, l) } {
+    let posted = unsafe { PostMessageW(Some(window), message, w, l) };
+    if let Err(e) = &posted {
         log::warn!("the icon by the clock wasn't told: {e}");
     }
+    posted.is_ok()
 }
 
 fn notify(message: NOTIFY_ICON_MESSAGE, data: &NOTIFYICONDATAW) -> bool {
@@ -151,10 +198,14 @@ fn notify(message: NOTIFY_ICON_MESSAGE, data: &NOTIFYICONDATAW) -> bool {
     unsafe { Shell_NotifyIconW(message, data) }.as_bool()
 }
 
-/// Take the icon away for good, from any thread and as the app ends or crashes: it takes no
-/// lock.
+/// Take the icon away for good as the app crashes, from any thread: it takes no lock.
 fn take_away() {
     ENDED.store(true, Ordering::SeqCst);
+    remove();
+}
+
+/// Take away the icon that's there.
+fn remove() {
     if let Some(window) = window_of(THERE.swap(0, Ordering::SeqCst)) {
         notify(NIM_DELETE, &about(window));
     }
@@ -170,7 +221,8 @@ fn about(window: HWND) -> NOTIFYICONDATAW {
     }
 }
 
-/// Make the window, and hand on its messages until the app ends.
+/// Make the window, and hand on its messages until the app ends. If that stops before, the
+/// icon goes too, and `tell` with it, which the app hears.
 fn listen(asked: Arc<Asked>, tell: Tell) -> windows::core::Result<()> {
     let window = make_window(asked.clone(), tell, notify)?;
     asked.window.store(window.0 as isize, Ordering::SeqCst);
@@ -182,7 +234,10 @@ fn listen(asked: Arc<Asked>, tell: Tell) -> windows::core::Result<()> {
         while GetMessageW(&mut message, None, 0, 0).0 > 0 {
             DispatchMessageW(&message);
         }
+        remove();
+        let _ = DestroyWindow(window);
     }
+    ICON.take();
     Ok(())
 }
 
@@ -212,6 +267,9 @@ fn make_window(asked: Arc<Asked>, tell: Tell, notify: Notify) -> windows::core::
             None,
         )?
     };
+    // SAFETY: a plain call for this thread's own window. Explorer may say it to a YAPP that
+    // runs as administrator too.
+    let _ = unsafe { ChangeWindowMessageFilterEx(window, taskbar_started(), MSGFLT_ALLOW, None) };
     ICON.set(Some(Icon {
         window,
         asked,
@@ -220,6 +278,7 @@ fn make_window(asked: Arc<Asked>, tell: Tell, notify: Notify) -> windows::core::
         shows: None,
         picture: None,
         there: false,
+        choosing: false,
     }));
     Ok(window)
 }
@@ -241,9 +300,12 @@ extern "system" fn procedure(window: HWND, message: u32, w: WPARAM, l: LPARAM) -
         // Not while the icon is borrowed: the menu hands on messages while it's open.
         Some(Did::Menu { shows, at }) => {
             let chosen = choose(window, &shows, at);
-            ICON.with_borrow(|icon| {
-                if let (Some(icon), Some(press)) = (icon, chosen) {
-                    (icon.tell)(Told::Pressed(press));
+            ICON.with_borrow_mut(|icon| {
+                if let Some(icon) = icon {
+                    icon.choosing = false;
+                    if let Some(press) = chosen {
+                        (icon.tell)(Told::Pressed(press));
+                    }
                 }
             });
         }
@@ -257,7 +319,7 @@ extern "system" fn procedure(window: HWND, message: u32, w: WPARAM, l: LPARAM) -
 fn is_for_icon(message: u32) -> bool {
     matches!(
         message,
-        FROM_ICON | SHOW | WM_CLOSE | WM_TIMER | WM_DPICHANGED
+        FROM_ICON | SHOW | LOOK | GO | WM_CLOSE | WM_TIMER | WM_DPICHANGED
     ) || message == taskbar_started()
 }
 
@@ -287,6 +349,8 @@ struct Icon {
     picture: Option<(Drawn, i32, HICON)>,
     /// It's by the clock.
     there: bool,
+    /// Its menu is open.
+    choosing: bool,
 }
 
 impl Icon {
@@ -297,12 +361,12 @@ impl Icon {
                 // The low half says what happened, and `w` where.
                 match l.0 as u32 & 0xffff {
                     NIN_SELECT | KEY_SELECT => (self.tell)(Told::Pressed(Press::Open)),
-                    WM_CONTEXTMENU => {
+                    WM_CONTEXTMENU if !self.choosing => {
                         let half = |from: usize| i32::from((w.0 >> from) as u16 as i16);
-                        return self.shows.clone().map(|shows| Did::Menu {
-                            shows,
-                            at: (half(0), half(16)),
-                        });
+                        let at = (half(0), half(16));
+                        let shows = self.shows.clone()?;
+                        self.choosing = true;
+                        return Some(Did::Menu { shows, at });
                     }
                     _ => {}
                 }
@@ -312,6 +376,17 @@ impl Icon {
                 self.shows
                     .clone_from(&asked.unwrap_or_else(PoisonError::into_inner));
                 self.refresh();
+            }
+            LOOK => {
+                if self.there && !(self.notify)(NIM_MODIFY, &about(self.window)) {
+                    self.is_there(false);
+                    self.look_again(true);
+                }
+                self.asked.answer(LOOK, self.there);
+            }
+            GO => {
+                self.refresh();
+                self.asked.answer(GO, true);
             }
             // Someone from outside asks the app to close, like the installer or `taskkill`.
             // The window with the chat would only go away.

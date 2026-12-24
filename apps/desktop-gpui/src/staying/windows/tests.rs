@@ -4,9 +4,9 @@
 use std::cell::Cell;
 
 use windows::Win32::UI::WindowsAndMessaging::{
-    DestroyWindow, GMDI_USEDISABLED, GetMenuDefaultItem, GetMenuItemCount, GetMenuState,
-    GetMenuStringW, MF_BYPOSITION, MF_DISABLED, PM_REMOVE, PeekMessageW, SendMessageW,
-    WM_ENDSESSION, WM_QUERYENDSESSION,
+    GMDI_USEDISABLED, GetMenuDefaultItem, GetMenuItemCount, GetMenuState, GetMenuStringW,
+    GetWindowThreadProcessId, MF_BYPOSITION, MF_DISABLED, PM_REMOVE, PeekMessageW,
+    PostThreadMessageW, SendMessageW, WM_ENDSESSION, WM_QUERYENDSESSION, WM_QUIT,
 };
 
 use super::*;
@@ -23,7 +23,8 @@ fn fake(message: NOTIFY_ICON_MESSAGE, data: &NOTIFYICONDATAW) -> bool {
     assert_eq!(data.cbSize as usize, size_of::<NOTIFYICONDATAW>());
     let end = data.szTip.iter().position(|unit| *unit == 0);
     let tip = String::from_utf16_lossy(&data.szTip[..end.expect("a 0 at its end")]);
-    if message == NIM_ADD || message == NIM_MODIFY {
+    // One that changes nothing only asks whether the icon is there.
+    if message == NIM_ADD || (message == NIM_MODIFY && data.uFlags.0 != 0) {
         assert!(!data.hIcon.is_invalid(), "it has a picture");
     }
     SAID.with_borrow_mut(|said| said.push((message, tip)));
@@ -42,6 +43,7 @@ impl Made {
         let tell = told.clone();
         let tell = Box::new(move |t| tell.borrow_mut().push(t));
         let window = make_window(asked.clone(), tell, fake).expect("a window");
+        asked.window.store(window.0 as isize, Ordering::SeqCst);
         Made {
             window,
             asked,
@@ -65,6 +67,17 @@ impl Made {
     fn told(&self) -> Vec<Told> {
         self.told.take()
     }
+
+    /// What's on its way to the window gets there.
+    fn settle(&self) {
+        let mut message = MSG::default();
+        // SAFETY: this thread's own messages, handed to its own window.
+        unsafe {
+            while PeekMessageW(&mut message, Some(self.window), 0, 0, PM_REMOVE).as_bool() {
+                DispatchMessageW(&message);
+            }
+        }
+    }
 }
 
 impl Drop for Made {
@@ -77,8 +90,10 @@ impl Drop for Made {
 
 fn in_call(press: MicrophonePress) -> Shows {
     Shows {
+        signed_out: false,
         news: false,
         call: Some(InCall {
+            channel: yapp_domain::ChannelId::new(),
             microphone: Microphone::Open,
             press,
             screen: false,
@@ -123,6 +138,69 @@ fn a_new_taskbar_gets_the_icon_again_and_one_that_cant_is_asked_later() {
 }
 
 #[test]
+fn asked_whether_its_there_it_looks() {
+    let made = Made::new();
+    let look = || {
+        let mut answer = made.asked.ask(LOOK);
+        made.settle();
+        answer.try_recv()
+    };
+    assert_eq!(look(), Ok(false), "nothing to show yet");
+    made.shows(Some(Shows::default()));
+    assert_eq!(look(), Ok(true));
+    made.told();
+    // Explorer ended, which nobody says.
+    WORKS.set(false);
+    assert_eq!(look(), Ok(false));
+    assert_eq!(made.told(), [Told::There(false)]);
+    WORKS.set(true);
+    made.send(WM_TIMER, 1, 0);
+    assert_eq!(look(), Ok(true), "back again");
+}
+
+#[test]
+fn a_second_menu_waits_for_the_first() {
+    let made = Made::new();
+    made.shows(Some(Shows::default()));
+    let asked = LPARAM((1 << 16 | WM_CONTEXTMENU) as isize);
+    ICON.with_borrow_mut(|icon| {
+        let icon = icon.as_mut().expect("the icon");
+        let mut menu = || {
+            matches!(
+                icon.takes(FROM_ICON, WPARAM(0), asked),
+                Some(Did::Menu { .. })
+            )
+        };
+        assert!(menu());
+        assert!(!menu());
+    });
+}
+
+/// Whoever stops the icon's thread: the app hears it, and nobody waits for an answer.
+#[test]
+fn a_thread_that_ends_is_heard() {
+    let (asked, (tell, told)) = (Arc::<Asked>::default(), std::sync::mpsc::channel());
+    let ours = asked.clone();
+    let thread = std::thread::spawn(move || {
+        // It has nothing to show, so no real taskbar hears of it.
+        listen(ours, Box::new(move |t| tell.send(t).expect("heard"))).expect("a window");
+    });
+    let window = std::iter::repeat_with(|| {
+        std::thread::yield_now();
+        window_of(asked.window.load(Ordering::SeqCst))
+    });
+    let window = window.flatten().next().expect("made");
+    // SAFETY: plain calls with values only.
+    unsafe {
+        let its = GetWindowThreadProcessId(window, None);
+        PostThreadMessageW(its, WM_QUIT, WPARAM(0), LPARAM(0)).expect("sent");
+    }
+    thread.join().expect("ended");
+    assert!(told.recv().is_err(), "no more to come");
+    assert!(asked.ask(LOOK).blocking_recv().is_err());
+}
+
+#[test]
 fn a_press_opens_and_a_request_to_close_quits() {
     let made = Made::new();
     made.shows(Some(Shows::default()));
@@ -154,13 +232,7 @@ fn what_comes_while_the_icon_is_busy_waits() {
         made.send(WM_CLOSE, 0, 0);
         assert!(made.told().is_empty());
     });
-    let mut message = MSG::default();
-    // SAFETY: this thread's own messages, handed to its own window.
-    unsafe {
-        while PeekMessageW(&mut message, Some(made.window), 0, 0, PM_REMOVE).as_bool() {
-            DispatchMessageW(&message);
-        }
-    }
+    made.settle();
     assert_eq!(made.told(), [Told::Pressed(Press::Quit)]);
 }
 

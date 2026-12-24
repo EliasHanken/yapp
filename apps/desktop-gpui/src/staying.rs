@@ -3,7 +3,8 @@
 //! is what the icon says and does; the taskbar itself is behind [`Taskbar`].
 //!
 //! The window goes only while the icon is there to bring it back, someone is signed in, and
-//! they haven't turned it off (Settings › Notifications). Otherwise closing it quits.
+//! they haven't turned it off (Settings › Notifications). Otherwise closing it quits. If the
+//! icon goes for good while the window is away, the window comes back by itself.
 #![cfg_attr(not(any(windows, test)), allow(dead_code))] // The icon is only on Windows.
 
 #[cfg(any(windows, test))]
@@ -11,11 +12,16 @@ mod picture;
 #[cfg(windows)]
 mod windows;
 
+use std::future::poll_fn;
+use std::pin::Pin;
 use std::rc::Rc;
+use std::task::Poll;
+use std::time::Duration;
 
-use gpui::{App, Entity, Global, Subscription, Task, WeakEntity, Window};
-use tokio::sync::mpsc;
+use gpui::{App, AsyncApp, Entity, Global, Subscription, Task, WeakEntity, Window};
+use tokio::sync::{mpsc, oneshot};
 use yapp_client_core::StayPrefs;
+use yapp_domain::ChannelId;
 
 use crate::call_button::{MicrophonePress, press_microphone};
 use crate::lifecycle::{self, PutAway};
@@ -30,16 +36,26 @@ use crate::shell::Shell;
 /// - the uninstaller closing a YAPP whose window is away, which it doesn't do by itself.
 const ON: bool = false;
 
+/// While the window is away, how often the icon is looked for, and how many times in a row it
+/// may be missing before the window comes back: a taskbar that starts again is back sooner.
+const LOOK_EVERY: Duration = Duration::from_secs(4);
+const MISSING: u32 = 3;
+/// A taskbar that takes longer to answer hangs, which is as good as none.
+const PATIENCE: Duration = Duration::from_secs(1);
+
 /// The taskbar's end of it, or a fake in tests.
 pub(crate) trait Taskbar {
     /// Have the icon show this from now on; `None` for no icon.
     fn show(&self, shows: Option<Shows>);
-    /// Take the icon away at once: the app ends.
-    fn end(&self);
+    /// Ask whether the icon is by the clock right now. No answer is a no.
+    fn is_there(&self) -> oneshot::Receiver<bool>;
+    /// Take the icon away for good, as the app ends; answered once it's gone.
+    fn end(&self) -> oneshot::Receiver<bool>;
     /// `window` goes from the screen and from the taskbar's buttons, as it is.
     fn hide_window(&self, window: &Window, cx: &mut App);
-    /// `window` is back where it was, and in front.
-    fn show_window(&self, window: &mut Window, cx: &mut App);
+    /// `window` is back where it was; in front with the keys, or without taking them from
+    /// what the person is doing.
+    fn show_window(&self, window: &mut Window, in_front: bool, cx: &mut App);
 }
 
 /// What the icon tells the app.
@@ -54,15 +70,17 @@ pub(crate) enum Told {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Press {
     Open,
-    /// Your microphone, to do what its line in the menu said.
-    Microphone(MicrophonePress),
-    LeaveCall,
+    /// Your microphone in this call, to do what its line in the menu said.
+    Microphone(ChannelId, MicrophonePress),
+    LeaveCall(ChannelId),
     Quit,
 }
 
 /// What the icon shows.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct Shows {
+    /// Nobody is signed in any more, so nothing reaches you.
+    pub signed_out: bool,
     /// Unread messages to you, mentions of you, or a call ringing you.
     pub news: bool,
     pub call: Option<InCall>,
@@ -72,6 +90,7 @@ pub(crate) struct Shows {
 /// which turns off as the window goes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct InCall {
+    pub channel: ChannelId,
     pub microphone: Microphone,
     /// What a press on your microphone does now.
     pub press: MicrophonePress,
@@ -127,7 +146,7 @@ impl InCall {
         };
         Item::Does {
             label,
-            press: Press::Microphone(self.press),
+            press: Press::Microphone(self.channel, self.press),
             works,
         }
     }
@@ -143,9 +162,17 @@ impl Shows {
     /// call, is a line of its own here and nothing louder.
     pub(crate) fn tip(&self) -> String {
         let mut lines = vec!["YAPP".to_owned()];
-        lines.extend(self.call.map(|call| call.says()));
+        lines.extend(self.says());
         lines.extend(self.news.then(|| "Something new for you".to_owned()));
         lines.join("\n")
+    }
+
+    /// What must be known first: the menu's first line, too.
+    fn says(&self) -> Option<String> {
+        match self.signed_out {
+            true => Some("Signed out".to_owned()),
+            false => self.call.map(|call| call.says()),
+        }
     }
 
     pub(crate) fn menu(&self) -> Vec<Item> {
@@ -155,13 +182,13 @@ impl Shows {
             works: true,
         };
         let mut items = Vec::new();
-        if let Some(call) = self.call {
-            items.extend([Item::Says(call.says()), Item::Gap]);
+        if let Some(says) = self.says() {
+            items.extend([Item::Says(says), Item::Gap]);
         }
         items.push(does("&Open YAPP", Press::Open));
         if let Some(call) = self.call {
             items.push(call.microphone_item());
-            items.push(does("&Leave call", Press::LeaveCall));
+            items.push(does("&Leave call", Press::LeaveCall(call.channel)));
         }
         items.extend([Item::Gap, does("&Quit YAPP", Press::Quit)]);
         items
@@ -193,12 +220,14 @@ struct Staying {
     chat: Option<Chat>,
     /// What the icon was last asked to show.
     shown: Option<Shows>,
+    /// The window is away, and this sees to it that it can come back.
+    away: Option<Task<()>>,
     _told: Task<()>,
 }
 
 struct Chat {
     shell: WeakEntity<Shell>,
-    _follows: [Subscription; 2],
+    _follows: Subscription,
 }
 
 impl Global for Staying {}
@@ -231,6 +260,11 @@ fn begin(taskbar: Rc<dyn Taskbar>, mut told: mpsc::UnboundedReceiver<Told>, cx: 
         while let Some(told) = told.recv().await {
             cx.update(|cx| hear(told, cx));
         }
+        // Nobody looks after the icon any more.
+        cx.update(|cx| {
+            cx.global_mut::<Staying>().there = false;
+            come_back(cx);
+        });
     });
     cx.set_global(Staying {
         taskbar,
@@ -238,13 +272,17 @@ fn begin(taskbar: Rc<dyn Taskbar>, mut told: mpsc::UnboundedReceiver<Told>, cx: 
         on: false,
         chat: None,
         shown: None,
+        away: None,
         _told: listening,
     });
     cx.on_app_quit(|cx| {
-        if let Some(staying) = cx.try_global::<Staying>() {
-            staying.taskbar.end();
+        let gone = cx.try_global::<Staying>().map(|s| s.taskbar.end());
+        // The app waits a moment for this, and no longer if the taskbar hangs.
+        async move {
+            if let Some(gone) = gone {
+                let _ = gone.await;
+            }
         }
-        async {}
     })
     .detach();
 }
@@ -260,18 +298,19 @@ fn hear(told: Told, cx: &mut App) {
     match press {
         Press::Open => lifecycle::bring_back(cx),
         Press::Quit => crate::quitting::quit(cx),
-        Press::Microphone(said) => {
+        // Things may have changed while the menu was open: a press never opens a microphone it
+        // said it would mute, nor one in another call than you saw.
+        Press::Microphone(channel, said) => {
             on_shell(cx, |shell, cx| {
-                // Things may have changed while the menu was open: a press never opens a
-                // microphone it said it would mute.
-                if shell.your_call().is_some_and(|call| call.press == said) {
+                let call = shell.your_call();
+                if call.is_some_and(|call| (call.channel, call.press) == (channel, said)) {
                     shell.toggle_microphone(cx);
                 }
             });
         }
-        Press::LeaveCall => {
+        Press::LeaveCall(channel) => {
             on_shell(cx, |shell, cx| {
-                if shell.your_call().is_some() {
+                if shell.client.voice_here() == Some(channel) {
                     shell.leave_call(cx);
                 }
             });
@@ -289,16 +328,12 @@ fn chat(cx: &App) -> Option<Entity<Shell>> {
     cx.try_global::<Staying>()?.chat.as_ref()?.shell.upgrade()
 }
 
-/// `shell` is the chat from now on, until it's gone: the icon shows what's in it.
+/// `shell` is the chat from now on, until you sign out: the icon shows what's in it.
 pub(crate) fn follow(shell: &Entity<Shell>, cx: &mut App) {
     if !offered(cx) {
         return;
     }
-    let follows = [
-        cx.observe(shell, |_, cx| refresh(cx)),
-        // Signed out. The icon stays: the window may be away.
-        cx.observe_release(shell, |_, cx| refresh(cx)),
-    ];
+    let follows = cx.observe(shell, |_, cx| refresh(cx));
     let on = shell.read(cx).client.stay_prefs().on;
     let staying = cx.global_mut::<Staying>();
     staying.on = on;
@@ -309,11 +344,23 @@ pub(crate) fn follow(shell: &Entity<Shell>, cx: &mut App) {
     refresh(cx);
 }
 
+/// The chat is over. The icon stays and says so: the window may be away.
+pub(crate) fn signed_out(cx: &mut App) {
+    if offered(cx) {
+        cx.global_mut::<Staying>().chat = None;
+        refresh(cx);
+    }
+}
+
 /// Have the icon show how things are, if that changed.
 fn refresh(cx: &mut App) {
     let shell = chat(cx);
     let on = cx.global::<Staying>().on;
-    let shows = on.then(|| shell.map_or_else(Shows::default, |s| s.read(cx).by_the_clock()));
+    let signed_out = || Shows {
+        signed_out: true,
+        ..Shows::default()
+    };
+    let shows = on.then(|| shell.map_or_else(signed_out, |s| s.read(cx).by_the_clock()));
     if cx.global::<Staying>().shown == shows {
         return;
     }
@@ -335,25 +382,99 @@ pub(crate) fn chosen(on: bool, cx: &mut App) {
     }
 }
 
-/// Closing the main `window` was asked for: put it away if YAPP stays. Whether it did; if
-/// not, closing it quits.
+/// Closing the main `window` was asked for: put it away if YAPP stays. Whether it does; if
+/// not, closing it quits. It also quits if the icon turns out to be gone.
 pub(crate) fn put_away(window: &Window, cx: &mut App) -> bool {
-    let staying = cx.try_global::<Staying>().filter(|s| s.on && s.there);
-    let Some((taskbar, shell)) = staying.map(|s| s.taskbar.clone()).zip(chat(cx)) else {
+    let stays = |s: &&Staying| s.on && s.there;
+    let staying = cx.try_global::<Staying>().filter(stays);
+    let Some(taskbar) = staying.map(|s| s.taskbar.clone()) else {
         return false;
     };
+    if chat(cx).is_none() {
+        return false;
+    }
+    let main = Window::window_handle(window);
+    cx.spawn(async move |cx| {
+        let there = is_there(&*taskbar, cx).await;
+        cx.update(|cx| {
+            let went = there
+                && main
+                    .update(cx, |_, window, cx| goes(window, cx))
+                    .unwrap_or(false);
+            if !went {
+                crate::quitting::quit(cx);
+            }
+        });
+    })
+    .detach();
+    true
+}
+
+/// The icon is there, so `window` goes. Not if someone signed out meanwhile.
+fn goes(window: &Window, cx: &mut App) -> bool {
+    let Some(shell) = chat(cx) else {
+        return false;
+    };
+    let staying = cx.global::<Staying>();
+    if staying.away.is_some() {
+        return true; // closed twice
+    }
+    let taskbar = staying.taskbar.clone();
     shell.update(cx, |shell, cx| shell.say_still_here(cx));
     cx.set_global(PutAway::WindowClosed);
     taskbar.hide_window(window, cx);
+    let watched = watch(taskbar, cx);
+    cx.global_mut::<Staying>().away = Some(watched);
     true
+}
+
+/// Have the window come back once the icon is gone for good.
+fn watch(taskbar: Rc<dyn Taskbar>, cx: &App) -> Task<()> {
+    cx.spawn(async move |cx| {
+        let mut missing = 0;
+        while missing < MISSING {
+            cx.background_executor().timer(LOOK_EVERY).await;
+            missing = match is_there(&*taskbar, cx).await {
+                true => 0,
+                false => missing + 1,
+            };
+        }
+        cx.update(come_back);
+    })
+}
+
+async fn is_there(taskbar: &dyn Taskbar, cx: &AsyncApp) -> bool {
+    let mut answer = taskbar.is_there();
+    let mut patience = cx.background_executor().timer(PATIENCE);
+    poll_fn(|polled| match Pin::new(&mut answer).poll(polled) {
+        Poll::Ready(there) => Poll::Ready(there.unwrap_or(false)),
+        Poll::Pending => Pin::new(&mut patience).poll(polled).map(|()| false),
+    })
+    .await
+}
+
+/// The window comes back by itself if it's away: there's no icon to bring it back.
+fn come_back(cx: &mut App) {
+    let staying = cx.global_mut::<Staying>();
+    if staying.away.take().is_none() {
+        return;
+    }
+    log::warn!("the icon by the clock is gone, so the window is back");
+    let taskbar = staying.taskbar.clone();
+    if let Some(main) = lifecycle::main_window(cx) {
+        let _ = main.update(cx, |_, window, cx| taskbar.show_window(window, false, cx));
+    }
 }
 
 /// Show `window`, the main one, where it was and in front.
 pub(crate) fn come_forward(window: &mut Window, cx: &mut App) {
-    match cx.try_global::<Staying>().map(|s| s.taskbar.clone()) {
-        Some(taskbar) => taskbar.show_window(window, cx),
-        None => window.activate_window(),
+    if !offered(cx) {
+        return window.activate_window();
     }
+    let staying = cx.global_mut::<Staying>();
+    staying.away = None;
+    let taskbar = staying.taskbar.clone();
+    taskbar.show_window(window, true, cx);
 }
 
 impl Shell {
@@ -361,6 +482,7 @@ impl Shell {
         let mut channels = self.workspaces.iter().flat_map(|w| &w.channels);
         let mut directs = self.directs.iter();
         Shows {
+            signed_out: false,
             news: channels.any(|c| c.mentions > 0)
                 || directs.any(|d| d.unread > 0 && !d.muted)
                 || !self.client.incoming_calls().is_empty(),
@@ -370,7 +492,7 @@ impl Shell {
 
     /// The call on this device, if you're in one.
     fn your_call(&self) -> Option<InCall> {
-        self.client.voice_here()?;
+        let channel = self.client.voice_here()?;
         let unheard = self.unheard_because().is_some();
         let press = press_microphone(self.client.voice_choice(), unheard);
         let microphone = match (press, unheard) {
@@ -382,6 +504,7 @@ impl Shell {
         };
         let [_, screen, terminal] = self.sending();
         Some(InCall {
+            channel,
             microphone,
             press,
             screen,

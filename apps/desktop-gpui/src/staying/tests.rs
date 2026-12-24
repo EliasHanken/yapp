@@ -15,6 +15,13 @@ struct Asked {
     shows: Option<Shows>,
     ended: bool,
     window_hidden: bool,
+    /// The window came back in front, not only back.
+    in_front: bool,
+    /// The taskbar lost the icon, or doesn't answer.
+    lost: bool,
+    hangs: bool,
+    /// Who waits for an answer that doesn't come.
+    waiting: Vec<oneshot::Sender<bool>>,
 }
 
 struct FakeTaskbar(Rc<RefCell<Asked>>);
@@ -24,17 +31,31 @@ impl Taskbar for FakeTaskbar {
         self.0.borrow_mut().shows = shows;
     }
 
-    fn end(&self) {
+    fn is_there(&self) -> oneshot::Receiver<bool> {
+        let (answer, answered) = oneshot::channel();
+        let mut asked = self.0.borrow_mut();
+        match asked.hangs {
+            true => asked.waiting.push(answer),
+            false => answer.send(!asked.lost).expect("waited for"),
+        }
+        answered
+    }
+
+    fn end(&self) -> oneshot::Receiver<bool> {
         self.0.borrow_mut().ended = true;
+        self.is_there()
     }
 
     fn hide_window(&self, _: &Window, _: &mut App) {
         self.0.borrow_mut().window_hidden = true;
     }
 
-    fn show_window(&self, window: &mut Window, _: &mut App) {
-        self.0.borrow_mut().window_hidden = false;
-        window.activate_window();
+    fn show_window(&self, window: &mut Window, in_front: bool, _: &mut App) {
+        let mut asked = self.0.borrow_mut();
+        (asked.window_hidden, asked.in_front) = (false, in_front);
+        if in_front {
+            window.activate_window();
+        }
     }
 }
 
@@ -77,11 +98,16 @@ impl ByTheClock<'_> {
 
     /// Close the window; whether YAPP stays, with the window away.
     fn closes(&mut self) -> bool {
-        self.asked.borrow_mut().window_hidden = false;
-        let stays = self.o.cx.update(|window, cx| put_away(window, cx));
+        assert!(!self.is_away());
+        let may_stay = self.o.cx.update(|window, cx| put_away(window, cx));
         self.o.cx.run_until_parked();
-        assert_eq!(self.asked.borrow().window_hidden, stays);
-        stays
+        assert!(may_stay || !self.is_away());
+        self.is_away()
+    }
+
+    fn after(&mut self, time: Duration) {
+        self.o.cx.executor().advance_clock(time);
+        self.o.cx.run_until_parked();
     }
 
     fn shows(&self) -> Shows {
@@ -111,17 +137,21 @@ fn at_home(cx: &mut TestAppContext) -> ByTheClock<'_> {
     ))
 }
 
-const QUIET_CALL: InCall = InCall {
-    microphone: Microphone::Off,
-    press: MicrophonePress::Unmute,
-    screen: false,
-    terminal: false,
-};
+fn quiet_call() -> InCall {
+    InCall {
+        channel: ChannelId::new(),
+        microphone: Microphone::Off,
+        press: MicrophonePress::Unmute,
+        screen: false,
+        terminal: false,
+    }
+}
 
 #[test]
 fn the_tip_and_the_menus_first_line_say_whats_on() {
     assert_eq!(Shows::default().tip(), "YAPP");
     let all = InCall {
+        channel: ChannelId::new(),
         microphone: Microphone::Open,
         press: MicrophonePress::Mute,
         screen: true,
@@ -129,6 +159,7 @@ fn the_tip_and_the_menus_first_line_say_whats_on() {
     };
     let says = "In a call · microphone on, sharing your screen, sharing your terminal";
     let shows = Shows {
+        signed_out: false,
         news: true,
         call: Some(all),
     };
@@ -140,7 +171,7 @@ fn the_tip_and_the_menus_first_line_say_whats_on() {
     // What Windows has room for, with a 0 after it.
     assert!(shows.tip().encode_utf16().count() < 128);
     assert_eq!(shows.menu().first(), Some(&Item::Says(says.into())));
-    assert_eq!(QUIET_CALL.says(), "In a call · microphone off");
+    assert_eq!(quiet_call().says(), "In a call · microphone off");
 }
 
 fn labels(shows: &Shows) -> Vec<(&'static str, bool)> {
@@ -164,9 +195,10 @@ fn the_menu_has_the_microphone_and_leaving_only_in_a_call() {
     ] {
         let call = InCall {
             press,
-            ..QUIET_CALL
+            ..quiet_call()
         };
         let shows = Shows {
+            signed_out: false,
             news: false,
             call: Some(call),
         };
@@ -182,7 +214,7 @@ fn the_first_time_it_says_what_goes_on() {
         still_here(Some(InCall {
             screen,
             terminal,
-            ..QUIET_CALL
+            ..quiet_call()
         }))
         .title
     };
@@ -221,11 +253,95 @@ fn without_a_way_back_closing_the_window_quits(cx: &mut TestAppContext) {
     assert!(!clock.closes(), "no icon");
     clock.told(Told::There(true));
     assert!(clock.closes());
+    clock.told(Told::Pressed(Press::Open));
     clock.o.cx.update(|_, cx| chosen(false, cx));
     assert_eq!(clock.asked.borrow().shows, None, "turned off: no icon");
     assert!(!clock.closes(), "turned off");
     clock.o.cx.update(|_, cx| chosen(true, cx));
     assert!(clock.closes());
+}
+
+#[gpui::test]
+fn an_icon_that_turns_out_to_be_gone_doesnt_let_the_window_go(cx: &mut TestAppContext) {
+    let mut clock = at_home(cx);
+    clock.asked.borrow_mut().lost = true;
+    assert!(!clock.closes(), "closing quits");
+    clock.asked.borrow_mut().hangs = true;
+    assert!(!clock.closes());
+    clock.after(PATIENCE);
+    assert!(!clock.is_away(), "nor one that doesn't say");
+    assert!(clock.notified().is_empty());
+}
+
+#[gpui::test]
+fn the_window_comes_back_by_itself_once_the_icon_is_gone_for_good(cx: &mut TestAppContext) {
+    for hangs in [false, true] {
+        let mut clock = at_home(cx);
+        assert!(clock.closes());
+        // The taskbar starts again.
+        clock.asked.borrow_mut().lost = true;
+        clock.after(LOOK_EVERY);
+        clock.after(LOOK_EVERY);
+        clock.asked.borrow_mut().lost = false;
+        for _ in 0..2 * MISSING {
+            clock.after(LOOK_EVERY);
+        }
+        assert!(clock.is_away());
+        // It doesn't.
+        clock.asked.borrow_mut().lost = true;
+        clock.asked.borrow_mut().hangs = hangs;
+        for _ in 0..MISSING {
+            assert!(clock.is_away());
+            clock.after(LOOK_EVERY);
+            clock.after(PATIENCE);
+        }
+        assert!(!clock.is_away(), "hangs: {hangs}");
+        assert!(
+            !clock.asked.borrow().in_front,
+            "the keys stay where they are"
+        );
+    }
+}
+
+#[gpui::test]
+fn the_window_comes_back_at_once_when_nobody_looks_after_the_icon(cx: &mut TestAppContext) {
+    let mut clock = at_home(cx);
+    assert!(clock.closes());
+    clock.tell = mpsc::unbounded_channel().0;
+    clock.o.cx.run_until_parked();
+    assert!(!clock.is_away() && !clock.asked.borrow().in_front);
+    assert!(!clock.closes(), "closing quits");
+}
+
+#[gpui::test]
+fn signed_out_while_the_window_is_away_the_icon_says_so(cx: &mut TestAppContext) {
+    let mut clock = at_home(cx);
+    assert!(clock.closes());
+    clock.o.cx.update(|_, cx| signed_out(cx));
+    let shows = clock.shows();
+    assert_eq!(shows.tip(), "YAPP\nSigned out");
+    assert_eq!(shows.menu().first(), Some(&Item::Says("Signed out".into())));
+    assert_eq!(labels(&shows), [("&Open YAPP", true), ("&Quit YAPP", true)]);
+    assert_eq!(clock.notified().len(), 1, "no news of it");
+    clock.told(Told::Pressed(Press::Open));
+    assert!(!clock.closes(), "closing quits");
+}
+
+/// You opened the menu in one call, and are in another by the time you choose.
+#[gpui::test]
+fn the_menu_is_about_the_call_it_was_opened_in(cx: &mut TestAppContext) {
+    let mut clock = staying(in_call(cx, YourCamera::Off));
+    let another = ChannelId::new();
+    let press = clock.call().press;
+    clock.told(Told::Pressed(Press::Microphone(another, press)));
+    clock.told(Told::Pressed(Press::LeaveCall(another)));
+    clock.o.run_jobs();
+    let client = clock.o.shell.read_with(clock.o.cx, |s, _| s.client.clone());
+    assert!(!client.voice_choice().self_mute, "nothing was pressed here");
+    assert!(client.voice_here().is_some());
+    let here = clock.call().channel;
+    clock.told(Told::Pressed(Press::Microphone(here, press)));
+    assert!(clock.o.until(|s| s.client.voice_choice().self_mute));
 }
 
 #[gpui::test]
@@ -287,6 +403,7 @@ fn your_call_and_share_go_on_and_your_camera_turns_off(cx: &mut TestAppContext) 
     assert!(clock.closes());
     clock.o.shell(|_, _, cx| cx.notify());
     let goes_on = InCall {
+        channel: client.voice_here().expect("in the call"),
         microphone: Microphone::Open,
         press: MicrophonePress::Mute,
         screen: true,
@@ -312,8 +429,9 @@ fn your_call_and_share_go_on_and_your_camera_turns_off(cx: &mut TestAppContext) 
 #[gpui::test]
 fn a_press_meant_to_mute_never_opens_the_microphone(cx: &mut TestAppContext) {
     let mut clock = staying(in_call(cx, YourCamera::Off));
-    let mute = Press::Microphone(clock.call().press);
-    assert_eq!(mute, Press::Microphone(MicrophonePress::Mute));
+    let call = clock.call();
+    assert_eq!(call.press, MicrophonePress::Mute);
+    let mute = Press::Microphone(call.channel, call.press);
     // Muted elsewhere while the menu was open.
     clock.o.rt.block_on({
         let client = clock.o.shell.read_with(clock.o.cx, |s, _| s.client.clone());

@@ -55,7 +55,7 @@ impl Shell {
         if !self.voice_messages.is_unsent() {
             return quit(self, cx);
         }
-        crate::lifecycle::come_forward(window, cx);
+        crate::staying::come_forward(window, cx);
         let ask = Confirmation::new(
             asks::lose_voice_message(),
             cx,
