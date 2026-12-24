@@ -382,7 +382,8 @@ async fn publish_across_a_reconnect(
 }
 
 /// Wait until a reconnect waits for its turn: from then on nothing new goes before it, not
-/// even a word to the others.
+/// even a word to the others. It waits for what's being published, which stands still
+/// meanwhile, so a word gets as long as a busy machine may need for one.
 async fn a_reconnect_is_in_line(me: &LocalParticipant) {
     let a_word = || {
         me.publish_data(DataPacket {
@@ -391,7 +392,7 @@ async fn a_reconnect_is_in_line(me: &LocalParticipant) {
         })
     };
     let let_through = async {
-        while let Ok(sent) = tokio::time::timeout(Duration::from_millis(100), a_word()).await {
+        while let Ok(sent) = tokio::time::timeout(Duration::from_secs(1), a_word()).await {
             sent.unwrap();
             tokio::task::yield_now().await;
         }
