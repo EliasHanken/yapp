@@ -1561,6 +1561,26 @@ mod tests {
     }
 
     #[gpui::test]
+    fn yapp_staying_by_the_clock_is_turned_off_and_on_where_it_can(cx: &mut TestAppContext) {
+        let (view, cx, rt, client) = panel(cx, SettingsTab::Notifications);
+        let row = |cx: &mut VisualTestContext| {
+            let tree = a11y_tree::tree(cx);
+            let labels = tree.nodes.iter().filter_map(|n| n.label.clone());
+            labels.into_iter().find(|l| l.starts_with(find::STAYS))
+        };
+        assert_eq!(row(cx), None, "nothing to choose where it can't");
+        cx.update(|_, cx| crate::staying::tests::pretend(cx));
+        redraw(&view, cx);
+        assert!(row(cx).is_some());
+        for on in [false, true] {
+            view.update(cx, |panel, cx| panel.choose_to_stay(on, cx));
+            let kept =
+                crate::form::testing::run_jobs_until(&rt, cx, |_| client.stay_prefs().on == on);
+            assert!(kept, "{on}");
+        }
+    }
+
+    #[gpui::test]
     fn a_headset_dulled_by_its_microphone_is_explained_with_a_way_out(cx: &mut TestAppContext) {
         use yapp_client_core::call::{
             AudioDevice, AudioDeviceId, AudioDeviceLists, DeviceConnection,

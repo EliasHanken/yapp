@@ -33,7 +33,7 @@ pub(super) struct Heard {
     pub(super) you: Placed,
     listener: Placed,
     /// When the listener last heard you.
-    last: Arc<Mutex<Option<Instant>>>,
+    pub(super) last: Arc<Mutex<Option<Instant>>>,
 }
 
 async fn heard() -> Option<Heard> {

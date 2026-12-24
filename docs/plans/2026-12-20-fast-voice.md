@@ -655,7 +655,8 @@ the connection for a moment, and someone who keeps offering anew.
    never becomes a message request again.) *Revisit* if "already talk" gets a record of its own.
 5. **10 seconds without the room.** While the room reconnects the direct connection may be
    the only way to be heard. A removal, someone leaving or a block comes from YAPP's server
-   and ends it all the same; a moderator's mute comes from the media server only, so not then.
+   and ends it all the same, and a moderator's mute reaches the muted person's own app that
+   way. An app that ignored the mute would be heard until the room is back.
    The server ends a lost device's call after 30 s; most reconnects take a few. After 10 s
    it ends, and it's silent until the room is back. The 10 s count from when the SDK notices
    the break, not from the break. *Revisit* with numbers from real networks.

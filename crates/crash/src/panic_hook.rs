@@ -77,6 +77,7 @@ pub fn install(reporter: Reporter) {
         LAST_PANIC.store(seconds_now(), Ordering::Relaxed);
         reporter.record(&crash_of(info), SystemTime::now());
         previous(info);
+        crate::last_step::after_panic();
     }));
 }
 

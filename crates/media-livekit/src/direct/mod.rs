@@ -67,11 +67,11 @@ const STRANGERS: Duration = Duration::from_secs(1);
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Patience {
     /// How long a direct connection goes on while the room is connecting again. That someone
-    /// left, was removed or blocked comes from YAPP's server and ends it all the same; what
-    /// only the media server says, such as that someone may not speak any more, doesn't come
-    /// then, and nothing does if this device is offline altogether. Most reconnects take a
-    /// few seconds; the server waits 30 before it ends the call of a device that's gone, and
-    /// this is well within that.
+    /// left, was removed or blocked comes from YAPP's server and ends it all the same, and so
+    /// it tells the app of someone muted for everyone. But that theirs keeps to it is for the
+    /// media server to say, which it can't then, and nothing comes at all if this device is
+    /// offline. Most reconnects take a few seconds; the server waits 30 before it ends the
+    /// call of a device that's gone, and this is well within that.
     without_room: Duration,
     /// How long a try waits for someone who isn't in the room yet: they took their seat, and
     /// are still connecting.
