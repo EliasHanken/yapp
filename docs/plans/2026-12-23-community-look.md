@@ -117,14 +117,23 @@ Picture, emoji or letters, one of eight colours, and a new name.
 
 ## Slice 5. A warmer welcome (medium)
 
-- **Server:** each suggested channel may have a line of up to 60 characters. An invite's answer in
-  the app may carry the icon. The browser page for a link stays without pictures.
-- **App:** the welcome shows banner, icon, a few words and up to three things to do first. It
-  opens once for each new person, if someone filled it in. Rules come first. A tick shows when you
-  have written there, and only you see it. The invite card in the app shows the icon.
+- **Server:** each suggested channel may have a line of up to 60 characters (`welcome.v2`). An
+  invite's answer in the app carries the icon, with its made-up colour and shape filled in, so the
+  workspace's id stays untold; `POST /v1/invites/picture` gives the picture on it, by the same rule
+  and limit. The browser page for a link stays without pictures.
+- **App:** the welcome shows icon, a few words and what to do first; the banner comes with slice 4.
+  It opens once for each new person, if someone wrote something on it. Rules come first. A tick
+  shows when you have written there, and only you see it. The invite card in the app shows the icon.
+- **Still up to five channels**, not three: pages have five already, and none is hidden.
+- **Whoever was there before isn't asked:** a page waits only for someone who joins with an invite
+  while something is written on it. The server keeps that until the page was seen on any device.
 - **Tests:** opens once, also after a restart. Not for people who were there before. A channel
   that is gone or closed to the person isn't shown. A withdrawn or expired invite gives no icon.
   An older app shows the channels without the lines.
+- **Nothing comes under a question:** the welcome waits until no dialog and no invite is asked about.
+  One that opened by itself and has nothing for you goes again.
+- **Known, not now:** two people who edit the welcome page at the same time: the last one to save
+  wins, without a word. The look has a version for that; the welcome page has none yet.
 - **Migration:** yes, a small one.
 - **What can go wrong:** an invite shows a picture to someone who hasn't joined. Only a valid
   invite gives it, only the icon, with the same limit on tries as the name. The app asks for it

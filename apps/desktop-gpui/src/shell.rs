@@ -309,6 +309,8 @@ pub struct Shell {
     pub(crate) composer_notice: Option<crate::composer_notice::ComposerNotice>,
     /// The workspaces whose welcome page opened by itself this run (beta slice 6).
     pub(crate) welcome_shown: crate::welcome_page::ShownThisRun,
+    /// An invite is asked about over the whole window, by what's around the shell.
+    invite_over: bool,
     /// Counts a wait under the composer down, and clears it when it's over.
     pub(crate) notice_ticker: Option<Task<()>>,
     /// Redraws while slow mode counts down or a time-out is due to end (beta slice 5b).
@@ -691,6 +693,7 @@ impl Shell {
             drafts,
             composer_notice: None,
             welcome_shown: Default::default(),
+            invite_over: false,
             notice_ticker: None,
             peace_ticker: None,
             lockdown_suggested: None,
@@ -1274,6 +1277,7 @@ impl Shell {
         {
             Ok((ws, directs)) => {
                 self.workspaces = ws;
+                self.welcome_shown.keep_only(&self.workspaces);
                 self.directs = directs;
                 self.ws_ix = self.ws_ix.min(self.workspaces.len().saturating_sub(1));
                 self.channel_list.reload(&self.client, &self.workspaces);
@@ -1712,6 +1716,17 @@ impl Shell {
 
     pub(crate) fn modal_is(&self, kind: ModalKind) -> bool {
         self.modal.as_ref().is_some_and(|m| m.kind == kind)
+    }
+
+    /// Whether an invite is asked about over the window: nothing opens by itself under it.
+    pub(crate) fn set_invite_over(&mut self, over: bool, cx: &mut Context<Self>) {
+        if std::mem::replace(&mut self.invite_over, over) != over {
+            cx.notify();
+        }
+    }
+
+    pub(crate) fn invite_over(&self) -> bool {
+        self.invite_over
     }
 
     /// Whether a panel (search, settings, a list) is open over the chat.

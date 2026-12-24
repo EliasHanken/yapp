@@ -4,6 +4,7 @@ use gpui::{Modifiers, TestAppContext};
 use yapp_client_core::ClientEvent;
 use yapp_domain::{ChannelKind, ChannelMedium, Role};
 use yapp_protocol::http::WorkspaceDto;
+use yapp_protocol::look::LookDto;
 
 use crate::a11y_tree;
 use crate::message_panel::{MENTIONS, PanelKind, SAVED};
@@ -34,6 +35,27 @@ fn an_owner_of_an_empty_channel_can_invite_people_or_say_hello(cx: &mut TestAppC
     let place = "This is #general";
     assert_eq!(offered(&mut o, place), ["Invite people", "Say hello"]);
     choose(&mut o, "Invite people");
+    assert!(o.shell(|s, _, _| s.modal_is(ModalKind::Run)));
+}
+
+#[gpui::test]
+fn a_new_workspaces_first_channel_offers_a_picture_for_its_icon(cx: &mut TestAppContext) {
+    let new = workspace("Home", Role::Owner, &["general", "plans"]);
+    let id = new.id;
+    let mut o = open(cx, vec![new], Vec::new());
+    o.shell(|s, _, cx| {
+        s.client.pretend_look(id, LookDto::default());
+        cx.notify();
+    });
+    let place = "This is #general";
+    assert_eq!(offered(&mut o, place), ["Invite people", "Add a picture"]);
+    let plans = o.shell(|s, _, _| s.workspaces[0].channels[1].id);
+    o.shell(|s, _, cx| s.select_channel(plans, cx));
+    let place = "This is #plans";
+    assert_eq!(offered(&mut o, place), ["Invite people", "Say hello"]);
+    let general = o.shell(|s, _, _| s.workspaces[0].channels[0].id);
+    o.shell(|s, _, cx| s.select_channel(general, cx));
+    choose(&mut o, "Add a picture");
     assert!(o.shell(|s, _, _| s.modal_is(ModalKind::Run)));
 }
 

@@ -1,0 +1,12 @@
+{
+  "creates_accounts": true,
+  "look": {
+    "colour": "teal",
+    "icon": {
+      "emoji": "🦉",
+      "kind": "emoji"
+    },
+    "shape": "moon"
+  },
+  "workspace_name": "Dev Collective"
+}

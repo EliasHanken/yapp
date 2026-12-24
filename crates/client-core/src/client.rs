@@ -595,6 +595,23 @@ impl ClientHandle {
         }
     }
 
+    /// The picture on the icon of the workspace that invite leads to, asked for like
+    /// [`preview_invite`](Self::preview_invite), once that said there is one.
+    pub async fn invite_picture(config: ClientConfig, code: &str) -> Result<Vec<u8>> {
+        check_origin(&config.server_origin)?;
+        let http = http_client(&config)?;
+        let req = InvitePreviewRequest {
+            code: code.to_owned(),
+        };
+        let asked = api::invite_picture(
+            &http.client,
+            &config.server_origin,
+            &req,
+            yapp_domain::MAX_ICON_BYTES,
+        );
+        Ok(asked.await?)
+    }
+
     /// Set a new password with a recovery code, when the old one is forgotten, and sign
     /// in. Every other session of the account ends, and two-step sign-in is turned off
     /// ([`ClientHandle::take_two_factor_turned_off`] says so once). A wrong, used or

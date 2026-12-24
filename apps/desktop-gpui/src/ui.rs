@@ -6,9 +6,11 @@
 //! - [`focus::reachable`]: make a control reachable by Tab without clicks moving focus.
 //! - `fitting`: a row that says less where there's less room.
 //! - `in_view`: a dialog's parts, scrolled to as the keys come into them.
+//! - `over_buttons`: a dialog's parts, which scroll in a low window, over its buttons.
 //! - [`icon_button`]: an action shown as an icon, with a tooltip and its shortcut.
 //! - [`button`]: an action in words: primary, secondary, ghost or danger.
 //! - [`check_box`]: the box of a choice that is on or off.
+//! - `choice`: one of a few small things to pick, with a ring round the chosen one.
 //! - `day_grid`: a month to pick a day in, by the keys too.
 //! - [`grid`]: things to pick from in rows or columns, walked with the arrows.
 //! - [`row`]: one entry in a list: an icon, a label, something at the end.
@@ -31,6 +33,7 @@ pub mod avatar;
 pub mod button;
 pub(crate) mod card_parts;
 pub mod check_box;
+pub(crate) mod choice;
 pub(crate) mod day_grid;
 pub mod empty_state;
 pub(crate) mod fitting;
@@ -43,6 +46,7 @@ pub(crate) mod keys_to;
 pub mod load_failed;
 pub mod look;
 pub mod menu;
+pub(crate) mod over_buttons;
 pub mod pill;
 pub mod problem;
 pub mod property_row;

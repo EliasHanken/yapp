@@ -929,6 +929,10 @@ pub fn router(state: AppState) -> Router {
             post(crate::welcome::post_accept),
         )
         .route(
+            "/v1/workspaces/{id}/welcome/seen",
+            post(crate::welcome::post_seen),
+        )
+        .route(
             "/v1/workspaces/{id}/lockdown",
             axum::routing::put(crate::peace::start_lockdown).delete(crate::peace::lift_lockdown),
         )
@@ -1152,6 +1156,7 @@ pub fn router(state: AppState) -> Router {
         )
         .route("/v1/invites/join", post(http::join_workspace))
         .route("/v1/invites/preview", post(http::preview_invite))
+        .route("/v1/invites/picture", post(http::invite_picture))
         .route(
             "/v1/workspaces/{id}/invites",
             get(http::list_workspace_invites).post(http::create_workspace_invite),
