@@ -12,6 +12,7 @@ mod friends;
 mod images;
 mod inbox;
 mod link_cards;
+mod people;
 mod played;
 mod polls;
 mod prefs;
@@ -104,6 +105,7 @@ pub(crate) struct Inner {
     reads: read::ReadPool,
     /// What wasn't sent in channels that went.
     left: unsent::Left,
+    people_changed: people::ChangedAt,
 }
 
 /// Handle to one account's cache. Cheap to clone.
@@ -1024,6 +1026,7 @@ impl Cache {
                 writer: writer::Writer::spawn(conn)?,
                 reads: read::ReadPool::new(path.to_path_buf()),
                 left: unsent::Left::default(),
+                people_changed: people::ChangedAt::default(),
             }),
         })
     }
@@ -1248,15 +1251,6 @@ impl Cache {
             .await
     }
 
-    /// Store a user's current name and picture (they changed, or we learned them).
-    pub async fn store_user(&self, user: UserDto) -> Result<()> {
-        self.inner
-            .writer
-            .run(move |conn| upsert_user(conn, &user))
-            .await
-    }
-
-    /// A cached user, if known.
     /// The cached person with this username (any case), if any.
     pub fn user_id_by_username(&self, username: &str) -> Result<Option<UserId>> {
         self.inner.reads.with(|conn| {
@@ -1268,26 +1262,6 @@ impl Cache {
                 )
                 .optional()?;
             Ok(id.map(UserId::from_uuid))
-        })
-    }
-
-    pub fn user(&self, id: yapp_domain::UserId) -> Result<Option<UserDto>> {
-        self.inner.reads.with(|conn| {
-            Ok(conn
-                .query_row(
-                    "SELECT username, display_name, avatar_id, bot FROM users WHERE id = ?1",
-                    [blob(id.as_uuid())],
-                    |r| {
-                        Ok(UserDto {
-                            id,
-                            username: r.get(0)?,
-                            display_name: r.get(1)?,
-                            avatar: opt_uuid_at(r, 2)?.map(ProfileImageId::from_uuid),
-                            bot: r.get(3)?,
-                        })
-                    },
-                )
-                .optional()?)
         })
     }
 

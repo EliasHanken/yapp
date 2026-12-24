@@ -2690,6 +2690,7 @@ async fn each_persons_delay_is_both_round_trips_and_the_buffer(pool: PgPool) {
         delay: Some(ms(80)),
         their_round_trip: Some(ms(60)),
         jitter_buffer: Some(ms(30)),
+        mostly: None,
     };
     assert!(
         eventually(T, || async {
@@ -2717,7 +2718,7 @@ async fn each_persons_delay_is_both_round_trips_and_the_buffer(pool: PgPool) {
         "and the other way: 40 / 2 + 60 / 2 + 20"
     );
 
-    // Bob goes quiet: there's nothing in the buffer to measure, so the last reading holds.
+    // Bob goes quiet: there's nothing in the buffer to measure, so the last reading holds a while.
     *alice_engine.stats.now.lock().unwrap() = relayed(40, env.s.bob, None);
     let samples = alice_engine.stats.samples.load(Ordering::SeqCst);
     assert!(
@@ -2884,6 +2885,7 @@ async fn figures_go_with_the_call_and_with_whoever_leaves(pool: PgPool) {
             delay: None,
             their_round_trip: None,
             jitter_buffer: None,
+            mostly: None,
         }),
         "a rejoiner starts without figures"
     );

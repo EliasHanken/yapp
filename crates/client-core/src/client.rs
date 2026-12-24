@@ -4,7 +4,7 @@ use std::collections::HashSet;
 use std::ops::RangeInclusive;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use time::OffsetDateTime;
 use tokio::sync::{Notify, broadcast, watch};
@@ -1942,12 +1942,19 @@ impl ClientHandle {
 
     /// Everyone you can message: the people you share a workspace with.
     pub async fn people(&self) -> Result<Vec<UserDto>> {
-        Ok(self.shared.api.people().await?)
+        let asked = Instant::now();
+        let people = self.shared.api.people().await?;
+        self.shared.learn_people(&people, asked).await;
+        Ok(people)
     }
 
     /// The members of a workspace you belong to, owner first.
     pub async fn members(&self, workspace: WorkspaceId) -> Result<Vec<MemberDto>> {
-        Ok(self.shared.api.members(workspace).await?)
+        let asked = Instant::now();
+        let members = self.shared.api.members(workspace).await?;
+        let people = members.iter().map(|m| &m.user);
+        self.shared.learn_people(people, asked).await;
+        Ok(members)
     }
 
     /// Those of `people` who are members of `workspace`, asking for no more than them.
@@ -1958,7 +1965,10 @@ impl ClientHandle {
     ) -> Result<Vec<MemberDto>> {
         let mut found = Vec::new();
         for some in people.chunks(yapp_protocol::http::MAX_MEMBERS_NAMED) {
+            let asked = Instant::now();
             let members = self.shared.api.members_among(workspace, some).await?;
+            let people = members.iter().map(|m| &m.user);
+            self.shared.learn_people(people, asked).await;
             found.extend(members.into_iter().filter(|m| some.contains(&m.user.id)));
         }
         Ok(found)
@@ -1987,7 +1997,10 @@ impl ClientHandle {
 
     /// Who can read a channel or conversation.
     pub async fn channel_members(&self, channel: ChannelId) -> Result<Vec<UserDto>> {
-        Ok(self.shared.api.channel_members(channel).await?)
+        let asked = Instant::now();
+        let people = self.shared.api.channel_members(channel).await?;
+        self.shared.learn_people(&people, asked).await;
+        Ok(people)
     }
 
     /// Add someone from the workspace to a private channel you are in.

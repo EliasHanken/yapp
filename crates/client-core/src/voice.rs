@@ -562,14 +562,9 @@ pub(crate) fn learn_unknown(sh: &Arc<Shared>, users: impl IntoIterator<Item = Us
     let sh = sh.clone();
     tokio::spawn(async move {
         loop {
+            let asked = std::time::Instant::now();
             match sh.api.people().await {
-                Ok(people) => {
-                    for person in people {
-                        if let Err(e) = sh.cache.store_user(person).await {
-                            tracing::warn!(error = %e, "storing a person failed");
-                        }
-                    }
-                }
+                Ok(people) => sh.learn_people(&people, asked).await,
                 Err(e) => tracing::warn!(error = %e, "looking up people in voice failed"),
             }
             let again = sh.voice.lookup_done();

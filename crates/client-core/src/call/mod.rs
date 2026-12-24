@@ -74,7 +74,7 @@ pub use camera_preview::{
 };
 pub use camera_settings::{Camera, CameraQuality, CameraSettings, CameraSetup, ChosenCamera};
 pub(crate) use delay::received_pings;
-pub use delay::{CallPath, PersonDelay, VoiceDelays, delay_of};
+pub use delay::{CallPath, DelayPart, PersonDelay, VoiceDelays, delay_of};
 pub use devices::{
     AudioDevice, AudioDeviceId, AudioDeviceLists, AudioDevices, ChosenDevice, DeviceChoice,
     DeviceConnection, DeviceKind, DeviceSelection, DulledHeadset, find_device,
