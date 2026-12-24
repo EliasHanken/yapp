@@ -11731,6 +11731,7 @@ dependencies = [
  "signal-hook",
  "tempfile",
  "unicode-width",
+ "windows-sys 0.61.2",
  "yapp-terminal",
 ]
 
@@ -11744,6 +11745,8 @@ dependencies = [
  "serde_json",
  "tempfile",
  "unicode-width",
+ "uuid",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

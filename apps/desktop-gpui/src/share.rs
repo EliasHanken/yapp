@@ -166,6 +166,8 @@ pub(crate) struct YourShare {
     pub title: Option<String>,
     /// Why it stopped or couldn't start, until you close it or share again.
     pub note: Option<String>,
+    /// Why only its sound turned off by itself, until you turn that on again.
+    pub sound_ended: Option<&'static str>,
 }
 
 impl YourShare {
@@ -182,6 +184,9 @@ impl YourShare {
         }
         if now.target().is_none() {
             self.title = None;
+        }
+        if now != self.seen {
+            self.sound_ended = None;
         }
         self.seen = now;
     }
@@ -288,7 +293,8 @@ impl Shell {
             self.client.share_support().picker_closes,
         );
         if let Some(SharingBar { line, stop }) = bar {
-            let sound = (self.client.your_share_sound()).map(|sound| sound_switch(&sound));
+            let ended = self.your_share.sound_ended;
+            let sound = (self.client.your_share_sound()).map(|sound| sound_switch(&sound, ended));
             let note = sound.as_ref().and_then(|sound| sound.note.clone());
             let bar = div()
                 .id("sharing-bar")

@@ -247,7 +247,6 @@ impl Root {
             this.show_sign_in(Some(e.username.clone()), e.notice.clone(), window, cx)
         });
         // A fixture is in no call.
-        #[cfg(unix)]
         crate::terminal_door::leads_to((!fixture).then(|| client.clone()), cx);
         // A fixture has nowhere to send a picture.
         let capture = (!fixture)
@@ -280,7 +279,6 @@ impl Root {
         cx: &mut Context<Self>,
     ) {
         quick_capture::end(cx);
-        #[cfg(unix)]
         crate::terminal_door::leads_to(None, cx);
         let Some(servers) = self.servers.clone() else {
             self.screen = Screen::Failed("Signed out.".into());

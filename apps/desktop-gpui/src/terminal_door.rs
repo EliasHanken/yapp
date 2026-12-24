@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use gpui::{App, Global};
 use yapp_client_core::ClientHandle;
-use yapp_terminal::local::{Listener, Tell, Terminal, Why};
+use yapp_terminal::local::{self, Listener, Tell, Terminal, Why};
 
 /// Until listening is tried again after it failed.
 const AGAIN: Duration = Duration::from_secs(10);
@@ -39,6 +39,12 @@ impl Door {
 pub(crate) fn open(data: PathBuf, cx: &mut App) {
     let door = Door::default();
     cx.set_global(door.clone());
+    let listens_in = data.clone();
+    cx.on_app_quit(move |_| {
+        local::leave(&listens_in);
+        async {}
+    })
+    .detach();
     let started = std::thread::Builder::new()
         .name("yapp-terminal-door".into())
         .spawn(move || {
@@ -94,5 +100,14 @@ mod tests {
         let (_rt, client, _data) = offline_client();
         cx.update(|cx| leads_to(Some(client), cx));
         assert_eq!(asks(), Tell::Refused { why: Why::NoCall });
+
+        let doors = || {
+            std::fs::read_dir(dir.path().join("terminal"))
+                .unwrap()
+                .count()
+        };
+        assert_eq!(doors(), 1);
+        cx.quit();
+        assert_eq!(doors(), 0, "nothing leads to an app that was quit");
     }
 }

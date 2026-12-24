@@ -118,8 +118,8 @@ None of those pages describes a "suggest, and the owner runs it" mode.
 ## Using it
 
 1. In a call: **Share a terminal**, beside **Share your screen** (or in ⌘J). On macOS a new
-   window of your own terminal opens with `yapp-term` in it. On Linux a dialog has the line
-   to run, with **Copy**. Windows has no `yapp-term` yet, so no button: people there watch.
+   window of your own terminal opens with `yapp-term` in it. On Linux and Windows a
+   dialog has the line to run, with **Copy**.
 2. Or in a terminal you have open: `yapp-term`. It keeps the folder and environment you're
    in. To share something already open in tmux: `yapp-term -- tmux attach -t work`.
 3. YAPP asks: "Share this terminal with the 3 people in Game night?", with **Share** and
@@ -159,9 +159,8 @@ Starting inside it, or tmux, is the honest answer, and the dialog says so.
 - **Resize**: the helper follows its window (SIGWINCH, or the console's size) and sizes the
   pty the same. Viewers get a full screen at the new size, once it has been still for 100 ms.
   A larger window doesn't bring lines from before the yes back for them.
-- **Windows**: ConPTY, which needs Windows 10 1809 or later *(from memory)*. ConPTY redraws
-  output itself, so pass-through isn't byte for byte there. Input modes, mouse and speed
-  must be tried on a real Windows machine *(unverified)*, so Windows has its own slice.
+- **Windows**: ConPTY, which needs Windows 10 1809 or later *(from memory)*. It has
+  [a chapter of its own](#slice-9-windows).
 - **Nested shares** are refused (an environment variable marks a shared shell).
 - **Leaving**: two processes. The outer one only remembers how the terminal was and waits;
   the inner one does the work. So the terminal is put back after a crash or a `kill -9` of
@@ -342,7 +341,7 @@ in the call see it live, and Stop ends it everywhere.
     leaves word for the helper, which gets nothing of the app's environment
     (`crates/terminal/src/opened.rs`).
 - **In the download**: beside the app's binary in the Mac app, beside `yapp` in the Linux
-  archive, and `YAPP.AppImage yapp-term` for the AppImage. Not for Windows.
+  archive, and `YAPP.AppImage yapp-term` for the AppImage. Windows: [slice 9](#slice-9-windows).
 
 **To walk on macOS** (a call on a server with `terminal.v1`; light and dark, and a window
 560 px wide):
@@ -390,6 +389,80 @@ screen, which most people share. Look again when a third thing can be shared.
 left in the person's temporary folder, read once (chosen).* Weak spot: two such apps opening
 one within the same second can mix them up. *B. A script that sets the variable.* That is a
 line for a shell made from a path.
+
+## Slice 9: Windows
+
+Built 2026-12-23 without a Windows computer at hand: *(CI)* marks what GitHub's Windows
+runner is to prove, *(person)* what only someone at one can.
+
+**The pty.** Our own small use of ConPTY, as `shell.rs` is our own use of a pty on macOS and
+Linux. `alacritty_terminal`'s loads a `conpty.dll` from wherever `PATH` leads, can't tell "no
+output" from "the end", and panics where we want to go on. `windows-sys` 0.61 is in the tree.
+- `yapp-term` starts the shell it was started from (PowerShell 7, Windows PowerShell, cmd,
+  Nushell, bash), else Windows PowerShell; programs by their full path, never from the current
+  folder, where anyone's download may lie.
+- The console hands keys over as text (`ENABLE_VIRTUAL_TERMINAL_INPUT`) and says when its size
+  changes. Ctrl+C goes to the shell as a key. ConPTY starts at the person's cursor, so what
+  was in the window stays.
+- **The shell starts only after the yes** *(CI)*. ConPTY draws all it has once more when the
+  window changes size, so viewers would get what was there before the yes. On macOS and Linux
+  the shell is there at once, and what it showed before stays out. No, or Ctrl+C in the
+  terminal, ends `yapp-term`. Keys pressed before the yes are dropped.
+- Two processes here too: the outer one puts the console's modes and title back. If it dies,
+  the inner one ends.
+
+**The local channel.** A named pipe with a random name, which stands in `terminal/<process>` in
+the data folder.
+- Its access list names this user and nobody else, and programs of low integrity are kept
+  out. No remote clients. The first instance is made with the flag that fails if the name is
+  taken. So the system asks who it is as someone opens it, the counterpart of 0600 and the
+  app's check.
+- `yapp-term` takes only a name of our shape on this computer, and asks who owns the pipe: only
+  this user or an administrator could have made that so. The pipe's integrity label has to be
+  there, too, and be medium or more. It lets the pipe know who it is, not act for it.
+
+**Lock, sleep, another user.** The app hears of all three already, for the camera
+(`screen_lock/windows.rs`). If Windows refuses to tell it, the strip says "YAPP can't tell when
+this screen is locked", as on Linux.
+
+**Packaging.** `yapp-term.exe` beside `YAPP.exe` in the zip and in the installer; both count
+for the 110 MB. The update inside the app brings it along from this version on. Whoever updates
+from 0.0.4 inside the app gets `YAPP.exe` alone, as that version's updater knows only that: the
+button then says that `yapp-term` is missing, and the installer puts it there.
+
+**The button** shows the line for PowerShell, with **Copy**. A path with a blank needs `& '…'`
+there, which Command Prompt doesn't take: the dialog says where to run it.
+
+**What isn't the same on Windows**
+- Not byte for byte: ConPTY draws the shell's screen again by its own idea of it.
+- It draws the whole screen anew when the window changes size, and on some versions after a
+  full-screen program. So the rest of a wrapped key whose first row has scrolled off can show
+  then, as in a split `tmux`; and lines hidden with **Hide last lines** would come back. There
+  is no such button yet: it needs an answer to this before it comes to Windows.
+- Clearing the window takes the past off viewers' screens only if ConPTY says so: *(CI)* for
+  Windows Server 2025, *(person)* for Windows 10, whose ConPTY is older.
+- A screen that goes dark without a lock doesn't end the share, as on Linux.
+- Git Bash in its own window (mintty) has no Windows console: `yapp-term` says to use Windows
+  Terminal. In an old console window, a change of height alone is seen at the next key.
+- Colours, the mouse, input in Chinese or Japanese, and speed: *(person)*.
+
+**To walk on Windows** (10 and 11; a call on a server with `terminal.v1`, someone watching):
+
+1. **Share a terminal**, by mouse and by Tab and Enter. The dialog says where to run the line;
+   **Copy**, then paste it into Windows Terminal. The dialog closes, and YAPP asks.
+2. Before **Share** the terminal says that YAPP asks, and no prompt is there. After it the
+   prompt comes, in the same folder, and the viewer sees it.
+3. `dir`, a program with colours, an editor (`vim`, `nano` or `edit`), arrows, Tab, Ctrl+C, the
+   mouse, `cls`: right in the terminal and at the viewer's. Then a larger and a smaller window.
+4. Win+L: the share is over, and the app says why. So with sleep and another user.
+5. **Stop sharing**: the viewer's screen goes, the shell stays. `exit` gives the first shell
+   back, with its title, its colours and Ctrl+C.
+6. The same from PowerShell 7, Command Prompt and an old console window. In Git Bash's own
+   window it says to use Windows Terminal.
+7. An update inside the app, with `yapp-term` running: both are new after the restart.
+8. On Windows 10, in a narrow window: a made-up value with spaces that wraps
+   (`MY_PASSPHRASE=several words…`). It may be hidden only to the end of its first row there,
+   if the older ConPTY doesn't say that the next row goes on. Look at what the viewer sees.
 
 ## Suggest
 
@@ -739,7 +812,7 @@ Each a squash PR with the usual audit; 1, 6, 7 and 8 get the two-step sign-in le
 | — | **First version ships here, on macOS and Linux.** Nothing goes to people before 5 | |
 | 7 | `docs(adr): live typing` with its threat row, the key exchange written down and reviewed | S |
 | 8 | `feat: live typing` (grant, two words, strip, stop key, log), walked between two computers | L |
-| 9 | `feat(term): Windows` (ConPTY, PowerShell) and **Share a terminal** there. Goes before 7 (2026-12-23): most people who use YAPP today are on Windows | M |
+| 9 | **Built, to be walked** ([Windows](#slice-9-windows)). `feat(term): Windows` (ConPTY, PowerShell) and **Share a terminal** there. Goes before 7 (2026-12-23): most people who use YAPP today are on Windows | M |
 
 **Musts for slices 1 to 4, or Hide doesn't hold:**
 

@@ -190,7 +190,6 @@ mod sticker_shelves;
 mod sticker_suggestions;
 mod suggestions;
 mod tabbing;
-#[cfg(unix)]
 mod terminal_door;
 mod terminal_grid;
 mod terminal_screen;
@@ -325,7 +324,6 @@ fn main() {
             lifecycle::no_window(&e);
         }
         screen_lock::watch(cx);
-        #[cfg(unix)]
         if let bridge::Source::Live { servers } = &source {
             terminal_door::open(servers.data_dir().to_owned(), cx);
         }

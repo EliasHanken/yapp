@@ -9,13 +9,9 @@
 use std::ffi::OsString;
 use std::io::{IsTerminal as _, Read as _};
 use std::process::{Command, ExitCode, Stdio};
-use std::time::Duration;
-
-use rustix::process::{Pid, Signal, kill_process};
-use rustix::termios::{OptionalActions, tcgetattr, tcsetattr};
-use signal_hook::consts::{SIGHUP, SIGINT, SIGQUIT, SIGTERM, SIGTSTP};
 
 use crate::shell::MARK;
+use crate::system::{self, Before, Signals};
 
 /// The first argument that makes this program the inner of the two.
 pub const INSIDE: &str = "--inside";
@@ -38,15 +34,13 @@ const RESET: &[u8] = b"\x1b7\x1b[?2026l\x1b[<99u\x1b[=0u\x1b[?1049l\x1b[<99u\x1b
 \x1b[?1000l\x1b[?1002l\x1b[?1003l\x1b[?1006l\x1b[?1004l\x1b[?2004l\x1b[?1l\x1b>\x1b[r\x1b8\
 \x1b[0m\x1b[?25h\r\n";
 
-/// How long `inside` gets to end after a signal.
-const LEAVE: Duration = Duration::from_secs(2);
-
 /// Shares this terminal while `command`, or the person's shell, runs in it.
 pub fn run(command: &[OsString]) -> ExitCode {
     if std::env::var_os(MARK).is_some() {
         eprintln!(
             "This terminal is already shared, or was opened from one that is.\n\
-             If it isn't: env -u {MARK} yapp-term"
+             If it isn't: {}",
+            system::WITHOUT_MARK
         );
         return ExitCode::FAILURE;
     }
@@ -64,31 +58,18 @@ pub fn run(command: &[OsString]) -> ExitCode {
 }
 
 fn guard(command: &[OsString]) -> std::io::Result<ExitCode> {
-    let terminal = rustix::stdio::stdin();
-    let before = tcgetattr(terminal)?;
-    let mut signals =
-        signal_hook::iterator::Signals::new([SIGHUP, SIGINT, SIGQUIT, SIGTERM, SIGTSTP])?;
+    let before = Before::remember()?;
+    let signals = Signals::catch()?;
     // Its errors come here and are shown once the terminal is back. The pipe is also how
     // it notices that this process is gone.
     let mut inside = Command::new(std::env::current_exe()?)
         .arg(INSIDE)
         .args(command)
+        // The shell has it from there.
+        .env(MARK, "1")
         .stderr(Stdio::piped())
         .spawn()?;
-    let pid = Pid::from_child(&inside);
-    std::thread::spawn(move || {
-        for signal in &mut signals {
-            // Stopped, it would leave a terminal nobody can type in.
-            if signal == SIGTSTP {
-                continue;
-            }
-            if let Some(signal) = Signal::from_named_raw(signal) {
-                let _ = kill_process(pid, signal);
-            }
-            std::thread::sleep(LEAVE);
-            let _ = kill_process(pid, Signal::KILL);
-        }
-    });
+    signals.pass_on_to(&inside);
 
     let mut words = Vec::new();
     if let Some(from) = inside.stderr.take() {
@@ -97,13 +78,13 @@ fn guard(command: &[OsString]) -> std::io::Result<ExitCode> {
     let status = inside.wait()?;
     let as_it_should = words.last() == Some(&AS_IT_SHOULD);
     if !as_it_should {
-        let _ = crate::io::write(rustix::stdio::stdout(), RESET);
+        let _ = system::print(RESET);
         if words.contains(&TITLED) {
-            let _ = crate::io::write(rustix::stdio::stdout(), crate::title::RESET);
+            let _ = system::print(crate::title::RESET);
         }
     }
     words.retain(|b| *b != TITLED);
-    let _ = tcsetattr(terminal, OptionalActions::Now, &before);
+    before.put_back();
     let words = String::from_utf8_lossy(&words);
     let words = words.trim_end_matches(char::from(AS_IT_SHOULD));
     if !words.is_empty() {
