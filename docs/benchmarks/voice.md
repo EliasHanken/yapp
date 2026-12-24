@@ -328,8 +328,8 @@ Settings for the rig:
 - **`YAPP_TEST_NETEM_CONTAINER`** also runs Strong over ±30 ms of jitter and over 5% loss
   on what LiveKit sends. It needs the netem helper from `tests/impaired.rs`'s header.
 
-**In CI**, the Linux job runs the rig and the join timeline after the full test run, in
-the step that already holds LiveKit and the netem helper. That adds about a minute. Look
+**In CI**, the job `Linux tests (media)` runs the rig and the join timeline after its
+tests, as it already holds LiveKit and the netem helper. That adds about a minute. Look
 for the `RIG-JSON` lines in that step's log. The step doesn't set a baseline: the CI
 runner needs a baseline of its own, recorded after a few runs. The first runs' JSON lines
 are the start of that.

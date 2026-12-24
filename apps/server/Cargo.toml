@@ -98,6 +98,10 @@ name = "mcp"
 path = "tests/mcp.rs"
 
 [[test]]
+name = "new_databases"
+path = "tests/new_databases.rs"
+
+[[test]]
 name = "passkeys"
 path = "tests/passkeys.rs"
 
