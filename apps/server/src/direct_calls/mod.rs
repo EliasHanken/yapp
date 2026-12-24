@@ -38,11 +38,12 @@ use crate::hub::Hub;
 
 /// Who `user`'s calls may connect to directly.
 pub async fn connections(pool: &PgPool, user: UserId) -> Result<DirectConnections, AppError> {
-    let choice: String = sqlx::query_scalar("SELECT direct_connections FROM users WHERE id = $1")
-        .bind(user.as_uuid())
-        .fetch_one(pool)
-        .await?;
-    stored(&choice)
+    let choice: Option<String> =
+        sqlx::query_scalar("SELECT direct_connections FROM users WHERE id = $1")
+            .bind(user.as_uuid())
+            .fetch_one(pool)
+            .await?;
+    stored(choice.as_deref())
 }
 
 /// `user` chooses who their calls may connect to directly. A call going on that may not
@@ -127,8 +128,11 @@ pub(crate) async fn recheck(state: &AppState, user: UserId) {
     state.hub.withdraw_direct(user, channel, other);
 }
 
-/// A stored choice; a CHECK keeps out anything else.
-fn stored(choice: &str) -> Result<DirectConnections, AppError> {
+/// A stored choice, or what counts without one; a CHECK keeps out anything else.
+fn stored(choice: Option<&str>) -> Result<DirectConnections, AppError> {
+    let Some(choice) = choice else {
+        return Ok(DirectConnections::DEFAULT);
+    };
     DirectConnections::parse(choice).ok_or_else(|| {
         AppError::Internal(anyhow::anyhow!(
             "unknown direct_connections stored: {choice}"
@@ -193,7 +197,7 @@ pub(crate) async fn eligible(
             )
         };
     }
-    type Row = (i64, i64, bool, bool, bool, String, String);
+    type Row = (i64, i64, bool, bool, bool, Option<String>, Option<String>);
     let row: Option<Row> = sqlx::query_as(concat!(
         "SELECT \
              (SELECT count(*) FROM channel_members cm WHERE cm.channel_id = c.id), \
@@ -224,7 +228,7 @@ pub(crate) async fn eligible(
         blocked,
         friends,
         both_wrote,
-        choices: [stored(&a_choice)?, stored(&b_choice)?],
+        choices: [stored(a_choice.as_deref())?, stored(b_choice.as_deref())?],
     };
     Ok(facts.allow())
 }
@@ -294,7 +298,7 @@ pub async fn signal(
     req: CallSignalRequest,
 ) -> Result<(), AppError> {
     state.limit(RateLimitKind::CallSignals, user)?;
-    if req.signal.len() > MAX_SIGNAL_BYTES {
+    if req.signal.0.len() > MAX_SIGNAL_BYTES {
         return Err(AppError::PayloadTooLarge);
     }
     let peer = state
@@ -322,7 +326,7 @@ mod tests {
     use super::*;
     use DirectConnections::{Friends, Never, Talk, Unknown};
 
-    /// Two people who talk in a one-to-one conversation, on the default.
+    /// Two people who talk in a one-to-one conversation, both on "talk".
     fn talking() -> Facts {
         Facts {
             one_to_one: true,

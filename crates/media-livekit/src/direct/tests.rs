@@ -422,7 +422,7 @@ async fn deafened_or_silenced_nothing_comes_or_goes_directly() {
     call.end();
 }
 
-/// Nobody can tell this device then that someone was removed, blocked or muted.
+/// What only the media server says doesn't reach this device then.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_room_that_stays_away_ends_the_direct_way() {
     let mut call = Call::connected().await;
@@ -739,16 +739,23 @@ async fn once_the_call_is_over_nothing_begins_any_more() {
 /// Whoever was removed, or left, gets nothing more of you, not even for the moment a
 /// connection that ends is kept.
 #[tokio::test(flavor = "multi_thread")]
-async fn who_left_gets_no_more_of_your_voice() {
+async fn who_left_or_was_blocked_gets_no_more_of_your_voice() {
+    let left = |ada: &Direct| ada.left("bob");
+    let blocked = |ada: &Direct| ada.cut(Some("bob"));
+    let anyone = |ada: &Direct| ada.cut(None);
+    let ways: [fn(&Direct); 3] = [left, blocked, anyone];
     // Closed just before, or not.
-    for closed in [false, true] {
+    for (over, closed) in ways.into_iter().flat_map(|w| [(w, false), (w, true)]) {
         let call = Call::connected().await;
         let path = call.ada.lock().current.as_ref().unwrap().path.clone();
         assert!(path.ours().is_enabled());
         if closed {
             call.ada.close();
         }
-        call.ada.left("bob");
+        call.ada.cut(Some("someone else"));
+        assert!(path.ours().is_enabled());
+        over(&call.ada);
+        assert!(call.ada.lock().current.is_none());
         assert!(!path.ours().is_enabled(), "closed before: {closed}");
         call.ada.send(true);
         assert!(!path.ours().is_enabled(), "closed before: {closed}");

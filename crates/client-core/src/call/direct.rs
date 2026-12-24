@@ -102,4 +102,8 @@ pub trait DirectWay: Send + Sync {
 
     /// End the direct connection, if there is one: back to the media server's copy first.
     fn close(&self);
+
+    /// End the one with `identity` (`None`: with whoever it is) without a wait: from here on
+    /// nothing of you goes to them directly, nor by one that [`DirectWay::close`] is ending.
+    fn cut(&self, identity: Option<&str>);
 }

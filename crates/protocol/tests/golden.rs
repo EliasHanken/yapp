@@ -3922,7 +3922,15 @@ fn a_signal_is_never_printed() {
     let request = CallSignalRequest {
         signal: signal.into(),
     };
-    assert!(!format!("{request:?}").contains("192.0.2.7"));
+    let frame = ServerFrame::CallSignal {
+        channel_id: ChannelId::from_uuid(uid(3)),
+        from: UserId::from_uuid(uid(6)),
+        signal: signal.into(),
+    };
+    for shown in [format!("{request:?}"), format!("{frame:#?}")] {
+        assert!(!shown.contains("192.0.2.7"), "{shown}");
+        assert!(shown.contains("<19 bytes>"), "{shown}");
+    }
 }
 
 #[test]

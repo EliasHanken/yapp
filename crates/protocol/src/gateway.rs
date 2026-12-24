@@ -380,7 +380,7 @@ pub enum ServerFrame {
     CallSignal {
         channel_id: ChannelId,
         from: UserId,
-        signal: String,
+        signal: crate::direct_calls::SignalText,
     },
     /// A reply in a thread only (ADR-0015, `threads.v1`): new, or sent again. It has no
     /// channel seq and never comes as `message.created`.

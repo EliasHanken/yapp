@@ -66,10 +66,12 @@ const STRANGERS: Duration = Duration::from_secs(1);
 /// How long some things may take.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Patience {
-    /// How long a direct connection goes on while the room is connecting again. Nobody can
-    /// tell this device then that someone was removed, blocked or muted. Most reconnects
-    /// take a few seconds; the server waits 30 before it ends the call of a device that's
-    /// gone, and this is well within that.
+    /// How long a direct connection goes on while the room is connecting again. That someone
+    /// left, was removed or blocked comes from YAPP's server and ends it all the same; what
+    /// only the media server says, such as that someone may not speak any more, doesn't come
+    /// then, and nothing does if this device is offline altogether. Most reconnects take a
+    /// few seconds; the server waits 30 before it ends the call of a device that's gone, and
+    /// this is well within that.
     without_room: Duration,
     /// How long a try waits for someone who isn't in the room yet: they took their seat, and
     /// are still connecting.
@@ -556,7 +558,7 @@ impl Direct {
     /// Ends the current connection if it's with `identity`. They may have been removed: no
     /// connection sends them your voice from here on, one that is ending already included.
     fn over_with(&self, state: &mut State, identity: &str) {
-        state.silence(identity);
+        state.silence(|to| to == identity);
         if state
             .current
             .as_ref()
@@ -652,6 +654,15 @@ impl DirectWay for Direct {
             live.end();
         }
     }
+
+    fn cut(&self, identity: Option<&str>) {
+        let mut state = self.lock();
+        let with = |of: &str| identity.is_none_or(|identity| identity == of);
+        state.silence(with);
+        if let Some(live) = state.current.take_if(|live| with(&live.identity)) {
+            live.end();
+        }
+    }
 }
 
 /// A direct connection, to be measured.
@@ -693,15 +704,14 @@ impl State {
         self.sending && self.may_speak && self.in_the_room && !self.stopped
     }
 
-    /// Nothing of you goes to `identity` any more, for good.
-    fn silence(&mut self, identity: &str) {
+    /// Nothing of you goes to whom it `concerns` any more, for good.
+    fn silence(&mut self, concerns: impl Fn(&str) -> bool) {
         self.sending_on.retain(|(to, path)| {
-            if to == identity
-                && let Some(path) = path.upgrade()
-            {
+            let concerned = concerns(to);
+            if concerned && let Some(path) = path.upgrade() {
                 path.send(false);
             }
-            to != identity
+            !concerned
         });
     }
 

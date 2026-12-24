@@ -15,7 +15,7 @@
 //! only be Opus ([`voice_format`]).
 
 use std::collections::HashSet;
-use std::net::{IpAddr, SocketAddr};
+use std::net::{IpAddr, Ipv6Addr, SocketAddr};
 
 use yapp_protocol::direct_calls::{MAX_CANDIDATES, MAX_SIGNAL_BYTES};
 
@@ -494,18 +494,32 @@ fn is_a_devices_own(address: IpAddr) -> bool {
                 || v4.is_link_local()
                 || v4.is_multicast()
                 || v4.is_broadcast()
-                // 0.x.x.x: "this network".
-                || v4.octets()[0] == 0)
+                // 0.x.x.x, "this network", and 240 up, which nobody was given.
+                || matches!(v4.octets()[0], 0 | 240..))
         }
         IpAddr::V6(v6) => {
             !(v6.is_loopback()
                 || v6.is_unspecified()
                 || v6.is_unicast_link_local()
                 || v6.is_multicast()
-                // An IPv4 address in disguise, which could be any of the above.
-                || v6.to_ipv4().is_some())
+                || carries_an_ipv4_address(v6))
         }
     }
+}
+
+/// An IPv4 address in disguise, which could be one of those a device doesn't have, or one
+/// that a gateway on the way turns it into.
+fn carries_an_ipv4_address(v6: Ipv6Addr) -> bool {
+    v6.to_ipv4().is_some()
+        || matches!(
+            v6.segments(),
+            // Translated (SIIT), NAT64 (well known, and a network's own), Teredo and 6to4.
+            [0, 0, 0, 0, 0xffff, 0, ..]
+                | [0x64, 0xff9b, 0, 0, 0, 0, ..]
+                | [0x64, 0xff9b, 1, ..]
+                | [0x2001, 0, ..]
+                | [0x2002, ..]
+        )
 }
 
 #[cfg(test)]
@@ -615,6 +629,13 @@ mod tests {
             "1 1 udp 1 255.255.255.255 50000 typ host",
             "1 1 udp 1 ::1 50000 typ host",
             "1 1 udp 1 ::ffff:127.0.0.1 50000 typ host",
+            "1 1 udp 1 240.0.0.1 50000 typ host",
+            "1 1 udp 1 ::7f00:1 50000 typ host",
+            "1 1 udp 1 ::ffff:0:127.0.0.1 50000 typ host",
+            "1 1 udp 1 64:ff9b::7f00:1 50000 typ host",
+            "1 1 udp 1 64:ff9b:1::7f00:1 50000 typ host",
+            "1 1 udp 1 2002:7f00:1::1 50000 typ host",
+            "1 1 udp 1 2001:0:7f00:1::1 50000 typ host",
             "1 1 udp 1 fe80::1 50000 typ host",
             "1 1 udp 1 ff02::1 50000 typ host",
             "1 1 udp 1 printer.local 50000 typ host",

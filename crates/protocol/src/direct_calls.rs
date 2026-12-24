@@ -84,16 +84,33 @@ pub enum DirectOffer {
 
 /// Body of `POST /v1/calls/{conversation}/signal`: one signal for the device holding
 /// the other seat in the call (an offer or an answer, as the apps agree between them).
-#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct CallSignalRequest {
     /// Opaque to the server; at most [`MAX_SIGNAL_BYTES`] bytes.
-    pub signal: String,
+    pub signal: SignalText,
 }
 
-/// Without the signal, which carries network addresses: only how long it is.
-impl std::fmt::Debug for CallSignalRequest {
+/// What one app in a direct call tells the other, as it travels: a plain string. It carries
+/// network addresses, so it prints only how long it is.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct SignalText(pub String);
+
+impl std::fmt::Debug for SignalText {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "CallSignalRequest({} bytes)", self.signal.len())
+        write!(f, "<{} bytes>", self.0.len())
+    }
+}
+
+impl From<String> for SignalText {
+    fn from(text: String) -> SignalText {
+        SignalText(text)
+    }
+}
+
+impl From<&str> for SignalText {
+    fn from(text: &str) -> SignalText {
+        SignalText(text.to_owned())
     }
 }

@@ -1099,7 +1099,7 @@ async fn handle_frame(sh: &Arc<Shared>, frame: ServerFrame, attempt: &mut u32) -
             channel_id,
             from,
             signal,
-        } => match Signal::read(&signal) {
+        } => match Signal::read(&signal.0) {
             Some(signal) => sh.calls.direct_word(DirectWord::Signal {
                 room: channel_id,
                 from,

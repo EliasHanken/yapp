@@ -317,7 +317,7 @@ async fn empty(tx: &mut PgConnection, user: UserId) -> Result<Purged, AppError> 
          avatar_id = NULL, banner_id = NULL, presence = 'invisible', instance_admin = false, \
          status_text = NULL, status_clear_at = NULL, local_time = false, \
          utc_offset_minutes = NULL, colour = NULL, dm_from = 'workspaces', \
-         friend_requests_from = 'everyone', direct_connections = 'talk', deleted_at = now() \
+         friend_requests_from = 'everyone', direct_connections = NULL, deleted_at = now() \
          WHERE id = $1",
     )
     .bind(id)

@@ -49,6 +49,16 @@ fn config() -> Config {
     }
 }
 
+/// Everyone's calls may connect to friends and people they talk to, whatever the default is.
+async fn of_people_who_talk(pool: PgPool, config: Config) -> Ctx {
+    let c = Ctx::with_config(pool, config).await;
+    sqlx::query("UPDATE users SET direct_connections = 'talk'")
+        .execute(&c.pool)
+        .await
+        .unwrap();
+    c
+}
+
 impl Ctx {
     /// The conversation between `token`'s user and `with`.
     async fn conversation(&self, token: &str, with: &[UserId]) -> ChannelId {
@@ -219,7 +229,7 @@ async fn signalled(ws: &mut Ws, ch: ChannelId, from: UserId, signal: &str, why: 
         Some(ServerFrame::CallSignal {
             channel_id: ch,
             from,
-            signal: signal.to_owned(),
+            signal: signal.into(),
         }),
         "{why}"
     );
@@ -261,7 +271,7 @@ async fn refused(r: reqwest::Response, why: &str) {
 
 #[sqlx::test(migrations = "./migrations")]
 async fn direct_is_offered_only_between_two_people_who_talk(pool: PgPool) {
-    let c = Ctx::with_config(pool, config()).await;
+    let c = of_people_who_talk(pool, config()).await;
     let (alice, bob) = (c.login("alice").await, c.login("bob").await);
     let dm = c.conversation(&alice, &[c.s.bob]).await;
     let mut alice_ws = c.gateway_with(&alice, FEATURES).await;
@@ -303,7 +313,7 @@ async fn direct_is_offered_only_between_two_people_who_talk(pool: PgPool) {
 
 #[sqlx::test(migrations = "./migrations")]
 async fn a_group_or_a_voice_channel_never_goes_direct(pool: PgPool) {
-    let c = Ctx::with_config(pool, config()).await;
+    let c = of_people_who_talk(pool, config()).await;
     add_member(&c.pool, c.s.ws_a, c.s.carol, "member").await;
     let (alice, bob, carol) = (
         c.login("alice").await,
@@ -337,7 +347,7 @@ async fn a_group_or_a_voice_channel_never_goes_direct(pool: PgPool) {
 
 #[sqlx::test(migrations = "./migrations")]
 async fn nothing_is_offered_or_relayed_until_both_have_joined(pool: PgPool) {
-    let c = Ctx::with_config(pool, config()).await;
+    let c = of_people_who_talk(pool, config()).await;
     let (alice, bob, mut alice_ws, mut bob_ws, dm) = c.two_who_talk().await;
 
     // Alice calls; bob's app rings. Ringing says nothing about going direct, to
@@ -369,7 +379,7 @@ async fn nothing_is_offered_or_relayed_until_both_have_joined(pool: PgPool) {
 
 #[sqlx::test(migrations = "./migrations")]
 async fn a_block_a_request_or_never_means_relay_only(pool: PgPool) {
-    let c = Ctx::with_config(pool, config()).await;
+    let c = of_people_who_talk(pool, config()).await;
     let (alice, bob, mut alice_ws, mut bob_ws, dm) = c.two_who_talk().await;
 
     // Never, on either side.
@@ -383,14 +393,14 @@ async fn a_block_a_request_or_never_means_relay_only(pool: PgPool) {
         nothing_direct(&mut alice_ws, "someone chose never").await;
         nothing_direct(&mut bob_ws, "someone chose never").await;
 
-        // The rule is read at every signal: back to the default, signals pass; on
+        // The rule is read at every signal: back on talk, signals pass; on
         // never again, they stop.
         c.set_direct(who, "talk").await;
         assert_eq!(
             c.signal(&alice, dm, "offer").await.status(),
             StatusCode::NO_CONTENT
         );
-        signalled(&mut bob_ws, dm, c.s.alice, "offer", "back on the default").await;
+        signalled(&mut bob_ws, dm, c.s.alice, "offer", "back on talk").await;
         c.set_direct(who, "never").await;
         refused(c.signal(&alice, dm, "more").await, "never again").await;
         c.set_direct(who, "talk").await;
@@ -459,7 +469,7 @@ async fn a_block_a_request_or_never_means_relay_only(pool: PgPool) {
 
 #[sqlx::test(migrations = "./migrations")]
 async fn friends_only_means_friends_only(pool: PgPool) {
-    let c = Ctx::with_config(pool, config()).await;
+    let c = of_people_who_talk(pool, config()).await;
     let (alice, bob, mut alice_ws, mut bob_ws, dm) = c.two_who_talk().await;
 
     // They talk, but bob connects directly to friends only.
@@ -502,7 +512,7 @@ async fn friends_only_means_friends_only(pool: PgPool) {
 
 #[sqlx::test(migrations = "./migrations")]
 async fn friends_go_direct_without_having_written(pool: PgPool) {
-    let c = Ctx::with_config(pool, config()).await;
+    let c = of_people_who_talk(pool, config()).await;
     let (alice, bob) = (c.login("alice").await, c.login("bob").await);
     let dm = c.conversation(&alice, &[c.s.bob]).await;
     c.friends_already(c.s.alice, c.s.bob).await;
@@ -512,7 +522,7 @@ async fn friends_go_direct_without_having_written(pool: PgPool) {
 
     assert_eq!(c.join(&alice, dm).await, None);
     assert_eq!(c.join(&bob, dm).await, Some(DirectOffer::Offered));
-    offered(&mut alice_ws, dm, "friends, on the default").await;
+    offered(&mut alice_ws, dm, "friends").await;
 
     // Never still wins over friendship.
     c.set_direct(&alice, "never").await;
@@ -521,7 +531,7 @@ async fn friends_go_direct_without_having_written(pool: PgPool) {
 
 #[sqlx::test(migrations = "./migrations")]
 async fn signals_reach_only_the_other_seat(pool: PgPool) {
-    let c = Ctx::with_config(pool, config()).await;
+    let c = of_people_who_talk(pool, config()).await;
     let (alice, bob, mut alice_ws, mut bob_ws, dm) = c.two_who_talk().await;
     add_member(&c.pool, c.s.ws_a, c.s.carol, "member").await;
     let (alice_laptop, bob_laptop, carol) = (
@@ -581,7 +591,7 @@ async fn signals_reach_only_the_other_seat(pool: PgPool) {
 
 #[sqlx::test(migrations = "./migrations")]
 async fn a_seat_taken_from_another_device_is_offered_again(pool: PgPool) {
-    let c = Ctx::with_config(pool, config()).await;
+    let c = of_people_who_talk(pool, config()).await;
     let (alice, bob, mut alice_ws, mut bob_ws, dm) = c.two_who_talk().await;
     assert_eq!(c.join(&alice, dm).await, None);
     assert_eq!(c.join(&bob, dm).await, Some(DirectOffer::Offered));
@@ -609,7 +619,7 @@ async fn signals_are_capped_in_size_and_rate(pool: PgPool) {
         call_signals_per_user: (3, Duration::from_secs(60)),
         ..config()
     };
-    let c = Ctx::with_config(pool, config).await;
+    let c = of_people_who_talk(pool, config).await;
     let (alice, bob, mut alice_ws, mut bob_ws, dm) = c.two_who_talk().await;
     assert_eq!(c.join(&alice, dm).await, None);
     assert_eq!(c.join(&bob, dm).await, Some(DirectOffer::Offered));
@@ -691,7 +701,7 @@ async fn rejoining_in_a_loop_stops_offering(pool: PgPool) {
         call_signals_per_user: (3, Duration::from_secs(60)),
         ..config()
     };
-    let c = Ctx::with_config(pool, config).await;
+    let c = of_people_who_talk(pool, config).await;
     let (alice, bob, mut alice_ws, mut bob_ws, dm) = c.two_who_talk().await;
     assert_eq!(c.join(&alice, dm).await, None, "alone: nothing to count");
     for nth in 1..=3 {
@@ -725,7 +735,7 @@ async fn rejoining_in_a_loop_stops_offering(pool: PgPool) {
 
 #[sqlx::test(migrations = "./migrations")]
 async fn an_app_without_the_feature_gets_no_offer(pool: PgPool) {
-    let c = Ctx::with_config(pool, config()).await;
+    let c = of_people_who_talk(pool, config()).await;
     let (alice, bob) = (c.login("alice").await, c.login("bob").await);
     let dm = c.conversation(&alice, &[c.s.bob]).await;
     c.said(&alice, dm, "hi bob").await;
@@ -799,19 +809,23 @@ async fn an_app_without_the_feature_gets_no_offer(pool: PgPool) {
 }
 
 #[sqlx::test(migrations = "./migrations")]
-async fn direct_connections_default_to_people_you_talk_to_and_are_yours_to_change(pool: PgPool) {
+async fn whoever_hasnt_chosen_has_the_default_and_the_choice_is_theirs(pool: PgPool) {
     let c = Ctx::new(pool).await;
     let (alice, bob) = (c.login("alice").await, c.login("bob").await);
-    assert_eq!(c.direct_setting(&alice).await, DirectConnections::Talk);
+    assert_eq!(c.direct_setting(&alice).await, DirectConnections::DEFAULT);
     for choice in DirectConnections::ALL {
         c.set_direct(&alice, choice.as_str()).await;
         assert_eq!(c.direct_setting(&alice).await, choice);
         assert_eq!(
             c.direct_setting(&bob).await,
-            DirectConnections::Talk,
-            "bob's stays his"
+            DirectConnections::DEFAULT,
+            "bob's stays as it was"
         );
     }
+    let chose = "SELECT array_agg(username ORDER BY username) FROM users \
+                 WHERE direct_connections IS NOT NULL";
+    let chose: Vec<String> = sqlx::query_scalar(chose).fetch_one(&c.pool).await.unwrap();
+    assert_eq!(chose, ["alice"], "known from those who didn't");
     for bad in [
         json!({"connections": "everyone"}),
         json!({"connections": "unknown"}),
@@ -842,7 +856,7 @@ async fn direct_connections_default_to_people_you_talk_to_and_are_yours_to_chang
 
 #[sqlx::test(migrations = "./migrations")]
 async fn an_offer_is_withdrawn_from_both_once_the_rule_stops_holding(pool: PgPool) {
-    let c = Ctx::with_config(pool, config()).await;
+    let c = of_people_who_talk(pool, config()).await;
     let (alice, bob, mut alice_ws, mut bob_ws, dm) = c.two_who_talk().await;
     // Another device of bob's is never told anything of it.
     let phone = c.login("bob").await;
@@ -892,7 +906,7 @@ async fn an_offer_is_withdrawn_from_both_once_the_rule_stops_holding(pool: PgPoo
 /// They no longer both have a message there, so they don't talk any more.
 #[sqlx::test(migrations = "./migrations")]
 async fn deleting_your_last_message_there_withdraws_the_offer(pool: PgPool) {
-    let c = Ctx::with_config(pool, config()).await;
+    let c = of_people_who_talk(pool, config()).await;
     let (alice, bob, mut alice_ws, mut bob_ws, dm) = c.two_who_talk().await;
     c.said(&bob, dm, "more").await;
     c.join(&alice, dm).await;
@@ -925,7 +939,7 @@ async fn deleting_your_last_message_there_withdraws_the_offer(pool: PgPool) {
 
 #[sqlx::test(migrations = "./migrations")]
 async fn a_change_that_ends_nothing_says_nothing(pool: PgPool) {
-    let c = Ctx::with_config(pool, config()).await;
+    let c = of_people_who_talk(pool, config()).await;
     let (alice, bob, mut alice_ws, mut bob_ws, dm) = c.two_who_talk().await;
 
     // Never offered: hearing it "withdrawn" would tell alice that bob changed something.
@@ -975,7 +989,7 @@ async fn in_the_call(c: &Ctx, token: &str, ch: ChannelId) -> Vec<UserId> {
 
 #[sqlx::test(migrations = "./migrations")]
 async fn a_ban_or_a_removed_account_does_to_a_direct_call_what_it_does_to_any(pool: PgPool) {
-    let c = Ctx::with_config(pool, config()).await;
+    let c = of_people_who_talk(pool, config()).await;
     let (alice, bob, mut alice_ws, mut bob_ws, dm) = c.two_who_talk().await;
     c.join(&alice, dm).await;
     assert_eq!(c.join(&bob, dm).await, Some(DirectOffer::Offered));
@@ -1013,7 +1027,7 @@ async fn a_ban_or_a_removed_account_does_to_a_direct_call_what_it_does_to_any(po
 /// finds no offer to withdraw.
 #[sqlx::test(migrations = "./migrations")]
 async fn joining_again_without_an_offer_withdraws_the_one_there_was(pool: PgPool) {
-    let c = Ctx::with_config(pool, config()).await;
+    let c = of_people_who_talk(pool, config()).await;
     let (alice, bob, mut alice_ws, _bob_ws, dm) = c.two_who_talk().await;
     let phone = c.login("bob").await;
     let _phone_ws = c.gateway_with(&phone, OLD_FEATURES).await;
@@ -1058,7 +1072,7 @@ async fn a_join_given_up_midway_withdraws_the_offer_too(pool: PgPool) {
         call_join_pause: Some(pause.clone()),
         ..config()
     };
-    let c = Ctx::with_config(pool, config).await;
+    let c = of_people_who_talk(pool, config).await;
     let (alice, bob, mut alice_ws, _bob_ws, dm) = c.two_who_talk().await;
     for token in [&alice, &bob] {
         pause.release();
@@ -1090,7 +1104,7 @@ async fn a_join_given_up_midway_withdraws_the_offer_too(pool: PgPool) {
 /// What was said while a device had no connection is lost.
 #[sqlx::test(migrations = "./migrations")]
 async fn a_device_that_connects_again_is_told_how_its_offer_stands(pool: PgPool) {
-    let c = Ctx::with_config(pool, config()).await;
+    let c = of_people_who_talk(pool, config()).await;
     let (alice, bob, alice_ws, mut bob_ws, dm) = c.two_who_talk().await;
     let away = async |ws: Ws| {
         drop(ws);
@@ -1125,7 +1139,7 @@ async fn a_device_that_connects_again_is_told_how_its_offer_stands(pool: PgPool)
 /// to the call.
 #[sqlx::test(migrations = "./migrations")]
 async fn a_change_whose_request_was_given_up_still_withdraws(pool: PgPool) {
-    let c = Ctx::with_config(pool, config()).await;
+    let c = of_people_who_talk(pool, config()).await;
     let (alice, bob, mut alice_ws, mut bob_ws, dm) = c.two_who_talk().await;
     c.friends_already(c.s.alice, c.s.bob).await;
     c.set_direct(&alice, "friends").await;

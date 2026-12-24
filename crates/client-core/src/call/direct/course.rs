@@ -10,6 +10,8 @@
 //! - After a setback the next try, or the next time it's listened to, waits
 //!   ([`FIRST_WAIT`]), twice as long each time: neither a network that comes and goes nor
 //!   the other side offering anew may change what you hear every few seconds.
+//! - Their offers are taken with a wait between them ([`BETWEEN_OFFERS`]), the latest one
+//!   only: each costs a request and a new connection.
 //! - It ends at once when the offer is withdrawn, the other person leaves, someone else
 //!   comes in, or you call it off ([`Course::call_off`]).
 
@@ -28,6 +30,9 @@ const LISTEN_AFTER: Duration = Duration::from_secs(1);
 /// The wait after a setback, doubled for each one after it, up to the longest.
 const FIRST_WAIT: Duration = Duration::from_secs(5);
 const LONGEST_WAIT: Duration = Duration::from_secs(5 * 60);
+/// The least time from taking one of their offers to taking the next. An app offers anew no
+/// sooner after a setback; one whose person joined again may wait this long.
+const BETWEEN_OFFERS: Duration = FIRST_WAIT;
 /// Listened to for this long, a connection has shown it holds: the waits start over.
 const HOLDS: Duration = Duration::from_secs(60);
 /// A try nothing came of by then is given up. The engine gives up sooner on one that
@@ -90,11 +95,13 @@ pub(crate) struct Course {
     with: Option<Pair>,
     /// The call's room is connecting again.
     away: bool,
-    /// Their latest offer, while the call isn't up, its room is connecting again or the
-    /// server's word isn't here yet.
+    /// Their latest offer, while the call isn't up, its room is connecting again, the
+    /// server's word isn't here yet or the one before was taken just now.
     early: Option<(Pair, Signal)>,
     /// Which of their offers were taken, newest last.
     taken: VecDeque<SignalId>,
+    /// The next one is taken then at the earliest.
+    takes_from: Option<Instant>,
     tries: u64,
     now: Stage,
     /// Setbacks since it last held.
@@ -134,6 +141,7 @@ impl Course {
             away: false,
             early: None,
             taken: VecDeque::new(),
+            takes_from: None,
             tries: 0,
             now: Stage::Relay,
             setbacks: 0,
@@ -304,6 +312,16 @@ impl Course {
 
     /// When [`Course::due`] has something to do.
     pub(crate) fn wake_at(&self) -> Option<Instant> {
+        self.stage_due().into_iter().chain(self.offer_due()).min()
+    }
+
+    /// When the offer that waits for its turn is to be taken, if nothing else is in its way.
+    fn offer_due(&self) -> Option<Instant> {
+        let (pair, _) = self.early.as_ref()?;
+        self.takes_from.filter(|_| self.takes_of(*pair))
+    }
+
+    fn stage_due(&self) -> Option<Instant> {
         match self.now {
             Stage::Relay => None,
             Stage::Waiting(at) => Some(at),
@@ -315,7 +333,10 @@ impl Course {
     }
 
     pub(crate) fn due(&mut self, now: Instant) -> Vec<Do> {
-        if self.wake_at().is_none_or(|at| now < at) {
+        if self.offer_due().is_some_and(|at| at <= now) {
+            return self.take_offer(now);
+        }
+        if self.stage_due().is_none_or(|at| now < at) {
             return Vec::new();
         }
         match &mut self.now {
@@ -339,6 +360,11 @@ impl Course {
     /// The pair, if this call may go direct now.
     fn may(&self) -> Option<Pair> {
         self.with.filter(|with| self.offered == Some(with.room))
+    }
+
+    /// Whether an offer of `pair`'s can be answered now.
+    fn takes_of(&self, pair: Pair) -> bool {
+        !self.away && self.may() == Some(pair)
     }
 
     fn offers(&self, pair: Pair) -> bool {
@@ -365,12 +391,17 @@ impl Course {
 
     /// Answer the offer that came, if this call may go direct now: in place of whatever
     /// there is, since they made a new one. While the room is away it waits: nothing could
-    /// take the place of what there is.
+    /// take the place of what there is. So it does if one was taken just now.
     fn take_offer(&mut self, now: Instant) -> Vec<Do> {
-        let may = self.may().filter(|_| !self.away);
-        let Some((pair, signal)) = self.early.take_if(|(pair, _)| may == Some(*pair)) else {
+        let waits = self.takes_from.is_some_and(|at| now < at);
+        let ready = |(pair, _): &(Pair, Signal)| !waits && self.takes_of(*pair);
+        if !self.early.as_ref().is_some_and(ready) {
+            return Vec::new();
+        }
+        let Some((pair, signal)) = self.early.take() else {
             return Vec::new();
         };
+        self.takes_from = Some(now + BETWEEN_OFFERS);
         self.taken.push_back(signal.id);
         if self.taken.len() > REMEMBERED {
             self.taken.pop_front();

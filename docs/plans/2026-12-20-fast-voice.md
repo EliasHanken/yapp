@@ -654,7 +654,8 @@ the connection for a moment, and someone who keeps offering anew.
    an ended friendship, and a deleted message of theirs. (A conversation both have accepted
    never becomes a message request again.) *Revisit* if "already talk" gets a record of its own.
 5. **10 seconds without the room.** While the room reconnects the direct connection may be
-   the only way to be heard, but nobody can tell this device of a removal, a block or a mute.
+   the only way to be heard. A removal, someone leaving or a block comes from YAPP's server
+   and ends it all the same; a moderator's mute comes from the media server only, so not then.
    The server ends a lost device's call after 30 s; most reconnects take a few. After 10 s
    it ends, and it's silent until the room is back. The 10 s count from when the SDK notices
    the break, not from the break. *Revisit* with numbers from real networks.
@@ -696,7 +697,15 @@ name the feature themselves, so they run all the same.
 
 **Settings › Privacy › Who can connect to me directly**: friends and people I talk to, friends
 only, never. It says beside the choices that the other person can see your network address. It
-shows only where calls can go direct, so not at all while it's switched off.
+shows only where calls can go direct, so not at all while it's switched off. What counts for
+whoever hasn't chosen is one constant, `DirectConnections::DEFAULT`; the server stores a choice
+only once it's made, so it knows who hasn't. **For the founder before it's switched on:** which
+default, and whether a call says so the first time.
+
+**Hardened before it's switched on.** Their offers are taken 5 s apart at the soonest, the latest
+only. Blocking someone, ending a friendship or choosing again sends them nothing more directly
+from that moment, without the 100 ms a connection that ends is otherwise kept for. libwebrtc's own
+log stays at warnings whatever `RUST_LOG` says, and a signal prints only its length.
 
 **The Mac's question.** `NSLocalNetworkUsageDescription` is in `Info.plist`. macOS asks the first
 time the app reaches for a computer on the local network, and not because the text is there; a

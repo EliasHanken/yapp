@@ -80,6 +80,10 @@ impl Driver {
         if !self.sh.api.speaks(CALLS_DIRECT) {
             return;
         }
+        // First, and whoever is in the call now: what you take back ends at once.
+        if let DirectWord::CallOff(them) = &word {
+            self.cut_direct(*them);
+        }
         // Judged by who is in the call now.
         self.follow_direct();
         let (now, course) = (Instant::now(), &mut self.direct.course);
@@ -115,8 +119,21 @@ impl Driver {
             up: self.live.is_some(),
             away: sh.calls.lock().state == CallState::Reconnecting,
         };
+        // Whoever it was with left, or you've blocked them, perhaps on another device.
+        if let Some(with) = self.direct.course.with()
+            && situation.them != Some(with.them)
+        {
+            self.cut_direct(Some(with.them));
+        }
         let acts = self.direct.course.follow(situation, Instant::now());
         self.carry_out(acts);
+    }
+
+    /// The course hears of it after: there's nothing left to close by then.
+    fn cut_direct(&self, them: Option<UserId>) {
+        if let Some(way) = self.live.as_ref().and_then(|live| live.call.direct()) {
+            way.cut(them.map(|them| them.to_string()).as_deref());
+        }
     }
 
     pub(super) fn direct_news(&mut self, of: DirectTry, news: DirectNews) {
@@ -250,7 +267,9 @@ async fn send(sh: &Shared, pair: Pair, leave: Leave, signal: Signal) -> Result<(
     let signal = signal.written().ok_or(Unmade::Failed)?;
     still_allowed(sh, pair.them, leave)?;
     let path = format!("/v1/calls/{}/signal", pair.room);
-    let body = CallSignalRequest { signal };
+    let body = CallSignalRequest {
+        signal: signal.into(),
+    };
     match sh.api.send_json(reqwest::Method::POST, &path, &body).await {
         Ok(_) => Ok(()),
         // Not found, whatever the reason, may be for a moment only, such as their device

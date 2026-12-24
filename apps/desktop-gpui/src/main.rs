@@ -114,6 +114,7 @@ mod list_scroll;
 mod lit_faces;
 mod live_call;
 mod local_time;
+mod logs;
 mod member_roles;
 mod mention_pills;
 mod mentions;
@@ -243,14 +244,7 @@ use crate::app_links::Arrival;
 use crate::root::Root;
 
 fn main() {
-    // Warnings and errors to stderr; `RUST_LOG=yapp_gpui=info` adds startup and window
-    // visibility changes. Nothing logged carries a token.
-    tracing_subscriber::fmt()
-        .with_writer(std::io::stderr)
-        .with_env_filter(
-            tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "warn".into()),
-        )
-        .init();
+    logs::start();
     // First, so a crash anywhere after is reported (beta slice 8).
     let _crash_handler = crash::start();
     yapp_marks::init();

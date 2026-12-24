@@ -248,6 +248,7 @@ fn an_offer_is_taken_once_and_an_answer_once() {
     let (mut b, _) = offered(high, low, now);
     assert_eq!(b.signal(room(1), low, offer(1), now).len(), 1);
     assert_eq!(b.signal(room(1), low, offer(1), now), [], "replayed");
+    let now = now + BETWEEN_OFFERS;
     let acts = b.signal(room(1), low, offer(2), now);
     assert!(matches!(acts[..], [Do::Close, Do::Answer(..)]), "{acts:?}");
     // Nor in a later call with them.
@@ -344,13 +345,62 @@ fn who_offers_again_and_again_is_listened_to_after_longer_each_time() {
     };
     for wait in [LISTEN_AFTER, FIRST_WAIT, FIRST_WAIT * 2, FIRST_WAIT * 4] {
         assert_eq!(works_in(&mut b, at), wait);
-        at += Duration::from_secs(2);
+        at += BETWEEN_OFFERS;
     }
     // One that holds makes good for those before it.
     at += FIRST_WAIT * 4;
     assert!(matches!(b.due(at)[..], [Do::Listen(_)]));
     at += HOLDS;
     assert_eq!(works_in(&mut b, at), FIRST_WAIT);
+}
+
+/// Each costs a request and a new connection, and the server passes on 30 in a minute.
+#[test]
+fn their_offers_are_taken_with_a_wait_between_them_and_only_the_latest() {
+    let start = Instant::now();
+    let (low, high) = two();
+    let (mut b, _) = offered(high, low, start);
+    let mut taken = Vec::new();
+    let mut look = |acts: Vec<Do>, at: Instant| {
+        for act in acts {
+            if let Do::Answer(_, id, ..) = act {
+                taken.push((id, at - start));
+            }
+        }
+    };
+    let second = Duration::from_secs(1);
+    for n in 0..12 {
+        let at = start + second * n;
+        look(b.due(at), at);
+        look(b.signal(room(1), low, offer(n.into()), at), at);
+    }
+    assert_eq!(
+        taken,
+        [
+            (SignalId::of(0), Duration::ZERO),
+            (SignalId::of(4), BETWEEN_OFFERS),
+            (SignalId::of(9), BETWEEN_OFFERS * 2),
+        ]
+    );
+}
+
+#[test]
+fn an_offer_that_waits_its_turn_is_taken_by_itself_or_goes_with_the_call() {
+    let now = Instant::now();
+    let (low, high) = two();
+    let (mut b, _) = offered(high, low, now);
+    b.signal(room(1), low, offer(1), now);
+    assert_eq!(b.signal(room(1), low, offer(2), now + MOMENT), []);
+    let turn = now + BETWEEN_OFFERS;
+    assert_eq!(b.wake_at(), Some(turn));
+    assert_eq!(b.due(turn - MOMENT), []);
+    let acts = b.due(turn);
+    assert!(matches!(acts[..], [Do::Close, Do::Answer(..)]), "{acts:?}");
+
+    assert_eq!(b.signal(room(1), low, offer(3), turn + MOMENT), []);
+    assert_eq!(b.withdrawn(room(1)), [Do::Close]);
+    assert_eq!(b.wake_at(), None);
+    assert_eq!(b.due(turn + BETWEEN_OFFERS), []);
 }
 
 #[test]
@@ -393,6 +443,7 @@ fn an_offer_waits_until_the_room_is_back_and_the_latest_counts() {
     let (mut b, _) = offered(high, low, now);
     b.signal(room(1), low, offer(1), now);
     b.news(DirectTry(1), DirectNews::Works, now);
+    let now = now + BETWEEN_OFFERS;
     let away = Situation {
         away: true,
         ..call(low)

@@ -21,6 +21,7 @@ pub enum Asked {
     Accept(DirectTry, String),
     Listen(DirectTry, bool),
     Close,
+    Cut(Option<String>),
 }
 
 /// While true, a try waits for the other person.
@@ -99,6 +100,10 @@ impl yapp_client_core::call::DirectWay for FakeDirect {
 
     fn close(&self) {
         self.asked(Asked::Close);
+    }
+
+    fn cut(&self, who: Option<&str>) {
+        self.asked(Asked::Cut(who.map(str::to_owned)));
     }
 }
 
@@ -182,6 +187,11 @@ impl Two {
 
     async fn speaking(pool: PgPool, features: &[&'static str]) -> Two {
         let (env, _) = env_with_media(pool).await;
+        // Whatever the default is.
+        sqlx::query("UPDATE users SET direct_connections = 'talk'")
+            .execute(&env.pool)
+            .await
+            .unwrap();
         let alice = Side::of(&env, "alice", env.s.alice, features).await;
         let bob = Side::of(&env, "bob", env.s.bob, features).await;
         let room = alice.app.open_direct(&[bob.id]).await.unwrap();
@@ -428,6 +438,8 @@ async fn a_block_while_connecting_ends_it_before_the_server_answers(pool: PgPool
         async move { app.block(them).await }
     });
     two.low.closes(0).await;
+    let cut = Asked::Cut(Some(two.high.id.to_string()));
+    assert!(two.low.asked(0).contains(&cut), "without a wait");
     assert!(!blocking.is_finished(), "the server hasn't answered");
     two.low.slow(false);
     tokio::time::sleep(ms(300)).await;
