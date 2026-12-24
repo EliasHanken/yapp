@@ -4,7 +4,7 @@ use std::collections::HashSet;
 use std::ops::RangeInclusive;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use bytes::Bytes;
 use time::OffsetDateTime;
@@ -25,6 +25,7 @@ use yapp_protocol::http::{
 };
 use yapp_protocol::roles::WentRoleDto;
 
+use crate::alone::AloneTimes;
 use crate::api::{self, Api, ApiError, Page, Token, Upload};
 use crate::cache::{
     Cache, DirectView, MessageView, SearchHit, Timeline, TimelineView, WorkspaceView,
@@ -64,6 +65,8 @@ pub struct ClientConfig {
     /// Connects the audio of the voice seat this device holds ([`crate::call`]). Without
     /// one, voice works as before, with no sound.
     pub call_engine: Option<Arc<dyn CallEngine>>,
+    /// How long you stay in a call alone before you leave it by yourself.
+    pub alone: AloneTimes,
 }
 
 impl ClientConfig {
@@ -77,6 +80,7 @@ impl ClientConfig {
             client_name: "YAPP".into(),
             extra_root_certs: Vec::new(),
             call_engine: None,
+            alone: AloneTimes::default(),
         }
     }
 }
@@ -825,6 +829,7 @@ impl ClientHandle {
 
     fn start(config: &ClientConfig, http: api::Http, saved: &SavedSession) -> Result<ClientHandle> {
         let folder = instance_dir(&config.data_dir, &config.server_origin);
+        let beside_another = open_here::is_open(&folder, saved.user.id);
         let open_here = open_here::beside_others(&folder, saved.user.id);
         let cache_file = cache_path(&config.data_dir, &config.server_origin, saved.user.id);
         let cache_was_here = cache_file.exists() && !kept_here::is_marked(&folder, saved.user.id);
@@ -847,9 +852,13 @@ impl ClientHandle {
             false,
         );
         shared.hold_open(open_here);
+        if beside_another {
+            shared.voice.beside_another();
+        }
         (shared.cache_was_here).store(cache_was_here, std::sync::atomic::Ordering::Release);
         // Listening before anything can happen, so nothing is missed.
         let inbox_events = shared.events.subscribe();
+        let voice_events = shared.events.subscribe();
         let mut tasks = vec![
             tokio::spawn(engine::gateway_loop(shared.clone())),
             tokio::spawn(engine::outbox_loop(shared.clone())),
@@ -859,6 +868,11 @@ impl ClientHandle {
             tokio::spawn(crate::inbox::run(shared.clone())),
             tokio::spawn(crate::channel_events::run(shared.clone())),
             tokio::spawn(crate::profile_extras::local_time_loop(shared.clone())),
+            tokio::spawn(crate::alone::run(
+                shared.clone(),
+                config.alone,
+                voice_events,
+            )),
         ];
         shared.recovery_codes_unsaved.store(
             saved.recovery_codes_unsaved,
@@ -866,6 +880,10 @@ impl ClientHandle {
         );
         if let Some(call_engine) = config.call_engine.clone() {
             let commands = shared.calls.set_engine(call_engine.clone());
+            tasks.push(tokio::spawn(crate::call::ready::when_calm(
+                shared.clone(),
+                call_engine.clone(),
+            )));
             tasks.push(tokio::spawn(crate::call::run(
                 shared.clone(),
                 call_engine,
@@ -941,6 +959,7 @@ impl ClientHandle {
             rings: Default::default(),
             declines: Default::default(),
             calls: Default::default(),
+            alone: Default::default(),
             custom_emoji: Default::default(),
             soundboard: Default::default(),
             upload_limit: Default::default(),
@@ -1926,12 +1945,19 @@ impl ClientHandle {
 
     /// Everyone you can message: the people you share a workspace with.
     pub async fn people(&self) -> Result<Vec<UserDto>> {
-        Ok(self.shared.api.people().await?)
+        let asked = Instant::now();
+        let people = self.shared.api.people().await?;
+        self.shared.learn_people(&people, asked).await;
+        Ok(people)
     }
 
     /// The members of a workspace you belong to, owner first.
     pub async fn members(&self, workspace: WorkspaceId) -> Result<Vec<MemberDto>> {
-        Ok(self.shared.api.members(workspace).await?)
+        let asked = Instant::now();
+        let members = self.shared.api.members(workspace).await?;
+        let people = members.iter().map(|m| &m.user);
+        self.shared.learn_people(people, asked).await;
+        Ok(members)
     }
 
     /// Those of `people` who are members of `workspace`, asking for no more than them.
@@ -1942,7 +1968,10 @@ impl ClientHandle {
     ) -> Result<Vec<MemberDto>> {
         let mut found = Vec::new();
         for some in people.chunks(yapp_protocol::http::MAX_MEMBERS_NAMED) {
+            let asked = Instant::now();
             let members = self.shared.api.members_among(workspace, some).await?;
+            let people = members.iter().map(|m| &m.user);
+            self.shared.learn_people(people, asked).await;
             found.extend(members.into_iter().filter(|m| some.contains(&m.user.id)));
         }
         Ok(found)
@@ -1971,7 +2000,10 @@ impl ClientHandle {
 
     /// Who can read a channel or conversation.
     pub async fn channel_members(&self, channel: ChannelId) -> Result<Vec<UserDto>> {
-        Ok(self.shared.api.channel_members(channel).await?)
+        let asked = Instant::now();
+        let people = self.shared.api.channel_members(channel).await?;
+        self.shared.learn_people(&people, asked).await;
+        Ok(people)
     }
 
     /// Add someone from the workspace to a private channel you are in.
@@ -2352,6 +2384,7 @@ impl ClientHandle {
     /// Your call ends when this is called, not once the server has answered: with it go
     /// your microphone, camera and share, and a preview of your camera.
     pub fn logout(self) -> impl Future<Output = Result<LeftHere>> + Send {
+        crate::call::ready::leaving(&self.shared);
         self.shared.calls_end.cancel();
         self.sign_out()
     }
@@ -2418,7 +2451,10 @@ impl ClientHandle {
         }
     }
 
+    /// Ends every task and waits for it, so each of them has to end once `cancel` is
+    /// cancelled, whatever it's in the middle of (tests/closing.rs).
     async fn stop(&self) {
+        crate::call::ready::leaving(&self.shared);
         self.shared.cancel.cancel();
         let tasks: Vec<_> =
             std::mem::take(&mut *self.tasks.lock().unwrap_or_else(|p| p.into_inner()));

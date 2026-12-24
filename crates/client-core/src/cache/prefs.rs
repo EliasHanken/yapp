@@ -36,6 +36,15 @@ impl Cache {
             .writer
             .queue(move |conn| write_pref(conn, &key, &value))
     }
+
+    /// Forget the preference `key`, as [`Cache::queue_pref`] sets one.
+    pub(crate) fn queue_no_pref(&self, key: &str) -> Result<()> {
+        let key = key.to_owned();
+        self.inner.writer.queue(move |conn| {
+            conn.execute("DELETE FROM prefs WHERE key = ?1", [key])?;
+            Ok(())
+        })
+    }
 }
 
 fn write_pref(conn: &mut rusqlite::Connection, key: &str, value: &str) -> Result<()> {

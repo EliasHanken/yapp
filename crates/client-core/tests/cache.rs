@@ -209,6 +209,25 @@ async fn a_pending_row_shows_you_as_you_are_now() {
     );
 }
 
+/// A list asked for before someone changed has them as they were: it takes nothing back.
+#[tokio::test]
+async fn an_older_list_doesnt_undo_a_change() {
+    let f = fixture().await;
+    let named = |name: &str| UserDto {
+        display_name: name.into(),
+        ..f.me.clone()
+    };
+    let name = || f.cache.user(f.me.id).unwrap().unwrap().display_name;
+    let before = std::time::Instant::now();
+    f.cache.store_user(named("New")).await.unwrap();
+    let learned = f.cache.learn_users(vec![named("Old")], before).await;
+    assert_eq!((learned.unwrap(), name()), (Vec::new(), "New".into()));
+
+    let after = std::time::Instant::now();
+    let learned = f.cache.learn_users(vec![named("Newer")], after).await;
+    assert_eq!((learned.unwrap(), name()), (vec![f.me.id], "Newer".into()));
+}
+
 /// Until the cache knows you, the copy you signed in with stands in.
 #[tokio::test]
 async fn a_first_send_stores_you() {

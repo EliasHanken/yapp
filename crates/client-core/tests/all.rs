@@ -6,6 +6,7 @@
 
 mod account;
 mod ai_tokens;
+mod alone;
 mod apps;
 mod attachments;
 mod backlog;
@@ -15,6 +16,7 @@ mod camera;
 mod channel_access;
 mod channel_bans;
 mod channel_events;
+mod closing;
 mod crash_reports;
 mod custom_emoji;
 mod developer;

@@ -15,8 +15,11 @@
 //! rules: every packet taken here is one it takes. What the frames hold is the decoder's
 //! to read.
 //!
+//! [`packets`] gives those of any other codec in Ogg, by the same rules.
+//!
 //! [RFC 7845]: https://www.rfc-editor.org/rfc/rfc7845
 
+mod any;
 mod crc;
 mod packet;
 mod page;
@@ -25,6 +28,7 @@ mod write;
 
 use std::time::Duration;
 
+pub use any::packets;
 pub use read::{Recording, check};
 pub use write::Writer;
 

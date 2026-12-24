@@ -253,24 +253,31 @@ fn check_comments(packet: &[u8]) -> Result<(), Error> {
 
 /// Puts packets together from pages' segments.
 #[derive(Default)]
-struct Packets {
+pub(crate) struct Packets {
     /// What earlier pages held of a packet that goes on.
     begun: Vec<u8>,
     /// Whether a packet goes on in the next page.
-    open: bool,
+    pub open: bool,
     /// The most bytes one that goes on over pages may have.
-    most: usize,
+    pub most: usize,
 }
 
 impl Packets {
+    pub fn of_up_to(most: usize) -> Packets {
+        Packets {
+            most,
+            ..Packets::default()
+        }
+    }
+
     /// Gives `each` every packet that ends in `page`; says whether any did.
-    fn of(
+    pub fn of<E: From<Error>>(
         &mut self,
         page: &Page,
-        mut each: impl FnMut(&[u8]) -> Result<(), Error>,
-    ) -> Result<bool, Error> {
+        mut each: impl FnMut(&[u8]) -> Result<(), E>,
+    ) -> Result<bool, E> {
         if page.continued != self.open {
-            return Err(Error::Page);
+            return Err(Error::Page.into());
         }
         let (mut body, mut size, mut ended) = (page.body, 0, false);
         for segment in page.segments {

@@ -11,6 +11,7 @@ use yapp_crash::panic_hook::{Reporter, install};
 use yapp_crash::report::App;
 use yapp_crash::scrub::Machine;
 use yapp_crash::store::Store;
+use yapp_media_livekit::soundboard::READING;
 
 use crate::bridge;
 
@@ -30,7 +31,7 @@ pub fn start() -> Option<Handler> {
     let (app, machine) = (App::this(env!("CARGO_PKG_VERSION")), Machine::this());
     native::take_dump(&store, &app, &machine, SystemTime::now());
     let handler = native::install(&store);
-    install(Reporter::new(store, app, machine));
+    install(Reporter::new(store, app, machine).leaving_out(&[READING]));
     handler
 }
 

@@ -10,6 +10,7 @@
 #[cfg(test)]
 mod a11y_tree;
 mod activity;
+mod alone;
 mod app_card;
 mod app_commands;
 mod app_components;
@@ -26,6 +27,7 @@ mod bridge;
 mod call_bar;
 mod call_button;
 mod call_controls;
+mod call_delay;
 mod call_details;
 mod call_menu;
 mod call_refusals;
@@ -55,12 +57,15 @@ mod composer_rest;
 mod composer_tools;
 mod confirm;
 mod confirming;
+mod connecting;
 mod connection;
 mod crash;
 mod crash_offer;
 mod crash_sheet;
 mod custom_emoji;
 mod details;
+#[cfg(debug_assertions)]
+mod dev_alone;
 #[cfg(debug_assertions)]
 mod dev_camera;
 #[cfg(debug_assertions)]
@@ -238,6 +243,8 @@ mod workspace_menu;
 
 use gpui::{App, AppContext as _, WindowBounds, WindowOptions, px, size};
 
+use tracing_subscriber::layer::SubscriberExt as _;
+use tracing_subscriber::util::SubscriberInitExt as _;
 use yapp_media_livekit::capture::still::platform_stills;
 use yapp_single_instance::Start;
 
@@ -246,12 +253,16 @@ use crate::root::Root;
 
 fn main() {
     // Warnings and errors to stderr; `RUST_LOG=yapp_gpui=info` adds startup and window
-    // visibility changes. Nothing logged carries a token.
+    // visibility changes. Nothing logged carries a token (`may_log`).
     tracing_subscriber::fmt()
         .with_writer(std::io::stderr)
         .with_env_filter(
             tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "warn".into()),
         )
+        .finish()
+        .with(tracing_subscriber::filter::filter_fn(
+            yapp_client_core::may_log,
+        ))
         .init();
     // First, so a crash anywhere after is reported (beta slice 8).
     let _crash_handler = crash::start();

@@ -114,6 +114,8 @@ pub(crate) struct Shared {
     pub(crate) declines: crate::declines::Declines,
     /// The audio call for the seat this device holds, and who is speaking in it.
     pub(crate) calls: crate::call::Calls,
+    /// Your time alone in it, after which you leave.
+    pub(crate) alone: crate::alone::Alone,
     /// Workspaces' custom emoji, as fetched.
     pub(crate) custom_emoji: crate::custom_emoji::CustomEmojis,
     /// Sounds in your call.
@@ -1054,7 +1056,7 @@ async fn handle_frame(sh: &Arc<Shared>, frame: ServerFrame, attempt: &mut u32) -
             crate::declines::recheck(sh);
         }
         ServerFrame::VoiceSeat { channel_id } => {
-            sh.voice.set_here(channel_id);
+            crate::voice::seat_said(sh, channel_id);
             let _ = sh.events.send(ClientEvent::VoiceChanged);
             // Muted, if the seat went where nobody said it would.
             crate::voice::tell_kept(sh);
