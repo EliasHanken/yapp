@@ -10,7 +10,8 @@
 
 mod card;
 mod form;
-mod next_look;
+pub(crate) mod joining;
+pub(crate) mod next_look;
 mod page;
 #[cfg(test)]
 mod shell_tests;
@@ -30,20 +31,19 @@ use gpui::{
     prelude::FluentBuilder as _, px,
 };
 use time::OffsetDateTime;
-use yapp_client_core::cache::MessageView;
+use yapp_client_core::cache::{ChannelSummary, MessageView, WorkspaceView};
 use yapp_client_core::{ClientError, ConnectionState};
-use yapp_domain::{
-    ChannelId, ChannelKind, ChannelMedium, ChannelUse, MessageId, Power, RemindBefore,
-};
+use yapp_domain::{ChannelKind, ChannelMedium, MessageId, Power, RemindBefore};
 use yapp_protocol::channel_events::EventDto;
 
 use self::card::{Act, Around, CARD_WIDTH, OnAct};
 pub(crate) use self::form::EventForm;
-use self::form::{EventFormEvent, Subject};
+use self::form::{EventFormEvent, Place, Subject};
+use self::joining::way_in;
 use self::next_look::NextLook;
 pub(crate) use self::page::{
-    BackToEvents, FirstEvent, LIST_CONTEXT, LastEvent, NextEvent, OpenEvent, PAGE_CONTEXT,
-    PreviousEvent, ToggleGoing, ToggleInterested,
+    BackToEvents, FirstEvent, JoinVoice, LIST_CONTEXT, LastEvent, NextEvent, OpenEvent,
+    PAGE_CONTEXT, PreviousEvent, ToggleGoing, ToggleInterested,
 };
 use self::page::{EventsAsk, EventsPage, Listed};
 use crate::composer::ComposeTarget;
@@ -57,6 +57,7 @@ use crate::ui::icon_button::IconButton;
 use crate::ui::look::Look;
 use crate::ui::menu::{self, MenuEvent, MenuState};
 use crate::ui::row::Row;
+use crate::voice::prose_name;
 
 /// Where events stand in the shell.
 pub(crate) struct Events {
@@ -98,7 +99,7 @@ fn not_done(act: Act) -> &'static str {
         Act::Going(..) | Act::Interested(_) => "Your answer wasn’t taken",
         Act::Remind(_) => "Your reminder wasn’t changed",
         Act::Cancel => "Not cancelled",
-        Act::Change | Act::Delete | Act::ShowInChannel => "Not done",
+        Act::Change | Act::Delete | Act::ShowInChannel | Act::Join(_) => "Not done",
     }
 }
 
@@ -151,7 +152,7 @@ impl Shell {
             all.filter_map(|event| self.listed(event)).collect()
         });
         let busy = self.events.asking.clone();
-        let may_make = self.may_make_event_in(ComposeTarget::Channel);
+        let may_make = self.channels_for_events().next().is_some();
         page.update(cx, |p, cx| p.show(listed, busy, may_make, cx));
         self.tell_whats_allowed(cx);
     }
@@ -169,21 +170,9 @@ impl Shell {
             Some((w, channel))
         })?;
         Some(Listed {
-            place: format!("#{}, {}", channel.name, workspace.name),
-            voice: self.voice_channel_of(&event),
+            place: format!("{}, {}", prose_name(channel), workspace.name),
+            voice: self.event_room_of(&event),
             event,
-        })
-    }
-
-    /// The voice channel `event` is in, by name, if you can see it; and that you can't join
-    /// it, if so.
-    fn voice_channel_of(&self, event: &EventDto) -> Option<String> {
-        let id = event.mine.as_ref()?.voice_channel?;
-        let mut channels = self.workspaces.iter().flat_map(|w| &w.channels);
-        let name = &channels.find(|c| c.id == id)?.name;
-        Some(match self.client.may_use(id, ChannelUse::Join) {
-            true => name.clone(),
-            false => format!("{name}, which only some roles may join"),
         })
     }
 
@@ -202,7 +191,7 @@ impl Shell {
             let page = cx.new(|cx| EventsPage::new(rt, client, theme, cx));
             let sub = cx.subscribe_in(&page, window, |this, _, ask, window, cx| match ask {
                 EventsAsk::Act(event, act) => this.event_asks(event.clone(), *act, window, cx),
-                EventsAsk::New => this.new_event(ComposeTarget::Channel, window, cx),
+                EventsAsk::New => this.new_event_anywhere(window, cx),
                 EventsAsk::Opened(event) => {
                     if let Some(ws) = this.workspace_of(event.channel_id) {
                         this.load_roles_of(ws, &[event.made_by.id], cx);
@@ -265,23 +254,52 @@ impl Shell {
     /// Whether you may make an event where `target` writes: a channel of a workspace,
     /// where events may be and you may write now; not a thread, a conversation or a forum.
     pub(crate) fn may_make_event_in(&self, target: ComposeTarget) -> bool {
-        if target != ComposeTarget::Channel || self.fixture {
-            return false;
-        }
-        self.channel_for_events()
-            .filter(|channel| self.client.may_post(*channel))
-            .and_then(|channel| self.workspace_of(channel))
-            .is_some_and(|ws| self.client.may_make_events(ws))
+        target == ComposeTarget::Channel
+            && (self.open_channel())
+                .is_some_and(|(ws, channel)| self.may_make_event_at(ws, channel))
     }
 
-    fn channel_for_events(&self) -> Option<ChannelId> {
-        let open = self.channel?;
-        let mut channels = self.workspaces.iter().flat_map(|w| &w.channels);
-        let channel = channels.find(|c| c.id == open)?;
-        let fits = matches!(channel.medium, ChannelMedium::Text | ChannelMedium::Voice)
+    /// The open channel with its workspace, if it's in one.
+    fn open_channel(&self) -> Option<(&WorkspaceView, &ChannelSummary)> {
+        self.workspace_channels()
+            .find(|(_, c)| Some(c.id) == self.channel)
+    }
+
+    fn workspace_channels(&self) -> impl Iterator<Item = (&WorkspaceView, &ChannelSummary)> {
+        let workspaces = self.workspaces.iter();
+        workspaces.flat_map(|w| w.channels.iter().map(move |c| (w, c)))
+    }
+
+    /// Everywhere you may make an event, in the sidebar's order.
+    fn channels_for_events(&self) -> impl Iterator<Item = (&WorkspaceView, &ChannelSummary)> {
+        self.workspace_channels()
+            .filter(|(ws, channel)| self.may_make_event_at(ws, channel))
+    }
+
+    fn may_make_event_at(&self, workspace: &WorkspaceView, channel: &ChannelSummary) -> bool {
+        !self.fixture
+            && matches!(channel.medium, ChannelMedium::Text | ChannelMedium::Voice)
             && matches!(channel.kind, ChannelKind::Public | ChannelKind::Private)
-            && self.client.room(open).is_none();
-        fits.then_some(open)
+            && self.client.room(channel.id).is_none()
+            && self.client.may_post(channel.id)
+            && self.client.may_make_events(workspace.id)
+    }
+
+    /// `channel` as the dialog shows it.
+    fn place_of_event(&self, workspace: &WorkspaceView, channel: &ChannelSummary) -> Place {
+        let name = prose_name(channel);
+        let voice = (workspace.channels.iter())
+            .filter(|c| c.medium == ChannelMedium::Voice && self.client.room(c.id).is_none());
+        Place {
+            channel: channel.id,
+            sign: (channel.medium == ChannelMedium::Voice).then_some(Icon::Voice),
+            full_name: match self.workspaces.len() {
+                1 => name.clone(),
+                _ => format!("{name}, {}", workspace.name),
+            },
+            name,
+            voice_channels: voice.map(|c| (c.id, c.name.clone())).collect(),
+        }
     }
 
     /// Whether you may change or cancel `event`: you may write in its channel now, and it's
@@ -321,46 +339,55 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(channel) = self
-            .channel_for_events()
-            .filter(|_| self.may_make_event_in(target))
-        else {
+        if !self.may_make_event_in(target) {
+            return;
+        }
+        let Some((workspace, channel)) = self.open_channel() else {
             return;
         };
-        let subject = Subject::New {
-            channel,
-            name: name.trim().to_owned(),
-        };
-        self.open_event_form(channel, subject, window, cx);
+        let place = self.place_of_event(workspace, channel);
+        let name = name.trim().to_owned();
+        self.open_event_form(Subject::New { name }, vec![place], 0, window, cx);
+    }
+
+    /// The dialog for a new event in a channel picked there, as from the Events page. The
+    /// one last open comes first, or else one of its workspace.
+    fn new_event_anywhere(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let here = self.workspaces.get(self.ws_ix).map(|w| w.id);
+        let all: Vec<_> = self.channels_for_events().collect();
+        let last_open = all.iter().position(|(_, c)| Some(c.id) == self.channel);
+        let at = last_open.or_else(|| all.iter().position(|(w, _)| Some(w.id) == here));
+        let places: Vec<_> = (all.into_iter())
+            .map(|(workspace, channel)| self.place_of_event(workspace, channel))
+            .collect();
+        if places.is_empty() {
+            return;
+        }
+        let name = String::new();
+        self.open_event_form(Subject::New { name }, places, at.unwrap_or(0), window, cx);
     }
 
     fn open_event_form(
         &mut self,
-        channel: ChannelId,
         subject: Subject,
+        places: Vec<Place>,
+        at: usize,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(workspace) =
-            (self.workspaces.iter()).find(|w| w.channels.iter().any(|c| c.id == channel))
-        else {
-            return;
-        };
-        let place = (workspace.channels.iter())
-            .find(|c| c.id == channel)
-            .map(|c| format!("#{}", c.name))
-            .unwrap_or_default();
-        let voice = (workspace.channels.iter())
-            .filter(|c| c.medium == ChannelMedium::Voice && self.client.room(c.id).is_none())
-            .map(|c| (c.id, c.name.clone()))
-            .collect();
         let (rt, client, theme) = (self.rt.clone(), self.client.clone(), self.theme);
         let dialog = cx.new(|cx| {
             let kept = (rt, client, theme);
-            EventForm::new(kept, subject, place, voice, window, cx)
+            EventForm::new(kept, subject, places, at, window, cx)
         });
         let sub = cx.subscribe_in(&dialog, window, |this, _, event, window, cx| match event {
-            EventFormEvent::Dismiss | EventFormEvent::Saved => this.close_modal(window, cx),
+            EventFormEvent::Dismiss | EventFormEvent::Changed => this.close_modal(window, cx),
+            EventFormEvent::Made(message) => {
+                this.close_modal(window, cx);
+                if let Some(page) = this.events_page().cloned() {
+                    page.update(cx, |p, cx| p.select(*message, cx));
+                }
+            }
         });
         self.open_modal(ModalKind::EventForm, dialog, sub, window, cx);
     }
@@ -377,8 +404,13 @@ impl Shell {
         match act {
             Act::Going(..) | Act::Interested(_) | Act::Remind(_) => self.ask_server(event, act, cx),
             Act::Change => {
+                let of = |(_, c): &(_, &ChannelSummary)| c.id == channel;
+                let Some((workspace, channel)) = self.workspace_channels().find(of) else {
+                    return;
+                };
+                let place = self.place_of_event(workspace, channel);
                 let subject = Subject::Change(Box::new(EventDto::clone(&event)));
-                self.open_event_form(channel, subject, window, cx);
+                self.open_event_form(subject, vec![place], 0, window, cx);
             }
             Act::Cancel => {
                 let ask = asks::cancel_event(&event.name);
@@ -391,6 +423,12 @@ impl Shell {
             Act::Delete => {
                 if let Ok(Some(row)) = self.client.message(message) {
                     self.delete_row(&row, window, cx);
+                }
+            }
+            Act::Join(room) => {
+                let (event, now) = (self.client.event_shown(&event), OffsetDateTime::now_utc());
+                if way_in(&event, now, &self.client).is_some_and(|way| way.room == room) {
+                    self.join_voice(room, cx);
                 }
             }
             Act::ShowInChannel => {
@@ -431,7 +469,7 @@ impl Shell {
                         .await
                 }
                 Act::Cancel => client.cancel_event(&event).await,
-                Act::Change | Act::Delete | Act::ShowInChannel => Ok(()),
+                Act::Change | Act::Delete | Act::ShowInChannel | Act::Join(_) => Ok(()),
             }
         });
         cx.spawn(async move |this, cx| {
@@ -493,7 +531,7 @@ impl Shell {
             t,
             tz: &self.tz,
             now,
-            voice: self.voice_channel_of(&event),
+            voice: (self.event_room_of(&event)).map(|v| v.at(&event, now, &self.client)),
             busy: self.events.asking.contains(&event.message_id),
             named: true,
         };

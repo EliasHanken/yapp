@@ -58,7 +58,7 @@ still open channels one by one to be sure.
 | **Threads** | Follows and read marks on the server (`thread_follows.rs`) | Row **goes**: new replies show here; "All threads you follow" opens today's list |
 | **Requests** row | Friend and message requests (`dm_requests.rs`) | Row **goes**, the page **stays**: you read a request there before accepting |
 | **Friends** | People, and who's online | **Stays**: it's about people, not tasks |
-| **Reports** | The Members panel, with a count per workspace (`client.open_reports`) | **Stays** as the place to act; Activity has one row per workspace that opens it |
+| **Reports** | The Reports page (Run … in the workspace's menu), with a count per workspace (`client.open_reports`) | **Stays** as the place to act; Activity has one row per workspace that opens it |
 | **Notifications** | Direct messages, mentions, calls, due reminders (`notifications/rules.rs`) | **Stay, unchanged**: they tap your shoulder; Activity is what's left afterwards |
 | **Read marks, unread counts** | One mark per channel and thread | **Stay**: they decide what counts as seen |
 
@@ -270,8 +270,10 @@ Forks taken, each to look at again when friends use it:
   row while new ones wait, and any change while the window isn't in front. Once nothing
   listed needs you, what waited comes in by itself, with no row chosen until you move: E
   can't finish one you haven't seen.
-- **Back.** What you open from Activity keeps the page aside: "Back to Activity" in the
-  header, or ⌘[, returns to the same row and place. Choosing a channel yourself puts it away;
+- **Back.** What you open from Activity keeps the page aside: "‹ Activity" in the
+  header, the back key (⌘[, ⌘Ø on a Norwegian Mac, Alt+← on Windows and Linux) or a mouse's
+  back button returns to the same row and place. A message request opened there goes back
+  there, with its list one press away. Choosing a channel yourself puts it away;
   the channel underneath going doesn't.
 - **Opening one mention reads only what's on the screen** (`catching_up.rs`): others further
   on keep their red @. In a channel you never read, opening one marks nothing before it.

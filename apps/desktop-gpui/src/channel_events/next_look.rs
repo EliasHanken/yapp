@@ -14,7 +14,7 @@ use yapp_protocol::channel_events::EventDto;
 use super::words;
 
 #[derive(Default)]
-pub(super) struct NextLook {
+pub(crate) struct NextLook {
     /// What's waited for.
     soonest: Rc<Cell<Option<OffsetDateTime>>>,
     timer: RefCell<Option<Task<()>>>,
@@ -22,7 +22,7 @@ pub(super) struct NextLook {
 
 impl NextLook {
     /// `event` was drawn at `now`: call `look` when that's no longer right.
-    pub(super) fn after<V: 'static>(
+    pub(crate) fn after<V: 'static>(
         &self,
         event: &EventDto,
         (now, tz): (OffsetDateTime, &TimeZone),

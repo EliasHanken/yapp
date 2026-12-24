@@ -8,7 +8,7 @@
 use std::collections::HashMap;
 
 use gpui::{
-    Anchor, AnyElement, Context, FontWeight, InteractiveElement as _, IntoElement, MouseDownEvent,
+    Anchor, AnyElement, Context, FontWeight, InteractiveElement as _, IntoElement,
     ParentElement as _, Role, SharedString, StatefulInteractiveElement as _, Styled as _, Window,
     div, point, prelude::FluentBuilder as _, px, relative,
 };
@@ -399,27 +399,23 @@ impl Shell {
                 })),
             )
             .when(open, |d| {
-                let built = menu
-                    .build(
-                        &self.poll_menu_keys,
-                        |this: &mut Self| &mut this.poll_menu_keys,
-                        move |this, event, window, cx| {
-                            this.poll_menu = None;
-                            match event {
-                                MenuEvent::Chose(action) => {
-                                    this.poll_action(action, &row, pane, at, window, cx)
-                                }
-                                MenuEvent::Dismissed => this.focus_composer(window, cx),
-                            }
-                            cx.notify();
-                        },
-                        &t,
-                        cx,
-                    )
-                    .on_mouse_down_out(cx.listener(|this, _: &MouseDownEvent, _, cx| {
+                let built = menu.build(
+                    &self.poll_menu_keys,
+                    |this: &mut Self| &mut this.poll_menu_keys,
+                    move |this, event, window, cx| {
                         this.poll_menu = None;
+                        match event {
+                            MenuEvent::Chose(action) => {
+                                this.poll_action(action, &row, pane, at, window, cx)
+                            }
+                            MenuEvent::Dismissed => this.focus_composer(window, cx),
+                            MenuEvent::Opened(_) | MenuEvent::PressedOutside(_) => {}
+                        }
                         cx.notify();
-                    }));
+                    },
+                    &t,
+                    cx,
+                );
                 d.child(div().absolute().top_full().right_0().child(menu::floating(
                     built,
                     Anchor::TopRight,

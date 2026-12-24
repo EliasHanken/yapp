@@ -26,6 +26,9 @@ pub mod ffi {
 
         fn set_playout_processor(track: &AudioTrack, processor: Box<PlayoutProcessorWrapper>);
         fn clear_playout_processor(track: &AudioTrack);
+        fn hold_unclaimed_playout();
+        fn release_unclaimed_playout();
+        fn unclaimed_playout_silenced() -> u64;
     }
 
     extern "Rust" {
@@ -37,6 +40,31 @@ pub mod ffi {
             num_channels: usize,
             samples: &mut [i16],
         );
+    }
+}
+
+/// While one of these exists, only tracks with a [`PlayoutProcessor`] are played, in the
+/// whole process. libwebrtc makes a source for each SSRC that arrives without having been
+/// announced, and plays it though it feeds no track: that is silent, too.
+#[derive(Debug)]
+pub struct OnlyProcessed(());
+
+impl OnlyProcessed {
+    #[allow(clippy::new_without_default)] // It does something.
+    pub fn new() -> Self {
+        ffi::hold_unclaimed_playout();
+        Self(())
+    }
+
+    /// The frames silenced for want of a processor since the process began.
+    pub fn silenced() -> u64 {
+        ffi::unclaimed_playout_silenced()
+    }
+}
+
+impl Drop for OnlyProcessed {
+    fn drop(&mut self) {
+        ffi::release_unclaimed_playout();
     }
 }
 

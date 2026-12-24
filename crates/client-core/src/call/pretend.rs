@@ -11,7 +11,8 @@ use tokio::sync::mpsc;
 use super::camera_ask::is_wanted;
 use super::{
     CallCommand, CallEngine, CallState, CameraAsk, CameraError, CameraSetup, CameraStop,
-    ChosenCamera, MicrophoneState, PreviewOf, ShareFrame, YourCamera, microphone,
+    ChosenCamera, MicrophoneState, PreviewOf, ScreenShare, ShareFrame, ShareStarted, ShareTarget,
+    YourCamera, microphone,
 };
 use crate::client::{ClientEvent, ClientHandle};
 
@@ -81,6 +82,14 @@ impl ClientHandle {
         let frames = &self.shared.calls.camera_frames;
         let watch = frames.open(user);
         frames.put(user, watch, frame);
+    }
+
+    /// You share `target`, which captures of this app what `started` says.
+    pub fn pretend_sharing(&self, target: ShareTarget, started: ShareStarted) {
+        self.shared
+            .calls
+            .set_share(ScreenShare::On(target), started);
+        let _ = self.shared.events.send(ClientEvent::ShareChanged);
     }
 
     /// The next picture of `user`'s share is `frame`.

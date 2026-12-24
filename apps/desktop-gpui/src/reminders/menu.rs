@@ -1,4 +1,4 @@
-//! More › Remind me… (beta slice 9): the page of the message menu that sets, moves or
+//! More › Remind me… (beta slice 9): the submenu of the message menu that sets, moves or
 //! clears a reminder. Which items it has is [`entries`] (plain data, tested); the
 //! menu itself is drawn in `message_row::toolbar`, and what's chosen is done in
 //! [`crate::reminders`].
@@ -13,25 +13,25 @@ const NINE: Time = time::macros::time!(9:00);
 
 /// When to be reminded.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum RemindAt {
+pub enum RemindAt {
     /// This long from now.
     In(Duration),
     /// At this wall-clock time.
     At(PrimitiveDateTime),
 }
 
-/// What an item on the page does.
+/// What an item in it does.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum RemindAction {
+pub enum RemindAction {
     Set(RemindAt),
     PickTime,
-    /// Turn "Only if nobody replies" on or off; the page stays open.
+    /// Turn "Only if nobody replies" on or off; the menu stays open.
     UnlessReplied,
     /// Clear the reminder there is.
     Clear,
 }
 
-/// One item on the page.
+/// One item in it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Entry {
     pub action: RemindAction,
@@ -54,7 +54,7 @@ impl Entry {
     }
 }
 
-/// The reminder a message has, as the page tells of it.
+/// The reminder a message has, as the menu tells of it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Existing {
     /// When it reminds, on the wall clock.
@@ -62,7 +62,7 @@ pub(crate) struct Existing {
     pub due: bool,
 }
 
-/// The page's items at `now`: the quick times and "Pick a time…"; for your own
+/// Its items at `now`: the quick times and "Pick a time…"; for your own
 /// message (`own`), "Only if nobody replies" (on if `unless_replied`); and clearing the
 /// reminder there is.
 pub(crate) fn entries(

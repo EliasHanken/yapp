@@ -5,7 +5,7 @@
 //! once for everyone signed in on it. A first install has nothing new to tell: at
 //! launch, before signing in fills the data folder, an empty one notes the version
 //! ([`at_launch`]). With nothing noted, the app was used before this file existed, and
-//! counts as updated. Settings › About opens the sheet again. How the notes are read
+//! counts as updated. Settings › About and updates opens the sheet again. How the notes are read
 //! is [`notes`]; the sheet is [`sheet`].
 
 pub(crate) mod notes;
@@ -135,7 +135,7 @@ impl Shell {
         }
     }
 
-    /// This version's notes in their sheet (from start, or Settings › About).
+    /// This version's notes in their sheet (from start, or Settings › About and updates).
     pub(crate) fn open_whats_new(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(notes) = notes_for(THIS_VERSION) else {
             return;

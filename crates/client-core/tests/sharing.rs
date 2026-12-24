@@ -26,8 +26,8 @@ use url::Url;
 use yapp_client_core::call::{
     AudioDeviceLists, BoxFuture, Call, CallControls, CallEnd, CallEngine, CallError, CallEvent,
     CallEvents, CallState, CaptureEnd, Connected, DeviceKind, DeviceSelection, MeasuredStats,
-    MediaPass, Picture, PreviewSize, ScreenShare, ShareError, ShareFrame, ShareFrames,
-    SharePicking, ShareSource, ShareStarted, ShareStop, ShareSupport, ShareTarget,
+    MediaPass, PersonVolumes, Picture, PreviewSize, ScreenShare, ShareError, ShareFrame,
+    ShareFrames, SharePicking, ShareSource, ShareStarted, ShareStop, ShareSupport, ShareTarget,
 };
 use yapp_client_core::{ClientConfig, ClientError, ClientEvent, ClientHandle, ConnectionState};
 use yapp_domain::{ChannelId, ChannelKind, ChannelMedium, Role, Standing, UserId};
@@ -135,6 +135,7 @@ impl CallEngine for FakeEngine {
             picking: SharePicking::List,
             system_audio: false,
             picker_closes: true,
+            leaves_app_out: false,
         }
     }
 
@@ -146,6 +147,7 @@ impl CallEngine for FakeEngine {
         &self,
         _: MediaPass,
         _: CallControls,
+        _: PersonVolumes,
         _: DeviceSelection,
         events: CallEvents,
     ) -> BoxFuture<'_, Result<Connected, CallError>> {
@@ -222,7 +224,10 @@ impl Call for FakeCall {
             if cancelled {
                 return Err(CallError::ShareCancelled);
             }
-            Ok(ShareStarted { shows_this_app })
+            Ok(ShareStarted {
+                shows_this_app,
+                may_show_new_windows: false,
+            })
         })
     }
 
@@ -809,6 +814,13 @@ async fn a_share_that_captures_this_app_says_so(pool: PgPool) {
         alice.your_share_shows_this_app(),
         "drawn here it would show itself"
     );
+
+    // The capture finds one of its windows out of it, or in it again, as it goes on.
+    for shows in [false, true] {
+        on_alice.report(0, CallEvent::ShareShowsThisApp(shows));
+        let heard = || async { alice.your_share_shows_this_app() == shows };
+        assert!(eventually(T, heard).await, "{shows}");
+    }
 
     alice.stop_screen_share().await;
     assert!(

@@ -22,6 +22,7 @@ use support::{Env, PW, back_online, cut_off, eventually, http, proxy::FaultProxy
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::{TcpListener, TcpStream};
 use url::Url;
+use yapp_client_core::known_servers::KnownServers;
 use yapp_client_core::passkeys::PasskeySignIn;
 use yapp_client_core::{ClientError, ClientEvent, ClientHandle};
 use yapp_domain::{Role, Standing};
@@ -135,6 +136,13 @@ async fn make_key(c: &ClientHandle) -> SoftPasskey {
     );
     made.unwrap();
     key.unwrap()
+}
+
+/// Whether the computer called `name` keeps that a passkey was used on it.
+fn used_on(env: &Env, name: &str) -> bool {
+    let config = env.config(env.origin(), name);
+    let known = KnownServers::in_dir(&config.data_dir).list();
+    (known.iter()).any(|k| k.address == config.server_origin && k.passkey)
 }
 
 async fn holds(c: &ClientHandle, count: usize) {
@@ -373,6 +381,45 @@ async fn a_device_signed_out_meanwhile_still_says_one_was_added(pool: PgPool) {
 }
 
 #[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn a_computer_keeps_that_one_was_used_on_it_while_there_is_one(pool: PgPool) {
+    let env = env(pool).await;
+    let sign_in =
+        |name: &'static str| ClientHandle::login(env.config(env.origin(), name), "alice", PW, None);
+    env.client("alice").await;
+    let (desk, laptop) = (
+        sign_in("desk").await.unwrap(),
+        sign_in("laptop").await.unwrap(),
+    );
+    back_online(&[&desk, &laptop]).await;
+    let mut key = make_key(&desk).await;
+    holds(&laptop, 1).await;
+    assert!(used_on(&env, "desk"), "added on it");
+    assert!(!used_on(&env, "laptop"), "added elsewhere");
+
+    let config = env.config(env.origin(), "phone");
+    let signing_in = ClientHandle::start_passkey_sign_in(config).await.unwrap();
+    let touched = touch_with(signing_in.address(), |asked, _| key.sign_in(asked)).await;
+    let (phone, _) = tokio::join!(
+        ClientHandle::finish_passkey_sign_in(signing_in),
+        hand_back(&touched, &touched.code)
+    );
+    let phone = phone.unwrap();
+    back_online(&[&phone]).await;
+    assert!(used_on(&env, "phone"), "signed in with on it");
+
+    // Another one is left, so there's still one to sign in with.
+    let first = desk.passkeys().unwrap()[0].id;
+    let other = add(&desk).await;
+    desk.remove_passkey(first, PW).await.unwrap();
+    assert!(used_on(&env, "desk"));
+    desk.remove_passkey(other.id, PW).await.unwrap();
+    assert!(!used_on(&env, "desk"));
+    // Removed there, gone here too.
+    holds(&phone, 0).await;
+    assert!(!used_on(&env, "phone"));
+}
+
+#[sqlx::test(migrations = "../../apps/server/migrations")]
 async fn a_password_change_keeps_the_ones_named(pool: PgPool) {
     let env = env(pool).await;
     let alice = env.client("alice").await;
@@ -398,9 +445,13 @@ async fn a_recovery_code_removes_them_and_says_so(pool: PgPool) {
     drop(codes);
     add(&alice).await;
 
+    // Before the list is read: the answer to the code says it.
+    let known = KnownServers::in_dir(&env.config(env.origin(), "phone").data_dir);
+    known.set_passkey(&env.origin(), true).unwrap();
     let phone = ClientHandle::recover(env.config(env.origin(), "phone"), "alice", &code, NEW_PW)
         .await
         .unwrap();
+    assert!(!used_on(&env, "phone"));
     assert!(phone.take_passkeys_removed(), "said once");
     assert!(!phone.take_passkeys_removed());
     holds(&phone, 0).await;

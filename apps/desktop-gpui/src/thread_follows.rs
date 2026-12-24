@@ -104,7 +104,7 @@ pub fn thread_row(
         message: Some(thread.root_id),
         title,
         text: root.map_or_else(String::new, |r| {
-            preview(&r.body, r.attachments.len(), r.gif.is_some())
+            preview(&r.body, &r.attachments, r.gif.is_some())
         }),
         when,
     }
