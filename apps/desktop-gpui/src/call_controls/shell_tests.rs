@@ -14,16 +14,17 @@ use yapp_protocol::voice_host::HeldBackBy;
 use super::{Gaps, gaps};
 use crate::a11y_tree::{A11yTree, tree};
 use crate::call_bar::Room;
+#[cfg(unix)]
+use crate::call_menu::shell_tests::with_devices;
 use crate::camera::CameraAction;
 use crate::camera_view::shell_tests::OneCamera;
 use crate::icons::Icon;
-use crate::palette::Here;
 use crate::shell::ModalKind;
 use crate::shell_fixture::{Opened, not_for_you, open, workspace};
 use crate::ui::focus::RING_AROUND;
 
 /// You alone in the open lounge's call, your camera being `camera`.
-fn in_call(cx: &mut TestAppContext, camera: YourCamera) -> Opened<'_> {
+pub(crate) fn in_call(cx: &mut TestAppContext, camera: YourCamera) -> Opened<'_> {
     let mut home = workspace("Home", Role::Owner, &["lounge"]);
     home.channels[0].medium = ChannelMedium::Voice;
     let lounge = home.channels[0].id;
@@ -49,7 +50,7 @@ fn in_call(cx: &mut TestAppContext, camera: YourCamera) -> Opened<'_> {
 }
 
 /// Your seat as the server has it: `mute`d, `deaf`ened.
-fn seated(o: &mut Opened<'_>, mute: bool, deaf: bool) {
+pub(crate) fn seated(o: &mut Opened<'_>, mute: bool, deaf: bool) {
     o.shell(|s, _, cx| {
         let lounge = s.channel.expect("the lounge");
         let mut seats = s.client.voice_in(lounge);
@@ -115,8 +116,7 @@ fn the_palette_offers_a_share_only_where_your_role_may(cx: &mut TestAppContext) 
         let engine = Arc::new(OneCamera::that_shares());
         s.client.pretend_engine(engine)
     });
-    let offered =
-        |o: &mut Opened<'_>| o.shell(|s, _, cx| Here::now(&s.client, None, &[], cx).may_share);
+    let offered = |o: &mut Opened<'_>| o.shell(|s, _, cx| s.here(&[], cx).may_share);
     assert!(offered(&mut o));
     o.shell(|s, _, _| {
         let (home, lounge) = (s.workspaces[0].id, s.channel.expect("the lounge"));
@@ -328,20 +328,20 @@ fn your_own_tile_is_marked_while_your_microphone_is_gone(cx: &mut TestAppContext
 }
 
 /// What the keys are on.
-fn focused(o: &mut Opened<'_>) -> String {
+pub(crate) fn focused(o: &mut Opened<'_>) -> String {
     let tree = tree(o.cx);
     let mut on = (tree.nodes.iter()).filter(|n| Some(&n.key) == tree.focus.as_ref());
     on.next().and_then(|n| n.label.clone()).unwrap_or_default()
 }
 
 /// The keys on the bar's button that Tab goes to.
-fn to_the_bar(o: &mut Opened<'_>) {
+pub(crate) fn to_the_bar(o: &mut Opened<'_>) {
     o.tab_to("Leave");
     o.cx.simulate_keystrokes("shift-tab");
 }
 
 #[cfg(unix)]
-fn terminal_is(o: &mut Opened<'_>, state: YourTerminal) {
+pub(crate) fn terminal_is(o: &mut Opened<'_>, state: YourTerminal) {
     o.shell(|s, _, cx| {
         s.client.pretend_your_terminal(state);
         s.on_event(Some(yapp_client_core::ClientEvent::TerminalChanged), cx);
@@ -362,14 +362,14 @@ fn the_bar_is_one_tab_stop_with_the_arrows_in_it(cx: &mut TestAppContext) {
         ("right", "Camera"),
         ("home", "Share a terminal"),
         ("left", "Share a terminal"),
-        ("end", "Camera"),
+        ("end", "More"),
     ] {
         o.cx.simulate_keystrokes(key);
         assert_eq!(focused(&mut o), on, "{key}");
     }
     // No arrow gets to Leave; Tab does, then to fold.
     o.cx.simulate_keystrokes("right");
-    assert_eq!(focused(&mut o), "Camera");
+    assert_eq!(focused(&mut o), "More");
     o.cx.simulate_keystrokes("tab");
     assert_eq!(focused(&mut o), "Leave");
     o.cx.simulate_keystrokes("right");
@@ -377,13 +377,14 @@ fn the_bar_is_one_tab_stop_with_the_arrows_in_it(cx: &mut TestAppContext) {
     o.cx.simulate_keystrokes("tab");
     assert_eq!(focused(&mut o), "Fold the call away");
     o.cx.simulate_keystrokes("shift-tab shift-tab");
-    assert_eq!(focused(&mut o), "Camera", "back where they were");
+    assert_eq!(focused(&mut o), "More", "back where they were");
 }
 
 #[cfg(unix)]
 #[gpui::test]
 fn a_terminal_that_starts_moves_nothing_and_stopping_it_lands_in_the_bar(cx: &mut TestAppContext) {
     let mut o = in_call(cx, YourCamera::On);
+    with_devices(&mut o);
     for width in [1400.0, 900.0, 700.0, crate::NARROWEST_WINDOW] {
         o.cx.simulate_resize(size(px(width), px(800.0)));
         terminal_is(&mut o, YourTerminal::Off);
@@ -474,6 +475,7 @@ fn folded_the_bar_stays_beside_the_faces(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn the_row_stands_still_as_the_call_connects(cx: &mut TestAppContext) {
+    let _camera = crate::camera::testing::offered();
     let mut o = in_call(cx, YourCamera::Off);
     let _call = o.shell(|s, _, cx| {
         cx.notify();
@@ -504,7 +506,8 @@ fn a_share_before_the_call_is_connected_says_why_not_and_opens_nothing(cx: &mut 
         s.client.pretend_engine(engine)
     });
     to_the_bar(&mut o);
-    o.cx.simulate_keystrokes("end");
+    // Before More.
+    o.cx.simulate_keystrokes("end left");
     assert_eq!(focused(&mut o), "Share your screen", "the keys get to it");
     let tree_now = tree(o.cx);
     let why = "You can share your screen once the call is connected";

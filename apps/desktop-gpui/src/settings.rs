@@ -55,7 +55,8 @@ mod your_data;
 pub(crate) use ai_tools::day;
 use find::Findable as _;
 pub(crate) use two_factor::{CopySetupKey, KEY_CONTEXT as SETUP_KEY_CONTEXT};
-pub(crate) use voice::devices::device_to_open;
+pub(crate) use voice::device_error;
+pub(crate) use voice::devices::{device_rows, device_to_open};
 
 /// The settings window's tabs, in order.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
