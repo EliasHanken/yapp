@@ -215,8 +215,8 @@ The shipped binaries carry no symbols. Each release keeps them, never as public
 release assets:
 - **macOS:** `target/release-macos/YAPP-<version>-macos-arm64.dSYM`, on the founder's
   Mac, beside the DMG. Back it up with the release (where: *to decide with slice 8*).
-- **Windows:** `yapp_gpui.pdb`, the workflow artifact `symbols-<version>-windows-x86_64`.
-- **Linux:** `yapp-gpui.dwp`, the artifact `symbols-<version>-linux-x86_64`.
+- **Windows:** `yapp_desktop.pdb`, the workflow artifact `symbols-<version>-windows-x86_64`.
+- **Linux:** `yapp-desktop.dwp`, the artifact `symbols-<version>-linux-x86_64`.
 
 Both artifacts are kept 90 days. Download them with
 `gh run download <run id> --name symbols-<version>-<platform>`. Slice 8 must move them

@@ -183,7 +183,7 @@ mod tests {
         tokio::time::pause();
         let engine = Arc::new(Engine::default());
         let got_ready = || engine.got_ready.load(Ordering::SeqCst);
-        let task = tokio::spawn(when_calm(c.shared.clone(), engine.clone()));
+        let task = crate::spawning::spawn(when_calm(c.shared.clone(), engine.clone()));
         tokio::time::sleep(CALM * 3).await;
         assert_eq!(got_ready(), 0, "not online yet");
         c.shared.state.send_replace(ConnectionState::Online);

@@ -295,8 +295,10 @@ impl LiveKitCall {
             .map(|follower| playout::watch(follower, events.clone()));
         let measured = microphone.0.clone();
         let meter = meter::watch(move || measured.track(), events.clone());
-        let keeper = tokio::spawn(microphone.0.clone().keep(room.clone(), events.clone()));
-        let claimer = tokio::spawn({
+        let keeper = yapp_client_core::spawning::spawn(
+            microphone.0.clone().keep(room.clone(), events.clone()),
+        );
+        let claimer = yapp_client_core::spawning::spawn({
             let (room, share_sounds) = (room.clone(), share_sounds.clone());
             let is_wanted = move |by: &RemoteParticipant, track: &RemoteTrackPublication| {
                 always_heard(track) || share_sounds.wants(track, by)
@@ -315,7 +317,7 @@ impl LiveKitCall {
             Some(sharer.sent.sound.sent()),
             camera.as_ref().map(|c| &c.sent),
         ];
-        let follower = tokio::spawn(follow(
+        let follower = yapp_client_core::spawning::spawn(follow(
             room.clone(),
             room_events,
             events,

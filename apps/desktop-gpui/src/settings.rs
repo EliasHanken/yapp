@@ -243,7 +243,7 @@ const INVITE_USES: u32 = 1;
 
 pub struct SettingsPanel {
     theme: Theme,
-    rt: tokio::runtime::Handle,
+    rt: crate::job::Jobs,
     client: ClientHandle,
     tz: TimeZone,
     /// The workspace invites made here join (the one open in the chat).
@@ -352,7 +352,7 @@ fn apply_admin_lookup(
 
 impl SettingsPanel {
     pub fn new(
-        rt: tokio::runtime::Handle,
+        rt: crate::job::Jobs,
         client: ClientHandle,
         theme: Theme,
         workspace: Option<(WorkspaceId, String)>,
@@ -1473,7 +1473,7 @@ mod tests {
         let cache = client.cache_for_tests();
         rt.block_on(cache.upsert_directory(vec![home], Vec::new()))
             .unwrap();
-        let (handle, panel_client) = (rt.handle().clone(), client.clone());
+        let (handle, panel_client) = (crate::job::Jobs::on(rt.handle()), client.clone());
         let (view, cx) = cx.add_window_view(move |window, cx| {
             SettingsPanel::new(handle, panel_client, Theme::load(false), None, window, cx)
         });
@@ -1794,7 +1794,7 @@ mod tests {
             cover: |_| None,
         };
         crate::quick_capture::install(ports, cx);
-        crate::quick_capture::begin(client.clone(), rt.handle().clone(), cx).unwrap();
+        crate::quick_capture::begin(client.clone(), crate::job::Jobs::on(rt.handle()), cx).unwrap();
         keys
     }
 
@@ -2265,7 +2265,7 @@ mod tests {
     #[gpui::test]
     fn leaving_developer_forgets_a_secret_on_screen(cx: &mut TestAppContext) {
         let (view, cx, rt, client) = panel(cx, SettingsTab::Profile);
-        let handle = rt.handle().clone();
+        let handle = crate::job::Jobs::on(rt.handle());
         view.update(cx, |p, cx| {
             let page = cx.new(|cx| {
                 let mut d = developer::DeveloperPage::new(handle, client, Theme::load(false), cx);
@@ -2290,7 +2290,7 @@ mod tests {
     #[gpui::test]
     fn the_header_leads_back_from_an_app_to_your_apps(cx: &mut TestAppContext) {
         let (view, cx, rt, client) = panel(cx, SettingsTab::Profile);
-        let handle = rt.handle().clone();
+        let handle = crate::job::Jobs::on(rt.handle());
         view.update(cx, |p, cx| {
             p.developer = Some(cx.new(|cx| {
                 let mut d = developer::DeveloperPage::new(handle, client, Theme::load(false), cx);
@@ -2542,7 +2542,7 @@ mod tests {
         rt: &tokio::runtime::Runtime,
         client: &ClientHandle,
     ) -> Entity<ai_tools::mine::AiToolsPage> {
-        let (handle, client) = (rt.handle().clone(), client.clone());
+        let (handle, client) = (crate::job::Jobs::on(rt.handle()), client.clone());
         let page = view.update(cx, |p, cx| {
             let page = cx.new(|cx| {
                 let mut page =

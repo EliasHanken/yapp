@@ -790,7 +790,7 @@ impl ClientHandle {
             }
             Err(e) => {
                 // It would go on out of sight, and count as open.
-                tokio::spawn(async move {
+                crate::spawning::spawn(async move {
                     if let Err(e) = handle.undo_sign_in().await {
                         tracing::warn!(error = %e, "couldn't take back a sign-in");
                     }
@@ -808,7 +808,7 @@ impl ClientHandle {
     fn end_replaced(&self, config: &ClientConfig, http: api::Http, replaced: SavedSession) {
         let origin = config.server_origin.clone();
         let api = Api::new(http, origin, Token::new(replaced.token));
-        let ending = tokio::spawn(async move {
+        let ending = crate::spawning::spawn(async move {
             if let Err(e) = api.logout().await {
                 tracing::warn!(error = %e, "could not revoke the replaced session");
             }
@@ -880,15 +880,15 @@ impl ClientHandle {
         let inbox_events = shared.events.subscribe();
         let voice_events = shared.events.subscribe();
         let mut tasks = vec![
-            tokio::spawn(engine::gateway_loop(shared.clone())),
-            tokio::spawn(engine::outbox_loop(shared.clone())),
-            tokio::spawn(engine::hole_filler(shared.clone())),
-            tokio::spawn(reads::read_sync_loop(shared.clone())),
-            tokio::spawn(crate::inbox::watch(shared.clone(), inbox_events)),
-            tokio::spawn(crate::inbox::run(shared.clone())),
-            tokio::spawn(crate::channel_events::run(shared.clone())),
-            tokio::spawn(crate::profile_extras::local_time_loop(shared.clone())),
-            tokio::spawn(crate::alone::run(
+            crate::spawning::spawn(engine::gateway_loop(shared.clone())),
+            crate::spawning::spawn(engine::outbox_loop(shared.clone())),
+            crate::spawning::spawn(engine::hole_filler(shared.clone())),
+            crate::spawning::spawn(reads::read_sync_loop(shared.clone())),
+            crate::spawning::spawn(crate::inbox::watch(shared.clone(), inbox_events)),
+            crate::spawning::spawn(crate::inbox::run(shared.clone())),
+            crate::spawning::spawn(crate::channel_events::run(shared.clone())),
+            crate::spawning::spawn(crate::profile_extras::local_time_loop(shared.clone())),
+            crate::spawning::spawn(crate::alone::run(
                 shared.clone(),
                 config.alone,
                 voice_events,
@@ -900,11 +900,11 @@ impl ClientHandle {
         );
         if let Some(call_engine) = config.call_engine.clone() {
             let commands = shared.calls.set_engine(call_engine.clone());
-            tasks.push(tokio::spawn(crate::call::ready::when_calm(
+            tasks.push(crate::spawning::spawn(crate::call::ready::when_calm(
                 shared.clone(),
                 call_engine.clone(),
             )));
-            tasks.push(tokio::spawn(crate::call::run(
+            tasks.push(crate::spawning::spawn(crate::call::run(
                 shared.clone(),
                 call_engine,
                 commands,

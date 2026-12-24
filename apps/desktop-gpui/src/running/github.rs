@@ -26,7 +26,7 @@ pub const THE_LIMIT: &str = "GitHub answers this server about 60 times an hour. 
 
 pub struct GitHubPage {
     theme: Theme,
-    rt: tokio::runtime::Handle,
+    rt: crate::job::Jobs,
     client: ClientHandle,
     workspace: WorkspaceId,
     workspace_name: String,
@@ -38,7 +38,7 @@ pub struct GitHubPage {
 
 impl GitHubPage {
     pub fn new(
-        rt: tokio::runtime::Handle,
+        rt: crate::job::Jobs,
         client: ClientHandle,
         theme: Theme,
         (workspace, workspace_name): (WorkspaceId, String),

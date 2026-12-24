@@ -4,8 +4,6 @@
 //! saved session is restored, or the sign-in screen shown. `--bench-scroll`,
 //! `--bench-switch` and `--bench-thread` run the benchmarks in docs/benchmarks/README.md
 //! and write `YAPP_BENCH_OUT`.
-// Same as yapp-tauri: no console window for Windows release builds (UX, launch parity).
-#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 #[cfg(test)]
 mod a11y_tree;
@@ -79,6 +77,8 @@ mod dm_requests;
 mod draft_gif;
 mod draft_pictures;
 mod drafts;
+#[cfg(feature = "drawing-bench")]
+pub mod drawing_bench;
 mod dropdown;
 mod edit_gif;
 mod editing;
@@ -253,7 +253,8 @@ use yapp_single_instance::Start;
 use crate::app_links::Arrival;
 use crate::root::Root;
 
-fn main() {
+/// The app, from its start to its end.
+pub fn run() {
     logs::start();
     // First, so a crash anywhere after is reported (beta slice 8).
     let _crash_handler = crash::start();
@@ -284,7 +285,7 @@ fn main() {
             std::process::exit(1);
         }
     };
-    let handle = rt.handle().clone();
+    let handle = crate::job::Jobs::on(rt.handle());
     let primary = single_instance(&rt, &source);
 
     // `yapp://` invites, from the command line now and from the system or a later start

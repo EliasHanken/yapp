@@ -116,7 +116,7 @@ impl Done {
 
 pub struct SignIn {
     theme: Theme,
-    rt: tokio::runtime::Handle,
+    rt: crate::job::Jobs,
     servers: Servers,
     /// The server this start goes to, and the ones this computer signed in to before.
     usual: Option<Url>,
@@ -173,7 +173,7 @@ pub struct SignIn {
 
 impl SignIn {
     pub fn new(
-        rt: tokio::runtime::Handle,
+        rt: crate::job::Jobs,
         servers: Servers,
         username: Option<String>,
         notice: Option<String>,

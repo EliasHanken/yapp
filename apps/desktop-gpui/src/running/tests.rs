@@ -23,7 +23,7 @@ fn offers_the_voice_switch(cx: &mut TestAppContext, role: Role, server_has: bool
     if server_has {
         client.pretend_hosting(target.workspace, target.standing, true);
     }
-    let handle = rt.handle().clone();
+    let handle = crate::job::Jobs::on(rt.handle());
     let (_, cx) = cx.add_window_view(|window, cx| {
         RunPanel::new(handle, client, Theme::load(true), target, window, cx)
     });
@@ -64,7 +64,7 @@ fn tab_walks_the_page_and_wraps_inside_it(cx: &mut TestAppContext) {
         landing: None,
         page: crate::running::RunPage::People,
     };
-    let handle = rt.handle().clone();
+    let handle = crate::job::Jobs::on(rt.handle());
     let (view, cx) = cx.add_window_view(|window, cx| {
         RunPanel::new(handle, client, Theme::load(true), target, window, cx)
     });
@@ -104,7 +104,7 @@ fn who_is_here_is_asked_again_and_shown_as_before_until_answered(cx: &mut TestAp
         landing: None,
         page: crate::running::RunPage::People,
     };
-    let handle = rt.handle().clone();
+    let handle = crate::job::Jobs::on(rt.handle());
     let (view, cx) = cx.add_window_view(|window, cx| {
         RunPanel::new(handle, client, Theme::load(true), target, window, cx)
     });

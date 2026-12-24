@@ -296,7 +296,7 @@ impl Direct {
             state.outages
         };
         let direct = self.clone();
-        tokio::spawn(async move {
+        yapp_client_core::spawning::spawn(async move {
             tokio::time::sleep(direct.0.call.patience.without_room).await;
             let mut state = direct.lock();
             if state.reconnecting && state.outages == outage {
@@ -433,7 +433,11 @@ impl Direct {
         let sending_to = (identity.to_owned(), Arc::downgrade(&path));
         state.sending_on.push(sending_to);
         self.carry_out_chain(&mut state);
-        let watch = tokio::spawn(self.clone().watch(the_try, path.clone(), route.clone()));
+        let watch = yapp_client_core::spawning::spawn(self.clone().watch(
+            the_try,
+            path.clone(),
+            route.clone(),
+        ));
         state.current = Some(Live {
             the_try,
             identity: identity.to_owned(),
@@ -741,7 +745,7 @@ impl Live {
         self.route.want(Want::RelayAtOnce);
         self.path.say_leaving();
         let path = self.path;
-        tokio::spawn(async move {
+        yapp_client_core::spawning::spawn(async move {
             tokio::time::sleep(LEAVING).await;
             drop(path);
         });

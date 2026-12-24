@@ -169,7 +169,7 @@ pub(crate) fn connected(sh: &Arc<Shared>, has: bool) {
         let _ = sh.events.send(ClientEvent::InboxChanged);
     }
     let sh = sh.clone();
-    tokio::spawn(async move {
+    crate::spawning::spawn(async move {
         if let Err(e) = sh.cache.forget_inbox().await {
             tracing::debug!(error = %e, "forgetting what needs you failed");
         }

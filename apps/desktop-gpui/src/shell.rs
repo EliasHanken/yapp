@@ -185,7 +185,7 @@ pub fn input_colors(t: &Theme) -> InputColors {
 
 pub struct Shell {
     pub(crate) theme: Theme,
-    pub(crate) rt: tokio::runtime::Handle,
+    pub(crate) rt: crate::job::Jobs,
     /// The chat can't be shown (reading the cache failed).
     load_error: Option<String>,
     pub(crate) client: ClientHandle,
@@ -527,7 +527,7 @@ impl Shell {
     /// The chat for a signed-in (or fixture) client. Marks `interactive` at the first
     /// paint and then starts the benchmark, if one was asked for.
     pub fn new(
-        rt: tokio::runtime::Handle,
+        rt: crate::job::Jobs,
         client: ClientHandle,
         fixture: bool,
         bench: Option<bench::Mode>,

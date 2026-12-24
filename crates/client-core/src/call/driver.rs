@@ -607,7 +607,7 @@ impl Driver {
         }
         let playing = live.call.play_sound(sound.clone());
         let events = self.sh.events.clone();
-        tokio::spawn(async move {
+        crate::spawning::spawn(async move {
             match playing.await {
                 Ok(SoundRoute::Call) => {}
                 Ok(SoundRoute::Speakers) if sound.stop.is_stopped() => {}
@@ -923,7 +923,7 @@ fn close_share(
     set_share(sh, ScreenShare::Stopping);
     let sh = sh.clone();
     // Detached: it ends with the share.
-    drop(tokio::spawn(async move {
+    drop(crate::spawning::spawn(async move {
         if tokio::time::timeout(SHARE_STOP_TIMEOUT, stopping)
             .await
             .is_err()

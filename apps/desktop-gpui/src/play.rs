@@ -162,7 +162,7 @@ enum Now {
 /// One game, played alone. It ends when this is closed.
 struct PlayDialog {
     theme: Theme,
-    rt: tokio::runtime::Handle,
+    rt: crate::job::Jobs,
     program: PathBuf,
     game: Rc<Game>,
     table: Table,
@@ -180,7 +180,7 @@ impl EventEmitter<Dismiss> for PlayDialog {}
 
 impl PlayDialog {
     fn new(
-        rt: tokio::runtime::Handle,
+        rt: crate::job::Jobs,
         theme: Theme,
         program: PathBuf,
         game: Game,

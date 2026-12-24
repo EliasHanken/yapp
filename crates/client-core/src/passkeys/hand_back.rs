@@ -104,7 +104,7 @@ impl Listener {
         let port = socket.local_addr()?.port();
         let (codes, handed) = mpsc::channel(1);
         let door = Arc::new(OnceLock::new());
-        let accepting = tokio::spawn(accept(socket, codes, door.clone())).abort_handle();
+        let accepting = crate::spawning::spawn(accept(socket, codes, door.clone())).abort_handle();
         Ok(Listener {
             server: server.origin(),
             secret: new_secret()?,
@@ -211,7 +211,7 @@ async fn accept(socket: TcpListener, codes: mpsc::Sender<Handed>, door: Arc<Once
         match socket.accept().await {
             Ok((stream, _)) => {
                 let (codes, door) = (codes.clone(), door.clone());
-                tokio::spawn(async move {
+                crate::spawning::spawn(async move {
                     let _place = place;
                     if let Err(e) = hear(stream, codes, &door).await {
                         tracing::debug!(error = %e, "a connection to the passkey port ended");
@@ -540,7 +540,7 @@ mod tests {
     async fn strays_are_tried_only_so_often() {
         let listener = open().await;
         let port = listener.port;
-        let strays = tokio::spawn(async move {
+        let strays = crate::spawning::spawn(async move {
             for _ in 0..TRIES {
                 let said = post(port, &format!("code=stray&server={SERVER}")).await;
                 assert!(said.starts_with("HTTP/1.1 400"), "{said}");
@@ -560,7 +560,7 @@ mod tests {
     async fn a_code_goes_only_to_the_server_that_gave_it() {
         let listener = open().await;
         let port = listener.port;
-        let pages = tokio::spawn(async move {
+        let pages = crate::spawning::spawn(async move {
             for from in ["https://other.example.org", "http://chat.example.org"] {
                 let said = post(port, &format!("code=other&server={from}")).await;
                 assert!(said.contains("didn't work"), "{said}");
