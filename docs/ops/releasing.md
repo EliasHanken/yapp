@@ -307,6 +307,26 @@ something new:
 - **The beta plan's check** that a release grows less than 10 % over the last one
   without a note: there is no "last release" yet.
 
+## `yapp-cli` as a download (looked into, not built)
+
+Making and installing a bot needs `yapp-cli`, and today that means Rust and this
+repository. Neither release workflow builds it. What a download would need:
+
+- **A job per system**: `cargo build --profile dist --locked -p yapp-cli`, packed as
+  `yapp-cli-<version>-<arch>-<system>` with its SHA-256 in the summary, as the server's is.
+  It's a small job: the CLI doesn't use libwebrtc or GPUI. Bots run on servers and small
+  boxes, so Linux on x86_64 **and** aarch64 comes first (`server-release.yml` has both
+  runners); then Windows and Apple silicon.
+- **A version.** The CLI says 0.0.1 and isn't released with anything. The least work is to
+  ship it with the server: it's the server's API it speaks, and one release has both.
+- **Linux:** built on Ubuntu 24.04 it needs that glibc (2.39) or newer, so not Debian 12 or
+  Raspberry Pi OS before trixie. An older build image or a static build would fix that.
+- **macOS:** signed and notarized on the founder's Mac like the app, or macOS stops it.
+  **Windows:** unsigned, so SmartScreen asks once.
+- **Before it ships:** `app new` without a checkout at hand takes the Rust SDK from the
+  repository's newest commit. A released CLI should name the tag it was built from, or a
+  bot made today may not build tomorrow.
+
 ## To verify on the first real release
 
 1. The size with precompiled shaders (the Metal library is added; expected to be small).

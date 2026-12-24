@@ -53,7 +53,7 @@ fn main() {
     #[cfg(not(any(target_os = "macos", windows)))]
     {
         drop(start);
-        say(Tell::Ended(End::OldSystem));
+        ended(End::OldSystem, "games don't open on this system yet");
     }
 }
 
