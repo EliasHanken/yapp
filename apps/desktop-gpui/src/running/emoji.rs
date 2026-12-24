@@ -5,14 +5,15 @@
 use std::path::{Path, PathBuf};
 
 use gpui::{
-    Context, IntoElement, ParentElement as _, PathPromptOptions, StatefulInteractiveElement as _,
-    Styled as _, div, img, prelude::FluentBuilder as _, px,
+    Context, IntoElement, ParentElement as _, StatefulInteractiveElement as _, Styled as _, div,
+    img, prelude::FluentBuilder as _, px,
 };
 use yapp_domain::{CustomEmojiId, Power};
 use yapp_protocol::http::CustomEmojiDto;
 
 use super::{After, RunPanel};
 use crate::confirm::asks;
+use crate::file_dialog;
 use crate::icons::Icon;
 use crate::remote::Remote;
 use crate::theme::Theme;
@@ -42,17 +43,9 @@ pub(super) fn name_from_file(path: &Path) -> String {
 impl RunPanel {
     /// Pick an image and add it under the typed name (or the file's).
     fn add_emoji(&mut self, cx: &mut Context<Self>) {
-        let picked = cx.prompt_for_paths(PathPromptOptions {
-            files: true,
-            directories: false,
-            multiple: false,
-            prompt: Some("Add emoji".into()),
-        });
+        let picked = file_dialog::one("Add emoji", cx);
         self._tasks.push(cx.spawn(async move |this, cx| {
-            let Ok(Ok(Some(paths))) = picked.await else {
-                return;
-            };
-            let Some(path) = paths.into_iter().next() else {
+            let Some(path) = picked.await else {
                 return;
             };
             let _ = this.update(cx, |this, cx| {

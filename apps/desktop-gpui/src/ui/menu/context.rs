@@ -461,6 +461,22 @@ mod tests {
     }
 
     #[gpui::test]
+    fn a_right_clicked_rows_menu_has_the_keys_until_it_closes(cx: &mut TestAppContext) {
+        let (view, cx) = open(cx);
+        let before = cx.update(|window, cx| window.focused(cx));
+        right_click(cx, "row-0");
+        cx.simulate_keystrokes("end enter");
+        cx.run_until_parked();
+        assert_eq!(view.read_with(cx, |v, _| v.chosen.clone()), [(0, "delete")]);
+        right_click(cx, "row-0");
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        assert_eq!(menu_name(cx), None);
+        let back = cx.update(|window, cx| window.focused(cx));
+        assert_eq!(back, before, "back where they were, not on the row");
+    }
+
+    #[gpui::test]
     fn the_keys_open_the_focused_rows_menu_and_escape_gives_them_back(cx: &mut TestAppContext) {
         let (view, cx) = open(cx);
         let row = focus_row(&view, 1, cx);

@@ -10,7 +10,7 @@
 
 use std::path::Path;
 
-use gpui::{ClipboardItem, Context, EventEmitter, PathPromptOptions, Task};
+use gpui::{ClipboardItem, Context, EventEmitter, Task};
 use jiff::tz::TimeZone;
 use yapp_client_core::{ClientError, ClientHandle};
 use yapp_domain::{InstallationId, UserId, WorkspaceId};
@@ -19,6 +19,7 @@ use yapp_protocol::official::OfficialAppsResponse;
 
 use crate::confirm::{Confirmation, asks};
 use crate::errors;
+use crate::file_dialog;
 use crate::remote::Remote;
 use crate::theme::Theme;
 
@@ -160,18 +161,10 @@ impl AppsPage {
     // ---- bringing a manifest -------------------------------------------------------
 
     fn pick_manifest(&mut self, cx: &mut Context<Self>) {
-        let picked = cx.prompt_for_paths(PathPromptOptions {
-            files: true,
-            directories: false,
-            multiple: false,
-            prompt: Some("Choose".into()),
-        });
+        let picked = file_dialog::one("Choose", cx);
         let rt = self.rt.clone();
         self._tasks.push(cx.spawn(async move |this, cx| {
-            let Ok(Ok(Some(paths))) = picked.await else {
-                return;
-            };
-            let Some(path) = paths.into_iter().next() else {
+            let Some(path) = picked.await else {
                 return;
             };
             let read = rt.spawn_blocking(move || read_small(&path)).await;

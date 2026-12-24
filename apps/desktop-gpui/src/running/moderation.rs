@@ -439,6 +439,13 @@ pub fn describe(entry: &AuditEntryDto) -> String {
             "{actor} took the card off a message by {target} in {}",
             entry.detail
         ),
+        // The soundboard: the detail is the sound's name, or on or off.
+        AuditAction::SoundAdded => format!("{actor} added the sound “{}”", entry.detail),
+        AuditAction::SoundRenamed => format!("{actor} renamed a sound: {}", entry.detail),
+        AuditAction::SoundRemoved => format!("{actor} removed the sound “{}”", entry.detail),
+        AuditAction::SoundboardChanged => {
+            format!("{actor} turned the soundboard {}", entry.detail)
+        }
         // Custom roles: the detail is the role, and what was turned on or off.
         AuditAction::RoleCreated => format!("{actor} made the role {}", entry.detail),
         AuditAction::RoleEdited => format!("{actor} changed the role {}", entry.detail),

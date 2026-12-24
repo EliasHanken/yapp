@@ -123,6 +123,10 @@ id_type!(
     StickerId
 );
 id_type!(
+    /// A sound on a workspace's soundboard.
+    SoundId
+);
+id_type!(
     /// An app registered on an instance (ADR-0016). Not its manifest's id.
     AppId
 );

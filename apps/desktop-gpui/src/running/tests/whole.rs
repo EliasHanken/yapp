@@ -11,9 +11,11 @@ use crate::paged::at_the_edge::AtTheEdge;
 use crate::paged::find::testing::{Drawn, unlisted};
 use crate::shell_fixture::{Opened, open, workspace};
 
+mod half_made;
 mod inside;
 mod look;
 mod secrets;
+mod sound_form;
 mod walk;
 
 /// Someone with only `switches`.
@@ -119,14 +121,16 @@ fn each_switch_opens_its_pages_and_no_others() {
     for switch in Switch::ALL {
         let theirs: &[RunPage] = match switch {
             Switch::InvitePeople => &[People, Invites],
-            Switch::AddEmoji => &[People, Emoji],
+            Switch::AddEmoji => &[People, Emoji, Sounds],
             Switch::HandleReports => &[Reports, Held, People],
             Switch::ReadAuditLog => &[People, Log],
             Switch::RemovePeople => &[People, Bans],
             Switch::ManageChannels => &[People, Channels],
             Switch::ManageApps => &[People, Apps, Webhooks],
             Switch::ChangeLook => &[People, Look],
-            Switch::ManageWorkspace => &[Held, People, Channels, AiTools, GitHub, Look, Welcome],
+            Switch::ManageWorkspace => &[
+                Held, People, Channels, AiTools, GitHub, Look, Welcome, Sounds,
+            ],
             Switch::ManageRoles => &[People, Roles],
             // On People, from someone's menu or in Keep the peace, or not here at all.
             _ => &[People],

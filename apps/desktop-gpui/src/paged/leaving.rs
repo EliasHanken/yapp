@@ -1,9 +1,11 @@
 //! Escape with the keys in one of the window's fields. A field takes the key for itself, and
-//! most have nothing to leave: the window closes then, as it does from a button.
+//! most have nothing to leave: the window closes then, as it does from a button. In what's
+//! open over the page, the emoji picker, it's that one's.
 
 use gpui::{App, Context, Entity, Focusable as _, Stateful, Window, prelude::*};
 
 use super::Paged;
+use crate::emoji_picker::PICKER_CONTEXT;
 use crate::text_input::{Escape, TextInput};
 
 type Div = Stateful<gpui::Div>;
@@ -11,6 +13,13 @@ type Div = Stateful<gpui::Div>;
 /// `window`, leaving its fields on Escape: a search drops what's typed first.
 pub(super) fn leaves_fields<V: Paged>(window: Div, cx: &mut Context<V>) -> Div {
     window.capture_action(cx.listener(|this: &mut V, _: &Escape, window, cx| {
+        if window
+            .context_stack()
+            .iter()
+            .any(|c| c.contains(PICKER_CONTEXT))
+        {
+            return;
+        }
         cx.stop_propagation();
         match typed_search(this, window, cx) {
             Some(search) => search.update(cx, |field, cx| field.set_text("", cx)),

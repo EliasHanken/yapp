@@ -1169,6 +1169,7 @@ fn a_visit_between_two_looks_starts_the_wait_again() {
         wants_direct_calls: false,
         wants_inbox: false,
         wants_voice_host: false,
+        wants_soundboard: false,
         wants_passkeys: false,
         wants_events: false,
     });

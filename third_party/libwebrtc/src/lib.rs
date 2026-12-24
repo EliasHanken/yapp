@@ -73,7 +73,7 @@ pub mod native {
 
     pub use crate::imp::{
         apm, audio_mixer, audio_resampler, capture_processing, frame_cryptor, opus,
-        packet_trailer, playout_processing, yuv_helper,
+        packet_trailer, playout_processing, playout_source, yuv_helper,
     };
 }
 
