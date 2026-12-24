@@ -375,7 +375,8 @@ impl Suspects {
 /// - They may publish what their seat says they may not, or publish something that isn't
 ///   what it says it is, which nobody may. Once may be a time-out
 ///   on its way to the media server. Passes from before one are ended sooner than this
-///   notices ([`OlderPasses`]), unless this server was restarted meanwhile.
+///   notices ([`OlderPasses`]), unless this server was restarted meanwhile and they weren't
+///   in the room as they sat down again.
 /// - They may send data and share no terminal, at two checks in a row. It is taken back
 ///   each time. One in order between forgets the first: they stopped sharing, and the
 ///   media server hadn't heard. It doesn't count at all for someone who shared as the
@@ -506,7 +507,7 @@ async fn follow_seat(
             };
             let may = sources(seat.rights);
             // Until they're first read the media server may allow anything, but no pass
-            // was made: that takes reading them.
+            // was made for this seat: that takes reading them.
             let can = match before.map(sources) {
                 Some(could) => {
                     if !within(&could, &may) {
@@ -524,6 +525,11 @@ async fn follow_seat(
             };
             let held = follow_rights(media, hub, (user, channel), &now, seat).await?;
             if !within(&can, &may) {
+                // There already, by a pass from before the seat: from an earlier one, which
+                // this server may have forgotten as it restarted.
+                if before.is_none() && held.is_some() {
+                    older.hold(&who, &can, OffsetDateTime::now_utc());
+                }
                 older.told(&who, held);
             }
             Ok(())

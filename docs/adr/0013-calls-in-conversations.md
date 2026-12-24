@@ -163,8 +163,8 @@ Until now the new server knew of no seats and took everyone out at once.
   out before it stops, for at most 5 s. Until someone has their seat back, moderators can't
   disconnect or move them; a time-out, a ban or removing them works within seconds. During
   the moment too, every 2 s, people in rooms without a seat are held to what they may do:
-  out if they may not join or send a track that isn't what it says, without microphone,
-  camera or share if they may not use them, and without data, which is for terminals. That
+  out if they may not join, have sat down in another room since, or send a track that isn't
+  what it says, without microphone, camera or share if they may not use them, and without data, which is for terminals. That
   only ever takes away. Once they have their seat, their app is always told their rights
   and the media server holds them to exactly those, so a time-out or a mute that ended
   around the restart is over.
@@ -177,17 +177,21 @@ Until now the new server knew of no seats and took everyone out at once.
   person, several times what an app does.
 - **What a restart keeps.** In the database: time-outs, mutes for everyone, lockdowns,
   bans, being kept out of a channel, roles, membership, private channels, blocks. Someone
-  kept out meanwhile is out for good. A role opens no room, so someone who lost one has
-  their seat back, held to what they may do without it. Lost: seats, whether someone is muted or
+  kept out meanwhile is out for good, and so is someone who lost the role that let them join.
+  Whoever lost any other role has their seat back, held to what they may do without it. Lost: seats, whether someone is muted or
   deafened, that they share or have a camera on, rings, rate limits, and which passes still
   out say more than their holder may do. The app says the first ones again as it returns;
-  a pass from before is treated as if it said everything.
+  a pass from before is treated as if it said everything, for whoever takes their seat back
+  and for whoever joins afresh with their call from before still up.
 - **The microphone.** The app asks with the mute and deafen it has, and the call isn't
-  touched. If the call stopped, or the answer is no, the app is out, says that the call
+  touched. What kept someone's sound out of the call (a mute for everyone) goes on doing so
+  in the app until the server says what holds now, which it does with the seat. If the call
+  stopped, or the answer is no, the app is out, says that the call
   ended because the server restarted, and joining again takes a press. A seat that comes
   after you left opens nothing, and the app gives it up.
 - **A share** goes on too. The app says it with its claim, with the time it began as others
-  last saw it, so whoever watches it still does. Only the sharer's app knows whether it's
+  last saw it, so whoever watches it still does. Until its sharer is back a share someone
+  watches is received, silent and off screen; once they're back without it, it's over. Only the sharer's app knows whether it's
   the same share: one stopped and started again meanwhile gets a new time, and is opened
   anew. The server takes no time ahead of its own clock, and no share from someone who may
   not share.

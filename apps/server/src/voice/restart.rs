@@ -196,17 +196,22 @@ pub(crate) async fn moment(state: &AppState, media: &dyn MediaBackend) {
 }
 
 /// Hold those in a room without a seat there to what the database says they may do now:
-/// out if they may not be there, and sending no more than they may. No data either: that's
-/// for a terminal shared from a seat, and none is shared across a restart.
+/// out if they may not be there or sit elsewhere, and sending no more than they may. No data
+/// either: that's for a terminal shared from a seat, and none is shared across a restart.
 async fn hold(state: &AppState, media: &dyn MediaBackend) -> Result<(), AppError> {
     let present = media.occupants().await.map_err(AppError::Internal)?;
     let mut unseated: Vec<(Present, (UserId, ChannelId))> = Vec::new();
     for person in present {
-        match person.who.seat() {
-            Some((user, channel)) if state.hub.voice_channel_of(user) == Some(channel) => {}
-            Some(seat) => unseated.push((person, seat)),
+        let Some((user, channel)) = person.who.seat() else {
             // No room of ours.
-            None => take_out(media, &person.who).await,
+            take_out(media, &person.who).await;
+            continue;
+        };
+        match state.hub.voice_channel_of(user) {
+            Some(at) if at == channel => {}
+            // They've sat down elsewhere since: this one isn't given back any more.
+            Some(_) => take_out(media, &person.who).await,
+            None => unseated.push((person, (user, channel))),
         }
     }
     if unseated.is_empty() {
@@ -216,9 +221,9 @@ async fn hold(state: &AppState, media: &dyn MediaBackend) -> Result<(), AppError
     let mut conn = state.pool.acquire().await?;
     let rights = authz::media_rights_of_each(&mut conn, &seats).await?;
     drop(conn);
-    for ((person, (user, channel)), rights) in unseated.into_iter().zip(rights) {
-        // Back in their seat meanwhile: that is followed now.
-        if state.hub.voice_channel_of(user) == Some(channel) {
+    for ((person, (user, _)), rights) in unseated.into_iter().zip(rights) {
+        // In a seat meanwhile: that is followed now, and the next look sees to any other room.
+        if state.hub.voice_channel_of(user).is_some() {
             continue;
         }
         // A track that isn't what it says nobody may send, and holding them to their

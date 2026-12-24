@@ -28,7 +28,7 @@ use support::{Ctx, Ws, next_matching};
 use time::OffsetDateTime;
 use time::format_description::well_known::Rfc3339;
 use voice::state_where;
-use yapp_domain::{ChannelId, Switch, UserId};
+use yapp_domain::{ChannelId, ChannelUse, Switch, UserId};
 use yapp_protocol::gateway::ServerFrame;
 use yapp_protocol::http::{CallRecordDto, JoinVoiceResponse, MediaGrantDto, OpenDirectResponse};
 use yapp_protocol::rooms::StartRoomResponse;
@@ -78,6 +78,11 @@ impl Night {
         self.c
             .room(&self.alice, self.c.s.ws_a, "lounge", kind)
             .await
+    }
+
+    async fn room_named(&self, name: &str) -> ChannelId {
+        let c = &self.c;
+        c.room(&self.alice, c.s.ws_a, name, "public").await
     }
 
     /// `token`'s app connects, and sits in `room` with its call up.
@@ -142,9 +147,10 @@ impl Night {
     }
 }
 
-/// Whether `check` comes true within ten seconds: what is looked at every few seconds.
+/// Whether `check` comes true within some twenty seconds: what is looked at every few
+/// seconds, and well before a moment of [`LONG`] is over.
 async fn before_long(mut check: impl FnMut() -> bool) -> bool {
-    for _ in 0..5 {
+    for _ in 0..2 {
         if eventually(&mut check).await {
             return true;
         }
@@ -274,8 +280,50 @@ async fn someone_kept_out_of_the_room_during_the_restart_is_out(pool: PgPool) {
     assert_eq!(back, StatusCode::OK, "the others go on");
 }
 
-/// No role opens a room, so losing one closes none: the seat comes back. But what the role
-/// spared bob holds now, before he's back and after.
+/// A room only a role may join: with the role gone he's out at once, and not let back.
+#[sqlx::test(migrations = "./migrations")]
+async fn losing_the_role_that_let_him_in_ends_it(pool: PgPool) {
+    let night = Night::new(pool).await;
+    let (c, bob) = (&night.c, night.c.s.bob);
+    let raider = c.role(&night.alice, "Raider", &[]).await;
+    let given = c.give(&night.alice, bob, raider).await;
+    assert_eq!(given, StatusCode::NO_CONTENT);
+    let room = night.room("public").await;
+    let only = json!([{ "what": ChannelUse::Join, "roles": [raider] }]);
+    let wanted = json!({ "from": 1, "everyone": true, "limits": only });
+    let path = format!("/v1/channels/{room}/access");
+    let set = c.ask(&night.alice, Method::PUT, &path, &wanted).await;
+    assert_eq!(set.status(), StatusCode::OK);
+    let _bob = night.sits(&night.bob, room).await;
+
+    let night = night.restarts(LONG, &[]).await;
+    let (_ws, back) = night.comes_back(&night.bob, room).await;
+    assert_eq!(back, StatusCode::OK, "with the role");
+
+    let taken = "DELETE FROM member_roles WHERE user_id = :bob";
+    let night = night.restarts(LONG, &[taken]).await;
+    let (_ws, back) = night.comes_back(&night.bob, room).await;
+    assert_eq!(back, StatusCode::NOT_FOUND);
+    assert_eq!(night.seat_of(bob), None);
+    assert!(before_long(|| night.bob_may_send(room).is_none()).await);
+}
+
+/// Signed out, a device takes no seat back, and its call ends with the moment.
+#[sqlx::test(migrations = "./migrations")]
+async fn a_device_signed_out_meanwhile_isnt_let_back(pool: PgPool) {
+    let night = Night::new(pool).await;
+    let room = night.room("public").await;
+    let _bob = night.sits(&night.bob, room).await;
+    let signed_out = "UPDATE sessions SET revoked_at = now() WHERE user_id = :bob";
+    let night = night.restarts(SHORT, &[signed_out]).await;
+    let asked = night.reclaim(&night.bob, room, json!({})).await;
+    assert_eq!(asked.status(), StatusCode::UNAUTHORIZED);
+    assert_eq!(night.seat_of(night.c.s.bob), None);
+    assert!(before_long(|| night.bob_may_send(room).is_none()).await);
+}
+
+/// Losing this role closes no room: the seat comes back. But what the role spared bob holds
+/// now, before he's back and after.
 #[sqlx::test(migrations = "./migrations")]
 async fn losing_the_role_that_spared_him_a_lockdown_quiets_him_through_the_restart(pool: PgPool) {
     let night = Night::new(pool).await;
@@ -442,7 +490,8 @@ async fn a_time_out_or_a_mute_holds_through_the_restart(pool: PgPool) {
         "before he's back"
     );
 
-    for (meanwhile, left) in [("SELECT 1", ALL.len() - 1), (TIMED_OUT, 0)] {
+    // Muted, he may still share and show his camera, without his voice or a share's sound.
+    for (meanwhile, left) in [("SELECT 1", ALL.len() - 2), (TIMED_OUT, 0)] {
         night = night.restarts(LONG, &[meanwhile]).await;
         let mut alice_ws = night.c.gateway_with(&night.alice, APP).await;
         let (_ws, back) = night.comes_back(&night.bob, room).await;
@@ -459,6 +508,27 @@ async fn a_time_out_or_a_mute_holds_through_the_restart(pool: PgPool) {
     night.media.leave(bob, room);
     assert!(night.media.enter(&pass));
     assert!(before_long(|| night.bob_may_send(room) != Some(ALL.to_vec())).await);
+}
+
+/// He's muted, and sits down as if for the first time instead of asking for his seat back,
+/// while his call from before is still up: its pass says he may speak, and ends all the same.
+#[sqlx::test(migrations = "./migrations")]
+async fn joining_afresh_keeps_no_pass_from_before_a_mute(pool: PgPool) {
+    let night = Night::new(pool).await;
+    let room = night.room("public").await;
+    let (_ws, pass) = night.sits(&night.bob, room).await;
+    let night = night.restarts(LONG, &[MUTED]).await;
+    let _ws = night.c.gateway_with(&night.bob, APP).await;
+    night.c.sit(&night.bob, room).await;
+    let muted = |may: Vec<MediaSource>| !may.contains(&MediaSource::Microphone);
+    assert!(before_long(|| night.bob_may_send(room).is_some_and(muted)).await);
+
+    // Straight away or a moment later: what he was held to comes first.
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    assert!(night.bob_may_send(room).is_some_and(muted), "he listens on");
+    assert!(night.media.enter(&pass));
+    assert!(before_long(|| night.bob_may_send(room).is_none()).await);
+    assert!(!night.media.enter(&pass));
 }
 
 /// The end of a mute falls into the restart: the media server still holds bob to it, and
@@ -666,6 +736,21 @@ async fn only_someone_in_the_room_takes_a_seat_back(pool: PgPool) {
         .await;
     assert_eq!(old.status(), StatusCode::NOT_FOUND);
     assert_eq!(night.seat_of(night.c.s.alice), None);
+}
+
+/// He sits down in another room as his call in the first goes on: nobody is in two at once,
+/// not even until the moment is over.
+#[sqlx::test(migrations = "./migrations")]
+async fn sitting_down_elsewhere_ends_the_call_from_before(pool: PgPool) {
+    let night = Night::new(pool).await;
+    let room = night.room("public").await;
+    let studio = night.room_named("studio").await;
+    let _bob = night.sits(&night.bob, room).await;
+    let night = night.restarts(LONG, &[]).await;
+    assert!(night.bob_may_send(room).is_some(), "waited for");
+    let _bob = night.sits(&night.bob, studio).await;
+    assert!(before_long(|| night.bob_may_send(room).is_none()).await);
+    assert!(night.bob_may_send(studio).is_some(), "where he sits");
 }
 
 /// A seat that ends while the server finishes its last requests still reaches the media
