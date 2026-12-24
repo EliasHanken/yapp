@@ -322,6 +322,17 @@ async fn a_role_that_adds_emoji_adds_sounds_and_keeps_to_its_own(pool: PgPool) {
         assert_eq!(answers, expected);
     }
 
+    // Whoever manages the workspace keeps them all, also without the switch for emoji.
+    everyone_adds(&["manage_workspace"]).await;
+    let made = c.blip(&alice, ws, "Alice's").await;
+    let renamed = c.rename(&kim, &made, json!({ "name": "Else" })).await;
+    assert_eq!(renamed.status(), StatusCode::OK);
+    assert_eq!(c.take_down(&kim, &made).await, StatusCode::NO_CONTENT);
+    let adding = c
+        .upload(&kim, ws, &[("name", "New")], recording(RATE))
+        .await;
+    assert_eq!(adding.status(), StatusCode::FORBIDDEN, "but adds none");
+
     // As with emoji: without the switch not even her own, and nothing once she's gone.
     everyone_adds(&[]).await;
     assert_eq!(c.take_down(&kim, &kims).await, StatusCode::FORBIDDEN);

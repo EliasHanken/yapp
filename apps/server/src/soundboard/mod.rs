@@ -214,6 +214,21 @@ async fn audit(
     moderation::record(tx, workspace, actor, action, None, detail).await
 }
 
+/// [`standing::take_turn`] for whoever may change sounds that are there: those who add them,
+/// and whoever manages the workspace.
+async fn take_turn(
+    tx: &mut PgConnection,
+    actor: UserId,
+    workspace: WorkspaceId,
+) -> Result<standing::Standing, AppError> {
+    match standing::take_turn(&mut *tx, actor, workspace, Power::ManageSettings).await {
+        Err(AppError::Forbidden) => {
+            standing::take_turn(tx, actor, workspace, Power::ManageEmoji).await
+        }
+        turn => turn,
+    }
+}
+
 /// Call the sound `id` of `workspace` something else, for whoever may [`remove`] it.
 pub async fn edit(
     state: &AppState,
@@ -223,7 +238,7 @@ pub async fn edit(
     label: Label,
 ) -> Result<SoundDto, AppError> {
     let mut tx = state.pool.begin().await?;
-    let standing = standing::take_turn(&mut tx, actor, workspace, Power::ManageEmoji).await?;
+    let standing = take_turn(&mut tx, actor, workspace).await?;
     let before: Option<(String, Option<Uuid>)> =
         sqlx::query_as("SELECT name, created_by FROM sounds WHERE id = $1 AND workspace_id = $2")
             .bind(id.as_uuid())
@@ -267,7 +282,7 @@ pub async fn remove(
     id: SoundId,
 ) -> Result<(), AppError> {
     let mut tx = state.pool.begin().await?;
-    let standing = standing::take_turn(&mut tx, actor, workspace, Power::ManageEmoji).await?;
+    let standing = take_turn(&mut tx, actor, workspace).await?;
     let removed: Option<(String, Option<Uuid>)> = sqlx::query_as(
         "DELETE FROM sounds WHERE id = $1 AND workspace_id = $2 RETURNING name, created_by",
     )
