@@ -7,14 +7,14 @@ use std::time::{Duration, Instant};
 /// or the app was paused, and the device had no chance either.
 const LONGEST_LOOK: Duration = Duration::from_millis(500);
 
-pub(super) struct Patience {
+pub(crate) struct Patience {
     moved: u64,
     looked: Instant,
     waited: Duration,
 }
 
 impl Patience {
-    pub(super) fn new(now: Instant) -> Patience {
+    pub(crate) fn new(now: Instant) -> Patience {
         Patience {
             moved: 0,
             looked: now,
@@ -29,7 +29,7 @@ impl Patience {
 
     /// Whether it did nothing for `limit`. `moved` is any count that changes as it does
     /// something.
-    pub(super) fn is_over(&mut self, moved: u64, limit: Duration, now: Instant) -> bool {
+    pub(crate) fn is_over(&mut self, moved: u64, limit: Duration, now: Instant) -> bool {
         let since = now.saturating_duration_since(self.looked);
         self.looked = now;
         if moved == self.moved {

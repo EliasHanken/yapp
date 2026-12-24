@@ -11515,6 +11515,7 @@ dependencies = [
  "yapp-global-keys",
  "yapp-marks",
  "yapp-media-livekit",
+ "yapp-ogg-opus",
  "yapp-picture-notes",
  "yapp-picture-size",
  "yapp-protocol",
@@ -11662,7 +11663,7 @@ dependencies = [
 
 [[package]]
 name = "yapp-server"
-version = "0.0.6"
+version = "0.0.7"
 dependencies = [
  "anyhow",
  "argon2",

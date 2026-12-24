@@ -17,8 +17,8 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use gpui::{
-    App, AppContext as _, Context, Entity, ExternalPaths, FocusHandle, Focusable,
-    PathPromptOptions, Pixels, RenderImage, Subscription, Task, Window, actions,
+    App, AppContext as _, Context, Entity, ExternalPaths, FocusHandle, Focusable, Pixels,
+    RenderImage, Subscription, Task, Window, actions,
 };
 use yapp_client_core::{ClientError, ClientHandle, LookPlace};
 use yapp_domain::{
@@ -29,6 +29,7 @@ use yapp_protocol::look::{LookDto, LookPageDto};
 use crate::avatar::{Cut, CutFor, LookBanners, ProfileImages, cut_file, cut_pasted};
 use crate::emoji_picker::{EmojiEvent, EmojiPicker, Kind, Offer};
 use crate::errors;
+use crate::file_dialog;
 use crate::remote::Remote;
 use crate::text_input::{Changed, PastedFile, TextInput, pasted_files};
 use crate::theme::Theme;
@@ -425,19 +426,11 @@ impl LookPage {
 
     /// Ask for a file, and show it at `place`.
     fn choose_picture(&mut self, place: LookPlace, cx: &mut Context<Self>) {
-        let picked = cx.prompt_for_paths(PathPromptOptions {
-            files: true,
-            directories: false,
-            multiple: false,
-            prompt: Some("Choose".into()),
-        });
+        let picked = file_dialog::one("Choose", cx);
         self._tasks.push(cx.spawn(async move |this, cx| {
-            let Ok(Ok(Some(paths))) = picked.await else {
-                return;
-            };
-            let _ = this.update(cx, |this, cx| {
-                this.take_file(place, paths.into_iter().next(), cx)
-            });
+            if let Some(path) = picked.await {
+                let _ = this.update(cx, |this, cx| this.take_file(place, Some(path), cx));
+            }
         }));
     }
 

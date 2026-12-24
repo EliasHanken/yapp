@@ -72,14 +72,24 @@ class PlayoutMixer : public webrtc::AudioMixer {
   void Mix(size_t number_of_channels,
            webrtc::AudioFrame* audio_frame_for_mixing) override;
 
+  // One source of the application's own beside the tracks (playout_source.h), in
+  // place of the one before it. False, and it isn't added, while there are no
+  // tracks: nobody mixes then. The last track to go takes it along.
+  bool SetOwnSource(std::unique_ptr<Source> source);
+  // Removes it. Waits for a mix in progress.
+  void ClearOwnSource();
+
  private:
   class ProcessedSource;
+
+  std::unique_ptr<Source> TakeOwnSource() RTC_EXCLUSIVE_LOCKS_REQUIRED(mutex_);
 
   const webrtc::scoped_refptr<webrtc::AudioMixer> mixer_;
   // Never held while mixing: only adding and removing sources take it.
   webrtc::Mutex mutex_;
   std::map<Source*, std::unique_ptr<ProcessedSource>> sources_
       RTC_GUARDED_BY(mutex_);
+  std::unique_ptr<Source> own_source_ RTC_GUARDED_BY(mutex_);
 };
 
 }  // namespace livekit_ffi

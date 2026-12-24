@@ -23,6 +23,7 @@
 #include "livekit/adm_proxy.h"
 #include "livekit/audio_device_controller.h"
 #include "livekit/capture_processing.h"
+#include "livekit/playout_source.h"
 #include "media_stream.h"
 #include "rtp_parameters.h"
 #include "rust/cxx.h"
@@ -85,6 +86,8 @@ class PeerConnectionFactory {
   // The post-processor slot of this factory's audio processing: it sees what the
   // microphone captured, after echo cancellation, before encoding.
   std::shared_ptr<CaptureProcessorSlot> capture_processor() const;
+  // YAPP patch: the slot for a sound of the application's own in what is played.
+  std::shared_ptr<PlayoutSourceSlot> playout_source() const;
   bool zero_playout_delay_enabled() const;
   // YAPP patch: the value this factory's field trials give `key` ("" if none).
   rust::String field_trial(rust::Str key) const;
@@ -99,6 +102,7 @@ class PeerConnectionFactory {
   std::shared_ptr<AudioDeviceController> audio_device_;
   std::shared_ptr<CaptureProcessorSlot> capture_processor_ =
       std::make_shared<CaptureProcessorSlot>();
+  std::shared_ptr<PlayoutSourceSlot> playout_source_;
   webrtc::scoped_refptr<webrtc::PeerConnectionFactoryInterface> peer_factory_;
   // Not owned: the media engine inside peer_factory_ owns it, so it lives as
   // long as peer_factory_ does.

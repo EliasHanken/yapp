@@ -12,9 +12,9 @@ use std::path::{Path, PathBuf};
 
 use gpui::{
     AnyElement, AppContext as _, Context, Entity, EventEmitter, FontWeight,
-    InteractiveElement as _, IntoElement, ParentElement as _, PathPromptOptions, Render, Role,
-    ScrollHandle, SharedString, StatefulInteractiveElement as _, Styled as _, Task, Window, div,
-    img, prelude::FluentBuilder as _, px,
+    InteractiveElement as _, IntoElement, ParentElement as _, Render, Role, ScrollHandle,
+    SharedString, StatefulInteractiveElement as _, Styled as _, Task, Window, div, img,
+    prelude::FluentBuilder as _, px,
 };
 use yapp_client_core::{ClientError, ClientHandle, Stickers};
 use yapp_domain::{Power, WorkspaceId};
@@ -22,6 +22,7 @@ use yapp_protocol::http::StickerDto;
 
 use crate::confirm::{Confirmation, asks};
 use crate::errors;
+use crate::file_dialog;
 use crate::icons::Icon;
 use crate::remote::Remote;
 use crate::shell::Shell;
@@ -337,17 +338,9 @@ impl StickerShelves {
 
     /// Pick an image file and make it a sticker in `collection`.
     fn add(&mut self, collection: Stickers, cx: &mut Context<Self>) {
-        let picked = cx.prompt_for_paths(PathPromptOptions {
-            files: true,
-            directories: false,
-            multiple: false,
-            prompt: Some("Add sticker".into()),
-        });
+        let picked = file_dialog::one("Add sticker", cx);
         self._tasks.push(cx.spawn(async move |this, cx| {
-            let Ok(Ok(Some(paths))) = picked.await else {
-                return;
-            };
-            let Some(path) = paths.into_iter().next() else {
+            let Some(path) = picked.await else {
                 return;
             };
             let _ = this.update(cx, |this, cx| {

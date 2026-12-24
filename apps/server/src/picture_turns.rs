@@ -124,6 +124,9 @@ mod tests {
         assert!(is_busy(turns.run(third, SHORT, || ()).await));
         drop((first, second));
         turns.run(third, WAIT, || ()).await.unwrap();
+        // The third needs only one of the two to have ended. Both have once every slot is
+        // free, which each gives back last.
+        let _all = turns.all.acquire_many(2).await.unwrap();
         let _ = turns.of(third);
         assert_eq!(turns.people.lock().unwrap().len(), 1, "only who's there");
     }
