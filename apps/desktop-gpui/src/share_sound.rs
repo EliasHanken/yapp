@@ -10,7 +10,6 @@ use gpui::{
 use yapp_client_core::call::{OwnShareSound, ShareSoundState, SoundOf};
 
 use crate::icons::{Icon, icon};
-use crate::lifecycle::PutAway;
 use crate::shell::Shell;
 use crate::theme::Theme;
 use crate::ui::focus::reachable;
@@ -28,8 +27,8 @@ pub(crate) struct SoundSwitch {
     pub note: Option<String>,
 }
 
-/// The switch for `sound`, which `ended` by itself if that says why.
-pub(crate) fn sound_switch(sound: &OwnShareSound, ended: Option<&str>) -> SoundSwitch {
+/// The switch for `sound`.
+pub(crate) fn sound_switch(sound: &OwnShareSound) -> SoundSwitch {
     let what = match &sound.of {
         SoundOf::App(Some(name)) => format!("Sound of {name}"),
         SoundOf::App(None) => "The app's sound".to_owned(),
@@ -38,11 +37,7 @@ pub(crate) fn sound_switch(sound: &OwnShareSound, ended: Option<&str>) -> SoundS
     let (on, state, note) = match &sound.state {
         ShareSoundState::Off => {
             let would = format!("With it on, everything {}", goes_along(&sound.of));
-            let note = match ended {
-                Some(why) => format!("{why} {would}"),
-                None => would,
-            };
-            (false, "off", Some(note))
+            (false, "off", Some(would))
         }
         ShareSoundState::Starting | ShareSoundState::On => {
             let state = match sound.state {
@@ -86,40 +81,9 @@ fn goes_along(of: &SoundOf) -> String {
     format!("{all} Use headphones, or others may hear it twice.")
 }
 
-/// Why the sound of your share is off after the app went `away`, if it ends then: you don't
-/// hear what plays, nor see that it's shared. The picture goes on, and a closed window
-/// leaves what you share in front of you.
-fn put_away_note(away: PutAway) -> Option<&'static str> {
-    match away {
-        PutAway::WindowClosed => None,
-        PutAway::ScreenLocked => Some("The sound turned off when the screen locked."),
-        PutAway::Asleep => {
-            Some("The sound turned off when the computer or its screen went to sleep.")
-        }
-        PutAway::SwitchedUser => {
-            Some("The sound turned off when you switched users or disconnected.")
-        }
-    }
-}
-
 impl Shell {
-    /// The app went `away` from your sight: the sound of your share is off until you turn it
-    /// on again, and you read why when you're back.
-    pub(crate) fn share_sound_put_away(&mut self, away: PutAway, cx: &mut Context<Self>) {
-        let Some((why, sound)) = put_away_note(away).zip(self.client.your_share_sound()) else {
-            return;
-        };
-        // Also if it says it's off: it may have been turned on just now.
-        self.client.send_share_sound(false);
-        if sound_switch(&sound, None).on {
-            self.your_share.sound_ended = Some(why);
-        }
-        cx.notify();
-    }
-
     /// The switch was pressed: `on` from now on, or off.
     fn turn_share_sound(&mut self, on: bool, cx: &mut Context<Self>) {
-        self.your_share.sound_ended = None;
         self.client.send_share_sound(on);
         cx.notify();
     }
@@ -191,7 +155,7 @@ mod tests {
     use super::*;
 
     fn switch(of: SoundOf, state: ShareSoundState) -> SoundSwitch {
-        sound_switch(&OwnShareSound { of, state }, None)
+        sound_switch(&OwnShareSound { of, state })
     }
 
     fn films() -> SoundOf {

@@ -94,6 +94,7 @@ pub use person_volume::{PersonVolume, PersonVolumes};
 #[cfg(feature = "testing")]
 pub use pretend::PretendCall;
 pub use quiet::{CallQuiet, QuietCall};
+use share::ShareAsk;
 pub use share::{
     CaptureEnd, PICK_WAIT, Picture, PreviewSize, ScreenShare, ShareError, ShareFrame, ShareFrames,
     SharePicking, ShareSource, ShareStarted, ShareStop, ShareSupport, ShareTarget,
@@ -561,7 +562,7 @@ pub(crate) struct Calls {
 
 /// What the app asks of the driver.
 pub(crate) enum CallCommand {
-    Start(ShareTarget, oneshot::Sender<Result<(), ShareError>>),
+    Start(ShareAsk, oneshot::Sender<Result<(), ShareError>>),
     Stop(oneshot::Sender<()>),
     /// Send the sound of your share too, or not.
     ShareSound(bool),
@@ -601,6 +602,8 @@ struct CallsInner {
     share: ScreenShare,
     /// Since when others last saw it on, as of the last lost connection.
     share_since: Option<OffsetDateTime>,
+    /// Counts taking back what was asked of it ([`share::ShareAsk`]).
+    shares_taken_back: u64,
     /// Its sound, if it's on and can have any.
     own_share_sound: Option<OwnShareSound>,
     /// The shares you asked to watch (see [`share::still_watchable`]).
@@ -952,16 +955,31 @@ impl ClientHandle {
     /// sees that you share ([`crate::ClientEvent::VoiceChanged`]) and may watch it. It
     /// stops when you stop it, leave or move, the call drops, or the window closes;
     /// [`Self::screen_share`] says which ([`crate::ClientEvent::ShareChanged`]).
-    pub async fn share_screen(&self, target: ShareTarget) -> Result<(), ShareError> {
+    ///
+    /// Asked for when this is called, not once the future is awaited, so that
+    /// [`Self::stop_screen_share`] called next always comes after it.
+    pub fn share_screen(
+        &self,
+        target: ShareTarget,
+    ) -> impl Future<Output = Result<(), ShareError>> + Send + use<> {
+        let asked = self.ask_to_share(target);
+        async move { asked?.await.unwrap_or(Err(ShareError::Stopped)) }
+    }
+
+    fn ask_to_share(
+        &self,
+        target: ShareTarget,
+    ) -> Result<oneshot::Receiver<Result<(), ShareError>>, ShareError> {
         (self.ensure_not_trying_out()).map_err(|_| ShareError::TryingOut)?;
         if !self.may_here(ChannelUse::Share) {
             return Err(ShareError::NotAllowed);
         }
+        let calls = &self.shared.calls;
         let (reply, answer) = oneshot::channel();
-        if !self.shared.calls.command(CallCommand::Start(target, reply)) {
+        if !calls.command(CallCommand::Start(calls.share_ask(target), reply)) {
             return Err(ShareError::Failed("this app can't share a screen".into()));
         }
-        answer.await.unwrap_or(Err(ShareError::Stopped))
+        Ok(answer)
     }
 
     /// What this device can share, and how the person picks it (from the app's call
@@ -985,14 +1003,22 @@ impl ClientHandle {
             .map_err(|e| ShareError::Failed(e.to_string()))
     }
 
-    /// Stop sharing. Done once capture has stopped; fine if you weren't sharing.
-    pub async fn stop_screen_share(&self) {
+    /// Stop sharing, or take back asking for it, wherever that got to; fine if you did
+    /// neither. No share starts any more from when this is called. The future returned is
+    /// done once capture has stopped.
+    pub fn stop_screen_share(&self) -> impl Future<Output = ()> + Send + use<> {
+        self.shared.calls.take_back_share();
         let (reply, done) = oneshot::channel();
-        if self.shared.calls.command(CallCommand::Stop(reply)) {
-            let _ = done.await;
+        let told = self.shared.calls.command(CallCommand::Stop(reply));
+        let client = self.clone();
+        async move {
+            if told {
+                let _ = done.await;
+            }
+            client
+                .until(|c| c.screen_share() != ScreenShare::Stopping)
+                .await;
         }
-        self.until(|c| c.screen_share() != ScreenShare::Stopping)
-            .await;
     }
 
     /// Your own share on this device: off (and why the last one stopped), starting,

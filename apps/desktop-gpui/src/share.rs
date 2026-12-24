@@ -15,7 +15,9 @@ use yapp_client_core::call::{
 };
 use yapp_domain::ChannelUse;
 
+use crate::ended_unseen::{EndedUnseen, Shown};
 use crate::icons::{Icon, icon};
+use crate::lifecycle::PutAway;
 use crate::share_picker::{SharePickerDialog, SharePickerEvent};
 use crate::share_sound::sound_switch;
 use crate::shell::{ModalKind, Shell};
@@ -166,27 +168,26 @@ pub(crate) struct YourShare {
     pub title: Option<String>,
     /// Why it stopped or couldn't start, until you close it or share again.
     pub note: Option<String>,
-    /// Why only its sound turned off by itself, until you turn that on again.
-    pub sound_ended: Option<&'static str>,
 }
 
 impl YourShare {
-    /// Your share is `now`: say why if it stopped by itself or couldn't start.
-    pub(crate) fn changed(&mut self, now: ScreenShare) {
+    /// Your share is `now`: say why if it stopped by itself or couldn't start, unless that's
+    /// for `unseen` to say.
+    pub(crate) fn changed(&mut self, now: ScreenShare, unseen: &mut EndedUnseen) {
         if now == ScreenShare::Stopping {
             // Why is said once it has stopped, and by what it was before this.
             return;
         }
-        match share_note(&self.seen, &now) {
-            Some(note) => self.note = Some(note),
-            None if now.target().is_some() => self.note = None,
-            None => {}
+        match now {
+            ScreenShare::Stopped(_) if unseen.ended(Shown::Share) => self.note = None,
+            ScreenShare::Starting(_) | ScreenShare::On(_) => {
+                self.note = None;
+                unseen.on_again(Shown::Share);
+            }
+            _ => self.note = share_note(&self.seen, &now).or(self.note.take()),
         }
         if now.target().is_none() {
             self.title = None;
-        }
-        if now != self.seen {
-            self.sound_ended = None;
         }
         self.seen = now;
     }
@@ -249,10 +250,7 @@ impl Shell {
     fn start_share(&mut self, target: ShareTarget, title: Option<String>, cx: &mut Context<Self>) {
         self.your_share.title = title;
         self.your_share.note = None;
-        let client = self.client.clone();
-        let job = self
-            .rt
-            .spawn(async move { client.share_screen(target).await });
+        let job = self.rt.spawn(self.client.share_screen(target));
         cx.spawn(async move |this, cx| {
             let refused = match job.await {
                 Ok(Err(e)) => start_error(&e),
@@ -271,13 +269,31 @@ impl Shell {
 
     /// Stop your share, or call off one that is starting.
     pub(crate) fn stop_share(&mut self, cx: &mut Context<Self>) {
-        let client = self.client.clone();
         // Detached: it's done when capture has stopped, and says so with ShareChanged.
-        drop(
-            self.rt
-                .spawn(async move { client.stop_screen_share().await }),
-        );
+        drop(self.rt.spawn(self.client.stop_screen_share()));
         cx.notify();
+    }
+
+    /// Your share got further, or stopped.
+    pub(crate) fn your_share_changed(&mut self) {
+        let now = self.client.screen_share();
+        self.your_share.changed(now, &mut self.ended_unseen);
+    }
+
+    /// The app went `away` from your sight: your share stops, its sound with it, and you read
+    /// why when you're back. You no longer see what others see, nor hear what they do. A
+    /// closed window leaves what you share in front of you, so that doesn't stop it.
+    pub(crate) fn share_put_away(&mut self, away: PutAway, cx: &mut Context<Self>) {
+        if away == PutAway::WindowClosed {
+            return;
+        }
+        if self.client.screen_share().target().is_some() {
+            // The news of it may not have been here yet.
+            self.your_share_changed();
+            self.ended_unseen.ending(Shown::Share, away);
+        }
+        // Whatever shows: this also takes back what is on its way.
+        self.stop_share(cx);
     }
 
     /// At the top of the main area, wherever you are: "You're sharing …" with Stop while
@@ -293,8 +309,7 @@ impl Shell {
             self.client.share_support().picker_closes,
         );
         if let Some(SharingBar { line, stop }) = bar {
-            let ended = self.your_share.sound_ended;
-            let sound = (self.client.your_share_sound()).map(|sound| sound_switch(&sound, ended));
+            let sound = (self.client.your_share_sound()).map(|sound| sound_switch(&sound));
             let note = sound.as_ref().and_then(|sound| sound.note.clone());
             let bar = div()
                 .id("sharing-bar")
@@ -373,6 +388,13 @@ impl Shell {
         Some(self.render_note_bar("sharing-note", note, cx, |this| this.your_share.note = None))
     }
 
+    /// What of yours ended while the app was out of your sight, at the top of the main area
+    /// until you close it.
+    pub(crate) fn render_ended_unseen(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let note = self.ended_unseen.note()?;
+        Some(self.render_note_bar("ended-unseen", note, cx, |this| this.ended_unseen.close()))
+    }
+
     /// At the top of the main area: why something of yours in the call (a share, your
     /// camera) stopped or couldn't start, with Close, which calls `close`.
     pub(crate) fn render_note_bar(
@@ -414,6 +436,9 @@ impl Shell {
             .into_any_element()
     }
 }
+
+#[cfg(test)]
+mod shell_tests;
 
 #[cfg(test)]
 mod tests {
@@ -594,21 +619,25 @@ mod tests {
 
     #[test]
     fn your_share_keeps_what_you_picked_while_it_runs_and_a_note_once_it_fails() {
+        let mut unseen = EndedUnseen::default();
         let mut yours = YourShare {
             title: Some("Notes".into()),
             ..YourShare::default()
         };
-        yours.changed(ScreenShare::Starting(WINDOW));
-        yours.changed(ScreenShare::Stopped(ShareStop::Failed("it's gone".into())));
+        yours.changed(ScreenShare::Starting(WINDOW), &mut unseen);
+        yours.changed(
+            ScreenShare::Stopped(ShareStop::Failed("it's gone".into())),
+            &mut unseen,
+        );
         assert_eq!(yours.note.as_deref(), Some("Couldn't share: it's gone"));
         assert_eq!(yours.title, None, "nothing shared any more");
 
         yours.title = Some("Budget".into());
-        yours.changed(ScreenShare::Starting(WINDOW));
+        yours.changed(ScreenShare::Starting(WINDOW), &mut unseen);
         assert_eq!(yours.note, None, "sharing again clears the note");
-        yours.changed(ScreenShare::On(WINDOW));
+        yours.changed(ScreenShare::On(WINDOW), &mut unseen);
         assert_eq!(yours.title.as_deref(), Some("Budget"));
-        yours.changed(ScreenShare::Stopped(ShareStop::You));
+        yours.changed(ScreenShare::Stopped(ShareStop::You), &mut unseen);
         assert_eq!((yours.title, yours.note), (None, None));
     }
 

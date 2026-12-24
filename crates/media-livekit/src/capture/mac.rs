@@ -12,8 +12,8 @@
 //! shares with is the system's own picker (`SCContentSharingPicker`, [`pick`]), which
 //! needs no permission: the person's choice in it is the permission.
 //!
-//! While a share runs, App Nap is held off ([`KeepAwake`]): with the screen locked or the
-//! app hidden, macOS slowed a sharing process to about 8 frames a second after ~28 s.
+//! While a share runs, App Nap is held off ([`KeepAwake`]): with the app hidden, macOS slowed
+//! a sharing process to about 8 frames a second after ~28 s.
 #![allow(unsafe_code)] // Objective-C APIs; each block says why it is sound.
 
 use std::sync::{Arc, mpsc};
