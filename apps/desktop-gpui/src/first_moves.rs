@@ -235,7 +235,9 @@ impl Shell {
                 let card = Found::on(SettingsTab::Profile, "Your card");
                 self.open_setting(card, window, cx)
             }
-            (Move::AddIconPicture, _) => self.open_run(self.ws_ix, RunPage::Look, window, cx),
+            (Move::AddIconPicture, _) => {
+                self.open_run(self.ws_ix, RunPage::Look, window, cx);
+            }
             (Move::NewChannel, _) => self.new_channel(window, cx),
             (Move::InvitePeople | Move::AddPeople | Move::SayHello, None) => {}
         }
