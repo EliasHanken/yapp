@@ -23,7 +23,7 @@ use crate::ui::check_box::check_row;
 use crate::ui::in_view::in_view;
 use crate::ui::problem::problem;
 
-const WHICH_FILES: &str = "A WAV or Ogg Opus file on this device. Up to 5 seconds of it become \
+const WHICH_FILES: &str = "A WAV, MP3 or Ogg file on this device. Up to 5 seconds of it become \
     the sound, and only those are sent.";
 const MAY_SHARE: &str = "I made this, or I'm allowed to share it here";
 

@@ -7,6 +7,7 @@
 //! `PlayoutSourceSlot`): it plays on the call's speakers, echo cancellation takes it out of
 //! your microphone, and what you send never has it otherwise.
 
+mod elsewhere;
 mod even;
 mod original;
 #[cfg(test)]
