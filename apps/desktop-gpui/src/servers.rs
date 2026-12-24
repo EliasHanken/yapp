@@ -135,7 +135,8 @@ mod tests {
         servers.known.used(&server).expect("kept");
         let folder = yapp_client_core::paths::instance_dir(dir.path(), &server);
         std::fs::create_dir_all(&folder).expect("its folder");
-        let left = ["session.token", "ida.sqlite3"].map(|name| folder.join(name));
+        let ida = "01890a5d-ac96-774b-bcce-b302099a8057.sqlite3";
+        let left = ["session.token", ida].map(|name| folder.join(name));
         for file in &left {
             std::fs::write(file, "x").expect("written");
         }

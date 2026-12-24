@@ -104,7 +104,7 @@ pub use call::{NoiseFallback, NoiseSuppression, NoiseSuppressionState};
 pub use capture_prefs::QuickCapturePrefs;
 pub use client::{
     ClientConfig, ClientEvent, ClientHandle, ConnectionState, CreatedInvite, JoinedWorkspace,
-    NewAccount, Queued, SendOptions, SignedUp, WorkspaceInvite,
+    LeftHere, NewAccount, Queued, SendOptions, SignedUp, WorkspaceInvite,
 };
 pub use custom_emoji::CustomEmojiList;
 pub use error::{ClientError, UploadKind, size_text};
