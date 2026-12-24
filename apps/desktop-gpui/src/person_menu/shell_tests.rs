@@ -288,6 +288,40 @@ fn the_author_menu_of_a_message_scrolled_out_of_sight_closes(cx: &mut TestAppCon
     assert_eq!(focused(&mut o).as_deref(), Some("Messages"));
 }
 
+/// With what it had open beside it, which isn't there again with the next one.
+#[gpui::test]
+fn a_menu_open_beside_it_goes_with_it(cx: &mut TestAppContext) {
+    let mut home = workspace("Home", Role::Owner, &["general", "lounge"]);
+    home.channels[1].medium = ChannelMedium::Voice;
+    let [general, lounge] = [home.channels[0].id, home.channels[1].id];
+    let mira = person("Mira");
+    let messages = (1..=200).map(|n| message(general, n, &mira, "hello"));
+    let mut o = open(cx, vec![home.clone()], messages.collect());
+    mira_is(&mut o, &home, &mira, Role::Member);
+    o.shell(|s, _, cx| {
+        let owner = Standing::before_roles(Role::Owner);
+        s.client.pretend_hosting(home.id, owner, false);
+        s.client
+            .pretend_in_voice(lounge, vec![seat(mira.id, lounge)]);
+        cx.notify();
+    });
+    let menus = |o: &mut Opened<'_>| a11y_tree::tree(o.cx).with_role("Menu").len();
+    open_author_menu(&mut o);
+    choose(&mut o, "Mute for everyone");
+    assert_eq!(menus(&mut o), 2);
+    o.shell(|s, _, cx| {
+        let list = s.list.as_ref().expect("the channel's");
+        list.state.scroll_to(gpui::ListOffset::default());
+        cx.notify();
+    });
+    o.cx.run_until_parked();
+    assert_eq!(menus(&mut o), 0);
+    assert!(o.shell(|s, _, _| s.person_menu.target().is_none()));
+    assert_eq!(focused(&mut o).as_deref(), Some("Messages"));
+    open_author_menu(&mut o);
+    assert_eq!(menus(&mut o), 1);
+}
+
 #[gpui::test]
 fn the_author_menu_of_a_thread_that_closes_does_too(cx: &mut TestAppContext) {
     let (mut o, ..) = with_mira(cx, Role::Member);
