@@ -377,6 +377,7 @@ async fn run(cli: Cli) -> Result<ExitCode> {
                     Ok(ClientEvent::MessagesChanged { channel_id }) => channel_id == id,
                     Ok(
                         ClientEvent::ChannelsChanged
+                        | ClientEvent::Renewed
                         | ClientEvent::PeaceChanged { .. }
                         | ClientEvent::WelcomeChanged { .. }
                         | ClientEvent::LockdownSuggested { .. }

@@ -16,7 +16,7 @@ use support::{Ctx, Ws};
 use tokio_tungstenite::tungstenite::Message;
 use yapp_domain::{ChannelId, ClientMessageId};
 use yapp_protocol::gateway::ServerFrame;
-use yapp_protocol::http::{CreateChannelResponse, OpenDirectResponse};
+use yapp_protocol::http::{CreateChannelResponse, CreateWorkspaceResponse, OpenDirectResponse};
 
 const FEATURES: [&str; 2] = ["resume.v1", "directory.v1"];
 const WAIT: Duration = Duration::from_secs(2);
@@ -133,4 +133,19 @@ async fn losing_access_still_closes(pool: PgPool) {
         .await
         .unwrap();
     assert_eq!(next(&mut bobs, WAIT).await, Next::Closed);
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn a_workspace_you_make_needs_no_new_connection(pool: PgPool) {
+    let c = Ctx::new(pool).await;
+    let alice = c.login("alice").await;
+    let mut alices = c.gateway_with(&alice, &FEATURES).await;
+    let made = c
+        .post_json(&alice, "/v1/workspaces", &json!({ "name": "Board Games" }))
+        .await;
+    let made: CreateWorkspaceResponse = made.json().await.unwrap();
+    assert_eq!(next(&mut alices, WAIT).await, Next::Directory);
+    let general = made.workspace.channels[0].id;
+    c.say(&alice, general).await;
+    assert_eq!(next(&mut alices, WAIT).await, Next::Message(general));
 }

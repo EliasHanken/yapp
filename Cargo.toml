@@ -59,6 +59,18 @@ opt-level = 3
 [profile.dev.package.hybrid-array]
 opt-level = 3
 
+# The app's own tests lay out and draw whole windows, over 2,000 times: a third less work
+# with these at 1 (253 s of processor time, 168 now), and a debug app draws faster too.
+# Every dependency at 1 made it 96 s, but a build from nothing took three quarters more.
+[profile.dev.package.gpui]
+opt-level = 1
+[profile.dev.package.taffy]
+opt-level = 1
+[profile.dev.package.accesskit]
+opt-level = 1
+[profile.dev.package.tiny-skia]
+opt-level = 1
+
 # yapp-fixtures' tests make and store 100,000 messages: random numbers and SQLite.
 [profile.dev.package.rand_chacha]
 opt-level = 3
