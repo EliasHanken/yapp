@@ -456,7 +456,7 @@ first-use are not built.
   without republishing.
 - What each preset turns on:
 
-  | | libwebrtc NS | DFN3 (in our hook) | AGC2 (in our hook, last) |
+  | | libwebrtc NS | DFN3 (in our hook) | Steady volume (in our hook, last) |
   |---|---|---|---|
   | Off | off | off | on |
   | Standard | on | off | on |
@@ -464,9 +464,10 @@ first-use are not built.
 
   Echo cancellation is on in all three. libwebrtc's own gain control, before our hook,
   is off in all three since 24 December 2026 (until then Off and Standard used it): the
-  same gain runs last in each, so it doesn't lift the noise first and the level stays
-  when the preset changes. It starts at 0 dB and gives at most 12 in a call:
-  [Only your voice](only-your-voice.md).
+  same volume runs last in each, so it doesn't lift the noise first and the level stays
+  when the preset changes. It starts at 0 dB, or from the level known at this microphone,
+  and gives at most 12 in a call:
+  [Only your voice](only-your-voice.md#slice-2-as-built). (Until slice 2 of that, AGC2.)
 - tract allocates while it infers, so DFN3 runs on a thread of its own, one 10 ms frame
   behind, fed through wait-free rings. Per frame the audio thread doesn't allocate (a
   test counts) or take our locks. It does take the hook's own lock (held elsewhere

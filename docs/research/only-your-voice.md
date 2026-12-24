@@ -1,6 +1,6 @@
 # Only your voice, and how good it sounds
 
-*Research, 23 December 2026. [Slice 1](#slice-1-as-built) was built on 24 December; slices 2 and 3 are planned for 0.0.6. "Today" below means before slice 1. Goal: everybody's voice comes through clear and alone by default, with no setting to find.*
+*Research, 23 December 2026. [Slice 1](#slice-1-as-built) and [slice 2](#slice-2-as-built) were built on 24 December; slice 3 is planned for 0.0.6. "Today" below means before slice 1. Goal: everybody's voice comes through clear and alone by default, with no setting to find.*
 
 **The short answer.** Noise suppression keeps speech, so other people pass through it. Then our own volume control lifts them in every pause, until they are almost as loud as the speaker. Turning that control down helps at once. A gate that knows the speaker's level then fixes most of the rest without a new model, except when the others are as loud at the microphone as the speaker. The same volume control is also what hurts a clean voice most.
 
@@ -136,7 +136,7 @@ Pairs of files made from the scenes above (not in the repository), on headphones
 **Do first (no new library, model or download)**
 
 1. **Slice 1, stop lifting so much.** Built: see below. Helps every call from its first second.
-2. **Slice 2, near-voice gate and steady volume** from one learned level for each microphone, with a little raw voice under it, on by default with Strong. The listener's levelling stops learning from what is far below the speaker. The sensitivity line works. The settings text tells the truth.
+2. **Slice 2, near-voice gate and steady volume** from one learned level for each microphone, with a little raw voice under it, on by default with Strong. The listener's levelling stops learning from what is far below the speaker. The sensitivity line works. The settings text tells the truth. Built: see below, and less than the prototype promised.
 3. **Slice 3, Opus at 80 to 96 kbit/s**, with a fallback for tight networks. Low-rate microphones through Strong go with it.
 
 **Good enough means** (after all three slices)
@@ -197,3 +197,109 @@ same gain (its headroom) was tried too and did no better on all three at once.
   has a soft voice, it's worth asking them to look at their microphone's volume in the
   system's sound settings.
 - Echo cancelling is unchanged. Nothing here was tried on a real microphone.
+
+## Slice 2, as built
+
+One level says how loud you usually are at each microphone: a whole number of dB, kept on
+the device, never a voice sample. Two things follow from it.
+
+- **A steady volume, with every preset.** You are turned up from that level (at most 12 dB
+  in a call, 20 in a voice message), by the same amount in every pause. It takes the place
+  of slice 1's gain.
+- **With Strong, people further off are turned down**, by at most 12 dB, over about 30 ms,
+  never to silence. Two things must both say it isn't you: it is well below your level, and
+  it echoes as a voice across a room does. The echo is measured as how peaky the sound is
+  once its tone is taken out; a room smooths those peaks. If either isn't sure, nothing is
+  turned down. A little of the raw voice (24 dB down) goes under yours while you talk.
+
+The listener's levelling no longer learns from talk more than 10 dB below the speaker.
+
+### Measured
+
+32 new scenes (two voices, two rooms) in which the speaker also whispers, talks softly,
+turns away, laughs, moves, or shares the microphone with a second person, at a headset, a
+desk and a laptop; and the older scenes. All through the listener's levelling. "Gap" is
+the speaker over the others in the speaker's pauses.
+
+| Gap in dB | Before | Slice 1 | Slice 2 | Slice 2, new microphone |
+| --- | --- | --- | --- | --- |
+| Headset, 4 cm | 55.3 | 55.0 | 56.5 | 56.6 |
+| Headset, 10 cm | 15.9 | 19.9 | 25.1 | 26.3 |
+| Desk, 15 cm | 11.0 | 13.3 | 15.9 | 15.7 |
+| Desk, 50 cm, others 6 dB softer | 6.8 | 7.9 | 9.8 | 9.2 |
+| Desk, 50 cm, others as loud | 3.0 | 3.7 | 3.5 | 4.1 |
+| Laptop, 45 cm, others 6 dB softer | 7.3 | 8.5 | 10.9 | 10.2 |
+| Laptop, 45 cm, others as loud | 3.6 | 4.4 | 4.2 | 4.8 |
+| Laptop, 90 cm, others as loud | 1.6 | 2.3 | 1.9 | 2.7 |
+| Two people sharing one microphone, others 6 dB softer | 6.4 | 7.7 | 9.0 | 8.1 |
+| **All new scenes with others** | **12.3** | **13.6** | **15.2** | **15.3** |
+| **All older scenes with others** | **5.5** | **7.1** | **9.9** | **9.5** |
+
+| Own words more than 6 dB softer than the rest | Before | Slice 1 | Slice 2 | New microphone |
+| --- | --- | --- | --- | --- |
+| Alone: ordinary talk | 19.5 % | 3.0 % | 0.0 % | 1.0 % |
+| Alone: whisper | 29.3 % | 4.5 % | 0.4 % | 1.1 % |
+| With others: ordinary talk | 4.4 % | 0.6 % | 0.1 % | 0.1 % |
+| With others: turned away, laughing, moved, second person | up to 0.5 % | up to 0.3 % | 0.1 to 0.5 % | up to 0.1 % |
+| With others: soft talk | 0.0 % | 0.0 % | 1.3 % | 0.6 % |
+| With others: **whisper** | 6.8 % | 2.4 % | **16.5 %** | 4.1 % |
+
+It costs 0.006 ms for each 10 ms of sound (99 % of frames under 0.03 ms); the
+model takes 0.3 to 1.
+
+### Less than the prototype
+
+The older scenes give 9.9 dB, where the prototype gave 14.6 to 14.9, and the goal of
+12 dB (18 for others 6 dB softer at 50 cm) isn't met there. The prototype got there by
+turning the speaker's own soft sentences down with the rest: its scenes had only ordinary
+talk, so nothing showed it. One number sets the balance. At a desk with others 6 dB softer:
+
+| How sure it must be | Gap | Own soft talk turned down |
+| --- | --- | --- |
+| **As built** | **9.8 dB** | **6.2 %** |
+| A step bolder | 10.7 | 10.4 % |
+| Two | 11.5 | 18.7 % |
+| Three | 12.1 | 39.6 % |
+
+Own words come first, so it is the most careful one.
+
+### When the level is wrong
+
+- **New microphone:** nothing is known, so nobody is turned down until you have talked, and
+  the volume starts at 0 dB, as in slice 1. The first second is about 4.5 dB softer than
+  the settled level (slice 1: 6).
+- **Someone else speaks first:** they are taken for you after about 2 seconds of talk. When
+  you talk, louder or closer, the level goes to you.
+- **Known 18 dB too high** (the system's gain was turned down): right after about 12
+  sentences, and nobody is turned down meanwhile.
+- **Known 19 dB too low** (the gain was turned up): up to 12 dB too loud at first, within
+  2 dB after about 8 sentences.
+- **Nobody near talks for some minutes** (you listen, others talk around you): nobody is
+  turned down until talk from near by is heard again.
+- **After unmuting** everything is let through for 2 seconds: nobody opens a microphone for
+  someone else.
+
+### The line you set yourself
+
+Input sensitivity on Manual now works in calls, "Test my mic" and voice messages.
+
+- It judges what noise suppression left, before the volume. So it means the same however
+  far you are turned up, and the meter shows what it judges.
+- It belongs to the processor, not to the volume: a failure in the volume, a fallback of
+  Strong, another preset, another microphone or a new connection doesn't take it away. If
+  the line itself fails, silence goes out, and the app says your microphone dropped out.
+- If the setting can't be read from disk, the line last known holds. If there is none, or
+  what was kept is damaged, it's a line at -45 dB, not Automatic, and Settings shows that.
+- While it's set, nobody is turned down by the echo: your line decides.
+
+### Weak spots
+
+- **A whisper while others talk** can go out up to 12 dB softer. Alone it is safe.
+- **Others as loud at the microphone as you** stay as they were.
+- **A line set long ago takes effect for the first time.** Until now it did nothing in calls.
+  Someone with a quiet microphone and a high line may not be heard until they move it.
+- Where the system's default microphone has no name we can read (Windows), all such
+  microphones share one level.
+- The voices are few, the rooms simulated, whisper and laughter made from ordinary speech.
+  Only real people in a real room can show how whispering, laughing and leaning back sound,
+  and whether the others' softer voice is pleasant or odd.
