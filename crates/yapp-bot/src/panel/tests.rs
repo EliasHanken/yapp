@@ -1,0 +1,365 @@
+//! The keeper against a server in memory, in made-up time.
+#![allow(clippy::unwrap_used)]
+
+use std::collections::{BTreeMap, VecDeque};
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::Duration;
+
+use tokio::task::JoinHandle;
+use tokio::time::{Instant, sleep};
+use yapp_domain::ChannelId;
+use yapp_protocol::http::ErrorCode;
+use yapp_protocol::panels::{BotPanelDto, PanelState, SetPanelResponse};
+
+use super::keeper::{Keeper, Server};
+use super::{Bell, Panel, PanelPage};
+use crate::api::Client;
+use crate::error::{Error, Result};
+use crate::secret::BotToken;
+
+const SECOND: Duration = Duration::from_secs(1);
+const MINUTE: Duration = Duration::from_secs(60);
+
+/// A server with the real one's limits.
+#[derive(Clone, Default)]
+struct Fake(Arc<Mutex<State>>);
+
+#[derive(Default)]
+struct State {
+    /// The bot may have panels.
+    may: bool,
+    /// How often it was asked where they are.
+    asked: usize,
+    there: BTreeMap<ChannelId, (u64, Option<PanelPage>)>,
+    /// Every page that came, and when.
+    came: Vec<(Instant, ChannelId, Option<PanelPage>)>,
+    changes: VecDeque<Instant>,
+    /// It was asked more than it allows.
+    too_fast: usize,
+    /// What it answers next, once each.
+    fails: VecDeque<Error>,
+}
+
+fn refused(status: u16, code: ErrorCode, wait: Option<u64>) -> Error {
+    Error::Api {
+        status,
+        code,
+        message: "no".into(),
+        retry_after: wait.map(Duration::from_secs),
+    }
+}
+
+impl Fake {
+    fn new(channels: &[ChannelId]) -> Fake {
+        let fake = Fake::default();
+        fake.state().may = true;
+        channels.iter().for_each(|channel| fake.add(*channel));
+        fake
+    }
+
+    fn state(&self) -> MutexGuard<'_, State> {
+        self.0.lock().unwrap()
+    }
+
+    /// Someone adds the panel to `channel`, again if it was there.
+    fn add(&self, channel: ChannelId) {
+        let mut state = self.state();
+        let rev = state.there.get(&channel).map_or(1, |(rev, _)| rev + 1);
+        state.there.insert(channel, (rev, None));
+    }
+
+    fn take(&self, channel: ChannelId, page: Option<PanelPage>) -> Result<u64> {
+        let now = Instant::now();
+        let mut state = self.state();
+        if let Some(e) = state.fails.pop_front() {
+            return Err(e);
+        }
+        let last = state.came.iter().rev().find(|(_, c, _)| *c == channel);
+        let too_soon = last.is_some_and(|(at, ..)| now - *at < 2 * SECOND);
+        let Some((rev, shows)) = state.there.get(&channel).cloned() else {
+            return Err(refused(404, ErrorCode::NotFound, None));
+        };
+        let changed = shows != page;
+        state.changes.retain(|at| now - *at < MINUTE);
+        if changed && (too_soon || state.changes.len() >= 20) {
+            state.too_fast += 1;
+            return Err(refused(429, ErrorCode::RateLimited, Some(2)));
+        }
+        let rev = rev + u64::from(changed);
+        if changed {
+            state.changes.push_back(now);
+        }
+        state.there.insert(channel, (rev, page.clone()));
+        state.came.push((now, channel, page));
+        Ok(rev)
+    }
+
+    fn shows(&self, channel: ChannelId) -> Option<PanelPage> {
+        self.state().there[&channel].1.clone()
+    }
+
+    fn came(&self) -> usize {
+        self.state().came.len()
+    }
+}
+
+impl Server for Fake {
+    async fn takes_panels(&self) -> Result<bool> {
+        Ok(self.state().may)
+    }
+
+    async fn panels(&self) -> Result<Vec<BotPanelDto>> {
+        let mut state = self.state();
+        state.asked += 1;
+        let places = state.there.iter().map(|(channel, (rev, _))| BotPanelDto {
+            channel_id: *channel,
+            panel_id: "scores".into(),
+            state: PanelState::Shown,
+            rev: *rev,
+        });
+        Ok(places.collect())
+    }
+
+    async fn set(&self, channel: ChannelId, _: &str, page: PanelPage) -> Result<SetPanelResponse> {
+        sleep(Duration::from_millis(20)).await;
+        let problems = page.problems();
+        if !problems.is_empty() {
+            return Err(Error::Page(problems));
+        }
+        self.take(channel, Some(page)).map(|rev| SetPanelResponse {
+            rev,
+            changed: true,
+            mended: Vec::new(),
+        })
+    }
+
+    async fn clear(&self, channel: ChannelId, _: &str) -> Result<u64> {
+        self.take(channel, None)
+    }
+}
+
+/// A bot with one panel, whose page is what [`Self::set`] was given last.
+struct Kept {
+    panel: Panel,
+    page: Arc<Mutex<Option<PanelPage>>>,
+    drawn: Arc<AtomicU32>,
+    bell: Arc<Bell>,
+    task: JoinHandle<()>,
+}
+
+impl Drop for Kept {
+    fn drop(&mut self) {
+        self.task.abort();
+    }
+}
+
+impl Kept {
+    fn set(&self, page: Option<PanelPage>) {
+        *self.page.lock().unwrap() = page;
+        self.panel.changed_everywhere();
+    }
+}
+
+fn says(text: &str) -> PanelPage {
+    PanelPage::new().text(text)
+}
+
+fn keep(server: &Fake, first: PanelPage) -> Kept {
+    let page = Arc::new(Mutex::new(Some(first)));
+    let drawn = Arc::new(AtomicU32::new(0));
+    let (now, count) = (Arc::clone(&page), Arc::clone(&drawn));
+    let panel = Panel::new("scores", move |_, _| {
+        count.fetch_add(1, Ordering::Relaxed);
+        let page = now.lock().unwrap().clone();
+        async { Ok(page) }
+    });
+    let (bell, task) = run(server, &panel);
+    Kept {
+        panel,
+        page,
+        drawn,
+        bell,
+        task,
+    }
+}
+
+fn run(server: &Fake, panel: &Panel) -> (Arc<Bell>, JoinHandle<()>) {
+    let bell = Arc::<Bell>::default();
+    panel.belongs_to(&bell);
+    let token = BotToken::new("yapp_b_test-token").unwrap();
+    let client = Client::new("http://127.0.0.1:7171", token).unwrap();
+    let (server, panels, rung) = (server.clone(), [panel.clone()], Arc::clone(&bell));
+    let task =
+        tokio::spawn(
+            async move { match Keeper::new(&panels, &rung, &client, &server).run().await {} },
+        );
+    (bell, task)
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_page_goes_wherever_the_panel_is_and_again_only_when_it_changed() {
+    let (here, there) = (ChannelId::new(), ChannelId::new());
+    let server = Fake::new(&[here, there]);
+    let kept = keep(&server, says("one"));
+    sleep(SECOND).await;
+    assert_eq!(server.shows(here), Some(says("one")));
+    assert_eq!(server.shows(there), Some(says("one")));
+
+    kept.panel.changed(here);
+    sleep(MINUTE).await;
+    assert_eq!(server.came(), 2, "the same page isn't sent again");
+
+    *kept.page.lock().unwrap() = Some(says("two"));
+    kept.panel.changed(here);
+    sleep(3 * SECOND).await;
+    assert_eq!(server.shows(here), Some(says("two")));
+    assert_eq!(server.shows(there), Some(says("one")), "nobody said so");
+
+    kept.set(None);
+    sleep(3 * SECOND).await;
+    assert_eq!(server.shows(here), None, "taken back");
+}
+
+#[tokio::test(start_paused = true)]
+async fn however_often_it_changes_its_never_too_fast_and_the_last_page_arrives() {
+    let channels: Vec<ChannelId> = (0..8).map(|_| ChannelId::new()).collect();
+    let server = Fake::new(&channels);
+    let kept = keep(&server, says("0"));
+    for n in 1..=600 {
+        sleep(SECOND / 2).await;
+        kept.set(Some(says(&n.to_string())));
+    }
+    sleep(2 * MINUTE).await;
+    assert_eq!(server.state().too_fast, 0);
+    assert!(server.came() > 80, "{} came", server.came());
+    for channel in channels {
+        assert_eq!(server.shows(channel), Some(says("600")));
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_page_that_holds_for_a_time_is_sent_again_before_its_over() {
+    let here = ChannelId::new();
+    let server = Fake::new(&[here]);
+    let _kept = keep(&server, says("one").fresh_for(10 * MINUTE));
+    sleep(30 * MINUTE).await;
+    let state = server.state();
+    let gaps = state.came.windows(2).map(|two| two[1].0 - two[0].0);
+    assert!(gaps.clone().all(|gap| gap <= 6 * MINUTE), "{gaps:?}");
+    assert!((5..=8).contains(&state.came.len()));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_page_with_problems_stays_here_and_the_last_good_one_there() {
+    let here = ChannelId::new();
+    let server = Fake::new(&[here]);
+    let kept = keep(&server, says("good").fresh_for(MINUTE));
+    sleep(SECOND).await;
+    kept.set(Some(says("")));
+    sleep(10 * MINUTE).await;
+    kept.panel.changed(here);
+    sleep(10 * MINUTE).await;
+    assert_eq!(kept.drawn.load(Ordering::Relaxed), 3, "when it's told to");
+    assert_eq!(server.shows(here), Some(says("good").fresh_for(MINUTE)));
+    kept.set(Some(says("better")));
+    sleep(3 * SECOND).await;
+    assert_eq!(server.shows(here), Some(says("better")));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_panel_added_later_or_again_gets_its_page() {
+    let (here, later) = (ChannelId::new(), ChannelId::new());
+    let server = Fake::new(&[here]);
+    let kept = keep(&server, says("one"));
+    sleep(5 * SECOND).await;
+    server.add(here);
+    server.add(later);
+    assert_eq!(server.shows(here), None);
+    kept.bell.moved();
+    sleep(5 * SECOND).await;
+    assert_eq!(server.shows(here), Some(says("one")));
+    assert_eq!(server.shows(later), Some(says("one")));
+
+    // The event is lost: it's found out all the same.
+    server.add(here);
+    sleep(11 * MINUTE).await;
+    assert_eq!(server.shows(here), Some(says("one")));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_bot_that_may_have_no_panels_goes_on_without() {
+    let here = ChannelId::new();
+    let server = Fake::new(&[here]);
+    server.state().may = false;
+    let kept = keep(&server, says("one"));
+    sleep(5 * MINUTE).await;
+    assert_eq!(server.state().asked, 0);
+    assert_eq!(server.came(), 0);
+    // An admin says yes, and someone adds the panel.
+    server.state().may = true;
+    kept.bell.moved();
+    sleep(SECOND).await;
+    assert_eq!(server.shows(here), Some(says("one")));
+}
+
+#[tokio::test(start_paused = true)]
+async fn what_goes_wrong_is_tried_again() {
+    let here = ChannelId::new();
+    let server = Fake::new(&[here]);
+    server.state().fails = VecDeque::from([
+        Error::Network("nobody there".into()),
+        refused(429, ErrorCode::RateLimited, Some(40)),
+        refused(500, ErrorCode::Internal, None),
+    ]);
+    let _kept = keep(&server, says("one"));
+    sleep(65 * SECOND).await;
+    assert_eq!(server.shows(here), None, "it waits as long as it's told");
+    sleep(MINUTE).await;
+    assert_eq!(server.shows(here), Some(says("one")));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_page_that_panics_or_never_ends_stops_no_other() {
+    let (panics, hangs, fine) = (ChannelId::new(), ChannelId::new(), ChannelId::new());
+    let server = Fake::new(&[panics, hangs, fine]);
+    let tries = Arc::new(AtomicU32::new(0));
+    let tried = Arc::clone(&tries);
+    let panel = Panel::new("scores", move |_, channel| {
+        let tries = Arc::clone(&tried);
+        async move {
+            if channel == hangs {
+                std::future::pending::<()>().await;
+            }
+            assert!(
+                channel != panics || tries.fetch_add(1, Ordering::Relaxed) > 0,
+                "the first time, it panics"
+            );
+            Ok(says("one"))
+        }
+    });
+    let (_bell, task) = run(&server, &panel);
+    sleep(2 * MINUTE).await;
+    assert_eq!(server.shows(fine), Some(says("one")));
+    assert_eq!(server.shows(panics), Some(says("one")));
+    assert_eq!(server.shows(hangs), None);
+    task.abort();
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_panel_can_be_drawn_every_so_often() {
+    let here = ChannelId::new();
+    let server = Fake::new(&[here]);
+    let drawn = Arc::new(AtomicU32::new(0));
+    let count = Arc::clone(&drawn);
+    let panel = Panel::new("scores", move |_, _| {
+        let n = count.fetch_add(1, Ordering::Relaxed);
+        async move { Ok(says(&(n / 2).to_string())) }
+    });
+    let panel = panel.every(MINUTE);
+    let (_bell, task) = run(&server, &panel);
+    sleep(9 * MINUTE + 30 * SECOND).await;
+    task.abort();
+    assert_eq!(drawn.load(Ordering::Relaxed), 10);
+    assert_eq!(server.came(), 5, "only what's new");
+}

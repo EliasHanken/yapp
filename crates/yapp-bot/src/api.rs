@@ -24,11 +24,13 @@ use yapp_protocol::bot::{
 use yapp_protocol::bot_storage::{PutStorageRequest, StoredValueDto, is_storage_key};
 use yapp_protocol::http::{ErrorBody, ErrorCode};
 use yapp_protocol::interactions::{BotAnswerRequest, BotAnswerResponse};
+use yapp_protocol::panels::{BotPanelDto, BotPanelsResponse, ClearPanelResponse, SetPanelResponse};
 use yapp_protocol::version::MESSAGE_CARDS;
 use yapp_protocol::widgets::{SetWidgetRequest, WidgetDto, WidgetNode};
 
 use crate::error::{Error, Result};
 use crate::message::Message;
+use crate::panel::PanelPage;
 use crate::secret::{BotToken, TOKEN_ENV};
 
 /// The environment variable naming the server, and its default: a server on this
@@ -279,6 +281,38 @@ impl Client {
         self.send(Method::DELETE, url, None::<&()>).await.map(drop)
     }
 
+    /// Where people added the bot's panels (`widgets`). A [`crate::Panel`] asks by itself.
+    pub async fn panels(&self) -> Result<Vec<BotPanelDto>> {
+        let r: BotPanelsResponse = self.get(&["panels"]).await?;
+        Ok(r.panels)
+    }
+
+    /// Set the page of panel `panel_id` in `channel` (`widgets`), as [`crate::Panel`] does
+    /// for you. A page that can't be shown is [`Error::Page`], and isn't sent.
+    pub async fn set_panel(
+        &self,
+        channel: ChannelId,
+        panel_id: &str,
+        page: PanelPage,
+    ) -> Result<SetPanelResponse> {
+        let problems = page.problems();
+        if !problems.is_empty() {
+            return Err(Error::Page(problems));
+        }
+        let url = self.panel_url(channel, panel_id);
+        let page = page.into_request();
+        decode(self.send(Method::PUT, url, Some(&page)).await?).await
+    }
+
+    /// Take the page of panel `panel_id` in `channel` back, and answer its new `rev`. The
+    /// panel stays: "hasn't put anything here yet".
+    pub async fn clear_panel(&self, channel: ChannelId, panel_id: &str) -> Result<u64> {
+        let url = self.panel_url(channel, panel_id);
+        let cleared = self.send(Method::DELETE, url, None::<&()>).await?;
+        let cleared: ClearPanelResponse = decode(cleared).await?;
+        Ok(cleared.rev)
+    }
+
     /// What the bot keeps under `key`, or `None` if nothing. Storage is this
     /// installation's own and needs no scope: up to 500 keys, 16 KB a value and 1 MB in
     /// all, deleted when the app is uninstalled.
@@ -402,6 +436,10 @@ impl Client {
         Ok(self.url(&["storage", key]))
     }
 
+    fn panel_url(&self, channel: ChannelId, panel: &str) -> Url {
+        self.url(&["channels", &channel.to_string(), "panels", panel])
+    }
+
     fn message_url(&self, channel: ChannelId, message: MessageId, rest: &[&str]) -> Url {
         let (channel, message) = (channel.to_string(), message.to_string());
         let mut segments = vec!["channels", &channel, "messages", &message];
@@ -456,6 +494,9 @@ async fn check(resp: Response) -> Result<Response> {
         .and_then(|v| v.parse().ok())
         .map(Duration::from_secs);
     let (code, message) = match resp.json::<ErrorBody>().await {
+        Ok(body) if !body.error.problems.is_empty() => {
+            return Err(Error::Page(body.error.problems));
+        }
         Ok(body) => (body.error.code, body.error.message),
         Err(_) => (
             ErrorCode::Unknown,

@@ -4,6 +4,7 @@
 use std::time::Duration;
 
 use yapp_protocol::http::ErrorCode;
+use yapp_protocol::panels::PageProblem;
 
 /// An SDK error.
 #[derive(Debug, thiserror::Error)]
@@ -38,6 +39,13 @@ pub enum Error {
     /// message to change.
     #[error("only a message's button or select can update its message")]
     NotOnAMessage,
+    /// A panel's page can't be shown as it is: where, what's wrong, and what to do.
+    #[error("{}", page_problems(.0))]
+    Page(Vec<PageProblem>),
+    /// The panel is only being tried: what the bot would have posted went to the person who
+    /// pressed alone, so there's no message. Return it from the handler: that's fine.
+    #[error("this panel is being tried: only the person who pressed saw the answer")]
+    OnlyTried,
     /// The server sent something this SDK can't read.
     #[error("unexpected answer from the server: {0}")]
     Decode(String),
@@ -48,6 +56,14 @@ impl Error {
     pub fn is(&self, code: ErrorCode) -> bool {
         matches!(self, Error::Api { code: c, .. } if *c == code)
     }
+}
+
+fn page_problems(problems: &[PageProblem]) -> String {
+    let told = problems
+        .iter()
+        .map(|PageProblem { at, what, fix }| format!("\n  {at}: {what} {fix}"));
+    let told: String = told.collect();
+    format!("this page can't be shown (content[0] is its first block):{told}")
 }
 
 /// A `Result` with this crate's [`Error`].

@@ -1,0 +1,136 @@
+//! Panels on the wire, against a scripted server; and presses on them.
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
+use serde_json::{Value, json};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::TcpListener;
+use yapp_bot::types::{ChannelId, DeliveryId, EventEnvelope, InteractionId, UserId};
+use yapp_bot::{Bot, BotToken, Client, Dispatched, Error, PanelPage, Row};
+
+/// A server that answers one request with `status` and `body`; the request comes back.
+async fn once(status: &str, body: Value) -> (Client, tokio::task::JoinHandle<String>) {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let server = format!("http://{}", listener.local_addr().unwrap());
+    let body = body.to_string();
+    let answer = format!(
+        "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nConnection: close\r\n\
+         Content-Length: {}\r\n\r\n{body}",
+        body.len()
+    );
+    let seen = tokio::spawn(async move {
+        let (mut tcp, _) = listener.accept().await.unwrap();
+        let mut buf = vec![0; 16384];
+        let mut n = 0;
+        while let Ok(Ok(read)) = tokio::time::timeout(
+            std::time::Duration::from_millis(200),
+            tcp.read(&mut buf[n..]),
+        )
+        .await
+        {
+            if read == 0 {
+                break;
+            }
+            n += read;
+        }
+        tcp.write_all(answer.as_bytes()).await.unwrap();
+        String::from_utf8_lossy(&buf[..n]).into_owned()
+    });
+    let client = Client::new(&server, BotToken::new("yapp_b_panels-test").unwrap()).unwrap();
+    (client, seen)
+}
+
+#[tokio::test]
+async fn a_page_goes_out_as_blocks() {
+    let (client, seen) = once("200 OK", json!({ "rev": 7, "changed": true })).await;
+    let (channel, ada) = (ChannelId::new(), UserId::new());
+    let page = PanelPage::new()
+        .heading("This month")
+        .row(Row::new("a").lead("1").person(ada).value("14"))
+        .primary("again", "Play again");
+    assert_eq!(
+        client.set_panel(channel, "scores", page).await.unwrap().rev,
+        7
+    );
+    let request = seen.await.unwrap();
+    let path = format!("PUT /v1/bot/channels/{channel}/panels/scores ");
+    assert!(request.starts_with(&path), "{request}");
+    let (_, body) = request.split_once("\r\n\r\n").unwrap();
+    assert_eq!(
+        serde_json::from_str::<Value>(body).unwrap(),
+        json!({ "content": [
+            { "type": "heading", "text": "This month" },
+            { "type": "rows", "rows": [
+                { "id": "a", "lead": "1", "person": ada, "value": "14" }] },
+            { "type": "button", "custom_id": "again", "label": "Play again",
+              "style": "primary" },
+        ] })
+    );
+}
+
+#[tokio::test]
+async fn whats_wrong_with_a_page_reads_as_what_to_do() {
+    // Found here: nothing listens there.
+    let token = BotToken::new("yapp_b_panels-test").unwrap();
+    let client = Client::new("http://127.0.0.1:9", token).unwrap();
+    let page = PanelPage::new().text("").row(Row::new("a"));
+    let e = client.set_panel(ChannelId::new(), "scores", page).await;
+    assert_eq!(
+        e.unwrap_err().to_string(),
+        "this page can't be shown (content[0] is its first block):\n  \
+         content[0].text: This is empty. Write 1 to 1000 characters.\n  \
+         content[1].rows[0]: This row says nothing about what it is. Give it a `title` or a \
+         `person`."
+    );
+
+    // Found by a server with stricter rules.
+    let problem = json!({ "at": "content[0]", "what": "Too loud.", "fix": "Whisper." });
+    let error = json!({ "code": "invalid_page", "message": "no", "problems": [problem] });
+    let (client, _) = once("400 Bad Request", json!({ "error": error })).await;
+    let page = PanelPage::new().text("HELLO");
+    let e = client.set_panel(ChannelId::new(), "scores", page).await;
+    let Err(Error::Page(problems)) = e else {
+        panic!("{e:?}")
+    };
+    assert_eq!(problems[0].fix, "Whisper.");
+}
+
+/// A press on a row of a panel.
+fn press(custom_id: &str) -> EventEnvelope {
+    let expires = time::OffsetDateTime::now_utc() + time::Duration::seconds(3);
+    let expires = expires.format(&time::format_description::well_known::Rfc3339);
+    let user = json!({ "id": UserId::new(), "username": "bo", "display_name": "Bo", "bot": false });
+    let data = json!({ "interaction_id": InteractionId::new(), "channel_id": ChannelId::new(),
+        "user": user, "expires_at": expires.unwrap(), "kind": "widget_button",
+        "widget_id": "scores", "custom_id": custom_id, "row": "lift-2" });
+    serde_json::from_value(json!({
+        "version": yapp_bot::types::EVENT_VERSION,
+        "delivery_id": DeliveryId::new(),
+        "app_id": yapp_bot::types::AppId::new(),
+        "installation_id": yapp_bot::types::InstallationId::new(),
+        "workspace_id": yapp_bot::types::WorkspaceId::new(),
+        "occurred_at": "2026-12-24T18:00:00Z",
+        "type": "interaction",
+        "data": data,
+    }))
+    .unwrap()
+}
+
+#[tokio::test]
+async fn a_press_says_its_row_and_may_take_someone_to_the_answer() {
+    // As while someone only tries the panel: the server gives no message back.
+    let (client, seen) = once("200 OK", json!({})).await;
+    let bot = Bot::new(client).button("play", |i| async move {
+        assert_eq!((i.row(), i.custom_data()), (Some("lift-2"), "quiz"));
+        i.reply_and_show("A quiz!").await?;
+        panic!("nothing was posted")
+    });
+    let done = bot.dispatch(press("play:quiz")).await;
+    assert_eq!(done.unwrap(), Dispatched::Handled, "and isn't tried again");
+    let request = seen.await.unwrap();
+    let (_, body) = request.split_once("\r\n\r\n").unwrap();
+    let body: Value = serde_json::from_str(body).unwrap();
+    assert_eq!(
+        (&body["body"], &body["take_there"]),
+        (&json!("A quiz!"), &json!(true))
+    );
+}

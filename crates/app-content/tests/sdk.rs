@@ -1,0 +1,262 @@
+//! `yapp-bot` can't use this crate (it's Apache or MIT), so it says by itself what's wrong
+//! with a page before it's sent. Here made-up pages go through both: they must say the same,
+//! or a bot would be told that a page is fine and hear otherwise from the server.
+#![allow(clippy::unwrap_used)]
+
+use std::time::Duration;
+
+use proptest::collection::vec;
+use proptest::option;
+use proptest::prelude::*;
+use time::OffsetDateTime;
+use yapp_app_content::page;
+use yapp_bot::types::{ChannelId, PageProblem, RowIcon, RowTone, UserId};
+use yapp_bot::{PanelPage, Row};
+
+fn servers(page: &PanelPage) -> Vec<PageProblem> {
+    let body = serde_json::to_value(page.clone().into_request()).unwrap();
+    page::read(&body).err().unwrap_or_default()
+}
+
+fn both_say_the_same(page: &PanelPage) -> Result<(), TestCaseError> {
+    let (mut sdks, mut servers) = (page.problems(), servers(page));
+    // A block whose numbers can't be read weighs nothing for the server, which refuses the
+    // page for them. The SDK tells of its weight too.
+    let unread = |p: &PageProblem| p.at != "fresh_for" && p.what.contains("a whole number");
+    if servers.iter().any(unread) && sdks.len() >= servers.len() {
+        sdks.retain(|p| p.at != "content");
+        servers.retain(|p| p.at != "content");
+        servers.truncate(sdks.len());
+    }
+    prop_assert_eq!(sdks, servers);
+    Ok(())
+}
+
+/// One thing to put on a page.
+#[derive(Debug, Clone)]
+enum Part {
+    Heading(String),
+    Text(String),
+    List(Vec<String>),
+    Pair(String, String),
+    Progress(String, u32, u32),
+    Time(String, OffsetDateTime),
+    People(String, usize),
+    Channel,
+    Divider,
+    Row(MadeRow),
+    Button(String, String),
+}
+
+#[derive(Debug, Clone)]
+struct MadeRow {
+    id: String,
+    lead: Option<String>,
+    title: Option<String>,
+    note: Option<String>,
+    value: Option<String>,
+    value_note: Option<String>,
+    at: Option<OffsetDateTime>,
+    bar: Option<u64>,
+    person: bool,
+    /// Its name, its label, and for how many it's on.
+    button: Option<(String, String, usize)>,
+}
+
+fn people(n: usize) -> Vec<UserId> {
+    (0..n).map(|_| UserId::new()).collect()
+}
+
+impl MadeRow {
+    fn build(self) -> Row {
+        let mut row = Row::new(self.id).icon(RowIcon::Star).tone(RowTone::Busy);
+        for (text, set) in [
+            (self.lead, Row::lead as fn(Row, String) -> Row),
+            (self.title, Row::title),
+            (self.note, Row::note),
+            (self.value, Row::value),
+            (self.value_note, Row::value_note),
+        ] {
+            if let Some(text) = text {
+                row = set(row, text);
+            }
+        }
+        if let Some(at) = self.at {
+            row = row.at(at);
+        }
+        if let Some(bar) = self.bar {
+            row = row.bar(bar, 100);
+        }
+        if self.person {
+            row = row.person(UserId::new());
+        }
+        match self.button {
+            Some((id, label, on)) => row.toggle(id, label, people(on)),
+            None => row,
+        }
+    }
+}
+
+fn build(parts: Vec<Part>, fresh_for: Option<u32>) -> PanelPage {
+    let page = parts
+        .into_iter()
+        .fold(PanelPage::new(), |page, part| match part {
+            Part::Heading(text) => page.heading(text),
+            Part::Text(text) => page.text(text),
+            Part::List(items) => page.list(items),
+            Part::Pair(key, value) => page.pair(key, value),
+            Part::Progress(label, value, max) => page.progress(label, value, max),
+            Part::Time(label, at) => page.time(label, at),
+            Part::People(label, n) => page.people(label, people(n)),
+            Part::Channel => page.channel(ChannelId::new()),
+            Part::Divider => page.divider(),
+            Part::Row(row) => page.row(row.build()),
+            Part::Button(id, label) => page.button(id, label),
+        });
+    match fresh_for {
+        Some(seconds) => page.fresh_for(Duration::from_secs(seconds.into())),
+        None => page,
+    }
+}
+
+/// Words as bots send them: short, long, empty, on many lines, or with something hidden.
+fn words() -> impl Strategy<Value = String> {
+    prop_oneof![
+        6 => "[a-zé🎲 ]{1,20}",
+        1 => Just(String::new()),
+        1 => " {1,3}",
+        1 => "[a-z\n\r\t\u{200b}\u{202e}\u{2028}\u{85}👨\u{200d}👩]{1,60}",
+        1 => "(ab\n){0,14}",
+        1 => "[xü🎲👨\u{200d}]{30,1100}",
+    ]
+}
+
+fn name() -> impl Strategy<Value = String> {
+    prop_oneof![
+        8 => "[a-z]{1,3}",
+        1 => "[a-z é]{0,4}",
+        1 => "[a-z]{98,103}",
+    ]
+}
+
+fn moment() -> impl Strategy<Value = OffsetDateTime> {
+    prop_oneof![
+        8 => 1_700_000_000_i64..1_900_000_000,
+        // Around the first and the last year that can be shown.
+        1 => 946_000_000_i64..947_500_000,
+        1 => 7_258_000_000_i64..7_258_200_000,
+    ]
+    .prop_map(|at| OffsetDateTime::from_unix_timestamp(at).unwrap())
+}
+
+fn row() -> impl Strategy<Value = MadeRow> {
+    let texts = (
+        option::of(words()),
+        option::of(words()),
+        option::of(words()),
+        option::of(words()),
+        option::of(words()),
+    );
+    let button = option::of((name(), words(), 0..4_usize));
+    let rest = (
+        option::of(moment()),
+        option::of(0..200_u64),
+        any::<bool>(),
+        button,
+    );
+    (name(), texts, rest).prop_map(|(id, texts, (at, bar, person, button))| {
+        let (lead, title, note, value, value_note) = texts;
+        MadeRow {
+            id,
+            lead,
+            title,
+            note,
+            value,
+            value_note,
+            at,
+            bar,
+            person,
+            button,
+        }
+    })
+}
+
+fn part() -> impl Strategy<Value = Part> {
+    let number = || prop_oneof![8 => 0..20_u32, 1 => 999_990..1_000_010_u32, 1 => any::<u32>()];
+    prop_oneof![
+        1 => words().prop_map(Part::Heading),
+        3 => words().prop_map(Part::Text),
+        1 => vec(words(), 0..4).prop_map(Part::List),
+        2 => (words(), words()).prop_map(|(k, v)| Part::Pair(k, v)),
+        1 => (words(), number(), number()).prop_map(|(l, v, m)| Part::Progress(l, v, m)),
+        1 => (words(), moment()).prop_map(|(l, at)| Part::Time(l, at)),
+        1 => (words(), 0..60_usize).prop_map(|(l, n)| Part::People(l, n)),
+        1 => Just(Part::Channel),
+        1 => Just(Part::Divider),
+        6 => row().prop_map(Part::Row),
+        2 => (name(), words()).prop_map(|(id, l)| Part::Button(id, l)),
+    ]
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(300))]
+
+    #[test]
+    fn the_sdk_says_what_the_server_would(
+        parts in vec(part(), 0..12),
+        fresh_for in option::of(prop_oneof![60..700_000_u32, any::<u32>()]),
+    ) {
+        both_say_the_same(&build(parts, fresh_for))?;
+    }
+
+    /// Of one thing far too much.
+    #[test]
+    fn also_of_a_page_with_too_much(part in part(), n in 100..260_usize) {
+        both_say_the_same(&build(vec![part; n], None))?;
+    }
+}
+
+/// A page with everything on it, and nothing wrong.
+#[test]
+fn a_good_page_of_the_sdk_is_taken_as_it_is() {
+    let ada = UserId::new();
+    let page = PanelPage::new()
+        .heading("Thursday")
+        .text("North gate.\nBring water.")
+        .list(["Snacks"])
+        .pair("Pitch", "North")
+        .progress("Players", 8, 10)
+        .time(
+            "Kick-off",
+            OffsetDateTime::from_unix_timestamp(1_800_000_000).unwrap(),
+        )
+        .people("In", [ada])
+        .channel(ChannelId::new())
+        .divider()
+        .row(
+            Row::new("lift-1")
+                .lead("1")
+                .icon(RowIcon::Car)
+                .person(ada)
+                .title("One car")
+                .note("From the station")
+                .value("3 of 4")
+                .value_note("leaves")
+                .at(OffsetDateTime::from_unix_timestamp(1_800_000_000).unwrap())
+                .tone(RowTone::Good)
+                .bar(3, 4)
+                .toggle("in", "Ride along", [ada]),
+        )
+        .primary("in", "I'm in")
+        .button("out", "I can't")
+        .danger("off", "Call it off")
+        .fresh_for(Duration::from_secs(180));
+    let sent = page.clone().into_request();
+    let read = page::read(&serde_json::to_value(&sent).unwrap()).unwrap();
+    assert_eq!(
+        (read.content, read.fresh_for),
+        (sent.content, sent.fresh_for)
+    );
+    assert_eq!(read.mended, []);
+    assert_eq!(page.problems(), []);
+}

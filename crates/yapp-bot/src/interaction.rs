@@ -153,10 +153,18 @@ impl Interaction {
         }
     }
 
-    /// The widget whose button was pressed.
+    /// The widget or panel whose button was pressed.
     pub fn widget_id(&self) -> Option<&str> {
         match &self.data.action {
             InteractionAction::WidgetButton { widget_id, .. } => Some(widget_id),
+            _ => None,
+        }
+    }
+
+    /// The row whose button was pressed on a panel, by the id its [`crate::Row`] got.
+    pub fn row(&self) -> Option<&str> {
+        match &self.data.action {
+            InteractionAction::WidgetButton { row, .. } => row.as_deref(),
             _ => None,
         }
     }
@@ -168,18 +176,27 @@ impl Interaction {
     }
 
     /// Answer in the channel, as the bot, for everyone to see (`messages:write`; buttons
-    /// also need `commands`).
+    /// also need `commands`). While someone is only trying a panel, a press on it posts
+    /// nothing: that's [`Error::OnlyTried`].
     pub async fn reply(self, message: impl Into<Message>) -> Result<BotMessageDto> {
-        let message = self.client.fitted(message.into()).await;
+        self.post(message.into(), false).await
+    }
+
+    /// [`Self::reply`], and take whoever pressed to it: from a button on a panel to what it
+    /// began in the chat. Only a press on a panel can.
+    pub async fn reply_and_show(self, message: impl Into<Message>) -> Result<BotMessageDto> {
+        self.post(message.into(), true).await
+    }
+
+    async fn post(self, message: Message, take_there: bool) -> Result<BotMessageDto> {
+        let message = self.client.fitted(message).await;
         let answer = BotAnswerRequest {
             body: Some(message.body),
             components: message.components,
             ephemeral: false,
-            take_there: false,
+            take_there,
         };
-        self.send(&answer).await?.message.ok_or_else(|| {
-            Error::Decode("an answer in the channel came back without its message".into())
-        })
+        self.send(&answer).await?.message.ok_or(Error::OnlyTried)
     }
 
     /// Answer only to the person ("only you can see this"): text, never stored.
