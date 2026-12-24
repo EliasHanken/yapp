@@ -48,7 +48,7 @@ const WIDTH: f32 = 720.0;
 const HEIGHT: f32 = 560.0;
 const LIST_WIDTH: f32 = 168.0;
 /// How high what's pinned on top of a page is.
-pub(crate) const PINNED: f32 = 52.0;
+pub(crate) const PINNED: f32 = 44.0;
 /// Between the top of what scrolls and the page in it.
 pub(crate) const PAGE_TOP: u8 = 2;
 

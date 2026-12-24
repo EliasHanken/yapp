@@ -7,9 +7,9 @@ use yapp_protocol::look::{IconDto, LookDto};
 
 use super::*;
 use crate::form::testing::run_jobs;
+use crate::reach_tests::press;
 use crate::ui::in_view::place_with_keys;
 
-const ROSE: &str = "look-colour-rose";
 const CLOSE: &str = "Close (Esc)";
 
 /// Two workspaces of yours, with the first's Look page open.
@@ -43,6 +43,20 @@ fn click(cx: &mut VisualTestContext, what: &'static str) {
     cx.run_until_parked();
 }
 
+/// Tab to what's called `name` and press it: a click would miss what isn't scrolled to.
+fn choose(cx: &mut VisualTestContext, name: &str) {
+    let reached = (0..80).any(|_| {
+        cx.simulate_keystrokes("tab");
+        cx.run_until_parked();
+        let tree = a11y_tree::tree(cx);
+        let on = (tree.nodes.iter()).find(|n| Some(&n.key) == tree.focus.as_ref());
+        on.is_some_and(|n| n.label.as_deref() == Some(name))
+    });
+    assert!(reached, "Tab gets to {name}");
+    press(cx, "enter");
+    cx.run_until_parked();
+}
+
 /// What the save bar says, if it's there.
 fn bar(cx: &mut VisualTestContext) -> Option<String> {
     cx.run_until_parked();
@@ -58,7 +72,7 @@ const COLOUR_CHANGED: Option<&str> = Some("You changed the colour.");
 fn outlives(cx: &mut TestAppContext, way: impl FnOnce(&mut Opened<'_>)) {
     let mut o = two(cx);
     assert_eq!(bar(o.cx), None);
-    click(o.cx, ROSE);
+    choose(o.cx, "Rose");
     assert_eq!(bar(o.cx).as_deref(), COLOUR_CHANGED);
     way(&mut o);
     assert!(!o.shell(|s, _, _| s.run_panel().is_some()), "it closed");
@@ -110,7 +124,7 @@ fn an_unsaved_look_is_its_own_workspaces(cx: &mut TestAppContext) {
 #[gpui::test]
 fn an_unsaved_look_is_there_when_its_page_opens_over_itself(cx: &mut TestAppContext) {
     let mut o = two(cx);
-    click(o.cx, ROSE);
+    choose(o.cx, "Rose");
     open_look(&mut o, 0, LookDto::default());
     assert_eq!(bar(o.cx).as_deref(), COLOUR_CHANGED);
 }
@@ -118,7 +132,7 @@ fn an_unsaved_look_is_there_when_its_page_opens_over_itself(cx: &mut TestAppCont
 #[gpui::test]
 fn an_unsaved_look_and_name_wait_behind_another_page(cx: &mut TestAppContext) {
     let mut o = two(cx);
-    click(o.cx, ROSE);
+    choose(o.cx, "Rose");
     o.tab_to("Name");
     o.cx.simulate_input(" Club");
     let both = Some("You changed the colour and the name.".to_owned());
@@ -144,7 +158,7 @@ fn an_unsaved_look_and_name_wait_behind_another_page(cx: &mut TestAppContext) {
 #[gpui::test]
 fn an_unsaved_look_goes_on_from_what_others_changed_meanwhile(cx: &mut TestAppContext) {
     let mut o = two(cx);
-    click(o.cx, ROSE);
+    choose(o.cx, "Rose");
     o.cx.simulate_keystrokes("escape");
     o.cx.run_until_parked();
     let theirs = LookDto {
@@ -164,7 +178,7 @@ fn an_unsaved_look_goes_on_from_what_others_changed_meanwhile(cx: &mut TestAppCo
 #[gpui::test]
 fn a_save_that_fails_after_closing_loses_nothing(cx: &mut TestAppContext) {
     let mut o = two(cx);
-    click(o.cx, ROSE);
+    choose(o.cx, "Rose");
     o.cx.simulate_keystrokes("cmd-s escape");
     o.cx.run_until_parked();
     run_jobs(&o.rt, o.cx);
@@ -219,7 +233,7 @@ fn how_it_will_look_stays_in_sight_as_you_scroll(cx: &mut TestAppContext) {
 fn what_the_keys_come_to_is_in_sight(cx: &mut TestAppContext) {
     for height in [832.0, 400.0] {
         let (p, scroll) = the_look_page(cx, 832.0);
-        click(p.cx, "look-shuffle");
+        choose(p.cx, "Rose");
         assert!(bar(p.cx).is_some());
         p.cx.simulate_resize(size(px(1200.0), px(height)));
         p.cx.run_until_parked();

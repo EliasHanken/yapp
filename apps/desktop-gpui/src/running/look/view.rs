@@ -25,7 +25,7 @@ use crate::settings::helper_text;
 use crate::theme::Theme;
 use crate::ui::button::secondary_button;
 use crate::ui::focus::reachable;
-use crate::ui::in_view::in_view;
+use crate::ui::in_view::{InView, in_view};
 use crate::ui::problem::{not_yet, outcome, problem};
 use crate::ui::save_bar::{SaveBarIds, save_bar};
 use crate::ui::tooltip::Tooltip;
@@ -342,14 +342,13 @@ impl LookPage {
                 format!("Up to {MAX_ICON_LETTERS}. Leave it empty for the first of the name."),
                 &t,
             ))
-            .child(in_view(
-                "look-shapes-part",
+            .child(
                 wrapped()
                     .id("look-shapes")
                     .role(Role::RadioGroup)
                     .aria_label("Shape")
-                    .children(shapes),
-            ))
+                    .children(each_in_view("look-shape-part", shapes)),
+            )
     }
 
     fn render_emoji(&self, cx: &mut Context<Self>) -> Div {
@@ -408,14 +407,13 @@ impl LookPage {
             swatch("look-colour", colour, icon.colour == colour, &t)
                 .on_click(cx.listener(move |this, _, _, cx| this.pick_colour(colour, cx)))
         });
-        part(LOOK_COLOUR, &t).child(in_view(
-            "look-colours-part",
+        part(LOOK_COLOUR, &t).child(
             wrapped()
                 .id("look-colours")
                 .role(Role::RadioGroup)
                 .aria_label("Which colour")
-                .children(colours),
-        ))
+                .children(each_in_view("look-colour-part", colours)),
+        )
     }
 
     // ---- the looks to go back to ---------------------------------------------------------
@@ -499,6 +497,15 @@ impl LookPage {
 
 fn column() -> Div {
     div().flex().flex_col().gap(Theme::space(2))
+}
+
+/// `choices`, each brought into view by itself: in a low window not all of them fit.
+fn each_in_view<const N: usize>(
+    part: &'static str,
+    choices: [Stateful<Div>; N],
+) -> impl Iterator<Item = InView> {
+    let choices = choices.into_iter().enumerate();
+    choices.map(move |(at, choice)| in_view((part, at), choice))
 }
 
 /// The icon and the name beside each other.
