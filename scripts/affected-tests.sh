@@ -16,8 +16,9 @@
 # their features differently than `--workspace`).
 #
 # CI runs the parts beside each other, each on a machine of its own:
-#   media   the call engine's tests, and every library's unit tests (most of their time
-#           is the call engine's too: its calls through LiveKit)
+#   media   the call engine's tests, and every library's unit tests: cargo can't pick
+#           those by crate. Most of their time is the call engine's (its calls through
+#           LiveKit) and the app's (yapp-gpui is a library)
 #   server  the server's and the client's
 #   app     every other crate's, and the programs' unit tests: a new crate is in here
 # Without a part it prints all three, and `--parts` prints their names. A part that prints nothing has nothing to run.

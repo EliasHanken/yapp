@@ -39,7 +39,7 @@ A slow extension, upload or game must never degrade chat or calls.
 | **How something looks or is clicked** | `apps/desktop-gpui/src/`: one file or folder for each part, such as `composer.rs`, `message_row/`, `thread_panel.rs`, `forum_view.rs`, `stage/` for calls. `shell.rs` is the window that holds them |
 | Buttons, menus, tooltips, switches | `apps/desktop-gpui/src/ui/`. Use these before you make a new one |
 | Colours, sizes, spacing | `apps/desktop-gpui/src/theme.rs` and `theme/`; the rules are in [design/](design/README.md) |
-| A keyboard shortcut | the list of `KeyBinding`s in `apps/desktop-gpui/src/main.rs` |
+| A keyboard shortcut | the list of `KeyBinding`s in `apps/desktop-gpui/src/lib.rs` |
 | A page in Settings | `apps/desktop-gpui/src/settings/`, and `settings/find.rs` so the search box finds it |
 | **What the app knows and does**, whatever it looks like | `crates/client-core/src/`: `engine.rs` keeps in touch with the server, `cache/` is the SQLite copy, `composer/` is what's suggested while you type |
 | Joining a call, devices, volumes | `crates/client-core/src/call/` for the rules, `crates/media-livekit/` for the sound and pictures |
@@ -64,6 +64,7 @@ crate's `tests/` folder ([CONTRIBUTING.md](../CONTRIBUTING.md#tests)).
 |---|---|---|---|
 | `apps/server` | AGPL-3.0-only | HTTP API, live gateway, sign-in, permissions, storage | domain, protocol, app-manifest, crash, official-bots, ogg-opus, picture-notes, picture-size, web-game |
 | `apps/desktop-gpui` | AGPL-3.0-only | The desktop app (GPUI) | client-core, box-game, media-livekit, protocol, domain, app-manifest, crash, global-keys, marks, picture-size, rendition, single-instance, terminal |
+| `apps/desktop` | AGPL-3.0-only | The same app as a release builds it: `yapp-gpui` for size, the rest for speed | desktop-gpui |
 | `apps/cli` | AGPL-3.0-only | A client without a window: scripts, tests, MCP | client-core, protocol, domain, app-manifest, fixtures, yapp-bot |
 | `apps/term` | AGPL-3.0-only | `yapp-term`: runs a person's shell and hands its screen to the app. No network, no token | terminal |
 | `apps/game-window` | AGPL-3.0-only | `yapp-game`: shows one approved web game in the system's web view, without internet ([ADR-0021](adr/0021-web-games.md)) | web-game |

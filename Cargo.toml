@@ -3,6 +3,7 @@ resolver = "3"
 # In order, one on a line, so that branches which each add one fit together.
 members = [
     "apps/cli",
+    "apps/desktop",
     "apps/desktop-gpui",
     "apps/game-window",
     "apps/play",

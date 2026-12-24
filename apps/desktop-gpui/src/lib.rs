@@ -4,8 +4,6 @@
 //! saved session is restored, or the sign-in screen shown. `--bench-scroll`,
 //! `--bench-switch` and `--bench-thread` run the benchmarks in docs/benchmarks/README.md
 //! and write `YAPP_BENCH_OUT`.
-// Same as yapp-tauri: no console window for Windows release builds (UX, launch parity).
-#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 #[cfg(test)]
 mod a11y_tree;
@@ -254,7 +252,8 @@ use yapp_single_instance::Start;
 use crate::app_links::Arrival;
 use crate::root::Root;
 
-fn main() {
+/// The app, from its start to its end.
+pub fn run() {
     // Warnings and errors to stderr; `RUST_LOG=yapp_gpui=info` adds startup and window
     // visibility changes. Nothing logged carries a token (`may_log`).
     tracing_subscriber::fmt()

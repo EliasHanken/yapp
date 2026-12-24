@@ -8,9 +8,15 @@ repository.workspace = true
 license.workspace = true
 publish.workspace = true
 
+# All of the app and its tests: `cargo test -p yapp-gpui --lib`. The programs, the one below
+# and `apps/desktop`, only start it.
+[lib]
+# Nobody reads its examples, and each would link the whole app.
+doctest = false
+
 [[bin]]
 name = "yapp-gpui"
-path = "src/main.rs"
+path = "src/bin/yapp-gpui.rs"
 
 [dependencies]
 # Official crate published by the zed-industries crates.io team (see

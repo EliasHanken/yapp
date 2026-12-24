@@ -13148,6 +13148,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "yapp-desktop"
+version = "0.0.0"
+dependencies = [
+ "yapp-gpui",
+]
+
+[[package]]
 name = "yapp-domain"
 version = "0.0.1"
 dependencies = [
