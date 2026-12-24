@@ -316,6 +316,17 @@ impl Draft {
         self.banner = Some(Picture::New(cut));
     }
 
+    /// The pictures picked here, shown now or not.
+    pub(super) fn pictures(&self) -> Vec<Arc<RenderImage>> {
+        [&self.picture, &self.banner]
+            .into_iter()
+            .filter_map(|one| match one {
+                Some(Picture::New(cut)) => Some(cut.picture.clone()),
+                Some(Picture::Kept(_)) | None => None,
+            })
+            .collect()
+    }
+
     /// Letters typed for the icon. Without any, they're the name's and follow it.
     pub(super) fn type_letters(&mut self, typed: &str) {
         let typed = typed.trim();

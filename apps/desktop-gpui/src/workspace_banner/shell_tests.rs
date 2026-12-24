@@ -5,6 +5,7 @@ use yapp_client_core::LooksShown;
 use yapp_domain::Role;
 
 use super::*;
+use crate::avatar::look_banner::KEPT;
 use crate::avatar::rendition::tests::png;
 use crate::shell_fixture::{Opened, open, workspace};
 
@@ -97,19 +98,56 @@ fn you_can_hide_them_all(cx: &mut TestAppContext) {
     assert_eq!(covers(&mut o, "workspace-banner"), None);
 }
 
+/// What the open channel's row is filled with.
+fn row_is_filled_with(o: &mut Opened) -> Option<Hsla> {
+    let row = row_of_the_channel(o);
+    o.cx.update(|window, _| {
+        let row = row.scale(window.scale_factor());
+        let quads = window.painted_quads();
+        let over = quads.iter().rfind(|quad| quad.bounds == row);
+        over.and_then(|quad| quad.background.as_solid())
+    })
+}
+
+#[gpui::test]
+fn the_open_channel_has_its_colour_unless_you_dont_want_that(cx: &mut TestAppContext) {
+    let mut o = with_banners(cx, 1, |_| BannerDto::None);
+    let (tint, usual) = o.shell(|s, _, _| {
+        let ws = &s.workspaces[0];
+        let look = s.client.look_for_you(ws.id);
+        let icon = WorkspaceIcon::of(ws.id, &ws.name, &look, None);
+        let tint = tint(&icon, &s.theme).background;
+        (tint, s.theme.colors.selected)
+    });
+    assert_ne!(tint, usual);
+    assert_eq!(row_is_filled_with(&mut o), Some(tint));
+    o.shell(|s, _, cx| {
+        let none = LooksShown {
+            hides_colours: true,
+            ..LooksShown::default()
+        };
+        s.client.set_looks_shown(none).expect("kept");
+        cx.notify();
+    });
+    assert_eq!(row_is_filled_with(&mut o), Some(usual));
+}
+
 #[gpui::test]
 fn a_picture_that_cant_be_fetched_leaves_no_hole(cx: &mut TestAppContext) {
     let mut o = with_banners(cx, 1, |_| BannerDto::Picture {
         picture: LookPictureId::new(),
     });
-    // No server here: it fails, and the room kept for it goes.
+    let room = covers(&mut o, "workspace-banner");
+    assert!(room.is_some(), "there's room for it while it may come");
+    // No server here: it fails, and that room goes.
     o.run_jobs();
     assert_eq!(covers(&mut o, "workspace-banner"), None);
 }
 
-/// Thirty workspaces with a banner each: only the open one's is in memory.
+/// Thirty workspaces with a banner each: the last few are in memory, and nothing is left on
+/// the GPU of the others.
 #[gpui::test]
-fn only_the_open_workspaces_picture_is_in_memory(cx: &mut TestAppContext) {
+fn only_the_last_few_pictures_are_in_memory(cx: &mut TestAppContext) {
     let ids: Vec<LookPictureId> = (0..30).map(|_| LookPictureId::new()).collect();
     let mut o = with_banners(cx, ids.len(), |n| BannerDto::Picture { picture: ids[n] });
     let file = png(&image::RgbaImage::from_pixel(
@@ -131,10 +169,46 @@ fn only_the_open_workspaces_picture_is_in_memory(cx: &mut TestAppContext) {
     let width = o.shell(|s, _, _| s.theme.layout.sidebar_width - 1.0);
     // The test's display has two pixels to a point, four bytes each.
     let one = (width * 2.0) as usize * (height(width) * 2.0) as usize * 4;
-    for channel in channels {
-        o.shell(|s, _, cx| s.select_channel(channel, cx));
-        assert!(o.until(|s| s.look_banners.bytes() > 0), "it comes");
-        assert_eq!(o.shell(|s, _, _| s.look_banners.bytes()), one);
+    let mut all: Vec<Arc<RenderImage>> = Vec::new();
+    for channel in &channels {
+        o.shell(|s, _, cx| s.select_channel(*channel, cx));
+        let mut last = None;
+        let come = o.until(|s| {
+            last = s.look_banners.pictures().pop();
+            last.as_ref() != all.last()
+        });
+        assert!(come, "it comes");
+        let last = last.expect("it's here");
+        assert_eq!(last.as_bytes(0).map(<[u8]>::len), Some(one));
+        all.push(last);
     }
-    println!("the open workspace's banner takes {one} bytes, with thirty workspaces");
+    // Back and forth, faster than any can be made.
+    for n in [0, 1, 0, 2, 0, 1, 0] {
+        o.shell(|s, _, cx| s.select_channel(channels[n], cx));
+    }
+    let of_the_first = |s: &mut Shell| s.look_banners.pictures().pop() != all.last().cloned();
+    assert!(o.until(of_the_first));
+    o.run_jobs();
+    let kept = o.shell(|s, _, _| s.look_banners.pictures());
+    assert_eq!(kept.len(), KEPT);
+    assert_eq!(kept[..KEPT - 1], all[all.len() - (KEPT - 1)..]);
+    all.extend(kept.last().cloned());
+    o.shell(|_, _, cx| cx.notify());
+    let on_the_gpu = o.cx.update(|window, _| {
+        let is_there = |one: &&Arc<RenderImage>| window.has_image_atlas_entry(one);
+        all.iter().filter(is_there).cloned().collect::<Vec<_>>()
+    });
+    assert_eq!(on_the_gpu, kept, "all but those are given back");
+    println!(
+        "{KEPT} banners of thirty workspaces take {} bytes",
+        KEPT * one
+    );
+
+    // One of them is there at once.
+    o.shell(|s, _, cx| s.select_channel(channels[channels.len() - 1], cx));
+    let shown = o.shell(|s, _, _| s.look_banners.pictures().pop());
+    assert_eq!(shown.as_ref(), all.get(channels.len() - 1));
+
+    o.shell(|s, _, cx| s.look_banners.let_go(cx));
+    assert_eq!(o.shell(|s, _, _| s.look_banners.pictures().len()), 0);
 }

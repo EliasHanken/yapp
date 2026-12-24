@@ -31,7 +31,7 @@ use crate::ui::button;
 use crate::ui::in_view::in_view;
 use crate::ui::problem::problem;
 use crate::ui::way_back::{self, GoBack, back_to};
-use crate::workspace_banner::{self, WorkspaceBanner};
+use crate::workspace_banner::{self, Room, WorkspaceBanner};
 use crate::workspace_icon::{WorkspaceIcon, picture_of};
 
 #[cfg(test)]
@@ -365,9 +365,13 @@ impl WelcomeSheet {
         let banner = WorkspaceBanner::of(&look, picture)?;
         let icon = WorkspaceIcon::of(self.workspace, &self.workspace_name, &look, None);
         let t = self.theme;
+        let room = Room {
+            width,
+            corner: t.radius.md - LINE,
+            into: t.colors.bg,
+        };
         Some(
-            (banner.render(&icon, width, t.colors.bg))
-                .rounded_t(px(t.radius.md - LINE))
+            (banner.render(&icon, room))
                 .mx(-Theme::space(5))
                 .mt(-Theme::space(5)),
         )

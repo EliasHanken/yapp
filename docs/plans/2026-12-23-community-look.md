@@ -106,12 +106,16 @@ Picture, emoji or letters, one of eight colours, and a new name.
   away with the list. None at first. "Drawn" makes one from the workspace's shape, with no file.
   The open channel gets a light tint. Settings, Appearance: "Show banners" and "Show community
   colours". "Only for you" gets "Show its banner".
-- **Tests:** words on the tint read at 7 to 1 or better for all eight colours, dark and light. The
+  Going back to one of the last four workspaces shows its banner at once. One that can't be
+  fetched is tried again after 5 seconds, then after longer and longer, up to 5 minutes.
+- **Tests:** words on the tint read at 7 to 1 or better for all eight colours, dark and light, and
+  the open channel stands out from the list at least as much as it does without a colour. The
   fade ends in exactly the list's background, in dark and light, and no row starts before it does.
-  Only the open workspace's banner is in memory. The unread count and the keyboard's ring still
-  stand out. A missing file leaves no hole. Measured with 30
-  workspaces: the app holds only the open one's banner, 293 KB of pixels at the list's usual
-  width on a sharp screen. The graphics card's own copy isn't counted.
+  The unread count and the keyboard's ring still stand out. A missing file leaves no hole.
+- **Memory:** the banners of the last four workspaces you had open are kept, whatever number you're
+  in; every other is given back, on the graphics card too, and one that isn't shown any more
+  isn't fetched further. Measured with 30 workspaces, at the list's usual width on a sharp screen:
+  4 × 293,280 bytes, about 1.2 MB. The graphics card's own copies aren't counted.
 - **Migration:** no, if slice 2 made the place for it.
 - **What can go wrong:** a banner can hold rude words or a fake button. It can't be clicked, and
   it can be hidden and reported like the icon.

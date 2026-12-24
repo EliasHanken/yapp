@@ -30,7 +30,7 @@ use crate::ui::in_view::{InView, in_view};
 use crate::ui::load_failed::{load_failed, retry_button};
 use crate::ui::problem::{not_yet, outcome};
 use crate::ui::save_bar::{SaveBarIds, save_bar};
-use crate::workspace_banner::{self, WorkspaceBanner};
+use crate::workspace_banner::{self, Room, WorkspaceBanner};
 use crate::workspace_icon::{Mark, WorkspaceIcon};
 
 /// In a window lower than this, the drawing gives way to the icon alone.
@@ -53,6 +53,7 @@ impl Render for LookPage {
         let t = self.theme;
         self.images.set_scale(window.scale_factor());
         self.show_where_to_add(window, cx);
+        self.give_back(self.draft.pictures(), cx);
         let name = self.new_name(cx);
         let first = initials(&name);
         self.letters
@@ -132,9 +133,10 @@ impl Render for LookPage {
             .child(match low {
                 true => {
                     let line = in_one_line(&icon, &name);
-                    self.drawn("look-drawing-small", &icon, &name).child(line)
+                    self.drawn("look-drawing-small", &icon, banner.as_ref(), &name)
+                        .child(line)
                 }
-                false => self.render_drawing(&icon, banner, &name),
+                false => self.render_drawing(&icon, banner.as_ref(), &name),
             })
             .children(parts)
             .when_some(self.note.clone(), |d, note| d.child(outcome(note, &t)))
@@ -176,7 +178,7 @@ impl LookPage {
     fn render_drawing(
         &self,
         icon: &WorkspaceIcon,
-        banner: Option<WorkspaceBanner>,
+        banner: Option<&WorkspaceBanner>,
         name: &str,
     ) -> Stateful<Div> {
         let t = self.theme;
@@ -227,7 +229,14 @@ impl LookPage {
                     .font_weight(FontWeight::SEMIBOLD)
                     .child(name.to_owned()),
             )
-            .children(banner.map(|banner| banner.render(icon, IN_LIST, c.sidebar).w_full()))
+            .children(banner.map(|banner| {
+                let room = Room {
+                    width: IN_LIST,
+                    corner: 0.0,
+                    into: c.sidebar,
+                };
+                banner.render(icon, room).w_full()
+            }))
             .child(
                 // Its channels, with the open one on top.
                 div()
@@ -273,7 +282,7 @@ impl LookPage {
             .child(rail)
             .child(list)
             .child(messages);
-        let card = |title: &'static str, size: f32| {
+        let card = |title: &'static str, size: f32, on_top: Option<Div>| {
             div()
                 .flex()
                 .flex_col()
@@ -286,24 +295,37 @@ impl LookPage {
                 )
                 .child(
                     div()
-                        .flex()
-                        .items_center()
-                        .gap(Theme::space(2))
-                        .p(Theme::space(2))
                         .rounded(px(t.radius.md))
                         .border_1()
                         .border_color(c.line)
                         .bg(c.panel)
-                        .child(icon.render(size))
+                        .children(on_top)
                         .child(
                             div()
-                                .min_w_0()
-                                .truncate()
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .child(name.to_owned()),
+                                .flex()
+                                .items_center()
+                                .gap(Theme::space(2))
+                                .p(Theme::space(2))
+                                .child(icon.render(size))
+                                .child(
+                                    div()
+                                        .min_w_0()
+                                        .truncate()
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .child(name.to_owned()),
+                                ),
                         ),
                 )
         };
+        let on_welcome = banner.map(|banner| {
+            // Inside the card's line.
+            let room = Room {
+                width: ELSEWHERE - 2.0,
+                corner: t.radius.md - 1.0,
+                into: c.panel,
+            };
+            (banner.render(icon, room)).debug_selector(|| "look-welcome-banner".to_owned())
+        });
         let elsewhere = div()
             .flex_none()
             .w(px(ELSEWHERE))
@@ -311,9 +333,9 @@ impl LookPage {
             .flex_col()
             .justify_between()
             .gap(Theme::space(2))
-            .child(card("In an invite", ON_INVITE))
-            .child(card("On the welcome page", ON_WELCOME));
-        self.drawn("look-drawing", icon, name)
+            .child(card("In an invite", ON_INVITE, None))
+            .child(card("On the welcome page", ON_WELCOME, on_welcome));
+        self.drawn("look-drawing", icon, banner, name)
             .flex()
             .flex_wrap()
             .gap(Theme::space(4))
@@ -339,7 +361,13 @@ impl LookPage {
     }
 
     /// A drawing, which says in words what's on it.
-    fn drawn(&self, id: &'static str, icon: &WorkspaceIcon, name: &str) -> Stateful<Div> {
+    fn drawn(
+        &self,
+        id: &'static str,
+        icon: &WorkspaceIcon,
+        banner: Option<&WorkspaceBanner>,
+        name: &str,
+    ) -> Stateful<Div> {
         let on = match &icon.mark {
             Mark::Letters(letters) => format!("the letters {letters}"),
             Mark::Emoji(emoji) => {
@@ -349,12 +377,19 @@ impl LookPage {
             Mark::Picture(_) => "a picture".to_owned(),
         };
         let colour = colour_name(icon.colour).to_lowercase();
+        let under = match banner {
+            Some(WorkspaceBanner::Drawn) => ", with a drawn banner",
+            Some(WorkspaceBanner::Picture(_) | WorkspaceBanner::Coming) => {
+                ", with a picture as its banner"
+            }
+            None => "",
+        };
         div()
             .id(id)
             .debug_selector(move || id.to_owned())
             .role(Role::Image)
             .aria_label(SharedString::from(format!(
-                "How {name} will look: {on} on {colour}"
+                "How {name} will look: {on} on {colour}{under}"
             )))
     }
 
@@ -510,6 +545,10 @@ impl LookPage {
         let picture = (self.draft.under == Under::Picture)
             .then(|| self.picture_buttons(LookPlace::Banner, self.draft.banner.as_ref(), cx));
         part(LOOK_BANNER, &t)
+            // Before the page around it takes it for the icon.
+            .on_action(cx.listener(|this, _: &PastePicture, _, cx| {
+                this.paste_picture(LookPlace::Banner, cx)
+            }))
             .on_drop(cx.listener(|this, paths: &ExternalPaths, _, cx| {
                 this.dropped(LookPlace::Banner, paths, cx)
             }))

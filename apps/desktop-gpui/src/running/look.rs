@@ -14,10 +14,11 @@ use std::borrow::Cow;
 use std::cell::Cell;
 use std::path::PathBuf;
 use std::rc::Rc;
+use std::sync::Arc;
 
 use gpui::{
     App, AppContext as _, Context, Entity, ExternalPaths, FocusHandle, Focusable,
-    PathPromptOptions, Pixels, Subscription, Task, Window, actions,
+    PathPromptOptions, Pixels, RenderImage, Subscription, Task, Window, actions,
 };
 use yapp_client_core::{ClientError, ClientHandle, LookPlace};
 use yapp_domain::{
@@ -38,6 +39,10 @@ actions!(look_page, [PastePicture]);
 
 /// Around the page: what's pasted while none of its boxes has the keys is a picture.
 pub(crate) const KEY_CONTEXT: &str = "Look";
+
+/// What it says to a second picture while the first is being made ready.
+const STILL_AT_IT: &str =
+    "The picture before this one isn't ready yet. Add this one again in a moment.";
 
 /// What someone may do on the page.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -83,6 +88,8 @@ pub(crate) struct LookPage {
     images: ProfileImages,
     /// The banner on the server, for the drawing.
     banners: LookBanners,
+    /// The picked pictures as of the last drawing.
+    tried: Vec<Arc<RenderImage>>,
     /// Where the picked picture goes that's being made ready.
     cutting: Option<LookPlace>,
     busy: bool,
@@ -126,6 +133,7 @@ impl LookPage {
         cx.on_release(|this, cx| {
             this.unsaved_now(cx).keep(this.whose(), cx);
             this.banners.let_go(cx);
+            this.give_back(Vec::new(), cx);
         })
         .detach();
         // Opened in place of another, this one is made before that one goes.
@@ -152,6 +160,7 @@ impl LookPage {
             picker: None,
             images: ProfileImages::default(),
             banners: LookBanners::default(),
+            tried: Vec::new(),
             cutting: None,
             busy: false,
             note: None,
@@ -463,8 +472,12 @@ impl LookPage {
         making: impl Future<Output = Result<Cut, String>> + Send + 'static,
         cx: &mut Context<Self>,
     ) {
-        if !self.may.look || self.is_locked() || self.busy || self.cutting.is_some() {
+        if !self.may.look || self.is_locked() || self.busy {
             return;
+        }
+        if self.cutting.is_some() {
+            self.note = Some(Err(STILL_AT_IT.into()));
+            return cx.notify();
         }
         self.cutting = Some(place);
         self.note = None;
@@ -473,6 +486,7 @@ impl LookPage {
             let made = job.await.unwrap_or_else(|e| Err(e.to_string()));
             let _ = this.update(cx, |this, cx| {
                 this.cutting = None;
+                this.note = None;
                 match (made, place) {
                     (Ok(cut), LookPlace::Icon) => this.draft.picked(cut),
                     (Ok(cut), LookPlace::Banner) => this.draft.picked_banner(cut),
@@ -482,6 +496,16 @@ impl LookPage {
             });
         }));
         cx.notify();
+    }
+
+    /// Only the pictures in `now` are tried out from here on: the others are given back to
+    /// GPUI, or the GPU keeps its copies.
+    fn give_back(&mut self, now: Vec<Arc<RenderImage>>, cx: &mut App) {
+        for old in std::mem::replace(&mut self.tried, now) {
+            if !self.tried.contains(&old) {
+                cx.drop_image(old, None);
+            }
+        }
     }
 
     // ---- saving --------------------------------------------------------------------------

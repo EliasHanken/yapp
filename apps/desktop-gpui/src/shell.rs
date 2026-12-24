@@ -800,6 +800,8 @@ impl Shell {
         };
         crate::quitting::asked_by(cx.weak_entity(), window.window_handle(), cx);
         shell.listen(window, cx);
+        cx.on_release(|shell, cx| shell.look_banners.let_go(cx))
+            .detach();
         if !fixture {
             shell.watch_idle(cx);
         }

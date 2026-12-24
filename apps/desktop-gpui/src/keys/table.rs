@@ -587,7 +587,7 @@ const USUAL_IN_TEXT: &[Key] = &[
     in_text(&["mod-v"], "Paste", || Box::new(text_input::Paste)),
     Key::new(
         &["mod-v"],
-        "Paste a picture for the icon",
+        "Paste a picture for the icon, or for the banner in its part",
         look::KEY_CONTEXT,
         || Box::new(look::PastePicture),
     ),

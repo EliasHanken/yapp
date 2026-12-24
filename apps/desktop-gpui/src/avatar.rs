@@ -24,7 +24,7 @@ use crate::theme::contrast::{Need, legible_on};
 
 mod banner;
 mod cut;
-mod look_banner;
+pub(crate) mod look_banner;
 mod picked;
 pub mod rendition;
 

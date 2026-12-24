@@ -2,6 +2,7 @@ use std::sync::{Arc, Mutex};
 
 use gpui::{Entity, TestAppContext, VisualTestContext};
 use yapp_domain::Role;
+use yapp_protocol::look::{BannerDto, LookDto};
 use yapp_protocol::welcome::SuggestedChannelDto;
 
 use super::*;
@@ -226,6 +227,29 @@ fn long_rules_are_read_with_the_keys(cx: &mut TestAppContext) {
     }
     s.cx.simulate_keystrokes("up");
     assert_eq!(at(&mut s), 0.0);
+}
+
+/// The workspace's banner is across the top, where there's room for it.
+#[gpui::test]
+fn the_banner_is_across_the_top_unless_its_low(cx: &mut TestAppContext) {
+    let mut s = sheet(cx, page());
+    let banner = |s: &mut Sheet<'_>, high: f32| {
+        s.cx.simulate_resize(gpui::size(px(900.0), px(high)));
+        s.cx.run_until_parked();
+        s.cx.debug_bounds("workspace-banner")
+    };
+    assert_eq!(banner(&mut s, 800.0), None, "nobody chose one");
+    s.sheet.update(s.cx, |sheet, cx| {
+        let look = LookDto {
+            banner: BannerDto::Drawn,
+            ..LookDto::default()
+        };
+        sheet.client.pretend_look(sheet.workspace, look);
+        cx.notify();
+    });
+    let shown = banner(&mut s, 800.0).expect("a banner");
+    assert_eq!(shown.size.width, px(WIDE - 2.0 * LINE));
+    assert_eq!(banner(&mut s, 600.0), None, "the words need the room");
 }
 
 fn opened(cx: &mut TestAppContext) -> Opened<'_> {

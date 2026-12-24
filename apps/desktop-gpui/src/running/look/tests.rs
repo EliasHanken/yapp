@@ -1,7 +1,7 @@
 //! The Look page as assistive technology and the keyboard get it, and against a server that
 //! answers.
 
-use gpui::{Entity, TestAppContext, VisualTestContext, px, size};
+use gpui::{ClipboardItem, Entity, TestAppContext, VisualTestContext, px, size};
 use time::macros::datetime;
 use yapp_domain::{Role, Switch, Switches};
 use yapp_protocol::look::{IconDto, LastLookDto};
@@ -9,6 +9,7 @@ use yapp_protocol::look::{IconDto, LastLookDto};
 use super::draft::tests::{a_cut, with_letters};
 use super::*;
 use crate::a11y_tree::{self, A11yTree};
+use crate::avatar::rendition::tests::png;
 use crate::form::testing::{offline_client, run_jobs_until};
 use crate::reach_tests::press;
 
@@ -147,6 +148,14 @@ impl Shown<'_> {
         self.page.read_with(self.cx, |p, cx| p.changed_too(cx))
     }
 
+    /// Wait until no picture is being made ready.
+    fn until_ready(&mut self) {
+        let page = self.page.clone();
+        let ready = |cx: &mut VisualTestContext| page.read_with(cx, |p, _| p.cutting.is_none());
+        assert!(run_jobs_until(&self._kept.0, self.cx, ready));
+        self.cx.run_until_parked();
+    }
+
     fn note(&mut self) -> Option<Result<String, String>> {
         self.page.read_with(self.cx, |p, _| p.note.clone())
     }
@@ -194,12 +203,100 @@ fn letters_that_cant_be_an_icons_arent_saved(cx: &mut TestAppContext) {
 fn a_picked_picture_shows_with_its_colour(cx: &mut TestAppContext) {
     let mut s = owners(cx, LookDto::default());
     s.edit(|p, cx| p.take(LookPlace::Icon, std::future::ready(Ok(a_cut())), cx));
-    let page = s.page.clone();
-    let cut = |cx: &mut VisualTestContext| page.read_with(cx, |p, _| p.cutting.is_none());
-    assert!(run_jobs_until(&s._kept.0, s.cx, cut));
+    s.until_ready();
     assert_eq!(s.drawing(), "How Night Owls will look: a picture on coral");
     let tree = s.tree();
     assert!(tree.has("Button", "Choose another…"));
+}
+
+#[gpui::test]
+fn the_banner_shows_in_the_drawing_and_its_words(cx: &mut TestAppContext) {
+    let mut s = owners(cx, with_emoji());
+    assert_eq!(s.cx.debug_bounds("workspace-banner"), None);
+    s.edit(|p, cx| p.put_under(Under::Drawn, cx));
+    let icon = "How Night Owls will look: the emoji owl on teal";
+    assert_eq!(s.drawing(), format!("{icon}, with a drawn banner"));
+    assert_eq!(s.bar().as_deref(), Some("the banner"));
+    for place in ["workspace-banner", "look-welcome-banner"] {
+        assert!(s.cx.debug_bounds(place).is_some(), "{place}");
+    }
+    s.edit(|p, cx| p.take(LookPlace::Banner, std::future::ready(Ok(a_cut())), cx));
+    s.until_ready();
+    let with_picture = format!("{icon}, with a picture as its banner");
+    assert_eq!(s.drawing(), with_picture);
+    s.edit(|p, cx| p.undo(cx));
+    assert_eq!(s.drawing(), icon);
+    assert_eq!(s.cx.debug_bounds("look-welcome-banner"), None);
+}
+
+/// The Banner part takes what's pasted while it has the keys, and the rest of the page takes
+/// it for the icon.
+#[gpui::test]
+fn a_paste_goes_to_the_part_you_are_in(cx: &mut TestAppContext) {
+    let mut s = owners(cx, LookDto::default());
+    let picture = image::RgbaImage::from_pixel(96, 32, image::Rgba([90, 40, 160, 255]));
+    let picture = gpui::Image::from_bytes(gpui::ImageFormat::Png, png(&picture));
+    // The test's own clipboard.
+    s.cx.write_to_clipboard(ClipboardItem::new_image(&picture));
+    let on_none = |s: &mut Shown<'_>| {
+        let tree = s.tree();
+        let on = (tree.nodes.iter()).find(|n| Some(&n.key) == tree.focus.as_ref());
+        on.and_then(|n| n.label.as_deref()) == Some("None")
+    };
+    let reached = (0..60).any(|_| {
+        s.cx.update(|window, cx| window.focus_next(cx));
+        on_none(&mut s)
+    });
+    assert!(reached, "the keys get to the Banner part");
+    s.cx.simulate_keystrokes("cmd-v");
+    s.until_ready();
+    assert_eq!(s.bar().as_deref(), Some("the banner"));
+
+    s.edit(|p, cx| p.undo(cx));
+    let page = s.page.read_with(s.cx, |p, _| p.focus.clone());
+    s.cx.update(|window, cx| window.focus(&page, cx));
+    s.cx.simulate_keystrokes("cmd-v");
+    s.until_ready();
+    assert_eq!(s.bar().as_deref(), Some("the icon, the colour"));
+}
+
+#[gpui::test]
+fn a_second_picture_while_one_is_made_ready_isnt_lost_in_silence(cx: &mut TestAppContext) {
+    let mut s = owners(cx, LookDto::default());
+    s.edit(|p, cx| {
+        p.take(LookPlace::Icon, std::future::ready(Ok(a_cut())), cx);
+        p.take(LookPlace::Banner, std::future::ready(Ok(a_cut())), cx);
+    });
+    assert_eq!(s.note(), Some(Err(STILL_AT_IT.into())));
+    s.until_ready();
+    assert_eq!(s.note(), None);
+    assert_eq!(s.bar().as_deref(), Some("the icon, the colour"));
+}
+
+/// A picture that was tried out and isn't any more leaves nothing on the GPU.
+#[gpui::test]
+fn pictures_tried_out_are_given_back(cx: &mut TestAppContext) {
+    let mut s = owners(cx, LookDto::default());
+    let tried = |s: &mut Shown<'_>, place| {
+        let cut = a_cut();
+        let picture = cut.picture.clone();
+        s.edit(|p, cx| p.take(place, std::future::ready(Ok(cut)), cx));
+        s.until_ready();
+        picture
+    };
+    let on_the_gpu = |s: &mut Shown<'_>, picture: &Arc<RenderImage>| {
+        s.edit(|_, cx| cx.notify());
+        s.cx.update(|window, _| window.has_image_atlas_entry(picture))
+    };
+    for place in [LookPlace::Icon, LookPlace::Banner] {
+        let first = tried(&mut s, place);
+        assert!(on_the_gpu(&mut s, &first), "{place:?}: it's drawn");
+        let second = tried(&mut s, place);
+        assert!(!on_the_gpu(&mut s, &first), "{place:?}: another came");
+        assert!(on_the_gpu(&mut s, &second));
+        s.edit(|p, cx| p.undo(cx));
+        assert!(!on_the_gpu(&mut s, &second), "{place:?}: it's undone");
+    }
 }
 
 #[gpui::test]

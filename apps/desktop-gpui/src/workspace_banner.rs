@@ -5,7 +5,7 @@
 use std::sync::Arc;
 
 use gpui::{
-    Context, Div, Hsla, InteractiveElement as _, ParentElement as _, RenderImage, Styled as _,
+    Context, Div, Hsla, Img, InteractiveElement as _, ParentElement as _, RenderImage, Styled as _,
     StyledImage as _, Window, div, img, linear_color_stop, linear_gradient, px, svg,
 };
 use yapp_domain::LookPictureId;
@@ -14,7 +14,7 @@ use yapp_protocol::look::{BannerDto, LookDto};
 use crate::avatar::LookBanner;
 use crate::shell::Shell;
 use crate::theme::Theme;
-use crate::theme::contrast::{Need, legible_on, over};
+use crate::theme::contrast::{Need, legible_on, over, ratio};
 use crate::workspace_icon::{WorkspaceIcon, drawing};
 
 /// How many times wider than high it is.
@@ -22,9 +22,10 @@ const WIDER: f32 = 3.0;
 /// The part of its height over which it fades.
 const FADES: f32 = 1.0 / 3.0;
 
-/// How much of the workspace's colour the open channel has, on a light list and a dark one.
-const TINT_LIGHT: f32 = 0.14;
-const TINT_DARK: f32 = 0.22;
+/// How much of the workspace's colour the open channel has at least, in hundredths, on a light
+/// list and a dark one.
+const TINT_LIGHT: u8 = 14;
+const TINT_DARK: u8 = 22;
 
 /// How high one `width` wide is.
 pub(crate) fn height(width: f32) -> f32 {
@@ -42,6 +43,16 @@ pub(crate) fn picture_of(look: &LookDto) -> Option<LookPictureId> {
 /// Whether `look` has one to show, and to hide.
 pub(crate) fn has_banner(look: &LookDto) -> bool {
     !matches!(look.banner, BannerDto::None | BannerDto::Unknown)
+}
+
+/// Where one goes.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Room {
+    pub width: f32,
+    /// How round its upper corners are.
+    pub corner: f32,
+    /// The background it fades into.
+    pub into: Hsla,
 }
 
 /// What's shown.
@@ -68,9 +79,13 @@ impl WorkspaceBanner {
         }
     }
 
-    /// It, `width` wide, on a list whose background is `list`. It's of the workspace whose
-    /// icon this is.
-    pub(crate) fn render(&self, icon: &WorkspaceIcon, width: f32, list: Hsla) -> Div {
+    /// It, of the workspace whose icon this is.
+    pub(crate) fn render(&self, icon: &WorkspaceIcon, room: Room) -> Div {
+        let Room {
+            width,
+            corner,
+            into,
+        } = room;
         let height = height(width);
         let (fill, deep) = icon.fills();
         let banner = div()
@@ -79,25 +94,24 @@ impl WorkspaceBanner {
             .flex_none()
             .w(px(width))
             .h(px(height))
+            .rounded_t(px(corner))
             .overflow_hidden();
         let banner = match self {
             WorkspaceBanner::Coming => return banner,
             WorkspaceBanner::Drawn => banner.bg(fill).child(
                 svg()
-                    .data(three_beside(drawing(icon.shape)).as_bytes())
+                    .data(three_beside(drawing(icon.shape), corner / width).as_bytes())
                     .absolute()
                     .inset_0()
                     .size_full()
                     .text_color(deep),
             ),
             // The colour is behind it, for a drawing on nothing.
-            WorkspaceBanner::Picture(picture) => banner.bg(fill).child(
-                img(picture.clone())
-                    .size_full()
-                    .object_fit(gpui::ObjectFit::Cover),
-            ),
+            WorkspaceBanner::Picture(picture) => {
+                banner.bg(fill).child(across(picture.clone(), corner))
+            }
         };
-        let [from, to] = fade(list);
+        let [from, to] = fade(into);
         banner.child(
             div()
                 .absolute()
@@ -114,16 +128,26 @@ impl WorkspaceBanner {
     }
 }
 
-/// What's laid over its lower part, from top to bottom: at the edge it's the list's own
-/// background.
-fn fade(list: Hsla) -> [Hsla; 2] {
-    [list.opacity(0.0), list]
+/// `picture` over all of it. Its corners are its own: GPUI clips to straight ones only.
+fn across(picture: Arc<RenderImage>, corner: f32) -> Img {
+    img(picture)
+        .size_full()
+        .rounded_t(px(corner))
+        .object_fit(gpui::ObjectFit::Cover)
 }
 
-/// The shape three times beside each other, which is as wide as a banner.
-fn three_beside(shape: &str) -> String {
+/// What's laid over its lower part, from top to bottom: at the edge it's the background there.
+fn fade(into: Hsla) -> [Hsla; 2] {
+    [into.opacity(0.0), into]
+}
+
+/// The shape three times beside each other, which is as wide as a banner. Its upper corners
+/// are as round as `corner` says, a part of its width.
+fn three_beside(shape: &str, corner: f32) -> String {
+    let r = 108.0 * corner;
+    let right = 108.0 - r;
     format!(
-        r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 108 36"><clipPath id="c"><path d="M0 0h36v36H0z"/></clipPath><g clip-path="url(#c)">{shape}</g><g transform="translate(36)"><g clip-path="url(#c)">{shape}</g></g><g transform="translate(72)"><g clip-path="url(#c)">{shape}</g></g></svg>"#
+        r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 108 36"><clipPath id="a"><path d="M0 36V{r}A{r} {r} 0 0 1 {r} 0H{right}A{r} {r} 0 0 1 108 {r}V36z"/></clipPath><clipPath id="c"><path d="M0 0h36v36H0z"/></clipPath><g clip-path="url(#a)"><g clip-path="url(#c)">{shape}</g><g transform="translate(36)"><g clip-path="url(#c)">{shape}</g></g><g transform="translate(72)"><g clip-path="url(#c)">{shape}</g></g></g></svg>"#
     )
 }
 
@@ -135,17 +159,25 @@ pub(crate) struct Tint {
     pub mark: Hsla,
 }
 
+/// The tint of the workspace with this icon. The open channel stands out from the list at
+/// least as much as one without a colour does.
 pub(crate) fn tint(icon: &WorkspaceIcon, t: &Theme) -> Tint {
-    let list = t.colors.sidebar;
+    let c = t.colors;
+    let list = c.sidebar;
     let (fill, _) = icon.fills();
-    let much = match list.l < 0.5 {
+    let least = match list.l < 0.5 {
         true => TINT_DARK,
         false => TINT_LIGHT,
     };
-    let background = over(fill.opacity(much), list).into();
+    let usual = ratio(c.selected.into(), list.into());
+    let background = (least..=100)
+        .map(|much| over(fill.opacity(f32::from(much) / 100.0), list))
+        .find(|tint| ratio(*tint, list.into()) >= usual)
+        .map_or(c.selected, Hsla::from);
     Tint {
         background,
-        mark: legible_on(t, fill, &[background], Need::Mark),
+        // It has the usual background under the pointer.
+        mark: legible_on(t, fill, &[background, c.hover], Need::Mark),
     }
 }
 
@@ -175,8 +207,14 @@ impl Shell {
         };
         let icon = WorkspaceIcon::of(id, &name, &look, None);
         let banner = WorkspaceBanner::of(&look, picture).map(|banner| {
-            // As wide as the list, right under the name: past the room round the rows.
-            (banner.render(&icon, width, t.colors.sidebar))
+            let room = Room {
+                width,
+                corner: 0.0,
+                into: t.colors.sidebar,
+            };
+            // Right under the name: past the room round the rows.
+            banner
+                .render(&icon, room)
                 .mx(-Theme::space(2))
                 .mt(-Theme::space(3))
         });
@@ -225,7 +263,25 @@ mod tests {
                     let got = ratio(over(mark, tint.background), on);
                     assert!(got >= 3.0, "{is}: {what} {got:.2}");
                 }
-                assert_ne!(tint.background, c.sidebar, "{is}: it shows");
+                let pointed_at = ratio(tint.mark.into(), c.hover.into());
+                assert!(pointed_at >= 3.0, "{is}: its icon {pointed_at:.2}");
+                let (stands_out, usual) = (
+                    ratio(on, c.sidebar.into()),
+                    ratio(c.selected.into(), c.sidebar.into()),
+                );
+                assert!(stands_out >= usual, "{is}: {stands_out:.2} of {usual:.2}");
+                // The words on a pill read on the pill itself. Its shape stands out, or does so
+                // as it does on an open channel without a colour.
+                for (what, pill) in [("unread", c.accent_strong), ("mentions", c.danger_strong)] {
+                    let (got, usual) = (
+                        ratio(pill.into(), on),
+                        ratio(pill.into(), c.selected.into()),
+                    );
+                    assert!(
+                        got >= 3.0_f32.min(usual - 0.05),
+                        "{is}: {what} {got:.2} of {usual:.2}"
+                    );
+                }
             }
         }
     }
@@ -268,8 +324,37 @@ mod tests {
     fn every_shape_makes_one(cx: &mut gpui::TestAppContext) {
         let renderer = cx.update(|cx| cx.svg_renderer());
         for shape in IconShape::ALL {
-            let drawn = renderer.render_single_frame(three_beside(drawing(shape)).as_bytes(), 1.0);
+            let svg = three_beside(drawing(shape), 0.0);
+            let drawn = renderer.render_single_frame(svg.as_bytes(), 1.0);
             assert!(drawn.is_ok(), "{shape:?}: {:?}", drawn.err());
         }
+    }
+
+    /// Whatever lies in the corners of a sheet with round ones is cut with them.
+    #[gpui::test]
+    fn the_upper_corners_are_round_where_they_should_be(cx: &mut gpui::TestAppContext) {
+        let renderer = cx.update(|cx| cx.svg_renderer());
+        let full = r#"<path d="M0 0h36v36H0z"/>"#;
+        let solid = |corner| {
+            let svg = three_beside(full, corner);
+            let drawn = renderer.render_single_frame(svg.as_bytes(), 1.0);
+            let drawn = drawn.expect("drawn");
+            let size = drawn.size(0);
+            let (width, height) = (size.width.0 as usize, size.height.0 as usize);
+            let pixels = drawn.as_bytes(0).expect("pixels").to_vec();
+            let at = |x: usize, y: usize| pixels[(y * width + x) * 4 + 3] == u8::MAX;
+            let middle = at(width / 2, height / 2);
+            let upper = [at(0, 0), at(width - 1, 0)];
+            let lower = [at(0, height - 1), at(width - 1, height - 1)];
+            (upper, middle, lower)
+        };
+        assert_eq!(solid(0.0), ([true; 2], true, [true; 2]));
+        assert_eq!(solid(0.05), ([false; 2], true, [true; 2]));
+
+        let mut picture = across(pixel(), 9.0);
+        let corners = &picture.style().corner_radii;
+        assert_eq!(corners.top_left, Some(px(9.0).into()));
+        assert_eq!(corners.top_right, Some(px(9.0).into()));
+        assert_eq!(corners.bottom_left, None);
     }
 }
