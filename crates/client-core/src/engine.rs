@@ -52,6 +52,8 @@ pub(crate) struct Shared {
     pub(crate) cache_was_here: std::sync::atomic::AtomicBool,
     /// Writes the files kept beside the cache.
     pub kept_files: crate::kept_files::KeptFiles,
+    /// Which of them are pictures that can be shown.
+    pub(crate) looked: crate::shown::Looked,
     pub(crate) api: Api,
     pub(crate) cache: Cache,
     pub(crate) user: UserDto,

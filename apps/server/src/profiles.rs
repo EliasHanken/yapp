@@ -137,7 +137,8 @@ pub async fn set_image(
     let id = ProfileImageId::new();
     let key = id.to_string();
     let needed = "a profile picture or banner";
-    let received = pictures::take_in(state, &key, body, MAX_PROFILE_IMAGE_BYTES, needed).await?;
+    let received =
+        pictures::take_in(state, me.user, &key, body, MAX_PROFILE_IMAGE_BYTES, needed).await?;
     let state = state.clone();
     received
         .keep(move |(screened, _)| async move {

@@ -2,7 +2,7 @@
 //! profile pictures and banners, custom emoji and stickers as they arrive, and once for the
 //! profile pictures that were stored before that ([`clean_stored`]).
 
-use std::io;
+use std::io::{self, Write as _};
 use std::path::Path;
 
 use anyhow::Context as _;
@@ -22,12 +22,20 @@ use replace::{replace, settle};
 pub(crate) fn take_out(path: &Path) -> io::Result<Result<Option<u64>, Error>> {
     Ok(match without_notes(&std::fs::read(path)?) {
         Ok(Some(clean)) => {
-            std::fs::write(path, &clean)?;
+            write_over(path, &clean)?;
             Ok(Some(clean.len() as u64))
         }
         Ok(None) => Ok(None),
         Err(e) => Err(e),
     })
+}
+
+/// Write `bytes` over the file at `path`. If its sender gave up and it's gone by now, it
+/// stays gone.
+fn write_over(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    let mut options = std::fs::File::options();
+    let mut file = options.write(true).truncate(true).open(path)?;
+    file.write_all(bytes)
 }
 
 /// Whether files made by whoever runs this belong to the owner of `dir`, the server's
@@ -165,4 +173,21 @@ async fn go_through(
         }
     }
     Ok(tally)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_file_that_went_meanwhile_isnt_made_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("upload");
+        let gone = write_over(&path, b"clean").unwrap_err();
+        assert_eq!(gone.kind(), io::ErrorKind::NotFound);
+        assert!(!path.exists());
+        std::fs::write(&path, b"with a note").unwrap();
+        write_over(&path, b"clean").unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), b"clean");
+    }
 }

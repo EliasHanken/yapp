@@ -31,9 +31,9 @@ use super::{
     BoxFuture, Call, CallCommand, CallControls, CallEngine, CallError, CallEvent, CallEvents,
     CallQuiet, CallState, CameraStop, DeviceKind, DeviceSelection, HeardSpeaker, MediaPass,
     MicrophoneState, NoiseSuppressionState, PICK_WAIT, PreviewSize, ScreenShare, SelfView,
-    ShareError, ShareFrames, ShareSoundState, ShareStarted, ShareStop, ShareTarget, ShareVolume,
-    Speaker, delay, devices, effects, even_voices, microphone, noise, person_volume, share,
-    share_volume, stats, terminals,
+    ShareAsk, ShareError, ShareFrames, ShareSoundState, ShareStarted, ShareStop, ShareTarget,
+    ShareVolume, Speaker, delay, devices, effects, even_voices, microphone, noise, person_volume,
+    share, share_volume, stats, terminals,
 };
 use crate::api::ApiError;
 use crate::client::ClientEvent;
@@ -551,7 +551,7 @@ impl Driver {
 
     fn on_command(&mut self, command: CallCommand) {
         match command {
-            CallCommand::Start(target, reply) => self.start_share(target, reply),
+            CallCommand::Start(ask, reply) => self.start_share(ask, reply),
             CallCommand::Stop(reply) => {
                 self.stop_share(ShareStop::You);
                 let _ = reply.send(());
@@ -573,8 +573,12 @@ impl Driver {
         }
     }
 
-    /// Start capturing `target` into the call; [`Self::share_started`] finishes it.
-    fn start_share(&mut self, target: ShareTarget, reply: oneshot::Sender<Result<(), ShareError>>) {
+    /// Start capturing what `ask` is for into the call; [`Self::share_started`] finishes it.
+    fn start_share(&mut self, ask: ShareAsk, reply: oneshot::Sender<Result<(), ShareError>>) {
+        if !self.sh.calls.wants_share(&ask) {
+            let _ = reply.send(Err(ShareError::Stopped));
+            return;
+        }
         let connected = self.sh.calls.lock().state == CallState::Connected;
         let Some(live) = self.live.as_mut().filter(|_| connected) else {
             let _ = reply.send(Err(ShareError::NotInCall));
@@ -585,6 +589,7 @@ impl Driver {
             let _ = reply.send(Err(ShareError::Busy));
             return;
         }
+        let target = ask.target;
         let starting = live.call.share(target);
         let done = async move {
             tokio::time::timeout(start_timeout(target), starting)

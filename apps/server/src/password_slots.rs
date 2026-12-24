@@ -9,10 +9,10 @@
 use std::sync::{Arc, LazyLock};
 use std::time::Duration;
 
-use anyhow::Context as _;
 use tokio::sync::Semaphore;
 
 use crate::error::AppError;
+use crate::slots;
 
 #[cfg(feature = "testing")]
 pub mod waiting;
@@ -20,9 +20,6 @@ pub mod waiting;
 /// How long a request waits for a slot: well under the app's own timeout, and long enough
 /// for dozens of checks to go first.
 pub const WAIT: Duration = Duration::from_secs(2);
-
-/// What a request that found no slot is told to wait before trying again, in seconds.
-const RETRY_AFTER_S: u64 = 5;
 
 static SLOTS: LazyLock<Arc<Semaphore>> = LazyLock::new(|| Arc::new(Semaphore::new(at_once())));
 
@@ -47,7 +44,7 @@ pub(crate) async fn run<T: Send + 'static>(
 ) -> Result<T, AppError> {
     #[cfg(feature = "testing")]
     let _asked = waiting::Asked::now();
-    run_in(&SLOTS, how_long(), work).await
+    slots::run(&SLOTS, how_long(), work).await
 }
 
 /// [`WAIT`], unless a test has everyone be patient.
@@ -57,53 +54,4 @@ fn how_long() -> Duration {
         return Duration::MAX;
     }
     WAIT
-}
-
-async fn run_in<T: Send + 'static>(
-    slots: &Arc<Semaphore>,
-    wait: Duration,
-    work: impl FnOnce() -> T + Send + 'static,
-) -> Result<T, AppError> {
-    let slot = tokio::time::timeout(wait, Arc::clone(slots).acquire_owned())
-        .await
-        .map_err(|_| AppError::RateLimited {
-            retry_after_s: RETRY_AFTER_S,
-            limit: None,
-        })?
-        .context("password slots")?;
-    // The slot goes with the work, not with the request: a caller that hangs up doesn't
-    // stop a check that has begun, so it mustn't free its slot either.
-    let done = tokio::task::spawn_blocking(move || {
-        let _slot = slot;
-        work()
-    });
-    Ok(done.await.context("password task")?)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[tokio::test]
-    async fn a_request_given_up_on_keeps_its_slot_until_its_work_is_done() {
-        let slots = Arc::new(Semaphore::new(1));
-        let (started, has_started) = tokio::sync::oneshot::channel();
-        let (finish, may_finish) = std::sync::mpsc::channel::<()>();
-        let (held, given_up) = (Arc::clone(&slots), Duration::from_millis(50));
-        let request = tokio::spawn(async move {
-            run_in(&held, WAIT, move || {
-                let _ = started.send(());
-                let _ = may_finish.recv();
-            })
-            .await
-        });
-        has_started.await.unwrap();
-        request.abort();
-        assert!(request.await.unwrap_err().is_cancelled());
-
-        let busy = run_in(&slots, given_up, || ()).await;
-        assert!(matches!(busy, Err(AppError::RateLimited { .. })));
-        finish.send(()).unwrap();
-        run_in(&slots, WAIT, || ()).await.unwrap();
-    }
 }
