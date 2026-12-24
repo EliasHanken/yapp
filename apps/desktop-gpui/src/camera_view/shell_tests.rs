@@ -13,7 +13,8 @@ use gpui::{Context, Entity, TestAppContext, VisualTestContext, Window, px, size}
 use yapp_client_core::call::{
     AudioDeviceLists, BoxFuture, CallControls, CallEngine, CallError, CallEvents, CameraEffect,
     CameraHold, CameraLook, ChosenCamera, Connected, DeviceSelection, MediaPass, OpenCamera,
-    Picture, PretendCall, PreviewRequest, SelfView, ShareFrame, ShareFrames, YourCamera,
+    PersonVolumes, Picture, PretendCall, PreviewRequest, SelfView, ShareFrame, ShareFrames,
+    YourCamera,
 };
 use yapp_domain::{ChannelId, ChannelMedium, UserId};
 use yapp_fixtures::{FixtureSpec, WorkspaceSpec};
@@ -86,6 +87,7 @@ impl CallEngine for OneCamera {
         &self,
         _: MediaPass,
         _: CallControls,
+        _: PersonVolumes,
         _: DeviceSelection,
         _: CallEvents,
     ) -> BoxFuture<'_, Result<Connected, CallError>> {
