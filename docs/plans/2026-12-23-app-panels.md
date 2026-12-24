@@ -2,7 +2,9 @@
 
 The founder's decision (2026-12-23): YAPP makes no finished AI workflows. It gives people the parts to build their own,
 AI helpers included. **Status: approved 2026-12-23, nothing built.** The screens are drawn; section 9 has what
-is decided. Our code was read on main at 54b7a6fe; **not checked** marks the rest.
+is decided. Our code was read on main at 54b7a6fe; **not checked** marks the rest. What a person may set off from a panel,
+with rules and approval, and live consoles are in [panels, asks and consoles](2026-12-24-panels-and-consoles.md) (2026-12-24,
+a proposal). If it's approved, the lines marked *asks* here follow it.
 
 **In short.** A panel is a tab beside a channel's chat. A bot says what's on it, our server keeps it, and the app draws
 it with our own parts, so nothing of the developer's runs on anyone's computer. It is the Details widget we already
@@ -144,7 +146,7 @@ bot. **What's missing:**
 | An answer in the channel says nothing about where the person should look | `take_there` on the answer, off unless the bot sets it |
 | Nothing says when a bot was last heard from: the gateway only knows it for an open connection | Kept for each installation: any call or live connection counts, written at most once a minute |
 | A bot isn't told where it's wanted | `panel.added` and `panel.removed`, and `GET /v1/bot/panels` for scripts |
-| A press says who pressed, not what they may do | Buttons for managers only, held by the server |
+| A press says who pressed, not what they may do | *Asks:* named actions with roles, held by the server |
 | Pausing or killing an app isn't told to open apps (`apps/http.rs`, a known gap) | It clears open panels at once |
 
 - **Who keeps it.** The server: the newest page for each panel and channel, no history. A new table, `app_panels`, also
@@ -175,7 +177,7 @@ bot. **What's missing:**
 | **Images** | The app never fetches from a bot's address: that would tell its owner who looked, from where and when. The bot uploads to our server, which re-makes the picture and serves it only to the channel's readers |
 | **Posing as YAPP** | The line above the page is ours and can't be covered. No block looks like our dialogs, badges or sign-in. Only `people` and a row's `person` draw someone's picture, from an id. Panel titles get the checks app names have |
 | **Asking for passwords** | A form always says "Goes to Server watch, run by Bo" and has no hidden-text field. **Weak spot:** someone may still type one |
-| **A button that breaks something** | A button can be for channel managers only, and the server refuses others. |
+| **A button that breaks something** | *Asks:* it has to be a named action, which chosen roles press or approve. A plain button is for harmless things |
 | **Stopping it** | Remove the panel, disable the app, or the server's kill switch. From slice 2, all three empty open screens at once |
 | **Reporting** | Reports know messages, people and friend requests, not panels (`reports.rs`). **Report this panel** has to exist before strangers meet other people's bots on our server |
 
@@ -227,13 +229,13 @@ AGENT.md rules it out). **The weak side:** every panel looks like YAPP, and some
 | **1b** | **The app.** Tabs under the header, the line above, Panels in Details and the Add sheet, unread on Chat, private answers and `take_there`, the states in section 1 | A panel made of today's blocks | 2 |
 | **1c** | **Rows drawn**, with their movement and what a screen reader says; buttons on one line; `Panel` and `Row` in `yapp-bot`; **Game night gets Scores**, with its two buttons | The friends see who's ahead and start a game from there | 1–2 |
 | **2** | Made for being live: own limits, page in memory, spread fetches, `fresh_for`, pause and kill clear open screens. A test with 200 people looking | A page can change every few seconds without hurting chat | 1–2 |
-| **3** | `tone`, `icon` and `button` in a row; link; buttons for managers; `data_note`; a TypeScript starter in `yapp-cli app new`; a guide that builds the game server panel | **A friend can make their own** | 2 |
+| **3** (*asks:* before 2) | `tone`, `icon` and `button` in a row; link; `data_note`; a TypeScript starter in `yapp-cli app new`; a guide that builds the game server panel | **A friend can make their own** | 2 |
 | | *Two weeks of use, then decide* | | |
 | **4** | A private answer may take up to 2 minutes. **Report this panel** (moves up to slice 3 if strangers come first) | People's own AI helpers work properly | 2 |
 | **5** | Forms: up to 5 fields, with the kinds and checks commands have (`command_options.rs`), and the word filter | Add a task, sign up, ask a question | 1–2 |
 | **6** | Chart, then image with upload | Dashboards | 2 |
 | **7** | Show a panel beside the chat; a workspace panel with its own row in the sidebar | A home for the whole server | 2 |
-| **8** | `yapp-cli app mcp` | An AI tool keeps a panel without code | 1 |
+| **8** (*asks:* right after them) | `yapp-cli app mcp` | An AI tool keeps a panel without code, and may look and ask | 1 |
 
 **Slice 1 is 5 to 6 days, not the 2 first written here.** The first guess left out rows, the events, last heard from,
 unread, Undo, the way to the chat and most states. It's three pull requests. If it must shrink, Undo and movement wait.
