@@ -203,6 +203,10 @@ Until now the new server knew of no seats and took everyone out at once.
   cleared: the rule for any lost connection (T91), which going on through a restart would
   have to break. The call goes on, the media server takes back the right to send, and
   sharing again is the person's to do.
+- **Side talk** ends (`voice.aside.v1`, T99): who may hear it was on the seat. The second
+  microphone track may stay up through the moment, as an honest app had it when the server
+  stopped, and no listener's app plays it until its speaker has chosen again. After the moment
+  the usual checks take out whoever keeps one they haven't said.
 - **Temporary rooms.** None ends while people may be on their way back; then an empty one
   has the whole wait again.
 - **Trying out a role** refuses what you press, not this: the app asks for the seat all the

@@ -264,6 +264,17 @@ async fn after_deletion_messages_show_deleted_account(pool: sqlx::PgPool) {
         .await
         .unwrap();
     assert_eq!(r.status(), StatusCode::OK);
+    // Nobody talks to him aside.
+    let r = c
+        .http
+        .put(c.url("/v1/account/aside-settings"))
+        .bearer_auth(&bob)
+        .header("yapp-features", "voice.aside.v1")
+        .json(&json!({ "reachable": false }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), StatusCode::OK);
     c.delete_account(&bob, delete_bob()).await;
     c.asked_days_ago(c.s.bob, 7).await;
     eventually(async || c.deleted(c.s.bob).await).await;
@@ -309,6 +320,10 @@ async fn after_deletion_messages_show_deleted_account(pool: sqlx::PgPool) {
         (
             "who their calls connect to directly",
             "SELECT count(*) FROM users WHERE id = $1 AND direct_connections <> 'talk'",
+        ),
+        (
+            "whether others may talk to them aside",
+            "SELECT count(*) FROM users WHERE id = $1 AND NOT aside_reachable",
         ),
     ] {
         assert_eq!(c.count(sql, c.s.bob).await, 0, "{what}");

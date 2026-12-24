@@ -503,6 +503,7 @@ mod tests {
             camera: false,
             muted_by_staff: false,
             terminal: None,
+            aside: None,
         };
         let nobody = |_| false;
         let on = Some(OffsetDateTime::UNIX_EPOCH);

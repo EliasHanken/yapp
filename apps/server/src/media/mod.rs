@@ -322,8 +322,9 @@ pub(crate) async fn tell(
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Found {
     InOrder,
-    /// They publish a camera their seat says is off, or may still send data while they share
-    /// no terminal. Either may be so for a moment: we or the media server weren't told yet.
+    /// They publish a camera their seat says is off or one microphone more than it accounts
+    /// for, or may still send data while they share no terminal. Any of it may be so for a
+    /// moment: we or the media server weren't told yet.
     Unsaid,
     /// They may publish what their seat says they may not.
     PastRights,
@@ -388,6 +389,9 @@ impl Suspects {
 ///   it in order forgets this one. Taking someone out, not
 ///   muting the track: a mute is the publisher's to undo, while coming back in takes a
 ///   fresh pass from us.
+/// - They publish a second microphone track and their seat says that they talk aside to
+///   nobody, or a third (`voice.aside.v1`): others could be talked to behind the call's
+///   back. As with a camera, an honest app may be behind for a moment.
 pub async fn reconcile(
     media: &dyn MediaBackend,
     hub: &Hub,
@@ -406,7 +410,13 @@ pub async fn reconcile(
             continue;
         };
         let camera = person.sends.contains(&MediaSource::Camera);
-        let mut how = match camera && !hub.camera_on(user, channel) {
+        let microphones = person.sends.iter();
+        let microphones = microphones
+            .filter(|s| **s == MediaSource::Microphone)
+            .count();
+        let accounted_for = 1 + usize::from(hub.talks_aside(user, channel));
+        let unsaid = camera && !hub.camera_on(user, channel) || microphones > accounted_for;
+        let mut how = match unsaid {
             true => Found::Unsaid,
             false => Found::InOrder,
         };

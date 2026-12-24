@@ -1368,6 +1368,9 @@ pub enum ErrorCode {
     /// for every reason, an unknown passkey too. `401` when signing in, `400` when adding
     /// one. Start again.
     PasskeyRefused,
+    /// Someone can't be talked to aside (`voice.aside.v1`); the message names them if
+    /// they're in the call. One answer for every reason, a block too. `409`.
+    AsideUnreachable,
     /// Forward compatibility: codes added by newer servers.
     #[serde(other)]
     Unknown,
@@ -1646,6 +1649,9 @@ pub enum RateLimitKind {
     Sounds,
     /// Changing roles, and giving and taking them (`roles.v1`), all together.
     Roles,
+    /// Choosing people to talk aside to in a call, and beginning to (`voice.aside.v1`),
+    /// together. Stopping is never limited.
+    Asides,
     /// Not a limit of theirs: the server has as much to do at once as it takes on.
     ServerBusy,
     /// A kind a newer server knows.
@@ -1697,6 +1703,10 @@ pub struct VoiceStateDto {
     /// `sharing`; left out when not. Ends with the seat, like the others.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub terminal: Option<crate::terminal::TerminalShareDto>,
+    /// Whom they talk aside to in the call (`voice.aside.v1`, see [`crate::aside`]); left
+    /// out when they have chosen nobody.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub aside: Option<crate::aside::AsideDto>,
 }
 
 fn is_false(b: &bool) -> bool {
