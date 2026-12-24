@@ -833,6 +833,7 @@ impl ClientHandle {
 
     fn start(config: &ClientConfig, http: api::Http, saved: &SavedSession) -> Result<ClientHandle> {
         let folder = instance_dir(&config.data_dir, &config.server_origin);
+        let beside_another = open_here::is_open(&folder, saved.user.id);
         let open_here = open_here::beside_others(&folder, saved.user.id);
         let cache_file = cache_path(&config.data_dir, &config.server_origin, saved.user.id);
         let cache_was_here = cache_file.exists() && !kept_here::is_marked(&folder, saved.user.id);
@@ -855,6 +856,9 @@ impl ClientHandle {
             false,
         );
         shared.hold_open(open_here);
+        if beside_another {
+            shared.voice.beside_another();
+        }
         (shared.cache_was_here).store(cache_was_here, std::sync::atomic::Ordering::Release);
         // Listening before anything can happen, so nothing is missed.
         let inbox_events = shared.events.subscribe();

@@ -17,10 +17,12 @@ use crate::error::ClientError;
 use crate::voice_host::HeldBack;
 
 mod arrival;
+mod fresh_start;
 mod reclaim;
 
 pub(crate) use arrival::cut_short;
 pub use arrival::{MOVED_PAUSE, MovedYou};
+pub(crate) use fresh_start::seat_said;
 pub(crate) use reclaim::{call_stopped, ready};
 
 /// The pass from joining is fetched afresh instead when it has less than this left
@@ -657,6 +659,10 @@ struct State {
     pass_spent: bool,
     /// The voice channel whose seat this device holds.
     here: Option<ChannelId>,
+    /// The gateway has said where that is since this client started.
+    seat_told: bool,
+    /// See [`Voices::beside_another`].
+    beside_another: bool,
     /// Counts the gateway's `ready`s, naming the connection now up (or last up).
     connections: u64,
     /// The gateway is up, from its `ready` until it drops. Offline a change is kept,
