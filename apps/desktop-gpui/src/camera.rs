@@ -172,7 +172,8 @@ pub(crate) fn privacy_page(os: &str) -> Option<&'static str> {
 pub(crate) fn effect_note(fallback: CameraEffectFallback) -> &'static str {
     match fallback {
         CameraEffectFallback::Reduced => {
-            "This computer is slow for your camera effect, so its edges follow you less closely."
+            "This computer is slow for your camera effect, so your picture may be smaller and \
+             its edges may follow you less closely."
         }
         CameraEffectFallback::TooSlow => {
             "This computer can't keep up with your camera effect: for now it covers the whole \
@@ -462,6 +463,7 @@ mod tests {
         let mut yours = YourCameraNote::default();
         yours.effect_changed(Some(CameraEffectFallback::Reduced));
         assert_eq!(yours.effect_note, None, "still what you chose");
+        assert!(effect_note(CameraEffectFallback::Reduced).contains("smaller"));
         yours.effect_changed(Some(CameraEffectFallback::TooSlow));
         assert!(yours.effect_note.unwrap().contains("can't keep up"));
         yours.effect_note = None;

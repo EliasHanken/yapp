@@ -1,0 +1,216 @@
+# Clean edges for camera effects, 2026-12-23
+
+The outline of a person over a blurred room or a picture had teeth, a soft halo round it,
+and a strip of sharp room behind someone who moved. Three causes, three fixes, all in
+`crates/media-livekit/src/camera/effects/`; no new crate, no new model, nothing added to
+the app but code. The spike before it (`camera-effects.md`, on its own branch) left this
+open: "edges not good enough (add the bilateral filter, then try PP-HumanSeg)".
+
+## What was wrong
+
+1. **Teeth.** The mask is 256×144, so one of its pixels is five of the frame's at 720p,
+   and it was only scaled up. Nothing looked at where the picture itself has an edge.
+2. **The halo** was the person: the room was blurred with them still in it, so their hair
+   and skin spread into the wall beside them.
+3. **The strip.** Masks are made ten times a second and used for one to four frames. At a
+   normal sway the head is 5 to 20 pixels further by then.
+
+## What it does now
+
+| Step | How | Where |
+|---|---|---|
+| The mask goes along with the person | Blocks near the edge are looked for in the frame the mask was made of, by their detail and how they differ from the whole picture, not their brightness; the mask is moved by as much. Where a block isn't found again, its neighbours' movement counts | `carry.rs` |
+| Steady when still, quick when not | The newest mask is mixed in by 25% a frame where it hardly differs, up to 62% where it does | `carry.rs` |
+| The edge follows the picture | A guided filter on light and both colours, at a quarter of the frame's size, its fits scaled up and applied to the frame's own pixels | `matte.rs` |
+| When in doubt, room | The soft edge's middle moved from 128 to 140 of 255; blocks without an edge near them are never fitted, so nothing in the room can show through | `matte.rs` |
+| No halo | Each pixel weighs in the blur by how much of it is room | `blur.rs` |
+
+## How it's measured
+
+`measure_camera_edges` (an ignored test in `effects/edge_check/`) draws people whose
+outline is known exactly, with hair, loose strands, headphones and a raised hand, in a
+dim room, a light one with books and a window, and one as bright as they are; still,
+swaying (170 pixels a second) and leaning over (900). The real model makes the masks: it
+takes these drawings for people. 34 frames a scene count, with a sensor's noise.
+
+- **off**: how far the edge is from the true one, in pixels.
+- **jagged**: how far each place of it is from the average of its neighbours.
+- **shown**: room let through sharp, as the width of a strip along the outline.
+- **lost**: person taken away, likewise.
+- **halo**: levels (of 255) the blurred room is off, 4 to 40 pixels outside.
+- **fringe**: levels of colour the edge is off, over a picture.
+- **flicker**: levels the edge changes from frame to frame without cause.
+
+## Numbers
+
+Before / after, `mac-m5pro`, release, the same frames and masks for both. **These are the
+best case**: each mask is there one frame after the one it was made of, which takes a mask
+in under 33 ms.
+
+| Scene | off | jagged | shown | lost | halo | fringe | flicker |
+|---|---|---|---|---|---|---|---|
+| dim, still | 5.9 / **1.6** | 2.5 / **1.7** | 1.32 / **0.02** | 0.15 / 0.18 | 7.7 / **1.1** | 4.2 / **1.7** | 0.7 / 1.5 |
+| light, still | 10.8 / **7.9** | 1.8 / **0.7** | 0.54 / **0.12** | 4.3 / 4.2 | 22.2 / **2.7** | 6.1 / **4.9** | 0.3 / 0.4 |
+| alike, still | 6.5 / **0.9** | 2.9 / **0.8** | 1.18 / **0.36** | 0.27 / 0.03 | 5.4 / **1.2** | 4.4 / **2.0** | 0.5 / 0.9 |
+| dim, swaying | 8.8 / **1.4** | 2.2 / **1.3** | 3.31 / **0.05** | 1.57 / 0.13 | 7.0 / **1.1** | 8.0 / **1.7** | 23.5 / **5.7** |
+| light, swaying | 12.2 / **7.2** | 2.5 / **0.9** | 2.21 / **0.30** | 3.7 / 2.8 | 21.3 / **2.5** | 9.4 / **5.0** | 25.4 / **9.6** |
+| light, leaning | 17.1 / **1.0** | 2.3 / **0.7** | 11.85 / **0.27** | 11.0 / 0.03 | 23.3 / **2.3** | 10.8 / **1.7** | 74.0 / **5.7** |
+
+### A mask that takes longer
+
+On a busy or slower computer a mask takes 40 to 100 ms and is two or three frames late.
+Still pictures hardly change with it (0.01 in any column after, 0.05 before). For those who
+move, before / after:
+
+| Scene | Frames late | off | shown | lost | halo | flicker |
+|---|---|---|---|---|---|---|
+| dim, swaying | 1 | 8.8 / **1.4** | 3.31 / **0.05** | 1.57 / 0.13 | 7.0 / **1.1** | 23.5 / **5.7** |
+| | 2 | 10.8 / **1.5** | 4.37 / **0.05** | 2.58 / 0.14 | 6.8 / **1.1** | 24.2 / **5.7** |
+| | 3 | 12.8 / **1.4** | 5.43 / **0.06** | 3.60 / 0.13 | 6.6 / **1.1** | 24.2 / **5.7** |
+| light, swaying | 1 | 12.2 / **7.2** | 2.21 / **0.30** | 3.73 / 2.81 | 21.3 / **2.5** | 25.4 / **9.6** |
+| | 2 | 13.8 / **7.2** | 3.02 / **0.31** | 4.56 / 2.78 | 20.8 / **2.5** | 25.7 / **9.7** |
+| | 3 | 15.3 / **7.2** | 3.81 / **0.29** | 5.39 / 2.85 | 20.4 / **2.6** | 25.4 / **9.7** |
+| light, leaning | 1 | 17.1 / **1.0** | 11.85 / **0.27** | 10.95 / 0.03 | 23.3 / **2.3** | 74.0 / **5.7** |
+| | 2 | 19.2 / **1.0** | 16.71 / **0.25** | 15.77 / 0.03 | 22.4 / **2.3** | 72.2 / **5.7** |
+| | 3 | 20.4 / **1.2** | 21.31 / **0.27** | 20.34 / 0.27 | 21.9 / **2.4** | 72.8 / **7.7** |
+
+The first version of the carrying expected one frame of movement whatever a mask took.
+Leaning over, that was off by 1.6, 3.1 and 9.1 pixels at one, two and three frames, and
+showed 0.6, 1.5 and 8.6 of the room. Three things changed:
+- The movement expected is what was seen since the mask's frame, however many frames.
+- A block that isn't found again takes its neighbours' movement instead of none. That is
+  the wall behind someone who has just moved off it.
+- A block is also known by how light it is against the whole picture, so a plain jumper
+  isn't taken for a plain wall.
+
+Read with care:
+- In "light" most of what's off is the raised hand, which the model doesn't see. No
+  filter can give back what the mask never had.
+- Flicker rises a little in still pictures (about one level of 255): the edge now follows
+  the frame's own pixels, and their noise with them.
+- How alike a block must be to count as found was chosen on these same scenes (2, 4, 6, 8, 12
+  and 16 levels a pixel were tried, and no limit; 8 to 16 hardly differ, 12 is used). Other
+  pictures may do less well.
+
+### Step by step
+
+The first prototype, one step after another, masks one frame late (off / shown / halo):
+
+| Scene | before | guided by light | and by colour | blur weighed | mask carried |
+|---|---|---|---|---|---|
+| dim, still | 5.9 / 1.3 / 7.7 | 2.9 / 0.4 / 7.7 | 3.0 / 0.1 / – | – / – / 1.1 | the same |
+| alike, still | 6.5 / 1.2 / 5.3 | 5.9 / 1.1 / 5.3 | 2.0 / 0.4 / – | – / – / 1.2 | the same |
+| dim, swaying | 8.8 / 3.3 / 7.1 | 4.2 / 1.8 / 7.3 | 3.9 / 1.4 / – | – / – / 1.1 | 2.5 / 0.3 / 1.1 |
+| light, leaning | 17.1 / 11.9 / 23.3 | 15.1 / 11.8 / 23.4 | 15.1 / 11.8 / – | – / – / 10.9 | 3.2 / 1.4 / 3.4 |
+
+Then the size of the filter's window, on "alike, still" (off / jagged): 4 small pixels
+3.6 / 2.0, 6 1.7 / 1.4, **8** 0.8 / 0.7, 11 0.75 / 0.7 with more flicker and more room
+shown. The noise it ignores (6, 12 or 25 levels²) hardly matters; 12 is the middle.
+
+A joint bilateral filter, the plan's fallback, wasn't built: it looks at each of the
+frame's 920,000 pixels' neighbours, where the guided filter's cost doesn't grow with its
+window. Cleaning the edge pixels' own colour wasn't needed after the edge moved inwards.
+
+## Time
+
+One 720p frame with strong blur and a person in it, one thread, release, on `mac-m5pro`.
+Before and after took turns on the same frames, at a calmer moment:
+
+| | before | after | the plan's target |
+|---|---|---|---|
+| still, median (p99) | 2.0 ms (2.4) | 3.0 ms (3.6) | ≤ 4 ms |
+| leaning over, median (p99) | 2.0 ms (2.4) | 3.7 ms (4.2) | ≤ 4 ms |
+
+**With other builds running it's over the target:** the six scenes one by one took 4.7 to
+6.2 ms (load average about 19). Through the real stage in that same run, with generated
+frames that have no person in them (`bench_camera_effects`): strong blur 4.1 ms, light 4.2,
+a picture 2.1, and a mask 25 ms (one in a hundred 64). The whole effect at 30 frames and
+10 masks a second took 23% of a core; the plan allows 35%.
+
+**Ordinary PCs.** GitHub's machines stand in for them (four threads each, 2026-12-24,
+`measure_camera_cost`: someone leaning over, masks made beside it). Both had an AMD EPYC 9V74.
+Median and 95th percentile of a 720p frame in ms, each look alone in a process of its own, as
+the edges were first built and after the next paragraph's changes:
+
+| | light blur | strong blur | a picture |
+|---|---|---|---|
+| Windows, before | 8.3 (8.7) | 8.3 (8.8) | 5.2 (5.7) |
+| Windows, after | 5.8 (6.2) | 5.9 (6.3) | 4.2 (4.6) |
+| Linux, before | 15.8 (16.5) | 15.8 (16.5) | 9.1 (9.8) |
+| Linux, after | 9.4 (10.1) | 9.5 (10.2) | 6.3 (6.9) |
+
+At 640×360 it's 1.3 to 2.7 ms on both, before and after, and a mask takes 23 to 26 ms. An
+earlier run on Windows with an Intel Xeon 6973P took 8.5 to 9.1 ms for a blurred frame and 6
+for a picture, before.
+
+**What made it cheaper**, for every look: rounding without a cast, which x86 processors did
+one value at a time; fits averaged only near an edge; the room scaled up in fixed steps
+instead of by a table; movement worked out by row, not by pixel. To the eye the pictures are
+the same: at most 0.15% of their values differ, by one level of 255. On this Mac blurred
+frames take 10 to 23% less and a picture 4 to 15%.
+
+**On that Linux machine the first look in a process was slow, and why isn't known.** Whichever
+look came first at 720p took 1.6 to 1.9 times as long as when it followed another in the same
+process: strong blur 9.5 ms first and 5.7 later. Nearly every part of the frame was slower, and
+it lasted for all of the look's frames. Windows and 640×360 showed none of it. The same day's
+next run got a Linux machine with an Intel Xeon 6975P-C, and there a look alone took no longer
+than one that followed another:
+
+| Linux, Intel Xeon 6975P-C | light blur | strong blur | a picture |
+|---|---|---|---|
+| before | 8.8 (9.6) | 8.0 (8.6) | 5.5 (6.5) |
+| after | 5.9 (6.6) | 6.2 (7.5) | 4.4 (5.5) |
+
+So it goes with the machine, not with every Linux. Two guesses are ruled out:
+
+- The blur's two buffers starting at the same place in their memory pages: the blur's passes
+  alone take the same 1.8 ms however far apart the two lie, and whatever the radius.
+- Buffers made anew for each frame: the compositor makes all of its own once per frame size.
+  Once warm it had no page fault at all, on this Mac and on the Intel Linux machine.
+
+A third, that the first look's memory lies badly, wasn't tested: nothing was slow in the run
+meant to show it, and the system gave out no huge pages. The slow case is the one to plan for:
+in the app the effect is likely to come first.
+
+The ladder now watches this too. When more than one frame in ten over three seconds takes
+longer than 16 ms, half the time until the next one, the picture goes to 640×360, where a
+frame takes a third as long. It comes back after a pause of 30 s, doubling to five minutes,
+once those smaller frames are quick enough to say the full size would do; a computer that's
+always too slow stays there. The limit isn't the plan's 8 ms: that's for the median, and it
+would have sent the smaller picture for blur on every machine above, as first built. As it is
+now, 0.3% of frames at most take longer than 16 ms there.
+
+**An unoptimised build** takes 365 ms over a 720p frame with strong blur and 170 ms over a
+fully blurred one, so it always sends the smaller picture, at a few frames a second. Judge
+the effect in a release build.
+
+## Vision on macOS, looked into and not built
+
+`VNGeneratePersonSegmentationRequest` comes with macOS 12 and later. Measured from a small
+Swift program on this Mac, on 1280×720 NV12 frames, one at a time, while other builds ran:
+
+| Level | Mask | Median time | CPU time |
+|---|---|---|---|
+| fast | 256×192 | 5–6 ms | 4–5 ms |
+| balanced | 512×384 | 17–19 ms | 11–12 ms |
+| accurate | 2016×1512 | 50–63 ms | 19–20 ms |
+| ours, for comparison | 256×144 | 18–21 ms | the same |
+
+- **Quality isn't known.** Vision doesn't take the drawn people for people: its masks of
+  them are empty. Judging it takes pictures of real people, which nobody has given for this.
+- **What it would take:** no `objc2-vision` in the lock, so a new crate, or about 150 lines
+  by hand on the `objc2` and `objc2-core-video` we have, behind the `Segmenter` trait, which
+  would have to take a pixel buffer as well as the model's small input.
+- **What it could bring:** masks for every frame at about the CPU cost of ours for ten a
+  second. That's less lag than carrying can give, not a finer edge: "fast" is as coarse as
+  ours, and the filter would still be needed.
+- **Recommendation:** not now. One way on every OS is worth more while the edge is no
+  longer the mask's. Look again if batteries or fast movement come up on real Macs.
+
+## Not verified
+
+- Real people and real cameras: motion blur, a camera's own sharpening and compression.
+  The drawings have none of these.
+- Windows and slower machines, for time.
+- The smaller picture (640×360) by score; only that it works.
+- The step to it on a computer that really is too slow; the test makes the time up.

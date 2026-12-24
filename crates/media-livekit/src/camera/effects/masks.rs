@@ -25,16 +25,27 @@ pub(crate) trait Segmenter: Send {
 /// Makes a segmenter, on the mask thread.
 pub(crate) type MakeSegmenter = Arc<dyn Fn() -> Result<Box<dyn Segmenter>, String> + Send + Sync>;
 
-/// A mask, and when the frame it was made from was captured.
+/// The frame a mask is made from.
+#[derive(Clone, Copy)]
+pub(crate) struct Of {
+    /// When it was captured.
+    pub(crate) at: Instant,
+    /// Which framing it has: a mask fits no frame of another one.
+    pub(crate) framing: u64,
+}
+
+/// A mask, and the frame it was made from.
 pub(crate) struct Mask {
     pub(crate) pixels: Vec<u8>,
-    pub(crate) of: Instant,
+    pub(crate) of: Of,
 }
 
 #[derive(Default)]
 struct Slots {
-    /// The newest picture handed over and not yet taken, and its frame's time.
-    input: Option<(Vec<f32>, Instant)>,
+    /// The newest picture handed over and not yet taken, and its frame.
+    input: Option<(Vec<f32>, Of)>,
+    /// The last input it's done with, to be filled again.
+    spare: Vec<f32>,
     /// The thread is making a mask.
     busy: bool,
     /// The newest mask, not yet taken.
@@ -82,8 +93,12 @@ impl MaskThread {
         !slots.busy && slots.input.is_none() && slots.broken.is_none()
     }
 
-    /// Hand over a picture, from a frame captured `of`; it replaces one not yet taken.
-    pub(crate) fn offer(&self, input: Vec<f32>, of: Instant) {
+    /// Hand over a picture of the frame `of`, which `fill` puts into the model's input; it
+    /// replaces one not yet taken.
+    pub(crate) fn offer(&self, of: Of, fill: impl FnOnce(&mut [f32])) {
+        let mut input = std::mem::take(&mut self.shared.lock().spare);
+        input.resize(MASK_W * MASK_H * 3, 0.0);
+        fill(&mut input);
         self.shared.lock().input = Some((input, of));
         self.shared.wake.notify_one();
     }
@@ -141,6 +156,7 @@ fn run(shared: &Shared, make: &MakeSegmenter) {
         }
         let mut slots = shared.lock();
         slots.busy = false;
+        slots.spare = input;
         slots.mask = Some(Mask {
             pixels: mask.clone(),
             of,

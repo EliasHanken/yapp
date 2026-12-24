@@ -13,6 +13,7 @@ use livekit::webrtc::prelude::I420Buffer;
 use yapp_client_core::call::CameraHold;
 
 use super::masks::Segmenter;
+use super::model::{MASK_H, MASK_W};
 use super::*;
 
 const W: usize = 320;
@@ -92,17 +93,23 @@ fn effects(
     looks.set(look);
     let told = Arc::new(Mutex::new(Vec::new()));
     let tell = told.clone();
-    let effects = Effects::new(
+    let mut effects = Effects::new(
         looks.clone(),
         make(fake),
         Arc::new(move |f| tell.lock().unwrap().push(f)),
     );
+    // Not this build's own speed, which is a debug one's.
+    effects.took = |_| Duration::ZERO;
     (effects, looks, told)
 }
 
 /// A test camera frame: gradients and noise, different for each `n`.
 fn camera_frame(n: u32) -> (I420, I420Buffer) {
-    let mut frame = I420::new(W, H);
+    camera_frame_of(n, W, H)
+}
+
+fn camera_frame_of(n: u32, width: usize, height: usize) -> (I420, I420Buffer) {
+    let mut frame = I420::new(width, height);
     frame.fill_pattern(n + 1);
     let buffer = frame.to_buffer();
     (frame, buffer)
@@ -121,26 +128,59 @@ fn picture() -> Arc<BackgroundPicture> {
 
 /// What each kind of output looks like for `frame`, made apart from the effects.
 fn fully(frame: &I420, background: &Background) -> I420 {
-    let mut out = I420::new(W, H);
-    Compositor::new(W, H).fully(frame, background, &mut out);
+    let mut out = I420::new(frame.width, frame.height);
+    Compositor::new(frame.width, frame.height).fully(frame, background, &mut out);
     out
 }
 
 fn composited(frame: &I420, background: &Background) -> I420 {
-    let mut out = I420::new(W, H);
-    Compositor::new(W, H).composite(frame, &person_mask(), background, &mut out);
+    let mut out = I420::new(frame.width, frame.height);
+    Compositor::new(frame.width, frame.height).composite(
+        frame,
+        &person_mask(),
+        background,
+        &mut out,
+    );
     out
 }
 
-/// The frame sent, which must not be the one captured.
+/// How much of `frame`'s fine detail is in `out`, in the left sixth, where no test mask
+/// has a person: 1 is all of it, 0 none.
+fn room_shown(frame: &I420, out: &I420) -> f64 {
+    let (mut both, mut all) = (0.0, 0.0);
+    let rows = |of: &I420| -> Vec<Vec<f64>> {
+        of.y.chunks_exact(of.width)
+            .map(|row| {
+                let steps = row[..of.width / 6].windows(2);
+                steps.map(|w| f64::from(w[1]) - f64::from(w[0])).collect()
+            })
+            .collect()
+    };
+    for (frame, out) in rows(frame).iter().flatten().zip(rows(out).iter().flatten()) {
+        both += frame * out;
+        all += frame * frame;
+    }
+    both / all
+}
+
+/// The frame sent, which must not show the room captured.
 fn sent(effects: &mut Effects, n: u32, now: Instant) -> (I420, I420) {
-    let (frame, buffer) = camera_frame(n);
+    sent_of(effects, n, (W, H), now)
+}
+
+fn sent_of(effects: &mut Effects, n: u32, size: (usize, usize), now: Instant) -> (I420, I420) {
+    let (frame, buffer) = camera_frame_of(n, size.0, size.1);
     let out = match effects.apply(&buffer, now) {
         Applied::Made(out) => out.clone(),
         Applied::AsCaptured => panic!("frame {n} sent as captured"),
         Applied::Nothing => panic!("frame {n} not sent"),
     };
     assert_ne!(out, frame, "frame {n} is the room as captured");
+    let shown = room_shown(&frame, &out);
+    assert!(
+        shown < 0.05,
+        "frame {n} shows {shown:.2} of the room's detail"
+    );
     (frame, out)
 }
 
@@ -148,6 +188,15 @@ fn sent(effects: &mut Effects, n: u32, now: Instant) -> (I420, I420) {
 fn wait_for_a_mask(effects: &Effects) {
     let from = Instant::now();
     while !effects.masks.as_ref().is_some_and(MaskThread::has_mask) {
+        assert!(from.elapsed() < Duration::from_secs(20), "no mask");
+        thread::sleep(Duration::from_millis(1));
+    }
+}
+
+/// Until the thread has nothing left to do.
+fn wait_for_a_mask_asked_for(effects: &Effects) {
+    let from = Instant::now();
+    while !effects.masks.as_ref().is_some_and(MaskThread::idle) {
         assert!(from.elapsed() < Duration::from_secs(20), "no mask");
         thread::sleep(Duration::from_millis(1));
     }
@@ -277,6 +326,84 @@ fn switching_effects_never_passes_through_the_room() {
     assert_eq!(out, fully(&frame, &Background::Blur { radius: LIGHT }));
 }
 
+/// A camera that changes its picture's shape: the outline of the last one would lie
+/// anywhere on the new one, and let part of the room through.
+#[test]
+fn a_mask_is_never_used_on_a_frame_of_another_size() {
+    let (mut effects, _, _) = effects(strong(), Fake::Slow(MASK_TIME));
+    let start = Instant::now();
+    let background = Background::Blur { radius: STRONG };
+    let other = (240, H);
+    sent(&mut effects, 0, start);
+    wait_for_a_mask(&effects);
+    let (frame, out) = sent(&mut effects, 1, start + FRAME);
+    assert_eq!(out, composited(&frame, &background));
+
+    // The mask in hand is of the other size.
+    let (frame, out) = sent_of(&mut effects, 2, other, start + 2 * FRAME);
+    assert_eq!(out, fully(&frame, &background), "the mask in hand");
+    // Back before the mask asked for just now is there: it's of the other size too.
+    wait_for_a_mask(&effects);
+    let (frame, out) = sent(&mut effects, 3, start + 3 * FRAME);
+    assert_eq!(
+        out,
+        fully(&frame, &background),
+        "the mask that was being made"
+    );
+    wait_for_a_mask(&effects);
+    let (frame, out) = sent(&mut effects, 4, start + 4 * FRAME);
+    assert_eq!(
+        out,
+        composited(&frame, &background),
+        "then one of this size"
+    );
+}
+
+/// Two sizes scaled down to the same one may still show different parts of the room.
+#[test]
+fn a_mask_is_never_used_on_a_frame_captured_at_another_size() {
+    let (mut effects, _, _) = effects(strong(), Fake::Slow(MASK_TIME));
+    let start = Instant::now();
+    let big = |n, width, height| camera_frame_of(n, width, height).1;
+    effects.apply(&big(0, 1920, 1080), start);
+    wait_for_a_mask(&effects);
+    effects.apply(&big(1, 1920, 1080), start + FRAME);
+    assert!(effects.mask.is_some());
+    effects.apply(&big(2, 2560, 1440), start + 2 * FRAME);
+    assert_eq!((effects.frame.width, effects.frame.height), (1280, 720));
+    assert!(effects.mask.is_none());
+}
+
+/// Too long over each frame: a smaller picture, and still the effect. Quick again: the
+/// full one, after a pause.
+#[test]
+fn compositing_too_slowly_makes_the_picture_smaller_until_its_quick_again() {
+    let (mut effects, _, told) = effects(strong(), Fake::Slow(Duration::ZERO));
+    effects.took = |_| ladder::BUDGET * 3 / 2;
+    let start = Instant::now();
+    let mut now = start;
+    while now < start + 4 * ladder::WINDOW {
+        sent(&mut effects, 0, now);
+        wait_for_a_mask_asked_for(&effects);
+        now += Duration::from_millis(100);
+    }
+    assert_eq!(
+        *told.lock().unwrap(),
+        [Some(CameraEffectFallback::Reduced)],
+        "made smaller once, and never gave up"
+    );
+    assert_eq!(effects.ladder.step(), Some(STEPS[2]));
+
+    effects.took = |_| Duration::ZERO;
+    while now < start + ladder::COOL_DOWN + 3 * ladder::WINDOW {
+        sent(&mut effects, 0, now);
+        wait_for_a_mask_asked_for(&effects);
+        now += Duration::from_millis(200);
+    }
+    assert_eq!(told.lock().unwrap().last(), Some(&None));
+    assert_eq!(effects.ladder.step(), Some(STEPS[0]));
+}
+
 #[test]
 fn too_slow_never_becomes_no_effect_and_tries_again_after_the_cool_down() {
     let (mut effects, _, told) = effects(strong(), Fake::Stuck);
@@ -349,8 +476,8 @@ mod through_the_stage {
     }
 
     /// The test camera through a stage with `effects`, drawn at full size as sent: the
-    /// frames that came out within `long`.
-    async fn sent_by_the_test_camera(effects: Effects, long: Duration) -> Vec<ShareFrame> {
+    /// first `wanted` frames that came out, however long this computer takes over them.
+    async fn sent_by_the_test_camera(effects: Effects, wanted: usize) -> Vec<ShareFrame> {
         let preview = Preview::default();
         let seen = Arc::new(Mutex::new(Vec::new()));
         let keep = seen.clone();
@@ -371,7 +498,11 @@ mod through_the_stage {
         let capture = camera
             .start(None, stage.input(30, |_| {}), CameraHold::new())
             .unwrap();
-        tokio::time::sleep(long).await;
+        let until = Instant::now() + Duration::from_secs(30);
+        while seen.lock().unwrap().len() < wanted {
+            assert!(Instant::now() < until, "no {wanted} frames came");
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
         drop(capture);
         std::mem::take(&mut *seen.lock().unwrap())
     }
@@ -379,11 +510,9 @@ mod through_the_stage {
     // A video source needs a runtime to be made in.
     #[tokio::test]
     async fn the_test_camera_goes_out_fully_blurred_through_the_stage_until_a_mask_comes() {
-        let long = Duration::from_millis(400);
-        let raw = sent_by_the_test_camera(Effects::none(), long).await;
+        let raw = sent_by_the_test_camera(Effects::none(), 3).await;
         let silent = Effects::new(Looks::default(), make(Fake::Silent), Arc::new(|_| {}));
-        let blurred = sent_by_the_test_camera(silent, long).await;
-        assert!(!raw.is_empty() && !blurred.is_empty());
+        let blurred = sent_by_the_test_camera(silent, 3).await;
         let sharpest = blurred.iter().map(sharpest_edge).max().unwrap();
         let softest_raw = raw.iter().map(sharpest_edge).min().unwrap();
         assert!(
