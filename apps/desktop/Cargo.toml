@@ -2,7 +2,7 @@
 name = "yapp-desktop"
 # The app's version is yapp-gpui's.
 version = "0.0.0"
-description = "The YAPP desktop app as it's released."
+description = "The YAPP desktop app as it's released: its windows' code made small, all else made fast."
 edition.workspace = true
 rust-version.workspace = true
 repository.workspace = true
@@ -24,6 +24,11 @@ yapp-gpui = { path = "../desktop-gpui", default-features = false }
 default = ["runtime-shaders"]
 # As yapp-gpui's.
 runtime-shaders = ["yapp-gpui/runtime-shaders"]
+drawing-bench = ["yapp-gpui/drawing-bench"]
+
+[[example]]
+name = "drawing"
+required-features = ["drawing-bench"]
 
 [lints]
 workspace = true

@@ -369,6 +369,14 @@ impl Shell {
         });
     }
 
+    /// Scroll `dist` pixels up, into history.
+    pub(crate) fn scroll_for_bench(&mut self, dist: f64, cx: &mut Context<Self>) {
+        if let Some(list) = &self.list {
+            list.state.scroll_by(px(-(dist as f32)));
+        }
+        cx.notify();
+    }
+
     /// One frame of `--bench-scroll`: record the interval since the previous frame
     /// callback and scroll up (into history) by speed × elapsed time.
     fn scroll_tick(&mut self, mut run: ScrollRun, window: &mut Window, cx: &mut Context<Self>) {
@@ -376,12 +384,9 @@ impl Shell {
         let dt = now - run.last;
         run.intervals_ms.push(ms(dt));
         let dist = SCROLL_PX_PER_S * dt.as_secs_f64();
-        if let Some(list) = &self.list {
-            list.state.scroll_by(px(-(dist as f32)));
-        }
+        self.scroll_for_bench(dist, cx);
         run.scrolled_px += dist;
         run.last = now;
-        cx.notify();
         if (now - run.start).as_secs_f64() < SCROLL_SECONDS {
             self.schedule_scroll(run, window, cx);
             return;

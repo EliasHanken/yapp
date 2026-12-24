@@ -127,6 +127,8 @@ raw-window-handle = "0.6"
 # --no-default-features once `xcodebuild -downloadComponent MetalToolchain` is installed.
 default = ["runtime-shaders"]
 runtime-shaders = ["gpui_platform/runtime_shaders"]
+# What a frame costs, without a window (src/drawing_bench.rs). Never in what we ship.
+drawing-bench = ["gpui/test-support", "gpui_platform/test-support"]
 
 [lints]
 workspace = true

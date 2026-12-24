@@ -77,6 +77,8 @@ mod dm_requests;
 mod draft_gif;
 mod draft_pictures;
 mod drafts;
+#[cfg(feature = "drawing-bench")]
+pub mod drawing_bench;
 mod dropdown;
 mod edit_gif;
 mod editing;
