@@ -16,8 +16,8 @@ use yapp_client_core::updater::swap::{
     CodeRequirement, Install, InstallKind, ManualReason, RealSystem,
 };
 use yapp_client_core::updater::{
-    Channel, Failure, ManualWhy, Pause, Platform, UpdateCheckConfig, UpdateStatus, Updater,
-    UpdaterConfig, Version, this_build_source,
+    Channel, DiskTrouble, Failure, ManualWhy, Pause, Platform, UpdateCheckConfig, UpdateStatus,
+    Updater, UpdaterConfig, Version, this_build_source,
 };
 
 use crate::theme::Theme;
@@ -101,10 +101,7 @@ pub(crate) fn update_line(status: &UpdateStatus) -> UpdateLine {
                 format!("The download failed, so nothing was installed. {later}"),
                 Some(CheckNow),
             ),
-            Failure::Disk => line(
-                format!("YAPP couldn't write to disk, so nothing was installed. {later}"),
-                Some(CheckNow),
-            ),
+            Failure::Disk(why) => line(disk_text(*why, later), Some(CheckNow)),
             Failure::Install => line(
                 format!("The update couldn't be put in place; this version still works. {later}"),
                 Some(CheckNow),
@@ -118,6 +115,25 @@ pub(crate) fn update_line(status: &UpdateStatus) -> UpdateLine {
                 Some(Download),
             ),
         },
+    }
+}
+
+/// What went wrong with this computer's disk, and what helps. Without a path: a folder's
+/// name is often a person's.
+fn disk_text(why: DiskTrouble, later: &str) -> String {
+    match why {
+        DiskTrouble::Full => "Your disk is full, so nothing was installed. Make some room, then \
+                              check again."
+            .into(),
+        DiskTrouble::NotAllowed => format!(
+            "YAPP isn't allowed to write in its own folder, so nothing was installed. {later}"
+        ),
+        DiskTrouble::Missing => format!(
+            "The folder YAPP downloads updates to is missing, so nothing was installed. {later}"
+        ),
+        DiskTrouble::Other(kind) => {
+            format!("YAPP couldn't write to disk ({kind}), so nothing was installed. {later}")
+        }
     }
 }
 
@@ -591,7 +607,10 @@ mod tests {
             Failure::Expired,
             Failure::Refused,
             Failure::Download,
-            Failure::Disk,
+            Failure::Disk(DiskTrouble::Full),
+            Failure::Disk(DiskTrouble::NotAllowed),
+            Failure::Disk(DiskTrouble::Missing),
+            Failure::Disk(DiskTrouble::Other(std::io::ErrorKind::TimedOut)),
             Failure::Install,
             Failure::Stranded(PathBuf::from("/Applications/.YAPP.app.old")),
         ] {
@@ -638,6 +657,22 @@ mod tests {
             };
             assert_eq!(action, expected, "{status:?}");
         }
+    }
+
+    #[test]
+    fn a_disk_that_cant_be_written_says_why() {
+        let says = |why| update_line(&UpdateStatus::Failed(Failure::Disk(why))).text;
+        assert_eq!(
+            says(DiskTrouble::Full),
+            "Your disk is full, so nothing was installed. Make some room, then check again."
+        );
+        assert!(says(DiskTrouble::NotAllowed).contains("isn't allowed to write"));
+        assert!(says(DiskTrouble::Missing).contains("is missing"));
+        assert_eq!(
+            says(DiskTrouble::Other(std::io::ErrorKind::TimedOut)),
+            "YAPP couldn't write to disk (timed out), so nothing was installed. YAPP will try \
+             again later."
+        );
     }
 
     #[test]

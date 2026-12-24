@@ -6,6 +6,7 @@
 
 mod account;
 mod ai_tokens;
+mod alone;
 mod apps;
 mod attachments;
 mod backlog;

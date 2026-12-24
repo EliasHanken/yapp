@@ -37,7 +37,7 @@ use crate::noise::{CallNoise, CaptureNoise, Chain, SetChain};
 use crate::own_volumes::OwnVolumes;
 use crate::packets::{self, Packets};
 use crate::playout::{self, DeviceSpeakers, Follower};
-use crate::rights::may_send;
+use crate::rights::{allowed, may_send};
 use crate::sent::Sent;
 use crate::share::sound::{ShareSounds, is_share_sound};
 use crate::share::watch::{Watchers, always_heard, ask_again, hear_everyone};
@@ -48,9 +48,11 @@ use crate::stats::{self, Totals};
 use crate::{Audio, LiveKitEngine};
 
 mod fresh_start;
+mod held_rights;
 mod leaving;
 mod microphone;
 
+use held_rights::{After, HeldRights, May};
 use microphone::{InCall, Microphone};
 
 /// Opus's ceiling for the microphone, in bits per second. Without one, LiveKit's SDK
@@ -481,6 +483,10 @@ impl Call for LiveKitCall {
         self.sharer.share_sound(self.room.clone(), on);
     }
 
+    fn hold_back(&self, held: bool) {
+        self.sharer.sent.sound.hold_back(self.room.clone(), held);
+    }
+
     fn watch(&self, identity: &str, frames: ShareFrames) {
         self.watchers
             .watch(&self.room, identity, TrackSource::Screenshare, None, frames);
@@ -720,6 +726,8 @@ async fn follow(
         share_sound,
         sent,
     } = sending;
+    let me = room.local_participant();
+    let mut rights = HeldRights::new(May::by(|source| allowed(&me, source)), me.sid());
     while let Some(event) = room_events.recv().await {
         if let Some(packet) = packets::received(&event) {
             events.send(packet);
@@ -782,23 +790,35 @@ async fn follow(
                 participant: Participant::Local(_),
                 permission,
             } => {
-                let may = |source| {
+                let may = rights.said(May::by(|source| {
                     permission.as_ref().is_none_or(|may| {
                         let sources = may.can_publish_sources().map(TrackSource::from);
                         may_send(source, may.can_publish, sources)
                     })
-                };
-                let may_share_sound = may(TrackSource::ScreenshareAudio);
-                microphone
-                    .rights_changed(&room, may(TrackSource::Microphone))
-                    .await;
-                share_sound.rights_changed(&room, may_share_sound).await;
+                }));
+                follow_rights(&room, may, &microphone, &share_sound).await;
             }
             RoomEvent::ActiveSpeakersChanged { .. } => {
                 events.send(CallEvent::Speakers(others_speaking(&room)));
             }
-            RoomEvent::Reconnecting => events.send(CallEvent::Reconnecting),
+            RoomEvent::Reconnecting => {
+                rights.reconnecting();
+                events.send(CallEvent::Reconnecting);
+            }
             RoomEvent::Reconnected => {
+                match rights.reconnected(me.sid()) {
+                    After::AsBefore => {}
+                    After::Now(may) => {
+                        follow_rights(&room, may, &microphone, &share_sound).await;
+                    }
+                    After::Doubtful => {
+                        tracing::info!("back with more rights than before: a fresh pass will say");
+                        microphone.end();
+                        share_sound.fall_silent();
+                        events.send(CallEvent::Ended(CallEnd::Lost));
+                        return;
+                    }
+                }
                 // First, so the call is never said to be back with you in it when you aren't.
                 microphone.reconnected(&room, &events);
                 ask_again(&room);
@@ -825,6 +845,14 @@ async fn follow(
         }
     }
     events.send(CallEvent::Ended(CallEnd::Lost));
+}
+
+/// Send what you `may`, and nothing else.
+async fn follow_rights(room: &Arc<Room>, may: May, microphone: &Microphone, sound: &OwnSound) {
+    let may_speak = may.send(TrackSource::Microphone);
+    microphone.rights_changed(room, may_speak).await;
+    let may_share_sound = may.send(TrackSource::ScreenshareAudio);
+    sound.rights_changed(room, may_share_sound).await;
 }
 
 /// What to say of a track from `source` that a reconnect left out of the room. Nothing of
@@ -962,6 +990,8 @@ fn without(message: &str, secret: &str) -> String {
 
 #[cfg(test)]
 mod fresh_start_tests;
+#[cfg(test)]
+mod held_rights_tests;
 #[cfg(test)]
 mod microphone_tests;
 #[cfg(test)]
