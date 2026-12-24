@@ -14,14 +14,16 @@ use gpui::{
     StatefulInteractiveElement as _, Styled as _, Window, div, px,
 };
 use yapp_client_core::ClientHandle;
+use yapp_client_core::call::YourTerminal;
 
+use crate::call_button;
 use crate::form;
 use crate::icons::Icon;
 use crate::rich_text::MONO;
 use crate::shell::{ModalKind, Shell};
 use crate::theme::Theme;
 use crate::ui::button::primary_button;
-use crate::ui::icon_button::{IconButton, icon_button};
+use crate::ui::icon_button::icon_button;
 use crate::ui::in_view::in_view;
 
 mod line;
@@ -171,13 +173,22 @@ mod system {
 }
 
 impl Shell {
-    /// The button in the call's controls, where a terminal can be shared.
+    /// The button in the call's controls, where a terminal can be shared and as long as one
+    /// of yours is.
     pub(crate) fn render_terminal_button(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        offered(&self.client, cx).then(|| {
-            IconButton::new("stage-terminal", Icon::Terminal, LABEL)
-                .build(&self.theme)
+        let yours = self.client.your_terminal();
+        let there = !matches!(yours, YourTerminal::Off | YourTerminal::Stopped(_));
+        (there || offered(&self.client, cx)).then(|| {
+            call_button::terminal(&yours)
+                .build("stage-terminal", None, &self.theme)
                 .debug_selector(|| "stage-terminal".into())
-                .on_click(cx.listener(|this, _, window, cx| this.start_terminal(window, cx)))
+                .on_click(cx.listener(move |this, _, window, cx| match there {
+                    true => {
+                        this.client.stop_terminal();
+                        cx.notify();
+                    }
+                    false => this.start_terminal(window, cx),
+                }))
                 .into_any_element()
         })
     }

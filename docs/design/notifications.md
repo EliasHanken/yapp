@@ -39,12 +39,20 @@ were looking, don't notify later.
 - **Title:** the sender, and where: `Bob` (one-to-one), `Bob in Bob, Carol` (a group),
   `Bob in #general (Acme)` (a workspace channel).
 - **Body:** the text on one line, cut at 120 characters with `…` (never inside a
-  character); mentions are `@name` as typed. Without text: `GIF`, `Sticker`, `1 file`,
-  `3 files`.
+  character); mentions are `@name` as typed. Without text: `GIF`, `Sticker`, `Photo`,
+  `Voice message, 0:12`, `Video`, the file's name, or `3 photos` or `3 files` for several.
 - **Show message text in notifications** off: the body is only `New message` or
   `Mentioned you`, never anything the message says.
 - **Calls:** `Bob is calling you`, then `Voice call` or `In Bob, Carol` for a group,
   with **Answer** and **Decline** buttons where the system shows them.
+
+## Asking for attention
+
+With a call, a message to you or a mention that notifies, the app's taskbar button asks for
+you too, while YAPP isn't in front: it flashes on Windows, and is marked urgent on X11. On
+macOS only a call does, as one bounce of the Dock icon: for every message it would be too
+much. Never under Do Not Disturb (nothing notifies then) or where it's Focus. Wayland has
+nothing: GPUI 0.3 doesn't ask there.
 
 ## Bursts, clicks and clearing
 

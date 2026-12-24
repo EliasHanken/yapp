@@ -78,15 +78,24 @@ fn opens(works: bool) -> (Asked, How) {
 }
 
 impl Call<'_> {
-    /// Whether it's among the call's controls; the palette always says the same.
+    /// Whether it's among the call's controls, to share one; the palette always says the
+    /// same.
     fn offers(&mut self) -> bool {
-        self.app.cx.run_until_parked();
-        let shown = tree(self.app.cx)
-            .buttons_in("Call controls")
-            .contains(&LABEL.to_owned());
+        let shown = self.button().is_some_and(|button| !button.0);
         let listed = self.app.shell(|s, _, cx| offered(&s.client, cx));
         assert_eq!(shown, listed);
         shown
+    }
+
+    /// The button among the call's controls: whether it's on, and what a press does if that
+    /// isn't its name.
+    fn button(&mut self) -> Option<(bool, Option<String>)> {
+        self.app.cx.run_until_parked();
+        let tree = tree(self.app.cx);
+        let mut buttons = tree.children_of(tree.labelled("Call controls")).into_iter();
+        buttons
+            .find(|b| b.label.as_deref() == Some(LABEL))
+            .map(|b| (b.toggled.as_deref() == Some("True"), b.description.clone()))
     }
 
     fn yours_is(&mut self, state: YourTerminal) {
@@ -229,17 +238,23 @@ fn not_offered_while_you_may_not_share_here(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn not_offered_while_one_of_yours_asks_or_is_shared(cx: &mut TestAppContext) {
+fn while_one_of_yours_asks_or_is_shared_the_button_stops_it(cx: &mut TestAppContext) {
     let (asked, how) = opens(true);
     let mut call = in_call(cx, Some(how));
-    for state in [
-        YourTerminal::Asking,
-        YourTerminal::Starting,
-        YourTerminal::On { watchers: vec![] },
-        YourTerminal::Stopping,
+    let mut answers = call.app.shell(|s, _, _| s.client.pretend_answers());
+    for (state, on) in [
+        (YourTerminal::Asking, true),
+        (YourTerminal::Starting, true),
+        (YourTerminal::On { watchers: vec![] }, true),
+        (YourTerminal::Stopping, false),
     ] {
         call.yours_is(state.clone());
-        assert!(!call.offers(), "{state:?}");
+        let (is_on, hint) = call.button().expect("it doesn't go away");
+        assert_eq!(is_on, on, "{state:?}");
+        assert!(hint.is_some_and(|hint| hint != LABEL), "{state:?}");
+        call.app.tab_to(LABEL);
+        call.app.press("enter");
+        assert_eq!(answers.next_answer(), Some(false), "{state:?}");
         (call.app).shell(|s, window, cx| s.start_terminal(window, cx));
     }
     assert!(asked.borrow().is_empty());

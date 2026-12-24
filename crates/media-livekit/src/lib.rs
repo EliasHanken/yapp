@@ -68,6 +68,7 @@
 //!
 //! A shared terminal's text ([`packets`]) goes as data, to the people it's addressed to.
 
+mod arriving;
 mod awake;
 mod call;
 mod camera;
@@ -95,7 +96,8 @@ use std::sync::Arc;
 
 use yapp_client_core::call::{
     AudioDeviceLists, BoxFuture, CallControls, CallEngine, CallError, CallEvents, Camera,
-    Connected, DeviceSelection, MediaPass, OpenCamera, PreviewRequest, ShareSource, ShareSupport,
+    Connected, DeviceSelection, MediaPass, OpenCamera, PersonVolumes, PreviewRequest, ShareSource,
+    ShareSupport,
 };
 use yapp_protocol::http::MediaEngine;
 
@@ -248,13 +250,14 @@ impl CallEngine for LiveKitEngine {
         &self,
         pass: MediaPass,
         controls: CallControls,
+        people: PersonVolumes,
         devices: DeviceSelection,
         events: CallEvents,
     ) -> BoxFuture<'_, Result<Connected, CallError>> {
         let engine = self.clone();
         Box::pin(async move {
             let (call, (input, output)) =
-                call::LiveKitCall::connect(engine, pass, controls, devices, events).await?;
+                call::LiveKitCall::connect(engine, pass, controls, people, devices, events).await?;
             Ok(Connected {
                 call: Box::new(call),
                 input,

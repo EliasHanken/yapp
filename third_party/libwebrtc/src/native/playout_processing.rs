@@ -17,4 +17,4 @@
 //! it hears what the processor made. For a volume or levelling per person. Set with
 //! [`RtcAudioTrack::set_playout_processor`](crate::audio_track::RtcAudioTrack::set_playout_processor).
 
-pub use webrtc_sys::playout_processing::PlayoutProcessor;
+pub use webrtc_sys::playout_processing::{OnlyProcessed, PlayoutProcessor};

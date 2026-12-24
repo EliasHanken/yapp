@@ -190,18 +190,28 @@ fn the_icon_counts_towards_the_80_characters(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn escape_puts_away_one_thing_at_a_time(cx: &mut TestAppContext) {
+    one_thing_at_a_time("escape", cx);
+}
+
+#[gpui::test]
+fn the_back_key_puts_away_one_thing_at_a_time_too(cx: &mut TestAppContext) {
+    one_thing_at_a_time("cmd-[", cx);
+}
+
+/// The icons, then what you write, then the card.
+fn one_thing_at_a_time(key: &str, cx: &mut TestAppContext) {
     let (mut o, status) = card(cx, Some("Back Monday"), None);
     click(&mut o, "status-line");
     click(&mut o, "status-icon");
     assert!(o.cx.debug_bounds("status-icon-0").is_some());
-    o.cx.simulate_keystrokes("escape");
+    o.cx.simulate_keystrokes(key);
     assert!(o.cx.debug_bounds("status-icon-0").is_none());
     assert_eq!(is_open(&mut o, &status), (true, true));
-    o.cx.simulate_keystrokes("escape");
+    o.cx.simulate_keystrokes(key);
     assert_eq!(is_open(&mut o, &status), (true, false));
     let line = "Back Monday. Change your status";
     assert_eq!(at_keys(&mut o).as_deref(), Some(line));
-    o.cx.simulate_keystrokes("escape");
+    o.cx.simulate_keystrokes(key);
     assert!(!is_open(&mut o, &status).0);
 }
 

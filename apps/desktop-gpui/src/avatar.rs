@@ -50,19 +50,19 @@ pub fn initials(name: &str) -> String {
     }
 }
 
+/// A number from `id`, the same on every device and spread evenly over what has one.
+pub fn spread(id: uuid::Uuid) -> u64 {
+    // FNV-1a over the id's bytes: ids are time-ordered, so their leading bytes are
+    // similar for what was made together; hashing spreads them.
+    (id.as_bytes().iter()).fold(0xcbf2_9ce4_8422_2325_u64, |h, b| {
+        (h ^ u64::from(*b)).wrapping_mul(0x0100_0000_01b3)
+    })
+}
+
 /// The hue (0–1) of someone's initials background: spread evenly over people, and the
 /// same on every device.
 pub fn hue(user: UserId) -> f32 {
-    // FNV-1a over the id's bytes: ids are time-ordered, so their leading bytes are
-    // similar for people who joined together; hashing spreads them.
-    let hash = user
-        .as_uuid()
-        .as_bytes()
-        .iter()
-        .fold(0xcbf2_9ce4_8422_2325_u64, |h, b| {
-            (h ^ u64::from(*b)).wrapping_mul(0x0100_0000_01b3)
-        });
-    (hash % 360) as f32 / 360.0
+    (spread(user.as_uuid()) % 360) as f32 / 360.0
 }
 
 /// What someone's picture fallback and banner band are painted in: a hue (0–1), how much

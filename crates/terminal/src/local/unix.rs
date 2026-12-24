@@ -285,7 +285,7 @@ mod tests {
             .map(|process| {
                 let path = data.path().join(FOLDER).join(process.to_string());
                 let shut = UnixListener::bind(&path).unwrap();
-                std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0)).unwrap();
+                std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o000)).unwrap();
                 shut
             })
             .collect();

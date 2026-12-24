@@ -76,8 +76,9 @@ struct Known {
 struct Taken {
     /// Those that went, with their channel.
     gone: Vec<Arc<EventDto>>,
-    /// There's a channel that wasn't there, whose events aren't known.
-    new_channel: bool,
+    /// The channels are others: the events of a new one aren't known, and one that went may
+    /// be the voice channel of an event elsewhere.
+    other_channels: bool,
 }
 
 impl ChannelEvents {
@@ -119,7 +120,7 @@ impl ChannelEvents {
         let before = std::mem::replace(&mut known.channels, channels);
         Taken {
             gone,
-            new_channel: !known.channels.is_subset(&before),
+            other_channels: known.channels != before,
         }
     }
 
@@ -242,14 +243,14 @@ fn show(sh: &Shared, then: Then) {
 }
 
 impl Shared {
-    /// Take what the workspace list says of events; one of a channel you've just come to read
-    /// isn't known here, so the list is read again.
+    /// Take what the workspace list says of events. If it has other channels than before, the
+    /// events are read again.
     pub(crate) fn take_events_directory(&self, dir: &ListWorkspacesResponse) {
         let taken = self.channel_events.take_directory(dir);
         if !taken.gone.is_empty() {
             self.events_changed(Vec::new(), reminded_of(&taken.gone));
         }
-        if taken.new_channel && self.channel_events.on.load(Ordering::Relaxed) {
+        if taken.other_channels && self.channel_events.on.load(Ordering::Relaxed) {
             read_again(self);
         }
     }
@@ -333,6 +334,13 @@ impl ClientHandle {
         coming.unwrap_or_else(|| Arc::new(held.clone()))
     }
 
+    /// The voice channel `event` is in, while you see it.
+    pub fn event_room(&self, event: &EventDto) -> Option<ChannelId> {
+        let room = event.mine.as_ref()?.voice_channel?;
+        let seen = || self.shared.channel_events.known().channels.contains(&room);
+        (event.in_voice && seen()).then_some(room)
+    }
+
     /// Whether you may make an event in `workspace`'s channels, where you may write.
     pub fn may_make_events(&self, workspace: WorkspaceId) -> bool {
         let trying = self.shared.api.trying_out().standing_in(workspace);
@@ -376,8 +384,11 @@ impl ClientHandle {
         let path = path_of(event);
         let asked = self.shared.api.ask_json(Method::PUT, &path, &body).await;
         let asked = asked.map_err(ClientError::from);
+        let shown = self.event_shown(event);
+        let voice = shown.mine.as_ref().and_then(|m| m.voice_channel);
+        let unknown = shown.version == event.version || (shown.in_voice && voice.is_none());
         if matches!(asked, Err(ClientError::Refused(_)))
-            && self.event_shown(event).version == event.version
+            && unknown
             && let Err(e) = self.shared.refresh_events().await
         {
             tracing::debug!(error = %e, "reading an event that changed failed");
@@ -499,7 +510,12 @@ impl ClientHandle {
     pub fn pretend_events(&self, coming: Option<Vec<EventDto>>, may_make: &[WorkspaceId]) {
         let events = &self.shared.channel_events;
         events.on.store(coming.is_some(), Ordering::Relaxed);
-        events.known().may_make = may_make.iter().copied().collect();
+        let workspaces = self.workspaces().unwrap_or_default();
+        let channels = workspaces.iter().flat_map(|w| &w.channels);
+        let mut known = events.known();
+        known.may_make = may_make.iter().copied().collect();
+        known.channels = channels.map(|c| c.id).collect();
+        drop(known);
         let before = events.held.forget();
         events
             .held
@@ -508,5 +524,38 @@ impl ClientHandle {
         let now = events.held.all();
         self.shared
             .events_changed(Vec::new(), no_longer_due(&before, &now));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A workspace list with a workspace that has `channels`.
+    fn directory(channels: &[ChannelId]) -> ListWorkspacesResponse {
+        let id = WorkspaceId::new();
+        let channel = |channel: &ChannelId| {
+            serde_json::json!({
+                "id": channel, "workspace_id": id, "name": "c", "kind": "public", "latest_seq": 0,
+            })
+        };
+        let channels: Vec<_> = channels.iter().map(channel).collect();
+        let workspace = serde_json::json!({
+            "id": id, "name": "Acme", "role": "member", "channels": channels,
+        });
+        serde_json::from_value(serde_json::json!({ "workspaces": [workspace] })).unwrap()
+    }
+
+    /// An event stays in its channel when the voice channel it's in goes: what's yours of it
+    /// says so only once it's read again.
+    #[test]
+    fn the_events_are_read_again_when_a_channel_comes_or_goes() {
+        let events = ChannelEvents::default();
+        let (general, lounge) = (ChannelId::new(), ChannelId::new());
+        let others = |channels: &[_]| events.take_directory(&directory(channels)).other_channels;
+        assert!(others(&[general, lounge]));
+        assert!(!others(&[lounge, general]), "the same");
+        assert!(others(&[general]), "one went");
+        assert!(others(&[general, lounge]), "and came back");
     }
 }

@@ -15,7 +15,8 @@ use gpui::{
     InteractiveElement as _, IntoElement, ParentElement, Render, Styled, Subscription, Task,
     Window, div, prelude::FluentBuilder as _, px,
 };
-use yapp_client_core::{ClientConfig, ClientError, ClientHandle};
+use url::Url;
+use yapp_client_core::{ClientError, ClientHandle};
 use yapp_protocol::invite::AppInvite;
 
 use crate::app_links::Arrival;
@@ -25,6 +26,7 @@ use crate::bridge::{self, Opened, Source};
 use crate::codes_step::{CodesStep, CodesStepDone, Showing, after_check, show_at_start};
 use crate::invite_offer::{Here, InviteOffer, Offer, OfferEvent};
 use crate::quick_capture::{self, QuickCaptureEvent};
+use crate::servers::Servers;
 use crate::shell::{Shell, SignedOut, centered, mark_at, when_painted};
 use crate::sign_in::{SignIn, SignedIn};
 
@@ -53,7 +55,7 @@ pub struct Root {
     rt: tokio::runtime::Handle,
     bench: Option<bench::Mode>,
     /// How to sign in; `None` for a fixture, which has no server.
-    config: Option<ClientConfig>,
+    servers: Option<Servers>,
     probe: Rc<Cell<Option<Instant>>>,
     screen: Screen,
     /// "Later" on the recovery codes, for this launch.
@@ -84,8 +86,8 @@ impl Root {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let config = match &source {
-            Source::Live { config } => Some(config.clone()),
+        let servers = match &source {
+            Source::Live { servers } => Some(servers.clone()),
             Source::Fixture { .. } => None,
         };
         let opening = rt.spawn(bridge::open(source));
@@ -103,7 +105,7 @@ impl Root {
         Root {
             rt,
             bench,
-            config,
+            servers,
             probe,
             screen: Screen::Opening,
             codes_put_off: false,
@@ -178,7 +180,7 @@ impl Root {
         } else {
             self.show_chat(client.clone(), window, cx);
         }
-        if self.config.is_some() {
+        if self.servers.is_some() {
             self.check_codes(client, window, cx);
         }
     }
@@ -233,7 +235,7 @@ impl Root {
 
     fn show_chat(&mut self, client: ClientHandle, window: &mut Window, cx: &mut Context<Self>) {
         let (rt, bench, probe) = (self.rt.clone(), self.bench, self.probe.clone());
-        let fixture = self.config.is_none();
+        let fixture = self.servers.is_none();
         appearance::choose(client.appearance(), cx);
         let shell = cx.new(|cx| Shell::new(rt, client.clone(), fixture, bench, probe, window, cx));
         shell.update(cx, |s, cx| {
@@ -278,13 +280,13 @@ impl Root {
     ) {
         quick_capture::end(cx);
         crate::terminal_door::leads_to(None, cx);
-        let Some(config) = self.config.clone() else {
+        let Some(servers) = self.servers.clone() else {
             self.screen = Screen::Failed("Signed out.".into());
             cx.notify();
             return;
         };
         let rt = self.rt.clone();
-        let view = cx.new(|cx| SignIn::new(rt, config, username, notice, window, cx));
+        let view = cx.new(|cx| SignIn::new(rt, servers, username, notice, window, cx));
         let sub = cx.subscribe_in(&view, window, |this, view, e: &SignedIn, window, cx| {
             // A join-only link that asked to sign in first is asked about again now.
             if let Some(invite) = view.update(cx, |v, _| v.take_follow_up()) {
@@ -326,7 +328,7 @@ impl Root {
 
     /// Ask about the next waiting invite, if no card is up and this screen can act.
     fn offer_pending(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(config) = self.config.clone() else {
+        let Some(servers) = self.servers.clone() else {
             // A fixture has no server.
             self.pending.clear();
             return;
@@ -343,13 +345,15 @@ impl Root {
             return;
         };
         let offer = match &here {
-            None => Offer::new(
-                invite.clone(),
-                Here::Out {
-                    current: host_of(&config.server_origin),
-                    known: config.server_origin.origin().ascii_serialization() == invite.origin,
-                },
-            ),
+            None => {
+                let usual = servers.usual();
+                let its = |s: &Url| s.origin().ascii_serialization() == invite.origin;
+                let here = Here::Out {
+                    known: usual.as_ref().is_some_and(its),
+                    current: usual.as_ref().map(host_of),
+                };
+                Offer::new(invite, here)
+            }
             Some(client) if client.serves(&invite.origin) => Offer::new(invite, Here::OnItsServer),
             Some(client) => Offer::new(
                 invite,
@@ -359,7 +363,7 @@ impl Root {
             ),
         };
         let (rt, theme) = (self.rt.clone(), appearance::theme(window, cx));
-        let view = cx.new(|cx| InviteOffer::new(offer, rt, config, theme, cx));
+        let view = cx.new(|cx| InviteOffer::new(offer, rt, servers, theme, cx));
         let sub = cx.subscribe_in(
             &view,
             window,

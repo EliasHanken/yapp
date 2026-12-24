@@ -20,12 +20,13 @@ use gpui::{
     InteractiveElement as _, IntoElement, KeyDownEvent, ParentElement as _, Render, Role,
     StatefulInteractiveElement as _, Styled as _, Window, div, prelude::FluentBuilder as _, px,
 };
-use yapp_client_core::{ClientConfig, ClientError, ClientHandle};
+use yapp_client_core::{ClientError, ClientHandle};
 use yapp_protocol::http::InvitePreviewResponse;
 use yapp_protocol::invite::AppInvite;
 
 use crate::errors;
 use crate::form;
+use crate::servers::Servers;
 use crate::theme::Theme;
 use crate::ui::button;
 
@@ -35,9 +36,12 @@ const NAME_CHARS: usize = 60;
 /// Where the app is when a link arrives.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Here {
-    /// Signed out; `current` is the host this app uses, and `known` whether it's the
-    /// link's.
-    Out { current: String, known: bool },
+    /// Signed out; `current` is the host this app uses (none before the first sign-in),
+    /// and `known` whether it's the link's.
+    Out {
+        current: Option<String>,
+        known: bool,
+    },
     /// Signed in to the link's server.
     OnItsServer,
     /// Signed in to another server, `host`.
@@ -78,11 +82,11 @@ impl Offer {
             Here::Out {
                 current,
                 known: true,
-            } => (false, true, Some(current), Stage::Checking),
+            } => (false, true, current, Stage::Checking),
             Here::Out {
                 current,
                 known: false,
-            } => (false, false, Some(current), Stage::Unknown),
+            } => (false, false, current, Stage::Unknown),
             Here::OnItsServer => (true, true, None, Stage::Checking),
             Here::OnAnotherServer { host } => (true, false, None, Stage::Elsewhere { host }),
         };
@@ -172,6 +176,8 @@ impl Offer {
     /// names no server: the host line does.
     pub(crate) fn question(&self) -> &'static str {
         match (&self.stage, &self.workspace) {
+            // At the very first start every server is another one.
+            (Stage::Unknown, _) if self.current.is_none() => "Open this invite?",
             (Stage::Unknown, _) => "Open an invite for another server?",
             (Stage::Elsewhere { .. }, _) => "This invite is for another server",
             (Stage::Failed(_), _) => "This invite can’t be used",
@@ -211,7 +217,7 @@ impl Offer {
             Stage::Unknown => {
                 let not = match &self.current {
                     Some(current) => format!("This invite is for {host}, not {current}. "),
-                    None => format!("This app doesn’t use {host}. "),
+                    None => format!("This invite is for {host}. "),
                 };
                 format!(
                     "{not}Only go on if you trust whoever sent you this link: that server \
@@ -236,12 +242,7 @@ impl Offer {
 /// around it), no control, formatting, direction or blank-looking filler characters
 /// (which could hide or reorder text), spaces collapsed, and cut short.
 pub(crate) fn shown_name(name: &str) -> String {
-    let words: String = name
-        .chars()
-        .map(|c| if c.is_whitespace() { ' ' } else { c })
-        .filter(|c| !c.is_control() && !is_hidden(*c) && !is_quote(*c))
-        .collect();
-    let words = words.split_whitespace().collect::<Vec<_>>().join(" ");
+    let words = plain_line(&name.replace(is_quote, ""));
     match words.chars().count() > NAME_CHARS {
         true => {
             let cut: String = words.chars().take(NAME_CHARS - 1).collect();
@@ -249,6 +250,16 @@ pub(crate) fn shown_name(name: &str) -> String {
         }
         false => words,
     }
+}
+
+/// `text` on one line, spaces collapsed, without characters that could hide or reorder it.
+pub(crate) fn plain_line(text: &str) -> String {
+    let line: String = text
+        .chars()
+        .map(|c| if c.is_whitespace() { ' ' } else { c })
+        .filter(|c| !c.is_control() && !is_hidden(*c))
+        .collect();
+    line.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
 /// Characters that show nothing, or change how text around them reads: direction
@@ -326,7 +337,7 @@ pub(crate) fn form_fill(
     invite: &AppInvite,
     creates_accounts: bool,
     known: bool,
-    current: &str,
+    current: Option<&str>,
 ) -> Option<FormFill> {
     let host = &invite.host;
     let register_with =
@@ -334,9 +345,9 @@ pub(crate) fn form_fill(
     if register_with.is_none() && !known {
         return None;
     }
-    let notice = match known {
-        true => format!("This invite is for {host}."),
-        false => format!("This invite is for {host}, not {current}: a new account there."),
+    let notice = match current.filter(|_| !known) {
+        None => format!("This invite is for {host}."),
+        Some(current) => format!("This invite is for {host}, not {current}: a new account there."),
     };
     Some(FormFill {
         server: invite.origin.clone(),
@@ -357,11 +368,11 @@ pub enum OfferEvent {
     Join(AppInvite),
 }
 
-/// The card. `config` (pointed at the link's server) asks what the invite is for.
+/// The card. `servers` say how to reach the link's, to ask what the invite is for.
 pub struct InviteOffer {
     offer: Offer,
     rt: tokio::runtime::Handle,
-    config: ClientConfig,
+    servers: Servers,
     theme: Theme,
     focus: FocusHandle,
 }
@@ -378,14 +389,14 @@ impl InviteOffer {
     pub fn new(
         offer: Offer,
         rt: tokio::runtime::Handle,
-        config: ClientConfig,
+        servers: Servers,
         theme: Theme,
         cx: &mut Context<Self>,
     ) -> InviteOffer {
         let mut this = InviteOffer {
             offer,
             rt,
-            config,
+            servers,
             theme,
             focus: cx.focus_handle(),
         };
@@ -416,10 +427,7 @@ impl InviteOffer {
                 .failed("That link names no server this app can reach.".into());
             return;
         };
-        let config = ClientConfig {
-            server_origin: origin,
-            ..self.config.clone()
-        };
+        let config = self.servers.config(origin);
         let code = self.offer.invite.code.clone();
         let job = self
             .rt
@@ -451,8 +459,8 @@ impl InviteOffer {
         if self.offer.signed_in {
             cx.emit(OfferEvent::Join(invite));
         } else {
-            let current = self.offer.current.clone().unwrap_or_default();
-            match form_fill(&invite, creates_accounts, self.offer.known, &current) {
+            let (known, current) = (self.offer.known, self.offer.current.as_deref());
+            match form_fill(&invite, creates_accounts, known, current) {
                 Some(fill) => cx.emit(OfferEvent::Fill(FormFill {
                     workspace: self.offer.workspace.clone(),
                     ..fill
@@ -569,7 +577,7 @@ mod tests {
 
     fn out(known: bool) -> Here {
         Here::Out {
-            current: "home.example.net".into(),
+            current: Some("home.example.net".into()),
             known,
         }
     }
@@ -582,6 +590,33 @@ mod tests {
             workspace_name: Some(workspace.into()),
             creates_accounts,
         }))
+    }
+
+    /// Before the first sign-in there's no server of one's own to hold it against, but it's
+    /// asked about all the same.
+    #[test]
+    fn the_first_invite_of_all_names_its_server_and_asks_too() {
+        let here = Here::Out {
+            current: None,
+            known: false,
+        };
+        let mut offer = Offer::new(invite(), here);
+        assert_eq!(offer.stage, Stage::Unknown);
+        assert!(!offer.needs_preview());
+        assert_eq!(offer.question(), "Open this invite?");
+        let detail = offer.detail();
+        assert!(
+            detail.starts_with("This invite is for chat.example.org. Only go on"),
+            "{detail}"
+        );
+        offer.trust();
+        assert!(offer.needs_preview());
+        let fill = form_fill(&invite(), true, false, None).expect("a form");
+        assert_eq!(fill.notice, "This invite is for chat.example.org.");
+        assert!(
+            form_fill(&invite(), false, false, None).is_none(),
+            "never signing in"
+        );
     }
 
     #[test]
@@ -625,12 +660,15 @@ mod tests {
                 .contains("only for people who already have an account")
         );
         // And the form is never set up for it either.
-        assert_eq!(form_fill(&invite(), false, false, "home.example.net"), None);
+        assert_eq!(
+            form_fill(&invite(), false, false, Some("home.example.net")),
+            None
+        );
     }
 
     #[test]
     fn the_form_says_plainly_whose_server_it_is() {
-        let fill = form_fill(&invite(), true, false, "home.example.net").unwrap();
+        let fill = form_fill(&invite(), true, false, Some("home.example.net")).unwrap();
         assert_eq!(fill.server, "https://chat.example.org");
         assert_eq!(
             fill.register_with.as_deref(),
@@ -647,7 +685,7 @@ mod tests {
             fill.notice
         );
         // The usual server: signing in to join is fine, and the username stays.
-        let fill = form_fill(&invite(), false, true, "chat.example.org").unwrap();
+        let fill = form_fill(&invite(), false, true, Some("chat.example.org")).unwrap();
         assert_eq!(fill.register_with, None);
         assert!(!fill.clear_username);
         assert_eq!(fill.then_ask, Some(invite()), "asked again once signed in");

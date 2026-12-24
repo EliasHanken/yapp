@@ -46,7 +46,7 @@ pub enum CodeRequirement {
     AnyValidSignature,
     /// Built without a team ID: the app doesn't update itself on macOS (it offers the
     /// download page), since without our team nothing ties the new bundle to us.
-    /// Settings › About says "unsigned build".
+    /// Settings › About and updates says "unsigned build".
     Unsigned,
 }
 
