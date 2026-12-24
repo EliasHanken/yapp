@@ -169,7 +169,10 @@ fn an_unsaved_look_goes_on_from_what_others_changed_meanwhile(cx: &mut TestAppCo
         ..LookDto::default()
     };
     open_look(&mut o, 0, theirs);
-    assert_eq!(bar(o.cx).as_deref(), COLOUR_CHANGED);
+    assert_eq!(
+        bar(o.cx).as_deref(),
+        Some("You changed the colour. Mira changed the colour too. Saving uses yours.")
+    );
     let tree = a11y_tree::tree(o.cx);
     assert!(tree.has("Image", "How Gamers will look: the emoji owl on rose"));
 }
