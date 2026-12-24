@@ -34,7 +34,7 @@ fn page(cx: &mut TestAppContext) -> Page<'_> {
     // Nothing listens there: this form asks nobody.
     let nowhere = Url::parse("http://127.0.0.1:9").unwrap();
     let servers = Servers::new(Some(nowhere), dir.path().into());
-    let handle = rt.handle().clone();
+    let handle = crate::job::Jobs::on(rt.handle());
     let (form, cx) =
         cx.add_window_view(|window, cx| SignIn::new(handle, servers, None, None, window, cx));
     let mut page = Page {
@@ -248,8 +248,10 @@ fn cancelling_as_the_passkey_finishes_signs_nobody_in(cx: &mut TestAppContext) {
             .detach()
     });
     let its = client.clone();
-    let finishing: Finishing = (p.rt).spawn(async move { Ok(Unclaimed::new(Done::SignedIn(its))) });
-    until(&p.rt, || finishing.is_finished());
+    let finishing: Finishing = crate::job::Jobs::on(p.rt.handle())
+        .spawn(async move { Ok(Unclaimed::new(Done::SignedIn(its))) });
+    let finished = finishing.abort_handle();
+    until(&p.rt, || finished.is_finished());
     p.on(|f, window, cx| {
         f.set_mode(Mode::Passkey, window, cx);
         f.wait_for_passkey(finishing, server(), window, cx);

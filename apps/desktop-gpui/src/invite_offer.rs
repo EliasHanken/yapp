@@ -420,7 +420,7 @@ pub enum OfferEvent {
 /// The card. `servers` say how to reach the link's, to ask what the invite is for.
 pub struct InviteOffer {
     offer: Offer,
-    rt: tokio::runtime::Handle,
+    rt: crate::job::Jobs,
     servers: Servers,
     theme: Theme,
     /// The picture on the workspace's icon, once it's here.
@@ -439,7 +439,7 @@ impl Focusable for InviteOffer {
 impl InviteOffer {
     pub fn new(
         offer: Offer,
-        rt: tokio::runtime::Handle,
+        rt: crate::job::Jobs,
         servers: Servers,
         theme: Theme,
         cx: &mut Context<Self>,
@@ -509,7 +509,7 @@ impl InviteOffer {
         let config = self.servers.config(origin);
         let code = self.offer.invite.code.clone();
         // Sharp on any screen: there's one, and it's small.
-        let side = avatar::rendition::side_px(ICON, 2.0);
+        let side = yapp_rendition::side_px(ICON, 2.0);
         let job = self.rt.spawn(async move {
             let file = ClientHandle::invite_picture(config, &code).await;
             avatar::still(file.map_err(|e| e.to_string())?, side).await
@@ -961,7 +961,7 @@ mod tests {
         let link = format!("yapp://invite/{host}/yapp_i_abc");
         let offer = Offer::new(parse_app_link(&link).unwrap(), out(false));
         let servers = Servers::new(None, dir.path().into());
-        let handle = rt.handle().clone();
+        let handle = crate::job::Jobs::on(rt.handle());
         let (card, cx) = cx.add_window_view(|_, cx| {
             InviteOffer::new(offer, handle, servers, Theme::load(true), cx)
         });
@@ -985,7 +985,7 @@ mod tests {
     #[gpui::test]
     fn the_picture_comes_onto_the_card_after_continue(cx: &mut gpui::TestAppContext) {
         let picture = image::RgbaImage::from_pixel(64, 32, image::Rgba([200, 40, 40, 255]));
-        assert!(picture_shows(cx, avatar::rendition::tests::png(&picture)));
+        assert!(picture_shows(cx, yapp_rendition::samples::png(&picture)));
     }
 
     /// The card is whole without it: letters stand in.
@@ -994,7 +994,7 @@ mod tests {
         let most = usize::try_from(yapp_domain::MAX_ICON_BYTES).unwrap();
         let picture = image::RgbaImage::from_pixel(8, 8, image::Rgba([200, 40, 40, 255]));
         // A picture with more after it would be read, but for its size.
-        let mut large = avatar::rendition::tests::png(&picture);
+        let mut large = yapp_rendition::samples::png(&picture);
         large.resize(most + 1, 0);
         assert!(!picture_shows(cx, large));
         assert!(!picture_shows(cx, b"not a picture".to_vec()));

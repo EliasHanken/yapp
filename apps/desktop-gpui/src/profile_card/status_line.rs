@@ -19,13 +19,13 @@ use gpui::{
     prelude::FluentBuilder as _, px,
 };
 use time::OffsetDateTime;
-use tokio::task::JoinHandle;
 use yapp_client_core::{ClientError, ClientHandle};
 use yapp_domain::StatusText;
 use yapp_protocol::profile::StatusTextDto;
 
 use crate::errors;
 use crate::icons::{Icon, icon};
+use crate::job::Answer;
 use crate::shell::input_colors;
 use crate::status_sentence::{
     self, EndTimer, Ending, ICONS, Plan, Sentence, StatusEnd, icon_name, split_icon, with_icon,
@@ -63,7 +63,7 @@ impl EventEmitter<StatusFailed> for StatusLine {}
 
 pub struct StatusLine {
     theme: Theme,
-    rt: tokio::runtime::Handle,
+    rt: crate::job::Jobs,
     client: ClientHandle,
     input: Entity<TextInput>,
     /// While you're writing one.
@@ -97,7 +97,7 @@ type Sent = (String, Ending);
 
 impl StatusLine {
     pub fn new(
-        rt: tokio::runtime::Handle,
+        rt: crate::job::Jobs,
         client: ClientHandle,
         theme: Theme,
         window: &mut Window,
@@ -373,7 +373,7 @@ impl StatusLine {
     /// Wait for `job`, then show the line again; or say why it `failed`.
     fn run(
         &mut self,
-        job: JoinHandle<Result<(), ClientError>>,
+        job: Answer<Result<(), ClientError>>,
         failed: &'static str,
         window: &mut Window,
         cx: &mut Context<Self>,

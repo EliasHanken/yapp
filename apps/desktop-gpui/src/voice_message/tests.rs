@@ -62,7 +62,7 @@ fn open_with(
         client.pretend_online();
     }
     cx.update(crate::keys::bind_keys);
-    let (handle, for_shell) = (rt.handle().clone(), client.clone());
+    let (handle, for_shell) = (crate::job::Jobs::on(rt.handle()), client.clone());
     let (shell, cx) = cx.add_window_view(|window, cx| {
         Shell::new(handle, for_shell, false, None, Rc::default(), window, cx)
     });

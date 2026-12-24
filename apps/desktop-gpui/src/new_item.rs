@@ -62,7 +62,7 @@ impl EventEmitter<NewItemEvent> for NewItemDialog {}
 
 pub struct NewItemDialog {
     theme: Theme,
-    rt: tokio::runtime::Handle,
+    rt: crate::job::Jobs,
     client: ClientHandle,
     item: NewItem,
     name: Entity<TextInput>,
@@ -89,7 +89,7 @@ impl NewItemDialog {
     }
 
     pub fn new(
-        rt: tokio::runtime::Handle,
+        rt: crate::job::Jobs,
         client: ClientHandle,
         theme: Theme,
         item: NewItem,
@@ -550,7 +550,7 @@ mod tests {
     ) -> (Entity<NewItemDialog>, &mut VisualTestContext, impl Sized) {
         cx.update(crate::keys::bind_keys);
         let (rt, client, dir) = offline_client();
-        let handle = rt.handle().clone();
+        let handle = crate::job::Jobs::on(rt.handle());
         let (view, cx) = cx.add_window_view(|window, cx| {
             NewItemDialog::new(handle, client, Theme::load(true), item, window, cx)
         });

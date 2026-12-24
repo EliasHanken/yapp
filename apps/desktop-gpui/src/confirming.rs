@@ -117,7 +117,7 @@ mod tests {
     fn a_question_the_shell_asks_itself_does_what_was_answered(cx: &mut TestAppContext) {
         cx.update(crate::keys::bind_keys);
         let (rt, client, _dir) = offline_client();
-        let handle = rt.handle().clone();
+        let handle = crate::job::Jobs::on(rt.handle());
         let (shell, cx) = cx.add_window_view(|window, cx| {
             Shell::new(handle, client, false, None, Rc::default(), window, cx)
         });

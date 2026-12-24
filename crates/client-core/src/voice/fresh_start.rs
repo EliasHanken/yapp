@@ -105,7 +105,7 @@ pub(crate) fn seat_said(sh: &Arc<Shared>, here: Option<ChannelId>) {
 /// with nobody in the call, so the seat is given back.
 pub(crate) fn give_up_seat(sh: &Arc<Shared>) {
     if sh.voice.seat_unwanted() {
-        tokio::spawn(give_back(sh.clone()));
+        crate::spawning::spawn(give_back(sh.clone()));
     }
 }
 

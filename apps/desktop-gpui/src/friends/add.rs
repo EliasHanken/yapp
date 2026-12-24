@@ -73,7 +73,7 @@ impl Said {
 
 pub struct AddFriendDialog {
     theme: Theme,
-    rt: tokio::runtime::Handle,
+    rt: crate::job::Jobs,
     client: ClientHandle,
     name: Entity<TextInput>,
     /// A send is on its way.
@@ -88,7 +88,7 @@ pub struct AddFriendDialog {
 
 impl AddFriendDialog {
     pub fn new(
-        rt: tokio::runtime::Handle,
+        rt: crate::job::Jobs,
         client: ClientHandle,
         theme: Theme,
         window: &mut Window,
@@ -319,7 +319,7 @@ mod tests {
     fn open(cx: &mut TestAppContext) -> Opened<'_> {
         cx.update(crate::keys::bind_keys);
         let (rt, client, dir) = offline_client();
-        let handle = rt.handle().clone();
+        let handle = crate::job::Jobs::on(rt.handle());
         let (view, cx) = cx.add_window_view(|window, cx| {
             AddFriendDialog::new(handle, client, Theme::load(false), window, cx)
         });

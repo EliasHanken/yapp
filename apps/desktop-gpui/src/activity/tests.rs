@@ -553,7 +553,7 @@ impl Opened<'_> {
 fn open(cx: &mut TestAppContext, inbox: Arc<Inbox>) -> Opened<'_> {
     cx.update(crate::keys::bind_keys);
     let (rt, client, dir) = offline_client();
-    let handle = rt.handle().clone();
+    let handle = crate::job::Jobs::on(rt.handle());
     let (page, cx) = cx.add_window_view(move |_, cx| {
         let mut page = ActivityPage::new(handle, client, Theme::load(false), cx);
         page.show(inbox, false, cx);

@@ -163,14 +163,14 @@ else
     scripts/libwebrtc.sh >/dev/null
     [ ${#build_env[@]} -gt 0 ] || echo "note: built without an update source: this app won't check for updates" >&2
     nice -n 19 env CARGO_BUILD_JOBS="${CARGO_BUILD_JOBS:-4}" ${build_env[@]+"${build_env[@]}"} \
-        cargo build --profile dist --locked -p yapp-gpui -p yapp-term ${features[@]+"${features[@]}"}
+        cargo build --profile dist --locked -p yapp-desktop -p yapp-term ${features[@]+"${features[@]}"}
     # By itself: built together, the app would get parts of crates only the web view needs.
     nice -n 19 env CARGO_BUILD_JOBS="${CARGO_BUILD_JOBS:-4}" \
         cargo build --profile dist-game --locked -p yapp-game
-    binary=target/dist/yapp-gpui
+    binary=target/dist/yapp-desktop
     helper=target/dist/yapp-term
     game=target/dist-game/yapp-game
-    dsym=target/dist/yapp-gpui.dSYM
+    dsym=target/dist/yapp-desktop.dSYM
 fi
 
 echo "==> bundle"

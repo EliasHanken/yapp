@@ -147,7 +147,7 @@ impl CameraSender {
             segmenter: self.segmenter.clone(),
             turn,
         };
-        let starting = tokio::spawn(async move {
+        let starting = yapp_client_core::spawning::spawn(async move {
             let mut now = now.lock().await;
             take_down(&mut now, &room, &sent).await;
             if now.is_some() {
@@ -180,7 +180,7 @@ impl CameraSender {
         let device = self.call_off();
         let (now, sent) = (self.now.clone(), self.sent.clone());
         // Detached: it runs to its end whoever waits.
-        drop(tokio::spawn(async move {
+        drop(yapp_client_core::spawning::spawn(async move {
             take_down(&mut *now.lock().await, &room, &sent).await;
         }));
         async move {

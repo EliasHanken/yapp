@@ -167,13 +167,13 @@ pub(crate) fn ready(sh: &Arc<Shared>, run: Option<&str>) {
         AfterReady::AsBefore => {}
         AfterReady::Over(channel) => {
             voice_changed(sh);
-            tokio::spawn(say_lost(sh.clone(), channel, connection));
+            crate::spawning::spawn(say_lost(sh.clone(), channel, connection));
         }
         AfterReady::AskBack(channel) => {
-            tokio::spawn(ask_back(sh.clone(), channel, connection));
+            crate::spawning::spawn(ask_back(sh.clone(), channel, connection));
             // What waits for everyone to be back looks again then.
             let sh = sh.clone();
-            tokio::spawn(async move {
+            crate::spawning::spawn(async move {
                 tokio::time::sleep(OTHERS_BACK_WITHIN).await;
                 voice_changed(&sh);
             });
@@ -185,7 +185,7 @@ pub(crate) fn ready(sh: &Arc<Shared>, run: Option<&str>) {
 pub(crate) fn call_stopped(sh: &Arc<Shared>) {
     if let Some(channel) = sh.voice.not_reclaimed() {
         voice_changed(sh);
-        tokio::spawn(say_lost(sh.clone(), channel, sh.voice.connection()));
+        crate::spawning::spawn(say_lost(sh.clone(), channel, sh.voice.connection()));
     }
 }
 

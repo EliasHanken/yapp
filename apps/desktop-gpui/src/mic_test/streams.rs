@@ -45,6 +45,12 @@ macro_rules! for_format {
     };
 }
 
+/// Hears a microphone's blocks, and fills those for the speakers. Boxed: opening a device takes
+/// 70 KB of code for its ten sample formats, and that way it's in the app once, not for each
+/// that opens one (docs/research/app-size.md). It costs one call by pointer a block.
+type Heard = Box<dyn FnMut(&[f32], usize) + Send>;
+type Fill = Box<dyn FnMut(&mut [f32], usize) + Send>;
+
 /// A microphone or speakers picked, not yet open: what rate they'll run at is known.
 pub struct Picked {
     device: cpal::Device,
@@ -181,10 +187,14 @@ fn picked(device: cpal::Device, config: cpal::SupportedStreamConfig, as_asked: b
 impl Picked {
     /// Opens it as a microphone, handing each block it hears to `heard`, as interleaved
     /// frames of its channel count.
-    pub fn open_input<F>(&self, heard: F) -> Result<Stream, String>
-    where
-        F: FnMut(&[f32], usize) + Send + 'static,
-    {
+    pub fn open_input(
+        &self,
+        heard: impl FnMut(&[f32], usize) + Send + 'static,
+    ) -> Result<Stream, String> {
+        self.input_to(Box::new(heard))
+    }
+
+    fn input_to(&self, heard: Heard) -> Result<Stream, String> {
         let broken = Arc::new(AtomicBool::new(false));
         let stream = for_format!(
             self.format,
@@ -199,10 +209,14 @@ impl Picked {
 
     /// Opens it as speakers, playing what `fill` gives for each block: interleaved
     /// frames of their channel count.
-    pub fn open_output<F>(&self, fill: F) -> Result<Stream, String>
-    where
-        F: FnMut(&mut [f32], usize) + Send + 'static,
-    {
+    pub fn open_output(
+        &self,
+        fill: impl FnMut(&mut [f32], usize) + Send + 'static,
+    ) -> Result<Stream, String> {
+        self.output_from(Box::new(fill))
+    }
+
+    fn output_from(&self, fill: Fill) -> Result<Stream, String> {
         let broken = Arc::new(AtomicBool::new(false));
         let stream = for_format!(
             self.format,
@@ -220,7 +234,7 @@ fn build_input<T>(
     device: &cpal::Device,
     config: &cpal::StreamConfig,
     broken: &Arc<AtomicBool>,
-    mut heard: impl FnMut(&[f32], usize) + Send + 'static,
+    mut heard: Heard,
 ) -> Result<cpal::Stream, String>
 where
     T: SizedSample,
@@ -252,7 +266,7 @@ fn build_output<T>(
     device: &cpal::Device,
     config: &cpal::StreamConfig,
     broken: &Arc<AtomicBool>,
-    mut fill: impl FnMut(&mut [f32], usize) + Send + 'static,
+    mut fill: Fill,
 ) -> Result<cpal::Stream, String>
 where
     T: SizedSample + FromSample<f32>,

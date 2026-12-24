@@ -24,5 +24,5 @@ messages aren't is a test, which runs every time
 To run it:
 
 ```sh
-YAPP_MEASURE_SPEAKING=1 cargo test -p yapp-gpui --bin yapp-gpui -- --nocapture someone_speaking_among_thirty
+YAPP_MEASURE_SPEAKING=1 cargo test -p yapp-gpui --lib -- --nocapture someone_speaking_among_thirty
 ```

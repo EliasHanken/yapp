@@ -244,7 +244,7 @@ fn enter_sets_and_says_why_if_it_didnt_take(cx: &mut TestAppContext) {
 /// A save of what's written that's on its way until told to finish.
 fn slow_save(o: &mut Opened<'_>, status: &Entity<StatusLine>) -> oneshot::Sender<()> {
     let (finish, finished) = oneshot::channel();
-    let job = o.rt.spawn(async move {
+    let job = crate::job::Jobs::on(o.rt.handle()).spawn(async move {
         let _ = finished.await;
         Ok(())
     });

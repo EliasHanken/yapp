@@ -8,9 +8,15 @@ repository.workspace = true
 license.workspace = true
 publish.workspace = true
 
+# All of the app and its tests: `cargo test -p yapp-gpui --lib`. The programs, the one below
+# and `apps/desktop`, only start it.
+[lib]
+# Nobody reads its examples, and each would link the whole app.
+doctest = false
+
 [[bin]]
 name = "yapp-gpui"
-path = "src/main.rs"
+path = "src/bin/yapp-gpui.rs"
 
 [dependencies]
 # Official crate published by the zed-industries crates.io team (see
@@ -28,6 +34,7 @@ yapp-global-keys = { path = "../../crates/global-keys" }
 yapp-marks = { path = "../../crates/marks" }
 yapp-media-livekit = { path = "../../crates/media-livekit" }
 yapp-picture-size = { path = "../../crates/picture-size" }
+yapp-rendition = { path = "../../crates/rendition" }
 yapp-protocol = { path = "../../crates/protocol" }
 yapp-single-instance = { path = "../../crates/single-instance" }
 # The screens of shared terminals, and where `yapp-term` reaches the app.
@@ -61,6 +68,7 @@ url = "2"
 uuid = "1"
 
 [dev-dependencies]
+yapp-rendition = { path = "../../crates/rendition", features = ["samples"] }
 # Its test hooks (`pretend_server_has`), for views over an offline client.
 yapp-client-core = { path = "../../crates/client-core", features = ["testing"] }
 yapp-picture-notes = { path = "../../crates/picture-notes", features = ["samples"] }
@@ -119,6 +127,8 @@ raw-window-handle = "0.6"
 # --no-default-features once `xcodebuild -downloadComponent MetalToolchain` is installed.
 default = ["runtime-shaders"]
 runtime-shaders = ["gpui_platform/runtime_shaders"]
+# What a frame costs, without a window (src/drawing_bench.rs). Never in what we ship.
+drawing-bench = ["gpui/test-support", "gpui_platform/test-support"]
 
 [lints]
 workspace = true

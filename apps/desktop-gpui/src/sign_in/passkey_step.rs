@@ -9,7 +9,6 @@ use gpui::{
     ParentElement as _, Role, StatefulInteractiveElement as _, Styled as _, Window, div,
     prelude::FluentBuilder as _, px,
 };
-use tokio::task::JoinHandle;
 use url::Url;
 use yapp_client_core::passkeys::PasskeySignIn;
 use yapp_client_core::server_address::{self, NotAnAddress};
@@ -18,6 +17,7 @@ use yapp_client_core::{ClientError, ClientHandle};
 use super::{Done, Mode, SignIn, Unclaimed, address};
 use crate::errors;
 use crate::in_browser::{IN_BROWSER, InBrowser};
+use crate::job::Answer;
 use crate::theme::Theme;
 use crate::ui::button;
 
@@ -32,7 +32,7 @@ const TYPED_AFTER: Duration = Duration::from_millis(600);
 /// Puts the address passkeys work at, which the line above it names, in the form.
 const USE_ADDRESS: &str = "Use that address";
 
-type Finishing = JoinHandle<Result<Unclaimed, ClientError>>;
+type Finishing = Answer<Result<Unclaimed, ClientError>>;
 
 impl SignIn {
     /// Ask the server this step is about whether passkeys can sign in there. Asked when the form

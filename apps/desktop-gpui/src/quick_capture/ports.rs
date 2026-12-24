@@ -1,5 +1,5 @@
 //! What quick capture needs from the system. The real ones are put in place only by
-//! `main.rs`, so no test can see the screen, make macOS ask for permission or take a key
+//! `lib.rs`, so no test can see the screen, make macOS ask for permission or take a key
 //! from other apps: tests put their own in.
 
 use std::rc::Rc;

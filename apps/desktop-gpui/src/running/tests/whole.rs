@@ -64,7 +64,7 @@ fn page_of(
         landing: None,
         page: first,
     };
-    let (handle, theirs) = (rt.handle().clone(), client.clone());
+    let (handle, theirs) = (crate::job::Jobs::on(rt.handle()), client.clone());
     let (view, cx) = cx.add_window_view(|window, cx| {
         let page = RunPanel::new(handle, theirs, Theme::load(true), target, window, cx);
         // As the shell opens it.

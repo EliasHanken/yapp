@@ -49,7 +49,7 @@ impl EventEmitter<NewDirectEvent> for NewDirectDialog {}
 
 pub struct NewDirectDialog {
     theme: Theme,
-    rt: tokio::runtime::Handle,
+    rt: crate::job::Jobs,
     client: ClientHandle,
     may: MayFind,
     filter: Entity<TextInput>,
@@ -64,7 +64,7 @@ pub struct NewDirectDialog {
 
 impl NewDirectDialog {
     pub fn new(
-        rt: tokio::runtime::Handle,
+        rt: crate::job::Jobs,
         client: ClientHandle,
         theme: Theme,
         window: &mut Window,
@@ -369,7 +369,7 @@ mod tests {
         press: &'static str,
     ) -> (Vec<String>, Vec<&'static str>) {
         let (rt, client, _dir) = offline_client();
-        let handle = rt.handle().clone();
+        let handle = crate::job::Jobs::on(rt.handle());
         let (view, cx) = cx.add_window_view(|window, cx| {
             NewDirectDialog::new(handle, client, Theme::load(true), window, cx).offering(may)
         });
@@ -424,7 +424,7 @@ mod tests {
     fn tab_walks_the_people_and_the_buttons_and_space_chooses_someone(cx: &mut TestAppContext) {
         cx.update(crate::keys::bind_keys);
         let (rt, client, _dir) = offline_client();
-        let handle = rt.handle().clone();
+        let handle = crate::job::Jobs::on(rt.handle());
         let (view, cx) = cx.add_window_view(|window, cx| {
             NewDirectDialog::new(handle, client, Theme::load(true), window, cx)
         });

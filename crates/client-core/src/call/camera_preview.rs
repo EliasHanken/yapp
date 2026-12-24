@@ -157,7 +157,7 @@ impl ClientHandle {
         );
         let (told, over) = (news.clone(), closing.clone());
         // Detached: it ends with the preview, or as you sign out.
-        drop(tokio::spawn(async move {
+        drop(crate::spawning::spawn(async move {
             // Dropping `run` closes the camera, or calls off one still opening.
             let ended = over.run_until_cancelled_owned(run).await;
             told.end(ended);

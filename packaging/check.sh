@@ -70,7 +70,7 @@ assert "YAPP_RELEASE_BINARY" in real and "git status --porcelain" in real, \
 assert "targetCommitish" in code and "git rev-parse HEAD" in code, "the DMG's commit is compared with the draft's"
 # Symbols for crash reports: kept as workflow artifacts, with a retention period.
 steps = workflow.split("\n      - ")
-for path in ("target/dist/yapp_gpui.pdb", "target/dist/yapp-gpui.dwp"):
+for path in ("target/dist/yapp_desktop.pdb", "target/dist/yapp-desktop.dwp"):
     found = [st for st in steps if f"path: {path}\n" in st]
     assert len(found) == 1 and re.search(r"uses: actions/upload-artifact@[0-9a-f]{40} ", found[0]) \
         and re.search(r"retention-days: \d+", found[0]), f"{path} is kept as an artifact with a retention period"
@@ -135,7 +135,10 @@ assert "packaging\\windows\\yapp.iss" in workflow and "ISCC.exe isn't on this ru
     "the release builds the installer, and says so plainly when Inno Setup is missing"
 # The app looks for yapp-term and yapp-game beside itself, whichever way it came. No game
 # opens on Linux yet, so it isn't there.
-assert workflow.count("-p yapp-gpui -p yapp-term") == 2, "Windows and Linux are built with yapp-term"
+assert workflow.count("-p yapp-desktop -p yapp-term") == 2, "Windows and Linux are built with yapp-term"
+# Built as yapp-gpui, all of it would be made small, what a call sounds like too (Cargo.toml).
+for name, text in (("desktop-release.yml", workflow), ("release-macos.sh", open("scripts/release-macos.sh").read())):
+    assert "-p yapp-gpui" not in text, f"{name}: a release is built as yapp-desktop"
 assert workflow.count("--locked -p yapp-game\n") == 1, "Windows is built with yapp-game"
 assert 'Source: "{#TermExe}"; DestDir: "{app}"; DestName: "yapp-term.exe"' in iss, "the installer has yapp-term"
 assert '"/DTermExe=$PWD\\dist\\windows\\yapp-term.exe"' in workflow
