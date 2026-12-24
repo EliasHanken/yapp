@@ -100,22 +100,30 @@ pub(crate) fn with_suggested_extension(chosen: PathBuf, suggested: &str) -> Path
     }
 }
 
+/// What `format` is to the decoder, if it's one that comes from a clipboard and not every
+/// client shows.
+pub(crate) fn not_for_the_web(format: ImageFormat) -> Option<image::ImageFormat> {
+    match format {
+        ImageFormat::Bmp => Some(image::ImageFormat::Bmp),
+        ImageFormat::Tiff => Some(image::ImageFormat::Tiff),
+        ImageFormat::Ico => Some(image::ImageFormat::Ico),
+        ImageFormat::Pnm => Some(image::ImageFormat::Pnm),
+        ImageFormat::Png
+        | ImageFormat::Jpeg
+        | ImageFormat::Webp
+        | ImageFormat::Gif
+        | ImageFormat::Svg => None,
+    }
+}
+
 /// Pasted image data in a format every client shows inline. A bitmap pasted on
 /// Windows (Print Screen, Paint and many Win32 apps put only `CF_DIB` on the clipboard)
 /// arrives as uncompressed BMP; it and the other formats that aren't web formats are
 /// re-encoded as PNG. Data that can't be decoded is kept as it came, so the paste
 /// still goes through, as a file.
 fn web_ready(image: &Image) -> (ImageFormat, Cow<'_, [u8]>) {
-    let decode_as = match image.format {
-        ImageFormat::Bmp => image::ImageFormat::Bmp,
-        ImageFormat::Tiff => image::ImageFormat::Tiff,
-        ImageFormat::Ico => image::ImageFormat::Ico,
-        ImageFormat::Pnm => image::ImageFormat::Pnm,
-        ImageFormat::Png
-        | ImageFormat::Jpeg
-        | ImageFormat::Webp
-        | ImageFormat::Gif
-        | ImageFormat::Svg => return (image.format, Cow::Borrowed(&image.bytes)),
+    let Some(decode_as) = not_for_the_web(image.format) else {
+        return (image.format, Cow::Borrowed(&image.bytes));
     };
     let png = image::load_from_memory_with_format(&image.bytes, decode_as).and_then(|decoded| {
         let mut png = std::io::Cursor::new(Vec::new());

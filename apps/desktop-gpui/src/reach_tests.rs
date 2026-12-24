@@ -100,7 +100,8 @@ pub(crate) fn round(cx: &mut VisualTestContext) -> Vec<String> {
     stops.into_iter().map(name).collect()
 }
 
-fn press(cx: &mut VisualTestContext, key: &'static str) {
+/// Press `key` and let it go: a button acts as Enter comes up.
+pub(crate) fn press(cx: &mut VisualTestContext, key: &'static str) {
     cx.simulate_keystrokes(key);
     let keystroke = Keystroke::parse(key).expect("a key");
     cx.simulate_event(KeyUpEvent { keystroke });

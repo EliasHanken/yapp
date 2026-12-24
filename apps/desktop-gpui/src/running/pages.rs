@@ -16,6 +16,9 @@ pub(super) const VOICE_ROOMS: &str = "Voice rooms";
 pub(super) const EVENTS: &str = "Events";
 pub(super) const WELCOME_PAGE: &str = "Welcome page";
 pub(super) const TONE: &str = "Tone here";
+pub(super) const LOOK_ICON: &str = "Icon";
+pub(super) const LOOK_COLOUR: &str = "Colour";
+pub(super) const LOOK_NAME: &str = "Name";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum RunPage {
@@ -29,6 +32,7 @@ pub(crate) enum RunPage {
     Webhooks,
     AiTools,
     GitHub,
+    Look,
     Welcome,
     Emoji,
     Bans,
@@ -53,6 +57,7 @@ impl RunPage {
             RunPage::GitHub,
         ],
         &[
+            RunPage::Look,
             RunPage::Welcome,
             RunPage::Emoji,
             RunPage::Bans,
@@ -83,6 +88,7 @@ impl RunPage {
             RunPage::Webhooks => me.may(Power::ManageWebhooks) && client.server_has_webhooks(),
             RunPage::AiTools => settings && client.server_has_ai_tools(),
             RunPage::GitHub => settings && client.server_has_link_cards(),
+            RunPage::Look => (settings || me.may(Power::ChangeLook)) && client.server_has_looks(),
             RunPage::Welcome => {
                 settings && (client.server_has_welcome() || client.server_has_tones())
             }
@@ -104,6 +110,8 @@ impl RunPage {
             EVENTS => me.may(Power::ManageSettings) && client.server_has_events(),
             WELCOME_PAGE => me.may(Power::ManageSettings) && client.server_has_welcome(),
             TONE => me.may(Power::ManageSettings) && client.server_has_tones(),
+            LOOK_ICON | LOOK_COLOUR => me.may(Power::ChangeLook),
+            LOOK_NAME => me.may(Power::ManageSettings),
             _ => true,
         }
     }
@@ -153,6 +161,7 @@ impl Tab for RunPage {
             RunPage::Webhooks => "Webhooks",
             RunPage::AiTools => "AI tools",
             RunPage::GitHub => "GitHub",
+            RunPage::Look => "Look",
             RunPage::Welcome => "Welcome",
             RunPage::Emoji => "Emoji",
             RunPage::Bans => "Bans",
@@ -172,6 +181,7 @@ impl Tab for RunPage {
             RunPage::Webhooks => Icon::Link,
             RunPage::AiTools => Icon::Actions,
             RunPage::GitHub => Icon::PullRequest,
+            RunPage::Look => Icon::Appearance,
             RunPage::Welcome => Icon::Info,
             RunPage::Emoji => Icon::Emoji,
             RunPage::Bans => Icon::Block,
@@ -191,6 +201,7 @@ impl Tab for RunPage {
             RunPage::Webhooks => "Secret URLs that GitHub, CI or a script post to.",
             RunPage::AiTools => "Whether members' AI tools may read this workspace.",
             RunPage::GitHub => "Cards for links to pull requests, issues and runs.",
+            RunPage::Look => "How this workspace looks to everyone in it.",
             RunPage::Welcome => "What newcomers read first, and how lively it is here.",
             RunPage::Emoji => "This workspace's own emoji.",
             RunPage::Bans => "Who can't come back until the ban is lifted.",
@@ -212,6 +223,14 @@ impl Tab for RunPage {
                     "temporary room who can start make how many open",
                 ),
                 (EVENTS, "event who can make plan calendar"),
+            ],
+            RunPage::Look => &[
+                (
+                    LOOK_ICON,
+                    "picture image logo photo emoji letters initials shape avatar tile",
+                ),
+                (LOOK_COLOUR, "color theme"),
+                (LOOK_NAME, "rename title call"),
             ],
             RunPage::Welcome => &[
                 (
@@ -245,6 +264,7 @@ impl Tab for RunPage {
             RunPage::Webhooks => "integration github url post",
             RunPage::AiTools => "mcp tokens claude members agent workspace",
             RunPage::GitHub => "link cards preview pull request issue pr run",
+            RunPage::Look => "appearance customise customize design brand",
             RunPage::Welcome => "newcomers onboarding first",
             RunPage::Emoji => "custom picture upload add image",
             RunPage::Bans => "banned unban lift kick out",

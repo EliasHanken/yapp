@@ -7,6 +7,7 @@ use gpui::{
     ParentElement as _, Role, ScrollHandle, SharedString, StatefulInteractiveElement as _,
     Styled as _, Window, div, prelude::FluentBuilder as _, px,
 };
+use yapp_client_core::cache::WorkspaceView;
 
 use crate::icons::Icon;
 use crate::keys;
@@ -19,7 +20,7 @@ use crate::ui::menu::ShowMenu;
 use crate::ui::pill;
 use crate::ui::tooltip::Tooltip;
 use crate::unread::{self, Attention};
-use crate::workspace_icon::{WorkspaceIcon, corner};
+use crate::workspace_icon::{WorkspaceIcon, corner, picture_of};
 use crate::workspace_menu::{Hangs, MenuFor};
 
 /// Room around an icon for its ring: a gap, then the ring.
@@ -89,6 +90,7 @@ impl Shell {
         let held = (self.workspace_menu.target()).is_some_and(|menu| menu.from == Hangs::Rail);
         self.rail
             .settle(self.workspaces.len(), self.ws_ix, held, window, cx);
+        self.fetch_icons(cx);
         let icons: Vec<_> = (0..self.workspaces.len())
             .map(|i| self.render_rail_icon(i, cx))
             .collect();
@@ -124,6 +126,29 @@ impl Shell {
                         })),
                 )
             })
+    }
+
+    /// Start fetching the pictures on icons, so they show.
+    fn fetch_icons(&mut self, cx: &mut Context<Self>) {
+        let size = self.theme.layout.rail_tile;
+        let looks = self
+            .workspaces
+            .iter()
+            .map(|w| self.client.look_for_you(w.id));
+        let pictures: Vec<_> = looks.filter_map(|look| picture_of(&look)).collect();
+        for id in pictures {
+            self.profile_images
+                .picture(id, size, &self.client, &self.rt, cx, |s| {
+                    &mut s.profile_images
+                });
+        }
+    }
+
+    /// `ws`'s icon as you see it, to draw at `size`.
+    fn workspace_icon(&self, ws: &WorkspaceView, size: f32) -> WorkspaceIcon {
+        let look = self.client.look_for_you(ws.id);
+        let picture = picture_of(&look).and_then(|id| self.profile_images.ready_picture(id, size));
+        WorkspaceIcon::of(ws.id, &ws.name, &look, picture)
     }
 
     /// The icon of the workspace at `i`, with its ring, its mark and its menu.
@@ -181,7 +206,7 @@ impl Shell {
                 }))
                 .children(self.render_workspace_menu(ws, Hangs::Rail, cx))
             })
-            .child(WorkspaceIcon::made_up(ws.id, &ws.name).render(size))
+            .child(self.workspace_icon(ws, size).render(size))
             .children(
                 mark(attention, &t)
                     .map(|m| div().absolute().top(px(-1.0)).right(px(-1.0)).child(m)),
@@ -192,13 +217,15 @@ impl Shell {
 #[cfg(test)]
 mod tests {
     use gpui::{Modifiers, MouseButton, TestAppContext, px, size};
-    use yapp_domain::Role;
+    use yapp_domain::{ProfileColour, Role};
+    use yapp_protocol::look::{IconDto, LookDto};
 
     use crate::a11y_tree;
     use crate::new_item::{NewItem, NewItemDialog};
     use crate::running::RunPage;
     use crate::shell::ModalKind;
     use crate::shell_fixture::{Opened, message, open, person, workspace};
+    use crate::workspace_icon::Mark;
 
     fn menu(o: &mut Opened<'_>) -> Option<String> {
         let tree = a11y_tree::tree(o.cx);
@@ -240,6 +267,36 @@ mod tests {
             "marked read, though another workspace is open"
         );
         assert_eq!(o.shell(|s, _, _| s.ws_ix), 0, "you stay where you were");
+    }
+
+    #[gpui::test]
+    fn an_icon_is_as_chosen_and_as_you_want_to_see_it(cx: &mut TestAppContext) {
+        let home = workspace("Night Owls", Role::Member, &["general"]);
+        let id = home.id;
+        let mut o = open(cx, vec![home], vec![]);
+        let icon = |o: &mut Opened<'_>| {
+            o.shell(|s, _, cx| {
+                cx.notify();
+                s.workspace_icon(&s.workspaces[0], 36.0)
+            })
+        };
+        assert_eq!(icon(&mut o).mark, Mark::Letters("NO".into()));
+        let look = LookDto {
+            colour: Some(ProfileColour::Rose),
+            icon: IconDto::Emoji {
+                emoji: "🦉".into()
+            },
+            ..LookDto::default()
+        };
+        o.shell(|s, _, _| s.client.pretend_look(id, look));
+        assert_eq!(icon(&mut o).mark, Mark::Emoji("🦉".into()));
+        assert_eq!(icon(&mut o).colour, ProfileColour::Rose);
+        let own = yapp_client_core::OwnLook {
+            colour: Some(ProfileColour::Teal),
+            ..Default::default()
+        };
+        o.shell(|s, _, _| s.client.set_own_look(id, own).unwrap());
+        assert_eq!(icon(&mut o).colour, ProfileColour::Teal);
     }
 
     #[gpui::test]

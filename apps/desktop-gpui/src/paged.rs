@@ -47,6 +47,10 @@ pub(crate) const KEY_CONTEXT: &str = "Paged";
 const WIDTH: f32 = 720.0;
 const HEIGHT: f32 = 560.0;
 const LIST_WIDTH: f32 = 168.0;
+/// How high what's pinned on top of a page is.
+pub(crate) const PINNED: f32 = 44.0;
+/// Between the top of what scrolls and the page in it.
+pub(crate) const PAGE_TOP: u8 = 2;
 
 /// One of the pages.
 pub(crate) trait Tab: Copy + PartialEq + std::fmt::Debug + 'static {
@@ -229,6 +233,10 @@ pub(crate) trait Paged: Focusable + Render {
     }
 }
 
+/// A line of a page that stays on top of it, [`PINNED`] high, while the part it stands for is
+/// scrolled away (`None` while that's in sight).
+pub(crate) struct Pinned(pub Option<AnyElement>);
+
 /// What such a window shows now.
 pub(crate) struct Shown {
     /// What it's called, for a screen reader.
@@ -236,6 +244,7 @@ pub(crate) struct Shown {
     /// Over the list, where it isn't clear from the pages.
     pub heading: Option<SharedString>,
     pub page: AnyElement,
+    pub pinned: Option<Pinned>,
     /// Under the page, always in view.
     pub footer: Option<AnyElement>,
     /// Under the list, always in view.
@@ -277,13 +286,14 @@ pub(crate) fn window<V: Paged>(
         .text_color(c.text)
         .text_size(px(t.size.small))
         .child(list(view, shown.heading, shown.foot, cx))
-        .child(page(view, shown.page, shown.footer, cx))
+        .child(page(view, shown.page, shown.pinned, shown.footer, cx))
 }
 
 /// The page on screen under its title, and what stays in view below it.
 fn page<V: Paged>(
     view: &V,
     content: AnyElement,
+    pinned: Option<Pinned>,
     footer: Option<AnyElement>,
     cx: &mut Context<V>,
 ) -> gpui::Div {
@@ -292,6 +302,25 @@ fn page<V: Paged>(
         Some(_) => &frame.inner.scroll,
         None => &frame.scroll,
     };
+    let over = pinned.as_ref().map_or(0.0, |_| PINNED);
+    let c = view.theme().colors;
+    let line = pinned.and_then(|Pinned(line)| line).map(|line| {
+        div()
+            .absolute()
+            .top_0()
+            .left_0()
+            .right_0()
+            .h(px(PINNED))
+            .px(Theme::space(5))
+            .flex()
+            .items_center()
+            .bg(c.bg)
+            .border_b_1()
+            .border_color(c.line)
+            .debug_selector(|| "pinned".to_owned())
+            .block_mouse_except_scroll()
+            .child(line)
+    });
     div()
         .track_focus(&frame.page)
         .flex_1()
@@ -310,18 +339,27 @@ fn page<V: Paged>(
         )
         .child(
             div()
-                .on_children_prepainted(frame.kept_in_view.follow(scroll))
-                .id(SharedString::from(format!("{}-content", V::NAME)))
+                .relative()
                 .flex_1()
                 .min_h_0()
-                .overflow_y_scroll()
-                .track_scroll(scroll)
-                .px(Theme::space(5))
-                .pt(Theme::space(2))
-                .pb(Theme::space(5))
                 .flex()
                 .flex_col()
-                .child(content),
+                .child(
+                    div()
+                        .on_children_prepainted(frame.kept_in_view.follow(scroll, px(over)))
+                        .id(SharedString::from(format!("{}-content", V::NAME)))
+                        .flex_1()
+                        .min_h_0()
+                        .overflow_y_scroll()
+                        .track_scroll(scroll)
+                        .px(Theme::space(5))
+                        .pt(Theme::space(PAGE_TOP))
+                        .pb(Theme::space(5))
+                        .flex()
+                        .flex_col()
+                        .child(content),
+                )
+                .children(line),
         )
         .children(footer.map(|footer| {
             div()

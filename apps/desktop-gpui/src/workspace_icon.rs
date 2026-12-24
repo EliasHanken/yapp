@@ -1,9 +1,15 @@
 //! A workspace's icon: its letters over a darker shape, on one of the eight colours
-//! people and roles have. Nobody has to choose it: colour and shape come from the
-//! workspace's id, so everyone sees the same one and a new name doesn't change them.
+//! people and roles have, or an emoji or a picture someone chose. What nobody chose comes
+//! from the workspace's id, so everyone sees the same one and a new name doesn't change it.
 
-use gpui::{Div, FontWeight, Hsla, ParentElement as _, Styled as _, div, px, svg, white};
-use yapp_domain::{ProfileColour, WorkspaceId};
+use std::sync::Arc;
+
+use gpui::{
+    AnyElement, Div, FontWeight, Hsla, IntoElement as _, ParentElement as _, RenderImage,
+    Styled as _, StyledImage as _, div, img, px, svg, white,
+};
+use yapp_domain::{IconShape, Known as _, LookPictureId, ProfileColour, WorkspaceId};
+use yapp_protocol::look::{IconDto, LookDto};
 
 use crate::avatar::{Paint, initials, spread};
 use crate::role_look::COLOURS;
@@ -12,8 +18,12 @@ use crate::theme::contrast::{Need, darkened_under};
 /// The corner of an icon, as a part of its size.
 const ROUND: f32 = 0.24;
 
-/// How big the letters are, as a part of the icon's size.
+/// How big the letters are, as a part of the icon's size: up to two, and more.
 const LETTERS: f32 = 0.35;
+const MORE_LETTERS: f32 = 0.27;
+
+/// How big an emoji is, as a part of the icon's size.
+const EMOJI: f32 = 0.58;
 
 /// How far the letters are lifted, as a part of their size, so capitals look centred.
 const LIFT: f32 = 0.05;
@@ -28,84 +38,75 @@ const UNKNOWN: Paint = Paint {
     darken: 0.0,
 };
 
-/// The darker shape on an icon. The order is part of how an icon is made: a new one goes
-/// last, and changes every made-up icon.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Shape {
-    Slope,
-    Moon,
-    Wave,
-    Band,
-    Arch,
-    Half,
-    Bow,
-    Sweep,
-    Steps,
-    Dots,
-    Peaks,
-    Stripe,
+/// What's drawn for `shape`, on a square of 36.
+fn drawing(shape: IconShape) -> &'static str {
+    match shape {
+        IconShape::Slope => r#"<path d="M0 36 36 0v36z"/>"#,
+        IconShape::Moon => r#"<circle cx="29" cy="30" r="19"/>"#,
+        IconShape::Wave => r#"<path d="M0 25q9-9 18 0t18 0v11H0z"/>"#,
+        IconShape::Band => r#"<path d="M0 0h10l26 26v10H26L0 10z"/>"#,
+        IconShape::Arch => r#"<path d="M0 36V18a18 18 0 0 1 36 0v18z"/>"#,
+        IconShape::Half => r#"<path d="M0 18h36v18H0z"/>"#,
+        IconShape::Bow => r#"<path d="M18 18 36 0v36zM18 18 0 36V0z"/>"#,
+        IconShape::Sweep => r#"<path d="M36 0v36H0A36 36 0 0 1 36 0z"/>"#,
+        IconShape::Steps => r#"<path d="M0 36v-9h9v-9h9V9h9V0h9v36z"/>"#,
+        IconShape::Dots => r#"<circle cx="5" cy="5" r="13"/><circle cx="33" cy="33" r="13"/>"#,
+        IconShape::Peaks => r#"<path d="M0 36 13 13l9 13 5-7 9 17z"/>"#,
+        IconShape::Stripe => r#"<path d="M12 0h12v36H12z"/>"#,
+        // Never asked for: one this app doesn't know counts as none chosen.
+        IconShape::Unknown => "",
+    }
 }
 
-impl Shape {
-    pub(crate) const ALL: [Shape; 12] = [
-        Shape::Slope,
-        Shape::Moon,
-        Shape::Wave,
-        Shape::Band,
-        Shape::Arch,
-        Shape::Half,
-        Shape::Bow,
-        Shape::Sweep,
-        Shape::Steps,
-        Shape::Dots,
-        Shape::Peaks,
-        Shape::Stripe,
-    ];
+/// `shape` as an SVG, cut to the icon's rounded corners: GPUI clips to straight ones only.
+fn shape_svg(shape: IconShape) -> String {
+    format!(
+        r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 36 36"><clipPath id="c"><rect width="36" height="36" rx="{}"/></clipPath><g clip-path="url(#c)">{}</g></svg>"#,
+        36.0 * ROUND,
+        drawing(shape),
+    )
+}
 
-    /// What's drawn, on a square of 36.
-    fn drawing(self) -> &'static str {
-        match self {
-            Shape::Slope => r#"<path d="M0 36 36 0v36z"/>"#,
-            Shape::Moon => r#"<circle cx="29" cy="30" r="19"/>"#,
-            Shape::Wave => r#"<path d="M0 25q9-9 18 0t18 0v11H0z"/>"#,
-            Shape::Band => r#"<path d="M0 0h10l26 26v10H26L0 10z"/>"#,
-            Shape::Arch => r#"<path d="M0 36V18a18 18 0 0 1 36 0v18z"/>"#,
-            Shape::Half => r#"<path d="M0 18h36v18H0z"/>"#,
-            Shape::Bow => r#"<path d="M18 18 36 0v36zM18 18 0 36V0z"/>"#,
-            Shape::Sweep => r#"<path d="M36 0v36H0A36 36 0 0 1 36 0z"/>"#,
-            Shape::Steps => r#"<path d="M0 36v-9h9v-9h9V9h9V0h9v36z"/>"#,
-            Shape::Dots => r#"<circle cx="5" cy="5" r="13"/><circle cx="33" cy="33" r="13"/>"#,
-            Shape::Peaks => r#"<path d="M0 36 13 13l9 13 5-7 9 17z"/>"#,
-            Shape::Stripe => r#"<path d="M12 0h12v36H12z"/>"#,
-        }
-    }
-
-    /// It as an SVG, cut to the icon's rounded corners: GPUI clips to straight ones only.
-    fn svg(self) -> String {
-        format!(
-            r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 36 36"><clipPath id="c"><rect width="36" height="36" rx="{}"/></clipPath><g clip-path="url(#c)">{}</g></svg>"#,
-            36.0 * ROUND,
-            self.drawing(),
-        )
-    }
+/// What's on an icon.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Mark {
+    /// Over the shape.
+    Letters(String),
+    Emoji(String),
+    /// Over all of it.
+    Picture(Arc<RenderImage>),
 }
 
 /// How a workspace's icon looks.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct WorkspaceIcon {
-    pub letters: String,
+    pub mark: Mark,
     pub colour: ProfileColour,
-    pub shape: Shape,
+    pub shape: IconShape,
 }
 
 impl WorkspaceIcon {
-    /// The one workspace `id`, called `name`, has when nobody chose another.
-    pub(crate) fn made_up(id: WorkspaceId, name: &str) -> WorkspaceIcon {
-        let kind = spread(id.as_uuid()) as usize % (COLOURS.len() * Shape::ALL.len());
+    /// The one workspace `id`, called `name`, has with `look`. Its picture is `picture` once
+    /// that's ready; until then, and if it can't be had, letters stand in for it.
+    pub(crate) fn of(
+        id: WorkspaceId,
+        name: &str,
+        look: &LookDto,
+        picture: Option<Arc<RenderImage>>,
+    ) -> WorkspaceIcon {
+        let mark = match (&look.icon, picture) {
+            (IconDto::Letters { letters }, _) => Mark::Letters(letters.clone()),
+            (IconDto::Emoji { emoji }, _) => Mark::Emoji(emoji.clone()),
+            (IconDto::Picture { .. }, Some(picture)) => Mark::Picture(picture),
+            (IconDto::Picture { .. } | IconDto::Name | IconDto::Unknown, _) => {
+                Mark::Letters(initials(name))
+            }
+        };
+        let (colour, shape) = made_up(id);
         WorkspaceIcon {
-            letters: initials(name),
-            colour: COLOURS[kind % COLOURS.len()],
-            shape: Shape::ALL[kind / COLOURS.len()],
+            mark,
+            colour: (look.colour.filter(|c| c.is_known())).unwrap_or(colour),
+            shape: (look.shape.filter(|s| s.is_known())).unwrap_or(shape),
         }
     }
 
@@ -123,34 +124,70 @@ impl WorkspaceIcon {
     /// The icon at `size`.
     pub(crate) fn render(&self, size: f32) -> Div {
         let (fill, deep) = self.fills();
-        let text = size * LETTERS;
-        div()
+        let tile = div()
             .relative()
             .flex_none()
             .size(px(size))
             .rounded(px(corner(size)))
-            .bg(fill)
             .flex()
             .items_center()
-            .justify_center()
-            .child(
-                svg()
-                    .data(self.shape.svg().as_bytes())
-                    .absolute()
-                    .inset_0()
+            .justify_center();
+        match &self.mark {
+            // The colour is behind it, for a logo on nothing.
+            Mark::Picture(picture) => tile.bg(fill).child(
+                img(picture.clone())
                     .size_full()
-                    .text_color(deep),
-            )
-            .child(
-                div()
-                    .relative()
-                    .text_size(px(text))
-                    .line_height(px(text))
-                    .mt(px(-text * LIFT))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(white())
-                    .child(self.letters.clone()),
-            )
+                    .object_fit(gpui::ObjectFit::Cover)
+                    .rounded(px(corner(size))),
+            ),
+            Mark::Emoji(emoji) => tile.bg(fill).child(words(emoji, size * EMOJI)),
+            Mark::Letters(letters) => {
+                let part = match letters.chars().count() {
+                    0..=2 => LETTERS,
+                    _ => MORE_LETTERS,
+                };
+                tile.bg(fill)
+                    .child(
+                        svg()
+                            .data(shape_svg(self.shape).as_bytes())
+                            .absolute()
+                            .inset_0()
+                            .size_full()
+                            .text_color(deep),
+                    )
+                    .child(words(letters, size * part))
+            }
+        }
+    }
+}
+
+/// `text` in white, `size` big, in the middle of an icon.
+fn words(text: &str, size: f32) -> AnyElement {
+    div()
+        .relative()
+        .text_size(px(size))
+        .line_height(px(size))
+        .mt(px(-size * LIFT))
+        .font_weight(FontWeight::SEMIBOLD)
+        .text_color(white())
+        .child(text.to_owned())
+        .into_any_element()
+}
+
+/// The colour and the shape workspace `id` has while nobody chose any.
+pub(crate) fn made_up(id: WorkspaceId) -> (ProfileColour, IconShape) {
+    let kind = spread(id.as_uuid()) as usize % (COLOURS.len() * IconShape::ALL.len());
+    (
+        COLOURS[kind % COLOURS.len()],
+        IconShape::ALL[kind / COLOURS.len()],
+    )
+}
+
+/// The picture on `look`'s icon, if it has one.
+pub(crate) fn picture_of(look: &LookDto) -> Option<LookPictureId> {
+    match look.icon {
+        IconDto::Picture { picture } => Some(picture),
+        _ => None,
     }
 }
 
@@ -160,7 +197,7 @@ pub(crate) fn corner(size: f32) -> f32 {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use std::collections::HashSet;
 
     use super::*;
@@ -170,37 +207,88 @@ mod tests {
         serde_json::from_value(text.into()).expect("an id")
     }
 
+    /// The icon of `id`, called `name`, that nobody chose.
+    fn nobodys(id: WorkspaceId, name: &str) -> WorkspaceIcon {
+        WorkspaceIcon::of(id, name, &LookDto::default(), None)
+    }
+
+    fn letters(text: &str) -> Mark {
+        Mark::Letters(text.to_owned())
+    }
+
+    /// A picture of one pixel.
+    pub(crate) fn pixel() -> Arc<RenderImage> {
+        let frame = image::Frame::new(image::RgbaImage::new(1, 1));
+        Arc::new(RenderImage::new(vec![frame]))
+    }
+
     #[test]
     fn a_made_up_icon_never_changes_for_the_same_workspace() {
         let id = id("01941f29-7c00-7000-8000-000000000001");
-        let icon = WorkspaceIcon::made_up(id, "Night Owls");
-        assert_eq!(icon.letters, "NO");
-        assert_eq!(icon, WorkspaceIcon::made_up(id, "Night Owls"));
-        let renamed = WorkspaceIcon::made_up(id, "board games");
+        let icon = nobodys(id, "Night Owls");
+        assert_eq!(icon.mark, letters("NO"));
+        assert_eq!(icon, nobodys(id, "Night Owls"));
+        let renamed = nobodys(id, "board games");
         assert_eq!(
             (renamed.colour, renamed.shape),
             (icon.colour, icon.shape),
             "a new name keeps the colour and the shape"
         );
-        assert_eq!(renamed.letters, "BG");
+        assert_eq!(renamed.mark, letters("BG"));
+    }
+
+    #[test]
+    fn what_someone_chose_is_shown_and_the_rest_is_made_up() {
+        let id = WorkspaceId::new();
+        let mine = nobodys(id, "Night Owls");
+        let look = |icon| LookDto {
+            icon,
+            colour: Some(ProfileColour::Rose),
+            shape: Some(IconShape::Unknown),
+            ..LookDto::default()
+        };
+        let with = |icon, picture| WorkspaceIcon::of(id, "Night Owls", &look(icon), picture);
+        let chosen = with(
+            IconDto::Letters {
+                letters: "GGG".into(),
+            },
+            None,
+        );
+        assert_eq!(chosen.mark, letters("GGG"));
+        assert_eq!(chosen.colour, ProfileColour::Rose);
+        assert_eq!(chosen.shape, mine.shape, "one only a newer app knows");
+        let emoji = with(
+            IconDto::Emoji {
+                emoji: "🦉".into()
+            },
+            None,
+        );
+        assert_eq!(emoji.mark, Mark::Emoji("🦉".into()));
+
+        let picture = LookPictureId::new();
+        let owl = with(IconDto::Picture { picture }, None);
+        assert_eq!(owl.mark, letters("NO"), "until it's here");
+        let here = pixel();
+        let owl = with(IconDto::Picture { picture }, Some(here.clone()));
+        assert_eq!(owl.mark, Mark::Picture(here));
+        assert_eq!(with(IconDto::Unknown, None).mark, letters("NO"));
     }
 
     #[test]
     fn workspaces_made_after_each_other_get_every_kind() {
         let kinds: HashSet<String> = (0..2000)
-            .map(|_| WorkspaceIcon::made_up(WorkspaceId::new(), "x"))
-            .map(|icon| format!("{:?} {:?}", icon.colour, icon.shape))
+            .map(|_| format!("{:?}", made_up(WorkspaceId::new())))
             .collect();
-        assert_eq!(kinds.len(), COLOURS.len() * Shape::ALL.len());
+        assert_eq!(kinds.len(), COLOURS.len() * IconShape::ALL.len());
     }
 
     #[test]
     fn white_letters_read_on_every_colour_and_on_its_shape() {
         for colour in COLOURS {
             let icon = WorkspaceIcon {
-                letters: "A".into(),
+                mark: letters("A"),
                 colour,
-                shape: Shape::Slope,
+                shape: IconShape::Slope,
             };
             let (fill, deep) = icon.fills();
             for part in [fill, deep] {
@@ -215,17 +303,16 @@ mod tests {
 
     #[test]
     fn a_name_without_words_still_gets_an_icon() {
-        for (name, letters) in [("", "?"), ("🦊 fox", "🦊F"), ("élan", "É")] {
-            let icon = WorkspaceIcon::made_up(WorkspaceId::new(), name);
-            assert_eq!(icon.letters, letters);
+        for (name, shown) in [("", "?"), ("🦊 fox", "🦊F"), ("élan", "É")] {
+            assert_eq!(nobodys(WorkspaceId::new(), name).mark, letters(shown));
         }
     }
 
     #[gpui::test]
     fn every_shape_can_be_drawn(cx: &mut gpui::TestAppContext) {
         let renderer = cx.update(|cx| cx.svg_renderer());
-        for shape in Shape::ALL {
-            let drawn = renderer.render_single_frame(shape.svg().as_bytes(), 1.0);
+        for shape in IconShape::ALL {
+            let drawn = renderer.render_single_frame(shape_svg(shape).as_bytes(), 1.0);
             assert!(drawn.is_ok(), "{shape:?}: {:?}", drawn.err());
         }
     }
