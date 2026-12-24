@@ -516,7 +516,7 @@ fn negotiation() {
     );
     assert_eq!(
         yapp_protocol::version::FEATURES.last(),
-        Some(&yapp_protocol::version::VOICE_ASIDE),
+        Some(&yapp_protocol::version::GAMES),
         "new features go at the end"
     );
     assert_eq!(yapp_protocol::version::WEBHOOKS, "webhooks.v1");
@@ -541,6 +541,7 @@ fn negotiation() {
     assert_eq!(yapp_protocol::version::TONE, "tone.v1");
     assert_eq!(yapp_protocol::version::WAVES, "waves.v1");
     assert_eq!(yapp_protocol::version::SOUNDBOARD, "soundboard.v1");
+    assert_eq!(yapp_protocol::version::GAMES, "games.v1");
 }
 
 #[test]
@@ -3967,6 +3968,35 @@ fn the_app_doesnt_name_a_feature_before_it_speaks_it() {
         .filter(|f| !SERVER_ONLY_FEATURES.contains(f))
         .collect();
     assert_eq!(named, rest, "everything else, in the same order");
+}
+
+#[test]
+fn golden_games() {
+    use yapp_domain::{GameDigest, GameId, GameLabel};
+    use yapp_protocol::games::{GameDto, GameKind, GameListResponse};
+    let label = |text| GameLabel::parse(text).unwrap();
+    let list = GameListResponse {
+        games: vec![GameDto {
+            id: GameId::from_uuid(uid(9)),
+            kind: GameKind::Web,
+            name: label("2048"),
+            maker: label("Gabriele Cirulli"),
+            version: label("478b6ec"),
+            licence: label("MIT"),
+            by_keyboard: true,
+            size: 301_422,
+            digest: GameDigest::parse(&"0f".repeat(32)).unwrap(),
+        }],
+    };
+    check("game_list", &list);
+    let mut newer = serde_json::to_value(&list).unwrap();
+    newer["games"][0]["kind"] = "box".into();
+    let read: GameListResponse = serde_json::from_value(newer).unwrap();
+    assert_eq!(
+        read.games[0].kind,
+        GameKind::Unknown,
+        "one it can leave out"
+    );
 }
 
 #[test]

@@ -898,6 +898,11 @@ pub fn router(state: AppState) -> Router {
         )
         .route("/v1/sounds/{id}", get(crate::soundboard::http::file))
         .route("/v1/voice/sound", post(crate::soundboard::http::play))
+        .route("/v1/games", get(crate::games::http::list))
+        .route(
+            "/v1/games/{id}/packages/{digest}",
+            get(crate::games::http::package),
+        )
         .route(
             "/v1/workspaces/{id}/sections",
             post(crate::sections::http::create),

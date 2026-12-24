@@ -242,6 +242,9 @@ pub const WAVES: &str = "waves.v1";
 /// A server without it has no such routes; an app without it is answered as on an unknown
 /// route, and hears nothing.
 pub const SOUNDBOARD: &str = "soundboard.v1";
+/// Games (docs/plans/2026-12-24-web-games.md, see [`crate::games`]): `GET /v1/games` and the
+/// packages. An app without it is answered as on an unknown route.
+pub const GAMES: &str = "games.v1";
 
 /// Passkeys (docs/plans/2026-12-22-passkeys.md, see [`crate::passkeys`]): signing in with
 /// one through a page of the server's in the person's browser, `keep_passkeys` in
@@ -353,6 +356,7 @@ pub const FEATURES: &[&str] = &[
     SOUNDBOARD,
     VOICE_RECLAIM,
     VOICE_ASIDE,
+    GAMES,
 ];
 
 /// Features of [`FEATURES`] that only the server has so far: the app can't do its part

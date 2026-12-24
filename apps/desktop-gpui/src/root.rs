@@ -238,6 +238,9 @@ impl Root {
     fn show_chat(&mut self, client: ClientHandle, window: &mut Window, cx: &mut Context<Self>) {
         let (rt, bench, probe) = (self.rt.clone(), self.bench, self.probe.clone());
         let fixture = self.servers.is_none();
+        if !fixture {
+            crate::games::forget_lost(&self.rt, cx);
+        }
         appearance::choose(client.appearance(), cx);
         let shell = cx.new(|cx| Shell::new(rt, client.clone(), fixture, bench, probe, window, cx));
         shell.update(cx, |s, cx| {
@@ -285,6 +288,7 @@ impl Root {
         quick_capture::end(cx);
         crate::terminal_door::leads_to(None, cx);
         crate::staying::signed_out(cx);
+        crate::games::forget_lost(&self.rt, cx);
         let Some(servers) = self.servers.clone() else {
             self.screen = Screen::Failed("Signed out.".into());
             cx.notify();

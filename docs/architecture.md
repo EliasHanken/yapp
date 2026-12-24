@@ -61,13 +61,13 @@ crate's `tests/` folder ([CONTRIBUTING.md](../CONTRIBUTING.md#tests)).
 
 | Crate or app | Licence | What it does | YAPP crates it uses |
 |---|---|---|---|
-| `apps/server` | AGPL-3.0-only | HTTP API, live gateway, sign-in, permissions, storage | domain, protocol, app-manifest, crash, official-bots, ogg-opus, picture-notes, picture-size |
+| `apps/server` | AGPL-3.0-only | HTTP API, live gateway, sign-in, permissions, storage | domain, protocol, app-manifest, crash, official-bots, ogg-opus, picture-notes, picture-size, web-game |
 | `apps/desktop-gpui` | AGPL-3.0-only | The desktop app (GPUI) | client-core, media-livekit, protocol, domain, app-manifest, crash, global-keys, marks, picture-size, single-instance, terminal |
 | `apps/cli` | AGPL-3.0-only | A client without a window: scripts, tests, MCP | client-core, protocol, domain, app-manifest, fixtures, yapp-bot |
 | `apps/term` | AGPL-3.0-only | `yapp-term`: runs a person's shell and hands its screen to the app. No network, no token | terminal |
 | `crates/domain` | Apache-2.0 OR MIT | IDs, types and rules. No input or output | none |
 | `crates/protocol` | Apache-2.0 OR MIT | What goes over the wire, with versions | domain |
-| `crates/client-core` | Apache-2.0 OR MIT | Everything a client does except drawing | domain, protocol, crash, terminal, updater, picture-notes, picture-size, video-file |
+| `crates/client-core` | Apache-2.0 OR MIT | Everything a client does except drawing | domain, protocol, crash, terminal, updater, picture-notes, picture-size, video-file, web-game |
 | `crates/media-livekit` | Apache-2.0 OR MIT | Calls, cameras and shares on LiveKit | client-core, protocol, ogg-opus |
 | `crates/terminal` | Apache-2.0 OR MIT | A shared terminal's updates, and a viewer's checked copy | none |
 | `crates/ogg-opus` | Apache-2.0 OR MIT | Reads and writes the files of voice messages | none |
@@ -86,6 +86,8 @@ crate's `tests/` folder ([CONTRIBUTING.md](../CONTRIBUTING.md#tests)).
 | `crates/global-keys` | AGPL-3.0-only | A shortcut that works outside the app (macOS) | none |
 | `crates/single-instance` | AGPL-3.0-only | One YAPP at a time; links go to the one running | none |
 | `crates/update-tool` | AGPL-3.0-only | Signs a release's updates | updater |
+| `crates/game-package` | Apache-2.0 OR MIT | A game as one file that is never unpacked, for every kind of game | none |
+| `crates/web-game` | Apache-2.0 OR MIT | What a web game is made of, and what the app and the game's window say to each other | game-package |
 | `benchmarks/` | AGPL-3.0-only | Measures the server (`load`) and the app (`harness`) | several |
 
 `third_party/` holds copies of other people's crates with our changes; its README says why.

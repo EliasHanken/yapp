@@ -1,0 +1,11 @@
+//! Web games (ADR-0021), what the server, the app and the game's window share:
+//!
+//! - [`page`]: what a web game is made of. As one file it's a [`package`], like other games.
+//! - [`link`]: how the app starts the window, and the few words they say to each other.
+//!
+//! Nothing here shows a page.
+
+pub mod link;
+pub mod page;
+
+pub use yapp_game_package as package;

@@ -9354,6 +9354,7 @@ dependencies = [
  "futures-core",
  "futures-sink",
  "futures-util",
+ "libc",
  "pin-project-lite",
  "tokio",
 ]
@@ -11484,6 +11485,7 @@ dependencies = [
  "yapp-terminal",
  "yapp-updater",
  "yapp-video-file",
+ "yapp-web-game",
  "zbus-secret-service-keyring-store",
 ]
 
@@ -11549,6 +11551,17 @@ dependencies = [
  "yapp-client-core",
  "yapp-domain",
  "yapp-protocol",
+]
+
+[[package]]
+name = "yapp-game-package"
+version = "0.0.1"
+dependencies = [
+ "serde",
+ "serde_json",
+ "sha2 0.11.3",
+ "tempfile",
+ "thiserror 2.0.21",
 ]
 
 [[package]]
@@ -11802,6 +11815,7 @@ dependencies = [
  "tokio-rustls",
  "tokio-tungstenite 0.30.0",
  "tokio-util",
+ "toml 1.2.3+spec-1.1.0",
  "tower-http 0.7.1",
  "tracing",
  "tracing-subscriber",
@@ -11820,6 +11834,7 @@ dependencies = [
  "yapp-picture-size",
  "yapp-protocol",
  "yapp-server",
+ "yapp-web-game",
  "zip",
 ]
 
@@ -11916,6 +11931,15 @@ dependencies = [
  "fastrand",
  "thiserror 2.0.21",
  "yapp-video-file",
+]
+
+[[package]]
+name = "yapp-web-game"
+version = "0.0.1"
+dependencies = [
+ "serde",
+ "serde_json",
+ "yapp-game-package",
 ]
 
 [[package]]
