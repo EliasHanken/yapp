@@ -294,8 +294,10 @@ fn delete(folder: &Path, user: UserId, still: impl FnOnce() -> bool) -> Result<b
     }
     removed.into_iter().collect::<Result<()>>()?;
     if all_alone {
-        // Nobody can be waiting for it.
-        remove_if_exists(&folder.join(format!("{user}{}", open_here::ACCOUNT)))?;
+        // Nobody can be waiting for one: nor for that of an account which gave way before.
+        let kept = kept(folder)?.into_iter();
+        let mut locks = kept.filter(|path| name(path).ends_with(open_here::ACCOUNT));
+        locks.try_for_each(|path| remove_if_exists(&path))?;
     }
     Ok(true)
 }
