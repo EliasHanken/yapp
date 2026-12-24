@@ -128,6 +128,8 @@ impl State {
     /// enter muted.
     pub(super) fn seat_goes(&mut self, to: Option<ChannelId>) {
         let moved_there = self.arrival.is_some_and(|a| Some(a.moved.to) == to);
+        // Those on their way back were in the room you're leaving.
+        self.others_back_by = None;
         if !moved_there {
             self.arrival = None;
         }

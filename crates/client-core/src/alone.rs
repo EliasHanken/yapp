@@ -7,8 +7,9 @@
 //! Who is there is what the server says: anyone else with a seat in the room. Someone
 //! whose connection drops keeps their seat a while, so they haven't left. You on another
 //! device are still you, and a bot can't have a seat. While your own connection is down
-//! nobody can tell, so the clock stands still, and you always get the whole half minute
-//! once it's back.
+//! nobody can tell, nor in the moment after a restart of the server when others may still be
+//! on their way back, so the clock stands still, and you always get the whole half minute
+//! once it runs again.
 
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};

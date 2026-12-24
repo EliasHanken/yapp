@@ -133,11 +133,19 @@ impl Shell {
         let t = self.theme;
         let c = t.colors;
         let name = self.call_name(call);
+        // How many is said once everyone is known: not while the server is away.
+        let back = match self.client.voice_complete() {
+            true => format!("Back to the call in {name}, {} in it", people.len()),
+            false => format!("Back to the call in {name}"),
+        };
         let picture = match card {
             Card::Open => self.render_card_picture(cx),
             Card::Folded => None,
         };
-        let faces = self.render_card_faces(&people, card, cx);
+        let faces = match people.is_empty() {
+            true => self.render_nobody_shown(call),
+            false => self.render_card_faces(&people, card, cx),
+        };
         let share = self.render_card_share(cx);
         Some(
             div()
@@ -164,10 +172,7 @@ impl Shell {
                     div()
                         .id("live-call-back")
                         .role(Role::Button)
-                        .aria_label(SharedString::from(format!(
-                            "Back to the call in {name}, {} in it",
-                            people.len()
-                        )))
+                        .aria_label(SharedString::from(back))
                         .map(reachable)
                         .px(Theme::space(1))
                         .rounded(px(t.radius.xs))
@@ -209,6 +214,19 @@ impl Shell {
             .bg(t.colors.rail)
             .child(video);
         Some(picture.into_any_element())
+    }
+
+    /// Why there are no faces: the server is away, most likely.
+    fn render_nobody_shown(&self, call: ChannelId) -> AnyElement {
+        let t = self.theme;
+        div()
+            .debug_selector(|| "live-call-nobody-shown".to_owned())
+            .px(Theme::space(1))
+            .min_w_0()
+            .text_size(px(t.size.caption))
+            .text_color(t.colors.muted)
+            .child(self.nobody_shown(call))
+            .into_any_element()
     }
 
     /// Who's in it: their faces, lit over the sidebar as they speak (`lit_faces.rs`), and

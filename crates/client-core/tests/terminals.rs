@@ -290,16 +290,19 @@ struct World {
     proxies: [FaultProxy; 2],
 }
 
+fn config(media: &Arc<FakeMedia>) -> yapp_server::app::Config {
+    yapp_server::app::Config {
+        media: Some(media.clone()),
+        voice_recheck: Duration::from_secs(3600),
+        media_reconcile: Duration::from_secs(3600),
+        ..support::server_config()
+    }
+}
+
 impl World {
     async fn new(pool: PgPool) -> World {
         let media = FakeMedia::new();
-        let config = yapp_server::app::Config {
-            media: Some(media.clone()),
-            voice_recheck: Duration::from_secs(3600),
-            media_reconcile: Duration::from_secs(3600),
-            ..support::server_config()
-        };
-        let env = Env::with_config(pool, config).await;
+        let env = Env::with_config(pool, config(&media)).await;
         let room = Arc::new(Room {
             media,
             id: Mutex::default(),
@@ -654,6 +657,41 @@ async fn a_sharer_who_loses_the_server_sends_nothing_more(pool: PgPool) {
     tokio::time::sleep(QUIET).await;
     assert_eq!(w.room.sent().len(), before);
     w.bob_has_nothing().await;
+    w.env.stop_server().await;
+}
+
+/// The server restarts under it (`voice.reclaim.v1`). The call goes on, but the terminal
+/// doesn't: nobody can say meanwhile who may see it. Both are told, and sharing it again is
+/// hers to do.
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn a_restart_of_the_server_ends_the_share_and_not_the_call(pool: PgPool) {
+    let mut w = World::new(pool).await;
+    let mut helper = w.sharing("one").await;
+    w.watched(&mut helper, "one").await;
+    let (alice, bob) = (w.env.s.alice, w.env.s.bob);
+    w.env.stop_server().await;
+    w.is(YourTerminal::Stopped(TerminalStop::ServerLost)).await;
+    w.bob_has_nothing().await;
+    helper.is_hung_up_on().await;
+    let before = w.room.sent().len();
+
+    w.env.start_server_with(config(&w.room.media)).await;
+    let back = || async {
+        let seat = |user| w.env.hub.voice_channel_of(user) == Some(w.lounge);
+        seat(alice) && seat(bob) && w.alice.voice_known() && w.bob.voice_known()
+    };
+    assert!(eventually(support::BACK_ONLINE, back).await);
+    let calls = [w.alice.call_state(), w.bob.call_state()];
+    assert_eq!(calls, [CallState::Connected, CallState::Connected]);
+    let taken_back = || async { w.room.media.may_send_data(alice, w.lounge) == Some(false) };
+    assert!(eventually(T, taken_back).await);
+    tokio::time::sleep(QUIET).await;
+    assert!(!w.shown_to_bob() && w.bob.watched_terminals().is_empty());
+    assert_eq!(w.room.sent().len(), before, "nothing more was sent");
+    w.is(YourTerminal::Stopped(TerminalStop::ServerLost)).await;
+
+    let mut helper = w.sharing("two").await;
+    w.watched(&mut helper, "two").await;
     w.env.stop_server().await;
 }
 

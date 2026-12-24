@@ -91,10 +91,11 @@ impl Shell {
 
     /// Before drawing: whether the chat is in sight beside something large and has room
     /// beside a thread, and no picture alone once there is none, so the next one opens
-    /// with everything around it.
+    /// with everything around it. While it isn't known who shares, the picture may be back
+    /// in a moment, alone again.
     pub(crate) fn settle_watching(&mut self, window: &Window) {
         self.room_for_both = self.thread_beside_the_chat(window).is_some();
-        self.only_picture = self.picture_alone();
+        self.only_picture &= self.watching_large() || !self.client.voice_complete();
         self.chat_beside = match self.chat_while_watching(window) {
             Some(Chat::Beside(_)) => self.thread.is_none(),
             Some(Chat::LastMessage | Chat::Away) | None => false,
@@ -193,7 +194,7 @@ impl Shell {
         let voice_room =
             (self.current_channel()).is_some_and(|ch| ch.medium == ChannelMedium::Voice);
         let people = self.client.voice_in(channel);
-        let faces = self.render_stage_strip(&people, cx);
+        let faces = self.render_stage_strip(channel, &people, cx);
         // Folding the call away means nothing here, as in an empty room.
         let buttons =
             self.render_call_controls(StageMode::Live, BarPlace::Beside, voice_room, true, cx);

@@ -269,6 +269,11 @@ pub enum ClientEvent {
         by: UserId,
         channel_id: ChannelId,
     },
+    /// The server restarted, and your call in `channel_id` didn't get through it: you're
+    /// out. Joining again is yours to do.
+    CallLostToRestart {
+        channel_id: ChannelId,
+    },
     /// Who else is typing in a channel changed (see [`ClientHandle::typing_in`]).
     TypingChanged {
         channel_id: ChannelId,

@@ -1713,6 +1713,20 @@ pub struct JoinVoiceRequest {
     pub self_deaf: bool,
 }
 
+/// `PUT /v1/channels/{id}/voice/reclaim`: take back the seat this device held when the
+/// server restarted ([`crate::version::VOICE_RECLAIM`]), as muted and deafened as it is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct ReclaimVoiceRequest {
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub self_mute: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub self_deaf: bool,
+    /// The share that went on meanwhile, with the time it started as the server said it
+    /// before: those watching it know it by that. A share begun since is told as any other.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sharing: Option<crate::share::ShareDto>,
+}
+
 /// Everyone in the voice channel just joined, you included.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct JoinVoiceResponse {

@@ -282,6 +282,18 @@ pub const LOOK: &str = "look.v1";
 /// saving the page from it keeps what's written about them.
 pub const WELCOME_TO_DO: &str = "welcome.v2";
 
+/// Keeping a call through a restart of the server (ADR-0013), which forgets who sits
+/// where while the media server lets the call go on. `run` in `ready` names the server's
+/// run, so an app back online sees that it restarted, and with its call still up asks for
+/// its seat again: `PUT /v1/channels/{id}/voice/reclaim` ([`crate::http::ReclaimVoiceRequest`],
+/// answered as a join, without a pass). It gives the seat back only within a moment after
+/// the server's start, to someone the media server has in that room, who may be there.
+/// Not in that room yet is `503`: the app asks again while its call goes on. Anything else
+/// is not found, for good. It never starts a call or rings anyone. A server without
+/// it sends no `run`, and takes everyone out when it starts; an app without it is
+/// answered as on an unknown route, and is out when it hears it has no seat.
+pub const VOICE_RECLAIM: &str = "voice.reclaim.v1";
+
 /// Optional capabilities this build supports. The effective set is the intersection.
 pub const FEATURES: &[&str] = &[
     "resume.v1",
@@ -334,6 +346,7 @@ pub const FEATURES: &[&str] = &[
     LOOK,
     WELCOME_TO_DO,
     SOUNDBOARD,
+    VOICE_RECLAIM,
 ];
 
 /// Features of [`FEATURES`] that only the server has so far: the app can't do its part

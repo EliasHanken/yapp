@@ -486,6 +486,10 @@ unit applies database changes on start. Desktop apps reconnect by themselves. Yo
 file keeps working as it is: YAPP's own bots need [a second one](#yapps-own-bots-optional),
 and without it the server runs without them.
 
+Calls go on through the restart if the server may finish what it's doing, which takes up to
+15 s. systemd waits long enough. If you run it in Docker, give it more than Docker's 10 s:
+`docker run --stop-timeout 30`, or `stop_grace_period: 30s` in a compose file.
+
 Going back to an older binary after a migration means restoring the backup you made
 first: an older binary refuses the newer schema. That matters for one release in
 particular. From the release with migration 0061 (Connect, the Developer page), the
