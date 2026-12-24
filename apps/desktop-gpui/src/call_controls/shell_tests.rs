@@ -12,7 +12,6 @@ use yapp_protocol::voice_host::HeldBackBy;
 use super::{Gaps, gaps};
 use crate::a11y_tree::{A11yTree, tree};
 use crate::call_bar::Room;
-#[cfg(unix)]
 use crate::call_menu::shell_tests::with_devices;
 use crate::camera::CameraAction;
 use crate::camera_view::shell_tests::OneCamera;
