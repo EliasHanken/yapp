@@ -25,6 +25,8 @@ struct Fake {
     translocated: bool,
     signature: Option<String>,
     unpack_fails: bool,
+    /// The zip has a `yapp-term.exe`, as it does since 0.0.5.
+    brings_helper: bool,
     /// Renames that fail: (from, to).
     failing_renames: Vec<(PathBuf, PathBuf)>,
     /// Paths that can't be removed (say, a file another program holds open).
@@ -128,6 +130,14 @@ impl System for Fake {
         ));
         if self.unpack_fails {
             return Err("not a disk image".into());
+        }
+        self.files.borrow_mut().insert(into.to_owned(), "new");
+        Ok(())
+    }
+
+    fn unpack_helper(&self, _download: &Path, into: &Path) -> Result<(), String> {
+        if !self.brings_helper {
+            return Err("not found in the archive".into());
         }
         self.files.borrow_mut().insert(into.to_owned(), "new");
         Ok(())
@@ -340,6 +350,56 @@ fn on_windows_the_running_exe_is_renamed_aside_then_replaced() {
     assert!(swap(&f, &windows(), Path::new(ZIP)).is_err());
     assert_eq!(f.paths(), [EXE]);
     assert_eq!(f.at(EXE), Some("old"));
+}
+
+const HELPER: &str = "C:/YAPP/yapp-term.exe";
+const HELPER_ASIDE: &str = "C:/YAPP/.yapp-term.exe.old";
+
+#[test]
+fn on_windows_yapp_term_comes_along() {
+    // The version before had none, or it has the older one, which may be running.
+    for before in [None, Some((HELPER, "old"))] {
+        let files = [Some((EXE, "old")), Some((ZIP, "zip")), before];
+        let files: Vec<_> = files.into_iter().flatten().collect();
+        let f = Fake {
+            brings_helper: true,
+            ..Fake::with(&files)
+        };
+        swap(&f, &windows(), Path::new(ZIP)).unwrap();
+        assert_eq!([f.at(EXE), f.at(HELPER)], [Some("new"); 2]);
+        assert_eq!(f.at(HELPER_ASIDE), before.map(|(_, label)| label));
+        assert_eq!(f.at(ZIP), None);
+        finish_previous(&f, &windows());
+        assert_eq!(f.paths(), [EXE, HELPER]);
+    }
+}
+
+#[test]
+fn an_update_without_yapp_term_is_in_all_the_same_and_leaves_the_old_one() {
+    let files = [(EXE, "old"), (HELPER, "old"), (ZIP, "zip")];
+    let staged = "C:/YAPP/.yapp-term.exe.new";
+    let without = Fake::with(&files);
+    let stays_out = Fake {
+        brings_helper: true,
+        ..Fake::with(&files).fail_rename(staged, HELPER)
+    };
+    let in_the_way = Fake {
+        brings_helper: true,
+        ..Fake::with(&files).fail_rename(HELPER, HELPER_ASIDE)
+    };
+    for f in [without, stays_out, in_the_way] {
+        swap(&f, &windows(), Path::new(ZIP)).unwrap();
+        assert_eq!([f.at(EXE), f.at(HELPER)], [Some("new"), Some("old")]);
+        finish_previous(&f, &windows());
+        assert_eq!(f.paths(), [EXE, HELPER]);
+    }
+    // An app that didn't get in brings nothing else either.
+    let f = Fake {
+        brings_helper: true,
+        ..Fake::with(&files).fail_rename("C:/YAPP/.YAPP.exe.new", EXE)
+    };
+    assert!(swap(&f, &windows(), Path::new(ZIP)).is_err());
+    assert_eq!([f.at(EXE), f.at(HELPER)], [Some("old"); 2]);
 }
 
 const APPIMAGE: &str = "/home/ada/Apps/YAPP.AppImage";

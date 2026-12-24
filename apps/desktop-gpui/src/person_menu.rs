@@ -8,25 +8,30 @@
 //!
 //! Elsewhere (a message's author, a conversation in the sidebar, a tile in a call) the
 //! same menu offers the everyday actions, [`everyday_actions`], plus View profile and
-//! Mention; `opening` is the shell's side of it. For someone in a workspace's voice room
-//! it also has what you may do with them there (`crate::voice_host`), and in any call how
-//! loud they are for you (`crate::person_volume`).
+//! Mention; `opening` is the shell's side of it, `by_keyboard` how the keys open it. From
+//! a message's author it has the moderation ones too (`moderating`). For someone in a
+//! workspace's voice room it also has what you may do with them there
+//! (`crate::voice_host`), and in any call how loud they are for you
+//! (`crate::person_volume`).
 
+mod by_keyboard;
+mod moderating;
 mod opening;
 
 pub(crate) use opening::{MenuPlace, PersonMenuTarget};
 
+use gpui::SharedString;
 use yapp_client_core::call::PersonVolume;
 use yapp_client_core::friends::FriendState;
-use yapp_domain::{Role, Standing, UserId};
+use yapp_domain::{ChannelId, Role, Standing, UserId};
 use yapp_protocol::http::{MemberDto, UserDto};
 
 use crate::friends::FriendAction;
 use crate::icons::Icon;
-use crate::members::actions_for;
 use crate::person_volume;
+use crate::running::actions_for;
 use crate::ui::menu::{Menu, MenuItem};
-use crate::voice_host::{self, VoiceAction};
+use crate::voice_host::{self, RoomFor, VoiceAction};
 
 /// Something to do with a person, chosen from their menu.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -35,8 +40,11 @@ pub enum PersonAction {
     ViewProfile,
     /// Open (or start) a one-to-one conversation with them.
     Message,
-    /// Ring them, for when it matters: offered for friends.
+    /// Ring them, for when it matters: offered wherever you could from your messages with
+    /// them ([`crate::calls::offers_call`]).
     Call,
+    /// Join them in the voice room they're in.
+    Join(ChannelId),
     /// Put `@username` in the composer you're writing in.
     Mention,
     /// Put their username on the clipboard.
@@ -55,6 +63,10 @@ pub enum PersonAction {
     TimeOut,
     /// Keep them out of the channel their menu was opened in; asks how long first.
     KeepOut,
+    /// End what keeps them out of that channel.
+    LetBackIn,
+    /// Change how long, and why, they're kept out of it.
+    KeepOutFor,
     /// Remove them from the workspace.
     Remove,
     /// Remove them and keep them out.
@@ -65,6 +77,25 @@ pub enum PersonAction {
     MuteForMe(bool),
     /// Move, disconnect or mute them in the voice room they're in.
     Voice(VoiceAction),
+}
+
+/// How else than by writing you can talk to someone now.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Talk {
+    pub call: bool,
+    /// The voice room they're in, if you may join them there.
+    pub join: Option<ChannelId>,
+}
+
+impl Talk {
+    /// Message, and what else there is.
+    fn actions(self) -> impl Iterator<Item = PersonAction> {
+        let call = self.call.then_some(PersonAction::Call);
+        let join = self.join.map(PersonAction::Join);
+        [Some(PersonAction::Message), call, join]
+            .into_iter()
+            .flatten()
+    }
 }
 
 /// The friend actions for someone you stand with as `friend` (`None` where friends
@@ -80,7 +111,8 @@ fn friend_actions(friend: Option<FriendState>) -> impl Iterator<Item = PersonAct
 /// What `viewer` (who has `standing` in the workspace) may do with `member`, in menu
 /// order; `blocked` says whether the viewer has them blocked now, `moderation` whether
 /// the server has moderators and reports, `friend` where you stand with them (`None`
-/// where friends aren't offered). Your own row offers only Copy username.
+/// where friends aren't offered), `talk` how you can talk to them. Your own row offers only
+/// Copy username.
 pub fn person_actions(
     viewer: UserId,
     standing: Standing,
@@ -88,11 +120,13 @@ pub fn person_actions(
     blocked: bool,
     moderation: bool,
     friend: Option<FriendState>,
+    talk: Talk,
 ) -> Vec<PersonAction> {
     if member.user.id == viewer {
         return vec![PersonAction::CopyUsername];
     }
-    let mut actions = vec![PersonAction::Message, PersonAction::CopyUsername];
+    let mut actions: Vec<_> = talk.actions().collect();
+    actions.push(PersonAction::CopyUsername);
     actions.extend(friend_actions(friend));
     actions.push(if blocked {
         PersonAction::Unblock
@@ -102,6 +136,19 @@ pub fn person_actions(
     if moderation && !member.user.bot {
         actions.push(PersonAction::Report);
     }
+    actions.extend(moderation_actions(viewer, standing, member, moderation));
+    actions
+}
+
+/// The role, time-out, remove and ban actions `viewer` (who has `standing` there) may use
+/// on `member`, in menu order; none on yourself or a bot.
+pub fn moderation_actions(
+    viewer: UserId,
+    standing: Standing,
+    member: &MemberDto,
+    moderation: bool,
+) -> Vec<PersonAction> {
+    let mut actions = Vec::new();
     let may = actions_for(viewer, standing, member, moderation);
     actions.extend(may.roles.into_iter().map(PersonAction::SetRole));
     let times_out = moderation
@@ -113,24 +160,24 @@ pub fn person_actions(
     actions
 }
 
-/// What `viewer` may do with `user` from their name or picture outside the members
-/// panel, in menu order: View profile, Message, Mention (where there's a composer to
-/// put it in, `can_mention`), Copy username, the friend actions for where you stand
+/// What `viewer` may do with `user` from their name or picture outside the People
+/// page, in menu order: how you can talk to them (Message, and what `talk` adds), View profile,
+/// Mention (where there's a composer to put it in, `can_mention`), Copy username, the friend actions for where you stand
 /// (`friend`, `None` where friends aren't offered), then Block or Unblock (`blocked`
-/// says which). Your own name offers View profile and Copy username. The moderation
-/// actions stay in the members panel, all but Keep out of the channel
-/// (`crate::keeping_out`), which is about where you are.
+/// says which). Your own name offers View profile and Copy username.
 pub fn everyday_actions(
     viewer: UserId,
     user: &UserDto,
     blocked: bool,
     can_mention: bool,
     friend: Option<FriendState>,
+    talk: Talk,
 ) -> Vec<PersonAction> {
     if user.id == viewer {
         return vec![PersonAction::ViewProfile, PersonAction::CopyUsername];
     }
-    let mut actions = vec![PersonAction::ViewProfile, PersonAction::Message];
+    let mut actions: Vec<_> = talk.actions().collect();
+    actions.push(PersonAction::ViewProfile);
     if can_mention {
         actions.push(PersonAction::Mention);
     }
@@ -143,16 +190,9 @@ pub fn everyday_actions(
     actions
 }
 
-/// `actions` with Call after Message, for a friend you can call now.
-pub fn with_call(mut actions: Vec<PersonAction>) -> Vec<PersonAction> {
-    let message = actions.iter().position(|a| *a == PersonAction::Message);
-    actions.insert(message.map_or(0, |at| at + 1), PersonAction::Call);
-    actions
-}
-
 /// What a profile card's More button offers for `user`: the everyday actions the card has
-/// no button of its own for (it already shows their profile, Message and the one friend
-/// action it shows for where you stand, [`FriendAction::on_card`]).
+/// no button of its own for (it already shows their profile, Message, Call, Join and the one
+/// friend action it shows for where you stand, [`FriendAction::on_card`]).
 pub fn card_more_actions(
     viewer: UserId,
     user: &UserDto,
@@ -163,7 +203,7 @@ pub fn card_more_actions(
     let on_card = friend
         .and_then(FriendAction::on_card)
         .map(PersonAction::Friend);
-    everyday_actions(viewer, user, blocked, can_mention, friend)
+    everyday_actions(viewer, user, blocked, can_mention, friend, Talk::default())
         .into_iter()
         .filter(|a| !matches!(a, PersonAction::ViewProfile | PersonAction::Message))
         .filter(|a| Some(*a) != on_card)
@@ -178,6 +218,19 @@ pub fn with_roles(mut actions: Vec<PersonAction>) -> Vec<PersonAction> {
     actions
 }
 
+/// `actions` with those about the open channel, before Remove and Ban: keeping them out of
+/// it, or letting them back in if they're `kept_out` now.
+pub fn with_channel(mut actions: Vec<PersonAction>, kept_out: bool) -> Vec<PersonAction> {
+    let these: &[PersonAction] = match kept_out {
+        true => &[PersonAction::LetBackIn, PersonAction::KeepOutFor],
+        false => &[PersonAction::KeepOut],
+    };
+    let graver = |a: &PersonAction| matches!(a, PersonAction::Remove | PersonAction::Ban);
+    let at = actions.iter().position(graver).unwrap_or(actions.len());
+    actions.splice(at..at, these.iter().copied());
+    actions
+}
+
 /// What to type into a composer to mention `username` with the caret after `before`:
 /// `@username` and a space, with a space in front unless the caret is at the start or
 /// after a space already.
@@ -188,14 +241,25 @@ pub fn mention_text(before: &str, username: &str) -> String {
     }
 }
 
-/// The menu for `user` with `actions`: everyday actions first, then how you hear them,
+/// The places a person's menu names.
+#[derive(Default)]
+pub struct Places<'a> {
+    /// The channel Keep out and Let back are about.
+    pub here: Option<&'a str>,
+    /// What Join says: "Join Lounge".
+    pub join: SharedString,
+    /// Where Move to can take them.
+    pub rooms: Vec<RoomFor>,
+}
+
+/// The menu for `user` with `actions`: talking to them first, then the everyday ones, how you hear them,
 /// what you may do with them in voice and the moderation ones, with a line between.
 /// Blocking, removing and banning are in the danger colour, and each asks first when
-/// chosen. `here` is the channel Keep out is about, if it's among them.
+/// chosen. The `places` some of them are about are named in their words.
 pub fn person_menu(
     user: &UserDto,
     actions: &[PersonAction],
-    here: Option<&str>,
+    places: &Places<'_>,
 ) -> Menu<PersonAction> {
     let name = crate::blocking::shown_name(user).to_owned();
     let mut menu = Menu::new("person-menu", name);
@@ -208,7 +272,7 @@ pub fn person_menu(
         last = Some(group);
         menu = match action {
             PersonAction::Volume(volume) => menu.slider(person_volume::slider(volume)),
-            _ => menu.item(item(action, user, here)),
+            _ => menu.item(item(action, user, places)),
         };
     }
     menu
@@ -217,6 +281,7 @@ pub fn person_menu(
 /// The menu's groups; a line goes between two.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Group {
+    Talking,
     Everyday,
     /// Only for you: how you hear them.
     Hearing,
@@ -228,22 +293,28 @@ enum Group {
 fn group(action: PersonAction) -> Group {
     match action {
         PersonAction::Volume(_) | PersonAction::MuteForMe(_) => Group::Hearing,
+        PersonAction::Message | PersonAction::Call | PersonAction::Join(_) => Group::Talking,
         PersonAction::Voice(_) => Group::Voice,
         PersonAction::SetRole(_)
         | PersonAction::Roles
         | PersonAction::TimeOut
         | PersonAction::KeepOut
+        | PersonAction::LetBackIn
+        | PersonAction::KeepOutFor
         | PersonAction::Remove
         | PersonAction::Ban => Group::Moderation,
         _ => Group::Everyday,
     }
 }
 
-fn item(action: PersonAction, user: &UserDto, here: Option<&str>) -> MenuItem<PersonAction> {
+fn item(action: PersonAction, user: &UserDto, places: &Places<'_>) -> MenuItem<PersonAction> {
     let (glyph, label) = match action {
         PersonAction::ViewProfile => (Icon::Profile, "View profile"),
         PersonAction::Message => (Icon::Message, "Message"),
         PersonAction::Call => (Icon::Call, "Call"),
+        PersonAction::Join(_) => {
+            return MenuItem::new(action, places.join.clone()).icon(Icon::Voice);
+        }
         PersonAction::Mention => (Icon::AtSign, "Mention"),
         PersonAction::CopyUsername => (Icon::Copy, "Copy username"),
         PersonAction::Friend(friend) => (friend.icon(), friend.label()),
@@ -256,15 +327,22 @@ fn item(action: PersonAction, user: &UserDto, here: Option<&str>) -> MenuItem<Pe
         PersonAction::Roles => (Icon::Account, "Roles…"),
         PersonAction::TimeOut => (Icon::Limited, "Time out…"),
         PersonAction::KeepOut => {
-            let label = format!("Keep out of {}…", here.unwrap_or("this channel"));
+            let label = format!("Keep out of {}…", places.here.unwrap_or("this channel"));
             return MenuItem::new(action, label).icon(Icon::Ban);
         }
+        PersonAction::LetBackIn => {
+            let label = format!("Let back into {}", places.here.unwrap_or("this channel"));
+            return MenuItem::new(action, label).icon(Icon::Unblock);
+        }
+        PersonAction::KeepOutFor => (Icon::Limited, "Change how long…"),
         PersonAction::Remove => (Icon::RemovePerson, "Remove from the workspace"),
         PersonAction::Ban => (Icon::Ban, "Ban"),
         // Volume is a slider, not an item ([`person_menu`]): its row's words, if ever.
         PersonAction::Volume(_) => (Icon::Voice, "Volume"),
         PersonAction::MuteForMe(mute) => return person_volume::mute_item(mute),
-        PersonAction::Voice(action) => return voice_host::item(action),
+        PersonAction::Voice(action) => {
+            return voice_host::item(action, crate::blocking::shown_name(user), &places.rooms);
+        }
     };
     let item = MenuItem::new(action, label).icon(glyph);
     match action {
@@ -276,6 +354,11 @@ fn item(action: PersonAction, user: &UserDto, here: Option<&str>) -> MenuItem<Pe
 }
 
 #[cfg(test)]
+mod shell_tests;
+#[cfg(test)]
+mod talking_tests;
+
+#[cfg(test)]
 mod tests {
     use std::cell::RefCell;
     use std::rc::Rc;
@@ -285,7 +368,7 @@ mod tests {
     use super::*;
     use crate::a11y_tree;
     use crate::theme::Theme;
-    use crate::ui::menu::{self, MenuEvent, MenuState};
+    use crate::ui::menu::{MenuEvent, MenuState};
 
     fn member(role: Role) -> MemberDto {
         MemberDto {
@@ -312,6 +395,7 @@ mod tests {
             false,
             true,
             None,
+            Talk::default(),
         );
         assert_eq!(
             actions,
@@ -329,6 +413,7 @@ mod tests {
             false,
             false,
             None,
+            Talk::default(),
         );
         assert!(
             !older.contains(&PersonAction::Report),
@@ -347,6 +432,7 @@ mod tests {
                 false,
                 true,
                 None,
+                Talk::default(),
             ))
         };
         let admins = of(Role::Admin);
@@ -354,6 +440,15 @@ mod tests {
         assert!(at(PersonAction::Report) < at(PersonAction::Roles));
         assert!(at(PersonAction::Roles) < at(PersonAction::TimeOut));
         assert_eq!(of(Role::Member).last(), Some(&PersonAction::Roles));
+    }
+
+    #[test]
+    fn someone_kept_out_is_let_back_in_instead() {
+        use PersonAction::*;
+        let menu = |kept_out| with_channel(vec![TimeOut, Remove, Ban], kept_out);
+        assert_eq!(menu(false), [TimeOut, KeepOut, Remove, Ban]);
+        assert_eq!(menu(true), [TimeOut, LetBackIn, KeepOutFor, Remove, Ban]);
+        assert_eq!(with_channel(vec![Message], false), [Message, KeepOut]);
     }
 
     #[test]
@@ -365,6 +460,7 @@ mod tests {
             true,
             true,
             None,
+            Talk::default(),
         );
         assert!(actions.contains(&PersonAction::Unblock));
         assert!(!actions.contains(&PersonAction::Block));
@@ -379,6 +475,7 @@ mod tests {
             false,
             true,
             None,
+            Talk::default(),
         );
         assert_eq!(
             &actions[4..],
@@ -397,6 +494,7 @@ mod tests {
             false,
             true,
             None,
+            Talk::default(),
         );
         assert!(admin.contains(&PersonAction::SetRole(Role::Member)));
     }
@@ -412,6 +510,7 @@ mod tests {
                 false,
                 moderation,
                 None,
+                Talk::default(),
             )
             .contains(&PersonAction::TimeOut)
         };
@@ -432,6 +531,7 @@ mod tests {
             false,
             true,
             None,
+            Talk::default(),
         );
         assert_eq!(
             &on_member[4..],
@@ -449,7 +549,8 @@ mod tests {
                     &member(role),
                     false,
                     true,
-                    None
+                    None,
+                    Talk::default()
                 )
                 .len(),
                 4
@@ -461,10 +562,10 @@ mod tests {
     fn a_name_in_a_message_offers_the_everyday_actions_and_no_moderation() {
         let markus = member(Role::Member).user;
         assert_eq!(
-            everyday_actions(UserId::new(), &markus, false, true, None),
+            everyday_actions(UserId::new(), &markus, false, true, None, Talk::default()),
             [
-                PersonAction::ViewProfile,
                 PersonAction::Message,
+                PersonAction::ViewProfile,
                 PersonAction::Mention,
                 PersonAction::CopyUsername,
                 PersonAction::Block,
@@ -473,24 +574,49 @@ mod tests {
     }
 
     #[test]
-    fn a_friend_can_be_called_right_after_message() {
-        let markus = member(Role::Member).user;
-        let actions = everyday_actions(UserId::new(), &markus, false, true, None);
-        assert!(!actions.contains(&PersonAction::Call), "not for everyone");
-        assert_eq!(
-            with_call(actions)[..3],
-            [
-                PersonAction::ViewProfile,
-                PersonAction::Message,
-                PersonAction::Call
-            ]
+    fn talking_to_them_comes_first_with_what_works_now() {
+        use PersonAction::{Block, Call, CopyUsername, Join, Mention, Message, ViewProfile};
+        let markus = member(Role::Member);
+        let (me, room) = (UserId::new(), ChannelId::new());
+        let everyday = |talk| everyday_actions(me, &markus.user, false, true, None, talk);
+        let person = [ViewProfile, Mention, CopyUsername, Block];
+        for (call, join, first) in [
+            (false, None, vec![Message]),
+            (true, None, vec![Message, Call]),
+            (true, Some(room), vec![Message, Call, Join(room)]),
+            (false, Some(room), vec![Message, Join(room)]),
+        ] {
+            let all = everyday(Talk { call, join });
+            assert_eq!(all, [&first[..], &person[..]].concat());
+            // The card has all of those itself.
+            let more = card_more_actions(me, &markus.user, false, true, None);
+            assert_eq!(more, person[1..]);
+        }
+        let own = everyday_actions(
+            markus.user.id,
+            &markus.user,
+            false,
+            true,
+            None,
+            Talk {
+                call: true,
+                join: Some(room),
+            },
         );
+        assert_eq!(own, [ViewProfile, CopyUsername]);
+        let standing = Standing::before_roles(Role::Member);
+        let call = Talk {
+            call: true,
+            join: None,
+        };
+        let people = person_actions(me, standing, &markus, false, false, None, call);
+        assert_eq!(people, [Message, Call, CopyUsername, Block]);
     }
 
     #[test]
     fn mention_is_left_out_where_there_is_no_composer_and_unblock_replaces_block() {
         let markus = member(Role::Member).user;
-        let actions = everyday_actions(UserId::new(), &markus, true, false, None);
+        let actions = everyday_actions(UserId::new(), &markus, true, false, None, Talk::default());
         assert!(!actions.contains(&PersonAction::Mention));
         assert!(actions.contains(&PersonAction::Unblock));
         assert!(!actions.contains(&PersonAction::Block));
@@ -513,7 +639,7 @@ mod tests {
     fn your_own_name_offers_your_profile_and_copy_username() {
         let me = member(Role::Member).user;
         assert_eq!(
-            everyday_actions(me.id, &me, false, true, None),
+            everyday_actions(me.id, &me, false, true, None, Talk::default()),
             [PersonAction::ViewProfile, PersonAction::CopyUsername]
         );
     }
@@ -538,7 +664,8 @@ mod tests {
                 &myself,
                 false,
                 true,
-                None
+                None,
+                Talk::default()
             ),
             [PersonAction::CopyUsername]
         );
@@ -569,7 +696,7 @@ mod tests {
             ),
             (FriendState::Friends, vec!["Remove friend"]),
         ] {
-            let everyday = everyday_actions(me, &markus, false, true, Some(state));
+            let everyday = everyday_actions(me, &markus, false, true, Some(state), Talk::default());
             assert_eq!(friend_labels(&everyday), want, "{state:?}");
             let panel = person_actions(
                 me,
@@ -578,19 +705,23 @@ mod tests {
                 false,
                 true,
                 Some(state),
+                Talk::default(),
             );
-            assert_eq!(
-                friend_labels(&panel),
-                want,
-                "{state:?} in the members panel"
-            );
+            assert_eq!(friend_labels(&panel), want, "{state:?} on the People page");
         }
         // Before Block, after Copy username.
         assert_eq!(
-            everyday_actions(me, &markus, false, false, Some(FriendState::None)),
+            everyday_actions(
+                me,
+                &markus,
+                false,
+                false,
+                Some(FriendState::None),
+                Talk::default()
+            ),
             [
-                PersonAction::ViewProfile,
                 PersonAction::Message,
+                PersonAction::ViewProfile,
                 PersonAction::CopyUsername,
                 PersonAction::Friend(FriendAction::Add),
                 PersonAction::Block,
@@ -602,7 +733,17 @@ mod tests {
     fn without_friends_offered_the_menu_has_none_of_them() {
         let markus = member(Role::Member).user;
         let me = UserId::new();
-        assert!(friend_labels(&everyday_actions(me, &markus, false, true, None)).is_empty());
+        assert!(
+            friend_labels(&everyday_actions(
+                me,
+                &markus,
+                false,
+                true,
+                None,
+                Talk::default()
+            ))
+            .is_empty()
+        );
         let panel = person_actions(
             me,
             Standing::before_roles(Role::Member),
@@ -610,6 +751,7 @@ mod tests {
             false,
             true,
             None,
+            Talk::default(),
         );
         assert!(friend_labels(&panel).is_empty());
         // Your own name never offers them.
@@ -619,7 +761,8 @@ mod tests {
                 &markus,
                 false,
                 true,
-                Some(FriendState::None)
+                Some(FriendState::None),
+                Talk::default()
             ))
             .is_empty()
         );
@@ -664,9 +807,10 @@ mod tests {
                 false,
                 true,
                 self.friend,
+                Talk::default(),
             );
             let heard = self.heard.clone();
-            person_menu(&markus.user, &actions, None).build(
+            person_menu(&markus.user, &actions, &Places::default()).build(
                 &self.keys,
                 |this: &mut Self| &mut this.keys,
                 move |_, event, _, _| heard.borrow_mut().push(event),
@@ -680,7 +824,7 @@ mod tests {
         cx: &mut TestAppContext,
         friend: Option<FriendState>,
     ) -> (&mut VisualTestContext, Heard) {
-        cx.update(menu::bind_keys);
+        cx.update(crate::keys::bind_keys);
         let heard = Heard::default();
         let log = heard.clone();
         let (view, cx) = cx.add_window_view(move |_, cx| Person {

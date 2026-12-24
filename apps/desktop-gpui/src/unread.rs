@@ -128,9 +128,9 @@ impl MarkedUnread {
 }
 
 impl Shell {
-    /// Mark every channel of the open workspace read (here and on your other devices).
-    pub(crate) fn mark_workspace_read(&mut self, cx: &mut Context<Self>) {
-        let Some(ws) = self.workspaces.get(self.ws_ix) else {
+    /// Mark every channel of the workspace at `ix` read (here and on your other devices).
+    pub(crate) fn mark_workspace_read(&mut self, ix: usize, cx: &mut Context<Self>) {
+        let Some(ws) = self.workspaces.get(ix) else {
             return;
         };
         let unread: Vec<ChannelId> = ws
@@ -365,6 +365,7 @@ mod tests {
             thread_seq: None,
             thread: None,
             poll: None,
+            event: None,
             silent: false,
             deleted: false,
             forwarded: None,

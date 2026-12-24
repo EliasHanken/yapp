@@ -9,7 +9,7 @@ use gpui::{
     SharedString, StatefulInteractiveElement as _, Styled as _, Window, div, img,
     prelude::FluentBuilder as _, px,
 };
-use yapp_client_core::commands::BUILTIN_COMMANDS;
+use yapp_client_core::commands::builtin_commands;
 use yapp_client_core::composer::sources::{AppCommands, BuiltinCommands, Emoji, People};
 use yapp_client_core::composer::{
     Action, ActionContext, Effect, Empty, ListKey, ListOutcome, Registry, SeenPresence, Trigger,
@@ -19,6 +19,7 @@ use yapp_client_core::composer::{
 use crate::app_commands::Chosen;
 use crate::command_chip::looking_for;
 use crate::composer::{ComposeTarget, ComposerState};
+use crate::keys;
 use crate::shell::Shell;
 use crate::theme::Theme;
 use crate::ui::focus::reachable;
@@ -45,7 +46,7 @@ impl Shell {
             tone: self.client.skin_tone(),
         });
         registry = registry.with(BuiltinCommands {
-            commands: BUILTIN_COMMANDS,
+            commands: builtin_commands(false, self.may_make_event_in(ComposeTarget::Channel)),
         });
         if let Some(commands) = self.commands_here() {
             registry = registry.with(AppCommands::new(commands));
@@ -365,7 +366,7 @@ impl Shell {
             Empty::NoCommands => {
                 format!(
                     "No commands here yet · {} for actions",
-                    shortcut::label("mod-j")
+                    shortcut::label(keys::ACTIONS.shown())
                 )
             }
             Empty::NoSuchCommand(name) => format!("No command /{name} · // sends a slash"),
@@ -471,12 +472,12 @@ fn command_list_footer(t: &Theme) -> AnyElement {
         .border_t_1()
         .border_color(t.colors.line)
         .child(
-            key_hint("up", "", t)
-                .child(keycap("down", t))
+            key_hint(keys::PALETTE_UP.shown(), "", t)
+                .child(keycap(keys::PALETTE_DOWN.shown(), t))
                 .child("choose"),
         )
-        .child(key_hint("tab", "fill in", t))
-        .child(key_hint("enter", "run", t))
-        .child(key_hint("escape", "close", t))
+        .child(key_hint(keys::FILL_IN.shown(), "fill in", t))
+        .child(key_hint(keys::SEND.shown(), "run", t))
+        .child(key_hint(keys::LEAVE_TEXT.shown(), "close", t))
         .into_any_element()
 }

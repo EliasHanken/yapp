@@ -1,5 +1,5 @@
 //! Screen sharing on this device (M2b slice 3): what it can share, how you choose, and
-//! what doesn't go out yet (the sound of what you share, M2b decision 4). Nothing to
+//! whether its sound can go along (not in a release yet, M2b decision 4). Nothing to
 //! set: it reports the platform's abilities as the call engine gives them.
 
 use gpui::{
@@ -29,7 +29,10 @@ pub(super) fn support_lines(support: &ShareSupport, os: &str) -> Vec<(&'static s
         (SharePicking::List, _) => "From YAPP's list of your screens and windows.".to_owned(),
     };
     let sound = match support.system_audio {
-        true => "Sent with what you share.".to_owned(),
+        true => "Off with every share, until you turn it on in the bar at the top while you \
+            share. A window's is all its app plays; a whole screen's is all this computer plays, \
+            except YAPP."
+            .to_owned(),
         false => "Not yet. The sound of what you share isn't sent; others hear your \
             microphone as usual."
             .to_owned(),
@@ -50,7 +53,10 @@ pub(super) fn support_lines(support: &ShareSupport, os: &str) -> Vec<(&'static s
         ("Sound", sound),
         (
             "A whole screen",
-            "Everything on it is shared, YAPP's own windows too.".to_owned(),
+            match support.leaves_app_out {
+                true => "Everything on it is shared, except YAPP's own windows.".to_owned(),
+                false => "Everything on it is shared, YAPP's own windows too.".to_owned(),
+            },
         ),
     ]
 }
@@ -93,6 +99,7 @@ mod tests {
             picking,
             system_audio: false,
             picker_closes: true,
+            leaves_app_out: false,
         }
     }
 
@@ -127,16 +134,33 @@ mod tests {
     }
 
     #[test]
-    fn the_sound_of_a_share_is_reported_as_not_there_yet() {
+    fn the_sound_of_a_share_is_reported_as_not_there_yet_or_off_until_you_turn_it_on() {
         let lines = support_lines(&support(SharePicking::List), "windows");
         assert!(said(&lines, "Sound").starts_with("Not yet."), "{lines:?}");
         let later = ShareSupport {
             system_audio: true,
             ..support(SharePicking::List)
         };
+        let later = support_lines(&later, "macos");
+        let sound = said(&later, "Sound");
+        assert!(sound.starts_with("Off with every share"), "{sound}");
+        assert!(sound.ends_with("except YAPP."), "{sound}");
+    }
+
+    #[test]
+    fn a_whole_screen_says_whether_yapps_own_windows_go_out_with_it() {
+        let shown = support(SharePicking::List);
+        let left_out = ShareSupport {
+            leaves_app_out: true,
+            ..shown.clone()
+        };
         assert_eq!(
-            said(&support_lines(&later, "windows"), "Sound"),
-            "Sent with what you share."
+            said(&support_lines(&shown, "linux"), "A whole screen"),
+            "Everything on it is shared, YAPP's own windows too."
+        );
+        assert_eq!(
+            said(&support_lines(&left_out, "windows"), "A whole screen"),
+            "Everything on it is shared, except YAPP's own windows."
         );
     }
 

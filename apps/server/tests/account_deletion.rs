@@ -106,16 +106,9 @@ fn delete_bob() -> Value {
     json!({"password": PW, "username": "Bob"})
 }
 
-/// Wait up to `secs` for `check` to hold.
-async fn eventually<F: std::future::Future<Output = bool>>(
-    secs: u64,
-    mut check: impl FnMut() -> F,
-) {
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(secs);
-    while !check().await {
-        assert!(tokio::time::Instant::now() < deadline, "not in time");
-        tokio::time::sleep(Duration::from_millis(50)).await;
-    }
+/// Wait for `check` to hold.
+async fn eventually(check: impl AsyncFnMut() -> bool) {
+    assert!(support::comes_true(check).await, "not in time");
 }
 
 #[sqlx::test(migrations = "./migrations")]
@@ -229,7 +222,7 @@ async fn deletion_waits_seven_days_and_sign_in_cancels_it(pool: sqlx::PgPool) {
     tokio::time::sleep(Duration::from_millis(300)).await;
     assert!(!c.deleted(c.s.bob).await, "6 days isn't 7");
     c.asked_days_ago(c.s.bob, 7).await;
-    eventually(3, || c.deleted(c.s.bob)).await;
+    eventually(async || c.deleted(c.s.bob).await).await;
 }
 
 #[sqlx::test(migrations = "./migrations")]
@@ -273,7 +266,7 @@ async fn after_deletion_messages_show_deleted_account(pool: sqlx::PgPool) {
     assert_eq!(r.status(), StatusCode::OK);
     c.delete_account(&bob, delete_bob()).await;
     c.asked_days_ago(c.s.bob, 7).await;
-    eventually(3, || c.deleted(c.s.bob)).await;
+    eventually(async || c.deleted(c.s.bob).await).await;
 
     let kept = c.general(&alice).await;
     let kept = kept.iter().find(|m| m.id == said.id).unwrap();
@@ -337,7 +330,7 @@ async fn deleting_my_messages_removes_them_in_the_background(pool: sqlx::PgPool)
         .await;
     assert_eq!(r.status(), StatusCode::OK);
     c.asked_days_ago(c.s.bob, 7).await;
-    eventually(3, || async {
+    eventually(async || {
         let now = c.general(&alice).await;
         [one.id, two.id].iter().all(|id| {
             now.iter()
@@ -348,7 +341,7 @@ async fn deleting_my_messages_removes_them_in_the_background(pool: sqlx::PgPool)
     let now = c.general(&alice).await;
     let kept = now.iter().find(|m| m.id == hers.id).unwrap();
     assert!(!kept.deleted);
-    eventually(3, || async {
+    eventually(async || {
         c.count(
             "SELECT count(*) FROM account_deletions WHERE user_id = $1",
             c.s.bob,
@@ -408,7 +401,7 @@ async fn a_deleted_username_cannot_be_taken_for_a_while(pool: sqlx::PgPool) {
     let bob = c.login("bob").await;
     c.delete_account(&bob, delete_bob()).await;
     c.asked_days_ago(c.s.bob, 7).await;
-    eventually(3, || c.deleted(c.s.bob)).await;
+    eventually(async || c.deleted(c.s.bob).await).await;
 
     sqlx::query("UPDATE users SET instance_admin = true WHERE id = $1")
         .bind(c.s.alice.as_uuid())
@@ -514,7 +507,7 @@ async fn a_deleted_account_signs_in_nowhere(pool: sqlx::PgPool) {
         .unwrap();
     c.delete_account(&bob, delete_bob()).await;
     c.asked_days_ago(c.s.bob, 7).await;
-    eventually(3, || c.deleted(c.s.bob)).await;
+    eventually(async || c.deleted(c.s.bob).await).await;
 
     let r = c.sign_in("bob", PW).await;
     assert_eq!(r.status(), StatusCode::UNAUTHORIZED);
@@ -557,6 +550,8 @@ const KEPT: &[(&str, &str)] = &[
     ("workspace_bans", "banned_by"),
     ("custom_emoji", "created_by"),
     ("stickers", "created_by"),
+    ("look_pictures", "sent_by"),
+    ("workspace_looks", "changed_by"),
     ("invites", "created_by"),
     ("app_installations", "installed_by"),
     ("app_installations", "token_holder"),
@@ -652,16 +647,7 @@ async fn a_room_ending_meanwhile_doesnt_hold_up_the_deletion(pool: sqlx::PgPool)
         .await
         .unwrap();
     c.asked_days_ago(c.s.bob, 7).await;
-    eventually(3, || async {
-        sqlx::query_scalar(
-            "SELECT EXISTS (SELECT 1 FROM pg_stat_activity \
-             WHERE datname = current_database() AND wait_event_type = 'Lock')",
-        )
-        .fetch_one(&c.pool)
-        .await
-        .unwrap()
-    })
-    .await;
+    c.someone_waits().await;
     sqlx::query("DELETE FROM channels WHERE id = $1")
         .bind(c.s.a_general.as_uuid())
         .execute(&mut *ending)
@@ -669,7 +655,7 @@ async fn a_room_ending_meanwhile_doesnt_hold_up_the_deletion(pool: sqlx::PgPool)
         .expect("ending waits for nobody who waits for it");
     assert!(!c.deleted(c.s.bob).await);
     ending.commit().await.unwrap();
-    eventually(3, || c.deleted(c.s.bob)).await;
+    eventually(async || c.deleted(c.s.bob).await).await;
 }
 
 #[sqlx::test(migrations = "./migrations")]
@@ -768,7 +754,7 @@ async fn an_emptied_account_leaves_nothing_personal_in_any_table(pool: sqlx::PgP
     .unwrap();
     c.delete_account(&bob, delete_bob()).await;
     c.asked_days_ago(c.s.bob, 7).await;
-    eventually(3, || c.deleted(c.s.bob)).await;
+    eventually(async || c.deleted(c.s.bob).await).await;
 
     let room: String = sqlx::query_scalar("SELECT name FROM channels WHERE id = $1")
         .bind(c.s.a_general.as_uuid())

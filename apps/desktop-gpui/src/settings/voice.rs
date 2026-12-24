@@ -20,7 +20,7 @@ use gpui::{
     Styled as _, Subscription, div, prelude::FluentBuilder as _, px,
 };
 use yapp_client_core::VoiceInput;
-use yapp_client_core::call::{AudioDeviceId, DeviceChoice, DeviceKind};
+use yapp_client_core::call::{AudioDeviceId, DeviceChoice, DeviceKind, DulledHeadset};
 
 use super::check::Check;
 use super::{SettingsPanel, SettingsTab};
@@ -109,7 +109,7 @@ const DROPDOWN_SUBS: usize = 2;
 
 /// Why picking a device didn't work: one that went away between listing and the click
 /// is named as a device, not as something you lost access to.
-fn device_error(e: &yapp_client_core::ClientError) -> String {
+pub(crate) fn device_error(e: &yapp_client_core::ClientError) -> String {
     match e {
         yapp_client_core::ClientError::NotFound => {
             "That device isn't connected now. Pick another.".into()
@@ -149,17 +149,6 @@ fn talk_key_row(capturing: bool, key: Option<&str>) -> (String, bool) {
 /// system may show it in use.
 const MIC_IN_USE_NOTE: &str = "The meter listens to your microphone while this page is open, \
      so your system may show it in use.";
-
-/// Under Input, on macOS: why a Bluetooth headset sounds worse while its microphone is
-/// on. macOS switches it to its call mode, mono and lower quality, until the microphone
-/// is let go; nothing YAPP can change.
-pub(super) const BLUETOOTH_NOTE: &str = "Bluetooth headsets switch to call quality (mono) \
-     while their microphone is in use. That's macOS; use another microphone to keep stereo.";
-
-/// The Bluetooth note, on `macos` only.
-pub(super) fn bluetooth_note(macos: bool) -> Option<&'static str> {
-    macos.then_some(BLUETOOTH_NOTE)
-}
 
 /// Under Output: what making everyone equally loud does, and what it leaves alone.
 const EVEN_VOICES: &str = "Turns quiet people up and loud people down, only for you. Shared \
@@ -237,7 +226,7 @@ impl SettingsPanel {
 
     /// Open the meter and check on the devices picked now, unless they're already.
     fn sync_check(&mut self, cx: &mut Context<Self>) {
-        if self.tab != SettingsTab::Voice {
+        if self.frame.tab != SettingsTab::Voice {
             return;
         }
         let Some(sensitivity) = self.voice.sensitivity.clone() else {
@@ -382,7 +371,8 @@ impl SettingsPanel {
         // reads afresh each time; the dropdown redraws only when its options change.
         self.sync_dropdown(dropdown, present, choice, cx);
         let note = devices::note(&device_rows(present, choice));
-        let failed = choice.switch_failed.clone();
+        // A switch that failed, and a restart the engine couldn't do: each has its say.
+        let failed = [choice.switch_failed.clone(), choice.restart_failed.clone()];
         div()
             .findable(label)
             .flex()
@@ -396,7 +386,7 @@ impl SettingsPanel {
                     .text_color(t.colors.warning)
                     .child(n)
             }))
-            .children(failed.map(|why| {
+            .children(failed.into_iter().flatten().map(|why| {
                 problem(why, &t)
                     .pl(LABEL_WIDTH + Theme::space(3))
                     .text_size(px(t.size.caption))
@@ -422,14 +412,42 @@ impl SettingsPanel {
                     .clone()
                     .map(|check| div().pl(LABEL_WIDTH + Theme::space(3)).child(check)),
             )
-            .children(bluetooth_note(cfg!(target_os = "macos")).map(|note| {
-                caption(note, &t)
-                    .id("voice-bluetooth-note")
-                    .role(Role::Label)
-                    .aria_label(note)
-                    .when(listed, |d| d.pl(LABEL_WIDTH + Theme::space(3)))
-            }))
+            .children(
+                (devices.dulled_headset()).map(|dulled| self.render_dulled_headset(dulled, cx)),
+            )
             .into_any_element()
+    }
+
+    /// Why your Bluetooth headset sounds worse than it can, and the way out of it: the
+    /// computer's own microphone, if it has one.
+    fn render_dulled_headset(&self, dulled: DulledHeadset<'_>, cx: &mut Context<Self>) -> Div {
+        let t = self.theme;
+        let note = devices::dulled_note(dulled.headset);
+        div()
+            .pl(LABEL_WIDTH + Theme::space(3))
+            .flex()
+            .flex_col()
+            .items_start()
+            .gap(px(4.0))
+            .child(
+                caption(note.clone(), &t)
+                    .id("voice-dulled-headset")
+                    .role(Role::Label)
+                    .aria_label(note),
+            )
+            .children(dulled.instead.map(|microphone| {
+                let id = microphone.id.clone();
+                form::link(
+                    "voice-computer-microphone",
+                    format!("Use {}", microphone.name),
+                    t.colors.accent_text,
+                    &t,
+                )
+                .debug_selector(|| "voice-computer-microphone".into())
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.choose_device(DeviceKind::Input, Some(id.clone()), cx)
+                }))
+            }))
     }
 
     fn render_output(&self, cx: &mut Context<Self>) -> AnyElement {
@@ -578,12 +596,6 @@ mod tests {
     }
 
     #[test]
-    fn the_bluetooth_note_is_for_macos_only() {
-        assert_eq!(bluetooth_note(true), Some(BLUETOOTH_NOTE));
-        assert_eq!(bluetooth_note(false), None);
-    }
-
-    #[test]
     fn a_device_that_went_away_is_named_as_a_device() {
         assert_eq!(
             device_error(&yapp_client_core::ClientError::NotFound),
@@ -591,7 +603,7 @@ mod tests {
         );
     }
 
-    use gpui::{FocusHandle, KeyBinding, Render, TestAppContext, Window};
+    use gpui::{FocusHandle, Render, TestAppContext, Window};
 
     use crate::shell::CloseTopmost;
 
@@ -630,7 +642,7 @@ mod tests {
     fn escape_while_choosing_the_key_cancels_it_and_a_second_escape_closes(
         cx: &mut TestAppContext,
     ) {
-        cx.update(|cx| cx.bind_keys([KeyBinding::new("escape", CloseTopmost, Some("Shell"))]));
+        cx.update(crate::keys::bind_keys);
         let (host, cx) = cx.add_window_view(|_, cx| Host {
             capturing: true,
             closed: 0,
@@ -653,7 +665,7 @@ mod tests {
 
     #[gpui::test]
     fn the_next_key_while_choosing_is_taken_as_the_key(cx: &mut TestAppContext) {
-        cx.update(|cx| cx.bind_keys([KeyBinding::new("escape", CloseTopmost, Some("Shell"))]));
+        cx.update(crate::keys::bind_keys);
         let (host, cx) = cx.add_window_view(|_, cx| Host {
             capturing: true,
             closed: 0,

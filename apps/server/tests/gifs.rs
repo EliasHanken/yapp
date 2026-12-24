@@ -307,13 +307,7 @@ impl Ctx {
 }
 
 async fn eventually(mut check: impl FnMut() -> bool) -> bool {
-    for _ in 0..100 {
-        if check() {
-            return true;
-        }
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    }
-    false
+    support::comes_true(async || check()).await
 }
 
 #[sqlx::test(migrations = "./migrations")]

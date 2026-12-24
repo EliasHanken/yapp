@@ -10,7 +10,7 @@ use yapp_domain::{UserId, WorkspaceId};
 use yapp_protocol::http::{AuditAction, AuditLogResponse, BanDto, RateLimitHitDto};
 
 use crate::cache::Cache;
-use crate::call::person_volume;
+use crate::call::{person_volume, share};
 use crate::client::{ClientEvent, ClientHandle};
 use crate::engine::Shared;
 use crate::error::ClientError;
@@ -88,6 +88,7 @@ impl Shared {
             tracing::warn!(error = %e, "keeping the people you blocked failed");
         }
         person_volume::blocks_changed(self);
+        share::blocks_changed(self);
         let _ = self.events.send(ClientEvent::BlocksChanged);
     }
 
@@ -136,6 +137,7 @@ impl ClientHandle {
     #[cfg(feature = "testing")]
     pub fn pretend_blocked(&self, user: UserId) {
         self.shared.blocks.lock().users.insert(user);
+        share::blocks_changed(&self.shared);
     }
 
     /// Pretend the people you've blocked were never read on this device, as on a new one
@@ -146,8 +148,9 @@ impl ClientHandle {
     }
 
     /// Block `user`: a one-to-one conversation with them takes no new messages either
-    /// way, and your app hides their messages elsewhere and mutes them for you in calls
-    /// ([`Self::person_volume`]). Only you know, and they still hear you.
+    /// way, and your app hides their messages elsewhere. In calls it mutes them for you
+    /// ([`Self::person_volume`]) and shows neither their camera nor what they share. Only you
+    /// know, and they still hear and see you.
     ///
     /// A direct connection with them ends at once, before the server is told.
     pub async fn block(&self, user: UserId) -> Result<(), ClientError> {

@@ -317,10 +317,7 @@ mod tests {
     }
 
     fn open(cx: &mut TestAppContext) -> Opened<'_> {
-        cx.update(|cx| {
-            form::bind_keys(cx);
-            crate::text_input::bind_keys(cx);
-        });
+        cx.update(crate::keys::bind_keys);
         let (rt, client, dir) = offline_client();
         let handle = rt.handle().clone();
         let (view, cx) = cx.add_window_view(|window, cx| {

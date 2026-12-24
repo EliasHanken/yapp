@@ -31,9 +31,9 @@ use url::Url;
 use yapp_client_core::call::{
     AudioDevice, AudioDeviceId, AudioDeviceLists, BoxFuture, Call, CallControls, CallEnd,
     CallEngine, CallError, CallEvent, CallEvents, CallPath, CallQuality, CallQuiet, CallState,
-    CallStats, ChosenDevice, Connected, DeviceKind, DeviceSelection, DirectWay, HeardSpeaker,
-    MeasuredPerson, MeasuredStats, MediaPass, MicrophoneState, NoiseFrames, PersonDelay,
-    PersonStats, PersonVolume, Reception, Speaker, VoiceDelays,
+    CallStats, ChosenDevice, Connected, DeviceConnection, DeviceKind, DeviceSelection, DirectWay,
+    HeardSpeaker, MeasuredPerson, MeasuredStats, MediaPass, MicrophoneState, NoiseFrames,
+    PersonDelay, PersonStats, PersonVolume, PersonVolumes, Reception, Speaker, VoiceDelays,
 };
 use yapp_client_core::{
     ClientConfig, ClientError, ClientEvent, ClientHandle, ConnectionState, NoiseFallback,
@@ -103,7 +103,9 @@ struct Placed {
     hung_up: bool,
     /// Times it was asked to bring the microphone back.
     brought_back: u32,
-    /// How loud it was told to play each person, in order.
+    /// How loud it was told to play whom before it heard anyone.
+    people: Vec<(String, PersonVolume)>,
+    /// The same, and each change.
     volumes: Vec<(String, PersonVolume)>,
     /// What it was asked of direct connections, in order.
     direct: Vec<direct::Asked>,
@@ -134,6 +136,8 @@ struct FakeEngine {
     unlistable: AtomicBool,
     /// While set, switching the microphone fails as on Windows going back to the default.
     stuck_microphone: Arc<AtomicBool>,
+    /// While set, switching the speakers fails the same way.
+    stuck_speakers: Arc<AtomicBool>,
     /// While set, switches wait for [`FakeEngine::finish_switches`].
     slow_switches: Arc<AtomicBool>,
     switches_finish: Arc<Notify>,
@@ -196,6 +200,7 @@ impl CallEngine for FakeEngine {
         &self,
         pass: MediaPass,
         controls: CallControls,
+        people: PersonVolumes,
         devices: DeviceSelection,
         events: CallEvents,
     ) -> BoxFuture<'_, Result<Connected, CallError>> {
@@ -220,6 +225,10 @@ impl CallEngine for FakeEngine {
             if refused {
                 return Err(CallError::Connect("the fake refuses this one".into()));
             }
+            let people = people
+                .into_iter()
+                .map(|(user, volume)| (user.to_string(), volume));
+            let people: Vec<_> = people.collect();
             let mut calls = self.calls.lock().unwrap();
             calls.push(Placed {
                 pass,
@@ -228,7 +237,8 @@ impl CallEngine for FakeEngine {
                 switches: Vec::new(),
                 hung_up: false,
                 brought_back: 0,
-                volumes: Vec::new(),
+                volumes: people.clone(),
+                people,
                 direct: Vec::new(),
                 events,
             });
@@ -237,6 +247,7 @@ impl CallEngine for FakeEngine {
                 index: calls.len() - 1,
                 hang_up_forever: self.hang_up_forever.clone(),
                 stuck_microphone: self.stuck_microphone.clone(),
+                stuck_speakers: self.stuck_speakers.clone(),
                 slow_switches: self.slow_switches.clone(),
                 switches_finish: self.switches_finish.clone(),
                 stats: self.stats.clone(),
@@ -257,6 +268,7 @@ struct FakeCall {
     index: usize,
     hang_up_forever: Arc<AtomicBool>,
     stuck_microphone: Arc<AtomicBool>,
+    stuck_speakers: Arc<AtomicBool>,
     slow_switches: Arc<AtomicBool>,
     switches_finish: Arc<Notify>,
     stats: Arc<Stats>,
@@ -285,7 +297,11 @@ impl Call for FakeCall {
             .switches
             .push((kind, id.clone()));
         let (calls, index) = (self.calls.clone(), self.index);
-        let stuck = kind == DeviceKind::Input && self.stuck_microphone.load(Ordering::SeqCst);
+        let stuck = match kind {
+            DeviceKind::Input => &self.stuck_microphone,
+            DeviceKind::Output => &self.stuck_speakers,
+        }
+        .load(Ordering::SeqCst);
         let (slow, finish) = (self.slow_switches.clone(), self.switches_finish.clone());
         Box::pin(async move {
             while slow.load(Ordering::SeqCst) {
@@ -370,6 +386,12 @@ impl FakeEngine {
     }
 
     /// How loud call `i` was told to play each person, in order.
+    /// How loud call `i` was told to play whom before it heard anyone.
+    fn people(&self, i: usize) -> Vec<(String, PersonVolume)> {
+        let calls = self.calls.lock().unwrap();
+        calls.get(i).map(|c| c.people.clone()).unwrap_or_default()
+    }
+
     fn volumes(&self, i: usize) -> Vec<(String, PersonVolume)> {
         let calls = self.calls.lock().unwrap();
         calls.get(i).map(|c| c.volumes.clone()).unwrap_or_default()
@@ -408,6 +430,7 @@ fn audio_device(id: &str, name: &str, is_default: bool) -> AudioDevice {
         id: AudioDeviceId::new(id),
         name: name.into(),
         is_default,
+        connection: DeviceConnection::Other,
     }
 }
 
@@ -477,6 +500,10 @@ async fn device_via(
         call_engine: Some(engine.clone()),
         ..env.config(origin, device)
     };
+    signed_in(config, user).await
+}
+
+async fn signed_in(config: ClientConfig, user: &str) -> ClientHandle {
     let c = ClientHandle::login(config, user, PW, None).await.unwrap();
     let up = || async { c.connection() == ConnectionState::Online };
     assert!(eventually(T, up).await);
@@ -557,6 +584,18 @@ async fn mute_deafen_and_push_to_talk_act_on_the_call_without_reconnecting(pool:
     );
     alice.set_self_deaf(false).await.unwrap();
     assert!(eventually(T, now(MUTED)).await, "still muted by choice");
+    alice.set_self_mute(false).await.unwrap();
+    assert!(eventually(T, now(OPEN)).await);
+
+    alice.set_self_mute(true).await.unwrap();
+    alice.set_self_deaf(true).await.unwrap();
+    assert!(eventually(T, now(deaf)).await);
+    alice.unmute_and_undeafen().await.unwrap();
+    assert!(eventually(T, now(OPEN)).await, "both back at once");
+    alice.set_self_deaf(true).await.unwrap();
+    alice.undeafen_muted().await.unwrap();
+    assert!(eventually(T, now(MUTED)).await, "hearing again, and muted");
+    assert!(alice.voice_in(lounge)[0].self_mute, "for all to see");
     alice.set_self_mute(false).await.unwrap();
     assert!(eventually(T, now(OPEN)).await);
 
@@ -1907,6 +1946,104 @@ async fn a_switch_that_fails_is_shown_and_not_retried_until_the_pick_changes(poo
     let cleared = || async { alice.audio_devices().input.switch_failed.is_none() };
     assert!(eventually(T, cleared).await, "a new pick tries again");
     assert_eq!(microphone_switches(), 2);
+}
+
+/// A call up on a laptop with headphones, and its engine.
+async fn in_a_call_with_headphones(env: &Env) -> (ClientHandle, Arc<FakeEngine>) {
+    let engine = Arc::new(FakeEngine::default());
+    engine.plug_quietly(laptop(None, true));
+    let alice = device(env, "alice", "alice", &engine).await;
+    alice.refresh_audio_devices().await;
+    let lounge = voice_channel(env, &alice).await;
+    alice.join_voice(lounge).await.unwrap();
+    assert!(state_becomes(&alice, CallState::Connected).await);
+    (alice, engine)
+}
+
+/// As when a headset changes profile under the call and playout won't start again.
+fn speakers_stopped() -> CallEvent {
+    let stopped = Err("the speakers didn't start again".to_owned());
+    CallEvent::DeviceRestarted(DeviceKind::Output, stopped)
+}
+
+const SPEAKERS_BACK: CallEvent = CallEvent::DeviceRestarted(DeviceKind::Output, Ok(()));
+
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn a_device_the_engine_couldnt_restart_is_shown_until_it_works_again(pool: PgPool) {
+    let (env, _) = env_with_media(pool).await;
+    let (alice, engine) = in_a_call_with_headphones(&env).await;
+
+    engine.report(0, speakers_stopped());
+    let shown = || async { alice.audio_devices().output.restart_failed.is_some() };
+    assert!(eventually(T, shown).await, "the app can say why");
+    let now = alice.audio_devices();
+    assert_eq!(now.output.switch_failed, None, "no switch failed");
+    assert_eq!(now.input.restart_failed, None);
+    assert_eq!(
+        alice.call_state(),
+        CallState::Connected,
+        "the call stays up"
+    );
+
+    engine.report(0, SPEAKERS_BACK);
+    let cleared = || async { alice.audio_devices().output.restart_failed.is_none() };
+    assert!(eventually(T, cleared).await, "it works again");
+}
+
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn a_failed_restart_stays_shown_when_the_speakers_are_switched(pool: PgPool) {
+    let (env, _) = env_with_media(pool).await;
+    let (alice, engine) = in_a_call_with_headphones(&env).await;
+    engine.report(0, speakers_stopped());
+    let shown = || async { alice.audio_devices().output.restart_failed.is_some() };
+    assert!(eventually(T, shown).await);
+
+    // The switch works, but only names the device: playout is still down, and the
+    // engine's next tries fail without another word.
+    alice
+        .set_output_device(Some(&AudioDeviceId::new("hp-1")))
+        .await
+        .unwrap();
+    assert!(uses(&engine, 0, selection(None, Some("hp-1"))).await);
+    alice.set_self_mute(true).await.unwrap();
+    alice.set_self_mute(false).await.unwrap();
+    let now = alice.audio_devices().output;
+    assert_eq!(now.switch_failed, None, "the switch worked");
+    assert!(now.restart_failed.is_some(), "and still nothing is heard");
+
+    engine.report(0, SPEAKERS_BACK);
+    let cleared = || async { alice.audio_devices().output.restart_failed.is_none() };
+    assert!(eventually(T, cleared).await);
+}
+
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn a_failed_switch_stays_shown_when_a_restart_works(pool: PgPool) {
+    let (env, _) = env_with_media(pool).await;
+    let (alice, engine) = in_a_call_with_headphones(&env).await;
+    engine.stuck_speakers.store(true, Ordering::SeqCst);
+    alice
+        .set_output_device(Some(&AudioDeviceId::new("hp-1")))
+        .await
+        .unwrap();
+    let unswitched = || async { alice.audio_devices().output.switch_failed.is_some() };
+    assert!(eventually(T, unswitched).await);
+
+    engine.report(0, speakers_stopped());
+    let shown = || async { alice.audio_devices().output.restart_failed.is_some() };
+    assert!(eventually(T, shown).await);
+    assert!(unswitched().await, "both are said");
+
+    engine.report(0, SPEAKERS_BACK);
+    let cleared = || async { alice.audio_devices().output.restart_failed.is_none() };
+    assert!(eventually(T, cleared).await);
+    assert!(unswitched().await, "the call is still not on the pick");
+
+    // Hanging up forgets both.
+    engine.report(0, speakers_stopped());
+    assert!(eventually(T, shown).await);
+    alice.leave_voice().await.unwrap();
+    assert!(eventually(T, cleared).await);
+    assert!(!unswitched().await);
 }
 
 #[sqlx::test(migrations = "../../apps/server/migrations")]

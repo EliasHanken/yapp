@@ -837,42 +837,42 @@ async fn live_tokens(c: &Ctx, user: UserId) -> i64 {
     .unwrap()
 }
 
+/// What a token is made with, by its maker, in a workspace.
+const WORKSPACE: &str = "SELECT 1 FROM workspaces WHERE id = ANY($1) FOR UPDATE";
+const MEMBER: &str = "SELECT 1 FROM memberships WHERE user_id = ANY($1) FOR UPDATE";
+/// As a change to the account holds it: what's written about its owner goes on.
+const OWNER: &str = "SELECT 1 FROM users WHERE id = ANY($1) FOR NO KEY UPDATE";
+
 #[sqlx::test(migrations = "./migrations")]
 async fn a_token_made_during_a_password_change_doesnt_survive_it(pool: PgPool) {
     let c = Ai::new(pool).await;
     let alice = c.login("alice").await;
     c.switch_on(&alice, c.s.ws_a).await;
     let bob = c.login("bob").await;
-    // Each round tries two passwords under the password-change limit: four fit.
-    let passwords = [
-        PW,
-        "second long password",
-        "third long password",
-        "fourth long pw!",
-        "fifth long pw!!",
-    ];
-    for round in passwords.windows(2) {
-        let (old, new) = (round[0], round[1]);
-        let mint = json!({ "workspace_id": c.s.ws_a, "name": "Race", "password": old });
-        let change = json!({ "current_password": old, "new_password": new });
-        let (minted, changed) = tokio::join!(
-            c.mint(&bob, mint),
-            c.post_json(&bob, "/v1/account/password", &change),
-        );
-        assert_eq!(changed.status(), StatusCode::NO_CONTENT);
-        // Either the change went first and the old password no longer mints, or the
-        // token went first and the change revoked it.
-        assert!(
-            matches!(minted.status(), StatusCode::CREATED | StatusCode::FORBIDDEN),
-            "{}",
-            minted.status()
-        );
-        assert_eq!(
-            live_tokens(&c, c.s.bob).await,
-            0,
-            "no token outlives the change"
-        );
-    }
+    let mint = |password: &str| {
+        let body = json!({ "workspace_id": c.s.ws_a, "name": "Race", "password": password });
+        c.mint(&bob, body)
+    };
+    let change = async |old: &str, new: &str| {
+        let body = json!({ "current_password": old, "new_password": new });
+        let r = c.post_json(&bob, "/v1/account/password", &body).await;
+        r.status()
+    };
+    // The change comes after the password was found right, and before the token is made.
+    let held = c.hold(WORKSPACE, &[c.s.ws_a.as_uuid()]).await;
+    let new = "second long password";
+    let (minted, changed) = c.overtaken(held, mint(PW), change(PW, new)).await;
+    assert_eq!(changed, StatusCode::NO_CONTENT);
+    assert_eq!(minted.status(), StatusCode::FORBIDDEN);
+    assert_eq!(live_tokens(&c, c.s.bob).await, 0);
+
+    // The token goes first, and the change revokes it.
+    let held = c.hold(OWNER, &[c.s.bob.as_uuid()]).await;
+    let changing = change(new, "third long password");
+    let (minted, changed) = c.one_behind_the_other(held, mint(new), changing).await;
+    assert_eq!(minted.status(), StatusCode::CREATED);
+    assert_eq!(changed, StatusCode::NO_CONTENT);
+    assert_eq!(live_tokens(&c, c.s.bob).await, 0);
 }
 
 #[sqlx::test(migrations = "./migrations")]
@@ -881,25 +881,29 @@ async fn a_token_made_while_leaving_doesnt_survive_it(pool: PgPool) {
     let alice = c.login("alice").await;
     c.switch_on(&alice, c.s.ws_a).await;
     let bob = c.login("bob").await;
-    for _ in 0..5 {
-        let mint = json!({ "workspace_id": c.s.ws_a, "name": "Race", "password": PW });
-        let leave = format!("/v1/workspaces/{}/members/{}", c.s.ws_a, c.s.bob);
-        let (minted, left) = tokio::join!(c.mint(&bob, mint), c.delete(&bob, &leave));
-        assert_eq!(left.status(), StatusCode::NO_CONTENT);
-        // Either leaving went first and the workspace is no longer his, or the token
-        // went first and leaving revoked it.
-        assert!(
-            matches!(minted.status(), StatusCode::CREATED | StatusCode::NOT_FOUND),
-            "{}",
-            minted.status()
-        );
-        assert_eq!(
-            live_tokens(&c, c.s.bob).await,
-            0,
-            "no token outlives leaving"
-        );
-        rejoin(&c, c.s.ws_a, c.s.bob).await;
-    }
+    let mint = || {
+        let body = json!({ "workspace_id": c.s.ws_a, "name": "Race", "password": PW });
+        c.mint(&bob, body)
+    };
+    let path = format!("/v1/workspaces/{}/members/{}", c.s.ws_a, c.s.bob);
+    // Leaving goes first, and the workspace is no longer his.
+    let held = c.hold(MEMBER, &[c.s.bob.as_uuid()]).await;
+    let (left, minted) = c
+        .one_behind_the_other(held, c.delete(&bob, &path), mint())
+        .await;
+    assert_eq!(left.status(), StatusCode::NO_CONTENT);
+    assert_eq!(minted.status(), StatusCode::NOT_FOUND);
+    assert_eq!(live_tokens(&c, c.s.bob).await, 0);
+
+    // The token goes first, and leaving revokes it.
+    rejoin(&c, c.s.ws_a, c.s.bob).await;
+    let held = c.hold(OWNER, &[c.s.bob.as_uuid()]).await;
+    let (minted, left) = c
+        .one_behind_the_other(held, mint(), c.delete(&bob, &path))
+        .await;
+    assert_eq!(minted.status(), StatusCode::CREATED);
+    assert_eq!(left.status(), StatusCode::NO_CONTENT);
+    assert_eq!(live_tokens(&c, c.s.bob).await, 0);
 }
 
 /// Being removed takes the workspace, and then writes of the person in the log: making a
@@ -910,24 +914,15 @@ async fn making_a_token_and_being_removed_dont_wait_for_each_other(pool: PgPool)
     let alice = c.login("alice").await;
     c.switch_on(&alice, c.s.ws_a).await;
     let bob = c.login("bob").await;
-    let mut held = c.pool.begin().await.unwrap();
-    sqlx::query("SELECT 1 FROM memberships WHERE user_id = $1 FOR UPDATE")
-        .bind(c.s.bob.as_uuid())
-        .execute(&mut *held)
-        .await
-        .unwrap();
+    let held = c.hold(MEMBER, &[c.s.bob.as_uuid()]).await;
     let member = format!("/v1/workspaces/{}/members/{}", c.s.ws_a, c.s.bob);
-    let minting = async {
-        c.someone_waits().await;
-        let mint = json!({ "workspace_id": c.s.ws_a, "name": "Race", "password": PW });
-        c.mint(&bob, mint).await.status()
-    };
-    let (removed, minted, ()) = tokio::join!(c.delete(&alice, &member), minting, async {
-        c.so_many_wait(2).await;
-        held.commit().await.unwrap();
-    });
+    let mint = json!({ "workspace_id": c.s.ws_a, "name": "Race", "password": PW });
+    let removing = c.delete(&alice, &member);
+    let (removed, minted) = c
+        .one_behind_the_other(held, removing, c.mint(&bob, mint))
+        .await;
     assert_eq!(removed.status(), StatusCode::NO_CONTENT);
-    assert_eq!(minted, StatusCode::NOT_FOUND);
+    assert_eq!(minted.status(), StatusCode::NOT_FOUND);
     assert_eq!(live_tokens(&c, c.s.bob).await, 0);
 }
 

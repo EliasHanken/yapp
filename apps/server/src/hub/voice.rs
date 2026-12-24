@@ -608,9 +608,10 @@ impl Hub {
             }
             inner.hold_terminals(&mut out);
             let before = held.map(|(_, rights)| rights);
-            // Why they're held back is said from the start; that nothing is, only when
-            // something was.
-            if before.unwrap_or(MediaRights::ALL).reason() != rights.reason() {
+            // What's held back and why is said from the start; that nothing is, only when
+            // something was. A role may let them speak and still not share.
+            let said = |rights: MediaRights| (crate::media::sources(rights), rights.reason());
+            if said(before.unwrap_or(MediaRights::ALL)) != said(rights) {
                 out.rights(&inner, user);
             }
             if before != Some(rights) {

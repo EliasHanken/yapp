@@ -1,11 +1,14 @@
 //! Screen sharing in a LiveKit call (M2b slice 2): your share published as a
 //! `screen_share` track ([`Sharer`]), and others' received only while watched
-//! ([`watch`]).
+//! ([`watch`]), with their sound ([`sound`]). Yours is sent without, unless you turn it on for
+//! that share ([`own_sound`]).
 //!
 //! How a share is encoded, and why: [`encoding`].
 
 mod encoding;
+mod own_sound;
 mod repairs;
+pub(crate) mod sound;
 mod stall;
 pub(crate) mod watch;
 
@@ -26,6 +29,7 @@ use crate::capture::{
 use crate::sent::Sent;
 pub(crate) use encoding::CODEC;
 use encoding::{ScreenEncoding, screen_encoding};
+pub(crate) use own_sound::OwnSound;
 #[cfg(target_os = "macos")]
 pub use watch::{PixelBuffer, pixel_buffer};
 
@@ -37,10 +41,24 @@ pub(crate) struct Sharer {
     now: Arc<Mutex<Option<Published>>>,
     /// Counts shares, so a late word from an old capture doesn't end the next one.
     shares: Arc<AtomicU64>,
-    /// The share's track, as it's in the room.
-    pub(crate) sent: Sent,
+    /// The share's tracks, as they're in the room.
+    pub(crate) sent: SentShare,
     /// Where your share is drawn for you, for each capture in this call.
     pub(crate) preview: Preview,
+}
+
+/// The tracks of your share.
+#[derive(Clone)]
+pub(crate) struct SentShare {
+    pub(crate) picture: Sent,
+    pub(crate) sound: OwnSound,
+}
+
+impl SentShare {
+    /// Take the share out of `room`.
+    async fn unpublish(&self, room: &Room) {
+        tokio::join!(self.picture.unpublish(room), self.sound.stop(room));
+    }
 }
 
 /// A share that is up.
@@ -56,10 +74,13 @@ impl Sharer {
     pub(crate) fn new(screens: Arc<dyn ScreenSource>, events: CallEvents) -> Self {
         Sharer {
             screens,
+            sent: SentShare {
+                picture: Sent::new(TrackSource::Screenshare),
+                sound: OwnSound::new(events.clone()),
+            },
             events,
             now: Arc::default(),
             shares: Arc::default(),
-            sent: Sent::new(TrackSource::Screenshare),
             preview: Preview::default(),
         }
     }
@@ -90,6 +111,14 @@ impl Sharer {
             if shares.load(Ordering::SeqCst) != share {
                 return Err(CallError::ShareCancelled);
             }
+            let shows_us = {
+                let (shares, events) = (shares.clone(), events.clone());
+                move |shows| {
+                    if shares.load(Ordering::SeqCst) == share {
+                        events.send(CallEvent::ShareShowsThisApp(shows));
+                    }
+                }
+            };
             let ended_by = shares.clone();
             let ended = move |why| {
                 // Only for the share still up: a stopped one's capture may say so late.
@@ -101,8 +130,16 @@ impl Sharer {
                 let shares = shares.clone();
                 move || shares.load(Ordering::SeqCst) == share
             };
-            let (published, started) =
-                publish(&room, &sent, screens, target, preview, ended, wanted).await?;
+            let (published, started) = publish(
+                &room,
+                &sent,
+                screens,
+                target,
+                preview,
+                (ended, shows_us),
+                wanted,
+            )
+            .await?;
             // The call closed while this started (`drop_share` couldn't reach it).
             if shares.load(Ordering::SeqCst) != share {
                 drop(published);
@@ -137,9 +174,18 @@ impl Sharer {
         }
     }
 
+    /// Send the sound of the share that is on too, or stop that. The picture goes on.
+    pub(crate) fn share_sound(&self, room: Arc<Room>, on: bool) {
+        match on {
+            true => self.sent.sound.turn_on(room),
+            false => self.sent.sound.turn_off(room),
+        }
+    }
+
     /// Stop capturing at once, without telling the room (it is closing).
     pub(crate) fn drop_share(&self) {
         self.shares.fetch_add(1, Ordering::SeqCst);
+        self.sent.sound.fall_silent();
         if let Ok(mut now) = self.now.try_lock() {
             now.take();
         }
@@ -149,12 +195,15 @@ impl Sharer {
 /// Find `target`, publish its track, then start capturing into it, each frame offered
 /// to `preview` too.
 async fn publish(
-    room: &Room,
-    sent: &Sent,
+    room: &Arc<Room>,
+    sent: &SentShare,
     screens: Arc<dyn ScreenSource>,
     target: ShareTarget,
     preview: Preview,
-    ended: impl Fn(yapp_client_core::call::CaptureEnd) + Send + Sync + 'static,
+    (ended, shows_us): (
+        impl Fn(yapp_client_core::call::CaptureEnd) + Send + Sync + 'static,
+        impl Fn(bool) + Send + Sync + 'static,
+    ),
     wanted: impl Fn() -> bool + Send + Sync + 'static,
 ) -> Result<(Published, ShareStarted), CallError> {
     // Finding a window asks the window server: not on an async worker.
@@ -169,8 +218,11 @@ async fn publish(
         return Err(capture_error(CaptureError::Cancelled));
     }
     let size = opened.size();
+    let sound = opened.sound();
     let started = ShareStarted {
         shows_this_app: opened.shows_this_app(),
+        may_show_new_windows: opened.may_show_new_windows(),
+        sound: sound.as_ref().map(|sound| sound.of.clone()),
     };
     let encoding = screen_encoding(size.width, size.height);
     let resolution = VideoResolution {
@@ -181,7 +233,8 @@ async fn publish(
     let source = NativeVideoSource::new(resolution, true);
     let track =
         LocalVideoTrack::create_video_track("screen", RtcVideoSource::Native(source.clone()));
-    sent.publish(room, track, publish_options(encoding))
+    sent.picture
+        .publish(room, LocalTrack::Video(track), publish_options(encoding))
         .await
         .map_err(|e| CallError::Share(format!("couldn't send the share: {e}")))?;
     let out = FrameOut::new(
@@ -192,7 +245,8 @@ async fn publish(
         },
         ended,
     )
-    .with_preview(preview);
+    .with_preview(preview)
+    .with_own_windows(started.shows_this_app, shows_us);
     // Starting capture waits for ScreenCaptureKit's answer: not on an async worker.
     let capture = tokio::task::spawn_blocking(move || start_if_wanted(opened, out, &*wanted))
         .await
@@ -210,6 +264,7 @@ async fn publish(
         max_bitrate = encoding.max_bitrate,
         "sharing"
     );
+    sent.sound.offer(sound.map(|sound| sound.source));
     let published = Published {
         _capture: capture,
         #[cfg(target_os = "macos")]

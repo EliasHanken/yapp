@@ -32,8 +32,12 @@ impl ClientHandle {
     /// What others see of you now: your choice, shown as idle while you've left this
     /// device alone (if you chose Online); offline while disconnected.
     pub fn my_status(&self) -> Status {
-        let online = self.connection() == ConnectionState::Online;
-        self.shared.presence.my_status(online)
+        self.my_status_when(self.connection() == ConnectionState::Online)
+    }
+
+    /// [`Self::my_status`] as it would be connected, or not.
+    pub fn my_status_when(&self, connected: bool) -> Status {
+        self.shared.presence.my_status(connected)
     }
 
     /// Whether you've left this device alone a while (the app decides, from input). Held

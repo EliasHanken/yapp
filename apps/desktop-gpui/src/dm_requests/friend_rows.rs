@@ -117,15 +117,18 @@ impl RequestsPage {
                 FriendAnswer::Block => client.block(id).await,
             }
         });
-        self.answer = Some(cx.spawn_in(window, async move |this, cx| {
+        // It's told how that went even if it's been left meanwhile.
+        let page = cx.entity();
+        cx.spawn_in(window, async move |_, cx| {
             let done = match job.await {
                 Ok(done) => done,
                 Err(e) => Err(ClientError::Network(e.to_string())),
             };
-            let _ = this.update_in(cx, |this, window, cx| {
-                this.friend_answered(&from, answer, done, window, cx)
+            let _ = page.update_in(cx, |page, window, cx| {
+                page.friend_answered(&from, answer, done, window, cx)
             });
-        }));
+        })
+        .detach();
         cx.notify();
     }
 
@@ -143,7 +146,7 @@ impl RequestsPage {
         match done {
             Err(e) => {
                 let why = crate::friends::why(&e, &self.client);
-                self.error = Some(format!("{}: {why}", answer.failed(shown_name(from))));
+                self.failed(format!("{}: {why}", answer.failed(shown_name(from))), cx);
             }
             Ok(()) => {
                 self.refresh(cx);
@@ -225,9 +228,11 @@ impl RequestsPage {
         let name = shown_name(user).to_owned();
         let sent = (r.sent_at.unix_timestamp_nanos() / 1_000_000) as i64;
         let waiting = self.busy();
+        // Its own, so the keys never end up on another request's.
+        let id = |what: &str| SharedString::from(format!("friend-request-{what}-{}", user.id));
         let accept = {
             let from = user.clone();
-            button::primary_button(("friend-request-accept", ix), "Accept", !waiting, &t)
+            button::primary_button(id("accept"), "Accept", !waiting, &t)
                 .aria_label(SharedString::from(format!(
                     "Accept {name}'s friend request"
                 )))
@@ -238,7 +243,7 @@ impl RequestsPage {
         };
         let decline = {
             let from = user.clone();
-            button::secondary_button(("friend-request-decline", ix), "Decline", &t)
+            button::secondary_button(id("decline"), "Decline", &t)
                 .aria_label(SharedString::from(format!(
                     "Decline {name}'s friend request"
                 )))
@@ -253,16 +258,12 @@ impl RequestsPage {
                 .relative()
                 .flex_none()
                 .child(
-                    IconButton::new(
-                        ("friend-request-more", ix),
-                        Icon::More,
-                        format!("More for {name}'s request"),
-                    )
-                    .build(&t)
-                    .debug_selector(move || format!("friend-request-more-{ix}"))
-                    .on_click(cx.listener(move |this, click, window, cx| {
-                        this.friend_more_clicked(&from, click, window, cx)
-                    })),
+                    IconButton::new(id("more"), Icon::More, format!("More for {name}'s request"))
+                        .build(&t)
+                        .debug_selector(move || format!("friend-request-more-{ix}"))
+                        .on_click(cx.listener(move |this, click, window, cx| {
+                            this.friend_more_clicked(&from, click, window, cx)
+                        })),
                 )
                 .children(self.render_friend_menu(user, cx))
         };
@@ -272,7 +273,7 @@ impl RequestsPage {
             ago_spoken(sent, now, &self.tz)
         );
         div()
-            .id(("friend-request", ix))
+            .id(id("row"))
             .role(Role::ListItem)
             .aria_label(SharedString::from(label))
             .flex()

@@ -6,26 +6,20 @@
 //! nothing of them then. Paused through [`crate::receiving`], never unsubscribed, so a
 //! change of mind is heard at once and nothing is negotiated.
 //!
+//! Both hold from someone's first frame: until our processor is on their track, it's silent
+//! ([`crate::arriving`]).
+//!
 //! Only voices ([`always_heard`]): the sound of what someone shares isn't touched here.
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
-use std::time::Duration;
 
 use livekit::prelude::*;
-use yapp_client_core::call::PersonVolume;
+use yapp_client_core::call::{PersonVolume, PersonVolumes};
 
-use crate::receiving;
+use crate::receiving::{self, FADED, SETTLED};
 use crate::share::watch::always_heard;
-
-/// How long someone just silenced is received still. Pausing a track cuts it off where it
-/// is, which clicks: by now they've faded out (10 ms, once the next frame is played).
-const FADED: Duration = Duration::from_millis(100);
-
-/// How long after someone was paused or resumed the media server is told again
-/// ([`receiving::say_again`]).
-const SETTLED: Duration = Duration::from_millis(500);
 
 #[derive(Debug)]
 pub(crate) struct OwnVolumes {
@@ -44,35 +38,53 @@ struct State {
 #[derive(Debug)]
 struct Person {
     volume: PersonVolume,
-    /// What their voice plays at ([`crate::even`]), in percent.
+    /// What their voice plays at ([`crate::even`]), in percent: 0 while you're deafened.
     plays_at: Arc<AtomicU8>,
 }
 
-impl Default for Person {
-    fn default() -> Self {
-        let volume = PersonVolume::default();
+impl Person {
+    fn new(volume: PersonVolume, deafened: bool) -> Self {
         Person {
             volume,
-            plays_at: Arc::new(AtomicU8::new(volume.percent())),
+            plays_at: Arc::new(AtomicU8::new(percent(volume, deafened))),
         }
+    }
+
+    /// Pausing them takes a moment, so what still comes is silent as well.
+    fn plays(&self, deafened: bool) {
+        let percent = percent(self.volume, deafened);
+        self.plays_at.store(percent, Ordering::Relaxed);
     }
 }
 
-impl Person {
-    fn set(&mut self, volume: PersonVolume) {
-        self.volume = volume;
-        let percent = if volume.is_silent() {
-            0
-        } else {
-            volume.percent()
-        };
-        self.plays_at.store(percent, Ordering::Relaxed);
+fn percent(volume: PersonVolume, deafened: bool) -> u8 {
+    if deafened || volume.is_silent() {
+        0
+    } else {
+        volume.percent()
     }
 }
 
 impl State {
     fn person(&mut self, identity: &str) -> &mut Person {
-        self.people.entry(identity.to_owned()).or_default()
+        let deafened = self.deafened;
+        self.people
+            .entry(identity.to_owned())
+            .or_insert_with(|| Person::new(PersonVolume::default(), deafened))
+    }
+
+    fn deafen(&mut self, deafened: bool) {
+        self.deafened = deafened;
+        for person in self.people.values() {
+            person.plays(deafened);
+        }
+    }
+
+    fn set(&mut self, identity: &str, volume: PersonVolume) {
+        let deafened = self.deafened;
+        let person = self.person(identity);
+        person.volume = volume;
+        person.plays(deafened);
     }
 
     /// Whether the voice of `identity` is to be received.
@@ -91,11 +103,14 @@ impl State {
 }
 
 impl OwnVolumes {
-    pub(crate) fn new(deafened: bool) -> Self {
+    /// `chosen`: how loud you want whom, from the first sound of them.
+    pub(crate) fn new(deafened: bool, chosen: PersonVolumes) -> Self {
         OwnVolumes {
             state: Mutex::new(State {
                 deafened,
-                people: HashMap::new(),
+                people: (chosen.into_iter())
+                    .map(|(user, volume)| (user.to_string(), Person::new(volume, deafened)))
+                    .collect(),
             }),
         }
     }
@@ -104,7 +119,7 @@ impl OwnVolumes {
     pub(crate) fn deafen(&self, room: &Room, deafened: bool) {
         let mut state = self.lock();
         if state.deafened != deafened {
-            state.deafened = deafened;
+            state.deafen(deafened);
             for person in room.remote_participants().values() {
                 state.follow(person);
             }
@@ -114,9 +129,8 @@ impl OwnVolumes {
     /// How loud the voice of `identity` plays, now and later in this call.
     pub(crate) fn set(self: &Arc<Self>, room: &Arc<Room>, identity: &str, volume: PersonVolume) {
         let mut state = self.lock();
-        let person = state.person(identity);
-        let was_silent = person.volume.is_silent();
-        person.set(volume);
+        let was_silent = state.person(identity).volume.is_silent();
+        state.set(identity, volume);
         drop(state);
         let silent = volume.is_silent();
         if silent == was_silent {
@@ -164,6 +178,12 @@ impl OwnVolumes {
         self.lock().person(identity).plays_at.clone()
     }
 
+    /// Until this is dropped nothing here goes on, as on a machine too busy to.
+    #[cfg(test)]
+    pub(crate) fn held_up(&self) -> impl Drop + '_ {
+        self.lock()
+    }
+
     fn follow(&self, room: &Room, identity: &str) {
         let state = self.lock();
         if let Some(person) = named(room, identity) {
@@ -189,27 +209,52 @@ fn voices_of(person: &RemoteParticipant) -> impl Iterator<Item = RemoteTrackPubl
 
 #[cfg(test)]
 mod tests {
+    use yapp_domain::UserId;
+
     use super::*;
 
     #[test]
     fn someone_silent_for_you_isnt_received_nor_anyone_while_youre_deafened() {
-        let volumes = OwnVolumes::new(false);
+        let volumes = OwnVolumes::new(false, PersonVolumes::new());
         let mut state = volumes.lock();
         let quiet = PersonVolume::new(40);
-        state.person("ann").set(quiet.muted(true));
+        state.set("ann", quiet.muted(true));
         assert!(!state.hears("ann"));
         assert!(state.hears("bob"), "only them");
-        state.person("ann").set(PersonVolume::new(0));
+        state.set("ann", PersonVolume::new(0));
         assert!(!state.hears("ann"), "all the way down");
-        state.person("ann").set(quiet);
+        state.set("ann", quiet);
         assert!(state.hears("ann"));
         state.deafened = true;
         assert!(!state.hears("bob"), "deafened");
     }
 
+    /// Pausing what comes takes a moment, and what's chosen is known before anyone is heard.
+    #[test]
+    fn nobody_plays_while_youre_deafened_nor_someone_muted_from_the_first_frame() {
+        let (ann, bob) = (UserId::new(), UserId::new());
+        let muted = PersonVolumes::from([(ann, PersonVolume::new(40).muted(true))]);
+        let plays_at = |volumes: &OwnVolumes, who: UserId| {
+            let mut state = volumes.lock();
+            let at = &state.person(&who.to_string()).plays_at;
+            at.load(Ordering::Relaxed)
+        };
+        let volumes = OwnVolumes::new(false, muted.clone());
+        assert_eq!([ann, bob].map(|who| plays_at(&volumes, who)), [0, 100]);
+
+        let volumes = OwnVolumes::new(true, muted);
+        assert_eq!([ann, bob].map(|who| plays_at(&volumes, who)), [0, 0]);
+        volumes.lock().set(&ann.to_string(), PersonVolume::new(40));
+        assert_eq!(plays_at(&volumes, ann), 0, "chosen while deafened");
+        volumes.lock().deafen(false);
+        assert_eq!([ann, bob].map(|who| plays_at(&volumes, who)), [40, 100]);
+        volumes.lock().deafen(true);
+        assert_eq!([ann, bob].map(|who| plays_at(&volumes, who)), [0, 0]);
+    }
+
     #[test]
     fn a_voice_plays_at_what_was_chosen_before_or_after_it_arrives() {
-        let volumes = OwnVolumes::new(false);
+        let volumes = OwnVolumes::new(false, PersonVolumes::new());
         let mut state = volumes.lock();
         let plays_at = |state: &mut State, who| {
             let at = &state.person(who).plays_at;
@@ -217,11 +262,11 @@ mod tests {
         };
         assert_eq!(plays_at(&mut state, "bob"), 100, "nothing chosen");
         let arrived = state.person("bob").plays_at.clone();
-        state.person("bob").set(PersonVolume::new(150));
+        state.set("bob", PersonVolume::new(150));
         assert_eq!(arrived.load(Ordering::Relaxed), 150);
-        state.person("bob").set(PersonVolume::new(150).muted(true));
+        state.set("bob", PersonVolume::new(150).muted(true));
         assert_eq!(arrived.load(Ordering::Relaxed), 0);
-        state.person("ann").set(PersonVolume::new(40));
+        state.set("ann", PersonVolume::new(40));
         assert_eq!(plays_at(&mut state, "ann"), 40);
     }
 }

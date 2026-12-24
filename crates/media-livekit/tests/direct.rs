@@ -20,7 +20,7 @@ use tokio::sync::mpsc;
 use wire::Wire;
 use yapp_client_core::call::{
     Call, CallControls, CallEngine, CallEvent, CallEvents, DeviceSelection, DirectNews, DirectTry,
-    DirectWay, MediaPass, NoiseSuppression, PersonVolume,
+    DirectWay, MediaPass, NoiseSuppression, PersonVolume, PersonVolumes,
 };
 use yapp_domain::{ChannelId, UserId};
 use yapp_media_livekit::{Headless, LiveKitEngine, Pace};
@@ -109,7 +109,13 @@ impl Person {
         });
         let (events, news) = CallEvents::channel();
         let connected = engine
-            .connect(pass, CONTROLS, DeviceSelection::default(), events)
+            .connect(
+                pass,
+                CONTROLS,
+                PersonVolumes::new(),
+                DeviceSelection::default(),
+                events,
+            )
             .await
             .unwrap();
         let direct = connected

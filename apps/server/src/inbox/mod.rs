@@ -30,7 +30,8 @@ pub(crate) use store::for_export;
 pub(crate) use sweep::spawn_sweeper;
 pub use sweep::sweep;
 pub(crate) use written::{
-    after_answer, after_delete, after_edit, after_post, before_channel_goes, needed_by,
+    EventNews, after_answer, after_delete, after_edit, after_post, before_channel_goes, event_news,
+    needed_by, unfinished_cancelling,
 };
 
 /// How many days an item may need someone before the sweep finishes it for them. The

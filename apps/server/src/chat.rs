@@ -136,14 +136,25 @@ pub async fn edit(
     revision: Revision,
 ) -> Result<MessageDto, AppError> {
     let edited = messaging::edit_message(&state.pool, editor, channel, message, revision).await?;
-    state.events_queued();
     attachments::delete_objects(state, &edited.files).await;
-    let shown = crate::link_cards::with_cards(state, &edited.message).await;
+    publish_edit(state, channel, &edited.message, &edited.inboxes).await;
+    Ok(edited.message)
+}
+
+/// After a change to `message` committed: tell those reading `channel`, bots, and those
+/// whose Activity it changed.
+pub(crate) async fn publish_edit(
+    state: &AppState,
+    channel: ChannelId,
+    message: &MessageDto,
+    inboxes: &[UserId],
+) {
+    state.events_queued();
+    let shown = crate::link_cards::with_cards(state, message).await;
     let (frame, audience) = crate::threads::updated(shown);
     state.hub.publish_to(channel, &frame, audience);
-    crate::inbox::announce(state, &edited.inboxes);
-    crate::link_cards::noticed(state, &edited.message);
-    Ok(edited.message)
+    crate::inbox::announce(state, inboxes);
+    crate::link_cards::noticed(state, message);
 }
 
 /// Delete `message` as `actor` (see [`messaging::delete_message`] for who may) and
@@ -155,6 +166,8 @@ pub async fn delete(
     message: MessageId,
 ) -> Result<MessageDto, AppError> {
     let deleted = messaging::delete_message(&state.pool, actor, channel, message).await?;
+    // It may have been their only one in the conversation whose call is direct.
+    crate::direct_calls::recheck(state, actor).await;
     Ok(publish_delete(state, channel, deleted).await)
 }
 

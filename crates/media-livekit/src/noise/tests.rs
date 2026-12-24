@@ -169,7 +169,7 @@ fn processor(gain: bool) -> (CaptureNoise, NoiseControl, Arc<TestClock>) {
 }
 
 /// DFN3 on its thread, its hand-over going by `clock`.
-pub(super) fn offloaded_dfn3(clock: SharedClock) -> Offloaded {
+pub(crate) fn offloaded_dfn3(clock: SharedClock) -> Offloaded {
     Offloaded::start(clock, || Ok(Box::new(Dfn3::load()?))).unwrap()
 }
 

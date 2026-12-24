@@ -226,13 +226,15 @@ for clean paths only, and why it's re-checked on each new path.
 What we already know: a headset's microphone in call mode captures at 16 kHz, which
 Strong already detects to fall back to RNNoise (`noise/mod.rs`, test
 `a_16_khz_headset_gets_rnnoise_through_resampling`), and Settings › Voice already shows a
-macOS-only note about call quality (`settings/voice.rs` `BLUETOOTH_NOTE`).
+macOS-only note about call quality. Since 23 December that note comes only while a
+Bluetooth headset is both microphone and speakers, with a button for the computer's own
+microphone (`AudioDevices::dulled_headset`).
 
 Detecting the transport, with what we link:
 
 | OS | How | Status |
 |---|---|---|
-| macOS | CoreAudio's `kAudioDevicePropertyTransportType` (`Bluetooth`, `BluetoothLE`) on the device's `AudioObjectID`, which is the number libwebrtc lists our devices under (`media-livekit/src/devices.rs` docs). `objc2-core-audio` is already in the tree through cpal's `coreaudio-rs` | Read from docs, not tried; needs `unsafe` for the property call, as `capture/mac.rs` already has |
+| macOS | CoreAudio's `kAudioDevicePropertyTransportType` (`Bluetooth`, `BluetoothLE`) on the device's `AudioObjectID`, which is the number libwebrtc lists our devices under (`media-livekit/src/devices.rs` docs). `objc2-core-audio` is already in the tree through cpal's `coreaudio-rs` | Built for the lists (`media-livekit/src/core_audio.rs`); the delay warning isn't |
 | Windows | cpal 0.18 (already a desktop dependency for sounds and the mic test) fills `DeviceDescription::interface_type` with `Bluetooth` for `BTHENUM` endpoints (`host/wasapi/device.rs`). Matching cpal's device to libwebrtc's by endpoint id | Code read; whether cpal's id is the endpoint id is **to verify** |
 | Linux | cpal here builds ALSA only (no `pulseaudio` or `pipewire` feature), so no transport. v1 uses the 16 kHz capture signal for the microphone; Bluetooth speakers alone go undetected | A cpal feature would be a new dependency: ask first |
 
@@ -451,6 +453,7 @@ whose address).
 | 10 | `feat(server): STUN for direct calls across the internet` (responder, limits, fuzzing, firewall row) | M |
 | — | Instant join tier 2 (warm room), only if slice 1 says so | M |
 | 11 | `perf(media): send nothing nobody hears` (see Saving when nobody's listening below; proposed 2026-12-21) | S–M |
+| 12 | `fix(media): a word said right after an unmute is heard whole` (see The start of a word below; proposed 2026-12-23) | S to find out |
 
 Order: measure first, then what everyone feels (ping, Bluetooth, buffers, join), then
 direct. 9 and 10 can swap.
@@ -555,6 +558,7 @@ and when to look again:
   whether or not an offer was made.
 - (c) Enforce `MAX_CANDIDATES` on what the other side sends.
 - (d) Remove `CALLS_DIRECT` from `SERVER_ONLY_FEATURES`, so the app names the feature.
+  Put back when it was merged ("Switched off" below).
 
 ### Slice 7a notes
 
@@ -580,7 +584,7 @@ and when to look again:
    a pause of 100 ms, for 3 s at most. *Revisit* if someone hears it.
 2. **A beat every 20 ms over a data channel** tells whether the path is alive (80 ms
    without one: it isn't), as a pause in a voice sends next to nothing and ICE takes
-   seconds. *Weak spot:* some tens of kbit/s each way, estimated, not measured, and a busy
+   seconds. *Weak spot:* its cost is an estimate, some tens of kbit/s each way, never measured; and a busy
    computer that misses 80 ms goes back to the relay for nothing.
 3. **The relay is held against the direct way** while that plays: 150 ms of sound there
    and none here, and the relay takes over, whatever the reason.
@@ -593,10 +597,11 @@ and when to look again:
    room once it's back. *Why:* it may be the only way they're heard.
 
 7. **While a direct connection exists, only sounds with a playout processor are played**
-   (`OnlyProcessed`, in our mixer hook). *Why:* libwebrtc plays sources nobody announced,
+   (`OnlyProcessed`, in our mixer hook; since `arriving.rs` that holds in every call, from the
+   first one on). *Why:* libwebrtc plays sources nobody announced,
    and looking at the stats each second leaves time to be heard. *Weak spot:* it holds for
-   the whole process, so any new kind of sound in a call must get a processor (`AsItIs`
-   for one that plays as it comes), or it's silent while you're connected directly.
+   the whole process, so any new kind of sound in a call must get a processor, or it's
+   silent.
 8. **Addresses only to who is in the room**, with a microphone or not. While the room
    reconnects it can't say who is, so a new try is refused then. *Weak spot:* client-core
    has to try again afterwards.
@@ -645,9 +650,9 @@ the connection for a moment, and someone who keeps offering anew.
    seconds; and where the new state still allows it (friends only, with a friend), it's
    direct again after 5 s.
 4. **The server withdraws only what it offered**, and says so to both seats. An offer lives
-   with the two seats, so it goes with them. *Weak spot:* it's looked at after a change of
-   setting or an ended friendship; a deleted last message or a new message request only
-   stops the next signal. *Revisit* if "already talk" gets a record of its own.
+   with the two seats, so it goes with them. It's looked at after a change of setting,
+   an ended friendship, and a deleted message of theirs. (A conversation both have accepted
+   never becomes a message request again.) *Revisit* if "already talk" gets a record of its own.
 5. **10 seconds without the room.** While the room reconnects the direct connection may be
    the only way to be heard, but nobody can tell this device of a removal, a block or a mute.
    The server ends a lost device's call after 30 s; most reconnects take a few. After 10 s
@@ -679,6 +684,70 @@ connection to any app that names the feature, and never says when that is over.
 
 A ban from a workspace doesn't end a call in a conversation, direct or not: a conversation is
 in no workspace. A removed account does.
+
+### Slice 8 notes: the choice, and switched off
+
+**Switched off.** `calls.direct.v1` is in `version::SERVER_ONLY_FEATURES` again, and that's the
+only switch. *Why:* no test here can prove it between two real computers on a real network.
+While it's there the app doesn't name the feature, so our server offers nothing, and the driver
+drops whatever is said of a direct connection anyway
+(`an_app_that_doesnt_speak_it_never_goes_direct_whatever_it_is_told`). The tests of going direct
+name the feature themselves, so they run all the same.
+
+**Settings › Privacy › Who can connect to me directly**: friends and people I talk to, friends
+only, never. It says beside the choices that the other person can see your network address. It
+shows only where calls can go direct, so not at all while it's switched off.
+
+**The Mac's question.** `NSLocalNetworkUsageDescription` is in `Info.plist`. macOS asks the first
+time the app reaches for a computer on the local network, and not because the text is there; a
+server on your own network can make it ask too, with or without direct calls. *To verify* on a
+real Mac: that it asks at the first direct call, that "Don't Allow" leaves the call on the
+relay, and whether it asks for Tailscale's addresses.
+
+**Going back when the path breaks isn't free of a gap.** The relay's copy is always there, so
+what it costs is the time to notice: 80 ms without a beat, or 150 ms of sound on the relay with
+none directly. By design about 80–150 ms of a voice can go missing; on loopback a cut was
+noticed after 62–79 ms. That replaces slice 7's estimate of 100–300 ms above, and "no lost word"
+stays to be seen on real networks.
+
+**Not built:** the Direct badge on tiles, 10 ms frames (9), and the address service (10). Without
+that one only addresses a computer knows itself are tried: **two homes over the internet stay on
+the relay**, unless both have IPv6 that lets the other in.
+
+#### Trying it with two people
+
+Both need a computer with an app built with `CALLS_DIRECT` taken out of
+`SERVER_ONLY_FEATURES`, and headphones. The server needs this version, and no change.
+
+On one home network (both on the same Wi-Fi or cable; no guest network, which keeps computers
+apart):
+
+1. Be friends, or have both written in your conversation. Open Settings › Privacy: "Who can
+   connect to me directly" is on "Friends and people I talk to" for both.
+2. One calls, and before the other answers, look at Call details: Connection says "Through the
+   server".
+3. Answer. A Mac may ask about the local network: allow it. Within some seconds Connection says
+   "Direct, on the same network", for both. Note the round trip before and after.
+4. Talk for a few minutes, sometimes both at once. Listen for a doubled voice, a click or a lost
+   word as it changes.
+5. Mute, talk, unmute, then deafen and undeafen: nothing is heard while muted, on either side.
+   Mute the other person for yourself: silent at once.
+6. Turn one computer's Wi-Fi off in the middle of a sentence, and on again. Then change it to a
+   phone's network: the call goes on and Connection says "Through the server".
+7. One chooses "Never" during the call: both are back on the server at once, and the call goes
+   on. Choose the first again and call anew: it goes direct.
+8. Change the microphone and the headset during a direct call, and share a screen with sound.
+9. End the friendship and block each other in two more calls: the first goes back to the server
+   unless you've both written there, the second ends.
+10. On the Mac, choose "Don't Allow" for YAPP under Local Network in System Settings, start the
+    app again and call: it stays on the server, with sound.
+
+With Tailscale: both in one tailnet, in two homes, and the same steps. Connection says "Direct,
+on the same network" there too, as both addresses are the computers' own. `tailscale status`
+says whether Tailscale itself goes direct or through a relay of its own, which is slower than ours.
+
+Two homes without Tailscale: call, and check that Connection stays "Through the server" and that
+nothing else is different. That's all there is to see until the address service exists.
 
 ## Open questions for the founder
 
@@ -759,6 +828,27 @@ person.
 
 **Open:** whether the 10-minute default suits game nights (people step away and come
 back). The setting covers it; the default can change after the soft launch.
+
+## The start of a word after an unmute (proposed 2026-12-23)
+
+A word of 200 ms said right on unmuting is heard for 116 ms (98 to 179, 120 unmutes, loopback,
+noise suppression off): about 80 ms of it are lost. It was so before the microphone's gate and is
+after it (docs/benchmarks/voice.md, "Muting and unmuting"). Push-to-talk pays it at every press, and
+"no" is over in 200 ms.
+
+**Where they go isn't known.** What to look at, none of it checked:
+
+- The listener's jitter buffer, which has had nothing for a while and may catch up by dropping what
+  it takes for late. Its counters (dropped and concealed samples) around each unmute would say so.
+- LiveKit, which passes nothing on until it has heard of the unmute, and starts the stream anew for
+  each listener then. Making that message late should then make the loss larger.
+- The sender: libwebrtc fades in, which is under 3 ms, so not this alone.
+
+**Beside it:** Strong starts afresh if the device stopped capturing while you were muted, and lets
+the first 200 ms of a held vowel out about 15 dB softer (offline). And what the device takes to
+start again isn't measured. The likely way out of both is to keep capturing while you're on
+push-to-talk, now that the gate is what keeps you silent. It costs the system's microphone light
+staying on, so that's a question for the founder.
 
 ## The founder's answers (2026-12-21)
 

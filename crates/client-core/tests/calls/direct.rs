@@ -6,6 +6,9 @@
 
 use yapp_client_core::call::{DirectNews, DirectTry};
 use yapp_domain::{DirectConnections, UserId};
+use yapp_protocol::direct_calls::DirectOffer;
+use yapp_protocol::gateway::ServerFrame;
+use yapp_protocol::version::{CALLS_DIRECT, FEATURES};
 
 use super::*;
 
@@ -108,11 +111,16 @@ struct Side {
 }
 
 impl Side {
-    async fn of(env: &Env, name: &str, id: UserId) -> Side {
+    async fn of(env: &Env, name: &str, id: UserId, features: &[&'static str]) -> Side {
         let engine = Arc::new(FakeEngine::default());
         let proxy = FaultProxy::start(env.addr).await;
         let origin = Url::parse(&format!("http://{}", proxy.addr())).unwrap();
-        let app = device_via(env, origin, name, name, &engine).await;
+        let config = ClientConfig {
+            call_engine: Some(engine.clone()),
+            features: features.to_vec(),
+            ..env.config(origin, name)
+        };
+        let app = signed_in(config, name).await;
         Side {
             app,
             engine,
@@ -167,10 +175,15 @@ const FIRST: DirectTry = DirectTry(1);
 const SECOND: DirectTry = DirectTry(2);
 
 impl Two {
+    /// Their apps speak direct calls, also while that's switched off in the app we ship.
     async fn new(pool: PgPool) -> Two {
+        Two::speaking(pool, FEATURES).await
+    }
+
+    async fn speaking(pool: PgPool, features: &[&'static str]) -> Two {
         let (env, _) = env_with_media(pool).await;
-        let alice = Side::of(&env, "alice", env.s.alice).await;
-        let bob = Side::of(&env, "bob", env.s.bob).await;
+        let alice = Side::of(&env, "alice", env.s.alice, features).await;
+        let bob = Side::of(&env, "bob", env.s.bob, features).await;
         let room = alice.app.open_direct(&[bob.id]).await.unwrap();
         let known = || async { bob.app.directs().unwrap().iter().any(|d| d.id == room) };
         assert!(eventually(T, known).await);
@@ -276,6 +289,48 @@ async fn two_who_talk_go_direct_once_both_are_in_the_call(pool: PgPool) {
     // The other one leaves: it ends, and with the call it was offered in.
     two.low.app.leave_voice().await.unwrap();
     two.high.closes(0).await;
+}
+
+/// An app that doesn't speak it, as while it's switched off: no address is looked for, no
+/// connection made and nothing sent, whatever the server and the other person say.
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn an_app_that_doesnt_speak_it_never_goes_direct_whatever_it_is_told(pool: PgPool) {
+    let without: Vec<_> = (FEATURES.iter().copied())
+        .filter(|f| *f != CALLS_DIRECT)
+        .collect();
+    let two = Two::speaking(pool, &without).await;
+    two.join(0).await;
+    let room = two.room;
+    for (side, other) in [(&two.low, &two.high), (&two.high, &two.low)] {
+        assert!(!side.app.server_has_direct_calls());
+        for direct in [DirectOffer::Offered, DirectOffer::StillOffered] {
+            let frame = ServerFrame::CallDirect {
+                channel_id: room,
+                direct,
+            };
+            side.app.pretend_server_says(frame).await;
+            for (id, kind) in [(1, "offer"), (2, "answer")] {
+                let signal = format!(r#"{{"v":1,"id":{id},"kind":"{kind}","sdp":"theirs"}}"#);
+                let frame = ServerFrame::CallSignal {
+                    channel_id: room,
+                    from: other.id,
+                    signal,
+                };
+                side.app.pretend_server_says(frame).await;
+            }
+        }
+    }
+    // Longer than the wait before another try.
+    tokio::time::sleep(ms(6_000)).await;
+    for side in [&two.low, &two.high] {
+        assert_eq!(side.asked(0), [], "their engine is asked for nothing");
+        assert_eq!(two.sent_by(side), 0);
+        assert_eq!(side.proxy.asked_for("/signal"), 0);
+        assert_eq!(side.proxy.asked_for("direct-settings"), 0);
+        let refused = side.app.set_direct_connections(DirectConnections::Never);
+        assert!(matches!(refused.await, Err(ClientError::ServerOutdated)));
+        assert_eq!(side.app.call_state(), CallState::Connected);
+    }
 }
 
 /// The one who takes it back ends it on their side at once, though the server never answers.

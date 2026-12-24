@@ -11,11 +11,12 @@ use std::rc::Rc;
 use std::time::Instant;
 
 use gpui::{
-    AnyElement, AppContext as _, Context, Entity, Focusable as _, InteractiveElement as _,
-    IntoElement, ParentElement, Render, Styled, Subscription, Task, Window, div,
-    prelude::FluentBuilder as _, px,
+    AnyElement, AppContext as _, Context, Entity, FocusHandle, Focusable as _,
+    InteractiveElement as _, IntoElement, ParentElement, Render, Styled, Subscription, Task,
+    Window, div, prelude::FluentBuilder as _, px,
 };
-use yapp_client_core::{ClientConfig, ClientError, ClientHandle};
+use url::Url;
+use yapp_client_core::{ClientError, ClientHandle};
 use yapp_protocol::invite::AppInvite;
 
 use crate::app_links::Arrival;
@@ -25,8 +26,12 @@ use crate::bridge::{self, Opened, Source};
 use crate::codes_step::{CodesStep, CodesStepDone, Showing, after_check, show_at_start};
 use crate::invite_offer::{Here, InviteOffer, Offer, OfferEvent};
 use crate::quick_capture::{self, QuickCaptureEvent};
+use crate::servers::Servers;
 use crate::shell::{Shell, SignedOut, centered, mark_at, when_painted};
 use crate::sign_in::{SignIn, SignedIn};
+
+#[cfg(test)]
+mod tests;
 
 enum Screen {
     Opening,
@@ -53,13 +58,15 @@ pub struct Root {
     rt: tokio::runtime::Handle,
     bench: Option<bench::Mode>,
     /// How to sign in; `None` for a fixture, which has no server.
-    config: Option<ClientConfig>,
+    servers: Option<Servers>,
     probe: Rc<Cell<Option<Instant>>>,
     screen: Screen,
     /// "Later" on the recovery codes, for this launch.
     codes_put_off: bool,
     /// The invite being asked about, over the screen.
     offer: Option<(Entity<InviteOffer>, Subscription)>,
+    /// What had the keys before the card took them.
+    keys_before_offer: Option<FocusHandle>,
     /// Invites waiting for a screen that can act on them, or for a join in progress.
     pending: VecDeque<AppInvite>,
     /// Joining with the card's invite.
@@ -67,6 +74,7 @@ pub struct Root {
     _appearance: Subscription,
     _chosen_appearance: Subscription,
     _visibility: Subscription,
+    _in_front: Subscription,
     _open: Task<()>,
     _codes_check: Option<Task<()>>,
     _links: Task<()>,
@@ -81,8 +89,8 @@ impl Root {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let config = match &source {
-            Source::Live { config } => Some(config.clone()),
+        let servers = match &source {
+            Source::Live { servers } => Some(servers.clone()),
             Source::Fixture { .. } => None,
         };
         let opening = rt.spawn(bridge::open(source));
@@ -100,11 +108,12 @@ impl Root {
         Root {
             rt,
             bench,
-            config,
+            servers,
             probe,
             screen: Screen::Opening,
             codes_put_off: false,
             offer: None,
+            keys_before_offer: None,
             pending: VecDeque::new(),
             _join: None,
             _appearance: cx.observe_window_appearance(window, |_, _, cx| cx.notify()),
@@ -112,6 +121,11 @@ impl Root {
             // macOS draws only windows it reports visible; this shows when that changes.
             _visibility: window.observe_window_visibility(|visibility, _, _| {
                 log::info!("window visibility: {visibility:?}")
+            }),
+            _in_front: cx.observe_window_activation(window, |_, window, cx| {
+                if !window.is_window_active() {
+                    crate::keys::window_left(cx)
+                }
             }),
             _open: open,
             _codes_check: None,
@@ -169,7 +183,7 @@ impl Root {
         } else {
             self.show_chat(client.clone(), window, cx);
         }
-        if self.config.is_some() {
+        if self.servers.is_some() {
             self.check_codes(client, window, cx);
         }
     }
@@ -224,7 +238,7 @@ impl Root {
 
     fn show_chat(&mut self, client: ClientHandle, window: &mut Window, cx: &mut Context<Self>) {
         let (rt, bench, probe) = (self.rt.clone(), self.bench, self.probe.clone());
-        let fixture = self.config.is_none();
+        let fixture = self.servers.is_none();
         appearance::choose(client.appearance(), cx);
         let shell = cx.new(|cx| Shell::new(rt, client.clone(), fixture, bench, probe, window, cx));
         shell.update(cx, |s, cx| {
@@ -236,7 +250,6 @@ impl Root {
             this.show_sign_in(Some(e.username.clone()), e.notice.clone(), window, cx)
         });
         // A fixture is in no call.
-        #[cfg(unix)]
         crate::terminal_door::leads_to((!fixture).then(|| client.clone()), cx);
         // A fixture has nowhere to send a picture.
         let capture = (!fixture)
@@ -269,15 +282,14 @@ impl Root {
         cx: &mut Context<Self>,
     ) {
         quick_capture::end(cx);
-        #[cfg(unix)]
         crate::terminal_door::leads_to(None, cx);
-        let Some(config) = self.config.clone() else {
+        let Some(servers) = self.servers.clone() else {
             self.screen = Screen::Failed("Signed out.".into());
             cx.notify();
             return;
         };
         let rt = self.rt.clone();
-        let view = cx.new(|cx| SignIn::new(rt, config, username, notice, window, cx));
+        let view = cx.new(|cx| SignIn::new(rt, servers, username, notice, window, cx));
         let sub = cx.subscribe_in(&view, window, |this, view, e: &SignedIn, window, cx| {
             // A join-only link that asked to sign in first is asked about again now.
             if let Some(invite) = view.update(cx, |v, _| v.take_follow_up()) {
@@ -306,6 +318,7 @@ impl Root {
     /// A new screen: an invite being asked about is asked again for it (signed in or
     /// out, the answer differs), first; one joining is left to finish.
     fn screen_changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.keys_before_offer = None;
         if let Some((offer, _)) = self.offer.take() {
             let offer = offer.read(cx);
             if offer.replaceable() {
@@ -316,9 +329,18 @@ impl Root {
         cx.notify();
     }
 
-    /// Ask about the next waiting invite, if no card is up and this screen can act.
+    /// Ask about the next waiting invite, if no card is up and this screen can act, and have
+    /// the chat know whether one is.
     fn offer_pending(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(config) = self.config.clone() else {
+        self.offer_next(window, cx);
+        if let Screen::Chat { view, .. } = &self.screen {
+            let over = self.offer.is_some();
+            view.update(cx, |shell, cx| shell.set_invite_over(over, cx));
+        }
+    }
+
+    fn offer_next(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(servers) = self.servers.clone() else {
             // A fixture has no server.
             self.pending.clear();
             return;
@@ -335,13 +357,15 @@ impl Root {
             return;
         };
         let offer = match &here {
-            None => Offer::new(
-                invite.clone(),
-                Here::Out {
-                    current: host_of(&config.server_origin),
-                    known: config.server_origin.origin().ascii_serialization() == invite.origin,
-                },
-            ),
+            None => {
+                let usual = servers.usual();
+                let its = |s: &Url| s.origin().ascii_serialization() == invite.origin;
+                let here = Here::Out {
+                    known: usual.as_ref().is_some_and(its),
+                    current: usual.as_ref().map(host_of),
+                };
+                Offer::new(invite, here)
+            }
             Some(client) if client.serves(&invite.origin) => Offer::new(invite, Here::OnItsServer),
             Some(client) => Offer::new(
                 invite,
@@ -351,7 +375,7 @@ impl Root {
             ),
         };
         let (rt, theme) = (self.rt.clone(), appearance::theme(window, cx));
-        let view = cx.new(|cx| InviteOffer::new(offer, rt, config, theme, cx));
+        let view = cx.new(|cx| InviteOffer::new(offer, rt, servers, theme, cx));
         let sub = cx.subscribe_in(
             &view,
             window,
@@ -366,14 +390,27 @@ impl Root {
                 OfferEvent::Join(invite) => this.join(card.clone(), invite, window, cx),
             },
         );
+        // Not another card's: that one is gone.
+        if self.keys_before_offer.is_none() {
+            self.keys_before_offer = window.focused(cx);
+        }
         window.focus(&view.focus_handle(cx), cx);
         self.offer = Some((view, sub));
         cx.notify();
     }
 
     fn close_offer(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let card = self.offer.as_ref().map(|(card, _)| card.focus_handle(cx));
+        let card_has_keys = card.is_some_and(|card| card.contains_focused(window, cx));
         self.offer = None;
         self.offer_pending(window, cx);
+        // Back to what had the keys, unless the form this filled in took them.
+        if self.offer.is_none()
+            && let Some(before) = self.keys_before_offer.take()
+            && card_has_keys
+        {
+            window.focus(&before, cx);
+        }
         cx.notify();
     }
 
@@ -429,7 +466,7 @@ impl Render for Root {
             Screen::Codes { view, .. } => view.clone().into_any_element(),
             Screen::Chat { view, .. } => view.clone().into_any_element(),
         };
-        div()
+        crate::keys::tells(div())
             .size_full()
             .relative()
             .bg(t.colors.bg)

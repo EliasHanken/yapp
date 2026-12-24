@@ -1,0 +1,43 @@
+{
+  "t": "event.changed",
+  "d": {
+    "channel_id": "01900000-0000-7000-8000-000000000002",
+    "message_id": "01900000-0000-7000-8000-000000000003",
+    "rev": 9,
+    "event": {
+      "id": "01900000-0000-7000-8000-000000000007",
+      "channel_id": "01900000-0000-7000-8000-000000000002",
+      "message_id": "01900000-0000-7000-8000-000000000003",
+      "message_seq": 12,
+      "made_by": {
+        "id": "01900000-0000-7000-8000-000000000001",
+        "username": "alice",
+        "display_name": "Alice"
+      },
+      "name": "Board games",
+      "text": "Bring snacks",
+      "starts": {
+        "day": "2027-01-08",
+        "clock": "20:00",
+        "zone": "Europe/London"
+      },
+      "minutes": 120,
+      "in_voice": true,
+      "dates": [
+        {
+          "day": "2027-01-08",
+          "starts_at": "2027-01-08T20:00:00Z",
+          "going_count": 1,
+          "going": [
+            {
+              "id": "01900000-0000-7000-8000-000000000001",
+              "username": "alice",
+              "display_name": "Alice"
+            }
+          ]
+        }
+      ],
+      "version": 3
+    }
+  }
+}

@@ -889,6 +889,40 @@ async fn an_offer_is_withdrawn_from_both_once_the_rule_stops_holding(pool: PgPoo
     nothing_direct(&mut phone_ws, "it isn't in the call").await;
 }
 
+/// They no longer both have a message there, so they don't talk any more.
+#[sqlx::test(migrations = "./migrations")]
+async fn deleting_your_last_message_there_withdraws_the_offer(pool: PgPool) {
+    let c = Ctx::with_config(pool, config()).await;
+    let (alice, bob, mut alice_ws, mut bob_ws, dm) = c.two_who_talk().await;
+    c.said(&bob, dm, "more").await;
+    c.join(&alice, dm).await;
+    assert_eq!(c.join(&bob, dm).await, Some(DirectOffer::Offered));
+    offered(&mut alice_ws, dm, "both are in it").await;
+
+    let theirs: Vec<uuid::Uuid> = sqlx::query_scalar(
+        "SELECT id FROM messages WHERE channel_id = $1 AND author_id = $2 AND call IS NULL",
+    )
+    .bind(dm.as_uuid())
+    .bind(c.s.bob.as_uuid())
+    .fetch_all(&c.pool)
+    .await
+    .unwrap();
+    let [one, other] = theirs[..] else {
+        panic!("two messages: {theirs:?}")
+    };
+    let gone = async |message| {
+        let r = c
+            .delete(&bob, &format!("/v1/channels/{dm}/messages/{message}"))
+            .await;
+        assert!(r.status().is_success());
+    };
+    gone(one).await;
+    nothing_direct(&mut alice_ws, "bob has another there").await;
+    gone(other).await;
+    withdrawn(&mut alice_ws, dm, "bob deleted their only message").await;
+    withdrawn(&mut bob_ws, dm, "bob deleted their only message").await;
+}
+
 #[sqlx::test(migrations = "./migrations")]
 async fn a_change_that_ends_nothing_says_nothing(pool: PgPool) {
     let c = Ctx::with_config(pool, config()).await;

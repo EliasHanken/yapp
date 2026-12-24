@@ -136,11 +136,7 @@ fn page(
     cx: &mut TestAppContext,
     setup: impl FnOnce(&mut DeveloperPage, &mut Context<DeveloperPage>) + 'static,
 ) -> Page<'_> {
-    cx.update(|cx| {
-        form::bind_keys(cx);
-        crate::text_input::bind_keys(cx);
-        crate::dropdown::bind_keys(cx);
-    });
+    cx.update(crate::keys::bind_keys);
     let (rt, client, dir) = offline_client();
     let handle = rt.handle().clone();
     let (host, cx) = cx.add_window_view(move |_, cx| {
@@ -227,7 +223,6 @@ fn the_list_says_it_is_loading_then_offers_each_app(cx: &mut TestAppContext) {
             .role,
         "Group"
     );
-    assert_eq!(tree.labelled("Back to your apps").role, "Button");
 }
 
 #[gpui::test]
@@ -428,7 +423,7 @@ fn a_new_secret_is_offered_to_copy_once_and_never_drawn(cx: &mut TestAppContext)
     // Leaving the app's page forgets a secret still on screen.
     p.view
         .update(p.cx, |pg, cx| pg.rotated(id, "Dice".into(), fresh(), cx));
-    p.view.update(p.cx, |pg, cx| pg.close_app(cx));
+    p.view.update(p.cx, |pg, cx| pg.go_back(cx));
     p.view.update(p.cx, |pg, cx| pg.open_app(id, cx));
     let tree = a11y_tree::tree(p.cx);
     assert!(!has_label(&tree, "Copy webhook secret"));
@@ -475,7 +470,6 @@ fn tab_walks_through_an_apps_page(cx: &mut TestAppContext) {
         reached.push(label);
     }
     let order = [
-        "Back to your apps",
         "Pause",
         "Private",
         "Shared",
@@ -498,6 +492,27 @@ fn tab_walks_through_an_apps_page(cx: &mut TestAppContext) {
             );
         };
         at += found + 1;
+    }
+}
+
+/// The keys are on the app's page once it's open, and back on its row after.
+#[gpui::test]
+fn back_from_an_app_the_keys_are_on_its_row(cx: &mut TestAppContext) {
+    let (p, a, b, _) = two_apps(cx);
+    let label = |cx: &mut VisualTestContext| {
+        let tree = a11y_tree::tree(cx);
+        let key = tree.focus?;
+        tree.nodes.into_iter().find(|n| n.key == key)?.label
+    };
+    let page = p.view.read_with(p.cx, |pg, _| pg.focus.clone());
+    for (app, name) in [(a, "Dice, alice.dice"), (b, "Poll, alice.poll")] {
+        p.view.update(p.cx, |pg, cx| pg.open_app(app, cx));
+        p.cx.run_until_parked();
+        assert!(p.cx.update(|window, _| page.is_focused(window)), "{name}");
+        p.view.update(p.cx, |pg, cx| pg.go_back(cx));
+        p.cx.run_until_parked();
+        let on = label(p.cx).unwrap_or_default();
+        assert!(on.starts_with(name), "{name}: {on}");
     }
 }
 

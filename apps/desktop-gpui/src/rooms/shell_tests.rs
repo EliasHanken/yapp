@@ -6,24 +6,28 @@ use std::rc::Rc;
 
 use gpui::{Context, Entity, Focusable as _, TestAppContext, VisualTestContext, Window};
 use yapp_client_core::cache::{Cache, Timeline};
+use yapp_client_core::call::YourCamera;
+use yapp_client_core::{ClientEvent, ClientHandle};
 use yapp_domain::{
-    ChannelId, ChannelKind, ChannelMedium, ClientMessageId, MessageBody, MessageId, Role, Seq,
-    UserId, WorkspaceId,
+    ChannelId, ChannelKind, ChannelMedium, ChannelUse, ClientMessageId, MessageBody, MessageId,
+    Role, Seq, UserId, WorkspaceId,
 };
 use yapp_protocol::http::{ChannelDto, ListWorkspacesResponse, UserDto, WorkspaceDto};
 use yapp_protocol::rooms::RoomDto;
 
 use crate::a11y_tree;
+use crate::call_refusals::{NO_CAMERA, NO_SHARE};
 use crate::composer::ComposeTarget;
 use crate::form::testing::{offline_client, run_jobs_until};
 use crate::shell::Shell;
+use crate::shell_fixture::not_for_you;
 
 const ENDED: &str = "The room ended, and its messages were deleted";
 
 pub(crate) struct Opened<'a> {
     pub(crate) shell: Entity<Shell>,
     pub(crate) cx: &'a mut VisualTestContext,
-    rt: tokio::runtime::Runtime,
+    pub(crate) rt: tokio::runtime::Runtime,
     dir: tempfile::TempDir,
 }
 
@@ -41,6 +45,7 @@ pub(crate) fn channel(ws: WorkspaceId, name: &str, kind: ChannelKind) -> Channel
         muted_until: None,
         slow_mode_s: 0,
         room: None,
+        access: Default::default(),
     }
 }
 
@@ -50,6 +55,7 @@ fn room(ws: WorkspaceId, name: &str, kind: ChannelKind, made_by: UserId) -> Chan
         room: Some(RoomDto {
             made_by: Some(made_by),
         }),
+        access: Default::default(),
         ..channel(ws, name, kind)
     }
 }
@@ -68,12 +74,18 @@ pub(crate) fn two_workspaces(
         lockdown: None,
         timed_out_until: None,
         rules_pending: false,
+        welcome_waits: false,
         may_start_rooms: true,
+        may_make_events: false,
+        everyone_starts_rooms: false,
+        everyone_makes_events: false,
         everyone_moves: false,
         link_cards_off: false,
         kept_out: Vec::new(),
         tone: Default::default(),
         standing: None,
+        sections: Vec::new(),
+        look: Default::default(),
     };
     let (first, second) = (WorkspaceId::new(), WorkspaceId::new());
     let general = channel(first, "general", ChannelKind::Public);
@@ -93,12 +105,16 @@ impl<'a> Opened<'a> {
         cx: &'a mut TestAppContext,
         list: impl FnOnce(UserId) -> ListWorkspacesResponse,
     ) -> (Self, ListWorkspacesResponse) {
-        cx.update(|cx| {
-            crate::form::bind_keys(cx);
-            crate::text_input::bind_keys(cx);
-            crate::confirm::bind_keys(cx);
-        });
-        let (rt, client, dir) = offline_client();
+        Self::with(cx, offline_client(), list)
+    }
+
+    /// The same, for this client.
+    pub(crate) fn with(
+        cx: &'a mut TestAppContext,
+        (rt, client, dir): (tokio::runtime::Runtime, ClientHandle, tempfile::TempDir),
+        list: impl FnOnce(UserId) -> ListWorkspacesResponse,
+    ) -> (Self, ListWorkspacesResponse) {
+        cx.update(crate::keys::bind_keys);
         let list = list(client.user_id());
         let handle = rt.handle().clone();
         let (shell, cx) = cx.add_window_view(|window, cx| {
@@ -446,6 +462,134 @@ fn a_channel_you_were_taken_out_of_says_that(cx: &mut TestAppContext) {
     assert!(o.says("You're no longer in #plans"));
     assert!(o.says("half a plan"));
     assert!(!o.writing());
+}
+
+#[gpui::test]
+fn a_channel_you_get_back_opens_again(cx: &mut TestAppContext) {
+    let (mut o, list) = Opened::at(cx, |_| {
+        two_workspaces(|ws| channel(ws, "plans", ChannelKind::Private))
+    });
+    let plans = Some(list.workspaces[1].channels[1].id);
+    o.listed(&without_the_last(list.clone()));
+    assert_eq!(o.channel(), None);
+    assert!(o.says("You're no longer in #plans"));
+    o.listed(&list);
+    assert_eq!(o.channel(), plans);
+    assert!(!o.says("You're no longer in #plans"));
+}
+
+/// What you hadn't sent is only on that page, so it stays, and says how it is now.
+#[gpui::test]
+fn a_channel_you_get_back_keeps_what_you_hadnt_sent(cx: &mut TestAppContext) {
+    let (mut o, list) = Opened::at(cx, |_| {
+        two_workspaces(|ws| channel(ws, "plans", ChannelKind::Private))
+    });
+    o.cx.simulate_input("half a plan");
+    o.listed(&without_the_last(list.clone()));
+    o.listed(&list);
+    assert!(o.says("half a plan"));
+    assert!(o.says("You're in #plans again"));
+    assert!(!o.says("You're no longer in #plans"));
+}
+
+/// You in "stage", a voice channel.
+fn on_stage(cx: &mut TestAppContext) -> (Opened<'_>, ListWorkspacesResponse) {
+    let (mut o, list) = Opened::at(cx, |_| {
+        two_workspaces(|ws| ChannelDto {
+            medium: ChannelMedium::Voice,
+            ..channel(ws, "stage", ChannelKind::Public)
+        })
+    });
+    let stage = list.workspaces[1].channels[1].id;
+    o.client()
+        .pretend_in_call(stage, Vec::new(), YourCamera::Off);
+    o.hears(ClientEvent::VoiceChanged);
+    (o, list)
+}
+
+/// The last channel of the list has `what` only for others.
+fn limited(list: &ListWorkspacesResponse, what: ChannelUse) -> ListWorkspacesResponse {
+    let mut list = list.clone();
+    let channel = list.workspaces[1].channels.last_mut().expect("one");
+    channel.access = not_for_you(what);
+    list
+}
+
+impl Opened<'_> {
+    fn client(&mut self) -> ClientHandle {
+        (self.cx).update(|_, cx| self.shell.read(cx).client.clone())
+    }
+
+    fn hears(&mut self, event: ClientEvent) {
+        let shell = self.shell.clone();
+        (self.cx).update(|_, cx| shell.update(cx, |s, cx| s.on_event(Some(event), cx)));
+        self.cx.run_until_parked();
+    }
+}
+
+#[gpui::test]
+fn being_shut_out_of_a_call_is_said_whichever_news_comes_first(cx: &mut TestAppContext) {
+    let (mut o, list) = on_stage(cx);
+    let stage = list.workspaces[1].channels[1].id;
+    let told = "You were taken out of stage: only some roles may join it now.";
+    let others = limited(&list, ChannelUse::Join);
+    for lists_first in [true, false] {
+        if lists_first {
+            o.listed(&others);
+            assert_ne!(o.toast(), told, "not while you're there");
+        }
+        o.client().pretend_left_call();
+        o.hears(ClientEvent::VoiceChanged);
+        if !lists_first {
+            assert_ne!(o.toast(), told, "it isn't known why");
+            o.listed(&others);
+        }
+        assert_eq!(o.toast(), told);
+        o.listed(&list);
+        o.client()
+            .pretend_in_call(stage, Vec::new(), YourCamera::Off);
+        o.hears(ClientEvent::VoiceChanged);
+        let shell = o.shell.clone();
+        (o.cx).update(|_, cx| shell.update(cx, |s, cx| s.show_toast("Nothing", None, cx)));
+    }
+}
+
+#[gpui::test]
+fn why_you_cant_share_is_said_only_while_you_cant(cx: &mut TestAppContext) {
+    let (mut o, list) = on_stage(cx);
+    let refused = |o: &mut Opened<'_>| {
+        let shell = o.shell.clone();
+        o.cx.update(|_, cx| {
+            shell.update(cx, |s, cx| {
+                s.your_share.note = Some(NO_SHARE.into());
+                s.your_camera.note = Some(NO_CAMERA.into());
+                cx.notify();
+            })
+        });
+    };
+    let notes = |o: &mut Opened<'_>| {
+        let shell = o.shell.clone();
+        o.cx.update(|_, cx| {
+            let s = shell.read(cx);
+            (s.your_share.note.clone(), s.your_camera.note.clone())
+        })
+    };
+    refused(&mut o);
+    let others = limited(&list, ChannelUse::Share);
+    o.listed(&others);
+    o.hears(ClientEvent::ChannelsChanged);
+    let only_some = Some("Only some roles may share here.".to_owned());
+    let camera = Some(NO_CAMERA.to_owned());
+    assert_eq!(notes(&mut o), (only_some, camera.clone()));
+    o.listed(&list);
+    o.hears(ClientEvent::ChannelsChanged);
+    assert_eq!(notes(&mut o), (None, camera), "you may again");
+    refused(&mut o);
+    o.listed(&others);
+    o.hears(ClientEvent::ChannelsChanged);
+    o.client().pretend_left_call();
+    o.hears(ClientEvent::VoiceChanged);
+    assert_eq!(notes(&mut o), (None, None), "nor out of the call");
 }
 
 #[gpui::test]

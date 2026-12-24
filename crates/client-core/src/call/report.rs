@@ -180,6 +180,9 @@ fn device(choice: &DeviceChoice, present: &[AudioDevice]) -> String {
     if choice.switch_failed.is_some() {
         said.push_str("; a switch to the pick failed");
     }
+    if choice.restart_failed.is_some() {
+        said.push_str("; restarting it by itself failed");
+    }
     said
 }
 
@@ -198,13 +201,14 @@ fn yes_no(value: bool) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::call::{AudioDeviceId, ChosenDevice};
+    use crate::call::{AudioDeviceId, ChosenDevice, DeviceConnection};
 
     fn speaker(id: &str, name: &str, is_default: bool) -> AudioDevice {
         AudioDevice {
             id: AudioDeviceId::new(id),
             name: name.into(),
             is_default,
+            connection: DeviceConnection::Other,
         }
     }
 
@@ -303,6 +307,25 @@ mod tests {
         assert_eq!(
             device(&missing, &present),
             "system default (Built-in Speakers); the picked one isn't there"
+        );
+        // What failed is said apart: a switch leaves the call on the device it had, a
+        // restart leaves it without one.
+        let stopped = DeviceChoice {
+            restart_failed: Some("no sound card".into()),
+            ..DeviceChoice::default()
+        };
+        assert_eq!(
+            device(&stopped, &present),
+            "system default (Built-in Speakers); restarting it by itself failed"
+        );
+        let both = DeviceChoice {
+            switch_failed: Some("gone".into()),
+            ..stopped
+        };
+        assert_eq!(
+            device(&both, &present),
+            "system default (Built-in Speakers); a switch to the pick failed; restarting \
+             it by itself failed"
         );
     }
 }

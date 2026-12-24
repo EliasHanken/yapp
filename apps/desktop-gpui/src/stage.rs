@@ -19,7 +19,9 @@ use std::time::Instant;
 use yapp_domain::{ChannelId, ChannelMedium, UserId};
 use yapp_protocol::http::{UserDto, VoiceStateDto};
 
+use crate::call_controls::BarPlace;
 use crate::calls::declined_line;
+use crate::icons::{Icon, icon};
 use crate::shell::Shell;
 use crate::small_moves;
 use crate::theme::Theme;
@@ -104,6 +106,8 @@ struct Tile {
     label: String,
     /// Not in the call: faded.
     ghost: bool,
+    /// It's you, and you aren't heard: the line says so in red, with this mark.
+    cut_off: Option<Icon>,
 }
 
 /// The status line under a name in the call: deafened, else muted, else sharing,
@@ -206,24 +210,13 @@ impl Shell {
             .bg(c.sidebar)
             .border_b_1()
             .border_color(c.line);
-        // A conversation's call shows who isn't in it yet, to those in it; a voice room
-        // rings nobody.
-        let ghosts = match (mode, self.current_direct()) {
-            (StageMode::Live, Some(direct)) if !voice_room => {
-                let others: Vec<UserId> = direct.others.iter().map(|u| u.id).collect();
-                let in_call: Vec<UserId> = people.iter().map(|p| p.user_id).collect();
-                let rung_for = self.ring_clock.rung_for(channel, Instant::now());
-                ringing::ghosts(
-                    &others,
-                    &in_call,
-                    &self.client.declined_in(channel),
-                    rung_for,
-                )
-            }
-            _ => Vec::new(),
-        };
+        let ghosts = self.ghosts_in(channel, &people);
         // An empty room has nothing to show large: it's a strip with Join.
         let folded = self.stage_folded == Some(channel) || people.is_empty();
+        let bar_place = match folded {
+            true => BarPlace::Beside,
+            false => BarPlace::Under,
+        };
         // Who declined, in words, where their tiles don't say it.
         let declined = match mode {
             StageMode::Live if !voice_room && (folded || ghosts.is_empty()) => {
@@ -240,8 +233,15 @@ impl Shell {
                 .gap(Theme::space(3))
                 .child(self.render_stage_strip(&people, cx))
                 .children(declined)
-                .child(div().flex_1())
-                .child(self.render_call_controls(mode, channel, voice_room, people.is_empty(), cx)),
+                .flex_wrap()
+                .when(mode == StageMode::Preview, |d| d.child(div().flex_1()))
+                .child(self.render_call_controls(
+                    mode,
+                    bar_place,
+                    voice_room,
+                    people.is_empty(),
+                    cx,
+                )),
             false => {
                 match self.stage_height {
                     // Kept within bounds as the window changes size, not only while
@@ -300,11 +300,39 @@ impl Shell {
                 .child(self.render_stage_tiles(people.clone(), shares, terminals, ghosts, cx))
                 .children(declined.map(|line| div().flex().justify_center().child(line)))
                 .child(div().flex().justify_center().child(
-                    self.render_call_controls(mode, channel, voice_room, people.is_empty(), cx),
+                    self.render_call_controls(mode, bar_place, voice_room, people.is_empty(), cx),
                 ))
             }
         };
         Some(element.into_any_element())
+    }
+
+    /// Who isn't in the call in `channel` yet, beside `people` who are: a conversation's
+    /// shows them to those in it; a voice room rings nobody.
+    fn ghosts_in(&self, channel: ChannelId, people: &[VoiceStateDto]) -> Vec<(UserId, Ghost)> {
+        let Some(direct) = self.current_direct() else {
+            return Vec::new();
+        };
+        if self.client.voice_here() != Some(channel) {
+            return Vec::new();
+        }
+        let others: Vec<UserId> = direct.others.iter().map(|u| u.id).collect();
+        let in_call: Vec<UserId> = people.iter().map(|p| p.user_id).collect();
+        let rung_for = self.ring_clock.rung_for(channel, Instant::now());
+        let declined = self.client.declined_in(channel);
+        ringing::ghosts(&others, &in_call, &declined, rung_for)
+    }
+
+    /// Whether `user` has a face on the open channel's stage.
+    pub(crate) fn is_on_stage(&self, user: UserId) -> bool {
+        let Some(channel) = self.channel else {
+            return false;
+        };
+        let people = self.client.voice_in(channel);
+        // The folded one has only those in the call.
+        let unfolded = !people.is_empty() && self.stage_folded != Some(channel);
+        people.iter().any(|p| p.user_id == user)
+            || unfolded && (self.ghosts_in(channel, &people).iter()).any(|(who, _)| *who == user)
     }
 
     /// Someone on the stage, or a stand-in until their profile arrives.
@@ -427,6 +455,10 @@ impl Shell {
                 caption,
                 label,
                 ghost: false,
+                // Only yours: a big call would be full of red.
+                cut_off: (state.user_id == self.client.user_id())
+                    .then(|| self.mark_in_call(state))
+                    .flatten(),
             };
             let who = tile.person.id;
             let tile = self.render_stage_tile(tile, size, cx);
@@ -444,6 +476,7 @@ impl Shell {
                 caption: Some(ghost.line()),
                 label,
                 ghost: true,
+                cut_off: None,
             };
             tiles.push(self.render_stage_tile(tile, size, cx));
         }
@@ -500,9 +533,9 @@ impl Shell {
         let sign = (!tile.ghost)
             .then(|| self.volume_sign("tile", tile.person.id, 13.0))
             .flatten();
-        let menu_for = tile.person.clone();
+        let [menu_for, tile_person] = [tile.person.clone(), tile.person.clone()];
         let who = tile.person.id;
-        div()
+        let element = div()
             .id(SharedString::from(format!("stage-{}", tile.person.id)))
             .on_mouse_down(
                 MouseButton::Right,
@@ -527,6 +560,7 @@ impl Shell {
             .bg(c.panel)
             .border_1()
             .border_color(frame)
+            .focus_visible(|s| s.border_color(c.focus_ring))
             .when(tile.ghost, |d| d.opacity(0.55))
             .child(speaking_ring(picture, face, tile.level, ring))
             .child(
@@ -546,13 +580,22 @@ impl Shell {
             .child(
                 div()
                     .max_w_full()
-                    .truncate()
+                    .min_w_0()
                     .h(px(tile_size::CAPTION_LINE))
                     .line_height(px(tile_size::CAPTION_LINE))
+                    .flex()
+                    .items_center()
+                    .gap(px(4.0))
                     .text_size(px(t.size.caption))
-                    .text_color(c.muted)
-                    .children(tile.caption),
-            )
+                    .text_color(if tile.cut_off.is_some() {
+                        c.danger
+                    } else {
+                        c.muted
+                    })
+                    .children(tile.cut_off.map(|mark| icon(mark, 12.0, c.danger)))
+                    .children((tile.caption).map(|says| div().min_w_0().truncate().child(says))),
+            );
+        self.face_with_menu(element, &tile_person, cx)
             .into_any_element()
     }
 
@@ -571,23 +614,31 @@ impl Shell {
                 let level = self.speaking_level(state.user_id, cx);
                 let ring = self.voice_ring(state.user_id);
                 let picture = self.render_avatar(&person, 28.0, cx);
+                let label = self.describe_in_voice(&person.display_name, state, level.is_some());
                 let sign = self.volume_sign("strip", person.id, 12.0);
-                div()
+                let menu_for = person.clone();
+                let element = div()
                     .id(SharedString::from(format!("strip-{}", person.id)))
+                    .role(Role::Button)
+                    .aria_label(SharedString::from(label))
                     .on_mouse_down(
                         MouseButton::Right,
                         cx.listener(move |this, press, window, cx| {
                             cx.stop_propagation();
-                            this.open_person_menu(person.clone(), press, window, cx)
+                            this.open_person_menu(menu_for.clone(), press, window, cx)
                         }),
                     )
-                    .m(px(3.0))
+                    .m(px(1.0))
+                    .border_2()
+                    .rounded_full()
+                    .border_color(gpui::transparent_black())
+                    .focus_visible(|s| s.border_color(c.focus_ring))
                     .flex()
                     .items_center()
                     .gap(Theme::space(1))
                     .child(speaking_ring(picture, 28.0, level, ring))
-                    .children(sign)
-                    .into_any_element()
+                    .children(sign);
+                self.face_with_menu(element, &person, cx).into_any_element()
             })
             .collect();
         let count = match people.len() {

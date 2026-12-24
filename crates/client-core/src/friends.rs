@@ -400,6 +400,7 @@ impl ClientHandle {
             note: note.trim().to_owned(),
             // Always the server's admins: the server decides, whatever this says.
             to_instance: false,
+            look: None,
         };
         match self
             .shared

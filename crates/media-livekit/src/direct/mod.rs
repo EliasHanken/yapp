@@ -34,7 +34,6 @@ use std::time::{Duration, Instant};
 
 use livekit::prelude::{LocalAudioTrack, RtcAudioSource};
 use livekit::webrtc::audio_track::RtcAudioTrack;
-use livekit::webrtc::native::playout_processing::PlayoutProcessor;
 use livekit::webrtc::stats::RtcStats;
 use tokio::sync::Notify;
 use tokio::task::JoinHandle;
@@ -149,14 +148,6 @@ struct Person {
     addresses: Arc<Mutex<Addresses>>,
 }
 
-/// Plays a sound that isn't a voice as it comes. While there is a direct connection, what
-/// has no processor is silent (`path::Path`).
-pub(crate) struct AsItIs;
-
-impl PlayoutProcessor for AsItIs {
-    fn process(&mut self, _: i32, _: usize, _: &mut [i16]) {}
-}
-
 /// Someone in the room, as it says itself.
 pub(crate) struct Present {
     pub(crate) identity: String,
@@ -226,6 +217,13 @@ impl Direct {
         self.lock().sends()
     }
 
+    /// Whether the microphone of `identity` is in the room, as far as was said here.
+    #[cfg(test)]
+    pub(crate) fn knows_the_voice_of(&self, identity: &str) -> bool {
+        let state = self.lock();
+        state.people.get(identity).is_some_and(|person| person.here)
+    }
+
     /// Plays what comes directly, or not.
     pub(crate) fn deafen(&self, deafened: bool) {
         let mut state = self.lock();
@@ -257,8 +255,12 @@ impl Direct {
         let person = state.people.entry(identity.to_owned()).or_default();
         person.here = true;
         person.hush(deafened);
-        let voice = Box::new(self.0.call.voices.voice(identity, own));
-        track.set_playout_processor(Box::new(Gate::new(person.route.clone(), Way::Relay, voice)));
+        let voices = &self.0.call.voices;
+        let voice = Box::new(voices.voice(identity, own));
+        let gate = Box::new(Gate::new(person.route.clone(), Way::Relay, voice));
+        #[cfg(test)]
+        let gate = voices.seen(gate);
+        track.set_playout_processor(gate);
     }
 
     /// `hear`, for the voice of `identity` as it comes from the media server.

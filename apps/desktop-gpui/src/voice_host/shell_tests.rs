@@ -1,19 +1,18 @@
 //! Hosting voice inside the shell, on an offline client told what a connection would have
 //! said: dragging someone in the voice list, their menu, and being moved yourself.
 
+mod open_menu;
 mod volume;
 
 use std::rc::Rc;
 
-use gpui::{
-    Entity, KeyBinding, Modifiers, MouseButton, Pixels, Point, TestAppContext, VisualTestContext,
-    px,
-};
+use gpui::{Entity, Modifiers, MouseButton, Pixels, Point, TestAppContext, VisualTestContext, px};
 use yapp_client_core::cache::{ChannelSummary, WorkspaceView};
 use yapp_client_core::call::YourCamera;
 use yapp_client_core::{ClientHandle, HeldBack};
 use yapp_domain::{
-    ChannelId, ChannelKind, ChannelMedium, Level, Role, Seq, Standing, UserId, WorkspaceId,
+    ChannelId, ChannelKind, ChannelMedium, ChannelUse, Level, Role, Seq, Standing, UserId,
+    WorkspaceId,
 };
 use yapp_protocol::http::{UserDto, VoiceStateDto};
 use yapp_protocol::voice_host::HeldBackBy;
@@ -21,8 +20,9 @@ use yapp_protocol::voice_host::HeldBackBy;
 use super::CantTake;
 use super::dragging::Landing;
 use crate::a11y_tree;
-use crate::form::testing::{offline_client_with, run_jobs_until};
-use crate::shell::{CloseTopmost, Shell};
+use crate::form::testing::{offline_client_with, run_jobs, run_jobs_until};
+use crate::shell::Shell;
+use crate::shell_fixture::not_for_you;
 use crate::sounds::{Sound, Sounds};
 
 struct Rooms<'a> {
@@ -54,13 +54,7 @@ fn seat(user_id: UserId, channel_id: ChannelId) -> VoiceStateDto {
 
 /// Three voice rooms with Kim, a member, in the lounge, seen by someone who is `me` there.
 fn open(cx: &mut TestAppContext, me: Role) -> Rooms<'_> {
-    cx.update(|cx| {
-        crate::form::bind_keys(cx);
-        crate::text_input::bind_keys(cx);
-        crate::confirm::bind_keys(cx);
-        crate::ui::menu::bind_keys(cx);
-        cx.bind_keys([KeyBinding::new("escape", CloseTopmost, Some("Shell"))]);
-    });
+    cx.update(crate::keys::bind_keys);
     let me = Standing::before_roles(me);
     let kim = UserId::new();
     let person = UserDto {
@@ -194,10 +188,25 @@ impl Rooms<'_> {
         })
     }
 
+    /// That moving Kim isn't tried. Offline a try fails, and says so, within a few of the
+    /// rounds this waits.
+    fn didnt_try_to_move(&mut self) -> bool {
+        run_jobs(&self.rt, self.cx);
+        self.toast()
+            .is_none_or(|said| !said.starts_with("Kim wasn't moved"))
+    }
+
     fn labels(&mut self, role: &str) -> Vec<String> {
         let tree = a11y_tree::tree(self.cx);
         let nodes = tree.with_role(role);
         nodes.iter().filter_map(|n| n.label.clone()).collect()
+    }
+
+    /// The items of the open menu called `menu`.
+    fn items_in(&mut self, menu: &str) -> Vec<String> {
+        let tree = a11y_tree::tree(self.cx);
+        let items = tree.children_of(tree.labelled(menu)).into_iter();
+        items.filter_map(|item| item.label.clone()).collect()
     }
 
     /// In the open menu, go to the row that starts with `label` and press Enter.
@@ -240,7 +249,7 @@ fn a_click_that_slips_a_little_moves_nobody(cx: &mut TestAppContext) {
     r.move_to(slipped);
     assert_eq!(r.landing(r.studio), None);
     r.let_go(slipped);
-    assert!(!r.tried_to_move());
+    assert!(r.didnt_try_to_move());
     assert_eq!(r.toast(), None);
 }
 
@@ -253,13 +262,13 @@ fn escape_or_letting_go_elsewhere_puts_them_back(cx: &mut TestAppContext) {
     r.cx.run_until_parked();
     assert_eq!(r.landing(r.studio), None);
     r.let_go(studio);
-    assert!(!r.tried_to_move(), "after Escape");
+    assert!(r.didnt_try_to_move(), "after Escape");
 
     let nowhere = gpui::point(px(700.0), px(300.0));
     r.carry_kim(nowhere);
     r.let_go(nowhere);
     assert_eq!(r.landing(r.studio), None);
-    assert!(!r.tried_to_move(), "let go beside the rooms");
+    assert!(r.didnt_try_to_move(), "let go beside the rooms");
 }
 
 #[gpui::test]
@@ -269,7 +278,19 @@ fn a_room_that_cant_take_them_says_why(cx: &mut TestAppContext) {
     r.carry_kim(office);
     r.let_go(office);
     assert_eq!(r.toast().as_deref(), Some("Kim can't join Office"));
-    assert!(!r.tried_to_move());
+    assert!(r.didnt_try_to_move());
+}
+
+#[gpui::test]
+fn you_cant_take_yourself_to_a_room_only_others_may_join(cx: &mut TestAppContext) {
+    let r = open(cx, Role::Member);
+    let (me, access) = (r.client.user_id(), not_for_you(ChannelUse::Join));
+    r.client.pretend_access(r.workspace, r.studio, access);
+    let (lounge, studio) = (r.lounge, r.studio);
+    let shell = r.shell.clone();
+    let rooms = r.cx.update(|_, cx| shell.read(cx).rooms_for(me, lounge));
+    let there = rooms.iter().find(|room| room.channel == studio);
+    assert_eq!(there.expect("listed").cant, Some(CantTake::NotYou));
 }
 
 #[gpui::test]
@@ -279,7 +300,7 @@ fn someone_you_may_not_move_cant_be_dragged(cx: &mut TestAppContext) {
     r.carry_kim(studio);
     assert_eq!(r.landing(r.studio), None);
     r.let_go(studio);
-    assert!(!r.tried_to_move());
+    assert!(r.didnt_try_to_move());
     // Until the workspace lets everyone.
     let me = Standing::before_roles(Role::Member);
     r.client.pretend_hosting(r.workspace, me, true);
@@ -302,16 +323,17 @@ fn the_menu_moves_without_a_mouse(cx: &mut TestAppContext) {
     }
     let shell = r.shell.clone();
     r.choose("Mute for everyone");
-    let lengths = r.labels("MenuItem");
-    assert_eq!(lengths, ["15 minutes", "1 hour", "1 day", "Back"]);
-    r.choose("Back");
+    let lengths = r.items_in("Mute Kim for everyone");
+    assert_eq!(lengths, ["15 minutes", "1 hour", "1 day"]);
+    r.cx.simulate_keystrokes("left");
     r.choose("Move to");
     let open =
         r.cx.update(|_, cx| shell.read(cx).person_menu.target().is_some());
-    assert!(open, "the rooms are a page of the same menu");
-    let rooms = r.labels("MenuItem");
-    assert!(rooms[1].starts_with("Studio"), "{rooms:?}");
-    r.cx.simulate_keystrokes("home enter");
+    assert!(open, "the menu stays");
+    let rooms = r.items_in("Move Kim to");
+    assert_eq!(rooms, ["Lounge", "Studio", "Office"]);
+    // The first that can take them: Kim is in the lounge.
+    r.cx.simulate_keystrokes("enter");
     assert!(r.tried_to_move());
 }
 
@@ -584,26 +606,20 @@ fn unmuting_while_muted_by_a_moderator_says_why_it_wont_work(cx: &mut TestAppCon
 
 /// The sidebar is narrow: beside the buttons, the reason ran over six short lines.
 #[gpui::test]
-fn why_nobody_hears_you_stands_over_the_bars_buttons(cx: &mut TestAppContext) {
+fn why_nobody_hears_you_has_the_bars_width_over_its_buttons(cx: &mut TestAppContext) {
     let r = open(cx, Role::Member);
     let mine = seat(r.client.user_id(), r.lounge);
     let off = YourCamera::Off;
     r.client.pretend_in_call(r.lounge, vec![mine], off);
-    r.cx.update(|window, _| window.refresh());
-    r.cx.run_until_parked();
-    let beside = r.cx.debug_bounds("voice-bar-buttons").expect("in a call");
-    let words = r.cx.debug_bounds("voice-bar-words").expect("in a call");
-    assert!(
-        words.right() <= beside.left(),
-        "one line, with the buttons at its end"
-    );
     r.client.pretend_held_back(HeldBack {
         by: HeldBackBy::Mute,
         until: None,
     });
     r.cx.update(|window, _| window.refresh());
     r.cx.run_until_parked();
-    let under = r.cx.debug_bounds("voice-bar-buttons").expect("in a call");
+    let bar = r.cx.debug_bounds("user-bar").expect("drawn");
     let words = r.cx.debug_bounds("voice-bar-words").expect("in a call");
-    assert!(words.bottom() <= under.top());
+    let buttons = r.cx.debug_bounds("voice-bar-buttons").expect("in a call");
+    assert!(words.bottom() <= buttons.top());
+    assert!(words.size.width > bar.size.width - gpui::px(12.0));
 }

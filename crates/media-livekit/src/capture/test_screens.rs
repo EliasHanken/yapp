@@ -6,17 +6,23 @@
 //! (is it stretched?), a line every 100 pixels, stripes 1, 2, 4 and 8 pixels wide (is it
 //! sharp?) and colours. What moves shows that it runs: the time since the share began, the
 //! number of the frame, and a bar that crosses once a second. Drawn at its own size and
-//! then scaled down to what is sent, as a real capture is.
+//! then scaled down to what is sent, as a real capture is. Each has a quiet tone of its own
+//! for its sound, played nowhere here: once the person turns it on, whoever opens the share
+//! gets it.
 
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 use std::time::{Duration, Instant};
 
 use livekit::webrtc::prelude::{I420Buffer, VideoBuffer as _};
-use yapp_client_core::call::{SharePicking, ShareSource, ShareSupport, ShareTarget};
+use yapp_client_core::call::{SharePicking, ShareSource, ShareSupport, ShareTarget, SoundOf};
 
 use super::pattern::{StopOnDrop, at_pace};
-use super::{Capture, CaptureError, FrameOut, FrameSize, OpenSource, ScreenSource, fit_within};
+use super::{
+    Capture, CaptureError, FrameOut, FrameSize, OpenSource, ScreenSource, ShareSound, SoundOut,
+    SoundSource, fit_within,
+};
+use crate::headless::{Headless, SAMPLES_PER_FRAME};
 
 /// The drawn screens and window. None of them is this machine's.
 #[derive(Debug, Clone, Default)]
@@ -25,12 +31,14 @@ pub struct TestScreens {
 }
 
 /// One of them.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 struct Drawn {
     target: ShareTarget,
     name: &'static str,
     size: FrameSize,
     fps: u32,
+    /// Its tone.
+    hz: f64,
 }
 
 /// A screen larger than what is sent, one that stands upright, and a small window.
@@ -43,6 +51,7 @@ const ALL: [Drawn; 3] = [
             height: 1440,
         },
         fps: 60,
+        hz: 330.0,
     },
     Drawn {
         target: ShareTarget::Screen(2),
@@ -52,6 +61,7 @@ const ALL: [Drawn; 3] = [
             height: 1920,
         },
         fps: 30,
+        hz: 440.0,
     },
     Drawn {
         target: ShareTarget::Window(3),
@@ -61,6 +71,7 @@ const ALL: [Drawn; 3] = [
             height: 640,
         },
         fps: 30,
+        hz: 550.0,
     },
 ];
 
@@ -77,8 +88,9 @@ impl ScreenSource for TestScreens {
     fn support(&self) -> ShareSupport {
         ShareSupport {
             picking: SharePicking::List,
-            system_audio: false,
+            system_audio: true,
             picker_closes: true,
+            leaves_app_out: false,
         }
     }
 
@@ -103,6 +115,36 @@ impl ScreenSource for TestScreens {
     }
 }
 
+/// A steady tone, half as loud on the right.
+pub(crate) struct Tone {
+    pub(crate) hz: f64,
+}
+
+impl SoundSource for Tone {
+    fn start(&self, out: SoundOut) -> Result<Capture, CaptureError> {
+        let tone = Headless::tone(self.hz);
+        let stop = Arc::new(AtomicBool::new(false));
+        let until = stop.clone();
+        std::thread::Builder::new()
+            .name("yapp-test-sound".into())
+            .spawn(move || {
+                let mut frame = [0; SAMPLES_PER_FRAME];
+                let mut say = |n| {
+                    tone(n, &mut frame);
+                    let quieter = frame.iter().map(|sample| sample / QUIETER);
+                    out.sound(quieter.flat_map(|left| [left, left / 2]).collect());
+                };
+                (0..AHEAD).for_each(&mut say);
+                at_pace(Duration::from_millis(10), &until, |n| say(n + AHEAD));
+            })
+            .map_err(|e| CaptureError::Failed(e.to_string()))?;
+        Ok(Capture::new(StopOnDrop(stop)))
+    }
+}
+
+/// Frames of a tone sent ahead, so that a busy machine doesn't break it up.
+const AHEAD: u64 = 5;
+
 impl OpenSource for Drawn {
     fn size(&self) -> FrameSize {
         self.size
@@ -111,6 +153,16 @@ impl OpenSource for Drawn {
     /// Drawn, not captured.
     fn shows_this_app(&self) -> bool {
         false
+    }
+
+    fn sound(&self) -> Option<ShareSound> {
+        Some(ShareSound {
+            of: match self.target {
+                ShareTarget::Window(_) => SoundOf::App(Some(self.name.into())),
+                _ => SoundOf::Computer,
+            },
+            source: Arc::new(Tone { hz: self.hz }),
+        })
     }
 
     fn start(self: Box<Self>, out: FrameOut) -> Result<Capture, CaptureError> {
@@ -131,6 +183,9 @@ impl OpenSource for Drawn {
         Ok(Capture::new(StopOnDrop(stop)))
     }
 }
+
+/// How much quieter their tones are than a headless call's: a twentieth of full scale.
+const QUIETER: i16 = 5;
 
 /// Brightness, and the two parts of the colour (128 is none).
 type Colour = [u8; 3];

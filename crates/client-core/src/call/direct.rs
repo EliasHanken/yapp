@@ -7,6 +7,9 @@
 //! what is heard without a gap. Whether to connect at all, and with whom, isn't its to
 //! decide: [`course`] says when, with what the two apps tell each other ([`signal`]) and
 //! what you allow ([`choice`]), and the driver carries it out (`driver/direct.rs`).
+//!
+//! Only in an app that speaks it: `calls.direct.v1` may be switched off
+//! (`version::SERVER_ONLY_FEATURES`). Then the driver hears nothing of all this.
 
 mod choice;
 pub(super) mod course;
@@ -15,6 +18,7 @@ pub(crate) mod signal;
 use yapp_domain::{ChannelId, UserId};
 use yapp_protocol::direct_calls::DirectOffer;
 
+pub(crate) use choice::known;
 pub(super) use choice::{CallingOff, Leave};
 use signal::Signal;
 

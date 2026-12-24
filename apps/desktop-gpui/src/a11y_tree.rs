@@ -12,6 +12,8 @@ use serde_json::Value;
 pub struct A11yNode {
     /// The short id GPUI gives the node in this dump (`a`, `b`, …).
     pub key: String,
+    /// The same from one draw to the next.
+    pub id: String,
     pub role: String,
     pub label: Option<String>,
     pub description: Option<String>,
@@ -114,6 +116,7 @@ fn parse(json: &str) -> A11yTree {
             let aria = &node["aria"];
             A11yNode {
                 key: key.clone(),
+                id: text(node, "accesskit_id").expect("every node has one"),
                 role: text(aria, "role").unwrap_or_default(),
                 label: text(aria, "label"),
                 description: text(aria, "description"),

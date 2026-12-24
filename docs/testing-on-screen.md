@@ -9,7 +9,7 @@ window and fixes what it finds. The founder uses this for most manual testing.
 
 ## The sandbox
 
-You need what [running.md](running.md) asks for (Docker's dev Postgres running). Then:
+Set up as [development.md](development.md) says, with the database running. Then:
 
 ```sh
 scripts/sandbox.sh up            # build, start a server on :7292, seed, open the app as alice
@@ -45,7 +45,7 @@ scripts/sandbox.sh reset         # stop, and delete its database and data
 > Start the sandbox on my second screen and test editing a message with a GIF: add text,
 > swap the GIF, remove it, save with Enter. Fix anything that's off.
 
-> Click through Settings and the members panel and tell me what looks wrong.
+> Click through Settings and a workspace's Run page and tell me what looks wrong.
 
 **The rules Claude follows here** (say them again if you set up your own):
 

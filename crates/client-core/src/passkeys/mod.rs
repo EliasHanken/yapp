@@ -41,6 +41,7 @@ use crate::client::{ClientEvent, ClientHandle};
 use crate::engine::Shared;
 use crate::error::{ClientError, Result};
 use crate::fetching::fetch_until_held;
+use crate::server_address::is_this_computer;
 use hand_back::Listener;
 pub use sign_in::PasskeySignIn;
 
@@ -114,11 +115,23 @@ impl Shared {
             let known = known_at_first(&list, &held.added_here, OffsetDateTime::now_utc());
             self.know(&mut held, known);
         }
+        if !list.iter().any(|p| p.works) {
+            self.passkey_here(false);
+        }
         if held.list.as_ref() != Some(&list) {
             held.list = Some(list.clone());
             let _ = self.events.send(ClientEvent::PasskeysChanged);
         }
         Ok(list)
+    }
+
+    /// Keep whether a passkey was made or used on this computer for this server: signing in
+    /// starts with it. Which one isn't kept, so it holds until none is left.
+    pub(crate) fn passkey_here(&self, here: bool) {
+        let kept = (self.known_servers.as_ref()).map(|k| k.set_passkey(self.api.base(), here));
+        if let Some(Err(e)) = kept {
+            tracing::warn!(error = %e, "keeping that a passkey was used here failed");
+        }
     }
 
     /// The owner knows of `ids` now, and no others. One that can't be written is told
@@ -212,12 +225,7 @@ impl std::fmt::Debug for PasskeyPage {
 /// breaks and tabs.
 fn page_to_open(address: String, server: &Url) -> Result<String> {
     let opens = |url: &Url| {
-        let local = match url.host() {
-            Some(url::Host::Domain(name)) => name == "localhost",
-            Some(url::Host::Ipv4(ip)) => ip.is_loopback(),
-            Some(url::Host::Ipv6(ip)) => ip.is_loopback(),
-            None => false,
-        };
+        let local = is_this_computer(url);
         let plain = url.username().is_empty() && url.password().is_none();
         plain && (url.scheme() == "https" || (url.scheme() == "http" && local))
     };
@@ -353,6 +361,7 @@ impl ClientHandle {
                         None => held.added_here.push(made.id),
                     }
                 }
+                sh.passkey_here(true);
                 if let Err(e) = sh.read_passkeys().await {
                     tracing::debug!(error = %e, "reading passkeys after adding one failed");
                 }

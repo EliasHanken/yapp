@@ -20,10 +20,6 @@ use crate::shell::Shell;
 use crate::thread_summary::can_start_thread;
 use crate::ui::tooltip::Tooltip;
 
-/// The key that flips a reply between here and the thread: the one that opens a thread
-/// while you aren't replying.
-const FLIP_KEY: &str = "mod-shift-t";
-
 /// Where the next send goes: what it quotes and the thread it's in.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Goes {
@@ -63,7 +59,7 @@ impl Shell {
         let message = ChipMessage {
             id,
             author: row.author.display_name.clone(),
-            snippet: preview(&row.body, row.attachments.len(), row.gif.is_some()),
+            snippet: preview(&row.body, &row.attachments, row.gif.is_some()),
         };
         composer.reply_to(match target {
             ComposeTarget::Channel => in_channel(row, message, threads),
@@ -155,7 +151,11 @@ impl Shell {
                 }))
         };
         let strip = segmented("reply-place", "Where your reply goes", &t)
-            .tooltip(Tooltip::with_keys("Switch", Some(FLIP_KEY), t))
+            .tooltip(Tooltip::with_keys(
+                "Switch",
+                Some(crate::keys::THREAD_ON_LAST.shown()),
+                t,
+            ))
             .child(choice("reply-here", "Here", false))
             .child(choice("reply-in-thread", "In a thread", true));
         Some(div().flex_none().child(strip).into_any_element())

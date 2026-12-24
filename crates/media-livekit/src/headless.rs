@@ -13,7 +13,7 @@ use livekit::webrtc::audio_track::RtcAudioTrack;
 use tokio::task::JoinHandle;
 use tokio::time::interval;
 
-use crate::noise::CaptureNoise;
+use crate::gate::Gated;
 use crate::noise::clock::{self, SharedClock};
 
 pub const SAMPLE_RATE: u32 = 48_000;
@@ -79,7 +79,7 @@ impl Headless {
     }
 }
 
-/// Sends `say`'s frames into `source` at real time, through `noise` as a microphone's
+/// Sends `say`'s frames into `source` at real time, through `processor` as a microphone's
 /// would go, until the source goes away. [`Pace::Queued`]: `capture_frame` waits while
 /// the source's queue is full. [`Pace::Live`]: a frame each 10 ms, into a source
 /// without a queue.
@@ -87,7 +87,7 @@ pub(crate) fn speak(
     source: NativeAudioSource,
     say: Say,
     pace: Pace,
-    mut noise: CaptureNoise,
+    mut processor: Gated,
 ) -> JoinHandle<()> {
     tokio::spawn(async move {
         let mut samples = vec![0i16; SAMPLES_PER_FRAME];
@@ -101,7 +101,7 @@ pub(crate) fn speak(
             for (f, s) in scaled.iter_mut().zip(&samples) {
                 *f = f32::from(*s);
             }
-            noise.process_frame(&mut scaled);
+            processor.process_frame(&mut scaled);
             for (s, f) in samples.iter_mut().zip(&scaled) {
                 // In range after the clamp.
                 *s = f.round().clamp(-32_768.0, 32_767.0) as i16;

@@ -15,7 +15,6 @@ use livekit::prelude::{LocalAudioTrack, RtcAudioSource};
 use livekit::rtc_engine::lk_runtime::LkRuntime;
 use livekit::webrtc::audio_track::RtcAudioTrack;
 use livekit::webrtc::data_channel::{DataChannel, DataChannelInit};
-use livekit::webrtc::native::playout_processing::OnlyProcessed;
 use livekit::webrtc::peer_connection::{
     AnswerOptions, IceGatheringState, OfferOptions, PeerConnection, PeerConnectionState,
 };
@@ -29,6 +28,7 @@ use yapp_client_core::call::CallError;
 
 use super::gate::Gate;
 use super::sdp::{self, Addresses, Unusable};
+use crate::arriving::silent_until_ours;
 use crate::call::VOICE_BITRATE;
 use crate::headless::{self, Hear};
 
@@ -52,8 +52,6 @@ pub(super) struct Path {
     heard: Arc<Heard>,
     /// The source their voice comes from, once they said (its SSRC).
     announced: Mutex<Option<u32>>,
-    /// libwebrtc plays what comes without having been announced, too: not while this is up.
-    _only_processed: OnlyProcessed,
     /// This device's addresses as they're found, then `None`. For the one description.
     found: Mutex<Option<mpsc::UnboundedReceiver<Option<String>>>>,
 }
@@ -76,6 +74,8 @@ impl Path {
         gate: Gate,
         ear: Option<(String, Hear)>,
     ) -> Result<Path, CallError> {
+        // libwebrtc plays what comes without having been announced, too.
+        silent_until_ours();
         let runtime = LkRuntime::instance();
         let factory = runtime.pc_factory();
         let mut config = RtcConfiguration::default();
@@ -152,7 +152,6 @@ impl Path {
             beats,
             heard,
             announced: Mutex::new(None),
-            _only_processed: OnlyProcessed::new(),
             found: Mutex::new(Some(found)),
         })
     }
@@ -289,7 +288,7 @@ impl Path {
     }
 
     /// Whether anything else comes than the one voice they said they'd send. It isn't
-    /// played ([`OnlyProcessed`]), but nobody who means well sends it.
+    /// played ([`silent_until_ours`]), but nobody who means well sends it.
     pub(super) async fn has_strangers(&self) -> bool {
         let announced = *lock(&self.announced);
         has_strangers(self.peer.get_stats().await, announced)

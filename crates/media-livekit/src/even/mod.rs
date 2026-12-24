@@ -15,7 +15,8 @@
 //! (third_party/README.md, "playout processing"): before the mix, so each person has a
 //! volume of their own, and before the echo canceller's reference, which is taken from
 //! the mix, so echo cancellation knows what is really played. Only microphones get one
-//! ([`is_voice`]): a shared screen's sound and the app's own sounds play as they are.
+//! ([`is_voice`]): a shared screen's sound has a volume of its own
+//! ([`crate::share::sound`]), and the app's own sounds play as they are.
 //!
 //! Your own volume for one person ([`own`]) comes right after, on or off: before it,
 //! this would even it out again. Whom you hear at all is [`crate::own_volumes`]'s.
@@ -35,6 +36,9 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use livekit::prelude::TrackSource;
 use livekit::webrtc::native::playout_processing::PlayoutProcessor;
 
+#[cfg(test)]
+use crate::arriving::witness::Witness;
+
 use leveller::Leveller;
 use own::Own;
 
@@ -50,6 +54,8 @@ pub(crate) fn is_voice(source: TrackSource) -> bool {
 pub(crate) struct EvenVoices {
     on: Arc<AtomicBool>,
     heard: Mutex<Heard>,
+    #[cfg(test)]
+    witness: Mutex<Option<Witness>>,
 }
 
 /// Who was heard in a room, by identity.
@@ -74,6 +80,21 @@ impl EvenVoices {
                 room: room.to_owned(),
                 people: HashMap::new(),
             };
+        }
+    }
+
+    /// `witness` sees what's played of each voice that comes from now on.
+    #[cfg(test)]
+    pub(crate) fn witnessed_by(&self, witness: Witness) {
+        *self.witness.lock().unwrap() = Some(witness);
+    }
+
+    /// `voice`, seen by the witness there is.
+    #[cfg(test)]
+    pub(crate) fn seen(&self, voice: Box<dyn PlayoutProcessor>) -> Box<dyn PlayoutProcessor> {
+        match &*self.witness.lock().unwrap() {
+            Some(witness) => witness.over(voice),
+            None => voice,
         }
     }
 

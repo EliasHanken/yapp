@@ -1,7 +1,7 @@
 //! Settings › You › Developer (docs/plans/2026-12-20-connect.md, part 2): the apps you
 //! made. A list, then each app's own page: its status with Pause and Resume, private or
 //! shared, what it may do, the workspaces it's in (with Send test event, and Add to a
-//! workspace through the same scope review as Settings › Apps), its delivery log with
+//! workspace through the same scope review as the workspace's Apps page), its delivery log with
 //! Errors only and older pages, and a new webhook secret with the old one's overlap.
 //!
 //! Shown only when the server has `apps.dev.v1`. Secrets (a new webhook secret, a bot
@@ -9,7 +9,10 @@
 //! only copied, and dropped on Done, on leaving the app's page, or when Settings closes.
 //! The server checks every step again; what the page offers is only a convenience.
 
-use gpui::{AppContext as _, ClipboardItem, Context, Entity, EventEmitter, Subscription, Task};
+use gpui::{
+    AppContext as _, ClipboardItem, Context, Entity, EventEmitter, FocusHandle, SharedString,
+    Subscription, Task, Window,
+};
 use jiff::tz::TimeZone;
 use time::OffsetDateTime;
 use yapp_client_core::{ClientError, ClientHandle};
@@ -18,13 +21,14 @@ use yapp_protocol::apps::{
     AppDto, AppLogEntryDto, AppLogResponse, DeveloperInstallationDto, WebhookSecretResponse,
 };
 
-use super::apps::handover::Handover;
-use super::apps::review::Review;
 use crate::confirm::{Confirmation, asks};
 use crate::dropdown::{Dropdown, DropdownOption, Picked};
 use crate::errors;
 use crate::remote::Remote;
+use crate::running::apps::handover::Handover;
+use crate::running::apps::review::Review;
 use crate::theme::Theme;
+use crate::ui::keys_to::{self, KeysTo};
 
 #[cfg(test)]
 mod tests;
@@ -37,11 +41,16 @@ use words::AppSummary;
 pub enum DeveloperEvent {
     /// Ask this before doing it.
     Confirm(Confirmation),
+    /// An app's page opened: it starts at its top.
+    Opened,
 }
 
 impl EventEmitter<DeveloperEvent> for DeveloperPage {}
 
-/// The open app's delivery log, a page at a time.
+/// The row in the list of the app whose page was open last, for the keys to go back to.
+#[derive(Clone, Copy)]
+struct Row;
+
 /// Where on the page an outcome is said: in the card whose control was used, so it's
 /// seen without scrolling back to the top. `Top` is under the app's header (and on the
 /// list), for the app's own state and for answers that arrive after their page was left.
@@ -53,6 +62,7 @@ enum Said {
     Secret,
 }
 
+/// The open app's delivery log, a page at a time.
 struct Log {
     rows: Remote<Vec<AppLogEntryDto>>,
     /// Where the next older page starts, when there is one.
@@ -94,6 +104,12 @@ pub struct DeveloperPage {
     may_register: Option<bool>,
     /// The app whose page is open.
     open: Option<AppId>,
+    /// The app whose page was open last, and its row in the list.
+    was_open: Option<AppId>,
+    row: FocusHandle,
+    /// The page itself, for the keys.
+    focus: FocusHandle,
+    keys_to: Option<KeysTo<Row>>,
     installations: Remote<Vec<DeveloperInstallationDto>>,
     log: Log,
     /// The workspaces you own or administer, to add the open app to.
@@ -148,6 +164,10 @@ impl DeveloperPage {
             apps: Remote::Loading,
             may_register: None,
             open: None,
+            was_open: None,
+            row: cx.focus_handle().tab_stop(true),
+            focus: cx.focus_handle(),
+            keys_to: None,
             installations: Remote::Loading,
             log: Log::new(),
             workspaces: Vec::new(),
@@ -204,7 +224,8 @@ impl DeveloperPage {
                 if let (Some(open), Remote::Loaded(list)) = (this.open, &this.apps)
                     && !list.iter().any(|a| a.id == open)
                 {
-                    this.close_app(cx);
+                    this.go_back(cx);
+                    this.keys_to = Some(KeysTo::page().if_there());
                 }
                 cx.notify();
             });
@@ -230,17 +251,39 @@ impl DeveloperPage {
             self.leave_app_page();
             self.installations = Remote::Loading;
             self.log = Log::new();
+            self.keys_to = Some(KeysTo::page());
+            cx.emit(DeveloperEvent::Opened);
         }
         self.open = Some(id);
         self.reload_app(cx);
         cx.notify();
     }
 
+    /// The page inside this one: an app's.
+    pub(super) fn inner_page(&self) -> Option<SharedString> {
+        let app = self.open_app_dto()?;
+        Some(AppSummary::of(app).name.into())
+    }
+
+    /// Whether a secret is on screen that would be lost by leaving: it hasn't been copied.
+    pub(super) fn has_uncopied(&self) -> bool {
+        self.handover.as_ref().is_some_and(|h| !h.is_copied())
+    }
+
     /// Back to the list. The app's secrets, if still on screen, are forgotten.
-    fn close_app(&mut self, cx: &mut Context<Self>) {
-        self.open = None;
+    pub(super) fn go_back(&mut self, cx: &mut Context<Self>) {
+        self.was_open = self.open.take();
+        self.keys_to = Some(KeysTo::place(Row));
         self.leave_app_page();
         cx.notify();
+    }
+
+    /// Give the keys to what should have them by now, if anything.
+    fn hand_keys(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(to) = self.keys_to.take() {
+            let row = self.row.clone();
+            keys_to::hand(to, &self.focus, |Row| Some(row), window, cx);
+        }
     }
 
     /// Settings showed another tab: secrets on screen and a review are forgotten, and
@@ -631,7 +674,7 @@ impl DeveloperPage {
             Ok((bot, _)) => {
                 let said = format!(
                     "{bot} was added to {place} after you left its page, so its token \
-                     isn't shown. Make a new one in that workspace's Settings › Apps."
+                     isn't shown. Make a new one on that workspace's Apps page."
                 );
                 self.notice = Some((Said::Top, Err(said)));
             }
@@ -757,24 +800,28 @@ impl DeveloperPage {
     // ---- the secrets -----------------------------------------------------------------
 
     fn copy_token(&mut self, cx: &mut Context<Self>) {
-        let held = self.handover.as_ref();
-        if let Some((h, token)) = held.and_then(|h| Some((h, h.token()?))) {
-            cx.write_to_clipboard(ClipboardItem::new_string(token.to_owned()));
+        if let Some(h) = &mut self.handover
+            && let Some(token) = h.copy_token()
+        {
+            cx.write_to_clipboard(ClipboardItem::new_string(token));
             self.notice = Some((Said::Workspaces, Ok(format!("{}'s token copied.", h.bot))));
             cx.notify();
         }
     }
 
-    fn copy_webhook_secret(&mut self, cx: &mut Context<Self>) {
-        let secret = self.handover.as_ref().and_then(|h| h.webhook_secret());
+    pub(super) fn copy_webhook_secret(&mut self, cx: &mut Context<Self>) {
+        let secret = self
+            .handover
+            .as_mut()
+            .and_then(Handover::copy_webhook_secret);
         if let Some(secret) = secret {
-            cx.write_to_clipboard(ClipboardItem::new_string(secret.to_owned()));
+            cx.write_to_clipboard(ClipboardItem::new_string(secret));
             self.notice = Some((Said::Secret, Ok("Webhook secret copied.".into())));
             cx.notify();
         }
     }
 
-    fn forget_handover(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn forget_handover(&mut self, cx: &mut Context<Self>) {
         self.handover = None;
         self.notice = None;
         cx.notify();

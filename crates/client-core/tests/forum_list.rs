@@ -66,6 +66,7 @@ fn post(forum: ChannelId, n: i64, author: &UserDto, title: &str) -> MessageDto {
         thread_seq: None,
         thread: None,
         poll: None,
+        event: None,
         silent: false,
         forwarded: None,
         link_cards: None,
@@ -100,6 +101,7 @@ async fn fixture() -> Fx {
                 lockdown: None,
                 timed_out_until: None,
                 rules_pending: false,
+                welcome_waits: false,
                 everyone_moves: false,
                 channels: vec![ChannelDto {
                     id: forum,
@@ -114,12 +116,18 @@ async fn fixture() -> Fx {
                     muted_until: None,
                     slow_mode_s: 0,
                     room: None,
+                    access: Default::default(),
                 }],
                 may_start_rooms: false,
+                may_make_events: false,
+                everyone_starts_rooms: false,
+                everyone_makes_events: false,
                 link_cards_off: false,
                 kept_out: Vec::new(),
                 tone: Default::default(),
                 standing: None,
+                sections: Vec::new(),
+                look: Default::default(),
             }],
             vec![],
         )
@@ -301,7 +309,12 @@ async fn migration_29_to_30_keeps_unsent_messages() {
              DROP TABLE forum_posts;
              ALTER TABLE messages DROP COLUMN post_title;
              DROP TABLE voice_played;
+             ALTER TABLE messages DROP COLUMN event;
+             ALTER TABLE messages DROP COLUMN event_rev;
              ALTER TABLE workspaces DROP COLUMN standing;
+             DROP TABLE section_channels;
+             DROP TABLE channel_sections;
+             DROP TABLE channel_opened;
              PRAGMA user_version = 29;",
         )
         .unwrap();

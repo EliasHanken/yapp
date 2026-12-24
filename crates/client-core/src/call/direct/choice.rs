@@ -6,10 +6,12 @@
 //! took back never waits on the network. Until the server has answered, nothing goes
 //! direct and no address leaves this device, whatever the other side or the server asks.
 
+use std::sync::atomic::Ordering;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use yapp_domain::{DirectConnections, Known, UserId};
 use yapp_protocol::direct_calls::{DirectSettingsDto, UpdateDirectSettingsRequest};
+use yapp_protocol::version::CALLS_DIRECT;
 
 use super::DirectWord;
 use crate::api::ApiError;
@@ -81,7 +83,33 @@ impl Shared {
     }
 }
 
+/// After `ready`: note whether calls may go direct with this server, if this app speaks it.
+pub(crate) fn known(sh: &Shared, server_has: bool) {
+    let may = server_has && sh.api.speaks(CALLS_DIRECT);
+    sh.server_direct_calls.store(may, Ordering::Relaxed);
+}
+
 impl ClientHandle {
+    /// Whether calls may go direct with this server and this app (`calls.direct.v1`), as of
+    /// the last connection: offer the choice only then.
+    pub fn server_has_direct_calls(&self) -> bool {
+        self.shared.server_direct_calls.load(Ordering::Relaxed)
+    }
+
+    /// Pretend the server says `frame` now, for tests of what a server may not say.
+    #[cfg(feature = "testing")]
+    pub async fn pretend_server_says(&self, frame: yapp_protocol::gateway::ServerFrame) {
+        crate::engine::handle_frame(&self.shared, frame, &mut 0).await;
+    }
+
+    /// Pretend the last connection said so, for an app's tests with an offline client.
+    #[cfg(feature = "testing")]
+    pub fn pretend_server_has_direct_calls(&self, has: bool) {
+        self.shared
+            .server_direct_calls
+            .store(has, Ordering::Relaxed);
+    }
+
     /// Who your calls may connect to directly, from the server.
     pub async fn direct_connections(&self) -> Result<DirectConnections, ClientError> {
         Ok(self.shared.direct_connections().await?)
@@ -94,6 +122,9 @@ impl ClientHandle {
         &self,
         connections: DirectConnections,
     ) -> Result<(), ClientError> {
+        if !self.server_has_direct_calls() {
+            return Err(ClientError::ServerOutdated);
+        }
         if !connections.is_known() {
             return Err(ClientError::Refused(
                 "that choice isn't one this app knows".into(),

@@ -16,10 +16,14 @@ use yapp_client_core::composer::Composer;
 use yapp_client_core::error::ClientError;
 use yapp_domain::{ChannelId, MessageId};
 
+use crate::blocking::shown_name;
 use crate::composer::{ComposeTarget, ComposerState};
 use crate::errors;
+use crate::files_said::files_said;
 use crate::icons::Icon;
 use crate::message_list::{MessageList, Refreshed, time_label};
+use crate::person_menu::MenuPlace;
+use crate::profile_card::Opener;
 use crate::search::Reply;
 use crate::shell::{Shell, input_colors};
 use crate::text_input::{
@@ -28,6 +32,7 @@ use crate::text_input::{
 };
 use crate::theme::Theme;
 use crate::thread_also::AlsoSend;
+use crate::ui::focus::reachable;
 use crate::ui::icon_button::icon_button;
 use crate::ui::problem::problem;
 
@@ -407,6 +412,7 @@ impl Shell {
         {
             self.row_cursor = None;
         }
+        self.quick_reactions.leave(ComposeTarget::Thread);
         // Its list goes without a blur to say so.
         if self.rows_focused == Some(ComposeTarget::Thread) {
             self.rows_focused = None;
@@ -570,8 +576,8 @@ impl Shell {
                     .child(count),
             )
             .child(div().flex_1().h(px(1.0)).bg(c.line));
-        // Rules waiting for you close the thread's composer too (beta slice 6).
-        let composer = match self.render_rules_note(cx) {
+        // What keeps you from writing in the channel closes the thread's composer too.
+        let composer = match self.composer_note(cx) {
             Some(note) => note,
             None => self.render_composer(ComposeTarget::Thread, window, cx),
         };
@@ -625,8 +631,8 @@ impl Shell {
                     .child(
                         list(
                             state,
-                            cx.processor(|this, ix, _window, cx| {
-                                this.render_moving_row(ComposeTarget::Thread, ix, cx)
+                            cx.processor(|this, ix, window, cx| {
+                                this.render_moving_row(ComposeTarget::Thread, ix, window, cx)
                             }),
                         )
                         .flex_1()
@@ -664,21 +670,15 @@ impl Shell {
                 let author = row.author.clone();
                 cx.listener(move |this, press, window, cx| {
                     cx.stop_propagation();
-                    this.open_person_menu(author.clone(), press, window, cx)
+                    this.author_right_clicked(author.clone(), press, window, cx)
                 })
             })
             .child(picture);
         let time = time_label(row.created_at_ms, &self.tz);
-        let body = match (
-            row.body.trim().is_empty(),
-            row.attachments.len(),
-            row.gif.is_some(),
-        ) {
-            (false, _, _) => yapp_client_core::format::rendered(&row.body).text,
-            (true, 0, true) => "GIF".to_owned(),
-            (true, 0, false) => String::new(),
-            (true, 1, _) => "A file".to_owned(),
-            (true, n, _) => format!("{n} files"),
+        let body = match (row.body.trim().is_empty(), row.gif.is_some()) {
+            (false, _) => yapp_client_core::format::rendered(&row.body).text,
+            (true, true) => "GIF".to_owned(),
+            (true, false) => files_said(&row.attachments).unwrap_or_default(),
         };
         let label = SharedString::from(format!(
             "{}{}, {time}: {}",
@@ -736,15 +736,46 @@ impl Shell {
                             .child(
                                 div()
                                     .id("thread-root-author")
+                                    .role(Role::Button)
+                                    .aria_label(SharedString::from(format!(
+                                        "{}'s profile",
+                                        shown_name(&row.author)
+                                    )))
+                                    .map(reachable)
+                                    .focus_visible(|s| s.underline())
                                     .font_weight(FontWeight::SEMIBOLD)
+                                    .cursor_pointer()
+                                    .hover(|s| s.underline())
+                                    .on_click({
+                                        let author = row.author.clone();
+                                        cx.listener(move |this, click, window, cx| {
+                                            let opener = Opener::Author;
+                                            this.toggle_profile_card(
+                                                author.clone(),
+                                                opener,
+                                                click,
+                                                window,
+                                                cx,
+                                            )
+                                        })
+                                    })
                                     .on_mouse_down(MouseButton::Right, {
                                         let author = row.author.clone();
                                         cx.listener(move |this, press, window, cx| {
                                             cx.stop_propagation();
-                                            this.open_person_menu(author.clone(), press, window, cx)
+                                            this.author_right_clicked(
+                                                author.clone(),
+                                                press,
+                                                window,
+                                                cx,
+                                            )
                                         })
                                     })
-                                    .child(row.author.display_name.clone()),
+                                    .child(row.author.display_name.clone())
+                                    .map(|name| {
+                                        let place = MenuPlace::ThreadAuthor;
+                                        self.author_with_menu(name, &row.author, place, cx)
+                                    }),
                             )
                             .when(row.author.bot, |d| {
                                 d.child(crate::ui::pill::bot_tag(official, &t))

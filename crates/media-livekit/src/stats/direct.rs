@@ -3,6 +3,7 @@
 //! goes both ways, and all of it is sent.
 
 use std::collections::HashMap;
+use std::net::Ipv6Addr;
 use std::time::Duration;
 
 use livekit::webrtc::stats::{IceCandidateType, RtcStats};
@@ -68,7 +69,8 @@ fn voice(stats: &RtcStats) -> Option<&str> {
     }
 }
 
-/// Whether both ends of the pair in use are addresses the devices have themselves.
+/// Whether both ends of the pair in use are addresses the devices have themselves, and not
+/// two that find each other over the internet, as IPv6 ones can.
 fn is_one_network(list: &[RtcStats]) -> bool {
     let in_use = list.iter().find_map(|stats| match stats {
         RtcStats::Transport(t) => Some(t.transport.selected_candidate_pair_id.as_str()),
@@ -82,16 +84,30 @@ fn is_one_network(list: &[RtcStats]) -> bool {
         _ => None,
     });
     let own = |id: &str| {
-        list.iter().any(|stats| {
+        list.iter().find_map(|stats| {
             let (rtc, candidate) = match stats {
                 RtcStats::LocalCandidate(c) => (&c.rtc, &c.local_candidate),
                 RtcStats::RemoteCandidate(c) => (&c.rtc, &c.remote_candidate),
-                _ => return false,
+                _ => return None,
             };
-            rtc.id == id && matches!(candidate.candidate_type, Some(IceCandidateType::Host))
+            let host = matches!(candidate.candidate_type, Some(IceCandidateType::Host));
+            (rtc.id == id && host).then_some(candidate.address.as_str())
         })
     };
-    ends.is_some_and(|ends| ends.into_iter().all(own))
+    let Some([Some(ours), Some(theirs)]) = ends.map(|ends| ends.map(own)) else {
+        return false;
+    };
+    match (public_network(ours), public_network(theirs)) {
+        (Some(ours), Some(theirs)) => ours == theirs,
+        _ => true,
+    }
+}
+
+/// The network (its first 64 bits) of an IPv6 `address` that is the whole internet's.
+fn public_network(address: &str) -> Option<[u16; 4]> {
+    let address: Ipv6Addr = address.parse().ok()?;
+    let [a, b, c, d, ..] = address.segments();
+    (a & 0xe000 == 0x2000).then_some([a, b, c, d])
 }
 
 #[cfg(test)]
@@ -224,5 +240,27 @@ mod tests {
         assert!(!is_one_network(&way(0.0, Host, Prflx)));
         assert!(!is_one_network(&way(0.0, Prflx, Host)));
         assert!(!is_one_network(&[]));
+    }
+
+    #[test]
+    fn two_ipv6_addresses_are_one_network_only_with_the_same_start() {
+        let between = |ours: &str, theirs: &str| {
+            let mut stats = way(0.0, IceCandidateType::Host, IceCandidateType::Host);
+            for stats in &mut stats {
+                match stats {
+                    RtcStats::LocalCandidate(c) => c.local_candidate.address = ours.into(),
+                    RtcStats::RemoteCandidate(c) => c.remote_candidate.address = theirs.into(),
+                    _ => {}
+                }
+            }
+            is_one_network(&stats)
+        };
+        assert!(between("2001:db8:1:2::a", "2001:db8:1:2::b"));
+        assert!(!between("2001:db8:1:2::a", "2001:db8:9:2::b"));
+        assert!(
+            between("fd7a:115c:a1e0::1", "fd7a:115c:a1e0:7::2"),
+            "Tailscale's"
+        );
+        assert!(between("192.168.1.4", "192.168.1.9"));
     }
 }

@@ -16,11 +16,12 @@ use livekit::webrtc::peer_connection::{AnswerOptions, OfferOptions, PeerConnecti
 use livekit::webrtc::peer_connection_factory::RtcConfiguration;
 use livekit::webrtc::stats::RtcStats;
 use tokio::sync::mpsc;
+use yapp_client_core::call::PersonVolumes;
 
 use super::*;
 use crate::call::reconnect_tests::{Turn, turn};
+use crate::gate::Gated;
 use crate::headless::{self, Headless, Pace, SAMPLE_RATE};
-use crate::noise::CaptureNoise;
 use wire::Wire;
 
 /// How long anything may take on a busy machine.
@@ -109,7 +110,7 @@ fn beside(source: &NativeAudioSource) -> (Beside, mpsc::UnboundedReceiver<CallEv
     let beside = Beside {
         source,
         voices: Arc::default(),
-        own_volumes: Arc::new(OwnVolumes::new(false)),
+        own_volumes: Arc::new(OwnVolumes::new(false, PersonVolumes::new())),
         hear: None,
         set_chain: None,
         events,
@@ -138,8 +139,8 @@ impl Call {
         let ((ada, ada_news), (bob, bob_news)) = (side(&hers), side(&his));
         let ada_track =
             LocalAudioTrack::create_audio_track("microphone", RtcAudioSource::Native(hers.clone()));
-        let (unchanged, _) = CaptureNoise::new(false);
-        let talking = headless::speak(hers, Headless::tone(440.0), Pace::Queued, unchanged);
+        let tone = Headless::tone(440.0);
+        let talking = headless::speak(hers, tone, Pace::Queued, Gated::passing());
         let (track, relay) = relayed(&ada_track).await;
         ada.joined("bob");
         bob.joined("ada");
@@ -521,8 +522,7 @@ async fn it_ends_when_the_room_comes_back_without_someone_who_had_no_microphone(
 }
 
 /// Ada's app announces another source than the one it sends.
-async fn announcing_another_source() -> Call {
-    let call = Call::new().await;
+async fn announce_another_source(call: &Call) {
     let offer = call.ada.offer(TRY, "bob").await.unwrap();
     let source = offer.split("a=ssrc:").nth(1).unwrap();
     let source = source.split(' ').next().unwrap();
@@ -530,14 +530,14 @@ async fn announcing_another_source() -> Call {
     let offer = offer.replace(&format!("a=ssrc:{source}"), &format!("a=ssrc:{other}"));
     let answer = call.bob.answer(TRY, "ada", offer).await.unwrap();
     call.ada.accept(TRY, answer).await.unwrap();
-    call
 }
 
 /// libwebrtc plays what nobody announced, and no gate is on it.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_source_nobody_announced_isnt_played() {
+    let call = Call::new().await;
     let before = OnlyProcessed::silenced();
-    let call = announcing_another_source().await;
+    announce_another_source(&call).await;
     let silenced = async {
         while OnlyProcessed::silenced() == before {
             tokio::time::sleep(Duration::from_millis(10)).await;
@@ -550,7 +550,8 @@ async fn a_source_nobody_announced_isnt_played() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_source_nobody_announced_ends_the_connection() {
-    let mut call = announcing_another_source().await;
+    let mut call = Call::new().await;
+    announce_another_source(&call).await;
     over(&mut call.bob_news).await;
     call.end();
 }

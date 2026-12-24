@@ -35,7 +35,7 @@ use yapp_protocol::http::{
 };
 use yapp_protocol::roles::RolesWentResponse;
 use yapp_protocol::share::StartShareRequest;
-use yapp_protocol::version::{FEATURES_HEADER, app_features};
+use yapp_protocol::version::FEATURES_HEADER;
 use yapp_protocol::voice_messages::{self, Waveform};
 
 /// What a message's file is uploaded as.
@@ -177,20 +177,23 @@ pub(crate) fn user_agent(client_name: &str) -> String {
 pub(crate) struct Http {
     pub(crate) client: reqwest::Client,
     pub(crate) tls: Arc<rustls::ClientConfig>,
+    /// What this app tells the server it speaks.
+    features: Arc<[&'static str]>,
 }
 
 pub(crate) fn http_client(
     timeout: Duration,
     user_agent: &str,
     extra_roots: &[Vec<u8>],
+    features: &[&'static str],
 ) -> Result<Http, ClientError> {
     let tls = crate::tls::client_config(extra_roots)?;
     // HTTP has no `hello`: every request says what this app speaks, so the server may
     // answer with what older apps can't read (replies only in a thread, ADR-0015).
     let mut headers = reqwest::header::HeaderMap::new();
     // Feature names are ASCII tokens, always a valid header value.
-    if let Ok(features) = reqwest::header::HeaderValue::from_str(&app_features().join(", ")) {
-        headers.insert(FEATURES_HEADER, features);
+    if let Ok(named) = reqwest::header::HeaderValue::from_str(&features.join(", ")) {
+        headers.insert(FEATURES_HEADER, named);
     }
     let client = reqwest::Client::builder()
         .tls_backend_preconfigured(rustls::ClientConfig::clone(&tls))
@@ -205,7 +208,11 @@ pub(crate) fn http_client(
         // Never fall back to a default client: it would drop the TLS configuration and
         // the no-proxy and no-redirect guarantees above.
         .map_err(|e| ClientError::Tls(e.to_string()))?;
-    Ok(Http { client, tls })
+    Ok(Http {
+        client,
+        tls,
+        features: features.into(),
+    })
 }
 
 /// Uploads and downloads move up to the server's file limit, so they may take longer
@@ -325,6 +332,29 @@ pub(crate) async fn preview_invite(
     check(resp).await?.json().await.map_err(transport)
 }
 
+/// `POST /v1/invites/picture`, with no session: at most `most` bytes, however many the
+/// server sends.
+pub(crate) async fn invite_picture(
+    http: &reqwest::Client,
+    base: &Url,
+    req: &InvitePreviewRequest,
+    most: u64,
+) -> Result<Vec<u8>, ApiError> {
+    let sent = http
+        .post(join(base, "/v1/invites/picture"))
+        .json(req)
+        .send();
+    let mut resp = check(sent.await.map_err(transport)?).await?;
+    let mut picture = Vec::new();
+    while let Some(part) = resp.chunk().await.map_err(transport)? {
+        picture.extend_from_slice(&part);
+        if picture.len() as u64 > most {
+            return Err(ApiError::Transport("the picture is too large".into()));
+        }
+    }
+    Ok(picture)
+}
+
 /// `POST /v1/account/recover`, with no session.
 pub(crate) async fn recover(
     http: &reqwest::Client,
@@ -380,6 +410,7 @@ impl Door {
 pub(crate) struct Api {
     http: Door,
     tls: Arc<rustls::ClientConfig>,
+    features: Arc<[&'static str]>,
     base: Url,
     token: Token,
 }
@@ -392,9 +423,19 @@ impl Api {
                 trying_out: Arc::default(),
             },
             tls: http.tls,
+            features: http.features,
             base,
             token,
         }
+    }
+
+    /// What this app speaks, as each request and the gateway's `hello` say.
+    pub(crate) fn features(&self) -> &[&'static str] {
+        &self.features
+    }
+
+    pub(crate) fn speaks(&self, feature: &str) -> bool {
+        self.features.contains(&feature)
     }
 
     /// The role you're trying out, if you are.
@@ -885,9 +926,7 @@ impl Api {
         self.send(Method::DELETE, "/v1/voice/share").await
     }
 
-    /// You share a terminal in the call this device holds (`terminal.v1`). Not on Windows
-    /// yet: `yapp-term` isn't there.
-    #[cfg(unix)]
+    /// You share a terminal in the call this device holds (`terminal.v1`).
     pub(crate) async fn share_terminal(
         &self,
     ) -> Result<yapp_protocol::terminal::TerminalShareDto, ApiError> {
@@ -896,7 +935,6 @@ impl Api {
     }
 
     /// You go on with your share `id`, on a new connection to the call. Never begins one.
-    #[cfg(unix)]
     pub(crate) async fn go_on_with_terminal(
         &self,
         id: yapp_domain::TerminalId,
@@ -905,7 +943,6 @@ impl Api {
         self.send(Method::PUT, &path).await
     }
 
-    #[cfg(unix)]
     pub(crate) async fn stop_terminal(&self) -> Result<(), ApiError> {
         self.send(Method::DELETE, "/v1/voice/terminal").await
     }
@@ -945,6 +982,7 @@ impl Api {
         let req = CreateWorkspaceRequest {
             name: name.into(),
             template: None,
+            look: None,
         };
         let resp = self.send_json(Method::POST, "/v1/workspaces", &req).await?;
         let body: CreateWorkspaceResponse = resp.json().await.map_err(transport)?;
@@ -1618,6 +1656,24 @@ impl Api {
         check(resp).await?.json().await.map_err(transport)
     }
 
+    /// Send `picture` to `path`, which answers with what became of it.
+    pub(crate) async fn send_picture<T: DeserializeOwned>(
+        &self,
+        path: &str,
+        picture: Vec<u8>,
+    ) -> Result<T, ApiError> {
+        let resp = self
+            .http
+            .change(Method::POST, join(&self.base, path))?
+            .body(picture)
+            .timeout(TRANSFER_TIMEOUT)
+            .bearer_auth(self.token.expose())
+            .send()
+            .await
+            .map_err(transport)?;
+        check(resp).await?.json().await.map_err(transport)
+    }
+
     pub(crate) async fn custom_emoji(
         &self,
         workspace: WorkspaceId,
@@ -1717,7 +1773,7 @@ impl Api {
     }
 
     /// A file's bytes, such as an image.
-    async fn get_bytes(&self, path: &str) -> Result<Vec<u8>, ApiError> {
+    pub(crate) async fn get_bytes(&self, path: &str) -> Result<Vec<u8>, ApiError> {
         let resp = self
             .http
             .get(join(&self.base, path))
@@ -1780,7 +1836,7 @@ mod tests {
     #[tokio::test]
     async fn a_failed_connection_says_why() {
         // Nothing listens on port 1 of the loopback address.
-        let http = http_client(Duration::from_secs(5), "YAPP test", &[])
+        let http = http_client(Duration::from_secs(5), "YAPP test", &[], &[])
             .unwrap()
             .client;
         let e = http.get("http://127.0.0.1:1/").send().await.unwrap_err();

@@ -11,12 +11,13 @@ use yapp_client_core::call::{MicrophoneState, NoiseSuppression};
 use yapp_domain::ChannelId;
 use yapp_protocol::share::MediaSource;
 
-use super::microphone::{Standing, allowed, standing};
+use super::microphone::{Standing, standing};
 use super::reconnect_tests::{
     Placed, T, Turn, livekit, pass, placed_in, placed_through, placed_with, turn,
 };
 use super::*;
 use crate::reception::Unanswered;
+use crate::rights::allowed;
 use crate::taking_out::take_out;
 use crate::{Headless, Pace};
 
@@ -397,7 +398,8 @@ async fn publish_across_a_reconnect(
 }
 
 /// Wait until a reconnect waits for its turn: from then on nothing new goes before it, not
-/// even a word to the others.
+/// even a word to the others. It waits for what's being published, which stands still
+/// meanwhile, so a word gets as long as a busy machine may need for one.
 async fn a_reconnect_is_in_line(me: &LocalParticipant) {
     let a_word = || {
         me.publish_data(DataPacket {
@@ -406,7 +408,7 @@ async fn a_reconnect_is_in_line(me: &LocalParticipant) {
         })
     };
     let let_through = async {
-        while let Ok(sent) = tokio::time::timeout(Duration::from_millis(100), a_word()).await {
+        while let Ok(sent) = tokio::time::timeout(Duration::from_secs(1), a_word()).await {
             sent.unwrap();
             tokio::task::yield_now().await;
         }
@@ -672,7 +674,7 @@ async fn a_right_taken_away_and_back_at_once_still_brings_the_microphone_back() 
         let before = me.permission();
         heard.may_send(sources).await;
         heard.you.wait(|_| me.permission() != before).await;
-        said.push(allowed(&me));
+        said.push(allowed(&me, TrackSource::Microphone));
     }
     assert!(heard.silent_for(A_WHILE).await, "the server dropped it");
     for may_speak in said {

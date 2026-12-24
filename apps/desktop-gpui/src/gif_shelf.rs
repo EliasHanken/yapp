@@ -3,7 +3,9 @@
 //! the message you're writing (see `draft_gif.rs`), or its star to keep it as a favorite. It has its own search box, as its results come
 //! from elsewhere and are never mixed with emoji or stickers (the provider's terms), and
 //! it names the provider. GIFs sit in two columns at their own shape; the next page
-//! loads as you scroll near the end.
+//! loads as you scroll near the end. The arrows walk them (`gif_shelf/keyboard.rs`).
+
+mod keyboard;
 
 use std::time::Duration;
 
@@ -20,11 +22,16 @@ use crate::attachments::{IMAGE_MAX_H, IMAGE_MAX_W, fit_within};
 use crate::gif_images::{GifImage, GifImages};
 use crate::gif_library::GifLibrary;
 use crate::gif_play;
+use crate::keys;
 use crate::remote::Remote;
 use crate::shell::Shell;
 use crate::text_input::{Cancel, Changed, Submit, TextInput};
 use crate::theme::Theme;
 use crate::ui::focus::reachable;
+use crate::ui::grid::Grid;
+use crate::ui::tabs::Tabs;
+
+pub(crate) use keyboard::{SendGif, StarGif};
 
 /// How long typing pauses before the search goes out.
 const SEARCH_AFTER: Duration = Duration::from_millis(350);
@@ -41,6 +48,8 @@ pub enum GifEvent {
     Picked {
         gif: GifDto,
         query: Option<String>,
+        /// Send it at once, not when the message is.
+        send: bool,
     },
     Dismiss,
 }
@@ -91,6 +100,9 @@ pub struct GifShelf {
     fetched: Remote<Option<Fetched>>,
     loading_more: bool,
     scroll: ScrollHandle,
+    /// The GIFs shown.
+    grid: Grid,
+    sections: Tabs,
     /// The page being fetched, and the pause before a search; replacing either cancels
     /// the older one, so a slow answer can't overwrite a newer one.
     load: Option<Task<()>>,
@@ -113,21 +125,22 @@ impl GifShelf {
         theme: Theme,
         images: Entity<GifImages>,
         library: Entity<GifLibrary>,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
         let input =
             cx.new(|cx| TextInput::new("Search GIFs", crate::shell::input_colors(&theme), cx));
         let subs = vec![
             cx.subscribe(&input, |this, _, _: &Changed, cx| this.typed(cx)),
-            cx.subscribe(&input, |this, _, _: &Submit, cx| {
-                this.wait = None;
-                this.load_first(cx);
+            cx.subscribe_in(&input, window, |this, _, _: &Submit, window, cx| {
+                this.search_or_enter(window, cx)
             }),
             cx.subscribe(&input, |_, _, _: &Cancel, cx| cx.emit(GifEvent::Dismiss)),
             cx.observe(&images, |_, _, cx| cx.notify()),
             cx.observe(&library, |_, _, cx| cx.notify()),
         ];
         let recent = library.read(cx).recent();
+        let scroll = ScrollHandle::new();
         let mut shelf = GifShelf {
             client,
             rt,
@@ -140,7 +153,9 @@ impl GifShelf {
             query: String::new(),
             fetched: Remote::Loading,
             loading_more: false,
-            scroll: ScrollHandle::new(),
+            grid: Grid::new(scroll.clone(), cx),
+            sections: Tabs::new(cx),
+            scroll,
             load: None,
             wait: None,
             _subs: subs,
@@ -174,7 +189,7 @@ impl GifShelf {
         self.query = query;
         self.fetched = Remote::Loading;
         self.loading_more = false;
-        self.scroll.set_offset(gpui::point(px(0.0), px(0.0)));
+        self.back_to_top();
         self.fetch(1, cx);
         cx.notify();
     }
@@ -184,8 +199,14 @@ impl GifShelf {
         if section == Section::Recent {
             self.recent = self.library.read(cx).recent();
         }
-        self.scroll.set_offset(gpui::point(px(0.0), px(0.0)));
+        self.back_to_top();
         cx.notify();
+    }
+
+    /// Other GIFs show: from the first.
+    fn back_to_top(&mut self) {
+        self.scroll.set_offset(gpui::point(px(0.0), px(0.0)));
+        self.grid.begin();
     }
 
     /// Near the end of fetched GIFs: the next page, if there is one.
@@ -257,9 +278,9 @@ impl GifShelf {
         }
     }
 
-    fn pick(&mut self, gif: GifDto, cx: &mut Context<Self>) {
+    fn pick(&mut self, gif: GifDto, send: bool, cx: &mut Context<Self>) {
         let query = self.searching().then(|| self.query.clone());
-        cx.emit(GifEvent::Picked { gif, query });
+        cx.emit(GifEvent::Picked { gif, query, send });
     }
 
     /// The GIFs to show, or why there are none.
@@ -293,6 +314,7 @@ impl GifShelf {
         i: usize,
         gif: &GifDto,
         height: f32,
+        window: &Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let t = self.theme;
@@ -301,18 +323,21 @@ impl GifShelf {
             .images
             .update(cx, |images, cx| images.get(&gif.preview, cx));
         let favorite = self.library.read(cx).is_favorite(gif);
-        let label: SharedString = match gif.title.trim() {
-            "" => "GIF".into(),
-            title => title.to_owned().into(),
+        let title = match gif.title.trim() {
+            "" => "GIF",
+            title => title,
+        };
+        let label: SharedString = match favorite {
+            true => format!("{title}, starred").into(),
+            false => title.to_owned().into(),
         };
         let (picked, starred) = (gif.clone(), gif.clone());
         let group = SharedString::from(format!("gif-cell-{i}"));
-        div()
+        let cell = div()
             .id(("gif", i))
             .group(group.clone())
             .role(Role::Button)
             .aria_label(label)
-            .map(reachable)
             .relative()
             .w(px(COLUMN_W))
             .h(px(height))
@@ -323,53 +348,59 @@ impl GifShelf {
             .border_color(gpui::transparent_black())
             .cursor_pointer()
             .hover(|s| s.border_color(c.accent))
-            .focus_visible(|s| s.border_color(c.focus_ring))
-            .on_click(cx.listener(move |this, _, _, cx| this.pick(picked.clone(), cx)))
+            .on_click(cx.listener(move |this, _, _, cx| this.pick(picked.clone(), false, cx)))
             .child(gif_face(image, ("gif-img", i), &t))
             .child(
-                star(("gif-star", i), favorite, StarShown::Always, group, &t).on_click(
-                    cx.listener(move |this, _, _, cx| {
+                star(("gif-star", i), favorite, StarShown::Always, group, &t)
+                    // The grid is one stop; ⌘S does this in it.
+                    .tab_stop(false)
+                    .on_click(cx.listener(move |this, _, _, cx| {
                         cx.stop_propagation();
                         this.library.update(cx, |l, cx| l.toggle(&starred, cx));
-                    }),
-                ),
-            )
-            .into_any_element()
+                    })),
+            );
+        self.grid.cell(i, cell, window, &t).into_any_element()
     }
 
-    fn render_sections(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    fn render_sections(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let t = self.theme;
         let c = t.colors;
-        let tabs = [
+        const SECTIONS: [(Section, &str); 3] = [
             (Section::Trending, "Trending"),
             (Section::Favorites, "Favorites"),
             (Section::Recent, "Recent"),
-        ]
-        .into_iter()
-        .enumerate()
-        .map(|(i, (section, name))| {
+        ];
+        let tabs = SECTIONS.iter().enumerate().map(|(i, &(section, name))| {
             let active = self.section == section;
-            div()
-                .id(("gif-section", i))
-                .role(Role::Tab)
-                .aria_selected(active)
-                .map(reachable)
+            let tab = div().id(("gif-section", i)).aria_label(name);
+            self.sections
+                .tab(tab, active, window, &t)
                 .px(Theme::space(2))
                 .py(px(2.0))
                 .rounded(px(t.radius.sm))
                 .text_size(px(t.size.caption))
                 .font_weight(FontWeight::MEDIUM)
-                .text_color(if active { c.text } else { c.muted })
-                .when(active, |d| d.bg(c.hover))
+                .text_color(if active { c.accent_text } else { c.muted })
+                .when(active, |d| d.bg(c.accent_pill))
                 .cursor_pointer()
-                .hover(|s| s.bg(c.hover))
-                .focus_visible(|s| s.border_1().border_color(c.focus_ring))
+                .when(!active, |d| d.hover(|s| s.bg(c.hover)))
                 .child(name)
                 .on_click(cx.listener(move |this, _, _, cx| this.show(section, cx)))
         });
-        div()
-            .id("gif-sections")
-            .role(Role::TabList)
+        let tabs: Vec<_> = tabs.collect();
+        let at = SECTIONS.iter().position(|(s, _)| *s == self.section);
+        let row = div().id("gif-sections").role(Role::TabList);
+        let shelf = cx.weak_entity();
+        self.sections
+            .row(
+                row,
+                at.unwrap_or(0),
+                SECTIONS.len(),
+                window,
+                move |i, _, cx| {
+                    let _ = shelf.update(cx, |this, cx| this.show(SECTIONS[i].0, cx));
+                },
+            )
             .aria_label("GIFs")
             .flex()
             .gap(px(2.0))
@@ -455,7 +486,7 @@ fn star(
 }
 
 impl Render for GifShelf {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = self.theme;
         let c = t.colors;
         let shown = self.shown(cx);
@@ -463,6 +494,7 @@ impl Render for GifShelf {
             Ok(gifs) => (gifs, None),
             Err(why) => (Vec::new(), Some(why)),
         };
+        self.grid.holds(gifs.len());
         let sizes: Vec<(u32, u32)> = gifs
             .iter()
             .map(|g| (g.preview.width, g.preview.height))
@@ -472,7 +504,7 @@ impl Render for GifShelf {
             .map(|col| {
                 let cells: Vec<AnyElement> = col
                     .into_iter()
-                    .map(|(i, h)| self.render_cell(i, &gifs[i], h, cx))
+                    .map(|(i, h)| self.render_cell(i, &gifs[i], h, window, cx))
                     .collect();
                 div()
                     .flex()
@@ -489,8 +521,19 @@ impl Render for GifShelf {
             Remote::Loaded(Some(f)) => Some(f.provider.clone()),
             _ => None,
         };
-        let sections = (!self.searching()).then(|| self.render_sections(cx));
+        let sections = (!self.searching()).then(|| self.render_sections(window, cx));
+        let grid = self.grid.frame(
+            div()
+                .id("gif-grid")
+                .aria_label("GIFs")
+                .aria_description(keys::spoken(&[keys::PICK, keys::SEND_GIF, keys::STAR_GIF])),
+            window,
+            cx.listener(Self::grid_key),
+        );
         div()
+            .key_context("Gifs")
+            .on_action(cx.listener(Self::send_lit))
+            .on_action(cx.listener(Self::star_lit))
             .flex_1()
             .min_h_0()
             .flex()
@@ -525,15 +568,7 @@ impl Render for GifShelf {
                             .text_color(c.muted)
                             .child(text)
                     }))
-                    .child(
-                        div()
-                            .id("gif-grid")
-                            .role(Role::Grid)
-                            .aria_label("GIFs")
-                            .flex()
-                            .gap(px(GAP))
-                            .children(cols),
-                    )
+                    .child(grid.flex().gap(px(GAP)).children(cols))
                     .when(more, |d| {
                         let label = if self.loading_more {
                             "Loading…"
@@ -563,11 +598,15 @@ impl Render for GifShelf {
 
 impl Shell {
     /// The GIFs the composer can send in the open channel. `None` with no channel open.
-    pub(crate) fn gif_shelf(&self, cx: &mut Context<Self>) -> Option<Entity<GifShelf>> {
+    pub(crate) fn gif_shelf(
+        &self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<Entity<GifShelf>> {
         self.channel?;
         let (client, rt, theme) = (self.client.clone(), self.rt.clone(), self.theme);
         let (images, library) = (self.gif_images.clone(), self.gif_library.clone());
-        Some(cx.new(|cx| GifShelf::new(client, rt, theme, images, library, cx)))
+        Some(cx.new(|cx| GifShelf::new(client, rt, theme, images, library, window, cx)))
     }
 
     /// A message's GIF at its preview's size (at most an inline image's), playing as it's
@@ -624,6 +663,54 @@ impl Shell {
                     ),
             )
             .into_any_element()
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod testing {
+    use yapp_protocol::http::GifFileDto;
+
+    use super::*;
+
+    /// A GIF called `title`, in the shape given. Its files are on a port nobody answers.
+    pub(crate) fn gif(title: &str, width: u32, height: u32) -> GifDto {
+        let file = GifFileDto {
+            url: format!("http://127.0.0.1:9/{title}"),
+            width,
+            height,
+            size: 1,
+        };
+        GifDto {
+            id: title.to_owned(),
+            title: title.to_owned(),
+            preview: file.clone(),
+            full: file.clone(),
+            still: file,
+        }
+    }
+
+    impl GifShelf {
+        /// The provider answered with `gifs`, and there is another page or not.
+        pub(crate) fn pretend_found(
+            &mut self,
+            gifs: Vec<GifDto>,
+            next_page: Option<u32>,
+            cx: &mut Context<Self>,
+        ) {
+            self.load = None;
+            let page = GifPageDto {
+                provider: "Tests".into(),
+                gifs,
+                next_page,
+            };
+            self.arrived(1, Remote::Loaded(Some(page)), cx);
+            cx.notify();
+        }
+
+        /// What's in the search box.
+        pub(crate) fn search_text(&self, cx: &gpui::App) -> String {
+            self.input.read(cx).text().to_owned()
+        }
     }
 }
 

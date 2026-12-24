@@ -16,6 +16,7 @@ use std::sync::Arc;
 use tokio::time::Instant;
 use yapp_domain::{ChannelId, DirectConnections, UserId};
 use yapp_protocol::direct_calls::{CallSignalRequest, DirectOffer};
+use yapp_protocol::version::CALLS_DIRECT;
 
 use super::Driver;
 use crate::call::direct::course::{Course, Do, Pair, Situation, Unmade};
@@ -75,6 +76,10 @@ impl GoingDirect {
 
 impl Driver {
     pub(super) fn direct_word(&mut self, word: DirectWord) {
+        // Switched off: whatever the server or the other person says, nothing begins.
+        if !self.sh.api.speaks(CALLS_DIRECT) {
+            return;
+        }
         // Judged by who is in the call now.
         self.follow_direct();
         let (now, course) = (Instant::now(), &mut self.direct.course);
