@@ -13,7 +13,7 @@ use crate::keys;
 use crate::push_to_talk::key_label;
 use crate::theme::Theme;
 use crate::ui::tooltip::Tooltip;
-use crate::voice::{Tone, call_line, microphone_line, tone_color};
+use crate::voice::{Tone, call_line, microphone_line, no_microphone, tone_color};
 use crate::voice_host;
 
 /// The sign: how it looks, what it says, and the keys that change it.
@@ -56,8 +56,10 @@ fn sign(client: &ClientHandle) -> Option<Sign> {
     }
     let call = client.call_state();
     if !matches!(call, CallState::Idle | CallState::Connected) {
-        let line = call_line(true, call, "");
-        return Some(Sign::unheard(line.tone, line.heading));
+        let why = no_microphone(call, client.microphone_state())
+            .unwrap_or("Nobody hears you yet: the call is connecting");
+        let tone = call_line(true, call, "").tone;
+        return Some(Sign::unheard(tone, why.trim_end_matches('.')));
     }
     if let Some(line) = microphone_line(true, call, client.microphone_state()) {
         return Some(Sign::unheard(line.tone, line.heading));

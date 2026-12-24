@@ -6,6 +6,7 @@
 
 pub mod netem;
 pub mod onset;
+pub mod relay;
 pub mod tone;
 
 use std::collections::HashMap;
@@ -359,6 +360,11 @@ impl Stack {
             client,
             ear,
         }
+    }
+
+    /// Where YAPP's server is.
+    pub fn origin(&self) -> &Url {
+        &self.origin
     }
 
     fn device(&self, name: &str) -> PathBuf {

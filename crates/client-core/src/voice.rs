@@ -10,15 +10,18 @@ use yapp_domain::{ChannelId, ChannelUse, UserId};
 use yapp_protocol::http::{JoinVoiceRequest, MediaGrantDto, UpdateVoiceRequest, VoiceStateDto};
 use yapp_protocol::share::{ShareKind, StartShareRequest};
 
+use crate::call::ready;
 use crate::client::{ClientEvent, ClientHandle, ConnectionState};
 use crate::engine::Shared;
 use crate::error::ClientError;
 use crate::voice_host::HeldBack;
 
 mod arrival;
+mod fresh_start;
 
 pub(crate) use arrival::cut_short;
 pub use arrival::{MOVED_PAUSE, MovedYou};
+pub(crate) use fresh_start::seat_said;
 
 /// The pass from joining is fetched afresh instead when it has less than this left
 /// (passes last a minute).
@@ -278,7 +281,9 @@ impl ClientHandle {
         // Joining again is also how you ask a call that couldn't open the microphone to
         // try again.
         self.shared.calls.want_retry();
+        ready::seat_asked(&self.shared, channel);
         let joined = self.shared.api.join_voice(channel, &req).await?;
+        ready::seat_given(&self.shared, joined.media.as_ref());
         let states = joined.states;
         learn_unknown(&self.shared, states.iter().map(|s| s.user_id));
         self.shared.voice.joined_room(
@@ -399,6 +404,7 @@ pub(crate) async fn leave(sh: &Shared) -> Result<(), ClientError> {
     let me = sh.user.id;
     // Not even in this same call, should you be back in it soon.
     sh.calls.take_back_camera();
+    ready::leaving(sh);
     sh.voice.leave_here(me);
     voice_changed(sh);
     let _turn = sh.voice.turn().lock().await;
@@ -522,6 +528,7 @@ impl Drop for Joining<'_> {
     fn drop(&mut self) {
         // Answered: `joined_room` has already cleared it, and announced the seat.
         if self.sh.voice.join_ended(self.channel, &self.ticket) {
+            ready::no_call(self.sh);
             // Still in a room someone moved you to: you were on your way out of it.
             cut_short(self.sh);
             tell_kept(self.sh);
@@ -586,14 +593,9 @@ pub(crate) fn learn_unknown(sh: &Arc<Shared>, users: impl IntoIterator<Item = Us
     let sh = sh.clone();
     tokio::spawn(async move {
         loop {
+            let asked = std::time::Instant::now();
             match sh.api.people().await {
-                Ok(people) => {
-                    for person in people {
-                        if let Err(e) = sh.cache.store_user(person).await {
-                            tracing::warn!(error = %e, "storing a person failed");
-                        }
-                    }
-                }
+                Ok(people) => sh.learn_people(&people, asked).await,
                 Err(e) => tracing::warn!(error = %e, "looking up people in voice failed"),
             }
             let again = sh.voice.lookup_done();
@@ -663,6 +665,10 @@ struct State {
     pass_spent: bool,
     /// The voice channel whose seat this device holds.
     here: Option<ChannelId>,
+    /// The gateway has said where that is since this client started.
+    seat_told: bool,
+    /// See [`Voices::beside_another`].
+    beside_another: bool,
     /// Counts the gateway's `ready`s, naming the connection now up (or last up).
     connections: u64,
     /// The gateway is up, from its `ready` until it drops. Offline a change is kept,

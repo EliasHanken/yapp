@@ -253,11 +253,14 @@ pub struct Shell {
     /// The toast over the page ("Muted #general. Undo").
     pub(crate) toasts: crate::ui::toast::Toasts<Shell>,
     /// The call's details over the voice bar's connection bars.
-    pub(crate) call_details: crate::popover::PopoverToggle,
+    pub(crate) call_details: crate::call_details::CallDetails,
     /// The call's sounds, and who played what.
     pub(crate) soundboard: crate::soundboard::Soundboard,
-    /// The call's report was just copied (cleared when the details open again).
-    pub(crate) call_report_copied: bool,
+    /// What's drawn from the call's numbers, made once per draw: a new sample redraws
+    /// only if it changes this.
+    pub(crate) call_figures: crate::call_delay::CallFigures,
+    /// Whose figures the stage has a place for, or with a screen reader, says.
+    pub(crate) figures_on_screen: Vec<UserId>,
     /// Decides when this device has been left alone.
     pub(crate) idle: crate::idle::IdleWatch,
     pub(crate) workspaces: Vec<WorkspaceView>,
@@ -395,6 +398,8 @@ pub struct Shell {
     pub(crate) room_members: crate::voice_host::RoomMembers,
     /// Someone being dragged to another voice room.
     pub(crate) person_dragging: Option<crate::voice_host::PersonDragging>,
+    /// The call connecting here, and whether to say so yet.
+    pub(crate) connecting: crate::connecting::Connecting,
     /// Someone moved you: the notice that says so.
     pub(crate) moved: crate::moved::MoveNotice,
     /// The open channel's workspace's apps, for their cards.
@@ -678,9 +683,10 @@ impl Shell {
             mute_end_watch: None,
             poll_voters: Default::default(),
             toasts: Default::default(),
-            call_details: Default::default(),
+            call_details: crate::call_details::CallDetails::new(cx),
             soundboard: Default::default(),
-            call_report_copied: false,
+            call_figures: Default::default(),
+            figures_on_screen: Vec::new(),
             idle: crate::idle::IdleWatch::new(Instant::now()),
             workspaces: Vec::new(),
             directs: Vec::new(),
@@ -767,6 +773,7 @@ impl Shell {
             kept_out_here: Default::default(),
             room_members: Default::default(),
             person_dragging: None,
+            connecting: Default::default(),
             moved: Default::default(),
             workspace_apps: Default::default(),
             gif_images,
@@ -978,6 +985,7 @@ impl Shell {
 
     /// `None`: events were dropped; refresh everything.
     pub(crate) fn on_event(&mut self, ev: Option<ClientEvent>, cx: &mut Context<Self>) {
+        self.follow_connecting(cx);
         match ev {
             // Keeping the peace (beta slice 5b): drawn from the client on each render.
             // An open Events page is given whether you may make one.
@@ -1134,14 +1142,23 @@ impl Shell {
                 self.restart_may_wait(cx);
             }
             // The call details go with the connection bars: a call that ends or loses its
-            // numbers closes them, so they don't come back by themselves next call.
+            // numbers closes them, so they don't come back by themselves next call. A
+            // sample comes every second: drawn again only if what's drawn from it changed
+            // (the bars, the stage's figures), or for the open details' raw numbers.
             Some(ClientEvent::CallStatsChanged) => {
                 if self.connection_quality().is_none() {
                     self.call_details.close();
                 }
+                if !self.call_details.is_open() && !self.call_figures_changed() {
+                    return;
+                }
             }
-            // Nothing shows each person's delay yet (fast voice slice 2b).
-            Some(ClientEvent::VoiceDelaysChanged) => {}
+            // Each person's delay, on the stage's tiles and in Call details.
+            Some(ClientEvent::VoiceDelaysChanged) => {
+                if !self.call_figures_changed() {
+                    return;
+                }
+            }
             // Incoming calls (their cards, the stage) and who declined your call are
             // read while rendering; the ring itself is a sound.
             Some(ClientEvent::RingChanged { .. } | ClientEvent::DeclinesChanged { .. }) => {
@@ -2612,7 +2629,7 @@ impl Shell {
         let c = t.colors;
         let update_notice = self.render_update_notice(window, cx);
         self.lit_faces.begin();
-        let card = self.render_user_card(cx);
+        let card = self.render_user_card(window, cx);
         let live_call = self.render_live_call(window, cx);
         let mut rosters = self.voice_rosters(cx);
         let landings = self.landings();
@@ -3345,6 +3362,8 @@ impl Render for Shell {
         self.keep_open_what_you_write_in(window, cx);
         self.follow_joining();
         self.return_keys(window, cx);
+        self.settle_call_details(window, cx);
+        self.make_call_figures();
         let t = self.theme;
         let c = t.colors;
         let root = crate::keys::tells(div())
