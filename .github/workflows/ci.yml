@@ -287,7 +287,7 @@ jobs:
     needs: changes
     if: needs.changes.outputs.code == 'true' && github.event.pull_request.draft != true
     runs-on: windows-2025
-    timeout-minutes: 60 # only stops a hung job
+    timeout-minutes: 75 # only stops a hung job
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

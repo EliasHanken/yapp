@@ -38,6 +38,11 @@ pub enum ReportSubject {
         user: UserId,
         name: String,
     },
+    /// How a workspace looks: its icon and its name.
+    Look {
+        workspace: WorkspaceId,
+        name: String,
+    },
     /// The friend request `user` (shown as `name`) sent you.
     FriendRequest { user: UserId, name: String },
 }
@@ -47,6 +52,7 @@ impl ReportSubject {
         match self {
             ReportSubject::Message { author, .. } => format!("Report {author}'s message"),
             ReportSubject::Person { name, .. } => format!("Report {name}"),
+            ReportSubject::Look { name, .. } => format!("Report how {name} looks"),
             ReportSubject::FriendRequest { name, .. } => format!("Report {name}'s friend request"),
         }
     }
@@ -58,6 +64,10 @@ impl ReportSubject {
                 "The server's admins see it, and that it came from you. Reporting also \
                  declines the request; they aren't told."
             }
+            ReportSubject::Look { .. } => {
+                "The server's admins see it, and that it came from you. Nobody in the workspace is \
+                 told."
+            }
             _ => "The workspace's moderators see it, and that it came from you.",
         }
     }
@@ -68,6 +78,7 @@ impl ReportSubject {
             ReportSubject::FriendRequest { .. } => {
                 "Reported, and the request declined. The server's admins will look at it."
             }
+            ReportSubject::Look { .. } => "Reported. The server's admins will look at it.",
             _ => "Reported. The moderators will look at it.",
         }
     }
@@ -75,7 +86,9 @@ impl ReportSubject {
     /// Who the note is for, as its placeholder.
     fn note_hint(&self) -> &'static str {
         match self {
-            ReportSubject::FriendRequest { .. } => "Anything the admins should know",
+            ReportSubject::FriendRequest { .. } | ReportSubject::Look { .. } => {
+                "Anything the admins should know"
+            }
             _ => "Anything the moderators should know",
         }
     }
@@ -193,6 +206,9 @@ impl ReportSheet {
                     client
                         .report_person(workspace, user, reason, &note, false)
                         .await
+                }
+                ReportSubject::Look { workspace, .. } => {
+                    client.report_look(workspace, reason, &note).await
                 }
                 ReportSubject::FriendRequest { user, .. } => {
                     client.report_friend_request(user, reason, &note).await
@@ -362,6 +378,13 @@ mod tests {
             name: "Markus".into(),
         };
         assert_eq!(person.title(), "Report Markus");
+        let look = ReportSubject::Look {
+            workspace: WorkspaceId::new(),
+            name: "Night Owls".into(),
+        };
+        assert_eq!(look.title(), "Report how Night Owls looks");
+        assert!(look.who_sees().contains("Nobody in the workspace"));
+        assert!(look.sent().contains("admins"));
         let request = ReportSubject::FriendRequest {
             user: UserId::new(),
             name: "Markus".into(),

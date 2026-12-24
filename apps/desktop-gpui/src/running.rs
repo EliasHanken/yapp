@@ -55,6 +55,7 @@ mod emoji;
 mod event_settings;
 mod github;
 mod invite_form;
+pub(crate) mod look;
 mod moderation;
 pub(crate) mod pages;
 mod peace;
@@ -328,6 +329,9 @@ impl RunPanel {
     pub fn connected(&mut self, cx: &mut Context<Self>) {
         self.offer_what_you_may(cx);
         self.load(cx);
+        if let Some(page) = &self.setup.look {
+            page.update(cx, |page, cx| page.reload(cx));
+        }
         cx.notify();
     }
 
@@ -1252,6 +1256,7 @@ impl RunPanel {
             RunPage::Bans => vec![self.render_bans(cx).map(IntoElement::into_any_element)],
             RunPage::Log => vec![self.render_log(cx).map(IntoElement::into_any_element)],
             RunPage::Roles
+            | RunPage::Look
             | RunPage::Apps
             | RunPage::Webhooks
             | RunPage::AiTools
@@ -1444,6 +1449,7 @@ impl Render for RunPanel {
             name: name.clone().into(),
             heading: Some(name.into()),
             page: page.into_any_element(),
+            pinned: self.pinned(cx),
             footer,
             foot: None,
         };

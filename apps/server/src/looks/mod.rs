@@ -183,6 +183,7 @@ async fn page(conn: &mut PgConnection, workspace: WorkspaceId) -> Result<LookPag
         changed_at: None,
         last: None,
         locked: state.look_locked,
+        name_locked: state.name_locked,
     };
     if let Some(now) = now.into_iter().next() {
         let until = now.changed_at + Duration::days(LAST_LOOK_DAYS);

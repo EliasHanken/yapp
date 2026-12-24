@@ -227,9 +227,15 @@ impl Placed {
     }
 
     /// Reconnect in full until `video` is out of the room, on its way back in. The SDK may
-    /// have it back before anyone looked: then once more.
+    /// have it back before anyone looked: then once more, for a while.
     async fn reconnect_until_out(&self, video: Video) {
-        loop {
+        let give_up = Instant::now() + 2 * T;
+        for round in 1.. {
+            assert!(
+                Instant::now() < give_up,
+                "{video:?} was back before anyone looked, {} times",
+                round - 1
+            );
             self.wait(|p| p.call.room.connection_state() == ConnectionState::Connected)
                 .await;
             let before = self.sids(video.source());

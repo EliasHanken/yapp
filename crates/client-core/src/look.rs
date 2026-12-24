@@ -1,5 +1,6 @@
 //! How workspaces look (`look.v1`): each one's icon and banner as the server last said,
-//! kept on this device so they're there at once when the app opens, and changing them.
+//! kept on this device so they're there at once when the app opens, and changing them. What
+//! you chose for yourself ([`OwnLook`]) stays on this device and goes before that.
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -7,10 +8,12 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use reqwest::Method;
-use yapp_domain::{LookPictureId, WorkspaceId, WorkspaceName};
+use serde::de::DeserializeOwned;
+use serde::{Deserialize, Serialize};
+use yapp_domain::{LookPictureId, ProfileColour, WorkspaceId, WorkspaceName};
 use yapp_protocol::http::ListWorkspacesResponse;
 use yapp_protocol::look::{
-    LookDto, LookPageDto, LookPictureDto, PutLookBackRequest, RenameWorkspaceRequest,
+    IconDto, LookDto, LookPageDto, LookPictureDto, PutLookBackRequest, RenameWorkspaceRequest,
     SetLookRequest,
 };
 use yapp_protocol::reports::{ReportReason, ReportRequest, ReportedLook};
@@ -21,9 +24,31 @@ use crate::error::{ClientError, Result};
 use crate::paths::attachments_dir;
 
 /// The looks as last told, as JSON by workspace.
-const KEY: &str = "looks";
+const TOLD: &str = "looks";
+/// What you chose for yourself, likewise.
+const OWN: &str = "own_looks";
 
-type ByWorkspace = HashMap<WorkspaceId, LookDto>;
+type ByWorkspace<T> = HashMap<WorkspaceId, T>;
+
+/// How you want to see a workspace, whatever its look says. Nobody is told.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct OwnLook {
+    pub colour: Option<ProfileColour>,
+    /// Its made-up icon is shown instead.
+    pub hides_picture: bool,
+}
+
+impl OwnLook {
+    /// `look` as you want to see it.
+    fn over(self, mut look: LookDto) -> LookDto {
+        look.colour = self.colour.or(look.colour);
+        if self.hides_picture && matches!(look.icon, IconDto::Picture { .. }) {
+            look.icon = IconDto::Name;
+        }
+        look
+    }
+}
 
 /// Where on a workspace's look a picture goes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -47,38 +72,40 @@ pub(crate) struct Looks {
     server: AtomicBool,
     /// Once they've been read: they're asked for with every icon drawn. Those that aren't
     /// made up only.
-    known: Mutex<Option<ByWorkspace>>,
+    known: Mutex<Option<ByWorkspace<LookDto>>>,
+    /// Once they've been read. Those with something chosen only.
+    own: Mutex<Option<ByWorkspace<OwnLook>>>,
 }
 
 impl Looks {
-    fn lock(&self) -> MutexGuard<'_, Option<ByWorkspace>> {
-        self.known.lock().unwrap_or_else(PoisonError::into_inner)
-    }
-
     /// The server said whether workspaces have one, on connecting.
     pub(crate) fn connected(&self, server: bool) {
         self.server.store(server, Ordering::Relaxed);
     }
 
     fn of(&self, cache: &Cache, workspace: WorkspaceId) -> LookDto {
-        let mut known = self.lock();
-        let known = known.get_or_insert_with(|| kept(cache));
+        let mut known = lock(&self.known);
+        let known = known.get_or_insert_with(|| kept(cache, TOLD));
         known.get(&workspace).cloned().unwrap_or_default()
+    }
+
+    fn own(&self, cache: &Cache, workspace: WorkspaceId) -> OwnLook {
+        let mut own = lock(&self.own);
+        let own = own.get_or_insert_with(|| kept(cache, OWN));
+        own.get(&workspace).copied().unwrap_or_default()
     }
 
     /// Take what the workspace list says, and keep it if it's new.
     pub(crate) fn take_directory(&self, cache: &Cache, dir: &ListWorkspacesResponse) {
-        let told: ByWorkspace = (dir.workspaces.iter())
+        let told: ByWorkspace<LookDto> = (dir.workspaces.iter())
             .filter(|w| !w.look.is_made_up())
             .map(|w| (w.id, w.look.clone()))
             .collect();
-        let mut known = self.lock();
-        if *known.get_or_insert_with(|| kept(cache)) == told {
+        let mut known = lock(&self.known);
+        if *known.get_or_insert_with(|| kept(cache, TOLD)) == told {
             return;
         }
-        let stored = serde_json::to_string(&told)
-            .map_err(|e| ClientError::Corrupt(e.to_string()))
-            .and_then(|json| cache.queue_pref(KEY, &json));
+        let stored = as_json(&told).and_then(|json| cache.queue_pref(TOLD, &json));
         if let Err(e) = stored {
             tracing::warn!(error = %e, "keeping how workspaces look failed");
         }
@@ -86,9 +113,17 @@ impl Looks {
     }
 }
 
-/// Those kept on this device; none if they can't be read.
-fn kept(cache: &Cache) -> ByWorkspace {
-    let stored = cache.pref(KEY).ok().flatten();
+fn lock<T>(what: &Mutex<T>) -> MutexGuard<'_, T> {
+    what.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+fn as_json<T: Serialize>(looks: &ByWorkspace<T>) -> Result<String> {
+    serde_json::to_string(looks).map_err(|e| ClientError::Corrupt(e.to_string()))
+}
+
+/// Those kept on this device as `key`; none if they can't be read.
+fn kept<T: DeserializeOwned>(cache: &Cache, key: &str) -> ByWorkspace<T> {
+    let stored = cache.pref(key).ok().flatten();
     stored
         .and_then(|json| serde_json::from_str(&json).ok())
         .unwrap_or_default()
@@ -111,6 +146,28 @@ impl ClientHandle {
     /// How `workspace` looks, as the server last said; also while offline.
     pub fn look(&self, workspace: WorkspaceId) -> LookDto {
         self.shared.looks.of(&self.shared.cache, workspace)
+    }
+
+    /// How `workspace` looks to you: [`look`](Self::look) with what you chose for yourself.
+    pub fn look_for_you(&self, workspace: WorkspaceId) -> LookDto {
+        self.own_look(workspace).over(self.look(workspace))
+    }
+
+    /// What you chose for yourself about `workspace`.
+    pub fn own_look(&self, workspace: WorkspaceId) -> OwnLook {
+        self.shared.looks.own(&self.shared.cache, workspace)
+    }
+
+    /// See `workspace` this way from now on, on this device.
+    pub fn set_own_look(&self, workspace: WorkspaceId, look: OwnLook) -> Result<()> {
+        let cache = &self.shared.cache;
+        let mut own = lock(&self.shared.looks.own);
+        let own = own.get_or_insert_with(|| kept(cache, OWN));
+        match look == OwnLook::default() {
+            true => own.remove(&workspace),
+            false => own.insert(workspace, look),
+        };
+        cache.queue_pref(OWN, &as_json(own)?)
     }
 
     /// `workspace`'s look and the one before it, for those who may change it.
@@ -224,7 +281,7 @@ impl ClientHandle {
     pub fn pretend_look(&self, workspace: WorkspaceId, look: LookDto) {
         let looks = &self.shared.looks;
         looks.connected(true);
-        let mut known = looks.lock();
+        let mut known = lock(&looks.known);
         known.get_or_insert_default().insert(workspace, look);
     }
 }

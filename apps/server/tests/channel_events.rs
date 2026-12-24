@@ -18,7 +18,7 @@ use futures_util::StreamExt;
 use reqwest::{Method, Response, StatusCode};
 use serde_json::{Value, json};
 use sqlx::PgPool;
-use support::{Ctx, Ws, error_code, next_matching};
+use support::{Ctx, Ws, comes_true, error_code, next_matching};
 use time::OffsetDateTime;
 use time::macros::format_description;
 use yapp_domain::{ChannelId, ClientMessageId, RemindBefore, Switch, UserId, WorkspaceId};
@@ -271,13 +271,13 @@ impl Ctx {
 
     /// The reminder that came to `token` for the only event they see.
     async fn told(&self, token: &str) -> EventReminderDto {
-        for _ in 0..100 {
-            if let Some(told) = self.mine(token).await.reminder {
-                return told;
-            }
-            tokio::time::sleep(Duration::from_millis(20)).await;
-        }
-        panic!("no reminder came");
+        let mut told = None;
+        let came = comes_true(async || {
+            told = self.mine(token).await.reminder;
+            told.is_some()
+        });
+        assert!(came.await, "no reminder came");
+        told.unwrap()
     }
 
     /// Reminders that wait, or were told.

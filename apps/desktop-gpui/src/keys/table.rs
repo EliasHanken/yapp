@@ -2,6 +2,7 @@
 //! name of its own here, for whoever shows it; the others are only listed.
 
 use super::{Key, Place, Sheet};
+use crate::running::look;
 use crate::running::roles::keys as roles;
 use crate::shell::{self, CloseTopmost};
 use crate::ui::way_back::GoBack;
@@ -584,6 +585,12 @@ const USUAL_IN_TEXT: &[Key] = &[
     COPY,
     in_text(&["mod-x"], "Cut", || Box::new(text_input::Cut)),
     in_text(&["mod-v"], "Paste", || Box::new(text_input::Paste)),
+    Key::new(
+        &["mod-v"],
+        "Paste a picture for the icon",
+        look::KEY_CONTEXT,
+        || Box::new(look::PastePicture),
+    ),
     LEAVE_TEXT,
     in_lines(&["down"], "Down", || Box::new(text_input::Down)).goes_on(),
     in_lines(&["shift-up"], "Select up", || {
