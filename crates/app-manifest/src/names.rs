@@ -50,13 +50,16 @@ impl fmt::Display for ManifestId {
     }
 }
 
-/// A command name or widget id: 1 to 32 lowercase letters, digits, `-` and `_`.
+/// Whether `name` could be a command's name or a widget's id: 1 to 32 lowercase letters,
+/// digits, `-` and `_`.
+pub fn is_name(name: &str) -> bool {
+    let allowed = |c: char| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-' || c == '_';
+    (1..=KEY_CHARS).contains(&name.len()) && name.chars().all(allowed)
+}
+
+/// A command name or widget id ([`is_name`]).
 pub(crate) fn check_name(name: &str) -> Result<(), Problem> {
-    let ok = (1..=KEY_CHARS).contains(&name.len())
-        && name
-            .chars()
-            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-' || c == '_');
-    ok.then_some(()).ok_or(Problem::Invalid(
+    is_name(name).then_some(()).ok_or(Problem::Invalid(
         "must be 1 to 32 lowercase letters, digits, `-` and `_`",
     ))
 }

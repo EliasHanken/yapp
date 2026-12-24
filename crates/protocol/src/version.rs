@@ -304,8 +304,7 @@ pub const VOICE_ASIDE: &str = "voice.aside.v1";
 
 /// Panels ([`crate::panels`]): pages bots keep in channels, their routes and the
 /// `panels.changed` and `panel.changed` frames, which reach only connections that name this.
-/// Not in [`FEATURES`] yet: the server lists it when it has the routes, and the app names it
-/// when it draws them.
+/// A bot finds it in `features` of `GET /v1/bot/me`.
 pub const PANELS: &str = "panels.v1";
 
 /// Optional capabilities this build supports. The effective set is the intersection.
@@ -363,6 +362,7 @@ pub const FEATURES: &[&str] = &[
     VOICE_RECLAIM,
     VOICE_ASIDE,
     GAMES,
+    PANELS,
 ];
 
 /// Features of [`FEATURES`] that only the server has so far: the app can't do its part
@@ -375,7 +375,8 @@ pub const FEATURES: &[&str] = &[
 ///
 /// `voice.aside.v1` leaves it when the app can show who talks aside and turn it off (side
 /// talk slice 3); named before that, someone could be talked to by a voice nothing explains.
-pub const SERVER_ONLY_FEATURES: &[&str] = &[CALLS_DIRECT, VOICE_ASIDE];
+/// `panels.v1` leaves it when the app draws panels (app panels slice 1c).
+pub const SERVER_ONLY_FEATURES: &[&str] = &[CALLS_DIRECT, VOICE_ASIDE, PANELS];
 
 /// What an app built from this tree tells a server it speaks, in `hello` and in
 /// `Yapp-Features`: [`FEATURES`] less [`SERVER_ONLY_FEATURES`], in the same order.

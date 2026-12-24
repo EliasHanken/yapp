@@ -15,7 +15,7 @@ use sqlx::{FromRow, PgConnection};
 use time::OffsetDateTime;
 use uuid::Uuid;
 use yapp_app_content::tree::{WidgetTree, has_button};
-use yapp_app_manifest::Scope;
+use yapp_app_manifest::{Scope, WidgetSlot};
 use yapp_domain::{ChannelId, InstallationId, UserId};
 use yapp_protocol::gateway::ServerFrame;
 use yapp_protocol::widgets::{SetWidgetRequest, WidgetDto, WidgetNode, WidgetsResponse};
@@ -47,7 +47,10 @@ async fn declaring(
 ) -> Result<Reachable, AppError> {
     commands::reachable_one(conn, channel, Scope::Widgets, installation)
         .await?
-        .filter(|r| r.manifest.widgets().iter().any(|w| w.id == widget))
+        .filter(|r| {
+            let mut widgets = r.manifest.widgets_in(WidgetSlot::ChannelDetails);
+            widgets.any(|w| w.id == widget)
+        })
         .ok_or(AppError::NotFound)
 }
 
@@ -137,7 +140,7 @@ pub async fn list(
     .await?;
     let mut widgets = Vec::new();
     for r in &reachable {
-        for declared in r.manifest.widgets() {
+        for declared in r.manifest.widgets_in(WidgetSlot::ChannelDetails) {
             let found = rows.iter().position(|row| {
                 row.installation_id == r.to.installation.as_uuid() && row.widget_id == declared.id
             });
