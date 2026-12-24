@@ -13243,6 +13243,7 @@ dependencies = [
  "uuid",
  "windows 0.62.2",
  "yapp-app-manifest",
+ "yapp-box-game",
  "yapp-client-core",
  "yapp-crash",
  "yapp-domain",

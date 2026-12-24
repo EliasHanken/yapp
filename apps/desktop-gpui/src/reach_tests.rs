@@ -540,6 +540,7 @@ openings! {
             .pretend_games(vec![crate::games::shell_tests::game("2048")]);
         s.open_games(window, cx)
     },
+    Play => crate::play::tests::pretend,
     // One that's made up: no camera of this computer is looked for or opened.
     Camera => |s, window, cx| {
         let camera = crate::camera_view::shell_tests::OneCamera::default();

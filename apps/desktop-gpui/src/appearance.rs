@@ -33,11 +33,16 @@ pub fn chosen(cx: &App) -> Appearance {
 /// The theme for `window` now: the chosen appearance, or the window's when that's the
 /// system's.
 pub fn theme(window: &Window, cx: &App) -> Theme {
+    Theme::load(is_dark(window, cx))
+}
+
+/// Whether that theme is the dark one.
+pub fn is_dark(window: &Window, cx: &App) -> bool {
     let system_dark = matches!(
         window.appearance(),
         WindowAppearance::Dark | WindowAppearance::VibrantDark
     );
-    Theme::load(chosen(cx).is_dark(system_dark))
+    chosen(cx).is_dark(system_dark)
 }
 
 #[cfg(test)]

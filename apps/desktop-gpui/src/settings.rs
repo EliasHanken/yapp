@@ -219,6 +219,8 @@ pub enum SettingsEvent {
     RestartToUpdate,
     /// Show this version's notes again (Settings › About and updates).
     WhatsNew,
+    /// Play a game from a file (development builds, `play.rs`).
+    TryAGame,
     /// Deleting the account was asked for: the server ends this session as it answers,
     /// so the shell waits for that answer before signing out.
     DeletingAccount,
@@ -395,6 +397,7 @@ impl SettingsPanel {
                         cx.emit(SettingsEvent::Confirm(c.clone()))
                     }
                     developer::DeveloperEvent::Opened => this.frame.inner.opened(),
+                    developer::DeveloperEvent::TryAGame => cx.emit(SettingsEvent::TryAGame),
                 },
             ));
         }
