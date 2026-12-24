@@ -41,6 +41,7 @@ cat > "$app/Contents/Info.plist" <<'PLIST'
   <key>NSHighResolutionCapable</key><true/>
   <key>NSMicrophoneUsageDescription</key><string>YAPP sends your voice to the people in your voice channel.</string>
   <key>NSCameraUsageDescription</key><string>YAPP uses your camera only when you turn it on, to show you to the people in your call.</string>
+  <key>NSLocalNetworkUsageDescription</key><string>YAPP connects your computer straight to the other person's when you're in a call together on the same network, so you hear each other sooner.</string>
 </dict>
 </plist>
 PLIST

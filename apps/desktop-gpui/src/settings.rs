@@ -36,6 +36,7 @@ mod capture;
 mod check;
 mod delete_account;
 mod developer;
+mod direct_calls;
 pub(crate) mod find;
 mod friend_requests;
 mod in_view;
@@ -501,6 +502,7 @@ impl SettingsPanel {
         panel.load_blocked(cx);
         panel.load_dm_from(cx);
         panel.load_requests_from(cx);
+        panel.load_direct_calls(cx);
         panel.load_export(cx);
         panel.listen_for_export(cx);
         if let Some(page) = &panel.ai_tools {
@@ -1764,6 +1766,7 @@ mod tests {
         has: find::tests::Has,
     ) {
         client.pretend_server_has(has.friends, has.dm_requests);
+        client.pretend_server_has_direct_calls(has.direct_calls);
         client.pretend_server_has_two_factor(has.two_factor);
         client.pretend_passkeys(has.passkeys, Some(Vec::new()));
         client.pretend_server_has_profile_extras(has.profile_extras);
@@ -1781,6 +1784,8 @@ mod tests {
                 p.profile.update(cx, |e, cx| e.pretend_saved(me, cx));
                 p.privacy.requests_from = (has.friends)
                     .then_some(Remote::Loaded(yapp_domain::FriendRequestsFrom::Everyone));
+                p.privacy.direct = (has.direct_calls)
+                    .then_some(Remote::Loaded(yapp_domain::DirectConnections::Talk));
                 p.privacy.dm_from =
                     (has.dm_requests).then_some(Remote::Loaded(yapp_domain::DmFrom::Workspaces));
                 cx.notify();
@@ -1920,6 +1925,65 @@ mod tests {
         let want = format!("Couldn't save that: {}", crate::friends::OFFLINE);
         let tree = a11y_tree::tree(cx);
         assert_eq!(tree.labelled(&want).role, "Alert");
+    }
+
+    /// Privacy where calls can go direct, with `choice` loaded.
+    fn privacy_with_direct_calls(
+        view: &Entity<SettingsPanel>,
+        cx: &mut VisualTestContext,
+        choice: yapp_domain::DirectConnections,
+    ) {
+        cx.update(|_, cx| {
+            view.update(cx, |p, cx| {
+                p.client.pretend_server_has_direct_calls(true);
+                p.privacy.direct = Some(Remote::Loaded(choice));
+                cx.notify();
+            })
+        });
+        cx.run_until_parked();
+    }
+
+    fn direct_shown(
+        view: &Entity<SettingsPanel>,
+        cx: &mut VisualTestContext,
+    ) -> Option<yapp_domain::DirectConnections> {
+        cx.update(|_, cx| view.read(cx).privacy.direct.as_ref()?.loaded().copied())
+    }
+
+    /// Whatever else the server has: this app doesn't speak it, so nothing is asked of it.
+    #[gpui::test]
+    fn who_can_connect_to_me_directly_hides_where_calls_cant(cx: &mut TestAppContext) {
+        let (view, cx, _rt, client) = panel(cx, SettingsTab::Privacy);
+        client.pretend_server_has(true, true);
+        cx.update(|_, cx| view.update(cx, |p, cx| p.connected(cx)));
+        cx.run_until_parked();
+        assert!(!has_label(cx, "Who can connect to me directly"));
+        assert!(cx.update(|_, cx| view.read(cx).privacy.direct.is_none()));
+        client.pretend_server_has_direct_calls(true);
+        cx.update(|_, cx| view.update(cx, |p, cx| p.connected(cx)));
+        cx.run_until_parked();
+        assert!(has_card(cx, "Who can connect to me directly"));
+    }
+
+    #[gpui::test]
+    fn who_can_connect_to_me_directly_is_picked_and_offline_goes_back(cx: &mut TestAppContext) {
+        use yapp_domain::DirectConnections;
+        let (view, cx, rt, _client) = panel(cx, SettingsTab::Privacy);
+        privacy_with_direct_calls(&view, cx, DirectConnections::Talk);
+        assert_eq!(
+            options_of(cx, "Who can connect to me directly"),
+            ["Friends and people I talk to", "Friends only", "Never"]
+        );
+        let friend = "A friend: Straight between your computers, where the network allows it";
+        assert!(has_label(cx, friend));
+        click_at(cx, "direct-calls-never");
+        assert_eq!(direct_shown(&view, cx), Some(DirectConnections::Never));
+        assert!(has_label(cx, "A friend: Through the server"));
+        let refused = crate::form::testing::run_jobs_until(&rt, cx, |cx| {
+            cx.update(|_, cx| view.read(cx).privacy.direct_error.is_some())
+        });
+        assert!(refused, "client-core answered");
+        assert_eq!(direct_shown(&view, cx), Some(DirectConnections::Talk));
     }
 
     #[gpui::test]

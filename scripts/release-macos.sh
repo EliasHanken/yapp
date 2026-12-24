@@ -178,7 +178,7 @@ sed "s/@@VERSION@@/$version/g" packaging/macos/Info.plist > "$app/Contents/Info.
 plutil -lint -s "$app/Contents/Info.plist"
 bundle_id=$(plutil -extract CFBundleIdentifier raw "$app/Contents/Info.plist")
 [ "$bundle_id" != dev.yapp.desktop.dev ] || { echo "the release must not use the dev bundle id" >&2; exit 1; }
-for usage in NSMicrophoneUsageDescription NSCameraUsageDescription; do
+for usage in NSMicrophoneUsageDescription NSCameraUsageDescription NSLocalNetworkUsageDescription; do
     plutil -extract "$usage" raw "$app/Contents/Info.plist" >/dev/null \
         || { echo "Info.plist has no $usage" >&2; exit 1; }
 done

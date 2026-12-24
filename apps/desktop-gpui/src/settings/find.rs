@@ -145,6 +145,10 @@ pub(crate) fn settings_on(tab: SettingsTab) -> &'static [Setting] {
                 "dm direct messages strangers requests block",
             ),
             ("Who can send me friend requests", "add strangers"),
+            (
+                super::direct_calls::NAME,
+                "peer to peer p2p ip address calls voice network location",
+            ),
             ("Crash reports", "telemetry diagnostics send errors bugs"),
         ],
         SettingsTab::About => &[
@@ -182,6 +186,7 @@ pub(crate) fn available(client: &ClientHandle, tab: SettingsTab, name: &str) -> 
         (SettingsTab::Video, _) => client.has_camera(),
         (SettingsTab::Privacy, "Who can message me") => client.server_has_dm_requests(),
         (SettingsTab::Privacy, "Who can send me friend requests") => client.server_has_friends(),
+        (SettingsTab::Privacy, super::direct_calls::NAME) => client.server_has_direct_calls(),
         _ => true,
     }
 }
