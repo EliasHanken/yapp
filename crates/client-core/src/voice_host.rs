@@ -242,6 +242,22 @@ impl ClientHandle {
         voice.joined(me, seat);
     }
 
+    /// The server is gone, and with it who sits where.
+    pub fn pretend_server_away(&self) {
+        use crate::client::ConnectionState;
+        let offline = ConnectionState::Offline { retry_in_ms: 0 };
+        self.shared.set_state(offline);
+        self.shared.voice.forget();
+    }
+
+    /// It's back after a restart, with those in `seats` in their seats again so far.
+    pub fn pretend_server_restarted(&self, seats: Vec<VoiceStateDto>) {
+        (self.shared).set_state(crate::client::ConnectionState::Online);
+        self.shared
+            .voice
+            .restarted_for_tests(self.shared.user.id, seats);
+    }
+
     /// `by` moved you from one voice room to another.
     pub fn pretend_moved(&self, by: UserId, from: ChannelId, to: ChannelId) {
         self.shared.voice.moved(by, from, to);

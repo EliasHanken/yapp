@@ -3,10 +3,11 @@
 //! what theirs would, and nothing you press goes to the server until you stop.
 //!
 //! What changes something at the server is refused where every request leaves
-//! (`api::Door`). What acts before it asks, or keeps something here to send later, says no
-//! at its start with [`ClientHandle::ensure_not_trying_out`]: capturing a screen, opening
-//! the camera or a microphone, sending again, a passkey's page. So does the app for what
-//! only it does.
+//! (`api::Door`), but for what [`goes_anyway`] lists, and the word that a share or camera of
+//! yours is on. What acts before it asks, or keeps something here to send later, says no at
+//! its start with [`ClientHandle::ensure_not_trying_out`]: capturing a screen, opening the
+//! camera or a microphone, sending again, a passkey's page. So does the app for what only it
+//! does.
 
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
@@ -104,7 +105,12 @@ pub(crate) fn goes_anyway(method: &Method, path: &str) -> bool {
     ];
     let mut listed = by_itself.iter().chain(&your_own);
     // What's read is read, whoever it's looked at as.
-    let of_a_channel = [(Method::POST, "/call/decline"), (Method::PUT, "/read")];
+    // A call goes on through a restart of the server; the app asks only for the seat it had.
+    let of_a_channel = [
+        (Method::POST, "/call/decline"),
+        (Method::PUT, "/read"),
+        (Method::PUT, "/voice/reclaim"),
+    ];
     let mut of_a_channel = of_a_channel.iter();
     // One you share goes on over a new connection, and one you watch gets a fresh screen.
     // Neither begins with these alone: the app asks first (`call::terminals`).
@@ -171,13 +177,16 @@ mod tests {
             (Method::DELETE, "/v1/voice/terminal/01900000/watch"),
             (Method::POST, "/v1/channels/01900000/call/decline"),
             (Method::PUT, "/v1/channels/01900000/read"),
+            (Method::PUT, "/v1/channels/01900000/voice/reclaim"),
             (Method::PUT, "/v1/channels/01900000/threads/01900001/read"),
             (Method::DELETE, "/v1/sessions/current"),
         ] {
             assert!(goes_anyway(&method, path), "{method} {path}");
         }
         for (method, path) in [
+            (Method::PUT, "/v1/channels/01900000/voice"),
             (Method::PUT, "/v1/voice/share"),
+            (Method::PUT, "/v1/voice/camera"),
             (Method::POST, "/v1/voice/sound"),
             (Method::POST, "/v1/workspaces/01900000/sounds"),
             (Method::PATCH, "/v1/workspaces/01900000/sounds/01900000"),
