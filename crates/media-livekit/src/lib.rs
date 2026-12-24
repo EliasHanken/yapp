@@ -74,6 +74,8 @@ mod call;
 mod camera;
 pub mod capture;
 pub mod clips;
+#[cfg(target_os = "macos")]
+mod core_audio;
 mod devices;
 mod even;
 mod gate;

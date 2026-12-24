@@ -126,6 +126,7 @@ async fn fixture() -> Fx {
                 tone: Default::default(),
                 standing: None,
                 sections: Vec::new(),
+                look: Default::default(),
             }],
             vec![],
         )

@@ -142,7 +142,8 @@ impl RunPanel {
         let ws_name = self.target.workspace_name.clone();
         let name = group.target.as_ref().map_or("them", shown_name).to_owned();
         let ask: Option<Ask> = match action {
-            ResolveAction::Dismiss | ResolveAction::Unknown => None,
+            // A look is taken away by the server's admins, not from a workspace's own queue.
+            ResolveAction::Dismiss | ResolveAction::TakeLookAway | ResolveAction::Unknown => None,
             ResolveAction::DeleteMessage => Some(asks::delete_message(
                 group.snapshot.as_ref().map_or("", |s| s.body.as_str()),
             )),
@@ -316,7 +317,9 @@ impl RunPanel {
 /// have the same ones.
 fn action_label(action: ResolveAction, who: &str) -> (&'static str, String) {
     match action {
-        ResolveAction::Dismiss | ResolveAction::Unknown => ("Dismiss", "Dismiss".to_owned()),
+        ResolveAction::Dismiss | ResolveAction::TakeLookAway | ResolveAction::Unknown => {
+            ("Dismiss", "Dismiss".to_owned())
+        }
         ResolveAction::DeleteMessage => ("Delete message", format!("Delete {who}'s message")),
         ResolveAction::Remove => ("Remove", format!("Remove {who}")),
         ResolveAction::Ban => ("Ban", format!("Ban {who}")),
@@ -361,6 +364,7 @@ pub(super) mod tests {
             note: note.into(),
             at: OffsetDateTime::UNIX_EPOCH,
             friend_request_sent_at: None,
+            seen: Vec::new(),
         }
     }
 
@@ -381,6 +385,7 @@ pub(super) mod tests {
                 sent_at: OffsetDateTime::UNIX_EPOCH,
                 deleted_since,
             }),
+            look: None,
         }
     }
 

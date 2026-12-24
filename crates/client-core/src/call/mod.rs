@@ -75,7 +75,7 @@ pub(crate) use delay::received_pings;
 pub use delay::{CallPath, PersonDelay, VoiceDelays, delay_of};
 pub use devices::{
     AudioDevice, AudioDeviceId, AudioDeviceLists, AudioDevices, ChosenDevice, DeviceChoice,
-    DeviceKind, DeviceSelection, find_device,
+    DeviceConnection, DeviceKind, DeviceSelection, DulledHeadset, find_device,
 };
 pub(crate) use driver::run;
 pub use effects::{

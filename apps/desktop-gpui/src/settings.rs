@@ -55,7 +55,8 @@ mod your_data;
 pub(crate) use ai_tools::day;
 use find::Findable as _;
 pub(crate) use two_factor::{CopySetupKey, KEY_CONTEXT as SETUP_KEY_CONTEXT};
-pub(crate) use voice::devices::device_to_open;
+pub(crate) use voice::device_error;
+pub(crate) use voice::devices::{device_rows, device_to_open};
 
 /// The settings window's tabs, in order.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1522,12 +1523,43 @@ mod tests {
     }
 
     #[gpui::test]
-    fn the_voice_page_explains_bluetooth_headsets_on_macos_only(cx: &mut TestAppContext) {
-        let (_view, cx, _rt, _client) = panel(cx, SettingsTab::Voice);
-        assert_eq!(
-            has_label(cx, voice::BLUETOOTH_NOTE),
-            cfg!(target_os = "macos")
-        );
+    fn a_headset_dulled_by_its_microphone_is_explained_with_a_way_out(cx: &mut TestAppContext) {
+        use yapp_client_core::call::{
+            AudioDevice, AudioDeviceId, AudioDeviceLists, DeviceConnection,
+        };
+        let device = |id: &str, name: &str, connection, is_default| AudioDevice {
+            id: AudioDeviceId::new(id),
+            name: name.into(),
+            is_default,
+            connection,
+        };
+        let (view, cx, rt, client) = panel(cx, SettingsTab::Voice);
+        let note = "Headset plays in mono and sounds duller while its own microphone is in use.";
+        assert!(!has_label(cx, note), "no headset, nothing to say");
+
+        let bluetooth = DeviceConnection::Bluetooth;
+        client.pretend_audio_devices(AudioDeviceLists {
+            inputs: vec![
+                device("1", "Laptop Microphone", DeviceConnection::BuiltIn, false),
+                device("2", "Headset", bluetooth, true),
+            ],
+            outputs: vec![device("3", "Headset", bluetooth, true)],
+        });
+        redraw(&view, cx);
+        assert!(has_label(cx, note));
+        let button = a11y_tree::tree(cx);
+        let button = button.labelled("Use Laptop Microphone");
+        assert_eq!(button.role, "Button");
+
+        click_at(cx, "voice-computer-microphone");
+        rt.block_on(async {
+            while client.audio_devices().input.chosen.is_none() {
+                tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+            }
+        });
+        redraw(&view, cx);
+        assert!(!has_label(cx, note), "the headset only plays now");
+        assert!(!has_label(cx, "Use Laptop Microphone"));
     }
 
     /// Whether the page has a card named `title`, as a screen reader finds it.

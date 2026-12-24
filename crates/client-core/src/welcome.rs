@@ -171,6 +171,7 @@ mod tests {
                     tone: Default::default(),
                     standing: None,
                     sections: Vec::new(),
+                    look: Default::default(),
                 })
                 .collect(),
             direct: Vec::new(),

@@ -4,7 +4,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use gpui::{Global, Modifiers, TestAppContext, VisualTestContext, px};
 use yapp_client_core::call::{
     AudioDevice, AudioDeviceId, AudioDeviceLists, BoxFuture, CallControls, CallEngine, CallError,
-    CallEvents, Connected, DeviceSelection, MediaPass, PersonVolumes,
+    CallEvents, Connected, DeviceConnection, DeviceSelection, MediaPass, PersonVolumes,
 };
 use yapp_protocol::http::MediaEngine;
 
@@ -123,6 +123,7 @@ impl Has {
             id: AudioDeviceId::new(name),
             name: name.to_owned(),
             is_default: true,
+            connection: DeviceConnection::Other,
         };
         AudioDeviceLists {
             inputs: vec![device("Test microphone")],

@@ -55,8 +55,11 @@ pub(crate) struct Has {
     pub camera: bool,
     pub screen: bool,
     pub terminal: Terminal,
-    /// There's a preview of your camera to open.
-    pub preview: bool,
+    /// Two or more of camera, screen and terminal are on, so one row stops them all.
+    pub several: bool,
+    /// There are microphones and speakers to choose between, and cameras.
+    pub devices: bool,
+    pub cameras: bool,
     /// The call can be folded away.
     pub folds: bool,
 }
@@ -66,8 +69,21 @@ pub(crate) struct Has {
 pub(crate) enum Waiting {
     Headphones,
     Terminal,
-    CameraPreview,
+    StopEverything,
     Fold,
+    /// The choices of a button, beside its name.
+    Microphones,
+    Speakers,
+    Cameras,
+}
+
+impl Waiting {
+    pub fn is_choices(self) -> bool {
+        matches!(
+            self,
+            Waiting::Microphones | Waiting::Speakers | Waiting::Cameras
+        )
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -94,8 +110,11 @@ pub(crate) fn layout(has: Has, room: Room) -> Layout {
     let more: Vec<Waiting> = [
         (headphones_wait, Waiting::Headphones),
         (has.terminal == Terminal::AtRest, Waiting::Terminal),
-        (has.preview, Waiting::CameraPreview),
+        (has.several, Waiting::StopEverything),
         (has.folds && crowded, Waiting::Fold),
+        (has.devices, Waiting::Microphones),
+        (has.devices, Waiting::Speakers),
+        (has.cameras, Waiting::Cameras),
     ]
     .into_iter()
     .filter_map(|(there, what)| there.then_some(what))
@@ -130,12 +149,14 @@ mod tests {
     fn all() -> impl Iterator<Item = Has> {
         let terminals = [Terminal::NotHere, Terminal::AtRest, Terminal::Runs];
         terminals.into_iter().flat_map(|terminal| {
-            (0..32).map(move |bits| Has {
+            (0..128).map(move |bits| Has {
                 deafened: bits & 1 != 0,
                 camera: bits & 2 != 0,
                 screen: bits & 4 != 0,
-                preview: bits & 8 != 0,
-                folds: bits & 16 != 0,
+                folds: bits & 8 != 0,
+                several: bits & 16 != 0,
+                devices: bits & 32 != 0,
+                cameras: bits & 64 != 0,
                 terminal,
             })
         })
@@ -147,7 +168,8 @@ mod tests {
             camera: true,
             screen: true,
             terminal: Terminal::AtRest,
-            preview: true,
+            devices: true,
+            cameras: true,
             ..Has::default()
         };
         for room in [Room::Words, Room::Icons] {
@@ -163,7 +185,15 @@ mod tests {
                     Button::More
                 ]
             );
-            assert_eq!(bar.more, [Waiting::Terminal, Waiting::CameraPreview]);
+            assert_eq!(
+                bar.more,
+                [
+                    Waiting::Terminal,
+                    Waiting::Microphones,
+                    Waiting::Speakers,
+                    Waiting::Cameras
+                ]
+            );
         }
     }
 
@@ -192,7 +222,7 @@ mod tests {
 
     #[test]
     fn the_middle_stays_the_same_when_a_terminal_starts() {
-        for has in all().filter(|has| has.preview && has.terminal == Terminal::AtRest) {
+        for has in all().filter(|has| has.devices && has.terminal == Terminal::AtRest) {
             for room in ROOMS {
                 let shared = Has {
                     terminal: Terminal::Runs,

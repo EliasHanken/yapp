@@ -11,8 +11,8 @@ use tokio::sync::mpsc;
 use super::camera_ask::is_wanted;
 use super::{
     CallCommand, CallEngine, CallState, CameraAsk, CameraError, CameraSetup, CameraStop,
-    ChosenCamera, MicrophoneState, PreviewOf, ScreenShare, ShareFrame, ShareStarted, ShareTarget,
-    YourCamera, microphone,
+    ChosenCamera, MicrophoneState, PreviewOf, ScreenShare, ShareFrame, ShareStarted, ShareStop,
+    ShareTarget, YourCamera, microphone,
 };
 use crate::client::{ClientEvent, ClientHandle};
 
@@ -100,8 +100,8 @@ impl ClientHandle {
     }
 }
 
-/// Stands in for the driver of a call: it does what the app asked for its camera, but only
-/// when told to, as one that has something else to do first.
+/// Stands in for the driver of a call: it does what the app asked for its camera, and stops
+/// its share, but only when told to, as one that has something else to do first.
 pub struct PretendCall {
     client: ClientHandle,
     commands: mpsc::UnboundedReceiver<CallCommand>,
@@ -133,6 +133,12 @@ impl PretendCall {
                 CallCommand::CameraOff(reply) => {
                     self.camera = None;
                     sh.calls.set_camera(YourCamera::Stopped(CameraStop::You));
+                    let _ = reply.send(());
+                }
+                CallCommand::Stop(reply) => {
+                    let off = ScreenShare::Stopped(ShareStop::You);
+                    sh.calls.set_share(off, ShareStarted::default());
+                    let _ = sh.events.send(ClientEvent::ShareChanged);
                     let _ = reply.send(());
                 }
                 _ => {}

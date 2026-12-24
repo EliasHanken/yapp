@@ -34,6 +34,7 @@ pub mod interactions;
 pub mod invite;
 mod kinds;
 pub mod link_cards;
+pub mod look;
 pub mod official;
 pub mod passkeys;
 pub mod peace;
