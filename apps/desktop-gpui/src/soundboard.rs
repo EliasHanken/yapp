@@ -1,25 +1,22 @@
-//! The soundboard in your call (docs/plans/2026-12-22-soundboard.md): the Sounds button
-//! among the call's, the panel that hangs from it (`panel.rs`), and who played what beside
-//! them for a moment. What plays, and how loud, is client-core's; a sound nobody else in
-//! the call makes room for plays from here (`alone.rs`).
+//! The soundboard in your call (docs/plans/2026-12-22-soundboard.md): the panel that hangs
+//! from the call bar's More (`panel.rs`), and who played what beside them for a moment. What
+//! plays, and how loud, is client-core's; a sound nobody else in the call makes room for
+//! plays from here (`alone.rs`).
 
 use std::collections::HashMap;
 use std::time::Duration;
 
 use gpui::{
-    Anchor, AnyElement, App, AppContext as _, Context, Entity, FocusHandle, Focusable as _,
-    InteractiveElement as _, IntoElement as _, KeyBinding, MouseDownEvent, ParentElement as _,
-    SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, Task, Window,
-    actions, div, point, prelude::FluentBuilder as _, px,
+    Anchor, AnyElement, AppContext as _, Context, Entity, FocusHandle, Focusable as _,
+    InteractiveElement as _, IntoElement as _, ParentElement as _, SharedString, Styled as _,
+    Subscription, Task, Window, actions, div, point, prelude::FluentBuilder as _, px,
 };
 use yapp_domain::{SoundName, UserId};
 
 use crate::composer::ComposeTarget;
 use crate::icons::{Icon, icon};
-use crate::popover::{self, PopoverToggle};
 use crate::shell::Shell;
 use crate::theme::Theme;
-use crate::ui::icon_button::IconButton;
 use crate::ui::menu::floating;
 
 mod alone;
@@ -28,33 +25,23 @@ mod panel;
 mod tests;
 
 pub(crate) use alone::play as play_alone;
+pub(crate) use panel::KEY_CONTEXT;
 use panel::{PanelEvent, SoundPanel};
 
 actions!(
     yapp_soundboard,
     [
-        /// ⌘⇧S: open or close the call's sounds.
+        /// ⌘⇧P: open or close the call's sounds.
         ToggleSounds
     ]
 );
 
-/// The shortcut, as the tooltip spells it.
-const KEYS: &str = "mod-shift-s";
 /// How long it's shown who played what.
 const SHOWN_FOR: Duration = Duration::from_secs(3);
-
-pub fn bind_keys(cx: &mut App) {
-    let shell = Some("Shell");
-    cx.bind_keys([
-        KeyBinding::new("cmd-shift-s", ToggleSounds, shell),
-        KeyBinding::new("ctrl-shift-s", ToggleSounds, shell),
-    ]);
-}
 
 /// What the shell keeps of it.
 #[derive(Default)]
 pub(crate) struct Soundboard {
-    toggle: PopoverToggle,
     /// The panel, while it's open.
     panel: Option<OpenPanel>,
     /// What each person played a moment ago.
@@ -80,13 +67,9 @@ impl Shell {
         self.soundboard.panel.is_some()
     }
 
-    /// Whether the call's buttons are on screen, with Sounds among them.
+    /// Whether the call's bar is on screen, with sounds in its More.
     fn sounds_in_reach(&self) -> bool {
-        self.channel.is_some()
-            && self.channel == self.client.voice_here()
-            && !self.page_open()
-            && !self.picture_alone()
-            && self.client.call_sounds().is_some()
+        self.call_in_view() && !self.picture_alone() && self.client.call_sounds().is_some()
     }
 
     /// Open the call's sounds, going to the call first if something else is on screen.
@@ -105,7 +88,6 @@ impl Shell {
             self.toggle_only_picture(cx);
         }
         if !self.sounds_open() {
-            self.soundboard.toggle.clicked(None);
             self.show_sound_panel(keys_before, window, cx);
         }
     }
@@ -141,15 +123,10 @@ impl Shell {
         cx.notify();
     }
 
-    /// Close the panel and give the keys back, unless something else has them by now.
+    /// Close the panel and give the keys back, unless something else has them by now. They go
+    /// back at once, before the press that closes it reaches what it's on: that takes them if
+    /// it can, and a menu it opens remembers where they were.
     pub(crate) fn close_sounds(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.soundboard.toggle.close();
-        self.put_panel_away(window, cx);
-    }
-
-    /// The keys go back at once, before the press that closes it reaches what it's on: that
-    /// takes them if it can, and a menu it opens remembers where they were.
-    fn put_panel_away(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(open) = &self.soundboard.panel else {
             return;
         };
@@ -181,7 +158,7 @@ impl Shell {
         }
     }
 
-    /// Before drawing: the panel closes with the buttons it hangs from, and under whatever
+    /// Before drawing: the panel closes with the bar it hangs from, and under whatever
     /// covers the window, which it would be drawn over.
     pub(crate) fn settle_sounds(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let there = self.sounds_in_reach() && !self.window_covered();
@@ -204,59 +181,32 @@ impl Shell {
         }
     }
 
-    /// The Sounds button among the call's, with its panel while that's open; nothing in a
-    /// call without sounds.
-    pub(crate) fn render_sounds_button(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        self.client.call_sounds()?;
-        let button = IconButton::new("stage-sounds", Icon::Sounds, "Sounds")
-            .shortcut(KEYS)
-            .toggled(self.sounds_open())
-            .build(&self.theme)
-            .debug_selector(|| "stage-sounds".to_owned())
-            .on_click(cx.listener(|this, click, window, cx| {
-                this.soundboard.toggle.clicked(popover::pressed_at(click));
-                match this.soundboard.toggle.is_open() {
-                    true => this.show_sound_panel(window.focused(cx), window, cx),
-                    false => this.put_panel_away(window, cx),
-                }
-            }));
-        // Over the messages; under a large picture the buttons are at the bottom.
+    /// The panel while it's open, for More, which it hangs from: that's where it's chosen.
+    pub(crate) fn render_sound_panel(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let open = self.soundboard.panel.as_ref()?;
+        // Over the messages; under a large picture the bar is at the bottom.
         let above = self.watching_large();
         let (anchor, gap) = match above {
-            true => (Anchor::BottomLeft, px(-6.0)),
-            false => (Anchor::TopLeft, px(6.0)),
+            true => (Anchor::BottomRight, px(-6.0)),
+            false => (Anchor::TopRight, px(6.0)),
         };
         let t = self.theme;
-        let panel = (self.soundboard.panel.as_ref()).map(|open| {
-            // The surface is what scrolls in a low window, or that would cut its shadow off.
-            let panel = div()
-                .id("sounds-floating")
-                .bg(t.colors.panel)
-                .border_1()
-                .border_color(t.colors.line)
-                .rounded(px(t.radius.md))
-                .shadow_lg()
-                .on_mouse_down_out(cx.listener(|this, press: &MouseDownEvent, window, cx| {
-                    this.soundboard.toggle.pressed_outside(press.position);
-                    this.put_panel_away(window, cx);
-                }))
-                .child(open.view.clone());
-            div()
-                .absolute()
-                .left_0()
-                .map(|d| match above {
-                    true => d.top_0(),
-                    false => d.bottom_0(),
-                })
-                .child(floating(panel, anchor, point(px(0.0), gap), None))
+        // The surface is what scrolls in a low window, or that would cut its shadow off.
+        let panel = div()
+            .id("sounds-floating")
+            .bg(t.colors.panel)
+            .border_1()
+            .border_color(t.colors.line)
+            .rounded(px(t.radius.md))
+            .shadow_lg()
+            .on_mouse_down_out(cx.listener(|this, _, window, cx| this.close_sounds(window, cx)))
+            .child(open.view.clone());
+        let place = div().absolute().right_0().map(|d| match above {
+            true => d.top_0(),
+            false => d.bottom_0(),
         });
-        Some(
-            div()
-                .relative()
-                .child(button)
-                .children(panel)
-                .into_any_element(),
-        )
+        let panel = floating(panel, anchor, point(px(0.0), gap), None);
+        Some(place.child(panel).into_any_element())
     }
 
     /// `by` played a sound in your call: say so beside them for a moment.

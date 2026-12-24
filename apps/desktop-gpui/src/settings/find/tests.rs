@@ -1,65 +1,23 @@
-use std::collections::BTreeSet;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use gpui::{Modifiers, TestAppContext, VisualTestContext};
+use gpui::{Global, Modifiers, TestAppContext, VisualTestContext, px};
 use yapp_client_core::call::{
     AudioDevice, AudioDeviceId, AudioDeviceLists, BoxFuture, CallControls, CallEngine, CallError,
-    CallEvents, Connected, DeviceSelection, MediaPass,
+    CallEvents, Connected, DeviceConnection, DeviceSelection, MediaPass, PersonVolumes,
 };
 use yapp_protocol::http::MediaEngine;
 
 use super::super::tests::{ALL_TABS, everything_on, panel, server_has};
 use super::*;
-use crate::a11y_tree::{self, A11yNode, A11yTree};
+use crate::a11y_tree;
+use crate::paged::Paged as _;
+use crate::paged::find::testing::{Drawn, unlisted};
+use crate::paged::find::{MAX_FOUND, Sought, matching};
 use crate::settings::SettingsPanel;
-
-/// The settings drawn since the last page was opened, by their names.
-#[derive(Default)]
-struct Drawn(BTreeSet<&'static str>);
-
-impl Global for Drawn {}
-
-pub(super) fn drew(name: &'static str, cx: &mut App) {
-    cx.default_global::<Drawn>().0.insert(name);
-}
 
 /// Not settings: what a page says of itself, or what only a developer's build has.
 const NOT_SETTINGS: [&str; 3] = ["Crash now (dev)", "On this device", "Video"];
-
-/// Something to choose, or a named card of it.
-fn is_setting(node: &A11yNode) -> bool {
-    let label = node.label.as_deref().unwrap_or_default();
-    let preview = label.starts_with("Preview") || label.starts_with("Sample");
-    match node.role.as_str() {
-        "CheckBox" | "RadioGroup" | "ComboBox" | "Slider" | "Switch" | "SpinButton" => true,
-        "Group" => !preview && !NOT_SETTINGS.contains(&label),
-        _ => false,
-    }
-}
-
-/// The settings in `tree` that nothing listed names, nor holds.
-fn unlisted(tree: &A11yTree, listed: &[&str]) -> Vec<String> {
-    let is_listed = |node: &A11yNode| {
-        // A row that turns something on says what it covers after its name.
-        let label = node.label.as_deref().unwrap_or_default();
-        let name = label.split(": ").next().unwrap_or_default();
-        listed.contains(&name)
-    };
-    // Whatever is inside a listed one is found with it.
-    let mut held: Vec<&A11yNode> = tree.nodes.iter().filter(|n| is_listed(n)).collect();
-    let mut inside = BTreeSet::new();
-    while let Some(node) = held.pop() {
-        if inside.insert(node.key.clone()) {
-            held.extend(tree.children_of(node));
-        }
-    }
-    let settings = tree.nodes.iter().filter(|n| is_setting(n));
-    settings
-        .filter(|n| !inside.contains(&n.key))
-        .map(|n| format!("{} {:?}", n.role, n.label))
-        .collect()
-}
 
 /// This fails when a setting is added to a page without being listed in
 /// [`settings_on`], or is listed and not marked with [`Findable::findable`].
@@ -77,7 +35,7 @@ fn every_setting_can_be_found(cx: &mut TestAppContext) {
         });
         everything_on(&view, cx, &rt, &client);
         let listed: Vec<&str> = settings_on(tab).iter().map(|s| s.0).collect();
-        for node in unlisted(&a11y_tree::tree(cx), &listed) {
+        for node in unlisted(&a11y_tree::tree(cx), &listed, &NOT_SETTINGS) {
             wrong.push(format!("{tab:?}: {node} is not in settings_on"));
         }
         let drawn = cx.update(|_, cx| cx.global::<Drawn>().0.clone());
@@ -113,6 +71,7 @@ impl CallEngine for MaybeCamera {
         &self,
         _: MediaPass,
         _: CallControls,
+        _: PersonVolumes,
         _: DeviceSelection,
         _: CallEvents,
     ) -> BoxFuture<'_, Result<Connected, CallError>> {
@@ -167,6 +126,7 @@ impl Has {
             id: AudioDeviceId::new(name),
             name: name.to_owned(),
             is_default: true,
+            connection: DeviceConnection::Other,
         };
         AudioDeviceLists {
             inputs: vec![device("Test microphone")],
@@ -249,13 +209,16 @@ fn only_settings_that_are_there_are_offered(cx: &mut TestAppContext) {
             for &(name, _) in settings_on(tab) {
                 let offered = cx.update(|_, cx| {
                     view.update(cx, |p, cx| {
-                        p.finder.input.update(cx, |i, cx| i.set_text(name, cx));
+                        p.frame
+                            .finder
+                            .input
+                            .update(cx, |i, cx| i.set_text(name, cx));
                         let offered = match p.pages(cx).contains(&tab) {
-                            true => p.found(cx).contains(&Found { tab, name }),
+                            true => crate::paged::matches(p, cx).contains(&Found { tab, name }),
                             // Video isn't in a test's menu: no real camera there.
                             false => offered(&p.client, tab, name, cx),
                         };
-                        p.finder.input.update(cx, |i, cx| i.set_text("", cx));
+                        p.frame.finder.input.update(cx, |i, cx| i.set_text("", cx));
                         offered
                     })
                 });
@@ -271,7 +234,7 @@ fn only_settings_that_are_there_are_offered(cx: &mut TestAppContext) {
 #[gpui::test]
 fn a_setting_left_out_of_the_list_is_noticed(cx: &mut TestAppContext) {
     let (_view, cx, _rt, _client) = panel(cx, SettingsTab::Messages);
-    let left_out = unlisted(&a11y_tree::tree(cx), &[]);
+    let left_out = unlisted(&a11y_tree::tree(cx), &[], &NOT_SETTINGS);
     assert_eq!(left_out, ["RadioGroup Some(\"Undo Send\")"]);
 }
 
@@ -300,6 +263,11 @@ fn a_setting_is_found_by_the_words_people_use() {
         ("blur", Video, "Effect"),
         ("mirror", Video, "Mirror my view"),
         ("screenshot", Sharing, QUICK_CAPTURE),
+        ("update", About, "Updates"),
+        ("new version", About, "Updates"),
+        ("restart", About, "Updates"),
+        ("version", About, "Version"),
+        ("about", About, "About and updates"),
     ] {
         let first = found(query).first().copied();
         assert_eq!(first, Some(Found { tab, name }), "{query}");
@@ -318,20 +286,20 @@ fn a_name_comes_before_other_words_and_nothing_typed_finds_nothing() {
 #[test]
 fn only_pages_you_have_are_searched() {
     let tabs = [SettingsTab::Voice, SettingsTab::About];
-    assert!(matching("webhook", &tabs, |_, _| true).is_empty());
-    assert!(!found("webhook").is_empty());
+    assert!(matching("undo", &tabs, |_, _| true).is_empty());
+    assert!(!found("undo").is_empty());
 }
 
 #[test]
 fn a_page_itself_isnt_said_to_be_on_a_page() {
     let page = |query: &str| found(query)[0].page();
-    assert_eq!(page("webhooks"), None);
+    assert_eq!(page("sounds"), None);
     assert_eq!(page("undo"), Some("Messages"));
 }
 
 fn type_in(view: &gpui::Entity<SettingsPanel>, cx: &mut VisualTestContext, text: &str) {
     cx.update(|window, cx| {
-        let input = view.read(cx).finder.input.clone();
+        let input = view.read(cx).frame.finder.input.clone();
         window.focus(&gpui::Focusable::focus_handle(&input, cx), cx);
     });
     cx.simulate_input(text);
@@ -345,7 +313,7 @@ fn listed(cx: &mut VisualTestContext) -> Vec<String> {
 }
 
 fn tab_of(view: &gpui::Entity<SettingsPanel>, cx: &mut VisualTestContext) -> SettingsTab {
-    cx.update(|_, cx| view.read(cx).tab)
+    cx.update(|_, cx| view.read(cx).frame.tab)
 }
 
 fn is_marked(name: &str, cx: &mut VisualTestContext) -> bool {
@@ -397,7 +365,7 @@ fn a_setting_further_down_is_brought_into_view(cx: &mut TestAppContext) {
     cx.run_until_parked();
     assert_eq!(tab_of(&view, cx), SettingsTab::Account);
     assert!(is_marked("Delete account", cx));
-    let page = cx.update(|_, cx| view.read(cx).page_scroll.clone());
+    let page = cx.update(|_, cx| view.read(cx).frame.scroll.clone());
     assert!(page.offset().y < px(0.0), "it scrolled there");
 }
 
@@ -421,7 +389,7 @@ fn escape_drops_whats_typed_and_a_miss_says_so(cx: &mut TestAppContext) {
     assert_eq!(none, "Status");
     cx.simulate_keystrokes("escape");
     cx.run_until_parked();
-    let typed = cx.update(|_, cx| view.read(cx).finder.input.read(cx).text().to_owned());
+    let typed = cx.update(|_, cx| view.read(cx).frame.finder.input.read(cx).text().to_owned());
     assert_eq!(typed, "");
 }
 

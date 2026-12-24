@@ -67,6 +67,7 @@ fn msg(ch: ChannelId, n: i64, author: &UserDto, body: &str) -> MessageDto {
         thread_seq: None,
         thread: None,
         poll: None,
+        event: None,
         silent: false,
         link_cards: None,
     }
@@ -93,6 +94,7 @@ async fn fixture_in(dir: tempfile::TempDir) -> Fx {
         muted_until: None,
         slow_mode_s: 0,
         room: None,
+        access: Default::default(),
     };
     cache
         .upsert_directory(
@@ -107,11 +109,16 @@ async fn fixture_in(dir: tempfile::TempDir) -> Fx {
                 rules_pending: false,
                 everyone_moves: false,
                 may_start_rooms: false,
+                may_make_events: false,
+                everyone_starts_rooms: false,
+                everyone_makes_events: false,
                 link_cards_off: false,
                 kept_out: Vec::new(),
                 tone: Default::default(),
                 soundboard: false,
                 standing: None,
+                sections: Vec::new(),
+                look: Default::default(),
             }],
             vec![],
         )
@@ -377,6 +384,27 @@ async fn adopting_a_latest_page_does_not_create_holes_below_it() {
         .await
         .unwrap();
     assert_eq!(f.cache.older_cursor(f.x).unwrap(), None, "reached seq 1");
+}
+
+#[tokio::test]
+async fn a_message_waits_its_turn_while_another_program_writes() {
+    let f = fixture().await;
+    let path = f._dir.path().join("c.sqlite3");
+    let (writing, started) = std::sync::mpsc::channel();
+    let other = std::thread::spawn(move || {
+        let conn = rusqlite::Connection::open(path).unwrap();
+        conn.execute_batch("BEGIN IMMEDIATE").unwrap();
+        writing.send(()).unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        conn.execute_batch("COMMIT").unwrap();
+    });
+    started.recv().unwrap();
+    let body = MessageBody::parse("hello").unwrap();
+    let queued = (f.cache)
+        .enqueue_send(f.x, ClientMessageId::new(), body, f.me.clone(), 10)
+        .await;
+    other.join().unwrap();
+    queued.expect("queued once the other was done");
 }
 
 #[tokio::test]
@@ -651,6 +679,7 @@ async fn upsert_removing_channel_purges_its_messages() {
         muted_until: None,
         slow_mode_s: 0,
         room: None,
+        access: Default::default(),
     };
     f.cache
         .upsert_directory(
@@ -665,11 +694,16 @@ async fn upsert_removing_channel_purges_its_messages() {
                 rules_pending: false,
                 everyone_moves: false,
                 may_start_rooms: false,
+                may_make_events: false,
+                everyone_starts_rooms: false,
+                everyone_makes_events: false,
                 link_cards_off: false,
                 kept_out: Vec::new(),
                 tone: Default::default(),
                 soundboard: false,
                 standing: None,
+                sections: Vec::new(),
+                look: Default::default(),
             }],
             vec![],
         )
@@ -702,6 +736,7 @@ async fn a_mute_whose_time_has_passed_reads_as_none() {
         muted_until: until,
         slow_mode_s: 0,
         room: None,
+        access: Default::default(),
     };
     let later = now + time::Duration::hours(1);
     let past = now - time::Duration::seconds(1);
@@ -718,11 +753,16 @@ async fn a_mute_whose_time_has_passed_reads_as_none() {
                 everyone_moves: false,
                 channels: vec![chan(f.x, "x", Some(later)), chan(f.y, "y", Some(past))],
                 may_start_rooms: false,
+                may_make_events: false,
+                everyone_starts_rooms: false,
+                everyone_makes_events: false,
                 link_cards_off: false,
                 kept_out: Vec::new(),
                 tone: Default::default(),
                 soundboard: false,
                 standing: None,
+                sections: Vec::new(),
+                look: Default::default(),
             }],
             vec![],
         )
@@ -889,7 +929,12 @@ async fn a_v16_cache_gains_the_live_rows_index() {
              ALTER TABLE messages DROP COLUMN thread_read_seq;
              ALTER TABLE messages DROP COLUMN link_cards;
              ALTER TABLE messages DROP COLUMN link_cards_rev;
+             ALTER TABLE messages DROP COLUMN event;
+             ALTER TABLE messages DROP COLUMN event_rev;
              ALTER TABLE workspaces DROP COLUMN standing;
+             DROP TABLE section_channels;
+             DROP TABLE channel_sections;
+             DROP TABLE channel_opened;
              PRAGMA user_version = 16;",
         )
         .unwrap();
@@ -996,7 +1041,7 @@ async fn pre_release_v1_cache_is_rebuilt_not_trusted() {
         .unwrap()
         .query_row("PRAGMA user_version", [], |r| r.get(0))
         .unwrap();
-    assert_eq!(version, 36);
+    assert_eq!(version, 38);
     assert!(cache.workspaces(UserId::new(), "me").unwrap().is_empty());
     assert!(cache.search("stale", 10).unwrap().is_empty());
 }
@@ -1151,12 +1196,17 @@ async fn a_v2_cache_upgrades_to_the_latest_keeping_unsent_messages() {
              ALTER TABLE messages DROP COLUMN thread_read_seq;
              ALTER TABLE messages DROP COLUMN link_cards;
              ALTER TABLE messages DROP COLUMN link_cards_rev;
+             ALTER TABLE messages DROP COLUMN event;
+             ALTER TABLE messages DROP COLUMN event_rev;
              ALTER TABLE workspaces DROP COLUMN standing;
              ALTER TABLE users DROP COLUMN bot;
              ALTER TABLE users DROP COLUMN avatar_id;
              ALTER TABLE messages DROP COLUMN edited_at_ms;
              ALTER TABLE messages DROP COLUMN deleted;
              ALTER TABLE messages DROP COLUMN rev;
+             DROP TABLE section_channels;
+             DROP TABLE channel_sections;
+             DROP TABLE channel_opened;
              PRAGMA user_version = 2;",
         )
         .unwrap();
@@ -1476,7 +1526,12 @@ async fn a_channel_whose_components_were_lost_is_fetched_again() {
         c.execute_batch(
             "ALTER TABLE messages DROP COLUMN link_cards;
              ALTER TABLE messages DROP COLUMN link_cards_rev;
+             DROP TABLE section_channels;
+             DROP TABLE channel_sections;
+             DROP TABLE channel_opened;
              DROP TABLE voice_played;
+             ALTER TABLE messages DROP COLUMN event;
+             ALTER TABLE messages DROP COLUMN event_rev;
              ALTER TABLE workspaces DROP COLUMN standing;
              PRAGMA user_version = 32;",
         )
@@ -1558,6 +1613,7 @@ async fn a_draft_is_kept_per_channel_until_cleared_or_the_channel_goes() {
         muted_until: None,
         slow_mode_s: 0,
         room: None,
+        access: Default::default(),
     };
     let ws = WorkspaceDto {
         id: f.ws,
@@ -1570,11 +1626,16 @@ async fn a_draft_is_kept_per_channel_until_cleared_or_the_channel_goes() {
         rules_pending: false,
         everyone_moves: false,
         may_start_rooms: false,
+        may_make_events: false,
+        everyone_starts_rooms: false,
+        everyone_makes_events: false,
         link_cards_off: false,
         kept_out: Vec::new(),
         tone: Default::default(),
         soundboard: false,
         standing: None,
+        sections: Vec::new(),
+        look: Default::default(),
     };
     f.cache.upsert_directory(vec![ws], vec![]).await.unwrap();
     assert_eq!(
@@ -1633,6 +1694,7 @@ async fn a_poll_keeps_your_picks_and_its_newest_counts() {
     };
     let m = MessageDto {
         poll: Some(poll([0, 0], None)),
+        event: None,
         ..msg(f.x, 1, &f.me, "Lunch?")
     };
     f.cache.apply_messages(vec![m.clone()]).await.unwrap();
@@ -1689,6 +1751,7 @@ async fn a_poll_keeps_your_picks_and_its_newest_counts() {
         body: "Lunch at 1?".into(),
         rev: 5,
         poll: Some(poll([1, 1], None)),
+        event: None,
         ..m.clone()
     };
     f.cache.apply_messages(vec![edited]).await.unwrap();
@@ -1699,6 +1762,7 @@ async fn a_poll_keeps_your_picks_and_its_newest_counts() {
         deleted: true,
         rev: 6,
         poll: None,
+        event: None,
         ..m
     };
     f.cache.apply_messages(vec![deleted]).await.unwrap();
@@ -1804,7 +1868,12 @@ async fn older_news_of_a_link_card_never_replaces_newer() {
 
 /// Takes a cache back to v34.
 const BEFORE_VOICE_PLAYED: &str = "
+    ALTER TABLE messages DROP COLUMN event;
+    ALTER TABLE messages DROP COLUMN event_rev;
     ALTER TABLE workspaces DROP COLUMN standing;
+    DROP TABLE section_channels;
+    DROP TABLE channel_sections;
+    DROP TABLE channel_opened;
     DROP TABLE voice_played;
     PRAGMA user_version = 34;";
 
@@ -1906,7 +1975,11 @@ async fn where_you_stand_is_kept_and_an_older_cache_goes_by_the_role() {
         rules_pending: false,
         everyone_moves: false,
         may_start_rooms: false,
+        may_make_events: false,
+        everyone_starts_rooms: false,
+        everyone_makes_events: false,
         link_cards_off: false,
+        sections: Vec::new(),
         kept_out: Vec::new(),
         tone: Default::default(),
         soundboard: false,
@@ -1915,6 +1988,7 @@ async fn where_you_stand_is_kept_and_an_older_cache_goes_by_the_role() {
             switches: vec![Switch::InvitePeople],
             roles: Vec::new(),
         }),
+        look: Default::default(),
     }];
     let open = || Cache::open(&path).unwrap();
     let kept = |cache: &Cache| cache.workspaces(UserId::new(), "me").unwrap()[0].standing;
@@ -1929,7 +2003,10 @@ async fn where_you_stand_is_kept_and_an_older_cache_goes_by_the_role() {
 
     let c = rusqlite::Connection::open(&path).unwrap();
     c.execute_batch(
-        "ALTER TABLE workspaces DROP COLUMN standing;
+        "ALTER TABLE messages DROP COLUMN event;
+         ALTER TABLE messages DROP COLUMN event_rev;
+         ALTER TABLE workspaces DROP COLUMN standing;
+         DROP TABLE section_channels; DROP TABLE channel_sections; DROP TABLE channel_opened;
          PRAGMA user_version = 35;",
     )
     .unwrap();
@@ -1942,8 +2019,11 @@ async fn where_you_stand_is_kept_and_an_older_cache_goes_by_the_role() {
     // is brought up to date nor after.
     let c = rusqlite::Connection::open(&path).unwrap();
     c.execute_batch(
-        "ALTER TABLE workspaces DROP COLUMN standing;
+        "ALTER TABLE messages DROP COLUMN event;
+         ALTER TABLE messages DROP COLUMN event_rev;
+         ALTER TABLE workspaces DROP COLUMN standing;
          UPDATE workspaces SET role = 'emperor';
+         DROP TABLE section_channels; DROP TABLE channel_sections; DROP TABLE channel_opened;
          PRAGMA user_version = 35;",
     )
     .unwrap();

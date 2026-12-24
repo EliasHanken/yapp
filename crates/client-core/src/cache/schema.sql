@@ -97,6 +97,10 @@ CREATE TABLE messages (
     -- the revision it's from: versioned apart from the text, as reactions are.
     poll              TEXT,
     poll_rev          INTEGER NOT NULL DEFAULT 0,
+    -- Its event (`events.v1`) as you see it (JSON, the protocol's EventDto with what's
+    -- yours), and the revision it's from, versioned as a poll is.
+    event             TEXT,
+    event_rev         INTEGER NOT NULL DEFAULT 0,
     -- The cards of its links (JSON, a list of the protocol's LinkCardDto; NULL: none),
     -- and the revision they're from, versioned as a poll is.
     link_cards        TEXT,
@@ -253,4 +257,26 @@ CREATE TABLE inbox_changes (
     message_id BLOB NOT NULL UNIQUE,
     done       INTEGER NOT NULL,
     after_message INTEGER NOT NULL
+) STRICT;
+
+-- Channels in sections, as the server last listed them; what's in none of them has no row
+-- in section_channels.
+CREATE TABLE channel_sections (
+    id           BLOB PRIMARY KEY,
+    workspace_id BLOB NOT NULL REFERENCES workspaces (id) ON DELETE CASCADE,
+    name         TEXT NOT NULL,
+    position     INTEGER NOT NULL,
+    -- 1 if you folded it on this device.
+    folded       INTEGER NOT NULL DEFAULT 0
+) STRICT;
+CREATE TABLE section_channels (
+    channel_id BLOB PRIMARY KEY REFERENCES channels (id) ON DELETE CASCADE,
+    section_id BLOB NOT NULL REFERENCES channel_sections (id) ON DELETE CASCADE
+) STRICT;
+
+-- When you last opened each channel on this device, for Quiet; until you do, when the
+-- device first heard of it.
+CREATE TABLE channel_opened (
+    channel_id BLOB PRIMARY KEY REFERENCES channels (id) ON DELETE CASCADE,
+    at_ms      INTEGER NOT NULL
 ) STRICT;

@@ -3,9 +3,8 @@
 
 use gpui::{
     AnyElement, App, Div, Entity, FocusHandle, Focusable as _, FontWeight, InteractiveElement as _,
-    IntoElement, KeyBinding, ParentElement as _, Role, SharedString, Stateful,
-    StatefulInteractiveElement as _, Styled as _, Window, actions, div,
-    prelude::FluentBuilder as _, px,
+    IntoElement, ParentElement as _, Role, SharedString, Stateful, StatefulInteractiveElement as _,
+    Styled as _, Window, actions, div, prelude::FluentBuilder as _, px,
 };
 
 use yapp_domain::NewPassword;
@@ -20,13 +19,6 @@ actions!(yapp_form, [FocusNextField, FocusPrevField]);
 
 /// Add this to a form's `key_context` so Tab moves between its fields.
 pub const KEY_CONTEXT: &str = "Form";
-
-pub fn bind_keys(cx: &mut App) {
-    cx.bind_keys([
-        KeyBinding::new("tab", FocusNextField, Some(KEY_CONTEXT)),
-        KeyBinding::new("shift-tab", FocusPrevField, Some(KEY_CONTEXT)),
-    ]);
-}
 
 /// Tab (`forward`) or Shift+Tab inside a dialog whose root tracks `scope`: to the next
 /// or previous control, wrapping round inside the dialog instead of reaching what's
@@ -244,7 +236,7 @@ pub fn choice_card(
         .id(id)
         .role(Role::RadioButton)
         .aria_label(title)
-        .aria_selected(chosen)
+        .aria_toggled(chosen.into())
         .map(reachable)
         .flex_1()
         .min_w_0()
@@ -282,7 +274,7 @@ pub fn choice_card(
 }
 
 /// How far an icon button's glyph sits inside its box.
-const ICON_INSET: f32 = (crate::theme::LAYOUT.icon_button - crate::theme::LAYOUT.icon) / 2.0;
+pub const ICON_INSET: f32 = (crate::theme::LAYOUT.icon_button - crate::theme::LAYOUT.icon) / 2.0;
 
 /// A dialog's top: its title with its close button (made by the caller, with its click
 /// handler) on the right, and an optional line under them across the full width. The
@@ -429,6 +421,25 @@ pub(crate) mod testing {
                 let _ = socket.write_all(text.as_bytes()).await;
             });
         }
+    }
+
+    /// [`offline_client`], whose requests go to a server on this computer that answers with
+    /// `answer` ([`serve`]) while the runtime runs.
+    pub(crate) fn client_served<A>(
+        answer: impl Fn(Asked) -> A + Clone + Send + 'static,
+    ) -> (tokio::runtime::Runtime, ClientHandle, tempfile::TempDir)
+    where
+        A: Future<Output = (u16, String)> + Send + 'static,
+    {
+        let (rt, _, dir) = offline_client();
+        let listener = rt.block_on(tokio::net::TcpListener::bind("127.0.0.1:0"));
+        let listener = listener.expect("a port");
+        let origin = format!("http://{}", listener.local_addr().expect("its address"));
+        rt.spawn(serve(listener, answer));
+        let (cache, origin) = (dir.path().join("served.db"), origin.parse());
+        let origin = origin.expect("an address");
+        let client = ClientHandle::open_offline_at(&cache, UserId::new(), origin);
+        (rt, client.expect("a client"), dir)
     }
 
     /// Tab as the shell takes it, for a page tested without the shell around it.
@@ -746,10 +757,7 @@ mod tests {
 
     #[gpui::test]
     fn tab_walks_every_control_in_a_dialog_and_wraps_inside_it(cx: &mut TestAppContext) {
-        cx.update(|cx| {
-            bind_keys(cx);
-            crate::text_input::bind_keys(cx);
-        });
+        cx.update(crate::keys::bind_keys);
         let (view, cx) = cx.add_window_view(|_, cx| {
             let colors = crate::shell::input_colors(&Theme::load(true));
             let name = cx.new(|cx| TextInput::new("Name", colors, cx));

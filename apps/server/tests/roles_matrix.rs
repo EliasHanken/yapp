@@ -22,13 +22,14 @@ use yapp_server::auth::hash_password;
 use yapp_server::testing::{add_member, insert_channel, insert_user};
 
 /// The powers of the built-in roles: owner, admin, moderator, member.
-const POWERS: [(Power, [bool; 4]); 22] = [
+const POWERS: [(Power, [bool; 4]); 24] = [
     (Power::ManageChannels, [true, true, false, false]),
     (Power::ManageSettings, [true, true, false, false]),
     (Power::ManageRoles, [true, false, false, false]),
     (Power::ManageInvites, [true, true, false, false]),
     (Power::ManageApps, [true, true, false, false]),
     (Power::ManageEmoji, [true, true, false, false]),
+    (Power::ChangeLook, [true, true, false, false]),
     (Power::DeleteOthersMessages, [true, true, true, false]),
     (Power::RemoveMember, [true, true, true, false]),
     (Power::BanMember, [true, true, true, false]),
@@ -44,6 +45,7 @@ const POWERS: [(Power, [bool; 4]); 22] = [
     (Power::DisconnectFromVoice, [true, true, true, false]),
     (Power::MuteInVoice, [true, true, true, false]),
     (Power::EndRooms, [true, true, true, false]),
+    (Power::ManageEvents, [true, true, true, false]),
     (Power::BanFromChannel, [true, true, true, false]),
 ];
 
@@ -57,13 +59,23 @@ enum Door {
     SetTopic,
     Pin,
     TakeOutOfChannel,
+    PlaceChannel,
+    MakeSection,
+    RenameSection,
+    PlaceSection,
+    DeleteSection,
     SetWelcome,
     SeeRoomSettings,
     SetRoomSettings,
+    SeeEventSettings,
+    SetEventSettings,
+    CancelEvent,
     SetVoiceSettings,
     SetLinkCards,
     SetTone,
     SetSoundboard,
+    Rename,
+    PutLookBack,
     SeeAiTools,
     SetAiTools,
     SetRole,
@@ -107,7 +119,7 @@ enum Door {
 }
 
 /// Every door, the power it asks for, and what it answers someone who has it.
-const DOORS: [(Door, Power, StatusCode); 52] = {
+const DOORS: [(Door, Power, StatusCode); 62] = {
     use Door as D;
     use Power as P;
     const OK: StatusCode = StatusCode::OK;
@@ -120,13 +132,23 @@ const DOORS: [(Door, Power, StatusCode); 52] = {
         (D::SetTopic, P::ManageChannels, DONE),
         (D::Pin, P::ManageChannels, DONE),
         (D::TakeOutOfChannel, P::ManageChannels, DONE),
+        (D::PlaceChannel, P::ManageChannels, DONE),
+        (D::MakeSection, P::ManageChannels, OK),
+        (D::RenameSection, P::ManageChannels, DONE),
+        (D::PlaceSection, P::ManageChannels, DONE),
+        (D::DeleteSection, P::ManageChannels, DONE),
         (D::SetWelcome, P::ManageSettings, DONE),
         (D::SeeRoomSettings, P::ManageSettings, OK),
         (D::SetRoomSettings, P::ManageSettings, OK),
+        (D::SeeEventSettings, P::ManageSettings, OK),
+        (D::SetEventSettings, P::ManageSettings, OK),
+        (D::CancelEvent, P::ManageEvents, OK),
         (D::SetVoiceSettings, P::ManageSettings, DONE),
         (D::SetLinkCards, P::ManageSettings, OK),
         (D::SetTone, P::ManageSettings, DONE),
         (D::SetSoundboard, P::ManageSettings, DONE),
+        (D::Rename, P::ManageSettings, DONE),
+        (D::PutLookBack, P::ChangeLook, NONE),
         (D::SeeAiTools, P::ManageSettings, OK),
         (D::SetAiTools, P::ManageSettings, OK),
         (D::SetRole, P::ManageRoles, DONE),
@@ -177,6 +199,7 @@ impl Door {
         matches!(
             self,
             SeeRoomSettings
+                | SeeEventSettings
                 | SeeAiTools
                 | SeeInvites
                 | SeeApps
@@ -249,7 +272,9 @@ impl Ctx {
             "DELETE FROM voice_mutes WHERE workspace_id = $1",
             "DELETE FROM workspace_lockdowns WHERE workspace_id = $1",
             "DELETE FROM channels WHERE workspace_id = $1 AND is_room",
+            "DELETE FROM channel_sections WHERE workspace_id = $1",
             "UPDATE workspaces SET room_makers = 'moderators', rules = '' WHERE id = $1",
+            "DELETE FROM channel_events WHERE workspace_id = $1",
             "INSERT INTO channel_members (channel_id, user_id) \
              SELECT c.id, m.user_id FROM channels c JOIN memberships m USING (workspace_id) \
              WHERE c.workspace_id = $1 AND c.name = 'den' ON CONFLICT DO NOTHING",
@@ -283,12 +308,27 @@ impl Ctx {
             .bearer_auth(token)
             .header(
                 "Yapp-Features",
-                "rooms.v1, voice.host.v1, moderation.v1, channel.bans.v1, soundboard.v1",
+                "rooms.v1, voice.host.v1, moderation.v1, channel.bans.v1, events.v1, sections.v1, soundboard.v1",
             )
             .json(&body)
             .send()
             .await
             .unwrap()
+    }
+
+    /// A section everyone is shown, for the channel in it.
+    async fn shown_section(&self) -> Uuid {
+        let id = Uuid::now_v7();
+        for sql in [
+            "INSERT INTO channel_sections (id, workspace_id, name, position) \
+             SELECT $1, workspace_id, 'Shown', 1 FROM channels WHERE id = $2",
+            "INSERT INTO channel_places (channel_id, section_id, position) VALUES ($2, $1, 1) \
+             ON CONFLICT (channel_id) DO UPDATE SET section_id = $1",
+        ] {
+            let q = sqlx::query(sql).bind(id).bind(self.s.a_general.as_uuid());
+            q.execute(&self.pool).await.unwrap();
+        }
+        id
     }
 
     /// The request `door` is, after making what it acts on.
@@ -318,6 +358,21 @@ impl Ctx {
                 (put, path, none)
             }
             TakeOutOfChannel => (delete, format!("/v1/channels/{den}/members/{tim}"), none),
+            PlaceChannel => (put, format!("/v1/channels/{general}/place"), none),
+            MakeSection => (post, format!("{ws}/sections"), json!({ "name": name })),
+            RenameSection => {
+                let section = self.shown_section().await;
+                let body = json!({ "name": name });
+                (put, format!("/v1/sections/{section}/name"), body)
+            }
+            PlaceSection => {
+                let section = self.shown_section().await;
+                (put, format!("/v1/sections/{section}/place"), none)
+            }
+            DeleteSection => {
+                let section = self.shown_section().await;
+                (delete, format!("/v1/sections/{section}"), none)
+            }
             SetWelcome => (
                 put,
                 format!("{ws}/welcome"),
@@ -329,6 +384,29 @@ impl Ctx {
                 format!("{ws}/room-settings"),
                 json!({ "who": "moderators", "max_open": 9 }),
             ),
+            SeeEventSettings => (get, format!("{ws}/event-settings"), none),
+            SetEventSettings => (
+                put,
+                format!("{ws}/event-settings"),
+                json!({ "who": "everyone" }),
+            ),
+            CancelEvent => {
+                let path = format!("/v1/channels/{general}/events");
+                let soon = time::OffsetDateTime::now_utc() + time::Duration::days(2);
+                let starts =
+                    json!({ "day": soon.date().to_string(), "clock": "20:00", "zone": "Etc/UTC" });
+                let event = json!({ "name": "Games", "starts": starts, "minutes": 60 });
+                let r = (self.http.post(self.url(&path)))
+                    .bearer_auth(&p.tims_token)
+                    .header("Yapp-Features", "events.v1")
+                    .json(&json!({ "client_message_id": new, "event": event }))
+                    .send()
+                    .await
+                    .unwrap();
+                assert_eq!(r.status(), StatusCode::CREATED);
+                let event = r.json::<MessageDto>().await.unwrap().event.unwrap();
+                (post, format!("{path}/{}/cancel", event.id), none)
+            }
             SetVoiceSettings => (
                 put,
                 format!("{ws}/voice-settings"),
@@ -337,6 +415,8 @@ impl Ctx {
             SetLinkCards => (put, format!("{ws}/link-cards"), json!({ "enabled": true })),
             SetTone => (put, format!("{ws}/tone"), json!({ "tone": "focus" })),
             SetSoundboard => (put, format!("{ws}/soundboard"), json!({ "enabled": false })),
+            Rename => (put, format!("{ws}/name"), json!({ "name": "Night Owls" })),
+            PutLookBack => (post, format!("{ws}/look/put-back"), json!({ "version": 0 })),
             SeeAiTools => (get, format!("{ws}/ai-tools"), none),
             SetAiTools => (put, format!("{ws}/ai-tools"), json!({ "enabled": false })),
             SetRole => (

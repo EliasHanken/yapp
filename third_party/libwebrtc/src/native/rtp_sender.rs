@@ -19,7 +19,7 @@ use webrtc_sys::{rtc_error as sys_err, rtp_sender as sys_rs, webrtc as sys_webrt
 use super::media_stream_track::new_media_stream_track;
 use crate::{
     media_stream_track::MediaStreamTrack, rtp_parameters::RtpParameters,
-    rtp_sender::VideoEncoderBackend, stats::RtcStats, RtcError, RtcErrorType,
+    rtp_sender::VideoEncoderBackend, stats::{parse_report, RtcStats}, RtcError, RtcErrorType,
 };
 
 #[derive(Clone)]
@@ -44,14 +44,9 @@ impl RtpSender {
         self.sys_handle.get_stats(ctx, |ctx, stats| {
             let tx = ctx.0.downcast::<oneshot::Sender<Result<Vec<RtcStats>, RtcError>>>().unwrap();
 
-            if stats.is_empty() {
-                let _ = tx.send(Ok(vec![]));
-                return;
-            }
-
-            // Unwrap because it should not happens
-            let vec = serde_json::from_str(&stats).unwrap();
-            let _ = tx.send(Ok(vec));
+            // YAPP patch: an error instead of a panic, which would abort the app here (C++
+            // calls this).
+            let _ = tx.send(parse_report(&stats));
         });
 
         rx.await.map_err(|_| RtcError {

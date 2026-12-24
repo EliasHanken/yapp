@@ -6,9 +6,9 @@ use std::time::Duration;
 
 use gpui::{
     AnyElement, App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable,
-    FontWeight, InteractiveElement as _, IntoElement, KeyDownEvent, MouseButton,
-    ParentElement as _, Render, Role, ScrollHandle, SharedString, StatefulInteractiveElement as _,
-    Styled as _, Subscription, Task, Window, div, prelude::FluentBuilder as _, px,
+    FontWeight, InteractiveElement as _, IntoElement, MouseButton, ParentElement as _, Render,
+    Role, ScrollHandle, SharedString, StatefulInteractiveElement as _, Styled as _, Subscription,
+    Task, Window, div, prelude::FluentBuilder as _, px,
 };
 use yapp_client_core::composer::ListKey;
 use yapp_client_core::{ClientError, ClientHandle, ConnectionState, KnownSounds, SoundboardPrefs};
@@ -18,8 +18,9 @@ use yapp_protocol::voice_host::HeldBackBy;
 
 use crate::errors;
 use crate::flags;
-use crate::form::trap_focus;
+use crate::form::{self, trap_focus};
 use crate::icons::{Icon, icon};
+use crate::search::{SelectNext, SelectPrev};
 use crate::segmented::{segment, segmented};
 use crate::settings::sounds::{VOLUMES, volume_step};
 use crate::shell::input_colors;
@@ -29,6 +30,9 @@ use crate::ui::check_box::check_row;
 use crate::ui::load_failed::retry_button;
 use crate::ui::problem::problem;
 use crate::ui::section_label::section_label;
+
+/// Where ↑ and ↓ go through the sounds.
+pub(crate) const KEY_CONTEXT: &str = "Sounds";
 
 const WIDTH: f32 = 320.0;
 /// What's left of a narrow window beside the panel.
@@ -76,6 +80,7 @@ fn why_not(by: HeldBackBy) -> &'static str {
         HeldBackBy::Mute => "A moderator muted you, so you can't play sounds for now.",
         HeldBackBy::TimeOut => "You're timed out, so you can't play sounds for now.",
         HeldBackBy::Lockdown => "You can only listen until the lockdown is lifted.",
+        HeldBackBy::Limited => "Only some roles may play sounds in this channel.",
         HeldBackBy::Rules => "Agree to this workspace's rules to play sounds.",
         HeldBackBy::Unknown => "You can't play sounds here now.",
     }
@@ -105,7 +110,7 @@ impl SoundPanel {
         cx: &mut Context<Self>,
     ) -> Self {
         let find = cx.new(|cx| {
-            let mut input = TextInput::new("Find a sound", input_colors(&theme), cx).leaves_enter();
+            let mut input = TextInput::new("Find a sound", input_colors(&theme), cx);
             input.set_list_open(true);
             input
         });
@@ -192,18 +197,6 @@ impl SoundPanel {
         match self.sounds() {
             KnownSounds::Known(sounds) => found(&sounds, self.find.read(cx).text()),
             KnownSounds::Loading | KnownSounds::Failed => Vec::new(),
-        }
-    }
-
-    /// Enter plays the sound picked, once per press: held down, also since before the panel
-    /// opened, it would play to everyone again and again.
-    fn field_key(&mut self, ev: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
-        if ev.keystroke.key != "enter" || ev.keystroke.modifiers.modified() {
-            return;
-        }
-        cx.stop_propagation();
-        if !ev.is_held {
-            self.key(ListKey::Enter, cx);
         }
     }
 
@@ -328,7 +321,6 @@ impl SoundPanel {
                     .border_1()
                     .border_color(c.line)
                     .bg(c.bg)
-                    .on_key_down(cx.listener(Self::field_key))
                     .child(self.find.clone()),
             )
             .child(
@@ -431,6 +423,9 @@ impl Render for SoundPanel {
             (true, _) => None,
         };
         trap_focus(div().id("sound-panel"), &self.scope)
+            .key_context(format!("{} {KEY_CONTEXT}", form::KEY_CONTEXT).as_str())
+            .on_action(cx.listener(|this, _: &SelectPrev, _, cx| this.key(ListKey::Up, cx)))
+            .on_action(cx.listener(|this, _: &SelectNext, _, cx| this.key(ListKey::Down, cx)))
             .role(Role::Dialog)
             .aria_label("Sounds")
             .debug_selector(|| "sound-panel".to_owned())
@@ -478,8 +473,8 @@ mod tests {
 
     #[test]
     fn everything_that_keeps_you_quiet_is_said() {
-        use HeldBackBy::{Lockdown, Mute, Rules, TimeOut, Unknown};
-        for by in [Mute, TimeOut, Lockdown, Rules, Unknown] {
+        use HeldBackBy::{Limited, Lockdown, Mute, Rules, TimeOut, Unknown};
+        for by in [Mute, TimeOut, Lockdown, Limited, Rules, Unknown] {
             assert!(why_not(by).ends_with('.'), "{by:?}");
         }
     }

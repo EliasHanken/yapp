@@ -149,6 +149,7 @@ mod tests {
             muted_until: None,
             slow_mode_s: 0,
             room: None,
+            access: Default::default(),
         };
         WorkspaceDto {
             id,
@@ -160,12 +161,17 @@ mod tests {
             timed_out_until: None,
             rules_pending: false,
             may_start_rooms: false,
+            may_make_events: false,
+            everyone_starts_rooms: false,
+            everyone_makes_events: false,
             everyone_moves: false,
             link_cards_off: false,
             kept_out: Vec::new(),
             tone: Default::default(),
             soundboard: false,
             standing: None,
+            sections: Vec::new(),
+            look: Default::default(),
         }
     }
 

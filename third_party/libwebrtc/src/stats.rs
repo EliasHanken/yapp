@@ -16,7 +16,7 @@ use std::collections::HashMap;
 
 use serde::Deserialize;
 
-use crate::data_channel::DataChannelState;
+use crate::{data_channel::DataChannelState, RtcError, RtcErrorType};
 
 /// Values from https://www.w3.org/TR/webrtc-stats/ (NOTE: Some of the structs are not in the SPEC
 /// but inside libwebrtc)
@@ -44,6 +44,19 @@ pub enum RtcStats {
     Certificate(CertificateStats),
     Stream(StreamStats),
     Track, // Deprecated
+}
+
+/// YAPP patch: reads libwebrtc's stats report, a JSON array (empty text if there are no
+/// stats). Text it can't read, such as a stats type this version doesn't know or a number
+/// that isn't finite, is an error and never a panic.
+pub fn parse_report(json: &str) -> Result<Vec<RtcStats>, RtcError> {
+    if json.is_empty() {
+        return Ok(Vec::new());
+    }
+    serde_json::from_str(json).map_err(|e| RtcError {
+        error_type: RtcErrorType::Internal,
+        message: format!("can't read the stats: {e}"),
+    })
 }
 
 #[derive(Debug, Default, Copy, Clone, PartialEq, Eq, Deserialize)]

@@ -18,6 +18,7 @@ media server knows whose voice it doesn't send you, as it does when you deafen.)
 | Percent is the gain itself: 50 % is −6 dB, 200 % is +6 dB, with a limiter | Simple to say, and the same as a share's volume. The lower end of the slider does more per step than the upper |
 | A change goes over 10 ms | No click, and still at once |
 | Silent for you (muted, or 0 %) isn't received either | It saves their data. It uses the pause that deafening uses, a tenth of a second after they've faded out, never unsubscribing, so unmuting is quick |
+| Nobody plays before your volume is on them, and whom you muted or blocked is known before the call hears anyone | A track plays from its first packet, before the app hears of it: on a busy computer someone muted was heard for a moment as they joined or came back. Weak spot: the first moment of someone who already talks as you join is lost, as long as the app takes to get to them (`crates/media-livekit/src/arriving.rs`) |
 | Muted for you, they get no speaking ring | A ring says "you could be hearing this". A lit ring in silence looks like broken sound. Weak spot: you don't see that they're talking to you, so the sign beside them stays |
 | Moving the slider unmutes them | You move it to hear a difference |
 | Kept per person in the account's cache on this device (`voice.person_volumes`) | Signing out deletes it. Weak spot: your laptop doesn't know what you chose on your desktop |

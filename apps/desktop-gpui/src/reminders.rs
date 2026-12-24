@@ -1,5 +1,5 @@
 //! Remind me on the desktop (beta slice 9): set, move or clear a reminder from a
-//! message's More menu (its page is [`menu`]), "Pick a time…" in the composer's form,
+//! message's More menu (its submenu is [`menu`]), "Pick a time…" in the composer's form,
 //! the Reminders place in the sidebar with how many are due, and a notification when
 //! one comes due. The list and its rules are client-core's (`ClientHandle::reminders`);
 //! all of it only on a server that keeps reminders (`reminders.v1`).
@@ -8,10 +8,7 @@ pub(crate) mod menu;
 
 use std::rc::Rc;
 
-use gpui::{
-    Context, InteractiveElement as _, IntoElement, MouseDownEvent, Pixels, Point, Role,
-    SharedString, StatefulInteractiveElement as _, Window,
-};
+use gpui::{Context, IntoElement, Role, SharedString, StatefulInteractiveElement as _, Window};
 use jiff::tz::TimeZone;
 use time::OffsetDateTime;
 use yapp_client_core::cache::MessageView;
@@ -24,10 +21,10 @@ use crate::command_form::FormFor;
 use crate::composer::ComposeTarget;
 use crate::icons::{Icon, icon};
 use crate::message_panel::{PanelKind, PanelRow, server_row};
-use crate::message_row::RowMenu;
+use crate::message_row::MoreAction;
 use crate::search::ChannelEntry;
 use crate::shell::{ModalKind, Shell};
-use crate::ui::menu::{Menu, MenuEvent, MenuItem};
+use crate::ui::menu::{Menu, MenuItem};
 use crate::ui::pill;
 use crate::ui::row::Row;
 use crate::ui::toast::OnUndo;
@@ -258,31 +255,12 @@ impl Shell {
         cx.notify();
     }
 
-    /// The menu on `local_id`'s row, on its Remind me page, where the menu was (`at`).
-    pub(crate) fn open_remind_page(
-        &mut self,
-        local_id: i64,
-        pane: ComposeTarget,
-        at: Option<Point<Pixels>>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        self.row_menu = Some(RowMenu {
-            local_id,
-            pane,
-            remind: true,
-            at,
-        });
-        self.row_menu_keys.opened(window, cx);
-    }
-
-    /// Do `action` from row `row`'s Remind me page, which was at `at`.
-    fn run_remind(
+    /// Do `action` from row `row`'s Remind me submenu.
+    pub(crate) fn run_remind(
         &mut self,
         action: RemindAction,
         pane: ComposeTarget,
         row: &MessageView,
-        at: Option<Point<Pixels>>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -303,10 +281,8 @@ impl Shell {
                 self.open_form(pane, remind_form(), purpose, cx);
                 self.focus_composer_of(pane, window, cx);
             }
-            RemindAction::UnlessReplied => {
-                self.remind_unless_replied = !self.remind_unless_replied;
-                self.open_remind_page(row.local_id, pane, at, window, cx);
-            }
+            // Set in the open menu.
+            RemindAction::UnlessReplied => {}
             RemindAction::Clear => self.clear_reminder(channel, message, cx),
         }
     }
@@ -326,14 +302,8 @@ impl Shell {
         })
     }
 
-    /// The More menu's Remind me page for `row`, in `pane`.
-    pub(crate) fn render_remind_page(
-        &self,
-        pane: ComposeTarget,
-        row: &MessageView,
-        cx: &mut Context<Self>,
-    ) -> impl IntoElement + use<> {
-        let t = self.theme;
+    /// When to be reminded of `row`: the submenu of More's Remind me.
+    pub(crate) fn remind_menu(&self, row: &MessageView) -> Menu<MoreAction> {
         let own = row.author.id == self.client.user_id();
         let existing = (row.id.and_then(|m| self.client.reminder_on(m))).map(|r| menu::Existing {
             at: crate::local_time::wall_clock(r.remind_at),
@@ -345,46 +315,20 @@ impl Shell {
             own,
             self.remind_unless_replied,
         );
-        let local_id = row.local_id;
-        let built = items.into_iter().fold(
-            Menu::new(format!("remind-menu-{local_id}"), "Remind me").width(280.0),
-            |menu, e| {
-                let mut item = MenuItem::new(e.action, e.label);
-                if let Some(detail) = e.detail {
-                    item = item.detail(detail);
-                }
-                if let Some(glyph) = e.glyph {
-                    item = item.icon(glyph);
-                }
-                if let Some(on) = e.checked {
-                    item = item.checked(on);
-                }
-                menu.item(item)
-            },
-        );
-        let row = row.clone();
-        let built = built
-            .build(
-                &self.row_menu_keys,
-                |this: &mut Self| &mut this.row_menu_keys,
-                move |this, event, window, cx| {
-                    let at = this.row_menu.take().and_then(|m| m.at);
-                    match event {
-                        MenuEvent::Chose(action) => {
-                            this.run_remind(action, pane, &row, at, window, cx)
-                        }
-                        MenuEvent::Dismissed => window.focus(&this.list_focus, cx),
-                    }
-                    cx.notify();
-                },
-                &t,
-                cx,
-            )
-            .on_mouse_down_out(cx.listener(|this, _: &MouseDownEvent, _, cx| {
-                this.row_menu = None;
-                cx.notify();
-            }));
-        self.place_row_menu(built)
+        let menu = Menu::new(format!("remind-menu-{}", row.local_id), "Remind me").width(280.0);
+        items.into_iter().fold(menu, |menu, e| {
+            let mut item = MenuItem::new(MoreAction::Remind(e.action), e.label);
+            if let Some(detail) = e.detail {
+                item = item.detail(detail);
+            }
+            if let Some(glyph) = e.glyph {
+                item = item.icon(glyph);
+            }
+            if let Some(on) = e.checked {
+                item = item.checked(on);
+            }
+            menu.item(item)
+        })
     }
 
     /// The sidebar's Reminders place, with how many are due.

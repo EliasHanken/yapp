@@ -21,6 +21,11 @@ pub enum Switch {
     InvitePeople,
     /// Custom emoji, stickers and the soundboard's sounds.
     AddEmoji,
+    /// The workspace's icon, colour and banner.
+    ChangeLook,
+    /// Change and cancel anyone's events, and make one even where only those who manage
+    /// them may.
+    ManageEvents,
     // Messages.
     DeleteMessages,
     /// Slow mode and lockdown.
@@ -49,13 +54,15 @@ pub enum Switch {
 
 impl Switch {
     /// Every switch, in the order the app lists them.
-    pub const ALL: [Switch; 18] = [
+    pub const ALL: [Switch; 20] = [
         Switch::HostRooms,
         Switch::MovePeople,
         Switch::DisconnectPeople,
         Switch::MutePeople,
         Switch::InvitePeople,
         Switch::AddEmoji,
+        Switch::ChangeLook,
+        Switch::ManageEvents,
         Switch::DeleteMessages,
         Switch::SlowDown,
         Switch::HandleReports,
@@ -75,7 +82,9 @@ impl Switch {
         match self {
             Switch::InvitePeople => "invite_people",
             Switch::AddEmoji => "add_emoji",
+            Switch::ChangeLook => "change_look",
             Switch::HostRooms => "host_rooms",
+            Switch::ManageEvents => "manage_events",
             Switch::MovePeople => "move_people",
             Switch::DisconnectPeople => "disconnect_people",
             Switch::MutePeople => "mute_people",
@@ -100,7 +109,9 @@ impl Switch {
         match self {
             Switch::InvitePeople => "invite people",
             Switch::AddEmoji => "add emoji, stickers and sounds",
+            Switch::ChangeLook => "change the look",
             Switch::HostRooms => "host temporary rooms",
+            Switch::ManageEvents => "manage events",
             Switch::MovePeople => "move people",
             Switch::DisconnectPeople => "disconnect people",
             Switch::MutePeople => "mute people for everyone",
@@ -129,7 +140,9 @@ impl Switch {
         match power {
             Power::ManageInvites => Switch::InvitePeople,
             Power::ManageEmoji => Switch::AddEmoji,
+            Power::ChangeLook => Switch::ChangeLook,
             Power::EndRooms => Switch::HostRooms,
+            Power::ManageEvents => Switch::ManageEvents,
             Power::MovePeople => Switch::MovePeople,
             Power::DisconnectFromVoice => Switch::DisconnectPeople,
             Power::MuteInVoice => Switch::MutePeople,
@@ -160,6 +173,8 @@ impl Switch {
                 | Switch::MutePeople
                 | Switch::InvitePeople
                 | Switch::AddEmoji
+                | Switch::ChangeLook
+                | Switch::ManageEvents
         )
     }
 }
@@ -183,6 +198,7 @@ impl Switches {
         Switch::MovePeople,
         Switch::DisconnectPeople,
         Switch::MutePeople,
+        Switch::ManageEvents,
         Switch::DeleteMessages,
         Switch::TimeOut,
         Switch::KeepOut,

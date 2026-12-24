@@ -48,6 +48,7 @@ use crate::invites::{self, Registration};
 use crate::app::AppState;
 use crate::attachments::Upload;
 use crate::auth::{self, AuthedSession};
+use crate::channel_access::reach::Moved;
 use crate::client_addr::{Client, ClientKey};
 use crate::error::AppError;
 use crate::features::ClientFeatures;
@@ -694,7 +695,9 @@ pub async fn list_workspaces(
         welcome: features.welcome,
         voice_host: features.voice_host,
         channel_bans: features.channel_bans,
+        channel_access: features.channel_access,
         roles: features.roles,
+        sections: features.sections,
     };
     let workspaces = messaging::list_workspaces(&state.pool, session.user.id, listing).await?;
     let direct = direct::list(&state.pool, session.user.id).await?;
@@ -1014,9 +1017,14 @@ pub async fn add_channel_member(
     rooms::limit_moving(&state, session.user.id, channel, target).await?;
     // Taken before the change: the hub won't let it undo a loss of access after it.
     let as_of = std::time::Instant::now();
-    let changed = channel_members::add(&state.pool, session.user.id, channel, target).await?;
-    state.access_grew(&[changed], &[channel], as_of);
-    Ok(StatusCode::NO_CONTENT)
+    to_the_end(async move {
+        let changed = channel_members::add(&state.pool, session.user.id, channel, target).await?;
+        state.access_grew(&[changed], &[channel], as_of);
+        let moved = Moved::in_one(channel, vec![changed], Vec::new());
+        moved.for_the_others(&state).await;
+        Ok(StatusCode::NO_CONTENT)
+    })
+    .await
 }
 
 pub async fn remove_channel_member(
@@ -1031,6 +1039,8 @@ pub async fn remove_channel_member(
         let changed =
             channel_members::remove(&state.pool, session.user.id, channel, target).await?;
         state.access_changed(&[changed]).await;
+        let moved = Moved::in_one(channel, Vec::new(), vec![changed]);
+        moved.for_the_others(&state).await;
         Ok(StatusCode::NO_CONTENT)
     })
     .await
@@ -1285,6 +1295,7 @@ pub async fn edit_message(
     let mut conn = state.pool.acquire().await?;
     reactions::attach(&mut conn, session.user.id, &mut answer).await?;
     crate::polls::attach_mine(&mut conn, session.user.id, &mut answer).await?;
+    crate::channel_events::attach_mine(&mut conn, session.user.id, &mut answer).await?;
     let [message] = answer;
     Ok(Json(message))
 }
@@ -2013,11 +2024,8 @@ async fn send(
                 .ok_or_else(|| AppError::InvalidRequest("this server has no GIFs".into()))?;
             // Someone who can't post here learns nothing, and costs the provider nothing.
             let mut conn = state.pool.acquire().await?;
-            let may_post = crate::authz::can_post(&mut conn, session.user.id, channel).await?;
+            crate::authz::ensure_can_post(&mut conn, session.user.id, channel).await?;
             drop(conn);
-            if !may_post {
-                return Err(AppError::NotFound);
-            }
             let gif = gifs.resolve(&choice.gif_id).await?;
             (content.with_gif(gif), Some((gifs, choice)))
         }

@@ -12,7 +12,7 @@ use std::ops::Range;
 
 use gpui::{
     App, AppContext as _, ClipboardItem, Context, Entity, FocusHandle, Focusable as _, FontWeight,
-    InteractiveElement as _, IntoElement, KeyBinding, ParentElement as _, Role, SharedString,
+    InteractiveElement as _, IntoElement, ParentElement as _, Role, SharedString,
     StatefulInteractiveElement as _, Styled as _, Window, actions, div,
     prelude::FluentBuilder as _, px,
 };
@@ -43,14 +43,7 @@ actions!(
 );
 
 /// The setup key's key context, where ⌘C copies it.
-const KEY_CONTEXT: &str = "SetupKey";
-
-pub(crate) fn bind_keys(cx: &mut App) {
-    cx.bind_keys([
-        KeyBinding::new("cmd-c", CopySetupKey, Some(KEY_CONTEXT)),
-        KeyBinding::new("ctrl-c", CopySetupKey, Some(KEY_CONTEXT)),
-    ]);
-}
+pub(crate) const KEY_CONTEXT: &str = "SetupKey";
 
 /// A new secret while it's shown: its QR code and its key to type.
 struct Shown {

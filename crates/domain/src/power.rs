@@ -25,6 +25,8 @@ pub enum Power {
     ManageApps,
     /// Custom emoji, stickers and the soundboard's sounds.
     ManageEmoji,
+    /// How the workspace looks: its icon, colour and banner. Not its name.
+    ChangeLook,
     /// Delete someone else's message.
     DeleteOthersMessages,
     /// Remove someone from the workspace.
@@ -56,19 +58,23 @@ pub enum Power {
     /// End someone else's temporary voice room, and make one where only moderators may
     /// ([`crate::RoomMakers`], docs/plans/2026-12-22-temporary-rooms.md).
     EndRooms,
+    /// Change or cancel an event someone else made, and make one where only moderators may
+    /// ([`crate::EventMakers`], docs/plans/2026-12-22-events.md).
+    ManageEvents,
     /// Keep someone out of one channel, for a while or until it's lifted, and let them
     /// back in ("Keep people out of a channel").
     BanFromChannel,
 }
 
 impl Power {
-    pub const ALL: [Power; 22] = [
+    pub const ALL: [Power; 24] = [
         Power::ManageChannels,
         Power::ManageSettings,
         Power::ManageRoles,
         Power::ManageInvites,
         Power::ManageApps,
         Power::ManageEmoji,
+        Power::ChangeLook,
         Power::DeleteOthersMessages,
         Power::RemoveMember,
         Power::BanMember,
@@ -84,6 +90,7 @@ impl Power {
         Power::DisconnectFromVoice,
         Power::MuteInVoice,
         Power::EndRooms,
+        Power::ManageEvents,
         Power::BanFromChannel,
     ];
 
@@ -100,12 +107,15 @@ impl Power {
         )
     }
 
-    /// Powers used on a person in a voice room: only on someone the actor
-    /// [reaches there](Role::reaches_in_voice).
-    pub fn acts_in_voice(self) -> bool {
+    /// Powers used on a person in a voice room, or on their event: on anyone not above the
+    /// actor ([`Role::reaches_in_voice`]). Those who have one needn't be staff.
+    pub fn acts_on_equals(self) -> bool {
         matches!(
             self,
-            Power::MovePeople | Power::DisconnectFromVoice | Power::MuteInVoice
+            Power::MovePeople
+                | Power::DisconnectFromVoice
+                | Power::MuteInVoice
+                | Power::ManageEvents
         )
     }
 }
@@ -132,6 +142,7 @@ impl Role {
                     | DisconnectFromVoice
                     | MuteInVoice
                     | EndRooms
+                    | ManageEvents
                     | BanFromChannel
             ),
             Role::Member | Role::Unknown => false,
@@ -167,7 +178,7 @@ impl Role {
     pub fn may_on(self, power: Power, target: Option<Role>) -> bool {
         self.may(power)
             && (!power.acts_on_someone() || self.outranks(target))
-            && (!power.acts_in_voice() || self.reaches_in_voice(target))
+            && (!power.acts_on_equals() || self.reaches_in_voice(target))
     }
 }
 
@@ -199,6 +210,7 @@ mod tests {
             DisconnectFromVoice,
             MuteInVoice,
             EndRooms,
+            ManageEvents,
             BanFromChannel,
         ] {
             assert!(Role::Moderator.may(power), "{power:?}");
@@ -211,6 +223,7 @@ mod tests {
             ManageInvites,
             ManageApps,
             ManageEmoji,
+            ChangeLook,
             ManageWordFilter,
             ManageWebhooks,
         ] {
@@ -254,6 +267,10 @@ mod tests {
         assert!(!on(Member, Some(Member)) && !on(Member, None));
         assert!(Moderator.may_on(Power::BanFromChannel, Some(Member)));
         assert!(!Moderator.may_on(Power::BanFromChannel, Some(Moderator)));
+        // Someone's event is changed by anyone not below them who manages events.
+        let events = |target| Moderator.may_on(Power::ManageEvents, Some(target));
+        assert!(events(Member) && events(Moderator));
+        assert!(!events(Admin) && !events(Owner));
         // An unknown target role counts as a member's.
         assert!(on(Moderator, Some(Unknown)));
         // In voice, someone level with you is fine.

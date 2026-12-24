@@ -17,6 +17,7 @@
 #pragma once
 
 #include <cstddef>
+#include <cstdint>
 #include <map>
 #include <memory>
 
@@ -43,6 +44,14 @@ void set_playout_processor(const AudioTrack& track,
                            rust::Box<PlayoutProcessorWrapper> processor);
 // Stops processing the track's audio.
 void clear_playout_processor(const AudioTrack& track);
+
+// While held at least once, a source whose track has no processor is silent.
+// That takes in the sources that feed no track at all: libwebrtc makes one for
+// each SSRC that arrives without having been announced, and plays it.
+void hold_unclaimed_playout();
+void release_unclaimed_playout();
+// The frames silenced so far.
+uint64_t unclaimed_playout_silenced();
 
 // The factory's mixer: libwebrtc's own, with each source's frame handed to its
 // track's playout processor (if it has one) on the way in.

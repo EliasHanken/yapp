@@ -11,18 +11,26 @@
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use reqwest::Method;
-use yapp_domain::{ChannelKind, Standing, WorkspaceId};
+use yapp_domain::{ChannelKind, Level, RoleId, Standing, WorkspaceId};
+use yapp_protocol::channel_access::LimitDto;
 
 use crate::cache::WorkspaceView;
+use crate::channel_access::Access;
 use crate::client::ClientHandle;
 use crate::error::{ClientError, Result};
 
-/// Where someone tries out a role, and how they'd stand there with it.
+/// Where someone tries out a role, how they'd stand there with it, and the roles they'd hold.
+struct Trial {
+    workspace: WorkspaceId,
+    standing: Standing,
+    roles: Vec<RoleId>,
+}
+
 #[derive(Default)]
-pub(crate) struct TryingOut(Mutex<Option<(WorkspaceId, Standing)>>);
+pub(crate) struct TryingOut(Mutex<Option<Trial>>);
 
 impl TryingOut {
-    fn lock(&self) -> MutexGuard<'_, Option<(WorkspaceId, Standing)>> {
+    fn lock(&self) -> MutexGuard<'_, Option<Trial>> {
         self.0.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
@@ -39,27 +47,40 @@ impl TryingOut {
 
     /// The standing tried out in `workspace`, if it's there.
     pub(crate) fn standing_in(&self, workspace: WorkspaceId) -> Option<Standing> {
-        let trying = *self.lock();
-        trying
-            .filter(|(there, _)| *there == workspace)
-            .map(|(_, standing)| standing)
+        let trying = self.lock();
+        let there = trying.as_ref().filter(|t| t.workspace == workspace);
+        there.map(|t| t.standing)
     }
 
-    /// Make `workspaces`, yours, what they'd be: with that standing, and without the
-    /// private channels, which no role opens.
-    pub(crate) fn show_in(&self, workspaces: &mut [WorkspaceView]) {
-        let Some((workspace, standing)) = *self.lock() else {
+    /// Make `workspaces`, yours, what they'd be: with that standing, and of the private
+    /// channels only those `access` has the role open.
+    pub(crate) fn show_in(&self, workspaces: &mut [WorkspaceView], access: &Access) {
+        let trying = self.lock();
+        let Some(trial) = trying.as_ref() else {
             return;
         };
-        if let Some(w) = workspaces.iter_mut().find(|w| w.id == workspace) {
-            w.standing = standing;
-            w.channels.retain(|c| c.kind == ChannelKind::Public);
+        if let Some(w) = workspaces.iter_mut().find(|w| w.id == trial.workspace) {
+            w.standing = trial.standing;
+            w.channels
+                .retain(|c| c.kind == ChannelKind::Public || access.opened_by(c.id, &trial.roles));
+        }
+    }
+
+    /// Make `limits`, of a channel in `workspace` and as they hold for you, what they'd be.
+    pub(crate) fn hold_to_limits(&self, workspace: WorkspaceId, limits: &mut [LimitDto]) {
+        let trying = self.lock();
+        let Some(trial) = trying.as_ref().filter(|t| t.workspace == workspace) else {
+            return;
+        };
+        for limit in limits {
+            let listed = limit.roles.iter().any(|r| trial.roles.contains(&r.id));
+            limit.you_may = listed || trial.standing.level().is_at_least(Level::Admin);
         }
     }
 }
 
 /// What someone hears who tries to do something meanwhile.
-pub(crate) const REFUSAL: &str = "You're trying out a role, so nothing you press does anything";
+pub const REFUSAL: &str = "You're trying out a role, so nothing you press does anything";
 
 pub(crate) fn refusal() -> ClientError {
     ClientError::Refused(REFUSAL.into())
@@ -101,14 +122,18 @@ pub(crate) fn goes_anyway(method: &Method, path: &str) -> bool {
 }
 
 impl ClientHandle {
-    /// See `workspace` as someone who stands at `standing` there would, until
+    /// See `workspace` as someone who stands at `standing` there and holds `roles` would, until
     /// [`stop_trying_out`](Self::stop_trying_out). Meanwhile what would change something
     /// is refused here ([`ClientError::Refused`]), but for reading, leaving and muting
     /// yourself in a call, and signing out. What you share in one goes on until you stop
     /// it; a terminal that asks to be shared is turned away.
     /// [`workspaces`](Self::workspaces) says it at once.
-    pub fn try_out(&self, workspace: WorkspaceId, standing: Standing) {
-        *self.shared.api.trying_out().lock() = Some((workspace, standing));
+    pub fn try_out(&self, workspace: WorkspaceId, standing: Standing, roles: Vec<RoleId>) {
+        *self.shared.api.trying_out().lock() = Some(Trial {
+            workspace,
+            standing,
+            roles,
+        });
         crate::call::terminals::trying_out(&self.shared);
     }
 
@@ -161,6 +186,20 @@ mod tests {
             (Method::POST, "/v1/account/passkeys/01900000/remove"),
             (Method::DELETE, "/v1/workspaces/01900000"),
             (Method::POST, "/v1/channels/01900000/messages"),
+            (Method::POST, "/v1/channels/01900000/events"),
+            (Method::PUT, "/v1/channels/01900000/events/01900000"),
+            (
+                Method::PUT,
+                "/v1/channels/01900000/events/01900000/interest",
+            ),
+            (
+                Method::PUT,
+                "/v1/channels/01900000/events/01900000/going/2027-01-08",
+            ),
+            (
+                Method::DELETE,
+                "/v1/channels/01900000/events/01900000/reminder",
+            ),
             (Method::DELETE, "/v1/channels/01900000/call/decline"),
             (Method::PUT, "/v1/channels/01900000/unread"),
             (Method::DELETE, "/v1/sessions/01900000"),

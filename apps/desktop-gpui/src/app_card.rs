@@ -1,7 +1,7 @@
 //! An app's card (M3): what an app at work in the workspace is, and honestly what it can
 //! see and do. It shows the app's name with its Bot tag, its description, every scope
 //! it was approved for in plain words, its commands, and who added it and when. Owners
-//! and admins also get Manage in Settings. It floats where a person's profile card
+//! and admins also get Manage app. It floats where a person's profile card
 //! would (`profile_card::opening` opens and closes both), and members open it from an
 //! app in the Details panel.
 //!
@@ -106,7 +106,7 @@ pub fn card(
                 )
                 .when(content.can_manage, |d| {
                     d.child(
-                        secondary_button("app-card-manage", "Manage in Settings", t)
+                        secondary_button("app-card-manage", "Manage app", t)
                             .debug_selector(|| "Manage".to_owned())
                             .on_click(move |_, window, cx| on(AppCardAction::Manage, window, cx)),
                     )
@@ -380,7 +380,7 @@ mod tests {
         can_manage: bool,
         official: bool,
     ) -> (&mut gpui::VisualTestContext, Heard) {
-        cx.update(form::bind_keys);
+        cx.update(crate::keys::bind_keys);
         let heard = Heard::default();
         let log = heard.clone();
         let (_, cx) = cx.add_window_view(move |_, cx| Card {
@@ -433,7 +433,7 @@ mod tests {
     #[gpui::test]
     fn owners_and_admins_can_manage_it_in_settings(cx: &mut TestAppContext) {
         let (cx, heard) = draw(cx, true, false);
-        assert_eq!(buttons(cx), ["Use /roll: Does roll", "Manage in Settings"]);
+        assert_eq!(buttons(cx), ["Use /roll: Does roll", "Manage app"]);
         let bounds = cx.debug_bounds("Manage").expect("drawn");
         cx.simulate_click(bounds.center(), gpui::Modifiers::none());
         assert_eq!(heard.borrow().last(), Some(&AppCardAction::Manage));

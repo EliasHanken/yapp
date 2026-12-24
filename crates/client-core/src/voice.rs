@@ -6,7 +6,7 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use yapp_domain::{ChannelId, UserId};
+use yapp_domain::{ChannelId, ChannelUse, UserId};
 use yapp_protocol::http::{JoinVoiceRequest, MediaGrantDto, UpdateVoiceRequest, VoiceStateDto};
 use yapp_protocol::share::{ShareKind, StartShareRequest};
 
@@ -222,6 +222,7 @@ impl ClientHandle {
 
     async fn join_voice_as(&self, channel: ChannelId, muted: bool) -> Result<(), ClientError> {
         self.ensure_not_trying_out()?;
+        self.ensure_may_use(channel, ChannelUse::Join)?;
         // Joins, leaves and telling the server your choice go one at a time, in the
         // order asked: each is for the seat the one before left.
         let _turn = self.shared.voice.turn().lock().await;
@@ -305,6 +306,29 @@ impl ClientHandle {
 
     pub async fn set_self_deaf(&self, self_deaf: bool) -> Result<(), ClientError> {
         self.change_choice(|c| VoiceChoice { self_deaf, ..c }).await
+    }
+
+    /// Hear the call and be heard again, both in one: neither comes back alone. Refused
+    /// like unmuting, with the reason, while [`Self::microphone_held_back`].
+    pub async fn unmute_and_undeafen(&self) -> Result<(), ClientError> {
+        if let Some(why) = self.microphone_held_back() {
+            return Err(why.refusal());
+        }
+        self.change_choice(|_| VoiceChoice {
+            self_mute: false,
+            self_deaf: false,
+        })
+        .await
+    }
+
+    /// Hear the call again with your microphone muted, both in one, for when nobody would
+    /// hear you anyway: it then takes a press of its own to be heard.
+    pub async fn undeafen_muted(&self) -> Result<(), ClientError> {
+        self.change_choice(|_| VoiceChoice {
+            self_mute: true,
+            self_deaf: false,
+        })
+        .await
     }
 
     /// Change your choice (the latest one made), and tell the server if you hold a

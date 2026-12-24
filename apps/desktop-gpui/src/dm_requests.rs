@@ -10,13 +10,15 @@
 //! and place are kept), but isn't read, marked read or counted as on screen.
 
 mod friend_rows;
+mod keys;
 mod page;
 
+pub(crate) use keys::{KEY_CONTEXT, Next, Open, Previous, READING};
 pub(crate) use page::{RequestsEvent, RequestsPage};
 
 use gpui::{
-    AppContext as _, Context, Div, Entity, InteractiveElement as _, Role, SharedString, Stateful,
-    StatefulInteractiveElement as _, Subscription, Window,
+    App, AppContext as _, Context, Div, Entity, InteractiveElement as _, Role, SharedString,
+    Stateful, StatefulInteractiveElement as _, Window,
 };
 use yapp_domain::{ChannelId, UserId};
 use yapp_protocol::dm_requests::DmRequestDto;
@@ -166,7 +168,6 @@ pub(crate) fn requests_row(
 /// The requests page while it's open, and the shell's ear on it.
 pub(crate) struct OpenRequests {
     pub(crate) page: Entity<RequestsPage>,
-    _sub: Subscription,
 }
 
 impl Shell {
@@ -208,33 +209,68 @@ impl Shell {
         }
         let (rt, client, theme) = (self.rt.clone(), self.client.clone(), self.theme);
         let page = cx.new(|cx| RequestsPage::new(rt, client, theme, cx));
-        let sub = cx.subscribe_in(&page, window, |this, _, event, window, cx| match event {
-            RequestsEvent::Accepted(channel) => this.request_accepted(*channel, cx),
-            RequestsEvent::Confirm(confirmation) => this.ask(confirmation.clone(), window, cx),
-            RequestsEvent::Report(subject) => this.open_report(subject.clone(), window, cx),
-            RequestsEvent::ChooseWho => {
-                let who = Found::on(SettingsTab::Privacy, "Who can message me");
-                this.open_setting(who, window, cx)
-            }
-        });
-        // Menus belong to the channel being covered; its thread waits hidden. The
-        // Friends page gives way.
-        self.person_menu.dismiss();
-        self.row_menu = None;
+        // Heard for as long as the page is there, which an answer on its way keeps it when
+        // it's put away.
+        cx.subscribe_in(&page, window, Self::requests_ask).detach();
+        // The channel's thread waits hidden. The Friends page gives way.
+        self.close_menus();
         self.friends = None;
         self.close_activity();
+        self.close_events();
         self.close_caught_up();
         // The keys go to the page, as the Friends page takes them: Tab walks its answers.
         let focus = page.read(cx).focus.clone();
         window.focus(&focus, cx);
-        self.requests = Some(OpenRequests { page, _sub: sub });
+        self.requests = Some(OpenRequests { page });
         cx.notify();
     }
 
-    /// Read the request `channel` on the open requests page.
+    /// `page` asks something of the shell, or says what came of an answer.
+    fn requests_ask(
+        &mut self,
+        page: &Entity<RequestsPage>,
+        event: &RequestsEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let here = (self.requests.as_ref()).is_some_and(|open| open.page == *page);
+        match event {
+            RequestsEvent::Accepted(channel) if here => self.request_accepted(*channel, window, cx),
+            RequestsEvent::Failed(why) if !here => self.show_toast(why.clone(), None, cx),
+            // You've gone on since: it's only listed.
+            RequestsEvent::Accepted(_) => self.reload_workspaces(),
+            RequestsEvent::Failed(_) => {}
+            RequestsEvent::Confirm(confirmation) => self.ask(confirmation.clone(), window, cx),
+            RequestsEvent::Report(subject) => self.open_report(subject.clone(), window, cx),
+            RequestsEvent::ChooseWho => {
+                let who = Found::on(SettingsTab::Privacy, "Who can message me");
+                self.open_setting(who, window, cx)
+            }
+        }
+    }
+
+    /// Read the request `channel` on the requests page, opened for it from elsewhere.
     pub(crate) fn read_request(&mut self, channel: ChannelId, cx: &mut Context<Self>) {
         if let Some(open) = &self.requests {
-            open.page.update(cx, |p, cx| p.open(channel, cx));
+            open.page.update(cx, |p, cx| p.open(channel, false, cx));
+        }
+    }
+
+    /// Whether a request is being read, rather than their list.
+    pub(crate) fn reading_request(&self, cx: &App) -> bool {
+        (self.requests.as_ref()).is_some_and(|open| open.page.read(cx).is_reading())
+    }
+
+    /// Whether the one being read was opened from their list.
+    pub(crate) fn opened_from_the_requests(&self, cx: &App) -> bool {
+        (self.requests.as_ref()).is_some_and(|open| open.page.read(cx).opened_from_the_list())
+    }
+
+    /// From the request being read to their list, if one is.
+    pub(crate) fn back_to_requests(&mut self, cx: &mut Context<Self>) {
+        match &self.requests {
+            Some(open) => open.page.update(cx, |p, cx| p.back(cx)),
+            None => cx.propagate(),
         }
     }
 
@@ -244,10 +280,21 @@ impl Shell {
     }
 
     /// You accepted `channel`: it's one of your conversations now; open it.
-    fn request_accepted(&mut self, channel: ChannelId, cx: &mut Context<Self>) {
+    fn request_accepted(
+        &mut self,
+        channel: ChannelId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let had_keys = (self.requests.as_ref())
+            .is_some_and(|open| open.page.read(cx).focus.contains_focused(window, cx));
         self.reload_workspaces();
         // Back to Activity still goes there, if you came from it.
         self.keeping_activity(cx, |this, cx| this.select_channel(channel, cx));
+        // Ready to answer, unless you're writing somewhere else by now.
+        if had_keys {
+            self.focus_composer(window, cx);
+        }
     }
 
     /// Redraw the open page in `theme`.

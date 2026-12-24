@@ -9,7 +9,7 @@ Founder, 2026-12-18: "write down right click actions and editable details like f
 1. **One menu, three ways in.** Right-click, the row's ⋯ button and the keyboard (the Menu key or ⇧F10 on the focused row) open the same menu. Nothing is only in the right-click menu.
 2. **Same order everywhere.** Open or go first, then the everyday actions, then copy, then settings, then the dangerous ones last, in red, after a line.
 3. **Only what you may do.** A member doesn't see admin actions; there's no greyed-out row. If an action is off for a reason you can fix (the server is too old, you're offline), it shows with that reason in words.
-4. **Short.** At most about ten rows. A second level only for a choice of options (Mute for…, Notify about…), never for more actions.
+4. **Short.** At most about ten rows. A second level only for a choice of options (Mute for…, Notify about…), never for more actions. It opens beside the menu, which stays: when the pointer rests on its row, at a click, or with → or Enter. ←, Escape, the back key and a mouse's back button close it, and then the keys are on the row it was opened from. On its way there the pointer may cross other rows. In a window with no room beside the menu, it takes the menu's place and starts with Back. The keys stay on their row while others come and go.
 5. **Each row says its key.** If an action has a shortcut, the menu shows it on the right, so the menu teaches the keys.
 6. **Dangerous means asked.** Delete, Remove, Ban and Leave ask first with what will happen and whether it can be undone. Things that can be undone don't ask; they show Undo in a toast.
 7. **Screen readers.** The menu is a menu with menu items; the row it came from keeps focus when it closes.
@@ -28,6 +28,7 @@ Right-click on the channel in the sidebar, or the channel name in the header.
 | | Pin to top of the sidebar | everyone | Your own order, only for you |
 | Copy | Copy link to the channel ✅ | everyone | A `yapp://channel/…` link; opening it in the app comes next |
 | Settings | Edit channel ✅ (name ✅, topic ✅) | admins | Opens the channel's details |
+| | Move… ✅ (up, down, to a section, to a new one) | admins, with `sections.v1` | Also by drag, and ⇧⌘↑ ⇧⌘↓ on the row |
 | Danger | Leave the channel ✅ | members of a private channel | |
 | | Delete the channel | admins | Asks; says how many messages go with it. Waits for the server to delete channels |
 
@@ -55,6 +56,7 @@ Right-click on the voice channel in the sidebar, or on its call bar.
 | | Mute the chat | everyone | The voice channel's text, not the call |
 | Copy | Copy link to the call ✅ | everyone | Opens the app and asks before joining (as invites do ✅); opening comes next |
 | Settings | Edit voice channel ✅ | admins | |
+| | Move… ✅ (up, down, to a section, to a new one) | admins, with `sections.v1` | Also by drag, and ⇧⌘↑ ⇧⌘↓ on the row |
 | Danger | Disconnect everyone | admins | Asks |
 | | Delete the voice channel | admins | Asks; disconnects anyone in it |
 
@@ -85,7 +87,11 @@ Right-click on someone's tile or row in a call.
 
 ## Person (sidebar, member list, a message's name or avatar)
 
+Talking to them comes first, the same wherever the menu opens: Message, ✅ Call (anyone you could call from your messages with them: not yourself, an app, someone you blocked, or someone you're in a call with alone already) and ✅ Join or Switch to the voice room they're in. The People page leaves Join out, as it's not about voice. While Join shows, Mute for me waits until you hear them.
+
 ✅ The person menu already has Message, Copy username, Make admin / Make member, Block / Unblock, Remove from the workspace and Ban. To add: Profile at the top, Mention (puts @name in the composer), and Add a note (a private note only you see). Report goes next to Block once moderation reports land (#265).
+
+✅ From a message's author it has the moderation rows too (the built-in roles, Time out…, Remove, Ban), once how they stand in the workspace is known; the workspace's own roles are given from their profile card. By keyboard: the Menu key or ⇧F10 on the author's name, or A on the message the keyboard is on (its own Menu key opens the message's menu); in a call, the Menu key or ⇧F10 on a focused tile or face, or Enter where the tile has nothing else to do.
 
 **Editable details** (your own profile, Settings › Account):
 
@@ -131,18 +137,32 @@ What you can change about a sent message: its text (✅ edit), its pin (✅) and
 
 ## Workspace (the rail icon or the workspace name)
 
+The same menu from both. From an icon it acts in that workspace, and you stay where you are.
+
 | Group | Row | Who | Today |
 |---|---|---|---|
-| Everyday | Mark everything read | everyone | to build |
+| Everyday | Catch up ✅ · Mark all as read ✅ | everyone, with something unread | ✅ Catch up only from the name: it goes through everything unread, and takes you there |
 | | Mute the workspace | everyone | to build |
 | | Invite people ✅ · Invite link ✅ | who may invite | ✅ |
 | | New channel ✅ · New voice channel | admins | ✅ text |
+| | New section ✅ | admins, with `sections.v1` | |
+| | Put quiet channels away ✅ | everyone | Yours, on this device: what you haven't opened for two weeks gathers under Quiet |
+| | Members ✅ · Welcome page and rules ✅ | everyone | ✅ |
 | Settings | Workspace settings | admins | |
 | | Your notification settings here | everyone | |
 | Danger | Leave workspace ✅ | members | ✅ |
 | | Delete the workspace | the owner | asks twice |
 
 **Editable details:** name ✅ (at creation), icon, who may invite, who may create channels, sign-up allowed ✅, the moderation queue (#265), apps and bots ✅, the audit log.
+
+## Section of channels
+
+Right-click on its name in the sidebar, its ⋯, or the Menu key or ⇧F10 on it. Admins only; a click folds it, for anyone.
+
+| Group | Action | Who | Notes |
+|---|---|---|---|
+| Settings | Rename ✅ · Move up ✅ · Move down ✅ · New section ✅ | admins | Moving also by drag, and ⇧⌘↑ ⇧⌘↓ on its name |
+| Danger | Delete section ✅ | admins | Asks; its channels stay |
 
 ## Thread
 

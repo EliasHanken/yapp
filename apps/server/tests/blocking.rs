@@ -579,6 +579,7 @@ mod hub {
             wants_soundboard: false,
             wants_terminals: false,
             wants_passkeys: false,
+            wants_events: false,
         });
         rx
     }

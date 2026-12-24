@@ -98,6 +98,8 @@ pub struct Config {
     /// ones are looked at (docs/plans/2026-12-22-temporary-rooms.md).
     pub room_empty_for: Duration,
     pub rooms_every: Duration,
+    /// How often the server looks for looks and names `yapp-server admin looks` changed.
+    pub looks_every: Duration,
     /// Rooms one person may make or rename: each redraws everyone's channel list.
     pub rooms_per_user: (usize, Duration),
     /// Times one person may add the same other person to a room or take them out of one:
@@ -254,6 +256,7 @@ impl Default for Config {
             voice_grace: crate::voice::DEFAULT_GRACE,
             room_empty_for: crate::rooms::DEFAULT_EMPTY_FOR,
             rooms_every: crate::rooms::LOOK_EVERY,
+            looks_every: crate::looks::operator::TOLD_EVERY,
             rooms_per_user: (10, Duration::from_secs(10 * 60)),
             room_moves_per_person: (4, Duration::from_secs(10 * 60)),
             media: None,
@@ -824,6 +827,36 @@ pub fn router(state: AppState) -> Router {
             "/v1/workspaces/{id}/room-settings",
             get(crate::rooms::http::settings).put(crate::rooms::http::set_settings),
         )
+        .route(
+            "/v1/workspaces/{id}/event-settings",
+            get(crate::channel_events::http::get_settings)
+                .put(crate::channel_events::http::set_settings),
+        )
+        .route("/v1/events", get(crate::channel_events::http::list))
+        .route(
+            "/v1/channels/{id}/events",
+            post(crate::channel_events::http::make),
+        )
+        .route(
+            "/v1/channels/{id}/events/{event}",
+            put(crate::channel_events::http::change),
+        )
+        .route(
+            "/v1/channels/{id}/events/{event}/cancel",
+            post(crate::channel_events::http::cancel),
+        )
+        .route(
+            "/v1/channels/{id}/events/{event}/interest",
+            put(crate::channel_events::http::set_interest),
+        )
+        .route(
+            "/v1/channels/{id}/events/{event}/going/{day}",
+            get(crate::channel_events::http::going).put(crate::channel_events::http::set_going),
+        )
+        .route(
+            "/v1/channels/{id}/events/{event}/reminder",
+            delete(crate::channel_events::http::put_away_reminder),
+        )
         .route("/v1/rooms/{id}", delete(crate::rooms::http::end))
         .route("/v1/rooms/{id}/name", put(crate::rooms::http::rename))
         .route(
@@ -841,6 +874,17 @@ pub fn router(state: AppState) -> Router {
         )
         .route("/v1/sounds/{id}", get(crate::soundboard::http::file))
         .route("/v1/voice/sound", post(crate::soundboard::http::play))
+        .route(
+            "/v1/workspaces/{id}/sections",
+            post(crate::sections::http::create),
+        )
+        .route("/v1/sections/{id}", delete(crate::sections::http::delete))
+        .route("/v1/sections/{id}/name", put(crate::sections::http::rename))
+        .route("/v1/sections/{id}/place", put(crate::sections::http::place))
+        .route(
+            "/v1/channels/{id}/place",
+            put(crate::sections::http::place_channel),
+        )
         .route("/v1/dms", post(http::open_direct))
         .route("/v1/dms/requests", get(crate::dm_requests::http::list))
         .route(
@@ -1165,6 +1209,23 @@ pub fn router(state: AppState) -> Router {
             axum::routing::put(crate::tone::set_tone),
         )
         .route(
+            "/v1/workspaces/{id}/look",
+            get(crate::looks::http::look).put(crate::looks::http::set_look),
+        )
+        .route(
+            "/v1/workspaces/{id}/look/put-back",
+            post(crate::looks::http::put_look_back),
+        )
+        .route(
+            "/v1/workspaces/{id}/name",
+            axum::routing::put(crate::looks::http::rename),
+        )
+        .route("/v1/look-pictures/{id}", get(crate::looks::http::picture))
+        .route(
+            "/v1/admin/workspaces/{id}/look-lock",
+            delete(crate::looks::http::allow_look),
+        )
+        .route(
             "/v1/voice",
             axum::routing::patch(http::update_voice).delete(http::leave_voice),
         )
@@ -1207,6 +1268,10 @@ pub fn router(state: AppState) -> Router {
         .route(
             "/v1/account/direct-settings",
             get(crate::direct_calls::http::settings).put(crate::direct_calls::http::set_settings),
+        )
+        .route(
+            "/v1/channels/{id}/access",
+            get(crate::channel_access::http::get).put(crate::channel_access::http::set),
         )
         .route(
             "/v1/channels/{id}/bans",
@@ -1284,6 +1349,14 @@ pub fn router(state: AppState) -> Router {
         .route(
             "/v1/workspaces/{id}/sounds",
             post(crate::soundboard::http::add),
+        )
+        .route(
+            "/v1/workspaces/{id}/look/icon-picture",
+            post(crate::looks::http::send_icon),
+        )
+        .route(
+            "/v1/workspaces/{id}/look/banner-picture",
+            post(crate::looks::http::send_banner),
         )
         .layer(DefaultBodyLimit::disable())
         .layer(axum::middleware::from_fn(crate::refused_uploads::read_out))
@@ -1487,11 +1560,14 @@ async fn spawn_inner(
     let token = state.shutdown.clone();
     crate::attachments::spawn_sweeper(state.clone());
     crate::reports::spawn_sweeper(state.clone());
+    crate::looks::spawn_sweeper(state.clone());
+    crate::looks::operator::spawn_teller(state.clone());
     crate::peace::spawn_sweeper(state.clone());
     crate::crash_reports::spawn_sweeper(state.clone());
     crate::profile_extras::spawn_sweeper(state.clone());
     crate::friends::spawn_sweeper(state.clone());
     crate::inbox::spawn_sweeper(state.clone());
+    crate::channel_events::spawn_upkeep(state.clone());
     crate::media::spawn_follower(state.clone());
     crate::voice::rights::spawn_clock(state.clone());
     crate::rooms::spawn_keeper(state.clone());

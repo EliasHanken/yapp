@@ -43,6 +43,8 @@ pub(crate) struct ShareTile {
     pub watching: bool,
     /// Your own share, drawn from what you capture.
     pub yours: bool,
+    /// You blocked them: it can't be opened.
+    pub blocked: bool,
 }
 
 /// Others' shares on your call's stage: everyone in it who shares but you (yours is
@@ -51,6 +53,7 @@ pub(crate) fn share_tiles(
     people: &[VoiceStateDto],
     me: UserId,
     watched: &HashSet<UserId>,
+    blocked: impl Fn(UserId) -> bool,
 ) -> Vec<ShareTile> {
     people
         .iter()
@@ -62,6 +65,7 @@ pub(crate) fn share_tiles(
                 kind: share.kind,
                 watching: watched.contains(&seat.user_id),
                 yours: false,
+                blocked: blocked(seat.user_id),
             })
         })
         .collect()
@@ -77,6 +81,7 @@ pub(crate) fn your_tile(share: &ScreenShare, me: UserId, hidden: bool) -> Option
         kind: target.kind(),
         watching: true,
         yours: true,
+        blocked: false,
     })
 }
 
@@ -184,7 +189,8 @@ impl Shell {
     /// The shares on the stage of `people`'s call, which is yours: your own first.
     pub(crate) fn share_tiles_in(&self, people: &[VoiceStateDto]) -> Vec<ShareTile> {
         let me = self.client.user_id();
-        let others = share_tiles(people, me, &self.client.watched_shares());
+        let blocked = |user| self.client.is_blocked(user);
+        let others = share_tiles(people, me, &self.client.watched_shares(), blocked);
         self.your_tile().into_iter().chain(others).collect()
     }
 
@@ -397,8 +403,8 @@ impl Shell {
         }
     }
 
-    /// A share on the stage: who shares, and Watch; once opened, its video, with
-    /// Enlarge and Stop watching (Hide, for your own).
+    /// A share on the stage: who shares, and Watch (or that you blocked them); once opened,
+    /// its video, with Enlarge and Stop watching (Hide, for your own).
     pub(crate) fn render_share_tile(
         &self,
         tile: ShareTile,
@@ -412,8 +418,6 @@ impl Shell {
         let user = tile.user;
         let frame = div()
             .id(SharedString::from(format!("share-{user}")))
-            .role(Role::Button)
-            .map(reachable)
             .relative()
             .debug_selector(|| "share-tile".into())
             .w(px(width))
@@ -423,37 +427,44 @@ impl Shell {
             .rounded(px(t.radius.md))
             .bg(c.rail)
             .border_1()
-            .border_color(c.line)
-            .hover(|s| s.border_color(c.accent))
-            .focus_visible(|s| s.border_color(c.focus_ring))
-            .cursor_pointer();
+            .border_color(c.line);
+        let frame = match tile.blocked {
+            true => frame,
+            false => frame
+                .role(Role::Button)
+                .map(reachable)
+                .hover(|s| s.border_color(c.accent))
+                .focus_visible(|s| s.border_color(c.focus_ring))
+                .cursor_pointer(),
+        };
+        let instead = |sign, words: &'static str| {
+            div()
+                .size_full()
+                .flex()
+                .flex_col()
+                .items_center()
+                .justify_center()
+                .gap(Theme::space(2))
+                .child(icon(sign, if size.roomy() { 28.0 } else { 16.0 }, c.muted))
+                .when(size.roomy(), |d| {
+                    d.child(
+                        div()
+                            .text_size(px(t.size.small))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(c.text)
+                            .child(words),
+                    )
+                })
+        };
         let frame = match tile.watching {
+            _ if tile.blocked => frame
+                .role(Role::Group)
+                .aria_label(SharedString::from(format!("{title}, blocked")))
+                .child(instead(Icon::Block, "You blocked them")),
             false => frame
                 .aria_label(SharedString::from(format!("{title}, watch")))
                 .on_click(cx.listener(move |this, _, _, cx| this.open_share(user, cx)))
-                .child(
-                    div()
-                        .size_full()
-                        .flex()
-                        .flex_col()
-                        .items_center()
-                        .justify_center()
-                        .gap(Theme::space(2))
-                        .child(icon(
-                            Icon::Share,
-                            if size.roomy() { 28.0 } else { 16.0 },
-                            c.muted,
-                        ))
-                        .when(size.roomy(), |d| {
-                            d.child(
-                                div()
-                                    .text_size(px(t.size.small))
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(c.text)
-                                    .child("Watch"),
-                            )
-                        }),
-                ),
+                .child(instead(Icon::Share, "Watch")),
             true => frame
                 .aria_label(SharedString::from(format!("{title}, enlarge")))
                 .on_click(cx.listener(move |this, _, _, cx| this.enlarge_share(Some(user), cx)))
@@ -631,6 +642,7 @@ mod tests {
                 kind: Some(ShareKind::Screen),
                 watching: true,
                 yours: true,
+                blocked: false,
             })
         );
         assert_eq!(your_tile(&ON, me, true), None, "hidden");
@@ -653,6 +665,7 @@ mod tests {
             kind: None,
             watching: true,
             yours,
+            blocked: false,
         };
         assert_eq!(put_away_label(tile(false)), "Stop watching");
         assert_eq!(
@@ -713,7 +726,7 @@ mod tests {
             seat(bob, None),
             seat(cy, Some(None)),
         ];
-        let tiles = share_tiles(&people, me, &HashSet::from([cy, bob]));
+        let tiles = share_tiles(&people, me, &HashSet::from([cy, bob]), |_| false);
         assert_eq!(
             tiles,
             [
@@ -722,12 +735,14 @@ mod tests {
                     kind: Some(ShareKind::Window),
                     watching: false,
                     yours: false,
+                    blocked: false,
                 },
                 ShareTile {
                     user: cy,
                     kind: None,
                     watching: true,
                     yours: false,
+                    blocked: false,
                 },
             ],
             "your own share's tile is drawn from what you capture; bob shares nothing"
@@ -742,6 +757,7 @@ mod tests {
             kind: Some(ShareKind::Screen),
             watching,
             yours: false,
+            blocked: false,
         };
         let tiles = [tile(ada, true), tile(bob, false)];
         assert_eq!(enlarged(Some(ada), &tiles), Some(ada));

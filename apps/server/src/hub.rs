@@ -138,6 +138,8 @@ struct Conn {
     inbox: bool,
     /// Negotiated `passkeys.v1`.
     passkeys: bool,
+    /// Negotiated `events.v1`.
+    events: bool,
     /// Negotiated `voice.host.v1`: can say who moved it, and what it may send.
     voice_host: bool,
     /// Negotiated `soundboard.v1`: told the sounds played in its call, and of new ones.
@@ -175,6 +177,8 @@ pub enum Audience {
     Soundboard,
     /// Only connections that negotiated `passkeys.v1`: `passkeys.changed`.
     Passkeys,
+    /// Only connections that negotiated `events.v1`: `event.changed` and `events.changed`.
+    Events,
 }
 
 impl Audience {
@@ -200,6 +204,7 @@ impl Audience {
             Audience::Inbox => conn.inbox,
             Audience::Soundboard => conn.soundboard,
             Audience::Passkeys => conn.passkeys,
+            Audience::Events => conn.events,
         }
     }
 }
@@ -245,6 +250,7 @@ pub struct Registration {
     pub wants_soundboard: bool,
     pub wants_terminals: bool,
     pub wants_passkeys: bool,
+    pub wants_events: bool,
 }
 
 /// What someone chose to show: a status, and maybe a sentence.
@@ -528,6 +534,7 @@ impl Hub {
             wants_soundboard,
             wants_terminals,
             wants_passkeys,
+            wants_events,
         } = r;
         let handle = Conn {
             tx: tx.clone(),
@@ -553,6 +560,7 @@ impl Hub {
             soundboard: wants_soundboard,
             terminals: wants_terminals,
             passkeys: wants_passkeys,
+            events: wants_events,
         };
         let mut out = voice::Outbox::default();
         let mut inner = self.write();

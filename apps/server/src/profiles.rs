@@ -7,25 +7,20 @@
 //! (`profile_extras.v1`: status sentence, local time, here since, colour) are in
 //! [`crate::profile_extras`]; a profile carries them only to apps that name the feature.
 
-use std::time::Duration;
-
 use axum::body::Body;
 use axum::http::HeaderMap;
 use sqlx::{PgConnection, PgPool};
-use tokio_util::io::ReaderStream;
 use uuid::Uuid;
 use yapp_domain::{Bio, DisplayName, ProfileImageId, UserId};
 use yapp_protocol::gateway::ServerFrame;
 use yapp_protocol::http::{ProfileDto, UpdateProfileRequest, UserDto};
 
 use crate::app::AppState;
-use crate::attachments::{screen_image, served_file_headers};
 use crate::error::AppError;
-use crate::storage::PutLimits;
+use crate::pictures;
 
 /// Pictures and banners are small: a profile image is shown often, to many people.
 pub const MAX_PROFILE_IMAGE_BYTES: u64 = 8 * 1024 * 1024;
-const UPLOAD_IDLE: Duration = Duration::from_secs(30);
 
 /// The two images a profile has.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -141,16 +136,8 @@ pub async fn set_image(
 ) -> Result<ProfileDto, AppError> {
     let id = ProfileImageId::new();
     let key = id.to_string();
-    let limits = PutLimits {
-        max_bytes: MAX_PROFILE_IMAGE_BYTES,
-        idle: UPLOAD_IDLE,
-    };
-    let received = state
-        .objects
-        .receive(&key, body.into_data_stream(), limits, |path, size| {
-            screen_image(path, size, "a profile picture or banner")
-        })
-        .await?;
+    let needed = "a profile picture or banner";
+    let received = pictures::take_in(state, &key, body, MAX_PROFILE_IMAGE_BYTES, needed).await?;
     let state = state.clone();
     received
         .keep(move |(screened, _)| async move {
@@ -247,14 +234,7 @@ pub async fn download_image(
         return Err(AppError::NotFound);
     }
     drop(conn);
-    let file = state
-        .objects
-        .open(&id.to_string())
-        .await
-        .map_err(|e| AppError::Internal(e.into()))?
-        .ok_or(AppError::NotFound)?;
-    let headers = served_file_headers(&content_type, size, "inline")?;
-    Ok((headers, Body::from_stream(ReaderStream::new(file))))
+    pictures::send(state, &id.to_string(), &content_type, size).await
 }
 
 /// `user`'s profile as `viewer` sees it (they may: checked before).

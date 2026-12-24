@@ -207,7 +207,8 @@ async fn any_member_makes_a_room_everyone_sees_and_joins(pool: PgPool) {
     let ws = c.s.ws_a;
     let mut alices = c.gateway_with(&alice, VOICE).await;
     let _bobs = c.gateway_with(&bob, VOICE).await;
-    assert!(c.workspace(&bob, ws).await.may_start_rooms);
+    let theirs = c.workspace(&bob, ws).await;
+    assert!(theirs.may_start_rooms && theirs.everyone_starts_rooms);
 
     let room = c.room(&bob, ws, false).await;
     assert_eq!(room.name, "bobs-room");
@@ -699,7 +700,8 @@ async fn admins_choose_who_makes_them_and_how_many(pool: PgPool) {
     c.end(&mod_, room.id).await;
 
     c.set_rooms(&alice, ws, "moderators", 5).await;
-    assert!(!c.workspace(&bob, ws).await.may_start_rooms);
+    let theirs = c.workspace(&bob, ws).await;
+    assert!(!theirs.may_start_rooms && !theirs.everyone_starts_rooms);
     assert_eq!(
         c.start(&bob, ws, false).await.status(),
         StatusCode::FORBIDDEN
@@ -1179,6 +1181,7 @@ fn a_visit_between_two_looks_starts_the_wait_again() {
         wants_voice_host: false,
         wants_soundboard: false,
         wants_passkeys: false,
+        wants_events: false,
     });
     let made = Instant::now();
     assert!(hub.empty_rooms(&[room], made, WAIT).is_empty());

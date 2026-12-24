@@ -17,11 +17,11 @@ use yapp_protocol::http::{
     ListWorkspacesResponse, PostMessageRequest, SetActivityRequest, UserDto,
 };
 use yapp_protocol::version::{
-    APPS_DEV, CHANNEL_BANS, CRASH_REPORTS, DM_REQUESTS, FILES_AND_LINKS, FORUM, FORWARD, FRIENDS,
-    INBOX, LINK_CARDS, MCP, MODERATION, MUTE_TIMED, OFFICIAL_APPS, PASSKEYS, PROFILE_EXTRAS,
-    PROTOCOL_VERSION, READ_UNREAD, REMINDERS, ROLES, ROOMS, SOUNDBOARD, TERMINAL, THREADS,
-    THREADS_ALSO, THREADS_FOLLOW, TONE, TWO_FACTOR, VOICE_HOST, VOICE_MESSAGES, VOICE_PING, WAVES,
-    WEBHOOKS, WELCOME, app_features,
+    APPS_DEV, CHANNEL_BANS, CRASH_REPORTS, DM_REQUESTS, EVENTS, FILES_AND_LINKS, FORUM, FORWARD,
+    FRIENDS, INBOX, LINK_CARDS, LOOK, MCP, MODERATION, MUTE_TIMED, OFFICIAL_APPS, PASSKEYS,
+    PROFILE_EXTRAS, PROTOCOL_VERSION, READ_UNREAD, REMINDERS, ROLES, ROOMS, SOUNDBOARD, TERMINAL,
+    THREADS, THREADS_ALSO, THREADS_FOLLOW, TONE, TWO_FACTOR, VOICE_HOST, VOICE_MESSAGES,
+    VOICE_PING, WAVES, WEBHOOKS, WELCOME, app_features,
 };
 
 use crate::api::{Api, ApiError, Page};
@@ -30,6 +30,7 @@ use crate::client::{ClientEvent, ConnectionState};
 use crate::directory::DirectoryError;
 use crate::error::ClientError;
 use crate::fetching::fetch_until_held;
+use crate::known_servers::KnownServers;
 use crate::presence::Presences;
 use crate::reads::PendingReads;
 use crate::session::SessionStorage;
@@ -42,6 +43,11 @@ const HOLE_TICK: Duration = Duration::from_secs(2);
 const HOLE_MIN_AGE: Duration = Duration::from_secs(2);
 
 pub(crate) struct Shared {
+    /// Held until this client is closed ([`crate::open_here`]); none for a cache opened
+    /// without its server.
+    pub(crate) open_here: std::sync::Mutex<Option<crate::open_here::OpenHere>>,
+    /// The cache is older than this client: from an earlier session of the same account.
+    pub(crate) cache_was_here: std::sync::atomic::AtomicBool,
     /// Writes the files kept beside the cache.
     pub kept_files: crate::kept_files::KeptFiles,
     pub(crate) api: Api,
@@ -66,6 +72,8 @@ pub(crate) struct Shared {
     pub(crate) cache_path: PathBuf,
     /// The saved-session slot; `None` for an offline handle, which has no session.
     pub(crate) storage: Option<SessionStorage>,
+    /// Where it's kept that a passkey was used here; `None` for an offline handle.
+    pub(crate) known_servers: Option<KnownServers>,
     /// Opened with `open_offline`: no server session, no background tasks.
     pub(crate) offline: bool,
     /// Statuses the server shows us, and our own choice.
@@ -80,11 +88,15 @@ pub(crate) struct Shared {
     pub(crate) rooms: crate::rooms::Rooms,
     /// How lively each workspace is.
     pub(crate) tones: crate::tone::Tones,
+    /// Each workspace's icon and banner.
+    pub(crate) looks: crate::look::Looks,
     /// Who waves at whom.
     pub(crate) waves: crate::waves::Waves,
     pub(crate) link_cards: crate::link_cards::LinkCards,
     /// The channels someone keeps you out of.
     pub(crate) kept_out: crate::channel_bans::KeptOut,
+    pub(crate) access: crate::channel_access::Access,
+    pub(crate) sections: crate::sections::ServerSections,
     /// Your scheduled messages, as the server last said.
     pub(crate) scheduled: crate::scheduled::Scheduled,
     /// Your reminders, as the server last said.
@@ -200,6 +212,8 @@ pub(crate) struct Shared {
     pub(crate) interactions: crate::interactions::Interactions,
     /// Your votes on their way (#161), shown before the server answers.
     pub(crate) polls: crate::polls::Pending,
+    /// What's coming in the channels you read.
+    pub(crate) channel_events: crate::channel_events::ChannelEvents,
     /// Keeps an older workspace list from replacing a newer one.
     pub(crate) directory_order: crate::directory::FetchOrder,
     pub(crate) backlog: crate::backlog::Backlog,
@@ -314,9 +328,12 @@ impl Shared {
         // Shown with the channels: `ChannelsChanged` below tells of it.
         self.rooms.take_directory(&dir);
         self.tones.take_directory(&dir);
+        self.looks.take_directory(&self.cache, &dir);
         self.link_cards.take_directory(&dir);
         self.kept_out.take_directory(&dir);
         self.soundboard.take_directory(&dir);
+        self.access.take_directory(&dir);
+        self.take_events_directory(&dir);
         let ahead = self
             .cache
             .upsert_directory(dir.workspaces, dir.direct)
@@ -571,8 +588,11 @@ async fn handle_frame(sh: &Arc<Shared>, frame: ServerFrame, attempt: &mut u32) -
             let channel_bans = ready.features.iter().any(|f| f == CHANNEL_BANS);
             sh.kept_out.connected(channel_bans);
             sh.tones.connected(ready.features.iter().any(|f| f == TONE));
+            sh.looks.connected(ready.features.iter().any(|f| f == LOOK));
             sh.waves
                 .connected(ready.features.iter().any(|f| f == WAVES));
+            sh.sections.connected(&ready.features);
+            sh.access.connected(&ready.features);
             sh.server_welcome.store(
                 ready.features.iter().any(|f| f == WELCOME),
                 std::sync::atomic::Ordering::Relaxed,
@@ -717,6 +737,8 @@ async fn handle_frame(sh: &Arc<Shared>, frame: ServerFrame, attempt: &mut u32) -
             } else {
                 sh.forget_reminders();
             }
+            // Nor did what's coming, or your answers to it.
+            crate::channel_events::connected(sh, ready.features.iter().any(|f| f == EVENTS));
             // Scheduled messages changed meanwhile weren't heard: fetch them.
             let scheduled_sh = sh.clone();
             tokio::spawn(async move {
@@ -732,13 +754,20 @@ async fn handle_frame(sh: &Arc<Shared>, frame: ServerFrame, attempt: &mut u32) -
             sh.outbox_wake.notify_one();
         }
         // A new message, or a message's state after an edit or delete: the cache keeps
-        // whichever is newer.
+        // whichever is newer. A bot's answer only for you under it may no longer be so.
         // So are replies in threads, and their changes (ADR-0015).
         ServerFrame::MessageCreated { message }
         | ServerFrame::MessageUpdated { message }
         | ServerFrame::ThreadReply { message }
         | ServerFrame::ThreadReplyUpdated { message } => {
             sh.reminded_message_changed(&message);
+            crate::channel_events::message_came(sh, &message);
+            if let Some(channel) = sh
+                .interactions
+                .outdated(message.id, std::time::Instant::now())
+            {
+                crate::interactions::changed(&sh.events, channel);
+            }
             match sh.cache.apply_messages(vec![message]).await {
                 Ok(d) => sh.applied(&d),
                 Err(e) => {
@@ -1021,6 +1050,13 @@ async fn handle_frame(sh: &Arc<Shared>, frame: ServerFrame, attempt: &mut u32) -
         // (`SERVER_ONLY_FEATURES`, until fast voice slice 7b), so a server never sends
         // these; one that did is ignored, and the call stays on the relay.
         ServerFrame::CallDirect { .. } | ServerFrame::CallSignal { .. } => {}
+        ServerFrame::EventChanged(change) => {
+            if let Err(e) = crate::channel_events::changed(sh, *change).await {
+                tracing::warn!(error = %e, "storing who's going to an event failed");
+                return Some(Outcome::Retry);
+            }
+        }
+        ServerFrame::EventsChanged => crate::channel_events::read_again(sh),
         ServerFrame::PasskeysChanged => crate::passkeys::changed(sh),
         ServerFrame::InboxChanged => sh.inbox.want_read(),
         // Before the seat's own word: until the app has said who moved you, your

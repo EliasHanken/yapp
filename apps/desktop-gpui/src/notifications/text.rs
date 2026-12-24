@@ -3,16 +3,16 @@
 
 use unicode_segmentation::UnicodeSegmentation as _;
 
+use crate::channel_events::words::coming_up;
+
 /// What a message carries, as far as its preview goes.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Content {
     /// The text as sent (mentions are `@username` in it already).
     pub text: String,
     pub gif: bool,
-    /// Files sent with it, stickers included.
-    pub files: usize,
-    /// It is a sticker.
-    pub sticker: bool,
+    /// The files sent with it, stickers included, in words (`files_said`).
+    pub files: Option<String>,
 }
 
 /// Where a message was written, as a notification names it.
@@ -58,11 +58,11 @@ pub fn body(content: &Content, mentions_you: bool, previews: bool) -> String {
         return cut(&line, PREVIEW_MAX);
     }
     match content {
-        Content { sticker: true, .. } => "Sticker".to_owned(),
         Content { gif: true, .. } => "GIF".to_owned(),
-        Content { files: 1, .. } => "1 file".to_owned(),
-        Content { files: 0, .. } => "New message".to_owned(),
-        Content { files, .. } => format!("{files} files"),
+        Content {
+            files: Some(files), ..
+        } => files.clone(),
+        Content { files: None, .. } => "New message".to_owned(),
     }
 }
 
@@ -88,6 +88,27 @@ pub fn reminder(
         false => "A message you asked to be reminded of".to_owned(),
     };
     (title, body)
+}
+
+/// An event you answered that starts soon, or has `started`: the title and the body. With
+/// previews off, neither what it's called nor where it is. `name` is empty if you blocked
+/// its maker.
+pub fn event(
+    name: &str,
+    started: bool,
+    place: &Where,
+    when: &str,
+    previews: bool,
+) -> (String, String) {
+    if !previews {
+        return (coming_up("", started), when.to_owned());
+    }
+    let body = match place {
+        Where::Direct => when.to_owned(),
+        Where::Group(people) => format!("{when}, in {people}"),
+        Where::Channel { name, workspace } => format!("{when}, in #{name} ({workspace})"),
+    };
+    (coming_up(name, started), body)
 }
 
 /// A call ringing you: the title and the body.
@@ -174,22 +195,13 @@ mod tests {
             ..Content::default()
         };
         assert_eq!(body(&gif, false, true), "GIF");
-        let one = Content {
-            files: 1,
+        let photo = Content {
+            files: Some("Photo".into()),
             ..Content::default()
         };
-        assert_eq!(body(&one, false, true), "1 file");
-        let three = Content {
-            files: 3,
-            ..Content::default()
-        };
-        assert_eq!(body(&three, false, true), "3 files");
-        let sticker = Content {
-            files: 1,
-            sticker: true,
-            ..Content::default()
-        };
-        assert_eq!(body(&sticker, false, true), "Sticker");
+        assert_eq!(body(&photo, false, true), "Photo");
+        assert_eq!(body(&photo, false, false), "New message", "previews off");
+        assert_eq!(body(&photo, true, false), "Mentioned you");
         assert_eq!(body(&says("  "), false, true), "New message");
     }
 
@@ -197,7 +209,7 @@ mod tests {
     fn with_previews_off_nothing_the_message_says_shows() {
         let secret = Content {
             text: "the launch code is 1234".into(),
-            files: 2,
+            files: Some("salaries 2027.xlsx".into()),
             ..Content::default()
         };
         assert_eq!(body(&secret, false, false), "New message");

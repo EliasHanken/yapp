@@ -12,7 +12,7 @@ use std::collections::HashSet;
 use std::sync::Arc;
 
 use tokio::task::JoinHandle;
-use yapp_domain::{TerminalId, UserId};
+use yapp_domain::{ChannelUse, TerminalId, UserId};
 use yapp_terminal::View;
 
 #[cfg(all(feature = "testing", unix))]
@@ -163,14 +163,19 @@ impl ClientHandle {
     /// server knows of terminals, you may share here, and none asks or is shared yet. The
     /// server has the last word; this is so the app offers it only where it would work.
     pub fn may_start_terminal(&self) -> bool {
+        self.call_state() == super::CallState::Connected && self.may_start_terminal_once_up()
+    }
+
+    /// The same, but for the call being up: whether one could be shared once it is.
+    pub fn may_start_terminal_once_up(&self) -> bool {
         let sh = &self.shared;
         cfg!(unix)
             && here(sh).is_some()
-            && self.call_state() == super::CallState::Connected
             && sh
                 .server_terminal
                 .load(std::sync::atomic::Ordering::Relaxed)
             && !(self.microphone_held_back()).is_some_and(|held| held.holds_back_all())
+            && self.may_here(ChannelUse::Share)
             && matches!(
                 self.your_terminal(),
                 YourTerminal::Off | YourTerminal::Stopped(_)

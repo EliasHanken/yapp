@@ -1,0 +1,282 @@
+//! Sound that has only just come. libwebrtc plays a track from its first packet, as loud as
+//! it was sent, while whose it is reaches us through several tasks, late on a busy machine:
+//! someone you muted would be heard until then. So a track is silent until our own processor
+//! is on it ([`silent_until_ours`]).
+//!
+//! Then it mustn't stay silent, and one whose arrival we're never told of would. The SDK
+//! (0.13) tells of each place in the connection and the stream in it once (`rtc_session.rs`,
+//! `dispatched_streams`): a track that takes the place of one just gone, in the same stream,
+//! comes without a word. So [`keep_claimed`] asks anew for sound we want that comes to
+//! nobody. That means giving it back first, which must never be the end of it: whatever
+//! happens meanwhile, nobody stays silent whom you didn't mute (`room_tests`).
+
+use std::collections::HashMap;
+use std::sync::OnceLock;
+use std::time::Duration;
+
+use livekit::prelude::*;
+use livekit::webrtc::native::playout_processing::OnlyProcessed;
+use tokio::time::Instant;
+
+/// How often to look for sound that comes to nobody.
+const LOOK: Duration = Duration::from_millis(500);
+
+/// How long a track may take to come before it's asked for anew; twice as long each time
+/// after that, as it may only be slow.
+const PATIENCE: Duration = Duration::from_secs(1);
+
+/// The most times that doubles.
+const DOUBLINGS: u32 = 5;
+
+/// So many looks in a row must find sound that is nobody's, before one is asked for anew:
+/// some always is as a voice comes or goes.
+const FOR_SURE: u32 = 3;
+
+/// Between giving a track back and asking for it anew: long enough for the connection to be
+/// without it, or it would come without a word again.
+const UNTIL_GONE: Duration = Duration::from_secs(1);
+
+/// From now on no track plays without a processor of ours, in any call: it's never undone,
+/// so there's no gap as a call ends or another begins. Only calls play through libwebrtc.
+pub(crate) fn silent_until_ours() {
+    static HELD: OnceLock<OnlyProcessed> = OnceLock::new();
+    HELD.get_or_init(OnlyProcessed::new);
+}
+
+/// How many frames were kept silent so far, in this process.
+pub(crate) fn silenced() -> u64 {
+    OnlyProcessed::silenced()
+}
+
+/// A sound in the room, as far as the SDK tells.
+pub(crate) trait Sound {
+    fn sid(&self) -> TrackSid;
+    /// It has come: a track is attached. The SDK attaches one that comes late even if it was
+    /// given back meanwhile.
+    fn is_here(&self) -> bool;
+    /// It was asked for last, and not given back.
+    fn is_desired(&self) -> bool;
+    fn is_muted(&self) -> bool;
+    fn set_subscribed(&self, subscribed: bool);
+}
+
+impl Sound for RemoteTrackPublication {
+    fn sid(&self) -> TrackSid {
+        self.sid()
+    }
+
+    fn is_here(&self) -> bool {
+        self.is_subscribed()
+    }
+
+    fn is_desired(&self) -> bool {
+        self.is_desired()
+    }
+
+    fn is_muted(&self) -> bool {
+        self.is_muted()
+    }
+
+    fn set_subscribed(&self, subscribed: bool) {
+        self.set_subscribed(subscribed);
+    }
+}
+
+/// The sound in `room` that `is_wanted`; `None` while reconnecting, when nothing can be asked
+/// for.
+pub(crate) fn wanted(
+    room: &Room,
+    is_wanted: impl Fn(&RemoteParticipant, &RemoteTrackPublication) -> bool,
+) -> Option<Vec<RemoteTrackPublication>> {
+    if room.connection_state() != ConnectionState::Connected {
+        return None;
+    }
+    let mut sounds = Vec::new();
+    for person in room.remote_participants().into_values() {
+        let tracks = person.track_publications().into_values();
+        sounds.extend(
+            tracks.filter(|track| track.kind() == TrackKind::Audio && is_wanted(&person, track)),
+        );
+    }
+    Some(sounds)
+}
+
+/// Looks after the `sounds` we want until aborted, so that each is heard: asks anew for one
+/// that comes and that nobody was told of. `silenced` says how much was kept silent so far.
+pub(crate) async fn keep_claimed<S: Sound>(
+    sounds: impl Fn() -> Option<Vec<S>>,
+    silenced: impl Fn() -> u64,
+) {
+    let mut watch = Watch::new(silenced());
+    loop {
+        tokio::time::sleep(LOOK).await;
+        // Nothing is forgotten meanwhile: what was given back is still to be asked for.
+        if let Some(sounds) = sounds() {
+            watch.look(Instant::now(), &sounds, silenced());
+        }
+    }
+}
+
+/// Gives back what doesn't come, and asks for it again. Each look goes by how things stand
+/// then, not by what the last one meant to do: so whatever goes wrong in between, a sound we
+/// want is asked for again and again until it's here.
+#[derive(Debug)]
+struct Watch {
+    /// What hasn't come: since when it stands as it does, and how often it was given back.
+    missing: HashMap<TrackSid, (Instant, u32)>,
+    silenced: u64,
+    /// Looks in a row that found more sound kept silent.
+    unclaimed: u32,
+}
+
+impl Watch {
+    fn new(silenced: u64) -> Self {
+        Watch {
+            missing: HashMap::new(),
+            silenced,
+            unclaimed: 0,
+        }
+    }
+
+    fn look(&mut self, now: Instant, sounds: &[impl Sound], silenced: u64) {
+        self.unclaimed = match silenced > self.silenced {
+            true => self.unclaimed + 1,
+            false => 0,
+        };
+        self.silenced = silenced;
+        self.missing
+            .retain(|sid, _| sounds.iter().any(|sound| sound.sid() == *sid));
+        for sound in sounds {
+            self.look_at(sound, now);
+        }
+    }
+
+    fn look_at(&mut self, sound: &impl Sound, now: Instant) {
+        let (desired, here) = (sound.is_desired(), sound.is_here());
+        if desired && here {
+            // Once more if it was given back: that may have reached the server last.
+            if self.missing.remove(&sound.sid()).is_some_and(|m| m.1 > 0) {
+                sound.set_subscribed(true);
+            }
+            return;
+        }
+        let (since, times) = self.missing.entry(sound.sid()).or_insert((now, 0));
+        if desired && sound.is_muted() {
+            // Nothing is sent, so there's nothing to wait for yet.
+            *since = now;
+            return;
+        }
+        let waited = now.saturating_duration_since(*since);
+        let give_back = if desired {
+            // One that was never given back may just be slow, so then only if sound comes
+            // that is nobody's.
+            let is_lost = *times > 0 || self.unclaimed >= FOR_SURE;
+            is_lost && waited >= PATIENCE * 2_u32.pow(*times)
+        } else {
+            // It came after all, but the server has stopped sending it.
+            here
+        };
+        if give_back {
+            tracing::warn!(track = %sound.sid(), "sound that we weren't told of in time: asking anew");
+            sound.set_subscribed(false);
+            (*since, *times) = (now, (*times + 1).min(DOUBLINGS));
+        } else if !desired && waited >= UNTIL_GONE {
+            sound.set_subscribed(true);
+            (*since, *times) = (now, (*times).max(1));
+        }
+    }
+}
+
+/// For tests: what's played of a voice, frame by frame, from the moment our processor is on
+/// it.
+#[cfg(test)]
+pub(crate) mod witness {
+    use std::sync::{Arc, Mutex};
+
+    use livekit::webrtc::native::playout_processing::PlayoutProcessor;
+
+    use super::*;
+
+    /// One frame of the first channel, as it came and as it was played.
+    #[derive(Debug, Clone, PartialEq)]
+    pub(crate) struct Frame {
+        pub(crate) came: Vec<i16>,
+        pub(crate) played: Vec<i16>,
+    }
+
+    /// Notes the frames that aren't silent as they come.
+    #[derive(Debug, Clone, Default)]
+    pub(crate) struct Witness(Arc<Mutex<Vec<Frame>>>);
+
+    impl Witness {
+        pub(crate) fn frames(&self) -> Vec<Frame> {
+            self.0.lock().unwrap().clone()
+        }
+
+        pub(crate) fn over(
+            &self,
+            processor: Box<dyn PlayoutProcessor>,
+        ) -> Box<dyn PlayoutProcessor> {
+            let by = self.clone();
+            Box::new(Seen { processor, by })
+        }
+
+        /// All of it was played at `percent` of how it came, at most.
+        pub(crate) fn was_never_louder_than(&self, percent: u32) {
+            for (n, frame) in self.frames().iter().enumerate() {
+                let [came, played] = [&frame.came, &frame.played].map(|f| u32::from(loudest(f)));
+                let most = came * percent / 100 + 1;
+                assert!(
+                    played <= most,
+                    "frame {n} came at {came}, played at {played}"
+                );
+            }
+        }
+    }
+
+    struct Seen {
+        processor: Box<dyn PlayoutProcessor>,
+        by: Witness,
+    }
+
+    impl PlayoutProcessor for Seen {
+        fn process(&mut self, rate: i32, channels: usize, samples: &mut [i16]) {
+            let first = |samples: &[i16]| -> Vec<i16> {
+                samples.iter().step_by(channels.max(1)).copied().collect()
+            };
+            let came = first(samples);
+            self.processor.process(rate, channels, samples);
+            if loudest(&came) > 100 {
+                let played = first(samples);
+                self.by.0.lock().unwrap().push(Frame { came, played });
+            }
+        }
+    }
+
+    /// `track` goes and comes back without a word of it: its sound comes, and nobody is told.
+    /// Going and coming are told to the media server apart: at times the second gets there
+    /// first, and nothing comes. That's another matter, so then it's done over.
+    pub(crate) async fn comes_without_a_word(track: &RemoteTrackPublication) {
+        for _ in 0..10 {
+            track.set_subscribed(false);
+            track.set_subscribed(true);
+            // What came before goes on for a moment, and that comes to nobody too.
+            tokio::time::sleep(LOOK).await;
+            let before = OnlyProcessed::silenced();
+            tokio::time::sleep(LOOK / 5).await;
+            if !track.is_subscribed() && OnlyProcessed::silenced() > before {
+                return;
+            }
+            track.set_subscribed(true);
+            tokio::time::sleep(LOOK).await;
+        }
+        panic!("it never came without a word");
+    }
+
+    pub(crate) fn loudest(samples: &[i16]) -> u16 {
+        samples.iter().map(|s| s.unsigned_abs()).max().unwrap_or(0)
+    }
+}
+
+#[cfg(test)]
+mod room_tests;

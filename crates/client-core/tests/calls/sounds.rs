@@ -372,7 +372,7 @@ async fn while_trying_out_a_role_you_play_none(pool: PgPool) {
     assert!(eventually(T, ready).await);
     let mut events = p.bob.events();
     p.alice
-        .try_out(p.board.workspace, Standing::built_in(Role::Member));
+        .try_out(p.board.workspace, Standing::built_in(Role::Member), vec![]);
     let refused = p.alice.play_sound(p.horn.id).await;
     let why = refused.expect_err("refused").to_string();
     assert!(why.contains("trying out"), "{why}");

@@ -396,6 +396,73 @@ async fn only_installations_that_may_know_get_an_event(pool: PgPool) {
     assert!(queued(off.installation.id).await.is_empty());
 }
 
+/// Uninstalling holds the installation, then drops what it has queued. An event reaching
+/// its bot just then is still sent once: noting that it arrived never holds the event
+/// while it waits for the installation.
+#[sqlx::test(migrations = "./migrations")]
+async fn an_event_arriving_while_its_app_is_uninstalled_is_sent_once(pool: PgPool) {
+    let c = Ctx::with_config(pool, quick()).await;
+    let alice = c.login("alice").await;
+    let (hook, addr) = Hook::start(0).await;
+    let (_, installed) = c
+        .hooked_app(
+            &alice,
+            "com.example.greeter",
+            &[],
+            "events = [\"app.installed\"]\n",
+            Some(addr),
+        )
+        .await;
+    let installation = installed.installation.id.as_uuid();
+    // Until its delivery is noted on the installation too, which comes after it left the
+    // queue: held up by the lock below, it would keep the second event waiting behind it.
+    let noted = "SELECT bool_and(last_delivery_at IS NOT NULL) FROM app_installations";
+    until_true(&c.pool, noted).await;
+
+    let mut uninstalling = c.pool.begin().await.unwrap();
+    sqlx::query("SELECT 1 FROM app_installations WHERE id = $1 FOR UPDATE")
+        .bind(installation)
+        .execute(&mut *uninstalling)
+        .await
+        .unwrap();
+    sqlx::query(
+        "INSERT INTO app_events (id, installation_id, app_id, workspace_id, type, data) \
+         SELECT gen_random_uuid(), id, app_id, workspace_id, 'app.installed', $2 \
+         FROM app_installations WHERE id = $1",
+    )
+    .bind(installation)
+    .bind(json!({ "version": "1.0.0", "scopes": [] }))
+    .execute(&c.pool)
+    .await
+    .unwrap();
+    hook.until("the second event", |g| g.len() >= 2).await;
+    let waits = "SELECT EXISTS (SELECT 1 FROM pg_stat_activity \
+                 WHERE datname = current_database() AND wait_event_type = 'Lock')";
+    until_true(&c.pool, waits).await;
+    sqlx::query("DELETE FROM app_events WHERE installation_id = $1")
+        .bind(installation)
+        .execute(&mut *uninstalling)
+        .await
+        .unwrap();
+    uninstalling.rollback().await.unwrap();
+
+    c.drained("the second event is noted").await;
+    assert_eq!(hook.received().len(), 2, "sent once each");
+}
+
+/// Wait until `question`, a query for one boolean, says yes.
+async fn until_true(pool: &PgPool, question: &'static str) {
+    let deadline = Instant::now() + PATIENCE;
+    while !sqlx::query_scalar::<_, bool>(question)
+        .fetch_one(pool)
+        .await
+        .unwrap()
+    {
+        assert!(Instant::now() < deadline, "never: {question}");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
 #[sqlx::test(migrations = "./migrations")]
 async fn joins_installs_and_uninstalls_are_events_too(pool: PgPool) {
     let c = Ctx::with_config(pool, quick()).await;

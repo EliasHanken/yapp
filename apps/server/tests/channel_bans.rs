@@ -7,6 +7,8 @@
 mod app_support;
 #[path = "support/bot_gateway.rs"]
 mod bot_ws;
+#[path = "support/doors.rs"]
+mod doors;
 #[path = "support/media.rs"]
 mod media;
 #[path = "support/peace.rs"]
@@ -21,6 +23,7 @@ mod voice;
 use std::time::Duration;
 
 use app_support::{SCOPES, manifest_for};
+use doors::Doors;
 use futures_util::StreamExt;
 use media::{Asked, FakeMedia, eventually};
 use reqwest::{Method, Response, StatusCode};
@@ -35,8 +38,7 @@ use yapp_protocol::channel_bans::{ChannelBanDto, ChannelBansResponse, KeptOutDto
 use yapp_protocol::events::Event;
 use yapp_protocol::gateway::ServerFrame;
 use yapp_protocol::http::{
-    AttachmentDto, AuditAction, AuditLogResponse, CreateInviteResponse, ListWorkspacesResponse,
-    MessageDto, WorkspaceDto,
+    AuditAction, AuditLogResponse, CreateInviteResponse, ListWorkspacesResponse, WorkspaceDto,
 };
 use yapp_protocol::roles::BuiltInRole;
 use yapp_protocol::webhooks::WebhookCreatedResponse;
@@ -168,15 +170,6 @@ impl Ctx {
         ws.channels.iter().any(|c| c.id == ch)
     }
 
-    async fn says(&self, token: &str, ch: ChannelId, body: Value) -> MessageDto {
-        let mut body = body;
-        body["client_message_id"] = json!(ClientMessageId::new());
-        let path = format!("/v1/channels/{ch}/messages");
-        let r = self.ask(token, Method::POST, &path, &body).await;
-        assert_eq!(r.status(), StatusCode::CREATED, "{:?}", r.text().await);
-        r.json().await.unwrap()
-    }
-
     /// What the audit log says of channel bans as `token` reads it, oldest first.
     async fn ban_log(&self, token: &str) -> Vec<(AuditAction, UserId, String)> {
         let path = format!("/v1/workspaces/{}/audit", self.s.ws_a);
@@ -292,164 +285,16 @@ async fn every_door_is_shut(pool: PgPool) {
     let lounge = c.room(&alice, c.s.ws_a, "lounge", "public").await;
     // An admin, so that every door was his to open.
     c.made_admin(&alice, c.s.bob).await;
-    let r = (c.http)
-        .post(c.url(&format!("/v1/channels/{here}/attachments")))
-        .query(&[("name", "notes.txt")])
-        .bearer_auth(&alice)
-        .body("a file")
-        .send()
-        .await
-        .unwrap();
-    let file: AttachmentDto = r.json().await.unwrap();
-    let said = json!({ "body": "@bob the zebra file", "attachment_ids": [file.id] });
-    let said = c.says(&alice, here, said).await;
-    let mine = c.says(&bob, here, json!({ "body": "my zebra" })).await;
-    let reply = json!({ "body": "in a thread", "thread_root": said.id });
-    c.says(&alice, here, reply).await;
-    let poll = json!({ "question": "Which?", "options": ["this", "that"] });
-    let poll = c
-        .says(&alice, here, json!({ "body": "", "poll": poll }))
-        .await;
-    let option = poll.poll.as_ref().unwrap().options[0].id;
-    let nearby = c.says(&bob, elsewhere, json!({ "body": "nearby" })).await;
-    let later = "2027-06-01T12:00:00Z";
-    let key = ClientMessageId::new;
-
-    let (at, m) = (format!("/v1/channels/{here}"), said.id);
-    let forward = |from: ChannelId, message: MessageId| json!({ "client_message_id": key(), "channel_id": from, "message_id": message });
-    let doors = [
-        (Method::GET, format!("{at}/messages"), json!({})),
-        (
-            Method::POST,
-            format!("{at}/messages"),
-            json!({ "client_message_id": key(), "body": "hi" }),
-        ),
-        (
-            Method::PATCH,
-            format!("{at}/messages/{}", mine.id),
-            json!({ "body": "mine, edited" }),
-        ),
-        (Method::GET, format!("{at}/members"), json!({})),
-        (Method::PUT, format!("{at}/read"), json!({ "seq": 1 })),
-        (Method::PUT, format!("{at}/unread"), json!({ "from": 1 })),
-        (Method::POST, format!("{at}/typing"), json!({})),
-        (Method::PUT, format!("{at}/mute"), json!({})),
-        (Method::GET, format!("{at}/pins"), json!({})),
-        (Method::GET, format!("{at}/files-and-links"), json!({})),
-        (Method::GET, format!("{at}/commands"), json!({})),
-        (Method::GET, format!("{at}/widgets"), json!({})),
-        (
-            Method::PUT,
-            format!("{at}/messages/{m}/reactions/%F0%9F%91%8D"),
-            json!({}),
-        ),
-        (Method::PUT, format!("{at}/messages/{m}/pin"), json!({})),
-        (Method::PUT, format!("{at}/messages/{m}/saved"), json!({})),
-        (
-            Method::PUT,
-            format!("{at}/messages/{m}/reminder"),
-            json!({ "remind_at": later }),
-        ),
-        (Method::GET, format!("{at}/threads/{m}/messages"), json!({})),
-        (Method::PUT, format!("{at}/threads/{m}/follow"), json!({})),
-        (
-            Method::PUT,
-            format!("{at}/threads/{m}/read"),
-            json!({ "seq": 1 }),
-        ),
-        (
-            Method::PUT,
-            format!("{at}/messages/{}/poll/votes/{option}", poll.id),
-            json!({}),
-        ),
-        (
-            Method::GET,
-            format!("{at}/messages/{}/poll/voters", poll.id),
-            json!({}),
-        ),
-        (
-            Method::POST,
-            format!("{at}/scheduled"),
-            json!({ "client_message_id": key(), "body": "hi", "send_at": later }),
-        ),
-        (
-            Method::POST,
-            format!("{at}/forwards"),
-            forward(elsewhere, nearby.id),
-        ),
-        (
-            Method::POST,
-            format!("/v1/channels/{elsewhere}/forwards"),
-            forward(here, mine.id),
-        ),
-        (
-            Method::POST,
-            format!("{at}/attachments?name=a.txt"),
-            json!({}),
-        ),
-        (
-            Method::GET,
-            format!("/v1/attachments/{}", file.id),
-            json!({}),
-        ),
-        (
-            Method::POST,
-            "/v1/reports".into(),
-            json!({ "message": { "channel_id": here, "message_id": m }, "reason": "spam" }),
-        ),
-        (
-            Method::PUT,
-            format!("/v1/channels/{lounge}/voice"),
-            json!({}),
-        ),
-    ];
-    let lists = [
-        ("/v1/search?q=zebra", "messages"),
-        ("/v1/inbox", "items"),
-        ("/v1/account/saved", "messages"),
-        ("/v1/reminders", "reminders"),
-    ];
-    let found = async |path: &str, key: &str| {
-        let answer = c.ask(&bob, Method::GET, path, &json!({})).await;
-        assert_eq!(answer.status(), StatusCode::OK, "{path}");
-        let answer: Value = answer.json().await.unwrap();
-        answer[key]
-            .as_array()
-            .unwrap_or_else(|| panic!("{path}: {answer}"))
-            .len()
-    };
+    let doors = Doors::of(&c, (&alice, &bob), here, elsewhere, lounge).await;
     // Joining a call takes an app that is connected.
     let _bobs = c.gateway_with(&bob, yapp_protocol::version::FEATURES).await;
-    // Each door that doesn't answer as `wanted`.
-    let other_than = async |wanted: fn(StatusCode) -> bool| {
-        let mut other = Vec::new();
-        for (method, path, body) in &doors {
-            let r = c.ask(&bob, method.clone(), path, body).await;
-            if !wanted(r.status()) {
-                other.push(format!(
-                    "{method} {path}: {} {:?}",
-                    r.status(),
-                    r.text().await
-                ));
-            }
-        }
-        other
-    };
-    let closed_before = other_than(|answer| answer.is_success()).await;
-    assert!(closed_before.is_empty(), "{closed_before:#?}");
-    for (path, key) in lists {
-        assert_ne!(found(path, key).await, 0, "before: {path}");
-    }
+    doors.are_open(&c, &bob).await;
     for channel in [here, lounge] {
         c.kept(&alice, channel, c.s.bob).await;
     }
-    let still_open = other_than(|answer| answer == StatusCode::NOT_FOUND).await;
-    assert!(still_open.is_empty(), "{still_open:#?}");
-    for (path, key) in lists {
-        assert_eq!(found(path, key).await, 0, "{path}");
-    }
+    doors.are_shut(&c, &bob).await;
     // Nor is he among those who can read it, for anyone who asks.
-    let members = c.get(&alice, &format!("{at}/members")).await;
+    let members = c.get(&alice, &format!("/v1/channels/{here}/members")).await;
     let members: Value = members.json().await.unwrap();
     let members = members["members"].as_array().unwrap().iter();
     let names: Vec<_> = members.map(|m| m["username"].clone()).collect();

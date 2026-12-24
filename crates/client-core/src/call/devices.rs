@@ -48,6 +48,18 @@ pub struct AudioDevice {
     /// The system's default now. Not every engine can tell on every system (LiveKit's
     /// can't on Windows); then none is.
     pub is_default: bool,
+    pub connection: DeviceConnection,
+}
+
+/// How a microphone or speakers are connected to this computer.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum DeviceConnection {
+    /// Part of the computer itself.
+    BuiltIn,
+    Bluetooth,
+    /// In another way, or the engine can't tell (LiveKit's can on macOS only).
+    #[default]
+    Other,
 }
 
 /// The microphones and speakers there are, as an engine lists them.
@@ -125,6 +137,13 @@ pub struct DeviceChoice {
     /// known ahead: with LiveKit on Windows, going back to the system default after
     /// picking a device takes a restart of the app ([`super::CallError::RestartNeeded`]).
     pub switch_failed: Option<String>,
+    /// The engine had to restart the device by itself (its format changed under the
+    /// call) and couldn't, so nothing is heard or sent on it: why, in words the app can
+    /// show ([`super::CallEvent::DeviceRestarted`]). The engine keeps trying; cleared
+    /// when it could, or the call ends. Apart from `switch_failed`: a switch that works
+    /// doesn't mean the device runs again, and a restart that works doesn't make a
+    /// failed switch good.
+    pub restart_failed: Option<String>,
 }
 
 /// The microphones and speakers last seen, and your picks: what a settings page and the
@@ -136,6 +155,41 @@ pub struct AudioDevices {
     pub outputs: Vec<AudioDevice>,
     pub input: DeviceChoice,
     pub output: DeviceChoice,
+}
+
+/// A Bluetooth headset that sounds worse than it can: see [`AudioDevices::dulled_headset`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DulledHeadset<'a> {
+    pub headset: &'a AudioDevice,
+    /// The computer's own microphone, if it has one: with that, the headset sounds as it
+    /// should again.
+    pub instead: Option<&'a AudioDevice>,
+}
+
+impl AudioDevices {
+    /// The Bluetooth headset you both hear through and talk into, if you do. While its
+    /// microphone is open it plays in mono, and duller: Bluetooth hasn't room for more.
+    pub fn dulled_headset(&self) -> Option<DulledHeadset<'_>> {
+        let [microphone, headset] = [
+            in_use(&self.inputs, &self.input)?,
+            in_use(&self.outputs, &self.output)?,
+        ];
+        let bluetooth = |d: &AudioDevice| d.connection == DeviceConnection::Bluetooth;
+        // The system lists the two halves of a headset apart, under one name.
+        let is_one = microphone.name == headset.name;
+        (bluetooth(microphone) && bluetooth(headset) && is_one).then(|| DulledHeadset {
+            headset,
+            instead: (self.inputs.iter()).find(|d| d.connection == DeviceConnection::BuiltIn),
+        })
+    }
+}
+
+/// The device of `present` that `choice` comes down to: its own, or the system default.
+fn in_use<'a>(present: &'a [AudioDevice], choice: &DeviceChoice) -> Option<&'a AudioDevice> {
+    present.iter().find(|d| match &choice.using {
+        Some(id) => d.id == *id,
+        None => d.is_default,
+    })
 }
 
 /// Microphones or speakers.
@@ -269,6 +323,7 @@ pub(crate) fn audio_devices(sh: &Shared) -> AudioDevices {
             using: using.map(|d| d.id),
             missing,
             switch_failed: sh.calls.switch_failed(kind),
+            restart_failed: sh.calls.restart_failed(kind),
         }
     };
     let (input, output) = (choice(DeviceKind::Input), choice(DeviceKind::Output));
@@ -336,7 +391,72 @@ mod tests {
             id: AudioDeviceId::new(id),
             name: name.into(),
             is_default: false,
+            connection: DeviceConnection::Other,
         }
+    }
+
+    /// A laptop's own microphone and speakers, and a headset whose two halves are
+    /// `connection`: the default for both, unless picked otherwise.
+    fn with_a_headset(connection: DeviceConnection) -> AudioDevices {
+        let built_in = |id: &str, name: &str| AudioDevice {
+            connection: DeviceConnection::BuiltIn,
+            ..device(id, name)
+        };
+        let headset = |id: &str| AudioDevice {
+            is_default: true,
+            connection,
+            ..device(id, "Headset")
+        };
+        AudioDevices {
+            inputs: vec![built_in("1", "Laptop Microphone"), headset("2")],
+            outputs: vec![built_in("3", "Laptop Speakers"), headset("4")],
+            ..AudioDevices::default()
+        }
+    }
+
+    fn picked(id: &str) -> DeviceChoice {
+        DeviceChoice {
+            using: Some(AudioDeviceId::new(id)),
+            ..DeviceChoice::default()
+        }
+    }
+
+    #[test]
+    fn a_bluetooth_headset_for_both_is_dulled_and_the_computers_microphone_would_help() {
+        let mut devices = with_a_headset(DeviceConnection::Bluetooth);
+        let dulled = devices.dulled_headset().unwrap();
+        assert_eq!(dulled.headset, &devices.outputs[1]);
+        assert_eq!(dulled.instead, Some(&devices.inputs[0]));
+
+        devices.input = picked("2");
+        devices.output = picked("4");
+        assert!(
+            devices.dulled_headset().is_some(),
+            "picked, not the default"
+        );
+        devices.inputs.remove(0);
+        let dulled = devices.dulled_headset().unwrap();
+        assert_eq!(dulled.instead, None, "a computer without a microphone");
+    }
+
+    #[test]
+    fn a_headset_for_one_of_the_two_or_with_a_cable_isnt_dulled() {
+        let mut devices = with_a_headset(DeviceConnection::Bluetooth);
+        devices.input = picked("1");
+        assert_eq!(devices.dulled_headset(), None, "it only plays");
+        devices = with_a_headset(DeviceConnection::Bluetooth);
+        devices.output = picked("3");
+        assert_eq!(devices.dulled_headset(), None, "it only listens");
+        devices = with_a_headset(DeviceConnection::Bluetooth);
+        devices.inputs[1].name = "Another Headset".into();
+        assert_eq!(devices.dulled_headset(), None, "two of them, one for each");
+        devices = with_a_headset(DeviceConnection::Other);
+        assert_eq!(devices.dulled_headset(), None, "a cable has room for both");
+        assert_eq!(
+            AudioDevices::default().dulled_headset(),
+            None,
+            "none listed"
+        );
     }
 
     fn pick(id: &str, name: &str) -> Option<ChosenDevice> {

@@ -1,9 +1,7 @@
 //! The call's sounds in the shell, on an offline client told what the server would have
 //! said.
 
-use gpui::{
-    Focusable as _, KeyDownEvent, Keystroke, Modifiers, MouseButton, TestAppContext, px, size,
-};
+use gpui::{Focusable as _, Modifiers, MouseButton, TestAppContext, px, size};
 use yapp_client_core::{ConnectionState, HeldBack, KnownSounds};
 use yapp_domain::{ChannelId, ChannelMedium, Role, SoundId, SoundName, UserId};
 use yapp_protocol::http::VoiceStateDto;
@@ -12,9 +10,16 @@ use yapp_protocol::voice_host::HeldBackBy;
 
 use super::SHOWN_FOR;
 use crate::a11y_tree;
+use crate::call_controls::shell_tests::{focused, to_the_bar};
+use crate::call_menu::shell_tests::with_devices;
 use crate::confirm::{Confirmation, asks};
+use crate::keys::held::testing::as_on_x11;
+use crate::reach_tests::wrongs;
 use crate::shell::Shell;
 use crate::shell_fixture::{COVERS, Cover, Opened, open, workspace};
+
+/// Its row in the call bar's More.
+const IN_MORE: &str = "Play a sound…";
 
 struct Call<'a> {
     o: Opened<'a>,
@@ -39,7 +44,6 @@ fn seat(room: ChannelId, user: UserId) -> VoiceStateDto {
 
 /// You and Kim in the lounge, with the call on screen and the keys in the message box.
 fn in_a_call(cx: &mut TestAppContext) -> Call<'_> {
-    cx.update(super::bind_keys);
     let mut home = workspace("Home", Role::Member, &["general", "lounge"]);
     home.channels[1].medium = ChannelMedium::Voice;
     let (ws, general, lounge) = (home.id, home.channels[0].id, home.channels[1].id);
@@ -80,6 +84,12 @@ impl Call<'_> {
 
     fn keys(&mut self, keys: &str) {
         self.o.cx.simulate_keystrokes(keys);
+        self.o.cx.run_until_parked();
+    }
+
+    fn click(&mut self, what: &'static str) {
+        let at = self.o.cx.debug_bounds(what).expect("drawn").center();
+        self.o.cx.simulate_click(at, Modifiers::none());
         self.o.cx.run_until_parked();
     }
 
@@ -125,7 +135,7 @@ impl Call<'_> {
 #[gpui::test]
 fn the_keys_open_it_find_a_sound_play_it_and_go_back(cx: &mut TestAppContext) {
     let mut c = in_a_call(cx);
-    c.keys("cmd-shift-s");
+    c.keys("cmd-shift-p");
     assert!(c.is_open());
     let all = ["Airhorn", "Drum roll", "Sad trombone"];
     assert_eq!(c.labels("ListBoxOption"), all);
@@ -140,34 +150,35 @@ fn the_keys_open_it_find_a_sound_play_it_and_go_back(cx: &mut TestAppContext) {
     assert!(c.writing(), "the keys are back in the message box");
 }
 
+/// The Enter that chose it in ⌘K, held a moment too long, would play one to everybody.
 #[gpui::test]
 fn enter_held_down_plays_nothing_by_itself(cx: &mut TestAppContext) {
-    let mut c = in_a_call(cx);
-    // As after Enter on it in ⌘K, held a moment too long.
-    c.o.shell(|s, window, cx| s.open_sounds(window, cx));
-    let keystroke = Keystroke::parse("enter").expect("a key");
-    for _ in 0..3 {
-        c.o.cx.simulate_event(KeyDownEvent {
-            keystroke: keystroke.clone(),
-            is_held: true,
-            prefer_character_input: false,
-        });
+    for on_x11 in [false, true] {
+        let mut c = in_a_call(cx);
+        if on_x11 {
+            c.o.cx.update(|_, cx| as_on_x11(cx));
+        }
+        c.keys("cmd-k");
+        c.o.cx.simulate_input("play a sound");
+        c.o.cx.run_until_parked();
+        c.o.hold("enter", 3);
+        assert!(c.is_open());
+        assert!(!c.asked_for_one(), "held, X11: {on_x11}");
+        c.o.comes_up("enter");
+        c.o.press("enter");
+        assert!(c.asked_for_one(), "pressed anew, X11: {on_x11}");
     }
-    assert!(!c.asked_for_one());
-    c.keys("enter");
-    assert!(c.asked_for_one(), "pressed anew");
 }
 
 #[gpui::test]
 fn it_closes_under_whatever_covers_the_window(cx: &mut TestAppContext) {
-    cx.update(crate::confirm::bind_keys);
     let question: Cover = ("a question", |s, window, cx| {
         let asked = Confirmation::new(asks::end_room("den", 0), cx, |_: &mut Shell, _, _| ());
         s.ask(asked, window, cx)
     });
     for (name, cover) in COVERS.into_iter().chain([question]) {
         let mut c = in_a_call(cx);
-        c.keys("cmd-shift-s");
+        c.keys("cmd-shift-p");
         assert!(c.is_open());
         c.o.shell(cover);
         c.o.cx.run_until_parked();
@@ -193,34 +204,92 @@ fn from_a_page_the_keys_go_on_to_the_message_box(cx: &mut TestAppContext) {
     assert!(c.writing());
 }
 
+/// Whether More, open or not, has the row for it.
+fn more_has_it(c: &mut Call<'_>) -> bool {
+    let has = |c: &mut Call<'_>| c.labels("MenuItem").iter().any(|row| row == IN_MORE);
+    c.click("stage-more");
+    let there = has(c);
+    c.keys("escape");
+    assert!(!has(c));
+    there
+}
+
 #[gpui::test]
-fn a_click_plays_one_and_a_click_on_the_button_or_elsewhere_closes(cx: &mut TestAppContext) {
+fn more_opens_it_by_keyboard_and_gets_the_keys_back(cx: &mut TestAppContext) {
+    for width in [1200.0, crate::NARROWEST_WINDOW] {
+        let mut c = in_a_call(cx);
+        c.o.cx.simulate_resize(size(px(width), px(400.0)));
+        to_the_bar(&mut c.o);
+        c.keys("end");
+        c.o.press("enter");
+        let rows = c.labels("MenuItem");
+        let at = rows.iter().position(|row| row == IN_MORE).expect("in More");
+        c.keys(&vec!["down"; at + 1].join(" "));
+        c.o.press("enter");
+        assert!(c.is_open(), "at {width}");
+        c.o.cx.simulate_input("sad");
+        c.o.cx.run_until_parked();
+        assert_eq!(c.labels("ListBoxOption"), ["Sad trombone"], "at {width}");
+        c.keys("escape");
+        assert!(!c.is_open());
+        assert_eq!(focused(&mut c.o), "More", "at {width}");
+    }
+}
+
+#[gpui::test]
+fn it_can_be_walked_by_keyboard(cx: &mut TestAppContext) {
     let mut c = in_a_call(cx);
-    let button = c.o.cx.debug_bounds("stage-sounds").expect("drawn").center();
-    c.o.cx.simulate_click(button, Modifiers::none());
-    assert!(c.is_open());
-    let horn: &'static str = format!("sound-{}", c.horn.id).leak();
-    let horn = c.o.cx.debug_bounds(horn).expect("drawn").center();
-    c.o.cx.simulate_click(horn, Modifiers::none());
+    c.keys("cmd-shift-p");
+    assert_eq!(wrongs(c.o.cx), Vec::<String>::new());
+}
+
+#[gpui::test]
+fn the_arrows_go_round_the_sounds(cx: &mut TestAppContext) {
+    let mut c = in_a_call(cx);
+    c.keys("cmd-shift-p");
+    for (key, lit) in [
+        ("down", "Drum roll"),
+        ("down", "Sad trombone"),
+        ("down", "Airhorn"),
+        ("up", "Sad trombone"),
+        ("home", "Airhorn"),
+        ("end", "Sad trombone"),
+    ] {
+        c.keys(key);
+        let tree = a11y_tree::tree(c.o.cx);
+        let rows = tree.with_role("ListBoxOption").into_iter();
+        let on: Vec<_> = rows.filter(|n| n.selected == Some(true)).collect();
+        assert_eq!(on.len(), 1);
+        assert_eq!(on[0].label.as_deref(), Some(lit), "{key}");
+    }
+}
+
+#[gpui::test]
+fn a_click_plays_one_and_a_click_elsewhere_closes(cx: &mut TestAppContext) {
+    let mut c = in_a_call(cx);
+    c.keys("cmd-shift-p");
+    let horn = format!("sound-{}", c.horn.id).leak();
+    c.click(horn);
     assert!(c.asked_for_one());
     c.o.cx.simulate_input("sad");
     c.o.cx.run_until_parked();
     let typed = c.labels("ListBoxOption");
     assert_eq!(typed, ["Sad trombone"], "the keys stayed in the field");
-    c.o.cx.simulate_click(button, Modifiers::none());
-    assert!(!c.is_open());
-    c.o.cx.simulate_click(button, Modifiers::none());
-    assert!(c.is_open());
     let messages = gpui::point(px(5.0), px(5.0));
     c.o.cx.simulate_click(messages, Modifiers::none());
     assert!(!c.is_open());
+    // One press on More puts it away and shows what else is there.
+    c.keys("cmd-shift-p");
+    c.click("stage-more");
+    assert!(!c.is_open());
+    assert!(c.labels("Menu").contains(&"More".to_owned()));
 }
 
 /// The menu opened by the press that closes the panel remembers what had the keys.
 #[gpui::test]
 fn after_a_right_click_elsewhere_and_its_menu_you_can_type(cx: &mut TestAppContext) {
     let mut c = in_a_call(cx);
-    c.keys("cmd-shift-s");
+    c.keys("cmd-shift-p");
     assert!(c.is_open());
     let kim = format!("tile-{}", c.kim).leak();
     let kim = c.o.cx.debug_bounds(kim).expect("drawn").center();
@@ -239,8 +308,8 @@ fn after_a_right_click_elsewhere_and_its_menu_you_can_type(cx: &mut TestAppConte
 #[gpui::test]
 fn a_click_elsewhere_puts_the_keys_where_it_went(cx: &mut TestAppContext) {
     let mut c = in_a_call(cx);
-    c.o.tab_to("Sounds");
-    c.keys("cmd-shift-s");
+    to_the_bar(&mut c.o);
+    c.keys("cmd-shift-p");
     assert!(c.is_open() && !c.writing());
     let message_box = c.o.cx.debug_bounds("composer-box").expect("drawn");
     let text = message_box.center();
@@ -254,29 +323,31 @@ fn a_click_elsewhere_puts_the_keys_where_it_went(cx: &mut TestAppContext) {
 fn from_elsewhere_it_goes_to_the_call_first(cx: &mut TestAppContext) {
     let mut c = in_a_call(cx);
     let (general, lounge) = (c.general, c.lounge);
-    c.keys("cmd-shift-s");
+    c.keys("cmd-shift-p");
     c.o.shell(|s, _, cx| s.select_channel(general, cx));
     let still = c.o.shell(|s, _, _| s.sounds_open());
     assert!(!still, "it closes with the call's buttons");
     c.o.shell(|s, window, cx| s.focus_composer(window, cx));
-    c.keys("cmd-shift-s");
+    c.keys("cmd-shift-p");
     assert!(c.is_open());
     assert_eq!(c.o.shell(|s, _, _| s.channel), Some(lounge));
 }
 
 #[gpui::test]
-fn a_workspace_without_sounds_has_no_button(cx: &mut TestAppContext) {
+fn a_workspace_without_sounds_has_none_in_more(cx: &mut TestAppContext) {
     let mut c = in_a_call(cx);
-    assert!(c.drawn("stage-sounds".into()));
-    c.keys("cmd-shift-s");
+    // More is there either way.
+    with_devices(&mut c.o);
+    assert!(more_has_it(&mut c));
+    c.keys("cmd-shift-p");
     c.o.shell(|s, _, cx| {
         let ws = s.workspaces[0].id;
         s.client.pretend_call_sounds(ws, &[], KnownSounds::Loading);
         cx.notify();
     });
     assert!(!c.is_open(), "turned off while it was open");
-    assert!(!c.drawn("stage-sounds".into()));
-    c.keys("cmd-shift-s");
+    assert!(!more_has_it(&mut c));
+    c.keys("cmd-shift-p");
     assert!(!c.is_open());
 }
 
@@ -290,7 +361,7 @@ fn whoever_may_not_play_is_told_why_and_can_still_mute_them_all(cx: &mut TestApp
         });
         cx.notify();
     });
-    c.keys("cmd-shift-s");
+    c.keys("cmd-shift-p");
     assert!(c.is_open());
     assert!(c.labels("ListBoxOption").is_empty());
     assert!(c.hears_any());
@@ -305,7 +376,7 @@ fn whoever_may_not_play_is_told_why_and_can_still_mute_them_all(cx: &mut TestApp
 #[gpui::test]
 fn who_played_what_shows_beside_them_and_nothing_plays_meanwhile(cx: &mut TestAppContext) {
     let mut c = in_a_call(cx);
-    c.keys("cmd-shift-s");
+    c.keys("cmd-shift-p");
     c.kim_plays();
     let kim = c.kim;
     for place in ["tile", "list"] {
@@ -324,7 +395,7 @@ fn who_played_what_shows_beside_them_and_nothing_plays_meanwhile(cx: &mut TestAp
 #[gpui::test]
 fn while_reconnecting_nothing_is_asked_for(cx: &mut TestAppContext) {
     let mut c = in_a_call(cx);
-    c.keys("cmd-shift-s");
+    c.keys("cmd-shift-p");
     c.o.shell(|s, _, _| (s.client).pretend_connection(ConnectionState::Connecting));
     c.keys("enter");
     assert!(!c.asked_for_one());
@@ -335,7 +406,7 @@ fn it_fits_the_smallest_window(cx: &mut TestAppContext) {
     let mut c = in_a_call(cx);
     let window = size(px(crate::NARROWEST_WINDOW), px(400.0));
     c.o.cx.simulate_resize(window);
-    c.keys("cmd-shift-s");
+    c.keys("cmd-shift-p");
     let panel = c.o.cx.debug_bounds("sound-panel").expect("drawn");
     assert!(
         panel.left() >= px(0.0) && panel.right() <= window.width,

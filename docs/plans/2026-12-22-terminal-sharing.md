@@ -739,7 +739,7 @@ Each a squash PR with the usual audit; 1, 6, 7 and 8 get the two-step sign-in le
 | — | **First version ships here, on macOS and Linux.** Nothing goes to people before 5 | |
 | 7 | `docs(adr): live typing` with its threat row, the key exchange written down and reviewed | S |
 | 8 | `feat: live typing` (grant, two words, strip, stop key, log), walked between two computers | L |
-| 9 | `feat(term): Windows` (ConPTY, PowerShell) and **Share a terminal** there. Can go before 7 | M |
+| 9 | `feat(term): Windows` (ConPTY, PowerShell) and **Share a terminal** there. Goes before 7 (2026-12-23): most people who use YAPP today are on Windows | M |
 
 **Musts for slices 1 to 4, or Hide doesn't hold:**
 

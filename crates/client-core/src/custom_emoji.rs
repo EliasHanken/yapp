@@ -13,6 +13,7 @@ use crate::client::{ClientEvent, ClientHandle};
 use crate::engine::Shared;
 use crate::error::ClientError;
 use crate::paths::attachments_dir;
+use crate::picture_notes::read_picture;
 
 type Result<T> = std::result::Result<T, ClientError>;
 
@@ -105,7 +106,7 @@ impl ClientHandle {
     ) -> Result<CustomEmojiDto> {
         let name =
             CustomEmojiName::parse(name).map_err(|e| ClientError::InvalidName(e.to_string()))?;
-        let bytes = tokio::fs::read(path).await?;
+        let bytes = read_picture(path).await?;
         let added = self
             .shared
             .api

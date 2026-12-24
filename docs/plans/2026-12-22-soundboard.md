@@ -16,7 +16,7 @@ where the order of the three is explained.
  Volume for me ▂▃▅▁   [ ] Mute all sounds
 ```
 
-1. In a voice room, open **Sounds** from the call buttons and click one, or type and press Enter.
+1. In a voice room, open **Play a sound…** in the call bar's More and click one, or type and press Enter.
 2. Everyone in the call hears it, and sees who played what beside that person for 3 seconds.
 3. **Too much?** "Mute all sounds" is right there, and "Mute Ada's sounds" is in Ada's menu.
    Nobody is told that you muted them.
@@ -154,9 +154,10 @@ routes):
   mix to 48 kHz, which would have echo cancellation start over.
 
 **Slice 3 as built** (`apps/desktop-gpui/src/soundboard.rs`):
-- **Sounds** is among the call's buttons, on ⌘⇧S (Ctrl+Shift+S), and in ⌘K as "Play a sound to
-  your call". From elsewhere in the app both go to the call first. Where the workspace has
-  sounds off, in a conversation's call and on an older server there's no button.
+- **Play a sound…** is in the call bar's More, on ⌘⇧P (Ctrl+Shift+P; ⌘⇧S shares your screen),
+  and in ⌘K as "Play a sound to your call". From elsewhere in the app the last two go to the
+  call first. Where the workspace has sounds off, in a conversation's call and on an older
+  server it's in none of them. The panel hangs from More, and gives the keys back to it.
 - The panel is a list, not the grid drawn above: names are never cut, and ↑ ↓ Enter work as
   in the app's other lists. The keys stay in the search field, and the panel stays open for
   the next sound. Escape, a click elsewhere or leaving the call closes it.
@@ -169,20 +170,22 @@ routes):
   or blocked. A screen reader reads it with the person, and never speaks up by itself.
 - Not built: announcing each sound to screen readers for those who want it. It needs a
   setting of its own.
-- Known gap: on Linux with X11 the toolkit never says that a key is held, so an Enter held too
-  long on "Play a sound to your call" in ⌘K can play a sound. The server's limits still hold.
+- An Enter held too long on it in ⌘K plays nothing: it counts once, as everywhere in the app
+  (`keys/held.rs`). On Linux with X11 that's tested, not tried on a real one.
 
 **To walk on screen,** in both themes and in the narrowest window (560 points):
-1. In a voice room with sounds on: ⌘⇧S, type part of a name, Enter. The name shows beside you
+1. In a voice room with sounds on: ⌘⇧P, type part of a name, Enter. The name shows beside you
    for 3 seconds, and the count at the top runs down from 10.
 2. ↑ ↓ past the end of a list long enough to scroll; Tab to the volume and "Mute all"; Escape,
    and typing goes on in the message box.
-3. The button opens it and closes it again, and a click elsewhere closes it.
-4. From a text channel: ⌘⇧S goes to the call. With a share enlarged, the panel opens upwards
-   from the buttons under it.
+3. More › Play a sound…, with the mouse and with the keys only. A click elsewhere closes it, and
+   so does one on More, which then shows its menu.
+4. From a text channel: ⌘⇧P goes to the call. With a share enlarged, the panel opens upwards
+   from the bar under it.
 5. The other person's name shows on their tile, with the call folded, in the voice list and
    on their camera.
-6. Turn the soundboard off as an admin while someone has the panel open: panel and button go.
+6. Turn the soundboard off as an admin while someone has the panel open: the panel goes, and
+   its row in More.
 7. Mute someone as a moderator: their panel says why, with the volume still there.
 8. A right-click on someone, then the arrow keys and Enter, in the voice list.
 

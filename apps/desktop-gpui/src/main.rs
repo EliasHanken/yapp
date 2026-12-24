@@ -23,8 +23,12 @@ mod avatar;
 mod bench;
 mod blocking;
 mod bridge;
+mod call_bar;
+mod call_button;
 mod call_controls;
 mod call_details;
+mod call_menu;
+mod call_refusals;
 mod calls;
 mod camera;
 mod camera_choice;
@@ -33,9 +37,12 @@ mod camera_pane;
 mod camera_view;
 mod catch_up;
 mod catching_up;
+mod channel_access;
 mod channel_editor;
+mod channel_events;
 mod channel_gone;
 mod channel_menu;
+mod channel_sections;
 mod codes_step;
 mod coming_back;
 mod command_chip;
@@ -58,6 +65,8 @@ mod details;
 mod dev_camera;
 #[cfg(debug_assertions)]
 mod dev_screen;
+#[cfg(debug_assertions)]
+mod dev_update;
 mod dm_requests;
 mod draft_gif;
 mod drafts;
@@ -68,6 +77,7 @@ mod effects_picker;
 mod emoji_picker;
 mod errors;
 mod escape;
+mod files_said;
 mod first_moves;
 mod flags;
 mod form;
@@ -79,6 +89,8 @@ mod gif_images;
 mod gif_library;
 mod gif_play;
 mod gif_shelf;
+#[cfg(test)]
+mod hidden_notes_tests;
 mod icons;
 mod id_set;
 mod idle;
@@ -86,7 +98,9 @@ mod image_viewer;
 mod image_zoom;
 mod in_browser;
 mod invite_offer;
+mod job;
 mod keeping_out;
+mod keys;
 mod leaving;
 mod lifecycle;
 mod link_card;
@@ -96,7 +110,6 @@ mod lit_faces;
 mod live_call;
 mod local_time;
 mod member_roles;
-mod members;
 mod mention_pills;
 mod mentions;
 mod message_actions;
@@ -113,6 +126,7 @@ mod new_item;
 mod notifications;
 mod offline_banner;
 mod one_at_a_time;
+mod paged;
 mod palette;
 mod passkey_added;
 mod peace;
@@ -123,11 +137,15 @@ mod person_volume;
 mod pins;
 mod poll_card;
 mod popover;
+mod presence_choice;
 mod profile_card;
 mod profile_editor;
 mod push_to_talk;
 mod quick_capture;
 mod quitting;
+mod rail;
+#[cfg(test)]
+mod reach_tests;
 mod reactions;
 mod recovery_sheet;
 mod reminders;
@@ -141,6 +159,7 @@ mod role_look;
 mod room_row;
 mod rooms;
 mod root;
+mod running;
 mod saved;
 mod scheduling;
 mod screen_lock;
@@ -151,9 +170,11 @@ mod selectable_text;
 mod selection;
 mod selection_bar;
 mod send_menu;
+mod servers;
 mod settings;
 mod share;
 mod share_picker;
+mod share_sound;
 mod share_video;
 mod shell;
 #[cfg(test)]
@@ -164,7 +185,6 @@ mod soundboard;
 mod sounds;
 mod stage;
 mod status;
-mod status_editor;
 mod status_sentence;
 mod sticker_shelves;
 mod sticker_suggestions;
@@ -193,6 +213,7 @@ mod ui_font;
 mod undo_send;
 mod unread;
 mod unsent;
+mod update_notice;
 mod updates;
 mod user_card;
 mod views;
@@ -205,21 +226,16 @@ mod welcome;
 mod welcome_page;
 mod whats_new;
 mod workspace_apps;
+mod workspace_icon;
 mod workspace_menu;
 
-use gpui::{App, AppContext as _, KeyBinding, WindowBounds, WindowOptions, px, size};
+use gpui::{App, AppContext as _, WindowBounds, WindowOptions, px, size};
 
 use yapp_media_livekit::capture::still::platform_stills;
 use yapp_single_instance::Start;
 
 use crate::app_links::Arrival;
 use crate::root::Root;
-use crate::shell::{
-    AttachFiles, BackToActivity, CloseTopmost, CopyMessage, NextChannel, NextUnread, OpenSettings,
-    PrevChannel, PrevUnread, Quit, SwitchWorkspace, ThreadOnLast, ToggleActions, ToggleInspector,
-    ToggleSearch, UndoToast,
-};
-use crate::voice_message::RecordVoiceMessage;
 
 fn main() {
     // Warnings and errors to stderr; `RUST_LOG=yapp_gpui=info` adds startup and window
@@ -244,8 +260,8 @@ fn main() {
         }
     };
     // Before signing in fills the data folder: is this a first install?
-    if let bridge::Source::Live { config } = &source {
-        whats_new::at_launch(&config.data_dir);
+    if let bridge::Source::Live { servers } = &source {
+        whats_new::at_launch(servers.data_dir());
     }
     let rt = match tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
@@ -298,23 +314,9 @@ fn main() {
         // Before any window or notification: Windows toasts need an AppUserModelID.
         cx.set_app_identity(notifications::APP_ID, notifications::APP_NAME);
         flags::register(cx);
-        bind_keys(cx);
-        text_input::bind_keys(cx);
-        form::bind_keys(cx);
-        dropdown::bind_keys(cx);
-        confirm::bind_keys(cx);
-        settings::bind_keys(cx);
-        ui::menu::bind_keys(cx);
-        call_controls::bind_keys(cx);
-        soundboard::bind_keys(cx);
-        message_row::bind_keys(cx);
-        tabbing::bind_keys(cx);
-        terminal_screen::bind_keys(cx);
-        quick_capture::bind_keys(cx);
+        keys::bind_keys(cx);
         install_quick_capture(cx);
-        activity::bind_keys(cx);
         quitting::listen(cx);
-        catch_up::bind_keys(cx);
         match bridge::data_dir() {
             Ok(dir) => updates::start(&handle, &dir, cx),
             Err(e) => log::warn!("updates are off: {e}"),
@@ -324,8 +326,8 @@ fn main() {
         }
         screen_lock::watch(cx);
         #[cfg(unix)]
-        if let bridge::Source::Live { config } = &source {
-            terminal_door::open(config.data_dir.clone(), cx);
+        if let bridge::Source::Live { servers } = &source {
+            terminal_door::open(servers.data_dir().to_owned(), cx);
         }
         terminal_start::install(cx);
         let (display_id, bounds) = lifecycle::placement(size(px(1200.0), px(800.0)), cx);
@@ -401,7 +403,7 @@ const HANDS_OVER: bool = cfg!(not(target_os = "macos"));
 /// once it's free; if the folder can't be locked at all, it runs on its own as before
 /// (a warning says why).
 fn single_instance(rt: &tokio::runtime::Runtime, source: &bridge::Source) -> Option<Taking> {
-    let bridge::Source::Live { config } = source else {
+    let bridge::Source::Live { servers } = source else {
         // A fixture (benchmarks) has no data folder to share.
         return None;
     };
@@ -409,7 +411,7 @@ fn single_instance(rt: &tokio::runtime::Runtime, source: &bridge::Source) -> Opt
         return None;
     }
     let handed = app_links::to_hand_over(std::env::args());
-    let folder = bridge::instance_folder(config);
+    let folder = bridge::instance_folder(servers);
     match rt.block_on(yapp_single_instance::start(&folder, &handed)) {
         Ok(Start::First(primary)) => Some(Taking::Now(primary)),
         Ok(Start::HandedOver) => std::process::exit(0),
@@ -426,64 +428,4 @@ fn single_instance(rt: &tokio::runtime::Runtime, source: &bridge::Source) -> Opt
 enum Taking {
     Now(yapp_single_instance::Primary),
     Later(yapp_single_instance::Waiting),
-}
-
-fn bind_keys(cx: &mut App) {
-    let shell = Some("Shell");
-    let mut keys = vec![
-        KeyBinding::new("cmd-k", ToggleSearch, shell),
-        KeyBinding::new("ctrl-k", ToggleSearch, shell),
-        KeyBinding::new("cmd-j", ToggleActions, shell),
-        KeyBinding::new("ctrl-j", ToggleActions, shell),
-        KeyBinding::new("cmd-u", AttachFiles, shell),
-        KeyBinding::new("ctrl-u", AttachFiles, shell),
-        KeyBinding::new("cmd-shift-t", ThreadOnLast, shell),
-        KeyBinding::new("ctrl-shift-t", ThreadOnLast, shell),
-        KeyBinding::new("cmd-shift-r", RecordVoiceMessage, shell),
-        KeyBinding::new("ctrl-shift-r", RecordVoiceMessage, shell),
-        KeyBinding::new("alt-up", PrevChannel, shell),
-        KeyBinding::new("alt-down", NextChannel, shell),
-        KeyBinding::new("alt-shift-up", PrevUnread, shell),
-        KeyBinding::new("alt-shift-down", NextUnread, shell),
-        KeyBinding::new("cmd-,", OpenSettings, shell),
-        KeyBinding::new("ctrl-,", OpenSettings, shell),
-        KeyBinding::new("cmd-i", ToggleInspector, shell),
-        KeyBinding::new("ctrl-i", ToggleInspector, shell),
-        KeyBinding::new(
-            catching_up::MARK_READ_KEYS,
-            catching_up::MarkOpenRead,
-            shell,
-        ),
-        KeyBinding::new("cmd-[", BackToActivity, shell),
-        KeyBinding::new("ctrl-[", BackToActivity, shell),
-        KeyBinding::new("cmd-shift-f", watch_and_talk::ToggleOnlyPicture, shell),
-        KeyBinding::new("ctrl-shift-f", watch_and_talk::ToggleOnlyPicture, shell),
-        KeyBinding::new("cmd-z", UndoToast, shell),
-        KeyBinding::new("ctrl-z", UndoToast, shell),
-        KeyBinding::new("cmd-c", CopyMessage, Some("MessageList")),
-        KeyBinding::new("ctrl-c", CopyMessage, Some("MessageList")),
-        KeyBinding::new("up", search::SelectPrev, Some("Search")),
-        KeyBinding::new("down", search::SelectNext, Some("Search")),
-        KeyBinding::new("up", search::SelectPrev, Some("Forward")),
-        KeyBinding::new("down", search::SelectNext, Some("Forward")),
-        KeyBinding::new("cmd-q", Quit, None),
-        KeyBinding::new("escape", CloseTopmost, shell),
-    ];
-    const WORKSPACE_KEYS: [(&str, &str); 9] = [
-        ("cmd-1", "ctrl-1"),
-        ("cmd-2", "ctrl-2"),
-        ("cmd-3", "ctrl-3"),
-        ("cmd-4", "ctrl-4"),
-        ("cmd-5", "ctrl-5"),
-        ("cmd-6", "ctrl-6"),
-        ("cmd-7", "ctrl-7"),
-        ("cmd-8", "ctrl-8"),
-        ("cmd-9", "ctrl-9"),
-    ];
-    for (index, (mac, other)) in WORKSPACE_KEYS.into_iter().enumerate() {
-        keys.push(KeyBinding::new(mac, SwitchWorkspace { index }, shell));
-        keys.push(KeyBinding::new(other, SwitchWorkspace { index }, shell));
-    }
-    keys.extend(composer_palette::bindings());
-    cx.bind_keys(keys);
 }

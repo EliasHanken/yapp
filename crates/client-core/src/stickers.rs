@@ -12,6 +12,7 @@ use yapp_protocol::http::StickerDto;
 use crate::client::ClientHandle;
 use crate::error::{ClientError, Result, UploadKind};
 use crate::paths::attachments_dir;
+use crate::picture_notes::read_picture;
 
 /// Whose stickers.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -55,7 +56,7 @@ impl ClientHandle {
         if tokio::fs::metadata(path).await?.len() > MAX_STICKER_BYTES {
             return Err(too_large());
         }
-        let bytes = tokio::fs::read(path).await?;
+        let bytes = read_picture(path).await?;
         match self
             .shared
             .api

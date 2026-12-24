@@ -152,7 +152,7 @@ impl SettingsPanel {
                 .debug_selector(move || format!("{id}-{volume}"))
                 .role(Role::RadioButton)
                 .aria_label(SharedString::from(format!("{name}: {label}")))
-                .aria_selected(selected)
+                .aria_toggled(selected.into())
                 .when(on, |d| d.focusable())
                 .tab_stop(on)
                 .px(Theme::space(3))

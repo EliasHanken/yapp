@@ -22,6 +22,7 @@ pub(crate) fn screen(path: &Path, size: u64, waveform: Waveform) -> Result<Scree
         size,
         content_type: OCTET_STREAM,
         image: None,
+        still: false,
         voice: Some(VoiceDto {
             duration_ms,
             waveform,

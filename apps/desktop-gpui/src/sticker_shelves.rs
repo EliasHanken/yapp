@@ -4,15 +4,17 @@
 //! shelf you may add to has an "Add" that makes a sticker there from an image file
 //! (named after the file): yours always, the workspace's for its owner and admins.
 //! "Edit" shows a remove button on the ones you may remove (the same shelves). Lists
-//! are fetched each time the picker opens.
+//! are fetched each time the picker opens. The arrows walk the stickers of both shelves
+//! as one grid; Enter does what a click does, or while editing asks to delete the one
+//! they're on.
 
 use std::path::{Path, PathBuf};
 
 use gpui::{
     AnyElement, AppContext as _, Context, Entity, EventEmitter, FontWeight,
     InteractiveElement as _, IntoElement, ParentElement as _, PathPromptOptions, Render, Role,
-    SharedString, StatefulInteractiveElement as _, Styled as _, Task, Window, div, img,
-    prelude::FluentBuilder as _, px,
+    ScrollHandle, SharedString, StatefulInteractiveElement as _, Styled as _, Task, Window, div,
+    img, prelude::FluentBuilder as _, px,
 };
 use yapp_client_core::{ClientError, ClientHandle, Stickers};
 use yapp_domain::{Power, WorkspaceId};
@@ -24,7 +26,7 @@ use crate::icons::Icon;
 use crate::remote::Remote;
 use crate::shell::Shell;
 use crate::theme::Theme;
-use crate::ui::focus::reachable;
+use crate::ui::grid::{Grid, GridKey, Went};
 use crate::ui::icon_button::danger_icon_button;
 use crate::ui::problem::problem;
 use crate::ui::tooltip::Tooltip;
@@ -35,6 +37,8 @@ pub enum StickerEvent {
     Picked(StickerDto),
     /// Ask this before doing it (the shell shows the question).
     Confirm(Confirmation),
+    /// Up from the first row: the keys go to what's above.
+    LeftAbove,
 }
 
 /// `name` matches what's typed in the search box (`query`, already trimmed and
@@ -150,6 +154,8 @@ pub struct StickerShelves {
     shelves: Vec<(Stickers, Remote<Vec<Listed>>)>,
     busy: bool,
     header: Header,
+    /// The stickers of every shelf, in the order they show.
+    grid: Grid,
     /// The lists being fetched; replacing them cancels an older fetch, so it can't
     /// overwrite a newer one.
     loads: Vec<Task<()>>,
@@ -192,6 +198,7 @@ impl StickerShelves {
             shelves,
             busy: false,
             header: Header::default(),
+            grid: Grid::new(ScrollHandle::new(), cx),
             loads: Vec::new(),
             _tasks: Vec::new(),
         };
@@ -202,15 +209,87 @@ impl StickerShelves {
     /// Show only the stickers whose names match `query` (the search box's text).
     pub fn set_query(&mut self, query: &str, cx: &mut Context<Self>) {
         self.query = query.trim().to_lowercase();
+        self.grid.begin();
         cx.notify();
+    }
+
+    /// They scroll in `scroll`, which is the picker's.
+    pub fn scrolls_in(&mut self, scroll: ScrollHandle) {
+        self.grid.scrolls_in(scroll);
+    }
+
+    pub fn has_keys(&self, window: &Window) -> bool {
+        self.grid.has_keys(window)
+    }
+
+    /// Give the stickers the keys, if there are any. Whether they took them.
+    pub fn enter(&self, window: &mut Window, cx: &mut gpui::App) -> bool {
+        self.grid.enter(window, cx)
+    }
+
+    /// The stickers of shelf `i` that match the search.
+    fn matching(&self, i: usize) -> impl Iterator<Item = &Listed> {
+        let listed = match &self.shelves[i].1 {
+            Remote::Loaded(list) => list.as_slice(),
+            _ => &[],
+        };
+        let matching = |(sticker, _): &&Listed| matches(sticker.name.as_str(), &self.query);
+        listed.iter().filter(matching)
+    }
+
+    /// A key on the stickers.
+    fn grid_key(&mut self, key: &GridKey, _: &mut Window, cx: &mut Context<Self>) {
+        match key {
+            GridKey::Pick => self.pick_lit(cx),
+            GridKey::Go(step) if self.grid.step(*step) == Went::Above => {
+                cx.emit(StickerEvent::LeftAbove)
+            }
+            GridKey::Go(_) => {}
+        }
+        cx.notify();
+    }
+
+    /// The stickers shown, in order, and where each is kept.
+    fn in_order(&self) -> impl Iterator<Item = (Stickers, &StickerDto)> {
+        (0..self.shelves.len()).flat_map(|i| {
+            let kept_in = self.shelves[i].0;
+            self.matching(i).map(move |(sticker, _)| (kept_in, sticker))
+        })
+    }
+
+    /// The sticker the keys are on, and where it's kept.
+    fn lit(&self) -> Option<(Stickers, StickerDto)> {
+        let (kept_in, sticker) = self.in_order().nth(self.grid.lit()?)?;
+        Some((kept_in, sticker.clone()))
+    }
+
+    /// `kept_in`'s stickers arrived, before or after the other shelf's: the keys stay on
+    /// the sticker they're on.
+    fn arrived(&mut self, kept_in: Stickers, list: Remote<Vec<Listed>>, cx: &mut Context<Self>) {
+        let lit = self.lit().map(|(shelf, sticker)| (shelf, sticker.id));
+        if let Some(shelf) = self.shelves.iter_mut().find(|s| s.0 == kept_in) {
+            shelf.1 = list;
+        }
+        let is_lit = |(shelf, s): (Stickers, &StickerDto)| Some((shelf, s.id)) == lit;
+        let (now, count) = (self.in_order().position(is_lit), self.in_order().count());
+        self.grid.moved(now, count);
+        cx.notify();
+    }
+
+    /// Send the sticker the keys are on, or while editing ask to delete it.
+    fn pick_lit(&mut self, cx: &mut Context<Self>) {
+        let Some((shelf, sticker)) = self.lit() else {
+            return;
+        };
+        match (self.header.editing, self.keeps(shelf)) {
+            (true, true) => self.remove(shelf, &sticker, cx),
+            _ => cx.emit(StickerEvent::Picked(sticker)),
+        }
     }
 
     /// Some sticker, loaded, matches the search.
     pub fn any_match(&self) -> bool {
-        self.shelves.iter().any(|(_, s)| {
-            matches!(s, Remote::Loaded(list)
-                if list.iter().any(|(st, _)| matches(st.name.as_str(), &self.query)))
-        })
+        (0..self.shelves.len()).any(|i| self.matching(i).next().is_some())
     }
 
     fn reload(&mut self, cx: &mut Context<Self>) {
@@ -224,10 +303,7 @@ impl StickerShelves {
             self.loads.push(cx.spawn(async move |this, cx| {
                 let result = job.await;
                 let _ = this.update(cx, |this, cx| {
-                    if let Some(shelf) = this.shelves.iter_mut().find(|s| s.0 == collection) {
-                        shelf.1 = Remote::from_result(result);
-                    }
-                    cx.notify();
+                    this.arrived(collection, Remote::from_result(result), cx)
                 });
             }));
         }
@@ -308,7 +384,14 @@ impl StickerShelves {
         }
     }
 
-    fn render_shelf(&self, i: usize, cx: &mut Context<Self>) -> AnyElement {
+    /// Shelf `i`; `before` stickers show on the ones above it.
+    fn render_shelf(
+        &self,
+        i: usize,
+        before: usize,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let t = self.theme;
         let c = t.colors;
         let (collection, stickers) = &self.shelves[i];
@@ -326,13 +409,11 @@ impl StickerShelves {
             Remote::Loaded(list) => match shelf_note(
                 shelf.empty,
                 list.len(),
-                list.iter()
-                    .filter(|(st, _)| matches(st.name.as_str(), &self.query))
-                    .count(),
+                self.matching(i).count(),
                 !self.query.is_empty(),
             ) {
                 Some(note) => div().text_color(c.muted).child(note).into_any_element(),
-                None => self.render_cells(i, list, removable, cx),
+                None => self.render_cells(i, before, removable, window, cx),
             },
         };
         div()
@@ -377,37 +458,33 @@ impl StickerShelves {
     fn render_cells(
         &self,
         i: usize,
-        list: &[Listed],
+        before: usize,
         removable: bool,
+        window: &Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let t = self.theme;
         let c = t.colors;
         let collection = self.shelves[i].0;
-        let shown = list
-            .iter()
-            .enumerate()
-            .filter(|(_, (st, _))| matches(st.name.as_str(), &self.query));
-        let cells =
-            shown.map(|(j, (sticker, image))| {
-                let face = match image {
-                    Some(path) => img(path.clone())
-                        .id(SharedString::from(format!("sticker-img-{}", sticker.id)))
-                        .size(px(CELL - 12.0))
-                        .into_any_element(),
-                    None => div()
-                        .text_size(px(t.size.caption))
-                        .child(sticker.name.to_string())
-                        .into_any_element(),
-                };
-                let picked = sticker.clone();
-                let id = sticker.id;
-                let doomed = sticker.clone();
+        let cells = self.matching(i).enumerate().map(|(j, (sticker, image))| {
+            let face = match image {
+                Some(path) => img(path.clone())
+                    .id(SharedString::from(format!("sticker-img-{}", sticker.id)))
+                    .size(px(CELL - 12.0))
+                    .into_any_element(),
+                None => div()
+                    .text_size(px(t.size.caption))
+                    .child(sticker.name.to_string())
+                    .into_any_element(),
+            };
+            let picked = sticker.clone();
+            let id = sticker.id;
+            let doomed = sticker.clone();
+            let cell =
                 div()
-                    .id(SharedString::from(format!("sticker-{i}-{j}")))
+                    .id(SharedString::from(format!("sticker-{}", sticker.id)))
                     .role(Role::Button)
                     .aria_label(SharedString::from(sticker.name.to_string()))
-                    .map(reachable)
                     .relative()
                     .size(px(CELL))
                     .flex()
@@ -416,7 +493,6 @@ impl StickerShelves {
                     .rounded(px(t.radius.sm))
                     .cursor_pointer()
                     .hover(|s| s.bg(c.hover))
-                    .focus_visible(|s| s.border_1().border_color(c.focus_ring))
                     .tooltip(Tooltip::builder(sticker.name.to_string(), t))
                     .child(face)
                     .when(!removable, |d| {
@@ -433,13 +509,15 @@ impl StickerShelves {
                                     "Delete",
                                     &t,
                                 )
+                                .aria_label(SharedString::from(format!("Delete {}", sticker.name)))
                                 .on_click(cx.listener(
                                     move |this, _, _, cx| this.remove(collection, &doomed, cx),
                                 )),
                             ),
                         )
-                    })
-            });
+                    });
+            self.grid.cell(before + j, cell, window, &t)
+        });
         div()
             .flex()
             .flex_wrap()
@@ -450,11 +528,15 @@ impl StickerShelves {
 }
 
 impl Render for StickerShelves {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = self.theme;
         let c = t.colors;
+        let counts: Vec<usize> = (0..self.shelves.len())
+            .map(|i| self.matching(i).count())
+            .collect();
+        self.grid.holds(counts.iter().sum());
         let shelves: Vec<AnyElement> = (0..self.shelves.len())
-            .map(|i| self.render_shelf(i, cx))
+            .map(|i| self.render_shelf(i, counts[..i].iter().sum(), window, cx))
             .collect();
         let edit_label = if self.header.editing { "Done" } else { "Edit" };
         div()
@@ -490,7 +572,18 @@ impl Render for StickerShelves {
                     .clone()
                     .map(|e| problem(e, &t).text_size(px(t.size.caption))),
             )
-            .children(shelves)
+            .child(
+                self.grid
+                    .frame(
+                        div().id("sticker-grid").aria_label("Stickers"),
+                        window,
+                        cx.listener(Self::grid_key),
+                    )
+                    .flex()
+                    .flex_col()
+                    .gap(Theme::space(3))
+                    .children(shelves),
+            )
     }
 }
 
@@ -532,6 +625,47 @@ impl Shell {
             });
         })
         .detach();
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod testing {
+    use yapp_domain::{StickerId, StickerName};
+    use yapp_protocol::http::ImageInfo;
+
+    use super::*;
+
+    impl StickerShelves {
+        /// Each shelf's stickers arrived: these names, a list for each shelf as shown.
+        pub(crate) fn pretend_stickers(&mut self, names: &[&[&str]], cx: &mut Context<Self>) {
+            self.loads.clear();
+            for (shelf, names) in names.iter().enumerate() {
+                self.pretend_arrived(shelf, names, cx);
+            }
+        }
+
+        /// The stickers of one shelf arrived.
+        pub(crate) fn pretend_arrived(
+            &mut self,
+            shelf: usize,
+            names: &[&str],
+            cx: &mut Context<Self>,
+        ) {
+            let sticker = |name: &&str| {
+                let sticker = StickerDto {
+                    id: StickerId::new(),
+                    name: StickerName::parse(name).expect("a name"),
+                    workspace_id: None,
+                    image: ImageInfo {
+                        width: 64,
+                        height: 64,
+                    },
+                };
+                (sticker, None)
+            };
+            let list = Remote::Loaded(names.iter().map(sticker).collect());
+            self.arrived(self.shelves[shelf].0, list, cx);
+        }
     }
 }
 

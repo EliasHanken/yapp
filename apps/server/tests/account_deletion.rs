@@ -558,6 +558,8 @@ const KEPT: &[(&str, &str)] = &[
     ("custom_emoji", "created_by"),
     ("sounds", "created_by"),
     ("stickers", "created_by"),
+    ("look_pictures", "sent_by"),
+    ("workspace_looks", "changed_by"),
     ("invites", "created_by"),
     ("app_installations", "installed_by"),
     ("app_installations", "token_holder"),

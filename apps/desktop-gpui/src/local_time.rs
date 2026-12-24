@@ -3,8 +3,8 @@
 //! zone's rules, so a time across a daylight-saving change still lands where it says.
 
 use jiff::civil::DateTime;
-use jiff::tz::TimeZone;
-use time::{OffsetDateTime, PrimitiveDateTime};
+use jiff::tz::{AmbiguousOffset, TimeZone};
+use time::{OffsetDateTime, PrimitiveDateTime, Time};
 
 /// Now, on the wall clock.
 pub(crate) fn now() -> PrimitiveDateTime {
@@ -36,8 +36,40 @@ pub(crate) fn typed_instant(typed: &str) -> Option<String> {
         .ok()
 }
 
+/// The first moment after `now` that a clock in `tz` shows `time`: today or tomorrow, or
+/// later today when the clocks go back and show it twice.
+pub(crate) fn next_time_in(
+    time: Time,
+    now: OffsetDateTime,
+    tz: &TimeZone,
+) -> Option<OffsetDateTime> {
+    let today = wall_clock_in(now, tz)?.date();
+    let days = [Some(today), today.next_day()].into_iter().flatten();
+    days.flat_map(|day| instants_in(day.with_time(time), tz))
+        .find(|at| *at > now)
+}
+
 fn instant_in(at: PrimitiveDateTime, tz: &TimeZone) -> Option<OffsetDateTime> {
-    let civil = DateTime::new(
+    instants_in(at, tz).next()
+}
+
+/// The moments a clock in `tz` shows `at`: one, or two in the hour it repeats when the
+/// clocks go back. In the hour it skips, the one as far after it.
+fn instants_in(at: PrimitiveDateTime, tz: &TimeZone) -> impl Iterator<Item = OffsetDateTime> {
+    let there = civil(at).map(|civil| tz.to_ambiguous_zoned(civil));
+    let again = there
+        .clone()
+        .filter(|there| matches!(there.offset(), AmbiguousOffset::Fold { .. }))
+        .and_then(|there| there.later().ok());
+    let first = there.and_then(|there| there.compatible().ok());
+    [first, again]
+        .into_iter()
+        .flatten()
+        .filter_map(|at| OffsetDateTime::from_unix_timestamp(at.timestamp().as_second()).ok())
+}
+
+fn civil(at: PrimitiveDateTime) -> Option<DateTime> {
+    DateTime::new(
         i16::try_from(at.year()).ok()?,
         i8::try_from(u8::from(at.month())).ok()?,
         i8::try_from(at.day()).ok()?,
@@ -46,9 +78,7 @@ fn instant_in(at: PrimitiveDateTime, tz: &TimeZone) -> Option<OffsetDateTime> {
         i8::try_from(at.second()).ok()?,
         0,
     )
-    .ok()?;
-    let stamp = civil.to_zoned(tz.clone()).ok()?.timestamp();
-    OffsetDateTime::from_unix_timestamp(stamp.as_second()).ok()
+    .ok()
 }
 
 fn wall_clock_in(at: OffsetDateTime, tz: &TimeZone) -> Option<PrimitiveDateTime> {
@@ -88,5 +118,29 @@ mod tests {
             instant_in(summer, &berlin).unwrap(),
             datetime!(2027-07-01 7:00 UTC)
         );
+    }
+
+    /// On 25 October 2026 clocks in Berlin show 02:00 to 03:00 twice, from 00:00 UTC.
+    #[test]
+    fn in_a_doubled_hour_the_next_time_is_the_one_still_ahead() {
+        let berlin = TimeZone::get("Europe/Berlin").unwrap();
+        let half_past = |now| next_time_in(datetime!(2026-10-25 2:30).time(), now, &berlin);
+        let (first, second) = (
+            datetime!(2026-10-25 0:30 UTC),
+            datetime!(2026-10-25 1:30 UTC),
+        );
+        assert_eq!(half_past(datetime!(2026-10-24 22:00 UTC)), Some(first));
+        assert_eq!(half_past(datetime!(2026-10-25 0:40 UTC)), Some(second));
+        assert_eq!(half_past(datetime!(2026-10-25 1:10 UTC)), Some(second));
+        let tomorrow = datetime!(2026-10-26 1:30 UTC);
+        assert_eq!(half_past(second), Some(tomorrow), "both have passed");
+    }
+
+    #[test]
+    fn a_time_the_clocks_skip_is_as_long_after() {
+        let berlin = TimeZone::get("Europe/Berlin").unwrap();
+        let half_past = datetime!(2027-03-28 2:30);
+        let at = next_time_in(half_past.time(), datetime!(2027-03-27 23:30 UTC), &berlin);
+        assert_eq!(at, Some(datetime!(2027-03-28 1:30 UTC)), "03:30 there");
     }
 }

@@ -9,19 +9,21 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use gpui::{
-    AnyElement, App, AppContext as _, ClipboardItem, Context, EventEmitter, FocusHandle, Focusable,
-    Global, InteractiveElement as _, IntoElement, ParentElement as _, Render, Role,
+    App, AppContext as _, ClipboardItem, Context, Div, EventEmitter, FocusHandle, Focusable,
+    Global, InteractiveElement as _, IntoElement, ParentElement as _, Render, Role, Stateful,
     StatefulInteractiveElement as _, Styled as _, Window, div, px,
 };
 use yapp_client_core::ClientHandle;
+use yapp_client_core::call::YourTerminal;
 
+use crate::call_button;
 use crate::form;
 use crate::icons::Icon;
 use crate::rich_text::MONO;
 use crate::shell::{ModalKind, Shell};
 use crate::theme::Theme;
 use crate::ui::button::primary_button;
-use crate::ui::icon_button::{IconButton, icon_button};
+use crate::ui::icon_button::icon_button;
 
 /// What the button and the action in the palette are called.
 pub(crate) const LABEL: &str = "Share a terminal";
@@ -83,6 +85,11 @@ pub(crate) fn install(cx: &mut App) {
 /// Whether to offer it in the call you're in.
 pub(crate) fn offered(client: &ClientHandle, cx: &App) -> bool {
     cx.has_global::<TerminalStart>() && client.may_start_terminal()
+}
+
+/// Whether it's in the call's bar: also before the call is connected, when it can't be used.
+pub(crate) fn in_bar(client: &ClientHandle, cx: &App) -> bool {
+    cx.has_global::<TerminalStart>() && client.may_start_terminal_once_up()
 }
 
 impl TerminalStart {
@@ -155,15 +162,27 @@ mod system {
 }
 
 impl Shell {
-    /// The button in the call's controls, where a terminal can be shared.
-    pub(crate) fn render_terminal_button(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        offered(&self.client, cx).then(|| {
-            IconButton::new("stage-terminal", Icon::Terminal, LABEL)
-                .build(&self.theme)
-                .debug_selector(|| "stage-terminal".into())
-                .on_click(cx.listener(|this, _, window, cx| this.start_terminal(window, cx)))
-                .into_any_element()
-        })
+    /// Whether one of yours asks, is shared or is being stopped.
+    pub(crate) fn terminal_runs(&self) -> bool {
+        let yours = self.client.your_terminal();
+        !matches!(yours, YourTerminal::Off | YourTerminal::Stopped(_))
+    }
+
+    /// The button in the call's bar while one of yours runs: it stops it. At rest it's in
+    /// More.
+    pub(crate) fn render_terminal_button(
+        &self,
+        words: Option<&'static str>,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        call_button::terminal(&self.client.your_terminal())
+            .words(words)
+            .build("stage-terminal", None, &self.theme)
+            .debug_selector(|| "stage-terminal".into())
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.client.stop_terminal();
+                cx.notify();
+            }))
     }
 
     /// Get `yapp-term` going, or say how to.
@@ -193,7 +212,7 @@ impl Shell {
         cx.notify();
     }
 
-    fn open_terminal_dialog(
+    pub(crate) fn open_terminal_dialog(
         &mut self,
         command: String,
         window: &mut Window,

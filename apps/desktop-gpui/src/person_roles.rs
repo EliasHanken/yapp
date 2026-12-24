@@ -74,7 +74,7 @@ pub(crate) fn taken_line(who: &str, name: &str, went: &[WentRoleDto]) -> String 
     }
 }
 
-fn named(roles: &[WentRoleDto]) -> String {
+pub(crate) fn named(roles: &[WentRoleDto]) -> String {
     let names: Vec<&str> = roles.iter().map(|r| r.name.as_str()).collect();
     listed(&names)
 }
@@ -170,6 +170,11 @@ impl PersonRoles {
             changing: HashMap::new(),
             _tasks: Vec::new(),
         }
+    }
+
+    pub(crate) fn set_theme(&mut self, theme: Theme, cx: &mut Context<Self>) {
+        self.theme = theme;
+        cx.notify();
     }
 
     pub(crate) fn user(&self) -> UserId {
@@ -295,7 +300,7 @@ impl Render for PersonRoles {
             .collect();
         let none = own.is_empty().then(|| {
             crate::settings::helper_text(
-                "There are no roles here yet. Make one in Settings › Roles.",
+                "There are no roles here yet. Make one on the Roles page.",
                 &t,
             )
         });
@@ -386,7 +391,7 @@ mod tests {
 
     /// Roles for `member`, seen by a helper who has all that `roles` turn on.
     fn shown<'a>(cx: &'a mut TestAppContext, member: MemberDto, own: Vec<RoleDto>) -> Shown<'a> {
-        cx.update(crate::text_input::bind_keys);
+        cx.update(crate::keys::bind_keys);
         let (rt, client, dir) = crate::form::testing::offline_client();
         let has = own.iter().fold(Switches::NONE, |on, r| on.and(turns_on(r)));
         let has = has.and(Switches::of(&[Switch::ManageRoles]));

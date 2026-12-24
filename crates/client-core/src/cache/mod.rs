@@ -3,11 +3,13 @@
 //! One writer thread applies every mutation; reads use a small pool of read-only
 //! connections so a UI can fetch a viewport window inside a frame budget.
 
+mod channel_events;
 mod codec;
 mod drafts;
 mod follows;
 mod forums;
 mod friends;
+mod images;
 mod inbox;
 mod link_cards;
 mod played;
@@ -16,6 +18,7 @@ mod prefs;
 mod read;
 mod read_state;
 mod reminders;
+mod sections;
 mod threads;
 mod unsent;
 mod view;
@@ -26,7 +29,7 @@ use std::ops::RangeInclusive;
 use std::path::Path;
 use std::sync::Arc;
 
-use rusqlite::{Connection, OptionalExtension, Transaction, params};
+use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 use time::OffsetDateTime;
 use yapp_domain::{
     AttachmentId, ChannelId, ChannelKind, ChannelMedium, ClientMessageId, MessageBody, MessageId,
@@ -39,17 +42,19 @@ use yapp_protocol::http::{
 use yapp_protocol::interactions::ComponentDto;
 
 use crate::error::{ClientError, Result};
+pub(crate) use channel_events::with_mine as event_with_mine;
 use codec::{blob, opt_uuid_at, unix_ms, uuid_at};
 pub use follows::{FollowedThread, ThreadFollow};
 pub use forums::PostView;
 pub(crate) use inbox::{ChannelPlace, ThreadNews, UnreadNews};
 pub use polls::PollChanged;
+pub use sections::SectionView;
 pub use unsent::{Unsent, UnsentMessage};
 pub use view::{DeliveryState, MessageView, Quote, Quoted, ThreadSummary, Timeline, TimelineView};
 
 /// v1 (unreleased, commit c823be9) made client_message_id globally unique; v2 makes it
 /// unique per author. Pre-release versions are rebuilt from the server, not migrated.
-const SCHEMA_VERSION: i64 = 36;
+const SCHEMA_VERSION: i64 = 38;
 
 /// Every table that holds this account's data on this device, children first:
 /// [`Cache::delete_all`] empties them all, so a logout whose file removal fails leaves
@@ -63,6 +68,9 @@ const DEVICE_TABLES: &[&str] = &[
     "forum_posts",
     "threads",
     "direct_members",
+    "section_channels",
+    "channel_sections",
+    "channel_opened",
     "messages",
     "channels",
     "workspaces",
@@ -255,6 +263,8 @@ pub struct SearchHit {
     /// For a reply only in a thread: the thread's root, to open it there at this row
     /// (ADR-0015). Your reply not sent yet has no id, so the row is how it's found.
     pub in_thread: Option<MessageId>,
+    /// Its event, as held.
+    pub event: Option<yapp_protocol::channel_events::EventDto>,
 }
 
 /// What [`Cache::search_filtered`] looks for.
@@ -438,6 +448,26 @@ fn migrate_from(conn: &Connection, version: i64) -> Result<()> {
         0 => {
             conn.execute_batch(include_str!("schema.sql"))?;
             conn.pragma_update(None, "user_version", SCHEMA_VERSION)?;
+            Ok(())
+        }
+        36 => {
+            // v37: events in channels (`events.v1`). Messages held from before show an
+            // event as text until they're fetched again.
+            conn.execute_batch(
+                "BEGIN;
+                 ALTER TABLE messages ADD COLUMN event TEXT;
+                 ALTER TABLE messages ADD COLUMN event_rev INTEGER NOT NULL DEFAULT 0;
+                 PRAGMA user_version = 37;
+                 COMMIT;",
+            )?;
+            Ok(())
+        }
+        37 => {
+            // v38: channels in sections, and when each was last opened here.
+            let tx = conn.unchecked_transaction()?;
+            sections::add_tables(&tx)?;
+            tx.pragma_update(None, "user_version", 38)?;
+            tx.commit()?;
             Ok(())
         }
         35 => {
@@ -980,8 +1010,11 @@ impl Cache {
     /// Open (creating if needed, with user-only permissions) the cache at `path`.
     pub fn open(path: &Path) -> Result<Cache> {
         create_private_file(path)?;
-        let conn = Connection::open(path)?;
+        let mut conn = Connection::open(path)?;
         conn.busy_timeout(std::time::Duration::from_secs(5))?;
+        // Ask to write from the start: a transaction that reads first and then writes is
+        // refused at once, without waiting, if another program is writing by then.
+        conn.set_transaction_behavior(TransactionBehavior::Immediate);
         conn.pragma_update(None, "journal_mode", "WAL")?;
         conn.pragma_update(None, "synchronous", "NORMAL")?;
         conn.pragma_update(None, "foreign_keys", "ON")?;
@@ -2072,7 +2105,7 @@ impl Cache {
              AND (?4 IS NULL OR m.channel_id IN (SELECT id FROM channels WHERE name = ?4))
              AND (?5 IS NULL OR m.created_at_ms >= ?5)";
         const ROW: &str = "m.thread_root, m.seq, m.created_at_ms, u.id, u.username, \
-             u.display_name, u.avatar_id, u.bot";
+             u.display_name, u.avatar_id, u.bot, m.event";
         let filtered = query.from.is_some() || query.channel.is_some() || query.since_ms.is_some();
         let indexed = query.text.chars().count() >= 3;
         if !indexed && !filtered {
@@ -2125,6 +2158,7 @@ impl Cache {
                     created_at_ms: r.get(5)?,
                     snippet: if indexed { text } else { plain_snippet(&text) },
                     in_thread,
+                    event: channel_events::event_from(r.get(11)?),
                 })
             })?;
             Ok(rows.collect::<rusqlite::Result<_>>()?)
@@ -2355,6 +2389,7 @@ fn upsert_workspaces_in_tx(
             )?;
             note_read_ahead(tx, ch.id, ch.last_read_seq, &mut ahead)?;
         }
+        sections::take(tx, ws, crate::engine::now_ms())?;
     }
     for (dpos, d) in directs.iter().enumerate() {
         keep_ch.insert(blob(d.id.as_uuid()));
@@ -2552,8 +2587,9 @@ fn apply_in_tx(tx: &Transaction<'_>, messages: &[MessageDto]) -> Result<AppliedD
                 None => 0,
             };
             let polled = polls::take(tx, &id, m.poll.as_ref(), m.rev)?;
+            let eventful = channel_events::take(tx, &id, m.event.as_deref(), m.rev)?;
             let carded = link_cards::take(tx, &id, cards, m.rev)?;
-            if changed == 1 || reacted == 1 || polled || carded {
+            if changed == 1 || reacted == 1 || polled || eventful || carded {
                 changed_in(&mut revised);
             }
             continue;
@@ -2607,6 +2643,7 @@ fn apply_in_tx(tx: &Transaction<'_>, messages: &[MessageDto]) -> Result<AppliedD
                 ],
             )?;
             polls::take(tx, &id, m.poll.as_ref(), m.rev)?;
+            channel_events::take(tx, &id, m.event.as_deref(), m.rev)?;
             link_cards::take(tx, &id, cards, m.rev)?;
         } else {
             let n = tx.execute(
@@ -2649,6 +2686,7 @@ fn apply_in_tx(tx: &Transaction<'_>, messages: &[MessageDto]) -> Result<AppliedD
                 continue;
             }
             polls::take(tx, &id, m.poll.as_ref(), m.rev)?;
+            channel_events::take(tx, &id, m.event.as_deref(), m.rev)?;
             link_cards::take(tx, &id, cards, m.rev)?;
             delta.inserted += 1;
         }

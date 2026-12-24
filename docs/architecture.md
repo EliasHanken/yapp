@@ -1,71 +1,90 @@
 # Architecture
 
-Status: M0 draft. Describes the target shape and what M0 actually builds. Decisions are
-recorded in [ADRs](adr/); this document summarises them and must not contradict them.
+How YAPP is put together, and [where to look](#where-to-look) for what you want to change.
+Decisions and their reasons are in the [ADRs](adr/README.md); this page sums them up and must
+not contradict them. Checked against the code on 2026-12-23.
 
-## Target shape
+## The shape
 
 ```mermaid
 flowchart TB
-  D[Desktop UI] --> C[Portable Rust client core]
-  C --> L[(SQLite cache and outbox)]
-  C -->|HTTPS and WebSocket| G[Axum application and realtime gateway]
-  G --> A[Auth / roles / workspace / messaging]
-  A --> P[(PostgreSQL + transactional outbox)]
-  A --> O[Local or S3 object storage]
-  G --> E[Event dispatcher and module API]
-  E --> W[Isolated workers: bots / connectors / workflows / MCP]
-  G -->|short-lived scoped media credentials| M[Media control]
-  C -->|WebRTC encrypted media| S[SFU and TURN]
-  M --> S
+  D["apps/desktop-gpui<br/>the app"] --> C["crates/client-core<br/>sync, cache, outbox"]
+  CLI["apps/cli"] --> C
+  D --> ML["crates/media-livekit<br/>calls and shares"]
+  C --> L[(SQLite on your device)]
+  C -->|"HTTPS and WebSocket"| S["apps/server"]
+  S --> P[(PostgreSQL)]
+  S --> O["Files on disk"]
+  S -->|"who may join which room"| LK["LiveKit<br/>media server"]
+  ML -->|"WebRTC: voice and video"| LK
+  B["Bots: ours and anyone's"] -->|"bot API and gateway"| S
 ```
 
 Four planes share identity and authorization contracts, but not process lifetimes or
 resource pools:
 
-| Plane | Responsibility | Arrives |
+| Plane | Responsibility | State |
 |---|---|---|
-| Control | Accounts, sessions, workspaces, permissions, messaging, sync | M0–M1 |
-| Media | Voice, video, screen share via SFU/TURN with scoped short-lived tokens | M2a/M2b |
-| Extension execution | Bots, connectors, workflows, MCP, WASM components | M3, M8, M9 |
-| Experience simulation | Isolated game runtimes with their own quotas | M6 |
+| Control | Accounts, sessions, workspaces, permissions, messaging, sync | Built |
+| Media | Voice, camera and screen shares through LiveKit, with short-lived passes for one room | Built |
+| Extensions | Bots, webhooks and MCP. Never code of theirs inside the app or the server | Built; workflows later |
+| Play | Games in a sandbox with their own limits | Later |
 
 A slow extension, upload or game must never degrade chat or calls.
 
-## What M0 builds
+## Where to look
 
-```mermaid
-flowchart LR
-  subgraph Desktop["Desktop app (GPUI, ADR-0008)"]
-    GP[apps/desktop-gpui]
-  end
-  CLI[apps/cli]
-  GP --> CC
-  CLI --> CC
-  CC[crates/client-core<br/>sync engine, SQLite cache, outbox] --> PR[crates/protocol]
-  CC --> DO[crates/domain]
-  CC <-->|HTTP JSON /v1 + WebSocket /v1/gateway| SV
-  SV[apps/server<br/>Axum + SQLx] --> PG[(PostgreSQL)]
-  SV --> PR
-  PR --> DO
-  FX[crates/fixtures] --> CC
-```
+| You want to change… | Open |
+|---|---|
+| **How something looks or is clicked** | `apps/desktop-gpui/src/`: one file or folder for each part, such as `composer.rs`, `message_row/`, `thread_panel.rs`, `forum_view.rs`, `stage/` for calls. `shell.rs` is the window that holds them |
+| Buttons, menus, tooltips, switches | `apps/desktop-gpui/src/ui/`. Use these before you make a new one |
+| Colours, sizes, spacing | `apps/desktop-gpui/src/theme.rs` and `theme/`; the rules are in [design/](design/README.md) |
+| A keyboard shortcut | the list of `KeyBinding`s in `apps/desktop-gpui/src/main.rs` |
+| A page in Settings | `apps/desktop-gpui/src/settings/`, and `settings/find.rs` so the search box finds it |
+| **What the app knows and does**, whatever it looks like | `crates/client-core/src/`: `engine.rs` keeps in touch with the server, `cache/` is the SQLite copy, `composer/` is what's suggested while you type |
+| Joining a call, devices, volumes | `crates/client-core/src/call/` for the rules, `crates/media-livekit/` for the sound and pictures |
+| **What the server allows and stores** | `apps/server/src/`: one module for each feature. `authz.rs` says who may do what, `messaging.rs` stores messages, `gateway.rs` and `hub.rs` send news to everyone connected |
+| The database | a new file in `apps/server/migrations/`, never a change to an old one |
+| **What the app and the server say to each other** | `crates/protocol/`; read [ADR-0007](adr/0007-wire-protocol.md) first |
+| A bot of ours | `crates/official-bots/` |
+| The kit people build bots with | `crates/yapp-bot/`, `examples/demo-bot/`, and the [guide](guides/first-bot.md) |
+| `yapp-cli` and the MCP server | `apps/cli/` |
+| Installers and updates | `packaging/`, `crates/updater/`, [ops/releasing.md](ops/releasing.md) |
+| The public server | `deployment/hetzner/` |
+| CI | `.github/workflows/` |
 
-| Crate / app | Licence | Responsibility | May depend on |
+A feature people see usually touches four places, in this order: `crates/protocol`,
+`apps/server`, `crates/client-core`, `apps/desktop-gpui`. Tests sit beside the code or in the
+crate's `tests/` folder ([CONTRIBUTING.md](../CONTRIBUTING.md#tests)).
+
+## Crates
+
+| Crate or app | Licence | What it does | YAPP crates it uses |
 |---|---|---|---|
-| `crates/domain` | Apache-2.0 OR MIT | IDs, entities, validation rules. No IO, UI or DB. | serde, uuid, thiserror |
-| `crates/protocol` | Apache-2.0 OR MIT | Versioned wire types (HTTP DTOs, gateway frames), protocol version and features | domain, serde |
-| `crates/client-core` | Apache-2.0 OR MIT | Portable client: auth, sync engine, SQLite cache, outbox, typed state and commands for UIs | domain, protocol, terminal, tokio, rusqlite, reqwest, tokio-tungstenite |
-| `crates/fixtures` | Apache-2.0 OR MIT | Deterministic, seeded test and benchmark data | domain |
-| `crates/app-manifest` | Apache-2.0 OR MIT | Parse and validate an app's `yapp-app.toml`; canonical JSON (ADR-0016) | domain, serde, toml, semver |
-| `crates/official-bots` | AGPL-3.0 | YAPP's own bots, and the process that runs them beside the server (`yapp-server bots`, ADR-0016 section 10) | yapp-bot, reqwest |
-| `crates/ogg-opus` | Apache-2.0 OR MIT | Voice messages' files: writing Ogg Opus, and reading strangers' (bounded, no codec) | thiserror |
-| `crates/terminal` | Apache-2.0 OR MIT | A shared terminal's updates, a viewer's checked copy of the screen, and the local channel between `yapp-term` and the app | serde, rustix |
-| `apps/server` | AGPL-3.0-only | HTTP API, realtime gateway, auth, authz, persistence | domain, protocol, axum, sqlx |
-| `apps/cli` | AGPL-3.0-only | Headless client for demos, tests and seeding | client-core |
-| `apps/desktop-gpui` | AGPL-3.0-only | The desktop app (GPUI) | client-core, terminal (the cells it draws, and where `yapp-term` reaches the app), gpui |
-| `apps/term` | AGPL-3.0-only | `yapp-term`: passes a person's shell through and hands its screen to the app. No network, no token | terminal, alacritty_terminal |
-| `benchmarks/load` | AGPL-3.0-only | Server connection and message-rate load generator | client-core or protocol |
+| `apps/server` | AGPL-3.0-only | HTTP API, live gateway, sign-in, permissions, storage | domain, protocol, app-manifest, crash, official-bots, ogg-opus, picture-notes |
+| `apps/desktop-gpui` | AGPL-3.0-only | The desktop app (GPUI) | client-core, media-livekit, protocol, domain, app-manifest, crash, global-keys, marks, single-instance, terminal |
+| `apps/cli` | AGPL-3.0-only | A client without a window: scripts, tests, MCP | client-core, protocol, domain, app-manifest, fixtures, yapp-bot |
+| `apps/term` | AGPL-3.0-only | `yapp-term`: runs a person's shell and hands its screen to the app. No network, no token | terminal |
+| `crates/domain` | Apache-2.0 OR MIT | IDs, types and rules. No input or output | none |
+| `crates/protocol` | Apache-2.0 OR MIT | What goes over the wire, with versions | domain |
+| `crates/client-core` | Apache-2.0 OR MIT | Everything a client does except drawing | domain, protocol, crash, terminal, updater, picture-notes |
+| `crates/media-livekit` | Apache-2.0 OR MIT | Calls, cameras and shares on LiveKit | client-core, protocol, ogg-opus |
+| `crates/terminal` | Apache-2.0 OR MIT | A shared terminal's updates, and a viewer's checked copy | none |
+| `crates/ogg-opus` | Apache-2.0 OR MIT | Reads and writes the files of voice messages | none |
+| `crates/picture-notes` | Apache-2.0 OR MIT | Takes the hidden notes out of pictures, without encoding them again | none |
+| `crates/updater` | Apache-2.0 OR MIT | Checks signed updates ([ADR-0018](adr/0018-auto-updater.md)) | none |
+| `crates/app-manifest` | Apache-2.0 OR MIT | Reads and checks an app's `yapp-app.toml` | domain |
+| `crates/yapp-bot` | Apache-2.0 OR MIT | The kit for bots in Rust | domain, protocol |
+| `examples/demo-bot` | Apache-2.0 OR MIT | A bot to copy from | yapp-bot |
+| `crates/fixtures`, `crates/marks` | Apache-2.0 OR MIT | Made-up data and time marks for benchmarks | fixtures: client-core, domain, protocol |
+| `crates/official-bots` | AGPL-3.0-only | YAPP's own bots, run beside the server ([ADR-0016](adr/0016-extensions.md)) | yapp-bot, domain, protocol |
+| `crates/crash` | AGPL-3.0-only | Crash reports, cleaned of anything personal | protocol |
+| `crates/global-keys` | AGPL-3.0-only | A shortcut that works outside the app (macOS) | none |
+| `crates/single-instance` | AGPL-3.0-only | One YAPP at a time; links go to the one running | none |
+| `crates/update-tool` | AGPL-3.0-only | Signs a release's updates | updater |
+| `benchmarks/` | AGPL-3.0-only | Measures the server (`load`) and the app (`harness`) | several |
+
+`third_party/` holds copies of other people's crates with our changes; its README says why.
 
 Rules:
 
@@ -101,12 +120,16 @@ Ports today:
 
 | Port | Where | Adapters |
 |---|---|---|
-| `MediaBackend` (voice and video rooms) | `apps/server/src/media/` | LiveKit; our own SFU later ([research](research/own-sfu.md)) |
-| `ObjectStore` (attachment bytes) | `apps/server/src/storage.rs` | local disk; S3-compatible when needed |
-| Token store (session tokens on a device) | `crates/client-core` | OS keychain, file |
-| `CallEngine` (a device's voice call) | `crates/client-core/src/call/` | LiveKit (`crates/media-livekit`); a recording fake in client-core's tests |
+| `MediaBackend`: who may be in which room | `apps/server/src/media/` | LiveKit; perhaps our own later ([research](research/own-sfu.md)) |
+| `GifProvider`: GIF search | `apps/server/src/gifs/` | Klipy |
+| Object store: attached files | `apps/server/src/storage.rs` | the server's disk; S3-compatible when needed |
+| Token store: staying signed in | `crates/client-core/src/session.rs` | the system's keychain; a file |
+| `CallEngine`: a device in a call | `crates/client-core/src/call/` | LiveKit (`crates/media-livekit`); a stand-in for tests |
+| `ScreenSource`, `StillSource`, `CameraSource`: pictures to send | `crates/media-livekit/src/capture/` | each system's own (cameras: macOS and Windows so far); drawn ones for tests |
+| `Notifier`: system notifications | `apps/desktop-gpui/src/notifications.rs` | each system's own |
+| `GlobalKeys`: shortcuts outside the app | `crates/global-keys` | macOS |
 
-## Messaging and sync model (M0)
+## Messages and sync
 
 Full detail is in [ADR-0004](adr/0004-sync-and-ordering.md).
 
@@ -126,15 +149,15 @@ Full detail is in [ADR-0004](adr/0004-sync-and-ordering.md).
   caches. The server replays `seq > last_seq` for channels the user is still authorized
   to read, up to a cap. Past the cap it tells the client to page history over HTTP. The
   client deduplicates by `(channel_id, seq)` and treats a seq jump as a gap to backfill.
-- **Presence and typing** are lossy ephemeral signals, never durable history. Not in M0.
+- **Presence and typing** are lossy ephemeral signals, never durable history.
 
-## Security posture (M0)
+## Security
 
-M0 uses local test accounts only. The server binds to loopback by default and refuses a
-non-loopback bind without TLS unless an explicit development flag is set. Every query,
-command and subscription checks authorization on the server. A resource the caller cannot
-see answers `404`, not `403`, so its existence does not leak. See the
-[threat model](security/threat-model.md).
+The server listens on its own computer only, and refuses another address unless TLS or an
+explicit development flag is set. Every request and subscription checks permission on the
+server. Something you may not see answers `404`, not `403`, so nobody learns that it exists.
+More in the [threat model](security/threat-model.md); report problems as
+[SECURITY.md](../SECURITY.md) says.
 
 ## Deliberately absent
 

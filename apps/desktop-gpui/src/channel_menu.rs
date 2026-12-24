@@ -1,14 +1,13 @@
 //! The menu for a channel (docs/design/right-click.md, slice 1): right-click a text or
 //! voice channel in the sidebar or the open channel's name in the header, or press the
 //! Menu key or ⇧F10 on its sidebar row. Which rows it has, for whom, is plain data
-//! ([`channel_actions`], [`page_actions`]), so the tests check them without drawing;
+//! ([`channel_actions`], [`choice_actions`]), so the tests check them without drawing;
 //! [`channel_menu`] draws them with the menu kit, and `opening` does what's chosen.
 //!
 //! Rows follow the design's order: open or go first, then the everyday actions, then
 //! copy and settings, then what can't be undone, in red, after a line. Only what you may
-//! do is listed. Mute and Notify about open a choice in the menu's place, as the Send ▾
-//! menu's pages do; Back or Escape returns. A server without `mute.timed.v1` offers Mute
-//! as plain on and off.
+//! do is listed. Mute, Notify about and Move have a submenu. A server without `mute.timed.v1`
+//! offers Mute as plain on and off.
 //!
 //! Deleting a channel isn't offered: the server has no way to delete one yet. A temporary
 //! room ends instead, for its maker and moderators.
@@ -18,9 +17,11 @@ pub(crate) mod opening;
 use std::time::Duration;
 
 use time::PrimitiveDateTime;
-use yapp_domain::{ChannelKind, ChannelMedium, Power, Standing};
+use yapp_domain::{ChannelKind, ChannelMedium, Power, SectionId, Standing};
 
+use crate::channel_sections::Arrange;
 use crate::icons::Icon;
+use crate::keys;
 use crate::rooms::RoomPowers;
 use crate::ui::menu::{Menu, MenuItem};
 
@@ -100,15 +101,15 @@ impl Notify {
     }
 }
 
-/// Which rows the menu shows.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub(crate) enum Page {
-    #[default]
-    Main,
+/// A row's submenu.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Choice {
     /// How long to mute for.
     MuteFor,
     /// Mentions with the unread count, or alone.
     NotifyAbout,
+    /// Up, down, or to another section.
+    Move,
 }
 
 /// Something to do with a channel, chosen from its menu.
@@ -136,8 +137,14 @@ pub(crate) enum ChannelAction {
     Leave,
     /// End a temporary room for everyone (asks first).
     EndRoom,
-    /// Back to the first page.
-    Back,
+    /// Where to move it in the list (those who manage channels).
+    Move,
+    MoveUp,
+    MoveDown,
+    /// To this section, or to none.
+    MoveTo(Option<SectionId>),
+    /// To a section still to be named.
+    MoveToNew,
 }
 
 /// Where you are with a voice channel's call.
@@ -169,12 +176,16 @@ pub(crate) struct ChannelFacts {
     pub timed_mute: bool,
     /// Where you are with its call (voice channels).
     pub seat: Seat,
+    /// You may join its call.
+    pub may_join: bool,
     /// The server is at an address a `yapp://` link can name.
     pub linkable: bool,
     /// What you may do with it as a temporary room, if it is one.
     pub room: Option<RoomPowers>,
     /// You may see who is kept out of it (`crate::keeping_out`).
     pub kept_out: bool,
+    /// Where you may move it in the list, if you may.
+    pub arrange: Option<Arrange>,
 }
 
 impl ChannelFacts {
@@ -183,13 +194,14 @@ impl ChannelFacts {
     }
 }
 
-/// The rows of the first page, in order.
+/// The menu's rows, in order.
 pub(crate) fn channel_actions(f: &ChannelFacts) -> Vec<ChannelAction> {
     use ChannelAction::*;
     let mut rows = Vec::new();
     if f.voice() {
         match f.seat {
             Seat::Here => rows.push(LeaveVoice),
+            _ if !f.may_join => {}
             _ => rows.extend([JoinVoice, JoinMuted]),
         }
     } else {
@@ -216,6 +228,9 @@ pub(crate) fn channel_actions(f: &ChannelFacts) -> Vec<ChannelAction> {
     if f.kept_out {
         rows.push(KeptOut);
     }
+    if f.arrange.is_some() {
+        rows.push(Move);
+    }
     if f.kind == ChannelKind::Private {
         rows.push(Leave);
     }
@@ -225,29 +240,43 @@ pub(crate) fn channel_actions(f: &ChannelFacts) -> Vec<ChannelAction> {
     rows
 }
 
-/// The rows of `page`, in order.
-pub(crate) fn page_actions(page: Page, f: &ChannelFacts) -> Vec<ChannelAction> {
-    match page {
-        Page::Main => channel_actions(f),
-        Page::MuteFor => MuteFor::ALL
+/// The rows of `choice`, in order.
+pub(crate) fn choice_actions(choice: Choice, f: &ChannelFacts) -> Vec<ChannelAction> {
+    match choice {
+        Choice::MuteFor => MuteFor::ALL
             .into_iter()
             .map(ChannelAction::MuteFor)
-            .chain([ChannelAction::Back])
             .collect(),
-        Page::NotifyAbout => vec![
+        Choice::NotifyAbout => vec![
             ChannelAction::Notify(Notify::WithCount),
             ChannelAction::Notify(Notify::Mentions),
-            ChannelAction::Back,
         ],
+        Choice::Move => move_actions(f.arrange.as_ref()),
     }
 }
 
-/// The page a row opens, if it opens one rather than doing something.
-pub(crate) fn opens(action: ChannelAction, f: &ChannelFacts) -> Option<Page> {
+/// The ways to move a channel, by what `arrange` says is there.
+fn move_actions(arrange: Option<&Arrange>) -> Vec<ChannelAction> {
+    use ChannelAction::*;
+    let mut rows = Vec::new();
+    if let Some(a) = arrange {
+        rows.extend(a.up.then_some(MoveUp));
+        rows.extend(a.down.then_some(MoveDown));
+        if !a.sections.is_empty() {
+            rows.push(MoveTo(None));
+        }
+        rows.extend(a.sections.iter().map(|(id, _)| MoveTo(Some(*id))));
+        rows.push(MoveToNew);
+    }
+    rows
+}
+
+/// The submenu a row has, if it has one rather than doing something.
+pub(crate) fn opens(action: ChannelAction, f: &ChannelFacts) -> Option<Choice> {
     match action {
-        ChannelAction::Mute if f.timed_mute => Some(Page::MuteFor),
-        ChannelAction::NotifyAbout => Some(Page::NotifyAbout),
-        ChannelAction::Back => Some(Page::Main),
+        ChannelAction::Mute if f.timed_mute => Some(Choice::MuteFor),
+        ChannelAction::NotifyAbout => Some(Choice::NotifyAbout),
+        ChannelAction::Move => Some(Choice::Move),
         _ => None,
     }
 }
@@ -261,7 +290,6 @@ enum Group {
     /// more lines than rows.
     CopyAndSettings,
     Danger,
-    Back,
 }
 
 fn group(action: ChannelAction) -> Group {
@@ -269,27 +297,38 @@ fn group(action: ChannelAction) -> Group {
     match action {
         MarkRead | JoinVoice | JoinMuted | LeaveVoice => Group::Open,
         Mute | MuteFor(_) | Unmute | NotifyAbout | Notify(_) | InvitePeople => Group::Everyday,
-        CopyLink | Edit | KeptOut => Group::CopyAndSettings,
+        MoveUp | MoveDown => Group::Everyday,
+        CopyLink | Edit | KeptOut | Move | MoveTo(_) | MoveToNew => Group::CopyAndSettings,
         Leave | EndRoom => Group::Danger,
-        Back => Group::Back,
     }
 }
 
-/// The menu for the channel `f` on `page`; `now` is the wall clock, for when a mute for
-/// a while would end.
-pub(crate) fn channel_menu(
-    page: Page,
+/// The menu for the channel `f`; `now` is the wall clock, for when a mute for a while would
+/// end.
+pub(crate) fn channel_menu(f: &ChannelFacts, now: PrimitiveDateTime) -> Menu<ChannelAction> {
+    let menu = Menu::new("channel-menu", f.name.clone());
+    with_rows(menu, channel_actions(f), f, now)
+}
+
+/// The submenu `choice`.
+fn choice_menu(choice: Choice, f: &ChannelFacts, now: PrimitiveDateTime) -> Menu<ChannelAction> {
+    let (id, name) = match choice {
+        Choice::MuteFor => ("mute-for", format!("Mute {}", f.name)),
+        Choice::NotifyAbout => ("notify-about", format!("Notify about {}", f.name)),
+        Choice::Move => ("move-channel", format!("Move {}", f.name)),
+    };
+    with_rows(Menu::new(id, name), choice_actions(choice, f), f, now)
+}
+
+fn with_rows(
+    menu: Menu<ChannelAction>,
+    rows: Vec<ChannelAction>,
     f: &ChannelFacts,
     now: PrimitiveDateTime,
 ) -> Menu<ChannelAction> {
-    let name = match page {
-        Page::Main => f.name.clone(),
-        Page::MuteFor => format!("Mute {}", f.name),
-        Page::NotifyAbout => format!("Notify about {}", f.name),
-    };
-    let mut menu = Menu::new("channel-menu", name).width(240.0);
+    let mut menu = menu.width(240.0);
     let mut last: Option<Group> = None;
-    for action in page_actions(page, f) {
+    for action in rows {
         let g = group(action);
         if last.is_some_and(|l| l != g) {
             menu = menu.separator();
@@ -329,17 +368,19 @@ fn item(
         Leave if f.room.is_some() => (Icon::SignOut, "Leave the room".into()),
         Leave => (Icon::SignOut, "Leave the channel".into()),
         EndRoom => (Icon::Delete, "End the room".into()),
-        Back => (Icon::Previous, "Back".into()),
+        Move => (Icon::Channel, "Move…".into()),
+        MoveUp => (Icon::Fold, "Up".into()),
+        MoveDown => (Icon::Unfold, "Down".into()),
+        MoveTo(section) => (Icon::Channel, section_label(section, f)),
+        MoveToNew => (Icon::Add, "New section".into()),
     };
     let item = MenuItem::new(action, label).icon(glyph);
+    let item = match opens(action, f) {
+        Some(choice) => item.submenu(choice_menu(choice, f, now)),
+        None => item,
+    };
     match action {
-        Mute | NotifyAbout if opens(action, f).is_some() => {
-            let item = item.submenu();
-            match action {
-                NotifyAbout => item.detail(self::Notify::of(f.muted).label()),
-                _ => item,
-            }
-        }
+        NotifyAbout => item.detail(self::Notify::of(f.muted).label()),
         Unmute => match &f.muted_until {
             Some(until) => item.detail(format!("Muted until {until}")),
             None => item,
@@ -353,7 +394,19 @@ fn item(
         },
         Notify(n) => item.checked(n == self::Notify::of(f.muted)),
         Leave | EndRoom => item.danger(),
+        MoveUp => item.shortcut(keys::MOVE_UP.shown()),
+        MoveDown => item.shortcut(keys::MOVE_DOWN.shown()),
+        MoveTo(section) => item.checked(f.arrange.as_ref().is_some_and(|a| a.section == section)),
         _ => item,
+    }
+}
+
+fn section_label(section: Option<SectionId>, f: &ChannelFacts) -> String {
+    let sections = f.arrange.iter().flat_map(|a| &a.sections);
+    let named = |id| sections.clone().find(|(s, _)| *s == id);
+    match section {
+        Some(id) => named(id).map(|(_, name)| name.clone()).unwrap_or_default(),
+        None => "In no section".into(),
     }
 }
 
@@ -377,7 +430,7 @@ mod tests {
     use super::*;
     use crate::a11y_tree;
     use crate::theme::Theme;
-    use crate::ui::menu::{self, MenuEvent, MenuState};
+    use crate::ui::menu::{MenuEvent, MenuState};
     use ChannelAction::*;
     use yapp_domain::Role;
 
@@ -394,9 +447,11 @@ mod tests {
             muted_until: None,
             timed_mute: true,
             seat: Seat::None,
+            may_join: true,
             linkable: true,
             room: None,
             kept_out: false,
+            arrange: None,
         }
     }
 
@@ -413,6 +468,33 @@ mod tests {
     fn a_member_of_a_public_channel_gets_mute_notify_and_copy_only() {
         let rows = channel_actions(&text(Role::Member, ChannelKind::Public));
         assert_eq!(rows, [Mute, NotifyAbout, CopyLink]);
+    }
+
+    #[test]
+    fn someone_who_may_arrange_moves_it_up_down_or_to_a_section() {
+        let [work, fun] = [SectionId::new(), SectionId::new()];
+        let mut f = text(Role::Admin, ChannelKind::Public);
+        assert!(!channel_actions(&f).contains(&Move), "no sections there");
+        f.arrange = Some(Arrange {
+            sections: vec![(work, "Work".into()), (fun, "Fun".into())],
+            section: Some(work),
+            up: false,
+            down: true,
+        });
+        assert_eq!(channel_actions(&f).last(), Some(&Move));
+        assert_eq!(opens(Move, &f), Some(Choice::Move));
+        assert_eq!(
+            choice_actions(Choice::Move, &f),
+            [
+                MoveDown,
+                MoveTo(None),
+                MoveTo(Some(work)),
+                MoveTo(Some(fun)),
+                MoveToNew
+            ]
+        );
+        f.arrange.as_mut().unwrap().sections.clear();
+        assert_eq!(choice_actions(Choice::Move, &f), [MoveDown, MoveToNew]);
     }
 
     #[test]
@@ -496,15 +578,14 @@ mod tests {
     #[test]
     fn mute_opens_how_long_only_where_the_server_mutes_for_a_while() {
         let timed = text(Role::Member, ChannelKind::Public);
-        assert_eq!(opens(Mute, &timed), Some(Page::MuteFor));
+        assert_eq!(opens(Mute, &timed), Some(Choice::MuteFor));
         assert_eq!(
-            page_actions(Page::MuteFor, &timed),
+            choice_actions(Choice::MuteFor, &timed),
             [
                 MuteFor(super::MuteFor::Hour),
                 MuteFor(super::MuteFor::EightHours),
                 MuteFor(super::MuteFor::Day),
-                MuteFor(super::MuteFor::Unmuted),
-                Back
+                MuteFor(super::MuteFor::Unmuted)
             ]
         );
         let older = ChannelFacts {
@@ -522,16 +603,14 @@ mod tests {
     #[test]
     fn notify_about_offers_mentions_with_the_count_or_alone() {
         let f = text(Role::Member, ChannelKind::Public);
-        assert_eq!(opens(NotifyAbout, &f), Some(Page::NotifyAbout));
+        assert_eq!(opens(NotifyAbout, &f), Some(Choice::NotifyAbout));
         assert_eq!(
-            page_actions(Page::NotifyAbout, &f),
+            choice_actions(Choice::NotifyAbout, &f),
             [
                 Notify(super::Notify::WithCount),
-                Notify(super::Notify::Mentions),
-                Back
+                Notify(super::Notify::Mentions)
             ]
         );
-        assert_eq!(opens(Back, &f), Some(Page::Main));
     }
 
     #[test]
@@ -540,6 +619,16 @@ mod tests {
         assert_eq!(rows, [JoinVoice, JoinMuted, CopyLink]);
         let admin = channel_actions(&voice(Role::Admin, Seat::None));
         assert_eq!(admin, [JoinVoice, JoinMuted, InvitePeople, CopyLink, Edit]);
+    }
+
+    #[test]
+    fn a_voice_channel_only_others_may_join_offers_neither_but_lets_you_leave() {
+        let closed = |seat| ChannelFacts {
+            may_join: false,
+            ..voice(Role::Member, seat)
+        };
+        assert_eq!(channel_actions(&closed(Seat::None)), [CopyLink]);
+        assert_eq!(channel_actions(&closed(Seat::Here)), [LeaveVoice, CopyLink]);
     }
 
     #[test]
@@ -564,7 +653,6 @@ mod tests {
 
     struct Shown {
         keys: MenuState,
-        page: Page,
         facts: ChannelFacts,
         heard: Heard,
     }
@@ -573,7 +661,7 @@ mod tests {
         fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
             let t = Theme::load(false);
             let heard = self.heard.clone();
-            channel_menu(self.page, &self.facts, NOW).build(
+            channel_menu(&self.facts, NOW).build(
                 &self.keys,
                 |this: &mut Self| &mut this.keys,
                 move |_, event, _, _| heard.borrow_mut().push(event),
@@ -583,17 +671,12 @@ mod tests {
         }
     }
 
-    fn shown(
-        cx: &mut TestAppContext,
-        page: Page,
-        facts: ChannelFacts,
-    ) -> (&mut VisualTestContext, Heard) {
-        cx.update(menu::bind_keys);
+    fn shown(cx: &mut TestAppContext, facts: ChannelFacts) -> (&mut VisualTestContext, Heard) {
+        cx.update(crate::keys::bind_keys);
         let heard = Heard::default();
         let log = heard.clone();
         let (view, cx) = cx.add_window_view(move |_, cx| Shown {
             keys: MenuState::new(cx),
-            page,
             facts,
             heard: log,
         });
@@ -611,13 +694,19 @@ mod tests {
             .collect()
     }
 
+    fn items_in(menu: &str, cx: &mut VisualTestContext) -> Vec<String> {
+        let tree = a11y_tree::tree(cx);
+        let items = tree.children_of(tree.labelled(menu)).into_iter();
+        items.filter_map(|item| item.label.clone()).collect()
+    }
+
     #[gpui::test]
     fn the_menu_is_named_for_the_channel_and_says_each_row(cx: &mut TestAppContext) {
         let f = ChannelFacts {
             unread: 2,
             ..text(Role::Admin, ChannelKind::Private)
         };
-        let (cx, heard) = shown(cx, Page::Main, f);
+        let (cx, heard) = shown(cx, f);
         assert_eq!(
             a11y_tree::tree(cx).one("Menu").label.as_deref(),
             Some("#general")
@@ -642,36 +731,35 @@ mod tests {
     }
 
     #[gpui::test]
-    fn the_mute_page_says_when_each_choice_ends(cx: &mut TestAppContext) {
-        let (cx, _) = shown(cx, Page::MuteFor, text(Role::Member, ChannelKind::Public));
-        let tree = a11y_tree::tree(cx);
-        assert_eq!(tree.one("Menu").label.as_deref(), Some("Mute #general"));
+    fn mute_has_a_submenu_of_how_long(cx: &mut TestAppContext) {
+        let (cx, _) = shown(cx, text(Role::Member, ChannelKind::Public));
+        cx.simulate_keystrokes("down right");
         assert_eq!(
-            items(cx),
+            items_in("Mute #general", cx),
             [
                 "For 1 hour",
                 "For 8 hours",
                 "For a day",
-                "Until I turn it back on",
-                "Back"
+                "Until I turn it back on"
             ]
         );
     }
 
     /// Only mentions ever notify in a channel, so nothing may promise "All messages".
     #[gpui::test]
-    fn the_notify_page_promises_only_what_happens(cx: &mut TestAppContext) {
+    fn notify_about_promises_only_what_happens(cx: &mut TestAppContext) {
         let f = text(Role::Member, ChannelKind::Public);
-        let (cx, _) = shown(cx, Page::NotifyAbout, f);
+        let (cx, _) = shown(cx, f);
+        cx.simulate_keystrokes("down down right");
         assert_eq!(
-            items(cx),
-            ["Mentions and unread count", "Mentions only", "Back"]
+            items_in("Notify about #general", cx),
+            ["Mentions and unread count", "Mentions only"]
         );
     }
 
     #[gpui::test]
     fn a_voice_channels_menu_names_the_call(cx: &mut TestAppContext) {
-        let (cx, _) = shown(cx, Page::Main, voice(Role::Owner, Seat::OtherCall));
+        let (cx, _) = shown(cx, voice(Role::Owner, Seat::OtherCall));
         assert_eq!(
             items(cx),
             [

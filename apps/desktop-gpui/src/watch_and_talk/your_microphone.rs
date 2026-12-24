@@ -8,8 +8,8 @@ use gpui::{
 use yapp_client_core::call::CallState;
 use yapp_client_core::{ClientHandle, VoiceInput};
 
-use crate::call_controls::{DEAFEN_KEYS, MUTE_KEYS};
 use crate::icons::{Icon, icon};
+use crate::keys;
 use crate::push_to_talk::key_label;
 use crate::theme::Theme;
 use crate::ui::tooltip::Tooltip;
@@ -65,13 +65,13 @@ fn sign(client: &ClientHandle) -> Option<Sign> {
     let choice = client.voice_choice();
     Some(if choice.self_deaf {
         let says = "You're deafened, and nobody hears you";
-        Sign::yours(Icon::Deafen, Tone::Quiet, says, DEAFEN_KEYS)
+        Sign::yours(Icon::Deafen, Tone::Bad, says, keys::DEAFEN.shown())
     } else if choice.self_mute {
         let says = "Your microphone is muted";
-        Sign::yours(Icon::Muted, Tone::Quiet, says, MUTE_KEYS)
+        Sign::yours(Icon::Muted, Tone::Bad, says, keys::MUTE.shown())
     } else if client.mic_open() {
         let says = "Your microphone is on";
-        Sign::yours(Icon::Mic, Tone::Good, says, MUTE_KEYS)
+        Sign::yours(Icon::Mic, Tone::Good, says, keys::MUTE.shown())
     } else if client.voice_input() == VoiceInput::PushToTalk {
         Sign::unheard(
             Tone::Quiet,

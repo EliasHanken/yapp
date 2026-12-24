@@ -70,6 +70,11 @@ pub struct NewItemDialog {
 }
 
 impl NewItemDialog {
+    #[cfg(test)]
+    pub(crate) fn item(&self) -> &NewItem {
+        &self.item
+    }
+
     pub fn new(
         rt: tokio::runtime::Handle,
         client: ClientHandle,
@@ -438,6 +443,7 @@ impl Render for NewItemDialog {
                             div()
                                 .id("switch-to-join")
                                 .role(Role::Button)
+                                .aria_label("Have an invite link? Join instead")
                                 .map(reachable)
                                 .flex_1()
                                 .text_color(c.accent_text)
@@ -474,10 +480,7 @@ mod tests {
         item: NewItem,
         cx: &mut TestAppContext,
     ) -> (Entity<NewItemDialog>, &mut VisualTestContext, impl Sized) {
-        cx.update(|cx| {
-            form::bind_keys(cx);
-            crate::text_input::bind_keys(cx);
-        });
+        cx.update(crate::keys::bind_keys);
         let (rt, client, dir) = offline_client();
         let handle = rt.handle().clone();
         let (view, cx) = cx.add_window_view(|window, cx| {

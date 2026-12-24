@@ -537,6 +537,17 @@ pub struct WorkspaceDto {
     /// and your role. Older apps ignore it.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub may_start_rooms: bool,
+    /// You may make an event here (`events.v1`), in a channel you may write in: going by
+    /// the workspace's choice and your role. Older apps ignore it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub may_make_events: bool,
+    /// Every member may make a temporary room here: an app that shows the workspace as
+    /// another role would see it goes by this, not by what you may.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub everyone_starts_rooms: bool,
+    /// Everyone may make an event here, in a channel they may write in; for the same.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub everyone_makes_events: bool,
     /// The workspace's owner or an admin turned link cards off (`link_cards.v1`).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub link_cards_off: bool,
@@ -555,6 +566,14 @@ pub struct WorkspaceDto {
     /// ignore it.
     #[serde(default, skip_serializing_if = "Tone::is_default")]
     pub tone: Tone,
+    /// Its sections of channels, in order, each with those of its channels you can see.
+    /// Only to apps with `sections.v1`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sections: Vec<crate::sections::SectionDto>,
+    /// Its icon and banner (`look.v1`); left out while both are made up. Older apps ignore
+    /// it.
+    #[serde(default, skip_serializing_if = "crate::look::LookDto::is_made_up")]
+    pub look: crate::look::LookDto,
 }
 
 /// Body of `PUT /v1/workspaces/{id}/tone` (`tone.v1`), for its owner and admins.
@@ -600,6 +619,13 @@ pub struct ChannelDto {
     /// apps ignore this and show the voice channel it is.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub room: Option<crate::rooms::RoomDto>,
+    /// Which roles see it, and what only some may do in it. Only to apps with
+    /// `channel.access.v1`.
+    #[serde(
+        default,
+        skip_serializing_if = "crate::channel_access::ChannelAccessDto::is_open"
+    )]
+    pub access: crate::channel_access::ChannelAccessDto,
 }
 
 fn is_zero_u32(n: &u32) -> bool {
@@ -897,6 +923,10 @@ pub struct MessageDto {
     /// frames included (there without `mine`); gone once deleted.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub poll: Option<crate::polls::PollDto>,
+    /// The event it was posted with (`events.v1`); its text says it in one line. On every
+    /// copy of the message, as a poll is, and gone once deleted. Older apps ignore it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub event: Option<Box<crate::channel_events::EventDto>>,
     /// The cards of its links (`link_cards.v1`), in the links' order; empty: it has none.
     /// Left out means "this doesn't say", as for `reactions`: live frames for new and
     /// edited messages leave it out, and `link_card.changed` follows.
@@ -1420,6 +1450,12 @@ pub enum AuditAction {
     /// Someone else's temporary room was ended; `target` made it, `detail` is its name, or
     /// [`crate::rooms::A_PRIVATE_ROOM`].
     RoomEnded,
+    /// Who may make events changed; the detail says to whom (`events.v1`).
+    EventSettingsChanged,
+    /// Someone else's event was changed or cancelled; `target` made it, `detail` is its
+    /// channel, never what the event says.
+    EventChanged,
+    EventCancelled,
     /// A workspace's link cards were turned on or off (`link_cards.v1`).
     LinkCardsEnabled,
     LinkCardsDisabled,
@@ -1445,6 +1481,32 @@ pub enum AuditAction {
     /// Someone was given a custom role, or it was taken from them; `detail` is its name.
     RoleGiven,
     RoleTaken,
+    /// A section of channels was made, renamed ("Work to Projects") or deleted; `detail` is
+    /// its name (`sections.v1`). Only those who manage channels see these: a section can
+    /// hold nothing but channels the reader can't see.
+    SectionCreated,
+    SectionRenamed,
+    SectionDeleted,
+    /// How the workspace looks was changed, or the look before it put back (`look.v1`); the
+    /// detail says which parts.
+    LookChanged,
+    /// The server's admins took its look away, or allow one again. No actor: they needn't
+    /// be members.
+    LookRemoved,
+    LookAllowed,
+    /// The workspace got a new name; `detail` is both ("Work to Projects").
+    WorkspaceRenamed,
+    /// The server's admins gave it another name, which is `detail`. No actor either.
+    NameRemoved,
+    /// A channel was moved to another section, or out of one ("#design to Work"). Only
+    /// those who can read it see it.
+    ChannelMoved,
+    /// Who can see a channel, or use it, changed (`channel.access.v1`); `detail` is its name
+    /// and what holds now. Only those who can read it see it.
+    ChannelAccessChanged,
+    /// The same for a change that closed a channel everyone saw. The owner and admins see
+    /// it too, if they knew the channel until then.
+    ChannelClosed,
     /// Recorded by a newer server.
     #[serde(other)]
     Unknown,

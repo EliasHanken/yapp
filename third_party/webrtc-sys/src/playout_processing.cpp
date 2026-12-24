@@ -16,6 +16,7 @@
 
 #include "livekit/playout_processing.h"
 
+#include <atomic>
 #include <utility>
 
 #include "api/make_ref_counted.h"
@@ -43,6 +44,10 @@ class TrackProcessor {
 // The processor for the frame being made on this thread. Shared, as the track
 // may drop its processor between the sink's call and the frame's processing.
 thread_local std::shared_ptr<TrackProcessor> noted;
+
+// See hold_unclaimed_playout.
+std::atomic<int> unclaimed_holds{0};
+std::atomic<uint64_t> unclaimed_silenced{0};
 
 // The sink that notes its track's processor.
 class ProcessorNote : public webrtc::AudioTrackSinkInterface {
@@ -74,6 +79,18 @@ void clear_playout_processor(const AudioTrack& track) {
   track.set_playout_sink(nullptr);
 }
 
+void hold_unclaimed_playout() {
+  unclaimed_holds.fetch_add(1);
+}
+
+void release_unclaimed_playout() {
+  unclaimed_holds.fetch_sub(1);
+}
+
+uint64_t unclaimed_playout_silenced() {
+  return unclaimed_silenced.load();
+}
+
 class PlayoutMixer::ProcessedSource : public webrtc::AudioMixer::Source {
  public:
   explicit ProcessedSource(Source* source) : source_(source) {}
@@ -86,6 +103,11 @@ class PlayoutMixer::ProcessedSource : public webrtc::AudioMixer::Source {
     // A muted frame has no samples to change.
     if (processor && info == AudioFrameInfo::kNormal && !frame->muted()) {
       processor->process(frame);
+    } else if (!processor && info == AudioFrameInfo::kNormal &&
+               !frame->muted() && unclaimed_holds.load() > 0) {
+      frame->Mute();
+      info = AudioFrameInfo::kMuted;
+      unclaimed_silenced.fetch_add(1);
     }
     return info;
   }

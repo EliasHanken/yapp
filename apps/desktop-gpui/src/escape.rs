@@ -1,5 +1,5 @@
 //! Escape, wherever focus is: it closes what's open, the topmost first, one thing per
-//! press (someone being dragged, a question, a panel, the image viewer, the actions palette, a profile card, a menu (status, Send ▾, +, Aa), an enlarged share, an edit, quick reactions,
+//! press (someone being dragged, a question, a panel, the image viewer, the actions palette, what you write on your card, a profile card, a menu (Send ▾, +, Aa), a request being read, an enlarged share, an edit, quick reactions,
 //! a recording, suggestions, a command's form, a command being written, a GIF in the draft, a reply, a thread, a text selection, a highlight, a role being tried out). Text
 //! boxes see Escape first; the composer and the edit box hand it here, so it works the same
 //! from them.
@@ -22,7 +22,6 @@ pub(crate) enum Layer {
     ImageViewer,
     Actions,
     ProfileCard,
-    StatusMenu,
     /// The Send ▾ menu (#165).
     SendMenu,
     /// The composer's + menu.
@@ -32,6 +31,8 @@ pub(crate) enum Layer {
     CallDetails,
     /// The call's sounds (`soundboard.rs`).
     Sounds,
+    /// A request being read: back to the list, or to Activity.
+    Request,
     /// A share or a camera filling the main area, the messages out of sight.
     EnlargedShare,
     Edit,
@@ -67,12 +68,12 @@ impl Layer {
         Layer::ImageViewer,
         Layer::Actions,
         Layer::ProfileCard,
-        Layer::StatusMenu,
         Layer::SendMenu,
         Layer::AddMenu,
         Layer::FormatMenu,
         Layer::CallDetails,
         Layer::Sounds,
+        Layer::Request,
         Layer::EnlargedShare,
         Layer::Edit,
         Layer::QuickReactions,
@@ -90,6 +91,14 @@ impl Layer {
         Layer::CatchUp,
         Layer::TryingOut,
     ];
+
+    /// Whether it's over the page or the messages: going back closes it first.
+    pub(crate) fn is_over_the_page(self) -> bool {
+        Layer::TOP_FIRST
+            .iter()
+            .take_while(|l| **l != Layer::Request)
+            .any(|l| *l == self)
+    }
 
     /// Whether it's something the composer holds (what's being written, or about to
     /// be), which Escape from elsewhere mustn't throw away.
@@ -176,25 +185,22 @@ impl Shell {
     }
 
     /// Close `layer`.
-    fn close(&mut self, layer: Layer, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn close(&mut self, layer: Layer, window: &mut Window, cx: &mut Context<Self>) {
         match layer {
-            Layer::Panel => self.close_modal(window, cx),
+            Layer::Panel => self.leave_modal(window, cx),
             Layer::ImageViewer => self.close_image_viewer(window, cx),
             Layer::Actions => self.close_actions(window, cx),
             Layer::Carried => self.put_back(window, cx),
-            Layer::ProfileCard => self.close_profile_card(window, cx),
-            Layer::StatusMenu => {
-                self.status_menu.close();
-                self.close_status_editor(window, cx);
-            }
+            Layer::ProfileCard => self.step_back_on_card(window, cx),
             Layer::SendMenu => self.close_send_menu(window, cx),
             Layer::AddMenu => self.close_add_menu(window, cx),
             Layer::FormatMenu => self.close_format_menu(window, cx),
             Layer::CallDetails => self.call_details.close(),
             Layer::Sounds => self.close_sounds(window, cx),
+            Layer::Request => self.leave_page(window, cx),
             Layer::EnlargedShare | Layer::EnlargedBesideChat => self.close_large(cx),
             Layer::Edit => self.cancel_edit(window, cx),
-            Layer::QuickReactions => self.reacting = None,
+            Layer::QuickReactions => self.close_quick_reactions(window, cx),
             Layer::Confirm => self.answered(crate::confirm::Answer::No, window, cx),
             Layer::Recording => self.stop_voice_message(cx),
             Layer::Suggestions => {

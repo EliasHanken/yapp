@@ -16,8 +16,8 @@ use std::time::Instant;
 
 use gpui::{
     App, ClickEvent, Context, EventEmitter, FocusHandle, Focusable, InteractiveElement as _,
-    IntoElement, KeyBinding, KeyDownEvent, MouseDownEvent, ParentElement as _, Render, Role,
-    SharedString, StatefulInteractiveElement as _, Styled as _, Window, actions, deferred, div,
+    IntoElement, KeyDownEvent, MouseDownEvent, ParentElement as _, Render, Role, SharedString,
+    StatefulInteractiveElement as _, Styled as _, Window, actions, deferred, div,
     prelude::FluentBuilder as _, px,
 };
 
@@ -40,26 +40,10 @@ actions!(
     ]
 );
 
-const KEY_CONTEXT: &str = "Dropdown";
+pub(crate) const KEY_CONTEXT: &str = "Dropdown";
 
 /// The tallest the list gets before it scrolls.
 const LIST_MAX_HEIGHT: f32 = 260.0;
-
-pub fn bind_keys(cx: &mut App) {
-    let context = Some(KEY_CONTEXT);
-    cx.bind_keys([
-        KeyBinding::new("up", SelectPrev, context),
-        KeyBinding::new("down", SelectNext, context),
-        KeyBinding::new("alt-down", SelectNext, context),
-        KeyBinding::new("home", SelectFirst, context),
-        KeyBinding::new("end", SelectLast, context),
-        KeyBinding::new("enter", Confirm, context),
-        KeyBinding::new("space", Confirm, context),
-        KeyBinding::new("escape", Close, context),
-        KeyBinding::new("tab", Leave, context),
-        KeyBinding::new("shift-tab", Leave, context),
-    ]);
-}
 
 /// An option was picked: its index among the options last given.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -192,6 +176,7 @@ impl Dropdown {
                         .flex_none()
                         .when(picked, |d| d.child(icon(Icon::Check, 14.0, c.accent))),
                 )
+                .children((option.sign).map(|sign| icon(sign, 14.0, c.muted).flex_none()))
                 .child(
                     div()
                         .flex_1()
@@ -256,6 +241,7 @@ impl Render for Dropdown {
             .selected_option()
             .map(|o| o.label.clone())
             .unwrap_or_else(|| "Choose…".into());
+        let sign = self.model.selected_option().and_then(|o| o.sign);
         div()
             .id(self.id.clone())
             .key_context(KEY_CONTEXT)
@@ -323,6 +309,7 @@ impl Render for Dropdown {
                     this.after(None, window, cx);
                 }
             }))
+            .children(sign.map(|sign| icon(sign, 14.0, c.muted).flex_none()))
             .child(div().flex_1().min_w_0().truncate().child(value))
             .child(icon(
                 if open { Icon::Fold } else { Icon::Unfold },
@@ -364,7 +351,7 @@ mod tests {
         &mut VisualTestContext,
         Rc<RefCell<Vec<usize>>>,
     ) {
-        cx.update(bind_keys);
+        cx.update(crate::keys::bind_keys);
         let (dropdown, cx) = cx.add_window_view(|_, cx| {
             let mut d = Dropdown::new("mic", "Microphone", Theme::load(true), cx);
             d.set_options(MICS.map(DropdownOption::new).to_vec(), Some(0), cx);

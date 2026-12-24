@@ -6,7 +6,9 @@
 //! - **A game's own task** does the rest: it lets time pass, keeps the game in the bot's
 //!   storage, then changes the message. The message never shows what isn't kept, so after a
 //!   restart a game goes on from what people see.
-//! - **Scores** count once a game, however often it's tried.
+//! - **Scores** count once a game, however often it's tried, and before the message says who
+//!   won: people ask for them then. If they can't be kept just now, who won shows all the
+//!   same, and they count later.
 
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -467,6 +469,15 @@ impl<S: Server> Desk<S> {
             done.kept = Some(value);
         }
         let game = kept.game;
+        let mut counted = Ok(());
+        if let Some(outcome) = game.outcome()
+            && done.counted != Some(outcome.round)
+        {
+            counted = unless_never(self.count(table, &outcome).await, "count a game");
+            if counted.is_ok() {
+                done.counted = Some(outcome.round);
+            }
+        }
         let (message, stage) = (game.message(now), game.stage());
         let mut later = None;
         if shown.as_ref().map(|(m, _)| m) != Some(&message) {
@@ -492,12 +503,7 @@ impl<S: Server> Desk<S> {
                 Err(wait) => later = Some(wait),
             }
         }
-        if let Some(outcome) = game.outcome()
-            && done.counted != Some(outcome.round)
-        {
-            unless_never(self.count(table, &outcome).await, "count a game")?;
-            done.counted = Some(outcome.round);
-        }
+        counted?;
         if game.is_closed() {
             return Ok(None);
         }

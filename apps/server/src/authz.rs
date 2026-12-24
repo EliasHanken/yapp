@@ -1,8 +1,11 @@
-//! Server-side authorization. The single source of the "who may see a channel" rule.
+//! Server-side authorization. The single source of the "who may see a channel" rule, and of
+//! what someone who sees it may do there.
 //!
 //! Rule: for a workspace channel, the user is a member of its workspace, and the channel
-//! is public or the user is an explicit member of the (private) channel; and nobody keeps
-//! them out of it ([`crate::channel_bans`]), which beats all of that. A direct-message
+//! is public, or (a private one) the user was added to it or holds a role listed as seeing
+//! it ([`crate::channel_access`]); and nobody keeps them out of it
+//! ([`crate::channel_bans`]), which beats all of that. Whoever sees it may use it, but for
+//! what only some roles may do there ([`uses`]). A direct-message
 //! conversation has no workspace: the user must be one of its members, and accepted. A
 //! conversation that waits on someone (a message request, DM safety) isn't theirs to read
 //! yet: it reaches none of their devices, lists or counts, and they can't act in it. They
@@ -10,10 +13,25 @@
 
 use sqlx::{PgConnection, PgPool};
 use time::OffsetDateTime;
-use yapp_domain::{ChannelId, DmRequest, Seq, UserId, WorkspaceId};
+use yapp_domain::{ChannelId, ChannelUse, ChannelUses, DmRequest, Seq, UserId, WorkspaceId};
 use yapp_protocol::voice_host::HeldBackBy;
 
 use crate::error::AppError;
+
+/// SQL predicate over a `channels c` row: a role of the person of the `memberships` row `$m`
+/// lets them into this private channel. Having it in the rule itself is what makes losing a
+/// role count at once: there is no list of readers to go stale.
+macro_rules! let_in_by_role {
+    ($m:literal) => {
+        concat!(
+            "EXISTS (SELECT 1 FROM channel_roles cr JOIN workspace_roles wr ON wr.id = cr.role_id ",
+            "WHERE cr.channel_id = c.id AND cr.use = 'see' AND ",
+            $crate::standing::holds_role!($m, "wr"),
+            ")"
+        )
+    };
+}
+pub(crate) use let_in_by_role;
 
 /// SQL predicate over a `channels c` row: the user bound at parameter `$u` belongs there,
 /// whether or not someone keeps them out: they may know of it, and read it again after.
@@ -24,8 +42,9 @@ macro_rules! belongs_predicate {
         concat!(
             "((c.kind = 'direct' AND EXISTS (SELECT 1 FROM channel_members cm WHERE cm.channel_id = c.id AND cm.user_id = ", $u, " AND cm.request IS NULL)) ",
             "OR (c.kind <> 'direct' ",
-            "AND EXISTS (SELECT 1 FROM memberships m WHERE m.workspace_id = c.workspace_id AND m.user_id = ", $u, ") ",
-            "AND (c.kind = 'public' OR EXISTS (SELECT 1 FROM channel_members cm WHERE cm.channel_id = c.id AND cm.user_id = ", $u, "))))"
+            "AND EXISTS (SELECT 1 FROM memberships m WHERE m.workspace_id = c.workspace_id AND m.user_id = ", $u, " ",
+            "AND (c.kind = 'public' OR EXISTS (SELECT 1 FROM channel_members cm WHERE cm.channel_id = c.id AND cm.user_id = ", $u, ") ",
+            "OR ", $crate::authz::let_in_by_role!("m"), "))))"
         )
     };
 }
@@ -68,12 +87,20 @@ macro_rules! readable_predicate {
 }
 pub(crate) use readable_predicate;
 
-/// SQL query: the `user_id`s of those who may read channel `$channel` now. Everyone who
-/// might is asked about with [`readable_predicate`], so a list of readers can't miss a
-/// rule. `OFFSET 0` keeps that to a look at the one channel for each, instead of reading
-/// the members of every channel there is.
+/// SQL query: the `user_id`s of those who may read channel `$channel` now.
 macro_rules! readers {
     ($channel:literal) => {
+        $crate::authz::those_who!($channel, $crate::authz::readable_predicate!("r.user_id"))
+    };
+}
+pub(crate) use readers;
+
+/// SQL query: the `user_id`s of those for whom `$rule`, one of the predicates here about
+/// `r.user_id`, holds in channel `$channel`. Everyone who might is asked about, so a list of
+/// people can't miss a rule. `OFFSET 0` keeps that to a look at the one channel for each,
+/// instead of reading the members of every channel there is.
+macro_rules! those_who {
+    ($channel:literal, $rule:expr) => {
         concat!(
             "SELECT r.user_id FROM (SELECT wm.user_id FROM memberships wm ",
             "JOIN channels k ON k.workspace_id = wm.workspace_id WHERE k.id = ",
@@ -83,12 +110,12 @@ macro_rules! readers {
             ") r WHERE EXISTS (SELECT 1 FROM channels c WHERE c.id = ",
             $channel,
             " AND ",
-            $crate::authz::readable_predicate!("r.user_id"),
+            $rule,
             " OFFSET 0)"
         )
     };
 }
-pub(crate) use readers;
+pub(crate) use those_who;
 
 /// Those who may read `channel` now.
 pub(crate) async fn readers_of(
@@ -107,7 +134,7 @@ pub(crate) async fn readers_of(
 /// (which leaves out every conversation: they have no workspace, 0006's CHECK), public
 /// ones always and private ones only when `$private` is true and the person is an
 /// accepted member (`request IS NULL`, so a later use of requests outside conversations
-/// can't widen it). Every MCP tool's SQL holds it, search's included.
+/// can't widen it) or let in by a role. Every MCP tool's SQL holds it, search's included.
 macro_rules! mcp_reach {
     ($u:literal, $w:literal, $private:literal) => {
         concat!(
@@ -118,10 +145,16 @@ macro_rules! mcp_reach {
             " AND (c.kind = 'public' OR (",
             $private,
             " AND c.kind = 'private' ",
-            "AND EXISTS (SELECT 1 FROM channel_members cm WHERE cm.channel_id = c.id ",
+            "AND (EXISTS (SELECT 1 FROM channel_members cm WHERE cm.channel_id = c.id ",
             "AND cm.user_id = ",
             $u,
-            " AND cm.request IS NULL))))"
+            " AND cm.request IS NULL) ",
+            "OR EXISTS (SELECT 1 FROM memberships m WHERE m.workspace_id = c.workspace_id ",
+            "AND m.user_id = ",
+            $u,
+            " AND ",
+            $crate::authz::let_in_by_role!("m"),
+            ")))))"
         )
     };
 }
@@ -235,13 +268,100 @@ pub async fn refusal(conn: &mut PgConnection, user: UserId, channel: ChannelId) 
     }
 }
 
-/// May `user` post in `channel`? Identical to read access in M0.
-pub async fn can_post(
+/// What each of `who` may do in that channel, in their order; `None` where they can't read
+/// it. A time-out, a lockdown and a mute are asked about apart ([`crate::peace::Gate`]).
+pub async fn uses_of_each(
+    conn: &mut PgConnection,
+    who: &[(UserId, ChannelId)],
+) -> Result<Vec<Option<ChannelUses>>, sqlx::Error> {
+    #[derive(sqlx::FromRow)]
+    struct Row {
+        readable: Option<bool>,
+        limited: Option<Vec<String>>,
+        /// What a role of theirs is listed for there, of that.
+        listed: Vec<String>,
+        /// They're an admin or the owner, whom no limit holds.
+        runs_it: Option<bool>,
+        /// They're the bot of a webhook that posts there: it was made for that.
+        posts_there: bool,
+    }
+    const SQL: &str = concat!(
+        "SELECT c.id IS NOT NULL AND ",
+        readable_predicate!("s.user_id"),
+        " AS readable, c.limited, mem.role IN ('owner', 'admin') AS runs_it, \
+         ARRAY(SELECT lr.use FROM channel_roles lr JOIN workspace_roles r ON r.id = lr.role_id \
+             WHERE lr.channel_id = c.id AND lr.use = ANY(c.limited) AND ",
+        crate::standing::holds_role!("mem", "r"),
+        ") AS listed, \
+         EXISTS (SELECT 1 FROM webhooks w WHERE w.channel_id = c.id AND w.bot_id = s.user_id) \
+             AS posts_there \
+         FROM unnest($1::uuid[], $2::uuid[]) WITH ORDINALITY AS s(user_id, channel_id, n) \
+         LEFT JOIN channels c ON c.id = s.channel_id \
+         LEFT JOIN memberships mem ON mem.workspace_id = c.workspace_id \
+             AND mem.user_id = s.user_id ORDER BY s.n"
+    );
+    let (users, channels): (Vec<_>, Vec<_>) =
+        (who.iter().map(|(u, c)| (u.as_uuid(), c.as_uuid()))).unzip();
+    let rows: Vec<Row> = sqlx::query_as(SQL)
+        .bind(users)
+        .bind(channels)
+        .fetch_all(conn)
+        .await?;
+    let uses = |row: Row| {
+        let limited = ChannelUses::from_names(&row.limited.unwrap_or_default());
+        let listed = ChannelUses::from_names(&row.listed);
+        let posts = row.posts_there.then_some(ChannelUse::Post);
+        let listed = listed.iter().chain(posts).collect();
+        let may = ChannelUses::of(limited, listed, row.runs_it == Some(true));
+        (row.readable == Some(true)).then_some(may)
+    };
+    Ok(rows.into_iter().map(uses).collect())
+}
+
+/// What `user` may do in `channel`: [`uses_of_each`] for one.
+pub async fn uses(
     conn: &mut PgConnection,
     user: UserId,
     channel: ChannelId,
-) -> Result<bool, sqlx::Error> {
-    can_read(conn, user, channel).await
+) -> Result<Option<ChannelUses>, sqlx::Error> {
+    let uses = uses_of_each(conn, &[(user, channel)]).await?;
+    Ok(uses.into_iter().next().flatten())
+}
+
+/// `user` may do `what` in `channel` now; `LimitedHere` for someone who sees it and may not,
+/// else as [`refusal`] has it.
+pub async fn ensure_may_use(
+    conn: &mut PgConnection,
+    user: UserId,
+    channel: ChannelId,
+    what: ChannelUse,
+) -> Result<(), AppError> {
+    match uses(conn, user, channel).await? {
+        Some(may) if may.has(what) => Ok(()),
+        Some(_) => Err(AppError::LimitedHere(what)),
+        None => Err(refusal(conn, user, channel).await),
+    }
+}
+
+/// `user` may post in `channel` ([`ensure_may_use`]).
+pub async fn ensure_can_post(
+    conn: &mut PgConnection,
+    user: UserId,
+    channel: ChannelId,
+) -> Result<(), AppError> {
+    ensure_may_use(conn, user, channel, ChannelUse::Post).await
+}
+
+/// `user` may read `channel`, or the [`refusal`] for them.
+pub async fn ensure_can_read(
+    conn: &mut PgConnection,
+    user: UserId,
+    channel: ChannelId,
+) -> Result<(), AppError> {
+    match can_read(conn, user, channel).await? {
+        true => Ok(()),
+        false => Err(refusal(conn, user, channel).await),
+    }
 }
 
 /// What someone may send into a voice room (M2b). Each right is its own hook, so a
@@ -251,9 +371,9 @@ pub async fn can_post(
 pub struct MediaRights {
     /// Be in the room at all, listening.
     pub join: bool,
-    /// Send their microphone.
+    /// Be heard: send their microphone, and the sound of what they share.
     pub speak: bool,
-    /// Share a window or a screen, and its sound.
+    /// Share a window or a screen; its sound too if they may `speak`.
     pub share_screen: bool,
     /// Send their camera (`camera.v1`).
     pub camera: bool,
@@ -265,6 +385,8 @@ pub struct MediaRights {
     pub held_back: Option<HeldBack>,
     /// Muted for everyone until then (`voice.host.v1`): `speak` is off.
     pub muted_until: Option<OffsetDateTime>,
+    /// Some of it is only for roles they don't have (`channel.access.v1`).
+    pub limited: bool,
 }
 
 /// Why someone who may be in a room may only listen ([`crate::peace::Gate`]).
@@ -286,6 +408,7 @@ impl MediaRights {
         watch_terminal: true,
         held_back: None,
         muted_until: None,
+        limited: false,
     };
 
     /// When these change by themselves next: a time-out or a mute ends.
@@ -305,15 +428,14 @@ impl MediaRights {
             (Some(HeldBack::Lockdown), _) => Some((HeldBackBy::Lockdown, None)),
             (Some(HeldBack::Rules), _) => Some((HeldBackBy::Rules, None)),
             (None, Some(until)) => Some((HeldBackBy::Mute, Some(until))),
-            (None, None) => None,
+            (None, None) => self.limited.then_some((HeldBackBy::Limited, None)),
         }
     }
 }
 
 /// What `user` may do in `channel`'s voice room. Joining needs read access and, in a
-/// one-to-one conversation, no block either way (as for posting there). For now anyone
-/// who may join may speak, share and turn their camera on: the founder's decision for
-/// M2b, kept for camera.
+/// one-to-one conversation, no block either way (as for posting there). Joining, speaking,
+/// sharing and the camera can each be for some roles only ([`uses`]).
 pub async fn media_rights(
     conn: &mut PgConnection,
     user: UserId,
@@ -329,37 +451,43 @@ pub async fn media_rights_of_each(
     conn: &mut PgConnection,
     who: &[(UserId, ChannelId)],
 ) -> Result<Vec<MediaRights>, AppError> {
-    const MAY_JOIN: &str = concat!(
-        "SELECT c.id IS NOT NULL AND ",
-        readable_predicate!("s.user_id"),
-        " AND NOT ",
+    const BLOCKED: &str = concat!(
+        "SELECT ",
         crate::blocks::blocks_direct_predicate!("s.user_id"),
         " FROM unnest($1::uuid[], $2::uuid[]) WITH ORDINALITY AS s(user_id, channel_id, n) ",
         "LEFT JOIN channels c ON c.id = s.channel_id ORDER BY s.n"
     );
     let (users, channels): (Vec<_>, Vec<_>) =
         (who.iter().map(|(u, c)| (u.as_uuid(), c.as_uuid()))).unzip();
-    let may_join: Vec<Option<bool>> = sqlx::query_scalar(MAY_JOIN)
+    let blocked: Vec<Option<bool>> = sqlx::query_scalar(BLOCKED)
         .bind(users)
         .bind(channels)
         .fetch_all(&mut *conn)
         .await?;
+    let uses = uses_of_each(&mut *conn, who).await?;
     // The gate is read here, so an answer that didn't come isn't taken for "they may not".
     let gates = crate::peace::Gate::of_each(&mut *conn, who).await?;
     let mutes = crate::voice::mutes::muted_until_each(conn, who).await?;
-    let each = may_join.into_iter().zip(gates).zip(mutes);
+    let each = uses.into_iter().zip(blocked).zip(gates).zip(mutes);
     Ok(each
-        .map(|((join, gate), muted_until)| match join {
-            Some(true) => MediaRights::of(&gate, muted_until),
+        .map(|(((uses, blocked), gate), muted_until)| match uses {
+            Some(uses) if blocked != Some(true) && uses.has(ChannelUse::Join) => {
+                MediaRights::of(uses, &gate, muted_until)
+            }
             _ => MediaRights::default(),
         })
         .collect())
 }
 
 impl MediaRights {
-    /// For someone who may join, held back by `gate` (timed out, say, they may listen,
-    /// not be heard or seen; beta slice 5b) or muted for everyone.
-    fn of(gate: &crate::peace::Gate, muted_until: Option<OffsetDateTime>) -> MediaRights {
+    /// For someone who may join and use the room as `uses` has it, held back by `gate`
+    /// (timed out, say, they may listen, not be heard or seen; beta slice 5b) or muted for
+    /// everyone.
+    fn of(
+        uses: ChannelUses,
+        gate: &crate::peace::Gate,
+        muted_until: Option<OffsetDateTime>,
+    ) -> MediaRights {
         let held_back = match gate.may_act() {
             Ok(()) => None,
             Err(AppError::TimedOut(until)) => Some(HeldBack::TimedOut(until)),
@@ -369,14 +497,17 @@ impl MediaRights {
         let may_act = held_back.is_none();
         MediaRights {
             join: true,
-            speak: may_act && muted_until.is_none(),
-            share_screen: may_act,
-            camera: may_act,
-            share_terminal: may_act,
+            speak: may_act && muted_until.is_none() && uses.has(ChannelUse::Speak),
+            share_screen: may_act && uses.has(ChannelUse::Share),
+            camera: may_act && uses.has(ChannelUse::Camera),
+            share_terminal: may_act && uses.has(ChannelUse::Share),
             // Stricter than a shared screen, which anyone in the room may watch.
             watch_terminal: may_act,
             held_back,
             muted_until,
+            limited: [ChannelUse::Speak, ChannelUse::Share, ChannelUse::Camera]
+                .iter()
+                .any(|u| !uses.has(*u)),
         }
     }
 }
