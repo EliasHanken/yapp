@@ -10,6 +10,7 @@ use serde_json::{Value, json};
 use sqlx::types::Uuid;
 use sqlx::{PgPool, PgTransaction};
 use tokio::net::TcpStream;
+use tokio::time::Instant;
 use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::{MaybeTlsStream, WebSocketStream};
 use yapp_domain::{ChannelId, Seq};
@@ -21,6 +22,22 @@ use yapp_server::auth::hash_password;
 use yapp_server::testing::{Seeded, seed_basic_with_hash, server_pool};
 
 pub const PW: &str = "pw-test-123";
+
+/// How long a test waits for what should happen before it says it didn't: far longer than it
+/// takes, on a busy machine too. Nothing that goes well takes this long.
+pub const PATIENCE: Duration = Duration::from_secs(20);
+
+/// Whether `check` comes true within [`PATIENCE`].
+pub async fn comes_true(mut check: impl AsyncFnMut() -> bool) -> bool {
+    let give_up = Instant::now() + PATIENCE;
+    while !check().await {
+        if Instant::now() > give_up {
+            return false;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    true
+}
 
 /// An HTTP client for tests. reqwest is built with rustls and no default crypto provider
 /// (slice 10), so every client is given its TLS configuration explicitly.
@@ -143,20 +160,17 @@ impl Ctx {
 
     /// [`Self::someone_waits`], for `many` queries at once.
     pub async fn so_many_wait(&self, many: i64) {
-        for _ in 0..200 {
-            let waiting: i64 = sqlx::query_scalar(
+        let waiting = async || {
+            sqlx::query_scalar::<_, i64>(
                 "SELECT count(*) FROM pg_stat_activity \
                  WHERE datname = current_database() AND wait_event_type = 'Lock'",
             )
             .fetch_one(&self.pool)
             .await
-            .unwrap();
-            if waiting >= many {
-                return;
-            }
-            tokio::time::sleep(Duration::from_millis(20)).await;
-        }
-        panic!("too few wait for a row");
+            .unwrap()
+        };
+        let enough = comes_true(async || waiting().await >= many).await;
+        assert!(enough, "too few wait for a row");
     }
 
     /// `first`, then `second`, which starts while `first` waits for what's `held` and ends up
