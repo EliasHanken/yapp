@@ -168,6 +168,7 @@ messages, then E R T S P M Space Enter ⌫ ⌘E ⌘C · Tab, arrows, Home, End, 
 | ⌘/ or `?` outside typing; F1 on Windows and Linux | keys for where you are | `/` is ⇧7 in Norway and still arrives as `cmd-/`: bind **without** key equivalents. The Mac menu bar must not take ⌘? |
 | ⇧⌘J | jump letters | Free. ⇧⌘Space is a password manager's |
 | ⌘+ ⌘− ⌘0 | text size | Bind `=` and `+`: a key of its own in Norway |
+| ⇧⌘P | the sounds of your call | Free. ⇧⌘S is your screen's; ⇧⌘B sends a file by Bluetooth on some Macs |
 | ⇧⌘A, ⇧⌘X | answer, decline a ringing call | Free; only while it rings |
 | On a message: 1–8, F, U, O, → ← | react, forward, mark unread, open, into and out of its parts | Free in `MessageList` |
 | PgUp, PgDn, Space in a page of text | scroll | Only when no control there wants them |

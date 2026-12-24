@@ -245,6 +245,8 @@ impl Shell {
             PersonAction::Friend(friend) => self.friend_action(friend, user, window, cx),
             PersonAction::Block => self.ask_to_block(&user, window, cx),
             PersonAction::Unblock => self.toggle_block(user.id, cx),
+            PersonAction::MuteSounds => self.hear_sounds_of(user.id, false, cx),
+            PersonAction::UnmuteSounds => self.hear_sounds_of(user.id, true, cx),
             PersonAction::Voice(action) => self.voice_chose(action, &user, window, cx),
             PersonAction::KeepOut => {
                 if let Some((channel, name)) = self.keeps_out_of(user.id, place) {
@@ -302,6 +304,28 @@ impl Shell {
             VoiceAction::Unmute => self.unmute_for_everyone(user, workspace, cx),
             // They have submenus.
             VoiceAction::MoveTo | VoiceAction::Mute => {}
+        }
+    }
+
+    /// Muting the sounds of someone in your call, or unmuting them wherever they are.
+    fn sounds_action(&self, user: UserId) -> Option<PersonAction> {
+        let client = &self.client;
+        if user == client.user_id() || !client.server_has_soundboard() {
+            return None;
+        }
+        if client.soundboard_prefs().muted.contains(&user) {
+            return Some(PersonAction::UnmuteSounds);
+        }
+        let here = client.voice_here();
+        let with_you = here.is_some() && client.voice_channel_of(user) == here;
+        // Muted for you, nothing of them is heard anyway.
+        let heard = !client.person_volume(user).is_silent();
+        (with_you && heard).then_some(PersonAction::MuteSounds)
+    }
+
+    fn hear_sounds_of(&mut self, user: UserId, hear: bool, cx: &mut Context<Self>) {
+        if let Err(e) = self.client.hear_sounds_of(user, hear) {
+            self.show_toast(crate::errors::user_message(&e, "this device"), None, cx);
         }
     }
 
@@ -438,6 +462,7 @@ impl Shell {
             // Not beside Join: you don't hear them yet, and the slider goes to nothing.
             actions.extend(talk.join.is_none().then_some(mute));
         }
+        actions.extend(self.sounds_action(user.id));
         let guest = self.guest(user.id);
         actions.extend(guest.iter().flat_map(voice_actions));
         let keeps_out = self.keeps_out_of(user.id, target.place);

@@ -6,9 +6,8 @@ use std::path::{Path, PathBuf};
 
 use gpui::{
     AnyElement, Context, FontWeight, Image, ImageFormat, InteractiveElement as _, IntoElement,
-    ObjectFit, ParentElement as _, PathPromptOptions, Role, SharedString,
-    StatefulInteractiveElement as _, Styled as _, StyledImage as _, div, img,
-    prelude::FluentBuilder as _, px,
+    ObjectFit, ParentElement as _, Role, SharedString, StatefulInteractiveElement as _,
+    Styled as _, StyledImage as _, div, img, prelude::FluentBuilder as _, px,
 };
 use yapp_client_core::cache::{MessageView, Timeline};
 use yapp_client_core::composer::{Attached, Attachment};
@@ -19,6 +18,7 @@ use yapp_protocol::http::AttachmentDto;
 
 use crate::composer::ComposeTarget;
 use crate::errors;
+use crate::file_dialog;
 use crate::files_said::files_said;
 use crate::gif_play;
 use crate::icons::{Icon, icon};
@@ -258,14 +258,10 @@ impl Shell {
         let Some(timeline) = self.timeline_of(target) else {
             return;
         };
-        let picked = cx.prompt_for_paths(PathPromptOptions {
-            files: true,
-            directories: false,
-            multiple: true,
-            prompt: Some("Attach".into()),
-        });
+        let picked = file_dialog::several("Attach", cx);
         cx.spawn(async move |this, cx| {
-            if let Ok(Ok(Some(paths))) = picked.await {
+            let paths = picked.await;
+            if !paths.is_empty() {
                 let _ = this.update(cx, |s, cx| s.add_pending(timeline, on_disk(paths), cx));
             }
         })
@@ -472,11 +468,11 @@ impl Shell {
             .or_else(dirs::home_dir)
             .unwrap_or_else(|| PathBuf::from("."));
         let suggested = file_name_on_disk(&file.name);
-        let target = cx.prompt_for_new_path(&dir, Some(&suggested));
+        let target = file_dialog::save_as(&dir, &suggested, cx);
         let client = self.client.clone();
         let rt = self.rt.clone();
         cx.spawn(async move |this, cx| {
-            let Ok(Ok(Some(dest))) = target.await else {
+            let Some(dest) = target.await else {
                 return;
             };
             // Windows hides known extensions by default, and GPUI's save dialog sets
