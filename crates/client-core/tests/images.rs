@@ -134,6 +134,7 @@ async fn cache() -> (tempfile::TempDir, Cache, ChannelId) {
         link_cards_off: false,
         kept_out: Vec::new(),
         tone: Default::default(),
+        look: Default::default(),
         standing: None,
         sections: Vec::new(),
     };
