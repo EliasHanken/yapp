@@ -28,7 +28,7 @@ pub fn forget_server(host: &str) -> Ask {
     }
 }
 
-/// Before pictures go whose hidden notes can't be taken out.
+/// Before pictures or videos go whose hidden notes can't be taken out.
 pub fn send_with_notes(names: &[String]) -> Ask {
     let (it, was) = match names {
         [_] => ("it", "it was"),
@@ -37,9 +37,9 @@ pub fn send_with_notes(names: &[String]) -> Ask {
     Ask {
         title: format!("Send {} with hidden notes?", names.join(", ")),
         detail: format!(
-            "A picture can carry notes you don't see, such as where {was} taken. YAPP takes \
-             them out of JPEG, PNG, GIF and WebP pictures, but couldn't here. To send {it} \
-             without, save {it} as one of those first."
+            "A picture or video can carry notes you don't see, such as where {was} taken. \
+             YAPP takes them out of most, but couldn't here. To send {it} without, save {it} \
+             as a new JPEG, PNG or MP4 first."
         ),
         action: "Send as it is",
     }
@@ -480,7 +480,10 @@ mod tests {
         let one = send_with_notes(&["a.heic".into()]);
         assert_eq!(one.title, "Send a.heic with hidden notes?");
         assert!(one.detail.contains("where it was taken"));
-        assert!(one.detail.contains("save it as one of those first"));
+        assert!(
+            one.detail
+                .contains("save it as a new JPEG, PNG or MP4 first")
+        );
         let two = send_with_notes(&["a.heic".into(), "b.tif".into()]);
         assert_eq!(two.title, "Send a.heic, b.tif with hidden notes?");
         assert!(two.detail.contains("where they were taken"));

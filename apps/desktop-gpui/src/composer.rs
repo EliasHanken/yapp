@@ -343,7 +343,7 @@ impl Shell {
         self.submit_with(target, silent, Vec::new(), window, cx);
     }
 
-    /// [`Self::submit_in`]; the pictures `approved` may go with hidden notes that can't be
+    /// [`Self::submit_in`]; the pictures and videos `approved` may go with hidden notes that can't be
     /// taken out.
     fn submit_with(
         &mut self,
@@ -572,7 +572,7 @@ impl Shell {
         .detach();
     }
 
-    /// The pictures `files` in `target`'s draft have hidden notes that can't be taken out:
+    /// The pictures and videos `files` in `target`'s draft have hidden notes that can't be taken out:
     /// ask whether they may go as they are, and then send the draft. A yes is about these
     /// and those `approved` before, not about what else is in the draft by then.
     pub(crate) fn ask_to_send_with_notes(

@@ -1,4 +1,4 @@
-//! Sending a picture whose hidden notes can't be taken out: you're asked first, and it
+//! Sending a picture or video whose hidden notes can't be taken out: you're asked first, and it
 //! goes only if you say so. Nothing connects here, so what goes fails, and that's said.
 
 use gpui::TestAppContext;
@@ -102,6 +102,20 @@ fn a_picture_that_can_be_cleaned_goes_without_a_question(cx: &mut TestAppContext
     o.cx.simulate_keystrokes("enter");
     assert!(o.until(|s| s.composer_notice.is_some() || s.confirming.is_some()));
     assert_eq!(question(&mut o), None);
+}
+
+/// Nothing here can take a WebM apart, so it's asked about like a HEIC.
+#[gpui::test]
+fn you_are_asked_before_a_video_goes_with_its_notes(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().expect("a folder");
+    let mut o = drafted(cx, &dir, &[]);
+    let path = dir.path().join("screen.webm");
+    std::fs::write(&path, b"\x1A\x45\xDF\xA3 and more").expect("written");
+    o.shell(|s, _, cx| s.add_files(ComposeTarget::Channel, vec![path], cx));
+    o.cx.simulate_keystrokes("enter");
+    assert!(o.until(|s| s.confirming.is_some()), "asked");
+    let asked = question(&mut o).expect("a question");
+    assert_eq!(asked, "Send screen.webm with hidden notes?");
 }
 
 /// It comes a moment after Enter, and by then you may be asked something else.
