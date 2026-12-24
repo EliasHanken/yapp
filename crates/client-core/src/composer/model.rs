@@ -16,6 +16,7 @@ use super::registry::Registry;
 use super::suggesting::Suggesting;
 use crate::cache::Timeline;
 use crate::commands::PickedCommand;
+use crate::hidden_notes::StuckFile;
 
 /// A file attached to the draft, as its card shows it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -26,6 +27,9 @@ pub struct Attachment {
     pub bytes: u64,
     /// Whether it's an image (its card shows a thumbnail).
     pub image: bool,
+    /// The file as it was when the person said it may go with its hidden notes. Kept until
+    /// it's sent or taken off, so they answer once.
+    pub approved: Option<StuckFile>,
 }
 
 /// What attaching a file did.
@@ -184,6 +188,22 @@ impl Composer {
     /// Take the file at `index` off the draft.
     pub fn detach(&mut self, index: usize) -> Option<Attachment> {
         (index < self.draft.attachments.len()).then(|| self.draft.attachments.remove(index))
+    }
+
+    /// `files` may go with their hidden notes, those still in the draft.
+    pub fn approve(&mut self, files: Vec<StuckFile>) {
+        for file in files {
+            let mut here = self.draft.attachments.iter_mut();
+            if let Some(attached) = here.find(|a| a.path == file.path) {
+                attached.approved = Some(file);
+            }
+        }
+    }
+
+    /// Those of the draft's files that may go with their hidden notes.
+    pub fn approved(&self) -> Vec<StuckFile> {
+        let files = self.draft.attachments.iter();
+        files.filter_map(|f| f.approved.clone()).collect()
     }
 
     /// The files at `paths` were sent: they're no longer the draft's.
@@ -474,6 +494,7 @@ mod tests {
             name: name.into(),
             bytes: 2048,
             image: name.ends_with(".png"),
+            approved: None,
         }
     }
 
@@ -572,6 +593,7 @@ mod tests {
             name: "route.gpx".into(),
             bytes: 10,
             image: false,
+            approved: None,
         };
         composer.attach(file.clone(), 10);
         let reply = reply_to("Markus");
@@ -599,6 +621,7 @@ mod tests {
             name: name.into(),
             bytes: 10,
             image: false,
+            approved: None,
         };
         let mut drafts = Drafts::default();
         assert_eq!(drafts.attach(thread, file("a.png"), 2), Attached::Added);

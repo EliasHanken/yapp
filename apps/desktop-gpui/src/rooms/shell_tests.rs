@@ -250,6 +250,7 @@ fn what_waited_to_be_sent_in_it_is_on_the_page_too(cx: &mut TestAppContext) {
                 name: "cat.png".into(),
                 bytes: 4,
                 image: true,
+                approved: None,
             };
             s.composer.model_mut().attach(file, 10);
         })
