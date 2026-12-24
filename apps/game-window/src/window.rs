@@ -332,6 +332,10 @@ impl Shown {
         if !page.loaded {
             return;
         }
+        // The trial's window is never in front. One that is loses the keys as it hides, and winit
+        // holds its word of that back until this is over. A new size does the same.
+        #[cfg(feature = "trial")]
+        let _ = page.window.request_inner_size(LogicalSize::new(400, 300));
         page.window.set_visible(false);
         let _ = page.view.set_visible(false);
         page.locks.mute();

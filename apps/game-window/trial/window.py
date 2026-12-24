@@ -4,6 +4,7 @@ import json
 import os
 import pathlib
 import secrets
+import signal
 import subprocess
 import sys
 import threading
@@ -66,7 +67,8 @@ class GameWindow:
                                         stderr=subprocess.PIPE, env=environment(**limits))
         self.errors = []
         threading.Thread(target=self._read, daemon=True).start()
-        threading.Thread(target=lambda: self.errors.extend(self.process.stderr), daemon=True).start()
+        self._logged = threading.Thread(target=lambda: self.errors.extend(self.process.stderr), daemon=True)
+        self._logged.start()
         start = {"play": {"size": size or len(package), "digest": digest, "name": name, "store": store, "stores": str(stores)}}
         self._send(json.dumps(start).encode() + b"\n" + package)
 
@@ -136,6 +138,18 @@ class GameWindow:
         self.tell("size")
         answer = self.wait("size", 5)
         return answer and list(map(int, answer[1].split()))
+
+    def ending(self):
+        """How its program ended, and what it wrote to its log."""
+        try:
+            code = self.process.wait(1)
+        except subprocess.TimeoutExpired:
+            how = "still running"
+        else:
+            how = signal.Signals(-code).name if code < 0 else f"exit code {code}"
+        self._logged.join(1)
+        log = b"".join(self.errors).decode("utf-8", "replace").splitlines()
+        return " | ".join([how, *(line for line in log if "never for a release" not in line)][:12])
 
     def leave(self):
         self.tell("leave")

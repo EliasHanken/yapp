@@ -18,10 +18,10 @@ use block2::{DynBlock, RcBlock};
 use objc2::rc::Retained;
 use objc2::runtime::{AnyClass, AnyObject, NSObject, NSObjectProtocol, ProtocolObject};
 use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, class, define_class, msg_send, sel};
-use objc2_app_kit::{NSEvent, NSEventMask, NSEventModifierFlags};
+use objc2_app_kit::{NSEvent, NSEventMask, NSEventModifierFlags, NSModalPanelRunLoopMode};
 use objc2_foundation::{
-    NSArray, NSDate, NSDefaultRunLoopMode, NSDictionary, NSError, NSHTTPURLResponse, NSNumber,
-    NSOperatingSystemVersion, NSProcessInfo, NSRunLoop, NSString, NSURL,
+    NSArray, NSDate, NSDictionary, NSError, NSHTTPURLResponse, NSNumber, NSOperatingSystemVersion,
+    NSProcessInfo, NSRunLoop, NSString, NSURL,
 };
 use objc2_web_kit::{
     WKContentRuleList, WKContentRuleListStore, WKContentWorld, WKFrameInfo, WKMediaCaptureType,
@@ -357,11 +357,13 @@ fn write_down(store: &WKWebsiteDataStore, then: Rc<dyn Fn()>) {
     }
 }
 
-/// Lets the system's own events go on for a moment.
+/// Lets the web view's own events go on for a moment, as while a dialog is open. In the usual
+/// mode winit would hand on what happened to the window, though it's still in the call that
+/// waits here, and that ends the program.
 pub fn turn() {
     let end = NSDate::dateWithTimeIntervalSinceNow(super::TURN.as_secs_f64());
     // Safety: a constant of the system's.
-    let mode = unsafe { NSDefaultRunLoopMode };
+    let mode = unsafe { NSModalPanelRunLoopMode };
     NSRunLoop::currentRunLoop().runMode_beforeDate(mode, &end);
 }
 

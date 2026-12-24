@@ -45,11 +45,11 @@ class Trial:
         self.marker = f"marker-{uuid.uuid4()}"
         self.secret = self.scratch / "secret.txt"
         self.secret.write_text(self.marker)
-        self.used, self.wrong, self.unknown = [], 0, 0
+        self.used, self.wrong, self.unknown, self.last = [], 0, 0, None
 
     def check(self, what, right, found=""):
         self.wrong += not right
-        print(f"{'ok   ' if right else 'WRONG'} {what}{'' if right else f': {found}'}")
+        print(f"{'ok   ' if right else 'WRONG'} {what}{'' if right else f': {found}; the last window: {self.last and self.last.ending()}'}")
 
     def not_known(self, what, why):
         """Something that must hold and can't be told here. It never counts as held."""
@@ -62,7 +62,8 @@ class Trial:
 
     def window(self, page, store=None, **limits):
         package, digest = page if isinstance(page, tuple) else pack(PAGES / page, self.scratch)
-        return GameWindow(package, digest, store or self.store(), self.stores, **limits)
+        self.last = GameWindow(package, digest, store or self.store(), self.stores, **limits)
+        return self.last
 
     def hostile(self, walls=True, policy=True, **more):
         """The bad page, told where the listener is."""
