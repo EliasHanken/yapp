@@ -608,7 +608,7 @@ async fn while_trying_out_a_role_it_goes_direct_and_nothing_you_press_ends_it(po
     two.join(0).await;
     for side in [&two.low, &two.high] {
         let member = Standing::built_in(Role::Member);
-        side.app.try_out(two.env.s.ws_a, member);
+        side.app.try_out(two.env.s.ws_a, member, Vec::new());
     }
     two.low.slow(false);
     two.connect().await;

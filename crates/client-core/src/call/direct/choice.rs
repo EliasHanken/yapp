@@ -99,7 +99,7 @@ impl ClientHandle {
     /// Pretend the server says `frame` now, for tests of what a server may not say.
     #[cfg(feature = "testing")]
     pub async fn pretend_server_says(&self, frame: yapp_protocol::gateway::ServerFrame) {
-        crate::engine::handle_frame(&self.shared, frame, &mut 0).await;
+        crate::engine::pretend_said(&self.shared, frame).await;
     }
 
     /// Pretend the last connection said so, for an app's tests with an offline client.

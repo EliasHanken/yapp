@@ -564,11 +564,13 @@ impl SkippedFrames {
     }
 }
 
-pub(crate) async fn handle_frame(
-    sh: &Arc<Shared>,
-    frame: ServerFrame,
-    attempt: &mut u32,
-) -> Option<Outcome> {
+/// `frame`, as if the server had just said it.
+#[cfg(feature = "testing")]
+pub(crate) async fn pretend_said(sh: &Arc<Shared>, frame: ServerFrame) {
+    handle_frame(sh, frame, &mut 0).await;
+}
+
+async fn handle_frame(sh: &Arc<Shared>, frame: ServerFrame, attempt: &mut u32) -> Option<Outcome> {
     // Someone's new message ends their typing there.
     if let ServerFrame::MessageCreated { message } = &frame
         && sh.typists.stopped(message.channel_id, message.author.id)
