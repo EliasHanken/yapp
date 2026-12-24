@@ -61,7 +61,11 @@ fn system_notification(notice: rules::Notice, reads_markup: bool) -> SystemNotif
         Tag::Event { .. } | Tag::Room(_) => {
             (notice.joins.and_then(join_button)).into_iter().collect()
         }
-        Tag::Message(_) | Tag::Reminder { .. } | Tag::Moved(_) | Tag::Disconnected(_) => Vec::new(),
+        Tag::Message(_)
+        | Tag::Reminder { .. }
+        | Tag::Moved(_)
+        | Tag::Disconnected(_)
+        | Tag::StillHere => Vec::new(),
     };
     let actions = (buttons.into_iter())
         .map(|(id, label)| SystemNotificationAction {

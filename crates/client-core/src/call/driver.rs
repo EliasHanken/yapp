@@ -79,6 +79,8 @@ struct Live {
     call: Box<dyn Call>,
     events: mpsc::UnboundedReceiver<CallEvent>,
     controls: CallControls,
+    /// Whether it was told that you may not speak in it.
+    held_back: bool,
     /// How loud it was told to play whom; the usual for everyone else.
     volumes: PersonVolumes,
     /// The devices it was last asked to use, whether or not that worked: one that
@@ -265,6 +267,13 @@ impl Driver {
                     if controls != live.controls {
                         live.call.apply(controls);
                         live.controls = controls;
+                    }
+                    // Offline and until the server has said who sits where, it holds on.
+                    let held =
+                        sh.voice.held_back().is_some() || live.held_back && !sh.voice.seats_known();
+                    if held != live.held_back {
+                        live.call.hold_back(held);
+                        live.held_back = held;
                     }
                     follow_volumes(sh, live);
                     let look_rev = effects::revision(sh);
@@ -949,6 +958,7 @@ async fn connect(sh: &Shared, engine: &dyn CallEngine, room: ChannelId) -> Resul
                 call,
                 events: receiver,
                 controls,
+                held_back: false,
                 volumes,
                 asked: devices,
                 switching: None,

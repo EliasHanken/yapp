@@ -75,7 +75,9 @@ impl Shell {
             .child(you)
             .when(!self.fixture, |d| d.child(self.render_gear(cx)));
         // Your call and you share the frame, a hairline from edge to edge between them.
-        let call = self.render_voice_bar(cx).map(|call| {
+        // One you left by yourself has its place until you've seen that.
+        let call = (self.render_voice_bar(cx)).or_else(|| self.render_left_alone(cx));
+        let call = call.map(|call| {
             let line = div().h(px(1.0)).mx(px(-INSET)).mb(px(INSET)).bg(c.line);
             div().flex().flex_col().child(call).child(line)
         });

@@ -7,15 +7,16 @@ use gpui::{
     SharedString, StatefulInteractiveElement as _, Styled as _, div, prelude::FluentBuilder as _,
     px,
 };
-use yapp_client_core::{ClientHandle, NotificationPrefs};
+use yapp_client_core::{ClientError, ClientHandle, NotificationPrefs, StayPrefs};
 use yapp_domain::ChannelId;
 
 use super::check::Check;
-use super::find::ROOM_BELLS;
+use super::find::{ROOM_BELLS, STAYS};
 use super::{SettingsPanel, choice_card, helper_text, preview_frame, section};
 use crate::errors;
 use crate::form;
 use crate::notifications::text;
+use crate::staying;
 use crate::theme::Theme;
 use crate::ui::problem::problem;
 
@@ -125,9 +126,18 @@ fn alert((title, body): (String, String), t: &Theme) -> Div {
 impl SettingsPanel {
     fn save_notifications(&mut self, prefs: NotificationPrefs, cx: &mut Context<Self>) {
         let client = self.client.clone();
-        let job = self
-            .rt
-            .spawn(async move { client.set_notification_prefs(prefs).await });
+        self.save_for_device(
+            async move { client.set_notification_prefs(prefs).await },
+            cx,
+        );
+    }
+
+    fn save_for_device(
+        &mut self,
+        saving: impl Future<Output = Result<(), ClientError>> + Send + 'static,
+        cx: &mut Context<Self>,
+    ) {
+        let job = self.rt.spawn(saving);
         self._tasks.push(cx.spawn(async move |this, cx| {
             let done = job.await;
             let _ = this.update(cx, |this, cx| {
@@ -210,6 +220,35 @@ impl SettingsPanel {
         )
     }
 
+    pub(super) fn choose_to_stay(&mut self, on: bool, cx: &mut Context<Self>) {
+        let client = self.client.clone();
+        let prefs = StayPrefs {
+            on,
+            ..client.stay_prefs()
+        };
+        self.save_for_device(async move { client.set_stay_prefs(prefs).await }, cx);
+        staying::chosen(on, cx);
+    }
+
+    /// Whether YAPP stays when its window is closed; nothing where it can't.
+    fn stay_check(&self, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
+        staying::offered(cx).then(|| {
+            let check = Check {
+                id: "stay-on",
+                label: STAYS,
+                detail: "YAPP stays as an icon by the clock, so messages and calls still reach you. \
+                         Off: closing the window quits YAPP.",
+                checked: self.client.stay_prefs().on,
+                enabled: true,
+            };
+            self.check_row(
+                check,
+                |this, on, cx| this.choose_to_stay(on, cx),
+                cx,
+            )
+        })
+    }
+
     pub(super) fn render_notifications(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let t = self.theme;
         let c = t.colors;
@@ -282,6 +321,10 @@ impl SettingsPanel {
                     .text_size(px(t.size.small))
                     .text_color(c.muted)
                     .child(system_note()),
+            )
+            .children(
+                self.stay_check(cx)
+                    .map(|check| choice_card(&t).child(check)),
             )
             .children(
                 self.notifications_result

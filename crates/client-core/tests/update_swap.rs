@@ -25,8 +25,8 @@ struct Fake {
     translocated: bool,
     signature: Option<String>,
     unpack_fails: bool,
-    /// The zip has a `yapp-term.exe`, as it does since 0.0.5.
-    brings_helper: bool,
+    /// The programs the zip has besides `YAPP.exe`: `yapp-term.exe` since 0.0.5.
+    brings: &'static [&'static str],
     /// Renames that fail: (from, to).
     failing_renames: Vec<(PathBuf, PathBuf)>,
     /// Paths that can't be removed (say, a file another program holds open).
@@ -135,8 +135,8 @@ impl System for Fake {
         Ok(())
     }
 
-    fn unpack_helper(&self, _download: &Path, into: &Path) -> Result<(), String> {
-        if !self.brings_helper {
+    fn unpack_beside(&self, _download: &Path, name: &str, into: &Path) -> Result<(), String> {
+        if !self.brings.contains(&name) {
             return Err("not found in the archive".into());
         }
         self.files.borrow_mut().insert(into.to_owned(), "new");
@@ -362,7 +362,7 @@ fn on_windows_yapp_term_comes_along() {
         let files = [Some((EXE, "old")), Some((ZIP, "zip")), before];
         let files: Vec<_> = files.into_iter().flatten().collect();
         let f = Fake {
-            brings_helper: true,
+            brings: &["yapp-term.exe"],
             ..Fake::with(&files)
         };
         swap(&f, &windows(), Path::new(ZIP)).unwrap();
@@ -380,11 +380,11 @@ fn an_update_without_yapp_term_is_in_all_the_same_and_leaves_the_old_one() {
     let staged = "C:/YAPP/.yapp-term.exe.new";
     let without = Fake::with(&files);
     let stays_out = Fake {
-        brings_helper: true,
+        brings: &["yapp-term.exe"],
         ..Fake::with(&files).fail_rename(staged, HELPER)
     };
     let in_the_way = Fake {
-        brings_helper: true,
+        brings: &["yapp-term.exe"],
         ..Fake::with(&files).fail_rename(HELPER, HELPER_ASIDE)
     };
     for f in [without, stays_out, in_the_way] {
@@ -395,11 +395,63 @@ fn an_update_without_yapp_term_is_in_all_the_same_and_leaves_the_old_one() {
     }
     // An app that didn't get in brings nothing else either.
     let f = Fake {
-        brings_helper: true,
+        brings: &["yapp-term.exe"],
         ..Fake::with(&files).fail_rename("C:/YAPP/.YAPP.exe.new", EXE)
     };
     assert!(swap(&f, &windows(), Path::new(ZIP)).is_err());
     assert_eq!([f.at(EXE), f.at(HELPER)], [Some("old"); 2]);
+}
+
+const GAME: &str = "C:/YAPP/yapp-game.exe";
+
+/// Whichever of the two the zip has, and whichever were here: those it has come along, and
+/// those it hasn't stay as they were.
+#[test]
+fn on_windows_each_program_beside_the_app_comes_along_by_itself() {
+    let brings: [&'static [&'static str]; 4] = [
+        &[],
+        &["yapp-term.exe"],
+        &["yapp-game.exe"],
+        &["yapp-term.exe", "yapp-game.exe"],
+    ];
+    for brings in brings {
+        for before in [&[][..], &[HELPER], &[GAME], &[HELPER, GAME]] {
+            let mut files = vec![(EXE, "old"), (ZIP, "zip")];
+            files.extend(before.iter().map(|path| (*path, "old")));
+            let f = Fake {
+                brings,
+                ..Fake::with(&files)
+            };
+            swap(&f, &windows(), Path::new(ZIP)).unwrap();
+            assert_eq!(f.at(EXE), Some("new"));
+            for (path, name) in [(HELPER, "yapp-term.exe"), (GAME, "yapp-game.exe")] {
+                let now = match (brings.contains(&name), before.contains(&path)) {
+                    (true, _) => Some("new"),
+                    (false, true) => Some("old"),
+                    (false, false) => None,
+                };
+                assert_eq!(f.at(path), now, "{name}: {brings:?} over {before:?}");
+            }
+            finish_previous(&f, &windows());
+            assert!(
+                f.paths().iter().all(|p| !p.contains("/.")),
+                "{:?}",
+                f.paths()
+            );
+        }
+    }
+}
+
+/// A program that's in the zip and isn't one of ours is left there.
+#[test]
+fn an_update_brings_no_program_with_another_name() {
+    let f = Fake {
+        brings: &["other.exe", "YAPP-game.exe", "../yapp-game.exe"],
+        ..Fake::with(&[(EXE, "old"), (ZIP, "zip")])
+    };
+    swap(&f, &windows(), Path::new(ZIP)).unwrap();
+    finish_previous(&f, &windows());
+    assert_eq!(f.paths(), [EXE]);
 }
 
 const APPIMAGE: &str = "/home/ada/Apps/YAPP.AppImage";

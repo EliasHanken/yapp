@@ -17,7 +17,7 @@ use gpui::{
 use jiff::tz::TimeZone;
 use tokio::sync::broadcast::error::RecvError;
 use yapp_client_core::cache::{ChannelSummary, DirectView, Timeline, TimelineView, WorkspaceView};
-use yapp_client_core::{ClientEvent, ClientHandle, ConnectionState, Revealed, format};
+use yapp_client_core::{ClientError, ClientEvent, ClientHandle, ConnectionState, Revealed, format};
 use yapp_domain::{
     AttachmentId, ChannelId, ChannelKind, ChannelMedium, MessageId, Seq, UserId, WorkspaceId,
 };
@@ -132,7 +132,16 @@ pub(crate) struct Modal {
     view: AnyView,
     /// Where it's scrolled to, in a window too low for all of it.
     scroll: ScrollHandle,
+    /// The one it was opened from, which comes back once this is closed. Another dialog
+    /// opened in this one's place takes that one's too.
+    from: Option<Box<LeftOpen>>,
     _sub: Subscription,
+}
+
+/// A modal with another in its place, and what had the keys in it.
+struct LeftOpen {
+    modal: Modal,
+    keys: Option<FocusHandle>,
 }
 
 #[derive(Clone, PartialEq, gpui::Action)]
@@ -316,6 +325,8 @@ pub struct Shell {
     invite_over: bool,
     /// Counts a wait under the composer down, and clears it when it's over.
     pub(crate) notice_ticker: Option<Task<()>>,
+    /// Counts down the last seconds alone in a call (`alone.rs`).
+    pub(crate) alone_ticker: Option<Task<()>>,
     /// Redraws while slow mode counts down or a time-out is due to end (beta slice 5b).
     pub(crate) peace_ticker: Option<Task<()>>,
     /// A workspace whose joins spiked, and how many joined: a lockdown is suggested
@@ -705,6 +716,7 @@ impl Shell {
             welcome_shown: Default::default(),
             invite_over: false,
             notice_ticker: None,
+            alone_ticker: None,
             peace_ticker: None,
             lockdown_suggested: None,
             typing_ticker: None,
@@ -906,7 +918,8 @@ impl Shell {
 
     /// Delete this device's session and data, then hand back to the sign-in screen. Also
     /// used when the server ends the session (signed out elsewhere, password changed):
-    /// a device that was signed out remotely keeps nothing.
+    /// a device that was signed out remotely keeps nothing, but for another copy of the
+    /// app that still uses it.
     pub(crate) fn end_session(&mut self, notice: Option<String>, cx: &mut Context<Self>) {
         if self.signing_out || self.fixture {
             return;
@@ -923,9 +936,11 @@ impl Shell {
             .take_if(|modal| matches!(modal.kind, ModalKind::Settings | ModalKind::Camera));
         let job = self.rt.spawn(client.logout());
         cx.spawn(async move |this, cx| {
-            if let Ok(Err(e)) = job.await {
-                eprintln!("yapp-gpui: deleting local data on sign-out failed: {e}");
+            let left = job.await.unwrap_or(Err(ClientError::Closed));
+            if let Err(e) = &left {
+                eprintln!("yapp-gpui: signing out didn't delete everything here: {e}");
             }
+            let notice = crate::leaving::notice(notice, &left);
             let _ = this.update(cx, |_, cx| cx.emit(SignedOut { username, notice }));
         })
         .detach();
@@ -1088,6 +1103,7 @@ impl Shell {
             // Who is in voice is read while rendering; it may call for a sound. A share
             // that ended isn't watched any more: its last picture goes.
             Some(ClientEvent::VoiceChanged) => {
+                self.follow_time_alone(cx);
                 (self.last_call).observe(self.client.voice_here(), Instant::now());
                 self.tell_if_shut_out(cx);
                 self.observe_sounds(cx);
@@ -1244,6 +1260,7 @@ impl Shell {
                 self.mind_what_is_heard(cx);
                 self.channel_people_changed(cx);
                 self.load_levels(cx);
+                self.follow_time_alone(cx);
                 self.observe_sounds(cx);
                 self.tell_of_move(cx);
                 self.notify_rings(cx);
@@ -1659,13 +1676,19 @@ impl Shell {
         if self.modal_is(ModalKind::CrashReport) {
             self.crash_answered(crate::crash_sheet::CrashSheetEvent::DontSend, cx);
         }
-        if let Some(modal) = self.modal.take()
-            && modal.kind == ModalKind::AddFriend
-            && let Ok(dialog) = modal.view.downcast::<crate::friends::AddFriendDialog>()
-        {
-            self.keep_add_friend_answer(dialog, cx);
+        let mut from = None;
+        if let Some(modal) = self.modal.take() {
+            from = modal.from;
+            if modal.kind == ModalKind::AddFriend
+                && let Ok(dialog) = modal.view.downcast::<crate::friends::AddFriendDialog>()
+            {
+                self.keep_add_friend_answer(dialog, cx);
+            }
         }
-        self.focus_where_you_were(window, cx);
+        match from {
+            Some(from) => self.back_to_modal(*from, window, cx),
+            None => self.focus_where_you_were(window, cx),
+        }
         self.mark_seen_if_watching(cx);
         cx.notify();
     }
@@ -1692,11 +1715,39 @@ impl Shell {
         self.card_gives_way(window, cx);
         // The appearance may have changed meanwhile too.
         let theme = self.theme;
+        if let Some(settings) = self.settings_panel() {
+            settings.update(cx, |s, cx| s.set_theme(theme, cx));
+        }
         self.tell_run_panel(cx, |run, cx| {
             run.set_theme(theme, cx);
             run.came_back(window, cx);
         });
         cx.notify();
+    }
+
+    /// Have `open` open a modal from the one that's open, which is back as you left it once
+    /// that's closed, however it is.
+    fn open_from_modal(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        open: impl FnOnce(&mut Self, &mut Window, &mut Context<Self>),
+    ) {
+        let keys = window.focused(cx);
+        let from = (self.put_modal_aside()).map(|modal| LeftOpen { modal, keys });
+        open(self, window, cx);
+        match (&mut self.modal, from) {
+            (Some(opened), from) => opened.from = from.map(Box::new),
+            (None, Some(from)) => self.back_to_modal(from, window, cx),
+            (None, None) => {}
+        }
+    }
+
+    fn back_to_modal(&mut self, from: LeftOpen, window: &mut Window, cx: &mut Context<Self>) {
+        self.bring_modal_back(from.modal, window, cx);
+        if let Some(keys) = from.keys {
+            window.focus(&keys, cx);
+        }
     }
 
     /// Show `view` as the modal, focused. `kind` lets the same key close it again.
@@ -1714,6 +1765,7 @@ impl Shell {
             kind,
             view: view.into(),
             scroll: ScrollHandle::new(),
+            from: None,
             _sub: sub,
         });
         cx.notify();
@@ -1848,10 +1900,7 @@ impl Shell {
                 SettingsEvent::SignOut => this.ask_to_sign_out(window, cx),
                 SettingsEvent::Confirm(confirmation) => this.ask(confirmation.clone(), window, cx),
                 SettingsEvent::RestartToUpdate => this.ask_to_restart(window, cx),
-                SettingsEvent::WhatsNew => {
-                    this.close_modal(window, cx);
-                    this.open_whats_new(window, cx);
-                }
+                SettingsEvent::WhatsNew => this.open_from_modal(window, cx, Self::open_whats_new),
                 SettingsEvent::DeletingAccount => this.asking_to_leave(),
                 SettingsEvent::AccountDeletionAsked { notice } => {
                     this.close_modal(window, cx);

@@ -279,6 +279,8 @@ pub struct SettingsPanel {
     notifications_result: Option<String>,
     /// Why the last appearance choice didn't save.
     appearance_result: Option<String>,
+    /// About's "What's new", which has the keys again once the notes are closed.
+    whats_new: FocusHandle,
     /// Crash reports on this device (beta slice 8).
     privacy: privacy::PrivacyPage,
     /// Why the last Undo Send choice didn't save.
@@ -478,6 +480,7 @@ impl SettingsPanel {
             recovery,
             your_data,
             delete_account,
+            whats_new: cx.focus_handle().tab_stop(true),
             voice,
             capture: capture::CaptureSection::new(cx),
             video,
@@ -1562,6 +1565,26 @@ mod tests {
         .unwrap();
         redraw(&view, cx);
         assert!(has_label(cx, "Sample notification: Notifications are off"));
+    }
+
+    #[gpui::test]
+    fn yapp_staying_by_the_clock_is_turned_off_and_on_where_it_can(cx: &mut TestAppContext) {
+        let (view, cx, rt, client) = panel(cx, SettingsTab::Notifications);
+        let row = |cx: &mut VisualTestContext| {
+            let tree = a11y_tree::tree(cx);
+            let labels = tree.nodes.iter().filter_map(|n| n.label.clone());
+            labels.into_iter().find(|l| l.starts_with(find::STAYS))
+        };
+        assert_eq!(row(cx), None, "nothing to choose where it can't");
+        cx.update(|_, cx| crate::staying::tests::pretend(cx));
+        redraw(&view, cx);
+        assert!(row(cx).is_some());
+        for on in [false, true] {
+            view.update(cx, |panel, cx| panel.choose_to_stay(on, cx));
+            let kept =
+                crate::form::testing::run_jobs_until(&rt, cx, |_| client.stay_prefs().on == on);
+            assert!(kept, "{on}");
+        }
     }
 
     #[gpui::test]
