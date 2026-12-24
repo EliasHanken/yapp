@@ -247,6 +247,9 @@ fn a_setting_is_found_by_the_words_people_use() {
         ("push to talk", Voice, "Mode"),
         ("2fa", Account, "Two-step sign-in"),
         ("mic", Voice, "Microphone"),
+        ("leave alone", Voice, LEAVE_WHEN_ALONE),
+        ("empty room", Voice, LEAVE_WHEN_ALONE),
+        ("hang up", Voice, LEAVE_WHEN_ALONE),
         ("background noise", Voice, "Noise suppression"),
         ("ringtone", Sounds, "Calls"),
         ("who can dm", Privacy, "Who can message me"),
@@ -395,4 +398,24 @@ fn going_to_another_page_yourself_ends_the_search(cx: &mut TestAppContext) {
     cx.update(|_, cx| view.update(cx, |p, cx| p.go_to(SettingsTab::Sounds, cx)));
     cx.run_until_parked();
     assert!(cx.update(|_, cx| cx.try_global::<Sought>().is_none()));
+}
+
+#[gpui::test]
+fn leaving_when_alone_is_on_unless_turned_off(cx: &mut TestAppContext) {
+    let (_view, cx, rt, client) = panel(cx, SettingsTab::Voice);
+    let shown = |cx: &mut VisualTestContext| {
+        let tree = a11y_tree::tree(cx);
+        let mut rows = tree.with_role("CheckBox").into_iter();
+        let named = |n: &&crate::a11y_tree::A11yNode| {
+            (n.label.as_deref()).is_some_and(|l| l.starts_with(LEAVE_WHEN_ALONE))
+        };
+        rows.find(named).and_then(|n| n.toggled.clone())
+    };
+    assert_eq!(shown(cx).as_deref(), Some("True"), "nothing kept yet");
+    // As kept by a run before this one.
+    rt.block_on(client.set_leaves_when_alone(false))
+        .expect("kept");
+    cx.refresh().expect("drawn again");
+    cx.run_until_parked();
+    assert_eq!(shown(cx).as_deref(), Some("False"));
 }

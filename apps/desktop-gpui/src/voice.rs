@@ -634,6 +634,8 @@ impl Shell {
                 here.then(|| self.render_call_rules_note(channel, cx))
                     .flatten(),
             );
+        let leaving = here.then(|| self.render_leaving_alone(cx)).flatten();
+        let more = leaving.unwrap_or(more);
         let controls = [
             self.render_microphone("voice-bar", cx),
             self.render_headphones("voice-bar", cx),
