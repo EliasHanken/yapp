@@ -205,7 +205,7 @@ impl LookPage {
     }
 
     fn renames(&self, cx: &App) -> bool {
-        self.may.name && self.new_name(cx) != self.saved_name
+        self.may.name && !self.is_name_locked() && self.new_name(cx) != self.saved_name
     }
 
     fn typed(&mut self, cx: &mut Context<Self>) {
@@ -352,6 +352,10 @@ impl LookPage {
 
     fn is_locked(&self) -> bool {
         self.saved.loaded().is_some_and(|page| page.locked)
+    }
+
+    fn is_name_locked(&self) -> bool {
+        self.saved.loaded().is_some_and(|page| page.name_locked)
     }
 
     /// What's changed and not saved, in words.

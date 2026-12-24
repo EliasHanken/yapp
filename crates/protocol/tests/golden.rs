@@ -4469,6 +4469,7 @@ fn golden_look() {
                 until: datetime!(2026-12-30 20:00:00 UTC),
             }),
             locked: false,
+            name_locked: false,
         },
     );
     check(

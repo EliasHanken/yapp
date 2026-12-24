@@ -153,6 +153,9 @@ pub struct LookPageDto {
     /// The server's admins took its look away, and nobody here can change it now.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub locked: bool,
+    /// The same for the name, which the server's admins chose.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub name_locked: bool,
 }
 
 /// The look before this one.

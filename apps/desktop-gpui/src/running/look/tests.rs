@@ -32,6 +32,7 @@ fn page_of(look: LookDto) -> LookPageDto {
             until: datetime!(2026-12-27 12:00 UTC),
         }),
         locked: false,
+        name_locked: false,
     }
 }
 
@@ -237,6 +238,16 @@ fn a_look_that_was_taken_away_cant_be_changed(cx: &mut TestAppContext) {
     let tree = s.tree();
     assert!(!tree.has("Group", "Icon") && !tree.has("Group", "Colour"));
     assert!(tree.has("TextInput", "Name"), "the name still can");
+
+    s.edit(|p, cx| {
+        let chosen = LookPageDto {
+            name_locked: true,
+            ..page_of(LookDto::default())
+        };
+        p.told(chosen, cx);
+    });
+    let tree = s.tree();
+    assert!(!tree.has("TextInput", "Name") && tree.has("Group", "Colour"));
 }
 
 #[gpui::test]

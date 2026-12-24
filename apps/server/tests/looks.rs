@@ -853,6 +853,8 @@ async fn the_operator_replaces_a_reported_name(pool: PgPool) {
     assert_eq!(operator::waiting(&c.pool).await.unwrap(), []);
     let r = c.rename(&alice, "Owls").await;
     assert_eq!(r.status(), StatusCode::FORBIDDEN);
+    let page = c.look_page(&alice).await;
+    assert!(page.name_locked && !page.locked);
     c.looks(&alice, &LookDto::default(), 1).await;
     operator::allow(&c.pool, ws).await.unwrap();
     assert_eq!(c.rename(&alice, "Owls").await.status(), 204);

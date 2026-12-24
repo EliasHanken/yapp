@@ -69,10 +69,15 @@ impl Render for LookPage {
                 ]
             }
         };
-        let rename = self
-            .may
-            .name
-            .then(|| form::field("Name", &self.name, &t, window, cx).into_any_element());
+        let rename = self.may.name.then(|| match self.is_name_locked() {
+            true => not_yet(
+                "The server's admins chose this workspace's name. Nobody here can change it \
+                 until they allow it.",
+                &t,
+            )
+            .into_any_element(),
+            false => form::field("Name", &self.name, &t, window, cx).into_any_element(),
+        });
         let low = f32::from(window.viewport_size().height) < LOW;
         let mut parts = look;
         // The name goes before the ways back, as it's changed with Save too.
