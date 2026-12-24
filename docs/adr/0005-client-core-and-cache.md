@@ -35,7 +35,8 @@ commands, and know nothing about the wire protocol or storage.
   overlay. Server search is M1.
 - **HTTP:** `reqwest` with rustls. **WebSocket:** `tokio-tungstenite` with rustls.
   Reconnect uses backoff from 250 ms to 30 s with full jitter, so a server restart doesn't
-  cause a thundering herd.
+  cause a thundering herd. In a call it waits at most 3 s: after a restart the server gives
+  seats back only for a moment (ADR-0013), and few are in a call at once.
 
 ## Alternatives considered
 

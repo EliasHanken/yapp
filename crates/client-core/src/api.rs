@@ -29,10 +29,10 @@ use yapp_protocol::http::{
     ListSessionsResponse, ListWorkspacesResponse, LoginRequest, LoginResponse, MarkReadRequest,
     MediaGrantDto, MemberDto, MessageDto, NewRecoveryCodesRequest, OpenDirectRequest,
     OpenDirectResponse, PostMessageRequest, ProfileDto, RateLimitHitDto, RateLimitHitsResponse,
-    RateLimitKind, ReactionsResponse, RecoverRequest, RecoveryCodesResponse, RegisterRequest,
-    SearchResponse, SessionDto, SetActivityRequest, SetPresenceRequest, SetRoleRequest, StickerDto,
-    StickerListResponse, ThreadPageResponse, UpdateProfileRequest, UpdateVoiceRequest, UserDto,
-    WorkspaceDto,
+    RateLimitKind, ReactionsResponse, ReclaimVoiceRequest, RecoverRequest, RecoveryCodesResponse,
+    RegisterRequest, SearchResponse, SessionDto, SetActivityRequest, SetPresenceRequest,
+    SetRoleRequest, StickerDto, StickerListResponse, ThreadPageResponse, UpdateProfileRequest,
+    UpdateVoiceRequest, UserDto, WorkspaceDto,
 };
 use yapp_protocol::roles::RolesWentResponse;
 use yapp_protocol::share::StartShareRequest;
@@ -400,6 +400,14 @@ impl Door {
             return Err(ApiError::TryingOut);
         }
         Ok(self.client.request(method, url))
+    }
+
+    /// Say that something of yours in a call goes on. It's captured and sent already, and
+    /// was asked for before, so this goes out while trying out a role too: unsaid, others
+    /// wouldn't see that it's on, and the server takes out whoever sends a camera it
+    /// doesn't know of.
+    fn say_on(&self, url: Url) -> RequestBuilder {
+        self.client.put(url)
     }
 }
 
@@ -842,6 +850,17 @@ impl Api {
         resp.json().await.map_err(transport)
     }
 
+    /// Take back the seat in `channel`'s room that the server forgot as it restarted.
+    pub(crate) async fn reclaim_voice(
+        &self,
+        channel: ChannelId,
+        req: &ReclaimVoiceRequest,
+    ) -> Result<JoinVoiceResponse, ApiError> {
+        let path = format!("/v1/channels/{channel}/voice/reclaim");
+        let resp = self.send_json(reqwest::Method::PUT, &path, req).await?;
+        resp.json().await.map_err(transport)
+    }
+
     /// A fresh pass into the media room of this device's voice seat.
     /// A page from `GET /v1/gifs/{what}`; `None` if the server has no GIF search.
     pub(crate) async fn gifs(
@@ -896,6 +915,23 @@ impl Api {
         self.send_json(Method::PUT, "/v1/voice/share", req)
             .await
             .map(drop)
+    }
+
+    /// [`Api::start_share`], for one that is on in the call already.
+    pub(crate) async fn share_is_on(&self, req: &StartShareRequest) -> Result<(), ApiError> {
+        let on = self.http.say_on(join(&self.base, "/v1/voice/share"));
+        self.said(on.json(req)).await
+    }
+
+    /// [`Api::start_camera`], for one that is on in the call already.
+    pub(crate) async fn camera_is_on(&self) -> Result<(), ApiError> {
+        let on = self.http.say_on(join(&self.base, "/v1/voice/camera"));
+        self.said(on).await
+    }
+
+    async fn said(&self, req: RequestBuilder) -> Result<(), ApiError> {
+        let resp = req.bearer_auth(self.token.expose()).send().await;
+        check(resp.map_err(transport)?).await.map(drop)
     }
 
     /// Your round trip in your call, from the device holding the seat.

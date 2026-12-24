@@ -11,7 +11,7 @@ use yapp_protocol::version::{
     ACCOUNT, CALLS_DIRECT, CAMERA, CHANNEL_ACCESS, CHANNEL_BANS, DM_REQUESTS, EVENTS,
     FEATURES_HEADER, FORUM, FRIENDS, INBOX, MODERATION, ONBOARDING, PASSKEYS, PROFILE_EXTRAS,
     ROLES, ROOMS, SECTIONS, SOUNDBOARD, TERMINAL, THREADS, TWO_FACTOR, VOICE_HOST, VOICE_PING,
-    WELCOME, WELCOME_TO_DO, header_names,
+    VOICE_RECLAIM, WELCOME, WELCOME_TO_DO, header_names,
 };
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -75,6 +75,8 @@ pub struct ClientFeatures {
     pub channel_access: bool,
     /// `welcome.v2`: it shows the welcome page to someone new, once.
     pub welcome_to_do: bool,
+    /// `voice.reclaim.v1`: it takes its seat in a call back after a restart.
+    pub voice_reclaim: bool,
 }
 
 impl ClientFeatures {
@@ -112,6 +114,7 @@ impl ClientFeatures {
             sections: named(SECTIONS),
             channel_access: named(CHANNEL_ACCESS),
             welcome_to_do: named(WELCOME_TO_DO),
+            voice_reclaim: named(VOICE_RECLAIM),
         }
     }
 }

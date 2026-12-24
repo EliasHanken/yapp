@@ -110,6 +110,9 @@ pub struct Config {
     pub media: Option<Arc<dyn MediaBackend>>,
     /// How often the media server's rooms are checked against the seats.
     pub media_reconcile: Duration,
+    /// How long after its start the server waits for people still in a call to take their
+    /// seats back ([`crate::voice::restart`]).
+    pub voice_reclaim: Duration,
     /// How often what everyone in a call may do is read again, whatever has or hasn't
     /// told us of a change ([`crate::voice::rights`]).
     pub voice_recheck: Duration,
@@ -261,6 +264,7 @@ impl Default for Config {
             room_moves_per_person: (4, Duration::from_secs(10 * 60)),
             media: None,
             media_reconcile: crate::media::RECONCILE_EVERY,
+            voice_reclaim: crate::voice::restart::MOMENT,
             voice_recheck: crate::voice::rights::READ_AGAIN_EVERY,
             gifs: None,
             link_cards: None,
@@ -384,6 +388,8 @@ pub struct AppState {
     pub looked: Arc<crate::picture_check::Looked>,
     /// The media service, when configured.
     pub media: Option<Arc<dyn MediaBackend>>,
+    /// What this run of the server does about calls from before its start.
+    pub voice_restart: Arc<crate::voice::restart::Restart>,
     /// GIF search, when a provider is configured.
     pub gifs: Option<Arc<crate::gifs::Gifs>>,
     pub config: Arc<Config>,
@@ -571,6 +577,7 @@ impl AppState {
             objects: Arc::new(ObjectStore::local(config.objects_dir.clone())),
             looked: Arc::default(),
             media: config.media.clone(),
+            voice_restart: Arc::default(),
             gifs: config
                 .gifs
                 .clone()
@@ -1200,6 +1207,10 @@ pub fn router(state: AppState) -> Router {
             axum::routing::put(http::join_voice),
         )
         .route(
+            "/v1/channels/{id}/voice/reclaim",
+            axum::routing::put(crate::voice::http::reclaim),
+        )
+        .route(
             "/v1/channels/{id}/voice/move",
             post(crate::voice::http::move_people),
         )
@@ -1469,28 +1480,32 @@ pub struct RunningServer {
     pub addr: SocketAddr,
     state: AppState,
     join: JoinHandle<std::io::Result<()>>,
-    /// Writes call records; once `recorder_stop` is cancelled, those of the calls still
-    /// going, and then it finishes.
+    /// Writes call records; once `drained` is cancelled, it deals with the calls still
+    /// going, and finishes.
     recorder: JoinHandle<()>,
-    recorder_stop: CancellationToken,
+    /// Has the media server follow the seats; once `drained` is cancelled, it carries out
+    /// what is left, and finishes. `None` without a media server.
+    follower: Option<JoinHandle<()>>,
+    /// Cancelled at shutdown once no request is left.
+    drained: CancellationToken,
 }
 
 impl RunningServer {
     /// Stop accepting, signal open connections, and wait up to 10 s for in-flight work.
-    /// Then, with no request left to start or answer a call, the calls still going end
-    /// and their records are written ([`crate::calls`]), within 5 s.
+    /// Then, with no request left to start or answer a call, or to end someone's seat,
+    /// the calls still going are kept for after the restart or recorded ([`crate::calls`]),
+    /// and the media server takes out whoever's seat ended ([`crate::media`]): someone
+    /// disconnected just before isn't let back by the restart. Each within 5 s.
     pub async fn shutdown(self) -> anyhow::Result<()> {
         self.state.shutdown.cancel();
         let served = tokio::time::timeout(Duration::from_secs(10), self.join).await;
-        self.recorder_stop.cancel();
-        let mut recorder = self.recorder;
-        match tokio::time::timeout(Duration::from_secs(5), &mut recorder).await {
-            Ok(Ok(())) => {}
-            Ok(Err(e)) => tracing::warn!(error = %e, "call recorder failed"),
-            Err(_) => {
-                recorder.abort();
-                tracing::warn!("call records not all written after 5 s");
+        self.drained.cancel();
+        let recorded = finish(self.recorder, "writing call records");
+        match self.follower {
+            Some(follower) => {
+                tokio::join!(recorded, finish(follower, "following seats"));
             }
+            None => recorded.await,
         }
         match served {
             Ok(joined) => joined
@@ -1505,6 +1520,18 @@ impl RunningServer {
 
     pub fn state(&self) -> &AppState {
         &self.state
+    }
+}
+
+/// Wait up to 5 s for `task` to finish `what`; then give it up.
+async fn finish(mut task: JoinHandle<()>, what: &str) {
+    match tokio::time::timeout(Duration::from_secs(5), &mut task).await {
+        Ok(Ok(())) => {}
+        Ok(Err(e)) => tracing::warn!(error = %e, "{what} failed"),
+        Err(_) => {
+            task.abort();
+            tracing::warn!("{what} wasn't done after 5 s");
+        }
     }
 }
 
@@ -1579,7 +1606,13 @@ async fn spawn_inner(
     crate::friends::spawn_sweeper(state.clone());
     crate::inbox::spawn_sweeper(state.clone());
     crate::channel_events::spawn_upkeep(state.clone());
-    crate::media::spawn_follower(state.clone());
+    let drained = CancellationToken::new();
+    // Before calls from before a restart are taken up, as those may end at once.
+    let recorder = crate::calls::spawn_recorder(state.clone(), drained.clone());
+    crate::calls::take_up(&state)
+        .await
+        .context("taking up the calls from before")?;
+    let follower = crate::media::spawn_follower(state.clone(), drained.clone());
     crate::voice::rights::spawn_clock(state.clone());
     crate::rooms::spawn_keeper(state.clone());
     crate::channel_bans::spawn_sweeper(state.clone());
@@ -1590,8 +1623,6 @@ async fn spawn_inner(
     crate::account::export::spawn_job(state.clone());
     crate::ai_tokens::spawn_sweeper(state.clone());
     crate::link_cards::spawn(state.clone());
-    let recorder_stop = CancellationToken::new();
-    let recorder = crate::calls::spawn_recorder(state.clone(), recorder_stop.clone());
     let stop = async move { token.cancelled().await };
     let join = match &tls {
         None => tokio::spawn(async move {
@@ -1616,11 +1647,28 @@ async fn spawn_inner(
         state,
         join,
         recorder,
-        recorder_stop,
+        follower,
+        drained,
     })
 }
 
-/// Serve until Ctrl-C, then shut down gracefully; over TLS when `tls` is given.
+/// Wait until the server is asked to stop: Ctrl-C, or what a service manager sends (on
+/// every deploy).
+async fn asked_to_stop() -> std::io::Result<()> {
+    #[cfg(unix)]
+    {
+        use tokio::signal::unix::{SignalKind, signal};
+        let mut terminate = signal(SignalKind::terminate())?;
+        tokio::select! {
+            interrupted = tokio::signal::ctrl_c() => interrupted,
+            _ = terminate.recv() => Ok(()),
+        }
+    }
+    #[cfg(not(unix))]
+    tokio::signal::ctrl_c().await
+}
+
+/// Serve until [`asked_to_stop`], then shut down gracefully; over TLS when `tls` is given.
 pub async fn serve(
     pool: PgPool,
     bind: SocketAddr,
@@ -1636,7 +1684,7 @@ pub async fn serve(
     }
     let state = AppState::with_config(pool, config);
     let server = spawn_inner(state, bind, tls).await?;
-    tokio::signal::ctrl_c().await?;
+    asked_to_stop().await?;
     tracing::info!("shutting down");
     server.shutdown().await
 }

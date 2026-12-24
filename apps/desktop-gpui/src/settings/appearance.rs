@@ -282,6 +282,7 @@ impl SettingsPanel {
                 .border_2()
                 .border_color(if chosen { c.accent } else { c.line })
                 .bg(c.panel)
+                .when(chosen, |d| d.takes_found_keys())
                 .cursor_pointer()
                 .hover(|s| s.bg(c.hover))
                 .focus_visible(|s| s.border_color(c.focus_ring))

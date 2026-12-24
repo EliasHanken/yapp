@@ -15,6 +15,7 @@ use std::time::{Duration, Instant};
 use yapp_client_core::NotificationPrefs;
 use yapp_domain::{ChannelId, MessageId, Tone, UserId};
 
+use super::room_bells::RoomBells;
 use super::text::{self, Content, Where};
 
 /// One notification per conversation this often, at most: a burst of messages shows
@@ -41,6 +42,8 @@ pub enum Tag {
     Moved(ChannelId),
     /// Someone disconnected you from this voice room.
     Disconnected(ChannelId),
+    /// Someone came into this voice room, which you have a bell on.
+    Room(ChannelId),
     /// The window is closed and YAPP isn't (`staying.rs`).
     StillHere,
 }
@@ -64,6 +67,7 @@ impl Tag {
             Tag::Event { channel, message } => format!("event:{channel}:{message}"),
             Tag::Moved(ch) => format!("moved:{ch}"),
             Tag::Disconnected(ch) => format!("disconnected:{ch}"),
+            Tag::Room(ch) => format!("room:{ch}"),
             Tag::StillHere => STILL_HERE.to_owned(),
         }
     }
@@ -77,6 +81,7 @@ impl Tag {
             "message" => Some(Tag::Message(rest.parse().ok()?)),
             "moved" => Some(Tag::Moved(rest.parse().ok()?)),
             "disconnected" => Some(Tag::Disconnected(rest.parse().ok()?)),
+            "room" => Some(Tag::Room(rest.parse().ok()?)),
             "call" => {
                 let (channel, since) = rest.split_once(':')?;
                 Some(Tag::Call(RingId {
@@ -103,7 +108,7 @@ pub struct Notice {
     pub tag: Tag,
     pub title: String,
     pub body: String,
-    /// The word that joins the voice channel people gather in for an event, if it offers it.
+    /// The word that joins the voice channel it's about, if it offers that.
     pub joins: Option<&'static str>,
 }
 
@@ -225,6 +230,11 @@ pub enum Click {
         message: MessageId,
         said: &'static str,
     },
+    /// Join the voice room, with a button that said `said`.
+    JoinRoom {
+        room: ChannelId,
+        said: &'static str,
+    },
 }
 
 impl Click {
@@ -237,7 +247,7 @@ impl Click {
 /// The action ids of a call notification's buttons.
 pub const ANSWER: &str = "answer";
 pub const DECLINE: &str = "decline";
-/// And of an event's, by what they say (`room_row::join_word`): a press may come much later,
+/// And of what joins a voice channel, by what they say (`room_row::join_word`): a press may come much later,
 /// when joining would do something else.
 const JOINS: [(&str, &str); 3] = [
     ("join", "Join"),
@@ -245,9 +255,15 @@ const JOINS: [(&str, &str); 3] = [
     ("switch", "Switch"),
 ];
 
-/// The button that joins an event's voice channel and says `word`: its id, and that.
+/// The button that joins a voice channel and says `word`: its id, and that.
 pub fn join_button(word: &str) -> Option<(&'static str, &'static str)> {
     JOINS.into_iter().find(|(_, says)| *says == word)
+}
+
+/// What the button `id` said.
+fn said_by(id: &str) -> Option<&'static str> {
+    let button = JOINS.into_iter().find(|(button, _)| *button == id);
+    button.map(|(_, says)| says)
 }
 
 /// `click` as it stands with the calls ringing you now: one for a call that has stopped
@@ -260,7 +276,8 @@ pub fn still_current(click: Click, ringing: &[RingId]) -> Option<Click> {
         | Click::Open(_)
         | Click::Reminder { .. }
         | Click::Event { .. }
-        | Click::JoinEvent { .. } => Some(click),
+        | Click::JoinEvent { .. }
+        | Click::JoinRoom { .. } => Some(click),
         Click::ShowCall(id) | Click::Answer(id) if !ringing_now(id) => {
             Some(Click::Open(id.channel))
         }
@@ -313,6 +330,7 @@ pub fn asks_for_attention(posts: &[Post], focused: bool, tone: Tone, dock: bool)
             | Tag::Event { .. }
             | Tag::Moved(_)
             | Tag::Disconnected(_)
+            | Tag::Room(_)
             | Tag::StillHere => false,
         },
         Post::Dismiss(_) => false,
@@ -323,21 +341,24 @@ pub fn asks_for_attention(posts: &[Post], focused: bool, tone: Tone, dock: bool)
 /// What clicking the notification tagged `tag` (or its button `action`) asks for.
 pub fn clicked(tag: &str, action: Option<&str>) -> Option<Click> {
     match (Tag::parse(tag)?, action) {
-        (Tag::Message(ch) | Tag::Moved(ch) | Tag::Disconnected(ch), None) => Some(Click::Open(ch)),
+        (Tag::Message(ch) | Tag::Moved(ch) | Tag::Disconnected(ch) | Tag::Room(ch), None) => {
+            Some(Click::Open(ch))
+        }
         (Tag::Call(c), None) => Some(Click::ShowCall(c)),
         (Tag::StillHere, None) => Some(Click::Show),
         (Tag::Call(c), Some(ANSWER)) => Some(Click::Answer(c)),
         (Tag::Call(c), Some(DECLINE)) => Some(Click::Decline(c)),
         (Tag::Reminder { channel, message }, None) => Some(Click::Reminder { channel, message }),
         (Tag::Event { channel, message }, None) => Some(Click::Event { channel, message }),
-        (Tag::Event { channel, message }, Some(button)) => {
-            let (_, said) = JOINS.into_iter().find(|(id, _)| *id == button)?;
-            Some(Click::JoinEvent {
-                channel,
-                message,
-                said,
-            })
-        }
+        (Tag::Event { channel, message }, Some(button)) => Some(Click::JoinEvent {
+            channel,
+            message,
+            said: said_by(button)?,
+        }),
+        (Tag::Room(room), Some(button)) => Some(Click::JoinRoom {
+            room,
+            said: said_by(button)?,
+        }),
         _ => None,
     }
 }
@@ -364,6 +385,8 @@ pub struct Notices {
     reminders_shown: HashMap<MessageId, ChannelId>,
     /// The same for events.
     events_shown: HashMap<MessageId, ChannelId>,
+    /// The voice rooms you have a bell on.
+    pub rooms: RoomBells,
 }
 
 impl Notices {
@@ -575,6 +598,7 @@ mod tests {
         // A call that stopped, a move, and nothing at all.
         assert!(!asks(&[Post::Dismiss(Tag::Call(ring))], false));
         assert!(!asks(&show(Tag::Moved(ring.channel)), false));
+        assert!(!asks(&show(Tag::Room(ring.channel)), false));
         assert!(!asks(&[], false));
     }
 
@@ -1142,6 +1166,22 @@ mod tests {
             None,
             "messages have no buttons"
         );
+    }
+
+    #[test]
+    fn a_rooms_notification_opens_it_and_its_button_joins() {
+        let tag = Tag::Room(channel(7));
+        assert_eq!(Tag::parse(&tag.encode()), Some(tag));
+        let tag = tag.encode();
+        assert_eq!(clicked(&tag, None), Some(Click::Open(channel(7))));
+        for (button, said) in JOINS {
+            let room = channel(7);
+            assert_eq!(
+                clicked(&tag, Some(button)),
+                Some(Click::JoinRoom { room, said })
+            );
+        }
+        assert_eq!(clicked(&tag, Some(ANSWER)), None);
     }
 
     #[test]

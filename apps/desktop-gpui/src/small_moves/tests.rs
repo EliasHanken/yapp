@@ -53,12 +53,29 @@ fn who_was_there_before_you_didnt_step_in() {
     let (call, other) = (Some(ChannelId::new()), Some(ChannelId::new()));
     let [ada, ben, cleo] = [UserId::new(), UserId::new(), UserId::new()];
     let mut stepped = SteppedIn::default();
-    stepped.follow(call, HashSet::from([ada]));
+    stepped.follow(call, HashSet::from([ada]), true);
     assert!(!stepped.has(ada));
-    stepped.follow(call, HashSet::from([ada, ben]));
+    stepped.follow(call, HashSet::from([ada, ben]), true);
     assert!(stepped.has(ben) && !stepped.has(ada));
-    stepped.follow(other, HashSet::from([cleo]));
+    stepped.follow(other, HashSet::from([cleo]), true);
     assert!(!stepped.has(cleo), "you moved, they didn't");
+}
+
+/// The server restarts under the call: at first nobody is known, then they're back one by
+/// one.
+#[test]
+fn coming_back_after_a_restart_isnt_stepping_in() {
+    let call = Some(ChannelId::new());
+    let [ada, ben, cleo] = [UserId::new(), UserId::new(), UserId::new()];
+    let mut stepped = SteppedIn::default();
+    stepped.follow(call, HashSet::from([ada, ben]), true);
+    stepped.follow(call, HashSet::new(), false);
+    stepped.follow(call, HashSet::from([ada]), false);
+    stepped.follow(call, HashSet::from([ada, ben]), false);
+    stepped.follow(call, HashSet::from([ada, ben]), true);
+    assert!(!stepped.has(ada) && !stepped.has(ben));
+    stepped.follow(call, HashSet::from([ada, ben, cleo]), true);
+    assert!(stepped.has(cleo));
 }
 
 #[test]

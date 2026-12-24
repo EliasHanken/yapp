@@ -57,9 +57,11 @@ use std::fmt;
 use std::pin::Pin;
 use std::sync::{Arc, Mutex, OnceLock};
 
+use time::OffsetDateTime;
 use tokio::sync::{Notify, broadcast, mpsc, oneshot};
-use yapp_domain::{ChannelUse, UserId};
+use yapp_domain::{ChannelId, ChannelUse, UserId};
 use yapp_protocol::http::MediaEngine;
+use yapp_protocol::share::ShareDto;
 
 pub use backgrounds::{
     BackgroundError, MAX_BACKGROUND_BYTES, MAX_BACKGROUND_SIDE, background_thumbnail,
@@ -620,6 +622,8 @@ pub(crate) enum CallCommand {
 #[derive(Debug, Default)]
 struct CallsInner {
     state: CallState,
+    /// The room of the call that is up.
+    up_in: Option<ChannelId>,
     speakers: Vec<Speaker>,
     /// Whether your microphone is in the call.
     microphone: MicrophoneState,
@@ -641,6 +645,8 @@ struct CallsInner {
     person_volumes: Option<Arc<Choices>>,
     /// Your own share.
     share: ScreenShare,
+    /// Since when others last saw it on, as of the last lost connection.
+    share_since: Option<OffsetDateTime>,
     /// Counts taking back what was asked of it ([`share::ShareAsk`]).
     shares_taken_back: u64,
     /// Its sound, if it's on and can have any.
@@ -683,6 +689,16 @@ impl Calls {
     /// Returns whether it changed.
     pub(crate) fn set_state(&self, state: CallState) -> bool {
         std::mem::replace(&mut self.lock().state, state) != state
+    }
+
+    pub(crate) fn set_up_in(&self, room: Option<ChannelId>) {
+        self.lock().up_in = room;
+    }
+
+    /// The room of the call that is up: connected, or getting its connection back by
+    /// itself. A call that stopped isn't, though another may be on its way.
+    pub(crate) fn up_in(&self) -> Option<ChannelId> {
+        self.lock().up_in
     }
 
     /// Returns whether it changed.
@@ -846,10 +862,29 @@ impl Calls {
         let changed = inner.share != share
             || inner.share_started != started
             || inner.own_share_sound != sound;
+        if share.target().is_none() {
+            inner.share_since = None;
+        }
         inner.share = share;
         inner.share_started = started;
         inner.own_share_sound = sound;
         changed
+    }
+
+    /// Others last saw your share on since then, if it's on.
+    pub(crate) fn share_seen_since(&self, since: OffsetDateTime) {
+        let mut inner = self.lock();
+        if inner.share.target().is_some() {
+            inner.share_since = Some(since);
+        }
+    }
+
+    /// Your share as others saw it last, if it's still the same one: switching to another
+    /// window doesn't make it a new one, stopping and starting does.
+    pub(crate) fn share_going_on(&self) -> Option<ShareDto> {
+        let inner = self.lock();
+        let kind = inner.share.target()?.kind();
+        inner.share_since.map(|since| ShareDto { kind, since })
     }
 
     /// As [`Self::set_share`], for the share that is on: its sound stays as it is.

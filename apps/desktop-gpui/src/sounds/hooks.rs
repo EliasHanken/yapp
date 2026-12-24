@@ -41,7 +41,8 @@ impl Shell {
             channel,
             rings: (self.directs.iter().find(|d| d.id == channel))
                 .map_or(0, |d| rung(&d.others, |u| client.is_blocked(u))),
-            others: client.voice_known().then(|| {
+            // After the server restarted they come back one by one: nobody left, or joined.
+            others: client.voice_complete().then(|| {
                 (client.voice_in(channel).into_iter())
                     .map(|s| s.user_id)
                     .filter(|u| *u != me)
