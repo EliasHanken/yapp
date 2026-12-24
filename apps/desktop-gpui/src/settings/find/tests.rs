@@ -145,7 +145,7 @@ impl Has {
     }
 
     /// Each of them missing by itself, then all, then none.
-    fn each_way() -> [Has; 11] {
+    fn each_way() -> [Has; 12] {
         let all = Has::ALL;
         [
             Has {
