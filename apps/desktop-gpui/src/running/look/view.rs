@@ -51,6 +51,7 @@ impl Render for LookPage {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = self.theme;
         self.images.set_scale(window.scale_factor());
+        self.show_where_to_add(window, cx);
         let name = self.new_name(cx);
         let first = initials(&name);
         self.letters
@@ -543,9 +544,13 @@ impl LookPage {
             part,
             wrapped()
                 .child(
-                    secondary_button(choose_id, choose, &t).on_click(
-                        cx.listener(move |this, _, _, cx| this.choose_picture(place, cx)),
-                    ),
+                    secondary_button(choose_id, choose, &t)
+                        .when(place == LookPlace::Icon, |d| {
+                            d.track_focus(&self.picture_button)
+                        })
+                        .on_click(
+                            cx.listener(move |this, _, _, cx| this.choose_picture(place, cx)),
+                        ),
                 )
                 .child(
                     secondary_button(paste_id, "Paste", &t)

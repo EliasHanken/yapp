@@ -21,6 +21,7 @@ use crate::icons::Icon;
 use crate::theme::Theme;
 use crate::ui::button;
 use crate::ui::icon_button::icon_button;
+use crate::ui::over_buttons;
 use crate::ui::section_label::section_label;
 
 pub(crate) enum CameraDialogEvent {
@@ -123,7 +124,6 @@ impl Render for CameraDialog {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = self.theme;
         let c = t.colors;
-        let room = window.viewport_size().height - px(crate::shell::MODAL_TOP) - Theme::space(5);
         let (offers_turn_on, can_turn_on) = (self.offers_turn_on(), self.to_turn_on(cx).is_some());
         let leave = if offers_turn_on { "Cancel" } else { "Done" };
         form::trap_focus(div().id("camera-dialog"), &self.focus)
@@ -131,7 +131,7 @@ impl Render for CameraDialog {
             .aria_label("Your camera")
             .w(px(crate::camera_pane::PANE_WIDTH + 42.0))
             // In a low window the choices scroll: you and the buttons stay in view.
-            .max_h(room)
+            .max_h(over_buttons::room(window))
             .p(Theme::space(5))
             .flex()
             .flex_col()

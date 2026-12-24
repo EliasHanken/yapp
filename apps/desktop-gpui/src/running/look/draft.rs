@@ -167,8 +167,8 @@ impl Draft {
         }
     }
 
-    /// The look this is, with its new pictures as `sent`. An emoji or a picture that isn't
-    /// picked yet leaves the name's letters, and nothing under the name.
+    /// The look this is, with its new pictures as `sent`. As long as no emoji or no
+    /// picture is picked, that part stays the saved one.
     pub(super) fn look(&self, sent: Sent) -> LookDto {
         let icon = match self.shows {
             Shows::Letters => (self.letters.clone()).map(|letters| IconDto::Letters { letters }),
@@ -180,7 +180,8 @@ impl Draft {
             },
         };
         let banner = match (self.under, &self.banner) {
-            (Under::Nothing, _) | (Under::Picture, None) => None,
+            (Under::Nothing, _) => Some(BannerDto::None),
+            (Under::Picture, None) => None,
             (Under::Drawn, _) => Some(BannerDto::Drawn),
             (Under::Picture, Some(Picture::Kept(picture))) => {
                 Some(BannerDto::Picture { picture: *picture })
@@ -192,8 +193,11 @@ impl Draft {
         LookDto {
             colour: self.colour,
             shape: self.shape,
-            icon: icon.unwrap_or_default(),
-            banner: banner.unwrap_or_default(),
+            icon: icon.unwrap_or_else(|| match self.shows {
+                Shows::Letters => IconDto::Name,
+                Shows::Emoji | Shows::Picture => self.from.icon.clone(),
+            }),
+            banner: banner.unwrap_or(self.from.banner),
         }
     }
 
@@ -477,6 +481,26 @@ pub(super) mod tests {
         assert!(draft.to_send().is_none());
         draft.shows = Shows::Picture;
         assert!(draft.to_send().is_some());
+    }
+
+    #[test]
+    fn looking_at_a_kind_with_none_picked_changes_nothing() {
+        let owl = LookDto {
+            icon: IconDto::Emoji {
+                emoji: "🦉".into()
+            },
+            ..LookDto::default()
+        };
+        let mut draft = Draft::of(&owl);
+        draft.shows = Shows::Picture;
+        assert!(draft.changes().is_empty());
+        assert_eq!(draft.look(Sent::default()), owl);
+        draft.shows = Shows::Letters;
+        assert_eq!(
+            draft.changes(),
+            ["the icon"],
+            "the name's letters are a pick"
+        );
     }
 
     #[test]

@@ -509,7 +509,7 @@ impl InviteOffer {
         let config = self.servers.config(origin);
         let code = self.offer.invite.code.clone();
         // Sharp on any screen: there's one, and it's small.
-        let side = avatar::side_px(ICON, 2.0);
+        let side = avatar::rendition::side_px(ICON, 2.0);
         let job = self.rt.spawn(async move {
             let file = ClientHandle::invite_picture(config, &code).await;
             avatar::still(file.map_err(|e| e.to_string())?, side).await
@@ -936,13 +936,17 @@ mod tests {
     /// The card of an invite to a server on this computer, after Continue, whose answer says
     /// the icon is a picture and whose picture is `file`. Whether the picture came onto it.
     fn picture_shows(cx: &mut gpui::TestAppContext, file: Vec<u8>) -> bool {
-        use crate::form::testing::{Asked, offline_client, run_jobs, serve};
+        use crate::form::testing::{Asked, offline_client, run_jobs, run_jobs_until, serve};
         let (rt, _client, dir) = offline_client();
         let listener = rt.block_on(tokio::net::TcpListener::bind("127.0.0.1:0"));
         let listener = listener.expect("a port");
         let host = listener.local_addr().expect("its address");
         let picture = LookPictureId::new();
-        let said = looking(IconDto::Picture { picture }).unwrap().unwrap();
+        // One that makes an account: the app doesn't know that server.
+        let said = InvitePreviewResponse {
+            creates_accounts: true,
+            ..looking(IconDto::Picture { picture }).unwrap().unwrap()
+        };
         let said = serde_json::to_vec(&said).unwrap();
         let asked = Arc::new(std::sync::Mutex::new(Vec::new()));
         let heard = asked.clone();
@@ -964,6 +968,8 @@ mod tests {
         run_jobs(&rt, cx);
         assert!(asked.lock().unwrap().is_empty(), "nothing before Continue");
         cx.update(|_, cx| card.update(cx, |card, cx| card.trust(cx)));
+        let both = run_jobs_until(&rt, cx, |_| asked.lock().unwrap().len() == 2);
+        assert!(both, "{:?}", asked.lock().unwrap());
         run_jobs(&rt, cx);
         let code = r#"{"code":"yapp_i_abc"}"#;
         assert_eq!(
