@@ -323,19 +323,28 @@ fn choose<'a>(seen: &[Seen<'a>], role: Role) -> Result<Option<Track<'a>>, Error>
     Ok(chosen)
 }
 
+/// Whether a part called `name` may be somewhere in `bytes`, however deep: its letters, after
+/// a length that fits. Letters alone would find "loci" in a song about velocity.
+fn may_hold(bytes: &[u8], name: &Name) -> bool {
+    bytes.windows(8).enumerate().any(|(at, head)| {
+        let (length, letters) = head.split_at(4);
+        let length = length.iter().fold(0, |sum, b| sum << 8 | usize::from(*b));
+        // 0 is up to the end, and 1 has its length after the letters.
+        letters == name && (length < 2 || (8..=bytes.len() - at).contains(&length))
+    })
+}
+
 /// What a file is that shows no pictures: no video if it's sound alone, whose title and
 /// cover are meant to be seen, and otherwise one that can't be cleaned.
 fn without_pictures(moov: &[u8], seen: &[Seen]) -> Error {
-    /// How a place is written down: by MOV, by MP4, by Apple and as a picture has it.
-    const PLACES: [&[u8]; 4] = [
-        b"\xA9xyz",
-        b"loci",
-        b"com.apple.quicktime.location",
-        b"GPSLatitude",
-    ];
-    let names_a_place = PLACES
-        .iter()
-        .any(|place| moov.windows(place.len()).any(|w| w == *place));
+    /// The parts that hold a place in a MOV and in an MP4.
+    const PARTS: [&Name; 2] = [b"\xA9xyz", b"loci"];
+    /// How Apple calls it in a list of notes, and how a picture does.
+    const WORDS: [&[u8]; 2] = [b"com.apple.quicktime.location", b"GPSLatitude"];
+    let names_a_place = PARTS.iter().any(|name| may_hold(moov, name))
+        || WORDS
+            .iter()
+            .any(|word| moov.windows(word.len()).any(|w| w == *word));
     match seen {
         [] => Error::Damaged,
         _ if names_a_place || seen.iter().any(|t| t.role != Some(Role::Sound)) => Error::OtherKind,

@@ -80,7 +80,8 @@ notes inside the picture stream stay. **To verify** with files from real phones.
 **Added after the security review:** only the picture and the sound that are on go, since a track that's off is
 something the sender doesn't know of. Two sounds that both play ask first, rather than one being dropped unsaid.
 Sound alone goes as it is, unless it names a place or holds something that isn't sound. A yes counts for the file
-as it was. **Later:** taking the encoder's and the camera's messages (SEI) out of the picture stream itself.
+as it was. **Later:** taking the encoder's and the camera's messages (SEI) out of the picture stream itself. **Known loss:** the brightest light and the screen an HEVC
+video in HDR was made for, if nothing but its setup (`hvcC`) says so. What's beside the setup (`mdcv`, `clli`) or in the stream stays.
 
 ## 5. How it behaves
 

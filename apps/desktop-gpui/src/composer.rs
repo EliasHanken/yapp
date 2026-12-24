@@ -340,19 +340,6 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.submit_with(target, silent, Vec::new(), window, cx);
-    }
-
-    /// [`Self::submit_in`]; the files `approved` may go with hidden notes that can't be
-    /// taken out.
-    fn submit_with(
-        &mut self,
-        target: ComposeTarget,
-        silent: bool,
-        approved: Vec<StuckFile>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
         let (Some(timeline), Some(composer)) = (self.timeline_of(target), self.composer(target))
         else {
             return;
@@ -377,7 +364,7 @@ impl Shell {
         }
         // In a forum, the channel's composer writes a new post (forum slice 1b).
         if target == ComposeTarget::Channel && self.forum.is_some() {
-            return self.submit_post(silent, approved, window, cx);
+            return self.submit_post(silent, window, cx);
         }
         let draft = composer.draft_text(cx);
         let Some(text) = self.command_or_message(target, &draft, window, cx) else {
@@ -411,7 +398,7 @@ impl Shell {
                     cx.notify();
                     return;
                 }
-                self.send_now(target, timeline, text, gif, silent, approved, window, cx);
+                self.send_now(target, timeline, text, gif, silent, window, cx);
             }
         }
     }
@@ -496,7 +483,6 @@ impl Shell {
         text: String,
         gif: Option<DraftGif>,
         silent: bool,
-        approved: Vec<StuckFile>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -509,6 +495,7 @@ impl Shell {
         let files: Vec<PathBuf> = (composer.model().attachments().iter())
             .map(|f| f.path.clone())
             .collect();
+        let approved = composer.model().approved();
         let answered = composer.replying_to().map(|r| r.message.id);
         let goes = self.goes(target);
         self.sending.insert(timeline);
@@ -525,9 +512,10 @@ impl Shell {
             hold: None,
         };
         let sent_gif = gif.clone();
-        let may_go = approved.clone();
         let job = self.rt.spawn(async move {
-            let uploaded = client.upload_attachments(channel, &files, &may_go).await?;
+            let uploaded = client
+                .upload_attachments(channel, &files, &approved)
+                .await?;
             match gif {
                 Some(gif) => {
                     let message = gif.message(&text, uploaded, options);
@@ -561,7 +549,7 @@ impl Shell {
                     Ok(Err(ClientError::NotesStay { files }))
                         if s.composer_showing(timeline) == Some(target) =>
                     {
-                        s.ask_to_send_with_notes(files, approved, target, silent, window, cx);
+                        s.ask_to_send_with_notes(files, target, silent, window, cx);
                     }
                     Ok(Err(e)) => s.show_failure_in(at, "Not sent", &e, cx),
                     Err(e) => s.show_problem_in(at, format!("Not sent: {e}")),
@@ -573,12 +561,11 @@ impl Shell {
     }
 
     /// The files `files` in `target`'s draft have hidden notes that can't be taken out:
-    /// ask whether they may go as they are, and then send the draft. A yes is about these
-    /// and those `approved` before, not about what else is in the draft by then.
+    /// ask whether they may go as they are, and then send the draft. A yes is about these,
+    /// not about what else is in the draft by then.
     pub(crate) fn ask_to_send_with_notes(
         &mut self,
         files: Vec<StuckFile>,
-        approved: Vec<StuckFile>,
         target: ComposeTarget,
         silent: bool,
         window: &mut Window,
@@ -592,12 +579,15 @@ impl Shell {
         let timeline = self.timeline_of(target);
         let names: Vec<_> = files.iter().map(|f| name_of(&f.path)).collect();
         let ask = asks::send_with_notes(&names);
-        let approved = [approved, files].concat();
         let confirmation = Confirmation::new(ask, cx, move |s: &mut Self, window, cx| {
             // The answer is about this draft, not another that took its place.
-            if s.timeline_of(target) == timeline {
-                s.submit_with(target, silent, approved.clone(), window, cx);
+            if s.timeline_of(target) != timeline {
+                return;
             }
+            if let Some(composer) = s.composer_mut(target) {
+                composer.model_mut().approve(files.clone());
+            }
+            s.submit_in(target, silent, window, cx);
         });
         // An Enter meant for the composer must not say yes.
         self.ask(confirmation.or_stay("Cancel"), window, cx);

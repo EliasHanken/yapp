@@ -401,11 +401,24 @@ mod tests {
             kept(avc, &[high, &b"a place"[..]].concat()),
             Ok(high.to_vec())
         );
+        // 4:4:4 has them too.
+        let full = [&high[..1], b"\xF4", &high[2..]].concat();
+        assert_eq!(kept(avc, &[&full, &b"a place"[..]].concat()), Ok(full));
         let note = b"\x01\x64\0\x28\xFF\xE1\0\x02\x06P\0";
         assert_eq!(
             kept(avc, note),
             Err(Error::Damaged),
             "a note among the sets"
         );
+    }
+
+    /// A set is of the kind its list says, or a note could go as one.
+    #[test]
+    fn a_list_of_sets_holds_only_its_kind() {
+        let numbers = [&[1][..], &[0; 21]].concat();
+        let list = |set: &[u8]| [&numbers, &b"\x01\xA0\0\x01\0\x04"[..], set].concat();
+        let needed = list(b"\x40\x01VP");
+        assert_eq!(kept(hevc, &needed), Ok(needed));
+        assert_eq!(kept(hevc, &list(b"\x4E\x01VP")), Err(Error::Damaged));
     }
 }

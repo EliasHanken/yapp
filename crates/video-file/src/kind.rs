@@ -80,7 +80,13 @@ fn is_other(head: &[u8]) -> bool {
 
 /// Ogg names what's in it at its beginning, one page for each.
 fn is_ogg_with_pictures(head: &[u8]) -> bool {
-    const PICTURES: [&[u8]; 4] = [b"\x80theora", b"\x80daala", b"BBCD\0", b"\x01video\0"];
+    const PICTURES: [&[u8]; 5] = [
+        b"\x80theora",
+        b"\x80daala",
+        b"BBCD\0",
+        b"OVP80",
+        b"\x01video\0",
+    ];
     head.starts_with(b"OggS")
         && PICTURES
             .iter()
@@ -90,16 +96,12 @@ fn is_ogg_with_pictures(head: &[u8]) -> bool {
 /// H.264 or HEVC with nothing around it: it begins with its settings, a note, or a mark
 /// that a picture begins.
 fn is_bare_stream(head: &[u8]) -> bool {
+    let first = head.strip_prefix(b"\0").unwrap_or(head);
     matches!(
-        head,
-        [
-            0,
-            0,
-            0,
-            1,
-            0x67 | 0x27 | 0x06 | 0x09 | 0x40 | 0x42 | 0x46 | 0x4E,
-            ..
-        ]
+        first
+            .strip_prefix(b"\0\0\x01")
+            .or(head.strip_prefix(b"\0\0\x01")),
+        Some([0x67 | 0x27 | 0x06 | 0x09, ..] | [0x40 | 0x42 | 0x46 | 0x4E, 0x01, ..])
     )
 }
 
@@ -137,6 +139,10 @@ mod tests {
             (b"\0\0\x01\0udta", Kind::Mp4),
             (b"\0\0\x01\0meta", Kind::Mp4),
             (&film, Kind::Other),
+            (b"OggS\0\x02\0\0\0\0\0\0\0\0OVP80\x01", Kind::Other),
+            (b"\0\0\x01\x67\x64\0\x28", Kind::Other),
+            (b"\0\0\x01\x40\x01\x0C", Kind::Other),
+            (b"\0\0\0\x01\x42\x01\x01", Kind::Other),
             (&stream, Kind::Other),
             (&stored, Kind::Other),
         ] {
@@ -154,6 +160,9 @@ mod tests {
             b"RIFF\0\0\0\0WAVEfmt ",
             b"RIFF\0\0\0\0WEBPVP8 ",
             b"%PDF-1.7",
+            // What the Finder keeps about a folder, and an icon.
+            b"\0\0\0\x01Bud1\0\0\x10\0",
+            b"\0\0\x01\0\x01\0\x20\x20",
             b"\xFF\xD8\xFF",
             &[0; LOOK_AT],
         ] {

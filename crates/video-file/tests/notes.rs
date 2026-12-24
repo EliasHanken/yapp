@@ -153,6 +153,9 @@ fn a_video_that_points_elsewhere_is_refused() {
 fn sound_alone_is_no_video_unless_it_carries_more() {
     let song = Recipe::SONG.video();
     assert_eq!(cleaned(&song), Err(Error::NotAVideo));
+    // It has the letters of a place's name in it, and names none.
+    let fast = changed(&song, b"A made-up song", b"Velocity, slow");
+    assert_eq!(cleaned(&fast), Err(Error::NotAVideo));
     for (what, more) in [
         ("a place", changed(&song, b"titl", b"loci")),
         ("its place", changed(&song, b"titl", b"\xA9xyz")),

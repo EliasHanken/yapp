@@ -95,6 +95,28 @@ fn you_are_asked_before_a_picture_goes_with_its_notes(cx: &mut TestAppContext) {
     assert_eq!(draft(&mut o), whole, "and stays until it has gone");
 }
 
+/// It couldn't be sent, which says nothing about the answer. Another picture in its place
+/// is another question.
+#[gpui::test]
+fn a_yes_holds_until_it_has_gone_or_changes(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().expect("a folder");
+    let mut o = drafted(cx, &dir, &[("boat.heic", Kind::Other)]);
+    o.cx.simulate_keystrokes("enter");
+    assert!(o.until(|s| s.confirming.is_some()), "asked");
+    o.cx.simulate_keystrokes("tab enter");
+    assert!(o.until(|s| s.composer_notice.is_some()), "it didn't go");
+
+    o.shell(|s, _, _| s.composer_notice = None);
+    o.cx.simulate_keystrokes("enter");
+    assert!(o.until(|s| s.confirming.is_some() || s.composer_notice.is_some()));
+    assert_eq!(question(&mut o), None, "answered already");
+
+    let other = [with_notes(Kind::Other), b"more".to_vec()].concat();
+    std::fs::write(dir.path().join("boat.heic"), other).expect("written");
+    o.cx.simulate_keystrokes("enter");
+    assert!(o.until(|s| s.confirming.is_some()), "another picture");
+}
+
 #[gpui::test]
 fn a_picture_that_can_be_cleaned_goes_without_a_question(cx: &mut TestAppContext) {
     let dir = tempfile::tempdir().expect("a folder");

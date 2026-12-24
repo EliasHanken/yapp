@@ -323,8 +323,9 @@ impl<'a> Tables<'a> {
 mod tests {
     use super::*;
 
-    /// Tables of `count` samples of a byte each, every one a chunk of its own.
-    fn of_single_ones(count: u32) -> Vec<u8> {
+    /// Tables of `count` samples of a byte each, every one a chunk of its own, whose places
+    /// are `long` or not.
+    fn of_single_ones(count: u32, long: bool) -> Vec<u8> {
         let mut out = Vec::new();
         let mut table = |name: &Name, numbers: &[u32]| {
             part(&mut out, name, |out| {
@@ -334,8 +335,12 @@ mod tests {
         table(b"stsz", &[0, 1, count]);
         table(b"stts", &[0, 1, count, 1]);
         table(b"stsc", &[0, 1, 1, 1, 1]);
-        let places: Vec<u32> = [0, count].into_iter().chain(0..count).collect();
-        table(b"stco", &places);
+        let mut places = vec![0, count];
+        for at in 0..count {
+            places.extend(long.then_some(0));
+            places.push(at);
+        }
+        table(if long { b"co64" } else { b"stco" }, &places);
         out
     }
 
@@ -343,11 +348,12 @@ mod tests {
     #[test]
     fn only_so_many_chunks_are_kept() {
         let most = MAX_CHUNKS as u32;
-        assert!(matches!(
-            Tables::read(&of_single_ones(most), 1),
-            Ok(Some(_))
-        ));
-        let more = of_single_ones(most + 1);
-        assert!(matches!(Tables::read(&more, 1), Err(Error::Damaged)));
+        for long in [false, true] {
+            let enough = of_single_ones(most, long);
+            assert!(matches!(Tables::read(&enough, 1), Ok(Some(_))), "{long}");
+            let more = of_single_ones(most + 1, long);
+            let refused = matches!(Tables::read(&more, 1), Err(Error::Damaged));
+            assert!(refused, "{long}");
+        }
     }
 }
