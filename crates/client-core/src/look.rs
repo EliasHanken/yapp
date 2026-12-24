@@ -13,8 +13,8 @@ use serde::{Deserialize, Serialize};
 use yapp_domain::{LookPictureId, ProfileColour, WorkspaceId, WorkspaceName};
 use yapp_protocol::http::ListWorkspacesResponse;
 use yapp_protocol::look::{
-    IconDto, LookDto, LookPageDto, LookPictureDto, PutLookBackRequest, RenameWorkspaceRequest,
-    SetLookRequest,
+    BannerDto, IconDto, LookDto, LookPageDto, LookPictureDto, PutLookBackRequest,
+    RenameWorkspaceRequest, SetLookRequest,
 };
 use yapp_protocol::reports::{ReportReason, ReportRequest, ReportedLook};
 
@@ -27,6 +27,8 @@ use crate::paths::attachments_dir;
 const TOLD: &str = "looks";
 /// What you chose for yourself, likewise.
 const OWN: &str = "own_looks";
+/// What you want to see of them all, as JSON.
+const SHOWN: &str = "looks_shown";
 
 type ByWorkspace<T> = HashMap<WorkspaceId, T>;
 
@@ -37,6 +39,17 @@ pub struct OwnLook {
     pub colour: Option<ProfileColour>,
     /// Its made-up icon is shown instead.
     pub hides_picture: bool,
+    /// Nothing is shown under its name.
+    pub hides_banner: bool,
+}
+
+/// What you want to see of how workspaces look, whichever it is. Nobody is told.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct LooksShown {
+    pub hides_banners: bool,
+    /// The open channel looks as it does everywhere else.
+    pub hides_colours: bool,
 }
 
 impl OwnLook {
@@ -45,6 +58,9 @@ impl OwnLook {
         look.colour = self.colour.or(look.colour);
         if self.hides_picture && matches!(look.icon, IconDto::Picture { .. }) {
             look.icon = IconDto::Name;
+        }
+        if self.hides_banner {
+            look.banner = BannerDto::None;
         }
         look
     }
@@ -75,6 +91,8 @@ pub(crate) struct Looks {
     known: Mutex<Option<ByWorkspace<LookDto>>>,
     /// Once they've been read. Those with something chosen only.
     own: Mutex<Option<ByWorkspace<OwnLook>>>,
+    /// Once it's been read.
+    shown: Mutex<Option<LooksShown>>,
 }
 
 impl Looks {
@@ -117,12 +135,12 @@ fn lock<T>(what: &Mutex<T>) -> MutexGuard<'_, T> {
     what.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-fn as_json<T: Serialize>(looks: &ByWorkspace<T>) -> Result<String> {
+fn as_json(looks: &impl Serialize) -> Result<String> {
     serde_json::to_string(looks).map_err(|e| ClientError::Corrupt(e.to_string()))
 }
 
-/// Those kept on this device as `key`; none if they can't be read.
-fn kept<T: DeserializeOwned>(cache: &Cache, key: &str) -> ByWorkspace<T> {
+/// What's kept on this device as `key`; nothing if it can't be read.
+fn kept<T: DeserializeOwned + Default>(cache: &Cache, key: &str) -> T {
     let stored = cache.pref(key).ok().flatten();
     stored
         .and_then(|json| serde_json::from_str(&json).ok())
@@ -150,7 +168,22 @@ impl ClientHandle {
 
     /// How `workspace` looks to you: [`look`](Self::look) with what you chose for yourself.
     pub fn look_for_you(&self, workspace: WorkspaceId) -> LookDto {
-        self.own_look(workspace).over(self.look(workspace))
+        let mut own = self.own_look(workspace);
+        own.hides_banner |= self.looks_shown().hides_banners;
+        own.over(self.look(workspace))
+    }
+
+    /// What you want to see of them all.
+    pub fn looks_shown(&self) -> LooksShown {
+        let read = || kept(&self.shared.cache, SHOWN);
+        *lock(&self.shared.looks.shown).get_or_insert_with(read)
+    }
+
+    /// See them all this way from now on, on this device.
+    pub fn set_looks_shown(&self, shown: LooksShown) -> Result<()> {
+        self.shared.cache.queue_pref(SHOWN, &as_json(&shown)?)?;
+        *lock(&self.shared.looks.shown) = Some(shown);
+        Ok(())
     }
 
     /// What you chose for yourself about `workspace`.
@@ -283,5 +316,13 @@ impl ClientHandle {
         looks.connected(true);
         let mut known = lock(&looks.known);
         known.get_or_insert_default().insert(workspace, look);
+    }
+
+    /// As if picture `id` had been fetched and was `file`, likewise.
+    #[cfg(feature = "testing")]
+    pub fn pretend_look_picture(&self, id: LookPictureId, file: &[u8]) -> std::io::Result<()> {
+        let dir = attachments_dir(&self.shared.cache_path);
+        std::fs::create_dir_all(&dir)?;
+        std::fs::write(dir.join(format!("look-{id}")), file)
     }
 }

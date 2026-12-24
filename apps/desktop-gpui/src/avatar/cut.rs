@@ -9,7 +9,9 @@ use std::sync::Arc;
 use gpui::RenderImage;
 use image::codecs::jpeg::JpegEncoder;
 use image::{DynamicImage, Frame, ImageError, ImageFormat, Rgba, RgbaImage};
-use yapp_domain::{ICON_SIDE, MAX_ICON_BYTES, ProfileColour};
+use yapp_domain::{
+    BANNER_HEIGHT, BANNER_WIDTH, ICON_SIDE, MAX_BANNER_BYTES, MAX_ICON_BYTES, ProfileColour,
+};
 
 use super::picked::in_words;
 use super::rendition::RenditionError;
@@ -41,6 +43,11 @@ impl CutFor {
         width: ICON_SIDE,
         height: ICON_SIDE,
         max_bytes: MAX_ICON_BYTES,
+    };
+    pub const BANNER: CutFor = CutFor {
+        width: BANNER_WIDTH,
+        height: BANNER_HEIGHT,
+        max_bytes: MAX_BANNER_BYTES,
     };
 }
 
@@ -125,7 +132,7 @@ fn made(picture: &RgbaImage, what: CutFor) -> Result<Cut, String> {
 }
 
 /// The largest part of a picture `whole` big with the proportions of `size`.
-fn middle(whole: (u32, u32), size: (u32, u32)) -> (u32, u32) {
+pub(super) fn middle(whole: (u32, u32), size: (u32, u32)) -> (u32, u32) {
     let scale = |length: u32, by: u32, of: u32| {
         let part = u64::from(length) * u64::from(by) / u64::from(of.max(1));
         u32::try_from(part).unwrap_or(u32::MAX).max(1)
