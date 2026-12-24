@@ -10,10 +10,19 @@
 //! - **Who may send a page**: the bot, where a person added the panel and its bot reads the
 //!   channel. It needn't be allowed to post there: a panel says nothing to anyone.
 //!
+//! - **What open apps are told**: [`telling`]; to whom, of a new page: [`lookers`]; a crowd a
+//!   few at a time: [`rounds`]; and since when one is quiet: [`quiet`].
+//!
 //! A page's `rev` is the time it changed, or one more than before ([`next_rev`]), so none comes
 //! back, also when a page is cleared or its panel is added again.
 
+mod lookers;
+mod quiet;
+mod rounds;
+mod telling;
+
 use std::collections::{BTreeSet, HashMap};
+use std::time::{Duration, Instant};
 
 use sha2::{Digest, Sha256};
 use sqlx::types::Json;
@@ -23,7 +32,7 @@ use uuid::Uuid;
 use yapp_app_content::page;
 use yapp_app_content::tree::{has_button, has_row_button};
 use yapp_app_manifest::{Manifest, Scope, WidgetSlot};
-use yapp_domain::{AppId, ChannelId, InstallationId, Power, UserId, WorkspaceId};
+use yapp_domain::{AppId, ChannelId, InstallationId, Power, SessionId, UserId, WorkspaceId};
 use yapp_protocol::events::Event;
 use yapp_protocol::http::{AuditAction, UserDto};
 use yapp_protocol::panels::{
@@ -48,6 +57,15 @@ use crate::moderation::{self, BanLock, lock_bans};
 use crate::profiles::user_dto;
 use crate::standing;
 
+pub use lookers::Lookers;
+pub use rounds::Rounds;
+pub use telling::{Whose, spawn_listener, tell_gone, tell_of};
+
+use lookers::Place;
+use telling::{page_changed, tell};
+
+/// How often at most those who look at a panel are told that it has a new page.
+pub const TOLD_EVERY: Duration = Duration::from_secs(3);
 /// Panels in one channel, trials and stopped ones too.
 const MOST: i64 = 5;
 /// The same page again is noted this often, in seconds.
@@ -74,7 +92,10 @@ macro_rules! placed {
     ($which:literal) => {
         concat!(
             "SELECT p.panel_id, p.channel_id, p.added_by, p.trying, p.rev, \
-             i.id AS installation, i.app_id AS app, i.workspace_id AS workspace, v.id AS version, ",
+             i.id AS installation, i.app_id AS app, i.workspace_id AS workspace, v.id AS version, \
+             p.sent_at, p.fresh_for_s, p.content IS NOT NULL AS filled, i.heard_at, \
+             a.webhook_url IS NOT NULL AS webhook, i.last_delivery_error IS NOT NULL AS failing, \
+             now() AS now, ",
             runs!(),
             " AS runs, ",
             readable_predicate!("i.bot_id"),
@@ -90,7 +111,14 @@ macro_rules! placed {
 }
 
 const IN_CHANNEL: &str = placed!("p.channel_id = $1");
-const OF_BOT: &str = placed!("p.installation_id = $1");
+const OF_INSTALLATION: &str = placed!("p.installation_id = $1");
+const OF_APP: &str = placed!("i.app_id = $1");
+const OF_BOTS: &str = placed!("i.bot_id = ANY($1)");
+/// Of the bots that `$1` holds the token of, or whose app is theirs; in channel `$2`, if named.
+const BY_KEEPER: &str = placed!(
+    "i.bot_id IN (SELECT k.bot_id FROM bot_keepers k WHERE k.user_id = $1) \
+     AND ($2::uuid IS NULL OR p.channel_id = $2)"
+);
 const ONE: &str = placed!("p.channel_id = $1 AND p.installation_id = $2 AND p.panel_id = $3");
 
 #[derive(FromRow)]
@@ -104,6 +132,13 @@ struct Row {
     app: Uuid,
     workspace: Uuid,
     version: Uuid,
+    sent_at: Option<OffsetDateTime>,
+    fresh_for_s: Option<i32>,
+    filled: bool,
+    heard_at: Option<OffsetDateTime>,
+    webhook: bool,
+    failing: bool,
+    now: OffsetDateTime,
     runs: bool,
     bot_reads: bool,
     bot_id: Uuid,
@@ -113,7 +148,7 @@ struct Row {
 }
 
 /// A panel in a channel.
-struct Placed {
+pub struct Placed {
     to: Interacted,
     channel: ChannelId,
     panel_id: String,
@@ -124,6 +159,9 @@ struct Placed {
     rev: u64,
     /// Why it isn't running, if it isn't.
     why: Option<PanelGone>,
+    heard: quiet::Bot,
+    /// Since when it's quiet, if it runs and has a page.
+    quiet_since: Option<OffsetDateTime>,
 }
 
 impl Placed {
@@ -134,7 +172,16 @@ impl Placed {
             (true, false) => Some(PanelGone::BotLeft),
             (true, true) => None,
         };
+        let heard = quiet::Bot {
+            heard_at: row.heard_at,
+            webhook: row.webhook,
+            failing: row.failing,
+            now: row.now,
+        };
+        let page = row.sent_at.filter(|_| row.filled && why.is_none());
         Placed {
+            quiet_since: page.and_then(|sent_at| heard.quiet_since(sent_at, row.fresh_for_s)),
+            heard,
             to: Interacted {
                 installation: InstallationId::from_uuid(row.installation),
                 app: AppId::from_uuid(row.app),
@@ -208,7 +255,7 @@ impl Placed {
             why: self.why,
             rev: self.rev,
             added_by: self.added_by,
-            quiet_since: None,
+            quiet_since: self.quiet_since,
         }
     }
 
@@ -302,10 +349,10 @@ pub async fn list(
 }
 
 /// `GET /v1/channels/{id}/panels/{installation}/{panel_id}`: its page, unless `person` has
-/// it already, as `rev`.
+/// it already, as `rev`. Their `device` is told of the next one, for a while.
 pub async fn page(
     state: &AppState,
-    person: UserId,
+    (person, device): (UserId, SessionId),
     channel: ChannelId,
     (installation, panel): (InstallationId, &str),
     rev: Option<u64>,
@@ -318,12 +365,21 @@ pub async fn page(
         content: Option<Json<Vec<WidgetNode>>>,
         changed_at: Option<OffsetDateTime>,
         sent_at: Option<OffsetDateTime>,
+        fresh_for_s: Option<i32>,
     }
     let mut conn = state.pool.acquire().await?;
-    open(&mut conn, person, channel, installation, panel).await?;
+    let placed = open(&mut conn, person, channel, installation, panel).await?;
+    // Before the page is read, so that no change falls between the two.
+    let place = Place {
+        channel,
+        installation,
+        panel: panel.to_owned(),
+    };
+    (state.panel_lookers).look(place, (person, device), Instant::now());
     let page: Option<Page> = sqlx::query_as(
         "SELECT rev, content IS NOT NULL AS filled, \
-         CASE WHEN rev IS DISTINCT FROM $4 THEN content END AS content, changed_at, sent_at \
+         CASE WHEN rev IS DISTINCT FROM $4 THEN content END AS content, changed_at, sent_at, \
+         fresh_for_s \
          FROM app_panels WHERE channel_id = $1 AND installation_id = $2 AND panel_id = $3",
     )
     .bind(channel.as_uuid())
@@ -338,18 +394,19 @@ pub async fn page(
     else {
         return Ok(PanelAnswer::Nothing { rev });
     };
+    let quiet_since = placed.heard.quiet_since(sent_at, page.fresh_for_s);
     Ok(match page.content {
         None => PanelAnswer::Unchanged {
             rev,
             sent_at,
-            quiet_since: None,
+            quiet_since,
         },
         Some(content) => PanelAnswer::Page {
             rev,
             content: content.0,
             changed_at,
             sent_at,
-            quiet_since: None,
+            quiet_since,
         },
     })
 }
@@ -488,6 +545,7 @@ pub async fn add(
     outbox::panel(&mut tx, installation, channel, panel, Event::PanelAdded).await?;
     tx.commit().await?;
     state.events_queued();
+    tell(state, std::slice::from_ref(&placed));
     Ok(placed.dto())
 }
 
@@ -530,6 +588,10 @@ pub async fn change(
         .record(&mut tx, actor, AuditAction::PanelShown)
         .await?;
     tx.commit().await?;
+    // If its app is stopped, nobody saw it go: it was never there for them.
+    let why = placed.why.take();
+    tell(state, std::slice::from_ref(&placed));
+    placed.why = why;
     Ok(placed.dto())
 }
 
@@ -562,6 +624,7 @@ pub async fn remove(
     outbox::panel(&mut tx, installation, channel, panel, Event::PanelRemoved).await?;
     tx.commit().await?;
     state.events_queued();
+    tell_gone(state, vec![placed], PanelGone::Removed);
     Ok(())
 }
 
@@ -682,6 +745,18 @@ async fn turn(tx: &mut PgConnection, actor: UserId, channel: ChannelId) -> Resul
     managed(tx, actor, channel).await.map(drop)
 }
 
+/// The panels of `installation`, to tell that they went with it ([`tell_gone`]).
+pub async fn of_installation(
+    conn: &mut PgConnection,
+    installation: InstallationId,
+) -> Result<Vec<Placed>, AppError> {
+    let rows: Vec<Row> = sqlx::query_as(OF_INSTALLATION)
+        .bind(installation.as_uuid())
+        .fetch_all(&mut *conn)
+        .await?;
+    placed(conn, rows).await
+}
+
 // ---- Bots ----
 
 /// `GET /v1/bot/panels`: where people added the bot's panels, and it may fill them.
@@ -689,14 +764,9 @@ pub async fn of_bot(state: &AppState, bot: &BotPrincipal) -> Result<BotPanelsRes
     count(state, bot, Use::Read)?;
     require(bot, Scope::Widgets)?;
     let mut conn = state.pool.acquire().await?;
-    let rows: Vec<Row> = sqlx::query_as(OF_BOT)
-        .bind(bot.installation.as_uuid())
-        .fetch_all(&mut *conn)
-        .await?;
+    let panels = of_installation(&mut conn, bot.installation).await?;
     Ok(BotPanelsResponse {
-        panels: placed(&mut conn, rows)
-            .await?
-            .into_iter()
+        panels: (panels.into_iter())
             .filter(|p| p.why.is_none())
             .map(|p| BotPanelDto {
                 state: p.state(),
@@ -824,6 +894,9 @@ pub async fn set(
         kept.rev
     };
     tx.commit().await?;
+    if changed {
+        page_changed(state, Place::of(bot, channel, panel));
+    }
     Ok(SetPanelResponse {
         rev: unsigned(rev),
         changed,
@@ -860,5 +933,6 @@ pub async fn clear(
     .fetch_one(&mut *tx)
     .await?;
     tx.commit().await?;
+    page_changed(state, Place::of(bot, channel, panel));
     Ok(ClearPanelResponse { rev: unsigned(rev) })
 }

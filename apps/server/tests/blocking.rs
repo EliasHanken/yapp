@@ -581,6 +581,7 @@ mod hub {
             wants_asides: false,
             wants_passkeys: false,
             wants_events: false,
+            wants_panels: false,
         });
         rx
     }
