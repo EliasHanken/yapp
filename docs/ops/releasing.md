@@ -253,7 +253,7 @@ The AppDir holds:
 - `AppRun` (`packaging/linux/AppRun`): starts `yapp`, or `yapp-term` when that is the first
   argument (`./YAPP-<version>-linux-x86_64.AppImage yapp-term`);
 - `packaging/linux/yapp.desktop`;
-- a placeholder icon (Lucide's `messages-square`) until the app has its own.
+- the app's icon (`apps/desktop-gpui/assets/app-icon/yapp.svg`).
 
 No libraries are bundled, so the AppImage and the tar.gz need these from the system. A
 desktop nearly always has them; the package names are Ubuntu 24.04's:
@@ -299,7 +299,8 @@ something new:
 - **Intel Macs:** the beta is **Apple silicon only** (decision log in
   `docs/roadmap.md`). A universal build needs the `x86_64-apple-darwin` target and
   libwebrtc for it: two more downloads and build time. Revisit when a tester asks.
-- **App icon:** the bundle has none yet (`CFBundleIconFile`).
+- **App icon on macOS:** the bundle has none yet (`CFBundleIconFile`). Windows and the
+  AppImage have it (`apps/desktop-gpui/assets/app-icon/`).
 - **The DMG layout** (an Applications link and a background): the app inside registers
   `yapp://` already. The Windows installer and the Linux `.desktop` came with beta
   slice 4.
